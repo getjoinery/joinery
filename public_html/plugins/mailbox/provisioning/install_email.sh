@@ -2,6 +2,8 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.35 - Postfix is restarted only when its configuration or STARTTLS certificate differs from what it
+#                was last started on here (/var/lib/joinery/postfix.applied), or it is not running
 # Version: 2.34 - an empty mailbox_mail_hostname takes the site's own domain (webDir) on a site receiving
 #                directly, as a new site's does (B12): a site installed before that default kept an empty one
 # Version: 2.33 - the Postfix role is managed as postgres with root signing in by peer (_pg_admin.sh,
@@ -871,6 +873,67 @@ fi
 # --- 8. validate + restart ---------------------------------------------------
 # inet_interfaces changes need a full restart, not a reload. Prefer
 # systemd when present; fall back to the `postfix` command for containers.
+#
+# Restarted only when what Postfix runs on differs from what it was last
+# started on here, or it is not running: this runs on every upgrade and every
+# daily converge, and a restart drops each SMTP session in progress. What it
+# runs on is every /etc/postfix/*.cf (main.cf, master.cf, the pgsql maps) and
+# the STARTTLS certificate and key main.cf names. The record is written after
+# a restart succeeds, so a run that wrote the config and died before its
+# restart is restarted by the next one.
+POSTFIX_ETC="/etc/postfix"
+POSTFIX_APPLIED="/var/lib/joinery/postfix.applied"
+# Written with if, never `test && action`: this script runs under set -euo
+# pipefail, and a last test that fails (no key file named) would fail the
+# function and end the installer. -x expands a value that names another
+# parameter ($smtpd_tls_cert_file).
+postfix_fingerprint() {
+    local f
+    {
+        for f in "${POSTFIX_ETC}"/*.cf; do
+            if [[ -f "${f}" ]]; then echo "== ${f}"; cat "${f}"; fi
+        done
+        for f in "$(postconf -hx smtpd_tls_cert_file 2>/dev/null || true)" "$(postconf -hx smtpd_tls_key_file 2>/dev/null || true)"; do
+            if [[ -n "${f}" && -f "${f}" ]]; then echo "== ${f}"; sha256sum < "${f}"; fi
+        done
+        true
+    } | sha256sum | cut -d' ' -f1
+}
+postfix_running() {
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet postfix 2>/dev/null; then
+        return 0
+    fi
+    postfix status >/dev/null 2>&1
+}
+# Restart Postfix unless it is running on exactly this configuration, and
+# record what it was started on once it is running. Never on a box whose
+# listener was decommissioned, whoever calls it.
+postfix_restart_if_changed() {
+    local now
+    now="$(postfix_fingerprint)"
+    if postfix_running && [[ "$(cat "${POSTFIX_APPLIED}" 2>/dev/null || true)" == "${now}" ]]; then
+        echo "Postfix configuration validated; unchanged since its last start and running - not restarted."
+        return 0
+    fi
+    # Cleared before the restart: one that fails ends this script (set -e),
+    # and the record must not outlive it.
+    rm -f "${POSTFIX_APPLIED}" 2>/dev/null || true
+    if [[ "${LISTENER_DECOMMISSIONED:-0}" -eq 1 ]]; then
+        echo "Postfix left down: the listener is decommissioned."
+        return 0
+    fi
+    if command -v systemctl >/dev/null 2>&1 && systemctl restart postfix 2>/dev/null; then
+        echo "Postfix configuration validated and restarted (systemd)."
+    else
+        postfix stop 2>/dev/null || true
+        postfix start
+        echo "Postfix configuration validated and (re)started."
+    fi
+    if postfix_running; then
+        mkdir -p "$(dirname "${POSTFIX_APPLIED}")" 2>/dev/null || true
+        printf '%s\n' "${now}" > "${POSTFIX_APPLIED}" 2>/dev/null || true
+    fi
+}
 # Postfix's start refreshes the chroot's copies of system files (libnss,
 # resolv.conf); a box left down never starts it, so refresh them here, or
 # `postfix check` warns that each one differs after every package update.
@@ -885,13 +948,7 @@ if postfix check; then
         echo "Postfix configuration validated; stopped and disabled (listener decommissioned)."
     else
         systemctl enable postfix >/dev/null 2>&1 || true
-        if command -v systemctl >/dev/null 2>&1 && systemctl restart postfix 2>/dev/null; then
-            echo "Postfix configuration validated and restarted (systemd)."
-        else
-            postfix stop 2>/dev/null || true
-            postfix start
-            echo "Postfix configuration validated and (re)started."
-        fi
+        postfix_restart_if_changed
     fi
 else
     echo "WARNING: 'postfix check' reported problems - NOT restarting. Review above." >&2

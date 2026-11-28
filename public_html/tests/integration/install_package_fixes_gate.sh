@@ -344,6 +344,28 @@ chk "jfb came from the tree" "$(grep -c 'placed jfb .*(from local)' "$T/out")" "
 printf '%s\n' "$header" "$LA2" > "$ACTIVE"
 run converge "$SERVER" > /dev/null
 
+echo "A fix apt has already read is not read again"
+# apt-get update rebuilds apt's whole cache: seconds each on a small machine,
+# and converge runs on every upgrade and every day.
+JFA_UPDATES() { grep -c 'update .*joinery-fix-jfa-' "$STUB/calls"; }
+JFA_DIR="$LIB/jfa/1.0-0ubuntu1-joinery2"
+echo " jfa | 1.0-0ubuntu1+joinery2 | file:/var/lib/joinery/package-fixes/jfa/1.0-0ubuntu1-joinery2 ./ Packages" > "$STUB/madison_jfa"
+: > "$STUB/calls"
+chk "an unchanged fix apt offers: no apt-get update" "$(run converge "$SERVER")|$(JFA_UPDATES)" "0|0"
+rm -f "$STUB/madison_jfa"
+: > "$STUB/calls"
+chk "apt no longer offers it (its lists emptied): read again" "$(run converge "$SERVER")|$(JFA_UPDATES)" "0|1"
+echo " jfa | 1.0-0ubuntu1+joinery2 | file:/var/lib/joinery/package-fixes/jfa/1.0-0ubuntu1-joinery2 ./ Packages" > "$STUB/madison_jfa"
+echo "# changed" >> "$JFA_DIR/Release"
+: > "$STUB/calls"
+chk "its index changed: read again" "$(run converge "$SERVER")|$(JFA_UPDATES)" "0|1"
+touch "$STUB/refuse_$(basename "$(ls "$LISTS"/joinery-fix-jfa-*.list)")"; echo "# changed again" >> "$JFA_DIR/Release"
+run converge "$SERVER" > /dev/null
+chk "an update apt refused leaves no record, so the next run reads it again" "$([ -f "$JFA_DIR/.apt_read" ] && echo kept || echo none)" "none"
+rm -f "$STUB"/refuse_*
+run converge "$SERVER" > /dev/null
+rm -f "$STUB/madison_jfa"
+
 echo "Hand-back: Ubuntu's newer build names every CVE"
 mkdeb jfa jfa 1.0-0ubuntu1.1 "$STUB/debs" "SECURITY UPDATE: CVE-2026-109618_109619-pre1.patch and CVE-2026-109618.patch"
 mksrc jfa 1.0-0ubuntu1.1 patch CVE-2026-109618 CVE-2026-109619
@@ -525,6 +547,10 @@ cp "$CH"/* "$SRV2/"
 sed -i 's/^serial=.*/serial=9/' "$SRV2/CHANNEL"
 chk "a later server with a higher serial is taken over an earlier one" \
     "$(PACKAGE_FIXES_UPGRADE_SOURCE="$SERVER" UPGRADE_SERVER="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|9"
+chk "the next run: the server behind is not news while the other holds serial 9" \
+    "$(PACKAGE_FIXES_UPGRADE_SOURCE="$SERVER" UPGRADE_SERVER="file://$T/srv2" run converge)|$(grep -c 'WARNING' "$T/out")|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|0|9"
+chk "but with only the server behind, it is said" \
+    "$(run converge "$SERVER")|$(grep -c "older than serial 9 in force; refused" "$T/out")|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|1|9"
 echo "A first channel issued before this tree's release is refused"
 mkdir -p "$T/tree/public_html"; echo "0.8.700" > "$T/tree/public_html/VERSION"
 mv "$LIB/channel" "$T/channel.kept"

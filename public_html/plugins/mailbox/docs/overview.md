@@ -391,6 +391,14 @@ applies the **fixed** base configuration, idempotently:
   verdicts under the name Postfix gives it, and that is the name the app
   trusts (see **Inbound authentication** below).
 
+It runs again on every upgrade and every daily converge, and restarts Postfix
+only when what Postfix runs on differs from what it was last started on there:
+every `/etc/postfix/*.cf` (`main.cf`, `master.cf`, the pgsql maps) and the
+STARTTLS certificate and key `main.cf` names, or when Postfix is not running.
+The record is `/var/lib/joinery/postfix.applied`, written once a restart leaves
+Postfix running, so a run that died before its restart is restarted by the
+next. A restart drops each SMTP session in progress; an unchanged run drops none.
+
 The only genuinely per-deployment work left is DNS, and per-domain DKIM keys.
 Adding or removing an inbound domain needs **no host action** — see below.
 

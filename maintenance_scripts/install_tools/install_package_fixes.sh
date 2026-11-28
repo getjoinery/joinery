@@ -4,6 +4,9 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.7 - a fix's apt-get update runs only when its list or index changed since the last one that read
+#                them, or apt no longer offers the build; a channel source behind the serial in force is said
+#                only when no source holds that serial or a newer one, and is settled by its CHANNEL file alone
 # Version: 1.6 - a fix is taken only on the Ubuntu release it was built for (resolute): any other
 #                release takes none, removes what an earlier run placed, and records other_release in the
 #                state (specs/security_fixes_on_relay_and_dns.md WP1); a newer channel that did not verify is
@@ -402,33 +405,62 @@ tree_release() {
 # wins. A lower serial than the one in force is refused, and said; a first
 # channel issued before this tree's release is refused (an old one replayed to
 # a machine that never took one).
+# Fetch one channel file from SRC into TMP. 0 when it arrived.
+fetch_channel_file() {  # SRC TMP FILE
+    if [[ "$1" == local ]]; then
+        cp "$LOCAL_STATIC/channel/$3" "$2/$3" 2>/dev/null
+    else
+        curl -sfL --max-time 120 -o "$2/$3" "${1%/}/static_files/fixes/channel/${3}" < /dev/null
+    fi
+}
+
 take_channel() {  # [SERVER]
-    local have got tmp f src ok why vrc best="" best_serial="" best_src="" rel tree refused=""
+    local have got tmp f src ok why vrc best="" best_serial="" best_src="" rel tree refused="" peek
+    # A source behind the channel in force is a mirror that has not caught up
+    # when another source offers the serial in force or a newer one, and is
+    # said only when none does: then every source is older, which is what an
+    # old channel replayed looks like.
+    local held=0 older=()
     have="$(channel_serial "$CHANNEL_DIR")"
     tree="$(tree_release)"
     mkdir -p "${TROOT}/var/tmp"
     while IFS= read -r src; do
         tmp="$(mktemp -d "${TROOT}/var/tmp/package-fix-channel.XXXXXX")"
+        # CHANNEL first: a source at or behind what is in force, or behind the
+        # best one found, is settled by its serial, and its other files are
+        # not fetched.
+        if fetch_channel_file "$src" "$tmp" CHANNEL; then
+            peek="$(sed -n 's/^serial=\([0-9]\{1,12\}\)$/\1/p' "$tmp/CHANNEL" | head -n 1)"
+            if [[ -n "$peek" && -n "$have" ]] && (( peek <= have )); then
+                if (( peek == have )); then held=1; else older+=("${src}|${peek}"); fi
+                rm -rf "$tmp"; continue
+            fi
+            if [[ -n "$peek" && -n "$best_serial" ]] && (( peek <= best_serial )); then
+                rm -rf "$tmp"; continue
+            fi
+        else
+            # A transfer that failed part way leaves part of the file; the
+            # loop below fetches it whole or gives the source up.
+            rm -f "$tmp/CHANNEL"
+        fi
         ok=1
         for f in $CHANNEL_FILES; do
-            if [[ "$src" == local ]]; then
-                cp "$LOCAL_STATIC/channel/$f" "$tmp/$f" 2>/dev/null || { ok=0; break; }
-            else
-                curl -sfL --max-time 120 -o "$tmp/$f" "${src%/}/static_files/fixes/channel/${f}" < /dev/null || { ok=0; break; }
-            fi
+            [[ "$f" == CHANNEL && -f "$tmp/CHANNEL" ]] && continue
+            fetch_channel_file "$src" "$tmp" "$f" || { ok=0; break; }
         done
         got="$(channel_serial "$tmp")"
         if [[ "$ok" == 0 || -z "$got" ]]; then
             rm -rf "$tmp"; continue
         fi
         if [[ -n "$have" ]] && (( got < have )); then
-            say "WARNING - the channel from ${src} is serial ${got}, older than serial ${have} in force; refused"
+            older+=("${src}|${got}")
             rm -rf "$tmp"; continue
         fi
         if [[ -n "$best_serial" ]] && (( got <= best_serial )); then
             rm -rf "$tmp"; continue
         fi
         if [[ -n "$have" ]] && (( got == have )); then
+            held=1
             rm -rf "$tmp"; best_serial="$got"; continue
         fi
         if [[ -z "$have" && -n "$tree" ]]; then
@@ -451,6 +483,14 @@ take_channel() {  # [SERVER]
         [[ -n "$best" ]] && rm -rf "$best"
         best="$tmp"; best_serial="$got"; best_src="$src"
     done < <(channel_sources "${1:-}")
+    # Every source behind the serial in force: said, as a replayed old channel
+    # would be. One that has not caught up while another holds the serial in
+    # force, or offered a newer one, is not news.
+    if [[ "$held" == 0 && -z "$best" ]]; then
+        for f in "${older[@]+"${older[@]}"}"; do
+            say "WARNING - the channel from ${f%|*} is serial ${f##*|}, older than serial ${have} in force; refused"
+        done
+    fi
     # A newer channel this machine could not take is kept on record, so the
     # state says so until one at least as new is taken: after a release key
     # rotation an agent that is not renewed refuses every channel, and the
@@ -493,6 +533,25 @@ write_if_changed() {  # PATH (content on stdin)
 # 0: read; 1: apt refused this repository (an error naming its path);
 # 2: apt could not run now (another package run holds the lists, the
 # network): nothing is removed, and the next run tries again.
+# What apt reads for one fix: its list line and the index it points at. The
+# record of the last update that read them sits in the fix's own directory,
+# which a new build of the fix replaces whole.
+fix_read_key() {  # LIST DIR
+    cat "$1" "$2/Release" "$2/Packages" 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+
+# Does apt offer this fix's first binary at the fix's version from its
+# directory? apt's index of a file: source can be gone (a lists folder
+# emptied) while the record above says it was read.
+apt_offers_fix() {  # DIR
+    local bin ver
+    bin="$(awk '/^Package: /{print $2; exit}' "$1/Packages" 2>/dev/null)"
+    ver="$(awk '/^Version: /{print $2; exit}' "$1/Packages" 2>/dev/null)"
+    [[ -n "$bin" && -n "$ver" ]] || return 1
+    apt-cache madison "$bin" 2>/dev/null | awk -F'|' -v v="$ver" -v d="file:${1#"$TROOT"}" \
+        '{gsub(/ /, "", $2)} $2 == v && index($3, d) {found = 1} END {exit !found}'
+}
+
 update_one() {  # LIST DIR
     local rc=0
     apt-get update -qq -o DPkg::Lock::Timeout=300 -o Dir::Etc::sourcelist="$1" -o Dir::Etc::sourceparts=- \
@@ -778,7 +837,22 @@ while read -r source version base archive sha from cves; do
         fi
         # On a base-only host this machine's apt never reads the list; the
         # base's build does.
-        urc=0; [[ "$BASE_ONLY" == 1 ]] || update_one "$list" "$dir" || urc=$?
+        # apt reads the fix again only when its list or index changed since the
+        # last update that read them, or apt no longer offers the build: an
+        # apt-get update rebuilds apt's whole cache, seconds each on a small
+        # machine, and this runs on every converge.
+        urc=0
+        if [[ "$BASE_ONLY" != 1 ]]; then
+            key="$(fix_read_key "$list" "$dir")"
+            if [[ "$(cat "$dir/.apt_read" 2>/dev/null)" != "$key" ]] || ! apt_offers_fix "$dir"; then
+                update_one "$list" "$dir" || urc=$?
+                if [[ "$urc" -eq 0 ]]; then
+                    printf '%s\n' "$key" > "$dir/.apt_read"
+                else
+                    rm -f "$dir/.apt_read"
+                fi
+            fi
+        fi
         if [[ "$urc" -eq 1 ]]; then
             rm -f "$list" "$(pin_path "$source")"
             say "WARNING - ${source}: apt refused the package source for ${version}; removed ($(grep -E '^(E|W): ' "${LIB}/.update.log" | head -n 2 | tr '\n' ' '))"
