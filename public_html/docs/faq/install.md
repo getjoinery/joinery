@@ -90,6 +90,8 @@ sudo ./manage_domain.sh rollback mysite              # restore the previous conf
 sudo ./manage_domain.sh clear mysite                 # remove the domain
 ```
 
+On a site where people use passkeys, `set` and `clear` stop first and say who is affected, because a passkey only works on the domain it was made on. Take the steps it names before the move, then run the same command again with `--confirm`.
+
 See: docs/installation.md > Domain Management
 
 ## I lost the admin password and email is not set up. How do I get back in?

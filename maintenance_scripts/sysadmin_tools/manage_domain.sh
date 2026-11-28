@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # manage_domain.sh - change the domain a Joinery site answers to, after the install
+# VERSION: 2.3 - set and clear stop before changing anything when the site holds passkeys, which belong
+#                to the domain they were made on: they say who is affected (domain_bound_credentials.php)
+#                and go ahead only with --confirm; a rollback says the same and goes ahead
 # VERSION: 2.2 - The site's mail hostname follows the domain (reconcile_site.sh 1.5.0); when it moves, the host
 #                installers run so the mail server answers under the new name (B10)
 # VERSION: 2.1 - colours only on a terminal: captured output carries no escape codes
@@ -29,12 +32,16 @@
 #   ./manage_domain.sh COMMAND SITENAME [OPTIONS]
 #
 # Commands:
-#   set SITENAME DOMAIN [--no-ssl]  - Assign or change the domain
-#   clear SITENAME                   - Remove the domain (the site answers at this machine's
+#   set SITENAME DOMAIN [--no-ssl] [--confirm]
+#                                    - Assign or change the domain
+#   clear SITENAME [--confirm]       - Remove the domain (the site answers at this machine's
 #                                      address, as an install with no domain does)
 #   status SITENAME                  - Show the current configuration
 #   rollback SITENAME                - Restore the configuration before the last set or clear;
 #                                      each rollback steps one further back, never forward
+#
+# A passkey belongs to the domain it was made on. When the site holds any,
+# set and clear say who loses what and stop; --confirm goes ahead anyway.
 #
 # A container site's vhost is the host's reverse proxy; a bare-metal site's is its
 # own. Both live at /etc/apache2/sites-available/<site>.conf. Run as root on the
@@ -277,6 +284,60 @@ settle_site_identity() {
     fi
 }
 
+# What a move off the current domain would stop (passkeys, and the sealed
+# vaults they unlock), asked of the site itself. Prints the effects and
+# returns 1 when the move must not go ahead without --confirm; 0 when nothing
+# is affected or the operator confirmed. $mode "warn" only prints (rollback).
+check_domain_bound_credentials() {
+    local sitename="$1" kind="$2" confirmed="$3" mode="${4:-block}"
+    local script="/var/www/html/${sitename}/maintenance_scripts/sysadmin_tools/domain_bound_credentials.php"
+    local out rc=0
+    if [ "$kind" = "container" ]; then
+        site_engine exec "$sitename" test -f "$script" 2>/dev/null || {
+            print_warning "This site's release cannot say what a domain change affects (no domain_bound_credentials.php); passkeys made on the old domain stop working after the move."
+            return 0
+        }
+        out="$(site_engine exec "$sitename" php "$script" 2>&1)" || rc=$?
+    else
+        if [ ! -f "$script" ]; then
+            print_warning "This site's release cannot say what a domain change affects (no domain_bound_credentials.php); passkeys made on the old domain stop working after the move."
+            return 0
+        fi
+        out="$(php "$script" 2>&1)" || rc=$?
+    fi
+    if [ "$rc" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^DOMAIN_BOUND='; then
+        print_warning "Could not check what a domain change affects on this site:"
+        if printf '%s\n' "$out" | grep -qE '^ERROR'; then
+            printf '%s\n' "$out" | grep -E '^ERROR' | sed 's/^/         /' >&2
+        else
+            printf '%s\n' "$out" | tail -n 5 | sed 's/^/         /' >&2
+        fi
+        print_warning "Passkeys made on the current domain stop working after the move."
+        [ "$mode" = "warn" ] && return 0
+        if [ "$confirmed" != true ]; then
+            print_error "Run it again with --confirm to go ahead without that check."
+            return 1
+        fi
+        return 0
+    fi
+    local effects
+    effects="$(printf '%s\n' "$out" | sed -n 's/^EFFECT: //p')"
+    [ -z "$effects" ] && return 0
+    if [ "$mode" = "warn" ]; then
+        print_warning "Rolling back changes this site's domain. Passkeys made on the domain it leaves stop working, and some counted here may be ones the rollback brings back:"
+    else
+        print_warning "Changing this site's domain affects people who use passkeys:"
+    fi
+    printf '%s\n' "$effects" | while IFS= read -r line; do echo "         - ${line}" >&2; done
+    [ "$mode" = "warn" ] && return 0
+    if [ "$confirmed" != true ]; then
+        print_error "Nothing was changed. To go ahead anyway, run the same command again with --confirm."
+        return 1
+    fi
+    print_info "Going ahead (--confirm)."
+    return 0
+}
+
 # Where the retry timer finds setup_ssl.sh, most durable first, as install.sh
 # arms it: a container host's agent bundle, then this tree; a bare-metal
 # site's own tree.
@@ -416,19 +477,20 @@ cmd_status() {
 cmd_set() {
     local sitename="${1:-}"
     local domain="${2:-}"
-    local no_ssl=false
+    local no_ssl=false confirmed=false
 
     shift 2 || true
     while [[ $# -gt 0 ]]; do
         case $1 in
             --no-ssl) no_ssl=true ;;
+            --confirm) confirmed=true ;;
             *) print_error "Unknown option: $1"; exit 3 ;;
         esac
         shift
     done
 
     if [ -z "$sitename" ] || [ -z "$domain" ]; then
-        print_error "Usage: $0 set SITENAME DOMAIN [--no-ssl]"
+        print_error "Usage: $0 set SITENAME DOMAIN [--no-ssl] [--confirm]"
         exit 3
     fi
     domain="${domain,,}"
@@ -452,6 +514,9 @@ cmd_set() {
     local old_domain backup
     old_domain="$(conf_domain "$(site_conf "$sitename")")"
     [ -n "$old_domain" ] || old_domain="$(conf_domain "$(legacy_conf "$sitename")")"
+    if [ "${old_domain,,}" != "$domain" ]; then
+        check_domain_bound_credentials "$sitename" "$kind" "$confirmed" || exit 4
+    fi
     backup="$(create_backup "$sitename")"
     print_info "Saved the current configuration in ${backup}"
 
@@ -475,9 +540,19 @@ cmd_set() {
 
 cmd_clear() {
     local sitename="${1:-}"
+    local confirmed=false
+
+    shift || true
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --confirm) confirmed=true ;;
+            *) print_error "Unknown option: $1"; exit 3 ;;
+        esac
+        shift
+    done
 
     if [ -z "$sitename" ]; then
-        print_error "Usage: $0 clear SITENAME"
+        print_error "Usage: $0 clear SITENAME [--confirm]"
         exit 3
     fi
 
@@ -492,6 +567,9 @@ cmd_clear() {
     local old_domain backup
     old_domain="$(conf_domain "$(site_conf "$sitename")")"
     [ -n "$old_domain" ] || old_domain="$(conf_domain "$(legacy_conf "$sitename")")"
+    if [ -n "$old_domain" ]; then
+        check_domain_bound_credentials "$sitename" "$kind" "$confirmed" || exit 4
+    fi
     backup="$(create_backup "$sitename")"
     print_info "Saved the current configuration in ${backup}"
 
@@ -548,6 +626,9 @@ cmd_rollback() {
         print_error "Site not found: $sitename (a container site must be running)"
         exit 2
     fi
+
+    # An undo is never stopped, but it moves passkeys made since as surely.
+    check_domain_bound_credentials "$sitename" "$kind" false warn || true
 
     local base="/var/www/html/${sitename}/backups/domain"
     local latest
@@ -639,8 +720,11 @@ show_usage() {
     echo "Usage: $0 COMMAND SITENAME [OPTIONS]"
     echo ""
     echo "Commands:"
-    echo "  set SITENAME DOMAIN [--no-ssl]  Assign or change the domain"
-    echo "  clear SITENAME                  Remove the domain"
+    echo "  set SITENAME DOMAIN [--no-ssl] [--confirm]"
+    echo "                                  Assign or change the domain"
+    echo "  clear SITENAME [--confirm]      Remove the domain"
+    echo "                                  Either stops first when the site holds passkeys, which"
+    echo "                                  belong to the domain they were made on; --confirm goes ahead"
     echo "  status SITENAME                 Show the current configuration"
     echo "  rollback SITENAME               Restore the configuration before the last set or clear;"
     echo "                                  each rollback steps one further back, never forward"

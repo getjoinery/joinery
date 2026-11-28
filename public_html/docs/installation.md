@@ -759,6 +759,9 @@ sudo ./manage_domain.sh set mysite example.com --no-ssl
 # Remove the domain (the site answers at the machine's address, like an install with no domain)
 sudo ./manage_domain.sh clear mysite
 
+# Go ahead although the site holds passkeys (see below)
+sudo ./manage_domain.sh set mysite example.com --confirm
+
 # Put back the configuration from before the last set or clear
 sudo ./manage_domain.sh rollback mysite
 ```
@@ -768,6 +771,16 @@ sudo ./manage_domain.sh rollback mysite
 - The site's vhost, `/etc/apache2/sites-available/{site}.conf`, is rendered from the same template (the host's reverse proxy for a container site, the site's own vhost on bare metal) and recorded as the converger's render, so later converges keep it current. A bare-metal vhost carrying hand edits is refused rather than overwritten.
 - The certificate is issued as in [SSL Certificates](#ssl-certificates), through Cloudflare too. When none can be issued yet, the retry timer waits for the new name, and the old name's timer stops.
 - The site's own address (`webDir`, in its config and its settings) changes to match.
+
+**Passkeys belong to the domain they were made on.** Before `set` or `clear` changes anything on a site that holds passkeys, it asks the site what the move would stop (`domain_bound_credentials.php`, counts only, machine accounts left out) and stops, saying who is affected and what to do about it before the move, while the passkeys still work:
+
+- People who use a passkey to sign in or to confirm it is them. Each makes a new one once signed in on the new domain.
+- People asked for a second step at every sign-in who have no authenticator app. They cannot sign in after the move: have them set up an authenticator app first. Afterwards an administrator can remove the old passkey on their user page, except for someone whose sealed data has fewer than 3 unused recovery codes, whose last passkey the vault's unlock rules will not let anyone remove. They are named on a line of their own.
+- People who unlock sealed data with a passkey. They need a recovery code or passphrase instead; someone with a vault only passkeys unlock cannot open it after the move, so they make recovery codes first.
+
+Run the same command again with `--confirm` to go ahead. A check that cannot run (the database unreachable) says why and needs `--confirm` too; a site on a release without the check gets a warning and moves. `rollback` prints the same and goes ahead. A site with no passkeys moves with no question. The site does not record which domain each passkey was made on, so passkeys already left behind by an earlier move are counted again.
+
+A domain change also signs everyone out and forgets every trusted device, since both cookies belong to the old name. Anything outside the site that holds the old address, such as a sign-in provider's callback URL or a payment provider's webhook, is updated at that provider. Only `manage_domain.sh` asks the passkey question: running `reconcile_site.sh --domain` directly, or restoring a backup onto a machine under another name, moves the passkeys as surely with no warning.
 
 Every `set` and `clear` saves the files it replaces under `{site}/backups/domain/`, which is what `rollback` restores. For a container site, `set` also disables `000-default.conf`, so bare-IP requests reach the site rather than Ubuntu's welcome page. The old name's certificate stays on the machine; `remove_site_certificate.sh` removes it once nothing uses it.
 
