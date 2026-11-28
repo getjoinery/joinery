@@ -8,6 +8,8 @@
 #                 domain itself: the machine's own resolver answers its hostname locally, so MX, TXT and NS
 #                 for the domain read empty there (jeremytunnell-vps's Mailbox said it had no MX record);
 #                 a machine 1.51 named with the bare domain is renamed
+# Version: 1.53 - each section is followed by a line saying how long it took (housekeeping: NAME took N.Ns),
+#                 the package fixes converge on one of its own
 # Version: 1.52 - section 4c restarts rsyslog after naming the machine, which reads the name only at start
 # Version: 1.51 - section 4c: a server with a site still named localhost (the image's default) takes its site's
 #                domain as its hostname, in /etc/hosts as 127.0.1.1, and cloud-init keeps it (jeremytunnell-vps)
@@ -262,6 +264,23 @@
 
 set -u
 
+# How long each section below took, on a line of its own as the next one
+# starts ("housekeeping: 2. fail2ban took 1.9s"), so an upgrade's transcript
+# says where this installer's time goes. section_mark NAME ends the section
+# running and starts NAME; an empty NAME only ends it.
+SECTION_NAME=""
+SECTION_T0="$(date +%s.%N)"
+section_mark() {
+    local now
+    now="$(date +%s.%N)"
+    if [[ -n "${SECTION_NAME}" ]]; then
+        awk -v n="${SECTION_NAME}" -v a="${SECTION_T0}" -v b="${now}" \
+            'BEGIN { d = b - a; if (d < 0) d = 0; printf "housekeeping: %s took %.1fs\n", n, d }'
+    fi
+    SECTION_NAME="${1:-}"
+    SECTION_T0="${now}"
+}
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 say()  { echo "housekeeping: $*"; }
 warn() { echo "housekeeping: WARNING - $*" >&2; }
@@ -301,6 +320,7 @@ else
 fi
 RANGES_FILE="${SITE_ROOT}/public_html/includes/cloudflare_ip_ranges.txt"
 
+section_mark "mode"
 # --- mode --------------------------------------------------------------------
 FS_ROOT=""
 RUN_SYSTEM=1
@@ -381,6 +401,7 @@ apache_reload() {
     fi
 }
 
+section_mark "1. Apache: log the real client, and only when every hop is known"
 # --- 1. Apache: log the real client, and only when every hop is known --------
 #
 # Applicable wherever /etc/apache2 exists: a bare-metal node, the Docker host
@@ -519,6 +540,7 @@ else
     [[ -d "${APACHE_DIR}" ]] || say "no Apache on this machine - remoteip step skipped"
 fi
 
+section_mark "1a. Apache: HTTP/2 for the visitors who reach it"
 # --- 1a. Apache: HTTP/2 for the visitors who reach it -------------------------
 #
 # A browser fetches a page's ten to twenty files over one connection at once
@@ -631,6 +653,7 @@ EOF
     [[ -n "${H2_PREVIOUS}" ]] && rm -f "${H2_PREVIOUS}"
 fi
 
+section_mark "2. fail2ban"
 # --- 2. fail2ban -------------------------------------------------------------
 #
 # A container has no systemd and runs no fail2ban; the host in front of it
@@ -813,12 +836,14 @@ EOF
     fi
 fi
 
+section_mark "3. sshd posture: reported, never changed"
 # --- 3. sshd posture: reported, never changed ---------------------------------
 if [[ "${RUN_SYSTEM}" == 1 ]] && command -v sshd >/dev/null 2>&1; then
     posture="$(sshd -T 2>/dev/null | grep -iE '^(passwordauthentication|permitrootlogin) ' | tr '\n' ' ')"
     [[ -n "${posture}" ]] && say "sshd: ${posture}(reported, not changed)"
 fi
 
+section_mark "4. Host files, written when absent"
 # --- 4. Host files, written when absent ---------------------------------------
 # The files install.sh once wrote and nothing rewrote (specs/agent_recipes_and_
 # vocabulary.md, "Host files"): the event MPM's sizing, the journal's cap, and
@@ -960,6 +985,7 @@ else
     warn "_host_files.sh is missing from ${SCRIPT_DIR} - host files not checked"
 fi
 
+section_mark "4a. PHP-FPM answers its status page on a listener of its own"
 # --- 4a. PHP-FPM answers its status page on a listener of its own ------------
 # The agent's web_workers word reads PHP-FPM's pool status (workers busy and
 # idle, the listen queue, max children reached) through the site vhost's
@@ -1033,6 +1059,7 @@ for pool_dir in "${FS_ROOT}"/etc/php/*/fpm/pool.d; do
 done
 rm -f "${fpm_status_tmp}"
 
+section_mark "4b. PHP's workers and PostgreSQL's memory follow the machine"
 # --- 4b. PHP's workers and PostgreSQL's memory follow the machine -------------
 # A site container is sized at every start (_site_start.sh). A machine that is
 # its own site was sized only at install, and PHP never: it kept the packaged
@@ -1085,6 +1112,7 @@ else
     fi
 fi
 
+section_mark "4c. A server named localhost takes its site's name"
 # --- 4c. A server named localhost takes its site's name ----------------------
 # A provider's image that gets no name from its metadata boots as "localhost",
 # and nothing renamed it: jeremytunnell-vps ran for months as localhost, so
@@ -1144,6 +1172,7 @@ if [[ "${MACHINE}" == 0 && "${IN_CONTAINER}" == 0 && -f "${HN_CONFIG}" && -f "${
     esac
 fi
 
+section_mark "5. PostgreSQL answers only locally"
 # --- 5. PostgreSQL answers only locally ----------------------------------------
 # A Joinery site's database is used by the site on the same machine and by
 # nothing else, so nothing beyond the machine may log in to it. Enforced here
@@ -1290,6 +1319,7 @@ for pg_dir in "${FS_ROOT}"/etc/postgresql/*/main; do
     fi
 done
 
+section_mark "6. Automatic updates reach the platform's outside repositories"
 # --- 6. Automatic updates reach the platform's outside repositories --------------
 # Automatic updates (install.sh's 50unattended-upgrades) take Ubuntu's own
 # security fixes and nothing else. A box whose PHP comes from the ondrej
@@ -1311,6 +1341,7 @@ done
 APT_CONF_DIR="${FS_ROOT}/etc/apt/apt.conf.d"
 PLATFORM_REPOS_CONF="${APT_CONF_DIR}/51joinery-platform-repos"
 IPF="${SCRIPT_DIR}/install_package_fixes.sh"
+section_mark "6. (package fixes converge)"
 if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${IPF}" ]]; then
     if IPF_OUT="$(bash "${IPF}" converge 2>&1)"; then
         printf '%s\n' "${IPF_OUT}" | sed '/^$/d; s/^/housekeeping: /'
@@ -1319,6 +1350,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${IPF}" ]]; then
         FAILED=1
     fi
 fi
+section_mark "6. (after the package fixes)"
 if [[ "${IN_CONTAINER}" == 0 && -d "${APT_CONF_DIR}" ]]; then
     apt_sources=("${FS_ROOT}/etc/apt/sources.list" "${FS_ROOT}"/etc/apt/sources.list.d/*.list "${FS_ROOT}"/etc/apt/sources.list.d/*.sources)
     platform_origins=()
@@ -1349,6 +1381,7 @@ if [[ "${IN_CONTAINER}" == 0 && -d "${APT_CONF_DIR}" ]]; then
     fi
 fi
 
+section_mark "7. Mail handed to sendmail is accepted, never waited on"
 # --- 7. Mail handed to sendmail is accepted, never waited on --------------------
 # Every machine carries Postfix (install.sh), and Postfix makes its queue
 # directories the first time it starts. A container's Postfix starts only when
@@ -1374,6 +1407,7 @@ if [[ -f "${POSTFIX_CF}" && -x "${FS_ROOT}/usr/sbin/postdrop" ]]; then
     fi
 fi
 
+section_mark "8. A container uses IPv6 wherever a destination has it"
 # --- 8. A container uses IPv6 wherever a destination has it --------------------
 # A site's network gives its container a private IPv6 address (fd00::/8), and
 # the host carries it out from the machine's own IPv6 address, where traffic
@@ -1403,6 +1437,7 @@ if [[ "${IN_CONTAINER}" == 1 ]]; then
     rm -f "${CANDIDATE}"
 fi
 
+section_mark "9. A shared host's proxy answers an unknown name with its default site"
 # --- 9. A shared host's proxy answers an unknown name with its default site ---
 # install.sh docker --multi-tenant gives the host's proxy a default site, so a
 # name no site claims never reaches another customer's site
@@ -1421,6 +1456,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${APACHE_DIR}/sites-
     fi
 fi
 
+section_mark "10. The outbound limits run this release's script"
 # --- 10. The outbound limits run this release's script ------------------------
 # install.sh installs the limits (outbound_limits.sh) as a copy in
 # /usr/local/sbin, run by the joinery-limits unit; nothing else would bring that
@@ -1437,6 +1473,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${FS_ROOT}/etc/syste
     fi
 fi
 
+section_mark "10a. The site container engine is this release's"
 # --- 10a. The site container engine is this release's ----------------------
 # install.sh installs the site container engine on a new host. Every run after
 # that converges it: ENGINE in this tree names the engine, which is fetched and
@@ -1458,6 +1495,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${SIE}" ]] \
     fi
 fi
 
+section_mark "10b. A quiet site container is held from outside"
 # --- 10b. A quiet site container is held from outside -----------------------
 # A dormant copy or a source frozen for a switch-over, when it is a container,
 # is kept off the network by its host: a table in its own network namespace
@@ -1477,6 +1515,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${SQH}" ]] \
     fi
 fi
 
+section_mark "10b2. A forwarder is believed only until its end"
 # --- 10b2. A forwarder is believed only until its end ------------------------
 # While a site's DNS moves to this machine, its old server forwards visitors
 # here and this Apache believes the old server's X-Forwarded-For
@@ -1492,6 +1531,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${TFW}" ]] \
     fi
 fi
 
+section_mark "10c. Site containers are replaced when Ubuntu ships a fix"
 # --- 10c. Site containers are replaced when Ubuntu ships a fix -------------
 # A site container's OS is its image's, and nothing inside it installs a fix.
 # On a container host (the site container engine, or Docker) a nightly timer
@@ -1510,6 +1550,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${SRF}" ]] \
     fi
 fi
 
+section_mark "10d. Security fixes are looked for every hour"
 # --- 10d. Security fixes are looked for every hour ---------------------------
 # Every machine (a server, a container host) records each hour which security
 # fixes it is waiting for, with the package lists refreshed first: an hourly
@@ -1578,6 +1619,7 @@ elif [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${SCK}" ]]; then
     fi
 fi
 
+section_mark "10d1. An unjoined machine keeps its agent current"
 # --- 10d1. An unjoined machine keeps its agent current --------------------------
 # A machine with no site whose agent never joined a management node has nobody
 # to hand it a new agent or bundle, so it takes them from the current release
@@ -1600,6 +1642,7 @@ if [[ "${MACHINE}" == 1 && "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f 
     fi
 fi
 
+section_mark "10d2. root signs in to PostgreSQL by who it is"
 # --- 10d2. root signs in to PostgreSQL by who it is ----------------------------
 # The postgres role has no password: root signs in over the local socket by its
 # Linux user (peer, through the joinery_admin map in pg_ident.conf), and
@@ -1658,6 +1701,7 @@ if [[ -f "${PG_PEER_HELPER}" ]] && compgen -G "${FS_ROOT}/etc/postgresql/*/main/
     fi
 fi
 
+section_mark "10e. A virtual machine does not refresh firmware it does not have"
 # --- 10e. A virtual machine does not refresh firmware it does not have ----------
 # fwupd-refresh fetches firmware metadata every few hours. A virtual machine
 # has no firmware for it to update, so a run does nothing useful, and when the
@@ -1679,6 +1723,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${HAVE_SYSTEMD}" == 1 ]] && command -v systemd-
     systemctl reset-failed fwupd-refresh.service >/dev/null 2>&1 || true
 fi
 
+section_mark "10f. A log-trimming file or init script an OS upgrade left behind goes"
 # --- 10f. A log-trimming file or init script an OS upgrade left behind goes -----
 # A release upgrade that moves a package's logrotate file to a new name leaves
 # the old one in place, marked obsolete: Ubuntu 26.04's cloud-init-base ships
@@ -1738,6 +1783,7 @@ if [[ -f "${DPKG_ADMINDIR}/status" ]] && command -v dpkg-query >/dev/null 2>&1; 
     fi
 fi
 
+section_mark "11. The kernel loads nothing a site can ask for and no machine uses"
 # --- 11. The kernel loads nothing a site can ask for and no machine uses -------
 # Any process can make the kernel load a module: by opening a socket of a
 # family or protocol not loaded yet, by naming a netlink family, or by giving a
@@ -2027,6 +2073,8 @@ close_world_postgres_rule() {
 if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 ]]; then
     close_world_postgres_rule
 fi
+
+section_mark ""
 
 if [[ "${FAILED}" == 1 ]]; then
     exit 1

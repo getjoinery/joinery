@@ -2,6 +2,7 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.36 - each section is followed by a line saying how long it took (install_email: NAME took N.Ns)
 # Version: 2.35 - Postfix is restarted only when its configuration or STARTTLS certificate differs from what it
 #                was last started on here (/var/lib/joinery/postfix.applied), or it is not running
 # Version: 2.34 - an empty mailbox_mail_hostname takes the site's own domain (webDir) on a site receiving
@@ -209,6 +210,24 @@
 #
 set -euo pipefail
 
+# How long each section below took, on a line of its own as the next one
+# starts ("install_email: 5. rspamd: ... took 9.8s"), so an upgrade's transcript
+# says where this installer's time goes. section_mark NAME ends the section
+# running and starts NAME; an empty NAME only ends it.
+SECTION_NAME=""
+SECTION_T0="$(date +%s.%N)"
+section_mark() {
+    local now
+    now="$(date +%s.%N)"
+    if [[ -n "${SECTION_NAME}" ]]; then
+        awk -v n="${SECTION_NAME}" -v a="${SECTION_T0}" -v b="${now}" \
+            'BEGIN { d = b - a; if (d < 0) d = 0; printf "install_email: %s took %.1fs\n", n, d }'
+    fi
+    SECTION_NAME="${1:-}"
+    SECTION_T0="${now}"
+}
+section_mark "preconditions"
+
 # --- preconditions -----------------------------------------------------------
 if [[ "${EUID}" -ne 0 ]]; then
     echo "This script must run as root (installs packages, edits /etc/postfix)." >&2
@@ -309,6 +328,7 @@ DBHOST="$(read_site_setting dbhost)"
 # environment of that one command, which is where psql looks for it anyway.
 DBPASS="$(read_site_setting dbpassword)"
 
+section_mark "1. install packages"
 # --- 1. install packages -----------------------------------------------------
 # ext-sqlite3 (FTS5 compiled in) backs MailboxIndex, the sealed mailbox search
 # index (specs/implemented/inbound_email_encryption_at_rest.md § 6). The package
@@ -351,6 +371,7 @@ fi
 # one place, behind the decommission guard - a box whose local listener is
 # decommissioned must come out of this script still decommissioned.
 
+section_mark "2. master.cf: joinery pipe transport (assert, self-repairing)"
 # --- 2. master.cf: joinery pipe transport (assert, self-repairing) -----------
 # The transport must run the CURRENT handler with a usable php binary. Asserting
 # the whole service definition with `postconf -Me` every run is idempotent (it
@@ -379,6 +400,7 @@ else
     echo "master.cf: repaired stale joinery pipe transport -> ${PHP_BIN} ${PIPE_SCRIPT}"
 fi
 
+section_mark "3. main.cf: fixed settings (postconf -e is idempotent)"
 # --- 3. main.cf: fixed settings (postconf -e is idempotent) ------------------
 postconf -e "virtual_transport = joinery"
 echo "main.cf: virtual_transport = joinery"
@@ -452,6 +474,7 @@ case "${CURRENT_MYHOSTNAME}" in
         ;;
 esac
 
+section_mark "4. dedicated DB role + pgsql domain map"
 # --- 4. dedicated DB role + pgsql domain map ---------------------------------
 # Postfix authenticates to PostgreSQL as a dedicated least-privilege role, not
 # the application's superuser account. The role can do exactly one thing: read
@@ -513,6 +536,7 @@ if [[ "${TABLE_CHECK}" != "t" ]]; then
     exit 1
 fi
 
+section_mark "the decommission guard"
 # --- the decommission guard --------------------------------------------------
 # A relay-fronted box can have its own mail listener deliberately removed from
 # the Setup tab (specs/mailbox_listener_decommission.md), which stops and
@@ -731,6 +755,7 @@ else
     echo "main.cf: smtpd_recipient_restrictions left as they are (recipient lookup not re-asked)"
 fi
 
+section_mark "5. rspamd: the one program that checks mail"
 # --- 5. rspamd: the one program that checks mail -------------------------------
 # rspamd is Postfix's only milter (mail_checking_in_rspamd.md). On arriving
 # mail it strips every Authentication-Results line the sender supplied, writes
@@ -847,6 +872,7 @@ else
     echo "WARNING: Postfix does not name rspamd as its only milter yet - the programs it replaces are left as they are." >&2
 fi
 
+section_mark "6. firewall"
 # --- 6. firewall -------------------------------------------------------------
 # Never reopen 25/tcp on a decommissioned box: closing it is half of what the
 # decommission did, and nothing would be listening behind it anyway.
@@ -861,6 +887,7 @@ elif command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status:
     echo "firewall: ufw allow 25/tcp"
 fi
 
+section_mark "7. retire the old generated setup script"
 # --- 7. retire the old generated setup script --------------------------------
 # The Domains page used to regenerate setup_email_forwarding.sh on every load.
 # Option C removed that; delete any stale copy so no bug-carrying script lingers.
@@ -870,6 +897,7 @@ if [[ -f "${STALE_SCRIPT}" ]]; then
     echo "cleanup: removed stale ${STALE_SCRIPT}"
 fi
 
+section_mark "8. validate + restart"
 # --- 8. validate + restart ---------------------------------------------------
 # inet_interfaces changes need a full restart, not a reload. Prefer
 # systemd when present; fall back to the `postfix` command for containers.
@@ -955,6 +983,7 @@ else
     exit 1
 fi
 
+section_mark "9. relay helpers: converge them if this box fronts a relay"
 # --- 9. relay helpers: converge them if this box fronts a relay -----------------
 # provision_relay_main.sh writes three root helpers (joinery-mail-listener,
 # joinery-dkim-remove, joinery-dkim-add) into /usr/local/sbin. Those are INSTALLED COPIES, so
@@ -977,6 +1006,7 @@ else
     echo "No relay identity on this box - skipping relay helper convergence."
 fi
 
+section_mark "summary"
 # --- summary -----------------------------------------------------------------
 echo
 echo "Base mail setup complete."
@@ -992,3 +1022,4 @@ echo "    CONFIRM IT WORKS: send a test message and check the stored copy carrie
 echo "    'Authentication-Results: ${AUTHSERV_ID}; dkim=... spf=... dmarc=...'."
 echo "    Config edits alone don't prove it — the Setup tab's 'Inbound"
 echo "    authentication verified' check goes PASS once stamped mail arrives."
+section_mark ""

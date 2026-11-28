@@ -760,7 +760,9 @@ chk "the run says what it sized, and that PostgreSQL's change waits for a restar
     "$(printf '%s\n' "$out" | grep -c "PHP's workers: RAM available: 1497 MB")/$(printf '%s\n' "$out" | grep -c 'pending until the next PostgreSQL restart')" "1/1"
 chk "no max_connections on a machine that is its own site: the packaged 100 holds 80 + 20" "$(grep -c max_connections "$MT/etc/postgresql/16/main/conf.d/20-joinery-memory.conf")" "0"
 out="$(MEMORY_PLAN_CPUS=1 JOINERY_HOUSEKEEPING_ROOT="$MT" bash "$SCRIPT" 2>&1)"
-chk "a second run says nothing about either" "$(printf '%s\n' "$out" | grep -c -E "PHP's workers|PostgreSQL's memory")" "0"
+# A section's timing line names its section and says nothing about it.
+chk "a second run says nothing about either" "$(printf '%s\n' "$out" | grep -v -E '^housekeeping: .* took [0-9]+\.[0-9]s$' | grep -c -E "PHP's workers|PostgreSQL's memory")" "0"
+chk "each section is followed by a line saying how long it took" "$(printf '%s\n' "$out" | grep -c -E '^housekeeping: 4b\. .* took [0-9]+\.[0-9]s$')" "1"
 HK="$SITE_ROOT/maintenance_scripts/install_tools/host_housekeeping.sh"
 calls="$(grep -F 'bash "${TUNERS_DIR}/tune_postgres_memory.sh"' "$HK")"
 chk "the converger never restarts PostgreSQL to size it: every call takes pg_mode, and pg_mode is only --reload or --no-restart" \
