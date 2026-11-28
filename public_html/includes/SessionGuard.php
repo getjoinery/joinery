@@ -21,7 +21,7 @@
  * fails on a bare session_start() in production code
  * (tests/security/stored_object_guards_test.php).
  *
- * @version 1.0
+ * @version 1.1 - a malformed session cookie is forgotten before the session starts
  */
 final class SessionGuard {
 
@@ -36,7 +36,30 @@ final class SessionGuard {
 	 */
 	public static function start(array $options = array()): bool {
 		self::install();
+		self::dropMalformedCookie();
 		return session_start($options);
+	}
+
+	/**
+	 * A session cookie PHP could never have issued (a scanner's, another
+	 * program's on the same domain) is forgotten before the session starts,
+	 * so the visitor gets a fresh session. Left in place, PHP refuses to read
+	 * it with two warnings and the request runs with no session at all.
+	 * PHP issues ids of A-Z, a-z, 0-9, comma and hyphen, at most 256 long.
+	 */
+	private static function dropMalformedCookie(): void {
+		if (session_id() !== '') {
+			return;
+		}
+		$name = session_name();
+		if (isset($_COOKIE[$name]) && !self::isWellFormedId($_COOKIE[$name])) {
+			unset($_COOKIE[$name]);
+		}
+	}
+
+	/** Could PHP have issued this session id? */
+	public static function isWellFormedId($id): bool {
+		return is_string($id) && preg_match('/^[A-Za-z0-9,-]{1,256}$/D', $id) === 1;
 	}
 
 	/** Put the guarded handler in front of PHP's own, once per process. */

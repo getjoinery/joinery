@@ -32,6 +32,7 @@
  *
  * Run: php tests/security/stored_object_guards_test.php
  *
+ * @version 1.3 - a malformed session cookie is recognised (SessionGuard::isWellFormedId)
  * @version 1.2 - APCu is the class map's alone: any other apcu_* caller fails the scan
  * @version 1.1 - an APCUIterator without APC_ITER_KEY fails the scan
  * @version 1.0
@@ -97,6 +98,13 @@ $read2 = $boot . ' session_save_path(' . var_export($sessions, true) . '); sessi
 	. ' echo json_encode(array("user" => $_SESSION["usr_user_id"] ?? null, "message" => $m instanceof DisplayMessage ? $m->message : null));';
 $got = stored_guard_run($scratch, $read2);
 check(($got['user'] ?? null) === 42 && ($got['message'] ?? null) === 'saved', 'a session of flash messages reads back whole', json_encode($got));
+
+section('A session cookie PHP could never have issued is forgotten');
+check(SessionGuard::isWellFormedId('f22775d1300627b27e067aa94db05931'), 'a PHP-issued id is kept');
+check(SessionGuard::isWellFormedId('aZ09,-'), 'every character PHP issues is accepted');
+foreach (array('bad.value!*', '', str_repeat('a', 257), "abc\n", array('x')) as $bad) {
+	check(!SessionGuard::isWellFormedId($bad), 'refused: ' . json_encode($bad));
+}
 
 section('APCu: a planted object is refused, never loaded, and deleted');
 $apcu = $boot . ' if (!function_exists("apcu_enabled") || !apcu_enabled()) { echo json_encode(array("apcu" => false)); exit; }'

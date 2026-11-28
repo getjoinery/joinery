@@ -49,6 +49,7 @@
  * The picker echoes its markup, so it belongs in a direct-output form (not one
  * built with FormWriter's deferred_output).
  *
+ * @version 1.6.1 - levels() declares its nullable parameter (PHP 8.4 deprecation on every call)
  * @version 1.6.0 - the calendar flavour (SERVICE_CALENDAR, two cards); service notes: a line
  *   the catalog itself adds under one service's card wherever that card is shown (mail's
  *   Fortress card says the contact list stays server custody)
@@ -286,7 +287,7 @@ class ProtectionLevelPicker {
 	 * knows. A consumer passes its own subset; omitting the option offers the
 	 * whole ladder, which almost nothing should do.
 	 */
-	public static function levels(array $requested = null): array {
+	public static function levels(?array $requested = null): array {
 		$requested = $requested === null ? ProtectionLevel::ORDER : $requested;
 		$out = array();
 		foreach (ProtectionLevel::ORDER as $level) {

@@ -96,7 +96,7 @@ function nhr_exists(string $table, string $pkey, int $id): bool {
 	return (bool)$q->fetchColumn();
 }
 
-function nhr_job(int $node_id = null, string $status = 'completed', string $type = 'check_status'): int {
+function nhr_job(?int $node_id = null, string $status = 'completed', string $type = 'check_status'): int {
 	return nhr_insert('mjb_management_jobs', 'mjb_management_job_id', array(
 		'mjb_mgn_managed_node_id' => $node_id, 'mjb_job_type' => $type, 'mjb_status' => $status,
 		'mjb_commands' => '[]'));

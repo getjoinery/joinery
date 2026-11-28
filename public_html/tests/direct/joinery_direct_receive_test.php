@@ -142,7 +142,7 @@ function direct_test_setup(bool $seals_content, array $extra_kinds = array(), bo
 }
 
 /** One preflight, fully formed. */
-function direct_test_envelope(string $recipient, string $kind = 'testkind', int $version = null): array {
+function direct_test_envelope(string $recipient, string $kind = 'testkind', ?int $version = null): array {
 	global $SENDER;
 	return array(
 		'protocol_version' => $version ?? DirectProtocol::PROTOCOL_VERSION,
