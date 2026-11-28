@@ -8,6 +8,7 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.2 - passkeys made on another domain are listed apart, as not working here, with Remove only
  * @version 1.1 - the passphrase prompts say a vault a passphrase opens holds nothing only the devices may open
  * @version 1.0
  */
@@ -128,6 +129,15 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var nameTd = document.createElement('td');
         nameTd.textContent = passkey.pkc_label || 'Passkey';
+        var elsewhere = passkey.works_here === false;
+        if (elsewhere) {
+            // Made for another domain this site used to have: it can never
+            // sign in here again, so it is only offered for removal.
+            var note = document.createElement('div');
+            note.className = 'text-muted';
+            note.textContent = 'Made for ' + (passkey.pkc_rp_id || 'another address') + ', so it no longer works here. Add a new passkey or an authenticator app, then remove this one.';
+            nameTd.appendChild(note);
+        }
         tr.appendChild(nameTd);
 
         var createdTd = document.createElement('td');
@@ -143,7 +153,10 @@ document.addEventListener('DOMContentLoaded', function () {
         if (vaultStatus) {
             var vaultTd = document.createElement('td');
             var badge = document.createElement('span');
-            if (active) {
+            if (elsewhere) {
+                badge.className = 'badge badge-muted';
+                badge.textContent = 'Does not work here';
+            } else if (active) {
                 badge.className = 'badge badge-success';
                 badge.textContent = 'Vault active';
             } else if (capability === 'incapable') {
@@ -174,8 +187,10 @@ document.addEventListener('DOMContentLoaded', function () {
         dd.appendChild(summary);
         var menu = document.createElement('div');
         menu.className = 'jy-actions-menu';
-        menu.appendChild(menuItem('Rename', function () { renamePasskey(passkey); }));
-        if (vaultStatus) {
+        if (!elsewhere) {
+            menu.appendChild(menuItem('Rename', function () { renamePasskey(passkey); }));
+        }
+        if (vaultStatus && !elsewhere) {
             if (active) {
                 menu.appendChild(menuItem('Deactivate for vault', function () { deactivateForVault(passkey); }));
             } else if (capability !== 'incapable') {
@@ -202,8 +217,11 @@ document.addEventListener('DOMContentLoaded', function () {
         // unrenamable, unrevokable, and unactivatable, with the browser
         // still refusing to enroll it again because it is already there.
         // This list is never paged, so it asks for all of them.
-        return apiFetch('/api/v1/Passkeys?numperpage=200&user_id=' + encodeURIComponent(CFG.user_id || 0) + '').then(function (json) {
-            var credentials = json.data || [];
+        // any_domain: passkeys made on another domain too, so they can be
+        // seen and removed; they are not counted (works_here false).
+        return apiFetch('/api/v1/Passkeys?numperpage=200&any_domain=1&user_id=' + encodeURIComponent(CFG.user_id || 0) + '').then(function (json) {
+            var all = json.data || [];
+            var credentials = all.filter(function (p) { return p.works_here !== false; });
             // A collection read applies no ORDER BY unless one is asked
             // for, so without this the rows arrive in whatever order the
             // database returns them. Oldest first, matching what the
@@ -220,8 +238,10 @@ document.addEventListener('DOMContentLoaded', function () {
             document.getElementById('passkeys-vault-th').classList.toggle('d-none', !vaultStatus);
             tableBody.innerHTML = '';
             credentials.forEach(function (passkey) { tableBody.appendChild(renderRow(passkey, activeIds)); });
-            table.classList.toggle('d-none', !credentials.length);
-            empty.classList.toggle('d-none', !!credentials.length);
+            all.filter(function (p) { return p.works_here === false; })
+                .forEach(function (passkey) { tableBody.appendChild(renderRow(passkey, {})); });
+            table.classList.toggle('d-none', !all.length);
+            empty.classList.toggle('d-none', !!all.length);
         });
     }
     function reloadAll() {

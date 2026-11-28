@@ -7,6 +7,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_user_logic — the user detail page.
  *
+ * @version 1.7 - each passkey on the Security card says whether it works on this domain
  * @version 1.6 - opened with no usr_user_id, the page loads an empty user without a warning
  * @version 1.5 - Undelete is a POST action here that clears the delete time; soft delete and undelete need 8
  * @version 1.4 - Resend activation email and Activate User are POST actions here (resend_activation, activate),
@@ -356,6 +357,8 @@ function admin_user_security_facts($user, $session) {
 			'created'          => $passkey->get_local('pkc_create_time', 'M j, Y'),
 			'last_used'        => $passkey->get_local('pkc_last_used_time', 'M j, Y'),
 			'vault_capability' => $passkey->vault_capability(),
+			'works_here'       => $passkey->works_here(),
+			'rp_id'            => (string)$passkey->get('pkc_rp_id'),
 		);
 	}
 

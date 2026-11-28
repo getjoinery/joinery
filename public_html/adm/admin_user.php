@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=personal */
+// @version 1.4 - a passkey made for another domain says so on the Security card
 // @version 1.3 - the last-factor removal warning names the cost as password-only sign-in, not a weaker vault
 // @version 1.2 - the Security card's notes follow the vault alone: no mail protection level or add-on requires a second factor
 // @version 1.1 - a Remove button only for a group with a membership row, read once by the logic (specs/post_release_fleet_defects.md B4.2)
@@ -314,6 +315,9 @@ array(
 										&middot; Last used <?php echo htmlspecialchars($passkey['last_used'] ?: 'never'); ?>
 										&middot; Vault: <?php echo htmlspecialchars($passkey['vault_capability']); ?>
 									</div>
+									<?php if (!$passkey['works_here']): ?>
+									<div class="fs-10 text-600">Made for <?php echo htmlspecialchars($passkey['rp_id']); ?>, so it no longer works here and is not counted.</div>
+									<?php endif; ?>
 								</td>
 								<td class="text-end">
 									<?php echo AdminPage::action_button('Remove', '/admin/admin_user', array_merge(

@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php test-db --filter=domain_bound_credentials_count
  *
+ * @version 1.1 - a passkey made for another domain is not counted (pk7)
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -27,7 +28,7 @@ harness_test_mode();
 $db = DbConnector::get_instance()->get_db_link();
 $suffix = substr(md5((string)microtime(true)), 0, 6);
 $users = array();
-foreach (array('pk1', 'pk2', 'pk3', 'pk4', 'pk5', 'pk6') as $label) {
+foreach (array('pk1', 'pk2', 'pk3', 'pk4', 'pk5', 'pk6', 'pk7') as $label) {
 	$users[$label] = make_user_row('dbc' . $label . $suffix);
 }
 $passkeys_on = (bool)Globalvars::get_instance()->get_setting('passkeys_enabled');
@@ -36,14 +37,14 @@ $before = DomainBoundCredentials::count();
 $db->beginTransaction();
 try {
 	$user_update = $db->prepare('UPDATE usr_users SET usr_totp_enabled_time = ?, usr_2fa_cadence = ?, usr_is_machine = ? WHERE usr_user_id = ?');
-	$add_passkey = $db->prepare("INSERT INTO pkc_passkey_credentials (pkc_usr_user_id, pkc_credential_id, pkc_source_json)
-		VALUES (?, ?, '{}') RETURNING pkc_passkey_credential_id");
+	$add_passkey = $db->prepare("INSERT INTO pkc_passkey_credentials (pkc_usr_user_id, pkc_credential_id, pkc_source_json, pkc_rp_id)
+		VALUES (?, ?, '{}', ?) RETURNING pkc_passkey_credential_id");
 	$add_vault = $db->prepare("INSERT INTO uev_user_encryption_vaults (uev_usr_user_id, uev_scope, uev_public_key, uev_salt, uev_key_generation)
 		VALUES (?, ?, 'pk', 'salt', ?) RETURNING uev_user_encryption_vault_id");
 	$add_wrap = $db->prepare("INSERT INTO uew_user_encryption_wrappings (uew_uev_user_encryption_vault_id, uew_unlocker_type,
 		uew_pkc_passkey_credential_id, uew_wrapped_secret_key, uew_key_generation, uew_is_used) VALUES (?, ?, ?, ?, ?, ?)");
-	$passkey = function (User $u) use ($add_passkey, $suffix): int {
-		$add_passkey->execute(array($u->key, 'cred-' . $u->key . '-' . $suffix));
+	$passkey = function (User $u, ?string $rp = null) use ($add_passkey, $suffix): int {
+		$add_passkey->execute(array($u->key, 'cred-' . $u->key . '-' . $suffix, $rp ?? Passkey::current_rp_id()));
 		return (int)$add_passkey->fetchColumn();
 	};
 	$vault = function (User $u, string $scope, int $gen = 1) use ($add_vault): int {
@@ -95,6 +96,13 @@ try {
 	$wrap($v, 'recovery', null, 2);
 	$wrap($v, 'passphrase', null, 1, false, 'scrubbed');
 
+	// pk7: no authenticator app, every sign-in, a passkey made for a domain the
+	// site has moved off and a vault only it opens: nothing here, it is already dead.
+	$user_update->execute(array(null, 'every_login', 'false', $users['pk7']->key));
+	$c = $passkey($users['pk7'], 'old-domain.example');
+	$v = $vault($users['pk7'], 'user');
+	$wrap($v, 'passkey', $c);
+
 	$after = DomainBoundCredentials::count();
 } finally {
 	$db->rollBack();
@@ -103,7 +111,7 @@ try {
 $delta = function (string $key) use ($before, $after): int { return $after[$key] - $before[$key]; };
 
 section('Who holds a passkey');
-check($delta('passkeys') === 5, 'five passkeys counted, the machine account\'s left out (got ' . $delta('passkeys') . ')');
+check($delta('passkeys') === 5, 'five passkeys counted: the machine account\'s and one made for another domain left out (got ' . $delta('passkeys') . ')');
 check($delta('passkey_users') === 5, 'five people (got ' . $delta('passkey_users') . ')');
 
 section('Who cannot sign in after the move');

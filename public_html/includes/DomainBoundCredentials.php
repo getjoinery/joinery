@@ -11,12 +11,13 @@
  * stops unless the operator confirms. Every remedy it names is one to take
  * BEFORE the move, while the passkeys still work.
  *
- * The site does not record which domain a passkey was made on, so a passkey
- * already dead from an earlier move is counted too.
+ * Only passkeys made for the current domain are counted (Passkey::works_here()):
+ * one left behind by an earlier move already does not work here.
  *
  * Counts only: never a user id, a name or a credential. Machine accounts,
  * which never sign in on the web, are left out.
  *
+ * @version 1.2 - counts only passkeys made for the current domain (pkc_rp_id)
  * @version 1.1 - the sign-in counts follow when the second step is asked (cadence, passkeys_enabled);
  *   the people an administrator could not help after the move (the unlocker floor refuses removing
  *   their last passkey) are counted apart; vault counts are per vault and per current key generation;
@@ -55,7 +56,9 @@ class DomainBoundCredentials {
 		$blocked = $passkeys_on
 			? "u.usr_totp_enabled_time IS NULL AND $every_login"
 			: "FALSE";
-		$row = $db->query("SELECT COUNT(*) AS passkeys,
+		$rp_id = Passkey::current_rp_id();
+		$here = "(:rp = '' OR pkc.pkc_rp_id = :rp OR pkc.pkc_rp_id IS NULL)";
+		$stmt = $db->prepare("SELECT COUNT(*) AS passkeys,
 				COUNT(DISTINCT u.usr_user_id) AS passkey_users,
 				COUNT(DISTINCT CASE WHEN $blocked THEN u.usr_user_id END) AS signin_blocked_users,
 				COUNT(DISTINCT CASE WHEN $blocked AND EXISTS (
@@ -68,13 +71,15 @@ class DomainBoundCredentials {
 				) THEN u.usr_user_id END) AS signin_stuck_users
 			FROM pkc_passkey_credentials pkc
 			JOIN usr_users u ON u.usr_user_id = pkc.pkc_usr_user_id
-			WHERE pkc.pkc_delete_time IS NULL AND u.usr_delete_time IS NULL
-			  AND NOT COALESCE(u.usr_is_machine, FALSE)")->fetch(PDO::FETCH_ASSOC);
+			WHERE pkc.pkc_delete_time IS NULL AND u.usr_delete_time IS NULL AND $here
+			  AND NOT COALESCE(u.usr_is_machine, FALSE)");
+		$stmt->execute(array(':rp' => $rp_id));
+		$row = $stmt->fetch(PDO::FETCH_ASSOC);
 
 		// Per vault, its current key generation's unlocks only (the generation
 		// VaultClientCustody lists; a pending rotation's wrappings open a key not
 		// yet in use). Root-wrapped content scopes open from the root.
-		$vault = $db->query("SELECT COUNT(DISTINCT user_id) FILTER (WHERE has_passkey) AS vault_passkey_users,
+		$stmt = $db->prepare("SELECT COUNT(DISTINCT user_id) FILTER (WHERE has_passkey) AS vault_passkey_users,
 				COUNT(DISTINCT user_id) FILTER (WHERE has_passkey AND NOT has_other) AS vault_lost_users
 			FROM (
 				SELECT v.uev_usr_user_id AS user_id,
@@ -88,9 +93,11 @@ class DomainBoundCredentials {
 					AND w.uew_delete_time IS NULL AND w.uew_unlocker_type <> 'root'
 					AND w.uew_key_generation = v.uev_key_generation
 				LEFT JOIN pkc_passkey_credentials pkc ON pkc.pkc_passkey_credential_id = w.uew_pkc_passkey_credential_id
-					AND pkc.pkc_delete_time IS NULL
+					AND pkc.pkc_delete_time IS NULL AND $here
 				GROUP BY v.uev_user_encryption_vault_id, v.uev_usr_user_id
-			) per_vault")->fetch(PDO::FETCH_ASSOC);
+			) per_vault");
+		$stmt->execute(array(':rp' => $rp_id));
+		$vault = $stmt->fetch(PDO::FETCH_ASSOC);
 
 		return array(
 			'passkeys'             => (int)$row['passkeys'],
@@ -148,8 +155,6 @@ class DomainBoundCredentials {
 				. ' recovery code or passphrase), so it cannot be opened after the move. Before it, have them make'
 				. ' recovery codes.';
 		}
-		$lines[] = 'The site does not record which domain each passkey was made on, so passkeys already left behind'
-			. ' by an earlier move are counted too.';
 		return $lines;
 	}
 }

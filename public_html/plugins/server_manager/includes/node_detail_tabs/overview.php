@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.121 - the site reports a different address: a notice with Update the address (use_reported_site_domain)
  * @version 1.120 - a Backups line saying backups are not included for a server its owner added without the bundle;
  *                 a Setup line after Agent: the site's setup wizard progress (SetupProgressView, specs/wizard_help_from_getjoinery.md)
  * @version 1.118 - the SSL Setup card stays away when the machine reports a CA-signed certificate for the site's name, so an unmonitored node with HTTPS is not told it has none
@@ -278,6 +279,27 @@
 	<?php echo SmAdminCsrf::field(); ?>
 </form>
 <?php
+	// The site moved to another domain (manage_domain.sh) and its agent says
+	// so, but the address on record did not follow: say so, and offer to
+	// update it. Never changed on its own: a typed address may be deliberate.
+	$reported_domain = $node->reported_site_domain_mismatch();
+	if ($reported_domain !== null) {
+		$reported_refusal = ManagedNode::site_domain_refusal($node, $reported_domain);
+		echo '<div class="alert alert-warning"><div><strong>The site reports a different address.</strong> '
+			. 'Its agent says the site now answers at <code>' . htmlspecialchars($reported_domain) . '</code>, but this record says '
+			. '<code>' . htmlspecialchars((string)$node->get('mgn_site_url')) . '</code>, which uptime checks, certificates and copies use.';
+		if ($reported_refusal === null && !Access::permits(SmActionLevels::level('node_detail', 'use_reported_site_domain'), $session)) {
+			echo ' Someone who can edit this site can update it.</div></div>';
+		} elseif ($reported_refusal === null) {
+			echo '</div><form method="post" action="' . $base_url . '" class="jy-mt-2">'
+				. '<input type="hidden" name="action" value="use_reported_site_domain">' . SmAdminCsrf::field()
+				. '<button type="submit" class="btn btn-sm btn-primary">Update the address to https://' . htmlspecialchars($reported_domain) . '</button>'
+				. '</form></div>';
+		} else {
+			echo ' It cannot be updated to it: ' . htmlspecialchars($reported_refusal) . '.</div></div>';
+		}
+	}
+
 	// Status summary card
 	$status_data = $node->get('mgn_last_status_data');
 	if (is_string($status_data)) {

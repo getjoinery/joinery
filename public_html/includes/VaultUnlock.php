@@ -54,6 +54,7 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.33 - a passkey made for another domain is no unlocker: it never counts toward the floor, and removing it is never refused
  * @version 1.32 - onClientRotation() listeners also hear 'create', when a client-custody scope's vault is set up
  * @version 1.31 - modelReseal() re-seals each model in batches (security_weak_spots_2026_11 WP2)
  * @version 1.30 - a window lock() ends for this request's own session sends X-Joinery-Vault: locked, so the page
@@ -1922,6 +1923,14 @@ class VaultUnlock {
 	 */
 	public static function assertRevocationSafe(int $user_id, int $credential_id, array $context = []): void {
 		require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
+		require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
+
+		// A passkey made for another domain (the site has moved since) can
+		// never unlock or sign in here: removing it takes nothing away.
+		$revoked = new Passkey($credential_id, TRUE);
+		if ($revoked->key && !$revoked->works_here()) {
+			return;
+		}
 
 		// Check EVERY scope's vault, not just the server-custody 'user' one — a
 		// passkey enrolls a wrapping in each scope it unlocks (mail/chat, drive,
@@ -1984,8 +1993,10 @@ class VaultUnlock {
 	 * type fits their surface.
 	 *
 	 * Only a passkey wrapping whose credential row is still live
-	 * (pkc_delete_time IS NULL) counts - a wrapping left behind by a revoke
-	 * that predates cleanupRevokedCredential() must not satisfy the floor.
+	 * (pkc_delete_time IS NULL) and made for this domain counts - a wrapping
+	 * left behind by a revoke that predates cleanupRevokedCredential(), or one
+	 * whose passkey belongs to a domain the site has moved off, must not
+	 * satisfy the floor.
 	 *
 	 * $exclude_wrapping_id excludes one wrapping ROW from the count - the row
 	 * about to be deleted, whatever its type. Without it, removing a recovery
@@ -2000,8 +2011,11 @@ class VaultUnlock {
 
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$live_credential_stmt = $dblink->prepare(
-			'SELECT 1 FROM pkc_passkey_credentials WHERE pkc_passkey_credential_id = ? AND pkc_delete_time IS NULL'
+			'SELECT 1 FROM pkc_passkey_credentials WHERE pkc_passkey_credential_id = ? AND pkc_delete_time IS NULL
+			   AND (? = \'\' OR pkc_rp_id = ? OR pkc_rp_id IS NULL)'
 		);
+		// Only a passkey made for this domain unlocks anything here.
+		$rp_id = Passkey::current_rp_id();
 
 		$remaining_passkeys = 0;
 		$unused_recovery = 0;
@@ -2015,7 +2029,7 @@ class VaultUnlock {
 				if ($cred_id === $exclude_credential_id) {
 					continue;
 				}
-				$live_credential_stmt->execute([$cred_id]);
+				$live_credential_stmt->execute([$cred_id, $rp_id, $rp_id]);
 				if ($live_credential_stmt->fetchColumn()) {
 					$remaining_passkeys++;
 				}

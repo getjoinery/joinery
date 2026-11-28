@@ -60,7 +60,29 @@ replaces any pending challenge — and expired rows are swept on every stash.
 
 RP ID and origin come from the site's own domain
 (`LibraryFunctions::get_absolute_url()`) — there is no separate RP-ID/origin
-setting. Attestation conveyance is `none`; the credential's public key algorithm
+setting.
+
+**A passkey belongs to the domain it was made on.** Each credential records its
+RP ID (`pkc_rp_id`, stamped at registration). After the site moves to another
+domain, a passkey made under the old one can never sign in or unlock anything
+here, so it counts nowhere: `MultiPasskey` returns only passkeys made for the
+current domain (`Passkey::works_here()`, `Passkey::current_rp_id()`), so it is
+no second factor (`SessionControl::user_has_second_factor()`), no vault
+unlocker for the unlocker floor, and not a factor in the admin second-factor
+notice. A row with no RP ID counts as made here (rows enrolled before the
+column were stamped with the domain the site had then). The lists a person
+removes passkeys from ask for every one (`any_domain`, which
+`PasskeyService::listCredentials()` and the security page's collection read
+pass): the member security page and the admin user page show such a passkey
+as made for its old domain and offer only its removal, which the unlocker floor
+never refuses. Moving a domain back makes them count again. An account left
+with no working second factor by a move is held to enrolling a new one
+([Account Security](account_security.md#re-enrollment-after-a-domain-move)).
+The domain is the host of the `webDir` setting, lower-cased, never what a
+request says; with no `webDir`, no passkey is judged by domain. `manage_domain.sh`
+warns before a move what it would stop (`DomainBoundCredentials`).
+
+Attestation conveyance is `none`; the credential's public key algorithm
 is restricted to ES256/RS256. Registration asks for a discoverable credential
 (`residentKey: preferred` — usernameless sign-in with an empty `allowCredentials`
 list only works with resident keys; `preferred`, not `required`, so old security

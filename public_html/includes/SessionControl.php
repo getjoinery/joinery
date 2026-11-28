@@ -110,6 +110,8 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.36 - the domain-move gate: an account holding a passkey made for another domain and no working
+ *                second factor adds a new one before anything else (must_reenroll_after_domain_move)
  * @version 1.35 - the admin second-factor gate lets /services_connected through (the wizard's Connect return)
  * @version 1.34 - the setup-wizard gate asks shouldInterrupt() before interruptExempt(), so plugins' quiet pages are loaded when read
  * @version 1.33 - the setup-wizard interrupt remembers the page it took someone from (SetupSteps::rememberDestination)
@@ -2033,6 +2035,19 @@ class SessionControl{
 				return '/profile/security?msgtext=' . $msgtxt;
 			}
 		}
+
+		// Domain-move gate: an account whose second factor was a passkey made
+		// for an address the site has since left signs in with its password
+		// alone (that passkey counts nowhere here), so it is held to adding a
+		// new one before anything else. Same surface + exemptions.
+		if ($this->must_reenroll_after_domain_move()) {
+			if ($path !== '/profile/security' && $path !== '/setup'
+					&& $path !== '/logout'
+					&& strpos($path, '/api/v1/') !== 0) {
+				$msgtxt = urlencode('This site moved to a new address, so the passkey you used no longer works here - add a new passkey or an authenticator app to continue.');
+				return '/profile/security?msgtext=' . $msgtxt;
+			}
+		}
 		return NULL;
 	}
 
@@ -2058,15 +2073,44 @@ class SessionControl{
 	}
 
 	/**
-	 * A vault holder with zero second factors is a state unreachable through
-	 * self-service (the possession-factor invariant refuses both removal
-	 * orders) - it exists only after an administrative factor reset. Gate
-	 * navigation until a factor is enrolled: vault existence is session-cached,
-	 * the factor check stays live so enrolling clears the gate immediately.
+	 * True when the signed-in account holds a live passkey made for another
+	 * domain (Passkey::works_here() false: the site has moved since) and no
+	 * second factor that works here. Such an account signs in with its
+	 * password alone, so it is gated until it enrolls a new factor, as a
+	 * factorless vault holder is (owner 2026-11-28, Q1 b). Removing the old
+	 * passkey instead ends it: the account is then one with no second factor,
+	 * as any may be, still held by the vault gate when it holds a vault and by
+	 * the admin gate where admins must have one.
 	 *
-	 * Any factor at all satisfies it - this gate exists to undo a zero-factor
-	 * state, not to raise the account's posture.
+	 * Asked on every page, so the rare case is found first with one indexed
+	 * query (any live passkey of another domain), and the factor check runs
+	 * only then. Off when passkeys are switched off, or the site has no
+	 * webDir to judge domains by.
 	 */
+	function must_reenroll_after_domain_move(): bool {
+		if (!isset($_SESSION['usr_user_id'])) {
+			return false;
+		}
+		$settings = Globalvars::get_instance();
+		if (!$settings->get_setting('passkeys_enabled')) {
+			return false;
+		}
+		require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
+		$rp_id = Passkey::current_rp_id();
+		if ($rp_id === '') {
+			return false;
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT 1 FROM pkc_passkey_credentials WHERE pkc_usr_user_id = ? AND pkc_delete_time IS NULL
+			   AND pkc_rp_id IS NOT NULL AND pkc_rp_id <> ? LIMIT 1');
+		$q->execute(array((int)$_SESSION['usr_user_id'], $rp_id));
+		if (!$q->fetchColumn()) {
+			return false;
+		}
+		require_once(PathHelper::getIncludePath('data/users_class.php'));
+		return !$this->user_has_second_factor(new User((int)$_SESSION['usr_user_id'], true));
+	}
+
 	/**
 	 * Drop the cached "does this user hold a vault" answer, so the vault
 	 * re-enrollment gate asks again on the next page. Called when a vault is
@@ -2088,6 +2132,16 @@ class SessionControl{
 		}
 	}
 
+	/**
+	 * A vault holder with zero second factors is a state unreachable through
+	 * self-service (the possession-factor invariant refuses both removal
+	 * orders) - it exists only after an administrative factor reset. Gate
+	 * navigation until a factor is enrolled: vault existence is session-cached,
+	 * the factor check stays live so enrolling clears the gate immediately.
+	 *
+	 * Any factor at all satisfies it - this gate exists to undo a zero-factor
+	 * state, not to raise the account's posture.
+	 */
 	function must_enroll_2fa_for_vault() {
 		if (!isset($_SESSION['usr_user_id'])) {
 			return false;

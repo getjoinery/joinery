@@ -2156,3 +2156,13 @@
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
 
+	// Every passkey records the domain it was made for (pkc_rp_id), so one
+	// left behind by a domain move stops counting. Rows from before the column
+	// are stamped with the site's current domain. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '250';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'backfill_passkey_rp_id.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;
+

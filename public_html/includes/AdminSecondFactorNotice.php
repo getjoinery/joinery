@@ -14,6 +14,7 @@
  * Reads stored facts only: the admin rows, their factor columns, and one
  * setting. Silent when every admin holds a factor.
  *
+ * @version 1.2 - a revoked passkey, or one made for a domain the site has moved off, is no second factor
  * @version 1.1 - machine accounts are not counted (machine_accounts.md)
  */
 class AdminSecondFactorNotice {
@@ -50,12 +51,20 @@ class AdminSecondFactorNotice {
 			  AND COALESCE(usr_is_machine, FALSE) = FALSE
 			  AND COALESCE(usr_is_disabled, FALSE) = FALSE
 			  AND usr_totp_enabled_time IS NULL";
+		$params = array();
 		if ($passkeys_count) {
-			$sql .= " AND NOT EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_usr_user_id = usr_users.usr_user_id)";
+			// A live passkey made for this domain: one revoked, or made for a
+			// domain the site has moved off, is no second factor.
+			$sql .= " AND NOT EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_usr_user_id = usr_users.usr_user_id
+				AND p.pkc_delete_time IS NULL AND (? = '' OR p.pkc_rp_id = ? OR p.pkc_rp_id IS NULL))";
+			$params[] = Passkey::current_rp_id();
+			$params[] = Passkey::current_rp_id();
 		}
 		$sql .= " ORDER BY usr_permission DESC, usr_user_id";
 		$out = array();
-		foreach ($db->query($sql)->fetchAll(PDO::FETCH_ASSOC) as $r) {
+		$stmt = $db->prepare($sql);
+		$stmt->execute($params);
+		foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
 			$name = trim((string)$r['usr_first_name'] . ' ' . (string)$r['usr_last_name']);
 			if ($name === '') $name = (string)$r['usr_email'] !== '' ? (string)$r['usr_email'] : '@' . $r['usr_username'];
 			$out[] = array('id' => (int)$r['usr_user_id'], 'name' => $name);

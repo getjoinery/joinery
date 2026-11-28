@@ -226,6 +226,20 @@ the account from its next page.
 The gate accepts any factor at all: it exists to undo a zero-factor state, not
 to raise the account's posture.
 
+## Re-enrollment after a domain move
+
+A passkey belongs to the domain it was made on, and one made for an address the
+site has since left counts nowhere ([Passkeys](passkeys.md)). An account whose
+second factor was such a passkey signs in with its password alone, so it is
+blocked from every page until it enrolls a new passkey or an authenticator app
+(`SessionControl::must_reenroll_after_domain_move()`), with the same redirect,
+surface and exemptions as the vault gate above, vault or not. It applies while
+the account holds a live passkey of another domain and no second factor that
+works here; removing the old passkey without adding one leaves the account on
+a password alone, which is the account's own choice. It is off while passkeys
+are switched off and on a site with no `webDir`. `manage_domain.sh` says before
+a move who this will stop.
+
 ## Administrative factor reset
 
 A superadmin can strip sign-in factors from another account on the admin user

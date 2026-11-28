@@ -23,6 +23,7 @@
  * the root's secret — and nothing else. A passphrase wrapping is accepted only
  * on the root, and only for an account whose passkeys cannot hold a key (R8).
  *
+ * @version 1.10 - statusPayload() counts a passkey wrapping only while its passkey is live and made for this domain
  * @version 1.9 - nothing is kept under a root a passphrase opens: createVault() refuses a content vault there,
  *   persistWrappings() refuses a passphrase once content vaults exist, and a retired passphrase wrapping
  *   loses its blob (rootOpensByPassphrase, hasContentVaults, scrubRetiredPassphrase)
@@ -551,7 +552,11 @@ class VaultClientCustody {
 				continue;
 			}
 			if ($type === UserEncryptionWrapping::TYPE_PASSKEY) {
-				$passkey_count++;
+				// Counted only while its passkey is live and made for this domain.
+				$wpk = new Passkey((int)$w->get('uew_pkc_passkey_credential_id'), TRUE);
+				if ($wpk->key && !$wpk->get('pkc_delete_time') && $wpk->works_here()) {
+					$passkey_count++;
+				}
 			}
 			if ($type === UserEncryptionWrapping::TYPE_RECOVERY && !$w->get('uew_is_used')) {
 				$unused_recovery++;

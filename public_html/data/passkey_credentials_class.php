@@ -22,6 +22,15 @@ class PasskeyPrfUnsupportedException extends PasskeyException {}
  * round-trips through. The other columns are denormalized-on-write
  * conveniences for lookup and UI display.
  *
+ * A passkey belongs to the domain it was made on (`pkc_rp_id`, the WebAuthn
+ * relying party). After the site moves to another domain it can never sign in
+ * or unlock anything here, so it does not count: MultiPasskey returns only the
+ * passkeys made for the site's current domain unless asked for every one
+ * (`any_domain`, for the lists a person removes them from). A row from before
+ * the column existed (NULL) is taken as made here.
+ *
+ * @version 1.3 - $test_fixture: the model testers' rows carry no domain, so they count as made here
+ * @version 1.2 - pkc_rp_id: the domain a passkey was made on; one from another domain does not count
  * @version 1.1
  */
 class Passkey extends SystemBase {
@@ -47,7 +56,12 @@ class Passkey extends SystemBase {
 	public static $api_unwritable_fields = array();
 	// The owner's own security page badges each passkey with what it can do for
 	// the vault, and that answer is derived (vault_capability()), not a column.
-	public static $api_derived_fields = array('vault_capability');
+	public static $api_derived_fields = array('vault_capability', 'works_here');
+
+	// The model testers' generated rows are made here: a generated pkc_rp_id
+	// would name a domain the site does not have, and the collection, which
+	// returns only this domain's passkeys, would rightly show none of them.
+	public static $test_fixture = array('values' => array('pkc_rp_id' => null));
 
 	public static $field_specifications = array(
 		'pkc_passkey_credential_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true, 'is_primary_key'=>true),
@@ -66,6 +80,8 @@ class Passkey extends SystemBase {
 		'pkc_discoverable'          => array('type'=>'bool', 'is_nullable'=>true),
 		'pkc_attachment'            => array('type'=>'varchar(16)', 'is_nullable'=>true),
 		'pkc_label'                 => array('type'=>'varchar(255)', 'is_nullable'=>true),
+		// The relying party (the site's host) the credential was made for.
+		'pkc_rp_id'                 => array('type'=>'varchar(253)', 'is_nullable'=>true),
 		'pkc_create_time'          => array('type'=>'timestamp(6)', 'default'=>'now()'),
 		'pkc_last_used_time'        => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		'pkc_delete_time'           => array('type'=>'timestamp(6)', 'is_nullable'=>true),
@@ -76,6 +92,29 @@ class Passkey extends SystemBase {
 	public static $index_specifications = array(
 		array('columns'=>array('pkc_credential_id'), 'unique'=>true, 'where'=>'pkc_delete_time IS NULL'),
 	);
+
+	/**
+	 * The site's own domain, the relying party its passkeys are made for, in
+	 * lower case: the host of the webDir setting, and nothing a request says.
+	 * Without webDir it is '' and no passkey is judged by domain (every one
+	 * counts): a request's Host header must never be able to switch a factor
+	 * off.
+	 */
+	public static function current_rp_id(): string {
+		$web_dir = trim((string)Globalvars::get_instance()->get_setting('webDir'));
+		if ($web_dir === '') {
+			return '';
+		}
+		$web_dir = preg_replace('#^https?://#i', '', $web_dir);
+		return strtolower((string)parse_url('https://' . $web_dir, PHP_URL_HOST));
+	}
+
+	/** Whether this passkey was made for the site's current domain, so it can still be used here. */
+	public function works_here(): bool {
+		$rp = (string)$this->get('pkc_rp_id');
+		$here = self::current_rp_id();
+		return $rp === '' || $here === '' || strcasecmp($rp, $here) === 0;
+	}
 
 	/**
 	 * Owner-ONLY read — tighter than the platform's owner-or-staff default.
@@ -170,6 +209,7 @@ class Passkey extends SystemBase {
 	function export_as_array() {
 		$out = parent::export_as_array();
 		$out['vault_capability'] = $this->vault_capability();
+		$out['works_here'] = $this->works_here();
 		return $out;
 	}
 
@@ -233,6 +273,11 @@ class MultiPasskey extends SystemMultiBase {
 			$filters['pkc_credential_id'] = [$this->options['credential_id'], PDO::PARAM_STR];
 		if (isset($this->options['prf_capable']))
 			$filters['pkc_prf_capable'] = $this->options['prf_capable'] ? '= TRUE' : '= FALSE';
+		// Only passkeys that work on this domain, unless every one is asked for
+		// (or the site has no webDir to judge by). Stamped in lower case.
+		$rp_id = empty($this->options['any_domain']) ? Passkey::current_rp_id() : '';
+		if ($rp_id !== '')
+			$filters['(pkc_rp_id'] = SqlCondition::bind('= ? OR pkc_rp_id IS NULL)', $rp_id);
 		$filters['pkc_delete_time'] = (isset($this->options['deleted']) && $this->options['deleted']) ? "IS NOT NULL" : "IS NULL";
 		return $this->_get_resultsv2('pkc_passkey_credentials', $filters, $this->order_by, $only_count, $debug);
 	}

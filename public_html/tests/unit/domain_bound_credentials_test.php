@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php safe --filter=domain_bound_credentials
  *
+ * @version 1.3 - no earlier-moves note: passkeys from another domain are not counted
  * @version 1.2 - its stand-in php lives in the harness scratch folder
  * @version 1.1 - the counts' new shape; runs the shell check itself (stop, confirm, rollback, failed check, older release)
  * @version 1.0
@@ -34,7 +35,7 @@ $one = array_merge($zero, array('passkeys' => 1, 'passkey_users' => 1));
 $lines = DomainBoundCredentials::describe($one);
 check(DomainBoundCredentials::any($one), 'one passkey is enough to stop and ask');
 check(strpos($lines[0], '1 person uses a passkey here (1 passkey)') === 0, 'singular wording: ' . $lines[0]);
-check(count($lines) === 2, 'only the passkey line and the earlier-moves note');
+check(count($lines) === 1, 'only the passkey line');
 
 section('Many people, every effect');
 $many = array('passkeys' => 6, 'passkey_users' => 5, 'signin_blocked_users' => 3, 'signin_stuck_users' => 1,

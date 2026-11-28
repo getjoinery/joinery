@@ -21,6 +21,7 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.14 - a passkey records the domain it was made for (pkc_rp_id); listCredentials() lists those of other domains too
  * @version 1.13 - verifyStepUp() requires user verification, as its options already ask
  * @version 1.12 - ceremony challenges, step-up markers and the sign counter save as the server's own writes (no owner; sign-in has no session user)
  * @version 1.11 - getDerivationOptions() can ask the same touch for a second secret (the root vault's)
@@ -295,6 +296,8 @@ class PasskeyService {
 		$passkey = new Passkey(NULL);
 		$passkey->set('pkc_usr_user_id', $user->key);
 		$passkey->set('pkc_credential_id', Base64UrlSafe::encodeUnpadded($credential_record->publicKeyCredentialId));
+		// The domain it was made for: after a domain move it no longer counts.
+		$passkey->set('pkc_rp_id', strtolower((string)$this->rp_id));
 		$passkey->set('pkc_source_json', $this->serializer->serialize($credential_record, 'json'));
 		$passkey->set('pkc_sign_count', $credential_record->counter);
 		$passkey->set('pkc_transports', json_encode($credential_record->transports));
@@ -685,8 +688,12 @@ class PasskeyService {
 	// Consumer helpers
 	// ========================================================================
 
+	/**
+	 * Every passkey of $user, those made on another domain too (works_here()
+	 * says which), so a list can show them and offer their removal.
+	 */
 	public function listCredentials(User $user): MultiPasskey {
-		$creds = new MultiPasskey(['user_id' => $user->key], ['pkc_create_time' => 'ASC']);
+		$creds = new MultiPasskey(['user_id' => $user->key, 'any_domain' => true], ['pkc_create_time' => 'ASC']);
 		$creds->load();
 		return $creds;
 	}

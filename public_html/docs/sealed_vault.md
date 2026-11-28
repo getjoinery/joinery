@@ -965,7 +965,10 @@ count) and passphrase removal (nothing to exclude — a passphrase never
 counts toward the floor itself, so removing one only matters when the
 passkey/recovery counts are already at the floor). A passkey wrapping counts only if its
 credential row is still live (`pkc_delete_time IS NULL`) — belt-and-suspenders
-against old data predating the cleanup below. A credential the platform knows to
+against old data predating the cleanup below — and was made for the site's
+current domain: a passkey left behind by a domain move cannot unlock anything
+here ([Passkeys](passkeys.md)), so it never counts, and revoking one is never
+vetoed (`assertRevocationSafe()` returns at once for it). A credential the platform knows to
 be [PRF-incapable](passkeys.md#capability-detection) can never count toward the
 floor, and needs no special case to be excluded: it cannot have completed a
 derivation, so it holds no wrapping to count.

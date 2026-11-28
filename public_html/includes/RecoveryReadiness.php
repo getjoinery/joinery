@@ -32,6 +32,7 @@
  * newest live recovery code was made, and a check that predates it proved codes
  * that no longer exist (regenerated, or retired by a key rotation).
  *
+ * @version 1.4.2 - a passkey wrapping counts as a way in only while its passkey is live and made for this domain
  * @version 1.4.1 - the code check opens once and closes (VaultUnlock::openOnce()); a key holder that did not
  *   answer says so instead of calling the code wrong
  * @version 1.4.0 - the backup recovery key and bucket console items are core (BackupReadinessItems)
@@ -323,16 +324,18 @@ class RecoveryReadiness {
 		$q = $db->prepare(
 			"SELECT
 			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'recovery' AND uew_is_used = false AND uew_delete_time IS NULL) AS recovery,
-			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'passkey' AND uew_delete_time IS NULL) AS passkey,
+			    -- a passkey wrapping is a way in only while its passkey is live and made for this domain
+			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'passkey' AND uew_delete_time IS NULL
+			        AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp OR p.pkc_rp_id IS NULL))) AS passkey,
 			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'passphrase' AND uew_delete_time IS NULL) AS passphrase,
 			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'root' AND uew_delete_time IS NULL) AS root,
 			    MAX(uew_create_time) FILTER (WHERE uew_unlocker_type = 'recovery' AND uew_delete_time IS NULL) AS codes_since
 			   FROM uew_user_encryption_wrappings
-			  WHERE uew_uev_user_encryption_vault_id = ?
+			  WHERE uew_uev_user_encryption_vault_id = :vault
 			    -- the key in use; a client-custody rotation's pending unlockers do not count yet
 			    AND uew_key_generation = (SELECT uev_key_generation FROM uev_user_encryption_vaults
 			                               WHERE uev_user_encryption_vault_id = uew_uev_user_encryption_vault_id)");
-		$q->execute(array($vault_id));
+		$q->execute(array(':vault' => $vault_id, ':rp' => Passkey::current_rp_id()));
 		$row = $q->fetch(PDO::FETCH_ASSOC) ?: array();
 		return array(
 			'recovery'   => (int)($row['recovery'] ?? 0),
@@ -503,18 +506,20 @@ class RecoveryReadiness {
 		$q = $db->prepare(
 			"SELECT u.usr_user_id, u.usr_email, u.usr_username, v.uev_scope, v.uev_custody,
 			        COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'recovery' AND w.uew_is_used = false AND w.uew_delete_time IS NULL) AS unused_codes,
-			        COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passkey' AND w.uew_delete_time IS NULL) AS passkeys,
+			        COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passkey' AND w.uew_delete_time IS NULL
+			            AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = w.uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp OR p.pkc_rp_id IS NULL))) AS passkeys,
 			        COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passphrase' AND w.uew_delete_time IS NULL) AS passphrases
 			   FROM uev_user_encryption_vaults v
 			   JOIN usr_users u ON u.usr_user_id = v.uev_usr_user_id
 			   LEFT JOIN uew_user_encryption_wrappings w ON w.uew_uev_user_encryption_vault_id = v.uev_user_encryption_vault_id
-			  WHERE v.uev_usr_user_id <> ?
+			  WHERE v.uev_usr_user_id <> :exclude
 			  GROUP BY u.usr_user_id, u.usr_email, u.usr_username, v.uev_scope, v.uev_custody
-			 HAVING COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'recovery' AND w.uew_is_used = false AND w.uew_delete_time IS NULL) < ?
-			     OR COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passkey' AND w.uew_delete_time IS NULL) = 0
+			 HAVING COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'recovery' AND w.uew_is_used = false AND w.uew_delete_time IS NULL) < :low
+			     OR COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passkey' AND w.uew_delete_time IS NULL
+			            AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = w.uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp OR p.pkc_rp_id IS NULL))) = 0
 			  ORDER BY COALESCE(u.usr_email, u.usr_username), v.uev_scope
 			  LIMIT " . (int)$limit);
-		$q->execute(array((int)$exclude_user_id, self::LOW_CODE_THRESHOLD));
+		$q->execute(array(':exclude' => (int)$exclude_user_id, ':low' => self::LOW_CODE_THRESHOLD, ':rp' => Passkey::current_rp_id()));
 		$rows = array();
 		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
 			$issues = array();

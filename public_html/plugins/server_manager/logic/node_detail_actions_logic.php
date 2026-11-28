@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.103 - use_reported_site_domain: the site address follows the domain the site's agent reports (Update the address)
  * @version 1.102 - mail_log_summary, from the Logs box's Mail received buttons (hours 24 or 168)
  * @version 1.101 - retry_hosted_ai and hosted_ai_add_credit: the node page's AI credit box (specs/hosted_ai_credit.md)
  * @version 1.100 - quiet_check: is anyone busy on the machine, asked from the Diagnostics tab
@@ -218,6 +219,7 @@ class NodeDetailActions {
 	private static $error_tab = [
 		'check_status'             => 'overview',
 		'refresh_status'           => 'overview',
+		'use_reported_site_domain' => 'overview',
 		'install_report'           => 'diagnostics',
 		'host_report'              => 'overview',
 		'host_converge'            => 'overview',
@@ -362,6 +364,26 @@ class NodeDetailActions {
 				$built = JobCommandBuilder::build_check_status($node);
 				$job = ManagementJob::createFromBuild($node->key, 'check_status', $built, null, $uid);
 				return self::jobUrl($job);
+			}
+
+			case 'use_reported_site_domain': {
+				// The site moved and its agent says so: the record's address
+				// follows, refused for what the status check's fill refuses.
+				$domain = $node->reported_site_domain_mismatch();
+				if ($domain === null) {
+					self::fail($session, $page_regex, 'The site address already matches what the site reports, so nothing was changed.');
+					return $base_url;
+				}
+				$refusal = ManagedNode::site_domain_refusal($node, $domain);
+				if ($refusal !== null) {
+					self::fail($session, $page_regex, 'The site address was not changed to https://' . $domain . ': ' . $refusal . '.');
+					return $base_url;
+				}
+				$old = (string)$node->get('mgn_site_url');
+				$node->set('mgn_site_url', 'https://' . $domain);
+				$node->save();
+				self::ok($session, $page_regex, 'The site address is now https://' . $domain . ' (it was ' . $old . ').');
+				return $base_url;
 			}
 
 			case 'refresh_status': {

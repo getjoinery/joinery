@@ -2,6 +2,8 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.85 - site_domain_refusal() shared by the empty-address fill and the node page's Update the address;
+ *                reported_site_domain_mismatch(): the agent's domain when it differs from the address on record
  * @version 1.84 - mgn_setup_progress: the site's setup wizard progress as its agent last reported it
  * @version 1.82 - mgn_auto_reboot: when the Reboot When Quiet task may reboot the machine (specs/automatic_reboot_when_quiet.md WP4)
  * @version 1.81 - mgn_uptime_down_answered: whether a down site's machine answered at all
@@ -1040,12 +1042,29 @@ class ManagedNode extends SystemBase {
 				. ', but its record says ' . $current . '; the record is kept');
 			return 'mismatch';
 		}
+		$refusal = self::site_domain_refusal($node, $domain);
+		if ($refusal !== null) {
+			error_log('ManagedNode: node ' . (int)$node->key . ' reported site domain ' . $domain . ' in its ' . $source
+				. ', but ' . $refusal . '; its site address is left empty');
+			return 'taken';
+		}
+		$url = 'https://' . $domain;
+		$node->set('mgn_site_url', $url);
+		return 'filled';
+	}
+
+	/**
+	 * Why $node may not take https://$domain as its site address, or null when
+	 * it may: this management node's own address (that row is the plane's
+	 * own), or an address another live node holds, unless the two are a copy
+	 * and its source. Shared by the status check's fill of an empty address
+	 * and the node page's Update the address button.
+	 */
+	public static function site_domain_refusal($node, string $domain): ?string {
 		$url = 'https://' . $domain;
 		$own = rtrim((string)LibraryFunctions::get_absolute_url(), '/');
 		if (strcasecmp($own, $url) === 0) {
-			error_log('ManagedNode: node ' . (int)$node->key . ' reported this management node\'s own domain ' . $domain
-				. ' in its ' . $source . '; its site address is left empty');
-			return 'taken';
+			return 'it is this management node\'s own address';
 		}
 		$copy_of = (int)$node->get('mgn_copy_of_node_id');
 		foreach (array($url, $url . '/') as $candidate) {
@@ -1059,14 +1078,35 @@ class ManagedNode extends SystemBase {
 				$pair = ($copy_of && (int)$holder->key === $copy_of)
 					|| ((int)$holder->get('mgn_copy_of_node_id') === (int)$node->key && $node->key);
 				if (!$pair) {
-					error_log('ManagedNode: node ' . (int)$node->key . ' reported site domain ' . $domain . ' in its ' . $source
-						. ', which node ' . (int)$holder->key . ' already holds; its site address is left empty');
-					return 'taken';
+					return 'node ' . (int)$holder->key . ' already holds that address';
 				}
 			}
 		}
-		$node->set('mgn_site_url', $url);
-		return 'filled';
+		return null;
+	}
+
+	/**
+	 * The domain this node's agent last reported (check_status site_domain,
+	 * in mgn_last_status_data) when it differs from the site address on
+	 * record, or null when they agree, nothing was reported, or the record
+	 * has no address (the status check fills an empty one itself). The site
+	 * moved (manage_domain.sh) and the record did not follow: the node page
+	 * offers to update it.
+	 */
+	public function reported_site_domain_mismatch(): ?string {
+		$current = rtrim(trim((string)$this->get('mgn_site_url')), '/');
+		if ($current === '') {
+			return null;
+		}
+		$status = $this->get('mgn_last_status_data');
+		if (is_string($status)) {
+			$status = json_decode($status, true);
+		}
+		$domain = self::valid_site_domain(is_array($status) ? ($status['site_domain'] ?? null) : null);
+		if ($domain === null || strtolower((string)parse_url($current, PHP_URL_HOST)) === $domain) {
+			return null;
+		}
+		return $domain;
 	}
 
 	/**
