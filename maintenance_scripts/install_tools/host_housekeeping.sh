@@ -4,6 +4,7 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.52 - section 4c restarts rsyslog after naming the machine, which reads the name only at start
 # Version: 1.51 - section 4c: a server with a site still named localhost (the image's default) takes its site's
 #                domain as its hostname, in /etc/hosts as 127.0.1.1, and cloud-init keeps it (jeremytunnell-vps)
 # Version: 1.50 - 10f also removes an init script an upgrade left obsolete and never edited, with its rc.d links:
@@ -1111,6 +1112,10 @@ if [[ "${MACHINE}" == 0 && "${IN_CONTAINER}" == 0 && -f "${HN_CONFIG}" && -f "${
                 if [[ -d "${FS_ROOT}/etc/cloud/cloud.cfg.d" ]]; then
                     printf '%s\n' "# Written by host_housekeeping.sh (Joinery): the machine is named after its site." \
                         "preserve_hostname: true" > "${FS_ROOT}/etc/cloud/cloud.cfg.d/90-joinery-hostname.cfg"
+                fi
+                # rsyslog reads the name once, at start: the log files would go on saying localhost.
+                if [[ "${RUN_SYSTEM}" == 1 && "${HAVE_SYSTEMD}" == 1 ]]; then
+                    systemctl try-restart rsyslog.service >/dev/null 2>&1 || true
                 fi
                 say "named this machine ${hn_want}, its site's domain: it was still ${hn_now:-unnamed}, the image's default"
             elif [[ -n "${hn_want}" ]]; then

@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.46 - carries _config_value.php, which host_housekeeping.sh section 4c and install_package_fixes.sh name
  * @version 1.45 - carries unjoined_refresh.sh and install_agent.sh (specs/security_fixes_on_relay_and_dns.md WP4, WP5)
  * @version 1.44 - carries _pg_admin.sh, which host_housekeeping.sh sources (specs/postgres_superuser_peer_auth.md)
  * @version 1.43 - carries quiet_check.sh, the machine word of agent 1.133.0 (specs/automatic_reboot_when_quiet.md)
@@ -364,6 +365,10 @@ class SupportBundlePublisher {
 		// host_housekeeping.sh sources it for root's peer sign-in to PostgreSQL;
 		// a machine with no PostgreSQL never calls it.
 		'maintenance_scripts/install_tools/_pg_admin.sh',
+		// host_housekeeping.sh reads a site's domain with it (section 4c, a
+		// server still named localhost) and install_package_fixes.sh a site's
+		// settings; a machine with no site never reaches either call. PHP only.
+		'maintenance_scripts/install_tools/_config_value.php',
 		// The kernel and network settings every machine pins, one list:
 		// host_housekeeping.sh writes them and host_report.sh reports
 		// whether the kernel holds them (hardening). Sources nothing.
