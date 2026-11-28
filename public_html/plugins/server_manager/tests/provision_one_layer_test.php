@@ -78,7 +78,15 @@ class OneLayerProbe extends ProvisionCustomerCloud {
 /** A Linode driver over a scripted HTTP queue; every request lands in $history. */
 function pol_driver(array $responses, &$history): LinodeComputeDriver {
 	$history = array();
-	$stack = HandlerStack::create(new MockHandler($responses));
+	// The test-account size check reads the company before a create; it is
+	// answered here, apart from the queue: a customer's account, so it goes on.
+	$queue = new MockHandler($responses);
+	$stack = HandlerStack::create(function ($request, array $options) use ($queue) {
+		if ($request->getUri()->getPath() === '/v4/account') {
+			return \GuzzleHttp\Promise\Create::promiseFor(pol_json(array('company' => 'Customer')));
+		}
+		return $queue($request, $options);
+	});
 	$stack->push(Middleware::history($history));
 	return new LinodeComputeDriver('test-token', new Client(array('handler' => $stack, 'base_uri' => LinodeComputeDriver::API_BASE)));
 }
@@ -111,6 +119,9 @@ function pol_requests(array $history): array {
 	$out = array();
 	foreach ($history as $h) {
 		$req = $h['request'];
+		if ($req->getUri()->getPath() === '/v4/account') {
+			continue;   // the size check's read, before every create
+		}
 		$out[] = array($req->getMethod() . ' ' . $req->getUri()->getPath(), json_decode((string)$req->getBody(), true) ?: array());
 	}
 	return $out;
@@ -191,12 +202,12 @@ try {
 }
 check($threw !== null && (int)$threw->getCode() === 400 && stripos($threw->getMessage(), 'distributed') !== false,
 	'a distributed region refuses disabled, as a terminal error', $threw ? $threw->getMessage() : 'no exception');
-check(pol_create_body($h) === null && count($h) === 1, 'and nothing is created');
+check(pol_create_body($h) === null && count(pol_requests($h)) === 1, 'and nothing is created');
 
 $d = pol_driver(array(pol_instance('880004', 'enabled')), $h);
 $d->createInstance($create);
 $body = pol_create_body($h);
-check(count($h) === 1 && is_array($body) && !array_key_exists('disk_encryption', $body) && ($body['swap_size'] ?? null) === 0,
+check(count(pol_requests($h)) === 1 && is_array($body) && !array_key_exists('disk_encryption', $body) && ($body['swap_size'] ?? null) === 0,
 	'with neither option, one call: no disk_encryption field, and swap_size 0 (never Linode\'s swap disk)', json_encode($body));
 
 $d = pol_driver(array(pol_instance('880005', 'enabled', 'running', '198.51.100.5'), pol_instance('880005', 'garbage')), $h);

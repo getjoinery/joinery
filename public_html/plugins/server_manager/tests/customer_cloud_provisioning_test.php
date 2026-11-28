@@ -100,7 +100,7 @@ class CustomerCloudProvisioningTest {
 		section('LinodeComputeDriver (mocked API)');
 
 		// Happy-path create: normalized shape, public IP chosen over private.
-		$driver = $this->driverWith([$this->jsonResponse(200, [
+		$driver = $this->driverWith([$this->jsonResponse(200, ['company' => 'Customer']), $this->jsonResponse(200, [
 			'id' => 12345, 'status' => 'provisioning', 'label' => 'mysite-1',
 			'ipv4' => ['192.168.128.10', '203.0.113.7'],
 		])]);
@@ -132,7 +132,7 @@ class CustomerCloudProvisioningTest {
 		}
 
 		// Validation 400 carries field + reason from the Linode error envelope.
-		$driver = $this->driverWith([$this->jsonResponse(400, ['errors' => [
+		$driver = $this->driverWith([$this->jsonResponse(200, ['company' => 'Customer']), $this->jsonResponse(400, ['errors' => [
 			['field' => 'region', 'reason' => 'region is not valid'],
 		]])]);
 		try {

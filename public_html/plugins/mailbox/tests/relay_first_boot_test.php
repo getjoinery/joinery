@@ -93,6 +93,7 @@ section('The Linode driver carries the user-data and the StackScript fallback');
 
 $history = array();
 $mock = new MockHandler(array(
+	new Response(200, array(), json_encode(array('company' => ''))),   // the test-account size check reads the company, once per driver
 	new Response(200, array(), json_encode(array('id' => 1, 'status' => 'provisioning', 'ipv4' => array('203.0.113.9'), 'label' => 'r'))),
 	new Response(200, array(), json_encode(array('id' => 1, 'status' => 'rebuilding', 'ipv4' => array('203.0.113.9'), 'label' => 'r'))),
 	new Response(200, array(), json_encode(array('id' => 'us-east', 'capabilities' => array('Linodes', 'Metadata')))),
@@ -107,29 +108,29 @@ $driver = new LinodeComputeDriver('test-token', new Client(array('handler' => $s
 
 $driver->createInstance(array('label' => 'r', 'region' => 'us-east', 'type' => 'g6-nanode-1', 'image' => 'linode/ubuntu24.04',
 	'user_data' => $rendered));
-$create = json_decode((string)$history[0]['request']->getBody(), true);
+$create = json_decode((string)$history[1]['request']->getBody(), true);
 check(isset($create['metadata']['user_data']) && base64_decode($create['metadata']['user_data'], true) === $rendered,
 	'create carries the script as base64 metadata.user_data');
 check(!empty($create['root_pass']) && strlen($create['root_pass']) > 20, 'the driver mints the root password the API insists on');
 check(!isset($create['authorized_keys']), 'no SSH key is installed when none is given');
 
 $driver->rebuildInstance('1', array('image' => 'linode/ubuntu24.04', 'user_data' => $rendered));
-$rebuild = json_decode((string)$history[1]['request']->getBody(), true);
+$rebuild = json_decode((string)$history[2]['request']->getBody(), true);
 check(isset($rebuild['metadata']['user_data']) && base64_decode($rebuild['metadata']['user_data'], true) === $rendered,
 	'rebuild carries fresh user-data the same way — an update is a re-image with new user-data');
-check((string)$history[1]['request']->getUri()->getPath() === '/v4/linode/instances/1/rebuild', 'rebuild hits the rebuild endpoint');
+check((string)$history[2]['request']->getUri()->getPath() === '/v4/linode/instances/1/rebuild', 'rebuild hits the rebuild endpoint');
 
 check($driver->regionSupportsMetadata('us-east') === true, 'a region listing Metadata supports user-data');
 check($driver->regionSupportsMetadata('eu-west') === false, 'a region without Metadata takes the StackScript fallback');
 
 $id = $driver->ensureStackScript('joinery-relay-first-boot', $ss, array('linode/ubuntu24.04'));
 check($id === '4242', 'a missing StackScript is created and its id returned', $id);
-$created_ss = json_decode((string)$history[5]['request']->getBody(), true);
+$created_ss = json_decode((string)$history[6]['request']->getBody(), true);
 check(($created_ss['script'] ?? '') === $ss && empty($created_ss['is_public']), 'the StackScript is private and carries the template');
 
 $driver->createInstance(array('label' => 'r', 'region' => 'eu-west', 'type' => 'g6-nanode-1', 'image' => 'linode/ubuntu24.04',
 	'stackscript_id' => $id, 'stackscript_data' => array('PLANE' => 'https://plane.example', 'RUN_ID' => '17')));
-$create2 = json_decode((string)$history[6]['request']->getBody(), true);
+$create2 = json_decode((string)$history[7]['request']->getBody(), true);
 check(($create2['stackscript_id'] ?? 0) === 4242 && ($create2['stackscript_data']['RUN_ID'] ?? '') === '17',
 	'the fallback create carries the StackScript id and its UDF values');
 check(!isset($create2['metadata']), 'no user_data rides beside a StackScript');

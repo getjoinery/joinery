@@ -6,6 +6,7 @@
  * instances it creates are billed by Linode to the customer. Requires the
  * 'linodes:read_write' OAuth scope.
  *
+ * @version 1.25 - createInstance() asks TestCloudCleanup::refuse_oversized_server() first: a test account makes nothing bigger than its size limit
  * @version 1.24 - a refused call carries Linode's own words (CloudComputeException::$provider_reason)
  * @version 1.23 - every new instance is created with swap_size 0 unless the caller names one: Linode's default
  *                512 MB swap disk is plain disk swap, which keeps memory a vault key reached on a disk; the
@@ -103,6 +104,10 @@ class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfer
 			if (empty($opts[$required])) {
 				throw new CloudComputeException('createInstance missing required option: ' . $required);
 			}
+		}
+		// The test account's size limit, before anything is made.
+		if (class_exists('TestCloudCleanup')) {
+			TestCloudCleanup::refuse_oversized_server($this, (string)$opts['type']);
 		}
 		$body = array(
 			'label'     => $opts['label'],

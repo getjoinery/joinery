@@ -23,6 +23,7 @@
  *     taken up.
  *   - Its activity log is the server's actions, by Hetzner's own command names.
  *
+ * @version 1.6 - createInstance() asks TestCloudCleanup::refuse_oversized_server() first: a test account makes nothing bigger than its size limit
  * @version 1.5 - a server's region is its location, read at the top of the server: the datacenter field it was read
  *               from answers null, so every server read as in no region and an IP swap refused it (B43)
  * @version 1.4 - listInstances carries each server's image name, for the list of every machine we pay for
@@ -86,6 +87,10 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 			if (empty($opts[$required])) {
 				throw new CloudComputeException('createInstance missing required option: ' . $required);
 			}
+		}
+		// The test account's size limit, before anything is made.
+		if (class_exists('TestCloudCleanup')) {
+			TestCloudCleanup::refuse_oversized_server($this, (string)$opts['type']);
 		}
 		if ((string)($opts['disk_encryption'] ?? '') === 'enabled') {
 			throw new CloudComputeException('Hetzner has no disk encryption of its own to turn on.', 400);

@@ -23,6 +23,8 @@
  * records were left. A record left on a released address names whoever the
  * provider gives that address to next (fleet_security_patching WP10).
  *
+ * @version 1.5 - refuse_oversized_server(): a server made on a test account is no bigger than the size limit
+ *                (server_manager_test_cloud_max_memory_mb, 1 GB), whoever asks for it
  * @version 1.4 - a live-proof test build's node (mgn_agent_test_build) holds no server: its server goes at its age
  *                like any other, and the node is removed with it, so a run killed part way leaves nothing (WP7)
  * @version 1.3 - a deleted server's A and AAAA records in the test zones are removed with it
@@ -44,6 +46,9 @@ class TestCloudCleanup {
 	/** The test account's own DNS zones, whose address records follow its servers. */
 	const DNS_ZONES = array('joinerytest.com');
 	const DEFAULT_MAX_AGE_HOURS = 24;
+	const MAX_MEMORY_SETTING = 'server_manager_test_cloud_max_memory_mb';
+	/** The test account's size limit: Linode's 1 GB plan. Raising it is the owner's call. */
+	const DEFAULT_MAX_MEMORY_MB = 1024;
 	/** The token scopes a run needs, as scope => what it is for. */
 	const SCOPES = array(
 		'linodes:read_write' => 'deleting servers',
@@ -64,6 +69,53 @@ class TestCloudCleanup {
 	}
 
 	/** The age limit in hours (the setting, or the default when it is not a positive number). */
+	public static function max_memory_mb(): int {
+		$mb = (int)trim((string)Globalvars::get_instance()->get_setting(self::MAX_MEMORY_SETTING));
+		return $mb > 0 ? $mb : self::DEFAULT_MAX_MEMORY_MB;
+	}
+
+	/**
+	 * Refuse a server bigger than the size limit on a test account. Every
+	 * driver's createInstance() asks this first, so no caller (a site's
+	 * provisioning, a relay shard, a site copy, a script) makes a bigger test
+	 * box. The account is a test one by the same safety catch the cleanup
+	 * uses: its company name, read from the provider now. A plan whose size
+	 * cannot be found is refused too. An account whose name cannot be read is
+	 * not known to be a test one, and is left alone.
+	 *
+	 * @throws CloudComputeException
+	 */
+	public static function refuse_oversized_server(CloudComputeProvider $driver, string $type): void {
+		if (!$driver instanceof CloudAccountCleanup || !$driver instanceof CloudInstanceTypes) {
+			return;
+		}
+		// Asked once per driver: one driver making several servers acts for one account.
+		static $companies = null;
+		$companies = $companies ?? new WeakMap();
+		if (!isset($companies[$driver])) {
+			try {
+				$companies[$driver] = $driver->accountCompany();
+			} catch (CloudComputeException $e) {
+				return;
+			}
+		}
+		if ($companies[$driver] !== self::COMPANY) {
+			return;
+		}
+		$cap = self::max_memory_mb();
+		foreach ($driver->instanceTypes() as $plan) {
+			if ($plan['id'] === $type) {
+				if ((int)$plan['memory_mb'] > $cap) {
+					throw new CloudComputeException('Plan ' . $type . ' has ' . (int)$plan['memory_mb'] . ' MB of memory; servers on the test account are '
+						. 'limited to ' . $cap . ' MB (setting ' . self::MAX_MEMORY_SETTING . '). Ask the owner before raising it.', 400);
+				}
+				return;
+			}
+		}
+		throw new CloudComputeException('Plan ' . $type . ' is not one this test account lists, so its size cannot be checked against the '
+			. $cap . ' MB limit.', 400);
+	}
+
 	public static function max_age_hours(): int {
 		$hours = (int)trim((string)Globalvars::get_instance()->get_setting(self::MAX_AGE_SETTING));
 		return $hours > 0 ? $hours : self::DEFAULT_MAX_AGE_HOURS;

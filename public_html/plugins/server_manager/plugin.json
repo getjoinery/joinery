@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.30.256",
+  "version": "1.30.257",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -674,6 +674,14 @@
       "type": "text",
       "label": "Backup storage referral URL",
       "helptext": "Where a customer who outgrows its backup storage opens their own bucket. Shown on their banner only when that allowance is near."
+    },
+    {
+      "name": "server_manager_test_cloud_max_memory_mb",
+      "default": "1024",
+      "group": "provisioning",
+      "label": "Test-account size limit (MB of memory)",
+      "type": "number",
+      "helptext": "No server bigger than this is made on a cloud account whose company name is \"Joinery Test disposable\". 1024 is Linode's 1 GB plan. Raise it only with the owner's approval."
     },
     {
       "name": "server_manager_test_cloud_max_age_hours",
