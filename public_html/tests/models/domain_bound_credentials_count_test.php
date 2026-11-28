@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php test-db --filter=domain_bound_credentials_count
  *
+ * @version 1.2 - reenroll_users in place of the blocked and stuck groups
  * @version 1.1 - a passkey made for another domain is not counted (pk7)
  * @version 1.0
  */
@@ -114,13 +115,11 @@ section('Who holds a passkey');
 check($delta('passkeys') === 5, 'five passkeys counted: the machine account\'s and one made for another domain left out (got ' . $delta('passkeys') . ')');
 check($delta('passkey_users') === 5, 'five people (got ' . $delta('passkey_users') . ')');
 
-section('Who cannot sign in after the move');
+section('Who must add a new factor after the move');
 if ($passkeys_on) {
-	check($delta('signin_blocked_users') === 2, 'pk1 and pk2: every sign-in, no authenticator app (got ' . $delta('signin_blocked_users') . ')');
-	check($delta('signin_stuck_users') === 1, 'pk2 only: fewer than 3 unused codes, so the floor refuses removal (got ' . $delta('signin_stuck_users') . ')');
+	check($delta('reenroll_users') === 3, 'pk1, pk2 and pk4: no authenticator app, whatever their sign-in cadence (got ' . $delta('reenroll_users') . ')');
 } else {
-	check($delta('signin_blocked_users') === 0 && $delta('signin_stuck_users') === 0,
-		'passkeys are off on this site, so nobody is asked a passkey at sign-in');
+	check($delta('reenroll_users') === 0, 'passkeys are off on this site, so no passkey is anyone\'s second factor');
 }
 
 section('Whose sealed data only a passkey opens');

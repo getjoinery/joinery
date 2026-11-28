@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php safe --filter=domain_bound_credentials
  *
+ * @version 1.4 - one group for people with no authenticator app (made to add a new factor); no stuck group
  * @version 1.3 - no earlier-moves note: passkeys from another domain are not counted
  * @version 1.2 - its stand-in php lives in the harness scratch folder
  * @version 1.1 - the counts' new shape; runs the shell check itself (stop, confirm, rollback, failed check, older release)
@@ -23,7 +24,7 @@
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
-$zero = array('passkeys' => 0, 'passkey_users' => 0, 'signin_blocked_users' => 0, 'signin_stuck_users' => 0,
+$zero = array('passkeys' => 0, 'passkey_users' => 0, 'reenroll_users' => 0,
 	'vault_passkey_users' => 0, 'vault_lost_users' => 0);
 
 section('Nothing to say when the site holds no passkeys');
@@ -38,19 +39,17 @@ check(strpos($lines[0], '1 person uses a passkey here (1 passkey)') === 0, 'sing
 check(count($lines) === 1, 'only the passkey line');
 
 section('Many people, every effect');
-$many = array('passkeys' => 6, 'passkey_users' => 5, 'signin_blocked_users' => 3, 'signin_stuck_users' => 1,
+$many = array('passkeys' => 6, 'passkey_users' => 5, 'reenroll_users' => 3,
 	'vault_passkey_users' => 2, 'vault_lost_users' => 1);
 $text = implode("\n", DomainBoundCredentials::describe($many));
 check(strpos($text, '5 people use a passkey here (6 passkeys)') !== false, 'plural wording for passkey holders');
-check(strpos($text, '2 people are asked for a second step at every sign-in with no authenticator app') !== false,
-	'the blocked people an administrator can still help, the stuck one apart');
-check(strpos($text, 'an administrator can remove their old passkey on their user page') !== false, 'names the admin action for them');
-check(strpos($text, '1 person is asked for a second step at every sign-in with no authenticator app and fewer than 3 unused recovery codes') !== false,
-	'the person the unlocker floor would leave stuck has a line of their own');
-check(strpos($text, 'an administrator cannot remove the old passkey either') !== false, 'and is not told an administrator can help');
+check(strpos($text, '3 people have no authenticator app, so after the move they sign in with their password alone and must add a new passkey') !== false,
+	'those with no authenticator app are told they will be made to add a new factor');
+check(strpos($text, 'cannot sign in') === false && strpos($text, 'cannot remove') === false,
+	'nobody is told they will be locked out: the domain-move gate and a never-refused removal see to that');
 check(strpos($text, '2 people unlock sealed data with a passkey') !== false, 'names vault unlocks');
 check(strpos($text, '1 person has sealed data that only a passkey unlocks') !== false, 'names who would lose sealed data');
-check(substr_count($text, 'Before') >= 3, 'every remedy is a step before the move');
+check(substr_count($text, 'before the move') + substr_count($text, 'Before it') >= 2, 'the remedies are steps before the move');
 
 section('manage_domain.sh asks before it changes anything');
 $sh = (string)file_get_contents(dirname(__DIR__, 3) . '/maintenance_scripts/sysadmin_tools/manage_domain.sh');
