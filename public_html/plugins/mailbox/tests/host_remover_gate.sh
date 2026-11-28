@@ -11,7 +11,10 @@
 # put on it for one site, and nothing else. It runs here for real against a
 # scratch site under a scratch root (REMOVE_EMAIL_ROOT), with postconf, psql,
 # postfix and systemctl stubbed on PATH, each recording its calls and answering
-# from a small state the gate sets per case. Pinned: DROP OWNED BY runs in both
+# from a small state the gate sets per case. Root signs in to PostgreSQL as
+# postgres by peer (_pg_admin.sh): the psql stub lets a passwordless sign-in
+# through while $D/peer exists, and otherwise only the password in $D/pgpass,
+# the way a machine not switched over yet still answers. Pinned: DROP OWNED BY runs in both
 # of the site's databases before DROP ROLE; a second iemap_* role granted here
 # is dropped too; a DROP ROLE PostgreSQL refuses is reported in its words and
 # exits non-zero; the two maps go and the Postfix settings that named them are
@@ -68,21 +71,30 @@ printf '#!/bin/bash\necho "systemctl $*" >> "%s/log"\nexit 0\n' "$D" > "$BIN/sys
 # psql: databases in $D/databases, roles in $D/roles, CONNECT grants in $D/grants
 # ("db role"), the domains table present when $D/table exists, its rows in
 # $D/domains. The statement arrives on stdin with :'x' / :"x" variables from
-# -v; DROP ROLE is refused while any grant to the role is left anywhere.
+# -v, or as the argument of -c (_pg_admin.sh's sign-in probe); DROP ROLE is
+# refused while any grant to the role is left anywhere. A password this gate did
+# not hand out is logged as 'other', so nothing from the host reaches the log.
 cat > "$BIN/psql" <<'STUB'
 #!/bin/bash
 D="__D__"
-db=""; declare -A v=()
+db=""; sql=""; have_sql=0; declare -A v=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -d) db="$2"; shift 2 ;;
         -v) v["${2%%=*}"]="${2#*=}"; shift 2 ;;
+        -c|-[a-zA-Z]*c) sql="$2"; have_sql=1; shift 2 ;;
         *) shift ;;
     esac
 done
-sql="$(cat)"
-echo "psql pw=${PGPASSWORD:-} db=$db $(printf '%s' "$sql" | tr '\n' ' ') [$(for k in d r; do [ -n "${v[$k]+x}" ] && printf '%s=%s ' "$k" "${v[$k]}"; done)]" >> "$D/log"
+[ "$have_sql" = 1 ] || sql="$(cat)"
+case "${PGPASSWORD:-}" in ''|handedpw|rolepw|adminpw) pwlog="${PGPASSWORD:-}" ;; *) pwlog=other ;; esac
+echo "psql pw=$pwlog db=$db $(printf '%s' "$sql" | tr '\n' ' ') [$(for k in d r; do [ -n "${v[$k]+x}" ] && printf '%s=%s ' "$k" "${v[$k]}"; done)]" >> "$D/log"
 [ -f "$D/pgdown" ] && { echo "psql: error: connection to server failed" >&2; exit 2; }
+if [ -z "${PGPASSWORD:-}" ]; then
+    [ -f "$D/peer" ] || { echo 'psql: error: connection to server on socket failed: FATAL:  Peer authentication failed for user "postgres"' >&2; exit 2; }
+elif [ ! -f "$D/pgpass" ] || [ "$PGPASSWORD" != "$(cat "$D/pgpass")" ]; then
+    echo 'psql: error: connection to server on socket failed: FATAL:  password authentication failed for user "postgres"' >&2; exit 2
+fi
 case "$sql" in
     "SELECT 1;") echo 1 ;;
     *"FROM pg_database WHERE datname = :'d';") grep -qxF -- "${v[d]}" "$D/databases" && echo 1 ;;
@@ -111,7 +123,7 @@ site() {   # $1 = deployment_environment or empty
     local prov="$SITE/public_html/plugins/mailbox/provisioning"
     mkdir -p "$prov" "$SITE/config" "$SITE/maintenance_scripts/install_tools"
     cp "$REMOVER" "$PROVISIONING/rspamd_stateless.sh" "$prov/"
-    cp "$TOOLS/_config_value.php" "$SITE/maintenance_scripts/install_tools/"
+    cp "$TOOLS/_config_value.php" "$TOOLS/_pg_admin.sh" "$SITE/maintenance_scripts/install_tools/"
     {
         echo '<?php'
         echo "\$this->settings['dbname'] = 'gee';"
@@ -120,7 +132,6 @@ site() {   # $1 = deployment_environment or empty
         echo "\$this->settings['dbname_test'] = 'test_gee';"
         [ -n "$1" ] && echo "\$this->settings['deployment_environment'] = '$1';"
     } > "$SITE/config/Globalvars_site.php"
-    printf "<?php\n\$this->settings['dbadminpassword'] = 'adminpw';\n" > "$SITE/config/db_admin.php"
     mkdir -p "$FS/etc/postfix" "$FS/etc/rspamd/dkim/gee.example" "$FS/etc/rspamd/dkim/other.example" "$FS/usr/local/sbin" "$FS/etc/sudoers.d"
     echo 'password = s3cret' > "$FS/etc/postfix/joinery-domains.cf"
     echo 'password = s3cret' > "$FS/etc/postfix/joinery-recipient-access.cf"
@@ -128,7 +139,7 @@ site() {   # $1 = deployment_environment or empty
     printf 'gee.example %s/etc/rspamd/dkim/gee.example/mail.private\nother.example %s/etc/rspamd/dkim/other.example/mail.private\n' "$FS" "$FS" > "$FS/etc/rspamd/dkim/signing.map"
     : > "$FS/usr/local/sbin/joinery-mail-listener"; : > "$FS/usr/local/sbin/joinery-dkim-remove"; : > "$FS/usr/local/sbin/joinery-dkim-add"; : > "$FS/etc/sudoers.d/joinery-relay"
     # The machine's Postfix and PostgreSQL as the installer left them.
-    : > "$D/log"; rm -f "$D/pgdown" "$D/postconf_fail"; touch "$D/postfix_running" "$D/table"
+    : > "$D/log"; rm -f "$D/pgdown" "$D/postconf_fail" "$D/pgpass"; touch "$D/postfix_running" "$D/table" "$D/peer"
     printf 'virtual_mailbox_domains = proxy:pgsql:/etc/postfix/joinery-domains.cf\nvirtual_transport = joinery\nsmtpd_recipient_restrictions = permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], check_recipient_access proxy:pgsql:/etc/postfix/joinery-recipient-access.cf, permit\nproxy_read_maps = $local_recipient_maps $mydestination proxy:pgsql:/etc/postfix/joinery-recipient-access.cf\nmyhostname = mail.gee.example\n' > "$D/main.cf"
     printf 'joinery unix - n n - 5 pipe flags=DRh user=www-data argv=/usr/bin/php handler\nsmtp inet n - y - - smtpd\n' > "$D/master"
     printf 'gee\ntest_gee\npostgres\n' > "$D/databases"
@@ -151,7 +162,7 @@ chk "the lookup roles' grants are revoked in BOTH of the site's databases before
 chk "this site's role is dropped" "$(grep -cxF iemap_gee "$D/roles")|$(grep -c '^postgres: dropped role iemap_gee$' "$T/out")" "0|1"
 chk "a second iemap_* role granted CONNECT here is dropped too" "$(grep -cxF iemap_other "$D/roles")|$(loggedF 'DROP OWNED BY :"r"; [r=iemap_other')" "0|2"
 chk "an iemap_* role granted only elsewhere is left alone" "$(grep -cxF iemap_elsewhere "$D/roles")|$(logged 'r=iemap_elsewhere')" "1|0"
-chk "as postgres, with the pair from config/db_admin.php, never the site's" "$(logged 'pw=adminpw')|$(logged 'pw=rolepw')|$(logged 'pw= ')" "$(logged '^psql')|0|0"
+chk "as postgres by peer: no password on any call, never the site's" "$(logged 'pw= ')|$(logged 'pw=rolepw')|$(logged 'pw=other')" "$(logged '^psql')|0|0"
 chk "the two maps are gone" "$(there /etc/postfix/joinery-domains.cf)|$(there /etc/postfix/joinery-recipient-access.cf)" "no|no"
 chk "virtual_mailbox_domains and virtual_transport are unset" "$(grep -c '^virtual_' "$D/main.cf")" "0"
 chk "the recipient lookup left smtpd_recipient_restrictions, the RBL checks beside it stay" \
@@ -164,7 +175,7 @@ chk "the site's domain's DKIM key goes, another domain's stays" "$(there /etc/rs
 chk "and the signing list is rewritten from what is left" "$(cat "$FS/etc/rspamd/dkim/signing.map")" "other.example $FS/etc/rspamd/dkim/other.example/mail.private"
 chk "the relay helpers and their sudoers rule go" "$(there /usr/local/sbin/joinery-mail-listener)|$(there /usr/local/sbin/joinery-dkim-remove)|$(there /usr/local/sbin/joinery-dkim-add)|$(there /etc/sudoers.d/joinery-relay)" "no|no|no|no"
 chk "it says what stays" "$(grep -c 'left in place as the machine.s own: the mail packages, Postfix itself' "$T/out")" "1"
-chk "no secret in the transcript" "$(grep -c 's3cret\|adminpw\|rolepw' "$T/out")" "0"
+chk "no secret in the transcript" "$(grep -c 's3cret\|rolepw' "$T/out")" "0"
 
 echo "== a second run is a no-op =="
 : > "$D/log"
@@ -201,7 +212,7 @@ site baremetal
 touch "$D/pgdown"
 rc=$(run)
 chk "exits 1 naming the reason" "$rc|$(grep -c 'left: PostgreSQL could not be reached as postgres to drop the lookup roles: psql: error' "$T/out")" "1|1"
-chk "and the pair never reaches the transcript, nor does a 'no pair' note when one exists" "$(grep -c 'adminpw\|rolepw\|s3cret' "$T/out")|$(grep -c 'no postgres pair was found' "$T/out")" "0|0"
+chk "and no secret reaches the transcript" "$(grep -c 'rolepw\|s3cret' "$T/out")" "0"
 chk "Postfix and the helpers still went" "$(there /etc/postfix/joinery-domains.cf)|$(there /etc/sudoers.d/joinery-relay)|$(grep -c '^virtual_' "$D/main.cf")" "no|no|0"
 
 echo "== a hand-configured Postfix is left as it is =="
@@ -232,17 +243,17 @@ rc=$(run)
 chk "the exact match is unset, the other spelling is left and said" "$rc|$(grep -c '^virtual_mailbox_domains' "$D/main.cf")|$(grep -c 'left: Postfix still names the site.s lookups (smtpd_recipient_restrictions = permit_mynetworks,  check_recipient_access' "$T/out")" "1|0|1"
 chk "and the map files stay" "$(there /etc/postfix/joinery-recipient-access.cf)" "yes"
 
-echo "== the postgres pair handed down as PGPASSWORD is used when the site has no db_admin.php (reviewer2 F3) =="
+echo "== a machine not switched to peer yet signs in with the pair handed down as PGPASSWORD (reviewer2 F3) =="
 site baremetal
-rm -f "$SITE/config/db_admin.php"
+rm -f "$D/peer"; echo handedpw > "$D/pgpass"
 rc=$(PATH="$BIN:$PATH" REMOVE_EMAIL_ROOT="$FS" PGPASSWORD=handedpw bash "$SITE/public_html/plugins/mailbox/provisioning/remove_email.sh" gee "$SITE" > "$T/out" 2>&1; echo $?)
-chk "the roles are dropped with the handed pair" "$rc|$(grep -cxF iemap_gee "$D/roles")|$(logged 'pw=handedpw')|$(logged 'pw= ')" "0|0|$(logged '^psql')|0"
+chk "the roles are dropped, every statement with the handed pair" "$rc|$(grep -cxF iemap_gee "$D/roles")|$(grep -F 'DROP' "$D/log" | grep -vcF 'pw=handedpw')|$(loggedF 'DROP ROLE IF EXISTS')" "0|0|0|2"
+chk "and the DKIM key still goes (the domains table is read signed in)" "$(there /etc/rspamd/dkim/gee.example)" "no"
 site baremetal
-rm -f "$SITE/config/db_admin.php"
-touch "$D/pgdown"
+rm -f "$D/peer"
 rc=$(run)
-chk "with no pair at all the probe is still made and the refusal says so" "$rc|$(grep -c 'could not be reached as postgres.*psql: error.*no postgres pair was found (config/db_admin.php, or PGPASSWORD)' "$T/out")" "1|1"
-chk "the handed pair never reaches the transcript either" "$(PATH="$BIN:$PATH" REMOVE_EMAIL_ROOT="$FS" PGPASSWORD=handedpw bash "$SITE/public_html/plugins/mailbox/provisioning/remove_email.sh" gee "$SITE" 2>&1 | grep -c 'handedpw')" "0"
+chk "with nothing that signs in, the probe is still made and the refusal says so in PostgreSQL's words" "$rc|$(grep -c 'could not be reached as postgres to drop the lookup roles: psql: error.*authentication failed' "$T/out")" "1|1"
+chk "the handed pair never reaches the transcript either" "$(echo handedpw > "$D/pgpass"; PATH="$BIN:$PATH" REMOVE_EMAIL_ROOT="$FS" PGPASSWORD=handedpw bash "$SITE/public_html/plugins/mailbox/provisioning/remove_email.sh" gee "$SITE" 2>&1 | grep -c 'handedpw')" "0"
 
 echo "== in a site container nothing runs =="
 site docker

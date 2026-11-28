@@ -4054,8 +4054,12 @@ belongs to exactly one mailbox via `iem_iea_inbound_email_alias_id`.
 Access is an explicit **grant** of a user to an alias, stored in
 `ieg_inbound_email_mailbox_grants` (`InboundEmailMailboxGrant`). One alias can be
 granted to several users (a shared team `legal@`); one user can hold several
-mailboxes. Grants are managed on the **alias editor** ("Users with access"); on
-save the editor calls `InboundEmailMailboxGrant::sync_for_alias($alias_id, $user_ids)`,
+mailboxes. Any user can hold a grant, a member as well as staff: a member reads
+the mailbox under **Email** on their profile. Grants are managed on the **alias
+editor**: "Users with access" lists every staff user and everyone who already
+holds a grant, with a tick to keep or take away each, and "Give another user
+access" searches every user of the site (`/api/v1/action/user_search`) and adds
+the one picked. On save the editor calls `InboundEmailMailboxGrant::sync_for_alias($alias_id, $user_ids)`,
 which diffs the set (insert added, delete removed). Grants cascade-delete with
 either the alias or the user.
 
