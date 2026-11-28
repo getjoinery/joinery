@@ -39,6 +39,8 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.37 - the Email step's Finish later line says what is missing (being set up, no test sent, a mailbox
+ *   that cannot receive yet), not 'not set up' on a site whose mail works
  * @version 1.36 - 'dismiss_line' may be a callable, read through dismissLineFor(), for a step whose unfinished
  *   state reads differently on different sites; get() loads plugin steps first, as steps() does
  * @version 1.35 - the Sign-in security step copy no longer offers an authenticator app: the wizard is passkey only
@@ -936,7 +938,28 @@ class SetupSteps {
 			},
 			'render_file' => 'includes/setup_steps/mail_send.php',
 			'home_url' => '/admin/admin_settings_email',
-			'dismiss_line' => 'Email is not set up for this site yet.',
+			// What is actually missing, in the order status() decides it: a site
+			// whose mail works was told it had none.
+			'dismiss_line' => function (?User $viewer): string {
+				require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
+				if (HostedPlanNotice::includedMailPending()) {
+					return 'Email is included with your hosting and is still being set up.';
+				}
+				if (EmailSender::transactionalSendBlocker() !== null) {
+					return 'Email is not set up for this site yet.';
+				}
+				if ((string)Globalvars::get_instance()->get_setting('email_test_send_last_success') === '') {
+					return 'Email is set up; no test message has been sent yet.';
+				}
+				if (class_exists('InboundEmailAlias')) {
+					foreach (SetupSteps::receivingMailboxes() as $row) {
+						if (!$row['ok']) {
+							return 'Email sends, but mail to ' . $row['address'] . ' cannot arrive yet (' . $row['note'] . ').';
+						}
+					}
+				}
+				return 'Email is not set up for this site yet.';
+			},
 			'status' => function (?User $viewer): string {
 				require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
 				if (EmailSender::transactionalSendBlocker() !== null) {

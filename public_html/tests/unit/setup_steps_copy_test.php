@@ -11,6 +11,8 @@
  * callable evaluated against live state. These pin the contract: strings
  * pass through, callables run, and a callable that throws reads as ''
  * rather than a fatal, matching how statusFor treats its predicates.
+ * The Finish later line (dismissLineFor) follows the same contract, and the
+ * Email step's line says what is actually missing.
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -70,5 +72,41 @@ if (BackupHistory::manager_coverage() === null) {
 }
 harness_set_setting_mem('agent_join_state', '');
 check(!ManagementNodeStatus::backs_up_this_site(), 'a site no management node manages never is');
+
+section('The Finish later line');
+check(SetupSteps::dismissLineFor(array('key' => 't', 'title' => 'Thing', 'dismiss_line' => 'fixed line'), null) === 'fixed line',
+	'a string line is returned as-is');
+check(SetupSteps::dismissLineFor(array('key' => 't', 'title' => 'Thing'), null) === 'Thing is not set up.',
+	'a step with no line reads as its title, not set up');
+check(SetupSteps::dismissLineFor(array('key' => 't', 'title' => 'Thing', 'dismiss_line' => function (?User $viewer): string {
+	throw new RuntimeException('boom');
+}), null) === 'Thing is not set up.', 'a throwing line falls back to the generic one');
+
+$mail = SetupSteps::get('mail_send');
+check(is_callable($mail['dismiss_line'] ?? null), 'the Email step words its line from live state');
+if (!HostedPlanNotice::includedMailPending()) {
+	// A blank in-memory setting reads through to the table, so a sender that
+	// cannot send is an invalid one, not an empty one.
+	harness_set_setting_mem('defaultemail', 'not-an-address');
+	check(SetupSteps::dismissLineFor($mail, null) === 'Email is not set up for this site yet.',
+		'a site that cannot send is told email is not set up', SetupSteps::dismissLineFor($mail, null));
+	harness_set_setting_mem('defaultemail', 'hello@example.org');
+	if ((string)Globalvars::get_instance()->get_setting('email_test_send_last_success') === '') {
+		check(SetupSteps::dismissLineFor($mail, null) === 'Email is set up; no test message has been sent yet.',
+			'a site that sends but sent no test is told only that', SetupSteps::dismissLineFor($mail, null));
+	} else {
+		harness_skip('a site that sends but sent no test is told only that',
+			'this box has sent a test, and a safe test cannot blank the setting');
+	}
+	harness_set_setting_mem('email_test_send_last_success', '2026-11-28 12:00:00');
+	$waiting = null;
+	foreach (SetupSteps::receivingMailboxes() as $row) {
+		if (!$row['ok']) { $waiting = $row; break; }
+	}
+	$want = $waiting === null ? 'Email is not set up for this site yet.'
+		: 'Email sends, but mail to ' . $waiting['address'] . ' cannot arrive yet (' . $waiting['note'] . ').';
+	check(SetupSteps::dismissLineFor($mail, null) === $want,
+		'after a test, a mailbox that cannot receive is named with why', SetupSteps::dismissLineFor($mail, null));
+}
 
 harness_finish();
