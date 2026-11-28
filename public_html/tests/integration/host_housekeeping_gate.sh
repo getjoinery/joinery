@@ -846,6 +846,28 @@ EOF
         "$(grep -c '# mine' "$RL/etc/logrotate.d/oldpkg")/$(grep -c 'oldpkg is an obsolete logrotate file someone edited' <<<"$out")" "1/1"
     out="$(JOINERY_HOUSEKEEPING_ROOT="$RL" bash "$SCRIPT" 2>&1)"
     chk "a second run removes nothing" "$(grep -c 'removed /etc/logrotate.d/' <<<"$out")" "0"
+
+    echo "== An init script an OS upgrade left obsolete (grub-common, jeremytunnell-vps 2026-11-27) =="
+    RI="$T/fs_initd"; mkdir -p "$RI/etc/init.d" "$RI/etc/rc2.d" "$RI/etc/rcS.d" "$RI/var/lib/dpkg"
+    printf '#!/bin/sh\n# record successful boot\n' > "$RI/etc/init.d/grub-common"
+    ln -s ../init.d/grub-common "$RI/etc/rc2.d/S01grub-common"
+    ln -s ../init.d/grub-common "$RI/etc/rcS.d/S01grub-common"
+    gsum="$(md5sum < "$RI/etc/init.d/grub-common" | cut -c1-32)"
+    printf '#!/bin/sh\n# record successful boot\n# mine\n' > "$RI/etc/init.d/oldsvc"
+    printf '#!/bin/sh\n' > "$RI/etc/init.d/cron"
+    csum="$(md5sum < "$RI/etc/init.d/cron" | cut -c1-32)"
+    {
+        printf 'Package: grub-common\nStatus: install ok installed\nVersion: 2.14-2ubuntu2.1\nArchitecture: amd64\nConffiles:\n'
+        printf ' /etc/init.d/grub-common %s obsolete\n /etc/init.d/oldsvc %s obsolete\n\n' "$gsum" "$gsum"
+        printf 'Package: cron\nStatus: install ok installed\nVersion: 3.0\nArchitecture: amd64\nConffiles:\n'
+        printf ' /etc/init.d/cron %s\n' "$csum"
+    } > "$RI/var/lib/dpkg/status"
+    out="$(JOINERY_HOUSEKEEPING_ROOT="$RI" bash "$SCRIPT" 2>&1)"
+    chk "the unedited obsolete init script goes, with its rc.d links, and is said" \
+        "$([ -e "$RI/etc/init.d/grub-common" ] && echo present || echo gone)/$(ls "$RI/etc/rc2.d" "$RI/etc/rcS.d" | grep -c grub)/$(grep -c 'removed /etc/init.d/grub-common and its rc.d links' <<<"$out")" "gone/0/1"
+    chk "an init script its package still ships stays" "$([ -f "$RI/etc/init.d/cron" ] && echo kept)" "kept"
+    chk "an obsolete one someone edited stays, and is named" \
+        "$([ -f "$RI/etc/init.d/oldsvc" ] && echo kept)/$(grep -c 'oldsvc is an obsolete init script someone edited' <<<"$out")" "kept/1"
 else
     echo "  SKIP: no dpkg-query on this machine"
 fi

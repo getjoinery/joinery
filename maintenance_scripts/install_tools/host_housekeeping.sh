@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.50 - 10f also removes an init script an upgrade left obsolete and never edited, with its rc.d links:
+#                24.04's /etc/init.d/grub-common raced grub2-common.service over /boot/grub/grubenv at boot
+#                (jeremytunnell-vps, 2026-11-27), and a grub2-common failure it left is cleared
 # Version: 1.49 - fail2ban is installed only where it has something to watch (sshd or Apache): the mail relay, whose
 #                first boot removes sshd, gets none (specs/security_fixes_on_relay_and_dns.md B5); section 10d1: an
 #                unjoined machine with no site gets the daily unjoined_refresh.sh timer, removed once it joins (WP5)
@@ -1610,7 +1613,7 @@ if [[ "${IN_CONTAINER}" == 0 && "${HAVE_SYSTEMD}" == 1 ]] && command -v systemd-
     systemctl reset-failed fwupd-refresh.service >/dev/null 2>&1 || true
 fi
 
-# --- 10f. A log-trimming file an OS upgrade left behind is removed --------------
+# --- 10f. A log-trimming file or init script an OS upgrade left behind goes -----
 # A release upgrade that moves a package's logrotate file to a new name leaves
 # the old one in place, marked obsolete: Ubuntu 26.04's cloud-init-base ships
 # /etc/logrotate.d/cloud-init-base and leaves 24.04's cloud-init beside it.
@@ -1618,6 +1621,15 @@ fi
 # 'A service on the machine failed'. An obsolete file still as its package
 # shipped it is removed; one someone edited is theirs, kept and named. When one
 # went, a failure logrotate left is cleared and it runs once.
+#
+# An init script the upgrade left obsolete is the same leftover, and it still
+# runs: systemd turns it into a unit at every boot. 26.04's grub-common no
+# longer ships /etc/init.d/grub-common (grub2-common.service does that job),
+# and on a machine upgraded from 24.04 both rewrote /boot/grub/grubenv at the
+# same moment of boot, so one read the other's half-written file and failed
+# (jeremytunnell-vps, 2026-11-27). An obsolete init script still as shipped
+# goes with its rc.d links; one someone edited is kept and named. When one
+# went, a unit that failed at boot because of it is cleared.
 DPKG_ADMINDIR="${FS_ROOT}/var/lib/dpkg"
 if [[ -f "${DPKG_ADMINDIR}/status" ]] && command -v dpkg-query >/dev/null 2>&1; then
     LOGROTATE_REMOVED=0
@@ -1631,6 +1643,27 @@ if [[ -f "${DPKG_ADMINDIR}/status" ]] && command -v dpkg-query >/dev/null 2>&1; 
             warn "${path} is an obsolete logrotate file someone edited - left in place; if logrotate fails naming a duplicate log, it is the cause"
         fi
     done < <(dpkg-query --admindir="${DPKG_ADMINDIR}" -W -f='${Conffiles}\n' 2>/dev/null)
+    INITD_REMOVED=0
+    while read -r path sum flag _; do
+        [[ "${flag}" == obsolete && "${path}" =~ ^/etc/init\.d/[A-Za-z0-9._-]+$ && -f "${FS_ROOT}${path}" ]] || continue
+        if [[ "$(md5sum < "${FS_ROOT}${path}" | cut -c1-32)" == "${sum}" ]]; then
+            name="${path#/etc/init.d/}"
+            rm -f "${FS_ROOT}${path}" "${FS_ROOT}"/etc/rc[0-6S].d/[SK][0-9][0-9]"${name}"
+            say "removed ${path} and its rc.d links: an init script an upgrade left obsolete, never edited"
+            INITD_REMOVED=1
+        else
+            warn "${path} is an obsolete init script someone edited - left in place; it still runs at boot"
+        fi
+    done < <(dpkg-query --admindir="${DPKG_ADMINDIR}" -W -f='${Conffiles}\n' 2>/dev/null)
+    if [[ "${INITD_REMOVED}" == 1 && "${HAVE_SYSTEMD}" == 1 && -z "${FS_ROOT}" ]]; then
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        # The boot-time recorder that lost the race: its job is done by a run now.
+        if [[ "$(systemctl is-failed grub2-common.service 2>/dev/null || true)" == failed ]]; then
+            systemctl reset-failed grub2-common.service >/dev/null 2>&1 || true
+            systemctl start --no-block grub2-common.service >/dev/null 2>&1 || true
+            say "grub2-common's boot failure cleared and the successful boot recorded"
+        fi
+    fi
     if [[ "${LOGROTATE_REMOVED}" == 1 && "${HAVE_SYSTEMD}" == 1 ]] \
             && [[ "$(systemctl is-failed logrotate.service 2>/dev/null || true)" == failed ]]; then
         systemctl reset-failed logrotate.service >/dev/null 2>&1 || true
