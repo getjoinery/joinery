@@ -64,6 +64,7 @@ case "$1" in -h|-hx) ;; *) exit 0 ;; esac
 case "$2" in
   smtpd_tls_cert_file) cat "$STUB/cert_path" 2>/dev/null ;;
   smtpd_tls_key_file) cat "$STUB/key_path" 2>/dev/null ;;
+  queue_directory) cat "$STUB/queue_dir" 2>/dev/null ;;
 esac
 EOF
 chmod 755 "$T/bin/"*
@@ -164,6 +165,41 @@ rm -f "$STUB/running"; echo "# yet another edit" >> "$T/etc/main.cf"
 out="$(LISTENER_DECOMMISSIONED=1 restart)"
 chk "no restart" "$(restarts)" "0"
 chk "says so" "$(echo "$out" | grep -c 'Postfix left down: the listener is decommissioned')" "1"
+
+echo "== the chroot copies of system files are made root's =="
+# Ubuntu's Postfix copies /etc/resolv.conf into its chroot with its owner
+# (systemd-resolve), and postfix check warns on any file there root does not
+# own. chown is stubbed: this test does not run as root, so every file here
+# counts as not root's.
+extract postfix_chroot_root_owned > "$T/chroot.sh"
+chk "the function is extracted from the shipped script" "$(grep -c '^postfix_chroot_root_owned() {' "$T/chroot.sh")" "1"
+# The refresh goes through postfix (which sets the environment Ubuntu's
+# configure-instance.sh demands; run directly it refuses and copies nothing),
+# so the copies are made before the chown and postfix check finds them current.
+chk "  and section 8 refreshes the chroot, then calls it, then runs postfix check" \
+    "$(awk '/^postfix post-install create-missing /{a=NR} /^postfix_chroot_root_owned$/{b=NR} /^if postfix check; then$/{c=NR} END{print (a && b > a && c > b) ? "ordered" : "not"}' "$SCRIPT")" "ordered"
+chk "  and configure-instance.sh is never run directly" "$(grep -c '^[^#]*/usr/lib/postfix/configure-instance.sh' "$SCRIPT")" "0"
+cat > "$T/bin/chown" <<'EOF2'
+#!/bin/bash
+echo "$1 $2" >> "$STUB/chown_args"
+shift 2
+for f in "$@"; do echo "$f" >> "$STUB/chowned"; done
+EOF2
+chmod 755 "$T/bin/chown"
+# shellcheck disable=SC1090
+source "$T/chroot.sh"
+Q="$T/spool"; mkdir -p "$Q/etc" "$Q/lib/x86_64-linux-gnu" "$Q/active"
+echo nameserver > "$Q/etc/resolv.conf"; : > "$Q/lib/x86_64-linux-gnu/libnss_dns.so.2"; : > "$Q/active/MSG"
+echo "$Q" > "$STUB/queue_dir"; : > "$STUB/chowned"
+( set -euo pipefail; postfix_chroot_root_owned ); rc=$?
+chk "exit 0" "$rc" "0"
+chk "only the owner is set; the group is left as copied" "$(sort -u "$STUB/chown_args")" "-h root"
+chk "etc/resolv.conf is chowned" "$(grep -cx "$Q/etc/resolv.conf" "$STUB/chowned")" "1"
+chk "lib is chowned" "$(grep -cx "$Q/lib/x86_64-linux-gnu/libnss_dns.so.2" "$STUB/chowned")" "1"
+chk "the queue (mail in flight, postfix's own) is never touched" "$(grep -c '/active' "$STUB/chowned")" "0"
+echo "$T/nowhere" > "$STUB/queue_dir"; : > "$STUB/chowned"
+( set -euo pipefail; postfix_chroot_root_owned ); rc=$?
+chk "no queue directory: exit 0, nothing chowned" "$rc|$(grep -c . "$STUB/chowned")" "0|0"
 
 echo ""
 echo "postfix_restart_on_change gate: $passed passed, $failed failed"

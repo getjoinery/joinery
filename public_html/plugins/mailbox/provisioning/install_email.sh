@@ -2,6 +2,9 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.37 - the chroot copies Postfix makes of system files are owned by root (resolv.conf came over as
+#                systemd-resolve, and postfix check warned); the chroot refresh runs through postfix post-install
+#                create-missing, as postfix check does (configure-instance.sh refuses to run on its own)
 # Version: 2.36 - each section is followed by a line saying how long it took (install_email: NAME took N.Ns)
 # Version: 2.35 - Postfix is restarted only when its configuration or STARTTLS certificate differs from what it
 #                was last started on here (/var/lib/joinery/postfix.applied), or it is not running
@@ -962,12 +965,30 @@ postfix_restart_if_changed() {
         printf '%s\n' "${now}" > "${POSTFIX_APPLIED}" 2>/dev/null || true
     fi
 }
-# Postfix's start refreshes the chroot's copies of system files (libnss,
-# resolv.conf); a box left down never starts it, so refresh them here, or
-# `postfix check` warns that each one differs after every package update.
-if [[ -x /usr/lib/postfix/configure-instance.sh ]]; then
-    /usr/lib/postfix/configure-instance.sh - >/dev/null 2>&1 || true
-fi
+# Postfix keeps copies of a few system files (resolv.conf, libnss) in its
+# chroot. `postfix check` refreshes them first, through post-install
+# create-missing, which ends in Ubuntu's configure-instance.sh; the refresh is
+# run here on its own, the same way, so the owner fix below acts on the copies
+# `postfix check` then reads. A box left down never starts Postfix, so this is
+# also what keeps its copies current.
+#
+# Ubuntu's copy keeps the source file's owner, and /etc/resolv.conf is
+# systemd-resolved's (systemd-resolve), so `postfix check` warns that the chroot
+# copy is not owned by root. The copy is redone only when the source's size or
+# time differs, and chown changes neither: once root owns it, the check that
+# follows leaves it be. Only the owner is set, as the check reads only that.
+postfix_chroot_root_owned() {
+    local q d
+    q="$(postconf -h queue_directory 2>/dev/null || true)"
+    if [[ -z "${q}" || ! -d "${q}" ]]; then return 0; fi
+    for d in bin etc lib sbin usr; do
+        if [[ -d "${q}/${d}" ]]; then
+            find "${q}/${d}" ! -user root -exec chown -h root {} + 2>/dev/null || true
+        fi
+    done
+}
+postfix post-install create-missing >/dev/null 2>&1 || true
+postfix_chroot_root_owned
 if postfix check; then
     if [[ "${LISTENER_DECOMMISSIONED}" -eq 1 ]]; then
         # Validated, converged, and deliberately left down. `postfix check` is
