@@ -15,6 +15,7 @@
  *
  * Run:  php tests/unit/install_report_test.php
  *
+ * @version 1.1 - settle(): a recorded failure put right is rewritten; nothing else is touched
  * @version 1.0
  */
 
@@ -65,6 +66,20 @@ try {
 	check($out['backup']['outcome'] === 'failed' && $out['backup']['text'] === 'something unclassified',
 		'a value with no recognised prefix is shown as recorded and never painted green');
 
+
+	section('A failure put right is settled');
+	$f = $dir . '/settle.txt';
+	file_put_contents($f, "mail=done: sending as a@b.c\nplugins=failed: mailbox did not install (HTTP 503). Run again: x\n");
+	chmod($f, 0640);
+	check(InstallReport::settle('plugins', "done: the 'personal' bundle installed on a later run", $f) === true, 'a failed plugins line is rewritten');
+	$o = InstallReport::outcomes($f);
+	check(($o['plugins']['outcome'] ?? '') === 'done', 'and reads as done');
+	check(($o['mail']['text'] ?? '') === 'sending as a@b.c', 'the other lines are kept as they were');
+	check((fileperms($f) & 0777) === 0640, 'the file keeps its mode');
+	check(InstallReport::settle('plugins', 'done: again', $f) === false, 'a line already done is left alone');
+	check(InstallReport::settle('backup', 'done: x', $f) === false, 'a key with no line adds none');
+	check(!isset(InstallReport::outcomes($f)['backup']), 'so backup is still unrecorded');
+	check(InstallReport::settle('plugins', 'done: x', $dir . '/nofile.txt') === false && !file_exists($dir . '/nofile.txt'), 'no record: no file is made');
 } catch (\Throwable $e) {
 	check(false, 'uncaught ' . get_class($e), $e->getMessage());
 }

@@ -530,7 +530,7 @@ sudo php /var/www/html/{sitename}/maintenance_scripts/sysadmin_tools/install_bun
 sudo php /var/www/html/{sitename}/maintenance_scripts/sysadmin_tools/install_bundle.php --bundle=personal
 ```
 
-The bundle's plugins come from the upgrade source's published-archives manifest (`DeploymentHelper::fetchReleaseManifest`). A failure that can pass (no connection, a timeout, a 5xx, a 429, an answer that is not the manifest) is asked again three times, 5, 15 and 30 seconds apart. A bundle that still does not install leaves a working site without those plugins, and is recorded as `plugins=failed:` in `install_services.txt` (below): which plugins, why, and the command that runs it again. The command is safe to re-run.
+The bundle's plugins come from the upgrade source's published-archives manifest (`DeploymentHelper::fetchReleaseManifest`). A failure that can pass (no connection, a timeout, a 5xx, a 429, an answer that is not the manifest) is asked again three times, 5, 15 and 30 seconds apart. A bundle that still does not install leaves a working site without those plugins, and is recorded as `plugins=failed:` in `install_services.txt` (below): which plugins, why, and the command that runs it again. The command is safe to re-run, and a run that installs the whole bundle rewrites the record to `plugins=done:` (`InstallReport::settle`), so the Welcome step stops reporting it.
 
 ### Services set up at install
 

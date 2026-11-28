@@ -15,6 +15,7 @@
  * The file carries no secrets (the tools print theirs nowhere), which is what
  * lets it be web-readable.
  *
+ * @version 1.2 - settle(): a failure the operator has since put right is rewritten, so the wizard stops reporting it
  * @version 1.1 - plugins=: the bundle's plugins that did not install, with the command that runs it again
  * @version 1.0
  */
@@ -95,6 +96,30 @@ class InstallReport {
 			$outcome = 'partial';
 		}
 		return array('label' => self::KEYS[$key], 'outcome' => $outcome, 'text' => $text);
+	}
+
+	/**
+	 * Rewrite a recorded failure once it has been put right, so the wizard's
+	 * first screen stops reporting it: the key's line becomes "$key=$value".
+	 * Only a line that is there and graded failed is touched; with no record
+	 * there is nothing to correct, so no file is created. Written in place,
+	 * which keeps the file's owner and mode. Returns true when it rewrote one.
+	 */
+	public static function settle(string $key, string $value, ?string $path = null): bool {
+		$path = $path ?? PathHelper::getSiteRoot() . '/' . self::FILE;
+		$current = self::outcomes($path);
+		if (!isset($current[$key]) || $current[$key]['outcome'] !== 'failed') {
+			return false;
+		}
+		$lines = preg_split('/\r?\n/', (string)@file_get_contents($path));
+		$done = false;
+		foreach ($lines as $i => $line) {
+			if (!$done && strpos($line, '=') !== false && trim(explode('=', $line, 2)[0]) === $key) {
+				$lines[$i] = $key . '=' . str_replace(array("\r", "\n"), ' ', $value);
+				$done = true;
+			}
+		}
+		return $done && @file_put_contents($path, implode("\n", $lines), LOCK_EX) !== false;
 	}
 
 	/** The wizard's dot colour for an outcome. */

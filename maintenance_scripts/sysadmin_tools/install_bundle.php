@@ -37,6 +37,8 @@
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 1.5 - a run that installs the whole bundle rewrites an install's plugins=failed record (InstallReport::settle),
+ *                so the setup wizard stops reporting a failure that has been put right
  * @version 1.4 - the manifest is fetched by DeploymentHelper::fetchReleaseManifest: asked again on a failure that
  *                can pass, and a failure names its HTTP status or network error (B7 11-27)
  * @version 1.3 - the usage names root (as www-data a fetched plugin cannot be unpacked into the root-owned tree);
@@ -340,5 +342,10 @@ if (!empty($failed)) {
     exit(1);
 }
 
+// Only a whole bundle settles it: --plugins=a,b may be a part of what failed.
+if (!$dry_run && isset($bundle_name)
+    && InstallReport::settle('plugins', "done: the '{$bundle_name}' bundle installed on a later run")) {
+    fwrite(STDOUT, "The install record's plugin failure is cleared.\n");
+}
 fwrite(STDOUT, $dry_run ? "Dry run — nothing was changed.\n" : "Bundle installed.\n");
 exit(0);
