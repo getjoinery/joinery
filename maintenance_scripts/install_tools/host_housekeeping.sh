@@ -4,6 +4,10 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.54 - section 4c names the machine after its site in one label (jeremytunnell-com), never the site's
+#                 domain itself: the machine's own resolver answers its hostname locally, so MX, TXT and NS
+#                 for the domain read empty there (jeremytunnell-vps's Mailbox said it had no MX record);
+#                 a machine 1.51 named with the bare domain is renamed
 # Version: 1.52 - section 4c restarts rsyslog after naming the machine, which reads the name only at start
 # Version: 1.51 - section 4c: a server with a site still named localhost (the image's default) takes its site's
 #                domain as its hostname, in /etc/hosts as 127.0.1.1, and cloud-init keeps it (jeremytunnell-vps)
@@ -1087,20 +1091,31 @@ fi
 # every log line, every report and anything else that names the machine by
 # its hostname said nothing about which machine it was. A server with a site
 # and a name that is still the image's default takes the site's domain
-# (webDir), resolvable through /etc/hosts as Debian names a machine (127.0.1.1),
-# and cloud-init is told to keep it (preserve_hostname), so a boot never sets
-# it back. A name someone gave the machine is theirs and is never changed; a
+# (webDir) as one label, its dots as dashes (jeremytunnell.com ->
+# jeremytunnell-com), resolvable through /etc/hosts as Debian names a machine
+# (127.0.1.1), and cloud-init is told to keep it (preserve_hostname), so a
+# boot never sets it back.
+#
+# Never the domain itself: the machine's own resolver answers its hostname
+# from /etc/hosts and its own addresses, and gives nothing for any other type,
+# so the site's MX, TXT and NS records read empty on the very machine whose
+# Mailbox and DNS checks read them. One label is no name in DNS and hides
+# nothing. A machine named with the bare domain is renamed the same way.
+# Any other name someone gave the machine is theirs and is never changed; a
 # machine with no site, or a container, is left alone.
 HN_FILE="${FS_ROOT}/etc/hostname"
 HN_CONFIG="${SITE_ROOT}/config/Globalvars_site.php"
 if [[ "${MACHINE}" == 0 && "${IN_CONTAINER}" == 0 && -f "${HN_CONFIG}" && -f "${SCRIPT_DIR}/_config_value.php" ]] \
         && command -v php >/dev/null 2>&1; then
     hn_now="$(head -n 1 "${HN_FILE}" 2>/dev/null | tr -d '[:space:]')"
+    hn_domain="$(php "${SCRIPT_DIR}/_config_value.php" "${HN_CONFIG}" webDir 2>/dev/null | tr 'A-Z' 'a-z')"
+    hn_domain="${hn_domain%%/*}"; hn_domain="${hn_domain%%:*}"
+    hn_was_domain=""
+    [[ -n "${hn_domain}" && "$(tr 'A-Z' 'a-z' <<<"${hn_now}")" == "${hn_domain}" ]] && hn_was_domain="${hn_now}"
     case "${hn_now}" in
-        ""|localhost|localhost.localdomain)
-            hn_want="$(php "${SCRIPT_DIR}/_config_value.php" "${HN_CONFIG}" webDir 2>/dev/null | tr 'A-Z' 'a-z')"
-            hn_want="${hn_want%%/*}"; hn_want="${hn_want%%:*}"
-            if [[ "${#hn_want}" -le 63 && "${hn_want}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+        ""|localhost|localhost.localdomain|"${hn_was_domain:-localhost}")
+            hn_want="${hn_domain//./-}"
+            if [[ "${hn_domain}" == *.* && "${#hn_want}" -le 63 && "${hn_want}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
                 if [[ "${RUN_SYSTEM}" == 1 && "${HAVE_SYSTEMD}" == 1 ]] && command -v hostnamectl >/dev/null 2>&1; then
                     hostnamectl set-hostname "${hn_want}" >/dev/null 2>&1 || warn "the hostname could not be set to ${hn_want}"
                 fi
@@ -1117,9 +1132,13 @@ if [[ "${MACHINE}" == 0 && "${IN_CONTAINER}" == 0 && -f "${HN_CONFIG}" && -f "${
                 if [[ "${RUN_SYSTEM}" == 1 && "${HAVE_SYSTEMD}" == 1 ]]; then
                     systemctl try-restart rsyslog.service >/dev/null 2>&1 || true
                 fi
-                say "named this machine ${hn_want}, its site's domain: it was still ${hn_now:-unnamed}, the image's default"
-            elif [[ -n "${hn_want}" ]]; then
-                warn "this machine is still named ${hn_now:-nothing}, and its site's domain (${hn_want}) is not a hostname - left as it is"
+                if [[ -n "${hn_was_domain}" ]]; then
+                    say "named this machine ${hn_want}, after its site: it was ${hn_now}, the site's domain itself, which hid the domain's own DNS records from this machine"
+                else
+                    say "named this machine ${hn_want}, after its site: it was still ${hn_now:-unnamed}, the image's default"
+                fi
+            elif [[ -n "${hn_domain}" ]]; then
+                warn "this machine is named ${hn_now:-nothing}, and its site's domain (${hn_domain}) makes no hostname - left as it is"
             fi
             ;;
     esac
