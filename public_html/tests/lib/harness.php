@@ -536,6 +536,68 @@ function harness_scratch_dir($label = 'scratch') {
 }
 
 /**
+ * A scratch directory whose owner and modes stay as the test left them.
+ *
+ * harness_scratch_dir() is under {site}/cache, the site's data set, and on a
+ * box with the host converger root's permission sweep hands every entry there
+ * to www-data at 0770 once a minute (fix_permissions.sh). A fixture whose owner
+ * or modes the code under test reads or sets (a chown to the owner of the tree
+ * it copies, a mode check) can be re-owned mid-case, and a test user cannot
+ * chown a file to anyone else or chmod one it no longer owns. This directory
+ * is under the system temp directory instead, which the permission sweep does
+ * not touch: this run's own, <tmp>/joinery-tests-<uid>/<label>/<run_token>,
+ * mode 0700, created on the first call and removed when the run ends; one a
+ * crashed run left is swept by the next run that asks for the label, as
+ * harness_scratch_dir() does. The temp directory may be memory (tmpfs) and is
+ * aged by systemd-tmpfiles, so it is for small fixtures within one run.
+ *
+ * The top folder's name is predictable in a folder every local user can write,
+ * so it is used only when it is a real directory (not a link) this user owns
+ * with no group or other access; anything else there is refused, never
+ * written into or deleted through.
+ *
+ * @param string $label A short name for the caller, e.g. 'composer_prune'
+ * @return string Absolute path, with no trailing slash
+ */
+function harness_owned_scratch_dir($label = 'scratch') {
+	$h = &$GLOBALS['__harness'];
+	$label = preg_replace('/[^a-z0-9_-]/i', '', (string)$label);
+	if ($label === '') {
+		$label = 'scratch';
+	}
+	$uid = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
+	$top = rtrim(sys_get_temp_dir(), '/') . '/joinery-tests-' . $uid;
+	$base = $top . '/' . $label;
+	$dir = $base . '/' . $h['run_token'];
+	if (empty($h['scratch_dirs'][$dir]) || !is_dir($dir)) {
+		if (!is_link($top) && !is_dir($top)) {
+			@mkdir($top, 0700);
+		}
+		clearstatcache(true, $top);
+		$st = @lstat($top);
+		if ($st === false || is_link($top) || !is_dir($top) || $st['uid'] !== $uid || ($st['mode'] & 0077) !== 0) {
+			throw new RuntimeException('harness: ' . $top . ' is not a private directory of this user (a link, another '
+				. 'owner, or open to group or other); refusing to write fixtures into it');
+		}
+		if (!is_dir($base) && !@mkdir($base, 0700, true) && !is_dir($base)) {
+			throw new RuntimeException('harness: could not create the scratch directory at ' . $base);
+		}
+		harness_sweep_scratch($base);
+		if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) {
+			throw new RuntimeException('harness: could not create the scratch directory at ' . $dir);
+		}
+		if (empty($h['scratch_dirs'][$dir])) {
+			$h['scratch_dirs'][$dir] = true;
+			harness_defer(function () use ($dir) {
+				harness_remove_tree($dir);
+				unset($GLOBALS['__harness']['scratch_dirs'][$dir]);
+			});
+		}
+	}
+	return $dir;
+}
+
+/**
  * A directory every run shares, cache/tests/<label>: only for what runs must
  * see of each other (the run locks, harness_hold_run_lock()). A suite's own
  * scratch is harness_scratch_dir().

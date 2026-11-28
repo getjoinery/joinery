@@ -3,6 +3,10 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.65 - a full run of a site's installers (the upgrade's, run_plugin_installers, a container start)
+#                 that came out clean records the converger's stamp and last run, so the next tick does
+#                 not run every installer again; each installer is followed by a line saying how long it took;
+#                 a converging tick records a failed permissions sweep instead of overwriting it (reviewer2 B6)
 # Version: 2.64 - a quiet tick refreshes the certificate summary once it is 15 minutes old, and at once when a
 #                 certificate is issued or renewed: a new site's notice said no certificate for up to a day
 # Version: 2.63 - the --when-changed hash covers each site config's database user lines: a site given its own
@@ -970,7 +974,9 @@ fi
 # its ACL grant left public_html and vendor group-writable after
 # fix_permissions.sh had finished, so the deploy gate rolled the upgrade back.
 # The upgrade's own installer run is not --when-changed and never waits here
-# (it holds the lock this would wait on). The tick after the upgrade converges.
+# (it holds the lock this would wait on). A clean upgrade's run records the
+# stamp, so the tick after it runs nothing; one that was not clean leaves that
+# tick to converge.
 # A regular file and not a link: uploads/ is the web user's, and a FIFO or a
 # link planted under this name would stall or redirect root's open
 # (specs/shell_command_audit.md A5). Anything but the plain lock file the
@@ -1502,6 +1508,18 @@ if [[ "${DATA_ROOT_RC}" == "1" ]]; then
     exit 0
 fi
 
+# --- How long one installer took ---------------------------------------------
+# Each installer is followed by a line of its own saying how long it took
+# ("core installers: host_housekeeping.sh took 14.2s"), so a transcript says
+# where a slow converge went without anyone timing it by hand. A line of its
+# own, never added to the ok or WARNING line: the plane (JobResultProcessor)
+# and every agent already out there (recipes/fail2ban.go) match those lines
+# whole.
+installer_clock() { date +%s.%N; }
+installer_elapsed() {  # START (from installer_clock)
+    awk -v a="$1" -v b="$(date +%s.%N)" 'BEGIN { d = b - a; if (d < 0) d = 0; printf "%.1fs", d }'
+}
+
 # --- One core installer, as the full run runs it -----------------------------
 # The one body both the core loop and --only run, so the two cannot drift: the
 # same refusal, the same two arguments (the name for an older installer that
@@ -1523,12 +1541,15 @@ run_core_installer() {
     local -a installer_args=("${SITENAME}" "${SITE_ROOT}")
     # A host installer is told the mode, not a site name: --machine ROOT.
     [[ "${MACHINE}" == "0" ]] || installer_args=(--machine "${SITE_ROOT}")
+    local t0
+    t0="$(installer_clock)"
     if bash "${path}" "${installer_args[@]}"; then
         echo "core installers: ${name}: ok"
     else
         echo "core installers: WARNING - ${name} failed" >&2
         CONVERGE_OUTCOME="installer-failed"
     fi
+    echo "core installers: ${name} took $(installer_elapsed "${t0}")"
 }
 
 # --- --only: that installer, and nothing else --------------------------------
@@ -1737,7 +1758,8 @@ run_one_plugin_installer() {
         LOG="${PLUGIN_LOG_DIR}/${PLUGIN}.log"
         plugin_record_tmp "${LOG}.tmp" || LOG="/dev/null"
     fi
-    local rc=0
+    local rc=0 t0
+    t0="$(installer_clock)"
     if [[ "${LOG}" == "/dev/null" ]]; then
         bash "${INSTALLER}" || rc=$?
     else
@@ -1745,7 +1767,8 @@ run_one_plugin_installer() {
         plugin_record_publish "${LOG}.tmp" "${LOG}"
         cat "${LOG}" 2>/dev/null || true
     fi
-    local REFUSAL=""
+    local REFUSAL="" took
+    took="$(installer_elapsed "${t0}")"
     if (( rc == 0 )); then
         INSTALLER_OUTCOME="ok"
         echo "plugin installers: ${PLUGIN}: ok"
@@ -1763,6 +1786,7 @@ run_one_plugin_installer() {
         echo "plugin installers: WARNING - ${PLUGIN} installer failed; its services may be down." >&2
         CONVERGE_OUTCOME="installer-failed"
     fi
+    echo "plugin installers: ${PLUGIN} took ${took}"
     PASS_OUTCOME["${PLUGIN}"]="${INSTALLER_OUTCOME}"
     [[ "${LOG}" == "/dev/null" ]] || plugin_record_write "${PLUGIN}" "${INSTALLER_REL}" "${STARTED}" "${INSTALLER_OUTCOME}" "${rc}" "${REFUSAL}"
 }
@@ -1845,8 +1869,10 @@ refresh_converger_entry() {
 # config/tree_owner is never written, so the root actor has no recorded answer
 # to who owns this tree.
 #
-# Only on a converging run, never on a quiet tick: the sweep is a find over the
-# tree, and it corrects only what is already wrong.
+# On every tick, quiet or converging, before the stamp decides anything else:
+# this is what holds the tree and the data set at their modes and owners within
+# a minute of anything changing them. It costs a find over the tree, and it
+# corrects only what is already wrong.
 #
 # The mode is derived, not assumed. Reading it off public_html is safe by this
 # point because the ownership assertion above has already run: on a node that
@@ -1939,6 +1965,17 @@ apply_tree_permissions
 # nothing to do and the tick costs a few file reads. Where the stamp lives is
 # declared with the converge record, above.
 
+# The active plugins as the hash reads them, one per line: the list a gate's
+# fixture names (JOINERY_ACTIVE_PLUGINS, as the plugin loop reads it; nothing in
+# a root timer's environment sets it), otherwise the site database's.
+active_plugins_for_hash() {
+    if [[ -n "${JOINERY_ACTIVE_PLUGINS:-}" ]]; then
+        printf '%s\n' ${JOINERY_ACTIVE_PLUGINS}
+    else
+        read_active_plugins
+    fi
+}
+
 converge_hash() {
     {
         # What "the release changed" means here: a site's VERSION, or the
@@ -2024,7 +2061,7 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
     # Before anything else the tick decides: the agent is how this machine is
     # reached, whatever else this tick does or skips.
     agent_running_hold
-    ACTIVE_PLUGINS_FOR_HASH="$(read_active_plugins 2>/dev/null || echo "db-unreachable")"
+    ACTIVE_PLUGINS_FOR_HASH="$(active_plugins_for_hash 2>/dev/null || echo "db-unreachable")"
     CONVERGE_NOW_HASH="$(converge_hash)"
     last_hash="$(cat "${STAMP_FILE}" 2>/dev/null || true)"
     last_time="$(cut -d' ' -f1 "${LAST_FILE}" 2>/dev/null || echo 0)"
@@ -2071,8 +2108,31 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
     # for a day; the record on exit says what happened.
     printf '%s\n' "${CONVERGE_NOW_HASH}" > "${STAMP_FILE}" 2>/dev/null || true
     record_last "running"
-    CONVERGE_OUTCOME="converged"
+    # A permissions sweep that failed this tick (apply_tree_permissions, above)
+    # is what this run records, not overwritten by the converge that follows.
+    [[ "${CONVERGE_OUTCOME:-}" == "permissions-failed" ]] || CONVERGE_OUTCOME="converged"
     trap 'record_last "${CONVERGE_OUTCOME}"; cron_d_settle' EXIT
+fi
+
+# --- A full run of a site's installers is a converge ------------------------
+# The upgrade (and the agent's run_plugin_installers, and a container's start)
+# runs every installer without --when-changed. It records the same stamp and
+# last-run time a converging tick would, so the tick after it finds nothing
+# changed instead of running every installer a second time - which on a site
+# with its own mail server restarted Postfix twice for one upgrade. The hash is
+# taken before anything runs, as the tick takes it, so a run that changes what
+# the hash covers leaves the tick to converge again. Only when the run was
+# clean: a failed or refused installer, an unreachable database or a failed
+# request writes nothing, and the next tick converges as before. The stamp is
+# the one STATE_DIR names, so a run without root (a browser upgrade, which
+# skipped root's half) writes the fixture layout under the site's cache/, and
+# root's tick, which reads /var/lib/joinery/sites/NAME, never sees it.
+FULL_RUN_HASH=""
+if [[ "${WHEN_CHANGED}" == "0" && "${MACHINE}" == "0" ]]; then
+    if ACTIVE_PLUGINS_FOR_HASH="$(active_plugins_for_hash 2>/dev/null)"; then
+        FULL_RUN_HASH="$(converge_hash)"
+        CONVERGE_OUTCOME="converged"
+    fi
 fi
 
 # --- Core host installers ----------------------------------------------------
@@ -2458,5 +2518,11 @@ run_root_requests() {
 }
 
 run_root_requests
+
+if [[ -n "${FULL_RUN_HASH}" && "${CONVERGE_OUTCOME:-}" == "converged" ]]; then
+    mkdir -p "${STATE_DIR}" 2>/dev/null || true
+    printf '%s\n' "${FULL_RUN_HASH}" > "${STAMP_FILE}" 2>/dev/null || true
+    record_last "converged"
+fi
 
 exit 0

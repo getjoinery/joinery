@@ -50,9 +50,11 @@ $LOCKED = array('keep/a', 'keep/b');
 /** A scratch site holding vendor/ with $names installed, and a lock. */
 function cp_make_site(array $names): string {
 	global $ALL, $LOCKED;
-	// Each case its own site: harness_scratch_dir() is one folder per run.
+	// Each case its own site in one folder per run. Not under cache/: the prune
+	// gives its copy vendor/'s owner and modes, and root's minute sweep of the
+	// data set re-owning the fixture mid-case made that step fail.
 	static $n = 0;
-	$site = harness_scratch_dir('composer_prune') . '/site' . (++$n);
+	$site = harness_owned_scratch_dir('composer_prune') . '/site' . (++$n);
 	mkdir($site, 0755, true);
 	cp_write_vendor($site . '/vendor', $names);
 	$lock = array('packages' => array(), 'packages-dev' => array());

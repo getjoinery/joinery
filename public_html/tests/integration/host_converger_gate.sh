@@ -11,7 +11,9 @@
 # skip without root (each says so), which is exactly what lets the stamp logic
 # be exercised here. What is pinned: a fresh stamp costs nothing, a changed
 # release converges, a day-old stamp converges, an unreachable database is
-# retried next tick, every run records cache/host_converger.last, and a plugin
+# retried next tick, every run records cache/host_converger.last, a clean full
+# run (the upgrade's) records the stamp so the tick after it runs nothing, each
+# installer's time is said on a line of its own, and a plugin
 # switched off while a run is under way is not set up again by it.
 #
 # The installer's unit text is rendered and parsed too, without installing it.
@@ -74,7 +76,7 @@ echo "== a fresh, unchanged stamp costs nothing =="
 # Simulate a converged run: stamp present, last fresh.
 bash "$RUNNER" --when-changed --site-root="$T" >/dev/null 2>&1
 printf '%s converged\n' "$(date -u +%s)" > "$LAST"
-bash "$RUNNER" --site-root="$T" >/dev/null 2>&1   # a plain run writes no stamp
+bash "$RUNNER" --site-root="$T" >/dev/null 2>&1   # a plain run that cannot read the database writes no stamp
 # The stamp the runner would compute for this tree; written by hand so the
 # next tick sees "unchanged". Mirrors converge_hash() in the runner: VERSION,
 # every script in the fixture's install_tools with its owner and mode, the
@@ -109,6 +111,33 @@ chk "says daily" "$(echo "$out" | grep -c 'converging.*(daily)')" "1"
 echo "== without the flag every run converges =="
 out=$(bash "$RUNNER" --site-root="$T" 2>&1)
 chk "runs the installers" "$(echo "$out" | grep -c 'core installers: running')" "$CORE_COUNT"
+
+echo "== a clean full run is a converge: the tick after it runs nothing =="
+# The upgrade runs every installer without --when-changed. Recording the stamp
+# and last run means the tick a minute later does not run them all again (a
+# second Postfix restart per upgrade on a site with its own mail server).
+rm -f "$STAMP" "$LAST"
+out=$(JOINERY_ACTIVE_PLUGINS=nosuchp bash "$RUNNER" --site-root="$T" 2>&1)
+chk "the full run writes the stamp" "$(test -s "$STAMP" && echo written || echo absent)" "written"
+chk "and records the run as converged" "$(cut -d' ' -f2 "$LAST" 2>/dev/null)" "converged"
+chk "each core installer says how long it took, on a line of its own" \
+    "$(echo "$out" | grep -cE '^core installers: [a-z_]+\.sh took [0-9]+\.[0-9]s$')" "$CORE_COUNT"
+chk "and the ok line the plane and the agent match whole is unchanged" \
+    "$(echo "$out" | grep -c '^core installers: install_host_converger\.sh: ok$')" "1"
+out=$(JOINERY_ACTIVE_PLUGINS=nosuchp bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
+chk "the tick after runs nothing" "$(echo "$out" | grep -c 'core installers: running')" "0"
+
+echo "== a full run with a failed installer leaves the tick to converge =="
+rm -f "$STAMP" "$LAST"
+cp "$T/maintenance_scripts/install_tools/host_swap.sh" "$T/host_swap.sh.kept"
+printf '#!/bin/bash\nexit 1\n' > "$T/maintenance_scripts/install_tools/host_swap.sh"
+out=$(JOINERY_ACTIVE_PLUGINS=nosuchp bash "$RUNNER" --site-root="$T" 2>&1)
+chk "the failure is said, with the WARNING line unchanged" "$(echo "$out" | grep -c '^core installers: WARNING - host_swap\.sh failed$')" "1"
+chk "and no stamp is written" "$(test -e "$STAMP" && echo written || echo absent)" "absent"
+out=$(JOINERY_ACTIVE_PLUGINS=nosuchp bash "$RUNNER" --when-changed --site-root="$T" 2>&1)
+chk "so the next tick converges" "$(echo "$out" | grep -c 'core installers: running')" "$CORE_COUNT"
+mv -f "$T/host_swap.sh.kept" "$T/maintenance_scripts/install_tools/host_swap.sh"
+rm -f "$STAMP" "$LAST"
 
 echo "== the installer refuses politely without root =="
 out=$(bash "$INSTALLER" x "$T" 2>&1)

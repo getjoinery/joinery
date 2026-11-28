@@ -628,6 +628,20 @@ That is not enough for a script the agent runs as root. An agent word that is ne
 
 Site copy has one live test of its own, `plugins/server_manager/tests/site_copy_live_test.php`, run by name after copy code changes and before the release that carries them (`php tests/run.php live --only=plugins/server_manager/tests/site_copy_live_test.php`, about 35 minutes, under its 90-minute cap). It runs on this management node's own code: a source installed on a test server at the oldest release this node serves that a copy accepts, named in the Cloudflare test zone with its records proxied, its recovery key a key made for the run (opened only in the test's own process), its first backup taken; then a copy onto a Linode made here in the test account, the source's export approved once it names the copy's own key; the way back at ready; and the switch-over by the proxy, its seeds, probes and security checked against the source's, kept. The zone's token is read from the runner's `~/.config/joinery-test/cloudflare_test_token`; without it the test makes nothing and skips. Its nodes are marked test builds, so the test cloud's cleanup takes them with their servers if a run is killed before its teardown, and the next run removes a killed run's zone records. `SITE_COPY_LIVE_RELEASE` installs the source at another release this node serves; `SITE_COPY_LIVE_KEEP_ON_FAILURE=1` keeps a failed run's servers to look at.
 
+### Scratch directories
+
+A suite writes its fixtures into `harness_scratch_dir('label')`, this run's own
+folder under `{site root}/cache/tests/label/`, removed when the run ends. That
+folder is in the site's data set, which root's permission sweep hands to
+`www-data` at 0770 every minute on a box with the host converger. A fixture
+whose owner or modes the code under test reads or sets (a copy given the
+owner of the tree it copies, a mode check) uses `harness_owned_scratch_dir('label')`
+instead: the same per-run lifecycle under the system temp directory
+(`<tmp>/joinery-tests-<uid>/label/`, 0700), which the permission sweep does not
+touch. The temp directory may be memory and is aged by systemd-tmpfiles, so it
+holds small fixtures for one run, not large ones. Its top folder is used only
+when it is a real directory this user owns with no group or other access.
+
 ### A test never changes the real repository
 
 A suite that exercises git makes its own throwaway repositories under the
