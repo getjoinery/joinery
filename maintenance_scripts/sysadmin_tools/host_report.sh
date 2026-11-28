@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.46 - hostname: the name the machine runs under (the kernel's, as hostnamectl set it), so a
+#                rename by host housekeeping (section 4c) can be read without a login; unknown when unreadable
 # Version: 1.45 - package_fixes carries other_release: the Ubuntu this machine runs when it is not the one the
 #                fixes are built for, so it takes none (install_package_fixes.sh 1.6), null otherwise; and
 #                channel_refused: a newer fix channel offered that did not verify, null otherwise
@@ -623,6 +625,15 @@ emit_boot_id() {
     local b
     b="$(tr -cd '0-9a-f-' < /proc/sys/kernel/random/boot_id 2>/dev/null | head -c 36)"
     if [[ -n "$b" ]]; then printf '"%s"' "$b"; else printf '"unknown"'; fi
+}
+
+# The name the machine runs under: the kernel's, which hostnamectl sets and every
+# log line carries. A hostname is letters, digits, dots and hyphens; anything
+# else is dropped, and an empty or unreadable one is unknown.
+emit_hostname() {
+    local h
+    h="$(tr -cd 'A-Za-z0-9.-' < /proc/sys/kernel/hostname 2>/dev/null | head -c 64)"
+    if [[ -n "$h" ]]; then printf '"%s"' "$h"; else printf '"unknown"'; fi
 }
 
 meminfo_kb() { awk -v k="$1" '$1==k":" {print $2; exit}' /proc/meminfo 2>/dev/null; }
@@ -1813,6 +1824,7 @@ printf '"php_workers":%s,' "$(emit_php_workers)"
 printf '"reboot_required":%s,' "$(emit_reboot_required)"
 printf '"reboot_required_since":%s,' "$(emit_reboot_required_since)"
 printf '"boot_id":%s,' "$(emit_boot_id)"
+printf '"hostname":%s,' "$(emit_hostname)"
 printf '"unattended_upgrades_last_run":%s,' "$(emit_unattended_upgrades_last_run)"
 printf '"os":%s,' "$(emit_os)"
 printf '"answers":%s,' "$(emit_answers)"

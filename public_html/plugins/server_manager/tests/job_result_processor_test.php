@@ -548,16 +548,22 @@ $hostile = array(
 	'os' => array('id' => 'Ubuntu <b>', 'version' => '24.04; reboot', 'codename' => array('x'),
 		'release_upgrade' => array('offered' => "New release '26.04'", 'checked_at' => 'yesterday')),
 	'cpus' => '4; reboot',
+	'hostname' => 'web1<script>; rm',
 	'surprise' => 'key',
 );
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 37 && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 38 && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
 	&& array_key_exists('hardening', $capped) && array_key_exists('site_refresh', $capped)
 	&& array_key_exists('data_root_provider_layer', $capped) && array_key_exists('package_fixes', $capped),
 	'unknown keys are dropped and every known key is present (data_root_encryption, host_restrictions, data_root_script, data_root_stopped, data_root_provider_layer, boot_id, site_engine, hardening, site_refresh, security_pending, services_needing_restart, sites among them)', var_export(array_keys($capped), true));
+check($capped['hostname'] === 'web1scriptrm', 'a hostname keeps only letters, digits, dots and hyphens', var_export($capped['hostname'], true));
+check(JobResultProcessor::sanitise_host_report(array())['hostname'] === null
+	&& JobResultProcessor::sanitise_host_report(array('hostname' => array('x')))['hostname'] === 'unknown'
+	&& JobResultProcessor::sanitise_host_report(array('hostname' => 'jeremytunnell-com'))['hostname'] === 'jeremytunnell-com',
+	'hostname: null from an older node, unknown when it is not a name, kept as sent when it is');
 check($capped['data_root_provider_layer'] === null, 'a node that sends no data_root_provider_layer: not reported (null), never unknown (B114)');
 $layer_of = function ($v) { return JobResultProcessor::sanitise_host_report(array('data_root_provider_layer' => $v))['data_root_provider_layer']; };
 check($layer_of('enabled') === 'enabled' && $layer_of('disabled') === 'disabled' && $layer_of('unknown') === 'unknown'

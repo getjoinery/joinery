@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.156 - sanitise_host_report: hostname, the name the machine runs under (host_report 1.46); null from an older node
  * @version 1.155 - host_report_package_fixes: other_release, the Ubuntu a machine runs when our fixes are not built for it;
  *                 channel_refused, a newer fix channel that did not verify
  * @version 1.154 - sanitise_mail_log_summary: a blocklist refusal's matched word and client_domain, and blocklist_matched counts
@@ -5603,6 +5604,9 @@ HTML;
 			'reboot_required_since'        => ($reboot === true) ? self::host_report_count($in['reboot_required_since'] ?? null) : null,
 			// The kernel's boot id (host_report 1.23): a new one is a reboot that happened.
 			'boot_id'                      => array_key_exists('boot_id', $in) ? self::boot_id($in['boot_id']) : null,
+			// The name the machine runs under (host_report 1.46): letters, digits, dots and hyphens, or unknown;
+			// null from an older node.
+			'hostname'                     => array_key_exists('hostname', $in) ? self::host_report_hostname($in['hostname']) : null,
 			'unattended_upgrades_last_run' => self::host_report_count($in['unattended_upgrades_last_run'] ?? null),
 			'os'                           => self::host_report_os($in['os'] ?? null),
 			'answers'                      => array_key_exists('answers', $in) ? self::host_report_answers($in['answers']) : null,
@@ -6447,6 +6451,12 @@ HTML;
 				'checked_at' => self::host_report_count($ru['checked_at'] ?? null),
 			],
 		];
+	}
+
+	/** A machine's hostname as the script bounds it: letters, digits, dots and hyphens, capped; else unknown. */
+	private static function host_report_hostname($v) {
+		$v = is_string($v) ? substr(preg_replace('/[^A-Za-z0-9.-]/', '', $v), 0, self::HOST_REPORT_MAX_NAME) : '';
+		return ($v !== '') ? $v : 'unknown';
 	}
 
 	/** A unit or jail name as the script bounds it: safe characters, capped. */
