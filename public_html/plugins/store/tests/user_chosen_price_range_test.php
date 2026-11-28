@@ -36,6 +36,7 @@
  *
  * Run: php plugins/store/tests/user_chosen_price_range_test.php
  *
+ * @version 1.3 - a refused amount draws the product page again with the reason and the typed amount
  * @version 1.2 - section 8, the shown price of a user-priced version
  * @version 1.1 - the admin identity is set again after the forms render (a started session replaces $_SESSION)
  * @version 1.0
@@ -267,14 +268,21 @@ $line = end($cart->items);
 check($line && (int)$line[5]->key === (int)$chosen->key && (string)$line[3] === '42.00',
 	'at the typed amount', $line ? var_export($line[3], true) : 'no line');
 
-$err = ucp_refusal(function () use ($mixed, $chosen) {
+$err = ucp_refusal(function () use ($mixed, $chosen, &$result) {
 	$result = harness_call_logic('plugins/store/logic/product_logic.php', 'product_logic', array(
 		'product_id' => $mixed->key, 'product_version' => $chosen->key, 'user_price_override' => '600',
 	));
-	if (!empty($result->error)) { throw new RuntimeException($result->error); }
 });
-check($err === 'Enter an amount from $5 to $500.', 'an amount over the maximum is refused, naming the range', (string)$err);
+check($err === null && empty($result->error) && empty($result->redirect),
+	'an amount over the maximum draws the product page again, not an error page', (string)($err ?? $result->error));
+check(($result->data['form_error'] ?? null) === 'Enter an amount from $5 to $500.',
+	'with the refusal naming the range above the form', var_export($result->data['form_error'] ?? null, true));
+check(($result->data['prefill_data']['user_price_override'] ?? null) === '600',
+	'and the typed amount still in the box', var_export($result->data['prefill_data']['user_price_override'] ?? null, true));
 check(count($cart->items) === 1, 'the cart still has one line', (string)count($cart->items));
+$view_source = file_get_contents(PathHelper::getIncludePath('plugins/store/views/product.php'));
+check(strpos($view_source, 'htmlspecialchars(trim($line), ENT_QUOTES, \'UTF-8\')') !== false,
+	'the product page escapes each line of the refusal');
 
 $result = harness_call_logic('plugins/store/logic/product_logic.php', 'product_logic', array(
 	'product_id' => $mixed->key, 'product_version' => $fixed->key, 'user_price_override' => '',
