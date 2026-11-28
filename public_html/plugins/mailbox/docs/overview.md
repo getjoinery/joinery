@@ -3398,6 +3398,23 @@ one model trained on every tenant's mail (a cross-tenant privacy leak and a
 poisoning vector). Each tenant learns in its own application. `--keep-sshd` exists for one thing, a hand run
 on a box you can watch, and is refused without a terminal.
 
+Once sshd is gone, the first-boot script installs the Joinery agent unjoined,
+from the agent kit the plane hands the run by the hash in the user-data
+(`GET /api/v1/relay/agent`, the release's agent artifact and its release
+statement), and then the support bundle through it, which checks the bundle's
+signature and its place in the public log. The bundle's host converger runs
+every minute from then on: it looks for security fixes every hour, installs a
+critical one at once, and takes the package fixes we build ahead of Ubuntu,
+signed packages installed with no press, as Ubuntu's own nightly ones are. The
+agent takes no jobs, makes no connection and opens no port. The relay's code
+changes only with a relay update: its agent and bundle are the ones it was born
+with, so after a release key rotation it refuses the newest list of early fixes
+until it is updated, and a key rotation includes a relay update. Its status
+answer carries `security_fixes` (when the hourly check last ran, critical fixes
+waiting, early fixes installed, a newer list refused), which the mail page's
+**Relay security fixes** row reads. A run whose release carries no agent
+artifact, or a kit that does not arrive, leaves a relay with no agent.
+
 Tenant lifecycle on a relay is `relay-sealer tenant-add | tenant-set-domains |
 tenant-remove` — the same functions the operator-signed tenant routes call — so
 a tenant is a spool directory, a fragment drop and a registry entry (public
