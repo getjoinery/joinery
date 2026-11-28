@@ -1011,6 +1011,32 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	}
 
 	/**
+	 * Whether $code is the right code for a step this account has already
+	 * signed in with (one verify_totp() refuses as a replay), within the same
+	 * window verify_totp() accepts. Only says why a refusal happened, so the
+	 * page can say "that code was just used" rather than "did not match"; it
+	 * never lets a code through.
+	 */
+	function totp_code_already_used($code) {
+		$secret = $this->totp_secret();
+		$code = preg_replace('/[\s-]+/', '', (string)$code);
+		if (empty($secret) || !preg_match('/^\d{6}$/', $code)) {
+			return false;
+		}
+		require_once(PathHelper::getComposerAutoloadPath());
+		$totp = \OTPHP\TOTP::createFromSecret($secret);
+		$current_step = (int)floor(time() / 30);
+		$last_used = (int)$this->get('usr_totp_last_used_step');
+		for ($delta = -1; $delta <= 1; $delta++) {
+			$candidate_step = $current_step + $delta;
+			if ($candidate_step <= $last_used && hash_equals($totp->at($candidate_step * 30), $code)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Generate 10 backup codes, store Argon2id hashes in usr_totp_backup_codes,
 	 * and return the plaintext codes for one-time display to the user.
 	 * Display format is XXXX-XXXX (8 alphanumeric chars + dash for readability).

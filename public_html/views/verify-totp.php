@@ -32,9 +32,9 @@
         <?php endif; ?>
 
         <?php
-        // This page shows both the sign-in slot and the page-top slot.
-        echo $page->render_messages('loginbox');
-        echo $page->render_messages('topbox');
+        // Every message for this page, whatever its slot: the sign-in and
+        // page-top slots, and a refused code's reason, which has none.
+        echo $page->render_messages();
 
         if ($has_totp) {
             $formwriter = $page->getFormWriter('form1', ['action' => '/verify-totp', 'method' => 'POST']);

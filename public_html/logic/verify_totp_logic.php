@@ -1,4 +1,7 @@
 <?php
+/**
+ * @version 1.1 - a refused code re-shows the form with the reason, and a code already used to sign in says so
+ */
 require_once(__DIR__ . '/../includes/PathHelper.php');
 
 function verify_totp_logic(array $input): LogicResult{
@@ -46,7 +49,7 @@ function verify_totp_logic(array $input): LogicResult{
 
 	if (!empty($_POST) && $page_vars['has_totp']) {
 		if (!RequestLogger::check_attempt_limit('totp', 5, 300, false)) {
-			return LogicResult::error('Too many verification attempts. Please wait 5 minutes and try again.');
+			return LogicResult::error('Too many verification attempts. Please wait 5 minutes and try again.', $page_vars);
 		}
 
 		$user = $pending_user;
@@ -69,14 +72,19 @@ function verify_totp_logic(array $input): LogicResult{
 				'user_id' => $user->key,
 				'note' => 'Invalid format',
 			]);
-			return LogicResult::error('Please enter a 6-digit code from your authenticator app, or an 8-character backup code.');
+			return LogicResult::error('Please enter a 6-digit code from your authenticator app, or an 8-character backup code.', $page_vars);
 		}
 
 		if (!$valid) {
 			RequestLogger::log('totp', 'totp_attempt', false, [
 				'user_id' => $user->key,
 			]);
-			return LogicResult::error('That code did not match. Please try again.');
+			// A refusal re-shows the form with the reason (the page data rides
+			// along); over the API it is the same error.
+			if ($user->totp_code_already_used($canonical)) {
+				return LogicResult::error('That code was already used to sign in. Wait for the next code in your app and enter that one.', $page_vars);
+			}
+			return LogicResult::error('That code did not match. Please try again.', $page_vars);
 		}
 
 		// Verified — complete the login
