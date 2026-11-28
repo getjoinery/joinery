@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.62 - The base takes its package fixes from base-apt/ where the host keeps them out of its own apt (a container
+#               host on another Ubuntu than the fixes', install_package_fixes.sh 1.6)
 #VERSION 3.61 - The closing summary names plugins the bundle did not install, with the command that runs it again
 #VERSION 3.60 - The closing summary names the admin address only when the site set it: a refused one is
 #               said as refused (from the credentials file), not printed as the sign-in address
@@ -3587,16 +3589,21 @@ do_build_base() {
     # and pin the base check would count Ubuntu's next build, which may lack
     # our fix, as a fix waiting, and replace the sites every hour.
     # (A test, never root, keeps them under PACKAGE_FIXES_ROOT, as install_package_fixes.sh does.)
-    local PF="$BUILD_DIR/install_tools/package_fixes" pf_src pf_ver pf_slug PACKAGE_FIXES PFR=""
+    local PF="$BUILD_DIR/install_tools/package_fixes" pf_src pf_ver pf_slug PACKAGE_FIXES PFR="" PFA
     [ "$(id -u)" -ne 0 ] && PFR="${PACKAGE_FIXES_ROOT:-}"
+    # Where the lists, pins and origin are: this machine's own apt, or, on a
+    # container host on another Ubuntu than the fixes', base-apt/, which only
+    # the base reads (install_package_fixes.sh 1.6).
+    PFA="${PFR}"
+    [ -d "${PFR}/var/lib/joinery/package-fixes/base-apt/etc/apt" ] && PFA="${PFR}/var/lib/joinery/package-fixes/base-apt"
     mkdir -p "$PF/var/lib/joinery/package-fixes" "$PF/etc/apt/sources.list.d" "$PF/etc/apt/preferences.d"
     while read -r pf_src pf_ver; do
         [ -n "${pf_src:-}" ] || continue
         pf_slug="$(printf '%s' "$pf_ver" | sed 's/^[0-9]*://; s/[^A-Za-z0-9._-]/-/g')"
         mkdir -p "$PF/var/lib/joinery/package-fixes/${pf_src}"
         cp -a "${PFR}/var/lib/joinery/package-fixes/${pf_src}/${pf_slug}" "$PF/var/lib/joinery/package-fixes/${pf_src}/" \
-            && cp "${PFR}/etc/apt/sources.list.d/joinery-fix-${pf_src}-${pf_slug}.list" "$PF/etc/apt/sources.list.d/" \
-            && cp "${PFR}/etc/apt/preferences.d/joinery-fix-${pf_src}.pref" "$PF/etc/apt/preferences.d/" \
+            && cp "${PFA}/etc/apt/sources.list.d/joinery-fix-${pf_src}-${pf_slug}.list" "$PF/etc/apt/sources.list.d/" \
+            && cp "${PFA}/etc/apt/preferences.d/joinery-fix-${pf_src}.pref" "$PF/etc/apt/preferences.d/" \
             || { print_error "the package fix for ${pf_src} ${pf_ver} could not be copied into the base"; rm -rf "${BUILD_DIR:?}"; exit 1; }
     done < <(package_fixes_for_base)
     # Automatic updates inside a container (install_security_updates) take our
@@ -3604,7 +3611,7 @@ do_build_base() {
     # install Ubuntu's newer build, one lacking our fix included.
     if [ -n "$(find "$PF/etc/apt/preferences.d" -name 'joinery-fix-*.pref' 2>/dev/null)" ]; then
         mkdir -p "$PF/etc/apt/apt.conf.d"
-        cp "${PFR}/etc/apt/apt.conf.d/52joinery-package-fixes" "$PF/etc/apt/apt.conf.d/" \
+        cp "${PFA}/etc/apt/apt.conf.d/52joinery-package-fixes" "$PF/etc/apt/apt.conf.d/" \
             || { print_error "the package fixes' automatic-update origin could not be copied into the base"; rm -rf "${BUILD_DIR:?}"; exit 1; }
     fi
     PACKAGE_FIXES="$(package_fixes_label)"

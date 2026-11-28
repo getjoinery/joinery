@@ -7,7 +7,9 @@
 # Version: 1.6 - a fix is taken only on the Ubuntu release it was built for (resolute): any other
 #                release takes none, removes what an earlier run placed, and records other_release in the
 #                state (specs/security_fixes_on_relay_and_dns.md WP1); a newer channel that did not verify is
-#                recorded (channel_refused) until one as new is taken (the relay reports it, RQ1)
+#                recorded (channel_refused) until one as new is taken (the relay reports it, RQ1); a container
+#                host on another release takes the base's fixes for its site containers' base only, their lists,
+#                pins and origin under base-apt/, never in its own apt (docker-prod, Ubuntu 24.04)
 # Version: 1.5 - reviewer2's review: a withdrawn build is only recorded by converge (rollback_due) and
 #                installed back down by `rollback`, which the hourly check and the press-the-button install
 #                run with their own bounds, non-interactive and with no stdin (B7); with no fix and no
@@ -140,6 +142,9 @@ VERDICTS="${LIB}/verdicts"
 LISTS="${TROOT}/etc/apt/sources.list.d"
 PREFS="${TROOT}/etc/apt/preferences.d"
 ORIGIN_CONF="${TROOT}/etc/apt/apt.conf.d/52joinery-package-fixes"
+# A container host on another Ubuntu than the fixes' keeps their lists, pins
+# and origin here for its site containers' base, out of its own apt.
+BASE_APT="${TROOT}/var/lib/joinery/package-fixes/base-apt"
 LOCAL_STATIC="$(cd "$HERE/../.." 2>/dev/null && pwd)/static_files/fixes"
 CHANNEL_DIR="${LIB}/channel"
 CHANNEL_FILES="ACTIVE WITHDRAWN CHANNEL RELEASE_MANIFEST RELEASE_MANIFEST.sig RELEASE_STATEMENT"
@@ -164,14 +169,14 @@ fi
 # What is pinned now, read from the pins themselves, changing nothing. A pin
 # counts only while its fix's list and directory are in place.
 if [[ "$CMD" == pinned ]]; then
-    for p in "${TROOT}/etc/apt/preferences.d"/joinery-fix-*.pref; do
+    for p in "${TROOT}/etc/apt/preferences.d"/joinery-fix-*.pref "${BASE_APT}/etc/apt/preferences.d"/joinery-fix-*.pref; do
         [[ -f "$p" ]] || continue
         s="$(sed -n 's/^Explanation: joinery-fix source=//p' "$p")"
         v="$(sed -n 's/^Pin: version //p' "$p")"
         [[ -n "$s" && -n "$v" ]] || continue
         sl="$(printf '%s' "$s" | sed 's/[^A-Za-z0-9._-]/-/g')"
         vl="$(printf '%s' "$v" | sed 's/^[0-9]*://; s/[^A-Za-z0-9._-]/-/g')"
-        [[ -f "${TROOT}/etc/apt/sources.list.d/joinery-fix-${sl}-${vl}.list" && -f "${TROOT}/var/lib/joinery/package-fixes/${s}/${vl}/Packages" ]] || continue
+        [[ -f "$(dirname "$(dirname "$p")")/sources.list.d/joinery-fix-${sl}-${vl}.list" && -f "${TROOT}/var/lib/joinery/package-fixes/${s}/${vl}/Packages" ]] || continue
         [[ "${2:-}" != --base || " ${BASE_SOURCES} " == *" ${s} "* ]] || continue
         echo "$s $v"
     done | sort
@@ -702,13 +707,38 @@ ACTIVE_TEXT="$(active_lines)" || exit 1
 FIXES_UBUNTU=resolute
 MACHINE_UBUNTU="$(sed -n 's/^VERSION_CODENAME=["]\{0,1\}\([a-z]*\)["]\{0,1\}$/\1/p' "${TROOT}/etc/os-release" 2>/dev/null | head -n 1 || true)"
 OTHER_RELEASE=""
+BASE_ONLY=0
 if [[ "$MACHINE_UBUNTU" != "$FIXES_UBUNTU" ]]; then
     OTHER_RELEASE="${MACHINE_UBUNTU:-unknown}"
-    [[ -n "$ACTIVE_TEXT" ]] && say "this machine runs Ubuntu ${OTHER_RELEASE}; every fix is built for ${FIXES_UBUNTU}, so none is taken here"
-    ACTIVE_TEXT=""
+    if [[ "$CONTAINER_HOST" == 1 ]]; then
+        # A container host on another release still builds its site
+        # containers' base on 26.04 (Dockerfile.base), and the base takes our
+        # fixes from here. Each is placed as on any machine, but its list,
+        # pin and origin are kept under base-apt/, never in this machine's own
+        # /etc/apt, so the host's apt never reads them; install.sh copies them
+        # into the base from there. Only the base's sources apply.
+        BASE_ONLY=1
+        LISTS="${BASE_APT}/etc/apt/sources.list.d"
+        PREFS="${BASE_APT}/etc/apt/preferences.d"
+        ORIGIN_CONF="${BASE_APT}/etc/apt/apt.conf.d/52joinery-package-fixes"
+        [[ -n "$ACTIVE_TEXT" ]] && say "this machine runs Ubuntu ${OTHER_RELEASE}; every fix is built for ${FIXES_UBUNTU}, so it takes them for its site containers' base only"
+        # Whatever an earlier run listed or pinned in the host's own apt goes.
+        for f in "${TROOT}/etc/apt/sources.list.d"/joinery-fix-*.list "${TROOT}/etc/apt/preferences.d"/joinery-fix-*.pref \
+                "${TROOT}/etc/apt/apt.conf.d/52joinery-package-fixes"; do
+            [[ -e "$f" ]] && rm -f "$f" && say "removed $(basename "$f") from this machine's own apt"
+        done
+    else
+        [[ -n "$ACTIVE_TEXT" ]] && say "this machine runs Ubuntu ${OTHER_RELEASE}; every fix is built for ${FIXES_UBUNTU}, so none is taken here"
+        ACTIVE_TEXT=""
+    fi
+fi
+# Not a base-only host (any more): nothing is kept for the base apart.
+if [[ "$BASE_ONLY" == 0 && "$CMD" == converge && -d "$BASE_APT" ]]; then
+    rm -rf "${BASE_APT:?}" && say "removed base-apt/: this machine's own apt holds its fixes"
 fi
 
 applies() {  # SOURCE
+    [[ "$BASE_ONLY" == 1 ]] && { [[ " ${BASE_SOURCES} " == *" $1 "* ]]; return; }
     grep -qx "$1" <<< "$INSTALLED_SOURCES" && return 0
     [[ "$CONTAINER_HOST" == 1 && " ${BASE_SOURCES} " == *" $1 "* ]]
 }
@@ -723,6 +753,7 @@ while read -r source version base archive sha from cves; do
     ACTIVE_SOURCES+=("$source")
     installed=0; lacks="-"; unread="-"; for_base=0
     grep -qx "$source" <<< "$INSTALLED_SOURCES" || for_base=1
+    [[ "$BASE_ONLY" == 1 ]] && for_base=1
     dir="$(fix_dir "$source" "$version")"
     list="$(list_path "$source" "$version")"
 
@@ -745,7 +776,9 @@ while read -r source version base archive sha from cves; do
                 "deb [trusted=yes] file:${dir#"$TROOT"}/ ./" | write_if_changed "$list"; then
             say "listed ${source} ${version}"
         fi
-        urc=0; update_one "$list" "$dir" || urc=$?
+        # On a base-only host this machine's apt never reads the list; the
+        # base's build does.
+        urc=0; [[ "$BASE_ONLY" == 1 ]] || update_one "$list" "$dir" || urc=$?
         if [[ "$urc" -eq 1 ]]; then
             rm -f "$list" "$(pin_path "$source")"
             say "WARNING - ${source}: apt refused the package source for ${version}; removed ($(grep -E '^(E|W): ' "${LIB}/.update.log" | head -n 2 | tr '\n' ' '))"
@@ -762,6 +795,8 @@ while read -r source version base archive sha from cves; do
     # apt would downgrade the newer one, so it is never pinned over; its own
     # changelog says whether it carries our fixes.
     ahead="-"
+    [[ "$BASE_ONLY" == 1 ]] && { write_pin "$source" "$version" || say "WARNING - ${source}: its Packages names no binary"
+        row "$source" "$version" 0 - - - 0 1 -; continue; }
     while read -r b v; do
         [[ -z "${b:-}" ]] && continue
         [[ "$v" == "$version" ]] && installed=1
@@ -817,7 +852,7 @@ if [[ "$CMD" == converge ]]; then
     for d in "${LIB}"/*/; do
         [[ -d "$d" ]] || continue
         s="$(basename "$d")"
-        [[ "$s" == verdicts || "$s" == channel ]] && continue
+        [[ "$s" == verdicts || "$s" == channel || "$s" == base-apt ]] && continue
         [[ " ${ACTIVE_SOURCES[*]} " == *" $s "* ]] || { rm -rf "$d"; say "removed ${s}'s fix: no longer in this release"; }
     done
     # A withdrawn build installed here is recorded for `rollback`, which the

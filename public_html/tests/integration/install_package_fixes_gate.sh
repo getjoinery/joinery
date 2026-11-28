@@ -312,6 +312,28 @@ rm -f "$R/container_host"
 run converge "$SERVER" > /dev/null
 chk "not a container host: php8.5 goes" "$(ls "$PREF" "$LISTS" | grep -c 'php8.5')" "0"
 
+echo "A container host on another Ubuntu takes the base's fixes for the base only (docker-prod, 24.04)"
+touch "$R/container_host"
+cp "$R/etc/os-release" "$T/os-release.keep2"
+printf 'NAME="Ubuntu"\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\n' > "$R/etc/os-release"
+printf '%s\n' "$header" "$LA2" "$LP" > "$ACTIVE"
+: > "$STUB/calls"
+BA="$R/var/lib/joinery/package-fixes/base-apt/etc/apt"
+chk "converge succeeds" "$(run converge "$SERVER")" "0"
+chk "nothing in the host's own apt" "$(ls "$PREF" "$LISTS" | grep -c joinery-fix)|$([ -e "$R/etc/apt/apt.conf.d/52joinery-package-fixes" ] && echo origin || echo none)" "0|none"
+chk "php8.5 listed and pinned under base-apt" "$(ls "$BA/preferences.d" | paste -sd ' ')|$(ls "$BA/sources.list.d" | grep -c php8.5)" "joinery-fix-php8.5.pref|1"
+chk "the origin for the base is there too" "$([ -f "$BA/apt.conf.d/52joinery-package-fixes" ] && echo yes)" "yes"
+chk "jfa, not a base source, is not taken" "$(ls "$LIB" | grep -c '^jfa$')" "0"
+chk "the host's apt never read the list" "$(grep -c 'joinery-fix-php8.5' "$STUB/calls")" "0"
+chk "state: for the base, and the release named" "$(st php8.5 8)|$(grep -c '^other_release=noble$' "$LIB/state")" "1|1"
+chk "pinned --base names it (what the base build copies)" "$(bash "$TREE/install_package_fixes.sh" pinned --base)" "php8.5 8.5.4-0ubuntu1.5+joinery1"
+chk "the run says why" "$(grep -c 'for its site containers. base only' "$T/out")" "1"
+cp "$T/os-release.keep2" "$R/etc/os-release"
+run converge "$SERVER" > /dev/null
+chk "back on 26.04: base-apt goes, the host's own apt holds it" "$([ -d "$R/var/lib/joinery/package-fixes/base-apt" ] && echo kept || echo gone)|$(ls "$PREF" | grep -c php8.5)" "gone|1"
+rm -f "$R/container_host"
+run converge "$SERVER" > /dev/null
+
 echo "Fetched from this tree's own static_files first"
 mkdir -p "$T/tree/static_files/fixes"
 cp "$SRV"/joinery-fix-jfb-* "$T/tree/static_files/fixes/"
