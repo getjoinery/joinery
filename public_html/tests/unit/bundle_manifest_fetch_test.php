@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: [includes/DeploymentHelper.php, maintenance_scripts/sysadmin_tools/install_bundle.php, maintenance_scripts/install_tools/_site_init.sh, maintenance_scripts/install_tools/install.sh, includes/InstallReport.php]
+ * covers: [includes/ThemeManager.php, includes/DeploymentHelper.php, maintenance_scripts/sysadmin_tools/install_bundle.php, maintenance_scripts/install_tools/_site_init.sh, maintenance_scripts/install_tools/install.sh, includes/InstallReport.php]
  */
 /**
  * A fresh install's plugin bundle reads the upgrade source's published-archives
@@ -52,34 +52,63 @@ $ib = (string)file_get_contents(dirname(PathHelper::getBasePath()) . '/maintenan
 check(strpos($ib, 'DeploymentHelper::fetchReleaseManifest($source)') !== false && strpos($ib, 'file_get_contents($manifest_url)') === false,
 	'the bundle fetch is the retrying one, not a bare file_get_contents');
 check(strpos($ib, "published-archives manifest at {\$fetched['url']}: {\$fetched['error']}") !== false, 'and its refusal carries the reason');
+check(strpos($ib, '$themes->refreshFromUpstream($name)') !== false,
+	'a missing required theme is fetched through the verified path an upgrade uses (B12)');
+check(strpos($ib, '" theme(s) did not install: "') !== false && strpos($ib, '"  theme {$name}: FAILED — {$why}\\n"') !== false,
+	'and reported in the lines _site_init.sh reads');
+check(strpos($ib, "InstallReport::settle('themes'") !== false, 'and a run with every required theme in place settles the record');
 
 section('A bundle that did not install reaches the summary and the wizard');
 $si = (string)file_get_contents(dirname(PathHelper::getBasePath()) . '/maintenance_scripts/install_tools/_site_init.sh');
-if (preg_match('/^            BUNDLE_MISSING=.*\n            BUNDLE_WHY=.*\n            PLUGINS_OUTCOME=.*\n/m', $si, $m)) {
-	$out = "Fetching from https://getjoinery.com: mailbox, joinery_ai\n"
-		. "  mailbox: could not read the published-archives manifest at https://getjoinery.com/utils/upgrade?serve-upgrade=1: HTTP 503 (after 4 tries) — skipped\n"
-		. "  joinery_ai: could not read the published-archives manifest at https://getjoinery.com/utils/upgrade?serve-upgrade=1: HTTP 503 (after 4 tries) — skipped\n\n"
+// The block that turns the tool's output into the record, run as written.
+if (preg_match('/^            THEMES_MISSING=.*?\n            log_error "Warning: the /ms', $si, $m)) {
+	$block = $m[0];
+	$block = substr($block, 0, strrpos($block, "\n") + 1);
+	$run_block = function (string $out) use ($block) {
+		$script = 'BUNDLE_OUT=$(cat); BUNDLE_TOOL=/x/install_bundle.php; BUNDLE_NAME=personal; PLUGINS_OUTCOME=; THEMES_OUTCOME=' . "\n"
+			. $block . 'printf "%s|%s" "$PLUGINS_OUTCOME" "$THEMES_OUTCOME"';
+		$p = proc_open(array('bash', '-c', $script), array(0 => array('pipe', 'r'), 1 => array('pipe', 'w')), $pipes);
+		fwrite($pipes[0], $out); fclose($pipes[0]);
+		$got = stream_get_contents($pipes[1]); proc_close($p);
+		return explode('|', $got, 2) + array('', '');
+	};
+	$why = 'could not read the published-archives manifest at https://getjoinery.com/utils/upgrade?serve-upgrade=1: HTTP 503 (after 4 tries)';
+	$plugins_out = "Fetching from https://getjoinery.com: mailbox, joinery_ai\n"
+		. "  mailbox: $why — skipped\n  joinery_ai: $why — skipped\n\n"
 		. "2 plugin(s) did not install: mailbox, joinery_ai\nThe site is usable without them. Install from /admin/admin_plugins.\n";
-	$script = 'BUNDLE_OUT=$(cat); BUNDLE_TOOL=/x/install_bundle.php; BUNDLE_NAME=personal' . "\n" . $m[0] . 'printf "%s" "$PLUGINS_OUTCOME"';
-	$p = proc_open(array('bash', '-c', $script), array(0 => array('pipe', 'r'), 1 => array('pipe', 'w')), $pipes);
-	fwrite($pipes[0], $out); fclose($pipes[0]);
-	$got = stream_get_contents($pipes[1]); proc_close($p);
-	check($got === 'failed: mailbox, joinery_ai did not install (could not read the published-archives manifest at https://getjoinery.com/utils/upgrade?serve-upgrade=1: HTTP 503 (after 4 tries)). Run again: sudo php /x/install_bundle.php --bundle=personal',
-		'_site_init.sh records which plugins, why, and the command that runs it again', $got);
+	$themes_out = "Fetching theme(s) from https://getjoinery.com: default\n  theme default: FAILED — it could not be fetched from https://getjoinery.com\n";
+	$themes_tail = "1 theme(s) did not install: default\nUntil they do, pages show without a theme. Run this again once the upgrade source answers.\n";
+	list($plugins, $themes) = $run_block($plugins_out);
+	check($plugins === "failed: mailbox, joinery_ai did not install ($why). Run again: sudo php /x/install_bundle.php --bundle=personal" && $themes === '',
+		'_site_init.sh records which plugins, why, and the command that runs it again', $plugins . ' | ' . $themes);
+	list($plugins, $themes) = $run_block($themes_out . "Bundle installed.\n" . $themes_tail);
+	check($themes === 'failed: default did not install (it could not be fetched from https://getjoinery.com); pages show without a theme until it does. Run again: sudo php /x/install_bundle.php --bundle=personal',
+		'a theme that did not install is recorded the same way (B12)', $themes);
+	check($plugins === '', 'and a run whose only failure was a theme records no plugin failure', $plugins);
+	list($plugins, $themes) = $run_block($themes_out . $plugins_out . $themes_tail);
+	check(strpos($plugins, 'failed: mailbox, joinery_ai did not install') === 0 && strpos($themes, 'failed: default did not install') === 0,
+		'both failing records both', $plugins . ' | ' . $themes);
 } else {
 	check(false, '_site_init.sh records the bundle outcome');
 }
+check(strpos($si, "printf 'themes=%s\\n' \"\$THEMES_OUTCOME\"") !== false, 'a theme as themes= in install_services.txt');
 check(strpos($si, "printf 'plugins=%s\\n' \"\$PLUGINS_OUTCOME\"") !== false, 'as plugins= in install_services.txt');
 $tmp = harness_scratch_dir('bundle_manifest_fetch');
 file_put_contents($tmp . '/install_services.txt', "plugins=failed: mailbox did not install (HTTP 503). Run again: sudo php /x/install_bundle.php --bundle=personal\n");
 $o = InstallReport::outcomes($tmp . '/install_services.txt');
 check(isset($o['plugins']) && $o['plugins']['label'] === 'Plugins' && $o['plugins']['outcome'] === 'failed' && strpos($o['plugins']['text'], 'Run again') !== false,
 	"the setup wizard's first screen lists it", json_encode($o));
+file_put_contents($tmp . '/themes_wiz.txt', "themes=failed: default did not install (x). Run again: y\n");
+$o = InstallReport::outcomes($tmp . '/themes_wiz.txt');
+check(($o['themes']['label'] ?? '') === 'Themes' && ($o['themes']['outcome'] ?? '') === 'failed', 'a theme failure is listed there too', json_encode($o));
 $inst = (string)file_get_contents(dirname(PathHelper::getBasePath()) . '/maintenance_scripts/install_tools/install.sh');
 if (preg_match('/^print_services_outcome\(\) \{.*?^\}\n/ms', $inst, $m)) {
 	file_put_contents($tmp . '/fn.sh', "YELLOW=; NC=; BLUE=; RED=; GREEN=\nprint_email_setup_notice() { :; }\n" . $m[0]);
 	$out = (string)shell_exec('bash -c ' . escapeshellarg('. ' . $tmp . '/fn.sh; print_services_outcome ' . $tmp . '/install_services.txt') . ' 2>&1');
 	check(strpos($out, 'Plugins: NOT all installed — mailbox did not install (HTTP 503). Run again:') !== false, 'and the install summary says it', $out);
+	file_put_contents($tmp . '/themes.txt', "themes=failed: default did not install (x). Run again: sudo php /x/install_bundle.php --bundle=personal\n");
+	$out = (string)shell_exec('bash -c ' . escapeshellarg('. ' . $tmp . '/fn.sh; print_services_outcome ' . $tmp . '/themes.txt') . ' 2>&1');
+	check(strpos($out, 'Themes:  NOT installed — default did not install (x). Run again:') !== false, 'and a theme failure too', $out);
 } else {
 	check(false, 'print_services_outcome is found in install.sh');
 }

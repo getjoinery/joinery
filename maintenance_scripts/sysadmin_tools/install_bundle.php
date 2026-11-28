@@ -29,6 +29,13 @@
  * Safe to re-run: a plugin that is already installed is left alone, and one
  * that is installed but inactive is activated.
  *
+ * It also fetches the themes a site cannot run without when they are not on
+ * disk: the active theme (theme_template) and joinery-system, which the admin
+ * pages use. install.sh downloads them before this runs; one that did not
+ * arrive (the upgrade source unreachable at that moment) is fetched here,
+ * verified as an upgrade verifies it (ThemeManager::refreshFromUpstream), and
+ * a theme that still does not arrive is reported, so the install records it.
+ *
  * It lives in sysadmin_tools/ rather than public_html/utils/ deliberately.
  * /utils/<name> is web-routable and the router applies no permission check of
  * its own, and a reachable endpoint that installs and activates plugins should
@@ -37,6 +44,8 @@
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 1.6 - fetches a required theme that is not on disk (the active theme and joinery-system), verified, and
+ *                reports one that does not arrive; a run with every required theme in place settles themes=failed
  * @version 1.5 - a run that installs the whole bundle rewrites an install's plugins=failed record (InstallReport::settle),
  *                so the setup wizard stops reporting a failure that has been put right
  * @version 1.4 - the manifest is fetched by DeploymentHelper::fetchReleaseManifest: asked again on a failure that
@@ -57,6 +66,7 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
 require_once(PathHelper::getIncludePath('includes/DbConnector.php'));
 require_once(PathHelper::getIncludePath('includes/PluginManager.php'));
 require_once(PathHelper::getIncludePath('includes/DeploymentHelper.php'));
+require_once(PathHelper::getIncludePath('includes/ThemeManager.php'));
 
 const IB_DEFAULT_BUNDLE = 'personal';
 
@@ -146,6 +156,72 @@ function ib_fetch_missing(array $wanted, $dry_run = false) {
         fwrite(STDOUT, "  {$name}: downloaded\n");
     }
     return ['errors' => $errors, 'planned' => $planned];
+}
+
+/**
+ * The themes this site cannot run without: its active theme and the admin
+ * pages' joinery-system.
+ *
+ * @return string[]
+ */
+function ib_required_themes() {
+    $names = ['joinery-system'];
+    $active = trim((string)Globalvars::get_instance()->get_setting('theme_template'));
+    if ($active !== '' && preg_match('/^[a-z0-9_-]+$/i', $active)) {
+        array_unshift($names, $active);
+    }
+    return array_values(array_unique($names));
+}
+
+/**
+ * Fetch each required theme that is not on disk, verified before it is
+ * placed. Returns [name => why] for the ones still missing; on a dry run,
+ * names what a real run would fetch and fetches nothing.
+ */
+function ib_fetch_missing_themes($dry_run = false) {
+    $missing = [];
+    foreach (ib_required_themes() as $name) {
+        if (!is_dir(PathHelper::getIncludePath('theme/' . $name))) {
+            $missing[] = $name;
+        }
+    }
+    if (empty($missing)) {
+        return [];
+    }
+    $source = rtrim((string)Globalvars::get_instance()->get_setting('upgrade_source'), '/');
+    if ($source === '') {
+        return array_fill_keys($missing, 'no upgrade_source is configured, so there is nowhere to fetch from');
+    }
+    fwrite(STDOUT, "Fetching theme(s) from {$source}: " . implode(', ', $missing) . "\n");
+    if ($dry_run) {
+        foreach ($missing as $name) {
+            fwrite(STDOUT, "  theme {$name}: would download\n");
+        }
+        return [];
+    }
+    $themes = ThemeManager::getInstance();
+    $errors = [];
+    $placed = false;
+    foreach ($missing as $name) {
+        try {
+            if ($themes->refreshFromUpstream($name) && is_dir(PathHelper::getIncludePath('theme/' . $name))) {
+                fwrite(STDOUT, "  theme {$name}: downloaded\n");
+                $placed = true;
+            } else {
+                $errors[$name] = "it could not be fetched from {$source}";
+            }
+        } catch (Exception $e) {
+            $errors[$name] = $e->getMessage();
+        }
+    }
+    if ($placed) {
+        try {
+            $themes->sync();
+        } catch (Exception $e) {
+            fwrite(STDERR, "  themes were placed, but the theme list could not be refreshed: " . $e->getMessage() . "\n");
+        }
+    }
+    return $errors;
 }
 
 /** The usage, from this file's own header. */
@@ -259,9 +335,28 @@ if (isset($opts['plugins']) && is_string($opts['plugins'])) {
     $source = "bundle '{$bundle_name}'";
 }
 
+// The themes first: whatever this run installs, a site without its theme
+// shows no pages of its own.
+$theme_errors = ib_fetch_missing_themes($dry_run);
+foreach ($theme_errors as $name => $why) {
+    fwrite(STDERR, "  theme {$name}: FAILED — {$why}\n");
+}
+if (!$dry_run && !$theme_errors
+    && InstallReport::settle('themes', 'done: the site\'s themes were installed on a later run')) {
+    fwrite(STDOUT, "The install record's theme failure is cleared.\n");
+}
+// Said last, after the plugins, so the install reads both verdicts at the end.
+$report_themes = function () use ($theme_errors) {
+    if ($theme_errors) {
+        fwrite(STDERR, count($theme_errors) . " theme(s) did not install: " . implode(', ', array_keys($theme_errors)) . "\n");
+        fwrite(STDERR, "Until they do, pages show without a theme. Run this again once the upgrade source answers.\n");
+    }
+};
+
 if (empty($wanted)) {
     fwrite(STDOUT, "Nothing to install for {$source}.\n");
-    exit(0);
+    $report_themes();
+    exit($theme_errors ? 1 : 0);
 }
 
 fwrite(STDOUT, "Installing {$source}: " . implode(', ', $wanted) . "\n");
@@ -339,6 +434,7 @@ foreach ($wanted as $name) {
 if (!empty($failed)) {
     fwrite(STDERR, "\n" . count($failed) . " plugin(s) did not install: " . implode(', ', $failed) . "\n");
     fwrite(STDERR, "The site is usable without them. Install from /admin/admin_plugins.\n");
+    $report_themes();
     exit(1);
 }
 
@@ -346,6 +442,11 @@ if (!empty($failed)) {
 if (!$dry_run && isset($bundle_name)
     && InstallReport::settle('plugins', "done: the '{$bundle_name}' bundle installed on a later run")) {
     fwrite(STDOUT, "The install record's plugin failure is cleared.\n");
+}
+if ($theme_errors) {
+    fwrite(STDOUT, "Bundle installed.\n");
+    $report_themes();
+    exit(1);
 }
 fwrite(STDOUT, $dry_run ? "Dry run — nothing was changed.\n" : "Bundle installed.\n");
 exit(0);

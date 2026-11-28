@@ -15,6 +15,7 @@
  * core steps every site has); a step this site does not know is named by its
  * key.
  *
+ * @version 1.2 - names an install whose theme did not install (themes=)
  * @version 1.1 - shown for a node that reported its setup or has a web root, not only one with a site address: a
  *                just-joined server has none until its first status check (live check B11)
  * @version 1.0 - with an install line left partial shown amber (reviewer2 B6)
@@ -27,6 +28,7 @@ class SetupProgressView {
 		'mail'           => 'Email was not set up at install',
 		'backup'         => 'Backups were not set up at install',
 		'dns_credential' => 'The DNS credential did not work at install',
+		'themes'         => 'Its theme did not install',
 	);
 
 	/** An install line left partly done, by its key. */
@@ -35,6 +37,7 @@ class SetupProgressView {
 		'mail'           => 'Email',
 		'backup'         => 'Backups',
 		'dns_credential' => 'DNS credential',
+		'themes'         => 'Themes',
 	);
 
 	/**

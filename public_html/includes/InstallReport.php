@@ -15,6 +15,7 @@
  * The file carries no secrets (the tools print theirs nowhere), which is what
  * lets it be web-readable.
  *
+ * @version 1.3 - themes=: a theme the site cannot run without that did not install, with the command that runs it again
  * @version 1.2 - settle(): a failure the operator has since put right is rewritten, so the wizard stops reporting it
  * @version 1.1 - plugins=: the bundle's plugins that did not install, with the command that runs it again
  * @version 1.0
@@ -27,6 +28,7 @@ class InstallReport {
 		'backup'         => 'Backups',
 		'dns_credential' => 'DNS credential',
 		'plugins'        => 'Plugins',
+		'themes'         => 'Themes',
 	);
 
 	/** The file the installer writes, relative to the site root. */

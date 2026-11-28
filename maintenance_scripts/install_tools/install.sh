@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#VERSION 3.63 - The closing summary names a required theme that did not install (themes=), with the re-run
 #VERSION 3.62 - The base takes its package fixes from base-apt/ where the host keeps them out of its own apt (a container
 #               host on another Ubuntu than the fixes', install_package_fixes.sh 1.6)
 #VERSION 3.61 - The closing summary names plugins the bundle did not install, with the command that runs it again
@@ -1142,7 +1143,7 @@ print_admin_login() {
 }
 
 # What _site_init.sh did with the optional services it was handed (its
-# config/install_services.txt: mail=, backup=, dns_credential=, plugins=, each done:,
+# config/install_services.txt: mail=, backup=, dns_credential=, plugins=, themes=, each done:,
 # failed: or skipped:), and the email first-task notice when email is not
 # done. A failed service names what the setup wizard will ask for again.
 #
@@ -1151,7 +1152,8 @@ print_admin_login() {
 print_services_outcome() {
     local services_path="$1"
     local reader="${2:-cat}"
-    local mail_outcome="" backup_outcome="" plugins_outcome=""
+    local mail_outcome="" backup_outcome="" plugins_outcome="" themes_outcome=""
+    themes_outcome=$($reader "$services_path" 2>/dev/null | sed -n 's/^themes=//p' | head -1 || true)
     mail_outcome=$($reader "$services_path" 2>/dev/null | sed -n 's/^mail=//p' | head -1 || true)
     backup_outcome=$($reader "$services_path" 2>/dev/null | sed -n 's/^backup=//p' | head -1 || true)
     plugins_outcome=$($reader "$services_path" 2>/dev/null | sed -n 's/^plugins=//p' | head -1 || true)
@@ -1181,7 +1183,12 @@ print_services_outcome() {
             echo -e "Plugins: ${RED}NOT all installed${NC} — ${plugins_outcome#failed: }"
             ;;
     esac
-    if [ -n "$mail_outcome$backup_outcome$plugins_outcome" ]; then
+    case "$themes_outcome" in
+        failed:*)
+            echo -e "Themes:  ${RED}NOT installed${NC} — ${themes_outcome#failed: }"
+            ;;
+    esac
+    if [ -n "$mail_outcome$backup_outcome$plugins_outcome$themes_outcome" ]; then
         echo ""
     fi
     case "$mail_outcome" in

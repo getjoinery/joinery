@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.31 - A required theme that did not install is recorded as themes=failed: (which, why, the re-run), from
+#                the bundle tool, which fetches it; a run whose only failure was a theme no longer records plugins=failed
 # VERSION: 3.30 - A bundle that did not install is recorded as plugins=failed: in install_services.txt (which plugins,
 #                why, and the command that runs it again), so the install summary and the wizard say it
 # VERSION: 3.29 - With no --mail-hostname, a bare-metal site with its own mail server receives at its own domain
@@ -842,6 +844,7 @@ fi
 # Set JOINERY_INSTALL_BUNDLE=none to skip it.
 BUNDLE_NAME="${JOINERY_INSTALL_BUNDLE:-personal}"
 PLUGINS_OUTCOME=""
+THEMES_OUTCOME=""
 
 if [ "$DB_EXISTS" = false ] && [ "$BUNDLE_NAME" != "none" ]; then
     BUNDLE_TOOL="${SITE_ROOT}/maintenance_scripts/sysadmin_tools/install_bundle.php"
@@ -867,9 +870,19 @@ if [ "$DB_EXISTS" = false ] && [ "$BUNDLE_NAME" != "none" ]; then
         else
             # Recorded with the services below, so the install summary and the
             # setup wizard's first screen say it, not only this scrolled-past line.
+            # The tool reports the site's required themes beside the plugins:
+            # a theme install.sh could not download is fetched there.
+            THEMES_MISSING=$(printf '%s\n' "$BUNDLE_OUT" | sed -n 's/^[0-9]* theme(s) did not install: //p' | head -1)
+            THEMES_WHY=$(printf '%s\n' "$BUNDLE_OUT" | sed -n 's/^  theme [a-z0-9_-]*: FAILED — \(.*\)$/\1/p' | head -1)
             BUNDLE_MISSING=$(printf '%s\n' "$BUNDLE_OUT" | sed -n 's/^[0-9]* plugin(s) did not install: //p' | head -1)
             BUNDLE_WHY=$(printf '%s\n' "$BUNDLE_OUT" | sed -n 's/^  [a-z0-9_]*: \(.*\) — skipped$/\1/p; s/^  [a-z0-9_]*: FAILED — \(.*\)$/\1/p' | head -1)
-            PLUGINS_OUTCOME="failed: ${BUNDLE_MISSING:-the bundle} did not install${BUNDLE_WHY:+ ($BUNDLE_WHY)}. Run again: sudo php $BUNDLE_TOOL --bundle=$BUNDLE_NAME"
+            if [ -n "$THEMES_MISSING" ]; then
+                THEMES_OUTCOME="failed: ${THEMES_MISSING} did not install${THEMES_WHY:+ ($THEMES_WHY)}; pages show without a theme until it does. Run again: sudo php $BUNDLE_TOOL --bundle=$BUNDLE_NAME"
+            fi
+            # A run whose only failure was a theme installed every plugin.
+            if [ -n "$BUNDLE_MISSING" ] || [ -z "$THEMES_MISSING" ]; then
+                PLUGINS_OUTCOME="failed: ${BUNDLE_MISSING:-the bundle} did not install${BUNDLE_WHY:+ ($BUNDLE_WHY)}. Run again: sudo php $BUNDLE_TOOL --bundle=$BUNDLE_NAME"
+            fi
             log_error "Warning: the '$BUNDLE_NAME' bundle did not install cleanly (the reason is above)."
             log_error "Run it again once the reason has passed (safe to re-run): sudo php $BUNDLE_TOOL --bundle=$BUNDLE_NAME"
         fi
@@ -913,8 +926,9 @@ fi
 # because the mail half needs the mailbox plugin the bundle installs.
 #
 # The outcomes land in config/install_services.txt, one key=value line each
-# (mail=, backup=, dns_credential=, and plugins= when the bundle did not
-# install; values start done:, failed: or skipped:),
+# (mail=, backup=, dns_credential=, plugins= when the bundle did not install,
+# and themes= when a theme the site cannot run without did not; values start
+# done:, failed: or skipped:),
 # which install.sh and the StackScript read for their closing summaries. The
 # tools print their secrets nowhere, so their output is safe in the log.
 SERVICES_FILE="${SITE_ROOT}/config/install_services.txt"
@@ -986,7 +1000,7 @@ if [ "$DB_EXISTS" = false ]; then
     fi
     unset JOINERY_BACKUP_KEY
 
-    if [ -n "$MAIL_OUTCOME$BACKUP_OUTCOME$DNS_CRED_OUTCOME$PLUGINS_OUTCOME" ]; then
+    if [ -n "$MAIL_OUTCOME$BACKUP_OUTCOME$DNS_CRED_OUTCOME$PLUGINS_OUTCOME$THEMES_OUTCOME" ]; then
         # Readable by the web user: the setup wizard shows these outcomes on
         # its first screen, and the values hold no secrets. Same ownership
         # as Globalvars_site.php.
@@ -998,6 +1012,7 @@ if [ "$DB_EXISTS" = false ]; then
             [ -n "$MAIL_OUTCOME" ]     && printf 'mail=%s\n' "$MAIL_OUTCOME"
             [ -n "$BACKUP_OUTCOME" ]   && printf 'backup=%s\n' "$BACKUP_OUTCOME"
             [ -n "$PLUGINS_OUTCOME" ]  && printf 'plugins=%s\n' "$PLUGINS_OUTCOME"
+            [ -n "$THEMES_OUTCOME" ]   && printf 'themes=%s\n' "$THEMES_OUTCOME"
             true
         } >> "$SERVICES_FILE"
     fi
