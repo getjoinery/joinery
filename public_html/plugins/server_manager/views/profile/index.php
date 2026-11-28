@@ -7,6 +7,8 @@
  * with. The Connect card renders only for a bring-your-own-cloud site that is
  * still waiting for its account link; a hosted buyer connects nothing.
  *
+ * @version 2.34 - the claim step says management starts at once for every account; a server you run says whether its
+ *                backups are included, being set up, waiting for payment, suspended or not included (specs/wizard_help_from_getjoinery.md Q1, Q6)
  * @version 2.33 - the move card says inbound mail stops only for a site that received through our relay
  * @version 2.32 - a built site whose address or email records are still missing says it waits for them, not Ready and Working
  * @version 2.31 - a server the buyer added shows its bundle, and its stop question says the bundle is cancelled
@@ -507,8 +509,17 @@ echo $page->render_messages();
 			<dt>Server</dt><dd>Your own. We do not host it or bill you for it.</dd>
 			<dt>Management</dt>
 			<dd><?php echo $server['connected'] ? 'Managed by us: updates, alerts and health checks' : 'Not connected'; ?></dd>
-			<?php if ($server['bundle_id'] > 0): ?>
+			<?php $bk_state = (string)$server['backups_state']; ?>
+			<?php if ($bk_state === ServiceTenant::STATE_ACTIVE): ?>
 			<dt>Joinery Managed Bundle</dt><dd>Included: email and backups through us, with your subscription.</dd>
+			<?php elseif ($bk_state === ServiceTenant::STATE_PROVISIONING): ?>
+			<dt>Joinery Managed Bundle</dt><dd>Being set up: its backups start once it is ready.</dd>
+			<?php elseif ($bk_state === ServiceTenant::STATE_UNPAID): ?>
+			<dt>Joinery Managed Bundle</dt><dd>Waiting for payment: its backups start once it is paid.</dd>
+			<?php elseif ($bk_state === ServiceTenant::STATE_SUSPENDED): ?>
+			<dt>Joinery Managed Bundle</dt><dd>Suspended: its backups have stopped until your subscription is paid again.</dd>
+			<?php else: ?>
+			<dt>Backups</dt><dd>Not included. Backups through us come with the email and backups bundle.</dd>
 			<?php endif; ?>
 		</dl>
 		<p class="sms-remove"><?php echo PublicPage::action_button('Stop managing and remove', '/profile/server_manager', array(
@@ -533,9 +544,8 @@ echo $page->render_messages();
 <?php if ($claim_request !== null): // sent here by their own site's Management Node page ?>
 <section class="sms-reveal">
 	<h2>Add <?php echo htmlspecialchars($claim_request['name'] !== '' ? $claim_request['name'] : 'this server'); ?> to your account?</h2>
-	<p>Your site asked to be managed from here. Adding it lists it on this page under your account<?php
-		echo $claim_request['instant'] ? ', and its updates, alerts and health checks start at once.'
-			: '. One of us then approves it, usually within a working day.'; ?>
+	<p>Your site asked to be managed from here. Adding it lists it on this page under your account,
+		and its updates, alerts and health checks start at once.
 		Nothing on your server changes, and you can stop our management again from this page.</p>
 	<?php echo PublicPage::action_button('Add this server', '/profile/server_manager', array(
 		'hidden' => array('action' => 'claim_server', 'fingerprint' => $claim_request['fingerprint']),

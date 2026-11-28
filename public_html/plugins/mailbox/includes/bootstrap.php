@@ -22,6 +22,7 @@
  * (specs/in_window_deferred_work.md), so a relay-sealed backlog drains anywhere the
  * owner is on the site with an open window, not only on a mailbox view.
  *
+ * @version 1.35 - the mail_import step asks its viewer's mailboxes, not the signed-in person's (SetupProgressReport reads it for the owner)
  * @version 1.34 - every rotation re-seal write is a compare-and-swap (MailboxReseal); contacts re-seal through modelReseal
  * @version 1.33 - registers the Direct domain-owner resolver (DirectSigningIdentity::ensureCustody)
  * @version 1.32 - mail parsing registers as foreground work: the mail list waits on it after an unlock
@@ -738,7 +739,10 @@ SetupSteps::register('mail_import', array(
 			return false;
 		}
 		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailImportService.php'));
-		$service = MailImportService::fromSession(SessionControl::get_instance());
+		// The viewer's own mailboxes, not the signed-in person's: the setup
+		// progress report reads this step for the site's owner from someone
+		// else's save and from a scheduled task, where there is no session.
+		$service = new MailImportService(MailboxViewer::forUser((int)$viewer->key, (int)$viewer->get('usr_permission')));
 		return count($service->targetableAliases()) > 0;
 	},
 	'status' => function (?User $viewer): string {

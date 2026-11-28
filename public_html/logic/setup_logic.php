@@ -6,6 +6,9 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.22 - the beta_permissions step's Connect to getjoinery (btn_help_connect): saves the log box and asks
+ *                the agent to join services_url; every save that changes the wizard's state also records the
+ *                setup progress report (_setup_state_changed, specs/wizard_help_from_getjoinery.md)
  * @version 2.21 - the sign-in security step is passkey only: authenticator codes are set up from the security page
  * @version 2.20 - a failed SMTP test send to a server that never answered says the host may block the port
  *                (SmtpProvider::unansweredPortNote) instead of asking to check the credentials
@@ -159,7 +162,7 @@ function setup_logic(array $input): LogicResult {
 			$viewer->set('usr_setup_dismissed_time', gmdate('Y-m-d H:i:s'));
 			SetupSteps::recordSeen($viewer, $permission);
 			$viewer->save();
-			SetupSteps::invalidateSessionCache();
+			_setup_state_changed();
 			return LogicResult::redirect(SetupSteps::takeDestination(Access::permits(10, $session) ? '/admin' : '/profile'));
 		}
 	}
@@ -173,7 +176,7 @@ function setup_logic(array $input): LogicResult {
 		}
 		SetupSteps::recordSeen($viewer, $permission);
 		$viewer->save();
-		SetupSteps::invalidateSessionCache();
+		_setup_state_changed();
 		return LogicResult::redirect(SetupSteps::takeDestination('/'));
 	}
 
@@ -188,7 +191,7 @@ function setup_logic(array $input): LogicResult {
 			if (SetupSteps::canDecline($step, $viewer)) {
 				$user_id = ($step['decision'] === 'user') ? (int)$viewer->key : NULL;
 				SetupSteps::recordDecision($key, $user_id);
-				SetupSteps::invalidateSessionCache();
+				_setup_state_changed();
 				return LogicResult::redirect('/setup?step=' . urlencode(_setup_next_key($steps, $key)));
 			}
 			$error = "This step can't be skipped — your account is able to complete it.";
@@ -238,28 +241,50 @@ function setup_logic(array $input): LogicResult {
 			}
 		}
 		if ($error === '') {
-			SetupSteps::invalidateSessionCache();
+			_setup_state_changed();
 			return LogicResult::redirect('/setup?step=' . urlencode(_setup_next_key($steps, 'welcome')));
 		}
 	}
 
-	// Beta permissions: managed settings, which the generic settings save
+	// Help from getjoinery (the beta_permissions step): managed settings, which the generic settings save
 	// refuses, so the step has its own action (BetaPermissions holds the
 	// rules: emergency root access is shown only where the install offered
 	// it, and never turns back on once off).
 	if ($action === 'beta_permissions_save' && Access::decide(10, $session)) {
 		require_once(PathHelper::getIncludePath('includes/BetaPermissions.php'));
-		if (BetaPermissions::root_access_offered()) {
+		// Connect to getjoinery (specs/wizard_help_from_getjoinery.md): saves the
+		// log box beside it and asks the agent to join services_url, the
+		// request the Management Node page makes. It answers nothing else on
+		// the step, so it never retires the root password and the step stays
+		// open for Save and continue.
+		if (!empty($input['btn_help_connect'])) {
+			$state = BetaPermissions::join_state();
+			if (HostedPlanNotice::hostedHere()) {
+				$error = 'getjoinery already manages this site.';
+			} elseif (in_array((string)($state['status'] ?? ''), array('connected', 'pending'), true)) {
+				$error = 'This site is already connected or connecting. See the Management Node page.';
+			} else {
+				BetaPermissions::set_log_access(!empty($input['allow_log_access']));
+				$refusal = BetaPermissions::ask_to_join((string)$settings->get_setting('services_url'));
+				if ($refusal !== null) {
+					$error = 'getjoinery\'s address on this site (services_url) cannot be used: ' . $refusal;
+				} else {
+					_setup_state_changed();
+					return LogicResult::redirect('/setup?step=beta_permissions');
+				}
+			}
+		}
+		if ($error === '' && BetaPermissions::root_access_offered()) {
 			$refusal = BetaPermissions::set_root_access(!empty($input['keep_root_access']));
 			if ($refusal !== null) {
 				$error = $refusal;
 			}
 		}
-		if ($error === '') {
+		if ($error === '' && empty($input['btn_help_connect'])) {
 			BetaPermissions::set_log_access(!empty($input['allow_log_access']));
 			Setting::put('problem_reports_auto_send', !empty($input['allow_auto_reports']) ? '1' : '0');
 			SetupSteps::recordDecision('beta_permissions', NULL);
-			SetupSteps::invalidateSessionCache();
+			_setup_state_changed();
 			return LogicResult::redirect('/setup?step=' . urlencode(_setup_next_key($steps, 'beta_permissions')));
 		}
 	}
@@ -277,7 +302,7 @@ function setup_logic(array $input): LogicResult {
 		$result = admin_backups_logic(array_merge($input, array('return_to' => '/setup')));
 		// A first target becomes the scheduled one inside save_target itself,
 		// named by the save that made it.
-		SetupSteps::invalidateSessionCache();
+		_setup_state_changed();
 		return $result;
 	}
 
@@ -298,7 +323,7 @@ function setup_logic(array $input): LogicResult {
 				$first = reset($write['errors']);
 				$error = is_array($first) ? (string)reset($first) : (string)$first;
 			} else {
-				SetupSteps::invalidateSessionCache();
+				_setup_state_changed();
 				return LogicResult::redirect('/setup?step=' . urlencode($key) . '&saved=1');
 			}
 		}
@@ -326,7 +351,7 @@ function setup_logic(array $input): LogicResult {
 				$parsed = IcsImporter::parse($contents);
 				$calendar_import_summary = IcsImporter::import($parsed,
 					CalendarSubject::user((int)$viewer->key), $session->get_timezone());
-				SetupSteps::invalidateSessionCache();
+				_setup_state_changed();
 			}
 		}
 	}
@@ -346,7 +371,7 @@ function setup_logic(array $input): LogicResult {
 			$error = $lvl->error;
 		} else {
 			$calendar_level_saved = true;
-			SetupSteps::invalidateSessionCache();
+			_setup_state_changed();
 		}
 	}
 
@@ -356,7 +381,7 @@ function setup_logic(array $input): LogicResult {
 		if ($cal->error) {
 			$error = $cal->error;
 		} else {
-			SetupSteps::invalidateSessionCache();
+			_setup_state_changed();
 			return LogicResult::redirect('/setup?step=' . urlencode(_setup_next_key($steps, 'calendar')));
 		}
 	}
@@ -382,7 +407,7 @@ function setup_logic(array $input): LogicResult {
 		} else {
 			_setup_services_disconnect();
 			ServicesClient::clearConnection();
-			SetupSteps::invalidateSessionCache();
+			_setup_state_changed();
 			return LogicResult::redirect('/setup?step=' . urlencode((string)($input['step'] ?? 'mail_send')));
 		}
 	}
@@ -458,7 +483,7 @@ function setup_logic(array $input): LogicResult {
 					'publish_summary' => '', 'publish_error' => '', 'checked_state' => '',
 				);
 			}
-			SetupSteps::invalidateSessionCache();
+			_setup_state_changed();
 			return LogicResult::redirect('/setup?step=mail_send');
 		}
 	}
@@ -493,7 +518,7 @@ function setup_logic(array $input): LogicResult {
 				$error = is_array($first) ? (string)reset($first) : (string)$first;
 			} else {
 				_setup_ensure_receiving_mailbox($viewer);
-				SetupSteps::invalidateSessionCache();
+				_setup_state_changed();
 				return LogicResult::redirect('/setup?step=mail_send');
 			}
 		}
@@ -662,7 +687,7 @@ function setup_logic(array $input): LogicResult {
 		}
 
 		$_SESSION['setup_mail_send_result'] = $notice;
-		SetupSteps::invalidateSessionCache();
+		_setup_state_changed();
 		return LogicResult::redirect('/setup?step=mail_send');
 	}
 
@@ -712,7 +737,7 @@ function setup_logic(array $input): LogicResult {
 		// dead credential cleared here when it no longer drives the send
 		// path — and the records the plane published are listed to remove.
 		$_SESSION['setup_services_released'] = _setup_services_release_mail_if_switched();
-		SetupSteps::invalidateSessionCache();
+		_setup_state_changed();
 		return LogicResult::redirect('/setup?step=mail_send');
 	}
 
@@ -1061,4 +1086,14 @@ function _setup_next_key(array $steps, string $after_key): string {
 		}
 	}
 	return 'done';
+}
+
+/**
+ * A save changed what the wizard shows: drop the session's cached counts and
+ * record the site's setup progress for its management node
+ * (SetupProgressReport). Recording never fails the save.
+ */
+function _setup_state_changed(): void {
+	SetupSteps::invalidateSessionCache();
+	SetupProgressReport::record();
 }

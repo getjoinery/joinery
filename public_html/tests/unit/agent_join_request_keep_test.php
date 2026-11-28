@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/agent_join_request_keep_test.php
  *
+ * @version 1.1 - the admin page's Connect writes through BetaPermissions::ask_to_join(), shared with the setup wizard
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -54,7 +55,10 @@ $cli = file_get_contents(PathHelper::getIncludePath('utils/agent_control.php'));
 check(strpos($cli, 'admin_management_node_cli_join_request(') !== false, 'agent_control.php --join goes through it');
 $logic = file_get_contents(PathHelper::getIncludePath('adm/logic/admin_management_node_logic.php'));
 $connect = substr($logic, strpos($logic, "\$input['action'] === 'connect'"), 800);
-check(strpos($connect, 'admin_management_node_cli_join_request') === false && strpos($connect, "'requested_time' => gmdate(") !== false,
-	'the admin page\'s Connect stays a fresh ask');
+$beta = file_get_contents(PathHelper::getIncludePath('includes/BetaPermissions.php'));
+$ask = substr($beta, strpos($beta, 'public static function ask_to_join('), 1200);
+check(strpos($connect, 'admin_management_node_cli_join_request') === false && strpos($connect, 'BetaPermissions::ask_to_join(') !== false
+	&& strpos($ask, "'requested_time' => gmdate(") !== false,
+	'the admin page\'s Connect stays a fresh ask (BetaPermissions::ask_to_join, shared with the setup wizard)');
 
 harness_finish();

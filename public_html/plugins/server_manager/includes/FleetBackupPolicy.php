@@ -13,6 +13,7 @@
  * on that site's schedule, under its own key, and are not this management node's
  * to schedule, count or alarm about.
  *
+ * @version 1.11 - a server its owner added is backed up only while the bundle pays for its site (not_included())
  * @version 1.10 - a failed run in the slot is tried once more an hour after it finished (is_due's earlier_job)
  * @version 1.9 - a node whose agent moved away is not eligible: nothing here reaches it
  * @version 1.8 - a node verifies weekly by default, and an unverified or stale verify is a problem a day past the
@@ -121,7 +122,18 @@ class FleetBackupPolicy {
 			&& (bool)$node->get('mgn_web_root')
 			&& !$node->get('mgn_skip_joinery_checks')
 			&& $node->is_operational()
-			&& $node->agent_moved_away() === null;
+			&& $node->agent_moved_away() === null
+			&& !self::not_included($node);
+	}
+
+	/**
+	 * A server its owner added whose site has no email and backups bundle:
+	 * managed for free, backed up only with the bundle
+	 * (JoinedServers::backups_included, specs/wizard_help_from_getjoinery.md Q6).
+	 * The dashboard says so instead of scheduling or alarming.
+	 */
+	public static function not_included($node): bool {
+		return JoinedServers::is_owner_added($node) && !JoinedServers::backups_included($node);
 	}
 
 	/**

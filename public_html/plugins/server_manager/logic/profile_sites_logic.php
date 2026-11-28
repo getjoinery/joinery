@@ -32,6 +32,8 @@
  * lines go and the move's card tells the whole story, with "Stop managing this
  * site" once the customer wants us gone.
  *
+ * @version 1.28 - the claim step carries no instant flag: every account is approved at once; a server it added carries
+ *                backups_state, the state of the row the scheduler's rule reads (specs/wizard_help_from_getjoinery.md Q1, Q6)
  * @version 1.27 - the move card says inbound mail stops only for a site that received through our relay (relay_inbound)
  * @version 1.26 - let_go_server cancels a bundle bought for the server's site; joined_servers carries bundle_id
  * @version 1.25 - a server the buyer already runs: add_server, claim_server (?claim= from the site's Management Node
@@ -470,12 +472,14 @@ function profile_sites_logic(array $input): LogicResult {
 				'since' => (string)$node->get('mgn_agent_paired_time'),
 				'connected' => trim((string)$node->get('mgn_agent_public_key')) !== '',
 				'bundle_id' => ($joined_bundle = JoinedServers::bundle_order_item_id($node)),
+				// Backups follow the bundle only while it is active (the rule the
+				// scheduler reads): a suspended bundle has stopped them.
+				'backups_state' => JoinedServers::backups_state($node),
 				'bundle_cancels' => SiteRemoval::bundle_cancellable($joined_bundle));
 		}, JoinedServers::for_user((int)$user_id)),
 		'joined_waiting'    => JoinedServers::waiting_for_user((int)$user_id),
 		'claim_request'     => ($claim !== '' && ($claim_row = JoinedServers::request_for($claim)) !== null)
-			? array('fingerprint' => $claim, 'name' => (string)$claim_row->get('ajr_claimed_name'),
-				'instant' => JoinedServers::pays_us((int)$user_id)) : null,
+			? array('fingerprint' => $claim, 'name' => (string)$claim_row->get('ajr_claimed_name')) : null,
 		'claim_missing'     => $claim !== '' && JoinedServers::request_for($claim) === null,
 		// The buyer named a site to add: the way to its own Management Node page.
 		'add_server_url'    => JoinedServers::site_connect_url((string)($input['server'] ?? '')),

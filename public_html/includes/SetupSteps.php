@@ -35,10 +35,16 @@
  *   'render_when_done' optional bool — keep showing the partial once the
  *                 step is green, for a step that has optional extras a
  *                 finished user may still want (default: the done row alone)
+ *   'report_from_request' optional bool — the status judges the request it is
+ *                 shown on; SetupProgressReport keeps its last state when built
+ *                 outside a web request
  *
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.38 - the beta_permissions step is titled Help from getjoinery, renders when done, and its page carries its own
+ *   intro (empty copy); 'report_from_request' marks the Secure connection step for SetupProgressReport; the Welcome step
+ *   asks its viewer's level, not the session's (specs/wizard_help_from_getjoinery.md)
  * @version 1.37 - the Email step's Finish later line says what is missing (being set up, no test sent, a mailbox
  *   that cannot receive yet), not 'not set up' on a site whose mail works
  * @version 1.36 - 'dismiss_line' may be a callable, read through dismissLineFor(), for a step whose unfinished
@@ -696,25 +702,33 @@ class SetupSteps {
 				}
 				$ok = trim((string)$viewer->get('usr_first_name')) !== ''
 					&& trim((string)$viewer->get('usr_timezone')) !== '';
-				if (Access::permits(10)) {
+				// The viewer's own level, not the session's: the setup progress
+				// report reads this step for the owner from a scheduled task.
+				if (Access::allows(10, (int)$viewer->get('usr_permission'))) {
 					$ok = $ok && trim((string)Globalvars::get_instance()->get_setting('site_name')) !== '';
 				}
 				return $ok ? SetupSteps::STATUS_GREEN : SetupSteps::STATUS_NONE;
 			},
 		));
 
-		// While Joinery is in beta: what the owner lets a management node keep.
-		// The step is itself the question, so it declares no decision (that
-		// would add a "Not now"); answering it is what makes it green, and an
-		// owner who never opens it keeps both on.
+		// Help from getjoinery: connecting the site to getjoinery for
+		// management, with log access under it, then what the owner lets a
+		// management node keep while Joinery is in beta. The step is itself the
+		// question, so it declares no decision (that would add a "Not now");
+		// answering it is what makes it green. Until then the emergency root
+		// password the install kept stays kept, so ticking its box has
+		// something to keep.
 		self::register('beta_permissions', array(
-			'title' => 'Privacy settings',
+			'title' => 'Help from getjoinery',
 			'scope' => 'site',
 			'order' => 3,
-			'copy'  => 'Please consider relaxing these privacy settings to help us troubleshoot any issues that arise through the beta. You can change these settings at any time.',
+			'copy'  => '',
 			'render_file' => 'includes/setup_steps/beta_permissions.php',
 			'home_url' => '/admin/admin_management_node',
-			'dismiss_line' => 'Privacy settings are not answered.',
+			'dismiss_line' => 'Help from getjoinery is not answered.',
+			// Stays up once answered: its Connect block follows the site's
+			// connection, which can change after the step is green.
+			'render_when_done' => true,
 			'status' => function (?User $viewer): string {
 				return SetupSteps::hasDecision('beta_permissions', NULL)
 					? SetupSteps::STATUS_GREEN : SetupSteps::STATUS_NONE;
@@ -743,6 +757,9 @@ class SetupSteps {
 			'title' => 'Secure connection',
 			'scope' => 'site',
 			'order' => 5,
+			// Green means this request arrived encrypted: the setup progress
+			// report keeps its last state when it has no request to judge.
+			'report_from_request' => true,
 			'copy'  => function (?User $viewer): string {
 				if (LibraryFunctions::isSecure()) {
 					return 'Your connection to this site is secure — the padlock is on in your browser, and everything you type here is protected.';

@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.120 - a Backups line saying backups are not included for a server its owner added without the bundle;
+ *                 a Setup line after Agent: the site's setup wizard progress (SetupProgressView, specs/wizard_help_from_getjoinery.md)
  * @version 1.118 - the SSL Setup card stays away when the machine reports a CA-signed certificate for the site's name, so an unmonitored node with HTTPS is not told it has none
  * @version 1.117 - AI credit: the site's state, spend, free usage, bought credit and cap, with Retry AI setup and Add credit (specs/hosted_ai_credit.md)
  * @version 1.116 - the reboot waiting words find the hosted sites themselves (RebootWhenQuietRunner 1.1)
@@ -2578,6 +2580,11 @@
 			'summary' => htmlspecialchars(ucfirst(implode(' · ', $ag_bits))), 'body' => ob_get_clean());
 	}
 
+	// ── Setup: how far the site's setup wizard has got (SetupProgressView) ──
+	if (($setup_row = SetupProgressView::row($node)) !== null) {
+		$status_rows[] = $setup_row;
+	}
+
 	// ── Security ──
 	// Who is knocking, and how the door is set. A container site's agent sees
 	// neither; its host's node does.
@@ -2914,6 +2921,14 @@
 		// Second, after Incidents.
 		$bk_at = (isset($status_rows[0]['id']) && $status_rows[0]['id'] === 'node-incidents') ? 1 : 0;
 		array_splice($status_rows, $bk_at, 0, array(array('title' => 'Backups') + $bk_row));
+	} elseif (FleetBackupPolicy::not_included($node)) {
+		// A server its owner added, managed for free: backups come with the
+		// email and backups bundle, which its site does not have.
+		$bk_at = (isset($status_rows[0]['id']) && $status_rows[0]['id'] === 'node-incidents') ? 1 : 0;
+		array_splice($status_rows, $bk_at, 0, array(array('title' => 'Backups', 'tone' => 'info',
+			'summary' => 'Not included: backups come with the email and backups bundle',
+			'body' => '<div class="small">Its owner added this server for free management. This management node backs it up '
+				. 'only while the email and backups bundle pays for its site; until then its site keeps its own backups.</div>')));
 	}
 
 	// ── The Status box: one line each, in the same order on every node so the

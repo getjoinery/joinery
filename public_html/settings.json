@@ -2633,7 +2633,7 @@
       "name": "agent_log_access",
       "default": "",
       "managed": true,
-      "helptext": "Whether a management node this machine is connected to may read this site's logs and host configuration: the last lines of the error and task logs, the newest rows of the login, request, event, form-error and webhook logs, the last lines of a service's journal, and the first lines of the host's configuration files. Member data and keys are never sent: the agent never reads a file that holds a key or a password, masks passwords, tokens, addresses and the personal half of email addresses on this machine before anything is sent, and leaves member addresses, submitted forms and raw payloads out entirely. Off until an administrator turns it on, on the setup wizard's Beta permissions step or the Management Node admin page, where what it grants is explained. Off refuses every such request on this machine, and the management node is told why. No effect until the machine is connected to a management node. specs/agent_log_access.md."
+      "helptext": "Whether a management node this machine is connected to may read this site's logs and host configuration: the last lines of the error and task logs, the newest rows of the login, request, event, form-error and webhook logs, the last lines of a service's journal, and the first lines of the host's configuration files. Member data and keys are never sent: the agent never reads a file that holds a key or a password, masks passwords, tokens, addresses and the personal half of email addresses on this machine before anything is sent, and leaves member addresses, submitted forms and raw payloads out entirely. Off until an administrator turns it on, on the setup wizard's Help from getjoinery step or the Management Node admin page, where what it grants is explained. Off refuses every such request on this machine, and the management node is told why. No effect until the machine is connected to a management node. specs/agent_log_access.md."
     },
     {
       "name": "agent_log_access_notice_seen",
@@ -2645,13 +2645,13 @@
       "name": "beta_root_access",
       "default": "1",
       "managed": true,
-      "helptext": "While Joinery is in beta, whether the management node that installed this site may keep the machine's root password, locked so only its named operator can read it, as a way back in if an update breaks the server badly enough that its agent cannot reach it. Every read is recorded. On by default; set from the setup wizard's Beta permissions step or the Management Node admin page. Turning it off is permanent: once off, nothing on this site turns it back on, and the management node's operator retires the password. Shown only when the install offered it (beta_root_access_offered). specs/implemented/beta_break_glass_root_access.md."
+      "helptext": "While Joinery is in beta, whether the management node that installed this site may keep the machine's root password, locked so only its named operator can read it, as a way back in if an update breaks the server badly enough that its agent cannot reach it. Every read is recorded. Kept until the owner answers the setup wizard's Help from getjoinery step, where its box starts unticked, and kept after that only if they tick it; also turned off from the Management Node admin page. Turning it off is permanent: once off, nothing on this site turns it back on, and the management node's operator retires the password. Shown only when the install offered it (beta_root_access_offered). specs/implemented/beta_break_glass_root_access.md."
     },
     {
       "name": "manager_backups",
       "default": "",
       "managed": true,
-      "helptext": "none when the management node this site joined keeps no backup storage for it (install.sh site --no-manager-backups): a site on its buyer's own cloud account, bought without backups. Written by the installer only. The Backups step and page then offer the owner where backups go instead of saying the management node takes them."
+      "helptext": "none when the management node this site joined keeps no backup storage for it: a site on its buyer's own cloud account bought without backups (install.sh site --no-manager-backups), or a site whose owner asked to be managed from its own page (the setup wizard's Help from getjoinery step or the Management Node page), which the management node backs up only with the email and backups bundle. The Backups step and page then offer the owner where backups go instead of saying the management node takes them, until a manager backup lands here or a backups service is rented."
     },
     {
       "name": "beta_root_access_offered",
@@ -2869,6 +2869,12 @@
       "default": "",
       "managed": true,
       "helptext": "Timestamp of the last scheduled-task cron tick. Written by the runner; read by the health display."
+    },
+    {
+      "name": "setup_progress_report",
+      "default": "",
+      "managed": true,
+      "helptext": "How far the setup wizard has got, as JSON: each step done, partly, skipped or open, and the install record's outcome words, with no text from either. Written by SetupProgressReport after every wizard save and hourly; carried to a connected management node on every agent poll (specs/wizard_help_from_getjoinery.md)."
     },
     {
       "name": "plugin_fleet_report",

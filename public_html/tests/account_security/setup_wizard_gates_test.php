@@ -5,6 +5,9 @@
  * env: any
  * needs: []
  */
+/**
+ * @version 1.1 - puts the site's setup_progress_report back: its saves record it with this suite's own steps
+ */
 
 /**
  * The setup wizard's gates, found on testing day 2026-09-07/08
@@ -24,6 +27,13 @@
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/logic.php');
 harness_boot();
+
+// A wizard save records the site's setup progress (SetupProgressReport), and
+// this suite registers steps of its own: put the live site's record back.
+$sw_progress = (string)Globalvars::get_instance()->get_setting('setup_progress_report', true, true);
+harness_defer(function () use ($sw_progress) {
+	Setting::put('setup_progress_report', $sw_progress);
+});
 
 section('The login interrupt leaves the routes the wizard itself depends on alone');
 foreach (array('/setup', '/logout', '/profile/security', '/profile/verify-stepup', '/api/v1/passkey_register_options',

@@ -11,6 +11,8 @@ require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
  * status carries the record as plugin_checks, and a check that does not pass
  * fails the node's health there.
  *
+ * @version 1.1 - also records the setup wizard's progress (SetupProgressReport), which changes outside the
+ *                wizard too: a passkey added on the profile page, a plugin bundle re-run
  * @version 1.0
  */
 class PluginHealthReport implements ScheduledTaskInterface {
@@ -27,6 +29,7 @@ class PluginHealthReport implements ScheduledTaskInterface {
 		if (count($failing)) {
 			$message .= '; not passing: ' . implode(', ', $failing);
 		}
+		SetupProgressReport::record();
 		return array('status' => 'success', 'message' => $message);
 	}
 }

@@ -41,6 +41,8 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.64 - setup_progress on the claim (agent 1.138.0, capped at 8 KiB here, 4 KiB sent), stored in mgn_setup_progress
+ *                through setup_progress_of(), whose patterns end at \z (specs/wizard_help_from_getjoinery.md)
  * @version 1.63 - the claim accepts every unseal daemon word the incident source reads (swap_refused was refused,
  *                 and the whole claim with it): the pattern is built from IncidentSourceUnsealDaemon::STATES
  * @version 1.62 - approveContainerSiteJoin(): a Starter site's join, approved for its own node after the host check (hosting_launch S4)
@@ -1231,6 +1233,39 @@ class AgentChannelEndpoint {
 	// ==================================================================
 
 	/**
+	 * A node's setup progress as stored: the poll's setup_progress rebuilt
+	 * from its closed sets (specs/wizard_help_from_getjoinery.md, section 3).
+	 * Keys are safe words of up to 48 characters; a state or outcome outside
+	 * its list drops the row; at most 40 steps and 20 install lines. Returns
+	 * the JSON to store.
+	 */
+	public static function setup_progress_of(array $in): string {
+		$word = function ($v) {
+			$v = is_string($v) ? $v : '';
+			return preg_match('/^[A-Za-z0-9._+-]{1,48}\z/', $v) ? $v : '';
+		};
+		$steps = array();
+		foreach (array_slice(is_array($in['steps'] ?? null) ? $in['steps'] : array(), 0, 40) as $row) {
+			$key = is_array($row) ? $word($row['key'] ?? '') : '';
+			$state = is_array($row) ? (string)($row['state'] ?? '') : '';
+			if ($key !== '' && in_array($state, array('done', 'partly', 'skipped', 'open'), true)) {
+				$steps[] = array('key' => $key, 'state' => $state);
+			}
+		}
+		$install = array();
+		foreach (array_slice(is_array($in['install'] ?? null) ? $in['install'] : array(), 0, 20) as $row) {
+			$key = is_array($row) ? $word($row['key'] ?? '') : '';
+			$outcome = is_array($row) ? (string)($row['outcome'] ?? '') : '';
+			if ($key !== '' && in_array($outcome, array('done', 'partial', 'failed', 'skipped'), true)) {
+				$install[] = array('key' => $key, 'outcome' => $outcome);
+			}
+		}
+		$checked = is_string($in['checked'] ?? null) && preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\z/', $in['checked'])
+			? $in['checked'] : '';
+		return (string)json_encode(array('checked' => $checked, 'steps' => $steps, 'install' => $install), JSON_UNESCAPED_SLASHES);
+	}
+
+	/**
 	 * Every field a claim accepts, and nothing else.
 	 *
 	 * Public and in one place for the reason artifact_request_spec() is: the
@@ -1301,6 +1336,12 @@ class AgentChannelEndpoint {
 			// settings. A closed set; absent for an agent before 1.94.0, or one
 			// whose database did not answer.
 			'root_access'    => ['type' => 'string', 'max' => 3, 'pattern' => '/^(on|off)?$/'],
+			// How far the site's setup wizard has got (agent 1.138.0): step keys
+			// and closed-set words the site recorded, no text. Re-checked field
+			// by field in setup_progress_of() before anything is stored. The
+			// agent sends at most 4 KiB; twice that here, because a field past
+			// its cap refuses the whole poll and the node would go silent.
+			'setup_progress' => ['type' => 'object', 'max' => 8192],
 			// The site's unseal daemon in one word, read by the agent from what
 			// root left and the process table. A closed set; absent for an agent
 			// before 1.112.0 and on a machine with no site.
@@ -1431,6 +1472,14 @@ class AgentChannelEndpoint {
 		if (array_key_exists('root_access', $in) && in_array((string)$in['root_access'], ['on', 'off'], true)
 			&& (string)$in['root_access'] !== (string)$node->get('mgn_agent_root_access')) {
 			$node->set('mgn_agent_root_access', (string)$in['root_access']);
+		}
+		// The site's setup progress, the same way: absent leaves the last
+		// answer standing. Rebuilt from its closed sets as if from an attacker.
+		if (array_key_exists('setup_progress', $in) && is_array($in['setup_progress'])) {
+			$progress = self::setup_progress_of($in['setup_progress']);
+			if ($progress !== (string)$node->get('mgn_setup_progress')) {
+				$node->set('mgn_setup_progress', $progress);
+			}
 		}
 
 		// The site's unseal daemon, the same way: absent leaves the last answer

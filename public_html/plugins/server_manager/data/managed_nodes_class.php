@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.84 - mgn_setup_progress: the site's setup wizard progress as its agent last reported it
  * @version 1.82 - mgn_auto_reboot: when the Reboot When Quiet task may reboot the machine (specs/automatic_reboot_when_quiet.md WP4)
  * @version 1.81 - mgn_uptime_down_answered: whether a down site's machine answered at all
  * @version 1.80 - self_node() and is_self() match this site's address on either scheme and in any letter case
@@ -523,6 +524,13 @@ class ManagedNode extends SystemBase {
 		// holder of the kept password sees it and clicks Retire
 		// (specs/implemented/beta_break_glass_root_access.md 5.1).
 		'mgn_agent_root_access'   => array('type'=>'varchar(8)'),
+
+		// How far the site's setup wizard has got, as the agent reported it on
+		// its last poll: JSON {checked, steps: [{key, state}], install:
+		// [{key, outcome}]}, rebuilt by AgentChannelEndpoint from closed sets.
+		// Empty for an agent before 1.138.0 or a site that never recorded one
+		// (specs/wizard_help_from_getjoinery.md, section 3).
+		'mgn_setup_progress'      => array('type'=>'text'),
 
 		// Where the agent's own self-update stands, as it reported on its last
 		// poll: the verdict on the version on offer (current, update_pending,

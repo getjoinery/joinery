@@ -11,15 +11,20 @@
  * the owner's browser here with the request's fingerprint, they sign in, and
  * the request is claimed by that account (claim()).
  *
- *   An account that pays us (pays_us()) has its claimed request approved at
- *   once. Any other waits on the dashboard for a person, shown with the
- *   account that claimed it.
+ *   Management is free: any account's claimed request is approved at once,
+ *   within LIMIT servers an account. Backups are not: this management node
+ *   backs such a server up only while the email and backups bundle pays for
+ *   its site (backups_included()). A join from a machine this plane
+ *   provisioned is the exception: adoptJoin() refuses it, and it waits on the
+ *   dashboard for a person, shown with the account that claimed it.
  *
  * The node an approved claim becomes carries its owner
  * (mgn_owner_usr_user_id, set in AgentChannelEndpoint::approveJoin) and is
  * listed on that account's Your Sites, where the owner can stop our
  * management of it again (let_go()).
  *
+ * @version 1.2 - management is free: claim() approves any account's request at once; pays_us() is gone; backups are the
+ *                bundle: backups_included() and is_owner_added() (specs/wizard_help_from_getjoinery.md Q1, Q6)
  * @version 1.1 - let_go() cancels a bundle bought for the server's site (bundle_order_item_id; walkthrough Q37)
  * @version 1.0
  */
@@ -33,30 +38,6 @@ class JoinedServers {
 	const STATE_NOT_FOUND = 'not_found';
 	const STATE_TAKEN = 'taken';
 	const STATE_LIMIT = 'limit';
-
-	/**
-	 * Does this account pay us: a subscription of theirs is current at this
-	 * store, or they hold a business licence.
-	 */
-	public static function pays_us(int $user_id): bool {
-		if ($user_id <= 0) {
-			return false;
-		}
-		if (class_exists('BusinessLicense') && BusinessLicense::held_by($user_id) !== array()) {
-			return true;
-		}
-		if (!class_exists('MultiOrderItem')) {
-			return false;
-		}
-		foreach (new MultiOrderItem(array('user_id' => $user_id)) as $item) {
-			if ($item->get('odi_is_subscription') && (float)$item->get('odi_price') > 0
-					&& in_array((string)$item->get('odi_subscription_status'), array('active', 'trialing'), true)
-					&& !$item->get('odi_subscription_cancelled_time')) {
-				return true;
-			}
-		}
-		return false;
-	}
 
 	/**
 	 * The address the owner is sent to on their own site, with this
@@ -116,9 +97,6 @@ class JoinedServers {
 		if ($claimed_by === 0) {
 			$request->set('ajr_usr_user_id', (int)$user->key);
 			$request->save();
-		}
-		if (!self::pays_us((int)$user->key)) {
-			return array('state' => self::STATE_WAITING, 'node' => null, 'name' => $name);
 		}
 		// adoptJoin refuses a machine this plane provisioned (its join is
 		// checked against the provision); such a request waits for a person.
@@ -182,6 +160,42 @@ class JoinedServers {
 			}
 		}
 		return 0;
+	}
+
+	/**
+	 * Does this management node back up a server its owner added? Only while
+	 * the email and backups bundle pays for its site: an active backups
+	 * service row of the owner's for the address the server reports
+	 * (specs/wizard_help_from_getjoinery.md Q6, as an own Linode without the
+	 * bundle gets no backup storage, own_linode_we_install.md B8). Management
+	 * itself is free; backups are the bundle.
+	 */
+	public static function backups_included(ManagedNode $node): bool {
+		return self::backups_state($node) === ServiceTenant::STATE_ACTIVE;
+	}
+
+	/**
+	 * The state of the backups service row that pays for this server's site
+	 * (ServiceTenant::STATE_*), or '' when it has none: what its owner's page
+	 * says about its backups. Only active is backed up.
+	 */
+	public static function backups_state(ManagedNode $node): string {
+		$user_id = (int)$node->get('mgn_owner_usr_user_id');
+		$host = strtolower((string)parse_url(trim((string)$node->get('mgn_site_url')), PHP_URL_HOST));
+		if ($user_id <= 0 || $host === '' || !class_exists('ServiceTenant')) {
+			return '';
+		}
+		foreach (ServiceTenant::forHost($user_id, $host) as $row) {
+			if ((string)$row->get('svt_service') === ServiceTenant::SERVICE_SHELF && !$row->get('svt_revoked_time')) {
+				return (string)$row->get('svt_state');
+			}
+		}
+		return '';
+	}
+
+	/** A server its owner added to their account (mgn_owner_usr_user_id), as opposed to one this plane built or an operator added. */
+	public static function is_owner_added($node): bool {
+		return (int)$node->get('mgn_owner_usr_user_id') > 0;
 	}
 
 	/**
