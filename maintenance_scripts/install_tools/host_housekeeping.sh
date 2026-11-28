@@ -4,6 +4,8 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.51 - section 4c: a server with a site still named localhost (the image's default) takes its site's
+#                domain as its hostname, in /etc/hosts as 127.0.1.1, and cloud-init keeps it (jeremytunnell-vps)
 # Version: 1.50 - 10f also removes an init script an upgrade left obsolete and never edited, with its rc.d links:
 #                24.04's /etc/init.d/grub-common raced grub2-common.service over /boot/grub/grubenv at boot
 #                (jeremytunnell-vps, 2026-11-27), and a grub2-common failure it left is cleared
@@ -1076,6 +1078,46 @@ else
             warn "PostgreSQL's memory could not be sized: $(tail -1 <<<"${out}")"
         fi
     fi
+fi
+
+# --- 4c. A server named localhost takes its site's name ----------------------
+# A provider's image that gets no name from its metadata boots as "localhost",
+# and nothing renamed it: jeremytunnell-vps ran for months as localhost, so
+# every log line, every report and anything else that names the machine by
+# its hostname said nothing about which machine it was. A server with a site
+# and a name that is still the image's default takes the site's domain
+# (webDir), resolvable through /etc/hosts as Debian names a machine (127.0.1.1),
+# and cloud-init is told to keep it (preserve_hostname), so a boot never sets
+# it back. A name someone gave the machine is theirs and is never changed; a
+# machine with no site, or a container, is left alone.
+HN_FILE="${FS_ROOT}/etc/hostname"
+HN_CONFIG="${SITE_ROOT}/config/Globalvars_site.php"
+if [[ "${MACHINE}" == 0 && "${IN_CONTAINER}" == 0 && -f "${HN_CONFIG}" && -f "${SCRIPT_DIR}/_config_value.php" ]] \
+        && command -v php >/dev/null 2>&1; then
+    hn_now="$(head -n 1 "${HN_FILE}" 2>/dev/null | tr -d '[:space:]')"
+    case "${hn_now}" in
+        ""|localhost|localhost.localdomain)
+            hn_want="$(php "${SCRIPT_DIR}/_config_value.php" "${HN_CONFIG}" webDir 2>/dev/null | tr 'A-Z' 'a-z')"
+            hn_want="${hn_want%%/*}"; hn_want="${hn_want%%:*}"
+            if [[ "${#hn_want}" -le 63 && "${hn_want}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]; then
+                if [[ "${RUN_SYSTEM}" == 1 && "${HAVE_SYSTEMD}" == 1 ]] && command -v hostnamectl >/dev/null 2>&1; then
+                    hostnamectl set-hostname "${hn_want}" >/dev/null 2>&1 || warn "the hostname could not be set to ${hn_want}"
+                fi
+                [[ "$(head -n 1 "${HN_FILE}" 2>/dev/null | tr -d '[:space:]')" == "${hn_want}" ]] || printf '%s\n' "${hn_want}" > "${HN_FILE}"
+                if ! grep -qE "^127\.0\.1\.1[[:space:]]+${hn_want//./\\.}([[:space:]]|$)" "${FS_ROOT}/etc/hosts" 2>/dev/null; then
+                    sed -i '/^127\.0\.1\.1[[:space:]]/d' "${FS_ROOT}/etc/hosts" 2>/dev/null || true
+                    printf '127.0.1.1\t%s\n' "${hn_want}" >> "${FS_ROOT}/etc/hosts"
+                fi
+                if [[ -d "${FS_ROOT}/etc/cloud/cloud.cfg.d" ]]; then
+                    printf '%s\n' "# Written by host_housekeeping.sh (Joinery): the machine is named after its site." \
+                        "preserve_hostname: true" > "${FS_ROOT}/etc/cloud/cloud.cfg.d/90-joinery-hostname.cfg"
+                fi
+                say "named this machine ${hn_want}, its site's domain: it was still ${hn_now:-unnamed}, the image's default"
+            elif [[ -n "${hn_want}" ]]; then
+                warn "this machine is still named ${hn_now:-nothing}, and its site's domain (${hn_want}) is not a hostname - left as it is"
+            fi
+            ;;
+    esac
 fi
 
 # --- 5. PostgreSQL answers only locally ----------------------------------------
