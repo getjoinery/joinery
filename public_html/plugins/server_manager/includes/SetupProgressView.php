@@ -15,6 +15,8 @@
  * core steps every site has); a step this site does not know is named by its
  * key.
  *
+ * @version 1.1 - shown for a node that reported its setup or has a web root, not only one with a site address: a
+ *                just-joined server has none until its first status check (live check B11)
  * @version 1.0 - with an install line left partial shown amber (reviewer2 B6)
  */
 class SetupProgressView {
@@ -41,10 +43,18 @@ class SetupProgressView {
 	 * @return array{title:string, tone:string, summary:string, body:string}|null
 	 */
 	public static function row($node): ?array {
-		if (trim((string)$node->get('mgn_site_url')) === '' && trim((string)$node->get('mgn_container_name')) === '') {
+		$report = json_decode((string)$node->get('mgn_setup_progress'), true);
+		// A node with a site: one that reported its setup, or whose site is
+		// known by address, container or web root. A just-joined server has
+		// only its web root until its first status check fills its address,
+		// and that is when its setup most needs watching.
+		$has_site = is_array($report)
+			|| trim((string)$node->get('mgn_site_url')) !== ''
+			|| trim((string)$node->get('mgn_container_name')) !== ''
+			|| trim((string)$node->get('mgn_web_root')) !== '';
+		if (!$has_site) {
 			return null;
 		}
-		$report = json_decode((string)$node->get('mgn_setup_progress'), true);
 		if (!is_array($report) || !isset($report['steps']) || !is_array($report['steps'])) {
 			return array('title' => 'Setup', 'tone' => 'info',
 				'summary' => 'Not reported (the site\'s agent sends it from 1.138.0)', 'body' => '');

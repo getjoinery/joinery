@@ -91,5 +91,11 @@ check(SetupProgressView::title('no_such_step') === 'No such step', 'a step this 
 
 $bare = new ManagedNode(NULL);
 check(SetupProgressView::row($bare) === null, 'a node with no site has no Setup line');
+$joined = new ManagedNode(NULL);
+$joined->set('mgn_setup_progress', AgentChannelEndpoint::setup_progress_of(array('steps' => array(array('key' => 'welcome', 'state' => 'open')))));
+check(SetupProgressView::row($joined) !== null, 'a just-joined server with a report but no site address yet has its Setup line');
+$rooted = new ManagedNode(NULL);
+$rooted->set('mgn_web_root', '/var/www/html/x/public_html');
+check(SetupProgressView::row($rooted)['tone'] === 'info', 'and one with only a web root says not reported yet');
 
 harness_finish();
