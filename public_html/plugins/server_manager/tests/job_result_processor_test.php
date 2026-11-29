@@ -3053,10 +3053,10 @@ $em_good = array('active' => true, 'service' => 'smtp', 'fallback_service' => 'm
 	'from_domain' => 'getjoinery.com', 'envelope_domain' => 'GetJoinery.com', 'smtp_host' => 'mail.smtp2go.com', 'smtp_port' => 2525,
 	'credentials_set' => true, 'test_mode' => false, 'dry_run' => false);
 $em = JobResultProcessor::status_email($em_good);
-check($em === array('service' => 'smtp', 'fallback_service' => 'mailgun', 'active' => true, 'included_mail' => true,
+check($em === array('service' => 'smtp', 'fallback_service' => 'mailgun', 'included_mail' => true,
 	'credentials_set' => true, 'test_mode' => false, 'dry_run' => false, 'from_domain' => 'getjoinery.com',
 	'envelope_domain' => 'getjoinery.com', 'smtp_host' => 'mail.smtp2go.com', 'smtp_port' => 2525),
-	'a well-formed email section is kept, hostnames lowercased', var_export($em, true));
+	'a well-formed email section is kept, hostnames lowercased; active (the email lists plugin\'s campaigns switch) is not', var_export($em, true));
 check(JobResultProcessor::email_status_words($em)
 	=== 'Sends through smtp (mail.smtp2go.com:2525, included mail), falling back to mailgun as @getjoinery.com, envelope @getjoinery.com; test mode off',
 	'the Email line in words', JobResultProcessor::email_status_words($em));
@@ -3095,11 +3095,20 @@ check(strpos($ov_src, "'summary' => htmlspecialchars(JobResultProcessor::email_s
 	'the Overview\'s Email and Mailbox lines escape on output');
 check(JobResultProcessor::email_status_words(array('active' => false, 'service' => 'mailgun', 'sending_domain' => 'mg.example.com',
 	'credentials_set' => false, 'test_mode' => true, 'dry_run' => true))
-	=== 'Sending is switched off (domain mg.example.com, no credentials set); test mode on, dry run on: nothing is sent',
-	'switched off, no credentials, test mode and dry run are said');
+	=== 'Sends through mailgun (domain mg.example.com, no credentials set); test mode on, dry run on: nothing is sent',
+	'no credentials, test mode and dry run are said; active false (campaigns off) never reads as sending off (demona, 2026-11-29)');
 
 // mailbox_status's unread_reports (WP4, B25): anyone on the internet can file
 // such a report, so every value is held to its closed shape again here.
+section('log_table_tail: a window read keeps its hours (agent 1.139.0)');
+$lt_job = jrp_job(jrp_node(), 'log_table_tail', json_encode(array('api_version' => '1.0', 'data' => array(
+	'table' => 'requests', 'columns' => array('rql_create_time'), 'rows' => array(array('rql_create_time' => '2026-11-28T19:44:22Z')),
+	'hours' => 48, 'older_than_hours' => 24))));
+JobResultProcessor::process($lt_job);
+$lt = json_decode((string)(new ManagementJob((int)$lt_job->key, TRUE))->get('mjb_result'), true);
+check(($lt['hours'] ?? null) === 48 && ($lt['older_than_hours'] ?? null) === 24 && ($lt['rows_returned'] ?? null) === 1,
+	'the stored result says the window ran from 48 to 24 hours ago', var_export($lt, true));
+
 section('mailbox_status unread_reports: held to its shapes');
 $ur_in = array(
 	// The node's shape (mailbox_status.php 1.3.0): a list of {domain, reasons}.

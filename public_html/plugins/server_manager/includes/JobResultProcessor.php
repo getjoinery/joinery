@@ -5,6 +5,9 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.160 - process_log_table_tail keeps older_than_hours, so a window read says which hours it covers
+ * @version 1.159 - status_email drops 'active': emails_active is the email lists plugin's campaigns switch, so
+ *                 the Email line said Sending is switched off on a site that sends (demona, 2026-11-29)
  * @version 1.158 - check_status's email section (status_email) and mailbox_status's unread_reports
  *                 (mailbox_unread_reports), each value held to its shape (specs/agent_words_outbox_email_window.md WP3, WP4)
  * @version 1.157 - sanitise_host_report keeps conntrack, the connection table's fill (host_report 1.47); null from an
@@ -2784,6 +2787,10 @@ HTML;
 		$max_rows = $event !== null ? JobCommandBuilder::LOG_EVENT_MAX_COUNT : JobCommandBuilder::LOG_MAX_COUNT;
 		$hours = isset($data['hours']) && is_numeric($data['hours'])
 			? max(1, min(JobCommandBuilder::LOG_MAX_HOURS, (int)$data['hours'])) : null;
+		// The window's near end (agent 1.139.0), so the page and ask_node can say
+		// which hours the rows came from.
+		$older_than = isset($data['older_than_hours']) && is_numeric($data['older_than_hours'])
+			? max(1, min(JobCommandBuilder::LOG_MAX_HOURS - 1, (int)$data['older_than_hours'])) : null;
 		// The kind an error read was narrowed to, when it is one this plane asks for.
 		$kind = (string)($data['kind'] ?? '');
 		$kind = array_key_exists($kind, JobCommandBuilder::LOG_ERROR_KINDS) ? $kind : null;
@@ -2812,6 +2819,7 @@ HTML;
 			'event'         => $event,
 			'kind'          => $kind,
 			'hours'         => $hours,
+			'older_than_hours' => $older_than,
 			'rows_returned' => count($rows),
 			'rows'          => $rows,
 			'truncated'     => !empty($data['truncated']) || $truncated_here,
@@ -6608,7 +6616,10 @@ HTML;
 				$out[$k] = $in[$k];
 			}
 		}
-		foreach (array('active', 'included_mail', 'credentials_set', 'test_mode', 'dry_run') as $k) {
+		// 'active' (agent 1.139.0) is emails_active, the email lists plugin's
+		// "Email campaigns active": it says nothing about whether the site
+		// sends, so it is not kept.
+		foreach (array('included_mail', 'credentials_set', 'test_mode', 'dry_run') as $k) {
 			if (is_bool($in[$k] ?? null)) {
 				$out[$k] = $in[$k];
 			}
@@ -6634,12 +6645,8 @@ HTML;
 	 */
 	public static function email_status_words(array $e) {
 		$e = self::status_email($e) ?? array();
-		if (($e['active'] ?? null) === false) {
-			$out = 'Sending is switched off';
-		} else {
-			// No service in a section the node sent means none is set (reviewer2 B5).
-			$out = isset($e['service']) ? 'Sends through ' . $e['service'] : 'No email service is set';
-		}
+		// No service in a section the node sent means none is set (reviewer2 B5).
+		$out = isset($e['service']) ? 'Sends through ' . $e['service'] : 'No email service is set';
 		$inside = array();
 		if (isset($e['smtp_host'])) {
 			$inside[] = ($e['smtp_host'] === 'ip' ? 'an IP address' : $e['smtp_host']) . (isset($e['smtp_port']) ? ':' . $e['smtp_port'] : '');
