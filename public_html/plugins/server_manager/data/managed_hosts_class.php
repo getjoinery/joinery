@@ -6,6 +6,8 @@
  * bare machine is only a node — its box identity IS its node — and has no
  * record here.
  *
+ * @version 1.13 - a starter host takes sites only while its own agent's node is live: one whose node is hidden or
+ *                gone has no agent to install them (pick_for_provisioning, starter_free_places)
  * @version 1.12 - STARTER_PLACES: a starter host takes 7 sites at 448m (hosting_paid_launch B3)
  * @version 1.11 - reserve_starter_place(): pick and record a Starter place under one lock (R2-2); starter_free_places()
  * @version 1.10 - places taken = the host's site nodes, not its own agent's node, plus paid starter sites reserved
@@ -408,10 +410,11 @@ class ManagedHost extends SystemBase {
 		// reserved on it at payment whose node is not made yet: three buyers
 		// paying for the last place must not all be promised it.
 		$taken = self::places_taken_sql();
+		$agent = $tier === 'starter' ? 'AND ' . self::starter_agent_live_sql() . ' ' : '';
 		$q = $db->prepare(
 			"SELECT mgh.mgh_managed_host_id FROM mgh_managed_hosts mgh " .
 			"WHERE mgh.mgh_provisioning_enabled = true AND mgh.mgh_delete_time IS NULL AND mgh.mgh_tier = :tier " .
-			"AND {$taken} < mgh.mgh_max_sites " .
+			"AND {$taken} < mgh.mgh_max_sites " . $agent .
 			"ORDER BY {$taken} ASC, mgh.mgh_managed_host_id ASC " .
 			"LIMIT 1"
 		);
@@ -419,6 +422,17 @@ class ManagedHost extends SystemBase {
 		$row = $q->fetch(PDO::FETCH_ASSOC);
 		if (!$row) return null;
 		return new ManagedHost($row['mgh_managed_host_id'], true);
+	}
+
+	/**
+	 * SQL true when host row mgh's own agent node is live. A Starter site is
+	 * installed only by its host's agent (site_create), so a host whose node
+	 * was hidden or removed (its machine deleted, say) takes no sites: a site
+	 * sent there would wait for an agent that never answers.
+	 */
+	private static function starter_agent_live_sql(): string {
+		return "EXISTS (SELECT 1 FROM mgn_managed_nodes agent WHERE agent.mgn_managed_node_id = mgh.mgh_mgn_managed_node_id " .
+			"AND agent.mgn_delete_time IS NULL)";
 	}
 
 	/**
@@ -459,12 +473,13 @@ class ManagedHost extends SystemBase {
 		}
 	}
 
-	/** Places free across the starter hosts taking sites: their Max Sites less what pick_for_provisioning counts as taken. */
+	/** Places free across the starter hosts taking sites (with a live agent node): their Max Sites less what pick_for_provisioning counts as taken. */
 	public static function starter_free_places(): int {
 		$db = DbConnector::get_instance()->get_db_link();
 		$taken = self::places_taken_sql();
 		$q = $db->query("SELECT COALESCE(SUM(GREATEST(mgh.mgh_max_sites - {$taken}, 0)), 0) FROM mgh_managed_hosts mgh " .
-			"WHERE mgh.mgh_provisioning_enabled = true AND mgh.mgh_delete_time IS NULL AND mgh.mgh_tier = 'starter'");
+			"WHERE mgh.mgh_provisioning_enabled = true AND mgh.mgh_delete_time IS NULL AND mgh.mgh_tier = 'starter' " .
+			"AND " . self::starter_agent_live_sql());
 		return (int)$q->fetchColumn();
 	}
 }

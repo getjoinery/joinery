@@ -23,6 +23,8 @@
  *    serving shut down. A container site's grace end asks its host's agent to
  *    stop and hold that one container, and until it can, the site stays in grace.
  *
+ *    A starter host takes sites only while its own agent's node is live.
+ *
  * Everything runs inside one transaction that is rolled back.
  *
  * Run: php plugins/server_manager/tests/starter_landing_test.php
@@ -152,6 +154,23 @@ check(sl_refused(function () use ($general_host) {
 	$general_host->set('mgh_tier', 'shelf');
 	$general_host->save();
 }) !== null, 'a host cannot be saved with an unknown tier');
+
+// A starter host whose own agent's node is hidden (its machine deleted, say)
+// has no agent to install a site: it takes none, and its places are not free.
+$free_before = ManagedHost::starter_free_places();
+$host_node->set('mgn_delete_time', gmdate('Y-m-d H:i:s'));
+$host_node->save();
+check(ManagedHost::pick_for_provisioning('starter') === null,
+	'a starter host whose agent node is hidden takes no site');
+check(ManagedHost::starter_free_places() === $free_before - 12,
+	'and its places are not counted free', ManagedHost::starter_free_places() . ' vs ' . $free_before);
+$headless = sl_host('sl-headless-' . $suffix, 'starter');
+check(ManagedHost::pick_for_provisioning('starter') === null, 'nor does a starter host with no agent node at all');
+$headless->set('mgh_provisioning_enabled', false);
+$headless->save();
+$host_node->set('mgn_delete_time', null);
+$host_node->save();
+check(ManagedHost::pick_for_provisioning('starter') !== null, 'with its node back, it takes sites again');
 
 // ---------------------------------------------------------------------------
 section('The instance processor never takes a container row');

@@ -340,6 +340,23 @@ check((int)$moved->get('cvp_mgh_managed_host_id') === (int)$host->key && (string
 $moved_node = new ManagedNode((int)$moved->get('cvp_mgn_managed_node_id'), TRUE);
 check((int)$moved_node->get('mgn_mgh_managed_host_id') === (int)$host->key, 'and its node is on that host');
 
+// A host still taking sites whose own agent's node was hidden (its machine
+// deleted): nothing there can install the site, so the place is given up too.
+$old_host->set('mgh_provisioning_enabled', true);
+$old_host->save();
+$old_host_agent->set('mgn_delete_time', gmdate('Y-m-d H:i:s'));
+$old_host_agent->save();
+$orphan = si_provision('si-orphan-' . $suffix);
+$orphan->set('cvp_mgh_managed_host_id', $old_host->key);
+$orphan->save();
+$worker->run(array());
+$orphan->load();
+check((int)$orphan->get('cvp_mgh_managed_host_id') === (int)$host->key && (string)$orphan->get('cvp_status') === 'installing',
+	'a site reserved on a host whose agent node is hidden is installed on a host that can install it',
+	$orphan->get('cvp_mgh_managed_host_id') . ' ' . $orphan->get('cvp_status') . ' ' . $orphan->get('cvp_error'));
+$old_host->set('mgh_provisioning_enabled', false);
+$old_host->save();
+
 // ---------------------------------------------------------------------------
 section('A host\'s tier does not change under its sites');
 

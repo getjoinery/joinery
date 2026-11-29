@@ -25,6 +25,8 @@
  * The site's limits are the starter settings (server_manager_starter_memory,
  * _cpus, _disk), sized so 7 sites share a Linode 4 GB.
  *
+ * @version 1.5 - a place reserved on a host whose own agent node is hidden or gone is given up, and the site goes
+ *                where there is room now
  * @version 1.4 - the starter memory default is 448m, 7 sites a host (hosting_paid_launch B3)
  * @version 1.3 - a finished site queues its relay slot seeding (cvp_fleet_seed_state), as a Managed install does (S5)
  * @version 1.2 - a place is reserved under the place lock (ManagedHost::reserve_starter_place, R2-2); note_free_places()
@@ -149,10 +151,11 @@ class ProvisionStarterSites {
 			$host = new ManagedHost((int)$provision->get('cvp_mgh_managed_host_id'), TRUE);
 			// Reserved at payment, and nothing is made there yet. A host that
 			// has since stopped taking sites (removed, no longer a starter
-			// host, or its Provisioning switched off to drain it) gives the
-			// place up, and the site goes where there is room now.
+			// host, its Provisioning switched off to drain it, or its own
+			// agent's node hidden or gone, so nothing there can install it)
+			// gives the place up, and the site goes where there is room now.
 			if (!$host->key || $host->get('mgh_delete_time') || (string)$host->get('mgh_tier') !== 'starter'
-					|| !$host->get('mgh_provisioning_enabled')) {
+					|| !$host->get('mgh_provisioning_enabled') || $host->host_node() === null) {
 				$provision->set('cvp_mgh_managed_host_id', null);
 				$provision->save();
 				$host = null;
