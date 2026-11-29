@@ -774,6 +774,16 @@ message that fails is kept for its retry as one row with service
 `unrecorded`, deleted once it is finished. `tests/email/outbox_rules_test.php`
 lists every file that makes an `EmailSender`, recorded or not.
 
+**Member mail.** `equ_is_member_mail` says whose mail a row is: true for a
+send asserting `EmailSender::EGRESS_USER_COMPOSE` or
+`EGRESS_ACKNOWLEDGED_FORWARD` (a member writing from a hosted mailbox address,
+sent by the site's provider), false for every other row, including a queued
+email, a send-once email, a batch, an unrecorded email's retry row and a row
+posted over the API. NULL only on rows written before the column. A reader of
+the outbox that must never show a member's own mail leaves out the true rows.
+`plugins/mailbox/tests/member_mail_send_paths_test.php` fails on a mailbox or
+mail_apps send that says neither.
+
 **About a record.** `$message->about($record)` names the record an email
 concerns; the Outbox page and the failed-email alarm read it.
 

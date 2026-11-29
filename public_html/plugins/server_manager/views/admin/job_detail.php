@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.51 - mailbox_status: the reports the site could not read this week (unread_reports), counts and the newest five
  * @version 1.50 - mail_log_summary: a blocklist refusal says which check listed it and the sending server's domain
  * @version 1.49 - mail_log_summary: what the site's Postfix did with its mail, counts and the newest 20 outcomes
  * @version 1.48 - mailbox_status: why each nameserver gave no clean answer (with ms and TCP 53), and each domain's arrival counts
@@ -1171,6 +1172,43 @@ if ($result) {
 						. '<button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-2">Check this domain</button></form></td></tr>';
 				}
 				echo '</tbody></table>';
+			}
+			// Reports the site could not read in the last 7 days (WP4). Held to
+			// their shapes when the job was processed and again here, and escaped:
+			// anyone on the internet can file one.
+			$ur = is_array($result_data['unread_reports'] ?? null) ? JobResultProcessor::mailbox_unread_reports($result_data['unread_reports']) : null;
+			if ($ur !== null) {
+				echo '<div class="mt-3"><strong>Reports not read</strong> <span class="text-muted small">(last 7 days)</span>: '
+					. htmlspecialchars(JobResultProcessor::mailbox_unread_words($ur)) . '</div>';
+				if ($ur['counts']) {
+					echo '<table class="table table-sm mb-2"><tbody>';
+					foreach ($ur['counts'] as $ur_domain => $ur_by) {
+						$ur_parts = array();
+						foreach ($ur_by as $ur_reason => $ur_count) {
+							$ur_parts[] = str_replace('_', ' ', $ur_reason) . ': ' . number_format($ur_count);
+						}
+						echo '<tr><td>' . htmlspecialchars((string)$ur_domain) . '</td><td class="small text-muted">'
+							. htmlspecialchars($ur_parts ? implode(' · ', $ur_parts) : 'none') . '</td></tr>';
+					}
+					echo '</tbody></table>';
+				}
+				if ($ur['newest']) {
+					echo '<table class="table table-sm mb-0"><thead><tr><th>Arrived (UTC)</th><th>Kind</th><th>Why not read</th><th>From</th><th>Attachment</th></tr></thead><tbody>';
+					foreach ($ur['newest'] as $ur_row) {
+						$ur_att = array();
+						if (isset($ur_row['payload_name'])) { $ur_att[] = $ur_row['payload_name']; }
+						if (isset($ur_row['payload_type'])) { $ur_att[] = $ur_row['payload_type']; }
+						if (isset($ur_row['payload_size'])) { $ur_att[] = number_format($ur_row['payload_size']) . ' bytes'; }
+						if (isset($ur_row['payload_magic'])) { $ur_att[] = 'starts ' . $ur_row['payload_magic']; }
+						if ($ur_row['raw_cut']) { $ur_att[] = 'original cut at the size cap'; }
+						echo '<tr><td>' . htmlspecialchars(isset($ur_row['time']) ? str_replace(array('T', 'Z'), array(' ', ''), $ur_row['time']) : 'unknown') . '</td>'
+							. '<td>' . htmlspecialchars($ur_row['kind']) . '</td>'
+							. '<td>' . htmlspecialchars(str_replace('_', ' ', $ur_row['reason'])) . '</td>'
+							. '<td>' . htmlspecialchars($ur_row['sender_domain'] ?? 'unknown') . '</td>'
+							. '<td class="small">' . htmlspecialchars($ur_att ? implode(', ', $ur_att) : 'none') . '</td></tr>';
+					}
+					echo '</tbody></table>';
+				}
 			}
 		}
 		echo '</div></div>';

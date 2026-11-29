@@ -10,6 +10,9 @@
  * mailboxes it has, how many no mail has ever reached (the Accounts badge's
  * question, over the same address list), how many messages reached it in the
  * last 7 days and when the newest did: counts and one time, never an address.
+ * unread_reports: the deliverability reports the site filed unread
+ * (mbs_unread_reports()): per hosted domain, a count per reason word over the
+ * last 7 days, and the newest 5 in closed shapes.
  *
  * With a domain: one of the site's own mail domains, refused otherwise before
  * any lookup, so the node is never a DNS lookup service for names it does not
@@ -36,6 +39,20 @@
  * the Setup tab sees it. Prints one JSON object; exit 0 on an answer
  * (a refusal is an answer), 1 on an error, 2 on bad usage.
  *
+ * Hostile caller (the plane, or anyone who can make the agent run this): the
+ * answer is counts, compiled words, times and the site's own domain names,
+ * plus the unread reports' shapes. Anyone on the internet can file an unread
+ * report row (detect takes any message to a hosted domain whose subject and
+ * attachment name fit two patterns), so nothing they wrote travels except in
+ * closed shapes this script checks itself (it runs with Redact false; Go's
+ * safeWord and masking do not run on it): a sender domain matching a hostname
+ * pattern, a payload name of [A-Za-z0-9._-] segments joined by !, a
+ * type/subtype of [a-z0-9.+-], 8 hex characters, numbers and booleans, each
+ * else `other` or absent. The script never selects dvr_raw_report or
+ * dvr_parse_error. No owner switch: counts and shapes about machine reports.
+ *
+ * @version 1.3.0 - unread_reports: counts per hosted domain per reason word, the newest 5 in closed shapes
+ *   (specs/agent_words_outbox_email_window.md WP4)
  * @version 1.2.0 - every silent nameserver skipped however many the zone has; tcp_53 unreachable; catch_all
  * @version 1.1.0 - nameserver reason, ms, tcp_53 and skip-after-silence; per-domain arrival counts (specs/mailbox_diagnosis_words.md WP1-WP2)
  * @version 1.0.0 - the mailbox_status word (specs/agent_recipes_and_vocabulary.md, 2026-11-14)
@@ -48,6 +65,26 @@ if (PHP_SAPI !== 'cli') {
 
 /** The most TCP 53 probes one run makes, each up to 2 seconds. */
 const MBS_MAX_TCP_PROBES = 6;
+
+/** The reason words an unread report row may hold (DeliverabilityReportIngest::UNREAD_REASONS), as this script knows them. */
+const MBS_UNREAD_REASONS = array('no_candidate_part', 'part_empty_or_too_big', 'jail_failed', 'not_extractable',
+	'unknown_structure', 'parse_exception', 'no_parser');
+/** The report kinds (DeliverabilityReport::KIND_*). */
+const MBS_REPORT_KINDS = array('dmarc_aggregate', 'tlsrpt', 'arf', 'unknown');
+
+/**
+ * The query unread_reports runs: closed columns only. dvr_raw_report and
+ * dvr_parse_error (the stranger's message and free text) are never named.
+ * Live rows, not parsed, on a live hosted domain, in the last 7 days.
+ */
+const MBS_UNREAD_SQL = "SELECT d.ied_domain, r.dvr_create_time, r.dvr_kind, r.dvr_unread_reason, r.dvr_sender_domain,"
+	. " r.dvr_payload_name, r.dvr_payload_type, r.dvr_payload_size, r.dvr_payload_magic, r.dvr_raw_cut"
+	. " FROM dvr_deliverability_reports r JOIN ied_inbound_email_domains d"
+	. " ON d.ied_inbound_email_domain_id = r.dvr_ied_inbound_email_domain_id"
+	. " WHERE r.dvr_delete_time IS NULL AND r.dvr_parse_status <> 'parsed'"
+	. " AND d.ied_delete_time IS NULL AND NOT coalesce(d.ied_is_imap_source, false)"
+	. " AND r.dvr_create_time >= now() - interval '7 days'"
+	. " ORDER BY r.dvr_create_time DESC, r.dvr_deliverability_report_id DESC";
 
 // A test loads the functions without running the word.
 if (defined('MBS_FUNCTIONS_ONLY')) {
@@ -279,6 +316,89 @@ function mbs_domain_arrivals(InboundEmailDomain $d, ?callable $ever_fn = null, ?
 	);
 }
 
+/** A reason word, as stored: one of the compiled words, not_recorded for a row from before the column, else other. */
+function mbs_reason_word($reason): string {
+	if ($reason === null || $reason === '') {
+		return 'not_recorded';
+	}
+	return in_array($reason, MBS_UNREAD_REASONS, true) ? $reason : 'other';
+}
+
+/** A payload name only when every !-separated segment is [A-Za-z0-9._-] and the whole is at most 200 characters. */
+function mbs_report_name(string $name): string {
+	if (strlen($name) > 200) {
+		return 'other';
+	}
+	foreach (explode('!', $name) as $segment) {
+		if (!preg_match('/^[A-Za-z0-9._-]+\z/', $segment)) {
+			return 'other';
+		}
+	}
+	return $name;
+}
+
+/** A payload type only when it is one type/subtype of [a-z0-9.+-]. */
+function mbs_report_type(string $type): string {
+	return preg_match('/^[a-z0-9.+-]+\/[a-z0-9.+-]+\z/', $type) ? $type : 'other';
+}
+
+/** A domain only when it is a hostname, else null. */
+function mbs_report_host($domain): ?string {
+	$domain = strtolower((string)$domain);
+	return preg_match('/^[a-z0-9.-]{1,253}\z/', $domain) && strpos($domain, '.') !== false ? $domain : null;
+}
+
+/**
+ * unread_reports: counts [{domain, reasons: {word: n}}] per hosted domain
+ * over the last 7 days, and the newest 5: [{time, kind, reason,
+ * sender_domain?, payload_name?, payload_type?, payload_size, payload_magic?,
+ * raw_cut}]. Every value is a compiled word, a number, a time, or text
+ * checked here against a closed shape.
+ */
+function mbs_unread_reports(PDO $db): array {
+	$counts = array();
+	$newest = array();
+	foreach ($db->query(MBS_UNREAD_SQL, PDO::FETCH_ASSOC) as $r) {
+		$domain = mbs_report_host($r['ied_domain']) ?? 'other';
+		$reason = mbs_reason_word($r['dvr_unread_reason']);
+		$counts[$domain][$reason] = ($counts[$domain][$reason] ?? 0) + 1;
+		if (count($newest) >= 5) {
+			continue;
+		}
+		$ts = strtotime((string)$r['dvr_create_time'] . ' UTC');
+		$row = array(
+			'time'   => $ts !== false ? gmdate('Y-m-d\TH:i\Z', $ts) : null,
+			'kind'   => in_array($r['dvr_kind'], MBS_REPORT_KINDS, true) ? $r['dvr_kind'] : 'other',
+			'reason' => $reason,
+		);
+		if (($host = mbs_report_host($r['dvr_sender_domain'])) !== null) {
+			$row['sender_domain'] = $host;
+		}
+		if ($r['dvr_payload_name'] !== null && $r['dvr_payload_name'] !== '') {
+			$row['payload_name'] = mbs_report_name((string)$r['dvr_payload_name']);
+		}
+		if ($r['dvr_payload_type'] !== null && $r['dvr_payload_type'] !== '') {
+			$row['payload_type'] = mbs_report_type((string)$r['dvr_payload_type']);
+		}
+		$row['payload_size'] = $r['dvr_payload_size'] !== null ? (int)$r['dvr_payload_size'] : null;
+		if (preg_match('/^[0-9a-f]{8}\z/', (string)$r['dvr_payload_magic'])) {
+			$row['payload_magic'] = (string)$r['dvr_payload_magic'];
+		}
+		$row['raw_cut'] = $r['dvr_raw_cut'] === true || $r['dvr_raw_cut'] === 't' || $r['dvr_raw_cut'] === 1;
+		$newest[] = $row;
+	}
+	ksort($counts);
+	$out = array();
+	foreach ($counts as $domain => $reasons) {
+		ksort($reasons);
+		$out[] = array('domain' => (string)$domain, 'reasons' => $reasons);
+		if (count($out) >= 100) {
+			break;
+		}
+	}
+	return array('counts' => $out, 'newest' => $newest);
+}
+
 /** How the side by side reads: the node agrees, is stale, or the zone itself disagrees. */
 function mbs_verdict(array $node, array $auth): string {
 	$answers = array();
@@ -322,7 +442,15 @@ try {
 				break;
 			}
 		}
-		echo json_encode(array('mailbox' => 'active') + SpamLearning::status() + array('domains' => $domains)) . "\n";
+		// The reports are read on their own: a table that cannot be read leaves
+		// the rest of the answer standing and says so.
+		try {
+			$unread = mbs_unread_reports(DbConnector::get_instance()->get_db_link());
+		} catch (\Throwable $e) {
+			$unread = array('error' => 'unreadable');
+		}
+		echo json_encode(array('mailbox' => 'active') + SpamLearning::status()
+			+ array('domains' => $domains, 'unread_reports' => $unread)) . "\n";
 		exit(0);
 	}
 

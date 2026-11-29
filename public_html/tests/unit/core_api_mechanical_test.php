@@ -402,6 +402,7 @@ $rule_permitted = array(
 	'plugins/mailbox/data/inbound_email_filters_class.php' => 'a device-run rule\'s match log and forward bookkeeping (confirmation request and its queued email, attempt record), the mailbox\'s own records, for a message its callers checked the caller holds',
 	'plugins/mailbox/includes/MailboxDrafts.php' => 'a draft\'s own purges after the grant and authorship checks (loadDraftInScope, canAccess)',
 	'plugins/mailbox/includes/MailboxFortressParse.php' => 'a refused device parse removes the part Files it made; standing() checked the sealed owner',
+	'plugins/mailbox/includes/DeliverabilityReportDownload.php' => 'the event-log row a report original\'s download writes, once Access::decide(personal:write) admitted the download',
 	'plugins/mailbox/includes/MailboxRelayPin.php' => 'storing a mailbox\'s relay pin after grantedAlias checked the caller\'s grant',
 	'plugins/mailbox/includes/MailboxSender.php' => 'deleting a sent Fortress draft after loadDraftInScope checked grant and author',
 	'plugins/mailbox/includes/MailboxService.php' => 'Delete forever in Trash, limited to the viewer\'s mailboxes by trashMutationScopeSql',

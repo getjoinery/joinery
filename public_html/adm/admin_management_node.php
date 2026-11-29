@@ -8,6 +8,7 @@
  * a person approves the request on the management node after comparing the
  * key fingerprint both screens show (Phase 1.5, decision A6).
  *
+ * @version 1.22 - the database logs read any rows of the last week and name the error table and the outbox
  * @version 1.21 - the host converger log names its container path too
  * @version 1.20 - the log list names the follow_main pull log (a box that follows git main)
  * @version 1.19 - the log list names Apache's joinery-http2.conf among the configuration files
@@ -277,13 +278,15 @@ echo '<ul style="' . $bullets . '">'
    . '<li>PostgreSQL cluster log</li>'
    . '</ul>';
 
-echo '<p class="mb-1"><strong>Database logs</strong> <span class="text-muted small">(newest 200 rows, selected columns only)</span></p>';
+echo '<p class="mb-1"><strong>Database logs</strong> <span class="text-muted small">(any rows of the last week, 200 at a time, selected columns only)</span></p>';
 echo '<ul style="' . $bullets . '">'
    . '<li>Logins: who and when, not the address</li>'
    . '<li>Requests: feature, action, result and timing, not the address</li>'
    . '<li>Events</li>'
    . '<li>Form errors: the error and the page, not what was typed</li>'
    . '<li>Webhooks: provider, event and result, not the payload</li>'
+   . '<li>Errors: the site\'s error table</li>'
+   . '<li>Outbox: when the site sent mail, which kind (its template, such as password reset or a payment reminder) and to which domain. Never an address, a subject or a body, and never the mail members write or forward themselves.</li>'
    . '</ul>';
 
 echo '<p class="mb-1"><strong>System service logs</strong> <span class="text-muted small">(last 200 lines)</span></p>';

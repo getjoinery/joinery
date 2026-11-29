@@ -5227,9 +5227,25 @@ derived data: one `dvr_deliverability_reports` row per report and one
 disposition, SPF/DKIM alignment verdicts, identity domains. Source rows never
 expire; they are the domain's long-term answer to "who has sent as us?". A
 parsed report's raw is discarded (the rows carry everything it said); a report
-that fails to parse keeps its raw in the report row for diagnosis, and a kind
-with no parser is recorded and counted rather than dropped. Every filing is a
-`report_filed` row in the transaction log.
+that fails to parse keeps its raw in the report row for diagnosis (cut at 4 MB,
+and `dvr_raw_cut` says so), and a kind with no parser is recorded and counted
+rather than dropped. Every filing is a `report_filed` row in the transaction log.
+
+**An unread report says why.** `dvr_unread_reason` holds one compiled word for
+what happened to the last candidate part tried: `no_candidate_part`,
+`part_empty_or_too_big`, `jail_failed`, `not_extractable` (not zip, gzip or
+plain within the ceilings), `unknown_structure` (opened, but not a document a
+parser knows), `parse_exception` or `no_parser`. Beside it, the same part's
+shape: `dvr_payload_name` (capped at 255), `dvr_payload_type` (capped at 100),
+`dvr_payload_size` (its real size, so a part over the cap shows),
+`dvr_payload_magic` (its first four bytes as hex), and `dvr_sender_domain` (the
+From's domain, when a hostname). With no candidate part the shape columns are
+empty. `dvr_parse_error` states the same reason in words. Name, type and
+sender are a stranger's text and are escaped wherever shown. The
+`mailbox_status` agent word reports these as `unread_reports`: counts per
+hosted domain per reason word over 7 days, and the newest five in closed
+shapes the script checks itself; it never reads the kept original or the
+free text.
 
 **Report content is untrusted input.** Payloads are size-capped before and
 during decompression (zip and gzip both stream against a ceiling), XML with a
@@ -5245,7 +5261,14 @@ the relay: a diagnostic, not a daily workspace) — it is reached from the Setup
 tab's "Deliverability reports" row, which sits beside the DMARC row and shows
 reports actually arriving (the only proof the published `rua` address is
 right), from the new-sender notification email, and via the `report_filed`
-lines on the Logs tab. The first time a report names an unaligned source never
+lines on the Logs tab. Beside a report not parsed it shows the reason and shape
+and a **Download original** button (`DeliverabilityReportDownload`): the kept
+original can be someone's mail, so the action needs `personal:write` (Admin,
+level 8) where the page needs `personal:read`, writes an event-log row
+(`mailbox_report_original_downloaded`, who and which report) per download, and
+serves the bytes as `application/octet-stream`, `nosniff`, attachment
+`report-<id>.eml`. Only a live row not parsed on a live hosted domain is
+served. The first time a report names an unaligned source never
 seen for the domain, the domain owner gets one email — the source is then
 known and updates the inventory silently, with one escalation notice if its
 volume later jumps sharply.

@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.124 - an Email line (check_status's email, agent 1.139.0) and a Mailbox line counting the reports this
+ *                 week the site could not read (mailbox_status unread_reports; specs/agent_words_outbox_email_window.md)
  * @version 1.123 - the Host card says how full the connection table is (host_report 1.47); 80% or more is a warning, as
  *                  plane:connection_table raises it
  * @version 1.122 - the Errors (24 h) note: a current release does not record scripts a browser extension added (CspReport 1.3)
@@ -2271,6 +2273,33 @@
 				$detail_rows[] = array('title' => 'Errors (24 h)', 'tone' => 'info',
 					'summary' => implode(' · ', $er_parts),
 					'body' => '<div class="small text-muted mt-1">Counted in the site\'s own error table. A script policy refusal is what a visitor\'s browser said the site\'s script policy stopped. A current release does not record scripts a browser extension added. Read the rows from Diagnostics, Logs.</div>');
+			}
+		}
+
+		// How the site sends its mail (check_status's email, agent 1.139.0): its
+		// settings as the node read them, each held to its shape on arrival and
+		// again here, then escaped. Configuration only: no key, password or address.
+		if (is_array($status_data) && is_array($status_data['email'] ?? null)) {
+			$em_sd = JobResultProcessor::status_email($status_data['email']);
+			if ($em_sd) {
+				$detail_rows[] = array('title' => 'Email', 'tone' => (($em_sd['active'] ?? true) === false || !empty($em_sd['dry_run'])) ? 'warn' : 'info',
+					'summary' => htmlspecialchars(JobResultProcessor::email_status_words($em_sd)),
+					'body' => '<div class="small text-muted mt-1">The site\'s email settings as its last status check read them. Change them on the site\'s own settings page.</div>');
+			}
+		}
+
+		// Reports the site's Mailbox could not read this week (mailbox_status's
+		// unread_reports): counted only where our parser fell short, from the
+		// newest answer of the last 8 days. A stranger can file such a report, so
+		// every value is held to its shape and escaped.
+		if (JobCommandBuilder::has_primitive($node, 'mailbox_status')) {
+			$ur_last = JobResultProcessor::last_unread_reports($node);
+			if ($ur_last) {
+				$ur_n = JobResultProcessor::mailbox_unread_fell_short($ur_last['unread']);
+				$detail_rows[] = array('title' => 'Mailbox', 'tone' => $ur_n > 0 ? 'warn' : 'info',
+					'summary' => htmlspecialchars(JobResultProcessor::mailbox_unread_words($ur_last['unread'])),
+					'body' => '<div class="small text-muted mt-1">From the <a href="/admin/server_manager/job_detail?job_id=' . (int)$ur_last['job']->key . '">mailbox status</a> asked '
+						. htmlspecialchars($ur_last['job']->get_local('mjb_create_time', 'M j, g:i A')) . '. Ask again from Diagnostics, Mailbox.</div>');
 			}
 		}
 

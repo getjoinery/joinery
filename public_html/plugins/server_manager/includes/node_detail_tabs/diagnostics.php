@@ -12,6 +12,7 @@
  *
  * In scope: $node, $page, $session, $base_url, $may_change.
  *
+ * @version 1.14 - Logs: the log table form offers the outbox and a window of the last week (agent 1.139.0)
  * @version 1.13 - Logs: Mail received (24 h / 7 days), what the site's Postfix did with its mail (mail_log_summary, agent 1.136.0)
  * @version 1.12 - The machine: Anyone busy (quiet_check), what the Reboot When Quiet task asks before a reboot
  * @version 1.11 - Logs: the error table among the log tables, and Script policy refusals (7 days) (agent 1.127.0)
@@ -211,6 +212,12 @@ if ($has_site_log || $has_log_table || $has_file_head || $has_log_count) {
 			$fw_tbl->hiddeninput(SmAdminCsrf::FIELD, '', ['id' => 'log_table_csrf', 'value' => SmAdminCsrf::token()]);
 			$fw_tbl->dropinput('table', 'Log table', ['options' => JobCommandBuilder::log_tables_for($node)]);
 			$fw_tbl->numberinput('rows', 'Rows (1 to ' . JobCommandBuilder::LOG_MAX_COUNT . ')', ['min' => 1, 'max' => JobCommandBuilder::LOG_MAX_COUNT]);
+			// A window of the last week, for rows past the newest 200: an
+			// agent from LOG_WINDOW_AGENT reads rows older than a given age.
+			if (version_compare(AgentVocabulary::version($node) ?: '0', JobCommandBuilder::LOG_WINDOW_AGENT, '>=')) {
+				$fw_tbl->numberinput('hours', 'Within the last hours (optional, 1 to ' . JobCommandBuilder::LOG_MAX_HOURS . ')', ['min' => 1, 'max' => JobCommandBuilder::LOG_MAX_HOURS]);
+				$fw_tbl->numberinput('older_than_hours', 'Older than hours (optional, 1 to ' . (JobCommandBuilder::LOG_MAX_HOURS - 1) . ')', ['min' => 1, 'max' => JobCommandBuilder::LOG_MAX_HOURS - 1]);
+			}
 			$fw_tbl->submitbutton('btn_log_table', 'Read log table', ['class' => 'btn btn-sm btn-outline-secondary']);
 			$fw_tbl->end_form();
 			echo '</div>';

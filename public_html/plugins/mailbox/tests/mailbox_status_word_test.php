@@ -30,6 +30,13 @@
  * nameserver row's reason, ms, skip-after-silence and the TCP probe that never
  * reports on an inside-network address.
  *
+ * WP4 of specs/agent_words_outbox_email_window.md: unread_reports, the
+ * reports the site could not read, as counts per hosted domain per reason
+ * word and the newest 5 in closed shapes the script checks itself; a
+ * stranger's hostile name, type, sender or word comes out as other or absent,
+ * and the query never names dvr_raw_report or dvr_parse_error.
+ *
+ * @version 1.3 - unread_reports
  * @version 1.2 - every silent nameserver asked once however many the zone has; catch_all
  * @version 1.1 - arrival counts, nameserver reasons, TCP 53 probe
  * @version 1.0
@@ -249,6 +256,80 @@ check(count(array_filter($silent, function ($w) { return $w['tcp_53'] !== null; 
 check(count($r1) === 6 && count($r2) === 6 && count($r3) === 6 && ($r2[0]['skipped_after'] ?? '') === 'mx',
 	'each name still carries six rows, the later ones as skipped');
 AuthoritativeDns::reset();
+
+// ---------------------------------------------------------------------------
+section('unread_reports: counts per reason word, the newest 5 in closed shapes');
+
+$mk_report = function (array $cols) use ($db, $d) {
+	$cols += array('dvr_ied_inbound_email_domain_id' => (int)$d->key, 'dvr_kind' => 'unknown',
+		'dvr_report_id' => 'mbw-' . bin2hex(random_bytes(8)), 'dvr_parse_status' => 'unparsed',
+		'dvr_raw_report' => 'RAWMARKER-' . bin2hex(random_bytes(4)) . ' jane@example.org',
+		'dvr_parse_error' => 'ERRMARKER the stranger wrote this');
+	$time = $cols['_age'] ?? '1 minute';
+	unset($cols['_age']);
+	$names = array_keys($cols);
+	$st = $db->prepare('INSERT INTO dvr_deliverability_reports (' . implode(', ', $names) . ', dvr_create_time) VALUES ('
+		. implode(', ', array_fill(0, count($names), '?')) . ", now() - ?::interval) RETURNING dvr_deliverability_report_id");
+	$values = array();
+	foreach ($cols as $v) { $values[] = is_bool($v) ? ($v ? 'true' : 'false') : $v; }
+	$values[] = $time;
+	$st->execute($values);
+	$id = (int)$st->fetchColumn();
+	harness_register_row('dvr_deliverability_reports', 'dvr_deliverability_report_id', $id);
+	return $id;
+};
+$mk_report(array('dvr_unread_reason' => 'unknown_structure', 'dvr_sender_domain' => 'fastmail.com',
+	'dvr_payload_name' => 'fastmail.com!' . $name . '!1787356800!1787443199.xml.gz', 'dvr_payload_type' => 'application/gzip',
+	'dvr_payload_size' => 1234, 'dvr_payload_magic' => '1f8b0800', 'dvr_raw_cut' => false, '_age' => '2 minutes'));
+$mk_report(array('dvr_unread_reason' => 'unknown_structure', '_age' => '3 minutes'));
+$mk_report(array('dvr_unread_reason' => 'evil word<script>', 'dvr_kind' => 'evil<b>',
+	'dvr_sender_domain' => '<script>alert(1)</script>', 'dvr_payload_name' => str_repeat('a', 220) . ' "q" <script>x</script>',
+	'dvr_payload_type' => 'application/x/two', 'dvr_payload_size' => 99, 'dvr_payload_magic' => 'zzzz', 'dvr_raw_cut' => true,
+	'_age' => '1 minute'));
+$mk_report(array('dvr_unread_reason' => 'jail_failed', 'dvr_parse_status' => 'parsed', '_age' => '1 minute'));
+$mk_report(array('dvr_unread_reason' => 'jail_failed', '_age' => '8 days'));
+
+list($code, $out, $err, $j) = mbw_run($script, array());
+$ur = $j['unread_reports'] ?? null;
+$mine = null;
+foreach (($ur['counts'] ?? array()) as $c) { if (($c['domain'] ?? '') === $name) { $mine = $c['reasons']; } }
+check($code === 0 && $mine === array('other' => 1, 'unknown_structure' => 2),
+	'a count per reason word for the domain, over 7 days, not parsed rows: an unknown word is other', json_encode($mine) . ' ' . mb_substr($err, 0, 200));
+$newest = $ur['newest'] ?? array();
+check(count($newest) <= 5, 'at most the newest 5', (string)count($newest));
+$hostile = $newest[0] ?? array();
+check(($hostile['reason'] ?? '') === 'other' && ($hostile['kind'] ?? '') === 'other' && ($hostile['payload_name'] ?? '') === 'other'
+	&& ($hostile['payload_type'] ?? '') === 'other' && !array_key_exists('sender_domain', $hostile)
+	&& !array_key_exists('payload_magic', $hostile) && ($hostile['payload_size'] ?? null) === 99 && ($hostile['raw_cut'] ?? null) === true,
+	'a hostile name (spaces, quotes, a script tag, over 200 characters) and a type with two slashes come out as other', json_encode($hostile));
+$good = $newest[1] ?? array();
+check(($good['reason'] ?? '') === 'unknown_structure' && ($good['kind'] ?? '') === 'unknown' && ($good['sender_domain'] ?? '') === 'fastmail.com'
+	&& ($good['payload_name'] ?? '') === 'fastmail.com!' . $name . '!1787356800!1787443199.xml.gz'
+	&& ($good['payload_type'] ?? '') === 'application/gzip' && ($good['payload_magic'] ?? '') === '1f8b0800'
+	&& ($good['payload_size'] ?? null) === 1234 && ($good['raw_cut'] ?? null) === false
+	&& preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/', (string)($good['time'] ?? '')),
+	'a well-formed row travels whole, each value in its shape', json_encode($good));
+$keys = array_keys($good);
+sort($keys);
+check($keys === array('kind', 'payload_magic', 'payload_name', 'payload_size', 'payload_type', 'raw_cut', 'reason', 'sender_domain', 'time'),
+	'the newest rows carry only these keys', implode(',', $keys));
+check(strpos($out, 'RAWMARKER') === false && strpos($out, 'ERRMARKER') === false && strpos($out, '<script') === false
+	&& strpos($out, '@') === false, 'nothing of the original or the free text travels, and no @ at all');
+
+$code_only = '';
+foreach (token_get_all(file_get_contents($script)) as $t) {
+	if (is_array($t) && in_array($t[0], array(T_COMMENT, T_DOC_COMMENT), true)) continue;
+	$code_only .= is_array($t) ? $t[1] : $t;
+}
+check(strpos(MBS_UNREAD_SQL, 'dvr_raw_report') === false && strpos(MBS_UNREAD_SQL, 'dvr_parse_error') === false
+	&& strpos($code_only, 'dvr_raw_report') === false && strpos($code_only, 'dvr_parse_error') === false,
+	'the script\'s query, and its code, name neither dvr_raw_report nor dvr_parse_error');
+check(mbs_report_name('a b') === 'other' && mbs_report_name('a!!b') === 'other' && mbs_report_name(str_repeat('a', 201)) === 'other'
+	&& mbs_report_name('google.com!x.org!1!2.zip') === 'google.com!x.org!1!2.zip', 'the name shape: [A-Za-z0-9._-] segments, 200 at most');
+check(mbs_report_type('text/xml') === 'text/xml' && mbs_report_type('Text/XML') === 'other' && mbs_report_type('a/b/c') === 'other'
+	&& mbs_report_type('application/gzip; x') === 'other', 'the type shape: one type/subtype of [a-z0-9.+-]');
+check(mbs_reason_word(null) === 'not_recorded' && mbs_reason_word('jail_failed') === 'jail_failed' && mbs_reason_word('x') === 'other',
+	'a row from before the reason column reads not_recorded');
 
 // ---------------------------------------------------------------------------
 section('MailTestProbe: refusals before anything is sent');

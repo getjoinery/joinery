@@ -27,6 +27,7 @@
  * is off, in the node's words, and the node refuses them anyway); the
  * thread's live-read consent; and the per-thread daily allowance.
  *
+ * @version 0.4.1 - the log_table_tail description names the error table and the outbox, and a week of rows
  * @version 0.4.0 - mailbox_status (spam_learning_status widened to one mail domain)
  * @version 0.3.0 - building, queueing and waiting go through server_manager's ObserveWordAsk, shared with ask_node
  * @version 0.2.0 - relay_status: the site's view of its mail relay (agent 1.101.0)
@@ -77,7 +78,7 @@ class SupportNodeTools {
 		$d = array(
 			'host_report'          => "Read the site's machine: services and their state, units that failed, disk and memory, certificates, updates waiting, the agent's own state. Counts and states, never content.",
 			'site_log'             => "Read the last lines of one of the site's own log files (redacted on the site before they are sent). Refused while the site's owner has log access switched off.",
-			'log_table_tail'       => "Read the newest rows of one of the site's log tables (logins, requests, events, form errors, webhooks), from a fixed column list, redacted on the site. Refused while log access is off.",
+			'log_table_tail'       => "Read rows of one of the site's log tables (logins, requests, events, form errors, webhooks, errors, outbox), any of the last week, 200 at a time, from a fixed column list, redacted on the site. Refused while log access is off.",
 			'unit_journal'         => "Read why one service is in the state it is in: its state, systemd's recorded result, exit status and the last lines of its journal, redacted on the site. Refused while log access is off.",
 			'file_head'            => "Read the first lines of one of the site's host configuration files (web server, PHP, mail, spam filter, cron, logrotate), with secrets masked on the site. Refused while log access is off.",
 			'disk_usage'           => "Read how the site's disk is used: the largest directories and the free space, sizes only.",

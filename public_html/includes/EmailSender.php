@@ -12,6 +12,8 @@ require_once(PathHelper::getIncludePath('data/mail_send_outcomes_class.php'));
  * test-mode guards, Joinery Direct first, then the injected transport or the
  * configured service with its fallback.
  *
+ * @version 2.2 - every outbox row says whether it is a member's own mail (equ_is_member_mail): true for a
+ *                USER_COMPOSE or ACKNOWLEDGED_FORWARD send, false for every other (specs/agent_words_outbox_email_window.md B1)
  * @version 2.1 - canSendMail(): a sender address that may send and a configured provider, the one question the
  *                sign-in and password reset pages ask before offering a mailed reset
  * @version 2.0 - the outbox (specs/email_outbox.md): every recorded email has its row in equ_queued_emails,
@@ -631,6 +633,10 @@ class EmailSender {
         // A hot process may write a row only as a declared content-free write,
         // and never its content (R43).
         $content_free = $hot && trim($egress_assertion) === self::EGRESS_CONTENT_FREE;
+        // A member's own mail (a compose from a hosted mailbox address, sent by
+        // the site's provider) is marked on its row, so a reader of the outbox
+        // can leave it out (equ_is_member_mail).
+        $member_mail = self::isMemberMail($egress_assertion);
 
         if ($once) {
             if ($transport !== null || $message->isUnrecorded()) {
@@ -663,9 +669,11 @@ class EmailSender {
             // Ready for the task, with everything it needs to send it.
             $content = $this->buildContent($message, $own_reply_to, null); // throws: nothing was sent
             if ($once) {
-                return QueuedEmail::claim_once($message, QueuedEmail::READY_TO_SEND, $content['body'], $content['extras']) !== null;
+                return QueuedEmail::claim_once($message, QueuedEmail::READY_TO_SEND, $content['body'], $content['extras'],
+                    false, $member_mail) !== null;
             }
-            QueuedEmail::open_row($message, QueuedEmail::READY_TO_SEND, $content['body'], $content['extras']);
+            QueuedEmail::open_row($message, QueuedEmail::READY_TO_SEND, $content['body'], $content['extras'],
+                null, null, false, $member_mail);
             return true;
         }
 
@@ -683,14 +691,15 @@ class EmailSender {
                 }
             }
             $row_id = QueuedEmail::claim_once($message, QueuedEmail::LOCKED, $content['body'] ?? null,
-                $content['extras'] ?? null, $content_free); // throws on a database error
+                $content['extras'] ?? null, $content_free, $member_mail); // throws on a database error
             if ($row_id === null) {
                 return false; // already told
             }
             $row_has_content = $content !== null;
         } elseif ($recorded && (!$hot || $content_free)) {
             try {
-                $row_id = QueuedEmail::open_row($message, QueuedEmail::LOCKED, null, null, null, null, $content_free);
+                $row_id = QueuedEmail::open_row($message, QueuedEmail::LOCKED, null, null, null, null, $content_free,
+                    $member_mail);
             } catch (Throwable $e) {
                 // Recording never stops an ordinary email (R-C).
                 error_log('[EmailOutbox] could not record an email; sending it anyway: ' . $e->getMessage());
@@ -710,6 +719,14 @@ class EmailSender {
         $this->finish($message, $row_id, $result, $queue_on_failure && !$content_free, $row_has_content,
             $own_reply_to, $content_free, $recorded);
         return $once ? true : $result;
+    }
+
+    /**
+     * Whether a send making $egress_assertion is a member's own mail: the
+     * person's own compose, or a forward its owner acknowledged.
+     */
+    public static function isMemberMail(string $egress_assertion): bool {
+        return in_array(trim($egress_assertion), array(self::EGRESS_USER_COMPOSE, self::EGRESS_ACKNOWLEDGED_FORWARD), true);
     }
 
     /** A message rebuilt from row $row_id, already Locked by QueuedEmail::claim(). */

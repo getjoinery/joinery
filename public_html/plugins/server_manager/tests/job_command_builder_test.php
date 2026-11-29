@@ -2597,8 +2597,8 @@ section('site_log / log_table_tail: closed choices, bounded counts, the owner\'s
 		check($threw, 'log_table_tail\'s event and hours refuse on the plane: ' . var_export($bad, true));
 	}
 	check(array_key_exists('access', JobCommandBuilder::SITE_LOG_FILES), 'the access log is on the list, as the node\'s compiled shape of each line');
-	check(count(JobCommandBuilder::SITE_LOG_FILES) === 8 && count(JobCommandBuilder::LOG_TABLES) === 6,
-		'the mirrored lists are the eight files and six tables the specs name');
+	check(count(JobCommandBuilder::SITE_LOG_FILES) === 8 && count(JobCommandBuilder::LOG_TABLES) === 7,
+		'the mirrored lists are the eight files and seven tables the specs name');
 
 	// The error table and its kinds (agent 1.127.0): offered and sent only to
 	// an agent that has them, the kind on the error table only.
@@ -2627,6 +2627,45 @@ section('site_log / log_table_tail: closed choices, bounded counts, the owner\'s
 		try { JobCommandBuilder::build_log_table_tail($errors_node, $bad[0], 10, null, null, $bad[1]); } catch (Exception $e) { $threw = true; }
 		check($threw, 'log_table_tail\'s kind refuses on the plane: ' . var_export($bad, true));
 	}
+
+	// The outbox and older rows (agent 1.139.0, specs/agent_words_outbox_email_window.md
+	// WP1, WP2): offered and sent only to an agent that has them.
+	check(!array_key_exists('outbox', JobCommandBuilder::log_tables_for($errors_node)),
+		'an agent older than ' . JobCommandBuilder::LOG_WINDOW_AGENT . ' is not offered the outbox');
+	foreach (array(array('outbox', null), array('logins', 24)) as $old_ask) {
+		$threw = '';
+		try { JobCommandBuilder::build_log_table_tail($errors_node, $old_ask[0], 10, null, null, null, $old_ask[1]); } catch (Exception $e) { $threw = $e->getMessage(); }
+		check(strpos($threw, JobCommandBuilder::LOG_WINDOW_AGENT) !== false,
+			'an agent older than ' . JobCommandBuilder::LOG_WINDOW_AGENT . ' is never asked ' . var_export($old_ask, true) . ', and is told why', $threw);
+	}
+	$window_node = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x04", 32)),
+		'mgn_agent_version'    => JobCommandBuilder::LOG_WINDOW_AGENT,
+		'mgn_agent_primitives' => 'check_status,log_table_tail',
+		'mgn_agent_log_access' => 'on',
+	));
+	check(array_key_exists('outbox', JobCommandBuilder::log_tables_for($window_node))
+		&& count(JobCommandBuilder::log_tables_for($window_node)) === 7,
+		'an agent of ' . JobCommandBuilder::LOG_WINDOW_AGENT . ' is offered the outbox beside the other six');
+	$built = JobCommandBuilder::build_log_table_tail($window_node, 'outbox', 10);
+	check($built === array('primitive' => 'log_table_tail', 'params' => array('table' => 'outbox', 'rows' => 10)),
+		'an outbox read travels as the table and the rows', var_export($built, true));
+	$built = JobCommandBuilder::build_log_table_tail($window_node, 'requests', 200, null, 48, null, 24);
+	check($built === array('primitive' => 'log_table_tail', 'params' => array('table' => 'requests', 'rows' => 200,
+		'hours' => 48, 'older_than_hours' => 24)),
+		'a window travels as hours and older_than_hours', var_export($built, true));
+	$built = JobCommandBuilder::build_log_table_tail($window_node, 'requests', 50, null, null, null, 167);
+	check($built['params'] === array('table' => 'requests', 'rows' => 50, 'older_than_hours' => 167),
+		'older_than_hours alone travels without hours (the node floors it at 168)', var_export($built, true));
+	foreach (array(array(null, 0), array(null, 168), array(null, -1), array(null, '24 OR 1=1'), array(null, 2.5),
+			array(24, 24), array(12, 24), array(1, 1)) as $bad) {
+		$threw = false;
+		try { JobCommandBuilder::build_log_table_tail($window_node, 'requests', 50, null, $bad[0], null, $bad[1]); } catch (Exception $e) { $threw = true; }
+		check($threw, 'older_than_hours refuses on the plane: hours ' . var_export($bad[0], true) . ', older than ' . var_export($bad[1], true));
+	}
+	$built = ObserveWordAsk::build($window_node, 'log_table_tail', array('table' => 'requests', 'hours' => 48, 'older_than_hours' => 24));
+	check(($built['params']['older_than_hours'] ?? null) === 24 && ($built['params']['hours'] ?? null) === 48,
+		'ask_node passes older_than_hours through', var_export($built, true));
 
 	// site_log_count: a window question answered by counting, never by a tail.
 	$cnt_node = jcb_node(array(

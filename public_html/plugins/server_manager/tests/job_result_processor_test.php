@@ -3045,4 +3045,127 @@ section('site_converger: a site container\'s converger facts land bounded');
 		'a refusal records read=false');
 }
 
+// check_status's email section (specs/agent_words_outbox_email_window.md WP3,
+// B13): every key held to its shape on arrival, through the fold every status
+// writer uses; anything else dropped, and the page escapes what is left.
+section('check_status email: held to its shapes');
+$em_good = array('active' => true, 'service' => 'smtp', 'fallback_service' => 'mailgun', 'included_mail' => true,
+	'from_domain' => 'getjoinery.com', 'envelope_domain' => 'GetJoinery.com', 'smtp_host' => 'mail.smtp2go.com', 'smtp_port' => 2525,
+	'credentials_set' => true, 'test_mode' => false, 'dry_run' => false);
+$em = JobResultProcessor::status_email($em_good);
+check($em === array('service' => 'smtp', 'fallback_service' => 'mailgun', 'active' => true, 'included_mail' => true,
+	'credentials_set' => true, 'test_mode' => false, 'dry_run' => false, 'from_domain' => 'getjoinery.com',
+	'envelope_domain' => 'getjoinery.com', 'smtp_host' => 'mail.smtp2go.com', 'smtp_port' => 2525),
+	'a well-formed email section is kept, hostnames lowercased', var_export($em, true));
+check(JobResultProcessor::email_status_words($em)
+	=== 'Sends through smtp (mail.smtp2go.com:2525, included mail), falling back to mailgun as @getjoinery.com, envelope @getjoinery.com; test mode off',
+	'the Email line in words', JobResultProcessor::email_status_words($em));
+check(strpos(JobResultProcessor::email_status_words(array('active' => true, 'test_mode' => false, 'dry_run' => false)), 'No email service is set') === 0,
+	'a section with no service says none is set (reviewer2 B5)');
+$em_bad = JobResultProcessor::status_email(array('active' => 'yes', 'service' => 'evil<script>', 'fallback_service' => 'other',
+	'included_mail' => 1, 'from_domain' => 'a@b.com', 'envelope_domain' => 'x y.com', 'sending_domain' => str_repeat('a', 254),
+	'smtp_host' => '<script>alert(1)</script>', 'smtp_port' => 70000, 'credentials_set' => 'true', 'test_mode' => null,
+	'dry_run' => array(true), 'smtp_password' => 'hunter2', 'smtp_username' => 'bob', 'email_test_recipient' => 'jane@x.com'));
+check($em_bad === array('fallback_service' => 'other'),
+	'a hostile node\'s script tag, an address, a bad port, non-bool flags and every unnamed key are dropped', var_export($em_bad, true));
+foreach (array('user:pass@host', 'ssl://host', 'host/path', '2001:db8::1', '[2001:db8::1]', '') as $h) {
+	check(!isset(JobResultProcessor::status_email(array('smtp_host' => $h))['smtp_host']), 'smtp_host ' . var_export($h, true) . ' is left out');
+}
+check(JobResultProcessor::status_email(array('smtp_host' => 'ip', 'smtp_port' => '587'))
+	=== array('smtp_host' => 'ip', 'smtp_port' => 587), 'the word ip and a port given as digits are kept');
+check(JobResultProcessor::status_email(array('smtp_port' => 0)) === array() && JobResultProcessor::status_email('smtp') === null,
+	'port 0 is dropped; an email section that is not an object is none');
+foreach (JobResultProcessor::EMAIL_SERVICES as $svc) {
+	check(JobResultProcessor::status_email(array('service' => $svc)) === array('service' => $svc), 'service ' . $svc . ' is a provider word');
+}
+$prov_dir = PathHelper::getIncludePath('includes/email_providers');
+check(count(glob($prov_dir . '/*Provider.php')) === count(JobResultProcessor::EMAIL_SERVICES),
+	'one provider word for each provider in includes/email_providers/');
+$em_fold = JobResultProcessor::fold_status_data(null, array('site_domain' => 'example.com',
+	'email' => array('smtp_host' => '<script>alert(1)</script>', 'service' => 'smtp', 'smtp_password' => 'hunter2')), 'primitive');
+check(($em_fold['email'] ?? null) === array('service' => 'smtp') && ($em_fold['site_domain'] ?? null) === 'example.com',
+	'the fold keeps only the email section\'s shapes: the script tag and the password never reach mgn_last_status_data', var_export($em_fold['email'] ?? null, true));
+$em_fold2 = JobResultProcessor::fold_status_data(null, array('email' => 'not an object'), 'primitive');
+check(!array_key_exists('email', $em_fold2), 'an email section of no shape is not stored');
+check(strpos(JobResultProcessor::email_status_words(array('smtp_host' => '<script>alert(1)</script>', 'service' => 'smtp')), '<') === false,
+	'the words re-hold a stored section, so a blob written before the check cannot carry a tag to the page');
+$ov_src = file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/node_detail_tabs/overview.php'));
+check(strpos($ov_src, "'summary' => htmlspecialchars(JobResultProcessor::email_status_words(") !== false
+	&& strpos($ov_src, "'summary' => htmlspecialchars(JobResultProcessor::mailbox_unread_words(") !== false,
+	'the Overview\'s Email and Mailbox lines escape on output');
+check(JobResultProcessor::email_status_words(array('active' => false, 'service' => 'mailgun', 'sending_domain' => 'mg.example.com',
+	'credentials_set' => false, 'test_mode' => true, 'dry_run' => true))
+	=== 'Sending is switched off (domain mg.example.com, no credentials set); test mode on, dry run on: nothing is sent',
+	'switched off, no credentials, test mode and dry run are said');
+
+// mailbox_status's unread_reports (WP4, B25): anyone on the internet can file
+// such a report, so every value is held to its closed shape again here.
+section('mailbox_status unread_reports: held to its shapes');
+$ur_in = array(
+	// The node's shape (mailbox_status.php 1.3.0): a list of {domain, reasons}.
+	'counts' => array(
+		array('domain' => 'Example.com', 'reasons' => array('unknown_structure' => 2, 'no_parser' => 5, 'jail_failed' => 1, 'not_extractable' => '3', 'made_up' => 9, 'parse_exception' => -1, 'not_recorded' => 7)),
+		array('domain' => 'b.example', 'reasons' => array('parse_exception' => 1)),
+		array('domain' => 'bad domain<script>', 'reasons' => array('jail_failed' => 4)),
+		array('domain' => 'c.example', 'reasons' => 'x'),
+		'not an entry',
+	),
+	'newest' => array(
+		array('time' => '2026-11-29T08:14:02Z', 'kind' => 'dmarc_aggregate', 'reason' => 'unknown_structure', 'sender_domain' => 'Fastmail.com',
+			'payload_name' => 'fastmail.com!example.com!1764374400!1764460800.xml.gz', 'payload_type' => 'application/gzip',
+			'payload_size' => 1234, 'payload_magic' => '1f8b0800', 'raw_cut' => false, 'subject' => 'Report <b>', 'from' => 'dmarc@fastmail.com'),
+		array('time' => 'yesterday', 'kind' => '<script>', 'reason' => 'parse_exception', 'sender_domain' => 'a@b.com',
+			'payload_name' => 'my "report" <script>alert(1)</script>.xml', 'payload_type' => 'application/zip/x',
+			'payload_size' => -5, 'payload_magic' => '1F8B08001', 'raw_cut' => 'yes'),
+		array('reason' => 'made_up', 'kind' => 'arf'),
+		array('kind' => 'tlsrpt', 'reason' => 'no_candidate_part', 'payload_name' => null, 'payload_type' => null, 'raw_cut' => true),
+		array('reason' => 'jail_failed', 'payload_name' => str_repeat('a', 300), 'payload_type' => 'Text/Plain', 'payload_magic' => 'zzzzzzzz'),
+		array('reason' => 'jail_failed'), array('reason' => 'jail_failed'), array('reason' => 'jail_failed'),
+		'not a row',
+	),
+	'raw_report' => 'From: jane@x.com',
+);
+$ur_d = JobResultProcessor::sanitise_mailbox_status(array('mailbox' => 'active', 'window_days' => 7, 'corrections' => array(), 'corpus' => array(),
+	'policy' => array(), 'unread_reports' => $ur_in));
+$ur = $ur_d['unread_reports'] ?? null;
+check(is_array($ur) && array_keys($ur) === array('counts', 'newest'), 'unread_reports keeps counts and newest only', var_export($ur, true));
+check($ur['counts'] === array('example.com' => array('jail_failed' => 1, 'unknown_structure' => 2, 'no_parser' => 5, 'not_recorded' => 7), 'b.example' => array('parse_exception' => 1)),
+	'counts: hosted domains by name shape, reason words from the compiled list, non-negative ints only', var_export($ur['counts'], true));
+check($ur['newest'][0] === array('reason' => 'unknown_structure', 'kind' => 'dmarc_aggregate', 'raw_cut' => false, 'time' => '2026-11-29T08:14:02Z',
+	'sender_domain' => 'fastmail.com', 'payload_name' => 'fastmail.com!example.com!1764374400!1764460800.xml.gz',
+	'payload_type' => 'application/gzip', 'payload_size' => 1234, 'payload_magic' => '1f8b0800'),
+	'a well-formed row keeps its shapes and nothing else (no subject, no address)', var_export($ur['newest'][0], true));
+check($ur['newest'][1] === array('reason' => 'parse_exception', 'kind' => 'other', 'raw_cut' => false, 'payload_name' => 'other', 'payload_type' => 'other'),
+	'a hostile row: kind, name (quotes, a script tag) and a type with two slashes read other; time, sender, size and magic are left out',
+	var_export($ur['newest'][1], true));
+check($ur['newest'][2] === array('reason' => 'no_candidate_part', 'kind' => 'tlsrpt', 'raw_cut' => true),
+	'a row with an unknown reason is dropped; no candidate part has no shape fields', var_export($ur['newest'][2], true));
+check($ur['newest'][3]['payload_name'] === 'other' && $ur['newest'][3]['payload_type'] === 'other' && !isset($ur['newest'][3]['payload_magic']),
+	'a 300-character name, an upper-case type and a magic that is not hex are held', var_export($ur['newest'][3], true));
+check(count($ur['newest']) === 5, 'at most the newest 5');
+check(JobResultProcessor::mailbox_unread_fell_short($ur) === 4 && JobResultProcessor::mailbox_unread_words($ur) === '4 reports this week could not be read',
+	'the Mailbox line counts jail_failed, not_extractable, unknown_structure and parse_exception, never no_parser',
+	JobResultProcessor::mailbox_unread_words($ur));
+check(JobResultProcessor::mailbox_unread_words(array('counts' => array('a.example' => array('jail_failed' => 1)))) === '1 report this week could not be read',
+	'one report reads in the singular');
+check(!isset(JobResultProcessor::sanitise_mailbox_status(array('mailbox' => 'active', 'window_days' => 7, 'corrections' => array(), 'corpus' => array(),
+	'policy' => array()))['unread_reports']), 'an older script sends none, and none is made up');
+check(!isset(JobResultProcessor::sanitise_mailbox_status(array('mailbox' => 'off', 'unread_reports' => $ur_in))['unread_reports']),
+	'a site whose Mailbox is not active carries none');
+check(JobResultProcessor::mailbox_unread_reports(array('error' => 'unreadable')) === null, 'a node that could not read its table: none, not an empty week');
+check(JobResultProcessor::mailbox_unread_reports($ur) === $ur && JobResultProcessor::mailbox_unread_words(JobResultProcessor::mailbox_unread_reports($ur)) === '4 reports this week could not be read',
+	'a second pass over what was held gives the same answer (the node and job pages run it again; reviewer2 B1)');
+$ur_node = jrp_node();
+$ur_job = jrp_job($ur_node, 'mailbox_status', '');
+$ur_job->set('mjb_result', json_encode($ur_d));
+$ur_job->save();
+$ur_last = JobResultProcessor::last_unread_reports($ur_node);
+check(is_array($ur_last) && JobResultProcessor::mailbox_unread_words($ur_last['unread']) === '4 reports this week could not be read'
+	&& ($ur_last['unread']['counts']['b.example']['parse_exception'] ?? null) === 1,
+	'the node page reads the stored job and keeps every count', var_export($ur_last['unread'] ?? null, true));
+check(($ur['newest'][4]['reason'] ?? null) === 'jail_failed', 'the not_recorded word of a row filed before the reason existed is accepted in counts');
+check(JobResultProcessor::mailbox_unread_reports('x') === null
+	&& JobResultProcessor::mailbox_unread_reports(array()) === array('counts' => array(), 'newest' => array()),
+	'a section of no shape is none; an empty one is empty');
+
 harness_finish();

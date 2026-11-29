@@ -12,6 +12,12 @@
  * Unaligned senders are surfaced first: each is either a forgery or a system
  * of yours nobody remembered, and both deserve a look.
  *
+ * A report the site could not read says why (its reason word and the shape
+ * of the part it tried) and offers its kept original as a download
+ * (DeliverabilityReportDownload): an Admin action, recorded, served as an
+ * attachment (specs/agent_words_outbox_email_window.md WP5).
+ *
+ * @version 1.1 - unread reason and part shape shown (escaped); Download original button
  * @version 1.0
  */
 
@@ -20,6 +26,13 @@ require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/admin_tabs.php'));
 
 $session = SessionControl::get_instance();
+
+// The download is answered before anything of the page is written, and ends it.
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
+		&& (string)($_POST['action'] ?? '') === DeliverabilityReportDownload::ACTION) {
+	DeliverabilityReportDownload::serve(intval($_POST['dvr_deliverability_report_id'] ?? 0), $session);
+	return;
+}
 
 $domain_id = intval(LibraryFunctions::fetch_variable('domain_id', 0, 0, ''));
 $window_days = intval(LibraryFunctions::fetch_variable('window', 30, 0, ''));
@@ -156,7 +169,33 @@ foreach ($reports as $r) {
 		: ($status === DeliverabilityReport::PARSE_FAILED ? 'bg-danger' : 'bg-warning text-dark');
 	$badge = '<span class="badge ' . $status_class . '">' . htmlspecialchars($status) . '</span>';
 	if ($status !== DeliverabilityReport::PARSE_PARSED && $r->get('dvr_parse_error')) {
-		$badge .= ' <span class="small text-muted">' . htmlspecialchars(substr($r->get('dvr_parse_error'), 0, 80)) . '</span>';
+		$badge .= ' <span class="small text-muted">' . htmlspecialchars(mb_substr((string)$r->get('dvr_parse_error'), 0, 120)) . '</span>';
+	}
+	if ($status !== DeliverabilityReport::PARSE_PARSED) {
+		// A stranger wrote the name, type and sender: escaped, every one.
+		$shape = array();
+		if ($r->get('dvr_unread_reason')) { $shape[] = 'reason ' . (string)$r->get('dvr_unread_reason'); }
+		if ($r->get('dvr_sender_domain')) { $shape[] = 'from ' . (string)$r->get('dvr_sender_domain'); }
+		if ($r->get('dvr_payload_name')) { $shape[] = 'part "' . (string)$r->get('dvr_payload_name') . '"'; }
+		if ($r->get('dvr_payload_type')) { $shape[] = (string)$r->get('dvr_payload_type'); }
+		if ($r->get('dvr_payload_size') !== null && $r->get('dvr_payload_size') !== '') {
+			$shape[] = number_format((int)$r->get('dvr_payload_size')) . ' bytes';
+		}
+		if ($r->get('dvr_payload_magic')) { $shape[] = 'starts ' . (string)$r->get('dvr_payload_magic'); }
+		if ($shape) {
+			$badge .= '<br><span class="small text-muted">' . htmlspecialchars(implode(' · ', $shape)) . '</span>';
+		}
+		if ((string)$r->get('dvr_raw_report') !== '') {
+			$badge .= '<br>' . AdminPage::action_button('Download original', '/plugins/mailbox/admin/admin_mailbox_reports', array(
+				'hidden' => array('action' => DeliverabilityReportDownload::ACTION, 'dvr_deliverability_report_id' => (int)$r->key),
+				'requires' => DeliverabilityReportDownload::REQUIRES,
+				'confirm' => 'This file is the message the report arrived in. It may contain someone\'s email, not only '
+					. 'figures. Download it?',
+			));
+			if ($r->get('dvr_raw_cut')) {
+				$badge .= ' <span class="small text-muted">Cut at 4 MB: its attachment is broken.</span>';
+			}
+		}
 	}
 	$window = '';
 	if ($r->get('dvr_begin_time')) {

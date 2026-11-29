@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.104 - log_table_tail passes older_than_hours (specs/agent_words_outbox_email_window.md WP1)
  * @version 1.103 - use_reported_site_domain: the site address follows the domain the site's agent reports (Update the address)
  * @version 1.102 - mail_log_summary, from the Logs box's Mail received buttons (hours 24 or 168)
  * @version 1.101 - retry_hosted_ai and hosted_ai_add_credit: the node page's AI credit box (specs/hosted_ai_credit.md)
@@ -440,7 +441,8 @@ class NodeDetailActions {
 					(string)($_POST['table'] ?? ''), (int)($_POST['rows'] ?? 50),
 					isset($_POST['event']) && $_POST['event'] !== '' ? (string)$_POST['event'] : null,
 					isset($_POST['hours']) && $_POST['hours'] !== '' ? (int)$_POST['hours'] : null,
-					isset($_POST['kind']) && $_POST['kind'] !== '' ? (string)$_POST['kind'] : null);
+					isset($_POST['kind']) && $_POST['kind'] !== '' ? (string)$_POST['kind'] : null,
+					isset($_POST['older_than_hours']) && $_POST['older_than_hours'] !== '' ? (int)$_POST['older_than_hours'] : null);
 				$job = ManagementJob::createFromBuild($node->key, 'log_table_tail', $built, null, $uid);
 				return self::jobUrl($job);
 			}

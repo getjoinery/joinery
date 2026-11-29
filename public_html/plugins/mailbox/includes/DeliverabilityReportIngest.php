@@ -31,6 +31,9 @@
  * live there. A failure of any kind is recorded rather than ever aborting
  * ingest of the carrying message.
  *
+ * @version 1.2 - an unread report says why, as a compiled word (dvr_unread_reason), with the shape of the last
+ *   part tried (name, type, real size, first four bytes) and who sent it; dvr_parse_error states that reason
+ *   instead of "No parser for this report kind" for all of them (specs/agent_words_outbox_email_window.md WP4)
  * @version 1.1.1 - comment wording: Private plus the relay-sealing and sending-lock add-ons
  * @version 1.1 - the parse moves behind the jail; this class detects and files
  * @version 1.0
@@ -49,6 +52,29 @@ class DeliverabilityReportIngest {
 	 *  count reaches BOTH this floor and this multiple of its prior maximum. */
 	const ESCALATION_FLOOR = 100;
 	const ESCALATION_MULTIPLE = 10;
+
+	/**
+	 * Why a report was filed unread (dvr_unread_reason): compiled words, the
+	 * only values that column holds. Each names what happened to the last
+	 * candidate part tried.
+	 */
+	const REASON_NO_CANDIDATE_PART = 'no_candidate_part';     // no attachment part to read
+	const REASON_PART_EMPTY_OR_TOO_BIG = 'part_empty_or_too_big'; // empty, unreadable, or over MAX_COMPRESSED_BYTES
+	const REASON_JAIL_FAILED = 'jail_failed';                 // the parser subprocess did not answer
+	const REASON_NOT_EXTRACTABLE = 'not_extractable';         // not zip, gzip or plain within the ceilings
+	const REASON_UNKNOWN_STRUCTURE = 'unknown_structure';     // opened, but not a document a parser knows
+	const REASON_PARSE_EXCEPTION = 'parse_exception';         // a known kind that would not parse
+	const REASON_NO_PARSER = 'no_parser';                     // a kind this site has no parser for
+	const UNREAD_REASONS = array(self::REASON_NO_CANDIDATE_PART, self::REASON_PART_EMPTY_OR_TOO_BIG,
+		self::REASON_JAIL_FAILED, self::REASON_NOT_EXTRACTABLE, self::REASON_UNKNOWN_STRUCTURE,
+		self::REASON_PARSE_EXCEPTION, self::REASON_NO_PARSER);
+
+	/** Caps on the stranger's text kept in the shape columns. */
+	const PAYLOAD_NAME_CAP = 255;
+	const PAYLOAD_TYPE_CAP = 100;
+
+	/** Tests only: a class the jail runs in place of DeliverabilityReportParser (one that is not a parser, for jail_failed). */
+	public static $parser_class = null;
 
 	/** Tests only: when set, D7 notices are handed to this callable
 	 *  (fn($domain, array $notable)) instead of being emailed. */
@@ -92,10 +118,13 @@ class DeliverabilityReportIngest {
 	 * The two-of-three content test. Returns null (not a report) or:
 	 *   ['kind' => DeliverabilityReport::KIND_*, 'payload' => ?string,
 	 *    'payload_name' => ?string, 'parsed_payload' => ?array,
-	 *    'parse_error' => ?string]
+	 *    'parse_error' => ?string, 'unread_reason' => ?string, 'shape' => ?array]
 	 * where payload is the part's bytes when the jail recognised them as a
 	 * report, parsed_payload is the flat extract the jail returned (null when
 	 * the report would not parse), and parse_error says why when it did not.
+	 * unread_reason (one of UNREAD_REASONS, null once a part parsed) and
+	 * shape (partShape(), null with no part tried) describe the same part: the
+	 * last candidate tried.
 	 */
 	public static function detect($router, string $raw_email, array $parsed): ?array {
 		$subject = self::headerString($parsed, 'subject');
@@ -125,19 +154,9 @@ class DeliverabilityReportIngest {
 		if (!$sig_subject && !$sig_name) {
 			return null;
 		}
-		$payload = null; $payload_name = null; $parsed_payload = null; $parse_error = null; $kind = null;
-		foreach ($candidates as $c) {
-			$bytes = self::partBytes($c['part']);
-			if ($bytes === null) { continue; }
-			$answer = self::openInJail($bytes);
-			if ($answer === null || $answer['kind'] === null) { continue; }
-			$payload = $bytes;
-			$payload_name = $c['name'];
-			$parsed_payload = is_array($answer['extract']) ? $answer['extract'] : null;
-			$parse_error = $answer['error'];
-			$kind = self::kindFor($answer['kind']);
-			break;
-		}
+		$tried = self::tryParts($candidates);
+		$payload = $tried['payload'];
+		$kind = $tried['kind'];
 		$sig_payload = ($payload !== null);
 
 		$signals = ($sig_subject ? 1 : 0) + ($sig_name ? 1 : 0) + ($sig_payload ? 1 : 0);
@@ -151,8 +170,132 @@ class DeliverabilityReportIngest {
 			$kind = DeliverabilityReport::KIND_UNKNOWN;
 		}
 		return array('kind' => $kind, 'payload' => $payload,
-			'payload_name' => $payload_name, 'parsed_payload' => $parsed_payload,
-			'parse_error' => $parse_error);
+			'payload_name' => $tried['payload_name'], 'parsed_payload' => $tried['parsed_payload'],
+			'parse_error' => $tried['parse_error'], 'unread_reason' => $tried['unread_reason'],
+			'shape' => $tried['shape']);
+	}
+
+	/**
+	 * Try each candidate part in the jail until one is a report. Returns
+	 * ['payload', 'payload_name', 'parsed_payload', 'parse_error', 'kind',
+	 * 'unread_reason', 'shape']: the report part found (kind set), or none
+	 * (kind null) with the reason the LAST part tried did not open. With no
+	 * candidate at all: no_candidate_part and no shape.
+	 */
+	public static function tryParts(array $candidates): array {
+		$out = array('payload' => null, 'payload_name' => null, 'parsed_payload' => null, 'parse_error' => null,
+			'kind' => null, 'unread_reason' => self::REASON_NO_CANDIDATE_PART,
+			'shape' => null);
+		foreach ($candidates as $c) {
+			$contents = self::partContents($c['part']);
+			$out['shape'] = self::partShape($c, $contents);
+			if ($contents === null || $contents === '' || strlen($contents) > self::MAX_COMPRESSED_BYTES) {
+				$out['unread_reason'] = self::REASON_PART_EMPTY_OR_TOO_BIG;
+				$out['parse_error'] = $contents === null ? 'The attachment could not be read.'
+					: 'The attachment is empty or over the ' . self::MAX_COMPRESSED_BYTES . '-byte cap ('
+						. strlen($contents) . ' bytes).';
+				continue;
+			}
+			$answer = self::openInJail($contents);
+			$reason = self::reasonFor($answer);
+			$out['unread_reason'] = $reason;
+			$out['parse_error'] = self::reasonText($reason, $answer);
+			if ($answer['kind'] === null) {
+				continue;
+			}
+			$out['payload'] = $contents;
+			$out['payload_name'] = $c['name'];
+			$out['parsed_payload'] = is_array($answer['extract']) ? $answer['extract'] : null;
+			$out['kind'] = self::kindFor($answer['kind']);
+			if ($reason === null) {
+				$out['parse_error'] = null;
+			}
+			break;
+		}
+		return $out;
+	}
+
+	/**
+	 * The reason word for one jail answer (openInJail()), or null when it is a
+	 * report that parsed.
+	 */
+	public static function reasonFor(array $answer): ?string {
+		if (!empty($answer['jail_failed'])) {
+			return self::REASON_JAIL_FAILED;
+		}
+		if ($answer['kind'] === null) {
+			$error = (string)$answer['error'];
+			if ($error === DeliverabilityReportParser::ERROR_NOT_EXTRACTABLE) return self::REASON_NOT_EXTRACTABLE;
+			if ($error === DeliverabilityReportParser::ERROR_UNKNOWN_STRUCTURE) return self::REASON_UNKNOWN_STRUCTURE;
+			if ($error === DeliverabilityReportParser::ERROR_EMPTY_OR_TOO_BIG) return self::REASON_PART_EMPTY_OR_TOO_BIG;
+			// An answer with no kind and an error this side never wrote: the
+			// parser did not answer the way it answers.
+			return self::REASON_JAIL_FAILED;
+		}
+		if (self::kindFor((string)$answer['kind']) === DeliverabilityReport::KIND_UNKNOWN) {
+			return self::REASON_NO_PARSER;
+		}
+		return is_array($answer['extract']) ? null : self::REASON_PARSE_EXCEPTION;
+	}
+
+	/** What dvr_parse_error says for $reason: the real reason, for the admin page and the download. */
+	private static function reasonText(?string $reason, array $answer): ?string {
+		$detail = (string)($answer['error'] ?? '');
+		switch ($reason) {
+			case null: return null;
+			case self::REASON_JAIL_FAILED:
+				return 'The report parser did not answer' . ($detail !== '' ? ': ' . $detail : '.');
+			case self::REASON_NOT_EXTRACTABLE:
+				return 'The attachment is not zip, gzip or plain text that opens within the size ceilings.';
+			case self::REASON_UNKNOWN_STRUCTURE:
+				return 'The attachment opened, but is not a DMARC aggregate or TLS-RPT document this parser knows.';
+			case self::REASON_PART_EMPTY_OR_TOO_BIG:
+				return 'The attachment is empty or over the size cap.';
+			case self::REASON_NO_PARSER:
+				return 'No parser for this report kind (' . mb_substr((string)$answer['kind'], 0, 40) . ').';
+			case self::REASON_PARSE_EXCEPTION:
+				return 'The report would not parse' . ($detail !== '' ? ': ' . $detail : '.');
+		}
+		return null;
+	}
+
+	/**
+	 * The shape of candidate $c: its name and type (capped stranger's text,
+	 * escaped wherever shown), its real size, and its first four bytes as hex.
+	 */
+	private static function partShape(array $c, ?string $contents): array {
+		$type = '';
+		try {
+			$type = method_exists($c['part'], 'getType') ? strtolower((string)$c['part']->getType()) : '';
+		} catch (\Throwable $e) {
+			$type = '';
+		}
+		$name = self::capText((string)$c['name'], self::PAYLOAD_NAME_CAP);
+		$type = self::capText($type, self::PAYLOAD_TYPE_CAP);
+		return array(
+			'name'  => $name !== '' ? $name : null,
+			'type'  => $type !== '' ? $type : null,
+			'size'  => $contents !== null ? strlen($contents) : null,
+			'magic' => $contents !== null && $contents !== '' ? bin2hex(substr($contents, 0, 4)) : null,
+		);
+	}
+
+	/** $text as valid UTF-8, at most $cap characters. */
+	private static function capText(string $text, int $cap): string {
+		return mb_substr(mb_scrub($text, 'UTF-8'), 0, $cap, 'UTF-8');
+	}
+
+	/**
+	 * The domain of the carrier's From (after its last @), lower case, when it
+	 * is a hostname; else null.
+	 */
+	public static function senderDomain(string $from): ?string {
+		$at = strrpos($from, '@');
+		if ($at === false) {
+			return null;
+		}
+		$domain = strtolower(rtrim(substr($from, $at + 1), "> \t\r\n"));
+		return preg_match('/^[a-z0-9.-]{1,253}$/', $domain) && strpos($domain, '.') !== false ? $domain : null;
 	}
 
 	/**
@@ -179,36 +322,36 @@ class DeliverabilityReportIngest {
 	}
 
 	/**
-	 * One MIME part's bytes, size-capped, or null. The cap is the only look
-	 * this class takes at them: everything past it happens in the jail.
+	 * One MIME part's bytes, or null when they cannot be read. The size cap
+	 * and the first four bytes are the only look this class takes at them:
+	 * everything past that happens in the jail.
 	 */
-	private static function partBytes($part): ?string {
+	private static function partContents($part): ?string {
 		try {
-			$bytes = (string)$part->getContents();
+			return (string)$part->getContents();
 		} catch (\Throwable $e) {
 			return null;
 		}
-		if ($bytes === '' || strlen($bytes) > self::MAX_COMPRESSED_BYTES) {
-			return null;
-		}
-		return $bytes;
 	}
 
 	/**
 	 * Hand the bytes to DeliverabilityReportParser in the jail and decode its
-	 * answer: ['kind' => ?string, 'extract' => ?array, 'error' => ?string].
-	 * Null when the subprocess itself failed (logged) — treated as "not a
-	 * payload", never as a reason to drop the carrying message.
+	 * answer: ['kind' => ?string, 'extract' => ?array, 'error' => ?string],
+	 * with 'jail_failed' => true when the subprocess itself failed (logged) —
+	 * treated as "not a payload", never as a reason to drop the carrying message.
 	 */
-	private static function openInJail(string $bytes): ?array {
-		$r = DocumentText::parseWith('DeliverabilityReportParser', $bytes);
+	private static function openInJail(string $bytes): array {
+		$r = self::$parser_class === null ? DocumentText::parseWith('DeliverabilityReportParser', $bytes)
+			: DocumentText::parseWith((string)self::$parser_class, $bytes);
 		if ($r['status'] !== DocumentText::OK) {
 			error_log('DeliverabilityReportIngest: report parser failed: ' . (string)$r['detail']);
-			return null;
+			return array('kind' => null, 'extract' => null, 'error' => mb_substr((string)$r['status'], 0, 40),
+				'jail_failed' => true);
 		}
 		$answer = json_decode($r['text'], true);
 		if (!is_array($answer) || !array_key_exists('kind', $answer)) {
-			return null;
+			return array('kind' => null, 'extract' => null, 'error' => 'the parser\'s answer was not readable',
+				'jail_failed' => true);
 		}
 		return array(
 			'kind'    => is_string($answer['kind']) ? $answer['kind'] : null,
@@ -234,22 +377,37 @@ class DeliverabilityReportIngest {
 		$kind = $detection['kind'];
 		$extract = null;
 		$parse_error = null;
+		$reason = $detection['unread_reason'] ?? null;
+		$shape = $detection['shape'] ?? null;
 
 		if ($kind === DeliverabilityReport::KIND_DMARC_AGGREGATE || $kind === DeliverabilityReport::KIND_TLSRPT) {
 			// Parsed in the jail at detection; here it is either the record or
 			// the reason there is none.
 			$extract = is_array($detection['parsed_payload'] ?? null) ? $detection['parsed_payload'] : null;
 			if ($extract === null) {
-				$parse_error = (string)($detection['parse_error'] ?? 'report did not parse');
+				$reason = $reason ?? self::REASON_PARSE_EXCEPTION;
+				$parse_error = (string)($detection['parse_error'] ?? 'The report would not parse.');
 			}
 		} elseif ($kind === DeliverabilityReport::KIND_ARF) {
 			try {
 				$extract = self::parseArf($raw_email, $parsed, $arriving_domain);
 			} catch (\Throwable $e) {
-				$parse_error = $e->getMessage();
+				// ARF is read from the carrier itself: no part was tried.
+				$reason = self::REASON_PARSE_EXCEPTION;
+				$shape = null;
+				$parse_error = 'The feedback report would not parse: ' . $e->getMessage();
 			}
 		} else {
-			$parse_error = 'No parser for this report kind';
+			// Detected as report mail, but no part opened as one: the reason the
+			// last part tried did not (never a catch-all).
+			$reason = $reason ?? self::REASON_NO_CANDIDATE_PART;
+			$parse_error = (string)($detection['parse_error'] ?? 'No attachment to read.');
+		}
+		if ($extract !== null || !in_array($reason, self::UNREAD_REASONS, true)) {
+			$reason = $extract !== null ? null : self::REASON_NO_CANDIDATE_PART;
+		}
+		if ($reason === self::REASON_NO_CANDIDATE_PART) {
+			$shape = null;
 		}
 
 		// Which hosted domain does this concern? A parsed report names its
@@ -293,9 +451,18 @@ class DeliverabilityReportIngest {
 			$row->set('dvr_source_count', count($extract['sources']));
 			$row->set('dvr_message_count', $extract['message_count']);
 		} else {
-			$row->set('dvr_parse_error', substr((string)$parse_error, 0, 4000));
+			$row->set('dvr_parse_error', mb_substr(mb_scrub((string)$parse_error, 'UTF-8'), 0, 4000, 'UTF-8'));
 			// D6: the original is the only way to learn why it failed — keep it.
 			$row->set('dvr_raw_report', substr($raw_email, 0, self::RAW_KEEP_CAP_BYTES));
+			$row->set('dvr_raw_cut', strlen($raw_email) > self::RAW_KEEP_CAP_BYTES);
+			$row->set('dvr_unread_reason', $reason);
+			$row->set('dvr_sender_domain', self::senderDomain(self::headerString($parsed, 'from')));
+			if (is_array($shape)) {
+				$row->set('dvr_payload_name', $shape['name']);
+				$row->set('dvr_payload_type', $shape['type']);
+				$row->set('dvr_payload_size', $shape['size']);
+				$row->set('dvr_payload_magic', $shape['magic']);
+			}
 		}
 
 		// D7 first-sighting check runs BEFORE this report's rows exist, so the

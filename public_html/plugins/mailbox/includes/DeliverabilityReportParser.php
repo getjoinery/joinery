@@ -27,6 +27,7 @@
  *
  * Runs only in the extraction subprocess; the pool never calls it directly.
  *
+ * @version 1.2 - the three no-kind errors are named constants, which the ingest reads as its reason words
  * @version 1.1 - stages a zip through DocumentText::stage(), which works inside the
  *   allowlist fence (its own run folder, no unlink)
  * @version 1.0 - the parse half of DeliverabilityReportIngest 1.0, moved behind the jail
@@ -42,17 +43,22 @@ class DeliverabilityReportParser implements SandboxParserInterface {
 	const KIND_DMARC_AGGREGATE = 'dmarc_aggregate';
 	const KIND_TLSRPT          = 'tlsrpt';
 
+	/** The errors of an answer with no kind; DeliverabilityReportIngest::reasonFor() reads each as a word. */
+	const ERROR_EMPTY_OR_TOO_BIG = 'payload empty or over the compressed ceiling';
+	const ERROR_NOT_EXTRACTABLE = 'payload not extractable within the size ceilings';
+	const ERROR_UNKNOWN_STRUCTURE = 'payload is not a report structure this parser knows';
+
 	public static function sandboxParse(string $bytes, array $options): string {
 		if ($bytes === '' || strlen($bytes) > self::MAX_COMPRESSED_BYTES) {
-			return self::answer(null, null, 'payload empty or over the compressed ceiling');
+			return self::answer(null, null, self::ERROR_EMPTY_OR_TOO_BIG);
 		}
 		$payload = self::extractPayload($bytes);
 		if ($payload === null) {
-			return self::answer(null, null, 'payload not extractable within the size ceilings');
+			return self::answer(null, null, self::ERROR_NOT_EXTRACTABLE);
 		}
 		$structural = self::classifyPayload($payload);
 		if ($structural === null) {
-			return self::answer(null, null, 'payload is not a report structure this parser knows');
+			return self::answer(null, null, self::ERROR_UNKNOWN_STRUCTURE);
 		}
 		try {
 			$extract = $structural['kind'] === self::KIND_DMARC_AGGREGATE

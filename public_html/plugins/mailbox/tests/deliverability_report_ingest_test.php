@@ -18,8 +18,15 @@
  * deferred relay-sealed path (D2's second plaintext moment) files at unlock and
  * removes its pending row.
  *
+ * WP4 of specs/agent_words_outbox_email_window.md: an unread report says why,
+ * one compiled word per way a part fails to open, with the shape of the last
+ * part tried (name and type capped, the real size, the first four bytes), the
+ * sender's domain and whether the kept original was cut; the free-text error
+ * states the same reason, never a catch-all.
+ *
  * Run: php tests/run.php db --filter=deliverability_report_ingest
  *
+ * @version 1.1 - one test per unread reason word, the shape columns, the cut original
  * @version 1.0
  */
 
@@ -84,6 +91,46 @@ function dvi_carrier(string $domain, string $org, string $report_id, string $pay
 		. "Content-Transfer-Encoding: base64\r\n\r\n"
 		. chunk_split(base64_encode(gzencode($payload)), 76, "\r\n")
 		. "--" . $boundary . "--\r\n";
+}
+
+/**
+ * A carrier whose attachments are $parts, each [name, bytes, type], sent as
+ * they are (no compression added): the bytes a part holds are the test.
+ */
+function dvi_carrier_parts(string $domain, string $org, array $parts): string {
+	$boundary = 'dvi_' . bin2hex(random_bytes(4));
+	$out = "From: Reporter <noreply@" . $org . ">\r\n"
+		. "To: <postmaster@" . $domain . ">\r\n"
+		. "Subject: Report domain: " . $domain . " Submitter: " . $org . " Report-ID: " . bin2hex(random_bytes(4)) . "\r\n"
+		. "Message-ID: <" . bin2hex(random_bytes(6)) . "@" . $org . ">\r\n"
+		. "Date: Sun, 24 Aug 2026 10:00:00 +0000\r\n"
+		. "MIME-Version: 1.0\r\n"
+		. "Content-Type: multipart/mixed; boundary=\"" . $boundary . "\"\r\n\r\n"
+		. "--" . $boundary . "\r\nContent-Type: text/plain\r\n\r\nAttached.\r\n";
+	foreach ($parts as list($name, $bytes, $type)) {
+		$out .= "--" . $boundary . "\r\n"
+			. "Content-Type: " . $type . "; name=\"" . $name . "\"\r\n"
+			. "Content-Disposition: attachment; filename=\"" . $name . "\"\r\n"
+			. "Content-Transfer-Encoding: base64\r\n\r\n"
+			. chunk_split(base64_encode($bytes), 76, "\r\n");
+	}
+	return $out . "--" . $boundary . "--\r\n";
+}
+
+/** File $raw at $dom and return the one new report row it made, or null. */
+function dvi_file_one(PDO $db, InboundEmailRouter $router, InboundEmailDomain $dom, string $raw): ?array {
+	$before = array_map('intval', dvi_register_reports($db, intval($dom->key)));
+	$router->processEmail($raw, 'postmaster@' . strtolower($dom->get('ied_domain')));
+	$after = array_map('intval', dvi_register_reports($db, intval($dom->key)));
+	$new = array_values(array_diff($after, $before));
+	if (count($new) !== 1) {
+		return null;
+	}
+	$q = $db->prepare("SELECT dvr_parse_status, dvr_kind, dvr_unread_reason, dvr_parse_error, dvr_sender_domain, dvr_payload_name,"
+		. " dvr_payload_type, dvr_payload_size, dvr_payload_magic, dvr_raw_cut, length(dvr_raw_report) AS raw_len"
+		. " FROM dvr_deliverability_reports WHERE dvr_deliverability_report_id = ?");
+	$q->execute(array($new[0]));
+	return $q->fetch(PDO::FETCH_ASSOC) ?: null;
 }
 
 function dvi_register_reports(PDO $db, int $domain_id): array {
@@ -261,8 +308,74 @@ $q = $db->prepare("SELECT COUNT(*) FROM iem_inbound_email_messages WHERE iem_inb
 $q->execute(array($pending_id));
 check((int)$q->fetchColumn() === 0, 'and the pending message row is gone');
 
+section('WP4: an unread report says why, one word per way a part fails');
+
+$udom = dvi_domain();
+$uname = strtolower($udom->get('ied_domain'));
+$part_name = 'reporter.example!' . $uname . '!1787356800!1787443199.xml.gz';
+$catch_all = 'No parser for this report kind';
+
+$t = DeliverabilityReportIngest::tryParts(array());
+check($t['unread_reason'] === DeliverabilityReportIngest::REASON_NO_CANDIDATE_PART && $t['shape'] === null && $t['kind'] === null,
+	'no_candidate_part: no part to try, and no shape', json_encode($t));
+
+$r = dvi_file_one($db, $router, $udom, dvi_carrier_parts($uname, 'reporter.example',
+	array(array($part_name, gzencode('this is plain text, not a report'), 'application/gzip'))));
+check($r !== null && $r['dvr_unread_reason'] === 'unknown_structure' && $r['dvr_parse_status'] === DeliverabilityReport::PARSE_UNPARSED,
+	'unknown_structure: a gzip whose payload is not XML', json_encode($r));
+check($r !== null && $r['dvr_payload_magic'] === '1f8b0800' && $r['dvr_payload_name'] === $part_name
+	&& $r['dvr_payload_type'] === 'application/gzip' && (int)$r['dvr_payload_size'] > 0 && $r['dvr_raw_cut'] === false,
+	'with the part\'s magic, name, type, real size, and an original kept whole', json_encode($r));
+check($r !== null && $r['dvr_sender_domain'] === 'reporter.example', 'the sender\'s domain, from the last @ of the From');
+check($r !== null && strpos((string)$r['dvr_parse_error'], $catch_all) === false && $r['dvr_parse_error'] !== '',
+	'the free text states the real reason, not the catch-all', (string)($r['dvr_parse_error'] ?? ''));
+
+$r = dvi_file_one($db, $router, $udom, dvi_carrier_parts($uname, 'reporter.example',
+	array(array($part_name, "\x1f\x8b\x08\x00" . random_bytes(64), 'application/gzip'))));
+check($r !== null && $r['dvr_unread_reason'] === 'not_extractable' && strpos((string)$r['dvr_payload_magic'], '1f8b') === 0,
+	'not_extractable: a gzip header over bytes that do not inflate', json_encode($r));
+
+$r = dvi_file_one($db, $router, $udom, dvi_carrier_parts($uname, 'reporter.example',
+	array(array($part_name, gzencode('<feedback><report_metadata><org_name>x</org_name></report_metadata></feedback>'), 'application/gzip'))));
+check($r !== null && $r['dvr_unread_reason'] === 'parse_exception' && $r['dvr_kind'] === DeliverabilityReport::KIND_DMARC_AGGREGATE
+	&& $r['dvr_parse_status'] === DeliverabilityReport::PARSE_FAILED,
+	'parse_exception: an aggregate report with no policy domain', json_encode($r));
+
+$big = random_bytes(DeliverabilityReportIngest::MAX_COMPRESSED_BYTES + 1048576);
+$r = dvi_file_one($db, $router, $udom, dvi_carrier_parts($uname, 'reporter.example',
+	array(array($part_name, $big, 'application/gzip'))));
+check($r !== null && $r['dvr_unread_reason'] === 'part_empty_or_too_big' && (int)$r['dvr_payload_size'] === strlen($big),
+	'part_empty_or_too_big: over the cap, with its real size', json_encode(array_diff_key((array)$r, array('dvr_parse_error' => 1))));
+check($r !== null && $r['dvr_raw_cut'] === true && (int)$r['raw_len'] === DeliverabilityReportIngest::RAW_KEEP_CAP_BYTES,
+	'an original over 4 MB is kept cut, and says so', json_encode(array('cut' => $r['dvr_raw_cut'] ?? null, 'len' => $r['raw_len'] ?? null)));
+
+DeliverabilityReportIngest::$parser_class = 'NoSuchDeliverabilityParser';
+$r = dvi_file_one($db, $router, $udom, dvi_carrier_parts($uname, 'reporter.example',
+	array(array($part_name, gzencode('anything'), 'application/gzip'))));
+DeliverabilityReportIngest::$parser_class = null;
+check($r !== null && $r['dvr_unread_reason'] === 'jail_failed', 'jail_failed: the parser subprocess gave no answer', json_encode($r));
+
+check(DeliverabilityReportIngest::reasonFor(array('kind' => 'bimi_report', 'extract' => null, 'error' => null)) === 'no_parser',
+	'no_parser: a kind the jail named that this site has no parser for');
+check(DeliverabilityReportIngest::reasonFor(array('kind' => 'dmarc_aggregate', 'extract' => array('x' => 1), 'error' => null)) === null,
+	'a report that parsed has no reason');
+
+$hostile = str_repeat('a', 280) . ' "quoted" <script>alert(1)</script>.xml.gz';
+$r = dvi_file_one($db, $router, $udom, dvi_carrier_parts($uname, 'reporter.example', array(
+	array($part_name, gzencode('not a report'), 'application/gzip'),
+	array($hostile, gzencode('not a report either'), 'application/x-evil/two'),
+)));
+check($r !== null && mb_strlen((string)$r['dvr_payload_name']) === DeliverabilityReportIngest::PAYLOAD_NAME_CAP,
+	'the shape is the LAST part tried, its name capped at filing', json_encode(array('name_len' => mb_strlen((string)($r['dvr_payload_name'] ?? '')))));
+check($r !== null && mb_strlen((string)$r['dvr_payload_type']) <= DeliverabilityReportIngest::PAYLOAD_TYPE_CAP,
+	'and its type capped');
+
+$parser_src = file_get_contents(PathHelper::getIncludePath('plugins/mailbox/includes/DeliverabilityReportIngest.php'));
+check(strpos($parser_src, "'" . $catch_all . "'") === false, 'the catch-all error text is gone from the ingest');
+
 dvi_register_logs($db, intval($dom->key));
 dvi_register_logs($db, intval($fdom->key));
+dvi_register_logs($db, intval($udom->key));
 DeliverabilityReportIngest::$notice_capture = null;
 
 harness_finish();

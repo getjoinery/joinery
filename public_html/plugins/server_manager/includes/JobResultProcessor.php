@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.158 - check_status's email section (status_email) and mailbox_status's unread_reports
+ *                 (mailbox_unread_reports), each value held to its shape (specs/agent_words_outbox_email_window.md WP3, WP4)
  * @version 1.157 - sanitise_host_report keeps conntrack, the connection table's fill (host_report 1.47); null from an
  *                 older node. sanitise_net_health keeps the table's limits and the open connections beside it
  *                 (net_health 1.1), and its verdict says when a full table is mostly entries with nothing open
@@ -421,6 +423,15 @@ class JobResultProcessor {
 		// The fold owns these two; they are never data and never carried as data.
 		unset($previous[self::STATUS_META_KEY], $previous[self::STATUS_CARRIED_KEY]);
 		unset($measured[self::STATUS_META_KEY], $measured[self::STATUS_CARRIED_KEY]);
+		// The site's email settings (check_status, agent 1.139.0), held to their
+		// shapes here because every writer comes through here; a value of any
+		// other shape is dropped, and an email section of no shape at all is not kept.
+		if (array_key_exists('email', $measured)) {
+			$measured['email'] = self::status_email($measured['email']);
+			if ($measured['email'] === null) {
+				unset($measured['email']);
+			}
+		}
 
 		$folded   = $measured;
 		$new_meta = [];
@@ -4635,7 +4646,7 @@ HTML;
 			'malformed'         => 'its reply could not be read',
 			'cname'             => 'answered with an alias (CNAME)',
 		);
-		if (isset($words[$reason])) {
+		if (is_string($reason) && isset($words[$reason])) {
 			return $words[$reason] . (is_int($ms) ? ' (' . $ms . ' ms)' : '');
 		}
 		return 'no clean answer';
@@ -4664,6 +4675,117 @@ HTML;
 		return $out;
 	}
 
+	/**
+	 * Why the site could not read a report it filed (DeliverabilityReportIngest,
+	 * dvr_unread_reason), and the ones that mean our parser fell short, which the
+	 * node page counts; no_parser and junk that only looked like a report are not.
+	 */
+	const MAILBOX_UNREAD_REASONS = array('no_candidate_part', 'part_empty_or_too_big', 'jail_failed', 'not_extractable',
+		'unknown_structure', 'parse_exception', 'no_parser',
+		// A row filed before the site recorded a reason (mailbox_status 1.3.0).
+		'not_recorded');
+	const MAILBOX_UNREAD_FELL_SHORT = array('not_extractable', 'unknown_structure', 'parse_exception', 'jail_failed');
+	/** The report kinds the site files (DeliverabilityReport KIND_*); any other reads 'other'. */
+	const MAILBOX_REPORT_KINDS = array('dmarc_aggregate', 'tlsrpt', 'arf', 'unknown');
+
+	/**
+	 * mailbox_status's unread_reports (specs/agent_words_outbox_email_window.md
+	 * WP4): reports the site could not read. Anyone on the internet can file
+	 * one, so every value is held to a closed shape again here:
+	 *   counts: {hosted domain: {reason word: n >= 0}}, the last 7 days
+	 *   newest: up to 5 of {time, kind, reason, sender_domain, payload_name,
+	 *           payload_type, payload_size, payload_magic, raw_cut}
+	 * An item whose reason is not a compiled word is dropped; a kind, name or
+	 * type outside its shape reads 'other'; a sender domain, time, size or
+	 * magic outside its shape is left out. null when the section is not an object.
+	 */
+	public static function mailbox_unread_reports($in) {
+		// The node sends {counts: [{domain, reasons: {word: n}}], newest: [...]},
+		// or {error: unreadable} when its table cannot be read: nothing to hold.
+		// What this returns holds counts as {domain: {word: n}}, and the pages
+		// run this again on what was held, so both shapes are read and the
+		// answer of a second pass is the first's.
+		if (!is_array($in) || isset($in['error'])) { return null; }
+		$counts = array();
+		$raw = is_array($in['counts'] ?? null) ? $in['counts'] : array();
+		$entries = array();
+		foreach (array_slice($raw, 0, 100, true) as $key => $entry) {
+			if (is_int($key)) {
+				// The node's list.
+				$entries[] = array(is_array($entry) && is_string($entry['domain'] ?? null) ? $entry['domain'] : null,
+					is_array($entry) ? ($entry['reasons'] ?? null) : null);
+			} else {
+				// What a first pass held.
+				$entries[] = array($key, $entry);
+			}
+		}
+		foreach ($entries as $pair) {
+			$domain = self::mailbox_domain($pair[0]);
+			$by_reason = $pair[1];
+			if ($domain === null || !is_array($by_reason)) { continue; }
+			$row = array();
+			foreach (self::MAILBOX_UNREAD_REASONS as $reason) {
+				if (is_int($by_reason[$reason] ?? null) && $by_reason[$reason] >= 0) {
+					$row[$reason] = $by_reason[$reason];
+				}
+			}
+			$counts[$domain] = $row;
+		}
+		$newest = array();
+		foreach (array_slice(is_array($in['newest'] ?? null) ? $in['newest'] : array(), 0, 20) as $r) {
+			if (count($newest) >= 5) { break; }
+			if (!is_array($r) || !in_array($r['reason'] ?? null, self::MAILBOX_UNREAD_REASONS, true)) { continue; }
+			$item = array(
+				'reason'  => $r['reason'],
+				'kind'    => in_array($r['kind'] ?? null, self::MAILBOX_REPORT_KINDS, true) ? $r['kind'] : 'other',
+				'raw_cut' => ($r['raw_cut'] ?? null) === true,
+			);
+			$time = $r['time'] ?? null;
+			if (is_string($time) && preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?Z$/', $time)) {
+				$item['time'] = $time;
+			}
+			$sender = self::mailbox_domain($r['sender_domain'] ?? null);
+			if ($sender !== null) {
+				$item['sender_domain'] = $sender;
+			}
+			if (array_key_exists('payload_name', $r) && $r['payload_name'] !== null) {
+				$name = $r['payload_name'];
+				$item['payload_name'] = (is_string($name) && strlen($name) <= 200
+					&& preg_match('/^[A-Za-z0-9._-]+(![A-Za-z0-9._-]+)*$/', $name)) ? $name : 'other';
+			}
+			if (array_key_exists('payload_type', $r) && $r['payload_type'] !== null) {
+				$type = $r['payload_type'];
+				$item['payload_type'] = (is_string($type) && strlen($type) <= 100
+					&& preg_match('#^[a-z0-9.+-]+/[a-z0-9.+-]+$#', $type)) ? $type : 'other';
+			}
+			if (is_int($r['payload_size'] ?? null) && $r['payload_size'] >= 0) {
+				$item['payload_size'] = $r['payload_size'];
+			}
+			if (is_string($r['payload_magic'] ?? null) && preg_match('/^[0-9a-f]{8}$/', $r['payload_magic'])) {
+				$item['payload_magic'] = $r['payload_magic'];
+			}
+			$newest[] = $item;
+		}
+		return array('counts' => $counts, 'newest' => $newest);
+	}
+
+	/** How many of a held unread_reports section's reports this week our parser fell short on. */
+	public static function mailbox_unread_fell_short(array $u) {
+		$n = 0;
+		foreach (is_array($u['counts'] ?? null) ? $u['counts'] : array() as $by_reason) {
+			foreach (self::MAILBOX_UNREAD_FELL_SHORT as $reason) {
+				$n += (is_array($by_reason) && is_int($by_reason[$reason] ?? null)) ? $by_reason[$reason] : 0;
+			}
+		}
+		return $n;
+	}
+
+	/** The Mailbox line's words for a held unread_reports section: "3 reports this week could not be read". */
+	public static function mailbox_unread_words(array $u) {
+		$n = self::mailbox_unread_fell_short($u);
+		return number_format($n) . ' report' . ($n === 1 ? '' : 's') . ' this week could not be read';
+	}
+
 	public static function sanitise_mailbox_status($d) {
 		if (!is_array($d) || !array_key_exists('domain', $d)) {
 			$out = self::sanitise_spam_learning_status($d);
@@ -4675,6 +4797,13 @@ HTML;
 						$out['domains'][] = array('domain' => $name, 'enabled' => ($row['enabled'] ?? null) === true,
 							'protected' => ($row['protected'] ?? null) === true) + self::mailbox_domain_arrivals($row);
 					}
+				}
+			}
+			// Reports the site could not read (WP4); absent from an older script.
+			if (!empty($out['read']) && ($out['mailbox'] ?? '') === 'active' && is_array($d) && array_key_exists('unread_reports', $d)) {
+				$unread = self::mailbox_unread_reports($d['unread_reports']);
+				if ($unread !== null) {
+					$out['unread_reports'] = $unread;
 				}
 			}
 			return $out;
@@ -5213,6 +5342,30 @@ HTML;
 			'boot_id_before' => (string)($r['boot_id_before'] ?? ''),
 			'came_back_at'   => $r['came_back_at'] ?? null,
 		];
+	}
+
+	/**
+	 * The newest answered mailbox_status of the last 8 days that carried
+	 * unread_reports, for the node page's Mailbox line: ['job' => ManagementJob,
+	 * 'unread' => the held section], or null. Re-held on read, so a row stored
+	 * before mailbox_unread_reports existed cannot reach the page unchecked.
+	 */
+	public static function last_unread_reports($node) {
+		$db = DbConnector::get_instance()->get_db_link();
+		$q = $db->prepare("SELECT mjb_management_job_id FROM mjb_management_jobs
+			WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'mailbox_status' AND mjb_status = 'completed'
+			  AND mjb_delete_time IS NULL AND mjb_create_time > now() AT TIME ZONE 'UTC' - make_interval(days => 8)
+			ORDER BY mjb_management_job_id DESC LIMIT 5");
+		$q->execute([(int)$node->key]);
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) {
+			$job = new ManagementJob((int)$id, TRUE);
+			$r = json_decode((string)$job->get('mjb_result'), true);
+			if (is_array($r) && array_key_exists('unread_reports', $r)) {
+				$unread = self::mailbox_unread_reports($r['unread_reports']);
+				return $unread === null ? null : ['job' => $job, 'unread' => $unread];
+			}
+		}
+		return null;
 	}
 
 	/** A scheduled reboot not yet seen to have happened: the uptime pass keeps asking for host reports. */
@@ -6431,6 +6584,98 @@ HTML;
 			if (is_string($v) && preg_match('#^[A-Za-z0-9._@:/-]{1,200}$#', $v)) { $services[] = $v; }
 		}
 		return array('source' => $source, 'services' => $services);
+	}
+
+	/** The email providers a site may send through (includes/email_providers/), as check_status names them. */
+	const EMAIL_SERVICES = array('brevo', 'connected_account', 'joinery_services', 'mailgun', 'mailjet', 'postfix',
+		'postmark', 'resend', 'sendgrid', 'ses', 'smtp2go', 'smtp');
+
+	/**
+	 * check_status's email (agent 1.139.0; specs/agent_words_outbox_email_window.md
+	 * WP3): the site's sending settings, configuration only. Each key is kept only
+	 * in its shape: a provider word from EMAIL_SERVICES or 'other', a hostname,
+	 * the word 'ip' for an SMTP host given as an address, a port, a boolean.
+	 * Anything else is dropped; null when the section is not an object.
+	 */
+	public static function status_email($in) {
+		if (!is_array($in)) { return null; }
+		$host = function ($v) {
+			return (is_string($v) && preg_match('/^[A-Za-z0-9.-]{1,253}$/', $v)) ? strtolower($v) : null;
+		};
+		$out = array();
+		foreach (array('service', 'fallback_service') as $k) {
+			if (is_string($in[$k] ?? null) && ($in[$k] === 'other' || in_array($in[$k], self::EMAIL_SERVICES, true))) {
+				$out[$k] = $in[$k];
+			}
+		}
+		foreach (array('active', 'included_mail', 'credentials_set', 'test_mode', 'dry_run') as $k) {
+			if (is_bool($in[$k] ?? null)) {
+				$out[$k] = $in[$k];
+			}
+		}
+		foreach (array('from_domain', 'envelope_domain', 'sending_domain', 'smtp_host') as $k) {
+			$h = $host($in[$k] ?? null);
+			if ($h !== null) {
+				$out[$k] = $h;
+			}
+		}
+		$port = $in['smtp_port'] ?? null;
+		if (is_string($port) && preg_match('/^[0-9]{1,5}$/', $port)) { $port = (int)$port; }
+		if (is_int($port) && $port >= 1 && $port <= 65535) {
+			$out['smtp_port'] = $port;
+		}
+		return $out;
+	}
+
+	/**
+	 * The Overview's Email line from a held status_email() section, plain text
+	 * (the caller escapes it): "Sends through smtp (mail.smtp2go.com:2525,
+	 * included mail) as @getjoinery.com, envelope @getjoinery.com; test mode off".
+	 */
+	public static function email_status_words(array $e) {
+		$e = self::status_email($e) ?? array();
+		if (($e['active'] ?? null) === false) {
+			$out = 'Sending is switched off';
+		} else {
+			// No service in a section the node sent means none is set (reviewer2 B5).
+			$out = isset($e['service']) ? 'Sends through ' . $e['service'] : 'No email service is set';
+		}
+		$inside = array();
+		if (isset($e['smtp_host'])) {
+			$inside[] = ($e['smtp_host'] === 'ip' ? 'an IP address' : $e['smtp_host']) . (isset($e['smtp_port']) ? ':' . $e['smtp_port'] : '');
+		}
+		if (isset($e['sending_domain'])) {
+			$inside[] = 'domain ' . $e['sending_domain'];
+		}
+		if (!empty($e['included_mail'])) {
+			$inside[] = 'included mail';
+		}
+		if (($e['credentials_set'] ?? null) === false && empty($e['included_mail'])) {
+			$inside[] = 'no credentials set';
+		}
+		if ($inside) {
+			$out .= ' (' . implode(', ', $inside) . ')';
+		}
+		if (isset($e['fallback_service'])) {
+			$out .= ', falling back to ' . $e['fallback_service'];
+		}
+		if (isset($e['from_domain'])) {
+			$out .= ' as @' . $e['from_domain'];
+		}
+		if (isset($e['envelope_domain'])) {
+			$out .= ', envelope @' . $e['envelope_domain'];
+		}
+		$modes = array();
+		if (isset($e['test_mode'])) {
+			$modes[] = 'test mode ' . ($e['test_mode'] ? 'on' : 'off');
+		}
+		if (!empty($e['dry_run'])) {
+			$modes[] = 'dry run on: nothing is sent';
+		}
+		if ($modes) {
+			$out .= '; ' . implode(', ', $modes);
+		}
+		return $out;
 	}
 
 	/**

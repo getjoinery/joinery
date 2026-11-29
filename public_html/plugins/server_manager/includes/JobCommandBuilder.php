@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.180 - build_log_table_tail takes older_than_hours and reads the outbox (agent 1.139.0,
+ *                specs/agent_words_outbox_email_window.md WP1, WP2)
  * @version 1.179 - build_mail_log_summary: what the site's Postfix did with its mail, compiled counts (agent 1.136.0,
  *                specs/mailbox_diagnosis_words.md WP3)
  * @version 1.178 - a bare-metal install whose install.sh signs root in to PostgreSQL by peer is handed no postgres password
@@ -558,6 +560,7 @@ class JobCommandBuilder {
 		'form_errors' => 'Form errors',
 		'webhooks'    => 'Webhook log',
 		'errors'      => 'Error table',
+		'outbox'      => 'Outbox',
 	];
 
 	/**
@@ -572,11 +575,22 @@ class JobCommandBuilder {
 	];
 	const LOG_ERRORS_AGENT = '1.127.0';
 
+	/**
+	 * The agent that first reads a window of a log table (older_than_hours)
+	 * and the outbox (table=outbox): an older one refuses both, so the plane
+	 * neither sends nor offers them before this version
+	 * (specs/agent_words_outbox_email_window.md WP1, WP2).
+	 */
+	const LOG_WINDOW_AGENT = '1.139.0';
+
 	/** The log tables this node's agent can read: LOG_TABLES less what its agent is too old for. */
 	public static function log_tables_for($node) {
 		$tables = self::LOG_TABLES;
 		if (version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_ERRORS_AGENT, '<')) {
 			unset($tables['errors']);
+		}
+		if (version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_WINDOW_AGENT, '<')) {
+			unset($tables['outbox']);
 		}
 		return $tables;
 	}
@@ -2228,8 +2242,10 @@ class JobCommandBuilder {
 	 * @param string|null $event one of LOG_EVENTS' keys, table events only
 	 * @param int|null    $hours 1..LOG_MAX_HOURS: only the last hours
 	 * @param string|null $kind  one of LOG_ERROR_KINDS' keys, table errors only
+	 * @param int|null    $older_than_hours 1..LOG_MAX_HOURS-1: only rows older than that many
+	 *                    hours (the window then runs from hours, or LOG_MAX_HOURS, ago)
 	 */
-	public static function build_log_table_tail($node, $table, $rows = 50, $event = null, $hours = null, $kind = null) {
+	public static function build_log_table_tail($node, $table, $rows = 50, $event = null, $hours = null, $kind = null, $older_than_hours = null) {
 		if (!self::has_primitive($node, 'log_table_tail')) {
 			throw new Exception(
 				"Node '{$node->get('mgn_slug')}' cannot read its log tables. "
@@ -2246,10 +2262,15 @@ class JobCommandBuilder {
 			throw new Exception("Node '{$node->get('mgn_slug')}' cannot read its error table: that needs agent "
 				. self::LOG_ERRORS_AGENT . ' or newer. ' . AgentVocabulary::needs_newer_agent_text($node, []));
 		}
-		return self::build_log_table_tail_primitive($node, $table, $rows, $event, $hours, $kind);
+		if (((string)$table === 'outbox' || $older_than_hours !== null)
+				&& version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_WINDOW_AGENT, '<')) {
+			throw new Exception("Node '{$node->get('mgn_slug')}' cannot read its outbox or older log rows: that needs agent "
+				. self::LOG_WINDOW_AGENT . ' or newer. ' . AgentVocabulary::needs_newer_agent_text($node, []));
+		}
+		return self::build_log_table_tail_primitive($node, $table, $rows, $event, $hours, $kind, $older_than_hours);
 	}
 
-	public static function build_log_table_tail_primitive($node, $table, $rows = 50, $event = null, $hours = null, $kind = null) {
+	public static function build_log_table_tail_primitive($node, $table, $rows = 50, $event = null, $hours = null, $kind = null, $older_than_hours = null) {
 		$table = (string)$table;
 		if (!array_key_exists($table, self::LOG_TABLES)) {
 			throw new Exception("'" . $table . "' is not a log table the node offers. Choose one of: "
@@ -2283,6 +2304,16 @@ class JobCommandBuilder {
 					. implode(', ', array_keys(self::LOG_ERROR_KINDS)) . ', on the error table.');
 			}
 			$params['kind'] = $kind;
+		}
+		if ($older_than_hours !== null) {
+			if (!is_numeric($older_than_hours) || (int)$older_than_hours != $older_than_hours
+					|| (int)$older_than_hours < 1 || (int)$older_than_hours > self::LOG_MAX_HOURS - 1) {
+				throw new Exception('Older than hours must be between 1 and ' . (self::LOG_MAX_HOURS - 1) . '.');
+			}
+			if (isset($params['hours']) && $params['hours'] <= (int)$older_than_hours) {
+				throw new Exception('Hours must be greater than older than hours: the window runs from hours ago to older than hours ago.');
+			}
+			$params['older_than_hours'] = (int)$older_than_hours;
 		}
 		return ['primitive' => 'log_table_tail', 'params' => $params];
 	}

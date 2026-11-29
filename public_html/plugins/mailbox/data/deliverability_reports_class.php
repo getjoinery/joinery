@@ -17,6 +17,13 @@
  * said. Report rows themselves never expire — they are small, and they are
  * the only historical record of who has sent as a domain.
  *
+ * An unread report (not parsed) also says why, as a compiled word
+ * (dvr_unread_reason, DeliverabilityReportIngest::UNREAD_REASONS), with the
+ * shape of the last part tried and the domain it came from. Name and type are
+ * a stranger's text, capped at filing and escaped wherever shown.
+ *
+ * @version 1.2 - dvr_unread_reason, dvr_sender_domain, dvr_payload_name/type/size/magic, dvr_raw_cut
+ *   (specs/agent_words_outbox_email_window.md WP4)
  * @version 1.1
  */
 
@@ -68,6 +75,18 @@ class DeliverabilityReport extends SystemBase {
 		'dvr_parse_error'   => array('type'=>'text'),
 		// Raw carrier message, held only while dvr_parse_status != parsed.
 		'dvr_raw_report'    => array('type'=>'text'),
+		// Whether the kept original was cut at RAW_KEEP_CAP_BYTES (its attachment is then broken).
+		'dvr_raw_cut'       => array('type'=>'bool'),
+		// Why an unread report was not read: one of DeliverabilityReportIngest::UNREAD_REASONS.
+		'dvr_unread_reason' => array('type'=>'varchar(32)'),
+		// The domain of the carrier's From (after its last @), when a hostname.
+		'dvr_sender_domain' => array('type'=>'varchar(253)'),
+		// The last candidate part tried: its name (cap 255) and type (cap 100) as
+		// the stranger wrote them, its real size, its first four bytes as hex.
+		'dvr_payload_name'  => array('type'=>'varchar(255)'),
+		'dvr_payload_type'  => array('type'=>'varchar(100)'),
+		'dvr_payload_size'  => array('type'=>'int8'),
+		'dvr_payload_magic' => array('type'=>'varchar(8)'),
 		// The policy block the reporter said it evaluated against (JSON).
 		'dvr_policy_published' => array('type'=>'text'),
 		'dvr_source_count'  => array('type'=>'int4', 'is_nullable'=>false, 'default'=>0),

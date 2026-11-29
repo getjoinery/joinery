@@ -23,6 +23,8 @@ class QueuedEmailException extends SystemBaseException {}
  * give_up() and expire_stale(). EmailSender::send() writes the row and its
  * outcome; the SendQueuedEmails task sends Ready rows and retries Error rows.
  *
+ * @version 3.2 - equ_is_member_mail: every row written says whether it is a member's own mail (true) or the
+ *   site's (false); NULL only on rows from before the mark (specs/agent_words_outbox_email_window.md B1, B15)
  * @version 3.1 - equ_given_up_time (kept across a send-once revive, cleared by Sent); readdress() for a retry sent
  *   to the test trap (reviewer2 F2, F3)
  * @version 3.0 - the outbox: recipients, template, record, send-once key, sent time, service, error and lock time;
@@ -42,7 +44,7 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 	// The outbox's own columns are written only by EmailSender (R11).
 	public static $api_unwritable_fields = array(
 		'equ_recipients', 'equ_message_extras', 'equ_template', 'equ_entity_type', 'equ_entity_id', 'equ_once_key',
-		'equ_service', 'equ_error', 'equ_sent_time', 'equ_locked_time', 'equ_given_up_time',
+		'equ_service', 'equ_error', 'equ_sent_time', 'equ_locked_time', 'equ_given_up_time', 'equ_is_member_mail',
 	);
 
 	// The states an email can be in
@@ -105,6 +107,11 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 	    // its feature's next pass, cleared only by Sent, so the failed-email
 	    // alarm still sees a notice that keeps failing (reviewer2 F2).
 	    'equ_given_up_time' => array('type'=>'timestamp(6)'),
+	    // A member's own mail (a compose from a hosted mailbox address, sent by
+	    // the site's provider): true. The site's own mail: false. NULL only on
+	    // rows written before the mark. Nullable with no default on purpose:
+	    // every writer states it, and an old row stays unknown (B15).
+	    'equ_is_member_mail' => array('type'=>'bool'),
 	);
 
 	// Retention (S5): finished rows older than the window go, except a
@@ -129,6 +136,8 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 	 */
 	function save($debug = false) {
 		if ($this->key === NULL) {
+			// A row posted over the API is the site's own mail.
+			$this->set('equ_is_member_mail', false);
 			$trap = EmailSender::testModeTrap();
 			$to   = trim((string)$this->get('equ_to'));
 			if ($trap === '') {
@@ -188,9 +197,10 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 	/**
 	 * The columns of a row for $message, as it stands after the test-mode
 	 * redirect. Names and the address are held to their columns; the
-	 * subject is kept whole.
+	 * subject is kept whole. equ_is_member_mail is always written, as the
+	 * words true or false (never NULL).
 	 */
-	private static function row_values(EmailMessage $message): array {
+	private static function row_values(EmailMessage $message, bool $member_mail): array {
 		$people = function ($list) {
 			$out = array();
 			foreach ((array)$list as $r) {
@@ -214,19 +224,21 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 			'equ_entity_type' => $about['type'] ?? null,
 			'equ_entity_id' => $about['id'] ?? null,
 			'equ_once_key' => $message->getOnceKey(),
+			'equ_is_member_mail' => $member_mail ? 'true' : 'false',
 		);
 	}
 
 	/**
 	 * Insert a row for $message at $status (LOCKED for a send under way,
 	 * READY_TO_SEND for a queued one, ERROR_SENDING for an unrecorded retry),
-	 * with $body and $extras or none. Returns the new row's id.
+	 * with $body and $extras or none. $member_mail marks a member's own mail
+	 * (equ_is_member_mail); every row states it. Returns the new row's id.
 	 *
 	 * @throws Throwable on a database error; the caller decides what that costs
 	 */
 	public static function open_row(EmailMessage $message, int $status, ?string $body = null, ?string $extras = null,
-			?string $service = null, ?string $error = null, bool $content_free = false): int {
-		$v = self::row_values($message);
+			?string $service = null, ?string $error = null, bool $content_free = false, bool $member_mail = false): int {
+		$v = self::row_values($message, $member_mail);
 		$v['equ_status'] = $status;
 		$v['equ_body'] = $body;
 		$v['equ_message_extras'] = $extras;
@@ -256,8 +268,8 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 	 *   failed claim must never look like one (N9)
 	 */
 	public static function claim_once(EmailMessage $message, int $status, ?string $body, ?string $extras,
-			bool $content_free = false): ?int {
-		$v = self::row_values($message);
+			bool $content_free = false, bool $member_mail = false): ?int {
+		$v = self::row_values($message, $member_mail);
 		if ($v['equ_entity_type'] === null || $v['equ_once_key'] === null) {
 			throw new InvalidArgumentException('A send-once email names its record (about()) and its key (once()).');
 		}
@@ -267,7 +279,7 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 		$cols = array_keys($v);
 		$update = array();
 		foreach (array('equ_from', 'equ_from_name', 'equ_to', 'equ_to_name', 'equ_subject', 'equ_recipients', 'equ_template',
-				'equ_status', 'equ_body', 'equ_message_extras', 'equ_locked_time') as $c) {
+				'equ_is_member_mail', 'equ_status', 'equ_body', 'equ_message_extras', 'equ_locked_time') as $c) {
 			$update[] = $c . ' = EXCLUDED.' . $c;
 		}
 		$suppressed = "'" . implode("', '", self::SUPPRESSED_SERVICES) . "'";
@@ -388,7 +400,7 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 	 */
 	public static function readdress(int $id, EmailMessage $message): void {
 		try {
-			$v = self::row_values($message);
+			$v = self::row_values($message, false);
 			self::outbox_write(function ($db) use ($id, $v) {
 				$db->prepare('UPDATE equ_queued_emails SET equ_to = ?, equ_to_name = ?, equ_recipients = ?, equ_subject = ?'
 					. ' WHERE equ_queued_email_id = ? AND equ_status = ' . self::LOCKED)

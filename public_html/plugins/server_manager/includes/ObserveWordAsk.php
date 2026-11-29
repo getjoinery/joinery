@@ -17,6 +17,7 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.5.0 - log_table_tail takes older_than_hours (specs/agent_words_outbox_email_window.md WP1)
  * @version 1.4.0 - mail_log_summary, hours passed through (specs/mailbox_diagnosis_words.md WP4)
  * @version 1.3.0 - quiet_check (specs/automatic_reboot_when_quiet.md)
  * @version 1.2.0 - log_table_tail takes kind (the error table's kinds, agent 1.127.0)
@@ -77,7 +78,8 @@ class ObserveWordAsk {
 				$built = JobCommandBuilder::build_log_table_tail($node, (string)($in['table'] ?? ''), (int)($in['rows'] ?? 50),
 					isset($in['event']) && $in['event'] !== '' ? (string)$in['event'] : null,
 					isset($in['hours']) && $in['hours'] !== '' ? (int)$in['hours'] : null,
-					isset($in['kind']) && $in['kind'] !== '' ? (string)$in['kind'] : null);
+					isset($in['kind']) && $in['kind'] !== '' ? (string)$in['kind'] : null,
+					isset($in['older_than_hours']) && $in['older_than_hours'] !== '' ? (int)$in['older_than_hours'] : null);
 				break;
 			case 'unit_journal':
 				$built = JobCommandBuilder::build_unit_journal($node, (string)($in['unit'] ?? ''), (int)($in['lines'] ?? 100));
