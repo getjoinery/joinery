@@ -34,7 +34,7 @@
  *
  * Run:  php plugins/mailbox/tests/postfix_acceptance_limits_test.php
  *
- * @version 1.2
+ * @version 1.3
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -57,14 +57,14 @@ $sealer_cap = preg_match('/maxMessageMiB\s*=\s*(\d+)/', $sealer, $m) === 1 ? (in
 check($router_cap > 0, 'the router states its size cap', (string)$router_cap);
 check($sealer_cap > 0, 'the relay sealer states its size cap', (string)$sealer_cap);
 
-$site_limit  = preg_match('/^postconf -e "message_size_limit = (\d+)"/m', $site, $m) === 1 ? (int)$m[1] : 0;
+$site_limit  = preg_match('/^postconf_set "message_size_limit" "(\d+)"/m', $site, $m) === 1 ? (int)$m[1] : 0;
 $relay_limit = preg_match('/^postconf_set "message_size_limit" "(\d+)"/m', $relay, $m) === 1 ? (int)$m[1] : 0;
 check($site_limit === $router_cap, 'a site box tells Postfix the router\'s cap', $site_limit . ' vs ' . $router_cap);
 check($relay_limit === $sealer_cap, 'a relay tells Postfix the sealer\'s cap', $relay_limit . ' vs ' . $sealer_cap);
 
 section('A bare line feed cannot end a message');
 
-check(preg_match('/^\s*postconf -e "smtpd_forbid_bare_newline = yes"/m', $site) === 1,
+check(preg_match('/^\s*postconf_set "smtpd_forbid_bare_newline" "yes"/m', $site) === 1,
     'a site box turns the smuggling guard on');
 check(preg_match('/^\s*postconf_set "smtpd_forbid_bare_newline" "yes"/m', $relay) === 1,
     'a relay turns the smuggling guard on');
@@ -72,7 +72,7 @@ check(preg_match('/^\s*postconf_set "smtpd_forbid_bare_newline" "yes"/m', $relay
 section('A sender is refused only on a real Spamhaus listing');
 
 $restrictions = array(
-	'a site box' => preg_match('/^\s*postconf -e "smtpd_recipient_restrictions = ([^"]*)"/m', $site, $m) === 1 ? $m[1] : '',
+	'a site box' => preg_match('/^\s*postconf_set "smtpd_recipient_restrictions" "([^"]*)"/m', $site, $m) === 1 ? $m[1] : '',
 	'a relay'    => preg_match('/^postconf_set "smtpd_recipient_restrictions" "([^"]*)"/m', $relay, $m) === 1 ? $m[1] : '',
 );
 foreach ($restrictions as $who => $line) {
@@ -130,7 +130,7 @@ check(preg_match('/^RELAY_VERSION="(\d+\.\d+)"/m', $relay, $m) === 1 && version_
 	'and the relay that does so is 3.10 or later', $m[1] ?? '');
 
 section('Mail leaves every machine over IPv4');
-check(preg_match('/^postconf -e "smtp_address_preference = ipv4"/m', $site) === 1, 'a site box tells Postfix to send over IPv4');
+check(preg_match('/^postconf_set "smtp_address_preference" "ipv4"/m', $site) === 1, 'a site box tells Postfix to send over IPv4');
 check(preg_match('/^postconf_set "smtp_address_preference" "ipv4"/m', $relay) === 1, 'and so does a relay');
 $check_src = (string)@file_get_contents($dir . 'includes/InboundEmailSetupCheck.php');
 check(strpos($check_src, "'host.outbound_ipv4'") !== false && strpos($check_src, "postconf -h smtp_address_preference") !== false,

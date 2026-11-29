@@ -2,6 +2,8 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.38 - main.cf is written only where a setting differs (postconf_set): Postfix will not read main.cf
+#                until two seconds after it changes, so every read after an unchanged write waited ~2 s (~9 s a run)
 # Version: 2.37 - the chroot copies Postfix makes of system files are owned by root (resolv.conf came over as
 #                systemd-resolve, and postfix check warned); the chroot refresh runs through postfix post-install
 #                create-missing, as postfix check does (configure-instance.sh refuses to run on its own)
@@ -231,6 +233,29 @@ section_mark() {
 }
 section_mark "preconditions"
 
+# postconf_set NAME VALUE [NAME VALUE ...] writes, in one postconf -e, each
+# setting main.cf does not already hold. A write that changes nothing still
+# rewrites main.cf, and Postfix will not read a main.cf changed in the last two
+# seconds (it waits, in case the file is half written), so every postconf read
+# after an unconditional write waited about two seconds.
+postconf_set() {
+    local name want have changed=()
+    while (( $# >= 2 )); do
+        name="$1"; want="$2"; shift 2
+        have="$(postconf -h "${name}" 2>/dev/null || true)"
+        if [[ "${have}" != "${want}" ]]; then
+            changed+=("${name} = ${want}")
+        fi
+    done
+    if (( $# > 0 )); then
+        echo "postconf_set: ${1} has no value" >&2
+        return 1
+    fi
+    if (( ${#changed[@]} > 0 )); then
+        postconf -e "${changed[@]}"
+    fi
+}
+
 # --- preconditions -----------------------------------------------------------
 if [[ "${EUID}" -ne 0 ]]; then
     echo "This script must run as root (installs packages, edits /etc/postfix)." >&2
@@ -403,14 +428,14 @@ else
     echo "master.cf: repaired stale joinery pipe transport -> ${PHP_BIN} ${PIPE_SCRIPT}"
 fi
 
-section_mark "3. main.cf: fixed settings (postconf -e is idempotent)"
-# --- 3. main.cf: fixed settings (postconf -e is idempotent) ------------------
-postconf -e "virtual_transport = joinery"
+section_mark "3. main.cf: fixed settings"
+# --- 3. main.cf: fixed settings -----------------------------------------------
+postconf_set "virtual_transport" "joinery"
 echo "main.cf: virtual_transport = joinery"
 
 # One site per host: this site's Postfix is the host's mail server, so it
 # listens on every interface (spec §6.1 / decision 2).
-postconf -e "inet_interfaces = all"
+postconf_set "inet_interfaces" "all"
 echo "main.cf: inet_interfaces = all"
 
 SAFE_MYDEST="localhost, localhost.localdomain"
@@ -427,14 +452,14 @@ fi
 # its own envelope records in the limit, so a message it lets through is always
 # under the router's cap and an oversized one is refused during the SMTP
 # conversation, never accepted and then bounced.
-postconf -e "message_size_limit = 26214400"
+postconf_set "message_size_limit" "26214400"
 echo "main.cf: message_size_limit = 26214400"
 
 # Mail this box sends (a bounce, a forward) leaves over IPv4, as it does from the
 # relay (provision_relay.sh). A box's IPv6 address has no reverse DNS and no SPF
 # entry, and big receivers (Gmail) refuse IPv6 mail without them. It is a
 # preference: a receiver that publishes only IPv6 mail servers is still reached.
-postconf -e "smtp_address_preference = ipv4"
+postconf_set "smtp_address_preference" "ipv4"
 echo "main.cf: smtp_address_preference = ipv4"
 
 # SMTP smuggling (CVE-2023-51764): a line ending in a bare line feed must never
@@ -443,7 +468,7 @@ echo "main.cf: smtp_address_preference = ipv4"
 # first releases that carried the parameter. A Postfix too old to know the
 # parameter is left alone, since an unknown parameter is only noise there.
 if [[ -n "$(postconf -dh smtpd_forbid_bare_newline 2>/dev/null)" ]]; then
-    postconf -e "smtpd_forbid_bare_newline = yes"
+    postconf_set "smtpd_forbid_bare_newline" "yes"
     echo "main.cf: smtpd_forbid_bare_newline = yes"
 else
     echo "WARNING: this Postfix has no smtpd_forbid_bare_newline; upgrade Postfix to close SMTP smuggling." >&2
@@ -675,7 +700,7 @@ if postfix_chrooted; then
 else
     VMD_MAP="pgsql:${MAP_FILE}"
 fi
-postconf -e "virtual_mailbox_domains = ${VMD_MAP}"
+postconf_set "virtual_mailbox_domains" "${VMD_MAP}"
 echo "main.cf: virtual_mailbox_domains = ${VMD_MAP}"
 
 # The recipient lookup: the same role, the same tables the router reads, asked
@@ -752,7 +777,7 @@ if [[ "${PROXY_READ_MAPS}" != *'$smtpd_recipient_restrictions'* && "${PROXY_READ
     echo "main.cf: proxy_read_maps += ${RCPT_MAP}"
 fi
 if [[ "${RCPT_WIRE}" -eq 1 ]]; then
-    postconf -e "smtpd_recipient_restrictions = permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], reject_rhsbl_helo dbl.spamhaus.org=127.0.1.[2..99], reject_rhsbl_sender dbl.spamhaus.org=127.0.1.[2..99], check_recipient_access ${RCPT_MAP}, permit"
+    postconf_set "smtpd_recipient_restrictions" "permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], reject_rhsbl_helo dbl.spamhaus.org=127.0.1.[2..99], reject_rhsbl_sender dbl.spamhaus.org=127.0.1.[2..99], check_recipient_access ${RCPT_MAP}, permit"
     echo "main.cf: smtpd_recipient_restrictions set (RBL clients, recipient lookup ${RCPT_MAP})"
 else
     echo "main.cf: smtpd_recipient_restrictions left as they are (recipient lookup not re-asked)"
@@ -832,7 +857,7 @@ if [[ -n "${AUTHSERV_ID}" && -d /etc/letsencrypt/live ]]; then
     done
 fi
 if [[ -n "${TLS_CERT}" ]]; then
-    postconf -e "smtpd_tls_cert_file = ${TLS_CERT}" "smtpd_tls_key_file = ${TLS_KEY}"
+    postconf_set "smtpd_tls_cert_file" "${TLS_CERT}" "smtpd_tls_key_file" "${TLS_KEY}"
     install -d -m 755 /etc/letsencrypt/renewal-hooks/deploy
     printf '#!/bin/sh\n# Written by install_email.sh: Postfix rereads its STARTTLS certificate after a renewal.\nsystemctl reload postfix 2>/dev/null || postfix reload 2>/dev/null || true\n' \
         > /etc/letsencrypt/renewal-hooks/deploy/joinery-postfix-reload
@@ -845,7 +870,7 @@ fi
 
 # A stopped rspamd must never block or defer mail: it arrives unchecked, and
 # the health check reports the scanner down.
-postconf -e "milter_default_action = accept"
+postconf_set "milter_default_action" "accept"
 
 # The install itself lives in provision_spam_scanner.sh, which writes the one
 # scanning configuration a relay writes too (rspamd_stateless.sh) plus the
