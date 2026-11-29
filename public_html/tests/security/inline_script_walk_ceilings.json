@@ -157,6 +157,7 @@
         "/store/cart_clear",
         "/store/product",
         "/survey",
+        "/survey_finish",
         "/terms-accept",
         "/verify-totp",
         "/video"
