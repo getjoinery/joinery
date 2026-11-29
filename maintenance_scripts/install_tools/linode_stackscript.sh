@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 2.4 - An admin address the site refused is not given as the sign-in: the summary names the
+#              username admin and why the address was not set (read from the credentials file)
 #VERSION 2.3 - With the certificate deferred, the summary says not to sign in until https works, names
 #              /https-status and joinery-https-check, and that a Linode Cloud Firewall must allow 80 and 443
 #VERSION 2.2 - The backup provider is any in StorageProvider's catalogue (the deploy form
@@ -471,8 +473,19 @@ if [ -n "$DOMAIN" ] && [ -f "/etc/joinery/ssl-retry/${DOMAIN}.conf" ]; then
     echo "A Linode Cloud Firewall must allow inbound TCP 80 and 443 for the certificate to arrive."
     echo ""
 fi
+# The site may have refused the address asked for (one whose domain takes no
+# mail); _site_init.sh then records the refusal in the credentials file, and
+# the account signs in as admin, never at that address.
+CRED_FILE="/var/www/html/${SITENAME}/config/admin_credentials.txt"
+ADMIN_EMAIL_REFUSED_LINE=""
+[ -f "$CRED_FILE" ] && ADMIN_EMAIL_REFUSED_LINE=$(grep '^The address asked for was not set' "$CRED_FILE" | head -1 || true)
 echo "Sign in at: ${SITE_HOST}/login"
-echo "Email:      $ADMIN_EMAIL"
+if [ -n "$ADMIN_EMAIL_REFUSED_LINE" ]; then
+    echo "Username:   admin"
+    echo "            $ADMIN_EMAIL_REFUSED_LINE"
+else
+    echo "Email:      $ADMIN_EMAIL"
+fi
 echo "Password:   the one you entered on the deploy form"
 echo ""
 echo "Root SSH login is off. Linode's web console (Lish) still logs in as root with the"

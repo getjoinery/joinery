@@ -186,6 +186,25 @@ if (preg_match('/^print_admin_login\(\) \{.*?^\}\n/ms', $install_src, $m)) {
 } else {
 	check(false, 'print_admin_login is found in install.sh');
 }
+// The StackScript's own closing block, the last thing the deployer reads, says
+// the same (live check 2026-11-29: 'Email: claude@joinerytest.com' there under a
+// refused address, while the account signs in only as admin).
+if (preg_match('/^# The site may have refused the address asked for.*?^fi\n/ms', $handoff_b, $m)) {
+	$tmp = harness_scratch_dir('installer_contract_stackscript_login');
+	@mkdir($tmp . '/var/www/html/s/config', 0700, true);
+	$block = str_replace('/var/www/html/', $tmp . '/var/www/html/', $m[0]);
+	file_put_contents($tmp . '/block.sh', "set -euo pipefail\nSITENAME=s\nSITE_HOST=s.example.invalid\nADMIN_EMAIL=a@example.invalid\n" . $block);
+	$cred = $tmp . '/var/www/html/s/config/admin_credentials.txt';
+	file_put_contents($cred, "Username: admin\nThe address asked for was not set (a@example.invalid: refused); change it on the account's profile.\n");
+	$out = (string)shell_exec('bash ' . escapeshellarg($tmp . '/block.sh') . ' 2>&1');
+	check(strpos($out, 'Email:') === false && strpos($out, 'Username:   admin') !== false && strpos($out, 'was not set') !== false,
+		'the StackScript names admin, not a refused address, as the sign-in', $out);
+	unlink($cred);
+	$out = (string)shell_exec('bash ' . escapeshellarg($tmp . '/block.sh') . ' 2>&1');
+	check(strpos($out, 'Email:      a@example.invalid') !== false, 'and an address the site kept is still named', $out);
+} else {
+	check(false, 'the StackScript\'s sign-in block is found in linode_stackscript.sh');
+}
 
 // fix_permissions.sh sweeps the whole site root — 770 www-data:user1 in
 // production, 777 in dev. Without an explicit re-pin the credentials file
