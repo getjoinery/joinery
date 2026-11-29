@@ -84,7 +84,7 @@ chk "the connection table is its fill, absent or unknown" "$( v=$(jv "$T/real.js
 CT="$T/ctproc/sys/net/netfilter"; mkdir -p "$CT"; echo 7680 > "$CT/nf_conntrack_count"; echo 7680 > "$CT/nf_conntrack_max"; echo 7680 > "$CT/nf_conntrack_buckets"; echo 432000 > "$CT/nf_conntrack_tcp_timeout_established"; echo 1 > "$CT/nf_conntrack_tcp_loose"
 HOST_REPORT_PROC="$T/ctproc" bash "$SCRIPT" > "$T/ct.json" 2>/dev/null
 chk "  a full table: its count, size and percent (demona, 2026-11-29)" "$(jv "$T/ct.json" conntrack.count)/$(jv "$T/ct.json" conntrack.max)/$(jv "$T/ct.json" conntrack.percent)" "7680/7680/100"
-chk "  and what the converger holds: buckets, the idle limit, loose pickup" "$(jv "$T/ct.json" conntrack.buckets)/$(jv "$T/ct.json" conntrack.tcp_established_seconds)/$(jv "$T/ct.json" conntrack.tcp_loose)" "7680/432000/1"
+chk "  and what the converger holds: the idle limit, loose pickup" "$(jv "$T/ct.json" conntrack.tcp_established_seconds)/$(jv "$T/ct.json" conntrack.tcp_loose)/$(jv "$T/ct.json" conntrack.buckets)" "432000/1/ABSENT"
 chk "memory figures are integers" "$(jv "$T/real.json" memory.used_bytes type)/$(jv "$T/real.json" memory.total_bytes type)" "integer/integer"
 chk "swap figures are integers" "$(jv "$T/real.json" swap.used_bytes type)/$(jv "$T/real.json" swap.total_bytes type)" "integer/integer"
 chk "reboot_required is a boolean" "$(jv "$T/real.json" reboot_required type)" "boolean"

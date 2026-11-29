@@ -8,8 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
-# Version: 1.47 - conntrack: the connection table now, {count, max, percent, and the buckets, idle open
-#                connection limit and loose pickup the converger holds}, so a table filling up is seen at the
+# Version: 1.48 - conntrack leaves buckets to net_health: the 100-site report overran its 4 KiB margin by 9 bytes
+# Version: 1.47 - conntrack: the connection table now, {count, max, percent, and the idle open connection
+#                limit and loose pickup the converger holds}, so a table filling up is seen at the
 #                hourly report and raised before it drops connections; absent without one, unknown in a container
 # Version: 1.46 - hostname: the name the machine runs under (the kernel's, as hostnamectl set it), so a
 #                rename by host housekeeping (section 4c) can be read without a login; unknown when unreadable
@@ -649,11 +650,12 @@ emit_conntrack() {
     if [[ "$count" =~ ^[0-9]+$ && "$max" =~ ^[0-9]+$ && "$max" -gt 0 ]]; then
         printf '{"count":%d,"max":%d,"percent":%d' "$count" "$max" "$(( count * 100 / max ))"
         # What the converger holds (connection_table_hold), so a value the
-        # kernel refused is seen: the hash size, how long an idle open
-        # connection is kept, and loose pickup, without which a live
+        # kernel refused is seen: how long an idle open connection is kept
+        # and loose pickup (the hash size is net_health's: the report has a
+        # size budget), without which a live
         # connection idle past that limit is cut.
         local key file v
-        for key in buckets:nf_conntrack_buckets tcp_established_seconds:nf_conntrack_tcp_timeout_established tcp_loose:nf_conntrack_tcp_loose; do
+        for key in tcp_established_seconds:nf_conntrack_tcp_timeout_established tcp_loose:nf_conntrack_tcp_loose; do
             file="${key#*:}"; v="$(cat "${nf}/${file}" 2>/dev/null)"
             [[ "$v" =~ ^[0-9]+$ ]] && printf ',"%s":%d' "${key%%:*}" "$v"
         done
