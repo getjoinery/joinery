@@ -29,6 +29,7 @@
  *    cancelled when the provider's part did not; a subaccount SMTP2GO no
  *    longer lists counts as gone.
  *
+ * @version 1.3 - a Starter site whose host machine is already deleted finishes without asking that host
  * @version 1.2 - a test site's mail trap follows the same account (ProvisionHostedMail::test_trap)
  * @version 1.1 - fixture boxes are on the Test side; a Main-side box is refused
  * @version 1.0
@@ -574,5 +575,42 @@ check($out['finished'] && !$out['failed'] && !$decom_jobs($sp2_node), 'a Starter
 $sh->load();
 check(!$sh->get('mgh_delete_time') && !$gone('mgn_managed_nodes', 'mgn_managed_node_id', $sh_agent->key),
 	'and the shared host is not retired with it');
+
+
+// Its host machine already deleted from the test account: the container went
+// with it, so the click goes on to the rest instead of asking the gone host.
+$hp = new CustomerCloudProvision(NULL);
+$hp->set('cvp_origin', 'admin');
+$hp->set('cvp_usr_user_id', $uid);
+$hp->set('cvp_domain', 'starter-host-' . $tag . '.joinerytest.com');
+$hp->set('cvp_slug', 'starter-host-' . $tag);
+$hp->set('cvp_status', 'done');
+$hp->set('cvp_hosting_mode', 'operator');
+$hp->set('cvp_oca_operator_cloud_account_id', (int)$test_account->key);
+$hp->set('cvp_instance_id', 'host-' . $tag);
+$hp->set('cvp_mgn_managed_node_id', (int)$sh_agent->key);
+$hp->save();
+$hp->load();
+harness_register_row('cvp_customer_cloud_provisions', 'cvp_customer_cloud_provision_id', $hp->key);
+$cloud->servers['host-' . $tag] = array('id' => 'host-' . $tag, 'label' => 'starter-host-' . $tag);
+list($sp3, $sp3_node) = $starter('st3', true);
+$s3_history = array();
+$s3_cancelled = array();
+$s3_seams = array('dns' => new FakeDiscardDns(), 'mail' => tsd_mail('sub-st3', 'Active', $s3_history),
+	'cancel' => function ($i) use (&$s3_cancelled) { $s3_cancelled[] = (int)$i->key; });
+$out = TestSiteDiscard::discard($sp3, $s3_seams);
+check(!$out['finished'] && strpos($out['failed'][0] ?? '', 'was asked to remove its container') !== false && count($decom_jobs($sp3_node)) === 1,
+	'while its host machine is still at the test account, its host is asked as before', json_encode($out));
+$db->prepare("UPDATE mjb_management_jobs SET mjb_status = 'failed' WHERE mjb_management_job_id = ?")->execute(array($decom_jobs($sp3_node)[0]));
+unset($cloud->servers['host-' . $tag]);
+$sp3->load();
+$out = TestSiteDiscard::discard($sp3, $s3_seams);
+check($out['finished'] && !$out['failed'] && strpos(implode(' ', $out['done']), 'is already deleted from the test account') !== false,
+	'once the host machine is deleted there, the next click finishes, saying its container went with it', json_encode($out));
+check(count($decom_jobs($sp3_node)) === 1 && tsd_paths($s3_history) === array('subaccounts/search', 'subaccount/close') && count($s3_cancelled) === 1,
+	'no second job for the gone host; its mail subaccount is closed and its test subscription cancelled', json_encode(tsd_paths($s3_history)));
+check($gone('mgn_managed_nodes', 'mgn_managed_node_id', $sp3_node->key) && $gone('cvp_customer_cloud_provisions', 'cvp_customer_cloud_provision_id', $sp3->key),
+	'the site\'s node and its provision are removed');
+check(!in_array('host-' . $tag, $cloud->deleted, true), 'nothing is deleted at the cloud account');
 
 harness_finish();

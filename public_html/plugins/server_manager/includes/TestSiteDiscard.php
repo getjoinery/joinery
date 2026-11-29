@@ -59,6 +59,8 @@
  * remove is on the Main side of the dashboard: the provision's account and the
  * dashboard's record must agree that the site is a test one.
  *
+ * @version 1.7 - a container site whose host machine is already deleted from the test account: its container went
+ *                with the machine, so the other steps run instead of asking the gone host to remove it
  * @version 1.6 - deletes the test site's AI credit key (specs/hosted_ai_credit.md)
  * @version 1.5 - a test purchase on the buyer's own cloud account is offered too: its server goes when it is found in
  *                the test account held here, and is left when it is not
@@ -315,7 +317,7 @@ class TestSiteDiscard {
 			// Its container first, and nothing else until it is gone: the site
 			// approves its own removal on its own pages, which its DNS records
 			// and its mail are still needed to reach.
-			self::container($provision, $out);
+			self::container($provision, $driver, $out);
 			if ($out['failed']) {
 				return $out;
 			}
@@ -402,18 +404,33 @@ class TestSiteDiscard {
 	/**
 	 * A container site's container, removed by its host. Nothing to do for a
 	 * site that was never placed, never stood a site up, or whose host has
-	 * verified it gone (NodeRemoval's own rule for removing its record).
+	 * verified it gone (NodeRemoval's own rule for removing its record), nor for
+	 * one whose host machine the test account says is deleted: the container
+	 * went with it.
 	 * Otherwise the host is asked through Permanently Delete Site's job, once,
 	 * and the click reports what is still owed: the removal is approved on the
 	 * site itself, so this cannot finish in one click.
 	 */
-	private static function container(CustomerCloudProvision $provision, array &$out): void {
+	private static function container(CustomerCloudProvision $provision, $driver, array &$out): void {
 		list($nodes) = self::nodes($provision);
 		$site = $nodes ? end($nodes) : null;
 		if (!$site || NodeRemoval::container_refusal($site) === '') {
 			return;
 		}
 		$name = trim((string)$site->get('mgn_container_name'));
+		// A host machine already deleted from the test account took the
+		// container with it: the test account (its company name checked by
+		// the caller) says its instance is gone, the same answer Remove
+		// Permanently takes for a machine. Asking the gone host would wait
+		// forever.
+		$host_server = NodeRemoval::host_server($site);
+		$host_instance = $host_server !== null ? NodeRemoval::instance_id($host_server) : '';
+		if ($host_instance !== '' && NodeRemoval::provider_refusal($host_server, $driver) === '') {
+			$site->set('mgn_site_removed_time', gmdate('Y-m-d H:i:s'));
+			$site->save();
+			$out['done'][] = 'Its host machine ' . $host_server->get('mgn_name') . ' (' . $host_instance . ') is already deleted from the test account, so its container ' . $name . ' went with it.';
+			return;
+		}
 		$after = ' The site approves its own removal on its Backups page; click Discard again once its host has verified the container gone.';
 		try {
 			$host_node = JobCommandBuilder::decommission_host_node_for($site);
