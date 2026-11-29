@@ -815,8 +815,9 @@ daemon, a process that is not the pool user, the five-minute fallback):
   once memory can take back what it holds: zeroed, made swap again under its
   own UUID, its fstab line commented behind `#joinery-host-swap`, its swap
   unit masked. Zeroed means read back as zero (`cmp`); a swap that could not
-  be zeroed is said so and tried again each run, and every retired swap off
-  and with no record of it (`/var/lib/joinery/host_swap_zeroed`) is zeroed. A machine that wants disk swap encrypts it; device-mapper swap
+  be zeroed is said so and tried again each run, and every plain swap that is off
+  (retired, or a disk with a swap signature and no fstab line) and has no
+  record of it (`/var/lib/joinery/host_swap_zeroed`) is zeroed. A machine that wants disk swap encrypts it; device-mapper swap
   is never touched. New Linodes are created with no swap disk
   (`LinodeComputeDriver`, `swap_size` 0 unless a caller names one).
 

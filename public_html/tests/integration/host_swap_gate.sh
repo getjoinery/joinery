@@ -194,6 +194,22 @@ chk "behind the marker so it stays off at boot, nothing switched off" \
     "$(grep -c '^#joinery-host-swap /dev/sdc' "$T/root/etc/fstab")|$(grep -c '^swapoff' "$LOG")|$(grep -c 'stays off at boot' <<< "$out")" "1|0|1"
 chk "  and zeroed: an earlier boot may have used it" "$(state "$T/root/dev/sdc")|$(grep -c 'zeroed /dev/sdc' <<< "$out")" "zeroed $SECRET_SIZE|1"
 
+echo "=== a swap disk with no fstab line left, found by its signature (jeremytunnell-vps) ==="
+plainfix 500000
+secret "$T/root/dev/sdb"
+printf 'TYPE=swap /dev/sdb sw2 linode-swap\n' > "$T/blkmap"
+out="$(run 2>&1)"
+chk "zeroed, made swap again under its UUID and label, recorded, said" \
+    "$(state "$T/root/dev/sdb")|$(grep -c "^mkswap -U sw2 -L linode-swap $T/root/dev/sdb$" "$LOG")|$(cat "$T/root/var/lib/joinery/host_swap_zeroed")|$(grep -c 'zeroed /dev/sdb, a swap disk that is off' <<< "$out")" "zeroed $SECRET_SIZE|1|/dev/sdb|1"
+: > "$LOG"; out="$(run 2>&1)"
+chk "  a second run says nothing and writes nothing" "${#out}|$(grep -c '^mkswap' "$LOG")" "0|0"
+plainfix 500000 "/dev/sdb partition 524284 1000 -2"
+sed -i '/zram0/d' "$T/root/proc/swaps"; touch "$T/zram_fails"
+secret "$T/root/dev/sdc"
+printf 'TYPE=swap /dev/sdc sw3 -\n' > "$T/blkmap"
+out="$(run 2>&1)"
+chk "  never while zram is not on" "$(state "$T/root/dev/sdc")" "left $SECRET_SIZE"
+
 echo "=== zram not on: plain swap is never touched ==="
 plainfix 500000 "/dev/sdb partition 524284 1000 -2"
 sed -i '/zram0/d' "$T/root/proc/swaps"; touch "$T/zram_fails"
@@ -212,7 +228,7 @@ out="$(run 2>&1)"
 chk "  tried again the next run" "$(grep -c 'could not zero /dev/sdb' <<< "$out")" "1"
 chmod 644 "$T/root/dev/sdb"
 out="$(run 2>&1)"
-chk "  and zeroed once it can be" "$(state "$T/root/dev/sdb")|$(grep -c 'zeroed /dev/sdb, a swap retired earlier' <<< "$out")" "zeroed $SECRET_SIZE|1"
+chk "  and zeroed once it can be" "$(state "$T/root/dev/sdb")|$(grep -c 'zeroed /dev/sdb, a swap disk that is off' <<< "$out")" "zeroed $SECRET_SIZE|1"
 
 echo "=== a swap an earlier release retired with its pages on it ==="
 plainfix 500000
@@ -221,7 +237,7 @@ printf '#joinery-host-swap UUID=sw1 none swap sw 0 0\n' >> "$T/root/etc/fstab"
 printf 'UUID=sw1 /dev/sdb sw1 swaplabel\n' > "$T/blkmap"
 out="$(run 2>&1)"
 chk "zeroed, made swap again under its UUID and label, recorded, said" \
-    "$(state "$T/root/dev/sdb")|$(grep -c "^mkswap -U sw1 -L swaplabel $T/root/dev/sdb$" "$LOG")|$(cat "$T/root/var/lib/joinery/host_swap_zeroed")|$(grep -c 'zeroed /dev/sdb, a swap retired earlier' <<< "$out")" "zeroed $SECRET_SIZE|1|/dev/sdb|1"
+    "$(state "$T/root/dev/sdb")|$(grep -c "^mkswap -U sw1 -L swaplabel $T/root/dev/sdb$" "$LOG")|$(cat "$T/root/var/lib/joinery/host_swap_zeroed")|$(grep -c 'zeroed /dev/sdb, a swap disk that is off' <<< "$out")" "zeroed $SECRET_SIZE|1|/dev/sdb|1"
 : > "$LOG"; out="$(run 2>&1)"
 chk "  a second run says nothing and writes nothing" "${#out}|$(grep -c '^mkswap' "$LOG")" "0|0"
 plainfix 500000

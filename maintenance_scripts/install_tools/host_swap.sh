@@ -2,6 +2,9 @@
 #
 # host_swap.sh - this host's swap: compressed memory (zram), never a disk.
 #
+# Version: 1.4 - A swap disk that is off is zeroed whether or not fstab still names it: one found by its
+#                swap signature (blkid) counts as much as one behind the marker. jeremytunnell-vps's
+#                /dev/sdb had no fstab line left and kept every page.
 # Version: 1.3 - Zeroing is written with head and read back with cmp, and only then said: shred on
 #                Ubuntu 26.04 (uutils) fails on a block device, so Linode's swap disk kept every page while
 #                the run said "off and zeroed". A retired swap with no record of being zeroed (every one an
@@ -40,7 +43,9 @@
 #      own UUID and label (so the line restores it), its fstab line commented
 #      out behind "#joinery-host-swap ", and its swap unit masked. A machine
 #      that wants disk swap encrypts it: device-mapper swap is never touched,
-#      and VaultHealth names one that is not dm-crypt.
+#      and VaultHealth names one that is not dm-crypt. A plain swap that is
+#      off - behind the marker, or any device with a swap signature (blkid) -
+#      is zeroed once and recorded in /var/lib/joinery/host_swap_zeroed.
 #
 # Usage:  host_swap.sh [SITENAME] [SITE_ROOT]
 #         host_swap.sh --machine ROOT
@@ -308,25 +313,33 @@ if zram_on; then
             retired=1
         done <<< "$fstab_now"
     fi
-    # Every swap behind the marker that is off and has no record of being
-    # zeroed is zeroed now: one this run retired without managing it, one an
-    # earlier boot used, and each an earlier release retired with shred, whose
-    # failure on a block device left every page while the run said zeroed.
+    # Every plain swap that is off and has no record of being zeroed is
+    # zeroed now: one behind the marker (retired by this run without managing
+    # it, used by an earlier boot, or retired by an earlier release with shred,
+    # whose failure on a block device left every page while the run said
+    # zeroed), and any device carrying a swap signature that nothing switches
+    # on - a disk swap whose fstab line someone deleted keeps its pages too
+    # (jeremytunnell-vps's /dev/sdb).
     active="$(awk 'NR > 1 { print $1 }' "$PROC_SWAPS" 2>/dev/null)"
+    off_swaps=""
     if [[ -f "$FSTAB" ]]; then
-        fstab_now="$(cat "$FSTAB")"
         while read -r mark spec _ type _; do
             [[ "$mark" == "${MARK% }" && "$type" == "swap" ]] || continue
-            path="$(resolve "$spec")"
-            [[ -n "$path" ]] || continue
-            grep -qxF -- "$path" <<< "$active" && continue
-            zeroed_before "$path" && continue
-            grep -qxF -- "$path" <<< "$FAILED_NOW" && continue
-            ptype="partition"; [[ -f "${FS_ROOT}${path}" && "$path" != /dev/* ]] && ptype="file"
-            plain "$path" "$ptype" || continue
-            zero_off_swap "$path" && say "zeroed ${path}, a swap retired earlier: what it held is gone"
-        done <<< "$fstab_now"
+            off_swaps+="$(resolve "$spec")"$'\n'
+        done < "$FSTAB"
     fi
+    while read -r dev; do
+        [[ -n "$dev" ]] && off_swaps+="$(resolve "$dev")"$'\n'
+    done < <(blkid -o device -t TYPE=swap 2>/dev/null)
+    while read -r path; do
+        [[ -n "$path" ]] || continue
+        grep -qxF -- "$path" <<< "$active" && continue
+        zeroed_before "$path" && continue
+        grep -qxF -- "$path" <<< "$FAILED_NOW" && continue
+        ptype="partition"; [[ -f "${FS_ROOT}${path}" && "$path" != /dev/* ]] && ptype="file"
+        plain "$path" "$ptype" || continue
+        zero_off_swap "$path" && say "zeroed ${path}, a swap disk that is off: what it held is gone"
+    done < <(printf '%s' "$off_swaps" | awk 'NF && !seen[$0]++')
     (( retired )) && systemctl daemon-reload 2>/dev/null
 fi
 exit 0
