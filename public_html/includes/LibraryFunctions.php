@@ -696,7 +696,7 @@ class LibraryFunctions {
 	} 
 
 	static function decode($oid, $salt=NULL) {
-		if (!preg_match('/^[A-Z0-9\:\$]{12,15}$/i',$oid)) {return 0;}
+		if (!is_string($oid) || !preg_match('/^[A-Z0-9\:\$]{12,15}$/i',$oid)) {return 0;}
 		$oid      = str_replace(array('$',':'),array('+','/'),$oid);
 		$bin      = base64_decode($oid);
 		$hex      = unpack('H*',$bin); $hex = $hex[1];

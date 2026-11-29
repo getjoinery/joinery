@@ -3,12 +3,16 @@
     require_once(PathHelper::getIncludePath('data/surveys_class.php'));
     require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 
+    // A link naming no survey, or one that does not exist, is not a page.
     $survey_id = LibraryFunctions::decode(LibraryFunctions::fetch_variable('survey_id', null, 0, 'Survey id is required'));
+    if (!$survey_id || !Survey::check_if_exists($survey_id)) {
+        LibraryFunctions::display_404_page();
+    }
     $survey    = new Survey($survey_id, true);
 
     $page = new PublicPage();
     $page->public_header([
-        'is_valid_page' => $is_valid_page,
+        'is_valid_page' => true,
         'title'         => 'Survey Finished',
     ]);
     echo PublicPage::BeginPage($survey->get('svy_name'));
