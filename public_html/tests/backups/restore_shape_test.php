@@ -178,6 +178,53 @@ check(strpos(implode("\n", $out), 'RECONCILE_SOURCE_SHAPE unknown') !== false,
 	'the source shape reads as unknown rather than being guessed at', implode("\n", $out));
 
 // ─────────────────────────────────────────────────────────────────────────────
+section('A new name says who loses their passkeys, counted for the domain it leaves');
+
+// A stand-in for the site's own domain_bound_credentials.php that reports the
+// domain it was asked to count for, so the test sees which one was passed.
+$pk_dir = $work . '/passkeysite';
+shapetest_site($pk_dir, ['deployment_environment' => 'baremetal', 'webDir' => 'machine.example.com']);
+@mkdir($pk_dir . '/maintenance_scripts/sysadmin_tools', 0777, true);
+file_put_contents($pk_dir . '/maintenance_scripts/sysadmin_tools/domain_bound_credentials.php',
+	'<?php echo "DOMAIN_BOUND={\\"passkeys\\":2}\\n"; echo "EFFECT: counted for " . ($argv[2] ?? "none") . "\\n";');
+$pk_meta = $work . '/pkmeta';
+@mkdir($pk_meta, 0777, true);
+file_put_contents($pk_meta . '/shape.json', json_encode(['version' => 1, 'domain' => 'Backup.Example.com']));
+
+$out = []; $rc = 0;
+exec('bash ' . escapeshellarg($reconcile_sh) . ' passkeysite --site-dir ' . escapeshellarg($pk_dir)
+	. ' --domain machine.example.com --backup-meta ' . escapeshellarg($pk_meta)
+	. ' --skip-web-config --skip-ssl 2>&1', $out, $rc);
+$pk_report = implode("\n", $out);
+check($rc === 0 && strpos($pk_report, 'RECONCILE_OK') !== false,
+	'a warning, never a stop: the restored data is already in place', $pk_report);
+check(strpos($pk_report, 'RECONCILE_DOMAIN_BOUND {"passkeys":2}') !== false, 'the counts are reported', $pk_report);
+check(strpos($pk_report, 'counted for backup.example.com') !== false,
+	'counted for the backup\'s domain, lower-cased, though the machine\'s config names its own', $pk_report);
+check(strpos($pk_report, 'moves from backup.example.com to machine.example.com') !== false,
+	'and the effects are printed as warnings', $pk_report);
+
+$out = [];
+exec('bash ' . escapeshellarg($reconcile_sh) . ' passkeysite --site-dir ' . escapeshellarg($pk_dir)
+	. ' --domain machine.example.com --skip-web-config --skip-ssl 2>&1', $out);
+check(strpos(implode("\n", $out), 'RECONCILE_DOMAIN_BOUND') === false,
+	'no new name, no count', implode("\n", $out));
+
+$out = [];
+exec('bash ' . escapeshellarg($reconcile_sh) . ' passkeysite --site-dir ' . escapeshellarg($pk_dir)
+	. ' --domain renamed.example.com --skip-web-config --skip-ssl 2>&1', $out);
+check(strpos(implode("\n", $out), 'counted for machine.example.com') !== false,
+	'with no backup, a new name counts for the domain the site had', implode("\n", $out));
+
+$out = [];
+@unlink($pk_dir . '/maintenance_scripts/sysadmin_tools/domain_bound_credentials.php');
+exec('bash ' . escapeshellarg($reconcile_sh) . ' passkeysite --site-dir ' . escapeshellarg($pk_dir)
+	. ' --domain again.example.com --skip-web-config --skip-ssl 2>&1', $out);
+check(strpos(implode("\n", $out), 'RECONCILE_DOMAIN_BOUND unknown') !== false
+	&& strpos(implode("\n", $out), 'cannot say who uses a passkey') !== false,
+	'a release without the check says so', implode("\n", $out));
+
+// ─────────────────────────────────────────────────────────────────────────────
 section('No page the cache saved before the restore is served after it');
 
 // Backups never carry cache/, so what is saved there is this machine's render

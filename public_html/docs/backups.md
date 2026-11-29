@@ -551,6 +551,14 @@ list, `MACHINE_CONFIG_FILES` in `install_tools/_restore_guard.sh`:
   On a host that runs only signed code it never is: the host converger writes
   what belongs there.
 
+**A new name says who loses their passkeys.** A passkey belongs to the domain
+it was made on, so when the restore's domain differs from the one the site
+leaves (the backup's, from `shape.json`, else the one its settings named), the
+reconcile counts the passkeys made for that domain with the site's own
+`domain_bound_credentials.php --from DOMAIN` and prints who is affected as
+warnings (`RECONCILE_DOMAIN_BOUND` with the counts, or `unknown` when it could
+not ask). It goes ahead: the restored data is already in place.
+
 **No page saved before the restore is served after it.** Backups never carry
 `cache/`, so the static page cache on the target holds that machine's renders of
 what it held before (a copy's pages, saved while its owner looked at it). The

@@ -80,7 +80,8 @@ with no working second factor by a move is held to enrolling a new one
 ([Account Security](account_security.md#re-enrollment-after-a-domain-move)).
 The domain is the host of the `webDir` setting, lower-cased, never what a
 request says; with no `webDir`, no passkey is judged by domain. `manage_domain.sh`
-warns before a move what it would stop (`DomainBoundCredentials`).
+warns before a move what it would stop (`DomainBoundCredentials`), and
+`reconcile_site.sh` warns when a restore gives a site a new name.
 
 Attestation conveyance is `none`; the credential's public key algorithm
 is restricted to ES256/RS256. Registration asks for a discoverable credential

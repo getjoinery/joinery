@@ -17,6 +17,8 @@
  * Counts only: never a user id, a name or a credential. Machine accounts,
  * which never sign in on the web, are left out.
  *
+ * @version 1.4 - count() takes the domain the passkeys are counted for: a restore under a new name
+ *   counts those of the backup's domain, which the site's own setting no longer names (reconcile_site.sh)
  * @version 1.3 - one group for people with no authenticator app, who are made to add a new factor after the move
  *   (the domain-move gate); nobody is stuck any more, since removing a passkey of another domain is never refused
  * @version 1.2 - counts only passkeys made for the current domain (pkc_rp_id)
@@ -29,7 +31,9 @@
 class DomainBoundCredentials {
 
 	/**
-	 * The counts, for the site's own database:
+	 * The counts, for the site's own database, of passkeys made for $domain
+	 * (a host name, or a webDir with or without its scheme). Without one it is
+	 * the site's current domain (Passkey::current_rp_id()):
 	 *   passkeys              live passkeys of live people
 	 *   passkey_users         people holding one
 	 *   reenroll_users        of them, those with no authenticator app: after
@@ -41,14 +45,14 @@ class DomainBoundCredentials {
 	 *                         unused recovery code, no passphrase): it cannot
 	 *                         be opened after the move
 	 */
-	public static function count(): array {
+	public static function count(?string $domain = null): array {
 		$db = DbConnector::get_instance()->get_db_link();
 		$passkeys_on = (bool)Globalvars::get_instance()->get_setting('passkeys_enabled');
 
 		// With passkeys on, a passkey is a second factor; one that stops working
 		// leaves an account with no authenticator app on its password alone.
 		$reenroll = $passkeys_on ? "u.usr_totp_enabled_time IS NULL" : "FALSE";
-		$rp_id = Passkey::current_rp_id();
+		$rp_id = $domain === null ? Passkey::current_rp_id() : self::host_of($domain);
 		$here = "(:rp = '' OR pkc.pkc_rp_id = :rp OR pkc.pkc_rp_id IS NULL)";
 		$stmt = $db->prepare("SELECT COUNT(*) AS passkeys,
 				COUNT(DISTINCT u.usr_user_id) AS passkey_users,
@@ -90,6 +94,15 @@ class DomainBoundCredentials {
 			'vault_passkey_users'  => (int)$vault['vault_passkey_users'],
 			'vault_lost_users'     => (int)$vault['vault_lost_users'],
 		);
+	}
+
+	/** The host of a domain or webDir, in lower case, as Passkey::current_rp_id() reads webDir. */
+	public static function host_of(string $domain): string {
+		$domain = preg_replace('#^https?://#i', '', trim($domain));
+		if ($domain === '') {
+			return '';
+		}
+		return strtolower((string)parse_url('https://' . $domain, PHP_URL_HOST));
 	}
 
 	/** True when a domain change would stop anything these counts name. */

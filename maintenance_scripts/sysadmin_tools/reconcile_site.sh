@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 # reconcile_site.sh - a site's SHAPE: read it, or make a site match this machine's
+# Version: 1.6.0 - a new name warns who loses their passkeys: those made for the domain the site leaves
+#                  (the backup's, else the one its settings named) are counted and the effects printed
+#                  (domain_bound_credentials.php --from); a warning, since the data is already in place
 # Version: 1.5.0 - mailbox_mail_hostname follows the domain when it was the old name or unset, on a site with a
 #                  mail server of its own (B10)
 # Version: 1.4.1 - colours only on a terminal: captured output carries no escape codes
@@ -53,6 +56,12 @@
 #     * when its certificate arrives    (arms the DNS-gated retry for the new
 #                                        domain, disarms the old one)
 #     * what its page cache serves      (nothing saved before the restore)
+#
+#   What it says and does not stop on: a new name, which every passkey made
+#   under the old one stops working for. The people affected are counted and
+#   named as RECONCILE_DOMAIN_BOUND and warnings; by this point the restored
+#   data is in place, and stopping would leave a site that disagrees with its
+#   machine. manage_domain.sh asks before a live site's name changes.
 #
 #   What it deliberately never touches: database credentials. Those belong to
 #   the machine, they are already correct in the target's own config, and taking
@@ -544,6 +553,42 @@ else
             echo "RECONCILE_SSL unavailable ${DOMAIN}"
             print_warning "Could not arm the certificate retry. Once ${DOMAIN} resolves here, run:"
             print_warning "  sudo ${SETUP_SSL} ${DOMAIN}"
+        fi
+    fi
+fi
+
+# ── 5b. Who loses their passkeys to a new name ─────────────────────────────
+#
+# A passkey belongs to the domain it was made on. The domain the site leaves is
+# the backup's when the backup says (its passkeys came with it), else the one
+# the site's settings named before this ran, else its config's. Asked of the
+# site's own release, which knows its own tables; one too old to carry the
+# check is said so. A warning only: see the header.
+
+host_of() { printf '%s' "${1:-}" | sed -E 's#^[Hh][Tt][Tt][Pp][Ss]?://##; s#[/:].*$##' | tr '[:upper:]' '[:lower:]'; }
+LEAVING="${SOURCE_DOMAIN:-}"
+[ -n "$LEAVING" ] || LEAVING="${DB_DOMAIN:-}"
+[ -n "$LEAVING" ] || LEAVING="${OLD_DOMAIN:-}"
+LEAVING_HOST="$(host_of "$LEAVING")"
+if [ -n "$LEAVING_HOST" ] && [ "$LEAVING_HOST" != "$(host_of "$DOMAIN")" ]; then
+    DBC="${SITE_DIR}/maintenance_scripts/sysadmin_tools/domain_bound_credentials.php"
+    if [ ! -f "$DBC" ]; then
+        echo "RECONCILE_DOMAIN_BOUND unknown"
+        print_warning "This site's release cannot say who uses a passkey; passkeys made on ${LEAVING_HOST} do not work on ${DOMAIN}."
+    else
+        DBC_RC=0
+        DBC_OUT="$($SUDO php "$DBC" --from "$LEAVING_HOST" 2>&1)" || DBC_RC=$?
+        if [ "$DBC_RC" -ne 0 ] || ! printf '%s\n' "$DBC_OUT" | grep -q '^DOMAIN_BOUND='; then
+            echo "RECONCILE_DOMAIN_BOUND unknown"
+            print_warning "Could not count who uses a passkey: $(printf '%s\n' "$DBC_OUT" | grep -m1 -E '^ERROR' || printf '%s\n' "$DBC_OUT" | tail -n 1)"
+            print_warning "Passkeys made on ${LEAVING_HOST} do not work on ${DOMAIN}."
+        else
+            echo "RECONCILE_DOMAIN_BOUND $(printf '%s\n' "$DBC_OUT" | sed -n 's/^DOMAIN_BOUND=//p' | head -1)"
+            EFFECTS="$(printf '%s\n' "$DBC_OUT" | sed -n 's/^EFFECT: //p')"
+            if [ -n "$EFFECTS" ]; then
+                print_warning "This site moves from ${LEAVING_HOST} to ${DOMAIN}, and passkeys made on ${LEAVING_HOST} do not work here:"
+                printf '%s\n' "$EFFECTS" | while IFS= read -r line; do print_warning "  ${line}"; done
+            fi
         fi
     fi
 fi

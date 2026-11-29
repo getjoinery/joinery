@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php test-db --filter=domain_bound_credentials_count
  *
+ * @version 1.3 - count() for a named domain: a restore under a new name counts the backup's passkeys
  * @version 1.2 - reenroll_users in place of the blocked and stuck groups
  * @version 1.1 - a passkey made for another domain is not counted (pk7)
  * @version 1.0
@@ -35,6 +36,7 @@ foreach (array('pk1', 'pk2', 'pk3', 'pk4', 'pk5', 'pk6', 'pk7') as $label) {
 $passkeys_on = (bool)Globalvars::get_instance()->get_setting('passkeys_enabled');
 
 $before = DomainBoundCredentials::count();
+$old_before = DomainBoundCredentials::count('old-domain.example');
 $db->beginTransaction();
 try {
 	$user_update = $db->prepare('UPDATE usr_users SET usr_totp_enabled_time = ?, usr_2fa_cadence = ?, usr_is_machine = ? WHERE usr_user_id = ?');
@@ -105,6 +107,7 @@ try {
 	$wrap($v, 'passkey', $c);
 
 	$after = DomainBoundCredentials::count();
+	$old_after = DomainBoundCredentials::count('HTTPS://Old-Domain.Example/');
 } finally {
 	$db->rollBack();
 }
@@ -125,5 +128,11 @@ if ($passkeys_on) {
 section('Whose sealed data only a passkey opens');
 check($delta('vault_passkey_users') === 4, 'pk1, pk2, pk3, pk6 unlock with a passkey (got ' . $delta('vault_passkey_users') . ')');
 check($delta('vault_lost_users') === 2, 'pk3 (passphrase on another vault only) and pk6 (codes for the next generation only, passphrase scrubbed) (got ' . $delta('vault_lost_users') . ')');
+
+section('Counted for a named domain (a restore under a new name)');
+check($old_after['passkeys'] - $old_before['passkeys'] === 1,
+	'pk7\'s passkey counts for the domain it was made on, named in any case with its scheme (got '
+	. ($old_after['passkeys'] - $old_before['passkeys']) . ')');
+check($old_after['vault_lost_users'] - $old_before['vault_lost_users'] === 1, 'and so does the vault only it opens');
 
 harness_finish();
