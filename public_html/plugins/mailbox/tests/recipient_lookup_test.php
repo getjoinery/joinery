@@ -35,6 +35,7 @@
  *
  * Run: php tests/run.php --only=plugins/mailbox/tests/recipient_lookup_test.php
  *
+ * @version 1.2 - reads the restrictions through postconf_set, the installer's only writer of main.cf settings
  * @version 1.1 - the pull routes transport mail through the router: a dropped postmaster
  *   message is 'routed', its drop in the routing log
  * @version 1.0
@@ -254,9 +255,12 @@ check($asked_at !== false && $installed_at !== false && $asked_at < $installed_a
 	'the freshly rendered copy is asked before it replaces the installed lookup Postfix may already read');
 check(strpos($installer, 'too many connections for role') !== false && strpos($installer, 'RCPT_WIRE=0') !== false,
 	'a probe refused by the role\'s connection limit leaves the proven lookup in place instead of failing the run');
-check(preg_match('/smtpd_recipient_restrictions = permit_mynetworks, reject_unauth_destination, (reject_r[a-z_]+ [a-z.]+=[0-9.\[\]]+, )+check_recipient_access \$\{RCPT_MAP\}, permit"/', $installer) === 1,
+// Written through postconf_set NAME VALUE (install_email.sh 2.38), which writes
+// main.cf only when the value differs.
+check(preg_match('/postconf_set "smtpd_recipient_restrictions" "permit_mynetworks, reject_unauth_destination, (reject_r[a-z_]+ [a-z.]+=[0-9.\[\]]+, )+check_recipient_access \$\{RCPT_MAP\}, permit"/', $installer) === 1,
 	'it comes after the domain check and the block lists, just before the final permit');
-check(substr_count($installer, 'postconf -e "smtpd_recipient_restrictions') === 1,
+check(substr_count($installer, 'postconf_set "smtpd_recipient_restrictions"') === 1
+	&& substr_count($installer, 'postconf -e "smtpd_recipient_restrictions') === 0,
 	'the restrictions are written in one place');
 check(strpos($installer, '\${recipient} \${queue_id}') !== false, 'the pipe passes the queue id to the handler');
 
