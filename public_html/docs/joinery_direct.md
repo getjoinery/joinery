@@ -478,14 +478,19 @@ and a mark.
   ran. In the reader the mark's line names the signing domain and stands in for
   the sender-check line; it says "encrypted end to end" only on a Fortress row,
   and "encrypted in transit" otherwise.
-- Three UI surfaces: a compose-time indicator under the To field (which states only
+- The UI surfaces: a compose-time indicator under the To field (which states only
   that a recipient's domain *can* take a direct delivery — whether that person
   accepts one is theirs to answer live, and is deliberately not queryable — and
   only when the From mailbox's own domain holds a signing identity: a connected
   account's address, or a hosted domain not yet published, sends as ordinary
-  email whatever the recipient supports, and the indicator stays silent), a small
-  mark beside the sender in the conversation list, and a hairline accent plus one
-  plain-language line on the message itself.
+  email whatever the recipient supports, and the indicator stays silent), a
+  short pale blue fade at the left edge of the message's row in the conversation
+  list, and the same fade on the opened message's header with one plain-language
+  line in it. The compose
+  indicator carries the fade too, and so does a contact whose mail from the
+  mailbox would go direct (the same question the compose indicator asks), on the
+  mail page's contacts pane, the Contact card and the Contacts page. No glyph
+  marks a Direct message anywhere.
 
 ## Where the pieces live
 

@@ -1,7 +1,7 @@
 /*
  * Mailbox Reader styles — two-pane Gmail layout: a left rail plus a single main
  * pane that swaps between the conversation list and an opened conversation.
- * Vanilla CSS, no framework. @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
+ * Vanilla CSS, no framework. @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
  * @version 2.53 — contacts pane: .mbx-contact-edit pencils, .mbx-contacts-locked;
  *   the add/import controls and the delete button are gone (the Contacts page has them)
  * @version 2.52 — .mbx-thread-purge removed (Trash rows show the received date)
@@ -482,35 +482,44 @@
 .mbx-danger-badge.amber { background: #fef3c7; color: #92400e; }
 .mbx-danger-badge.red   { background: #fee2e2; color: #991b1b; }
 
-/* Verified-direct mark (docs/joinery_direct.md § The social signal).
-   Deliberately quiet: one small glyph in the accent colour, no pill, no badge
-   background, no borrowed blue check. It appears on a minority of messages, so
-   restraint is what makes it read as meaningful rather than as decoration —
-   and a mark that shouted would read as promotional, or as a phishing tell. */
-.mbx-direct-mark {
-	color: #0b7285;
-	font-size: var(--mbx-text-sm);
-	line-height: 1;
-	margin-right: 4px;
-	flex: 0 0 auto;
+/* Verified-direct (docs/joinery_direct.md § Mail): a short, pale blue fade at
+   the left edge of the row and of the opened message's header, behind the
+   checkbox and star. Short so it never reads as a hover or selection fill,
+   pale so it never reads as promotion. An opened or ticked row keeps its own
+   colour. */
+.mbx-thread-item.mbx-thread-direct:not(.active):not(.selected) {
+	background: linear-gradient(90deg, #dbe8f8 0, #ebf2fb 50px, #f6f8fb 110px);
 }
-.mbx-direct-line {
-	color: #0b7285;
+.mbx-thread-item.mbx-thread-direct.unread:not(.active):not(.selected) {
+	background: linear-gradient(90deg, #dbe8f8 0, #eef4fc 50px, #fff 110px);
 }
-/* A hairline on the message block, not a coloured panel behind it. */
-.mbx-message-direct {
-	border-left: 2px solid #0b7285;
-	padding-left: 10px;
+.mbx-message.mbx-message-direct .mbx-message-head {
+	background: linear-gradient(90deg, #dbe8f8 0, #ebf2fb 50px, #f7f9fb 110px);
 }
-/* Compose-time indicator: one quiet line under the To field. It appears only
-   when there is something to say — a message going by ordinary email says
-   nothing, because the absence of the mark is the signal and a per-message
+/* A contact whose mail would go by Joinery Direct: the same fade, on the
+   contacts pane's rows and on the Contact card. */
+.mbx-contact-row.mbx-contact-direct {
+	background: linear-gradient(90deg, #dbe8f8 0, #ebf2fb 50px, rgba(235, 242, 251, 0) 110px);
+}
+.mbx-context-card.mbx-contact-direct {
+	background: linear-gradient(90deg, #dbe8f8 0, #ebf2fb 50px, #fff 110px);
+}
+.mbx-message-meta.mbx-direct-line {
+	color: #1d5b99;
+}
+/* Compose-time indicator: one quiet line under the To field, with the same
+   fade. It appears only when there is something to say — a message going by ordinary email says
+   nothing, because the absence of the fade is the signal and a per-message
    "this is ordinary" would be noise. */
 .mbx-direct-hint {
-	color: #0b7285;
+	background: linear-gradient(90deg, #dbe8f8 0, #ebf2fb 50px, transparent 110px);
+	color: #1d5b99;
+	border-radius: 4px;
+	padding: 4px 8px;
 	font-size: var(--mbx-text-xs);
 	margin: -6px 0 8px;
 }
+.mbx-direct-hint[hidden] { display: none; }
 
 .mbx-list-footer { padding: 10px 14px; text-align: center; }
 /* With nothing to load the footer is a blank strip under the list; it goes. */
@@ -1049,14 +1058,14 @@
 
 	/* Two-line rows. The desktop row's fixed sender column leaves nothing for
 	 * the subject at phone width, so sender and time take line one, subject and
-	 * snippet line two; the checkbox, star and verified mark span both. The
+	 * snippet line two; the checkbox and star span both. The
 	 * markup is the desktop row's — each piece is placed by name. */
 	.mbx-thread-item {
 		display: grid;
-		grid-template-columns: auto auto auto minmax(0, 1fr) auto auto;
+		grid-template-columns: auto auto minmax(0, 1fr) auto auto;
 		grid-template-areas:
-			"check star mark from clip time"
-			"check star mark mid  mid  mid";
+			"check star from clip time"
+			"check star mid  mid  mid";
 		column-gap: 0;
 		row-gap: 2px;
 		align-items: center;
@@ -1064,7 +1073,6 @@
 	}
 	.mbx-thread-check { grid-area: check; margin-right: var(--mbx-row-gap); }
 	.mbx-thread-star  { grid-area: star;  margin-right: var(--mbx-row-gap); }
-	.mbx-direct-mark  { grid-area: mark; }
 	.mbx-thread-from  { grid-area: from; flex: none; }
 	.mbx-thread-mid   { grid-area: mid; }
 	.mbx-thread-clip  { grid-area: clip; margin-left: var(--mbx-row-gap); }
@@ -1765,7 +1773,8 @@ button.mbx-setup-banner-btn:disabled { opacity: 0.6; cursor: default; }
 	max-height: 55vh;
 	overflow-y: auto;
 }
-.mbx-context .mbx-contact-row { padding: .3rem 0; }
+/* A small inset, so a Joinery Direct row's fade has room before the name. */
+.mbx-context .mbx-contact-row { padding: .3rem .4rem; }
 /* The address under the name wraps rather than overflowing a narrow column. */
 .mbx-context .mbx-contact-info { min-width: 0; }
 .mbx-context .mbx-contact-addr { overflow-wrap: anywhere; }

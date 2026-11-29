@@ -1,5 +1,6 @@
 /*
  * The Contacts page (/profile/mailbox/contacts). jy-ui kit tokens, vanilla CSS.
+ * @version 1.2 - .mbx-contact-direct (the Joinery Direct fade)
  * @version 1.1 - the list heading's download buttons
  * @version 1.0
  */
@@ -70,6 +71,14 @@
 	border-top: 1px solid var(--jy-color-border, #dfe3e8);
 }
 .mbx-cp-row:first-child { border-top: 0; }
+/* A contact whose mail would go by Joinery Direct: the mail page's fade. */
+.mbx-cp-row.mbx-contact-direct {
+	background: linear-gradient(90deg, #dbe8f8 0, #ebf2fb 50px, rgba(235, 242, 251, 0) 110px);
+	/* The fade reaches into the panel's padding, so the name keeps its place. */
+	margin: 0 -.75rem;
+	padding-left: .75rem;
+	padding-right: .75rem;
+}
 .mbx-cp-who { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
 .mbx-cp-name { font-weight: 600; overflow-wrap: anywhere; }
 .mbx-cp-addr { font-size: .875rem; color: var(--jy-color-text-muted, #667085); overflow-wrap: anywhere; }

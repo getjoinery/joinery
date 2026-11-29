@@ -1,5 +1,7 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.10 - a contact whose mail would go by Joinery Direct gets the same fade (contacts pane rows, the Contact card)
+ * @version 3.9 - verified-direct shows as a short pale blue fade at the left edge (list row, opened message, compose hint); the star glyph is retired
  * @version 3.8 - the verified-direct line reads Sent Joinery Direct from the signing domain (end to end only on a
  *   Fortress row) and stands in for the sender-check line
  * @version 3.7 - a list read refused because the visitor was signed out says so (joinery-api.js signedOut)
@@ -1739,18 +1741,13 @@
 		});
 		li.appendChild(star);
 
-		// Verified-direct mark (docs/joinery_direct.md § The social signal): our
-		// own small glyph beside the sender, deliberately NOT a borrowed blue
-		// check (devalued) and NOT a coloured banner (reads as promo, or worse as
-		// a phishing tell). Restraint and consistency are what signal trust;
-		// saturation signals the opposite. It asserts exactly two things: the
-		// sending instance was cryptographically verified, and this sender is in
-		// your contacts.
+		// Verified-direct row (docs/joinery_direct.md § Mail): a short pale blue
+		// fade at the row's left edge, no glyph and no banner. It asserts exactly
+		// two things: the sending instance was cryptographically verified, and
+		// this sender is in your contacts.
 		if (t.direct_verified) {
-			var mark = el('span', 'mbx-direct-mark', '\u2726');
-			mark.title = 'Delivered directly from a verified Joinery instance — and this sender is in your contacts.';
-			mark.setAttribute('aria-label', 'Delivered directly, verified');
-			li.appendChild(mark);
+			li.classList.add('mbx-thread-direct');
+			li.title = 'Delivered directly from a verified Joinery instance — and this sender is in your contacts.';
 		}
 
 		// Sender name (address hidden), fixed left column.
@@ -2520,7 +2517,7 @@
 			var addr = senderAddress(m.sender);
 			var domain = addr ? addr.slice(addr.lastIndexOf('@') + 1) : '';
 			var line = el('div', 'mbx-message-meta mbx-direct-line',
-				'\u2726 Verified \u00b7 Sent Joinery Direct' + (domain ? ' from ' + domain : '')
+				'Verified \u00b7 Sent Joinery Direct' + (domain ? ' from ' + domain : '')
 				+ (m.fortress ? ', encrypted end to end' : ', encrypted in transit, no third party'));
 			line.title = 'Signed by ' + (domain || 'the sending server') + ' and checked against the key its domain publishes. '
 				+ 'No mail provider or relay handled it, and the sender is in your contacts.'
@@ -3511,14 +3508,14 @@
 			if (!capable.length) {
 				// Silence rather than a green-bubble counterpart: telling someone
 				// their ordinary email is ordinary every time they address a
-				// message is noise, and the absence of the mark is the signal.
+				// message is noise, and the absence of the fade is the signal.
 				hint.hidden = true;
 				return;
 			}
 			hint.hidden = false;
 			hint.textContent = (capable.length === names.length)
-				? '\u2726 Goes directly — no third party in the middle.'
-				: '\u2726 ' + capable.length + ' of ' + names.length
+				? 'Goes directly — no third party in the middle.'
+				: capable.length + ' of ' + names.length
 					+ ' can go directly; the rest go as ordinary email.';
 		}).catch(function () { hint.hidden = true; });
 	}
@@ -4368,6 +4365,10 @@
 		all.addEventListener('click', function (e) { e.preventDefault(); searchForAddress(data.address); });
 		card.appendChild(all);
 		panel.appendChild(card);
+		// Only someone already kept is a contact card; an unsaved address is not.
+		if (contact && !contact.locked && isRealMailbox(data.alias_id)) {
+			markDirectContacts(data.alias_id, [{ address: data.address, node: card }]);
+		}
 
 		// Everyone else the message names (its To and Cc, minus this mailbox and
 		// the counterparty) who is not yet in this mailbox's contacts, each with
@@ -4587,6 +4588,35 @@
 		renderContactsPanel();
 	}
 
+	// ---- Joinery Direct contacts ----
+	// A contact whose mail from this mailbox would go by Joinery Direct carries
+	// the same short blue fade as a Direct message's row. The answer is the
+	// compose hint's (mailbox/direct_status: the From mailbox signs, and the
+	// contact's domain publishes a Direct endpoint), asked once per mailbox and
+	// address and kept for the page's life; a failed ask marks no one.
+	var directContactAnswers = {}; // alias id -> {address: true|false}
+	function markDirectContacts(aliasId, items) {
+		if (!CFG.directStatusUrl || !items.length) return;
+		var key = String(aliasId);
+		var known = directContactAnswers[key] || (directContactAnswers[key] = {});
+		var apply = function () {
+			items.forEach(function (it) {
+				it.node.classList.toggle('mbx-contact-direct', known[it.address.toLowerCase()] === true);
+			});
+		};
+		var ask = [];
+		items.forEach(function (it) {
+			var a = it.address.toLowerCase();
+			if (!(a in known) && ask.indexOf(a) < 0) ask.push(a);
+		});
+		if (!ask.length) { apply(); return; }
+		joineryApi.post(CFG.directStatusUrl, { to: ask.join(', '), alias_id: key }).then(function (data) {
+			var map = (data && data.addresses) || {};
+			ask.forEach(function (a) { known[a] = map[a] === true; });
+			apply();
+		}).catch(function () {});
+	}
+
 	function renderContactsPanel() {
 		var panel = peopleSlot();
 		if (!panel) return;
@@ -4641,8 +4671,10 @@
 			if (!state.contacts.length) {
 				list.appendChild(el('div', 'mbx-contacts-empty', 'No contacts in this mailbox yet.'));
 			}
+			var directItems = [];
 			state.contacts.forEach(function (c) {
 				var rowEl = el('div', 'mbx-contact-row');
+				if (c.address) directItems.push({ address: c.address, node: rowEl });
 				var info = el('div', 'mbx-contact-info');
 				info.appendChild(el('span', 'mbx-contact-name', c.name || c.address));
 				if (c.name) info.appendChild(el('span', 'mbx-contact-addr', c.address));
@@ -4651,6 +4683,7 @@
 				list.appendChild(rowEl);
 			});
 			body.appendChild(list);
+			markDirectContacts(aliasId, directItems);
 		}).catch(function () {
 			if (String(state.aliasId) !== String(aliasId)) { return; }
 			body.innerHTML = '<div class="mbx-loading">Contacts could not be loaded.</div>';

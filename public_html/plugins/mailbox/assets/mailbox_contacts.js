@@ -11,6 +11,7 @@
  * data-contact-id / data-name / data-address; edit_id opens that contact's
  * dialog on arrival (the mail page's pencil).
  *
+ * @version 1.3 - a contact whose mail would go by Joinery Direct gets the mail page's blue fade
  * @version 1.2 - its page settings come from a JSON block the page writes (no inline script); a read before the block exists is not kept
  * Vanilla JS. @version 1.1 - Download vCard / Download CSV ([data-contacts-export])
  */
@@ -34,7 +35,26 @@
 		if (btn) btn.disabled = on;
 	}
 
+	// A contact whose mail from this mailbox would go by Joinery Direct carries
+	// the mail page's short blue fade. Same question as the compose hint
+	// (mailbox/direct_status), asked once for the whole list; a failed ask
+	// marks no one.
+	function markDirectContacts() {
+		var rows = Array.prototype.slice.call(document.querySelectorAll('.mbx-cp-row[data-address]'));
+		if (!rows.length || !cfg.alias_id || !window.joineryApi) return;
+		var addrs = rows.map(function (r) { return (r.getAttribute('data-address') || '').toLowerCase(); });
+		window.joineryApi.post('mailbox/direct_status', {
+			to: addrs.join(', '),
+			alias_id: String(cfg.alias_id)
+		}).then(function (d) {
+			var map = (d && d.addresses) || {};
+			rows.forEach(function (r, i) { r.classList.toggle('mbx-contact-direct', map[addrs[i]] === true); });
+		}, function () {});
+	}
+
 	document.addEventListener('DOMContentLoaded', function () {
+		markDirectContacts();
+
 		var unlock = document.querySelector('[data-contacts-unlock]');
 		if (unlock) {
 			unlock.addEventListener('click', function () {
