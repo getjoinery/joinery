@@ -696,6 +696,7 @@ The page admin view and the component editor warn, beside the content, about any
 In both modes the strict policy carries `'report-sample'` and `report-uri /api/v1/csp-report`. The browser posts each refusal there, with no sign-in, and `CspReport` records it as a Warning row in the error list, for example *"Strict script policy would refuse an inline handler on /profile/security: doThing(1)"*. The address is its own channel with its own limit (3,000 requests an hour per network; a refused one leaves no trace), so a page full of refused handlers never spends the general API budget that sign-up and password reset share. Anyone can post to it, so it keeps little:
 - only pages on the site's own host, by path;
 - the blocked item as an origin at most, and a 40-character sample with no markup or quote characters;
+- nothing a browser extension added (a source file or blocked item at an extension's address, such as Chrome's `chrome-extension`): the site has nothing to fix there;
 - one row per page, directive, file and line an hour;
 - at most 20 rows an hour from one network, and 100 an hour in total.
 

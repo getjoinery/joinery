@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.122 - the Errors (24 h) note: a current release does not record scripts a browser extension added (CspReport 1.3)
  * @version 1.121 - the site reports a different address: a notice with Update the address (use_reported_site_domain)
  * @version 1.120 - a Backups line saying backups are not included for a server its owner added without the bundle;
  *                 a Setup line after Agent: the site's setup wizard progress (SetupProgressView, specs/wizard_help_from_getjoinery.md)
@@ -2255,7 +2256,7 @@
 			if ($er_parts) {
 				$detail_rows[] = array('title' => 'Errors (24 h)', 'tone' => 'info',
 					'summary' => implode(' · ', $er_parts),
-					'body' => '<div class="small text-muted mt-1">Counted in the site\'s own error table. A script policy refusal is what a visitor\'s browser said the site\'s script policy stopped, including scripts a browser extension added. Read the rows from Diagnostics, Logs.</div>');
+					'body' => '<div class="small text-muted mt-1">Counted in the site\'s own error table. A script policy refusal is what a visitor\'s browser said the site\'s script policy stopped. A current release does not record scripts a browser extension added. Read the rows from Diagnostics, Logs.</div>');
 			}
 		}
 

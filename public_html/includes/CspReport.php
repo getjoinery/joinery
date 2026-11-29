@@ -18,6 +18,10 @@
  *   - the blocked item is "inline", "eval" or an origin, never a full URL;
  *   - the sample is the 40 characters the browser sends ('report-sample'),
  *     with anything but plain printable text and no markup characters;
+ *   - nothing a browser extension added: a report whose source file or
+ *     blocked item is an extension's address (Chrome sends the bare scheme,
+ *     "chrome-extension") names nothing the site can fix, and would spend
+ *     the caps below that a real refusal needs;
  *   - one row per page, directive, source file and line an hour;
  *   - at most MAX_PER_NETWORK_HOUR rows an hour from one network, and
  *     MAX_PER_HOUR from everyone, so made-up pages fill little.
@@ -30,6 +34,7 @@
  * /profile/security: doThing(1)" at level Warning, file
  * "csp:/profile/security script-src-attr ...".
  *
+ * @version 1.3 - a report of a script a browser extension added is not recorded
  * @version 1.2 - the channel's limit counts by network, and a refused request is not logged
  * @version 1.1 - its own pre-auth channel and bucket; never an automatic problem report;
  *                a per-network cap; no markup characters in the sample
@@ -87,6 +92,21 @@ class CspReport {
 		exit;
 	}
 
+	/**
+	 * The address schemes browsers give an extension's own files. Chrome and
+	 * Edge send "chrome-extension" alone as the source file; Firefox's are
+	 * moz-extension, Safari's safari-web-extension, safari-extension, and
+	 * webkit-masked-url for an address it hides.
+	 */
+	const EXTENSION_SCHEMES = array('chrome-extension', 'moz-extension', 'safari-web-extension',
+		'safari-extension', 'webkit-masked-url', 'ms-browser-extension');
+
+	/** Whether a report's address names a browser extension's file. */
+	public static function isExtensionAddress(string $address): bool {
+		$scheme = strtolower((string)strtok(trim($address), ':'));
+		return $scheme !== '' && in_array($scheme, self::EXTENSION_SCHEMES, true);
+	}
+
 	/** Longest script sample kept. */
 	const SAMPLE_CAP = 40;
 
@@ -109,6 +129,11 @@ class CspReport {
 			return null;
 		}
 		$page = self::cleanPath((string)($parts['path'] ?? '/'));
+		// A script a browser extension added: nothing on this site to fix.
+		if (self::isExtensionAddress((string)($report['source-file'] ?? ''))
+				|| self::isExtensionAddress((string)($report['blocked-uri'] ?? ''))) {
+			return null;
+		}
 
 		$directive = strtolower((string)($report['effective-directive'] ?? $report['violated-directive'] ?? ''));
 		$directive = preg_match('/^[a-z-]{1,40}/', $directive, $m) ? $m[0] : 'unknown';

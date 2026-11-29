@@ -22,6 +22,7 @@
  *
  * Run: php tests/run.php --only=tests/security/csp_report_test.php
  *
+ * @version 1.2 - a script a browser extension added is not recorded
  * @version 1.1 - the channel at /api/v1/csp-report, the per-network cap, the markup-free sample
  * @version 1.0
  */
@@ -69,6 +70,13 @@ check(strlen($p3['sample']) === CspReport::SAMPLE_CAP && $p3['directive'] === 's
 $p4 = CspReport::parse($report(array('script-sample' => '<img src=x onerror="alert(1)">\'`&')), $host);
 check(strpbrk($p4['sample'], '<>"\'`&') === false, 'no markup or quote character survives in the sample', $p4['sample']);
 check(CspReport::parse($report(array('source-file' => 'https://cdn.example/x.js')), $host)['source'] === '', "another host's file is not named");
+foreach (array('chrome-extension', 'moz-extension://0b1c/content.js', 'Safari-Web-Extension://ab/x.js', 'webkit-masked-url://hidden/') as $ext) {
+	check(CspReport::parse($report(array('source-file' => $ext, 'script-sample' => '(()=>{var e={20168(){}')), $host) === null,
+		'a script a browser extension added is not the site\'s: dropped (' . $ext . ')');
+}
+check(CspReport::parse($report(array('blocked-uri' => 'chrome-extension', 'effective-directive' => 'script-src-elem')), $host) === null,
+	'nor is a blocked extension file');
+check(CspReport::parse($report(array('source-file' => "https://$host/page")), $host) !== null, 'the site\'s own page is still recorded');
 check(CspReport::describe($p) === "Strict script policy would refuse an inline handler on /csp-test-$run/page: doThing(1)", 'a handler reads as one');
 check(strpos(CspReport::describe(CspReport::parse($report(array('effective-directive' => 'script-src-elem')), $host)), 'an inline script on') !== false, 'a block reads as an inline script');
 
