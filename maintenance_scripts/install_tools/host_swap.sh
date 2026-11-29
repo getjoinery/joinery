@@ -2,6 +2,11 @@
 #
 # host_swap.sh - this host's swap: compressed memory (zram), never a disk.
 #
+# Version: 1.3 - Zeroing is written with head and read back with cmp, and only then said: shred on
+#                Ubuntu 26.04 (uutils) fails on a block device, so Linode's swap disk kept every page while
+#                the run said "off and zeroed". A retired swap with no record of being zeroed (every one an
+#                earlier run retired) is zeroed now, while it is off and still carries a swap signature;
+#                the record is /var/lib/joinery/host_swap_zeroed. A plain swap line not on now is zeroed too.
 # Version: 1.2 - Plain swap goes too: a swap file, or a block device that is neither zram nor
 #                device-mapper (Linode's 512 MB swap disk on every server it made), once zram is on and
 #                memory can take back what it holds. It is zeroed (the pages an open vault window's key
@@ -156,6 +161,43 @@ retire_platform_file
 
 # --- 3. plain swap goes -----------------------------------------------------
 MARK="#joinery-host-swap "
+ZEROED_LIST="${FS_ROOT}/var/lib/joinery/host_swap_zeroed"   # one path per line, each read back as zero
+FAILED_NOW=""   # paths this run could not zero: warned once, tried again next run
+
+# zero_swap PATH: every byte of a swap that is off written as zero, then read
+# back. head and cmp, not shred: Ubuntu 26.04's shred (uutils) fails on a
+# block device. Succeeds only when cmp finds nothing but zeros.
+zero_swap() {
+    local p="${FS_ROOT}$1" size
+    if [[ -b "$p" ]]; then size="$(blockdev --getsize64 "$p" 2>/dev/null)"; else size="$(stat -c %s "$p" 2>/dev/null)"; fi
+    [[ "$size" =~ ^[0-9]+$ ]] && (( size > 0 )) || return 1
+    head -c "$size" /dev/zero 2>/dev/null > "$p" || return 1
+    sync 2>/dev/null
+    cmp -s -n "$size" "$p" /dev/zero
+}
+zeroed_before() { grep -qxF -- "$1" "$ZEROED_LIST" 2>/dev/null; }
+record_zeroed() {
+    zeroed_before "$1" && return 0
+    mkdir -p "$(dirname "$ZEROED_LIST")" && printf '%s\n' "$1" >> "$ZEROED_LIST"
+}
+# remake_swap PATH UUID LABEL: swap again under its own UUID and label, so its
+# commented fstab line restores it.
+remake_swap() {
+    mkswap ${2:+-U "$2"} ${3:+-L "$3"} "${FS_ROOT}$1" >/dev/null 2>&1 \
+        || warn "could not make $1 swap again; uncommenting its fstab line will need mkswap first"
+}
+# zero_off_swap PATH: a swap that is off (not in /proc/swaps) zeroed and made
+# swap again, when it still carries a swap signature - never a device a stale
+# line names that now holds something else. 0 zeroed, 1 failed, 2 not swap.
+zero_off_swap() {
+    local path="$1" uuid label
+    [[ "$(blkid -s TYPE -o value "${FS_ROOT}${path}" 2>/dev/null)" == "swap" ]] || return 2
+    uuid="$(blkid -s UUID -o value "${FS_ROOT}${path}" 2>/dev/null)"
+    label="$(blkid -s LABEL -o value "${FS_ROOT}${path}" 2>/dev/null)"
+    zero_swap "$path" || { warn "could not zero ${path}: its old pages may still be readable; tried again next run"; return 1; }
+    remake_swap "$path" "$uuid" "$label"
+    record_zeroed "$path"
+}
 
 # resolve SPEC: the path an fstab spec or a /proc/swaps name stands for
 # (UUID=, LABEL=, PARTUUID= through blkid; a symlink to its target), without
@@ -223,13 +265,17 @@ retire_plain() {
     label="$(blkid -s LABEL -o value "${FS_ROOT}${path}" 2>/dev/null)"
     swapoff "${FS_ROOT}${path}" || { warn "swapoff of ${path} failed; kept"; return 0; }
     # What the kernel wrote there stays readable after swapoff: zero it.
-    shred -n 0 -z "${FS_ROOT}${path}" 2>/dev/null \
-        || warn "could not zero ${path}: its old pages may still be readable"
-    mkswap ${uuid:+-U "$uuid"} ${label:+-L "$label"} "${FS_ROOT}${path}" >/dev/null 2>&1 \
-        || warn "could not make ${path} swap again; uncommenting its fstab line will need mkswap first"
+    local zeroed=1
+    zero_swap "$path" || { zeroed=0; FAILED_NOW+="${path}"$'\n'; warn "could not zero ${path}: its old pages may still be readable; tried again next run"; }
+    remake_swap "$path" "$uuid" "$label"
     comment_fstab "$path"
     mask_units "$path"
-    say "plain swap ${path} ($(( used_kb / 1024 )) MiB held) is off and zeroed: swap is compressed memory only. To keep disk swap, encrypt it (dm-crypt); its fstab line is kept behind ${MARK% }"
+    if (( zeroed )); then
+        record_zeroed "$path"
+        say "plain swap ${path} ($(( used_kb / 1024 )) MiB held) is off and zeroed: swap is compressed memory only. To keep disk swap, encrypt it (dm-crypt); its fstab line is kept behind ${MARK% }"
+    else
+        say "plain swap ${path} ($(( used_kb / 1024 )) MiB held) is off, not yet zeroed: swap is compressed memory only. To keep disk swap, encrypt it (dm-crypt); its fstab line is kept behind ${MARK% }"
+    fi
     retired=1
 }
 
@@ -260,6 +306,25 @@ if zram_on; then
             mask_units "$path"
             say "plain swap ${path} is not on, and its fstab line is now behind ${MARK% } so it stays off at boot"
             retired=1
+        done <<< "$fstab_now"
+    fi
+    # Every swap behind the marker that is off and has no record of being
+    # zeroed is zeroed now: one this run retired without managing it, one an
+    # earlier boot used, and each an earlier release retired with shred, whose
+    # failure on a block device left every page while the run said zeroed.
+    active="$(awk 'NR > 1 { print $1 }' "$PROC_SWAPS" 2>/dev/null)"
+    if [[ -f "$FSTAB" ]]; then
+        fstab_now="$(cat "$FSTAB")"
+        while read -r mark spec _ type _; do
+            [[ "$mark" == "${MARK% }" && "$type" == "swap" ]] || continue
+            path="$(resolve "$spec")"
+            [[ -n "$path" ]] || continue
+            grep -qxF -- "$path" <<< "$active" && continue
+            zeroed_before "$path" && continue
+            grep -qxF -- "$path" <<< "$FAILED_NOW" && continue
+            ptype="partition"; [[ -f "${FS_ROOT}${path}" && "$path" != /dev/* ]] && ptype="file"
+            plain "$path" "$ptype" || continue
+            zero_off_swap "$path" && say "zeroed ${path}, a swap retired earlier: what it held is gone"
         done <<< "$fstab_now"
     fi
     (( retired )) && systemctl daemon-reload 2>/dev/null

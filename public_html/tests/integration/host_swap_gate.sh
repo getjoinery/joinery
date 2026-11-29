@@ -24,6 +24,12 @@
 #     fstab line for a plain device that is not on now; each zeroed, made swap
 #     again under its own UUID, its line behind the marker, its unit masked;
 #     device-mapper swap and swap with no room are kept; a second run is quiet.
+#   - zeroing is real: the bytes are read back as zero (shred is never used:
+#     Ubuntu 26.04's fails on a block device); one that cannot be zeroed is
+#     said so, never called zeroed, and tried again the next run.
+#   - a swap an earlier run retired with its pages still on it is zeroed once,
+#     recorded, and quiet after; one that no longer carries a swap signature,
+#     or is on again, is never touched.
 
 set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -56,18 +62,23 @@ if [ "$1" = show ] && [ -f "$GATE_T/units" ]; then U="${@: -1}" awk "\$1 == ENVI
 exit 0'
 stub swapoff 'echo "swapoff $*" >> "$GATE_LOG"; d="${1#"$GATE_T/root"}"; [ "$d" = /dev/mapper/cryptswap ] && d=/dev/dm-0; sed -i "\#^$d #d" "$GATE_T/root/proc/swaps"'
 # blkid: the fixture's map of tags to devices (blkmap: TAG=VALUE DEVICE UUID LABEL).
-stub blkid 'm="$GATE_T/blkmap"; [ -f "$m" ] || exit 2
+stub blkid 'if [ "$1" = -s ] && [ "$2" = TYPE ]; then [ -f "$GATE_T/notswap" ] && echo ext4 || echo swap; exit 0; fi
+m="$GATE_T/blkmap"; [ -f "$m" ] || exit 2
 case "$1" in
   -o) awk -v t="$4" "\$1 == t { print \$2 }" "$m" ;;
   -s) d="${@: -1}"; d="${d#"$GATE_T/root"}"; f=$([ "$2" = UUID ] && echo 3 || echo 4); awk -v d="$d" -v f="$f" "\$2 == d && \$f != \"-\" { print \$f }" "$m" ;;
 esac; exit 0'
-stub shred 'echo "shred $*" >> "$GATE_LOG"; echo zeroed > "${@: -1}"'
+stub shred 'echo "shred $*" >> "$GATE_LOG"; exit 1'
+# secret FILE: a swap holding pages; state FILE: zeroed (same size, all zero), or what is left.
+secret() { for _ in $(seq 1 200); do printf 'vault-key-page '; done > "$1"; }
+state() { local n; n="$(stat -c %s "$1")"; if (( n > 0 )) && cmp -s -n "$n" "$1" /dev/zero; then echo "zeroed $n"; else echo "left $n"; fi; }
+SECRET_SIZE=3000
 stub mkswap 'echo "mkswap $*" >> "$GATE_LOG"'
 stub sleep ':'
 stub systemd-detect-virt 'exit 1'
 
 fixture() {  # USED_KB AVAIL_KB
-    rm -rf "$T/root" "$T/pkg_installed" "$T/zram_fails" "$T/apt_fails" "$T/blkmap" "$T/units"; : > "$LOG"
+    rm -rf "$T/root" "$T/pkg_installed" "$T/zram_fails" "$T/apt_fails" "$T/blkmap" "$T/units" "$T/notswap"; : > "$LOG"
     R="$T/root"
     mkdir -p "$R/etc/systemd" "$R/proc" "$R/dev/mapper"
     printf '# <target name>\t<source device>\t<key file>\t<options>\ncryptswap /swapfile /dev/urandom swap,cipher=aes-xts-plain64,size=256,nofail\n' > "$R/etc/crypttab"
@@ -137,13 +148,15 @@ plainfix() {  # AVAIL_KB, then /proc/swaps rows
 
 echo "=== a plain swap partition named by UUID (Linode's swap disk) goes ==="
 plainfix 500000 "/dev/sdb partition 524284 150000 -2"
-: > "$T/root/dev/sdb"
+secret "$T/root/dev/sdb"
 printf 'UUID=sw1 none swap sw 0 0\n' >> "$T/root/etc/fstab"
 printf 'UUID=sw1 /dev/sdb sw1 -\n' > "$T/blkmap"
 printf 'dev-disk-by\\x2duuid-sw1.swap /dev/sdb\n' > "$T/units"
 out="$(run 2>&1)"
 chk "switched off, zeroed, made swap again under its own UUID" \
-    "$(grep -c "^swapoff $T/root/dev/sdb$" "$LOG")|$(cat "$T/root/dev/sdb")|$(grep -c "^mkswap -U sw1 $T/root/dev/sdb$" "$LOG")" "1|zeroed|1"
+    "$(grep -c "^swapoff $T/root/dev/sdb$" "$LOG")|$(state "$T/root/dev/sdb")|$(grep -c "^mkswap -U sw1 $T/root/dev/sdb$" "$LOG")" "1|zeroed $SECRET_SIZE|1"
+chk "  read back as zero, said, recorded; shred never run" \
+    "$(grep -c 'is off and zeroed' <<< "$out")|$(cat "$T/root/var/lib/joinery/host_swap_zeroed")|$(grep -c '^shred' "$LOG")" "1|/dev/sdb|0"
 chk "its UUID fstab line behind the marker, the root line untouched" \
     "$(grep -c '^#joinery-host-swap UUID=sw1 none swap sw 0 0$' "$T/root/etc/fstab")|$(grep -c '^UUID=abc / ext4' "$T/root/etc/fstab")" "1|1"
 chk "its swap unit masked, and how to restore it said" \
@@ -154,18 +167,18 @@ chk "a second run says nothing and changes nothing" "${#out}|$(grep -c -e '^swap
 
 echo "=== a swap file goes, kept as a file ==="
 plainfix 500000 "/swap.img file 4194300 1000 -2"
-: > "$T/root/swap.img"
+secret "$T/root/swap.img"
 printf '/swap.img none swap sw 0 0\n' >> "$T/root/etc/fstab"
 out="$(run 2>&1)"
 chk "switched off, zeroed in place, its line behind the marker" \
-    "$(grep -c "^swapoff $T/root/swap.img$" "$LOG")|$(cat "$T/root/swap.img")|$(grep -c '^#joinery-host-swap /swap.img' "$T/root/etc/fstab")" "1|zeroed|1"
+    "$(grep -c "^swapoff $T/root/swap.img$" "$LOG")|$(state "$T/root/swap.img")|$(grep -c '^#joinery-host-swap /swap.img' "$T/root/etc/fstab")" "1|zeroed $SECRET_SIZE|1"
 
 echo "=== device-mapper swap is kept, plain or not ==="
 plainfix 500000 "/dev/dm-5 partition 524284 1000 -2"
-: > "$T/root/dev/dm-5"; ln -s ../dm-5 "$T/root/dev/mapper/vg-swap"
+secret "$T/root/dev/dm-5"; ln -s ../dm-5 "$T/root/dev/mapper/vg-swap"
 printf '/dev/mapper/vg-swap none swap sw 0 0\n' >> "$T/root/etc/fstab"
 out="$(run 2>&1)"
-chk "untouched: no swapoff, its line as it was" "$(grep -c -e '^swapoff' -e '^shred' "$LOG")|$(grep -c '^/dev/mapper/vg-swap' "$T/root/etc/fstab")" "0|1"
+chk "untouched: no swapoff, its line as it was" "$(grep -c -e '^swapoff' -e '^mkswap' "$LOG")|$(grep -c '^/dev/mapper/vg-swap' "$T/root/etc/fstab")|$(state "$T/root/dev/dm-5")" "0|1|left $SECRET_SIZE"
 
 echo "=== plain swap memory cannot take back: kept ==="
 plainfix 500000 "/dev/sdb partition 524284 400000 -2"
@@ -175,17 +188,53 @@ chk "kept and said, its line as it was" "$(grep -c 'kept until a run with room' 
 
 echo "=== a plain fstab swap line that is not on now ==="
 plainfix 500000
-: > "$T/root/dev/sdc"; printf '/dev/sdc none swap sw 0 0\n' >> "$T/root/etc/fstab"
+secret "$T/root/dev/sdc"; printf '/dev/sdc none swap sw 0 0\n' >> "$T/root/etc/fstab"
 out="$(run 2>&1)"
 chk "behind the marker so it stays off at boot, nothing switched off" \
     "$(grep -c '^#joinery-host-swap /dev/sdc' "$T/root/etc/fstab")|$(grep -c '^swapoff' "$LOG")|$(grep -c 'stays off at boot' <<< "$out")" "1|0|1"
+chk "  and zeroed: an earlier boot may have used it" "$(state "$T/root/dev/sdc")|$(grep -c 'zeroed /dev/sdc' <<< "$out")" "zeroed $SECRET_SIZE|1"
 
 echo "=== zram not on: plain swap is never touched ==="
 plainfix 500000 "/dev/sdb partition 524284 1000 -2"
 sed -i '/zram0/d' "$T/root/proc/swaps"; touch "$T/zram_fails"
-: > "$T/root/dev/sdb"; printf '/dev/sdb none swap sw 0 0\n' >> "$T/root/etc/fstab"
+secret "$T/root/dev/sdb"; printf '/dev/sdb none swap sw 0 0\n' >> "$T/root/etc/fstab"
 out="$(run 2>&1)"
-chk "the disk swap stays: no swapoff, no zeroing" "$(grep -c -e '^swapoff' -e '^shred' "$LOG")|$(grep -c '^/dev/sdb none swap' "$T/root/etc/fstab")" "0|1"
+chk "the disk swap stays: no swapoff, no zeroing" "$(grep -c '^swapoff' "$LOG")|$(grep -c '^/dev/sdb none swap' "$T/root/etc/fstab")|$(state "$T/root/dev/sdb")" "0|1|left $SECRET_SIZE"
+
+echo "=== a swap that cannot be zeroed is never called zeroed ==="
+plainfix 500000 "/dev/sdb partition 524284 1000 -2"
+secret "$T/root/dev/sdb"; chmod 444 "$T/root/dev/sdb"
+printf '/dev/sdb none swap sw 0 0\n' >> "$T/root/etc/fstab"
+out="$(run 2>&1)"
+chk "warned once, said not yet zeroed, not recorded" \
+    "$(grep -c 'could not zero /dev/sdb' <<< "$out")|$(grep -c 'is off, not yet zeroed' <<< "$out")|$(grep -c 'is off and zeroed' <<< "$out")|$( [ -e "$T/root/var/lib/joinery/host_swap_zeroed" ] && echo rec || echo none)" "1|1|0|none"
+out="$(run 2>&1)"
+chk "  tried again the next run" "$(grep -c 'could not zero /dev/sdb' <<< "$out")" "1"
+chmod 644 "$T/root/dev/sdb"
+out="$(run 2>&1)"
+chk "  and zeroed once it can be" "$(state "$T/root/dev/sdb")|$(grep -c 'zeroed /dev/sdb, a swap retired earlier' <<< "$out")" "zeroed $SECRET_SIZE|1"
+
+echo "=== a swap an earlier release retired with its pages on it ==="
+plainfix 500000
+secret "$T/root/dev/sdb"
+printf '#joinery-host-swap UUID=sw1 none swap sw 0 0\n' >> "$T/root/etc/fstab"
+printf 'UUID=sw1 /dev/sdb sw1 swaplabel\n' > "$T/blkmap"
+out="$(run 2>&1)"
+chk "zeroed, made swap again under its UUID and label, recorded, said" \
+    "$(state "$T/root/dev/sdb")|$(grep -c "^mkswap -U sw1 -L swaplabel $T/root/dev/sdb$" "$LOG")|$(cat "$T/root/var/lib/joinery/host_swap_zeroed")|$(grep -c 'zeroed /dev/sdb, a swap retired earlier' <<< "$out")" "zeroed $SECRET_SIZE|1|/dev/sdb|1"
+: > "$LOG"; out="$(run 2>&1)"
+chk "  a second run says nothing and writes nothing" "${#out}|$(grep -c '^mkswap' "$LOG")" "0|0"
+plainfix 500000
+secret "$T/root/dev/sdb"; touch "$T/notswap"
+printf '#joinery-host-swap UUID=sw1 none swap sw 0 0\n' >> "$T/root/etc/fstab"
+printf 'UUID=sw1 /dev/sdb sw1 -\n' > "$T/blkmap"
+out="$(run 2>&1)"
+chk "one that no longer carries a swap signature is never touched" "$(state "$T/root/dev/sdb")|$(grep -c '^mkswap' "$LOG")" "left $SECRET_SIZE|0"
+plainfix 500000 "/dev/sdb partition 524284 400000 -2"
+secret "$T/root/dev/sdb"
+printf '#joinery-host-swap /dev/sdb none swap sw 0 0\n' >> "$T/root/etc/fstab"
+out="$(run 2>&1)"
+chk "one that is on again is never zeroed" "$(state "$T/root/dev/sdb")|$(grep -c 'zeroed /dev/sdb' <<< "$out")" "left $SECRET_SIZE|0"
 
 echo
 echo "RESULT: $( [ "$failed" -eq 0 ] && echo PASS || echo FAIL ) $passed $failed"
