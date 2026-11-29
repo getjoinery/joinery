@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.123 - the Host card says how full the connection table is (host_report 1.47); 80% or more is a warning, as
+ *                  plane:connection_table raises it
  * @version 1.122 - the Errors (24 h) note: a current release does not record scripts a browser extension added (CspReport 1.3)
  * @version 1.121 - the site reports a different address: a notice with Update the address (use_reported_site_domain)
  * @version 1.120 - a Backups line saying backups are not included for a server its owner added without the bundle;
@@ -1772,6 +1774,18 @@
 				}
 				if (!$k_shown) {
 					echo '<div class="mt-2 text-muted small">Kernel, last 24h: nothing to report</div>';
+				}
+			}
+			// The connection table now (host_report 1.47; plane:connection_table raises 80%).
+			$ct = $hr['conntrack'] ?? null;
+			if (is_array($ct)) {
+				$ct_warn = $ct['percent'] >= IncidentSourceConnectionTable::WARN_PERCENT;
+				echo '<div class="mt-1 small ' . ($ct_warn ? 'text-warning' : 'text-muted') . '">Connection table: '
+					. number_format($ct['count']) . ' of ' . number_format($ct['max']) . ' in use (' . (int)$ct['percent'] . '%)'
+					. ($ct_warn ? '. A full table drops every new connection.' : '') . '</div>';
+				if ($ct_warn) {
+					$mc_tone = $worse($mc_tone, 'warn');
+					$mc_bits[] = 'connection table ' . (int)$ct['percent'] . '% full';
 				}
 			}
 			// The kernel and network settings every machine pins, as the running kernel

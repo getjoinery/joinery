@@ -13,6 +13,7 @@
  * sources (IncidentSources), which the Reconcile Incidents task turns into
  * incidents (incident_triage.md). All read stored facts and never probe.
  *
+ * @version 1.38 - the plane:connection_table incident source (a connection table nearly full, or connections dropped)
  * @version 1.37 - the hosted_ai_credit fulfillment provider (AI credit for one of the buyer's sites; specs/hosted_ai_credit.md)
  * @version 1.36 - plane:reboot_not_back (a machine asked to reboot that has not come back; specs/automatic_reboot_when_quiet.md WP3)
  * @version 1.35 - plane:fix_ahead_of_ubuntu and plane:package_fix_ubuntu_newer (specs/package_fixes_ahead_of_ubuntu.md WP5)
@@ -74,7 +75,7 @@ foreach (array('IncidentSourceSiteDown', 'IncidentSourceBackupFailed', 'Incident
 	'IncidentSourceReleaseLogEntry', 'IncidentSourceReleaseLogTailBlind', 'IncidentSourceCustomerBackups',
 	'IncidentSourceDataRootLocked', 'IncidentSourceMailGateway', 'IncidentSourceSiteCodeUnverified',
 	'IncidentSourceCloudAccountKey', 'IncidentSourceDataRootStopped', 'IncidentSourceKernelWarning',
-	'IncidentSourceKernelSettings', 'IncidentSourceSiteRefresh', 'IncidentSourceTwoLayers',
+	'IncidentSourceKernelSettings', 'IncidentSourceConnectionTable', 'IncidentSourceSiteRefresh', 'IncidentSourceTwoLayers',
 	'IncidentSourceSecurityFixPending', 'IncidentSourceOldCodeServing',
 	'IncidentSourceBreakGlassAttention', 'IncidentSourceBreakGlassNoHolder', 'IncidentSourceNeverDo',
 	'IncidentSourceUnsealDaemon', 'IncidentSourceAgentNotAdmitted', 'IncidentSourceBuyerMailFailed',

@@ -4,6 +4,10 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.56 - section 6a writes /etc/needrestart/conf.d/joinery-agent.conf: an automatic update never
+#                 restarts the agent, whose jobs run as its children and were lost to it
+# Version: 1.55 - section 11 holds the connection table (connection_table_hold): sized by memory, grown when
+#                 90% full, an idle open connection forgotten after 6 hours instead of the kernel's 5 days
 # Version: 1.54 - section 4c names the machine after its site in one label (jeremytunnell-com), never the site's
 #                 domain itself: the machine's own resolver answers its hostname locally, so MX, TXT and NS
 #                 for the domain read empty there (jeremytunnell-vps's Mailbox said it had no MX record);
@@ -1381,6 +1385,34 @@ if [[ "${IN_CONTAINER}" == 0 && -d "${APT_CONF_DIR}" ]]; then
     fi
 fi
 
+section_mark "6a. An automatic update never restarts the agent mid-job"
+# --- 6a. An automatic update never restarts the agent mid-job -------------------
+# needrestart, which every package install and automatic update runs, restarts
+# each unit one of whose processes still maps a library the update replaced.
+# The agent's jobs run as its children - a publish's PHP, a backup, an upgrade,
+# the security update job's own apt - so an OpenSSL fix landing during one
+# restarted the agent and lost the job (a publish on a self-hosted management
+# node, 2026-11-29). The agent is one static binary that keeps itself current;
+# its children end with their jobs. So needrestart leaves it alone, in every
+# mode, and lists it only. Written whole on every run; a machine without
+# needrestart has no folder for it and gets nothing.
+NEEDRESTART_CONF_DIR="${FS_ROOT}/etc/needrestart/conf.d"
+NEEDRESTART_AGENT_CONF="${NEEDRESTART_CONF_DIR}/joinery-agent.conf"
+if [[ "${IN_CONTAINER}" == 0 && -d "${NEEDRESTART_CONF_DIR}" ]]; then
+    CANDIDATE="$(mktemp)"
+    {
+        echo '# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.'
+        echo '# The agent runs its jobs as its children: restarting it for a library one of them'
+        echo '# still maps would end the job. It keeps itself current on its own.'
+        # shellcheck disable=SC2016 # Perl, read by needrestart
+        echo '$nrconf{override_rc}{qr(^joinery-agent\.service$)} = 0;'
+    } > "${CANDIDATE}"
+    if install_file "${NEEDRESTART_AGENT_CONF}" "${CANDIDATE}"; then
+        say "wrote ${NEEDRESTART_AGENT_CONF}: automatic updates no longer restart the agent"
+    fi
+    rm -f "${CANDIDATE}"
+fi
+
 section_mark "7. Mail handed to sendmail is accepted, never waited on"
 # --- 7. Mail handed to sendmail is accepted, never waited on --------------------
 # Every machine carries Postfix (install.sh), and Postfix makes its queue
@@ -2044,6 +2076,11 @@ if [[ "${IN_CONTAINER}" == 0 && -d "${FS_ROOT}/etc/sysctl.d" ]]; then
                 [[ "${state}" == drift ]] || continue
                 warn "${key} is ${got}, not ${want} just after this run applied it: this kernel refuses it, or something else on the machine keeps setting it"
             done < <(kernel_settings_state)
+        fi
+        # The connection table: its size and how long an idle open connection
+        # is kept (_kernel_settings.sh). The converger holds it every minute.
+        if [[ "${RUN_SYSTEM}" == 1 ]] && declare -F connection_table_hold >/dev/null; then
+            while IFS= read -r line; do say "${line}"; done < <(connection_table_hold /proc)
         fi
     fi
 fi

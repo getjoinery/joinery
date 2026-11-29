@@ -136,6 +136,43 @@ $set(array('mgn_last_host_report' => JobResultProcessor::sanitise_host_report(ar
 check($kw->evaluate($node) === null, 'A journal the report could not read: nothing');
 
 // ---------------------------------------------------------------------------
+section('The connection table (demona, 2026-11-29)');
+
+$ctab = new IncidentSourceConnectionTable();
+$cr = function ($table, $drops) {
+	$in = array('conntrack' => $table);
+	if ($drops !== null) {
+		$in['kernel_events_24h'] = array('oom' => 0, 'enospc' => 0, 'io_error' => 0, 'kernel_warning' => 0, 'conntrack_full' => $drops, 'syn_flood' => 0);
+	}
+	return JobResultProcessor::sanitise_host_report($in);
+};
+$set(array('mgn_last_host_report' => $cr(array('count' => 7680, 'max' => 7680), 7227)));
+$v = $ctab->evaluate($node);
+check($v !== null && $v['severity'] === 'critical' && $v['title'] === 'The connection table is 100% full'
+	&& strpos($v['detail']['Connection table'], '7,680 of 7,680') !== false && strpos($v['detail']['In the last day'], '7,227') !== false,
+	'Full, with drops: critical, naming both', json_encode($v));
+$set(array('mgn_last_host_report' => $cr(array('count' => 850, 'max' => 1000), 0)));
+$v = $ctab->evaluate($node);
+check($v !== null && $v['severity'] === 'warning' && $v['title'] === 'The connection table is 85% full', '85% with no drop: a warning', json_encode($v));
+$set(array('mgn_last_host_report' => $cr(array('count' => 300, 'max' => 65536), 12)));
+$v = $ctab->evaluate($node);
+check($v !== null && $v['severity'] === 'warning' && strpos($v['title'], 'dropped connections') !== false,
+	'Grown and quiet now, but the last day held drops: a warning until the day passes', json_encode($v));
+$set(array('mgn_last_host_report' => $cr(array('count' => 300, 'max' => 65536), 0)));
+check($ctab->evaluate($node) === null && strpos($ctab->cleared_text($node), 'below 80%') !== false, 'Below 80% and no drop: nothing');
+$set(array('mgn_last_host_report' => $cr('absent', null)));
+check($ctab->evaluate($node) === null, 'No table and an older report: nothing');
+$set(array('mgn_last_host_report' => $cr(array('count' => 300, 'max' => 65536, 'tcp_established_seconds' => 432000, 'tcp_loose' => 1), 0)));
+$v = $ctab->evaluate($node);
+check($v !== null && $v['severity'] === 'warning' && $v['title'] === 'The connection table\'s settings are not held'
+	&& strpos($v['detail']['Not held'], 'kept 120 hours, not 6') !== false, 'The 6 hour limit refused: a warning saying so', json_encode($v));
+$set(array('mgn_last_host_report' => $cr(array('count' => 300, 'max' => 65536, 'tcp_established_seconds' => 21600, 'tcp_loose' => 0), 0)));
+$v = $ctab->evaluate($node);
+check($v !== null && strpos($v['detail']['Not held'], 'loose pickup is off') !== false, 'Loose pickup off: a warning (reviewer2 B4)', json_encode($v));
+$set(array('mgn_last_host_report' => $cr(array('count' => 300, 'max' => 65536, 'tcp_established_seconds' => 21600, 'tcp_loose' => 1), 0)));
+check($ctab->evaluate($node) === null, 'Everything held, quiet: nothing');
+
+// ---------------------------------------------------------------------------
 section('Kernel settings not held');
 
 $ks = new IncidentSourceKernelSettings();

@@ -6,6 +6,8 @@
 # host_report.sh reports whether the running kernel holds them (hardening),
 # and multi_tenant_host.sh check says so. Sources nothing.
 #
+# Version: 1.1 - connection_table_hold: the connection table's size follows the machine's memory, grows when
+#               it fills, and an idle open connection is forgotten after 6 hours, not the kernel's 5 days
 # Version: 1.0
 #
 # Each is pinned even where Ubuntu ships the same value, so a distro change or
@@ -76,4 +78,84 @@ kernel_settings_state() {
             printf 'drift %s %s %s\n' "${key}" "${got//[[:space:]]/_}" "${want}"
         fi
     done
+}
+
+# The connection table (nf_conntrack), which the outbound limits' rules switch
+# on for every machine. The kernel sizes it by memory at boot (7680 entries on
+# a 1 GB machine) and keeps an entry for an open connection for 5 days, even
+# one whose other end vanished without closing it. Such leftovers fill a small
+# table, and a full table drops every new connection, in and out: the site,
+# its mail, SSH and the agent's next reconnect (demona, 2026-11-29). An entry
+# costs memory only while it is in use, so the limit is a ceiling, not an
+# allocation.
+#
+#   size   memory in kB / 16 (about 2% of memory if every entry were used),
+#          at least CONNTRACK_MIN and at most CONNTRACK_MAX; never lowered
+#   grows  when 90% full, doubled, up to memory in kB / 8 (about 4%)
+#   hash   buckets at least a quarter of the size, so a lookup in a full table
+#          walks a short chain (the kernel sizes both together at boot); never
+#          lowered
+#   idle   an open connection with no packet for CONNTRACK_ESTABLISHED_SECONDS
+#          is forgotten. With loose pickup (nf_conntrack_tcp_loose = 1, the
+#          kernel's default, reported by host_report) a later packet of a live
+#          one makes a new entry, and our own rules let it through. Two cases
+#          break, and only after 6 hours without one packet: on a machine whose
+#          firewall refuses new inbound connections (ufw), a connection we
+#          opened whose far end speaks first; and a site container's outbound
+#          connection through Docker's masquerade, whose mapping is gone.
+#          The agent's link, IMAP IDLE, PostgreSQL and anything with TCP
+#          keepalive (2 hours) send far more often. A longer limit an operator
+#          set is put back each minute; a shorter one is kept.
+#   containers  a site container's network has a table of its own with the
+#          kernel's 5 days; on docker-prod 2026-11-29 each held 0 entries, so
+#          it is not held there
+#
+# Held by every quiet tick of the host converger and by host housekeeping.
+# Prints one line per value it changed; a write the kernel refuses prints
+# nothing (it would every minute) and shows in host_report's conntrack, whose
+# limits plane:connection_table checks. $1 the /proc root (a fixture in tests).
+CONNTRACK_MIN=65536
+CONNTRACK_MAX=262144
+CONNTRACK_ESTABLISHED_SECONDS=21600
+connection_table_hold() {
+    local proc="${1:-/proc}" nf mem_kb max count want grow_cap new timeout buckets
+    nf="${proc}/sys/net/netfilter"
+    # No table: the module is not loaded, or this is a container.
+    [[ -r "${nf}/nf_conntrack_max" ]] || return 0
+    max="$(cat "${nf}/nf_conntrack_max" 2>/dev/null)"
+    count="$(cat "${nf}/nf_conntrack_count" 2>/dev/null)"
+    mem_kb="$(awk '$1 == "MemTotal:" { print $2; exit }' "${proc}/meminfo" 2>/dev/null)"
+    [[ "${max}" =~ ^[0-9]+$ && "${count}" =~ ^[0-9]+$ && "${mem_kb}" =~ ^[0-9]+$ ]] || return 0
+    want=$(( mem_kb / 16 ))
+    (( want < CONNTRACK_MIN )) && want=${CONNTRACK_MIN}
+    (( want > CONNTRACK_MAX )) && want=${CONNTRACK_MAX}
+    grow_cap=$(( mem_kb / 8 ))
+    (( grow_cap < want )) && grow_cap=${want}
+    new=${max}
+    (( new < want )) && new=${want}
+    if (( max > 0 && count * 100 / max >= 90 && new < max * 2 )); then
+        new=$(( max * 2 ))
+        (( new > grow_cap )) && new=${grow_cap}
+        (( new < max )) && new=${max}
+    fi
+    if (( new != max )); then
+        if printf '%s\n' "${new}" > "${nf}/nf_conntrack_max" 2>/dev/null; then
+            printf 'connection table: nf_conntrack_max was %s; raised to %s (%s in use)\n' "${max}" "${new}" "${count}"
+        else
+            new=${max}
+        fi
+    fi
+    buckets="$(cat "${nf}/nf_conntrack_buckets" 2>/dev/null)"
+    if [[ "${buckets}" =~ ^[0-9]+$ ]] && (( buckets < new / 4 )); then
+        if printf '%s\n' "$(( new / 4 ))" > "${nf}/nf_conntrack_buckets" 2>/dev/null; then
+            printf 'connection table: nf_conntrack_buckets was %s; raised to %s\n' "${buckets}" "$(( new / 4 ))"
+        fi
+    fi
+    timeout="$(cat "${nf}/nf_conntrack_tcp_timeout_established" 2>/dev/null)"
+    if [[ "${timeout}" =~ ^[0-9]+$ ]] && (( timeout > CONNTRACK_ESTABLISHED_SECONDS )); then
+        if printf '%s\n' "${CONNTRACK_ESTABLISHED_SECONDS}" > "${nf}/nf_conntrack_tcp_timeout_established" 2>/dev/null; then
+            printf 'connection table: nf_conntrack_tcp_timeout_established was %s; set to %s\n' "${timeout}" "${CONNTRACK_ESTABLISHED_SECONDS}"
+        fi
+    fi
+    return 0
 }

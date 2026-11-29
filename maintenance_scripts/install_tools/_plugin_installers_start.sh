@@ -3,6 +3,11 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.67 - every quiet tick holds the connection table (_kernel_settings.sh connection_table_hold):
+#                 sized by memory, grown when 90% full, idle open connections forgotten after 6 hours
+# Version: 2.66 - a run started from inside the lock's holder (a browser upgrade's installers, run by the
+#                 converger's root request) exits at once saying so, instead of waiting out ten minutes it
+#                 could never win
 # Version: 2.65 - a full run of a site's installers (the upgrade's, run_plugin_installers, a container start)
 #                 that came out clean records the converger's stamp and last run, so the next tick does
 #                 not run every installer again; each installer is followed by a line saying how long it took;
@@ -894,6 +899,17 @@ else
     LOCK_FILE="${SITE_ROOT}/cache/host_installers.lock"
     mkdir -p "${SITE_ROOT}/cache" 2>/dev/null || true
 fi
+# A run started from inside the run that holds the lock - an upgrade a root
+# request runs under the host converger, which calls this runner - can never
+# take it: the holder is waiting on this run to finish. Waiting would cost the
+# whole ten minutes and then do nothing, with the page that asked showing a
+# hung upgrade. Checked before descriptor 9 is reopened, while it is still the
+# caller's. The converger took its stamp before the request ran, so a release
+# the request changed is converged on the converger's next tick.
+if caller_holds_runner_lock "${LOCK_FILE}"; then
+    echo "host installers: the run that started this one holds the runner lock, so this run does nothing; the host converger runs the installers on its next tick when the release or the installers changed"
+    exit 0
+fi
 if ! exec 9>>"${LOCK_FILE}"; then
     echo "host installers: cannot open ${LOCK_FILE} - refusing to run unlocked" >&2
     exit 0
@@ -1278,6 +1294,27 @@ kernel_settings_hold() {
         fi
         echo "host converger: $(date -u '+%Y-%m-%d %H:%M:%S') ${key} was ${got}; put back to ${want}"
     done < <(kernel_settings_state)
+}
+
+# The connection table, held every tick like the settings above: a table that
+# fills between two housekeeping runs drops every new connection, so it is
+# grown within the minute (_kernel_settings.sh connection_table_hold). Same
+# rule for who may write: root on its own kernel, or a fixture
+# (JOINERY_KERNEL_SETTINGS_PROC is /proc/sys, so its parent is /proc).
+connection_table_tick() {
+    local proc="/proc" line
+    if [[ "$(id -u)" != "0" ]]; then
+        [[ -n "${JOINERY_KERNEL_SETTINGS_PROC:-}" ]] || return 0
+        proc="$(dirname "${JOINERY_KERNEL_SETTINGS_PROC%/}")"
+    fi
+    [[ -f /.dockerenv || -f /run/.containerenv ]] && return 0
+    [[ -f "${TOOLS_DIR}/_kernel_settings.sh" ]] || return 0
+    # shellcheck source=_kernel_settings.sh
+    . "${TOOLS_DIR}/_kernel_settings.sh"
+    declare -F connection_table_hold >/dev/null || return 0
+    while IFS= read -r line; do
+        echo "host converger: $(date -u '+%Y-%m-%d %H:%M:%S') ${line}"
+    done < <(connection_table_hold "${proc}")
 }
 
 # --- A composer prune that stopped mid-swap ----------------------------------
@@ -2087,6 +2124,7 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
         # costs a hash, one directory read and the kernel settings read, the
         # certificate summary when it is due, and the code check once an hour.
         kernel_settings_hold
+        connection_table_tick
         if cert_summary_due; then
             write_certificate_summary >/dev/null
         fi

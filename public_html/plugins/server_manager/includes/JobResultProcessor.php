@@ -5,6 +5,9 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.157 - sanitise_host_report keeps conntrack, the connection table's fill (host_report 1.47); null from an
+ *                 older node. sanitise_net_health keeps the table's limits and the open connections beside it
+ *                 (net_health 1.1), and its verdict says when a full table is mostly entries with nothing open
  * @version 1.156 - sanitise_host_report: hostname, the name the machine runs under (host_report 1.46); null from an older node
  * @version 1.155 - host_report_package_fixes: other_release, the Ubuntu a machine runs when our fixes are not built for it;
  *                 channel_refused, a newer fix channel that did not verify
@@ -4122,6 +4125,9 @@ HTML;
 	 * connections by state and the web listeners' queues, held to their shape.
 	 * Pure; the processor test drives it.
 	 */
+	/** The connection table limits net_health 1.1 reports, each a whole number. */
+	const NET_HEALTH_CONNTRACK_LIMITS = ['buckets', 'tcp_established_seconds', 'tcp_time_wait_seconds', 'udp_seconds', 'udp_stream_seconds'];
+
 	public static function sanitise_net_health($d) {
 		if (!is_array($d)) {
 			return ['read' => false];
@@ -4149,6 +4155,22 @@ HTML;
 		if (is_array($d['conntrack'] ?? null) && $nat($d['conntrack']['count'] ?? null) !== null && $nat($d['conntrack']['max'] ?? null)) {
 			$conntrack = ['count' => $d['conntrack']['count'], 'max' => $d['conntrack']['max'],
 				'percent' => (int)floor($d['conntrack']['count'] * 100 / $d['conntrack']['max'])];
+			// net_health 1.1: the table's limits, and the open TCP connections
+			// and UDP sockets beside it. Kept only as whole numbers.
+			if (is_array($d['conntrack']['limits'] ?? null)) {
+				$limits = [];
+				foreach (self::NET_HEALTH_CONNTRACK_LIMITS as $k) {
+					if ($nat($d['conntrack']['limits'][$k] ?? null) !== null) {
+						$limits[$k] = $d['conntrack']['limits'][$k];
+					}
+				}
+				$conntrack['limits'] = $limits;
+			}
+			foreach (['tcp_open', 'udp_sockets', 'beyond_sockets'] as $k) {
+				if ($nat($d['conntrack'][$k] ?? null) !== null) {
+					$conntrack[$k] = $d['conntrack'][$k];
+				}
+			}
 		} elseif (($d['conntrack'] ?? '') === 'unknown') {
 			$conntrack = 'unknown';
 		}
@@ -4196,7 +4218,23 @@ HTML;
 			}
 		}
 		if (is_array($r['conntrack'] ?? null) && $r['conntrack']['percent'] >= 90) {
-			$bad[] = 'connection table ' . $r['conntrack']['percent'] . '% full';
+			$ct = $r['conntrack'];
+			$line = 'connection table ' . $ct['percent'] . '% full';
+			// Most of a full table with nothing open behind it is leftovers (or a
+			// site container's traffic), not a crowd of visitors.
+			if (isset($ct['beyond_sockets']) && $ct['count'] > 0 && $ct['beyond_sockets'] * 100 >= $ct['count'] * 80) {
+				$line .= ', ' . $ct['beyond_sockets'] . ' of its ' . $ct['count'] . ' entries with no open connection here'
+					. ' (connections that ended without closing, or a site container\'s traffic)';
+			}
+			$buckets = $ct['limits']['buckets'] ?? null;
+			if (is_int($buckets) && $buckets > 0 && $ct['max'] > $buckets * 8) {
+				$line .= '; ' . $ct['max'] . ' entries share ' . $buckets . ' hash buckets, so each lookup is slow';
+			}
+			$kept = $ct['limits']['tcp_established_seconds'] ?? null;
+			if (is_int($kept) && $kept > 86400) {
+				$line .= '; an idle open connection is kept ' . round($kept / 86400, 1) . ' days';
+			}
+			$bad[] = $line;
 		}
 		if (is_array($r['listen_queues'] ?? null)) {
 			foreach ($r['listen_queues'] as $q) {
@@ -5574,6 +5612,8 @@ HTML;
 			'fail2ban_jails'               => $jails,
 			'ssh_auth_failures_24h'        => self::host_report_count($in['ssh_auth_failures_24h'] ?? null),
 			'kernel_events_24h'            => self::host_report_kernel_events($in['kernel_events_24h'] ?? null),
+			// The connection table now (host_report 1.47); null from an older node.
+			'conntrack'                    => array_key_exists('conntrack', $in) ? self::host_report_conntrack($in['conntrack']) : null,
 			'sshd'                         => $sshd,
 			// Root's authorized keys, public halves and fingerprints (host_report 1.16); null from an older node.
 			'root_ssh'                     => array_key_exists('root_ssh', $in) ? self::host_report_root_ssh($in['root_ssh']) : null,
@@ -6120,6 +6160,29 @@ HTML;
 	 * A machine with no kernel journal (a container) answers unknown, which is
 	 * the honest answer and reads differently from three zeros.
 	 */
+	/**
+	 * The connection table: {count, max, percent} as whole numbers with count
+	 * no more than max, or absent (no table) or unknown (a container, or a
+	 * shape that is not that).
+	 */
+	private static function host_report_conntrack($in) {
+		if ($in === 'absent') {
+			return 'absent';
+		}
+		if (!is_array($in) || !is_int($in['count'] ?? null) || !is_int($in['max'] ?? null)
+				|| $in['max'] <= 0 || $in['count'] < 0 || $in['count'] > $in['max'] * 2) {
+			return 'unknown';
+		}
+		$out = ['count' => $in['count'], 'max' => $in['max'], 'percent' => (int)floor($in['count'] * 100 / $in['max'])];
+		// What the converger holds, each kept only as a whole number.
+		foreach (['buckets', 'tcp_established_seconds', 'tcp_loose'] as $k) {
+			if (is_int($in[$k] ?? null) && $in[$k] >= 0) {
+				$out[$k] = $in[$k];
+			}
+		}
+		return $out;
+	}
+
 	private static function host_report_kernel_events($in) {
 		if (!is_array($in)) { return 'unknown'; }
 		$out = [];

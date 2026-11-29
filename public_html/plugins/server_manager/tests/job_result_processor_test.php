@@ -552,7 +552,7 @@ $hostile = array(
 	'surprise' => 'key',
 );
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 38 && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 39 && array_key_exists('conntrack', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
@@ -2876,6 +2876,38 @@ check($nh_ok['verdict'] === 'No packets or connections dropped in the last 10 s.
 check(JobResultProcessor::sanitise_net_health(array('refused' => 'container'))['verdict'] ?? '' ,
 	'a container refusal carries its own verdict');
 check(JobResultProcessor::sanitise_net_health('nonsense') === array('read' => false), 'an answer that is not an object is not read');
+
+// net_health 1.1: the table's limits and the open connections beside it (demona, 2026-11-29).
+$nh_full = JobResultProcessor::sanitise_net_health(array('counters' => array(),
+	'conntrack' => array('count' => 7680, 'max' => 7680, 'limits' => array('buckets' => 7680, 'tcp_established_seconds' => 432000, 'made_up' => 5, 'udp_seconds' => '30'),
+		'tcp_open' => 40, 'udp_sockets' => 20, 'beyond_sockets' => 7620),
+	'web_connections' => array(), 'listen_queues' => array(), 'interval_seconds' => 10));
+check(($nh_full['conntrack']['limits'] ?? null) === array('buckets' => 7680, 'tcp_established_seconds' => 432000)
+	&& $nh_full['conntrack']['beyond_sockets'] === 7620 && $nh_full['conntrack']['tcp_open'] === 40,
+	'the limits the node names, as whole numbers only, and the open connections beside the table', var_export($nh_full['conntrack'], true));
+check(strpos($nh_full['verdict'], '7620 of its 7680 entries with no open connection here') !== false
+	&& strpos($nh_full['verdict'], 'an idle open connection is kept 5 days') !== false,
+	'a full table of leftovers says so, and how long the kernel keeps them', $nh_full['verdict']);
+check(strpos($nh_full['verdict'], 'hash buckets') === false, 'as many buckets as entries: no hash line');
+$nh_hash = JobResultProcessor::sanitise_net_health(array('counters' => array(),
+	'conntrack' => array('count' => 64000, 'max' => 65536, 'limits' => array('buckets' => 7680)),
+	'web_connections' => array(), 'listen_queues' => array(), 'interval_seconds' => 10));
+check(strpos($nh_hash['verdict'], '65536 entries share 7680 hash buckets') !== false, 'a table over 8 times its buckets says each lookup is slow', $nh_hash['verdict']);
+$nh_busy = JobResultProcessor::sanitise_net_health(array('counters' => array(),
+	'conntrack' => array('count' => 950, 'max' => 1000, 'limits' => array('tcp_established_seconds' => 21600), 'tcp_open' => 900, 'udp_sockets' => 10, 'beyond_sockets' => 40),
+	'web_connections' => array(), 'listen_queues' => array(), 'interval_seconds' => 10));
+check(strpos($nh_busy['verdict'], 'connection table 95% full') !== false && strpos($nh_busy['verdict'], 'no open connection') === false
+	&& strpos($nh_busy['verdict'], 'days') === false, 'a table full of live connections is not called leftovers', $nh_busy['verdict']);
+
+section('host_report conntrack (host_report 1.47)');
+check(JobResultProcessor::sanitise_host_report(array('conntrack' => array('count' => 7680, 'max' => 7680)))['conntrack']
+	=== array('count' => 7680, 'max' => 7680, 'percent' => 100), 'the table\'s fill, its percent worked out here');
+check(JobResultProcessor::sanitise_host_report(array('conntrack' => array('count' => 10, 'max' => 100, 'buckets' => 25, 'tcp_established_seconds' => 21600, 'tcp_loose' => 1, 'tcp_loose_x' => 5, 'buckets_s' => '7')))['conntrack']
+	=== array('count' => 10, 'max' => 100, 'percent' => 10, 'buckets' => 25, 'tcp_established_seconds' => 21600, 'tcp_loose' => 1),
+	'what the converger holds, as whole numbers, and nothing else');
+check(JobResultProcessor::sanitise_host_report(array('conntrack' => 'absent'))['conntrack'] === 'absent', 'no table: absent');
+check(JobResultProcessor::sanitise_host_report(array('conntrack' => array('count' => '5', 'max' => 0)))['conntrack'] === 'unknown', 'any other shape: unknown');
+check(JobResultProcessor::sanitise_host_report(array())['conntrack'] === null, 'an older node: null');
 
 $ww = JobResultProcessor::sanitise_web_workers(array(
 	'site' => 'mysite.example<b>',

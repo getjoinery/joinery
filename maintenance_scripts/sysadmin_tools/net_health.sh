@@ -3,6 +3,9 @@
 # net_health.sh - is this machine dropping packets or connections? As ONE JSON
 # object on stdout.
 #
+# Version: 1.1 - the connection table says its limits (size, buckets, how long each kind of entry is kept)
+#                and how many of its entries have no open connection on this machine behind them
+#                (demona, 2026-11-29: a full table of leftovers dropped every new connection)
 # Version: 1.0 - the net_health observe word of
 #                specs/slow_request_diagnosis_words.md WP2 (2026-10-23:
 #                jeremytunnell.com's requests stalled for up to 90 s through
@@ -15,8 +18,9 @@
 #
 #   - It takes NOTHING: no argument, no stdin.
 #   - COUNTS ONLY. Kernel counters, connection counts by state on the two web
-#     ports, the web listeners' queues. Never a remote address, never a port
-#     other than 80 and 443, never a process.
+#     ports, the web listeners' queues, the connection table's limits and how
+#     many open TCP connections and UDP sockets the machine has in all. Never a
+#     remote address, never a port other than 80 and 443, never a process.
 #   - Read twice, INTERVAL seconds apart: each counter is its total since boot
 #     and its change over the interval, because a total since boot says
 #     nothing about now.
@@ -123,14 +127,42 @@ emit_counters() {
 }
 
 emit_conntrack() {
-    local count max
-    count="$(cat "${PROC}/sys/net/netfilter/nf_conntrack_count" 2>/dev/null)"
-    max="$(cat "${PROC}/sys/net/netfilter/nf_conntrack_max" 2>/dev/null)"
-    if [[ "$count" =~ ^[0-9]+$ && "$max" =~ ^[0-9]+$ && "$max" -gt 0 ]]; then
-        printf '{"count":%d,"max":%d,"percent":%d}' "$count" "$max" "$(( count * 100 / max ))"
-    else
+    local nf="${PROC}/sys/net/netfilter" count max limits="" key file v sep="" tcp_open udp beyond
+    count="$(cat "${nf}/nf_conntrack_count" 2>/dev/null)"
+    max="$(cat "${nf}/nf_conntrack_max" 2>/dev/null)"
+    if [[ ! "$count" =~ ^[0-9]+$ || ! "$max" =~ ^[0-9]+$ || "$max" -le 0 ]]; then
         printf '"absent"'
+        return
     fi
+    # How big the table is and how long the kernel keeps each kind of entry.
+    for key in buckets:nf_conntrack_buckets tcp_established_seconds:nf_conntrack_tcp_timeout_established \
+               tcp_time_wait_seconds:nf_conntrack_tcp_timeout_time_wait udp_seconds:nf_conntrack_udp_timeout \
+               udp_stream_seconds:nf_conntrack_udp_timeout_stream; do
+        file="${key#*:}"; v="$(cat "${nf}/${file}" 2>/dev/null)"
+        [[ "$v" =~ ^[0-9]+$ ]] || continue
+        limits="${limits}${sep}\"${key%%:*}\":${v}"; sep=","
+    done
+    # The machine's open TCP connections (not listeners) and UDP sockets, in
+    # all. An entry beyond them has nothing open here: a connection that ended
+    # without closing (its entry kept until it times out), a UDP exchange a
+    # server socket answered, or a site container's traffic, which lives in
+    # the container's own network.
+    # Read whole and checked: a timed-out or failed ss would otherwise count as
+    # few sockets and blame leftovers that are not there.
+    tcp_open=""; udp=""
+    if command -v ss >/dev/null 2>&1; then
+        local tcp_out udp_out
+        if tcp_out="$(run ss -H -t -a -n)" && udp_out="$(run ss -H -u -a -n)"; then
+            tcp_open="$(awk '$1 != "LISTEN"' <<< "$tcp_out" | grep -c .)"
+            udp="$(grep -c . <<< "$udp_out")"
+        fi
+    fi
+    printf '{"count":%d,"max":%d,"percent":%d,"limits":{%s}' "$count" "$max" "$(( count * 100 / max ))" "$limits"
+    if [[ "$tcp_open" =~ ^[0-9]+$ && "$udp" =~ ^[0-9]+$ ]]; then
+        beyond=$(( count - tcp_open - udp )); (( beyond < 0 )) && beyond=0
+        printf ',"tcp_open":%d,"udp_sockets":%d,"beyond_sockets":%d' "$tcp_open" "$udp" "$beyond"
+    fi
+    printf '}'
 }
 
 # Connection counts by TCP state on the two web ports: numbers only.

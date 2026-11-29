@@ -8,6 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.47 - conntrack: the connection table now, {count, max, percent, and the buckets, idle open
+#                connection limit and loose pickup the converger holds}, so a table filling up is seen at the
+#                hourly report and raised before it drops connections; absent without one, unknown in a container
 # Version: 1.46 - hostname: the name the machine runs under (the kernel's, as hostnamectl set it), so a
 #                rename by host housekeeping (section 4c) can be read without a login; unknown when unreadable
 # Version: 1.45 - package_fixes carries other_release: the Ubuntu this machine runs when it is not the one the
@@ -634,6 +637,30 @@ emit_hostname() {
     local h
     h="$(tr -cd 'A-Za-z0-9.-' < /proc/sys/kernel/hostname 2>/dev/null | head -c 64)"
     if [[ -n "$h" ]]; then printf '"%s"' "$h"; else printf '"unknown"'; fi
+}
+
+# The connection table now: entries in use against its size. A full table drops
+# every new connection, in and out. A container's table is its host's to report.
+emit_conntrack() {
+    local nf="${HOST_REPORT_PROC:-/proc}/sys/net/netfilter" count max
+    if in_container; then printf '"unknown"'; return; fi
+    count="$(cat "${nf}/nf_conntrack_count" 2>/dev/null)"
+    max="$(cat "${nf}/nf_conntrack_max" 2>/dev/null)"
+    if [[ "$count" =~ ^[0-9]+$ && "$max" =~ ^[0-9]+$ && "$max" -gt 0 ]]; then
+        printf '{"count":%d,"max":%d,"percent":%d' "$count" "$max" "$(( count * 100 / max ))"
+        # What the converger holds (connection_table_hold), so a value the
+        # kernel refused is seen: the hash size, how long an idle open
+        # connection is kept, and loose pickup, without which a live
+        # connection idle past that limit is cut.
+        local key file v
+        for key in buckets:nf_conntrack_buckets tcp_established_seconds:nf_conntrack_tcp_timeout_established tcp_loose:nf_conntrack_tcp_loose; do
+            file="${key#*:}"; v="$(cat "${nf}/${file}" 2>/dev/null)"
+            [[ "$v" =~ ^[0-9]+$ ]] && printf ',"%s":%d' "${key%%:*}" "$v"
+        done
+        printf '}'
+    else
+        printf '"absent"'
+    fi
 }
 
 meminfo_kb() { awk -v k="$1" '$1==k":" {print $2; exit}' /proc/meminfo 2>/dev/null; }
@@ -1809,6 +1836,7 @@ printf '"expected_units":%s,' "$(emit_expected_units)"
 printf '"fail2ban_jails":%s,' "$(emit_fail2ban_jails)"
 printf '"ssh_auth_failures_24h":%s,' "$(emit_ssh_auth_failures)"
 printf '"kernel_events_24h":%s,' "$(emit_kernel_events)"
+printf '"conntrack":%s,' "$(emit_conntrack)"
 printf '"sshd":%s,' "$(emit_sshd)"
 printf '"root_ssh":%s,' "$(emit_root_ssh)"
 printf '"disk":%s,' "$(emit_disk)"

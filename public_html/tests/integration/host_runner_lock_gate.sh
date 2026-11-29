@@ -22,7 +22,8 @@
 # transcript, and touches neither the converge stamp nor the last-run file;
 # a full run still carries out queued root requests under the one lock; and
 # the timer's oneshot service bounds a hung run with TimeoutStartSec; and a
-# --when-changed tick does nothing while the site's upgrade holds its lock.
+# --when-changed tick does nothing while the site's upgrade holds its lock; and a
+# run the lock's holder starts itself exits at once instead of waiting.
 
 set -u
 TOOLS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/maintenance_scripts/install_tools"
@@ -171,6 +172,21 @@ second=$(JOINERY_LOCK_WAIT_SECONDS=1 bash "$RUNNER" --site-root="$T" 2>&1); rc=$
 chk "exits 0" "$rc" "0"
 chk "and says holder unknown" "$(echo "$second" | grep -c 'another run holds the lock (holder unknown) - waited 1s, leaving it to that one')" "1"
 wait "$HOLDER"
+
+echo "== a run the holder starts itself exits at once, waiting for nothing =="
+# The host converger holds the lock while it carries out a root request; an
+# upgrade request runs the runner again as its child, with descriptor 9
+# inherited. That run can never take the lock, so it must say so and leave at
+# once rather than wait out the bound (here 30 s) and do nothing.
+rm -f "$LAST"
+start=$(date +%s)
+nested=$( exec 9>>"$LOCK"; flock 9; JOINERY_LOCK_WAIT_SECONDS=30 bash "$RUNNER" --site-root="$T" 2>&1 ); rc=$?
+took=$(( $(date +%s) - start ))
+chk "exits 0" "$rc" "0"
+chk "says the run that started it holds the lock" "$(echo "$nested" | grep -c 'the run that started this one holds the runner lock, so this run does nothing')" "1"
+chk "without waiting" "$( [ "$took" -lt 10 ] && echo prompt || echo "waited ${took}s")" "prompt"
+chk "it ran no installer" "$(echo "$nested" | grep -c 'core installers: running')" "0"
+chk "and recorded no last run" "$(test -e "$LAST" && echo recorded || echo none)" "none"
 
 echo "== --only=bogus is refused with exit 2 and runs nothing =="
 rm -f "$LOCK" "$STAMP" "$LAST"
@@ -406,6 +422,32 @@ chk "two loosened: the next tick puts both back, naming each" \
     "$rc:$(cat "$PROC/kernel/yama/ptrace_scope"):$(cat "$PROC/kernel/randomize_va_space"):$(printf '%s\n' "$out" | grep -c 'kernel.yama.ptrace_scope was 0; put back to 1'):$(printf '%s\n' "$out" | grep -c 'kernel.randomize_va_space was 1; put back to 2')" "0:1:2:1:1"
 chk "  without a converge" "$(wc -l < "$T/agent.starts"):$(printf '%s\n' "$out" | grep -c 'converging')" "$agent_before:0"
 chk "  and the fixture is whole again" "$( [ "$(held_sum)" = "$before_sum" ] && echo same)" "same"
+
+echo "== a quiet tick holds the connection table (demona, 2026-11-29) =="
+# The fixture /proc beside the fixture /proc/sys: a 1 GB machine whose table is full.
+NF="$T/sys/net/netfilter"; mkdir -p "$NF"
+echo "MemTotal:        979224 kB" > "$T/meminfo"
+echo 7680 > "$NF/nf_conntrack_max"; echo 7680 > "$NF/nf_conntrack_count"
+echo 432000 > "$NF/nf_conntrack_tcp_timeout_established"
+echo 7680 > "$NF/nf_conntrack_buckets"
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"; rc=$?
+chk "a full 7680 table: raised to 65536 and idle open connections kept 6 hours, each said" \
+    "$rc:$(cat "$NF/nf_conntrack_max"):$(cat "$NF/nf_conntrack_tcp_timeout_established"):$(printf '%s\n' "$out" | grep -c 'nf_conntrack_max was 7680; raised to 65536'):$(printf '%s\n' "$out" | grep -c 'timeout_established was 432000; set to 21600')" "0:65536:21600:1:1"
+chk "  without a converge" "$(printf '%s\n' "$out" | grep -c 'converging')" "0"
+chk "  and the hash grows with it: buckets a quarter of the size (reviewer2 B1)" "$(cat "$NF/nf_conntrack_buckets"):$(printf '%s\n' "$out" | grep -c 'nf_conntrack_buckets was 7680; raised to 16384')" "16384:1"
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "held: the next tick writes nothing" "$(printf '%s\n' "$out" | grep -c 'connection table:')" "0"
+echo 60000 > "$NF/nf_conntrack_count"
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "90% full: doubled, at most memory/8 (122403)" "$(cat "$NF/nf_conntrack_max"):$(printf '%s\n' "$out" | grep -c 'raised to 122403')" "122403:1"
+chk "  its buckets follow" "$(cat "$NF/nf_conntrack_buckets")" "30600"
+echo 120000 > "$NF/nf_conntrack_count"
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "  and no further: the cap holds" "$(cat "$NF/nf_conntrack_max"):$(printf '%s\n' "$out" | grep -c 'connection table:')" "122403:0"
+echo 300000 > "$NF/nf_conntrack_max"; echo 900 > "$NF/nf_conntrack_tcp_timeout_established"
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "a larger size and a shorter timeout someone chose are left as they are; only the hash follows the size" \
+    "$(cat "$NF/nf_conntrack_max"):$(cat "$NF/nf_conntrack_tcp_timeout_established"):$(cat "$NF/nf_conntrack_buckets"):$(printf '%s\n' "$out" | grep -c 'connection table:')" "300000:900:75000:1"
 unset JOINERY_KERNEL_SETTINGS_PROC
 echo 0 > "$PROC/kernel/yama/ptrace_scope"
 out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"

@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -80,6 +80,11 @@ chk "disk reports what a writer can use, not total minus used" "$(jv "$T/real.js
 chk "avail is below total minus used (the root reserve is not free space)" "$( a=$(jv "$T/real.json" disk.avail_bytes); u=$(jv "$T/real.json" disk.used_bytes); t=$(jv "$T/real.json" disk.total_bytes); [ "$a" -le $((t-u)) ]; echo $? )" "0"
 chk "inode use is a percentage or unknown" "$( v=$(jv "$T/real.json" disk.inodes_used_pct); [ "$v" = unknown ] || { [ "$v" -ge 0 ] && [ "$v" -le 100 ]; }; echo $? )" "0"
 chk "kernel events are six counts or unknown" "$( t=$(jv "$T/real.json" kernel_events_24h type); [ "$t" = object ] && [ "$(jv "$T/real.json" kernel_events_24h keys)" = "oom,enospc,io_error,kernel_warning,conntrack_full,syn_flood" ] || [ "$(jv "$T/real.json" kernel_events_24h)" = unknown ]; echo $? )" "0"
+chk "the connection table is its fill, absent or unknown" "$( v=$(jv "$T/real.json" conntrack); [ "$v" = absent ] || [ "$v" = unknown ] || [ "$(jv "$T/real.json" conntrack keys | cut -d, -f1-3)" = "count,max,percent" ]; echo $? )" "0"
+CT="$T/ctproc/sys/net/netfilter"; mkdir -p "$CT"; echo 7680 > "$CT/nf_conntrack_count"; echo 7680 > "$CT/nf_conntrack_max"; echo 7680 > "$CT/nf_conntrack_buckets"; echo 432000 > "$CT/nf_conntrack_tcp_timeout_established"; echo 1 > "$CT/nf_conntrack_tcp_loose"
+HOST_REPORT_PROC="$T/ctproc" bash "$SCRIPT" > "$T/ct.json" 2>/dev/null
+chk "  a full table: its count, size and percent (demona, 2026-11-29)" "$(jv "$T/ct.json" conntrack.count)/$(jv "$T/ct.json" conntrack.max)/$(jv "$T/ct.json" conntrack.percent)" "7680/7680/100"
+chk "  and what the converger holds: buckets, the idle limit, loose pickup" "$(jv "$T/ct.json" conntrack.buckets)/$(jv "$T/ct.json" conntrack.tcp_established_seconds)/$(jv "$T/ct.json" conntrack.tcp_loose)" "7680/432000/1"
 chk "memory figures are integers" "$(jv "$T/real.json" memory.used_bytes type)/$(jv "$T/real.json" memory.total_bytes type)" "integer/integer"
 chk "swap figures are integers" "$(jv "$T/real.json" swap.used_bytes type)/$(jv "$T/real.json" swap.total_bytes type)" "integer/integer"
 chk "reboot_required is a boolean" "$(jv "$T/real.json" reboot_required type)" "boolean"
