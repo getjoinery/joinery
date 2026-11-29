@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#VERSION 3.64 - A bare-metal site asks for its certificate before the summary, as a container site does, so the
+#               summary's addresses, its credentials file and its deferred-certificate notice see it (they said
+#               http and never named a deferred certificate); the quiet summary names the scheme too
 #VERSION 3.63 - The closing summary names a required theme that did not install (themes=), with the re-run
 #VERSION 3.62 - The base takes its package fixes from base-apt/ where the host keeps them out of its own apt (a container
 #               host on another Ubuntu than the fixes', install_package_fixes.sh 1.6)
@@ -6726,8 +6729,18 @@ do_site_baremetal() {
         print_warning "Site returned HTTP $HTTP_CODE - may need manual verification"
     fi
 
-    # The certificate retry timer, armed whether or not this run is quiet.
+    # The certificate retry timer's script, named whether or not this run is
+    # quiet; it is armed below when the certificate step defers.
     arm_ssl_deferred_retry "/var/www/html/$SITENAME/maintenance_scripts/sysadmin_tools/setup_ssl.sh"
+
+    # The certificate, before the summary, as the container path does: the
+    # summary's addresses, the credentials file it prints and its deferred
+    # notice all read whether one is in place. A deferred one arms the retry
+    # timer named above.
+    if should_setup_ssl "$DOMAIN_NAME" "$NO_SSL"; then
+        setup_ssl_baremetal "$DOMAIN_NAME"
+        note_ssl_deferred_if_missing "$DOMAIN_NAME"
+    fi
 
     # A dormant copy goes quiet now that it is proven to serve: from here it
     # serves no visitor, sends nothing, runs no cron and no installer, until it
@@ -6755,7 +6768,7 @@ do_site_baremetal() {
         # Minimal summary for quiet mode
         echo ""
         echo -e "${GREEN}Installation Complete!${NC}"
-        echo -e "Site: ${GREEN}$SITENAME${NC} | URL: ${GREEN}http://$DOMAIN_NAME/${NC}"
+        echo -e "Site: ${GREEN}$SITENAME${NC} | URL: ${GREEN}$(site_scheme "$DOMAIN_NAME")://$DOMAIN_NAME/${NC}"
     else
         print_header "Installation Complete!"
 
@@ -6787,11 +6800,6 @@ do_site_baremetal() {
         print_success "Bare-metal site installation complete!"
     fi
 
-    # Set up SSL if domain provided
-    if should_setup_ssl "$DOMAIN_NAME" "$NO_SSL"; then
-        setup_ssl_baremetal "$DOMAIN_NAME"
-        note_ssl_deferred_if_missing "$DOMAIN_NAME"
-    fi
 }
 
 #==============================================================================

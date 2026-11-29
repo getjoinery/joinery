@@ -42,6 +42,9 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.39 - rememberDestination() keeps only a page the browser opens as a document (destinationFrom: its
+ *   Sec-Fetch-Dest, or over plain http an Accept naming text/html): the favicon fetched beside the interrupted page
+ *   sent Finish later to /favicon.ico
  * @version 1.38 - the beta_permissions step is titled Help from getjoinery, renders when done, and its page carries its own
  *   intro (empty copy); 'report_from_request' marks the Secure connection step for SetupProgressReport; the Welcome step
  *   asks its viewer's level, not the session's (specs/wizard_help_from_getjoinery.md)
@@ -585,13 +588,42 @@ class SetupSteps {
 	 * remembered, and only a local path.
 	 */
 	public static function rememberDestination(): void {
-		if (PHP_SAPI === 'cli' || strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? '')) !== 'GET') {
+		if (PHP_SAPI === 'cli') {
 			return;
 		}
-		$uri = (string)($_SERVER['REQUEST_URI'] ?? '');
-		if (SessionControl::is_safe_return($uri) && parse_url($uri, PHP_URL_PATH) !== '/setup') {
+		$uri = self::destinationFrom((string)($_SERVER['REQUEST_METHOD'] ?? ''), (string)($_SERVER['REQUEST_URI'] ?? ''),
+			(string)($_SERVER['HTTP_SEC_FETCH_DEST'] ?? ''), (string)($_SERVER['HTTP_ACCEPT'] ?? ''));
+		if ($uri !== null) {
 			$_SESSION[self::SESSION_RESUME] = $uri;
 		}
+	}
+
+	/**
+	 * The page worth going back to, or null: a GET for a local path other than
+	 * /setup that the browser is opening as a page. Anything else - the favicon
+	 * it asks for beside the page, an image, a script - is not a page, and
+	 * remembering it sent Finish later to /favicon.ico. Over https a browser
+	 * names what it fetches (Sec-Fetch-Dest: document for a page). Over plain
+	 * http (a site whose certificate is still to come) it does not, and what it
+	 * accepts tells instead: a page asks for text/html, the favicon for images.
+	 * A client that says neither is taken at its word that it wants the page.
+	 */
+	public static function destinationFrom(string $method, string $uri, string $fetch_dest, string $accept = ''): ?string {
+		if (strtoupper($method) !== 'GET') {
+			return null;
+		}
+		$fetch_dest = strtolower(trim($fetch_dest));
+		if ($fetch_dest !== '' && $fetch_dest !== 'document') {
+			return null;
+		}
+		$accept = strtolower(trim($accept));
+		if ($fetch_dest === '' && $accept !== '' && strpos($accept, 'text/html') === false) {
+			return null;
+		}
+		if (!SessionControl::is_safe_return($uri) || parse_url($uri, PHP_URL_PATH) === '/setup') {
+			return null;
+		}
+		return $uri;
 	}
 
 	/** Where leaving the wizard goes: the remembered page, once, else $fallback. */

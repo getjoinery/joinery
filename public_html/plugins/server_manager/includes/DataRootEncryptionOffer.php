@@ -24,6 +24,8 @@
  *     new server born with one layer instead.
  * The 32 MiB past the end of the backing the script checks for itself.
  *
+ * @version 1.6 - a machine sealed to this node's key without being in one of our accounts (a plane that holds none,
+ *                or one hosted Elsewhere that took this node's key) reads Its key copy kept here
  * @version 1.5 - ready() is false while the provider's layer is on, or not known to be off, on any machine but a
  *                management node (layer_permits): the node page's Encrypt button was live where queue() always
  *                refuses (B148)
@@ -120,7 +122,7 @@ class DataRootEncryptionOffer {
 		$pool = self::report($node, 'disk_pool');
 		$enc = self::report($node, 'data_root_encryption');
 		$ours = DataRootEscrowSync::sealed_to_operator($node);
-		$out[] = array('label' => 'In one of our accounts', 'ok' => $ours,
+		$out[] = array('label' => CloudAccounts::is_ours($node) || !$ours ? 'In one of our accounts' : 'Its key copy kept here', 'ok' => $ours,
 			'note' => $ours ? 'its break-glass copy is sealed to this management node\'s recovery key'
 				: (self::provider_layer($node) === 'enabled' ? 'it is in its owner\'s account, where its provider already encrypts its disk'
 					: 'it is in its owner\'s account: it is encrypted from its own Backups page, sealed to its owner\'s recovery key'));

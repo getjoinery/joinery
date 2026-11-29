@@ -18,6 +18,9 @@
  * the machine is gone, so none is left running and billing with nothing
  * watching it. The customer's and elsewhere show on the main tab.
  *
+ * @version 1.3 - a node or host made on a plane that holds no cloud account is hosted Elsewhere (new_node_hosted_at,
+ *                holds_no_account); a site on a host with no server node is hosted where the host's Hosted at says;
+ *                form_hosted_at() for the node and host forms
  * @version 1.2 - main or test follows the account's own test flag; plane_account() is the default account's
  *                (cloud_accounts_list WP5)
  * @version 1.1 - customer and external: where a node is hosted; hosted_at(), is_ours(), for_provision()
@@ -119,8 +122,30 @@ class CloudAccounts {
 	 */
 	public static function stamp_new($record, string $field): void {
 		if (trim((string)$record->get($field)) === '') {
-			$record->set($field, self::plane_account());
+			$record->set($field, self::new_node_hosted_at());
 		}
+	}
+
+	/**
+	 * Where a node or host made with nothing to say about its machine is
+	 * hosted: this plane's default account's kind, or Elsewhere on a plane that
+	 * holds no cloud account at all. Such a plane (one owner's management node
+	 * for servers they run themselves) has no account of ours for the machine
+	 * to be in, so reading it as ours would call it one of our cloud servers
+	 * and keep its node from being removed until someone swore it deleted.
+	 */
+	public static function new_node_hosted_at(): string {
+		return self::holds_no_account() ? self::EXTERNAL : self::plane_account();
+	}
+
+	/**
+	 * Whether this management node holds no cloud account at all: no default
+	 * one and none on record. One owner's management node for the servers they
+	 * run themselves; every machine it manages is theirs.
+	 */
+	public static function holds_no_account(): bool {
+		return OperatorCloudAccount::default_account() === null
+			&& (new MultiOperatorCloudAccount(['deleted' => false]))->count_all() === 0;
 	}
 
 	/**
@@ -149,6 +174,19 @@ class CloudAccounts {
 		return isset(self::HOSTED_AT[$value]) ? $value : self::MAIN;
 	}
 
+	/**
+	 * The Hosted at a node's or host's form shows: what the record says, or for
+	 * a record not saved yet the default a new one is stamped with. A form
+	 * that offered only the tabs saved Elsewhere back as main.
+	 */
+	public static function form_hosted_at($record, string $field): string {
+		$stored = trim((string)$record->get($field));
+		if ($stored === '' && !$record->key) {
+			return self::new_node_hosted_at();
+		}
+		return self::normalize_hosted_at($stored);
+	}
+
 	public static function hosted_at_label(string $value): string {
 		return self::HOSTED_AT[self::normalize_hosted_at($value)];
 	}
@@ -174,7 +212,7 @@ class CloudAccounts {
 							return self::normalize_hosted_at($server->get('mgn_cloud_account'));
 						}
 					}
-					return self::of_host($host);
+					return self::normalize_hosted_at($host->get('mgh_cloud_account'));
 				}
 			} catch (Throwable $e) {
 				// a placement that points at no host: the node stands on its own

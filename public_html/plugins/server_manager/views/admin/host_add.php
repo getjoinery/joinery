@@ -5,6 +5,8 @@
  * URL: /admin/server_manager/host_add
  *      /admin/server_manager/host_add?mgh_managed_host_id=N  (edit mode)
  *
+ * @version 1.5 - Hosted at offers every place a server runs (CloudAccounts::HOSTED_AT): offering only the tabs saved
+ *               Elsewhere back as main
  * @version 1.4 - a Tier field (general or starter): a starter host takes sold Starter sites only (starter_tier.md)
  * @version 1.3 - a cloud account choice (main or test) decides which dashboard tab the host is listed under
  * @version 1.2 - Max Sites has no invented default: blank means not set, and provisioning needs it
@@ -72,7 +74,7 @@ if ($_POST && ($_POST['action'] ?? '') === 'delete_host' && $is_edit) {
 		} elseif ($field === 'mgh_max_sites' && $value === '') {
 			$value = null;
 		} elseif ($field === 'mgh_cloud_account') {
-			$value = CloudAccounts::normalize($value);
+			$value = CloudAccounts::normalize_hosted_at($value);
 		} elseif ($field === 'mgh_mgn_managed_node_id') {
 			$value = $value === '' ? null : (int)$value;
 		}
@@ -162,10 +164,11 @@ $formwriter->numberinput('mgh_ssh_port', 'SSH Port', [
 	'min' => 1, 'max' => 65535,
 ]);
 
-$formwriter->dropinput('mgh_cloud_account', 'Cloud Account', [
-	'options' => CloudAccounts::LABELS,
-	'value' => CloudAccounts::normalize($host->get('mgh_cloud_account')),
-	'helptext' => 'Which dashboard tab this host is listed under.',
+$formwriter->dropinput('mgh_cloud_account', 'Hosted at', [
+	'options' => CloudAccounts::HOSTED_AT,
+	'value' => CloudAccounts::form_hosted_at($host, 'mgh_cloud_account'),
+	'helptext' => 'Where the server runs. Our two accounts are also the dashboard\'s tabs; a host anywhere else is listed on the Main tab, '
+		. 'and its sites are not counted as ours.',
 ]);
 
 echo '<h6 class="text-muted mt-4 mb-3">Provisioning</h6>';

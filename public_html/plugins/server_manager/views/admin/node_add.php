@@ -160,7 +160,7 @@ $formwriter->textinput('mgn_host', 'SSH Host *', [
 
 $formwriter->dropinput('mgn_cloud_account', 'Hosted at', [
 	'options' => CloudAccounts::HOSTED_AT,
-	'value' => CloudAccounts::plane_account(),
+	'value' => CloudAccounts::new_node_hosted_at(),
 	'helptext' => 'Where the machine runs; our two accounts are also the dashboard\'s tabs, and the others are listed on the Main tab. '
 		. 'A machine in one of our accounts is removed for good only once it is deleted at the provider. A site placed on a host follows its host.',
 ]);

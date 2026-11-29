@@ -715,6 +715,25 @@ printf 'deb https://apt.postgresql.org/pub/repos/apt noble-pgdg main\n' > "$AC/e
 out="$(JOINERY_HOUSEKEEPING_ROOT="$AC" bash "$SCRIPT" x "$T/apt-ctr-site" 2>&1)"
 chk "a container is left alone: its image is rebuilt, not updated" "$([ -e "$AC/etc/apt/apt.conf.d/51joinery-platform-repos" ] && echo written || echo none)" "none"
 
+echo "=== An automatic update never restarts the agent mid-job ==="
+NR="$T/nr"; mkdir -p "$NR/etc/needrestart/conf.d"
+NF="$NR/etc/needrestart/conf.d/joinery-agent.conf"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$NR" bash "$SCRIPT" x "$T/nr-site" 2>&1)"
+chk "needrestart is told to leave the agent alone, and the run says so" "$(grep -c '^\$nrconf{override_rc}{qr(^joinery-agent\\.service\$)} = 0;$' "$NF" 2>/dev/null):$(printf '%s\n' "$out" | grep -c 'automatic updates no longer restart the agent')" "1:1"
+if command -v perl >/dev/null 2>&1; then
+    chk "and Perl reads it as needrestart does: the agent's unit, set to 0" \
+        "$(perl -e 'our %nrconf; do $ARGV[0]; die $@ if $@; my ($k) = keys %{$nrconf{override_rc}}; print(("joinery-agent.service" =~ $k ? "match" : "nomatch") . ":" . $nrconf{override_rc}{$k})' "$NF" 2>&1)" "match:0"
+fi
+before="$(tree_sum "$NR")"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$NR" bash "$SCRIPT" x "$T/nr-site" 2>&1)"
+chk "a second converge changes nothing and says nothing" "$( [ "$(tree_sum "$NR")" = "$before" ] && echo same):$(printf '%s\n' "$out" | grep -c 'joinery-agent.conf')" "same:0"
+NN="$T/nr-none"; mkdir -p "$NN/etc"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$NN" bash "$SCRIPT" x "$T/nr-none-site" 2>&1)"
+chk "a machine without needrestart gets nothing" "$([ -e "$NN/etc/needrestart" ] && echo made || echo none)" "none"
+NC="$T/nr-ctr"; mkdir -p "$NC/etc/needrestart/conf.d"; touch "$NC/.dockerenv"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$NC" bash "$SCRIPT" x "$T/nr-ctr-site" 2>&1)"
+chk "a container gets nothing: its image is rebuilt, not updated" "$([ -e "$NC/etc/needrestart/conf.d/joinery-agent.conf" ] && echo written || echo none)" "none"
+
 # Postfix's queue: a container whose Postfix never started has none, and
 # sendmail waits on it forever.
 PQ="$T/postfix-ctr"; mkdir -p "$PQ/etc/postfix" "$PQ/usr/sbin" "$PQ/var/spool/postfix/dev"; touch "$PQ/.dockerenv" "$PQ/etc/postfix/main.cf"

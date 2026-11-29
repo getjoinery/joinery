@@ -6,6 +6,8 @@
  * needs: []
  */
 /**
+ * @version 1.2 - the interrupted page is remembered only when the browser opens it as a document (or, over plain http,
+ *               asks for text/html), never the favicon beside it
  * @version 1.1 - puts the site's setup_progress_report back: its saves record it with this suite's own steps
  */
 
@@ -205,6 +207,17 @@ $_SESSION[SetupSteps::SESSION_RESUME] = '//evil.example/x';
 check(SetupSteps::takeDestination('/') === '/', 'an off-site destination is never used');
 SetupSteps::rememberDestination();
 check(!isset($_SESSION[SetupSteps::SESSION_RESUME]), 'no request (the command line) remembers nothing');
+check(SetupSteps::destinationFrom('GET', '/admin/admin_plugins', 'document') === '/admin/admin_plugins', 'a page the browser opens is remembered');
+check(SetupSteps::destinationFrom('GET', '/admin/admin_plugins', '') === '/admin/admin_plugins', 'and so is one from a client that names nothing');
+$page_accept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+$icon_accept = 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8';
+check(SetupSteps::destinationFrom('GET', '/admin/admin_plugins', '', $page_accept) === '/admin/admin_plugins', 'over plain http (no Sec-Fetch-Dest) a page asking for text/html is remembered');
+check(SetupSteps::destinationFrom('GET', '/favicon.ico', '', $icon_accept) === null, 'and the favicon asking for images is not');
+check(SetupSteps::destinationFrom('GET', '/admin/admin_plugins', 'document', 'image/*') === '/admin/admin_plugins', 'over https the browser\'s own word for a page wins');
+check(SetupSteps::destinationFrom('GET', '/favicon.ico', 'image') === null, 'the favicon fetched beside it is not: leaving would land on it');
+check(SetupSteps::destinationFrom('GET', '/assets/x.js', 'script') === null && SetupSteps::destinationFrom('GET', '/x', 'empty') === null, 'nor a script, nor a fetch from a page');
+check(SetupSteps::destinationFrom('POST', '/profile', 'document') === null, 'nor a form being sent');
+check(SetupSteps::destinationFrom('GET', '/setup?step=email', 'document') === null && SetupSteps::destinationFrom('GET', '//evil.example/x', 'document') === null, 'nor the wizard itself, nor an off-site address');
 
 check(!SetupSteps::interruptExempt('/sw_quiet_test_page'), 'a page no one named is interrupted');
 SetupSteps::quietOn('/sw_quiet_test_page');

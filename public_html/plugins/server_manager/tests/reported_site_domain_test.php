@@ -12,9 +12,11 @@
  * agent last reported, the node page shows a notice with Update the address,
  * and ManagedNode::site_domain_refusal() refuses what the empty-address fill
  * refuses (this management node's own address, one another node holds).
+ * The first address a joined node takes turns its uptime monitoring on.
  *
  * Run: php tests/run.php test-db --filter=reported_site_domain
  *
+ * @version 1.1 - the first address a node takes turns its uptime monitoring on (not a copy, not mid-install)
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -73,5 +75,19 @@ check(ManagedNode::adopt_reported_site_domain($kept, 'other-' . $suffix . '.exam
 $taken = $make('taken', '', null);
 check(ManagedNode::adopt_reported_site_domain($taken, 'held-' . $suffix . '.example', 'test') === 'taken'
 	&& (string)$taken->get('mgn_site_url') === '', 'an address another node holds is not filled');
+
+section('The first address turns uptime monitoring on');
+// A join makes its row with no address and monitoring off; the first address
+// the agent reports is when a site that stops answering can open an incident.
+check($fresh->get('mgn_uptime_enabled') == true, 'a joined node that takes its first address is watched');
+check(!$kept->get('mgn_uptime_enabled') && !$taken->get('mgn_uptime_enabled'), 'a node whose address was not filled is left as it was');
+$copy = $make('copy', '', null);
+$copy->set('mgn_copy_of_node_id', (int)$kept->key);
+check(ManagedNode::adopt_reported_site_domain($copy, 'copy-' . $suffix . '.example', 'test') === 'filled'
+	&& !$copy->get('mgn_uptime_enabled'), 'a copy takes its address but stays unwatched');
+$installing = $make('installing', '', null);
+$installing->set('mgn_install_state', 'installing');
+check(ManagedNode::adopt_reported_site_domain($installing, 'inst-' . $suffix . '.example', 'test') === 'filled'
+	&& !$installing->get('mgn_uptime_enabled'), 'a node still being installed stays unwatched');
 
 harness_finish();

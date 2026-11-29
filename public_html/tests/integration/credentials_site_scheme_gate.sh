@@ -16,7 +16,9 @@
 #     of the file is kept, its mode too;
 #   - no certificate, or only the self-signed placeholder: left at http;
 #   - another name that merely contains the domain's letters is left alone;
-#   - site_scheme answers the same for the summary's own lines.
+#   - site_scheme answers the same for the summary's own lines;
+#   - a bare-metal site takes its certificate step before its summary, so
+#     the summary's rewrite sees the certificate.
 set -u
 SITE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 TOOLS="$SITE_ROOT/maintenance_scripts/install_tools"
@@ -81,8 +83,14 @@ chk "the run said nothing" "$(wc -c < "$T/out" | tr -d ' ')" "0"
 # Both summaries rewrite the file before they print it.
 for site in '"/var/www/html/$SITENAME/config/admin_credentials.txt" "$ENGINE_CMD exec $SITENAME"' '"/var/www/html/$SITENAME/config/admin_credentials.txt"'; do
     chk "a summary rewrites the file before printing it: $site" \
-        "$(grep -A1 "^ *credentials_name_site_scheme $site\$" "$TOOLS/install.sh" | tail -1 | grep -c 'print_admin_login')" "1"
+        "$(grep -A1 "^ *credentials_name_site_scheme $site\$" "$TOOLS/install.sh" | grep -c 'print_admin_login')" "1"
 done
+# A bare-metal site asks for its certificate before its summary, as a
+# container site does, so the summary's rewrite sees the certificate.
+ssl_line=$(grep -n '^ *setup_ssl_baremetal "$DOMAIN_NAME"$' "$TOOLS/install.sh" | cut -d: -f1)
+sum_line=$(grep -n '^ *credentials_name_site_scheme "/var/www/html/$SITENAME/config/admin_credentials.txt"$' "$TOOLS/install.sh" | cut -d: -f1)
+chk "a bare-metal site takes its certificate step once, before its summary" \
+    "$( [ "$(printf '%s\n' "$ssl_line" | wc -l)" = 1 ] && [ -n "$ssl_line" ] && [ -n "$sum_line" ] && [ "$ssl_line" -lt "$sum_line" ] && echo before || echo "ssl=$ssl_line summary=$sum_line")" "before"
 
 echo "RESULT: ${passed} passed, ${failed} failed"
 [ "$failed" -eq 0 ]

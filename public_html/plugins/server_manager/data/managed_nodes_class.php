@@ -2,6 +2,8 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.86 - adopt_reported_site_domain(): the first address a joined node reports turns its uptime
+ *                monitoring on, so a joined site that stops answering opens an incident
  * @version 1.85 - site_domain_refusal() shared by the empty-address fill and the node page's Update the address;
  *                reported_site_domain_mismatch(): the agent's domain when it differs from the address on record
  * @version 1.84 - mgn_setup_progress: the site's setup wizard progress as its agent last reported it
@@ -1015,7 +1017,8 @@ class ManagedNode extends SystemBase {
 	/**
 	 * Take the site domain the node's agent reported ($source names where). It
 	 * fills an empty mgn_site_url as https://<domain>, so a node that joined on
-	 * its own gets the site address uptime checks and site copies need. It never
+	 * its own gets the site address uptime checks and site copies need, and
+	 * turns its uptime monitoring on (not for a dormant copy). It never
 	 * replaces a set one: a different host is logged for the operator and left
 	 * alone. It refuses this management node's own address (that row is the
 	 * plane's own) and an address another live node holds, unless the two are a
@@ -1050,6 +1053,13 @@ class ManagedNode extends SystemBase {
 		}
 		$url = 'https://' . $domain;
 		$node->set('mgn_site_url', $url);
+		// A join makes its row with no address and so with uptime monitoring
+		// off (there is nothing to probe yet); the first address is when the
+		// site can be watched, so a site that stops answering opens an
+		// incident. A dormant copy, or a row being installed, stays unwatched.
+		if ($node->is_operational() && !(int)$node->get('mgn_copy_of_node_id')) {
+			$node->set('mgn_uptime_enabled', true);
+		}
 		return 'filled';
 	}
 

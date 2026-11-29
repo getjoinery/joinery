@@ -37,6 +37,8 @@
  * does a node removed permanently (ManagedNode::permanent_delete, B69); a
  * hidden one keeps its key, as it keeps every record, until it is restored.
  *
+ * @version 1.12 - sealed_to_operator(): on a management node that holds no cloud account every machine is sealed
+ *                to its key, and a machine hosted Elsewhere that reports this node set its key stays sealed to it
  * @version 1.11 - a machine sealed to this node's key that does not record it as the operator's is sent it again,
  *                marked as the operator's (host_report 1.35 recipient_set_by)
  * @version 1.10 - opened_since_report(): a machine that told this holder it opened its data root after its last host
@@ -229,10 +231,27 @@ class DataRootEscrowSync {
 	 * main or test), whether we created it or it predates provisioning. Its
 	 * break-glass copy is sealed to this management node's recovery key (D2);
 	 * a machine in its owner's account, or self-hosted, is sealed to its
-	 * owner's.
+	 * owner's. On a management node that holds no cloud account (one owner's,
+	 * for the servers they run themselves) every machine is that owner's, and
+	 * its copy is sealed to this management node's key too, so one place
+	 * holds every key. A machine hosted Elsewhere whose own report says this
+	 * management node set its key stays sealed to it after the first cloud
+	 * account is added here, so a key rotation still reaches it; its owner
+	 * moves it to their own key from its Backups page. A machine in its
+	 * customer's account is not: it is sealed to its owner's.
 	 */
 	public static function sealed_to_operator(ManagedNode $node): bool {
-		return CloudAccounts::is_ours($node);
+		if (CloudAccounts::is_ours($node) || CloudAccounts::holds_no_account()) {
+			return true;
+		}
+		return CloudAccounts::hosted_at($node) === CloudAccounts::EXTERNAL && self::reports_operator_key($node);
+	}
+
+	/** Whether the node's last host report says this management node named its break-glass key. */
+	public static function reports_operator_key(ManagedNode $node): bool {
+		$hr = json_decode((string)$node->get('mgn_last_host_report'), true);
+		$enc = is_array($hr) ? ($hr['data_root_encryption'] ?? null) : null;
+		return is_array($enc) && (string)($enc['recipient_set_by'] ?? '') === 'operator';
 	}
 
 	/** This management node's own proven recovery key's fingerprint, or ''. */

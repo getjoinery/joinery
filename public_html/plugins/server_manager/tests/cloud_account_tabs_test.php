@@ -11,7 +11,8 @@
  *
  *  - a box made by hand is marked with the default cloud account's kind (test when
  *    that account is flagged test, else main); one that already names an account
- *    keeps it;
+ *    keeps it (a plane that holds no cloud account at all:
+ *    accountless_plane_test);
  *  - a server in one of our accounts is on that account's tab: a test account's on
  *    Test, a main account's, and a second main account's, on Main (the
  *    cloud_accounts_list spec, WP5);
@@ -132,7 +133,7 @@ class CloudAccountTabsTest {
 		check($m->get('mgn_cloud_account') === 'main', 'with a main account the default, a node is main');
 		Setting::put(OperatorCloudAccount::DEFAULT_SETTING, '');
 		$none = $this->node('no-default');
-		check($none->get('mgn_cloud_account') === 'main', 'no default account means main');
+		check($none->get('mgn_cloud_account') === 'main', 'no default account, but accounts held, means main');
 	}
 
 	private function test_account_flag() {
