@@ -26,6 +26,13 @@
 #      itself, and this script then finds nothing to pull. One that failed is run again
 #      after the next pull or library install, whatever that touched: it refuses while the
 #      libraries do not match the lock file, and nothing else would ever run it again.
+#   5. Clears what a plugin or theme left when main dropped it. A publish writes its
+#      release files (RELEASE_MANIFEST, .sig, RELEASE_STATEMENT) into each plugin and
+#      theme folder; git ignores them, so a pull that removes the plugin leaves the
+#      folder holding just those, and the site goes on finding a plugin with no
+#      plugin.json. A folder git tracks nothing in has those three removed, then any
+#      folder left empty; anything else in it is named and kept. Checked every run
+#      with one git call, so debris from before this step goes too.
 #
 # First, the agent source (joinery-agent) is brought to its own origin/main the
 # same way, steps 1 to 3: a publish builds the agent it bundles from that
@@ -37,6 +44,8 @@
 # Cron (user1 on dev, no sudo needed):
 #   * * * * * /var/www/html/joinerytest/maintenance_scripts/dev_tools/follow_main.sh >> /var/www/html/joinerytest/logs/follow_main.log 2>&1
 #
+# @version 1.9 - clears the release files a publish left in a plugin or theme folder main dropped (step 5);
+#               vendorprobe's folder outlived its removal (4ff27c7fd) and every run on dev warned of it
 # @version 1.8 - postgres over the socket, not -h localhost: the developer's account signs in by the joinery_admin map (specs/postgres_superuser_peer_auth.md); ~/.pgpass answers the socket too until then
 # @version 1.7 - update_database is owed by where the checkout is, not by what this run pulled: the commit
 #               it last ran at is kept, and every run compares. A publish caught up with a commit pushed
@@ -169,6 +178,35 @@ run_update_database() {
 
 cd "$REPO" || { say "no checkout at $REPO"; exit 1; }
 
+# Step 5: a plugin or theme folder git tracks nothing in, still holding the
+# release files a publish wrote there. Only those three files and the folders
+# they leave empty are removed; a folder holding anything else is kept and named.
+# Never while a publish is building: it is writing those files.
+RELEASE_FILES='RELEASE_MANIFEST RELEASE_MANIFEST.sig RELEASE_STATEMENT'
+clear_dropped_folders() {
+    local tracked dir name f found left
+    tracked="$(git ls-files -- public_html/plugins public_html/theme | cut -d/ -f1-3 | sort -u)"
+    for dir in "$REPO"/public_html/plugins/*/ "$REPO"/public_html/theme/*/; do
+        dir="${dir%/}"
+        [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+        name="${dir#"$REPO"/}"
+        grep -qxF -- "$name" <<<"$tracked" && continue
+        found=0
+        for f in $RELEASE_FILES; do [ -f "$dir/$f" ] && found=1; done
+        [ "$found" = 1 ] || continue
+        publish_building && return 0
+        for f in $RELEASE_FILES; do rm -f -- "$dir/$f"; done
+        find "$dir" -depth -type d -empty -delete 2>/dev/null
+        if [ -d "$dir" ]; then
+            left="$(ls -A "$dir" | head -5 | tr '\n' ' ')"
+            say "$name is no longer in main: removed its release files; kept the folder, which still holds ${left% }"
+        else
+            say "$name is no longer in main: removed the release files it left and its empty folder"
+        fi
+    done
+}
+clear_dropped_folders
+
 # Does the checkout owe an update_database run? It does when a file update_database
 # applies differs between the commit it last answered for and HEAD, however HEAD
 # got there. A move that touched none of them is recorded and owes nothing.
@@ -260,6 +298,7 @@ if ! git -c core.fileMode=false merge -q --ff-only "$new" 2>&1; then
     exit 1
 fi
 say "at $(git log -1 --format='%h %s' "$new") (was $(git rev-parse --short "$old"))"
+clear_dropped_folders
 
 sync_vendor
 vendor=$?

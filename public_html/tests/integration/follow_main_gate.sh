@@ -13,8 +13,9 @@
 # untracked one does, and says so. A changed composer.lock installs its
 # libraries, and an update_database that failed runs again once they are in.
 # A checkout something else moved (a publish catching up) gets the update_database
-# its commits owe.
+# its commits owe. A plugin main dropped leaves no folder of release files behind.
 #
+# @version 1.3 - a dropped plugin's release files and empty folder are cleared; a kept one is untouched
 # @version 1.2 - a checkout something else moved, plugin migrations and task declarations
 # @version 1.1 - the library install and the update_database retry
 
@@ -168,6 +169,32 @@ echo '{}' > "$T/work/public_html/plugins/p/tasks/T.json"
 g -C "$T/work" add -A && g -C "$T/work" commit -q -m plugintask && g -C "$T/work" push -q origin main
 out="$(run)"
 chk "a scheduled task's declaration runs it" "$(calls update_db)" "7"
+
+echo "== A plugin main dropped leaves no folder of release files =="
+# A publish writes these into every plugin folder, and git ignores them, so a
+# pull that drops the plugin used to leave a folder holding only them.
+printf 'RELEASE_MANIFEST\nRELEASE_MANIFEST.sig\nRELEASE_STATEMENT\n*.log\n' > "$T/work/.gitignore"
+for p in gone gone2 kept; do
+    mkdir -p "$T/work/public_html/plugins/$p"
+    echo '{}' > "$T/work/public_html/plugins/$p/plugin.json"
+done
+g -C "$T/work" add -A && g -C "$T/work" commit -q -m threeplugins && g -C "$T/work" push -q origin main
+out="$(run)"
+for p in gone gone2 kept; do
+    for f in RELEASE_MANIFEST RELEASE_MANIFEST.sig RELEASE_STATEMENT; do echo x > "$T/dev/public_html/plugins/$p/$f"; done
+done
+mkdir -p "$T/dev/public_html/plugins/gone/sub"
+echo x > "$T/dev/public_html/plugins/gone2/debug.log"
+out="$(run)"
+chk "a plugin main still has is left alone, release files and all" "$(ls "$T/dev/public_html/plugins/kept" | wc -l)/${out:-quiet}" "4/quiet"
+g -C "$T/work" rm -q -r public_html/plugins/gone public_html/plugins/gone2
+g -C "$T/work" commit -q -m dropped && g -C "$T/work" push -q origin main
+out="$(run)"
+chk "the dropped plugin's folder is gone, said once" "$([ -e "$T/dev/public_html/plugins/gone" ] && echo there || echo gone)/$(grep -c 'plugins/gone is no longer in main: removed the release files' <<<"$out")" "gone/1"
+chk "one holding anything else keeps that, named" "$(ls -A "$T/dev/public_html/plugins/gone2")/$(grep -c 'plugins/gone2 is no longer in main: removed its release files; kept the folder, which still holds debug.log' <<<"$out")" "debug.log/1"
+chk "the kept plugin is untouched" "$(ls "$T/dev/public_html/plugins/kept" | wc -l)" "4"
+out="$(run)"
+chk "and the next run says nothing" "${out:-quiet}" "quiet"
 
 echo
 echo "follow_main gate: $passed passed, $failed failed"
