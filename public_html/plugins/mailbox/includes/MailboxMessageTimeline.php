@@ -21,6 +21,7 @@
  * recipients (sealed with the mailbox), and a closed window drops exactly
  * those lines and sets locked:true beside the rest.
  *
+ * @version 1.6 - a Joinery Direct message's sender check reads as verified
  * @version 1.5 - an unconfirmed forwarding destination shows as not forwarded
  * @version 1.4 - a correction on fetched mail says whether it reached the source's Junk folder
  * @version 1.3 - the spam line says which step decided (InboundEmailMessage::spamReasonText)
@@ -106,7 +107,8 @@ class MailboxMessageTimeline {
 		}
 
 		// Authentication, in the platform's own words for the verdict.
-		$origin = ($account && $account->key) ? 'imap' : (intval($m->get('iem_mir_mail_import_run_id')) > 0 ? 'import' : null);
+		$origin = InboundEmailMessage::authOrigin($transport, $m->get('iem_mir_mail_import_run_id'),
+			($account && $account->key) ? $account->key : null);
 		$auth = InboundEmailMessage::authReadout((string)$m->get('iem_auth_source'), (string)$m->get('iem_spf_result'),
 			(string)$m->get('iem_dkim_result'), (string)$m->get('iem_dmarc_result'), $origin);
 		$parts = array();

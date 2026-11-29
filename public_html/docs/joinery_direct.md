@@ -472,6 +472,12 @@ and a mark.
   was cryptographically verified, and the sender is in *this* recipient's contacts.
   It never appears on the fallback path and nothing in message content can
   reproduce it.
+- A Direct message's sender check reads "Sender verified" on every surface
+  (`InboundEmailMessage::authReadout()` with origin `direct`): the instance
+  signature was checked on arrival, and SPF/DKIM/DMARC, being SMTP checks, never
+  ran. In the reader the mark's line names the signing domain and stands in for
+  the sender-check line; it says "encrypted end to end" only on a Fortress row,
+  and "encrypted in transit" otherwise.
 - Three UI surfaces: a compose-time indicator under the To field (which states only
   that a recipient's domain *can* take a direct delivery — whether that person
   accepts one is theirs to answer live, and is deliberately not queryable — and

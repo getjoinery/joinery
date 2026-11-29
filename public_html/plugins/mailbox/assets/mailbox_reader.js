@@ -1,5 +1,7 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.8 - the verified-direct line reads Sent Joinery Direct from the signing domain (end to end only on a
+ *   Fortress row) and stands in for the sender-check line
  * @version 3.7 - a list read refused because the visitor was signed out says so (joinery-api.js signedOut)
  * @version 3.6 - Open in editor's copy is typed for every format the editor opens (.doc, .xls, .ppt, templates); a
  *   filename's trailing space no longer hides the button
@@ -2505,10 +2507,25 @@
 		// the mark can be tasteful and consistent — and it is applied from
 		// verified transport plus contact membership, so message content cannot
 		// reproduce it.
-		if (!outbound && m.direct_verified) {
+		// It names the DOMAIN because that is what the signature proves: the
+		// message was signed by that domain's server, checked against the key
+		// the domain publishes. It stands in for the sender-check line below,
+		// which would only repeat it.
+		var directMark = !outbound && m.direct_verified;
+		if (directMark) {
 			wrap.classList.add('mbx-message-direct');
-			left.appendChild(el('div', 'mbx-message-meta mbx-direct-line',
-				'\u2726 Delivered directly from ' + senderName(m.sender) + ' — verified, no third party'));
+			// "End to end" is claimed only for a Fortress row, the one case where
+			// nothing but the owner's devices can read it; a Standard or Private
+			// row crossed under TLS and the receiving server could read it.
+			var addr = senderAddress(m.sender);
+			var domain = addr ? addr.slice(addr.lastIndexOf('@') + 1) : '';
+			var line = el('div', 'mbx-message-meta mbx-direct-line',
+				'\u2726 Verified \u00b7 Sent Joinery Direct' + (domain ? ' from ' + domain : '')
+				+ (m.fortress ? ', encrypted end to end' : ', encrypted in transit, no third party'));
+			line.title = 'Signed by ' + (domain || 'the sending server') + ' and checked against the key its domain publishes. '
+				+ 'No mail provider or relay handled it, and the sender is in your contacts.'
+				+ (m.fortress ? ' Only your own devices can open it.' : '');
+			left.appendChild(line);
 		}
 		// To / Cc as the message carried them (iem_to / iem_cc). A row stored
 		// before those existed and without a retained header block falls back
@@ -2517,7 +2534,7 @@
 		if (m.cc) left.appendChild(addressLine('Cc:', m.cc, m.alias_id));
 		// Bcc line: only your own Sent copy carries it (its own sealed column).
 		if (outbound && m.bcc) left.appendChild(addressLine('Bcc:', m.bcc, m.alias_id));
-		if (!outbound) {
+		if (!outbound && !directMark) {
 			var authLine = el('div',
 				'mbx-message-meta mbx-auth mbx-auth-' + ((m.auth && m.auth.state) || 'unchecked'),
 				authText(m));

@@ -49,6 +49,7 @@
  * File::is_viewable() (owner-or-admin), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.70 - the sender-check readout knows a Joinery Direct row (InboundEmailMessage::authOrigin)
  * @version 1.69 - previewMaxBytes() and PREVIEW_MAX_CHARS: the text preview's limits, one place for the server's
  *                preview and the browser's (Fortress) one
  * @version 1.68 - end-to-end mail still waiting for its owner's browser to open it lists nowhere and counts as no unread
@@ -1840,8 +1841,8 @@ class MailboxService {
 				'auth'              => InboundEmailMessage::authReadout(
 										$r['iem_auth_source'], $r['iem_spf_result'],
 										$r['iem_dkim_result'], $r['iem_dmarc_result'],
-										($r['iem_mir_mail_import_run_id'] !== null) ? 'import'
-											: (($r['iem_iia_inbound_imap_account_id'] !== null) ? 'imap' : null)),
+										InboundEmailMessage::authOrigin($r['iem_transport'] ?? null,
+											$r['iem_mir_mail_import_run_id'], $r['iem_iia_inbound_imap_account_id'])),
 				// Content-spam score (specs/inbound_email_content_spam_filtering.md):
 				// display only, NULL when none reported. Never drives disposition.
 				'spam_score'        => ($r['iem_spam_score'] !== null) ? (float)$r['iem_spam_score'] : null,
@@ -2018,7 +2019,9 @@ class MailboxService {
 			'auth_source'       => $r['iem_auth_source'],
 			'auth'              => InboundEmailMessage::authReadout(
 									$r['iem_auth_source'], $r['iem_spf_result'],
-									$r['iem_dkim_result'], $r['iem_dmarc_result'], null),
+									$r['iem_dkim_result'], $r['iem_dmarc_result'],
+									InboundEmailMessage::authOrigin($r['iem_transport'] ?? null,
+										$r['iem_mir_mail_import_run_id'] ?? null, $r['iem_iia_inbound_imap_account_id'] ?? null)),
 			'spam_score'        => ($r['iem_spam_score'] !== null) ? (float)$r['iem_spam_score'] : null,
 			'spam_reason_text'  => InboundEmailMessage::spamReasonText($r['iem_spam_reason'] ?? null,
 									$r['iem_spam_verdict'] ?? null, $r['iem_spam_score'], $r['iem_spam_meta'] ?? null),

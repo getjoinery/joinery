@@ -12,6 +12,7 @@
  * logic layer before the body reaches this view (the sandboxed iframe sends
  * no cookies, so the URLs must authorize themselves).
  *
+ * @version 1.9 - a Joinery Direct message's authentication says how it was verified, not three empty SMTP verdicts
  * @version 1.8 - highlights the Accounts tab; the Mailbox crumb is the member reader
  * @version 1.7 - a Fortress message says it opens only on its owner's devices
  * @version 1.6
@@ -80,14 +81,14 @@ echo '<dt class="col-sm-2">Message-ID</dt><dd class="col-sm-10">' . htmlspecialc
 $auth = InboundEmailMessage::authReadout(
 	$message->get('iem_auth_source'), $message->get('iem_spf_result'),
 	$message->get('iem_dkim_result'), $message->get('iem_dmarc_result'),
-	$message->get('iem_mir_mail_import_run_id') ? 'import'
-		: ($message->get('iem_iia_inbound_imap_account_id') ? 'imap' : null));
+	InboundEmailMessage::authOrigin($message->get('iem_transport'),
+		$message->get('iem_mir_mail_import_run_id'), $message->get('iem_iia_inbound_imap_account_id')));
 $state_cls = array('verified' => 'bg-success', 'failed' => 'bg-danger',
 	'partial' => 'bg-warning', 'unchecked' => 'bg-secondary');
 echo '<dt class="col-sm-2">Authentication</dt><dd class="col-sm-10">';
 echo '<span class="badge ' . ($state_cls[$auth['state']] ?? 'bg-secondary') . ' me-1">'
 	. htmlspecialchars($auth['headline']) . '</span>';
-if ($auth['state'] === 'unchecked') {
+if ($auth['state'] === 'unchecked' || $auth['checked_by'] === null) {
 	echo ' <span class="text-muted small">' . htmlspecialchars($auth['detail']) . '</span>';
 } else {
 	// The raw verdicts stay visible here — this is the diagnostic view, and an

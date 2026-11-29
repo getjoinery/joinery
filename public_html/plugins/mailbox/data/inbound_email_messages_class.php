@@ -106,6 +106,7 @@
  * cleared last). aliasSealedContentActive() is the search-path key: the sealed FTS index
  * serves a mailbox only while sealed content actually remains.
  *
+ * @version 1.55 - authReadout() reads a Joinery Direct row as verified (origin 'direct', authOrigin())
  * @version 1.54 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.53 - the retention purges return the ids that went, so a caller can tell its own rows from the site's
  * @version 1.52 - PROMOTED_RESEAL_OWED_SQL and an index of exactly those rows by owner (PromotedRowRepair);
@@ -902,6 +903,17 @@ class InboundEmailMessage extends SystemBase {
 	}
 
 	/**
+	 * How a row arrived, in the words authReadout() takes as $origin.
+	 * Direct first: its verification is the transport's own.
+	 */
+	public static function authOrigin($transport, $import_run_id, $imap_account_id): ?string {
+		if ((string)$transport === 'joinery_direct') return 'direct';
+		if (intval($import_run_id) > 0) return 'import';
+		if (intval($imap_account_id) > 0) return 'imap';
+		return null;
+	}
+
+	/**
 	 * A plain-language readout of a message's authentication state, for every
 	 * surface that shows one (the reader, the admin message view).
 	 *
@@ -920,14 +932,27 @@ class InboundEmailMessage extends SystemBase {
 	 * @param string|null $spf     iem_spf_result
 	 * @param string|null $dkim    iem_dkim_result
 	 * @param string|null $dmarc   iem_dmarc_result
-	 * @param string|null $origin  'import' | 'imap' | null — how the row arrived,
-	 *                             used only to explain an unchecked message.
+	 * @param string|null $origin  'direct' | 'import' | 'imap' | null — how the
+	 *                             row arrived (authOrigin()). A Joinery Direct
+	 *                             message is verified by its transport, not by
+	 *                             SPF/DKIM/DMARC; the others explain an
+	 *                             unchecked message.
 	 * @return array{state:string,headline:string,detail:string,checked_by:?string}
 	 *         state is 'verified' | 'failed' | 'partial' | 'unchecked'.
 	 */
 	public static function authReadout(?string $source, ?string $spf, ?string $dkim,
 			?string $dmarc, ?string $origin = null): array {
 		$norm = function ($v) { return strtolower(trim((string)$v)); };
+
+		// Joinery Direct accepts nothing without a valid instance signature
+		// checked against the key the sender's domain publishes in DNS
+		// (docs/joinery_direct.md § Receiving: the framework and the wire discipline), so every stored Direct row was
+		// verified on arrival. SPF/DKIM/DMARC are SMTP checks and never ran.
+		if ($origin === 'direct') {
+			return array('state' => 'verified', 'headline' => 'Sender verified',
+				'detail' => 'signed by the sending server and checked against its domain\'s published key',
+				'checked_by' => null);
+		}
 
 		if (!self::authIsVerified($source)) {
 			if ($origin === 'import') {

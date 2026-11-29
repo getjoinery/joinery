@@ -29,6 +29,7 @@
  *
  * Run: php plugins/mailbox/tests/auth_readout_test.php
  *
+ * @version 1.1 - a Joinery Direct row reads as verified (authOrigin)
  * @version 1.0
  */
 
@@ -115,6 +116,16 @@ class AuthReadoutTest {
 		check($neither['detail'] !== $imported['detail'] && $neither['detail'] !== $polled['detail'],
 			'a locally-received-but-unchecked message gets its own reason',
 			'detail: ' . $neither['detail']);
+
+		// --- Joinery Direct is verified by its transport -------------------------
+		section('a Direct message reads as verified');
+		$direct = InboundEmailMessage::authReadout('', '', '', '', 'direct');
+		$this->eq('verified', $direct['state'], 'every stored Direct row passed the signature check');
+		$this->eq('Sender verified', $direct['headline'], 'it never says the sender was not checked');
+		$this->eq('direct', InboundEmailMessage::authOrigin('joinery_direct', null, null), 'Direct transport -> direct');
+		$this->eq('import', InboundEmailMessage::authOrigin('smtp', 4, null), 'an import run -> import');
+		$this->eq('imap', InboundEmailMessage::authOrigin(null, null, 7), 'an IMAP account -> imap');
+		$this->eq(null, InboundEmailMessage::authOrigin(null, null, null), 'otherwise none');
 
 		// The headline is what a person reads first, so it must never be jargon.
 		section('no jargon in the headline');
