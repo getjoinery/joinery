@@ -1968,6 +1968,18 @@
 				$refused = true;
 				continue;
 			}
+			// A newer commit is public but this box has not pulled it yet (dev
+			// follows main once a minute): building now would release the older
+			// commit, and refuse it as stale if the newer one raised a version
+			// (2026-11-29, agent 1.139.1). Refused as a commit that landed.
+			if (!$commit_own_writes && isset($remote['remote_head']) && $remote['remote_head'] !== $head) {
+				publish_output("\nRefusing to publish {$version} — the {$name} repository's public remote has a newer commit ("
+					. substr($remote['remote_head'], 0, 12) . ') than this box holds (' . substr($head, 0, 12)
+					. '). This box takes it within a minute.');
+				$moved[$name] = $root;
+				$refused = true;
+				continue;
+			}
 			$commits[$name] = $head;
 			publish_output("{$name} commit {$head} is committed and public");
 		}

@@ -61,6 +61,7 @@
  * and commits and pushes exactly those itself (commitRelease()), as
  * 'Release <version>', so one run goes from a committed tree to a release.
  *
+ * @version 1.16 - onRemote() names the remote branch's head, so publish can see a box behind its remote
  * @version 1.15 - overlayGenerated() also copies the records publish writes before the support bundle is cut
  *                (fixes/ACTIVE, site_engine/ENGINE): the bundle carried the commit's old ACTIVE, so a container
  *                host was told no fix was active (B20)
@@ -648,7 +649,10 @@ class ReleaseCommit {
 	 * the commit is public, so it is refused with the reason rather than
 	 * assumed.
 	 *
-	 * @return array{on_remote:bool, reason:string}
+	 * remote_head is the remote branch's head when the fetch worked: a box
+	 * whose checkout has not yet pulled a newer commit is behind it.
+	 *
+	 * @return array{on_remote:bool, reason:string, remote_head?:string}
 	 */
 	public static function onRemote($repo_root, $commit, $remote = 'origin', $branch = 'main') {
 		$url = self::publicUrl($repo_root, $remote);
@@ -660,9 +664,15 @@ class ReleaseCommit {
 			return array('on_remote' => false,
 				'reason' => "could not fetch {$branch} from {$url}: " . trim(implode(' | ', array_slice($fetch['out'], -3))));
 		}
+		$fetched = self::git($repo_root, array('rev-parse', 'FETCH_HEAD'));
+		$fetched = trim($fetched['out'][0] ?? '');
 		$anc = self::git($repo_root, array('merge-base', '--is-ancestor', $commit, 'FETCH_HEAD'));
 		if ($anc['exit'] === 0) {
-			return array('on_remote' => true, 'reason' => substr($commit, 0, 12) . " is on {$url} {$branch}");
+			$out = array('on_remote' => true, 'reason' => substr($commit, 0, 12) . " is on {$url} {$branch}");
+			if (preg_match('/^[0-9a-f]{40}$/', $fetched)) {
+				$out['remote_head'] = $fetched;
+			}
+			return $out;
 		}
 		if ($anc['exit'] === 1) {
 			return array('on_remote' => false, 'reason' => substr($commit, 0, 12) . " is not on {$url} {$branch}; push first");

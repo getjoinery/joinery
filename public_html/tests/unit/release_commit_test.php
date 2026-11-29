@@ -418,6 +418,20 @@ check($unpushed['on_remote'] === false, 'a commit not yet pushed is not on the r
 rc_git($repo, array('push', '-q', 'origin', 'main'));
 $pushed = ReleaseCommit::onRemote($repo, ReleaseCommit::head($repo));
 check($pushed['on_remote'] === true, 'a pushed commit is on the remote', $pushed['reason']);
+check(($pushed['remote_head'] ?? null) === ReleaseCommit::head($repo), 'and the remote\'s head is named: this checkout is level with it');
+// Another machine pushes a newer commit this checkout has not pulled yet
+// (dev follows main once a minute; 2026-11-29 a publish in that minute built
+// the older agent commit and refused it as stale).
+$elsewhere = $tmp . '/elsewhere';
+rc_git($tmp, array('clone', '-q', '-b', 'main', $bare, $elsewhere));
+rc_git($elsewhere, array('-c', 'user.email=t@example.com', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'from elsewhere'));
+rc_git($elsewhere, array('push', '-q', 'origin', 'HEAD:main'));
+$behind = ReleaseCommit::onRemote($repo, ReleaseCommit::head($repo));
+check($behind['on_remote'] === true && isset($behind['remote_head']) && $behind['remote_head'] !== ReleaseCommit::head($repo)
+    && $behind['remote_head'] === ReleaseCommit::head($elsewhere),
+    'a checkout behind its remote: its commit is public, and the newer remote head is named', $behind['reason']);
+rc_git($repo, array('merge', '-q', '--ff-only', 'FETCH_HEAD'));
+check(ReleaseCommit::head($repo) === ReleaseCommit::head($elsewhere), 'the throwaway checkout catches up for the sections below');
 
 // ---------------------------------------------------------------------------
 section('What publish commits itself');
