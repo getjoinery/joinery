@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -63,6 +63,7 @@ chk "one line" "$(wc -l < "$T/real.json")" "1"
 chk "nothing on stderr" "$(wc -c < "$T/real.err")" "0"
 chk "a JSON object" "$(jv "$T/real.json" "" type)" "object"
 chk "every key present, in order" "$(jv "$T/real.json" "" keys)" "$KEYS"
+chk "script_version is the script's own first Version line" "$(jv "$T/real.json" script_version)" "$(grep -m1 -o '^# Version: [0-9.]*' "$SCRIPT" | sed 's/^# Version: //')"
 chk "hostname is the kernel's name for the machine" "$(jv "$T/real.json" hostname)" "$(tr -cd 'A-Za-z0-9.-' < /proc/sys/kernel/hostname | head -c 64)"
 chk "expected units name the five" "$(jv "$T/real.json" expected_units keys)" "fail2ban,apache2,php-fpm,cron,postgresql"
 for u in fail2ban apache2 php-fpm cron postgresql; do

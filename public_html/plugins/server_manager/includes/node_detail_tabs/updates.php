@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.15 - a node with no site says which host report script it last ran (host_report 1.51), the one script
+ *                 version its report carries
  * @version 1.14 - on a management node that serves no releases, a node is compared with what this site's upgrade
  *                source offers, which is where the node's own update comes from; Publish Release on this site's own
  *                node is offered only where it publishes (SmPublishing)
@@ -44,6 +46,14 @@
 			. 'Its agent (' . htmlspecialchars((string)($node->get('mgn_agent_version') ?: 'version unknown'))
 			. ') updates itself from this management node, and the scripts it runs arrive in the '
 			. 'support bundle the same way.</p>';
+		$upd_hr = json_decode((string)$node->get('mgn_last_host_report'), true);
+		$upd_hr = is_array($upd_hr) ? JobResultProcessor::sanitise_host_report($upd_hr) : null;
+		if ($upd_hr && $upd_hr['script_version'] !== null) {
+			$upd_at = (int)($upd_hr['generated_at'] ?? 0);
+			echo '<p class="mb-0 mt-2">Host report script: <strong>' . htmlspecialchars($upd_hr['script_version']) . '</strong>'
+				. ($upd_at > 0 ? ' <span class="text-muted small">(from the host report ' . htmlspecialchars(LibraryFunctions::time_ago(gmdate('Y-m-d H:i:s', $upd_at), $session->get_timezone())) . ')</span>' : '')
+				. '</p>';
+		}
 		$page->end_box();
 		return;
 	}

@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.51 - script_version, this script's own version read from its first Version line, so the plane
+#                can say which copy a machine ran
 # Version: 1.50 - a site's figures and code check are read with bash's own reads into variables, no process
 #                per figure: a hundred sites' report takes 9 s on the gate's box, not 25
 # Version: 1.49 - the code-check failures listed are MAX_LIST for the whole report, shared by its sites; a site
@@ -645,6 +647,14 @@ emit_boot_id() {
 # The name the machine runs under: the kernel's, which hostnamectl sets and every
 # log line carries. A hostname is letters, digits, dots and hyphens; anything
 # else is dropped, and an empty or unreadable one is unknown.
+# This script's own version (script_version, above), so the plane can say
+# which copy a machine ran without a way in.
+emit_script_version() {
+    local v
+    v="$(script_version "${BASH_SOURCE[0]}")"
+    if [[ "$v" =~ ^[0-9]{1,4}\.[0-9]{1,4}$ ]]; then printf '"%s"' "$v"; else printf '"unknown"'; fi
+}
+
 emit_hostname() {
     local h
     h="$(tr -cd 'A-Za-z0-9.-' < /proc/sys/kernel/hostname 2>/dev/null | head -c 64)"
@@ -1985,6 +1995,7 @@ printf '"package_fixes":%s,' "$(emit_package_fixes)"
 printf '"services_needing_restart":%s,' "$(emit_services_needing_restart)"
 printf '"outbound_limits":%s,' "$(emit_outbound_limits)"
 printf '"mail_gateway":%s,' "$(emit_mail_gateway)"
+printf '"script_version":%s,' "$(emit_script_version)"
 printf '"generated_at":%s' "$(date -u +%s)"
 printf '}\n'
 exit 0

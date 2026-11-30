@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.162 - sanitise_host_report keeps script_version, the host report script's own version (host_report 1.51)
  * @version 1.161 - a site's code_check keeps omitted and wrong_release_only (host_report 1.49)
  * @version 1.160 - process_log_table_tail keeps older_than_hours, so a window read says which hours it covers
  * @version 1.159 - status_email drops 'active': emails_active is the email lists plugin's campaigns switch, so
@@ -5809,6 +5810,9 @@ HTML;
 			// The name the machine runs under (host_report 1.46): letters, digits, dots and hyphens, or unknown;
 			// null from an older node.
 			'hostname'                     => array_key_exists('hostname', $in) ? self::host_report_hostname($in['hostname']) : null,
+			// The host report script's own version (host_report 1.51): a version number or unknown; null from an older node.
+			'script_version'               => array_key_exists('script_version', $in)
+				? ((is_string($in['script_version']) && preg_match('/^[0-9]{1,4}\.[0-9]{1,4}$/', $in['script_version'])) ? $in['script_version'] : 'unknown') : null,
 			'unattended_upgrades_last_run' => self::host_report_count($in['unattended_upgrades_last_run'] ?? null),
 			'os'                           => self::host_report_os($in['os'] ?? null),
 			'answers'                      => array_key_exists('answers', $in) ? self::host_report_answers($in['answers']) : null,
