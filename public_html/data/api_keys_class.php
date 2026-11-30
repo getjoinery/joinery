@@ -21,7 +21,7 @@ class ApiKey extends SystemBase {	public static $prefix = 'apk';
 	);
 
 	// Key types: machine keys are admin-provisioned integration credentials with
-	// slow-hashed secrets; session keys are user-minted device credentials
+	// generated, phpass-hashed secrets; session keys are user-minted device credentials
 	// (auth/login) with SHA-256-hashed high-entropy secrets; app passwords are
 	// person-minted credentials for ONE purpose (apk_purpose, declared under a
 	// plugin's `appAccess` — see AppAccess), for a program that cannot do a
@@ -469,8 +469,8 @@ public static function GenerateKey($key) {
 	 * Verify the presented secret. The only type-conditional in the credential
 	 * path: session and app-password secrets are 256-bit random values hashed
 	 * with SHA-256 (no per-request KDF cost — a mail app checks every 30
-	 * seconds); machine secrets keep the slow phpass hash (appropriate for
-	 * lower-entropy admin-chosen secrets).
+	 * seconds); machine secrets are generated too ('secret_' and random
+	 * characters, never typed by an admin) and keep the phpass hash.
 	 */
 	function check_secret_key($key) {
 		if ($this->is_session() || $this->get('apk_type') === self::TYPE_APP_PASSWORD) {

@@ -223,7 +223,7 @@ class InboundEmailDomain extends SystemBase {
 		'ied_is_protected_identity' => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
 		'ied_owner_usr_user_id'     => array('type'=>'int8', 'is_nullable'=>true),   // whose vault seals the DKIM key
 		'ied_dkim_selector'         => array('type'=>'varchar(63)', 'is_nullable'=>true),  // e.g. 'mailk1'
-		'ied_dkim_sealed_key'       => array('access_class' => 'keys', 'type'=>'text', 'is_nullable'=>true),   // DKIM private key, crypto_box_seal'd to the owner public key
+		'ied_dkim_sealed_key'       => array('access_class' => 'keys', 'type'=>'text', 'is_nullable'=>true),   // DKIM private key, sealed (X-Wing) to the owner's vault public key
 		'ied_dkim_public_dns'       => array('type'=>'text', 'is_nullable'=>true),   // cleartext DKIM DNS record value (Setup tab reads it while locked)
 		'ied_dkim_key_generation'   => array('type'=>'int4', 'is_nullable'=>false, 'default'=>0),
 		// Staged rotation: the next key, sealed and awaiting DNS verification.

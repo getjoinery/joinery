@@ -1092,7 +1092,7 @@ class InboundEmailRouter {
 	 *
 	 * A relay-sealed message from the hardened relay lands PENDING-PARSE: the pull
 	 * consumer stored operational metadata + the whole raw message sealed to the
-	 * owner's vault public key (iem_relay_sealed_raw, a crypto_box_seal blob),
+	 * owner's vault public key (iem_relay_sealed_raw, an X-Wing seal),
 	 * but subject/sender/body/attachments do not exist yet. This runs at the next
 	 * unlock (the owner's vault secret is in hand), unseals that blob, and folds
 	 * the message into its existing row through the SAME pipeline receive-time

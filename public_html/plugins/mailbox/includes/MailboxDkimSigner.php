@@ -106,7 +106,7 @@ class MailboxDkimSigner {
 		}
 
 		$crypto = new VaultCrypto();
-		$private_string = $crypto->openItemDek($sealed, $key); // opens any crypto_box_seal blob, not only DEKs
+		$private_string = $crypto->openItemDek($sealed, $key); // opens any blob sealed to the vault key (X-Wing), not only DEKs
 
 		return array(
 			'domain'         => strtolower($from_domain),

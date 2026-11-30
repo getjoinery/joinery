@@ -12,8 +12,8 @@
  * (specs/storage_targets.md F7); the stored date is empty when the storage is
  * not at a provider it knows, and the page then says it could not be checked. The /copy-key page shows
  * it; the owner pastes their recovery key there, their browser works out the
- * one value that opens that backup's sealed key (X25519 of the recovery key
- * with the sealed box's ephemeral key), and only that value comes back here,
+ * one value that opens that backup's sealed key (the AES key the X-Wing seal
+ * yields to the recovery key, SealedBox::v2Key()), and only that value comes back here,
  * for the agent to finish opening the box. The recovery key never leaves the
  * browser, and the management node is not in the path at all: the page is
  * this machine's, reached through its look link.

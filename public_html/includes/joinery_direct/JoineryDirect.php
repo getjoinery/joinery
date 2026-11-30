@@ -487,7 +487,7 @@ class JoineryDirect {
 	/**
 	 * Seal one part to the recipient's vault public key.
 	 *
-	 * crypto_box_seal is a one-shot primitive, so peak memory scales with the
+	 * The seal (X-Wing, then AES-256-GCM) is a one-shot primitive, so peak memory scales with the
 	 * LARGEST SINGLE PART, never the whole message — the ceiling the per-part
 	 * size cap already enforces. Sealing each part separately to the same key is
 	 * also what keeps the message's structure intact through encryption, where

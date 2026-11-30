@@ -115,7 +115,7 @@ check($threw, 'signing bytes over invalid UTF-8 throw, rather than silently cove
 section('A sealed part is raw on the wire, not base64 — the ceiling knows it');
 // ---------------------------------------------------------------------------
 
-// A Direct part is bulk payload of any size, so it seals RAW (crypto_box_seal)
+// A Direct part is bulk payload of any size, so it seals RAW (X-Wing)
 // rather than in the base64 DEK form. Base64 would inflate every sealed part by
 // a third and hold a third copy of it in memory beside plaintext and ciphertext.
 // The size ceiling has to match the wire exactly, or a receiver that offered a

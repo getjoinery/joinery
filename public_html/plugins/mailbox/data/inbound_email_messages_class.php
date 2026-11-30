@@ -460,7 +460,7 @@ class InboundEmailMessage extends SystemBase {
 		'iem_raw_sealed'          => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
 		// Deferred ingest — hardened ingest relay (specs/inbound_email_hardened_ingest_relay_executor.md
 		// § Phase 5). For MX-path relay-sealed mail the relay seals the WHOLE raw message to the
-		// owner's vault public key (crypto_box_seal → SealedBox::openDek, NOT the per-message
+		// owner's vault public key (an X-Wing seal → SealedBox::openDek, NOT the per-message
 		// DEK). While the owner is logged out the pull consumer (the relay reconcile task) can only store
 		// operational metadata + this sealed blob in a PENDING-PARSE state: threading and unread
 		// counts work, but subject/sender/body/attachments do not exist as fields yet. At the next

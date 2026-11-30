@@ -57,7 +57,7 @@ class DirectIdentity extends SystemBase {
 		'jdi_key_id'        => array('type'=>'varchar(32)', 'is_nullable'=>false, 'unique_with'=>array('jdi_domain')),
 		'jdi_public_key'    => array('type'=>'text', 'is_nullable'=>false),   // base64 Ed25519 public key
 		// Exactly one of these two holds the secret half. SecretBox at rest for a
-		// box-custody domain; crypto_box_seal to the owner's vault public key when
+		// box-custody domain; sealed (X-Wing) to the owner's vault public key when
 		// the domain's owner holds one (vault custody).
 		'jdi_secret_key'        => array('type'=>'text', 'is_nullable'=>true),
 		'jdi_sealed_secret_key' => array('type'=>'text', 'is_nullable'=>true),

@@ -8,7 +8,7 @@
  * works offline, no size limit on what can later be encrypted under it), and
  * seals the actual content under the DEK with AEAD. Standard envelope
  * encryption — thin over SealedBox, whose job is only the two primitives
- * (crypto_box_seal, AEAD). VaultCrypto's only job is naming that pattern once
+ * (the X-Wing seal, AEAD). VaultCrypto's only job is naming that pattern once
  * so every consumer does the same dance the same way.
  *
  * The additional data (AD) passed to sealField()/openField() is entirely the
