@@ -442,7 +442,10 @@ their `dmarc` reads `none`.
 provider's authenticated delivery path: Mailgun's HMAC-signed POST (verified in
 `MailgunProvider::handleInbound()`), SES's SNS message signature (verified
 against AWS's signing certificate, pinned to an `sns.<region>.amazonaws.com`
-host), and a shared secret on the Destination URL for SendGrid Inbound Parse
+host) on a notification from the operator's own topic (`ses_inbound_topic_arn`:
+Amazon signs every customer's topics with one certificate per region, so the
+signature alone does not say whose mail it is; a blank setting rejects all
+inbound, and only that topic's subscription is confirmed), and a shared secret on the Destination URL for SendGrid Inbound Parse
 (which does not sign its requests — a blank `sendgrid_inbound_secret` rejects
 everything). A forged `X-Mailgun-Spf`, `SPF`, or `receipt` blob on mail that did
 **not** arrive through the matching provider is never honored: the `auth` key
@@ -3574,10 +3577,6 @@ does until mail already looks wrong.
   past the birth timeout is failed and its instance destroyed within the grant.
   **Grant-per-act custody**: the provider token, the run token and the bundle
   copy live on the run row and are erased at every terminal state.
-- **A Server Manager node** (operator deployments): picks a managed node and
-  fires a `provision_relay` job (`JobCommandBuilder::build_provision_relay`);
-  the job result processor registers the `MailboxRelay` row, born enabled the
-  same way. "Rebuild" re-runs provisioning on the same node.
 - **By hand** — run `provision_relay.sh` as root on any fresh VPS: the
   standalone floor.
 

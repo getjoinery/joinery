@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.125 - Retry Install's confirmation says what a retry does: it overwrites the partial site (install.sh -y), and
+ *                  names no SSH step to a server this node holds no key for
  * @version 1.124 - an Email line (check_status's email, agent 1.139.0) and a Mailbox line counting the reports this
  *                 week the site could not read (mailbox_status unread_reports; specs/agent_words_outbox_email_window.md)
  * @version 1.123 - the Host card says how full the connection table is (host_report 1.47); 80% or more is a warning, as
@@ -797,7 +799,7 @@
 		echo '<div class="mt-2"><form method="post" class="svm-inline-form" id="retry_install_form">';
 		echo '<input type="hidden" name="action" value="retry_install">';
 		echo SmAdminCsrf::field();
-		echo '<button type="button" class="btn btn-sm btn-warning" data-jy-confirm="Before retrying: SSH to the target and remove any partial install (e.g. rm -rf /var/www/html/SITENAME, drop the DB). install.sh will refuse if the site directory already exists. Continue?" data-jy-submit="retry_install_form">Retry Install</button></form></div>';
+		echo '<button type="button" class="btn btn-sm btn-warning" data-jy-confirm="Retry runs the install again on the same server and overwrites the partly installed site there. Continue?" data-jy-submit="retry_install_form">Retry Install</button></form></div>';
 		echo '</div></div>';
 	} elseif ($install_state === 'copy') {
 		echo '<div class="alert alert-info"><div><strong>' . htmlspecialchars($node->install_state_label()) . '.</strong> '
