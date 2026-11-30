@@ -1307,8 +1307,8 @@ a turn therefore goes through `ChatAsync::log()`, never `error_log()`.
 ### Settings
 
 An admin changes these at **Joinery AI > Settings** in the admin menu, the same page as **Admin Settings > Plugin Settings > Joinery AI**
-(`/admin/admin_settings_plugins?plugin=joinery_ai`), grouped as LLM provider, API keys,
-Limits and Chat. The setup wizard's AI step writes the provider and key settings among them.
+(`/admin/admin_settings_plugins?plugin=joinery_ai`), grouped as Choosing a model, Your own
+machine, Cloud AI services, Optional tools, Chat, Limits and Advanced. The setup wizard's AI step writes the provider and key settings among them.
 
 | Setting | What it is |
 |---|---|

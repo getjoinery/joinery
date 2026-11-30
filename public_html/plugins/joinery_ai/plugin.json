@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.26.42",
+    "version": "0.26.43",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -92,16 +92,19 @@
         }
     ],
     "settingsGroups": {
-        "provider": "LLM provider",
-        "keys": "API keys",
-        "caps": "Limits",
-        "chat": "Chat"
+        "model": "Choosing a model",
+        "own_machine": "Your own machine",
+        "cloud": "Cloud AI services",
+        "tools": "Optional tools",
+        "chat": "Chat",
+        "limits": "Limits",
+        "advanced": "Advanced"
     },
     "settings": [
         {
             "name": "joinery_ai_selection_policy",
             "default": "prefer_local",
-            "group": "provider",
+            "group": "model",
             "label": "How a model is chosen",
             "type": "select",
             "options": {
@@ -109,93 +112,20 @@
                 "cheapest": "Cheapest that qualifies, wherever it runs",
                 "best": "Most capable that qualifies, then cheapest"
             },
-            "helptext": "Recipes say what they need, not which model to use, and this decides among the models that qualify. Preferring your own hardware is the platform's standing posture: reaching a vendor is then always a consequence of a floor your hardware could not meet."
+            "helptext": "Recipes say what they need, not which model to use; this picks among the models that qualify. Preferring your own hardware means a paid service is used only when your own machine cannot do the job."
         },
         {
-            "name": "joinery_ai_anthropic_api_key",
+            "name": "joinery_ai_default_model",
             "default": "",
-            "secret": true,
-            "group": "keys",
-            "label": "Anthropic API Key",
-            "helptext": "Required when the provider is Anthropic. Get one from console.anthropic.com."
-        },
-        {
-            "name": "joinery_ai_local_base_url",
-            "default": "http://localhost:11434/v1",
-            "group": "provider",
-            "label": "Local Base URL",
+            "group": "model",
+            "label": "Default model for new chats",
             "type": "text",
-            "helptext": "OpenAI-compatible endpoint (Ollama, llama.cpp, vLLM, LM Studio). Use the host URL if the server is not on this box."
-        },
-        {
-            "name": "joinery_ai_local_model",
-            "default": "",
-            "group": "provider",
-            "label": "Local Model",
-            "type": "text",
-            "helptext": "Model id(s) your host serves, comma-separated, exactly as it names them."
-        },
-        {
-            "name": "joinery_ai_local_api_key",
-            "default": "",
-            "secret": true,
-            "group": "provider",
-            "label": "Local API Key",
-            "helptext": "Only for servers that require a key; Ollama ignores it."
-        },
-        {
-            "name": "joinery_ai_local_timeout_seconds",
-            "default": "300",
-            "group": "provider",
-            "label": "Local Timeout (s)",
-            "type": "number",
-            "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
-            "helptext": "Per-call HTTP timeout — the max quiet gap between tokens once the model is generating. CPU-only local generation is slow, so keep this high."
-        },
-        {
-            "name": "joinery_ai_local_first_token_timeout_seconds",
-            "default": "60",
-            "group": "provider",
-            "label": "Local First-Token Timeout (s)",
-            "type": "number",
-            "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
-            "helptext": "How long to wait for the model to start responding before failing the turn. Bounds a cold model load or an overloaded host so a stalled request fails fast."
-        },
-        {
-            "name": "joinery_ai_fireworks_api_key",
-            "default": "",
-            "secret": true,
-            "group": "keys",
-            "label": "Fireworks API Key",
-            "helptext": "Required to use Fireworks models. Get one from fireworks.ai. Fireworks does not train on open-model traffic."
-        },
-        {
-            "name": "joinery_ai_fireworks_base_url",
-            "default": "https://api.fireworks.ai/inference/v1",
-            "group": "provider",
-            "label": "Fireworks Base URL",
-            "type": "text",
-            "helptext": "OpenAI-compatible Fireworks endpoint. The default is correct for the public API."
-        },
-        {
-            "name": "joinery_ai_venice_api_key",
-            "default": "",
-            "secret": true,
-            "group": "keys",
-            "label": "Venice API Key",
-            "helptext": "Required to use Venice models. Get one from venice.ai under Settings, API. Only Venice's private models are used: they run on Venice's own servers, which keep no copy of your text."
-        },
-        {
-            "name": "joinery_ai_hosted_api_key",
-            "default": "",
-            "secret": true,
-            "managed": true,
-            "helptext": "The AI credit key for a site whose hosting includes AI credit. Written by utils/hosted_ai_settings.php from the hosting operator's management node, never typed in; empty means the hosted endpoint is not available."
+            "helptext": "Which model a new conversation starts on, as your host or vendor names it. Chat is a pick-your-own surface, so this is taste rather than a requirement. Blank, or a model this install cannot reach, starts the chat on whatever is available. Recipes never read this - they state what they need instead."
         },
         {
             "name": "joinery_ai_hosted_privacy",
             "default": "",
-            "group": "provider",
+            "group": "model",
             "label": "Privacy of the AI credit included with your hosting",
             "type": "radio",
             "options": {
@@ -209,99 +139,84 @@
             "helptext": "Applies only to AI credit your hosting includes. Until one is chosen, zero retention applies. Prices are for a typical chat message, paid from the site's AI credit."
         },
         {
+            "name": "joinery_ai_hosted_api_key",
+            "default": "",
+            "secret": true,
+            "managed": true,
+            "helptext": "The AI credit key for a site whose hosting includes AI credit. Written by utils/hosted_ai_settings.php from the hosting operator's management node, never typed in; empty means the hosted endpoint is not available."
+        },
+        {
+            "name": "joinery_ai_local_base_url",
+            "default": "http://localhost:11434/v1",
+            "group": "own_machine",
+            "label": "Server address",
+            "type": "text",
+            "helptext": "OpenAI-compatible endpoint (Ollama, llama.cpp, vLLM, LM Studio). Use the host URL if the server is not on this box."
+        },
+        {
+            "name": "joinery_ai_local_model",
+            "default": "",
+            "group": "own_machine",
+            "label": "Model names",
+            "type": "text",
+            "helptext": "Model id(s) your host serves, comma-separated, exactly as it names them."
+        },
+        {
+            "name": "joinery_ai_local_api_key",
+            "default": "",
+            "secret": true,
+            "group": "own_machine",
+            "label": "Server API key",
+            "helptext": "Only for servers that require a key; Ollama ignores it."
+        },
+        {
+            "name": "joinery_ai_anthropic_api_key",
+            "default": "",
+            "secret": true,
+            "group": "cloud",
+            "label": "Anthropic API key",
+            "helptext": "Makes Anthropic's Claude models available. Get a key from console.anthropic.com. Anthropic is a general cloud service on ordinary commercial terms."
+        },
+        {
+            "name": "joinery_ai_fireworks_api_key",
+            "default": "",
+            "secret": true,
+            "group": "cloud",
+            "label": "Fireworks API key",
+            "helptext": "Required to use Fireworks models. Get one from fireworks.ai. Fireworks does not train on open-model traffic."
+        },
+        {
+            "name": "joinery_ai_venice_api_key",
+            "default": "",
+            "secret": true,
+            "group": "cloud",
+            "label": "Venice API key",
+            "helptext": "Required to use Venice models. Get one from venice.ai under Settings, API. Only Venice's private models are used: they run on Venice's own servers, which keep no copy of your text."
+        },
+        {
             "name": "joinery_ai_brave_search_api_key",
             "default": "",
             "secret": true,
-            "group": "keys",
-            "label": "Brave Search API Key",
-            "helptext": "Required only for recipes that use the web_search tool. Free tier (2,000 queries/month) at api.search.brave.com."
+            "group": "tools",
+            "label": "Web search API key (Brave)",
+            "helptext": "Optional. Lets the assistant search the web, in chat and in recipes. Leave it empty if you do not need that. A free tier (2,000 searches a month) is available at api.search.brave.com."
         },
         {
             "name": "joinery_ai_market_data_api_key",
             "default": "",
             "secret": true,
-            "group": "keys",
-            "label": "Stock Data API Key (Finnhub)",
+            "group": "tools",
+            "label": "Stock data API key (Finnhub)",
             "helptext": "Optional. Lets the assistant look up stock prices, company figures and news. Leave it empty if you do not need that. A free key is available at finnhub.io."
-        },
-        {
-            "name": "joinery_ai_default_model",
-            "default": "",
-            "group": "chat",
-            "label": "Default model for new chats",
-            "type": "text",
-            "helptext": "Which model a new conversation starts on, as your host or vendor names it. Chat is a pick-your-own surface, so this is taste rather than a requirement. Blank, or a model this install cannot reach, starts the chat on whatever is available. Recipes never read this - they state what they need instead."
-        },
-        {
-            "name": "joinery_ai_failure_email_throttle_seconds",
-            "default": "86400",
-            "group": "caps",
-            "label": "Seconds between failure emails for one recipe",
-            "type": "number",
-            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}},
-            "helptext": "When a recipe keeps failing, you get one email about it, then no more about that recipe until this many seconds have passed. 86400 is one day. Blank means 86400."
-        },
-        {
-            "name": "joinery_ai_workspace_max_chars",
-            "default": "8000",
-            "group": "caps",
-            "label": "Recipe notes size (characters)",
-            "type": "number",
-            "validation": {"number": true, "min": 1000, "messages": {"min": "Must be 1000 or more."}},
-            "helptext": "Each recipe keeps notes between runs (its workspace). A recipe that tries to save more than this many characters is told to shorten them. Blank means 8000."
-        },
-        {
-            "name": "joinery_ai_max_concurrent_workers",
-            "default": "3",
-            "group": "caps",
-            "label": "Recipes running at once",
-            "type": "number",
-            "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
-            "helptext": "How many recipes may run at the same time. More finish sooner but load the server and the AI provider together. Blank means 3."
-        },
-        {
-            "name": "joinery_ai_global_monthly_token_cap",
-            "default": "25000000",
-            "group": "caps",
-            "label": "Monthly token limit",
-            "type": "number",
-            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}},
-            "helptext": "The most tokens (the units AI providers bill by) everything here may use in a calendar month: recipes, chat and the support desk together, counting only models that cost money. At the limit they stop until the month turns. 0 means no limit; blank means 25000000."
         },
         {
             "name": "joinery_ai_chat_enabled",
             "default": "1",
-                "group": "chat",
-                "label": "Chat enabled",
-                "type": "select",
-                "options": {"1": "Yes", "0": "No"},
-                "helptext": "Turns the AI chat surface on or off for everyone."
-        },
-        {
-            "name": "joinery_ai_chat_max_iterations",
-            "default": "12",
-                "group": "chat",
-                "label": "Max tool iterations per turn",
-                "type": "number",
-                "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
-                "helptext": "How many times the assistant may call a tool and think again before it must answer."
-        },
-        {
-            "name": "joinery_ai_chat_max_tokens",
-            "default": "32000",
-                "group": "chat",
-                "label": "Max tokens per reply",
-                "type": "number",
-                "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}}
-        },
-        {
-            "name": "joinery_ai_chat_system_prompt",
-            "default": "",
             "group": "chat",
-            "label": "Chat System Prompt",
-            "type": "textarea",
-            "rows": 6,
-            "helptext": "Sets the chat assistant's voice. Leave blank to use the default. The date/time, tool rules and safety instructions are always added automatically and cannot be removed here."
+            "label": "Chat enabled",
+            "type": "select",
+            "options": {"1": "Yes", "0": "No"},
+            "helptext": "Turns the AI chat surface on or off for everyone."
         },
         {
             "name": "joinery_ai_default_chat_level",
@@ -321,37 +236,22 @@
             "helptext": "Extra protection for new Private chats: nothing in the chat is sent to an outside AI company, and only AI models running on your own hardware can answer. Applies only when a local model is configured; each chat can turn it on, and once a chat has it, it stays on."
         },
         {
-            "name": "joinery_ai_default_temperature",
-            "default": "0.3",
-                "group": "chat",
-                "label": "Default temperature",
-                "type": "text",
-                "helptext": "0 is deterministic, higher is more varied. Each chat can override."
-        },
-        {
-            "name": "joinery_ai_default_top_p",
-            "default": "",
-                "group": "chat",
-                "label": "Default top-p",
-                "type": "text",
-                "helptext": "Leave blank to let the provider decide."
-        },
-        {
             "name": "joinery_ai_default_thinking_level",
             "default": "medium",
-                "group": "chat",
-                "label": "Default thinking level",
-                "type": "select",
-                "options": {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max"},
-                "helptext": "Extra high and Max think longest and cost the most. A model that tops out lower runs at its highest level."
+            "group": "chat",
+            "label": "Default thinking level for new chats",
+            "type": "select",
+            "options": {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max"},
+            "helptext": "Extra high and Max think longest and cost the most. A model that tops out lower runs at its highest level."
         },
         {
             "name": "joinery_ai_default_web_search",
+            "helptext": "New chats start with web search on; each chat can turn it off. Needs the web search key.",
             "default": "1",
-                "group": "chat",
-                "label": "Web search on by default",
-                "type": "select",
-                "options": {"1": "Yes", "0": "No"}
+            "group": "chat",
+            "label": "Web search on for new chats",
+            "type": "select",
+            "options": {"1": "Yes", "0": "No"}
         },
         {
             "name": "joinery_ai_memory_default_on",
@@ -363,10 +263,142 @@
             "helptext": "New chats start with the Memory capability enabled; each chat can toggle it off. Memories are managed under Joinery AI → Memory."
         },
         {
+            "name": "joinery_ai_chat_default_tools",
+            "default": "",
+            "label": "Default tools for new chats",
+            "type": "text",
+            "helptext": "Comma-separated tool names offered to a new chat when the user has not chosen their own. Empty means every tool the chat level allows.",
+            "group": "chat"
+        },
+        {
+            "name": "joinery_ai_chat_system_prompt",
+            "default": "",
+            "group": "chat",
+            "label": "Chat instructions",
+            "type": "textarea",
+            "rows": 6,
+            "helptext": "Sets the chat assistant's voice. Leave blank to use the default. The date/time, tool rules and safety instructions are always added automatically and cannot be removed here."
+        },
+        {
+            "name": "joinery_ai_global_monthly_token_cap",
+            "default": "25000000",
+            "group": "limits",
+            "label": "Monthly token limit",
+            "type": "number",
+            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}},
+            "helptext": "The most tokens (the units AI providers bill by) everything here may use in a calendar month: recipes, chat and the support desk together, counting only models that cost money. At the limit they stop until the month turns. 0 means no limit; blank means 25000000."
+        },
+        {
+            "name": "joinery_ai_max_concurrent_workers",
+            "default": "3",
+            "group": "limits",
+            "label": "Recipes running at once",
+            "type": "number",
+            "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
+            "helptext": "How many recipes may run at the same time. More finish sooner but load the server and the AI provider together. Blank means 3."
+        },
+        {
+            "name": "joinery_ai_failure_email_throttle_seconds",
+            "default": "86400",
+            "group": "limits",
+            "label": "Seconds between failure emails for one recipe",
+            "type": "number",
+            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}},
+            "helptext": "When a recipe keeps failing, you get one email about it, then no more about that recipe until this many seconds have passed. 86400 is one day. Blank means 86400."
+        },
+        {
+            "name": "joinery_ai_workspace_max_chars",
+            "default": "8000",
+            "group": "limits",
+            "label": "Recipe notes size (characters)",
+            "type": "number",
+            "validation": {"number": true, "min": 1000, "messages": {"min": "Must be 1000 or more."}},
+            "helptext": "Each recipe keeps notes between runs (its workspace). A recipe that tries to save more than this many characters is told to shorten them. Blank means 8000."
+        },
+        {
+            "name": "joinery_ai_chat_max_iterations",
+            "default": "12",
+            "group": "limits",
+            "label": "Tool steps per chat reply",
+            "type": "number",
+            "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
+            "helptext": "How many times the assistant may call a tool and think again before it must answer."
+        },
+        {
+            "name": "joinery_ai_chat_max_tokens",
+            "helptext": "The most a single chat reply may run to. A token is roughly three quarters of a word.",
+            "default": "32000",
+            "group": "limits",
+            "label": "Longest chat reply (tokens)",
+            "type": "number",
+            "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}}
+        },
+        {
+            "name": "joinery_ai_attach_max_per_message",
+            "helptext": "How many files one chat message may carry.",
+            "default": "5",
+            "group": "limits",
+            "label": "Attachments per chat message",
+            "type": "number",
+            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
+        },
+        {
+            "name": "joinery_ai_attach_image_max_bytes",
+            "helptext": "5242880 is 5 MB.",
+            "default": "5242880",
+            "group": "limits",
+            "label": "Largest image attachment (bytes)",
+            "type": "number",
+            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
+        },
+        {
+            "name": "joinery_ai_attach_pdf_max_bytes",
+            "helptext": "10485760 is 10 MB.",
+            "default": "10485760",
+            "group": "limits",
+            "label": "Largest PDF attachment (bytes)",
+            "type": "number",
+            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
+        },
+        {
+            "name": "joinery_ai_attach_document_max_bytes",
+            "default": "10485760",
+            "group": "limits",
+            "label": "Largest document attachment (bytes)",
+            "helptext": "Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, forwarded mail and calendar files, read as text before they reach a model. 10485760 is 10 MB.",
+            "type": "number",
+            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
+        },
+        {
+            "name": "joinery_ai_attach_text_max_bytes",
+            "helptext": "2097152 is 2 MB.",
+            "default": "2097152",
+            "group": "limits",
+            "label": "Largest text attachment (bytes)",
+            "type": "number",
+            "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
+        },
+        {
+            "name": "joinery_ai_default_temperature",
+            "default": "0.3",
+            "group": "advanced",
+            "label": "Default temperature",
+            "type": "text",
+            "helptext": "0 is deterministic, higher is more varied. Each chat can override."
+        },
+        {
+            "name": "joinery_ai_default_top_p",
+            "default": "",
+            "group": "advanced",
+            "label": "Default top-p",
+            "type": "text",
+            "helptext": "Leave blank to let the model service decide."
+        },
+        {
             "name": "joinery_ai_memory_prefetch_max",
             "default": "5",
-            "group": "chat",
-            "label": "Memory pre-retrieval cap (count)",
+            "group": "advanced",
+            "label": "Memories opened per turn",
             "type": "number",
             "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
             "helptext": "Most memory bodies auto-opened per turn when their words match the message."
@@ -374,8 +406,8 @@
         {
             "name": "joinery_ai_memory_prefetch_max_chars",
             "default": "6000",
-            "group": "chat",
-            "label": "Memory pre-retrieval cap (chars)",
+            "group": "advanced",
+            "label": "Characters of memories opened per turn",
             "type": "number",
             "validation": {"number": true, "min": 100, "messages": {"min": "Must be 100 or more."}},
             "helptext": "Total character budget for those auto-opened bodies; overflow is truncated with a marker the assistant can follow up on with recall."
@@ -383,60 +415,37 @@
         {
             "name": "joinery_ai_memory_context_max_entries",
             "default": "200",
-            "group": "chat",
-            "label": "Memory index cap (entries)",
+            "group": "advanced",
+            "label": "Memories listed per turn",
             "type": "number",
             "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
             "helptext": "Most personal memories listed (titles only) in each turn's memory index. Shared memories are always listed and do not count against this."
         },
         {
-            "name": "joinery_ai_attach_image_max_bytes",
-            "default": "5242880",
-                "group": "chat",
-                "label": "Max image attachment (bytes)",
-                "type": "number",
-                "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
+            "name": "joinery_ai_local_timeout_seconds",
+            "default": "300",
+            "group": "advanced",
+            "label": "Own machine: seconds to wait between words",
+            "type": "number",
+            "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
+            "helptext": "Per-call HTTP timeout — the max quiet gap between tokens once the model is generating. CPU-only local generation is slow, so keep this high."
         },
         {
-            "name": "joinery_ai_attach_pdf_max_bytes",
-            "default": "10485760",
-                "group": "chat",
-                "label": "Max PDF attachment (bytes)",
-                "type": "number",
-                "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
+            "name": "joinery_ai_local_first_token_timeout_seconds",
+            "default": "60",
+            "group": "advanced",
+            "label": "Own machine: seconds to wait for the first word",
+            "type": "number",
+            "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
+            "helptext": "How long to wait for the model to start responding before failing the turn. Bounds a cold model load or an overloaded host so a stalled request fails fast."
         },
         {
-            "name": "joinery_ai_attach_text_max_bytes",
-            "default": "2097152",
-                "group": "chat",
-                "label": "Max text attachment (bytes)",
-                "type": "number",
-                "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
-        },
-        {
-            "name": "joinery_ai_attach_document_max_bytes",
-            "default": "10485760",
-                "group": "chat",
-                "label": "Max document attachment (bytes)",
-                "helptext": "Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, forwarded mail and calendar files. These are read as text before they reach a model.",
-                "type": "number",
-                "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
-        },
-        {
-            "name": "joinery_ai_attach_max_per_message",
-            "default": "5",
-                "group": "chat",
-                "label": "Max attachments per message",
-                "type": "number",
-                "validation": {"number": true, "min": 0, "messages": {"min": "Must be 0 or more."}}
-        },
-        {
-            "name": "joinery_ai_chat_default_tools",
-            "default": "",
-            "label": "Default chat tools",
+            "name": "joinery_ai_fireworks_base_url",
+            "default": "https://api.fireworks.ai/inference/v1",
+            "group": "advanced",
+            "label": "Fireworks address",
             "type": "text",
-            "helptext": "Comma-separated tool names offered to a new chat when the user has not chosen their own. Empty means every tool the chat level allows.",
-                "group": "chat"
+            "helptext": "OpenAI-compatible Fireworks endpoint. The default is correct for the public API."
         }
     ]
 }

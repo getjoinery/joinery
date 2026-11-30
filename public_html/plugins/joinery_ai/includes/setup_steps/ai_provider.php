@@ -7,6 +7,8 @@
  * actually reach for.
  * Included by views/setup.php with $page, $settings, $next_key and $is_green in scope.
  *
+ * @version 1.9
+ * @changelog 1.9 - follows the settings regroup: model, own_machine and cloud boxes
  * @version 1.8
  * @changelog 1.8 - Venice is a cloud provider choice
  * @version 1.7
@@ -75,7 +77,7 @@ if ($setup_ai_levels) {
 <?php
 	// Drawn by SettingsFieldRenderer from the setting's declaration, which
 	// holds each level's name and the sentence on what it guarantees.
-	SettingsFieldRenderer::renderGroup($setup_ai_privacy_form, 'provider', array(
+	SettingsFieldRenderer::renderGroup($setup_ai_privacy_form, 'model', array(
 		'source' => 'joinery_ai',
 		'only' => array('joinery_ai_hosted_privacy'),
 		'values' => array('joinery_ai_hosted_privacy' => $setup_ai_level !== null ? $setup_ai_level['key'] : ''),
@@ -122,7 +124,7 @@ echo $setup_ai_form->radioinput('ai_choice', '', array(
 ?>
 		<div id="setup-ai-local" style="margin-left:24px;<?php echo $setup_ai_choice === 'local' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>
 <?php
-SettingsFieldRenderer::renderGroup($setup_ai_form, 'provider', array(
+SettingsFieldRenderer::renderGroup($setup_ai_form, 'own_machine', array(
 	'source' => 'joinery_ai',
 	'only' => array('joinery_ai_local_base_url', 'joinery_ai_local_model'),
 	'values' => array(
@@ -156,7 +158,7 @@ echo $setup_ai_form->dropinput('ai_cloud_provider', 'Provider', array(
 		),
 	),
 ));
-SettingsFieldRenderer::renderGroup($setup_ai_form, 'keys', array(
+SettingsFieldRenderer::renderGroup($setup_ai_form, 'cloud', array(
 	'source' => 'joinery_ai',
 	'only' => array('joinery_ai_anthropic_api_key', 'joinery_ai_fireworks_api_key', 'joinery_ai_venice_api_key'),
 ));

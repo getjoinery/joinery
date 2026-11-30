@@ -17,8 +17,15 @@
 	$plugin_sources = $page_vars['plugin_sources'];
 	$selected_plugin = $page_vars['selected_plugin'] ?? ($plugin_sources[0] ?? null);
 
+	// The plugin's own name from its plugin.json ("Joinery AI"), not one
+	// guessed from its directory ("Joinery Ai").
 	$plugin_label = function ($plugin) {
-		return ucwords(str_replace('_', ' ', $plugin));
+		try {
+			$name = (string)PluginHelper::getInstance($plugin)->getDisplayName();
+		} catch (Throwable $e) {
+			$name = '';
+		}
+		return ($name !== '' && $name !== $plugin) ? $name : ucwords(str_replace('_', ' ', $plugin));
 	};
 
 	$page = new AdminPage();
