@@ -1978,6 +1978,17 @@
       "helptext": "Optional. An SES configuration set for engagement tracking, event publishing or IP pool selection."
     },
     {
+      "name": "ses_inbound_topic_arn",
+      "default": "",
+      "group": "inbound_provider",
+      "label": "SNS topic ARN",
+      "type": "text",
+      "show_when": {
+        "mailbox_provider": "ses"
+      },
+      "helptext": "The ARN of the SNS topic your SES receipt rule publishes to, as arn:aws:sns:region:account-id:topic-name. Amazon signs every customer's notifications alike, so this is what tells your topic's mail from anyone else's. Inbound is rejected while this is blank."
+    },
+    {
       "name": "ses_region",
       "default": "us-east-1",
       "group": "email_provider_ses",

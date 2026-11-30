@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.65 - Every certificate is asked for with an elliptic-curve key (--key-type ecdsa), not left to
+#               certbot's default
 #VERSION 3.64 - A bare-metal site asks for its certificate before the summary, as a container site does, so the
 #               summary's addresses, its credentials file and its deferred-certificate notice see it (they said
 #               http and never named a deferred certificate); the quiet summary names the scheme too
@@ -2133,7 +2135,7 @@ provision_origin_cert() {
         # --expand lets an existing apex-only lineage take on www.
         local cb_log; cb_log="$(mktemp)"
         if certbot certonly --apache "${names[@]}" --non-interactive --agree-tos --expand \
-                --register-unsafely-without-email --deploy-hook 'systemctl reload apache2' >"$cb_log" 2>&1; then
+                --key-type ecdsa --register-unsafely-without-email --deploy-hook 'systemctl reload apache2' >"$cb_log" 2>&1; then
             cat "$cb_log"
             report_certbot_success "$cb_log" "${certnames[*]}" "HTTP-01"
             rm -f "$cb_log"
@@ -2163,7 +2165,7 @@ provision_origin_cert() {
             print_step "Domain ${domain} resolves to ${provider}; using DNS-01"
             local dns_log; dns_log="$(mktemp)"
             if certbot certonly --non-interactive --agree-tos --register-unsafely-without-email \
-                    "--dns-${provider}" "--dns-${provider}-credentials" "$cred" \
+                    --key-type ecdsa "--dns-${provider}" "--dns-${provider}-credentials" "$cred" \
                     --deploy-hook 'systemctl reload apache2' \
                     -d "$domain" >"$dns_log" 2>&1; then
                 cat "$dns_log"

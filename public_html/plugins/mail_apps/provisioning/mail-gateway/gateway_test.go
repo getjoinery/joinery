@@ -517,6 +517,26 @@ func TestIMAPWrongSNI(t *testing.T) {
 	}
 }
 
+// A mail program that offers the hybrid post-quantum key exchange gets it. Go
+// decides that default from the language version go.mod declares, so a version
+// line older than the one that introduced it switches it off with no other
+// sign; this is what notices.
+func TestTLSOffersHybridKeyExchange(t *testing.T) {
+	h := startHarness(t)
+	conn, err := tls.Dial("tcp", h.imapAddr, &tls.Config{
+		InsecureSkipVerify: true,
+		ServerName:         testHost,
+		CurvePreferences:   []tls.CurveID{tls.X25519MLKEM768},
+	})
+	if err != nil {
+		t.Fatalf("a client offering only X25519MLKEM768 must connect: %v", err)
+	}
+	defer conn.Close()
+	if got := conn.ConnectionState().CurveID; got != tls.X25519MLKEM768 {
+		t.Errorf("key exchange = %v, want X25519MLKEM768", got)
+	}
+}
+
 func TestSMTPSubmission(t *testing.T) {
 	h := startHarness(t)
 	dial := func() *smtp.Client {

@@ -18,6 +18,9 @@
  * CREDENTIALS ARE TYPED-IN KEYS ONLY. Both ses_access_key_id and
  * ses_secret_access_key must be set; blank keys mean SES is not configured.
  *
+ * @version 1.8 - inbound: a notification is accepted only from the operator's own SNS topic
+ *   (ses_inbound_topic_arn), and only that topic's subscription is confirmed; an Amazon signature alone
+ *   proves nothing about whose topic sent it
  * @version 1.7 - Simple Body is always a JSON object, {} when there is neither HTML nor text (review B20);
  *   a send counts only when the answer parses with a MessageId; a From display name is quoted per RFC
  *   5322, so a comma in it no longer splits the address
@@ -39,6 +42,12 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
 
     /** @var callable|null a test process's clock, returning unix seconds */
     private static $test_clock = null;
+
+    /** @var callable|null a test process's stand-in for fetching the SNS signing certificate */
+    private static $test_cert_fetcher = null;
+
+    /** The shape of an SNS topic's ARN, in any AWS partition. */
+    const TOPIC_ARN_PATTERN = '/^arn:aws[a-z-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_.-]{1,256}$/';
 
     public static function getKey(): string {
         return 'ses';
@@ -447,6 +456,20 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
         self::$test_clock = $clock;
     }
 
+    /**
+     * Answer the SNS signing-certificate fetch with $fetcher (fn(string $url):
+     * string|false) instead of the network, for the rest of this process; null
+     * restores the real fetch.
+     *
+     * @throws LogicException outside the CLI
+     */
+    public static function useTestCertFetcher(?callable $fetcher): void {
+        if (php_sapi_name() !== 'cli') {
+            throw new LogicException('SesProvider::useTestCertFetcher is for test processes only.');
+        }
+        self::$test_cert_fetcher = $fetcher;
+    }
+
     // ── DkimRecordSource ────────────────────────────────────────────────
 
     /**
@@ -526,10 +549,26 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
     // ── InboundEmailProvider ────────────────────────────────────────────
 
     public static function getInboundSettingsFields(): array {
-        // SNS messages are authenticated by their cryptographic signature
-        // (verified against AWS's published certificate), so there is no
-        // inbound secret to configure.
-        return [];
+        // An SNS signature says Amazon sent the notification, and Amazon signs
+        // every customer's topics with one certificate per region. Which topic
+        // it came from is what makes it this site's mail.
+        return [
+            [
+                'key' => 'ses_inbound_topic_arn',
+                'label' => 'SNS topic ARN',
+                'type' => 'text',
+                'helptext' => 'The ARN of the SNS topic your SES receipt rule publishes to. Inbound is rejected while this is blank.',
+            ],
+        ];
+    }
+
+    /**
+     * The SNS topic this site takes inbound mail from, or '' when none is set
+     * or the value is not a topic ARN.
+     */
+    public static function inboundTopicArn(): string {
+        $arn = trim((string)Globalvars::get_instance()->get_setting('ses_inbound_topic_arn'));
+        return preg_match(self::TOPIC_ARN_PATTERN, $arn) ? $arn : '';
     }
 
     public static function isWebhook(): bool {
@@ -540,11 +579,23 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
         $settings = Globalvars::get_instance();
         $results = [];
 
-        $results[] = self::makeResult('ses.inbound_sns', '', 'plugin', 'SES inbound (SNS)', 'required', 'info',
-            'SES delivers inbound mail as SNS notifications; each POST is verified against its AWS signature.',
-            'Create an SES receipt rule that publishes to an SNS topic, and subscribe that topic to the '
-            . 'inbound webhook URL (?provider=ses). The first POST is a SubscriptionConfirmation, which is '
-            . 'confirmed automatically.');
+        $how = 'Create an SES receipt rule that publishes to an SNS topic, save that topic\'s ARN as the '
+            . 'SNS topic ARN setting, and subscribe the topic to the inbound webhook URL (?provider=ses). '
+            . 'The first POST is a SubscriptionConfirmation, which is confirmed automatically for that topic.';
+        if (self::inboundTopicArn() !== '') {
+            $results[] = self::makeResult('ses.inbound_sns', '', 'plugin', 'SES inbound (SNS)', 'required', 'pass',
+                'SES delivers inbound mail as SNS notifications; each POST must come from the configured topic '
+                . 'and carry its AWS signature.', $how);
+        } else {
+            $raw = trim((string)$settings->get_setting('ses_inbound_topic_arn'));
+            $results[] = self::makeResult('ses.inbound_sns', '', 'plugin', 'SES inbound (SNS)', 'required', 'fail',
+                $raw === ''
+                    ? 'No SNS topic is set, so every inbound notification is rejected.'
+                    : 'The SNS topic ARN setting is not a topic ARN, so every inbound notification is rejected.',
+                $how,
+                ['text' => 'Set the SNS topic ARN in the inbound provider settings: '
+                    . 'arn:aws:sns:<region>:<account id>:<topic name>.']);
+        }
 
         if ($domain) {
             $records = self::getDnsRecords($domain);
@@ -580,6 +631,13 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
     /**
      * Handle an inbound SES message delivered over SNS.
      *
+     * A notification is taken only from the topic named in ses_inbound_topic_arn.
+     * Amazon signs every customer's topics with the same regional certificate,
+     * so the signature says "Amazon sent this" and the topic says whose it is;
+     * TopicArn is among the signed fields, so one that matches cannot have been
+     * altered. The topic is compared first: a stranger's notification is turned
+     * away without a certificate fetch.
+     *
      * SES delivers inbound via SNS, not a multipart webhook — so the payload is
      * the JSON SNS envelope in $raw_body ($post is empty). The envelope is
      * authenticated by its cryptographic signature (verified against AWS's
@@ -601,6 +659,17 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
         $message = json_decode($raw_body, true);
         if (!is_array($message)) {
             error_log('[SesProvider] inbound rejected — body is not a JSON SNS envelope');
+            return null;
+        }
+
+        $expected_topic = self::inboundTopicArn();
+        if ($expected_topic === '') {
+            error_log('[SesProvider] inbound rejected — no SNS topic ARN is set (ses_inbound_topic_arn)');
+            return null;
+        }
+        $topic = $message['TopicArn'] ?? null;
+        if (!is_string($topic) || !hash_equals($expected_topic, $topic)) {
+            error_log('[SesProvider] inbound rejected — notification is not from the configured SNS topic');
             return null;
         }
 
@@ -699,8 +768,10 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
             return false;
         }
 
-        $cert = @file_get_contents($cert_url, false, self::noRedirectContext());
-        if ($cert === false || $cert === '') {
+        $cert = self::$test_cert_fetcher !== null
+            ? (self::$test_cert_fetcher)($cert_url)
+            : @file_get_contents($cert_url, false, self::noRedirectContext());
+        if (!is_string($cert) || $cert === '') {
             error_log('[SesProvider] could not fetch SNS signing certificate');
             return false;
         }

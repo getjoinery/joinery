@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # install_mail_gateway.sh - host installer for the mail_apps plugin.
+# Version: 2.9 - every certificate is asked for with an elliptic-curve key (--key-type ecdsa), not left to
+#                certbot's default.
 # Version: 2.8 - the helper starts #!/bin/bash and sets its own PATH, so a sudoers file without
 #                secure_path cannot hand root a tool from the caller's path (shell_command_audit D8).
 # Version: 2.7 - the web user's sudoers rule names the six verbs PHP runs (on, off, status, remove, csr,
@@ -392,11 +394,11 @@ issue_certificate() {
         fi
         challenge_site "${host}" || exit 5
         certbot certonly --webroot -w "${CHALLENGE_ROOT}" -d "${host}" --non-interactive --agree-tos \
-            --register-unsafely-without-email --keep-until-expiring >&2 || true
+            --register-unsafely-without-email --keep-until-expiring --key-type ecdsa >&2 || true
         return 0
     fi
     if certbot certonly --apache -d "${host}" --non-interactive --agree-tos --register-unsafely-without-email \
-            --keep-until-expiring >&2; then
+            --keep-until-expiring --key-type ecdsa >&2; then
         return 0
     fi
     # The port-80 default site: the first "default server" line under *:80.
@@ -405,7 +407,7 @@ issue_certificate() {
     docroot="$(grep -h -m1 -i '^[[:space:]]*DocumentRoot' "${conf:-/etc/apache2/sites-enabled/000-default.conf}" 2>/dev/null | awk '{print $2}' | tr -d '"')"
     if [[ -n "${docroot}" && -d "${docroot}" ]]; then
         certbot certonly --webroot -w "${docroot}" -d "${host}" --non-interactive --agree-tos \
-            --register-unsafely-without-email --keep-until-expiring >&2 || true
+            --register-unsafely-without-email --keep-until-expiring --key-type ecdsa >&2 || true
     fi
 }
 

@@ -586,6 +586,18 @@ foreach (array('issue_origin_cert.sh', 'strict_readiness.sh') as $tool) {
 $issue_src = (string)file_get_contents($sys_dir . '/issue_origin_cert.sh');
 check(strpos($issue_src, 'certbot certonly --apache') !== false && strpos($issue_src, '--deploy-hook') !== false,
     'issue_origin_cert.sh issues the way the installer does: certonly with a reload hook, never --apache as installer');
+// Every certificate request names its key type. Left out, the key is whatever
+// the box's certbot defaults to, and an RSA certificate arrives with no sign.
+foreach (array(
+    $sys_dir . '/issue_origin_cert.sh',
+    dirname($sys_dir) . '/install_tools/install.sh',
+    PathHelper::getIncludePath('plugins/mail_apps/provisioning/install_mail_gateway.sh'),
+) as $cert_script) {
+    $code = preg_replace('/^\s*#.*$/m', '', (string)@file_get_contents($cert_script));
+    $requests = substr_count($code, 'certbot certonly');
+    check($requests > 0 && $requests === substr_count($code, '--key-type ecdsa'),
+        basename($cert_script) . ' asks for an elliptic-curve key on every certificate request (' . $requests . ')');
+}
 check(strpos($issue_src, 'EXPAND=(--expand)') !== false && strpos($issue_src, '-d "/etc/letsencrypt/live/${DOMAIN}"') !== false,
     'and passes --expand only when the lineage already exists');
 check(strpos($issue_src, 'name_reaches_here "$DOMAIN"') !== false && strpos($issue_src, 'name_reaches_here "www.${DOMAIN}"') !== false,

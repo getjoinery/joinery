@@ -2,6 +2,7 @@
 #
 # issue_origin_cert.sh - issue (or re-issue) the origin certificate for a name,
 # apex + www, on the box that terminates TLS for it.
+# Version: 1.3 - Asks for an elliptic-curve key (--key-type ecdsa), not certbot's default
 # Version: 1.2 - Mints the site's placeholder first when it has no certificate at all
 #                (install.sh ensure_placeholder_cert); a 525 no longer names a
 #                render_vhost.sh a Docker host does not have (B110).
@@ -94,7 +95,7 @@ if [ -d "/etc/letsencrypt/live/${DOMAIN}" ]; then
 fi
 
 CMD=(certbot certonly --apache "${NAMES[@]}" "${EXPAND[@]}" --non-interactive --agree-tos
-     --register-unsafely-without-email --deploy-hook 'systemctl reload apache2')
+     --key-type ecdsa --register-unsafely-without-email --deploy-hook 'systemctl reload apache2')
 
 echo
 echo "== Will run =="
