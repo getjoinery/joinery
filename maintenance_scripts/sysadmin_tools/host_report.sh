@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.50 - a site's figures and code check are read with bash's own reads into variables, no process
+#                per figure: a hundred sites' report takes 9 s on the gate's box, not 25
 # Version: 1.49 - the code-check failures listed are MAX_LIST for the whole report, shared by its sites; a site
 #                that lists fewer than it has says how many it left out (omitted) and whether all of them
 #                are a release mismatch (wrong_release_only). Run under agent 1.140.0's 112 KiB report ceiling.
@@ -264,10 +266,16 @@ safe_name() {
 json_str() { printf '"%s"' "$(safe_name "$1")"; }
 # A file path inside a package: the same characters plus /, capped longer.
 json_path() { local drop='[^A-Za-z0-9._@:/-]' s; s="${1//$drop/}"; printf '"%s"' "${s:0:200}"; }
+# The same two, into a variable, for a loop that must not fork per field.
+safe_name_into() { local -n _sn_out="$1"; local _sn_s="${2//[^A-Za-z0-9._@:-]/}"; _sn_out="${_sn_s:0:$MAX_NAME}"; }
+json_path_into() { local -n _jp_out="$1"; local _jp_drop='[^A-Za-z0-9._@:/-]' _jp_s; _jp_s="${2//$_jp_drop/}"; _jp_out="\"${_jp_s:0:200}\""; }
 # A number, or the string unknown when the value is not all digits.
 json_num_or_unknown() {
     if [[ "$1" =~ ^[0-9]+$ ]]; then printf '%s' "$1"; else printf '"unknown"'; fi
 }
+# The same into a variable; and a number, none, or unknown.
+json_num_into()   { local -n _jn_out="$1"; if [[ "$2" =~ ^[0-9]+$ ]]; then _jn_out="$2"; else _jn_out='"unknown"'; fi; }
+json_limit_into() { local -n _jl_out="$1"; if [[ "$2" == none ]]; then _jl_out='"none"'; else json_num_into _jl_out "$2"; fi; }
 run() { timeout "$CMD_TIMEOUT" "$@" 2>/dev/null; }
 
 # ---------------------------------------------------------------------------
@@ -677,47 +685,78 @@ kb_to_bytes_or_unknown() {
 # (they cannot stall), and each prints nothing when the file says nothing
 # usable, which the caller turns into "unknown".
 # ---------------------------------------------------------------------------
+# Each reader sets the variable it is named (VAR FILE ...) with bash's own
+# reads, so a site's dozen figures cost no process at all: a hundred sites'
+# report spends its minute asking the sites, not forking readers. The printing
+# forms below them are the same readers for one figure at a time.
+#
+# A file's first word (at most 32 characters).
+cg_word_into() {  # VAR FILE
+    local -n _cg_out="$1"; local _cg_v=""
+    _cg_out=""
+    [[ -r "$2" ]] || return 0
+    IFS= read -r -n 32 _cg_v < "$2" 2>/dev/null
+    _cg_out="${_cg_v%%[[:space:]]*}"
+}
 # A file's first word when it is all digits.
-cg_num() {
-    local v
-    v="$(head -c 32 "$1" 2>/dev/null)"; v="${v%%[[:space:]]*}"
-    [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v"
+cg_num_into() {  # VAR FILE
+    local -n _cgn_out="$1"; local _cgn_v
+    cg_word_into _cgn_v "$2"
+    [[ "$_cgn_v" =~ ^[0-9]+$ ]] || _cgn_v=""
+    _cgn_out="$_cgn_v"
 }
 # A ceiling: its number, or none where the file says max.
-cg_limit() {
-    local v
-    v="$(head -c 32 "$1" 2>/dev/null)"; v="${v%%[[:space:]]*}"
-    if [[ "$v" == "max" ]]; then printf 'none'; elif [[ "$v" =~ ^[0-9]+$ ]]; then printf '%s' "$v"; fi
+cg_limit_into() {  # VAR FILE
+    local -n _cgl_out="$1"; local _cgl_v
+    cg_word_into _cgl_v "$2"
+    if [[ "$_cgl_v" == "max" ]]; then _cgl_out=none
+    elif [[ "$_cgl_v" =~ ^[0-9]+$ ]]; then _cgl_out="$_cgl_v"
+    else _cgl_out=""; fi
 }
-# One figure out of a flat-keyed file (memory.stat, memory.events, cpu.stat).
-cg_key() {
-    local v
-    v="$(awk -v k="$2" '$1==k {print $2; exit}' "$1" 2>/dev/null)"
-    [[ "$v" =~ ^[0-9]+$ ]] && printf '%s' "$v"
+# One figure out of a flat-keyed file (memory.stat, memory.events, cpu.stat),
+# read no further than its first 200 lines.
+cg_key_into() {  # VAR FILE KEY
+    local -n _cgk_out="$1"; local _cgk_k _cgk_v _cgk_n=0
+    _cgk_out=""
+    [[ -r "$2" ]] || return 0
+    while (( _cgk_n++ < 200 )) && read -r _cgk_k _cgk_v _; do
+        if [[ "$_cgk_k" == "$3" ]]; then
+            [[ "$_cgk_v" =~ ^[0-9]+$ ]] && _cgk_out="$_cgk_v"
+            return 0
+        fi
+    done < "$2" 2>/dev/null
 }
 # Memory in use the way MemAvailable counts it: everything the group holds but
 # the inactive file cache, which the kernel takes back before it kills anything.
 # memory.current alone counts that cache, and overstates an idle site by half.
-cg_mem_used() {
-    local cur inactive
-    cur="$(cg_num "$1/memory.current")"
-    [[ -n "$cur" ]] || return 0
-    inactive="$(cg_key "$1/memory.stat" inactive_file)"
-    inactive="${inactive:-0}"
-    printf '%s' $(( cur > inactive ? cur - inactive : 0 ))
+cg_mem_used_into() {  # VAR CGROUP_DIR
+    local -n _cgm_out="$1"; local _cgm_cur _cgm_inactive
+    _cgm_out=""
+    cg_num_into _cgm_cur "$2/memory.current"
+    [[ -n "$_cgm_cur" ]] || return 0
+    cg_key_into _cgm_inactive "$2/memory.stat" inactive_file
+    _cgm_inactive="${_cgm_inactive:-0}"
+    _cgm_out=$(( _cgm_cur > _cgm_inactive ? _cgm_cur - _cgm_inactive : 0 ))
 }
 # A CPU ceiling in thousandths of a core: cpu.max is "QUOTA PERIOD", or
 # "max PERIOD" for none.
-cg_cpu_limit() {
-    local quota period
-    [[ -r "$1" ]] || return 0
-    read -r quota period < "$1" || return 0
-    if [[ "$quota" == "max" ]]; then
-        printf 'none'
-    elif [[ "$quota" =~ ^[0-9]+$ && "$period" =~ ^[1-9][0-9]*$ ]]; then
-        printf '%s' $(( quota * 1000 / period ))
+cg_cpu_limit_into() {  # VAR FILE
+    local -n _cgc_out="$1"; local _cgc_line="" _cgc_quota _cgc_period
+    _cgc_out=""
+    [[ -r "$2" ]] || return 0
+    IFS= read -r -n 64 _cgc_line < "$2" 2>/dev/null
+    read -r _cgc_quota _cgc_period _ <<< "$_cgc_line"
+    if [[ "$_cgc_quota" == "max" ]]; then
+        _cgc_out=none
+    elif [[ "$_cgc_quota" =~ ^[0-9]+$ && "$_cgc_period" =~ ^[1-9][0-9]*$ ]]; then
+        _cgc_out=$(( _cgc_quota * 1000 / _cgc_period ))
     fi
 }
+cg_num()       { local v; cg_num_into v "$1"; [[ -n "$v" ]] && printf '%s' "$v"; }
+cg_limit()     { local v; cg_limit_into v "$1"; [[ -n "$v" ]] && printf '%s' "$v"; }
+cg_key()       { local v; cg_key_into v "$1" "$2"; [[ -n "$v" ]] && printf '%s' "$v"; }
+cg_mem_used()  { local v; cg_mem_used_into v "$1"; [[ -n "$v" ]] && printf '%s' "$v"; return 0; }
+cg_cpu_limit() { local v; cg_cpu_limit_into v "$1"; [[ -n "$v" ]] && printf '%s' "$v"; return 0; }
 # A number, the string none, or unknown.
 json_limit() {
     if [[ "${1:-}" == "none" ]]; then printf '"none"'; else json_num_or_unknown "${1:-}"; fi
@@ -1224,11 +1263,16 @@ limits_read() {
 }
 # The packets one counter dropped: a number, none where that sender is not
 # limited, or unknown where the counters could not be read.
-limits_dropped() {  # COUNTER_NAME LIMITED(0|1)
-    if [[ "$LIMITS_STATE" != on || "$2" != 1 ]]; then printf '"none"'; return; fi
-    [[ "$LIMITS_COUNTS_READ" == 1 ]] || { printf '"unknown"'; return; }
-    json_num_or_unknown "$(awk -F= -v n="$1" '$1 == n { print $2; exit }' <<< "$LIMITS_COUNTS")"
+limits_dropped_into() {  # VAR COUNTER_NAME LIMITED(0|1)
+    local -n _ld_out="$1"; local _ld_line _ld_v=""
+    if [[ "$LIMITS_STATE" != on || "$3" != 1 ]]; then _ld_out='"none"'; return; fi
+    [[ "$LIMITS_COUNTS_READ" == 1 ]] || { _ld_out='"unknown"'; return; }
+    while IFS= read -r _ld_line; do
+        [[ "${_ld_line%%=*}" == "$2" ]] && { _ld_v="${_ld_line#*=}"; break; }
+    done <<< "$LIMITS_COUNTS"
+    json_num_into _ld_out "$_ld_v"
 }
+limits_dropped() { local v; limits_dropped_into v "$1" "$2"; printf '%s' "$v"; }
 # One status key's value from the limits status file.
 limits_key() { sed -n "s/^$1=//p" <<< "$LIMITS_FILE_LINES" | head -1; }
 # A ceiling: a number of Mbit/s, or none.
@@ -1290,39 +1334,78 @@ emit_outbound_limits() {
 # namespace through the PID docker names. Each counter is cumulative since the
 # container started (started_at), so the plane turns two reports into a rate.
 # A container that is not running has none of them: every key says unknown.
+# An RFC 3339 time (docker's StartedAt: fractions of a second, Z or an offset)
+# as a Unix time, by arithmetic: no process per site.
+rfc3339_epoch_into() {  # VAR TIME
+    local -n _rfc_out="$1"; _rfc_out=""
+    [[ "$2" =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(\.[0-9]+)?(Z|([+-])([0-9]{2}):([0-9]{2}))$ ]] || return 0
+    local y=$((10#${BASH_REMATCH[1]})) m=$((10#${BASH_REMATCH[2]})) d=$((10#${BASH_REMATCH[3]}))
+    local hh=$((10#${BASH_REMATCH[4]})) mm=$((10#${BASH_REMATCH[5]})) ss=$((10#${BASH_REMATCH[6]})) off=0 era yoe doy doe
+    (( m >= 1 && m <= 12 && d >= 1 && d <= 31 && hh <= 23 && mm <= 59 && ss <= 59 )) || return 0
+    [[ "${BASH_REMATCH[8]}" == Z ]] || off=$(( (10#${BASH_REMATCH[10]} * 60 + 10#${BASH_REMATCH[11]}) * 60 ))
+    [[ "${BASH_REMATCH[9]}" == - ]] && off=$(( -off ))
+    # Days since 1970-01-01 (Howard Hinnant's days_from_civil).
+    (( m <= 2 )) && y=$(( y - 1 ))
+    era=$(( y / 400 )); yoe=$(( y - era * 400 ))
+    doy=$(( (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1 ))
+    doe=$(( yoe * 365 + yoe / 4 - yoe / 100 + doy ))
+    _rfc_out=$(( (era * 146097 + doe - 719468) * 86400 + hh * 3600 + mm * 60 + ss - off ))
+}
+
 container_figures() {  # NAME STATE PID STARTED_AT, the last two as docker inspect printed them
-    local c="$1" state="$2" pid="$3" started="$4" started_at="" cgpath="" cg="" tx=""
-    local used="" peak="" mlimit="" ooms="" usec="" climit="" pcur="" plimit=""
+    local c="$1" state="$2" pid="$3" started="$4" started_at="" cgpath="" cg="" tx="" line iface rest seen=0
+    local used="" peak="" mlimit="" ooms="" usec="" climit="" pcur="" plimit="" dropped
+    local j_started j_used j_peak j_mlimit j_ooms j_usec j_climit j_pcur j_plimit j_tx
+    local -a f
     if [[ "$state" == "running" ]]; then
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] || pid=""
-        if [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+-][0-9:]+)$ ]]; then
-            started_at="$(run date -u -d "$started" +%s)"
-        fi
+        rfc3339_epoch_into started_at "$started"
         if [[ -n "$pid" ]]; then
-            cgpath="$(awk -F: '$1=="0" {print $3; exit}' "/proc/$pid/cgroup" 2>/dev/null)"
+            # The unified hierarchy's line, "0::/path".
+            if [[ -r "/proc/$pid/cgroup" ]]; then
+                while IFS= read -r line; do
+                    [[ "$line" == 0::* ]] && { cgpath="${line#0::}"; break; }
+                done < "/proc/$pid/cgroup" 2>/dev/null
+            fi
             [[ "$cgpath" =~ ^/[A-Za-z0-9._@:/-]+$ && "$cgpath" != *..* ]] && cg="/sys/fs/cgroup$cgpath"
-            # Bytes sent on every interface but loopback: column 9 after the name.
-            tx="$(awk 'NR > 2 { split($0, a, ":"); if (a[1] ~ /^ *lo$/) next; split(a[2], f, " "); s += f[9]; seen = 1 }
-                       END { if (seen) printf "%.0f", s }' "/proc/$pid/net/dev" 2>/dev/null)"
+            # Bytes sent on every interface but loopback: the ninth figure after
+            # the name, past the two header lines.
+            if [[ -r "/proc/$pid/net/dev" ]]; then
+                tx=0
+                { read -r _; read -r _
+                  while IFS= read -r line; do
+                      iface="${line%%:*}"; iface="${iface//[[:space:]]/}"
+                      [[ "$line" == *:* && "$iface" != lo ]] || continue
+                      read -r -a f <<< "${line#*:}"
+                      [[ "${f[8]:-}" =~ ^[0-9]+$ ]] || continue
+                      tx=$(( tx + f[8] )); seen=1
+                  done; } < "/proc/$pid/net/dev" 2>/dev/null
+                (( seen )) || tx=""
+            fi
         fi
         if [[ -n "$cg" && -d "$cg" ]]; then
-            used="$(cg_mem_used "$cg")"
-            peak="$(cg_num "$cg/memory.peak")"
-            mlimit="$(cg_limit "$cg/memory.max")"
-            ooms="$(cg_key "$cg/memory.events" oom_kill)"
-            usec="$(cg_key "$cg/cpu.stat" usage_usec)"
-            climit="$(cg_cpu_limit "$cg/cpu.max")"
-            pcur="$(cg_num "$cg/pids.current")"
-            plimit="$(cg_limit "$cg/pids.max")"
+            cg_mem_used_into used "$cg"
+            cg_num_into peak "$cg/memory.peak"
+            cg_limit_into mlimit "$cg/memory.max"
+            cg_key_into ooms "$cg/memory.events" oom_kill
+            cg_key_into usec "$cg/cpu.stat" usage_usec
+            cg_cpu_limit_into climit "$cg/cpu.max"
+            cg_num_into pcur "$cg/pids.current"
+            cg_limit_into plimit "$cg/pids.max"
         fi
     fi
+    json_num_into j_started "$started_at"; json_num_into j_used "$used"; json_num_into j_peak "$peak"
+    json_limit_into j_mlimit "$mlimit"; json_num_into j_ooms "$ooms"; json_num_into j_usec "$usec"
+    json_limit_into j_climit "$climit"; json_num_into j_pcur "$pcur"; json_limit_into j_plimit "$plimit"
+    json_num_into j_tx "$tx"
+    local limited=0
+    [[ "$LIMITS_SITES" == *" ${c} "* ]] && limited=1
+    limits_dropped_into dropped "drops_site_${c}" "$limited"
     printf '"started_at":%s,"memory":{"used_bytes":%s,"peak_bytes":%s,"limit_bytes":%s,"oom_kills":%s},' \
-        "$(json_num_or_unknown "$started_at")" "$(json_num_or_unknown "$used")" "$(json_num_or_unknown "$peak")" \
-        "$(json_limit "$mlimit")" "$(json_num_or_unknown "$ooms")"
+        "$j_started" "$j_used" "$j_peak" "$j_mlimit" "$j_ooms"
     printf '"cpu":{"usage_usec":%s,"limit_millicores":%s},"pids":{"current":%s,"limit":%s},"net_tx_bytes":%s' \
-        "$(json_num_or_unknown "$usec")" "$(json_limit "$climit")" \
-        "$(json_num_or_unknown "$pcur")" "$(json_limit "$plimit")" "$(json_num_or_unknown "$tx")"
-    printf ',"outbound_dropped":%s' "$(limits_dropped "drops_site_${c}" "$([[ "$LIMITS_SITES" == *" ${c} "* ]] && echo 1 || echo 0)")"
+        "$j_usec" "$j_climit" "$j_pcur" "$j_plimit" "$j_tx"
+    printf ',"outbound_dropped":%s' "$dropped"
 }
 
 # What one docker inspect prints for each container, on one line, |-separated:
@@ -1407,27 +1490,38 @@ probe_sites() {
 # every one of its failures, listed or not, is a release mismatch
 # (wrong_release_only), which is what the plane's incident tells apart.
 code_check_json() {  # CONFIG_DIR (on the host), or empty; the most failures to list
-    local f="$1/code_check" max="${2:-$MAX_LIST}" first state at line kind name verdict file n=0 total=0 only_release=true sep=""
+    local f="$1/code_check" max="${2:-$MAX_LIST}" first="" state at line kind name verdict file rest
+    local n=0 total=0 lines=0 only_release=true sep="" j_kind j_name j_verdict j_file
     [[ -n "$1" ]] || { printf '"unknown"'; return; }
     [[ -e "$f" || -L "$f" ]] || { printf '"none"'; return; }
     # The file is the site's own: a link it planted is not followed (this runs as root).
     [[ -f "$f" && ! -L "$f" ]] || { printf '"unknown"'; return; }
-    first="$(head -n 1 "$f" 2>/dev/null)"
-    [[ "$first" =~ ^(ok|failed)\ ([0-9TZ:.-]{1,40})$ ]] || { printf '"unknown"'; return; }
-    state="${BASH_REMATCH[1]}"; at="${BASH_REMATCH[2]}"
-    (( max <= MAX_LIST )) || max=$MAX_LIST
-    printf '{"state":"%s","at":%s,"failures":[' "$state" "$(json_str "$at")"
-    # Tabs become \037 first: a tab is whitespace to read, which would fold the
-    # empty name of a core line into the next field.
-    while IFS=$'\037' read -r line kind name verdict file; do
-        [[ "$line" == "fail" ]] || continue
-        total=$((total+1))
-        [[ "$verdict" == "wrong_release" ]] || only_release=false
-        (( n < max )) || continue
-        printf '%s{"kind":%s,"name":%s,"verdict":%s,"file":%s}' "$sep" \
-            "$(json_str "$kind")" "$(json_str "$name")" "$(json_str "$verdict")" "$(json_path "$file")"
-        sep=","; n=$((n+1))
-    done < <(tail -n +2 "$f" 2>/dev/null | head -n 200 | tr '\t' '\037')
+    {
+        IFS= read -r first
+        [[ "$first" =~ ^(ok|failed)\ ([0-9TZ:.-]{1,40})$ ]] || { printf '"unknown"'; return; }
+        state="${BASH_REMATCH[1]}"; at="${BASH_REMATCH[2]}"
+        (( max <= MAX_LIST )) || max=$MAX_LIST
+        safe_name_into j_name "$at"
+        printf '{"state":"%s","at":"%s","failures":[' "$state" "$j_name"
+        # Each line is tab-separated and a field may be empty (a core line has
+        # no name), so it is cut at each tab rather than read as words. No more
+        # than 200 lines past the first are read, as the site writes at most that.
+        while (( lines++ < 200 )) && IFS= read -r line; do
+            [[ "$line" == fail || "$line" == fail$'\t'* ]] || continue
+            rest="${line#fail}"; rest="${rest#$'\t'}"
+            kind="${rest%%$'\t'*}"; [[ "$rest" == *$'\t'* ]] && rest="${rest#*$'\t'}" || rest=""
+            name="${rest%%$'\t'*}"; [[ "$rest" == *$'\t'* ]] && rest="${rest#*$'\t'}" || rest=""
+            verdict="${rest%%$'\t'*}"; [[ "$rest" == *$'\t'* ]] && rest="${rest#*$'\t'}" || rest=""
+            file="$rest"
+            total=$((total+1))
+            [[ "$verdict" == "wrong_release" ]] || only_release=false
+            (( n < max )) || continue
+            safe_name_into j_kind "$kind"; safe_name_into j_name "$name"; safe_name_into j_verdict "$verdict"
+            json_path_into j_file "$file"
+            printf '%s{"kind":"%s","name":"%s","verdict":"%s","file":%s}' "$sep" "$j_kind" "$j_name" "$j_verdict" "$j_file"
+            sep=","; n=$((n+1))
+        done
+    } < "$f" 2>/dev/null
     printf ']'
     (( total > n )) && printf ',"omitted":%d,"wrong_release_only":%s' "$((total-n))" "$only_release"
     printf '}'

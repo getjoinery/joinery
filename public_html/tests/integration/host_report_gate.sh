@@ -299,6 +299,9 @@ case "$1 $2" in
         done ;;
 esac
 STUB
+# needrestart answers nothing waiting: the real one reads every process on this
+# box, a quarter of a second each whole run, and its own section asks a stub.
+printf '#!/bin/bash\nprintf "NEEDRESTART-VER: 3.6\\n"\n' > "$T/bin/needrestart"
 chmod 755 "$T/bin"/*
 mkdir -p "$T/vol/one_data" "$T/vol/one_uploads"
 head -c 100000 /dev/zero > "$T/vol/one_data/db"; head -c 300000 /dev/zero > "$T/vol/one_uploads/photo"
@@ -401,7 +404,7 @@ CG="$T/cg"; mkdir -p "$CG"
 printf '300000000\n' > "$CG/memory.current"; printf 'anon 5\ninactive_file 100000000\n' > "$CG/memory.stat"
 printf '268435456\n' > "$CG/memory.max"; printf '150000 100000\n' > "$CG/cpu.max"
 eval "$(sed -n -e '/^json_num_or_unknown() {/,/^}/p' -e '/^meminfo_kb() {/,/^}/p' "$SCRIPT")"
-eval "$(sed -n '/^cg_num() {/,/^emit_swap() {/p' "$SCRIPT" | sed '$d')"
+eval "$(sed -n '/^cg_word_into() {/,/^emit_swap() {/p' "$SCRIPT" | sed '$d')"
 in_container() { return 0; }
 own_cgroup_dir() { printf '%s' "$CG"; }
 chk "in a container: in use is the group's, less inactive cache, out of its limit" "$(emit_memory)" '{"used_bytes":200000000,"total_bytes":268435456}'
@@ -444,8 +447,16 @@ chk "  and it says which engine its sites run on, for a copy to choose a host by
 chk "  its start time asked for in RFC 3339, so started_at holds" \
     "$(grep -c 'StartedAt.Format "2006-01-02T15:04:05.999999999Z07:00"' "$T/podman.log")|$(jv "$T/pod.json" containers.0.started_at)" "1|$(jv "$T/root.json" containers.0.started_at)"
 # A code_check the site made a link is not followed (host_report runs as root; reviewer2 T1).
+# The cases after the whole run above read the one function, in a subshell
+# each: a whole run per case costs this gate its time limit.
+eval "$(sed -n -e '/^safe_name() {/,/^}/p' -e '/^json_str() /p' -e '/^safe_name_into() /p' -e '/^json_path_into() /p' \
+    -e '/^MAX_LIST=/p' -e '/^MAX_NAME=/p' -e '/^code_check_json() {/,/^}/p' -e '/^emit_host_restrictions() {/,/^}/p' "$SCRIPT")"
+cc_of() { printf '{"containers":[{"code_check":%s}]}' "$(code_check_json "$T/vol/siteone_config/_data")"; }
+hr_of() { printf '{"host_restrictions":%s}' "$(HOST_REPORT_RESTRICTIONS="$1" emit_host_restrictions)"; }
+chk "code_check_json and emit_host_restrictions were found, and parse" \
+    "$(declare -F code_check_json emit_host_restrictions safe_name_into json_path_into | wc -l)" "4"
 CC="$T/vol/siteone_config/_data/code_check"; mv "$CC" "$T/cc.real"; ln -s "$T/cc.real" "$CC"
-PATH="$T/bin:$PATH" HOST_REPORT_ETC="$T/etc" HOST_REPORT_ROOT_SSH_DIR="$T/rootssh" bash "$SCRIPT" > "$T/link.json" 2>/dev/null
+cc_of > "$T/link.json"
 rm -f "$CC"; mv "$T/cc.real" "$CC"
 chk "a code_check that is a link is not followed: unknown" "$(jv "$T/link.json" containers.0.code_check)" "unknown"
 # A site's figures (multi_tenant_docker_hosts WP1), read from the cgroup and
@@ -472,25 +483,25 @@ chk "disk is the sum of the site's volumes, measured" "$(jv "$T/root.json" conta
 chk "a site with no process says unknown for every figure" "$(jv "$T/root.json" containers.1.started_at)/$(jv "$T/root.json" containers.1.memory.used_bytes)/$(jv "$T/root.json" containers.1.cpu.usage_usec)/$(jv "$T/root.json" containers.1.net_tx_bytes)" "unknown/unknown/unknown/unknown"
 chk "a site with no volumes has no disk figure" "$(jv "$T/root.json" containers.1.disk_bytes)" "unknown"
 printf 'ok 2026-10-13T02:00:00Z\n' > "$T/vol/siteone_config/_data/code_check"
-PATH="$T/bin:$PATH" HOST_REPORT_ETC="$T/etc" HOST_REPORT_ROOT_SSH_DIR="$T/rootssh" bash "$SCRIPT" > "$T/cc.json" 2>/dev/null
+cc_of > "$T/cc.json"
 chk "code_check: ok, with no failures" "$(jv "$T/cc.json" containers.0.code_check.state)/$(jv "$T/cc.json" containers.0.code_check.failures count)" "ok/0"
 printf 'whatever\n' > "$T/vol/siteone_config/_data/code_check"
-PATH="$T/bin:$PATH" HOST_REPORT_ETC="$T/etc" HOST_REPORT_ROOT_SSH_DIR="$T/rootssh" bash "$SCRIPT" > "$T/cc.json" 2>/dev/null
+cc_of > "$T/cc.json"
 chk "code_check: a file not in the form the site writes is unknown, never ok" "$(jv "$T/cc.json" containers.0.code_check)" "unknown"
 rm -f "$T/vol/siteone_config/_data/code_check"
-PATH="$T/bin:$PATH" HOST_REPORT_ETC="$T/etc" HOST_REPORT_ROOT_SSH_DIR="$T/rootssh" bash "$SCRIPT" > "$T/cc.json" 2>/dev/null
+cc_of > "$T/cc.json"
 chk "code_check: none where the site keeps no file (a host that does not refuse unsigned code)" "$(jv "$T/cc.json" containers.0.code_check)" "none"
 chk "host_restrictions: none where the machine has no restrictions file" \
-    "$(HOST_REPORT_RESTRICTIONS="$T/norestr/restrictions" PATH="$T/bin:$PATH" bash "$SCRIPT" 2>/dev/null > "$T/hr.json"; jv "$T/hr.json" host_restrictions)" "none"
+    "$(hr_of "$T/norestr/restrictions" > "$T/hr.json"; jv "$T/hr.json" host_restrictions)" "none"
 mkdir -p "$T/restr"
 printf '# joinery-managed\nunsigned_packages=refuse\n\n' > "$T/restr/restrictions"
-HOST_REPORT_RESTRICTIONS="$T/restr/restrictions" PATH="$T/bin:$PATH" bash "$SCRIPT" > "$T/hr.json" 2>/dev/null
+hr_of "$T/restr/restrictions" > "$T/hr.json"
 chk "host_restrictions: each name and value the file holds" "$(jv "$T/hr.json" host_restrictions.unsigned_packages)|$(jv "$T/hr.json" host_restrictions count)" "refuse|1"
 printf 'unsigned_packages=refuse\nnot a line\n' > "$T/restr/restrictions"
-HOST_REPORT_RESTRICTIONS="$T/restr/restrictions" PATH="$T/bin:$PATH" bash "$SCRIPT" > "$T/hr.json" 2>/dev/null
+hr_of "$T/restr/restrictions" > "$T/hr.json"
 chk "host_restrictions: a file not in the form it is written is unknown (the sites read it as all on)" "$(jv "$T/hr.json" host_restrictions)" "unknown"
 rm -f "$T/restr/restrictions"
-HOST_REPORT_RESTRICTIONS="$T/restr/restrictions" PATH="$T/bin:$PATH" bash "$SCRIPT" > "$T/hr.json" 2>/dev/null
+hr_of "$T/restr/restrictions" > "$T/hr.json"
 chk "host_restrictions: the directory without its file is unknown, never none" "$(jv "$T/hr.json" host_restrictions)" "unknown"
 chk "root_ssh lists each key line with its fingerprint" "$(jv "$T/root.json" root_ssh.keys count)" "3"
 chk "a bare key is carried, with its type, key and comment" "$(jv "$T/root.json" root_ssh.keys.0.carry)/$(jv "$T/root.json" root_ssh.keys.0.type)/$(jv "$T/root.json" root_ssh.keys.0.comment)" "true/ssh-ed25519/gate@key"
@@ -549,7 +560,7 @@ chk "with no limits on the machine, a site's drops are none" "$(jv "$T/root.json
 echo "=== Outbound limits (outbound_limits.sh) ==="
 # The reader alone, pointed at a scratch status file and unit: both paths are
 # fixed in the script. nft is a stub printing the counters as nft lists them.
-eval "$(sed -n -e '/^json_str() {/,/^}/p' -e '/^safe_name() {/,/^}/p' "$SCRIPT")"
+eval "$(sed -n -e '/^json_str() {/,/^}/p' -e '/^safe_name() {/,/^}/p' -e '/^json_num_into() /p' "$SCRIPT")"
 MAX_NAME=64
 eval "$(grep '^MAX_SITES=' "$SCRIPT")"
 eval "$(sed -n '/^LIMITS_STATE=""/,/^emit_outbound_limits() {/p' "$SCRIPT" | sed '$d')"
