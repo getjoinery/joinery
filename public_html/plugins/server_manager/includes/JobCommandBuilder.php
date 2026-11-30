@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.181 - log_table_tail reads the mailbox log's hourly counts and filed reports (agent 1.141.0)
  * @version 1.180 - build_log_table_tail takes older_than_hours and reads the outbox (agent 1.139.0,
  *                specs/agent_words_outbox_email_window.md WP1, WP2)
  * @version 1.179 - build_mail_log_summary: what the site's Postfix did with its mail, compiled counts (agent 1.136.0,
@@ -561,6 +562,8 @@ class JobCommandBuilder {
 		'webhooks'    => 'Webhook log',
 		'errors'      => 'Error table',
 		'outbox'      => 'Outbox',
+		'mailbox_outcomes' => 'Mailbox: messages per hour, domain and outcome',
+		'mailbox_reports'  => 'Mailbox: delivery reports filed',
 	];
 
 	/**
@@ -583,6 +586,14 @@ class JobCommandBuilder {
 	 */
 	const LOG_WINDOW_AGENT = '1.139.0';
 
+	/**
+	 * The agent that first reads the mailbox log: hourly counts per receiving
+	 * domain and outcome (mailbox_outcomes) and the delivery reports filed
+	 * (mailbox_reports); never a message's sender, subject or address.
+	 */
+	const LOG_MAILBOX_AGENT = '1.141.0';
+	const LOG_MAILBOX_TABLES = ['mailbox_outcomes', 'mailbox_reports'];
+
 	/** The log tables this node's agent can read: LOG_TABLES less what its agent is too old for. */
 	public static function log_tables_for($node) {
 		$tables = self::LOG_TABLES;
@@ -591,6 +602,9 @@ class JobCommandBuilder {
 		}
 		if (version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_WINDOW_AGENT, '<')) {
 			unset($tables['outbox']);
+		}
+		if (version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_MAILBOX_AGENT, '<')) {
+			foreach (self::LOG_MAILBOX_TABLES as $t) { unset($tables[$t]); }
 		}
 		return $tables;
 	}
@@ -2266,6 +2280,11 @@ class JobCommandBuilder {
 				&& version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_WINDOW_AGENT, '<')) {
 			throw new Exception("Node '{$node->get('mgn_slug')}' cannot read its outbox or older log rows: that needs agent "
 				. self::LOG_WINDOW_AGENT . ' or newer. ' . AgentVocabulary::needs_newer_agent_text($node, []));
+		}
+		if (in_array((string)$table, self::LOG_MAILBOX_TABLES, true)
+				&& version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_MAILBOX_AGENT, '<')) {
+			throw new Exception("Node '{$node->get('mgn_slug')}' cannot read its mailbox log: that needs agent "
+				. self::LOG_MAILBOX_AGENT . ' or newer. ' . AgentVocabulary::needs_newer_agent_text($node, []));
 		}
 		return self::build_log_table_tail_primitive($node, $table, $rows, $event, $hours, $kind, $older_than_hours);
 	}

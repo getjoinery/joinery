@@ -7,7 +7,7 @@
  */
 /**
  * The node side of specs/agent_log_access.md: the owner's switch and the
- * one-time notice.
+ * one-time notice, and the mailbox log named in the consent (agent 1.141.0).
  *
  * The agent and the page read agent_log_access with the same spellings; the switch is off
  * until the owner turns it on (owner's decision 2026-10-28); and the notice is due under
@@ -83,5 +83,21 @@ $notice_src = file_get_contents(PathHelper::getIncludePath('includes/AgentLogAcc
 check(strpos($notice_src, 'method="POST"') !== false && strpos($notice_src, 'log_access_notice_seen') !== false,
 	'the notice acknowledges itself with a POST to the Management Node page');
 check(strpos($notice_src, 'Setting::put') === false, 'the notice itself writes nothing');
+
+section('D. The mailbox log is named wherever the owner agrees to log access, and an earlier yes is asked again');
+
+$page_src = (string)file_get_contents(PathHelper::getIncludePath('adm/admin_management_node.php'));
+$declared = json_decode((string)file_get_contents(PathHelper::getIncludePath('settings.json')), true);
+$helptext = '';
+foreach ((array)($declared['settings'] ?? $declared) as $row) {
+	if (is_array($row) && ($row['name'] ?? '') === 'agent_log_access') { $helptext = (string)($row['helptext'] ?? ''); }
+}
+foreach (array('the Management Node page' => $page_src, 'the switch\'s helptext' => $helptext, 'the notice' => $notice_src) as $where => $text) {
+	check(stripos($text, 'Mailbox plugin') !== false && stripos($text, 'never who wrote, what about, or any address') !== false,
+		$where . ' names the mailbox log and what it never sends');
+}
+$migrations_src = (string)file_get_contents(PathHelper::getIncludePath('migrations/migrations.php'));
+check(preg_match("/database_version'\] = '251'.*?UPDATE stg_settings SET stg_value = '' WHERE stg_name = 'agent_log_access_notice_seen'.*?stg_name = 'agent_log_access' AND lower\(trim\(s\.stg_value\)\) IN \('1', 'true', 'yes', 'on'\)/s", $migrations_src) === 1,
+	'migration 251 shows the notice again only where log access is on');
 
 harness_finish();

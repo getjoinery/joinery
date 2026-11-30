@@ -21,6 +21,7 @@
  * The whole docs are deliberately not loaded: retrieval keeps a turn at cents.
  * Every model call in a turn sends the prefix again, so it stays short.
  *
+ * @version 0.3.1 - the tool rules point mail questions at the mailbox log's two tables
  * @version 0.3.0 - the prefix carries a one-line-a-document map and the FAQ questions only; search returns its best match in full
  * @version 0.2.0 - a signed-in member's widget thread carries what this node records about them (SupportWidget::memberFacts)
  * @version 0.1.2 - a log read names the errors that stopped a request first
@@ -40,6 +41,7 @@ class SupportPrompt {
 		. "- A read of the person's site is bounded and redacted on their server before it reaches you. One read answers one question: "
 		. "do not read the same thing twice in a turn. Say which reads you made.\n"
 		. "- A read the site refuses is reported in the site's own words; repeat them and say what the person can do.\n"
+		. "- For whether mail arrived, was rejected, or a delivery report was filed, read log_table_tail with mailbox_outcomes or mailbox_reports; the event log does not hold mail.\n"
 		. "- When you read a log, name first every error that stopped a request (an exception, a fatal error, a 500), each with when it happened, "
 		. "then warnings. Leave out scanners probing for files and routine notices unless the person asks about them.\n"
 		. "- You cannot change anything on a site, run a command, or restart anything. Tell the person what to do and where.\n"

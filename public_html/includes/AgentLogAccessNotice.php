@@ -16,6 +16,7 @@
  * the Management Node page, from the button here or from the switch there:
  * never a write made because somebody viewed a page.
  *
+ * @version 1.3 - names the mailbox's hourly counts and filed reports; shown again where log access was already on (migration 251)
  * @version 1.2 - the header names the switch's default as off on a new install
  * @version 1.1 - Calmer wording: what the node looks at and why, what is hidden, and where the switch is
  * @version 1.0
@@ -35,7 +36,9 @@ class AgentLogAccessNotice {
 		}
 		return '<div class="alert alert-info d-flex flex-wrap align-items-center gap-2" role="alert">'
 			. '<div style="flex:1 1 30rem;">Your management node can look at this site\'s error and activity logs when it needs to '
-			. 'troubleshoot. Passwords, keys, tokens and email addresses are hidden on this machine before anything is sent. '
+			. 'troubleshoot, and, where the Mailbox plugin runs, how many messages each mail domain received each hour and the '
+			. 'delivery reports mail providers sent (never who wrote, what about, or any address). '
+			. 'Passwords, keys, tokens and email addresses are hidden on this machine before anything is sent. '
 			. 'You can turn this off any time on the <a href="/admin/admin_management_node">Management Node</a> page.</div>'
 			. '<form method="POST" action="/admin/admin_management_node" class="m-0">'
 			. '<input type="hidden" name="action" value="log_access_notice_seen">'

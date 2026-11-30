@@ -2166,3 +2166,15 @@
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
 
+	// Log access grew to cover the mailbox's hourly counts and filed delivery
+	// reports (agent 1.141.0). A site whose owner turned log access on agreed
+	// to the list before it, so its one-time notice shows again and names the
+	// addition. Idempotent: it clears only an acknowledgement on a site with
+	// log access on.
+	$migration = array();
+	$migration['database_version'] = '251';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE stg_settings SET stg_value = '' WHERE stg_name = 'agent_log_access_notice_seen' AND stg_value <> '' AND EXISTS (SELECT 1 FROM stg_settings s WHERE s.stg_name = 'agent_log_access' AND lower(trim(s.stg_value)) IN ('1', 'true', 'yes', 'on'))";
+	$migrations[] = $migration;
+

@@ -2597,8 +2597,8 @@ section('site_log / log_table_tail: closed choices, bounded counts, the owner\'s
 		check($threw, 'log_table_tail\'s event and hours refuse on the plane: ' . var_export($bad, true));
 	}
 	check(array_key_exists('access', JobCommandBuilder::SITE_LOG_FILES), 'the access log is on the list, as the node\'s compiled shape of each line');
-	check(count(JobCommandBuilder::SITE_LOG_FILES) === 8 && count(JobCommandBuilder::LOG_TABLES) === 7,
-		'the mirrored lists are the eight files and seven tables the specs name');
+	check(count(JobCommandBuilder::SITE_LOG_FILES) === 8 && count(JobCommandBuilder::LOG_TABLES) === 9,
+		'the mirrored lists are the eight files and nine tables the specs name');
 
 	// The error table and its kinds (agent 1.127.0): offered and sent only to
 	// an agent that has them, the kind on the error table only.
@@ -2666,6 +2666,28 @@ section('site_log / log_table_tail: closed choices, bounded counts, the owner\'s
 	$built = ObserveWordAsk::build($window_node, 'log_table_tail', array('table' => 'requests', 'hours' => 48, 'older_than_hours' => 24));
 	check(($built['params']['older_than_hours'] ?? null) === 24 && ($built['params']['hours'] ?? null) === 48,
 		'ask_node passes older_than_hours through', var_export($built, true));
+
+	// The mailbox log (agent 1.141.0): counts and filed reports, offered and
+	// sent only to an agent that has them.
+	foreach (JobCommandBuilder::LOG_MAILBOX_TABLES as $t) {
+		check(!array_key_exists($t, JobCommandBuilder::log_tables_for($window_node)),
+			'an agent older than ' . JobCommandBuilder::LOG_MAILBOX_AGENT . ' is not offered ' . $t);
+		$threw = '';
+		try { JobCommandBuilder::build_log_table_tail($window_node, $t, 50); } catch (Exception $e) { $threw = $e->getMessage(); }
+		check(strpos($threw, JobCommandBuilder::LOG_MAILBOX_AGENT) !== false,
+			'an agent older than ' . JobCommandBuilder::LOG_MAILBOX_AGENT . ' is never asked for ' . $t . ', and is told why', $threw);
+	}
+	$mailbox_node = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x04", 32)),
+		'mgn_agent_version'    => JobCommandBuilder::LOG_MAILBOX_AGENT,
+		'mgn_agent_primitives' => 'check_status,log_table_tail',
+		'mgn_agent_log_access' => 'on',
+	));
+	check(count(JobCommandBuilder::log_tables_for($mailbox_node)) === 9,
+		'an agent of ' . JobCommandBuilder::LOG_MAILBOX_AGENT . ' is offered both mailbox tables beside the other seven');
+	$built = JobCommandBuilder::build_log_table_tail($mailbox_node, 'mailbox_reports', 20, null, 48);
+	check($built === array('primitive' => 'log_table_tail', 'params' => array('table' => 'mailbox_reports', 'rows' => 20, 'hours' => 48)),
+		'a mailbox read travels as the table, the rows and the hours', var_export($built, true));
 
 	// site_log_count: a window question answered by counting, never by a tail.
 	$cnt_node = jcb_node(array(

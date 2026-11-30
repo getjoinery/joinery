@@ -29,6 +29,7 @@
  * peak memory, and each PHP warning or error raised as its type and file:line
  * only — never the message text, which can carry a row's value.
  *
+ * @version 1.3 - node_pages() lists every admin page of an active plugin, so a plugin's tabs can be probed
  * @version 1.2 - the step-up page lives at /profile/verify-stepup
  * @version 1.1 - review 2026-09-23: view-only enforced at the database layer (B3); failed assets named
  *                only when the file is in this tree (B4); a probe request is marked in the request log (B5)
@@ -247,8 +248,11 @@ class PageProbe {
 
 	/**
 	 * The pages this node serves that a probe may be asked for: its admin
-	 * menu entries and its public views (core and the active theme's), each
-	 * as a path with no query string, less REFUSED_PAGES.
+	 * menu entries, every admin page of an active plugin (the tabs a menu
+	 * entry leads to, such as the mailbox's Setup and Logs), and its public
+	 * views (core and the active theme's), each as a path with no query
+	 * string, less REFUSED_PAGES. A probe sends no query string and the
+	 * render cannot write, so a plugin page renders as it does when opened.
 	 */
 	public static function node_pages(): array {
 		$pages = ['/' => true];
@@ -258,6 +262,15 @@ class PageProbe {
 			if ($p === '' || strpos($p, '?') !== false || strpos($p, '#') !== false) { continue; }
 			if ($p[0] !== '/') { $p = '/admin/' . $p; }
 			$pages[$p] = true;
+		}
+		foreach (PluginHelper::activePluginNames() as $plugin) {
+			if (!preg_match('/^[a-z0-9_]+$/', $plugin)) { continue; }
+			foreach (glob(PathHelper::getIncludePath('plugins/' . $plugin . '/admin') . '/*.php') ?: [] as $f) {
+				$name = basename($f, '.php');
+				if (preg_match('/^[a-z0-9_-]+$/', $name)) {
+					$pages['/plugins/' . $plugin . '/admin/' . $name] = true;
+				}
+			}
 		}
 		$view_dirs = [PathHelper::getIncludePath('views')];
 		$theme = (string)Globalvars::get_instance()->get_setting('theme_template', true, true);

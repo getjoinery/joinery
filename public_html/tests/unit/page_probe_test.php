@@ -20,6 +20,7 @@
  *     is refused before the database is asked.
  *   - A report carries a warning's type and place, never its text.
  *
+ * @version 1.3 - an active plugin's admin pages are on the list; none of them writes on arrival
  * @version 1.2 - a refused page under a section (/profile/verify-stepup) is found at its own path
  * @version 1.1 - a page view does not write: GuardedPdo logs or refuses a write on GET, HEAD and OPTIONS
  * @version 1.0
@@ -66,6 +67,37 @@ foreach ($pages as $p) {
 	}
 }
 check(count(array_filter($pages, function ($p) { return strpos($p, '?') !== false; })) === 0, 'no listed page carries a query string');
+
+// A plugin's admin pages are on the list while it is active, its tabs among them.
+$active = PluginHelper::activePluginNames();
+$plugin_pages = array_values(array_filter($pages, function ($p) { return strpos($p, '/plugins/') === 0; }));
+foreach ($plugin_pages as $p) {
+	$parts = explode('/', $p);
+	if (count($parts) !== 5 || $parts[3] !== 'admin' || !in_array($parts[2], $active, true)
+			|| !is_file($root . '/plugins/' . $parts[2] . '/admin/' . $parts[4] . '.php')) {
+		check(false, "{$p} on the list is an admin page of an active plugin");
+	}
+}
+if (in_array('mailbox', $active, true)) {
+	check(in_array('/plugins/mailbox/admin/admin_mailbox_setup', $pages, true)
+		&& in_array('/plugins/mailbox/admin/admin_mailbox_logs', $pages, true),
+		'the mailbox\'s Setup and Logs tabs are on the list');
+}
+foreach (glob($root . '/plugins/*', GLOB_ONLYDIR) as $dir) {
+	if (!in_array(basename($dir), $active, true) && glob($dir . '/admin/*.php')) {
+		check(count(array_filter($plugin_pages, function ($p) use ($dir) { return strpos($p, '/plugins/' . basename($dir) . '/') === 0; })) === 0,
+			'an inactive plugin\'s pages are not on the list: ' . basename($dir));
+	}
+}
+
+// A plugin admin page that writes on arrival would act during a probe: none may, unless refused.
+foreach (array_merge(glob($root . '/plugins/*/admin/*.php') ?: array(), glob($root . '/plugins/*/logic/admin_*_logic.php') ?: array()) as $file) {
+	if (strpos((string)file_get_contents($file), 'server_initiated_write(') === false) { continue; }
+	$plugin = basename(dirname(dirname($file)));
+	$name = preg_replace('/_logic$/', '', basename($file, '.php'));
+	check(PageProbe::refused('/plugins/' . $plugin . '/admin/' . $name),
+		'the plugin page behind ' . basename($file) . ' writes on arrival and is refused');
+}
 
 section('A request is a probe only when every condition holds');
 
