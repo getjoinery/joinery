@@ -468,6 +468,22 @@ check($v !== null && $v['severity'] === 'critical' && $v['title'] === 'Code on s
 	&& isset($v['detail']['Site sb'], $v['detail']['Release mismatch'])
 	&& $v['detail']['Site sc'] === 'core: its release manifest is another release\'s than its code; plugin x: a file was changed: a.php',
 	'A mismatch beside a changed file is still critical, and the mismatched site is named too', json_encode($v));
+// Past the report's shared failure budget (host_report 1.49) a site lists none
+// and says how many it left out and whether all are a release mismatch.
+$set(array('mgn_last_host_report' => $hr(array(
+	$site_c('sd', array('state' => 'failed', 'at' => $ok_at, 'failures' => array(), 'omitted' => 3, 'wrong_release_only' => true)),
+))));
+$v = $code->evaluate($node);
+check($v !== null && $v['severity'] === 'warning' && isset($v['detail']['Release mismatch'])
+	&& $v['detail']['Site sd'] === 'and 3 more the host report does not list',
+	'A site whose unlisted failures are all a release mismatch is a mismatch, saying how many', json_encode($v));
+$set(array('mgn_last_host_report' => $hr(array(
+	$site_c('se', array('state' => 'failed', 'at' => $ok_at, 'failures' => array($mismatch), 'omitted' => 4, 'wrong_release_only' => false)),
+))));
+$v = $code->evaluate($node);
+check($v !== null && $v['severity'] === 'critical'
+	&& $v['detail']['Site se'] === 'core: its release manifest is another release\'s than its code; and 4 more the host report does not list',
+	'A listed mismatch with unlisted failures that are not all one is critical: the list alone would have read as a mismatch', json_encode($v));
 $set(array('mgn_last_host_report' => JobResultProcessor::sanitise_host_report(array())));
 check($code->evaluate($node) === null, 'A report with no containers: nothing');
 $set(array('mgn_last_host_report' => null));

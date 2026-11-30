@@ -644,6 +644,20 @@ check($cc['containers'][1]['code_check']['state'] === 'ok' && $cc['containers'][
 	&& $cc['containers'][2]['code_check'] === 'none' && $cc['containers'][3]['code_check'] === 'unknown'
 	&& !array_key_exists('code_check', $cc['containers'][4]),
 	'a code check: a bad time is unknown, none kept, a state it does not know is unknown, an older report absent', var_export($cc['containers'], true));
+// A site past the report's shared failure budget (host_report 1.49) keeps how
+// many it left out and whether all are a release mismatch; nothing else does.
+$om = JobResultProcessor::sanitise_host_report(array('containers' => array(
+	array('name' => 'p1', 'state' => 'running', 'code_check' => array('state' => 'failed', 'at' => '2026-10-13T01:40:00Z', 'failures' => array(),
+		'omitted' => 7, 'wrong_release_only' => true)),
+	array('name' => 'p2', 'state' => 'running', 'code_check' => array('state' => 'failed', 'at' => '2026-10-13T01:40:00Z', 'failures' => array(),
+		'omitted' => 999999, 'wrong_release_only' => 'yes')),
+	array('name' => 'p3', 'state' => 'running', 'code_check' => array('state' => 'failed', 'at' => '2026-10-13T01:40:00Z', 'failures' => array(),
+		'omitted' => 0, 'wrong_release_only' => true)))))['containers'];
+check(($om[0]['code_check']['omitted'] ?? null) === 7 && ($om[0]['code_check']['wrong_release_only'] ?? null) === true
+	&& ($om[1]['code_check']['omitted'] ?? null) === 200 && ($om[1]['code_check']['wrong_release_only'] ?? null) === false
+	&& !array_key_exists('omitted', $om[2]['code_check']) && !array_key_exists('wrong_release_only', $om[2]['code_check']),
+	'a code check keeps omitted (at most 200) and wrong_release_only (true only when it says true), and neither when nothing was left out',
+	var_export($om, true));
 check(JobResultProcessor::sanitise_host_report(array('host_restrictions' => 'none'))['host_restrictions'] === 'none'
 	&& JobResultProcessor::sanitise_host_report(array('host_restrictions' => 'yes'))['host_restrictions'] === 'unknown'
 	&& JobResultProcessor::sanitise_host_report(array())['host_restrictions'] === null,

@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.161 - a site's code_check keeps omitted and wrong_release_only (host_report 1.49)
  * @version 1.160 - process_log_table_tail keeps older_than_hours, so a window read says which hours it covers
  * @version 1.159 - status_email drops 'active': emails_active is the email lists plugin's campaigns switch, so
  *                 the Email line said Sending is switched off on a site that sends (demona, 2026-11-29)
@@ -6109,7 +6110,10 @@ HTML;
 	/**
 	 * A site's code check (site_housekeeping.sh's config/code_check, specs/host_restrictions.md D8):
 	 * {state ok|failed, at, failures: [{kind, name, verdict, file}]}, or none, or unknown. A failed
-	 * check whose failures cannot be read keeps state failed: it is never read as ok.
+	 * check whose failures cannot be read keeps state failed: it is never read as ok. A site that
+	 * lists fewer failures than it has (the report shares MAX_LIST among its sites) also carries
+	 * omitted, how many it left out, and wrong_release_only, whether all of them are a release
+	 * mismatch.
 	 */
 	private static function host_report_code_check($v) {
 		if ($v === 'none') { return 'none'; }
@@ -6129,7 +6133,12 @@ HTML;
 				'file'    => $file,
 			];
 		}
-		return ['state' => $v['state'], 'at' => $at, 'failures' => $failures];
+		$check = ['state' => $v['state'], 'at' => $at, 'failures' => $failures];
+		if (is_int($v['omitted'] ?? null) && $v['omitted'] > 0) {
+			$check['omitted'] = min($v['omitted'], 200);
+			$check['wrong_release_only'] = ($v['wrong_release_only'] ?? null) === true;
+		}
+		return $check;
 	}
 
 	/** What the machine refuses its sites: name => value (each a short word), none, or unknown. */

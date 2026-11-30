@@ -24,6 +24,8 @@
  * cannot be, and a miss means a gate to fix, not a customer's site to break.
  * Clears when a later report shows every running site's code checked and ok.
  *
+ * @version 1.2 - a site that lists only a share of its failures (host_report 1.49) is classed by its
+ *                wrong_release_only, and its line says how many more there are
  * @version 1.1 - a site whose only failure is wrong_release (PackageSignature 1.9) is a release mismatch, a
  *                warning that says to upgrade, not code that was changed
  * @version 1.0
@@ -122,6 +124,12 @@ class IncidentSourceSiteCodeUnverified implements IncidentSource {
 				foreach ($check['failures'] as $f) {
 					$lines[] = self::sentence($f);
 					$only_release = $only_release && $f['verdict'] === PackageSignature::WRONG_RELEASE;
+				}
+				// The report lists a share of each site's failures; a site that
+				// left some out says whether all of them are a release mismatch.
+				if (!empty($check['omitted'])) {
+					$only_release = !empty($check['wrong_release_only']);
+					$lines[] = 'and ' . $check['omitted'] . ' more the host report does not list';
 				}
 				if ($only_release) {
 					$mismatched[$site] = $lines;

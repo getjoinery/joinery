@@ -8,6 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.49 - the code-check failures listed are MAX_LIST for the whole report, shared by its sites; a site
+#                that lists fewer than it has says how many it left out (omitted) and whether all of them
+#                are a release mismatch (wrong_release_only). Run under agent 1.140.0's 112 KiB report ceiling.
 # Version: 1.48 - conntrack leaves buckets to net_health: the 100-site report overran its 4 KiB margin by 9 bytes
 # Version: 1.47 - conntrack: the connection table now, {count, max, percent, and the idle open connection
 #                limit and loose pickup the converger holds}, so a table filling up is seen at the
@@ -1396,8 +1399,15 @@ probe_sites() {
 # (specs/host_restrictions.md D8): {"state":"ok"|"failed","at":...,"failures":[...]},
 # "none" where the site keeps no such file, "unknown" where its config volume
 # was not found or the file is not in the form the site writes.
-code_check_json() {  # CONFIG_DIR (on the host), or empty
-    local f="$1/code_check" first state at line kind name verdict file n=0 sep=""
+#
+# The failures listed are the second argument at most: the whole report lists
+# MAX_LIST, shared by its sites, since a host whose every site fails would
+# otherwise list twenty for each and outgrow the agent's ceiling. A site with
+# more failures than it lists says how many it left out (omitted) and whether
+# every one of its failures, listed or not, is a release mismatch
+# (wrong_release_only), which is what the plane's incident tells apart.
+code_check_json() {  # CONFIG_DIR (on the host), or empty; the most failures to list
+    local f="$1/code_check" max="${2:-$MAX_LIST}" first state at line kind name verdict file n=0 total=0 only_release=true sep=""
     [[ -n "$1" ]] || { printf '"unknown"'; return; }
     [[ -e "$f" || -L "$f" ]] || { printf '"none"'; return; }
     # The file is the site's own: a link it planted is not followed (this runs as root).
@@ -1405,17 +1415,22 @@ code_check_json() {  # CONFIG_DIR (on the host), or empty
     first="$(head -n 1 "$f" 2>/dev/null)"
     [[ "$first" =~ ^(ok|failed)\ ([0-9TZ:.-]{1,40})$ ]] || { printf '"unknown"'; return; }
     state="${BASH_REMATCH[1]}"; at="${BASH_REMATCH[2]}"
+    (( max <= MAX_LIST )) || max=$MAX_LIST
     printf '{"state":"%s","at":%s,"failures":[' "$state" "$(json_str "$at")"
     # Tabs become \037 first: a tab is whitespace to read, which would fold the
     # empty name of a core line into the next field.
     while IFS=$'\037' read -r line kind name verdict file; do
         [[ "$line" == "fail" ]] || continue
-        (( n < MAX_LIST )) || break
+        total=$((total+1))
+        [[ "$verdict" == "wrong_release" ]] || only_release=false
+        (( n < max )) || continue
         printf '%s{"kind":%s,"name":%s,"verdict":%s,"file":%s}' "$sep" \
             "$(json_str "$kind")" "$(json_str "$name")" "$(json_str "$verdict")" "$(json_path "$file")"
         sep=","; n=$((n+1))
     done < <(tail -n +2 "$f" 2>/dev/null | head -n 200 | tr '\t' '\037')
-    printf ']}'
+    printf ']'
+    (( total > n )) && printf ',"omitted":%d,"wrong_release_only":%s' "$((total-n))" "$only_release"
+    printf '}'
 }
 
 # What this machine refuses to let its sites do (host_restrictions.sh,
@@ -1748,16 +1763,21 @@ emit_containers() {
         done <<< "$(run du -s -B1 -- "${srcs[@]}")"
     fi
 
+    # The code-check failures listed, shared by every site in the report.
+    local fail_left=$MAX_LIST check listed
     printf '['
     for i in "${!sites[@]}"; do
         c="${sites[$i]}"
         sum=""
+        check="$(code_check_json "${cfg[$c]:-}" "$fail_left")"
+        listed="${check//\{\"kind\":/}"; listed=$(( (${#check} - ${#listed}) / 8 ))
+        fail_left=$(( fail_left - listed ))
         (( ${missing[$c]:-1} == 0 )) && sum="${disk[$c]:-}"
         (( i == 0 )) || printf ','
         # replacing only when true: a hundred sites' report keeps its room.
         printf '{"name":%s,"state":%s,"health":%s,"answers":"%s","held":%s,%s%s,"disk_bytes":%s,"code_check":%s}' \
             "$(json_str "$c")" "$(json_str "${states[$i]}")" "$(json_str "${healths[$i]}")" "${answered[$i]}" \
-            "${helds[$i]}" "$([[ -n "${replacing[$c]:-}" ]] && printf '"replacing":true,')" "${figures[$i]}" "$(json_num_or_unknown "$sum")" "$(code_check_json "${cfg[$c]:-}")"
+            "${helds[$i]}" "$([[ -n "${replacing[$c]:-}" ]] && printf '"replacing":true,')" "${figures[$i]}" "$(json_num_or_unknown "$sum")" "$check"
     done
     printf ']'
 }

@@ -626,7 +626,9 @@ chk "the banned IP list never reaches the object" "$(grep -c '203.0.113.9\|198.5
 # Anchored to word edges on purpose: an unanchored 'eve' also matches the key
 # name kernel_events_24h, which would make this check pass or fail for a reason
 # that has nothing to do with a username.
-chk "no username from the journal reaches the object" "$(grep -c -E '(^|[^a-z])(eve|mallory|ops)([^a-z]|$)' "$T/root.json")" "0"
+# root_ssh is left out: its key is made fresh each run, and random base64 can
+# spell one of these between two characters that are not letters ("+ops/").
+chk "no username from the journal reaches the object" "$(php -r '$o = json_decode(file_get_contents($argv[1]), true); unset($o["root_ssh"]); echo json_encode($o);' "$T/root.json" | grep -c -E '(^|[^a-z])(eve|mallory|ops)([^a-z]|$)')" "0"
 chk "no quote, semicolon, dollar or angle bracket from a planted name survives" "$(grep -c '\$(\|<b>\|;' "$T/root.json")" "0"
 # The planted unit name is the 26th line and falls outside the cap; plant it
 # first to prove the sanitiser rather than the cap.
@@ -648,7 +650,7 @@ case "$1 $2" in
     "ps -a") for i in $(seq 1 120); do printf 'site%03d-%s\n' "$i" "$(printf 'x%.0s' $(seq 1 42))"; done ;;
     "inspect -f")
         shift 3
-        for c in "$@"; do echo "/$c|SITENAME=$c|running|healthy|$GATE_PID|2026-09-28T18:01:15.123456789Z|$(( 9000 + 10#${c:4:3} ))|"; done ;;
+        for c in "$@"; do echo "/$c|SITENAME=$c|running|healthy|$GATE_PID|2026-09-28T18:01:15.123456789Z|$(( 9000 + 10#${c:4:3} ))|$GATE_VOL/many/${c}_config/_data "; done ;;
 esac
 STUB
 cat > "$T/many/curl" <<'STUB'
@@ -659,6 +661,25 @@ case "$*" in
 esac
 STUB
 chmod 755 "$T/many"/*
+# Every site fails its code check with twenty failures at the longest a name and
+# a file can be, and every site is held and being replaced: the most each entry
+# can carry.
+printf -v long_name '%64s' ''; long_name="${long_name// /n}"
+printf -v long_file '%200s' ''; long_file="${long_file// /f}"
+printf -v pad '%42s' ''; pad="${pad// /x}"
+printf -v fail_line 'fail\tplugin\t%s\tmissing_file\t%s\n' "$long_name" "$long_file"
+check_file="failed 2026-10-13T01:40:00Z"$'\n'
+for j in {1..20}; do check_file+="$fail_line"; done
+many_dirs=()
+for i in {1..120}; do
+    printf -v c 'site%03d-%s' "$i" "$pad"
+    many_dirs+=("$T/vol/many/${c}_config/_data" "$T/etc/joinery/sites/$c")
+done
+mkdir -p "${many_dirs[@]}"
+for ((i = 0; i < ${#many_dirs[@]}; i += 2)); do
+    printf '%s' "$check_file" > "${many_dirs[i]}/code_check"
+    : > "${many_dirs[i+1]}/held"; : > "${many_dirs[i+1]}/replacing"
+done
 export GATE_DOCKER_LOG="$T/docker.log" GATE_BIN="$T/bin"; : > "$GATE_DOCKER_LOG"
 start=$(date +%s)
 PATH="$T/many:$T/bin:$PATH" HOST_REPORT_ETC="$T/etc" bash "$SCRIPT" > "$T/many.json" 2>/dev/null; rc=$?
@@ -671,11 +692,31 @@ chk "120 sites: docker inspect runs once, for all of them" "$(grep -c '^docker i
 # is the agent's minute with room: a box busy with other runs adds seconds,
 # never the 198 s a serial walk would.
 chk "120 sites answering in 2 s each: the report took the slowest, not the sum, inside the agent's minute (${elapsed}s)" "$( [ "$elapsed" -lt 45 ]; echo $? )" "0"
-# The largest a host's sites can make the report: 100 such entries, plus 100
-# sites' outbound figures (122 bytes each at the longest name), must stay
-# under the agent's 64 KiB with room for the rest of the report.
-many_bytes=$(( $(wc -c < "$T/many.json") + 100 * 123 ))
-chk "100 sites at the longest name, every figure a number: the report fits the agent's 64 KiB with 4 KiB to spare (${many_bytes} bytes)" "$( [ "$many_bytes" -lt 61440 ]; echo $? )" "0"
+# Twenty failures for the whole report, shared: the first site lists them all,
+# and every other one says how many it left out and that they are not all a
+# release mismatch.
+chk "100 failing sites: the report lists twenty failures in all" "$(grep -o '{"kind":' "$T/many.json" | wc -l)" "20"
+chk "  the first site lists its twenty, the second none" "$(jv "$T/many.json" containers.0.code_check.failures count)/$(jv "$T/many.json" containers.1.code_check.failures count)" "20/0"
+chk "  and says it left twenty out, not all a release mismatch" "$(jv "$T/many.json" containers.1.code_check.omitted)/$(php -r 'echo var_export(json_decode(file_get_contents($argv[1]),true)["containers"][1]["code_check"]["wrong_release_only"], true);' "$T/many.json")" "20/false"
+chk "  a site that lists all of its failures carries no omitted" "$(php -r 'echo array_key_exists("omitted", json_decode(file_get_contents($argv[1]),true)["containers"][0]["code_check"]) ? "yes" : "no";' "$T/many.json")" "no"
+# The largest a host's sites can make the report: these 100 entries with every
+# figure the longest number it can be (a cgroup limit, a disk sum, a byte
+# count: 19 digits, the largest a 64-bit figure can be), plus 100 sites' outbound figures (122 bytes each at the
+# longest name), must stay under the agent's report ceiling (agent 1.140.0,
+# ReportOutputBytes, 112 KiB) with 4 KiB to spare.
+many_bytes=$(( $(php -r '
+    $o = json_decode(file_get_contents($argv[1]), true);
+    $num = function ($v) use (&$num) {
+        if (is_array($v)) { return array_map($num, $v); }
+        return (is_int($v) || $v === "none" || $v === "unknown") ? PHP_INT_MAX : $v;
+    };
+    foreach ($o["containers"] as $i => $c) {
+        foreach (["started_at", "memory", "cpu", "pids", "net_tx_bytes", "outbound_dropped", "disk_bytes"] as $k) {
+            $o["containers"][$i][$k] = $num($c[$k]);
+        }
+    }
+    echo strlen(json_encode($o, JSON_UNESCAPED_SLASHES));' "$T/many.json") + 100 * 123 ))
+chk "100 sites at their largest: the report fits the agent's 112 KiB report ceiling with 4 KiB to spare (${many_bytes} bytes)" "$( [ "$many_bytes" -lt 110592 ]; echo $? )" "0"
 
 echo "=== The data root (a Docker host's disk pool), and an inspect that answers nothing ==="
 # The data root is a filesystem of its own at /srv/joinery: its figures, which
