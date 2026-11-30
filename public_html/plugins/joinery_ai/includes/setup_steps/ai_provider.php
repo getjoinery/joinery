@@ -7,6 +7,8 @@
  * actually reach for.
  * Included by views/setup.php with $page, $settings, $next_key and $is_green in scope.
  *
+ * @version 1.8
+ * @changelog 1.8 - Venice is a cloud provider choice
  * @version 1.7
  * @changelog 1.7 - drawn once the step is done too (render_when_done); the Not now button shows only while it is not
  * @version 1.6
@@ -27,13 +29,14 @@ $setup_ai_local_url = (string)$settings->get_setting('joinery_ai_local_base_url'
 $setup_ai_local_model = (string)$settings->get_setting('joinery_ai_local_model');
 $setup_ai_has_anthropic = (string)$settings->get_setting('joinery_ai_anthropic_api_key') !== '';
 $setup_ai_has_fireworks = (string)$settings->get_setting('joinery_ai_fireworks_api_key') !== '';
+$setup_ai_has_venice = (string)$settings->get_setting('joinery_ai_venice_api_key') !== '';
 
 // There is no "active provider" to remember: every configured endpoint is
 // available at once, and what a piece of work runs on is decided from what it
 // needs. So the radio is only about which fields to show, and it opens on
 // whatever this install has actually set up - own-machine first.
-$setup_ai_provider = $setup_ai_has_anthropic ? 'anthropic' : 'fireworks';
-$setup_ai_choice = ($setup_ai_local_model === '' && ($setup_ai_has_anthropic || $setup_ai_has_fireworks))
+$setup_ai_provider = $setup_ai_has_anthropic ? 'anthropic' : ($setup_ai_has_venice ? 'venice' : 'fireworks');
+$setup_ai_choice = ($setup_ai_local_model === '' && ($setup_ai_has_anthropic || $setup_ai_has_fireworks || $setup_ai_has_venice))
 	? 'cloud' : 'local';
 
 // Where a model cannot run on this server (a site we host, or one with under
@@ -42,7 +45,7 @@ $setup_ai_choice = ($setup_ai_local_model === '' && ($setup_ai_has_anthropic || 
 // reads as something that is there.
 $setup_ai_mem_kb = (preg_match('/^MemTotal:\s+(\d+)/m', (string)@file_get_contents('/proc/meminfo'), $setup_ai_m)) ? (int)$setup_ai_m[1] : 0;
 $setup_ai_small = HostedPlanNotice::hostedHere() || ($setup_ai_mem_kb > 0 && $setup_ai_mem_kb < 4 * 1024 * 1024);
-$setup_ai_nothing_set = $setup_ai_local_model === '' && !$setup_ai_has_anthropic && !$setup_ai_has_fireworks;
+$setup_ai_nothing_set = $setup_ai_local_model === '' && !$setup_ai_has_anthropic && !$setup_ai_has_fireworks && !$setup_ai_has_venice;
 if ($setup_ai_small && $setup_ai_nothing_set) {
 	$setup_ai_choice = '';
 }
@@ -135,22 +138,27 @@ echo $setup_ai_form->dropinput('ai_cloud_provider', 'Provider', array(
 	'options' => array(
 		'anthropic' => 'Anthropic (not recommended)',
 		'fireworks' => 'Fireworks (they guarantee your data stays private)',
+		'venice' => 'Venice (private models only: they keep no copy of your text)',
 	),
 	'value' => $setup_ai_provider,
 	'visibility_rules' => array(
 		'anthropic' => array(
 			'show' => array('joinery_ai_anthropic_api_key'),
-			'hide' => array('joinery_ai_fireworks_api_key'),
+			'hide' => array('joinery_ai_fireworks_api_key', 'joinery_ai_venice_api_key'),
 		),
 		'fireworks' => array(
 			'show' => array('joinery_ai_fireworks_api_key'),
-			'hide' => array('joinery_ai_anthropic_api_key'),
+			'hide' => array('joinery_ai_anthropic_api_key', 'joinery_ai_venice_api_key'),
+		),
+		'venice' => array(
+			'show' => array('joinery_ai_venice_api_key'),
+			'hide' => array('joinery_ai_anthropic_api_key', 'joinery_ai_fireworks_api_key'),
 		),
 	),
 ));
 SettingsFieldRenderer::renderGroup($setup_ai_form, 'keys', array(
 	'source' => 'joinery_ai',
-	'only' => array('joinery_ai_anthropic_api_key', 'joinery_ai_fireworks_api_key'),
+	'only' => array('joinery_ai_anthropic_api_key', 'joinery_ai_fireworks_api_key', 'joinery_ai_venice_api_key'),
 ));
 ?>
 		</div>

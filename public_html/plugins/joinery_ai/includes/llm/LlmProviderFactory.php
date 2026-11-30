@@ -54,10 +54,14 @@ class LlmProviderFactory {
 
         // Every OpenAI-dialect endpoint rides the same wire translation.
         // Fireworks subclasses it only for its own diagnostics and timeouts;
-        // the hosted endpoint's subclass also forces zero-retention routing.
+        // Venice's also turns off the system prompt Venice would add; the
+        // hosted endpoint's subclass also forces zero-retention routing.
         $timeout = (int)$settings->get_setting('joinery_ai_local_timeout_seconds') ?: 300;
         if ($endpoint_key === 'fireworks') {
             return new FireworksProvider($api_key, $base_url, FireworksProvider::DEFAULT_MODEL, 120);
+        }
+        if ($endpoint_key === 'venice') {
+            return new VeniceProvider($api_key, $base_url, VeniceProvider::DEFAULT_MODEL, 120);
         }
         if ($endpoint_key === 'hosted') {
             return new TrustedRouterProvider($api_key, $base_url, TrustedRouterProvider::DEFAULT_MODEL, 120);

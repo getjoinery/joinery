@@ -50,6 +50,7 @@ plugins/joinery_ai/
       AnthropicProvider.php      # Anthropic Messages API (canonical IR passthrough)
       OpenAiCompatibleProvider.php # Ollama / llama.cpp / vLLM / LM Studio; base for remote OpenAI-compatible
       FireworksProvider.php      # Fireworks AI (extends OpenAiCompatibleProvider)
+      VeniceProvider.php         # Venice AI, private models only (extends OpenAiCompatibleProvider)
       TrustedRouterProvider.php  # The hosted AI credit endpoint (extends OpenAiCompatibleProvider; forces zero-retention routing)
     CostGuard.php              # Per-run token/dollar ceilings
     ModelRegistry.php          # Generic reads: finds models with $ai_readable
@@ -857,7 +858,7 @@ The model always reasons; work that asks for no reasoning runs it at `low`.
 | Class | Meaning | Example |
 |---|---|---|
 | `local` | the bytes never leave hardware the operator controls | Ollama on this box or their own LAN host |
-| `trusted` | leaves the box to a named vendor under terms the operator accepted | Fireworks (contractual no-train on open-model traffic); the hosted AI credit endpoint (zero retention or confidential routing on every request) |
+| `trusted` | leaves the box to a named vendor under terms the operator accepted | Fireworks (contractual no-train on open-model traffic); Venice (its private models only, which run on Venice's own servers and keep no copy); the hosted AI credit endpoint (zero retention or confidential routing on every request) |
 | `cloud` | a general vendor on ordinary terms | Anthropic |
 
 One value answers three questions that used to be asked separately: whether the
@@ -1199,6 +1200,12 @@ whose cost is above zero.
   `OpenAiCompatibleProvider`. Supplies Fireworks-flavoured diagnostics and its own
   timeouts. `FireworksProvider::owns($model)` recognises the namespaced
   `accounts/fireworks/…` ids.
+- **`VeniceProvider`** — Venice AI, an OpenAI-compatible remote, as a subclass of
+  `OpenAiCompatibleProvider`. Sends `venice_parameters.include_venice_system_prompt: false`
+  on every request, so Venice adds no system prompt of its own beside ours, and
+  `venice_parameters.disable_thinking` when thinking is off. The catalog lists only
+  Venice's private models: its anonymized models forward the text to the original
+  vendor, and trust is graded per endpoint, so they would make the whole endpoint `cloud`.
 - **`TrustedRouterProvider`** — the hosted AI credit endpoint, as a subclass of
   `OpenAiCompatibleProvider`. Adds `"provider": {"zdr": true}` to every request, labels
   its errors `Hosted AI credit`, and uses the remote timeouts.
@@ -1299,6 +1306,10 @@ a turn therefore goes through `ChatAsync::log()`, never `error_log()`.
 
 ### Settings
 
+An admin changes these at **Joinery AI > Settings** in the admin menu, the same page as **Admin Settings > Plugin Settings > Joinery AI**
+(`/admin/admin_settings_plugins?plugin=joinery_ai`), grouped as LLM provider, API keys,
+Limits and Chat. The setup wizard's AI step writes the provider and key settings among them.
+
 | Setting | What it is |
 |---|---|
 | `joinery_ai_selection_policy` | `prefer_local` (default) \| `cheapest` \| `best` |
@@ -1309,6 +1320,7 @@ a turn therefore goes through `ChatAsync::log()`, never `error_log()`.
 | `joinery_ai_local_first_token_timeout_seconds` | how long to wait for the model to start (default `60`) |
 | `joinery_ai_anthropic_api_key` | setting it makes the Anthropic endpoint available |
 | `joinery_ai_fireworks_api_key` / `joinery_ai_fireworks_base_url` | likewise for Fireworks |
+| `joinery_ai_venice_api_key` | likewise for Venice (its address is fixed in the catalog) |
 | `joinery_ai_hosted_api_key` | managed: the hosted AI credit key, written by `utils/hosted_ai_settings.php`; setting it makes the hosted endpoint available |
 | `joinery_ai_default_model` | which model a new **chat** starts on. Recipes never read it |
 
@@ -1368,7 +1380,7 @@ The interactive surface lives at `/admin/joinery_ai/chat` (permission 6). It is 
 **Capability toggles.** A new conversation is a plain conversational assistant. Four independent per-chat switches (status strip) turn capabilities on:
 
 - **Data access** (`aic_data_access`) — the site-data tool group (`query_model`, `describe_models`, `create_model`, `update_model`, `delete_model`, `invoke_action`, `describe_actions`, `get_my_notes`, `save_note`) plus model scope (all `$ai_readable` models). Off → none of those tools exist and **no model information enters the prompt**. (Writes still queue for the owner's approval regardless — this gates tool *availability*, not whether writes defer.)
-- **Web search** (`aic_web_search`) — the web group (`web_search`, `fetch_url`, `get_stock_data`). `web_search` additionally needs the global `joinery_ai_brave_search_api_key`; the toggle is disabled in the UI when the key is unset.
+- **Web search** (`aic_web_search`) — the web group (`web_search`, `fetch_url`, `get_stock_data`). `web_search` additionally needs the global `joinery_ai_brave_search_api_key` and `get_stock_data` needs `joinery_ai_market_data_api_key` (Finnhub); a tool whose key is unset is not offered, and the toggle is disabled in the UI while the Brave key is unset.
 - **History search** (`aic_history_access`) — the `search_conversations` tool, which searches the owner's **own past chat conversations** by keyword. Its own gate, deliberately not part of Data access: searching the ambient record of everything the user has discussed is broader and more sensitive than reading a business table, so it is opted into separately. Owner-scoped (user A never sees user B's threads). Protected (Private) chats respect the encryption boundary — their decrypted content is surfaced **only** when the current turn runs on a local model with the owner's vault open; on a remote model or a locked vault the tool returns a fixed, query-independent, count-free note that protected history was skipped and how to include it, never the content and never a per-query count (which would leak keyword presence over sealed data). The standard-vs-protected split, the surface gate, and all ciphertext handling live behind `MultiAiConversation::searchForTool()`; see [Sealed Vault](../../../docs/sealed_vault.md) for the encryption model.
 - **Memory** (`aic_memory_access`) — the `remember` / `recall` / `forget` tools plus the two-layer automatic memory context (see [Memory](#memory)). Unlike the other three toggles (which default off), a new chat seeds this one from the `joinery_ai_memory_default_on` setting (ships `1`): memory only earns its keep when it's usually active, and one setting flips it off site-wide.
 
@@ -1450,7 +1462,7 @@ A message can carry uploaded files the model actually reads: images, PDFs, Offic
 
 **On-demand full files (`view_attachment`).** `on_demand` mode is the middle ground: attachments send as cheap text like `extract`, but the model can pull a specific file's full original when the text isn't enough. Each non-image attachment is labeled with a stable ref (its `File` id, shown as `[ref N]`), and the `view_attachment(ref)` tool — offered only in `on_demand` mode on a document-capable model, and only when the conversation has attachments — resolves that ref against **this conversation's** own in-context attachments, re-checks File ownership against the conversation owner, and returns the full original **inside the `tool_result`** (a `document`/`image` block built by the same encoder in `original` routing, framed as untrusted). Resolution is by ref, never filename, so two same-named files stay distinct; a ref outside the conversation just errors with the available list. Images are always sent whole, so they carry no ref and the tool is a no-op for them. Delivering a content-block `tool_result` is why a tool's `execute()` may return `['content' => [blocks], …]` — the loop passes the blocks through and records only a text summary in the audit trail.
 
-**Per-model capability gate (fail-loud).** Each catalog entry carries `attachments` → `{vision, document}` (Claude models: both; Fireworks and local models: neither today), read via `LlmProviderFactory::capabilitiesForModel()`; a model id the catalog doesn't know answers both false. An upload the selected model can't consume — an image on a text-only model, or an original-mode PDF where the model lacks native-PDF support — is refused at ingress with a message telling the user to switch models, never silently dropped or downgraded.
+**Per-model capability gate (fail-loud).** Each catalog entry carries `attachments` → `{vision, document}` (Claude models: both; Venice's DeepSeek V4.1 Flash: vision only; Fireworks and local models: neither today), read via `LlmProviderFactory::capabilitiesForModel()`; a model id the catalog doesn't know answers both false. An upload the selected model can't consume — an image on a text-only model, or an original-mode PDF where the model lacks native-PDF support — is refused at ingress with a message telling the user to switch models, never silently dropped or downgraded.
 
 **Storage.** Bytes live in a private `File` row (`fil_source = ai_chat_upload`, `fil_private`); an `AiMessageAttachment` link row ties it to the message and carries the text extracted **once** at ingress (`aia_extracted_text` / `aia_extract_status`) plus its own `aia_in_context` bit (the compactor's "objects as rows" shape). The MIME validated at ingress is the single type authority through storage and send: `commit()` hands it to the `File` row and, after the save, verifies the persisted `fil_type` still routes to the validated category — a mismatch drops the just-minted row and reports the file to the caller (a visible warning), so an attachment can never be half-stored into a state the send side silently omits. Deleting a message or conversation cascades through the link rows and removes the underlying `File` bytes — no orphaned links, no leaked files.
 

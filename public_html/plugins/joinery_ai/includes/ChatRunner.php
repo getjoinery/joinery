@@ -398,9 +398,15 @@ class ChatRunner {
             $tools = array_merge($tools, $data);
         }
         if ($conversation->get('aic_web_search')) {
+            // A tool whose service has no key is not offered: the model would
+            // only call it and be told it is not configured.
             $web = self::WEB_TOOLS;
-            if ((string)Globalvars::get_instance()->get_setting('joinery_ai_brave_search_api_key') === '') {
+            $web_settings = Globalvars::get_instance();
+            if ((string)$web_settings->get_setting('joinery_ai_brave_search_api_key') === '') {
                 $web = array_values(array_filter($web, fn($t) => $t !== 'web_search'));
+            }
+            if ((string)$web_settings->get_setting('joinery_ai_market_data_api_key') === '') {
+                $web = array_values(array_filter($web, fn($t) => $t !== 'get_stock_data'));
             }
             $tools = array_merge($tools, $web);
         }

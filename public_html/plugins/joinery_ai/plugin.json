@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.26.39",
+    "version": "0.26.42",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -81,6 +81,12 @@
                     "title": "Deleted Chats",
                     "url": "/admin/joinery_ai/deleted_conversations",
                     "order": 6
+                },
+                {
+                    "slug": "joinery-ai-settings",
+                    "title": "Settings",
+                    "url": "/admin/admin_settings_plugins?plugin=joinery_ai",
+                    "order": 7
                 }
             ]
         }
@@ -172,6 +178,14 @@
             "helptext": "OpenAI-compatible Fireworks endpoint. The default is correct for the public API."
         },
         {
+            "name": "joinery_ai_venice_api_key",
+            "default": "",
+            "secret": true,
+            "group": "keys",
+            "label": "Venice API Key",
+            "helptext": "Required to use Venice models. Get one from venice.ai under Settings, API. Only Venice's private models are used: they run on Venice's own servers, which keep no copy of your text."
+        },
+        {
             "name": "joinery_ai_hosted_api_key",
             "default": "",
             "secret": true,
@@ -203,20 +217,12 @@
             "helptext": "Required only for recipes that use the web_search tool. Free tier (2,000 queries/month) at api.search.brave.com."
         },
         {
-            "name": "joinery_ai_market_data_provider",
-            "default": "finnhub",
-                "group": "keys",
-                "label": "Market data provider",
-                "type": "text",
-                "helptext": "Which market-data service get_stock_data calls. Currently finnhub."
-        },
-        {
             "name": "joinery_ai_market_data_api_key",
             "default": "",
             "secret": true,
             "group": "keys",
-            "label": "Market Data API Key (Finnhub)",
-            "helptext": "Required only for recipes that use get_stock_data. Free tier at finnhub.io."
+            "label": "Stock Data API Key (Finnhub)",
+            "helptext": "Optional. Lets the assistant look up stock prices, company figures and news. Leave it empty if you do not need that. A free key is available at finnhub.io."
         },
         {
             "name": "joinery_ai_default_model",

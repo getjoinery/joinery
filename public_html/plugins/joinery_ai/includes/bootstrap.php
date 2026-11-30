@@ -16,6 +16,7 @@
  * (specs/in_window_deferred_work.md): recipes whose job reads sealed mail run
  * in the owner's unlock window rather than on a schedule.
  *
+ * @version 1.9 - the wizard may save the Venice API key
  * @version 1.8 - on a site with hosted AI credit, the Finish later list says the privacy level is not chosen,
  *   not that no AI assistant is configured: the assistant already works there
  * @version 1.7 - the AI assistant step stays drawn once done (render_when_done), so its Test button and Saved
@@ -163,6 +164,7 @@ SetupSteps::register('ai_provider', array(
         'joinery_ai_local_model',
         'joinery_ai_anthropic_api_key',
         'joinery_ai_fireworks_api_key',
+        'joinery_ai_venice_api_key',
         'joinery_ai_hosted_privacy',
     ),
     'status' => function (?User $viewer): string {

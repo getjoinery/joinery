@@ -58,6 +58,53 @@
             ]
         },
         {
+            "key": "venice",
+            "label": "Venice",
+            "dialect": "openai",
+            "base_url": "https://api.venice.ai/api/v1",
+            "api_key_setting": "joinery_ai_venice_api_key",
+            "trust": "trusted",
+            "trust_note": "Only Venice's private models: open models run on Venice's own servers, which keep no copy of the text and do not train on it. The text leaves your hardware, but not to a general cloud.",
+            "_models_note": "Private models only (privacy \"private\" in Venice's GET /models). Venice's anonymized models forward the text to the original vendor and would be graded cloud; trust is per endpoint, so they never belong here. Facts and prices are from that listing (2026-11-30); effort_levels are each model's reasoningEffortOptions without none.",
+            "models": [
+                {
+                    "id": "openai-gpt-oss-120b",
+                    "label": "gpt-oss 120B (Venice)",
+                    "tier": "capable",
+                    "thinking": "always",
+                    "tools": true,
+                    "context": 128000,
+                    "attachments": {"vision": false, "document": false},
+                    "cost": {"input": 0.07, "output": 0.30},
+                    "defaults": {"temperature": 0.6, "top_p": 0.95, "max_output_tokens": 16000}
+                },
+                {
+                    "id": "deepseek-v4-1-flash-1017",
+                    "label": "DeepSeek V4.1 Flash (Venice)",
+                    "tier": "capable",
+                    "thinking": "optional",
+                    "effort_levels": ["low", "high", "max"],
+                    "tools": true,
+                    "context": 1000000,
+                    "attachments": {"vision": true, "document": false},
+                    "cost": {"input": 0.30, "output": 1.20, "cache_read": 0.0075},
+                    "defaults": {"temperature": 0.6, "top_p": 0.95, "max_output_tokens": 16000}
+                },
+                {
+                    "id": "zai-org-glm-5-2",
+                    "label": "GLM 5.2 (Venice)",
+                    "tier": "frontier",
+                    "thinking": "optional",
+                    "effort_levels": ["high", "max"],
+                    "tools": true,
+                    "context": 1000000,
+                    "attachments": {"vision": false, "document": false},
+                    "cost": {"input": 1.40, "output": 4.40, "cache_read": 0.26},
+                    "defaults": {"temperature": 0.6, "top_p": 0.95, "max_output_tokens": 16000}
+                }
+            ]
+        },
+        {
             "key": "hosted",
             "label": "AI credit (included with your hosting)",
             "dialect": "openai",

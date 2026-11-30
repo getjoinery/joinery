@@ -2,10 +2,9 @@
 /**
  * Pluggable market-data provider contract.
  *
- * v1 ships one implementation (FinnhubProvider). The interface exists from
- * day one so a Polygon or Alpha Vantage backend can drop in alongside without
- * touching the calling tool — the recipe runner picks a provider via the
- * joinery_ai_market_data_provider setting.
+ * One implementation ships (FinnhubProvider), and GetStockDataTool builds it
+ * directly. The interface keeps the tool's formatting independent of the
+ * service, so a second backend changes only the line that builds it.
  *
  * Method shapes are deliberately simple: each returns an associative array
  * of provider-normalized fields the calling tool formats for the LLM.

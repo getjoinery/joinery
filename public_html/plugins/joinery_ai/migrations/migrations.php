@@ -107,6 +107,23 @@ return [
 
 	[
 		/**
+		 * Retire joinery_ai_market_data_provider.
+		 *
+		 * A free-text box whose one working value was "finnhub": anything else
+		 * broke the stock lookup. The tool builds its Finnhub client directly.
+		 */
+		'id' => 'rcp_004_retire_market_data_provider_setting',
+		'version' => '0.26.42',
+		'up' => function($dbconnector) {
+			$dblink = $dbconnector->get_db_link();
+			$q = $dblink->prepare("DELETE FROM stg_settings WHERE stg_name = ?");
+			$q->execute(['joinery_ai_market_data_provider']);
+			echo "joinery_ai_market_data_provider: " . $q->rowCount() . " row(s) removed.\n";
+		},
+	],
+
+	[
+		/**
 		 * Chat protection is two levels, Standard and Private, plus the Local
 		 * models only add-on under Private. A conversation stored at the
 		 * retired third level ('fortress': sealed + pinned to a local model)

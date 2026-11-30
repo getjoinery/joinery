@@ -6,9 +6,9 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ProposedAct
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/MarketDataProviderInterface.php'));
 
 /**
- * Pull quote + fundamentals + recent news for a stock ticker via the
- * configured market-data provider. The provider is selected by the
- * joinery_ai_market_data_provider setting (default: finnhub).
+ * Pull quote + fundamentals + recent news for a stock ticker from Finnhub,
+ * with the key in joinery_ai_market_data_api_key. Chat offers the tool only
+ * while that key is set (ChatRunner).
  *
  * No "top movers" call here on free-tier providers — the LLM should pair
  * web_search ("biggest stock gainers today") with this tool's per-ticker
@@ -100,17 +100,8 @@ class GetStockDataTool implements RecipeToolInterface, QueueableToolInterface {
     }
 
     private static function buildProvider(): MarketDataProviderInterface {
-        $settings = Globalvars::get_instance();
-        $provider_name = $settings->get_setting('joinery_ai_market_data_provider') ?: 'finnhub';
-        $api_key = $settings->get_setting('joinery_ai_market_data_api_key');
-
-        switch ($provider_name) {
-            case 'finnhub':
-                require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/market_data/FinnhubProvider.php'));
-                return new FinnhubProvider((string)$api_key);
-            default:
-                throw new Exception("Unknown market-data provider '$provider_name'.");
-        }
+        require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/market_data/FinnhubProvider.php'));
+        return new FinnhubProvider((string)Globalvars::get_instance()->get_setting('joinery_ai_market_data_api_key'));
     }
 
     private static function formatQuote(array $q): string {
