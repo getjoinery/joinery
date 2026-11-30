@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Logs
  *
+ * @version 1.4 - a report_filed line links to the deliverability reports page
  * @version 1.3
  */
 
@@ -113,7 +114,14 @@ foreach ($logs as $log) {
 	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_to_address'), 0, 50)));
 	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_subject'), 0, 60)));
 	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_destinations') ?: '-', 0, 50)));
-	array_push($rowvalues, '<span class="badge ' . $status_class . '">' . htmlspecialchars($status) . '</span>');
+	$badge = '<span class="badge ' . $status_class . '">' . htmlspecialchars($status) . '</span>';
+	// A filed report is read on the reports page, not here: the line links there.
+	if ($status === InboundEmailLog::STATUS_REPORT_FILED) {
+		$domain_id = (int)$log->get('iel_ied_inbound_email_domain_id');
+		$badge = '<a href="/plugins/mailbox/admin/admin_mailbox_reports' . ($domain_id > 0 ? '?domain_id=' . $domain_id : '')
+			. '" title="Open the deliverability reports">' . $badge . '</a>';
+	}
+	array_push($rowvalues, $badge);
 	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_error_message') ?: '', 0, 80)));
 
 	$page->disprow($rowvalues);

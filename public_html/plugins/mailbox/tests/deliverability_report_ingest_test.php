@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php db --filter=deliverability_report_ingest
  *
+ * @version 1.2 - the Setup row and the Logs tab lead to the reports page
  * @version 1.1 - one test per unread reason word, the shape columns, the cut original
  * @version 1.0
  */
@@ -196,6 +197,27 @@ check(!$src_rows[0]->get('dvs_aligned'), 'and it reads unaligned');
 $q = $db->prepare("SELECT COUNT(*) FROM iel_inbound_email_logs WHERE iel_ied_inbound_email_domain_id = ? AND iel_status = ?");
 $q->execute(array(intval($dom->key), InboundEmailLog::STATUS_REPORT_FILED));
 check((int)$q->fetchColumn() === 1, 'the filing is visible in the transaction log');
+
+section('The reports page has a way in once reports arrive');
+
+$reports_row = new ReflectionMethod(InboundEmailSetupCheck::class, 'deliverabilityReportsResult');
+$reports_row->setAccessible(true);
+$checker = new InboundEmailSetupCheck();
+$row = $reports_row->invoke($checker, $name, $dom, false);
+check(is_array($row) && $row['status'] === 'pass'
+	&& strpos((string)($row['fix']['link']['url'] ?? ''), '/plugins/mailbox/admin/admin_mailbox_reports?domain_id=' . intval($dom->key)) === 0,
+	'with reports filed, the Setup row links to them even when the DMARC lookup failed', json_encode($row));
+$domain_rows = (new InboundEmailSetupCheck())->runDomainChecks($name);
+check(in_array('domain.deliverability_reports', array_column($domain_rows, 'id'), true),
+	'the Setup tab shows the row for a domain with reports and no DMARC record of its own', implode(', ', array_column($domain_rows, 'id')));
+$empty = dvi_domain();
+check($reports_row->invoke($checker, strtolower($empty->get('ied_domain')), $empty, false) === null,
+	'with no reports and no DMARC record seen, there is no row');
+$info = $reports_row->invoke($checker, strtolower($empty->get('ied_domain')), $empty, true);
+check(is_array($info) && $info['status'] === 'info', 'with a DMARC record and no reports yet, the row says none have arrived');
+$logs_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/admin/admin_mailbox_logs.php'));
+check(strpos($logs_src, 'STATUS_REPORT_FILED') !== false && strpos($logs_src, '/plugins/mailbox/admin/admin_mailbox_reports') !== false,
+	'a report_filed line on the Logs tab links to the reports page');
 
 section('D7: a new unaligned source is worth one email, once');
 

@@ -31,6 +31,7 @@
  * the user TO the relay end state, so mid-cutover guidance already names the
  * relay. Topology is deployment-level; security level is per-domain.
  *
+ * @version 1.80 - the Deliverability reports row shows whenever reports have arrived, even when the DMARC lookup fails
  * @version 1.79 - the relay's security fixes row (relaySecurityFixesResult): its hourly check, critical fixes waiting,
  *                 and a newer early-fix list it refused (specs/security_fixes_on_relay_and_dns.md RQ1)
  * @version 1.78 - the SRS row shows only when something forwards mail (or SRS is on), and names what forwards
@@ -2382,6 +2383,7 @@ class InboundEmailSetupCheck {
 			}
 
 			// DMARC
+			$hasDmarc = false;
 			list($dmarcTxt, $dmarcOk) = $this->dns(function () use ($domain) {
 				return DnsResolver::getTxt('_dmarc.' . $domain);
 			});
@@ -2389,7 +2391,6 @@ class InboundEmailSetupCheck {
 				$out[] = $this->r('domain.dmarc', $domain, 'domain', 'DMARC record', self::RECOMMENDED, self::UNKNOWN,
 					'DNS lookup for _dmarc.' . $domain . ' failed — try again.');
 			} else {
-				$hasDmarc = false;
 				foreach ($dmarcTxt as $t) { if (stripos($t, 'v=DMARC1') === 0) { $hasDmarc = true; break; } }
 				if ($hasDmarc) {
 					$out[] = $this->r('domain.dmarc', $domain, 'domain', 'DMARC record', self::RECOMMENDED, self::PASS,
@@ -2407,13 +2408,18 @@ class InboundEmailSetupCheck {
 							'DMARC is optional but recommended once SPF and DKIM pass.',
 							$this->dnsFix('TXT', '_dmarc.' . $domain, self::foldDmarc($domain, false, '')));
 				}
+			}
 
-				// Aggregate reports arriving (specs/deliverability_report_ingest.md
-				// § Surfaces). A DMARC record whose rua address is wrong looks
-				// identical to a correct one in DNS; reports actually showing up
-				// is the only proof it works, so the proof sits beside the record.
-				if ($model && $model->key && $hasDmarc) {
-					$out[] = $this->deliverabilityReportsResult($domain, $model);
+			// Aggregate reports arriving (specs/deliverability_report_ingest.md
+			// § Surfaces). A DMARC record whose rua address is wrong looks
+			// identical to a correct one in DNS; reports actually showing up
+			// is the only proof it works, so the proof sits beside the record.
+			// Reports already here are shown whatever DNS answers today: a
+			// lookup that timed out must not hide the way to the reports page.
+			if ($model && $model->key) {
+				$reportsRow = $this->deliverabilityReportsResult($domain, $model, $dmarcOk && $hasDmarc);
+				if ($reportsRow !== null) {
+					$out[] = $reportsRow;
 				}
 			}
 		}
@@ -3802,8 +3808,10 @@ class InboundEmailSetupCheck {
 	 * is reports showing up. Reports arriving is a PASS with the count and the
 	 * most recent; a published record with none yet is INFO, because providers
 	 * take a day or more to start and a wrong rua looks exactly the same.
+	 * With no record seen ($dmarc_seen false: none published, or the lookup
+	 * failed) the row shows only when reports have arrived; null otherwise.
 	 */
-	private function deliverabilityReportsResult($domain, $model) {
+	private function deliverabilityReportsResult($domain, $model, bool $dmarc_seen = true) {
 		$count = 0;
 		$latest = null;
 		try {
@@ -3831,6 +3839,9 @@ class InboundEmailSetupCheck {
 						'label' => 'Open Reports')));
 		}
 
+		if (!$dmarc_seen) {
+			return null;
+		}
 		return $this->r('domain.deliverability_reports', $domain, 'domain', 'Deliverability reports',
 			self::OPTIONAL, self::INFO,
 			'No provider reports have arrived for ' . $domain . ' yet.',
