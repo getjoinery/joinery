@@ -28,6 +28,7 @@
  *   vault_gated  Writing it requires an open vault unlock window.
  *   managed      Machine-written. Never rendered on a form.
  *
+ * @version 1.7 - groupCollapsed(): a group named in settingsCollapsedGroups renders folded
  * @version 1.6 - type radio, with option_descriptions: a sentence under each choice
  * @version 1.5 - clearsPages ["/"] clears every cached page (a setting that changes a header every page sends)
  * @version 1.4 - type user: a user id, chosen with the user search picker
@@ -255,6 +256,20 @@ class SettingsDeclarations {
 		return (is_array($data) && !empty($data['settingsMirrorGroups']) && is_array($data['settingsMirrorGroups']))
 			? $data['settingsMirrorGroups']
 			: array();
+	}
+
+	/**
+	 * Whether a group renders folded, from the manifest's
+	 * `settingsCollapsedGroups` list: for tuning most sites leave alone.
+	 */
+	public static function groupCollapsed(string $source, string $group): bool {
+		$path = $source === 'core'
+			? PathHelper::getIncludePath('settings.json')
+			: PathHelper::getIncludePath('plugins/' . $source . '/plugin.json');
+		$data = json_decode((string)@file_get_contents($path), true);
+		$list = (is_array($data) && isset($data['settingsCollapsedGroups']) && is_array($data['settingsCollapsedGroups']))
+			? $data['settingsCollapsedGroups'] : array();
+		return in_array($group, $list, true);
 	}
 
 	/**

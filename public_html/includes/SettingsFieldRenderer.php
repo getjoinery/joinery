@@ -12,6 +12,7 @@
  * reasoning about the deployment, which is the page's job. What it may not do
  * is invent a field the manifest does not declare.
  *
+ * @version 1.13 - a group named in settingsCollapsedGroups renders inside a closed <details>
  * @version 1.12 - type radio: choices with a sentence under each (option_descriptions)
  * @version 1.11 - a select whose stored value is none of its choices is drawn at its declared default, not its first choice
  * @version 1.10 - type user: the chosen user is labelled as user_search labels it
@@ -168,9 +169,19 @@ class SettingsFieldRenderer {
 		if (empty(self::selected($fields, $options))) return array();
 
 		$heading = $options['heading_level'] ?? 'h4';
-		echo '<' . $heading . '>' . htmlspecialchars(SettingsDeclarations::groupLabel($label_source, $group))
-		   . '</' . $heading . '>';
-		return self::renderGroup($form, $group, $options);
+		$title = htmlspecialchars(SettingsDeclarations::groupLabel($label_source, $group));
+		if (!SettingsDeclarations::groupCollapsed($label_source, $group)) {
+			echo '<' . $heading . '>' . $title . '</' . $heading . '>';
+			return self::renderGroup($form, $group, $options);
+		}
+		// Folded until opened. The fields are in the form either way, so a
+		// save writes them and a rule in another box can still reveal them.
+		echo '<details class="jy-settings-collapsed-group"><summary>'
+		   . '<' . $heading . ' style="display:inline">' . $title . '</' . $heading . '>' // jy-allow-style: heading sits beside the disclosure marker
+		   . '</summary>';
+		$rendered = self::renderGroup($form, $group, $options);
+		echo '</details>';
+		return $rendered;
 	}
 
 	/**

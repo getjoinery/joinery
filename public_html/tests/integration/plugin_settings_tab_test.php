@@ -219,6 +219,26 @@ if (empty($sources)) {
 		'the renderer never closes one or adds a submit button');
 }
 
+// A group the manifest lists in settingsCollapsedGroups is drawn folded, its
+// fields still inside the form. Joinery AI folds its Advanced box.
+if (!in_array('joinery_ai', $sources, true)) {
+	harness_skip('a collapsed group renders folded', 'joinery_ai is not active here');
+} else {
+	check(SettingsDeclarations::groupCollapsed('joinery_ai', 'advanced')
+		&& !SettingsDeclarations::groupCollapsed('joinery_ai', 'chat'),
+		'settingsCollapsedGroups names which groups fold');
+	$fold_form = new FormWriterV2HTML5('pst_fold_form');
+	ob_start();
+	SettingsFieldRenderer::renderSource($fold_form, 'joinery_ai');
+	$folded = ob_get_clean();
+	$open_at = strpos($folded, '<details class="jy-settings-collapsed-group">');
+	$field_at = strpos($folded, 'joinery_ai_default_temperature');
+	$close_at = $open_at === false ? false : strpos($folded, '</details>', $open_at);
+	check($open_at !== false && $field_at !== false && $close_at !== false
+		&& $open_at < $field_at && $field_at < $close_at && strpos($folded, '<details', 0) === $open_at,
+		'Advanced alone is drawn inside a closed details box, its fields inside it');
+}
+
 
 // =========================================================================
 section('D. General Settings no longer carries plugin fields');

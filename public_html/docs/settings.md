@@ -107,6 +107,11 @@ manifest:
 },
 ```
 
+A group of tuning most sites leave alone can start folded:
+`"settingsCollapsedGroups": ["advanced"]` draws that box closed under its
+heading, opened with a click. Its fields are in the form either way, so a save
+writes them.
+
 A plugin page can also show a group declared elsewhere, with
 `"settingsMirrorGroups": ["inbound_provider"]`. The mirrored group is rendered
 *and* writable from that page — it is the same field in a second place.

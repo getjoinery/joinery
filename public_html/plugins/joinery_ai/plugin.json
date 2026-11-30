@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.26.43",
+    "version": "0.26.44",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -100,6 +100,7 @@
         "limits": "Limits",
         "advanced": "Advanced"
     },
+    "settingsCollapsedGroups": ["advanced"],
     "settings": [
         {
             "name": "joinery_ai_selection_policy",

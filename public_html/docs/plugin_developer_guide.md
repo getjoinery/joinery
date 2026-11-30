@@ -1117,7 +1117,7 @@ never overwritten.
 |---|---|---|---|
 | `name` | Yes | — | Setting key. Must start with the plugin's directory name (unless `legacy_core`). |
 | `default` | No | `""` | String value stored in `stg_value`. Always a string — use `"0"`/`"1"` for booleans, `"42"` for numbers. JSON-native booleans/numbers are rejected at validation time. |
-| `group` | No | plugin name | Which box the field renders in. Headings come from the `settingsGroups` map. |
+| `group` | No | plugin name | Which box the field renders in. Headings come from the `settingsGroups` map; a group listed in `settingsCollapsedGroups` starts folded. |
 | `label` | For anything renderable | — | Field label. Without it the field renders under its raw name. |
 | `type` | No | `text` | `text`, `number`, `checkbox`, `select`, `password`, `textarea`. |
 | `options` / `options_from` | For `select` | — | Literal `value: label` map, or `Class::method` returning one. `options_from` needs `options_include` unless the class is core. |
