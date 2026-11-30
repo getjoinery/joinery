@@ -205,6 +205,16 @@ if (preg_match('/^# The site may have refused the address asked for.*?^fi\n/ms',
 } else {
 	check(false, 'the StackScript\'s sign-in block is found in linode_stackscript.sh');
 }
+// A deferred certificate does not send the owner away: the server's address
+// signs in now over http, and the domain's https once it works (plain_http_sign_in).
+check(strpos($handoff_b, 'sign in only once') === false
+	&& strpos($handoff_b, 'SIGN_IN_AT="http://${SERVER_IP}/login, then https://${DOMAIN}/login once it works"') !== false
+	&& strpos($handoff_b, 'once https works you will be asked to choose a new one') !== false,
+	'with the certificate deferred, the StackScript says to sign in at the server\'s address now');
+// A site with no domain is named from the Linode ID; the hostname is still localhost then.
+check(strpos($handoff_b, 'SITENAME="joinery$(printf \'%s\' "${LINODE_ID:-}" | tr -cd \'0-9\')"') !== false
+	&& strpos($handoff_b, '$(hostname | tr -cd') === false,
+	'a StackScript site with no domain is named from the Linode ID, not the hostname');
 
 // fix_permissions.sh sweeps the whole site root — 770 www-data:user1 in
 // production, 777 in dev. Without an explicit re-pin the credentials file

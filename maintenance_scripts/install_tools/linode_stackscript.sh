@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#VERSION 2.5 - With the certificate deferred, the summary says the site can be signed in to now at the
+#              server's address over http (the password crosses unprotected, and a new one is asked for
+#              once https works), and names /https-status there, which answers before the name points.
+#              A site with no domain is named joinery<Linode ID>: the hostname is still localhost then,
+#              which named every such site joineryocalhost
 #VERSION 2.4 - An admin address the site refused is not given as the sign-in: the summary names the
 #              username admin and why the address was not set (read from the credentials file)
 #VERSION 2.3 - With the certificate deferred, the summary says not to sign in until https works, names
@@ -183,7 +188,8 @@ DOMAIN="${DOMAIN#www.}"
 if [ -n "$DOMAIN" ]; then
     SITENAME=$(echo "$DOMAIN" | cut -d. -f1 | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
 else
-    SITENAME="joinery$(hostname | tr -cd 'a-z0-9' | tail -c 8)"
+    # The hostname is still localhost this early; Linode hands every StackScript its instance's ID.
+    SITENAME="joinery$(printf '%s' "${LINODE_ID:-}" | tr -cd '0-9')"
 fi
 case "$SITENAME" in
     ''|[0-9]*) SITENAME="joinery${SITENAME}" ;;
@@ -468,8 +474,12 @@ case "$DNS_OUTCOME" in
         ;;
 esac
 if [ -n "$DOMAIN" ] && [ -f "/etc/joinery/ssl-retry/${DOMAIN}.conf" ]; then
-    echo "No certificate yet: sign in only once https://$DOMAIN works. What it is waiting for:"
-    echo "  http://$DOMAIN/https-status   (or sudo joinery-https-check in Lish)"
+    SERVER_IP=$(hostname -I | awk '{print $1}')
+    echo "No certificate yet for https://$DOMAIN. Until it comes, sign in at http://$SERVER_IP/login:"
+    echo "the password crosses the internet unprotected there, so use one you use nowhere else;"
+    echo "once https works you will be asked to choose a new one."
+    echo "What it is waiting for: http://$SERVER_IP/https-status   (or sudo joinery-https-check in Lish)"
+    SIGN_IN_AT="http://${SERVER_IP}/login, then https://${DOMAIN}/login once it works"
     echo "A Linode Cloud Firewall must allow inbound TCP 80 and 443 for the certificate to arrive."
     echo ""
 fi
@@ -479,7 +489,7 @@ fi
 CRED_FILE="/var/www/html/${SITENAME}/config/admin_credentials.txt"
 ADMIN_EMAIL_REFUSED_LINE=""
 [ -f "$CRED_FILE" ] && ADMIN_EMAIL_REFUSED_LINE=$(grep '^The address asked for was not set' "$CRED_FILE" | head -1 || true)
-echo "Sign in at: ${SITE_HOST}/login"
+echo "Sign in at: ${SIGN_IN_AT:-${SITE_HOST}/login}"
 if [ -n "$ADMIN_EMAIL_REFUSED_LINE" ]; then
     echo "Username:   admin"
     echo "            $ADMIN_EMAIL_REFUSED_LINE"
