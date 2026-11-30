@@ -18,8 +18,8 @@ as "support is not offered here".
 Postgres full text through `FullTextSearch`. A release's documents are
 `docs/**/*.md` and the `docs/**/*.md` of every plugin that goes out with
 releases (`included_in_publish` not false). A release is indexed once and never edited;
-`sdr_doc_releases` holds one row per indexed release with its docs map and its
-shipped FAQ.
+`sdr_doc_releases` holds one row per indexed release with its docs map (one
+line a document: path, title, first sentence) and its shipped FAQ.
 
 `SupportIndexSweep` (hourly, and the plugin's sync for the node's own release)
 indexes what the node holds and has not indexed: its own release (from the
@@ -36,9 +36,10 @@ newer than its own, and the model is told so.
 **The FAQ.** The shipped FAQ is `docs/faq/*.md` in the release (one file per
 topic, each `##` heading a question); a plugin may ship `docs/faq/*.md` too.
 The local FAQ is `sfq_faq_entries` (`SupportFaqEntry`), written on this node,
-indexed as `faq/local/{id}` on every save and removed on delete. Both are also
-carried whole in every thread's fixed prefix. Neither is a page: a public FAQ
-is an ordinary page.
+indexed as `faq/local/{id}` on every save and removed on delete. Every
+thread's fixed prefix lists the questions of both with their paths; the model
+reads an answer with `read_doc_section` (the path, and the question as the
+heading). Neither is a page: a public FAQ is an ordinary page.
 
 ## A turn
 
@@ -52,8 +53,9 @@ whatever Joinery AI's chat default is.
 The system prompt has three layers (`SupportPrompt`):
 
 1. The fixed prefix: the voice (`support_desk_system_prompt`, or the shipped
-   one), the tool rules, the release's docs map, the shipped FAQ and the local
-   FAQ. The same bytes for every thread on a release with the same tools; one-
+   one), the tool rules, the release's docs map, and the questions of the
+   shipped FAQ and the local FAQ. Every model call in a turn sends it again,
+   so it carries only what tells the model where to look. The same bytes for every thread on a release with the same tools; one-
    hour cache breakpoint.
 2. The thread's facts: date, release, identity, consent, the reads the site's
    agent cannot be asked for, the bundle as received, and the untrusted-input
@@ -65,7 +67,7 @@ The system prompt has three layers (`SupportPrompt`):
 
 | Group | Tools | Offered to |
 |---|---|---|
-| docs | `search_docs`, `read_doc_section` | every thread |
+| docs | `search_docs` (up to 8 hits with excerpts, the best in full), `read_doc_section` | every thread |
 | handoff | `escalate`, `file_bug_report` (with bug_reports and a bundle) | site threads |
 | plane | `node_overview`, `node_incidents`, `node_backup_runs`, `node_jobs` | a site joined here |
 | node | one tool per word in `SupportNodeTools::WORDS` the node reports | a joined site that allowed live reads |

@@ -4,7 +4,8 @@
  * shared first (specs/support_chatbot.md, The prompt, in three layers).
  *
  *   Layer 1, the fixed prefix: the voice block, the tool rules, the release's
- *     docs map, the whole shipped FAQ and the whole local FAQ. Byte-identical
+ *     docs map (one line a document), and the questions of the shipped FAQ
+ *     and the local FAQ (the answers are read from the index). Byte-identical
  *     for every thread on a release with the same tools, so the provider reads
  *     it from cache; it carries the one-hour cache breakpoint. Nothing that
  *     varies by thread may appear in it: the engine test asserts that two
@@ -18,7 +19,9 @@
  *     results in the history.
  *
  * The whole docs are deliberately not loaded: retrieval keeps a turn at cents.
+ * Every model call in a turn sends the prefix again, so it stays short.
  *
+ * @version 0.3.0 - the prefix carries a one-line-a-document map and the FAQ questions only; search returns its best match in full
  * @version 0.2.0 - a signed-in member's widget thread carries what this node records about them (SupportWidget::memberFacts)
  * @version 0.1.2 - a log read names the errors that stopped a request first
  * @version 0.1.1 - the tool rules keep every answer to Joinery and decline the rest
@@ -28,10 +31,12 @@ class SupportPrompt {
 	/** The rules the operator's voice cannot remove. */
 	const TOOL_RULES = "## How you work\n\n"
 		. "- Stay on Joinery: installing, running and fixing it, and the person's own site. Decline anything else in one sentence (general coding, writing, other products, questions about the world) and say what you can help with.\n"
-		. "- Search before you answer anything about how Joinery works: search_docs with the words the documentation would use, "
-		. "then read_doc_section on the section you rely on. Search again with other words before you say the documentation is silent.\n"
+		. "- Search before you answer anything about how Joinery works: search_docs with the words the documentation would use. "
+		. "It returns its best match in full; read another section with read_doc_section only when you rely on it. "
+		. "Search again with other words before you say the documentation is silent.\n"
 		. "- Cite what you drew on as the path and heading, e.g. docs/backups.md > Restore.\n"
-		. "- The FAQ below answers common questions outright; prefer it when it fits, and cite it like a document.\n"
+		. "- The FAQ questions below are answered outright in the index; when one fits, read its answer with read_doc_section "
+		. "(its path, and the question as the heading), prefer it, and cite it like a document.\n"
 		. "- A read of the person's site is bounded and redacted on their server before it reaches you. One read answers one question: "
 		. "do not read the same thing twice in a turn. Say which reads you made.\n"
 		. "- A read the site refuses is reported in the site's own words; repeat them and say what the person can do.\n"
@@ -44,7 +49,7 @@ class SupportPrompt {
 	/** The widget's rules: no site, no reads, no handoff. */
 	const WIDGET_RULES = "## How you work\n\n"
 		. "- Stay on Joinery: installing, running and fixing it, and what it does. Decline anything else in one sentence (general coding, writing, other products, questions about the world) and say what you can help with.\n"
-		. "- Search before you answer: search_docs, then read_doc_section on the section you rely on.\n"
+		. "- Search before you answer: search_docs returns its best match in full; read another section with read_doc_section only when you rely on it.\n"
 		. "- Cite what you drew on as the path and heading, or the public page.\n"
 		. "- Nothing about any site can be read from here.";
 
@@ -69,15 +74,16 @@ class SupportPrompt {
 		$parts[] = $widget ? self::WIDGET_RULES : self::TOOL_RULES;
 		$map = SupportDocIndex::mapFor($release);
 		$parts[] = '## Documentation of release ' . $release . "\n\n"
-			. 'Every document you can search, with its main sections. Paths are what read_doc_section takes.' . "\n\n"
+			. 'Every document you can search, one line each; search_docs finds the sections inside. Paths are what read_doc_section takes.' . "\n\n"
 			. ($map !== '' ? $map : '(No documentation is indexed for this release.)');
 		$faq = SupportDocIndex::shippedFaqFor($release);
 		if ($faq !== '') {
-			$parts[] = '## FAQ shipped with release ' . $release . "\n\n" . $faq;
+			$parts[] = '## FAQ shipped with release ' . $release . "\n\n"
+				. 'The questions it answers, each with its path. Read an answer with read_doc_section {path, heading: the question}.' . "\n\n" . $faq;
 		}
 		$local = SupportDocIndex::localFaq();
 		if ($local !== '') {
-			$parts[] = "## FAQ written by this support desk\n\nWritten by the people who run this desk; each says the release it was written on.\n\n" . $local;
+			$parts[] = "## FAQ written by this support desk\n\nWritten by the people who run this desk. Read an answer with read_doc_section {path, heading: the question}.\n\n" . $local;
 		}
 		return implode("\n\n", $parts);
 	}

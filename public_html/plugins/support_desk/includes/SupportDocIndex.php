@@ -17,8 +17,9 @@
  * heading into rows of sds_doc_sections. A section
  * longer than SECTION_CAP is split at paragraph boundaries with its heading
  * chain repeated. Beside the rows, a SupportDocRelease row carries the
- * release's docs map and its shipped FAQ, which the fixed prefix of every
- * thread on that release carries whole.
+ * release's docs map (one line a document) and its shipped FAQ; the fixed
+ * prefix of every thread on that release carries the map and the FAQ's
+ * questions, and the answers are read from the index.
  *
  * Rows tagged `current` belong to no release: this node's public pages
  * (indexMarketing(), rebuilt on every sweep) and the operator's local FAQ
@@ -28,6 +29,7 @@
  * The documents are this platform's own, read from its own archives; nothing
  * here reads a path a request named.
  *
+ * @version 0.3.0 - the map is one line a document; the prefix lists FAQ questions, not answers; a search hit carries its body
  * @version 0.2.1 - inside a caller's transaction (a plugin sync during activation) it works in a savepoint
  * @version 0.2.0 - documents come from docs/ alone: the root-file list (INSTALL_README.md) is gone with that file's guide
  * @version 0.1.0
@@ -48,6 +50,9 @@ class SupportDocIndex {
 
 	/** Characters of a search hit's excerpt. */
 	const SNIPPET_LENGTH = 260;
+
+	/** Longest line of the docs map, in characters. */
+	const MAP_LINE_CAP = 160;
 
 	// ------------------------------------------------------------- building
 
@@ -279,9 +284,9 @@ class SupportDocIndex {
 	}
 
 	/**
-	 * A document's lines in the docs map: its path, title and first sentence,
-	 * then its second-level headings, so the model's first search can name the
-	 * words a section uses.
+	 * A document's line in the docs map: its path, title and first sentence.
+	 * The headings inside are left to search_docs, which finds them; the map
+	 * only tells the model which documents exist.
 	 */
 	private static function mapLines(string $path, string $markdown, array $sections): string {
 		$title = self::titleOf($path, $markdown);
@@ -293,19 +298,12 @@ class SupportDocIndex {
 				break;
 			}
 		}
-		$out = '- ' . $path . ' — ' . $title . ($summary !== '' ? ': ' . $summary : '');
-		$seen = array();
-		foreach ($sections as $s) {
-			$parts = explode(' > ', (string)$s['heading']);
-			if (count($parts) >= 2) {
-				$h2 = $parts[1];
-				if (!isset($seen[$h2])) {
-					$seen[$h2] = true;
-					$out .= "\n    - " . $h2;
-				}
-			}
-		}
-		return $out;
+		return self::mapLine('- ' . $path . ' — ' . $title . ($summary !== '' ? ': ' . $summary : ''));
+	}
+
+	/** One map line, cut to MAP_LINE_CAP characters. */
+	private static function mapLine(string $line): string {
+		return mb_strlen($line) > self::MAP_LINE_CAP ? rtrim(mb_substr($line, 0, self::MAP_LINE_CAP - 1)) . '…' : $line;
 	}
 
 	private static function firstSentence(string $text): string {
@@ -553,7 +551,7 @@ class SupportDocIndex {
 	/**
 	 * Search a release's rows and the `current` rows. Every word must match;
 	 * when none does, any word may. Returns rows of
-	 * [path, heading, part, kind, snippet].
+	 * [path, heading, part, kind, body, ref_id, snippet], best first.
 	 */
 	public static function search(string $release, string $query, int $limit = self::SEARCH_LIMIT): array {
 		if (!FullTextSearch::isSearchable($query)) {
@@ -574,6 +572,8 @@ class SupportDocIndex {
 				'heading' => $r['sds_heading'],
 				'part'    => (int)$r['sds_part'],
 				'kind'    => $r['sds_kind'],
+				'body'    => (string)$r['sds_body'],
+				'ref_id'  => $r['sds_ref_id'] !== null ? (int)$r['sds_ref_id'] : null,
 				'snippet' => html_entity_decode(strip_tags(FullTextSearch::snippet((string)$r['sds_body'], $query, self::SNIPPET_LENGTH)), ENT_QUOTES, 'UTF-8'),
 			);
 		}
@@ -590,7 +590,7 @@ class SupportDocIndex {
 		$rank_sql = 'ts_rank(' . FullTextSearch::expression('sds_search_text') . ", websearch_to_tsquery('"
 			. FullTextSearch::CONFIG . "', ?), 1)";
 		$rank_params = $match_params;
-		$sql = 'SELECT sds_path, sds_heading, sds_part, sds_kind, sds_body,
+		$sql = 'SELECT sds_path, sds_heading, sds_part, sds_kind, sds_body, sds_ref_id,
 				' . $rank_sql . " * CASE WHEN sds_kind IN ('faq', 'local_faq') THEN 2 ELSE 1 END AS score
 			FROM sds_doc_sections
 			WHERE sds_release IN (?, ?) AND " . $match_sql . '
@@ -645,28 +645,50 @@ class SupportDocIndex {
 		);
 	}
 
-	/** The docs map of a release ('' when the release is not indexed). */
+	/**
+	 * The docs map of a release, one line a document ('' when the release is
+	 * not indexed). A release indexed before the map lost its headings still
+	 * stores them; they are dropped here, so every release reads the same way.
+	 */
 	public static function mapFor(string $release): string {
 		$row = SupportDocRelease::forRelease($release);
-		return $row ? (string)$row->get('sdr_map') : '';
+		if (!$row) {
+			return '';
+		}
+		$out = array();
+		foreach (explode("\n", (string)$row->get('sdr_map')) as $line) {
+			if (strpos($line, '- ') === 0) {
+				$out[] = self::mapLine($line);
+			}
+		}
+		return implode("\n", $out);
 	}
 
-	/** The shipped FAQ of a release, whole ('' when it has none). */
+	/**
+	 * The questions the shipped FAQ of a release answers, one line each with
+	 * the path that read_doc_section opens it by ('' when it has none). The
+	 * answers stay in the index.
+	 */
 	public static function shippedFaqFor(string $release): string {
 		$row = SupportDocRelease::forRelease($release);
-		return $row ? (string)$row->get('sdr_faq') : '';
+		if (!$row || !preg_match_all('/^### (.+)\n\(([^)\n]+)\)$/m', (string)$row->get('sdr_faq'), $m, PREG_SET_ORDER)) {
+			return '';
+		}
+		$out = array();
+		foreach ($m as $hit) {
+			$out[] = '- ' . trim($hit[1]) . ' — ' . trim($hit[2]);
+		}
+		return implode("\n", $out);
 	}
 
-	/** The operator's local FAQ, whole, oldest first, as the fixed prefix carries it. */
+	/** The questions of the operator's local FAQ, oldest first, one line each with the path read_doc_section opens it by. */
 	public static function localFaq(): string {
 		$out = array();
 		foreach (new MultiSupportFaqEntry(array('deleted' => false), array('sfq_faq_entry_id' => 'ASC')) as $e) {
-			$block = '### ' . $e->get('sfq_question') . "\n(" . $e->indexPath()
-				. ($e->get('sfq_release') ? ', written on release ' . $e->get('sfq_release') : '') . ")\n"
-				. trim((string)$e->get('sfq_answer'));
-			$out[] = $block;
+			$out[] = '- ' . trim((string)$e->get('sfq_question')) . ' — ' . $e->indexPath()
+				. ($e->get('sfq_release') ? ' (written on release ' . $e->get('sfq_release') . ')' : '');
 		}
-		return implode("\n\n", $out);
+		return implode("\n", $out);
 	}
 
 	/**

@@ -13,6 +13,7 @@
  * Text that came from another machine (a node's notes, its error messages)
  * reaches the model inside the thread's envelope.
  *
+ * @version 0.4.0 - search_docs returns its best match in full
  * @version 0.3.0 - SupportMailboxStatusTool, the spam-learning tool widened to one mail domain
  * @version 0.2.0 - SupportRelayStatusTool
  * @version 0.1.0
@@ -23,7 +24,7 @@ class SupportSearchDocsTool implements RecipeToolInterface {
 
 	public static function description(): string {
 		return 'Search the documentation and FAQ of the release the person runs, and this node\'s public pages. '
-			. 'Every word must match; when nothing does, any word may. Returns up to 8 sections: path, heading chain and an excerpt. '
+			. 'Every word must match; when nothing does, any word may. Returns up to 8 sections, best first: path, heading chain and an excerpt, and the best one in full. '
 			. 'Search with the words the docs would use; search again with other words before concluding the docs are silent.';
 	}
 
@@ -48,13 +49,28 @@ class SupportSearchDocsTool implements RecipeToolInterface {
 		}
 		$lines = array('Sections matching "' . $query . '" (release ' . $sctx->release() . '):');
 		foreach ($hits as $i => $h) {
-			$lines[] = ($i + 1) . '. ' . $h['path'] . ' — ' . $h['heading']
-				. ($h['part'] > 0 ? ' (part ' . ($h['part'] + 1) . ')' : '')
-				. ($h['kind'] === 'faq' || $h['kind'] === 'local_faq' ? ' [FAQ]' : '')
+			$lines[] = ($i + 1) . '. ' . self::label($h)
 				. "\n   " . $h['snippet'];
 		}
-		$lines[] = 'Read a section with read_doc_section {path, heading} before relying on it.';
+		// The best match in full, so a question the first hit answers needs no
+		// second call (each call sends the whole prompt again).
+		$best = $hits[0];
+		if ($best['kind'] === SupportDocSection::KIND_LOCAL_FAQ && $best['ref_id']) {
+			SupportFaqEntry::noteCited((int)$best['ref_id']);
+		}
+		$lines[] = '';
+		$lines[] = 'Section 1 in full (' . self::label($best) . '):';
+		$lines[] = trim($best['body']);
+		$lines[] = '';
+		$lines[] = 'Read any other section with read_doc_section {path, heading} before relying on it.';
 		return implode("\n", $lines);
+	}
+
+	/** A hit as the result names it: path, heading chain, part, FAQ mark. */
+	private static function label(array $h): string {
+		return $h['path'] . ' — ' . $h['heading']
+			. ($h['part'] > 0 ? ' (part ' . ($h['part'] + 1) . ')' : '')
+			. ($h['kind'] === 'faq' || $h['kind'] === 'local_faq' ? ' [FAQ]' : '');
 	}
 }
 

@@ -19,6 +19,7 @@
  *
  * Everything shown that a site sent is untrusted text, escaped here.
  *
+ * @version 0.1.1 - the index note names a one-line map and the FAQ questions
  * @version 0.1.0
  */
 $session = SessionControl::get_instance();
@@ -180,7 +181,7 @@ if ($view === 'threads') {
 } else {
 	echo '<p>Each release this node holds is indexed once: its documentation and shipped FAQ, split by heading. A thread searches the release its site runs '
 		. '(or the nearest indexed one) and this node\'s public pages. The fixed prefix is what every thread on a release carries before its own facts: '
-		. 'the voice, the rules, the documentation map and the whole FAQ. The provider caches it for an hour; the first thread after that pays to write it again.</p>';
+		. 'the voice, the rules, the documentation map (one line a document) and the FAQ\'s questions. The provider caches it for an hour; the first thread after that pays to write it again.</p>';
 	echo '<p>' . AdminPage::action_button('Index now', $base, array('hidden' => array('action' => 'index_now'))) . '</p>';
 	$model = trim((string)Globalvars::get_instance()->get_setting('support_desk_model', true, true));
 	$page->tableheader(array('Release', 'From', 'Sections', 'Fixed prefix (about)', 'Writing it to cache costs (about)', 'Indexed'), array('title' => 'Indexed releases'));

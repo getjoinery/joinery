@@ -145,7 +145,9 @@ check(strpos((string)$rel->get('sdr_map'), 'plugins/keptplugin/') === false,
 	'a plugin that does not go out with releases is not indexed');
 check(strpos((string)$rel->get('sdr_map'), 'docs/faq/mail.md') === false
 	&& strpos((string)$rel->get('sdr_faq'), 'sender domain is not verified') !== false,
-	'the FAQ is carried whole, not as a map line');
+	'the FAQ is stored whole, not as a map line');
+check(strpos((string)$rel->get('sdr_map'), "\n    - ") === false && strpos((string)$rel->get('sdr_map'), 'Restore') === false,
+	'the map is one line a document, with no headings', (string)$rel->get('sdr_map'));
 list($picked, $exact) = SupportDocIndex::releaseFor(SDE_RELEASE);
 check($picked === SDE_RELEASE && $exact, 'a site on an indexed release reads its own');
 list($picked2, $exact2) = SupportDocIndex::releaseFor('9.9.999');
@@ -162,6 +164,15 @@ $any = SupportDocIndex::search(SDE_RELEASE, 'zebra unicorn');
 check(count($any) === 1 && $any[0]['path'] === 'plugins/fixtureplugin/docs/overview.md', 'no all-words hit falls back to any word');
 $sec = SupportDocIndex::readSection(SDE_RELEASE, 'docs/backups.md', 'Restore');
 check($sec && $sec['found'] && strpos($sec['text'], 'How to restore') !== false, 'a section reads by its last heading');
+$faq_sec = SupportDocIndex::readSection(SDE_RELEASE, 'docs/faq/mail.md', 'Why does my site say the sender domain is not verified?');
+check($faq_sec && $faq_sec['found'] && strpos($faq_sec['text'], 'Add the DKIM and SPF records') !== false,
+	'a FAQ answer reads by its path and question, as the prefix tells the model');
+// A release indexed while the map still listed headings reads as one line a document.
+$stored_map = (string)$rel->get('sdr_map');
+SupportDocRelease::updateColumns((int)$rel->key, array('sdr_map' => $stored_map . "\n    - An old heading line"));
+check(strpos(SupportDocIndex::mapFor(SDE_RELEASE), 'An old heading line') === false
+	&& strpos(SupportDocIndex::mapFor(SDE_RELEASE), 'docs/backups.md') !== false, 'an older stored map loses its heading lines when read');
+SupportDocRelease::updateColumns((int)$rel->key, array('sdr_map' => $stored_map));
 $miss = SupportDocIndex::readSection(SDE_RELEASE, 'docs/backups.md', 'Nope');
 check($miss && !$miss['found'] && in_array('Backups > Keys', $miss['headings'], true), 'a wrong heading lists the real ones');
 
@@ -258,7 +269,10 @@ check(strpos($b1[0]['text'], (string)$thread->get('sth_nonce')) === false && str
 check($b1[1]['text'] !== $b2[1]['text'] && strpos($b1[1]['text'], UntrustedEnvelope::open((string)$thread->get('sth_nonce'))) !== false,
 	'the thread\'s facts sit after it, inside the thread\'s envelope');
 check(strpos($b1[0]['text'], 'sender domain is not verified') !== false && strpos($b1[0]['text'], 'docs/backups.md') !== false,
-	'the prefix carries the map and the FAQ');
+	'the prefix carries the map and the FAQ questions');
+check(strpos($b1[0]['text'], 'Why does my site say the sender domain is not verified? — docs/faq/mail.md') !== false
+	&& strpos($b1[0]['text'], 'Add the DKIM and SPF records') === false,
+	'the prefix lists each FAQ question with its path, not its answer');
 check(!array_intersect($tools, SupportNodeTools::WORDS) && in_array('search_docs', $tools, true) && in_array('escalate', $tools, true),
 	'a thread from a host not joined here is offered no reads');
 
@@ -282,6 +296,8 @@ $names = array_column($trace, 'name');
 check($names === array('search_docs', 'fetch_url', 'read_doc_section'), 'the trace keeps every call', json_encode($names));
 check(!empty($trace[1]['is_error']) && $trace[1]['output'] === 'refused: not offered in this run', 'a tool the turn was not offered is refused by the loop');
 check(strpos((string)$trace[0]['output'], 'docs/backups.md') !== false, 'the search found the section');
+check(strpos((string)$trace[0]['output'], 'Section 1 in full') !== false && strpos((string)$trace[0]['output'], 'How to restore') !== false,
+	'the search returns its best match in full', (string)$trace[0]['output']);
 check((int)$assistant->get('aim_input_tokens') === 3 * 100 + 50 && (int)$assistant->get('aim_output_tokens') === 3 * 20 + 30,
 	'tokens are recorded', (int)$assistant->get('aim_input_tokens') . ' in');
 check((int)$assistant->get('aim_cache_read_tokens') === 400 && (int)$assistant->get('aim_cache_write_tokens') === 10,
