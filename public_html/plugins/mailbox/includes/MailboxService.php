@@ -49,6 +49,7 @@
  * File::is_viewable() (owner-or-admin), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.71 - the list preview never shows an AI summary of a sent message
  * @version 1.70 - the sender-check readout knows a Joinery Direct row (InboundEmailMessage::authOrigin)
  * @version 1.69 - previewMaxBytes() and PREVIEW_MAX_CHARS: the text preview's limits, one place for the server's
  *                preview and the browser's (Fortress) one
@@ -1606,7 +1607,10 @@ class MailboxService {
 					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_subject END AS iem_subject,
 					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_body_plain END AS iem_body_plain,
 					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_body_html END AS iem_body_html,
-					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_ai_summary END AS iem_ai_summary,
+					-- An AI summary of the member's own sent mail is never shown:
+					-- as a thread's preview it reads as the other side replying.
+					CASE WHEN iem_inbound_email_message_id IN ($in_full) AND iem_direction = 'inbound'
+						THEN iem_ai_summary END AS iem_ai_summary,
 					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_snippet END AS iem_snippet
 				FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id IN ($in)";
 		$rows = $this->db()->query($sql)->fetchAll(PDO::FETCH_ASSOC);

@@ -22,6 +22,7 @@
  * on a mailbox the recipe covers. Without the owner check one member could
  * mark another's message judged and hide it from that member's own scan.
  *
+ * @version 1.8 - the device queue takes inbound mail only, as EmailJobCandidates does
  * @version 1.7 - recipesFor() carries device_ai_origin, for a phone to read (specs/fortress_mobile_apps.md § R13)
  * @version 1.6 - originTrust(): an https tailnet name (.ts.net) is the person's own network
  * @version 1.5 - pendingCount(), deviceQueues(), lastJudgedOnDevice(): what the AI panel says
@@ -181,7 +182,7 @@ class MailboxDeviceAi {
 				  AND iem_sealed_key LIKE :mail_key
 				  AND iem_delete_time IS NULL
 				  AND iem_spam_verdict IS DISTINCT FROM \'spam\'
-				  AND iem_direction IS DISTINCT FROM \'draft\'
+				  AND iem_direction = \'inbound\'
 				  AND iem_pending_parse IS NOT TRUE
 				  AND iem_is_read = false' . $where_time . $where_cursor . '
 				  AND ' . MultiAipRecipeItemLog::notExistsClause('iem_inbound_email_message_id::text');

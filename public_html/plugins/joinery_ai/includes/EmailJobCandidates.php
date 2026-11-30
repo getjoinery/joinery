@@ -11,10 +11,14 @@
  *
  * The rules:
  *   - one of the recipe's bound mailboxes (the union across its
- *     `mailbox_aliases` list), not deleted, not spam, and not a draft — a
+ *     `mailbox_aliases` list), not deleted, not spam;
+ *   - INBOUND. Mail the owner wrote needs no summary, scan or calendar
+ *     proposal, and a summary of a sent reply shown as the thread's preview
+ *     reads as the other side writing back. That also keeps drafts out: a
  *     half-written draft must never reach the model, and marking one handled
  *     would suppress the real judgement of the sent version, which reuses the
- *     same row;
+ *     same row. A Sent copy pulled from a connected account can arrive unread, so
+ *     the UNREAD rule below does not keep it out on its own;
  *   - not already in this recipe's processing log (idempotency). The log is
  *     scoped per RECIPE, so triage/scan/schedule recipes on one mailbox never
  *     suppress each other. Item keys are message ids, unique across mailboxes,
@@ -43,6 +47,7 @@
  * the standard addresses on the same list are unaffected — instead of anything
  * reading ciphertext as if it were text.
  *
+ * @version 1.4 - inbound mail only: never the owner's own sent mail
  * @version 1.3 - never selects a Fortress message
  * @version 1.2
  * @changelog 1.2 - lookback_days floor on iem_received_time (default 7 days)
@@ -222,7 +227,7 @@ class EmailJobCandidates {
 			WHERE iem_iea_inbound_email_alias_id IN (" . implode(', ', $placeholders) . ")
 			  AND iem_delete_time IS NULL
 			  AND iem_spam_verdict IS DISTINCT FROM 'spam'
-			  AND iem_direction IS DISTINCT FROM 'draft'
+			  AND iem_direction = 'inbound'
 			  AND iem_pending_parse IS NOT TRUE
 			  -- Fortress mail: sealed to a key only the owner's devices hold, and
 			  -- never read by server-side AI (specs/client_custody_mail.md § R7).

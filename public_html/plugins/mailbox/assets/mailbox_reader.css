@@ -1,7 +1,7 @@
 /*
  * Mailbox Reader styles — two-pane Gmail layout: a left rail plus a single main
  * pane that swaps between the conversation list and an opened conversation.
- * Vanilla CSS, no framework. @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
+ * Vanilla CSS, no framework. @version 2.59 — .mbx-message-reply (a reply arrow on each message), .mbx-kebab-sep, .mbx-compose-context; @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
  * @version 2.53 — contacts pane: .mbx-contact-edit pencils, .mbx-contacts-locked;
  *   the add/import controls and the delete button are gone (the Contacts page has them)
  * @version 2.52 — .mbx-thread-purge removed (Trash rows show the received date)
@@ -685,6 +685,14 @@
 	border: none; background: none; text-align: left; cursor: pointer;
 }
 .mbx-kebab-item:hover { background: #f1f6fd; }
+.mbx-kebab-sep { height: 1px; background: #eef1f4; margin: 4px 0; }
+/* Reply arrow in each message's head: answers that message, not the latest. */
+.mbx-message-reply {
+	border: none; background: none; cursor: pointer;
+	font-size: var(--mbx-text-lg); line-height: 1; color: #6b7280;
+	padding: 4px 6px; border-radius: 4px;
+}
+.mbx-message-reply:hover { background: #e9eef3; color: #111827; }
 .mbx-message-body { padding: 12px; font-size: var(--mbx-text-md); }
 .mbx-message-body pre {
 	white-space: pre-wrap; word-break: break-word; margin: 0;
@@ -896,6 +904,9 @@
 /* The title pushes both icon buttons (discard, close) to the right edge as one
  * group — space-between would strand the trash can in the middle of the bar. */
 .mbx-compose-title { font-weight: 600; font-size: var(--mbx-text-lg); color: #111827; margin-right: auto; }
+/* Which message the compose answers ("Replying to Ann, 3:14 PM"). */
+.mbx-compose-context { padding: 8px 16px 0; font-size: var(--mbx-text-sm); color: #6b7280; }
+.mbx-compose-context[hidden] { display: none; }
 .mbx-compose-error {
 	margin: 12px 16px 0;
 	background: #fef0ee; border: 1px solid #f1c4bf; color: #b42318;

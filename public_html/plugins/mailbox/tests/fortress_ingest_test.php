@@ -41,6 +41,7 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_ingest
  *
+ * @version 1.4 - the reply-offer check reads canReplyTo() (every message offers a reply)
  * @version 1.3 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
  * @version 1.2 - carries the reader-API checks (fortress_reader_api folded in)
  * @version 1.1 - builds on fortress_fixture(), whose teardown also takes the Sent copy's Files
@@ -453,7 +454,7 @@ try {
 	check($loaded instanceof InboundEmailMessage && intval($loaded->key) === $mid,
 		'the sender loads the source (the quote comes from source_open: fortress_compose)', is_string($loaded) ? $loaded : '');
 	$reader_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/assets/mailbox_reader.js'));
-	check(strpos($reader_src, "latest.alias_id != null && !latest.fortress_placeholder") !== false,
+	check(strpos($reader_src, "m.alias_id != null && !m.fortress_placeholder") !== false,
 		'and the reader offers reply chips on one it opened, none on one it could not');
 
 	// ---------------------------------------------------------------- inline images

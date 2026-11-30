@@ -36,6 +36,7 @@
  * mailbox is open. See plugins/mailbox/docs/overview.md § The list toolbar and
  * multi-select.
  *
+ * @version 1.38.0 - the compose names the message it answers (#mbx-compose-context)
  * @version 1.37.0 - attachmentOpeners (Drive's opener offers: "Open in editor" saves a copy to Drive), the shared
  *                   Drive upload script; a Fortress reader loads the document reader with the preview's limits
  * @version 1.36.0 - open_mailbox: a link can name the mailbox to show
@@ -320,6 +321,7 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 				<button type="button" class="mbx-iconbtn" id="mbx-compose-discard" title="Discard draft">&#128465;</button>
 				<button type="button" class="mbx-iconbtn" id="mbx-compose-close" title="Save &amp; close">&times;</button>
 			</div>
+			<div class="mbx-compose-context" id="mbx-compose-context" hidden></div>
 			<div class="mbx-compose-error" id="mbx-compose-error" hidden></div>
 			<?php
 			// The send-capability preflight (MailboxService's send_ok / send_error

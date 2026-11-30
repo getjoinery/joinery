@@ -2767,7 +2767,7 @@ mailbox the recipe covers):
   be reached and answers.
 - `mailbox/device_ai_entries {recipe_id, alias_id?, before_id?}` — 100
   unjudged Fortress rows per page, newest first by id cursor, with the same
-  filters as `EmailJobCandidates` (live, not spam, not a draft, parsed,
+  filters as `EmailJobCandidates` (live, not spam, inbound only, parsed,
   unread, lookback) and no `aip_recipe_item_log` row for the recipe. Each
   entry carries its clear authentication results and its sealed columns
   (`ENTRY_COLUMNS`: sender, subject, bodies, raw headers, attachment manifest,
@@ -4141,7 +4141,9 @@ Read/star state lives **on the message row** (`iem_is_read`, `iem_is_starred`,
 `iem_read_time`) — not in a per-viewer table. On a shared mailbox this means read
 state is **shared** among everyone with access (team-inbox semantics: you see
 what a colleague already handled). Opening a thread marks it read for everyone on
-that mailbox. Read/star state is a property of the mailbox row, shared by everyone
+that mailbox, and so does the reload of the open thread after a send, which can
+bring in a reply that arrived while yours was being written. In an open thread the
+newest message and every unread one are expanded; the rest are collapsed. Read/star state is a property of the mailbox row, shared by everyone
 granted access to it.
 
 ### Sender names
@@ -4423,6 +4425,14 @@ labelled "Sent"). A **New message** button (the reader's list header, and the
 mailbox screen's toolbar on iOS) starts a conversation from scratch instead —
 see "New message" below for what differs.
 
+- **Which message is answered.** The chips at the bottom of the conversation
+  answer its latest message. Every message also has its own reply arrow (beside
+  its time) and Reply / Reply all / Forward at the top of its ⋮ menu, which
+  answer that message: it is quoted, and the threading headers name it as the
+  parent. The compose opens at the bottom of the conversation either way, with a
+  line under its title naming the message ("Replying to Ann, 3:14 PM"). Replying
+  to your own Sent message addresses the people it went to, not the mailbox.
+  An end-to-end message not yet opened in this browser offers none of these.
 - **Compose UI.** A single `FormWriter` form is rendered once in the reader
   (hidden) and the reader's JS shows it, populates To/Cc/Subject and the quoted
   context, and submits it by `fetch` so the page never reloads. **Reply All**

@@ -12,6 +12,7 @@
  * would also log a recipe-item dedup mark that suppresses the real scan of the later
  * sent (morphed, same-id) version.
  *
+ * @version 1.1 - a sent (outbound) message is not a candidate either; an inbound one is
  * @version 1.0
  */
 
@@ -104,9 +105,15 @@ $draft_id = $mk('draft', 'Half-written draft');
 $item = $job->nextItem($config, $recipe, $fake_resolution);
 check($item === null, 'a draft on the mailbox is never returned by nextItem', json_encode($item));
 
-// The same content, sent (morphed in place, same id) → now a candidate.
+// The same content, sent (morphed in place, same id) → still not a candidate:
+// the jobs read inbound mail only, never the owner's own.
 InboundEmailMessage::updateColumns($draft_id, array('iem_direction' => 'outbound'));
 $item2 = $job->nextItem($config, $recipe, $fake_resolution);
-check($item2 !== null && (int)$item2['item_key'] === $draft_id, 'the morphed (outbound) row IS selectable', json_encode($item2));
+check($item2 === null, 'the morphed (outbound) row is not selectable either', json_encode($item2));
+
+// An inbound message on the same mailbox is.
+$inbound_id = $mk('inbound', 'Meeting Friday');
+$item3 = $job->nextItem($config, $recipe, $fake_resolution);
+check($item3 !== null && (int)$item3['item_key'] === $inbound_id, 'an inbound message IS selectable', json_encode($item3));
 
 harness_finish();

@@ -25,7 +25,8 @@
  *
  * Run: php tests/run.php db --only=plugins/joinery_ai/tests/ai_panel_test.php
  *
- * @version 1.3
+ * @version 1.4
+ * @changelog 1.4 - the owner's own sent mail is never a candidate
  * @changelog 1.3 - lookback_days floor on candidate selection
  * @changelog 1.2 - Turn on enables a Manually-only recipe on arrival (no refusal)
  */
@@ -181,6 +182,22 @@ check(EmailJobCandidates::lookbackDays($config + array('lookback_days' => '')) =
 	'a cleared field is the default, not 0');
 // $stale stays: outside the default window it is invisible to every later
 // count, which is the point.
+
+// -----------------------------------------------------------------------------
+section('The owner\'s own sent mail is never a candidate');
+
+// A Sent copy pulled from a connected account can arrive unread, so only the
+// direction keeps it out. A summary of it would show as the thread's preview
+// and read as the other side writing back.
+$sent = aip_message(intval($standard->key), intval($a1->key), 'Sent from one', '-1');
+$sent_row = new InboundEmailMessage($sent, TRUE);
+$sent_row->set('iem_direction', 'outbound');
+$sent_row->save();
+check($job->countWork($config, $recipe) === 2,
+	'an unread outbound message is not counted', $job->countWork($config, $recipe));
+$item = $job->nextItem($config, $recipe, $fake_resolution);
+check($item !== null && $item['item_key'] === (string)$newer,
+	'and the newest INBOUND message is still selected first', json_encode($item));
 
 // -----------------------------------------------------------------------------
 section('A revoked grant drops its address live, with a coverage note');

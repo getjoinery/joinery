@@ -1,5 +1,9 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.12 - an unread message opens expanded wherever it sits in the conversation, and the reload after a
+ *                 send marks read what it shows (a reply that arrived mid-compose left the conversation unread)
+ * @version 3.11 - every message in a conversation offers Reply / Reply All / Forward (a reply arrow and the ⋮ menu);
+ *                 the compose names the message it answers; a reply to your own Sent message goes to its recipients
  * @version 3.10 - a contact whose mail would go by Joinery Direct gets the same fade (contacts pane rows, the Contact card)
  * @version 3.9 - verified-direct shows as a short pale blue fade at the left edge (list row, opened message, compose hint); the star glyph is retired
  * @version 3.8 - the verified-direct line reads Sent Joinery Direct from the signing domain (end to end only on a
@@ -1856,17 +1860,7 @@
 				banner.appendChild(btn);
 				pane.insertBefore(banner, pane.firstChild);
 			}
-			// Opening marks the whole thread read (shared per mailbox). Not in Trash:
-			// every other mutation pins the row as not-deleted, so this would be a
-			// round trip that changes nothing.
-			if (t.unread_count > 0 && !state.trashView) {
-				apiAction({ action: 'mark_read', threadKey: t.thread_key, aliasId: state.aliasId })
-					.then(function () {
-						if (rowEl) { rowEl.classList.remove('unread'); }
-						t.unread_count = 0;
-						refreshMailboxes();
-					});
-			}
+			markShownRead(t, data.messages || []);
 		}).catch(function (err) {
 			if (readBudgetPaused(err)) { return; }
 			// A conversation that would not open says so in the reading pane; the
@@ -2032,19 +2026,21 @@
 		header.appendChild(actions);
 		pane.appendChild(header);
 
+		// Expanded: the newest message, and any unread one wherever it sits (Gmail
+		// does the same), so mail that arrived while you were writing is not
+		// folded away above your own reply.
 		messages.forEach(function (m, idx) {
-			pane.appendChild(messageBlock(m, idx === messages.length - 1, t.thread_key));
+			var onReply = canReplyTo(m) ? function (mode) { openCompose(mode, t, m); } : null;
+			var expanded = idx === messages.length - 1 || m.is_read === false;
+			pane.appendChild(messageBlock(m, expanded, t.thread_key, onReply));
 		});
 		syncContactIcons();
 
 		// Gmail-style: Reply / Reply All / Forward chips at the bottom of the
-		// conversation. They act on the latest message and only show for a real
-		// mailbox (not the superadmin "Unmatched" view).
+		// conversation act on the latest message; each message's own reply arrow
+		// and ⋮ menu answer that message instead.
 		var latest = lastInboundOrLast(messages);
-		// An end-to-end message is quoted from what this browser opened
-		// (specs/client_custody_mail.md § R6), so one not opened here — the vault
-		// shut, or still waiting to be opened — offers no reply until it is.
-		if (latest && latest.alias_id != null && !latest.fortress_placeholder) {
+		if (latest && canReplyTo(latest)) {
 			var chips = el('div', 'mbx-reply-actions');
 			chips.appendChild(replyChip('↩ Reply', function () { openCompose('reply', t, latest); }));
 			chips.appendChild(replyChip('↩ Reply All', function () { openCompose('reply_all', t, latest); }));
@@ -2056,6 +2052,15 @@
 		// so it opens inline beneath the chips like Gmail.
 		var compose = document.getElementById('mbx-compose');
 		if (compose) { compose.hidden = true; pane.appendChild(compose); }
+	}
+
+	// Whether a message can be answered from here: only in a real mailbox (not
+	// the superadmin "Unmatched" view). An end-to-end message is quoted from what
+	// this browser opened (specs/client_custody_mail.md § R6), so one not opened
+	// here — the vault shut, or still waiting to be opened — offers no reply
+	// until it is.
+	function canReplyTo(m) {
+		return !!m && m.alias_id != null && !m.fortress_placeholder;
 	}
 
 	// The message blocks alone — what the Trash view renders. No reply/forward
@@ -2489,7 +2494,10 @@
 		return BASE + html;
 	}
 
-	function messageBlock(m, expanded, threadKey) {
+	// onReply(mode), when given, answers this message: a reply arrow in the head
+	// and Reply / Reply All / Forward at the top of its ⋮ menu. The Trash view
+	// passes none.
+	function messageBlock(m, expanded, threadKey, onReply) {
 		var outbound = (m.direction === 'outbound');
 		var wrap = el('div', 'mbx-message' + (outbound ? ' mbx-outbound' : '') + (expanded ? '' : ' mbx-collapsed'));
 
@@ -2542,9 +2550,21 @@
 
 		var right = el('div', 'mbx-message-right');
 		right.appendChild(el('span', 'mbx-message-time', fmtTime(m.received_time)));
+		if (onReply) {
+			var replyBtn = el('button', 'mbx-message-reply', '↩');
+			replyBtn.type = 'button';
+			replyBtn.title = 'Reply';
+			replyBtn.setAttribute('aria-label', 'Reply to this message');
+			replyBtn.addEventListener('click', function (e) {
+				e.stopPropagation();   // the head toggles collapse
+				closeAllKebabs();
+				onReply('reply');
+			});
+			right.appendChild(replyBtn);
+		}
 		// Every mount gets the kebab: Show original reads through an API action
 		// scoped to the caller's own grants, so it needs no admin detail page.
-		right.appendChild(kebabMenu(m));
+		right.appendChild(kebabMenu(m, onReply));
 		head.appendChild(right);
 
 		head.addEventListener('click', function () { wrap.classList.toggle('mbx-collapsed'); });
@@ -3392,7 +3412,7 @@
 	// is on every message the server can read: what it cannot find whole it
 	// rebuilds from what is kept. Print works from the parsed body, so it is
 	// always available.
-	function kebabMenu(m) {
+	function kebabMenu(m, onReply) {
 		var wrap = el('div', 'mbx-kebab-wrap');
 		var btn = el('button', 'mbx-kebab', '⋮');
 		btn.type = 'button';
@@ -3401,6 +3421,19 @@
 
 		var menu = el('div', 'mbx-kebab-menu');
 		menu.hidden = true;
+
+		if (onReply) {
+			[['reply', 'Reply'], ['reply_all', 'Reply all'], ['forward', 'Forward']].forEach(function (r) {
+				var item = el('button', 'mbx-kebab-item', r[1]);
+				item.type = 'button';
+				item.addEventListener('click', function () {
+					closeAllKebabs();
+					onReply(r[0]);
+				});
+				menu.appendChild(item);
+			});
+			menu.appendChild(el('div', 'mbx-kebab-sep'));
+		}
 
 		var src = m.original_source || 'none';
 		if (src !== 'none') {
@@ -4821,9 +4854,27 @@
 		var own = (addressForAlias(source.alias_id) || '').toLowerCase();
 		var sender = extractEmail(source.sender);
 
+		// Which message this answers, named under the title: with a reply arrow
+		// on every message, the bottom-of-thread compose could be about any of them.
+		setComposeContext((mode === 'forward' ? 'Forwarding ' : 'Replying to ')
+			+ senderName(source.sender) + ', ' + fmtTime(source.received_time));
+
 		var to = '', cc = '';
 		if (mode === 'forward') {
 			to = '';
+		} else if (source.direction === 'outbound') {
+			// Answering your own Sent message goes on to the people it went to
+			// (Gmail does the same), never back to this mailbox. Reply takes its
+			// To; Reply All also keeps its Cc.
+			var seenOut = {};
+			var keep = function (a) {
+				var la = a.toLowerCase();
+				if (la === own || seenOut[la]) return false;
+				seenOut[la] = true;
+				return true;
+			};
+			to = splitAddrs(source.to || source.recipient).filter(keep).join(', ');
+			if (mode === 'reply_all') cc = splitAddrs(source.cc).filter(keep).join(', ');
 		} else {
 			to = sender;
 			if (mode === 'reply_all') {
@@ -4894,6 +4945,7 @@
 	// statement of the sending address, per the new-message compose spec).
 	function openComposeNew() {
 		$('#mbx-compose-title').textContent = 'New message';
+		setComposeContext('');
 		hideComposeError();
 
 		document.getElementById('mbx_mode').value = 'new';
@@ -5324,6 +5376,7 @@
 
 	function populateComposerFromDraft(data) {
 		$('#mbx-compose-title').textContent = 'Draft';
+		setComposeContext('');
 		hideComposeError();
 		document.getElementById('mbx_mode').value = data.mode || 'new';
 		document.getElementById('mbx_source_id').value = data.source_id || '';
@@ -5416,6 +5469,14 @@
 		if (report) { e.appendChild(document.createTextNode(' ')); e.appendChild(report); }
 		e.hidden = false;
 	}
+	// The "Replying to Ann, 3:14 PM" line under the compose title; '' hides it.
+	function setComposeContext(text) {
+		var c = document.getElementById('mbx-compose-context');
+		if (!c) return;
+		c.textContent = text;
+		c.hidden = !text;
+	}
+
 	function hideComposeError() {
 		var e = $('#mbx-compose-error');
 		e.hidden = true;
@@ -5557,12 +5618,34 @@
 		// Through the same Fortress open step a thread load takes, or end-to-end
 		// messages repaint sealed.
 		apiGet(url).then(fortressThread).then(function (data) {
-			renderThread(state.openThread || { thread_key: state.threadKey, subject: '' },
-				data.messages || [], data.folders || []);
+			var t = state.openThread || { thread_key: state.threadKey, subject: '' };
+			renderThread(t, data.messages || [], data.folders || []);
+			// A reply that arrived while this one was being written is on screen
+			// now: it is read, or the list shows the conversation as new mail.
+			markShownRead(t, data.messages || []);
 		}).catch(function () {
 			// The send already succeeded — a failed repaint must not blank the
 			// thread, so leave what is on screen and let the next open refresh it.
 		});
+	}
+
+	// Showing a conversation marks it read (shared per mailbox). Decided by the
+	// messages just fetched, not the list's count from when the row was drawn:
+	// the reload after a send shows mail the list never knew about. Not in Trash:
+	// every other mutation pins the row as not-deleted, so this would be a round
+	// trip that changes nothing.
+	function markShownRead(t, messages) {
+		if (state.trashView) return;
+		var unread = (t.unread_count > 0) || messages.some(function (m) { return m.is_read === false; });
+		if (!unread) return;
+		apiAction({ action: 'mark_read', threadKey: t.thread_key, aliasId: state.aliasId })
+			.then(function () {
+				t.unread_count = 0;
+				Array.prototype.forEach.call(document.querySelectorAll('.mbx-thread-item'), function (n) {
+					if (n.dataset.threadKey === t.thread_key) { n.classList.remove('unread'); }
+				});
+				refreshMailboxes();
+			});
 	}
 
 	function closeThread(fromHistory) {
