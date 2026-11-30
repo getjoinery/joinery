@@ -1,0 +1,6 @@
+{
+    "name": "Advance server rollouts",
+    "description": "Moves every live server rollout one step: creates or re-images its server at the provider, watches it boot, and gives up on a server that does not report in time. A run is believed and finished by the server's own report, not by this task. Does nothing while no rollout is live.",
+    "activate_on_install": true,
+    "default_frequency": "every_run"
+}

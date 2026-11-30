@@ -17,6 +17,9 @@
  *                    instance, 'enabled' or 'disabled'; null when the provider
  *                    does not say (unknown, never read as on)
  *
+ * @version 1.18 - CloudAddressRelease: a moved address goes with its server (specs/server_rollouts.md D3a)
+ * @version 1.17 - CloudFirstBootScript: how a server is handed its first-boot script; CloudRebuildFirstBoot: a rebuild
+ *                runs a new one (specs/server_rollouts.md D3)
  * @version 1.16 - CloudComputeException::$provider_reason: the provider's own words for a refusal
  * @version 1.15 - deleteInstance() names Discard test site among its callers
  * @version 1.14 - CloudInstanceTypes takes a region: the plans and the default plan are those it sells (B31)
@@ -493,6 +496,55 @@ interface CloudInstanceTypes {
 
 	/** The Ubuntu image a Joinery server is installed on, by the provider's id. */
 	public function defaultImage(): string;
+}
+
+/**
+ * Optional capability: how a server created here is handed its first-boot
+ * script, where the provider has more than one way
+ * (specs/server_rollouts.md D3). A driver without it is given the rendered
+ * script as user_data, which every driver takes. The caller asks
+ * `instanceof CloudFirstBootScript`.
+ */
+interface CloudFirstBootScript {
+
+	/**
+	 * The createInstance()/rebuildInstance() options that carry the first boot
+	 * at $region.
+	 *
+	 * @param string $region   where the server is
+	 * @param string $rendered the script with every field written in
+	 * @param string $template the template's path, its fields written as
+	 *                         NAME="${NAME:-__NAME__}" (FirstBootScript)
+	 * @param array  $fields   NAME => value, for a form that hands the fields
+	 *                         to the script separately
+	 * @return array user_data, or the provider's own fields
+	 * @throws CloudComputeException when the provider cannot be asked
+	 */
+	public function firstBootOptions(string $region, string $rendered, string $template, array $fields): array;
+}
+
+/**
+ * Optional capability: an address a swap left kept in the account even when
+ * its server is deleted (Hetzner keeps a moved primary IP), let go with its
+ * server instead, so deleting the server a swap replaced leaves no billed
+ * address behind. The caller asks `instanceof CloudAddressRelease`.
+ */
+interface CloudAddressRelease {
+
+	/** Let $address be deleted with the server that holds it. @throws CloudComputeException */
+	public function releaseAddressWithServer(string $address): void;
+}
+
+/**
+ * Marker capability: rebuildInstance() runs the first-boot options it is given
+ * (user_data, or the provider's own script fields) on the re-imaged server, as
+ * createInstance() does. Without it a rebuild installs the image alone, so a
+ * server built from a first-boot script cannot be updated in place: the update
+ * is refused before anything on the server is touched
+ * (specs/server_rollouts.md D3). A driver without it throws when a rebuild is
+ * handed first-boot options rather than dropping them.
+ */
+interface CloudRebuildFirstBoot {
 }
 
 /**

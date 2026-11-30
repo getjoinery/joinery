@@ -173,9 +173,6 @@ $root = PathHelper::getIncludePath('');
 $allowed = array(
 	'includes/cloud_compute/ComputeDriverRegistry.php',
 	'includes/cloud_compute/LinodeComputeDriver.php',
-	// The relay is born on Linode by design: its first boot uses Linode's StackScripts.
-	'plugins/mailbox/includes/RelayCloudProvisioner.php',
-	'plugins/mailbox/includes/relay_admin.php',
 );
 $offenders = array();
 $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));

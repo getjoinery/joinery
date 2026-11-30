@@ -194,8 +194,8 @@ account or billing access. The consumer stores the token set (encrypted) on the 
 The Mailbox plugin's relay cloud provisioning (purpose `relay_cloud`, in
 `plugins/mailbox/includes/oauth_consumers/`) uses a different custody shape:
 **grant-per-act**. No account link is created and no refresh token is kept —
-the consumer seals the access token onto the specific `RelayCloudProvision`
-run it was granted for, the run uses it for that one act (create/build or
+the consumer seals the access token onto the specific server rollout
+(`ServerRollout`) it was granted for, the run uses it for that one act (create/build or
 destroy an instance), and every terminal state erases it. A later act starts
 a fresh consent. Use this shape whenever a token's power (here: create and
 destroy servers) outweighs the convenience of a standing connection. Scope

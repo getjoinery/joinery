@@ -28,6 +28,9 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// The core Advance server rollouts task runs every minute and would move (or
+// fail, for a payload it does not know) this suite's live runs: hold its passes.
+harness_hold_task_passes();
 
 $suffix = getmypid() . '-' . random_int(1000, 9999);
 
@@ -88,15 +91,15 @@ $slot->set('mft_status', 'released');
 $slot->save();
 
 section('refused while the shard is being born');
-$run = new RelayCloudProvision(NULL);
-$run->set('rcl_kind', 'provision');
-$run->set('rcl_status', 'awaiting_grant');
-$run->set('rcl_mfs_mailbox_fleet_shard_id', intval($shard->key));
+$run = new ServerRollout(NULL);
+$run->set('sro_payload', 'relay_shard');
+$run->set('sro_kind', 'provision');
+$run->set('sro_status', 'awaiting_grant');
+$run->setFields(array('mail_hostname' => 'shard.fsr.example', 'shard_id' => intval($shard->key)));
 $run->save();
-harness_register_row('rcl_relay_cloud_provisions', 'rcl_relay_cloud_provision_id', $run->key);
-check(fsr_refused($shard, 'still being born'), 'a live birth run refuses the retire');
-$run->set('rcl_status', 'done');
-$run->save();
+harness_register_model('ServerRollout', $run->key);
+check(fsr_refused($shard, 'still being born'), 'a live birth rollout refuses the retire');
+$run->moveStatus('awaiting_grant', 'done');
 
 section('retire: the shard and its node leave together');
 $notes = $shard->retire();

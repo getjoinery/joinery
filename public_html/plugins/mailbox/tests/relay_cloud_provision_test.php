@@ -6,30 +6,32 @@
  * needs: []
  * timeout: 240
  *
- * The relay cloud run, born configured (specs/relay_without_a_shell.md WP3):
- * the state machine RelayCloudProvisioner drives against a fake provider, and
- * a real relay binary where the run has to be answered.
+ * A relay's run as a server rollout (specs/relay_without_a_shell.md WP3,
+ * specs/server_rollouts.md WP2): ServerRolloutRunner driving the relay payload
+ * (RelayRolloutPayload) against a fake provider, and a real relay binary where
+ * the run has to be answered.
  *
  *   create   ready -> booting carries first-boot user-data naming this run, its
- *            token and the bundle's hash; installs no SSH key; records no
- *            password. A 4xx is terminal with the token erased; a 5xx stays put.
- *   boot     booting -> provisioning once the instance runs with an address; a
- *            boot that never completes is failed and its instance destroyed.
- *   birth    provisioning WAITS. A relay silent past the birth timeout is
+ *            token, the bundle's hash and this deployment's relay client key;
+ *            installs no SSH key; records no password. A 4xx is terminal with
+ *            the token erased; a lost answer waits in its claim.
+ *   boot     booting -> provisioning once the server runs with an address; a
+ *            boot that never completes is failed and its server destroyed.
+ *   birth    provisioning WAITS. A relay silent past the payload's 30 minutes is
  *            failed and destroyed; a birth report completes the run (covered in
  *            relay_birth) and, with server_manager active, attaches a
  *            ManagedNode in the disposable posture.
  *   update   drains the spool over the relay API (refusing a shared relay), then
- *            re-images the SAME instance with fresh user-data and a fresh token.
+ *            re-images the SAME server with fresh user-data and a fresh token.
  *
  * Fixture rows (runs, relays, nodes) are removed at teardown.
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// The core Advance server rollouts task runs every minute and would move (or
+// fail, for a payload it does not know) this suite's live runs: hold its passes.
+harness_hold_task_passes();
 require_once(__DIR__ . '/lib/relay_ping_probe.php');
-require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
-require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelayBirthEndpoint.php'));
-require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_client_identities_class.php'));
 
 // Sign with a key of this run's own, never the deployment's: a test must not
 // mint the real one as a side effect, nor need to open it (a database restored
@@ -37,13 +39,9 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_client_ident
 RelayClientIdentity::useThrowawayForTests(RelayClientIdentity::KIND_CLIENT);
 RelayClientIdentity::useThrowawayForTests(RelayClientIdentity::KIND_OPERATOR);
 harness_defer(function () { RelayClientIdentity::resetForTests(); });
-require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));   // RelayFirstBoot lives there
 
-/** A provider that records every call and answers what the test scripted. */
-class RcpFakeDriver implements CloudComputeProvider {
-	// Power and the account's transfer pool (CloudComputeProvider 1.2). Recorded
-	// rather than refused: a test that shuts an instance down should be able to
-	// see that it did.
+/** A provider that records every call and answers what the test scripted. Its rebuild carries a new first boot. */
+class RcpFakeDriver implements CloudComputeProvider, CloudInstanceTypes, CloudRebuildFirstBoot {
 	public $shutdowns = array();
 	public $boots = array();
 	public $transfer = array('used_gb' => 0.0, 'quota_gb' => 1000.0, 'billable_gb' => 0.0);
@@ -58,8 +56,6 @@ class RcpFakeDriver implements CloudComputeProvider {
 	public $rdns = array();
 	public $boot_sequence = array('running');
 	public $create_error = null; // CloudComputeException to throw on create
-	public $metadata_regions = array('us-test' => true);
-	public $stackscripts = array();
 	private $polls = 0;
 
 	public function createInstance(array $opts): array {
@@ -80,6 +76,10 @@ class RcpFakeDriver implements CloudComputeProvider {
 	}
 	public function deleteInstance(string $id): void { $this->deleted[] = $id; }
 	public function setReverseDns(string $id, string $ip, string $hostname): array { $this->rdns[] = array($id, $ip, $hostname); return array('ip' => $ip, 'rdns' => $hostname); }
+	public function instanceTypes(string $region = ''): array { return array(array('id' => 'g6-test-1', 'memory_mb' => 1024, 'disk_mb' => 25600)); }
+	public function defaultRegion(): string { return 'us-test'; }
+	public function defaultInstanceType(string $region = ''): string { return 'g6-test-1'; }
+	public function defaultImage(): string { return 'test/ubuntu26.04'; }
 }
 
 class RelayCloudProvisionTest {
@@ -88,12 +88,12 @@ class RelayCloudProvisionTest {
 
 	function run() {
 		$test = $this;
-		RelayCloudProvisioner::$driver_factory = function ($run) use ($test) { return $test->driver; };
-		harness_defer(function () { RelayCloudProvisioner::$driver_factory = null; });
+		ServerRolloutRunner::$driver_factory = function ($run) use ($test) { return $test->driver; };
+		harness_defer(function () { ServerRolloutRunner::$driver_factory = null; });
 		try {
 			$this->testCreateCarriesFirstBoot();
 			$this->testCreateFails();
-			$this->testTransientRetries();
+			$this->testLostCreateWaits();
 			$this->testOneWorkerCreates();
 			$this->testInterruptedCreateFails();
 			$this->testBootTimeout();
@@ -104,20 +104,28 @@ class RelayCloudProvisionTest {
 		}
 	}
 
-	private function makeRun(array $over = array()): RelayCloudProvision {
-		$run = new RelayCloudProvision(NULL);
-		$run->set('rcl_kind', 'provision');
-		$run->set('rcl_status', 'ready');
-		$run->set('rcl_provider', 'linode');
-		$run->set('rcl_mail_hostname', 'mx.rcp-test.example');
-		$run->set('rcl_region', 'us-test');
-		$run->set('rcl_instance_type', 'g6-test-1');
+	private function makeRun(array $over = array(), array $fields = array()): ServerRollout {
+		$host = $fields['mail_hostname'] ?? 'mx.rcp-test.example';
+		$run = new ServerRollout(NULL);
+		$run->set('sro_payload', 'relay');
+		$run->set('sro_target', 'made');
+		$run->set('sro_kind', 'provision');
+		$run->set('sro_status', 'ready');
+		$run->set('sro_provider', 'linode');
+		$run->set('sro_subject', $host);
+		$run->set('sro_region', 'us-test');
+		$run->set('sro_instance_type', 'g6-test-1');
+		$run->setFields($fields + array('mail_hostname' => $host));
 		foreach ($over as $k => $v) { $run->set($k, $v); }
 		$run->sealToken('fake-access-token');
 		$run->save();
-		harness_register_model('RelayCloudProvision', $run->key);
+		harness_register_model('ServerRollout', $run->key);
 		harness_defer(function () use ($run) { $run->eraseBundle(); });
 		return $run;
+	}
+
+	private function reload(ServerRollout $run): ServerRollout {
+		return new ServerRollout(intval($run->key), TRUE);
 	}
 
 	private function bundleAvailable(): bool {
@@ -125,7 +133,7 @@ class RelayCloudProvisionTest {
 	}
 
 	private function testCreateCarriesFirstBoot() {
-		section('create: the instance is born from user-data, with no key and no password kept');
+		section('create: the server is born from user-data, with no key and no password kept');
 		if (!$this->bundleAvailable()) {
 			harness_skip('create carries first-boot user-data', 'no agent_dist/support_bundle.tar.gz on this deployment');
 			return;
@@ -133,30 +141,31 @@ class RelayCloudProvisionTest {
 		$this->driver = new RcpFakeDriver();
 		$this->driver->boot_sequence = array('provisioning', 'running');
 		$run = $this->makeRun();
-		$p = new RelayCloudProvisioner();
+		$p = new ServerRolloutRunner();
 
-		check(strpos($p->advance($run), 'user-data') !== false, 'ready -> booting names the user-data');
-		check((string)$run->get('rcl_status') === 'booting', 'ready -> booting');
+		check(strpos($p->advance($run), 'first-boot') !== false, 'ready -> booting names the first-boot script');
+		check((string)$run->get('sro_status') === 'booting', 'ready -> booting');
 		$opts = $this->driver->instances['fake-1'] ?? array();
 		check(!isset($opts['authorized_keys']), 'no SSH key is installed on the relay');
-		check(!isset($opts['root_pass']), 'the provisioner hands the driver no root password to record');
+		check(!isset($opts['root_pass']), 'the runner hands the driver no root password to record');
+		check(($opts['label'] ?? '') === 'mx-rcp-test-example-' . $run->key, 'the server is labelled by the mail hostname and the run');
 		check(!empty($opts['user_data']), 'the create carries first-boot user-data');
 		$ud = (string)($opts['user_data'] ?? '');
 		check(strpos($ud, 'RUN_ID="${RUN_ID:-' . $run->key . '}"') !== false, 'the user-data names this run');
-		check(strpos($ud, 'BUNDLE_SHA256="${BUNDLE_SHA256:-' . (string)$run->get('rcl_bundle_sha256') . '}"') !== false
-			&& (string)$run->get('rcl_bundle_sha256') !== '', 'the user-data names the hash of the run\'s bundle copy');
+		check(strpos($ud, 'MAIL_HOSTNAME="${MAIL_HOSTNAME:-mx.rcp-test.example}"') !== false, 'the user-data names the relay\'s hostname');
+		check(strpos($ud, 'BUNDLE_SHA256="${BUNDLE_SHA256:-' . (string)$run->get('sro_bundle_sha256') . '}"') !== false
+			&& (string)$run->get('sro_bundle_sha256') !== '', 'the user-data names the hash of the run\'s bundle copy');
 		check(is_file($run->bundlePath()), 'the run holds its own copy of the bundle');
 		check(strpos($ud, 'CLIENT_PUBLIC_KEY="${CLIENT_PUBLIC_KEY:-' . RelayClientIdentity::publicKey(RelayClientIdentity::KIND_CLIENT) . '}"') !== false,
 			'the user-data carries this deployment\'s relay client public key');
 		check(strpos($ud, '--keep-sshd') === false || strpos($ud, 'KEEP_SSHD=0') !== false, 'the user-data never keeps sshd');
-		preg_match('/RUN_TOKEN="\${RUN_TOKEN:-([0-9a-f]+)}"/', $ud, $m);
-		check(!empty($m[1]) && $run->runTokenMatches($m[1]), 'the user-data carries the run\'s live token');
+		check($run->runTokenMatches($this->tokenIn($ud)), 'the user-data carries the run\'s live token');
 
-		check($p->advance($run) === 'still booting' && (string)$run->get('rcl_status') === 'booting', 'not running yet stays booting');
-		check(strpos($p->advance($run), 'report in') !== false && (string)$run->get('rcl_status') === 'provisioning',
+		check($p->advance($run) === 'still booting' && (string)$run->get('sro_status') === 'booting', 'not running yet stays booting');
+		check(strpos($p->advance($run), 'report in') !== false && (string)$run->get('sro_status') === 'provisioning',
 			'running with an address -> provisioning, which is a wait');
-		check((string)$run->get('rcl_instance_ip') === '198.51.100.99', 'the provider\'s address is recorded for the birth report to match');
-		check(strpos($p->advance($run), 'waiting') !== false && (string)$run->get('rcl_status') === 'provisioning',
+		check((string)$run->get('sro_instance_ip') === '198.51.100.99', 'the provider\'s address is recorded for the birth report to match');
+		check(strpos($p->advance($run), 'waiting') !== false && (string)$run->get('sro_status') === 'provisioning',
 			'provisioning waits for the birth report rather than building anything from here');
 		check(count($this->driver->deleted) === 0, 'nothing destroyed while waiting');
 	}
@@ -167,23 +176,26 @@ class RelayCloudProvisionTest {
 		$this->driver = new RcpFakeDriver();
 		$this->driver->create_error = new CloudComputeException('Linode API POST failed (400): region invalid', 400);
 		$run = $this->makeRun();
-		(new RelayCloudProvisioner())->advance($run);
-		check((string)$run->get('rcl_status') === 'failed', '4xx create error is terminal');
-		check((string)$run->get('rcl_sealed_token') === '' && (string)$run->get('rcl_sealed_run_token') === '', 'provider token and run token erased on failure');
+		(new ServerRolloutRunner())->advance($run);
+		check((string)$run->get('sro_status') === 'failed', '4xx create error is terminal');
+		check((string)$run->get('sro_sealed_token') === '' && (string)$run->get('sro_sealed_run_token') === '', 'provider token and run token erased on failure');
 		check(!is_file($run->bundlePath()), 'the bundle copy is erased on failure');
-		check(count($this->driver->deleted) === 0, 'no instance existed, none destroyed');
+		check(count($this->driver->deleted) === 0, 'no server existed, none destroyed');
 	}
 
-	private function testTransientRetries() {
-		section('transient error retries');
-		if (!$this->bundleAvailable()) { harness_skip('transient retries', 'no bundle'); return; }
+	private function testLostCreateWaits() {
+		section('a create whose answer was lost (5xx) waits in its claim, and makes no second server');
+		if (!$this->bundleAvailable()) { harness_skip('lost create', 'no bundle'); return; }
 		$this->driver = new RcpFakeDriver();
 		$this->driver->create_error = new CloudComputeException('Linode API POST failed (503): try later', 503);
 		$run = $this->makeRun();
-		(new RelayCloudProvisioner())->advance($run);
-		check((string)$run->get('rcl_status') === 'ready', '5xx stays put for the next tick');
-		check((string)$run->get('rcl_sealed_token') !== '', 'provider token kept while the run is live');
-		check(strpos((string)$run->get('rcl_error'), 'Transient') === 0, 'the transient reason is recorded');
+		$p = new ServerRolloutRunner();
+		$p->advance($run);
+		check((string)$run->get('sro_status') === 'creating', 'the run stays in its claim');
+		check((string)$run->get('sro_sealed_token') !== '', 'provider token kept while the run is live');
+		check(strpos((string)$run->get('sro_error'), 'Transient') === 0, 'the transient reason is recorded');
+		$p->advance($run);
+		check(count($this->driver->instances) === 0, 'the next pass does not create again');
 	}
 
 	private function testOneWorkerCreates() {
@@ -192,30 +204,29 @@ class RelayCloudProvisionTest {
 		$this->driver = new RcpFakeDriver();
 		$this->driver->boot_sequence = array('provisioning');
 		$run = $this->makeRun();
-		$stale = new RelayCloudProvision(intval($run->key), TRUE); // the other worker's copy, read while ready
-		(new RelayCloudProvisioner())->advance($run);
-		check((string)$run->get('rcl_status') === 'booting' && count($this->driver->instances) === 1, 'the first creates one server');
-		$said = (new RelayCloudProvisioner())->advanceCheap($stale);
-		$now = new RelayCloudProvision(intval($run->key), TRUE);
-		check(count($this->driver->instances) === 1 && strpos($said, 'another worker') !== false,
-			'the second creates nothing', $said);
-		check((string)$now->get('rcl_status') === 'booting' && (string)$now->get('rcl_instance_id') === 'fake-1'
-			&& (string)$now->get('rcl_sealed_token') !== '', '  and the run still names the first server, its token kept');
+		$stale = $this->reload($run); // the other worker's copy, read while ready
+		(new ServerRolloutRunner())->advance($run);
+		check((string)$run->get('sro_status') === 'booting' && count($this->driver->instances) === 1, 'the first creates one server');
+		(new ServerRolloutRunner())->advanceCheap($stale);
+		$now = $this->reload($run);
+		check(count($this->driver->instances) === 1, 'the second creates nothing');
+		check((string)$now->get('sro_status') === 'booting' && (string)$now->get('sro_instance_id') === 'fake-1'
+			&& (string)$now->get('sro_sealed_token') !== '', '  and the run still names the first server, its token kept');
 	}
 
 	private function testInterruptedCreateFails() {
 		section('a create interrupted part-way fails, naming the server to look for');
 		$this->driver = new RcpFakeDriver();
 		$run = $this->makeRun();
-		check($run->claimForCreate() && (string)$run->get('rcl_status') === 'creating', 'the claim moves ready to creating');
-		check(!(new RelayCloudProvision(intval($run->key), TRUE))->claimForCreate(), '  and a second claim fails');
-		$p = new RelayCloudProvisioner();
-		check($p->advance($run) === 'the instance is being created', 'a fresh claim is left to its worker');
-		$this->age($run, RelayCloudProvisioner::CREATE_CLAIM_MINUTES * 60 + 60);
+		check($run->claimForCreate() && (string)$run->get('sro_status') === 'creating', 'the claim moves ready to creating');
+		check(!$this->reload($run)->claimForCreate(), '  and a second claim fails');
+		$p = new ServerRolloutRunner();
+		check($p->advance($run) === 'the server is being created', 'a fresh claim is left to its worker');
+		$this->age($run, ServerRolloutRunner::CREATE_CLAIM_MINUTES * 60 + 60);
 		$p->advance($run);
-		check((string)$run->get('rcl_status') === 'failed'
-			&& strpos((string)$run->get('rcl_error'), RelayCloudProvisioner::instanceLabel('mx.rcp-test.example', intval($run->key))) !== false,
-			'a stale claim fails, naming the label', (string)$run->get('rcl_error'));
+		check((string)$run->get('sro_status') === 'failed'
+			&& strpos((string)$run->get('sro_error'), ServerRolloutRunner::instanceLabel('mx.rcp-test.example', intval($run->key), 'relay')) !== false,
+			'a stale claim fails, naming the label', (string)$run->get('sro_error'));
 		check(count($this->driver->instances) === 0, '  and nothing is created');
 	}
 
@@ -225,14 +236,13 @@ class RelayCloudProvisionTest {
 		$this->driver = new RcpFakeDriver();
 		$this->driver->boot_sequence = array('provisioning');
 		$run = $this->makeRun();
-		$p = new RelayCloudProvisioner();
+		$p = new ServerRolloutRunner();
 		$p->advance($run); // -> booting
-		// Age the run past the boot window.
-		$this->age($run, RelayCloudProvisioner::BOOT_TIMEOUT_SECONDS + 60);
+		$this->age($run, ServerRolloutRunner::BOOT_TIMEOUT_SECONDS + 60);
 		$p->advance($run);
-		check((string)$run->get('rcl_status') === 'failed', 'boot timeout is terminal');
-		check(in_array('fake-1', $this->driver->deleted, true), 'timed-out instance destroyed within the grant');
-		check((string)$run->get('rcl_sealed_token') === '', 'token erased after timeout');
+		check((string)$run->get('sro_status') === 'failed', 'boot timeout is terminal');
+		check(in_array('fake-1', $this->driver->deleted, true), 'timed-out server destroyed within the grant');
+		check((string)$run->get('sro_sealed_token') === '', 'token erased after timeout');
 	}
 
 	private function testBirthTimeout() {
@@ -241,19 +251,19 @@ class RelayCloudProvisionTest {
 		$this->driver = new RcpFakeDriver();
 		$this->driver->boot_sequence = array('running');
 		$run = $this->makeRun();
-		$p = new RelayCloudProvisioner();
+		$p = new ServerRolloutRunner();
 		$p->advance($run); // -> booting
 		$p->advance($run); // -> provisioning
-		check((string)$run->get('rcl_status') === 'provisioning', 'waiting');
-		$this->age($run, RelayCloudProvisioner::BIRTH_TIMEOUT_SECONDS + 60);
-		check(strpos($p->advance($run), 'birth timeout') !== false, 'the wait ends');
-		check((string)$run->get('rcl_status') === 'failed', 'a silent relay is a failed run');
-		check(in_array('fake-1', $this->driver->deleted, true), 'its instance is destroyed within the grant');
-		check(!is_file($run->bundlePath()) && (string)$run->get('rcl_sealed_run_token') === '', 'bundle copy and run token erased');
+		check((string)$run->get('sro_status') === 'provisioning', 'waiting');
+		$this->age($run, (new RelayRolloutPayload())->reportTimeoutSeconds() + 60);
+		check(strpos($p->advance($run), 'report timeout') !== false, 'the wait ends');
+		check((string)$run->get('sro_status') === 'failed', 'a silent relay is a failed run');
+		check(in_array('fake-1', $this->driver->deleted, true), 'its server is destroyed within the grant');
+		check(!is_file($run->bundlePath()) && (string)$run->get('sro_sealed_run_token') === '', 'bundle copy and run token erased');
 	}
 
 	private function testUpdateDrainsThenReimages() {
-		section('update: drain over the relay API, then re-image the same instance');
+		section('update: drain over the relay API, then re-image the same server');
 		if (!$this->bundleAvailable()) { harness_skip('update', 'no bundle'); return; }
 		$binary = RelayPingProbe::binary();
 		if ($binary === null) { harness_skip('update against a real relay', 'no relay binary'); return; }
@@ -279,29 +289,28 @@ class RelayCloudProvisionTest {
 
 			$this->driver = new RcpFakeDriver();
 			$run = $this->makeRun(array(
-				'rcl_kind' => 'upgrade', 'rcl_mrl_mailbox_relay_id' => intval($relay->key),
-				'rcl_instance_id' => 'fake-existing', 'rcl_instance_ip' => '127.0.0.1',
-				'rcl_mail_hostname' => 'mx.rcp-update.example',
+				'sro_kind' => 'upgrade',
+				'sro_instance_id' => 'fake-existing', 'sro_instance_ip' => '127.0.0.1',
 				// An update run starts from the relay row, which records no region.
-				'rcl_region' => '',
-			));
-			$p = new RelayCloudProvisioner();
+				'sro_region' => '',
+			), array('mail_hostname' => 'mx.rcp-update.example', 'relay_id' => intval($relay->key)));
+			$p = new ServerRolloutRunner();
 
-			// An undrained spool refuses: a held entry is mail a wipe would destroy.
-			// (An empty spool drains in one pass, below.)
+			// An empty spool drains in one pass.
 			$out = $p->advance($run);
-			check((string)$run->get('rcl_status') === 'rebuilding', 'an empty spool drains over the API and the run moves to rebuilding', $out . ' / ' . (string)$run->get('rcl_error'));
+			check((string)$run->get('sro_status') === 'rebuilding', 'an empty spool drains over the API and the run moves to rebuilding', $out . ' / ' . (string)$run->get('sro_error'));
 
 			$out = $p->advance($run);
-			check((string)$run->get('rcl_status') === 'booting', 'rebuilding -> booting', $out);
+			check((string)$run->get('sro_status') === 'booting', 'rebuilding -> booting', $out);
 			check(count($this->driver->rebuilds) === 1 && $this->driver->rebuilds[0][0] === 'fake-existing',
-				'the SAME instance is re-imaged; nothing is created');
+				'the SAME server is re-imaged; nothing is created');
 			$opts = $this->driver->rebuilds[0][1] ?? array();
 			check(!empty($opts['user_data']) && !isset($opts['authorized_keys']), 'the re-image carries fresh user-data and no SSH key');
 			check(strpos((string)$opts['user_data'], 'RUN_ID="${RUN_ID:-' . $run->key . '}"') !== false, 'the user-data names the update run');
-			check($run->runTokenMatches($this->tokenIn((string)$opts['user_data'])), 'a fresh run token rides in it');
-			check(count($this->driver->deleted) === 0, 'an update never destroys the customer\'s instance');
-			check((string)$run->get('rcl_region') === 'us-test',
+			$token = $this->tokenIn((string)$opts['user_data']);
+			check($run->runTokenMatches($token), 'a fresh run token rides in it');
+			check(count($this->driver->deleted) === 0, 'an update never destroys the customer\'s server');
+			check((string)$run->get('sro_region') === 'us-test',
 				'the update learned the server\'s region from the provider before the rebuild (so it takes the Metadata service, not a StackScript)');
 			$refused = false;
 			try { (new LinodeComputeDriver('not-a-token'))->regionSupportsMetadata(''); } catch (CloudComputeException $e) { $refused = true; }
@@ -310,21 +319,26 @@ class RelayCloudProvisionTest {
 			// The update's birth writes the new pin on the SAME row.
 			$this->driver->boot_sequence = array('running');
 			$p->advance($run); // booting -> provisioning (the fake reports 198.51.100.99, so re-point the run at the probe)
-			$run->set('rcl_instance_ip', '127.0.0.1');
+			$run->set('sro_instance_ip', '127.0.0.1');
 			$run->save();
 			$probe2 = new RelayPingProbe($binary);
 			$probe2->addTenantWithKey('main', RelayClientIdentity::publicKey(RelayClientIdentity::KIND_CLIENT));
 			check($probe2->start(), 'the re-imaged relay listens');
 			RelayClient::$base_url_override['127.0.0.1'] = $probe2->baseUrl();
 			$report = $probe2->birthReport((string)$run->key, '127.0.0.1');
-			$r = RelayBirthEndpoint::processBorn(json_encode($report), $this->tokenIn((string)$opts['user_data']), '127.0.0.1');
+			$r = ServerRolloutEndpoint::processBorn(json_encode($report), $token, '127.0.0.1');
 			check($r['status'] === 200, 'the re-imaged relay\'s birth report is accepted', json_encode($r));
-			check(intval($r['data']['relay_id'] ?? 0) === intval($relay->key), 'the birth lands on the SAME relay row, not a second one');
 			$fresh = new MailboxRelay(intval($relay->key), TRUE);
+			check(intval($fresh->get('mrl_sro_server_rollout_id')) === intval($run->key),
+				'the birth lands on the SAME relay row, which names the update run');
+			$count = 0;
+			foreach (new MultiMailboxRelay(array('deleted' => false)) as $row) {
+				if ((string)$row->get('mrl_cloud_instance_id') === 'fake-existing') { $count++; }
+			}
+			check($count === 1, 'no second row for the same server');
 			check((string)$fresh->get('mrl_identity_fingerprint') === $probe2->fingerprint(), 'the row carries the new identity pin');
 			check((string)$fresh->get('mrl_public_ip') === '127.0.0.1', 'the address is kept');
-			$done = new RelayCloudProvision(intval($run->key), TRUE);
-			check((string)$done->get('rcl_status') === 'done', 'the update run is done');
+			check((string)$this->reload($run)->get('sro_status') === 'done', 'the update run is done');
 			if (intval($fresh->get('mrl_mgn_managed_node_id')) > 0) {
 				harness_register_model('ManagedNode', intval($fresh->get('mrl_mgn_managed_node_id')));
 				$node = new ManagedNode(intval($fresh->get('mrl_mgn_managed_node_id')), TRUE);
@@ -343,12 +357,13 @@ class RelayCloudProvisionTest {
 		}
 	}
 
-	/** Back-date a run's last transition, as a long wait would; save() would stamp now. */
-	private function age(RelayCloudProvision $run, int $seconds): void {
-		$db = DbConnector::get_instance()->get_db_link();
-		$stmt = $db->prepare('UPDATE rcl_relay_cloud_provisions SET rcl_update_time = ? WHERE rcl_relay_cloud_provision_id = ?');
-		$stmt->execute(array(gmdate('Y-m-d H:i:s', time() - $seconds), intval($run->key)));
-		$run->set('rcl_update_time', gmdate('Y-m-d H:i:s', time() - $seconds));
+	/** Back-date a run's last status move, as a long wait would. */
+	private function age(ServerRollout $run, int $seconds): void {
+		$at = gmdate('Y-m-d H:i:s', time() - $seconds);
+		DbConnector::get_instance()->get_db_link()
+			->prepare('UPDATE sro_server_rollouts SET sro_status_time = ? WHERE sro_server_rollout_id = ?')
+			->execute(array($at, intval($run->key)));
+		$run->set_as_stored('sro_status_time', $at);
 	}
 
 	private function tokenIn(string $user_data): string {

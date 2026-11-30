@@ -11,6 +11,8 @@
  * the Mailbox Reader's thread-key index is created here (same pattern as the
  * server_manager plugin's index migration).
  *
+ * @version 1.35.0 - rcl_003_runs_move_to_server_rollouts: the relay's run records move to the server rollout core
+ *                  (specs/server_rollouts.md D2)
  * @version 1.34.0 - rcl_002_run_names_its_identity: each relay's newest finished run names the identity the relay
  *                   holds, so an owner's relay-change popup finds the site's account of it
  * @version 1.33.0 - ifd_001_confirm_existing_destinations: every destination that forwards today is
@@ -1776,6 +1778,98 @@ return [
 					AND r.rcl_identity_public_key IS NULL
 					AND COALESCE(m.mrl_identity_public_key, '') <> ''");
 			echo 'rcl_002: ' . intval($n) . " relay run(s) now name the identity their relay holds.\n";
+			return true;
+		},
+	],
+	[
+		// The relay's run records move to the server rollout core's table
+		// (specs/server_rollouts.md D2, Q5 = a). Every row moves with its id,
+		// dismissed ones too: the owner's relay-change popup shows a run's id,
+		// who started it and when it finished. A run still in flight moves as
+		// failed: its sealed values were sealed under the old table's locators
+		// and its server was told the old routes, so it cannot go on; a server
+		// it created is named in the reason. Each relay row then names the run
+		// that gave it its identity. The sequence is set past the highest id,
+		// the old table, its sealed-secret registry rows and its bundle copies
+		// go. Idempotent: no old table, nothing to do.
+		'id' => 'rcl_003_runs_move_to_server_rollouts',
+		'version' => '1.147.0',
+		'up' => function($dbconnector) {
+			$db = $dbconnector->get_db_link();
+			$exists = function ($table) use ($db) {
+				$q = $db->prepare("SELECT to_regclass(:t)");
+				$q->execute(array(':t' => 'public.' . $table));
+				return $q->fetchColumn() !== null;
+			};
+			if (!$exists('rcl_relay_cloud_provisions')) {
+				return true;
+			}
+			if (!$exists('sro_server_rollouts')) {
+				throw new Exception('sro_server_rollouts not yet created - run the core schema pass first');
+			}
+			$has = $db->query("SELECT COUNT(*) FROM information_schema.columns
+				WHERE table_name = 'mrl_mailbox_relays' AND column_name = 'mrl_sro_server_rollout_id'")->fetchColumn();
+			if (intval($has) !== 1) {
+				echo "rcl_003: mrl_sro_server_rollout_id is not there yet; not applied.\n";
+				return false;
+			}
+			// A rollout row already holding a run's id is another run (this table
+			// is new, and the old one goes below): refuse rather than drop history.
+			$taken = intval($db->query("SELECT COUNT(*) FROM rcl_relay_cloud_provisions r
+				JOIN sro_server_rollouts s ON s.sro_server_rollout_id = r.rcl_relay_cloud_provision_id")->fetchColumn());
+			if ($taken > 0) {
+				throw new Exception('rcl_003: ' . $taken . ' relay run id(s) are already used in sro_server_rollouts by other runs; '
+					. 'nothing was moved. Renumber those rollout rows, then run update_database again.');
+			}
+			$copied = $db->exec("INSERT INTO sro_server_rollouts (
+					sro_server_rollout_id, sro_payload, sro_target, sro_kind, sro_status, sro_status_time, sro_subject,
+					sro_fields, sro_provider, sro_region, sro_instance_type, sro_instance_id, sro_instance_ip,
+					sro_instance_ipv6, sro_run_token_spent, sro_bundle_sha256, sro_agent_sha256, sro_error,
+					sro_usr_user_id_started, sro_done_time, sro_create_time, sro_update_time, sro_delete_time)
+				SELECT rcl_relay_cloud_provision_id,
+					CASE WHEN rcl_mfs_mailbox_fleet_shard_id IS NOT NULL THEN 'relay_shard' ELSE 'relay' END,
+					'made', rcl_kind,
+					CASE WHEN rcl_status IN ('done', 'failed') THEN rcl_status ELSE 'failed' END,
+					COALESCE(rcl_update_time, rcl_create_time),
+					rcl_mail_hostname,
+					json_strip_nulls(json_build_object('mail_hostname', rcl_mail_hostname,
+						'relay_id', rcl_mrl_mailbox_relay_id, 'shard_id', rcl_mfs_mailbox_fleet_shard_id))::text,
+					rcl_provider, rcl_region, rcl_instance_type, rcl_instance_id, rcl_instance_ip,
+					rcl_instance_ipv6, rcl_run_token_spent, rcl_bundle_sha256, rcl_agent_sha256,
+					CASE WHEN rcl_status IN ('done', 'failed') THEN rcl_error
+						ELSE 'This run was stopped by an upgrade of this site; start it again.'
+							|| CASE WHEN COALESCE(rcl_instance_id, '') <> '' AND rcl_kind = 'provision'
+								THEN ' The server it created (' || rcl_provider || ' ' || rcl_instance_id
+									|| ') may still exist at the provider: delete it there.' ELSE '' END
+					END,
+					rcl_usr_user_id_started, rcl_done_time, rcl_create_time, rcl_update_time, rcl_delete_time
+				FROM rcl_relay_cloud_provisions");
+			if ($copied === false) {
+				throw new Exception('rcl_003: the runs could not be copied');
+			}
+			$db->exec("SELECT setval(pg_get_serial_sequence('sro_server_rollouts', 'sro_server_rollout_id'),
+				GREATEST((SELECT coalesce(max(sro_server_rollout_id), 0) FROM sro_server_rollouts), 1),
+				(SELECT count(*) > 0 FROM sro_server_rollouts))");
+			$named = $db->exec("UPDATE mrl_mailbox_relays m
+				SET mrl_sro_server_rollout_id = (
+					SELECT MAX(r.rcl_relay_cloud_provision_id) FROM rcl_relay_cloud_provisions r
+					WHERE r.rcl_identity_public_key = m.mrl_identity_public_key)
+				WHERE m.mrl_sro_server_rollout_id IS NULL AND COALESCE(m.mrl_identity_public_key, '') <> ''");
+			$db->exec("DROP TABLE rcl_relay_cloud_provisions");
+			$db->exec("DROP SEQUENCE IF EXISTS rcl_relay_cloud_provisions_rcl_relay_cloud_provision_id_seq");
+			$db->exec("DELETE FROM ssr_sealed_secret_registry WHERE ssr_locator LIKE 'rcl_relay_cloud_provisions.%'");
+			$runs_dir = PathHelper::getSiteRoot() . '/cache/relay_runs';
+			if (is_dir($runs_dir)) {
+				foreach (glob($runs_dir . '/*/*') ?: array() as $file) {
+					@unlink($file);
+				}
+				foreach (glob($runs_dir . '/*', GLOB_ONLYDIR) ?: array() as $dir) {
+					@rmdir($dir);
+				}
+				@rmdir($runs_dir);
+			}
+			echo 'rcl_003: ' . intval($copied) . ' relay run(s) moved to sro_server_rollouts; ' . intval($named)
+				. " relay row(s) name their run; old table dropped.\n";
 			return true;
 		},
 	],

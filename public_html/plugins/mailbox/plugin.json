@@ -1,7 +1,7 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.146.61",
+    "version": "1.147.0",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
@@ -744,6 +744,10 @@
             "helptext": "How long the uploaded archive is kept after an import finishes, so it can be undone and re-run. 0 keeps archives indefinitely. Archives picked from a member's own Drive are never deleted, only released."
         }
     ],
+    "rolloutPayloads": {
+        "relay": "RelayRolloutPayload",
+        "relay_shard": "RelayShardRolloutPayload"
+    },
     "directKinds": {
         "mail": {
             "handler": "includes/MailDirectHandler.php",
@@ -993,12 +997,6 @@
             "locator": "mrl_mailbox_relays.mrl_transport_secret_sealed"
         },
         {
-            "label": "Relay cloud provisioning token",
-            "feature": "Relay cloud provisioning",
-            "kind": "ephemeral",
-            "locator": "rcl_relay_cloud_provisions.rcl_sealed_token"
-        },
-        {
             "label": "IMAP connect wizard token",
             "feature": "Mailbox connect wizard",
             "kind": "ephemeral",
@@ -1009,12 +1007,6 @@
             "feature": "Relay API (relay without a shell)",
             "kind": "regenerable-breaks-things",
             "locator": "rci_relay_client_identities.rci_sealed_secret_key"
-        },
-        {
-            "label": "Relay run token",
-            "feature": "Relay cloud provisioning",
-            "kind": "ephemeral",
-            "locator": "rcl_relay_cloud_provisions.rcl_sealed_run_token"
         }
     ]
 }

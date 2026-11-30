@@ -23,6 +23,9 @@
  *     taken up.
  *   - Its activity log is the server's actions, by Hetzner's own command names.
  *
+ * @version 1.8 - CloudAddressRelease: an address a swap moved can go with its server again
+ * @version 1.7 - rebuildInstance() refuses user_data, a script, a root password or keys, which it cannot carry,
+ *                rather than dropping them (specs/server_rollouts.md D3)
  * @version 1.6 - createInstance() asks TestCloudCleanup::refuse_oversized_server() first: a test account makes nothing bigger than its size limit
  * @version 1.5 - a server's region is its location, read at the top of the server: the datacenter field it was read
  *               from answers null, so every server read as in no region and an IP swap refused it (B43)
@@ -44,7 +47,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Exception\RequestException;
 
-class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, CloudSwapWhileStopped, CloudMachineTransfer,
+class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, CloudSwapWhileStopped, CloudAddressRelease, CloudMachineTransfer,
 		CloudRegionFacts, CloudProviderEvents, CloudInstanceTypes, CloudKeyExpiry {
 
 	const API_BASE = 'https://api.hetzner.cloud/v1/';
@@ -127,7 +130,14 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 		}
 		// A rebuild keeps the server and its primary addresses; the new root
 		// password Hetzner returns is not the platform's, and user data is not
-		// run again, so a rebuild here is for an image alone.
+		// run again, so a rebuild here is for an image alone. A caller that
+		// hands over a first boot is refused rather than given a bare image it
+		// would wait on for nothing (no CloudRebuildFirstBoot here).
+		foreach (array('user_data', 'stackscript_id', 'root_pass', 'authorized_keys') as $dropped) {
+			if (!empty($opts[$dropped])) {
+				throw new CloudComputeException("A Hetzner rebuild installs the image alone; it cannot carry {$dropped}.", 400);
+			}
+		}
 		$this->request('POST', 'servers/' . rawurlencode($instance_id) . '/actions/rebuild', array('image' => (string)$opts['image']));
 		return $this->getInstance($instance_id);
 	}
@@ -339,6 +349,15 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 			$this->waitFor($this->request('POST', 'primary_ips/' . $id . '/actions/assign',
 				array('assignee_id' => (int)$assignments[$address], 'assignee_type' => 'server')));
 		}
+	}
+
+	/**
+	 * CloudAddressRelease: assignIpv4() keeps every address it moves past its
+	 * server's deletion; this one goes with its server again.
+	 */
+	public function releaseAddressWithServer(string $address): void {
+		$ip = $this->primaryIp($address);
+		$this->request('PUT', 'primary_ips/' . (int)$ip['id'], array('auto_delete' => true));
 	}
 
 	/**

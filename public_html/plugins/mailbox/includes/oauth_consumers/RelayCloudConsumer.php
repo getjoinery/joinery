@@ -17,12 +17,12 @@
  *
  * Discovered by interface from this plugin's includes/oauth_consumers/.
  *
+ * @version 2.0 - the run is a ServerRollout (specs/server_rollouts.md WP2); only a Linode run takes this grant
  * @version 1.2 - returns to the Relay section on the Server tab
  * @version 1.1
  */
 
 require_once(PathHelper::getIncludePath('includes/oauth/OAuth2Consumer.php'));
-require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
 
 class RelayCloudConsumer implements OAuth2Consumer {
 
@@ -38,17 +38,18 @@ class RelayCloudConsumer implements OAuth2Consumer {
 			return self::RETURN_URL;
 		}
 		try {
-			$run = new RelayCloudProvision($run_id, TRUE);
+			$run = new ServerRollout($run_id, TRUE);
 		} catch (\Throwable $e) {
 			return self::RETURN_URL;
 		}
-		if ((string)$run->get('rcl_status') !== 'awaiting_grant') {
-			return self::RETURN_URL; // stale callback — never rewind a live run
+		if (!$run->key || !in_array((string)$run->get('sro_payload'), array('relay', 'relay_shard'), true)
+				|| (string)$run->get('sro_provider') !== 'linode' || (string)$run->get('sro_status') !== 'awaiting_grant') {
+			return self::RETURN_URL; // stale or foreign callback — never rewind a live run
 		}
 		$run->sealToken($token->getAccessToken());
-		$run->set('rcl_status', 'ready');
-		$run->set('rcl_error', null);
+		$run->set('sro_error', null);
 		$run->save();
+		$run->moveStatus('awaiting_grant', 'ready');
 		return self::RETURN_URL;
 	}
 }

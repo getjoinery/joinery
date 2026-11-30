@@ -45,6 +45,9 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// The core Advance server rollouts task runs every minute and would move (or
+// fail, for a payload it does not know) this suite's live runs: hold its passes.
+harness_hold_task_passes();
 require_once(PathHelper::getComposerAutoloadPath());
 require_once(PathHelper::getIncludePath('includes/cloud_compute/LinodeComputeDriver.php'));
 require_once(PathHelper::getIncludePath('plugins/server_manager/includes/provisioning/ProvisionCustomerCloud.php'));
@@ -464,7 +467,7 @@ foreach (array('' => 'no key', 'not-a-key' => 'a malformed key', base64_encode(s
 // ---------------------------------------------------------------------------
 section('A relay birth sends no disk_encryption');
 
-if (!class_exists('RelayCloudProvisioner') || !class_exists('RelayCloudProvision')) {
+if (!class_exists('RelayRolloutPayload')) {
 	harness_skip('relay births', 'the mailbox plugin is not active here');
 } elseif (!is_file(PathHelper::getIncludePath('agent_dist/support_bundle.tar.gz'))) {
 	harness_skip('relay births', 'no agent_dist/support_bundle.tar.gz on this deployment');
@@ -473,25 +476,29 @@ if (!class_exists('RelayCloudProvisioner') || !class_exists('RelayCloudProvision
 		pol_json(array('id' => 'us-test', 'site_type' => 'core', 'capabilities' => array('Linodes', 'Metadata', 'Disk Encryption'))),
 		pol_instance('880200', 'enabled'),
 	), $rh);
-	RelayCloudProvisioner::$driver_factory = function ($run) use ($relay_driver) { return $relay_driver; };
-	harness_defer(function () { RelayCloudProvisioner::$driver_factory = null; });
+	ServerRolloutRunner::$driver_factory = function ($run) use ($relay_driver) { return $relay_driver; };
+	harness_defer(function () { ServerRolloutRunner::$driver_factory = null; });
 	// The birth's user-data names the relay keys: a run's own, so the test
 	// never mints the deployment's real ones as a side effect.
 	RelayClientIdentity::useThrowawayForTests(RelayClientIdentity::KIND_CLIENT);
 	RelayClientIdentity::useThrowawayForTests(RelayClientIdentity::KIND_OPERATOR);
 	harness_defer(function () { RelayClientIdentity::resetForTests(); });
-	$run = new RelayCloudProvision(NULL);
-	$run->set('rcl_kind', 'provision');
-	$run->set('rcl_status', 'ready');
-	$run->set('rcl_provider', 'linode');
-	$run->set('rcl_mail_hostname', 'mx.pol-' . $suffix . '.example');
-	$run->set('rcl_region', 'us-test');
-	$run->set('rcl_instance_type', 'g6-test-1');
+	// A relay's birth is a server rollout carrying the relay payload.
+	$run = new ServerRollout(NULL);
+	$run->set('sro_payload', 'relay');
+	$run->set('sro_target', 'made');
+	$run->set('sro_kind', 'provision');
+	$run->set('sro_status', 'ready');
+	$run->set('sro_provider', 'linode');
+	$run->set('sro_subject', 'mx.pol-' . $suffix . '.example');
+	$run->setFields(array('mail_hostname' => 'mx.pol-' . $suffix . '.example'));
+	$run->set('sro_region', 'us-test');
+	$run->set('sro_instance_type', 'g6-test-1');
 	$run->sealToken('fake-access-token');
 	$run->save();
-	harness_register_model('RelayCloudProvision', $run->key);
+	harness_register_model('ServerRollout', $run->key);
 	harness_defer(function () use ($run) { $run->eraseBundle(); });
-	$said = (new RelayCloudProvisioner())->advance($run);
+	$said = (new ServerRolloutRunner())->advance($run);
 	$body = pol_create_body($rh);
 	check(is_array($body) && !array_key_exists('disk_encryption', $body) && ($body['swap_size'] ?? null) === 0,
 		'the relay is created with the provider\'s disk defaults and no swap disk', $said . ' ' . json_encode(pol_requests($rh)));

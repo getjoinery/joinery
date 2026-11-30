@@ -9,6 +9,7 @@
  * Reached from the Server Manager dashboard; tenant relay surfaces live on
  * the mailbox Setup/Settings tabs.
  *
+ * @version 1.10 - a shard is made at any provider with a driver, in the region chosen for it (specs/server_rollouts.md WP2)
  * @version 1.9 - Move tenants to another shard, and the moves in progress; the page shows what its last action did
  * @version 1.8 - each shard's capacity is editable in its row
  * @version 1.7 - the Relay section link opens the Server tab
@@ -195,7 +196,7 @@ if (!empty($fleet_service_on)) {
 	}
 
 	if (!empty($shard_run) && $shard_run->isLive()) {
-		echo '<p>⏳ A shard is being born (run #' . intval($shard_run->key) . ', ' . htmlspecialchars((string)$shard_run->get('rcl_status'))
+		echo '<p>⏳ A shard is being born (run #' . intval($shard_run->key) . ', ' . htmlspecialchars((string)$shard_run->get('sro_status'))
 			. '). Approve or watch it in the <a href="/plugins/mailbox/admin/admin_mailbox_server#relay-section">Relay section</a>.</p>';
 	} else {
 		// A shard is born like any relay: a skeleton-only run in the operator's
@@ -204,20 +205,34 @@ if (!empty($fleet_service_on)) {
 		echo $sform->begin_form();
 		$sform->hiddeninput('action', '', array('value' => 'provision_shard'));
 		$sform->textinput('shard_hostname', 'Shard mail hostname', array('placeholder' => 'shard1.mx.example.com'));
-		$sform->dropinput('shard_region', 'Region', array(
-			'value'   => 'us-east',
-			'options' => array(
-				'us-southeast' => 'Atlanta, GA (US)', 'us-east' => 'Newark, NJ (US)', 'us-central' => 'Dallas, TX (US)',
-				'us-west' => 'Fremont, CA (US)', 'us-sea' => 'Seattle, WA (US)', 'us-mia' => 'Miami, FL (US)',
-				'ca-central' => 'Toronto (Canada)', 'eu-west' => 'London (UK)', 'eu-central' => 'Frankfurt (Germany)',
-				'nl-ams' => 'Amsterdam (Netherlands)', 'fr-par' => 'Paris (France)', 'ap-south' => 'Singapore',
-				'ap-northeast' => 'Tokyo (Japan)', 'ap-southeast' => 'Sydney (Australia)', 'br-gru' => 'São Paulo (Brazil)',
-			),
+		$providers = (array)($cloud_providers ?? array('linode' => 'Linode'));
+		$region_fields = array();
+		foreach (array_keys($providers) as $key) {
+			$region_fields[] = 'shard_region_' . $key;
+		}
+		$rules = array();
+		foreach (array_keys($providers) as $key) {
+			$rules[$key] = array('show' => array('shard_region_' . $key),
+				'hide' => array_values(array_diff($region_fields, array('shard_region_' . $key))));
+		}
+		$sform->dropinput('shard_provider', 'Cloud provider', array(
+			'value' => isset($providers['linode']) ? 'linode' : (string)array_key_first($providers),
+			'options' => $providers, 'visibility_rules' => $rules,
 		));
+		foreach (array_keys($providers) as $key) {
+			$choices = ComputeDriverRegistry::regionChoices($key);
+			if ($choices) {
+				$sform->dropinput('shard_region_' . $key, 'Region', array(
+					'value' => ComputeDriverRegistry::DEFAULT_REGIONS[$key] ?? (string)array_key_first($choices),
+					'options' => $choices,
+				));
+			}
+		}
 		$sform->textinput('shard_capacity', 'Capacity (tenants)', array('value' => '25'));
-		$sform->submitbutton('btn_provision_shard', 'Create shard in my Linode account');
+		$sform->submitbutton('btn_provision_shard', 'Create shard in my cloud account');
 		echo $sform->end_form();
-		echo '<p class="text-muted small">Creates one small instance in your Linode account, billed to you; it builds itself and reports in.</p>';
+		echo '<p class="text-muted small">Creates one small server in your cloud account, billed to you; it builds itself and '
+			. 'reports in. Approve the account in the Relay section.</p>';
 	}
 
 	$page->end_box();

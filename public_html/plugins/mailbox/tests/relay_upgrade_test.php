@@ -22,9 +22,13 @@
  *     held blob or a stalled drain must stop the run. This is the only thing
  *     standing between an elective upgrade and destroyed mail.
  *   - A failed upgrade must never DELETE the instance. Every cleanup path in the
- *     provisioner funnels through destroyInstanceQuietly(), which for a provision
- *     run is correct cleanup and for an upgrade would be deleting the customer's
- *     working relay.
+ *     server rollout runner funnels through failWithCleanup(), which deletes only
+ *     what ServerRolloutRunner::mayDelete() allows: a provision run's own server,
+ *     never an upgrade's, which is the customer's working relay.
+ *
+ * The relay's run is a server rollout (specs/server_rollouts.md WP2): the drain,
+ * the relay row and the dashboard card are RelayRolloutPayload's; the states,
+ * the order and the cleanup are ServerRolloutRunner's.
  *   - version_compare(), never string comparison. '2.10' < '2.9' is true as text,
  *     which would silently stop offering upgrades one minor bump after the tenth.
  *   - Queue depth is emitted at one tenant and withheld at two — on a shard the
@@ -35,6 +39,7 @@
  *
  * Run: php plugins/mailbox/tests/relay_upgrade_test.php
  *
+ * @version 1.3 - the relay's run is a server rollout: the checks read RelayRolloutPayload and ServerRolloutRunner
  * @version 1.2 - every column uptimeCheckFor sets takes its value: no null into a NOT NULL column
  * @version 1.1 - how the plane watches a relay (uptimeCheckFor, ANSWERS_HEALTH)
  * @version 1.0
@@ -43,9 +48,15 @@
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_class.php'));
-require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelayVersion.php'));
-require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
+
+/** The relay's payload (drain, row, dashboard card) and the core run that drives it (specs/server_rollouts.md WP2). */
+function ru_payload_source(): string {
+	return (string)@file_get_contents(PathHelper::getIncludePath('plugins/mailbox/includes/RelayRolloutPayload.php'));
+}
+function ru_runner_source(): string {
+	return (string)@file_get_contents(PathHelper::getIncludePath('includes/server_rollout/ServerRolloutRunner.php'));
+}
 
 class RelayUpgradeTest {
 
@@ -157,25 +168,25 @@ class RelayUpgradeTest {
 	 * check, until its update re-attaches it.
 	 */
 	private function assertUptimeCheck() {
-		$new = RelayCloudProvisioner::uptimeCheckFor('mx.example.test', '3.7');
+		$new = RelayRolloutPayload::uptimeCheckFor('mx.example.test', '3.7');
 		$this->eq('http_status', $new['mgn_uptime_check_type'] ?? null, 'a 3.7 relay is checked over HTTP');
 		$this->eq('https://mx.example.test/health', $new['mgn_health_check_url'] ?? null,
 			'at /health under its mail hostname');
 		check(array_key_exists('mgn_uptime_tcp_port', $new) && $new['mgn_uptime_tcp_port'] === 0,
 			'and its port 25 setting is cleared to 0, no port');
 
-		$this->eq('http_status', RelayCloudProvisioner::uptimeCheckFor('mx.example.test', '3.10')['mgn_uptime_check_type'],
+		$this->eq('http_status', RelayRolloutPayload::uptimeCheckFor('mx.example.test', '3.10')['mgn_uptime_check_type'],
 			'3.10 answers /health too (version_compare, not text)');
 
-		$old = RelayCloudProvisioner::uptimeCheckFor('mx.example.test', '3.6');
+		$old = RelayRolloutPayload::uptimeCheckFor('mx.example.test', '3.6');
 		$this->eq('tcp_port', $old['mgn_uptime_check_type'], 'a 3.6 relay has no /health, so it keeps the TCP check');
 		$this->eq(25, $old['mgn_uptime_tcp_port'], 'on port 25');
 		check(array_key_exists('mgn_health_check_url', $old) && $old['mgn_health_check_url'] === null,
 			'with no health URL left over');
 
-		$this->eq('tcp_port', RelayCloudProvisioner::uptimeCheckFor('mx.example.test', '')['mgn_uptime_check_type'],
+		$this->eq('tcp_port', RelayRolloutPayload::uptimeCheckFor('mx.example.test', '')['mgn_uptime_check_type'],
 			'an unknown version is not assumed to answer /health');
-		$this->eq('tcp_port', RelayCloudProvisioner::uptimeCheckFor('', '3.7')['mgn_uptime_check_type'],
+		$this->eq('tcp_port', RelayRolloutPayload::uptimeCheckFor('', '3.7')['mgn_uptime_check_type'],
 			'no mail hostname leaves nothing to ask over HTTPS');
 
 		// A null into a NOT NULL column fails the node save, which attachNode
@@ -195,11 +206,11 @@ class RelayUpgradeTest {
 			'the relay this release builds answers /health, so none is born watched on port 25');
 
 		// The attach path takes its columns from uptimeCheckFor and nowhere else.
-		$source = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
+		$source = ru_payload_source();
 		check(strpos($source, 'self::uptimeCheckFor($hostname, $d[\'relay_version\'])') !== false,
 			'attachNode sets the check from uptimeCheckFor');
 		check(preg_match('/->set\(\s*\'mgn_uptime_tcp_port\'/', $source) === 0,
-			'nothing in the provisioner sets port 25 directly');
+			'nothing in the relay payload sets port 25 directly');
 	}
 
 	// ------------------------------------------------------------- queue depth
@@ -310,12 +321,11 @@ class RelayUpgradeTest {
 
 		// The refusal has to exist in the drain, before anything is wiped, and it
 		// has to key on an explicit false — not on falsiness, which NULL satisfies.
-		$source = (string)@file_get_contents(
-			PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
-		check(preg_match('/handleDraining.*?sole.*?===\s*false.*?\$run->fail\(/s', $source) === 1,
+		$source = ru_payload_source();
+		check(preg_match('/function beforeRebuild.*?sole.*?===\s*false.*?throw new RolloutRefused\(/s', $source) === 1,
 			'the drain refuses a relay that reports itself shared');
 		// Asked LIVE: a tenant may have been added since the relay last spoke.
-		check(preg_match('/handleDraining.*?pollHealth\(\).*?sole/s', $source) === 1,
+		check(preg_match('/function beforeRebuild.*?pollHealth\(\).*?sole/s', $source) === 1,
 			'the guard re-asks the relay rather than trusting the cached answer');
 
 		// And the button must not offer it in the first place.
@@ -371,42 +381,52 @@ class RelayUpgradeTest {
 	 * destroyed mail server.
 	 */
 	private function assertUpgradeNeverDestroys() {
-		$method = new ReflectionMethod('RelayCloudProvisioner', 'destroyInstanceQuietly');
+		// The run is never saved: mayDelete() reads only the row and its payload.
+		$method = new ReflectionMethod('ServerRolloutRunner', 'mayDelete');
+		$runner = new ServerRolloutRunner();
 
-		$deleted = array();
-		$driver = new RuFakeDriver();
-		$driver->on_delete = function ($id) use (&$deleted) { $deleted[] = $id; };
-		RelayCloudProvisioner::$driver_factory = function () use ($driver) { return $driver; };
+		$upgrade = new ServerRollout(NULL);
+		$upgrade->set('sro_payload', 'relay');
+		$upgrade->set('sro_target', 'made');
+		$upgrade->set('sro_kind', 'upgrade');
+		$upgrade->set('sro_instance_id', 'inst-live-relay');
+		check($method->invoke($runner, $upgrade) === false,
+			'an upgrade never deletes its server — it is the customer\'s working relay');
 
-		try {
-			$provisioner = new RelayCloudProvisioner();
+		// The same question for a PROVISION run must still allow the cleanup, or
+		// a failed provision would leave the customer paying for a half-built box.
+		$provision = new ServerRollout(NULL);
+		$provision->set('sro_payload', 'relay');
+		$provision->set('sro_target', 'made');
+		$provision->set('sro_kind', 'provision');
+		$provision->set('sro_instance_id', 'inst-half-built');
+		check($method->invoke($runner, $provision) === true,
+			'a failed provision still cleans up the server it created');
+		check((new RelayRolloutPayload())->deleteOnFailure() === true, 'the relay payload allows that cleanup');
 
-			$upgrade = new RelayCloudProvision(NULL);
-			$upgrade->set('rcl_kind', 'upgrade');
-			$upgrade->set('rcl_instance_id', 'inst-live-relay');
-			$method->invoke($provisioner, $upgrade);
-			check(count($deleted) === 0,
-				'an upgrade never deletes its instance — it is the customer\'s working relay',
-				'deleted: ' . implode(',', $deleted));
+		// An update that replaces its server (D3a) may delete the NEW server it
+		// made, before its switch-over begins, and never once it has.
+		$replacing = new ServerRollout(NULL);
+		$replacing->set('sro_payload', 'relay');
+		$replacing->set('sro_target', 'made');
+		$replacing->set('sro_kind', 'upgrade');
+		$replacing->set('sro_update_path', 'swap');
+		$replacing->set('sro_status', 'provisioning');
+		$replacing->set('sro_instance_id', 'inst-new-relay');
+		check($method->invoke($runner, $replacing) === true,
+			'a replacing update may delete the new server it made, before the switch-over');
+		$replacing->set('sro_status', 'switching');
+		check($method->invoke($runner, $replacing) === false, '  and never once the switch-over has begun');
 
-			// The same call on a PROVISION run must still clean up, or a failed
-			// provision would leave the customer paying for a half-built box.
-			$provision = new RelayCloudProvision(NULL);
-			$provision->set('rcl_kind', 'provision');
-			$provision->set('rcl_instance_id', 'inst-half-built');
-			$method->invoke($provisioner, $provision);
-			$this->eq(array('inst-half-built'), $deleted,
-				'a failed provision still cleans up the instance it created');
-		} finally {
-			RelayCloudProvisioner::$driver_factory = null;
-		}
-
-		// The refusal must live at the choke point, not at each call site, or the
-		// next cleanup path added will miss it.
-		$source = (string)@file_get_contents(
-			PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
-		check(preg_match('/function destroyInstanceQuietly.*?isUpgrade\(\)/s', $source) === 1,
-			'the refusal is inside destroyInstanceQuietly, so every cleanup path inherits it');
+		// Deletes live at two choke points, not at each call site: a failed run's
+		// cleanup (mayDelete) and the one helper an update uses for the servers
+		// it is done with.
+		$source = ru_runner_source();
+		check(preg_match('/function mayDelete.*?isUpgrade\(\)/s', $source) === 1
+			&& preg_match('/function failWithCleanup.*?mayDelete\(\$run\)/s', $source) === 1
+			&& preg_match('/function deleteServer/', $source) === 1
+			&& substr_count($source, '->deleteInstance(') === 2,
+			'a server is deleted only by failWithCleanup (asking mayDelete) or deleteServer');
 	}
 
 	// ------------------------------------------------------------- drain gate
@@ -418,20 +438,22 @@ class RelayUpgradeTest {
 	 * than looping or proceeding.
 	 */
 	private function assertDrainGate() {
-		$source = (string)@file_get_contents(
-			PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
-		if ($source === '') {
-			check(false, 'RelayCloudProvisioner is readable');
+		$source = ru_payload_source();
+		$runner = ru_runner_source();
+		if ($source === '' || $runner === '') {
+			check(false, 'RelayRolloutPayload and ServerRolloutRunner are readable');
 			return;
 		}
 
-		check(preg_match('/function handleDraining/', $source) === 1, 'the draining state exists');
-		check(preg_match('/\$held\s*>\s*0.*?\$run->fail\(/s', $source) === 1,
+		check(preg_match('/function beforeRebuild/', $source) === 1 && preg_match('/function handleDraining/', $runner) === 1,
+			'the draining state exists, and asks the relay payload');
+		check(preg_match('/\$held\s*>\s*0.*?throw new RolloutRefused\(/s', $source) === 1,
 			'a held blob FAILS the run rather than warning — the wipe would destroy it');
-		check(preg_match('/\$remaining\s*>=\s*\$last_remaining.*?\$run->fail\(/s', $source) === 1,
+		check(preg_match('/\$remaining\s*>=\s*\$last_remaining.*?throw new RolloutRefused\(/s', $source) === 1,
 			'a drain making no progress fails rather than looping or proceeding');
 		check(strpos($source, 'DRAIN_MAX_PASSES') !== false,
 			'the drain loop is bounded, so one cron tick cannot be held open indefinitely');
+		$source = $runner;
 
 		// The order is the whole design: drain, THEN rebuild. A rebuild reachable
 		// before the drain would be a wipe with mail still on the machine.
@@ -439,14 +461,16 @@ class RelayUpgradeTest {
 		$rebuild_at = strpos($source, "case 'rebuilding':");
 		check($drain_at !== false && $rebuild_at !== false && $drain_at < $rebuild_at,
 			'draining is reached before rebuilding');
-		check(preg_match('/handleDraining.*?rcl_status.,\s*.rebuilding./s', $source) === 1,
+		check(preg_match('/function handleDraining.*?beforeRebuild\(\$run\).*?moveStatus\(.draining., .rebuilding.\)/s', $source) === 1,
 			'only a completed drain advances the run to rebuilding');
 
 		// An upgrade must never take the CREATE path: that would leave the customer
 		// paying for a second machine while their relay carried on untouched.
-		check(preg_match('/isUpgrade\(\)\s*\?\s*\$this->handleDraining/', $source) === 1,
-			'an upgrade in ready goes to the drain, never to instance creation');
-		check(preg_match('/case .ready.:.*?isUpgrade\(\).*?nothing cheap to do/s', $source) === 1,
+		check(preg_match('/isUpgrade\(\)\s*\?\s*\$this->startUpdate/', $source) === 1
+			&& preg_match('/function startUpdate.*?in_array\(\$path, array\(.reimage., .rerun.\), true\) \? \$this->handleDraining\(\$run\) : \$this->handleReady\(\$run\)/s', $source) === 1
+			&& preg_match('/function startUpdate.*?CloudRebuildFirstBoot.*?.reimage./s', $source) === 1,
+			'an upgrade in ready goes to the drain when the server is re-imaged (by the provider, or by its owner for a brought one), and creates a server only for a replacing path');
+		check(preg_match('/function advanceCheap.*?case .ready.:.*?isUpgrade\(\).*?nothing cheap to do/s', $source) === 1,
 			'advanceCheap refuses an upgrade in ready — handleReady() would CREATE an instance');
 	}
 
@@ -458,15 +482,14 @@ class RelayUpgradeTest {
 	 * network fault. An upgrade names its relay outright for exactly this reason.
 	 */
 	private function assertNoSecondRelayRow() {
-		$source = (string)@file_get_contents(
-			PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
-		check(preg_match('/function existingRowFor.*?isUpgrade\(\)\s*\?\s*\$run->relay\(\)/s', $source) === 1,
+		$source = ru_payload_source();
+		check(preg_match('/function existingRowFor.*?isUpgrade\(\)\s*\?\s*\$this->relayOf\(\$run\)/s', $source) === 1,
 			'an upgrade resolves its relay from the run, not by scanning instance ids');
 
-		// The run row has to be able to name it.
-		check(array_key_exists('rcl_mrl_mailbox_relay_id', RelayCloudProvision::$field_specifications),
-			'the run row carries the relay an upgrade targets');
-		$kind = RelayCloudProvision::$field_specifications['rcl_kind'];
+		// The run has to be able to name it: its own values carry relay_id.
+		check(preg_match('/function relayOf.*?field\(.relay_id.\)/s', $source) === 1,
+			'the run carries the relay an upgrade targets');
+		$kind = ServerRollout::$field_specifications['sro_kind'];
 		check(in_array('upgrade', (array)($kind['allowed_values'] ?? array()), true),
 			'the run row allows the upgrade kind');
 		check(in_array('provision', (array)($kind['allowed_values'] ?? array()), true),
@@ -479,12 +502,12 @@ class RelayUpgradeTest {
 	 * trusted; there is no host key anywhere to forget.
 	 */
 	private function assertHostKeyForgotten() {
-		$source = (string)@file_get_contents(
-			PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
+		$source = ru_payload_source();
 		check(preg_match('/function registerBornRelay.*?mrl_identity_fingerprint.*?\$fingerprint/s', $source) === 1,
 			'the birth writes the reported identity pin on the row');
-		check(strpos($source, 'RelaySsh') === false && !file_exists(PathHelper::getIncludePath('plugins/mailbox/includes/RelaySsh.php')),
-			'nothing in the provisioner speaks ssh, and RelaySsh is gone');
+		check(strpos($source, 'RelaySsh') === false && strpos(ru_runner_source(), 'RelaySsh') === false
+			&& !file_exists(PathHelper::getIncludePath('plugins/mailbox/includes/RelaySsh.php')),
+			'nothing in the payload or the runner speaks ssh, and RelaySsh is gone');
 	}
 
 	// ----------------------------------------------------------- shard version
@@ -496,9 +519,8 @@ class RelayUpgradeTest {
 	 * never as up to date.
 	 */
 	private function assertShardMarker() {
-		$source = (string)@file_get_contents(
-			PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
-		check(preg_match('/function completeShardBirth.*?mfs_provisioned_version/s', $source) === 1,
+		$source = ru_payload_source();
+		check(preg_match('/class RelayShardRolloutPayload.*?function complete.*?mfs_provisioned_version/s', $source) === 1,
 			'a shard birth stamps the reported relay version on the shard row');
 		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelayVersion.php'));
 		check(RelayVersion::compare('', RelayVersion::shipped()) === RelayVersion::UNKNOWN,
@@ -521,37 +543,6 @@ class RelayUpgradeTest {
 	private function eq($expected, $actual, string $label) {
 		check($expected === $actual, $label,
 			'expected ' . var_export($expected, true) . ', got ' . var_export($actual, true));
-	}
-}
-
-/** Records deletes instead of performing them. */
-class RuFakeDriver implements CloudComputeProvider {
-	// Power and the account's transfer pool (CloudComputeProvider 1.2). Recorded
-	// rather than refused: a test that shuts an instance down should be able to
-	// see that it did.
-	public $shutdowns = array();
-	public $boots = array();
-	public $transfer = array('used_gb' => 0.0, 'quota_gb' => 1000.0, 'billable_gb' => 0.0);
-
-	public function shutdownInstance(string $instance_id): void { $this->shutdowns[] = $instance_id; }
-	public function bootInstance(string $instance_id): void { $this->boots[] = $instance_id; }
-	public function getTransfer(): array { return $this->transfer; }
-
-	/** @var callable|null */
-	public $on_delete = null;
-
-	public function createInstance(array $opts): array { throw new CloudComputeException('not used'); }
-	public function getInstance(string $instance_id): array { throw new CloudComputeException('not used'); }
-	public function rebuildInstance(string $instance_id, array $opts): array {
-		return array('id' => $instance_id, 'status' => 'rebuilding', 'ip' => '198.51.100.7', 'label' => 'x');
-	}
-	public function deleteInstance(string $instance_id): void {
-		if ($this->on_delete !== null) {
-			call_user_func($this->on_delete, $instance_id);
-		}
-	}
-	public function setReverseDns(string $instance_id, string $ip, string $hostname): array {
-		return array('ip' => $ip, 'rdns' => $hostname);
 	}
 }
 

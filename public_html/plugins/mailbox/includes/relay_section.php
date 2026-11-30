@@ -11,6 +11,12 @@
  * and actions post back to the Server tab
  * (admin_mailbox_relay_tenant_actions()).
  *
+ * @version 3.1 - a relay on a server the owner already has (specs/server_rollouts.md D4) replaces the by-hand line:
+ *                the notice ticked, then the command, the code, the startup-box copy, and Confirm / Not mine for each
+ *                server that called; such a relay's Update needs no provider permission
+ * @version 3.0 - a relay's runs are server rollouts (specs/server_rollouts.md WP2): a create picks the provider and its
+ *                region; the one-time permission is a token for that provider (steps for each), Approve at Linode,
+ *                or a cloud account Server Manager holds
  * @version 2.15 - the identity shows as the code people compare (MailboxRelayPin::fingerprint); an update's
  *                modal is tagged so the browser can note it started the update, and a started update
  *                says so to the page; the trust box after an update (specs/relay_update_trust_step.md R1, R3, R4)
@@ -64,8 +70,38 @@ function mailbox_relay_action_button(int $relay_id, string $action, string $labe
 	return PublicPageBase::action_button($label, '', $options) . ' ';
 }
 
-/** How to make a one-time Linode token: the numbered steps, the same everywhere they are asked for. */
-function mailbox_relay_token_steps(): string {
+/**
+ * How to make a one-time token at $provider: the numbered steps, the same
+ * everywhere they are asked for. '' gives every provider's, each under its name.
+ */
+function mailbox_relay_token_steps(string $provider = ''): string {
+	if ($provider === '') {
+		$out = '';
+		foreach (ComputeDriverRegistry::providers() as $key => $label) {
+			$steps = mailbox_relay_token_steps($key);
+			if ($steps !== '') {
+				$out .= '<details style="margin-bottom:.5rem;"><summary>How to make a ' . htmlspecialchars($label)
+					. ' token</summary>' . $steps . '</details>';
+			}
+		}
+		return $out;
+	}
+	if ($provider === 'hetzner') {
+		return '<ol style="margin:0 0 1rem 1.5rem;padding:0;list-style:decimal;">'
+			. '<li style="margin-bottom:.5rem;">Open <a href="https://console.hetzner.cloud/" target="_blank" rel="noopener">'
+			. 'console.hetzner.cloud</a> and open the project the server should be in.</li>'
+			. '<li style="margin-bottom:.5rem;">Go to <strong>Security</strong>, then <strong>API tokens</strong>, and click '
+			. '<strong>Generate API token</strong>.</li>'
+			. '<li style="margin-bottom:.5rem;"><strong>Description:</strong> anything — for example, joinery relay.</li>'
+			. '<li style="margin-bottom:.5rem;"><strong>Permissions:</strong> <strong>Read &amp; Write</strong>.</li>'
+			. '<li style="margin-bottom:.5rem;">Copy the token it shows (Hetzner shows it only once). Hetzner tokens do not '
+			. 'expire, so delete it there once the relay is running.</li>'
+			. '<li style="margin-bottom:0;">Paste it below and press Start.</li>'
+			. '</ol>';
+	}
+	if ($provider !== 'linode') {
+		return '';
+	}
 	return '<ol style="margin:0 0 1rem 1.5rem;padding:0;list-style:decimal;">'
 		. '<li style="margin-bottom:.5rem;">Open <a href="https://cloud.linode.com/profile/tokens" target="_blank" rel="noopener">'
 		. 'cloud.linode.com/profile/tokens</a> (sign in to your Linode account if asked).</li>'
@@ -81,18 +117,22 @@ function mailbox_relay_token_steps(): string {
 }
 
 /**
- * The Linode step in the system modal, for a relay update or a relay create:
- * what is about to happen ($intro_html), then the one-time permission — Approve
- * at Linode when a Linode OAuth client is configured, a pasted token otherwise
- * (or as the other method) — posted with the act itself (grant=oauth|token,
- * admin_mailbox_relay_take_grant), so nothing starts until the permission comes
- * with it. Rendered hidden; a [data-relay-grant] button moves it into
- * JoineryModal (mailbox_relay_grant_script). $copy names fields the modal copies
- * from another form on the page when it opens (the create path's hostname and
- * region).
+ * The permission step in the system modal, for a relay update or a relay
+ * create: what is about to happen ($intro_html), then the one-time permission,
+ * posted with the act itself (admin_mailbox_relay_take_grant) so nothing starts
+ * until it comes: a cloud account Server Manager holds ($accounts, id =>
+ * label), Approve at Linode when a Linode OAuth client is configured and the
+ * server is at Linode, or a token pasted for the provider ($provider; '' on a
+ * create, which shows each provider's steps). Rendered hidden; a
+ * [data-relay-grant] button moves it into JoineryModal
+ * (mailbox_relay_grant_script). $copy names fields the modal copies from
+ * another form on the page when it opens (the create path's hostname,
+ * provider and region).
  */
 function mailbox_relay_grant_modal($page, string $id, string $intro_html, array $hidden, bool $oauth,
-		string $start_label, array $copy = array(), int $update_relay_id = 0): string {
+		string $start_label, array $copy = array(), int $update_relay_id = 0, string $provider = '',
+		array $accounts = array()): string {
+	$oauth = $oauth && ($provider === '' || $provider === 'linode');
 	$form = $page->getFormWriter($id . '_form');
 	ob_start();
 	echo $form->begin_form();
@@ -103,20 +143,39 @@ function mailbox_relay_grant_modal($page, string $id, string $intro_html, array 
 		echo '<input type="hidden" name="' . htmlspecialchars($name, ENT_QUOTES) . '" data-copy="'
 			. htmlspecialchars($name, ENT_QUOTES) . '">';
 	}
+	$provider_label = $provider !== '' ? ComputeDriverRegistry::label($provider) : 'your provider';
+	$folded = false;
+	if ($accounts) {
+		echo '<p><strong>Use a cloud account this site already holds.</strong> Its key stays where it is kept; '
+			. 'nothing is copied onto this job.</p>';
+		$form->dropinput('cloud_account_id', 'Cloud account', array('options' => $accounts));
+		echo '<button type="submit" name="grant" value="account" class="btn btn-primary" style="margin-top:.5rem;">'
+			. htmlspecialchars($start_label) . ' with this account</button>';
+		$folded = true;
+	}
 	if ($oauth) {
+		if ($folded) {
+			echo '<details style="margin-top:.75rem;"><summary>Or approve at Linode</summary><div style="margin-top:.75rem;">';
+		}
 		echo '<p>' . 'Approve the connection at Linode. The approval is used for this one job and never kept.' . '</p>';
 		echo '<button type="submit" name="grant" value="oauth" class="btn btn-primary">Approve at Linode</button>';
-		echo '<details style="margin-top:.75rem;"><summary>Use another method (paste an API token)</summary><div style="margin-top:.75rem;">';
-	} else {
-		echo '<p><strong>One approval needed:</strong> a one-time key from Linode.</p>';
+		if ($folded) {
+			echo '</div></details>';
+		}
+		$folded = true;
 	}
-	echo mailbox_relay_token_steps();
-	$form->passwordinput('cloud_token', 'Linode API token', array());
+	if ($folded) {
+		echo '<details style="margin-top:.75rem;"><summary>Or paste an API token</summary><div style="margin-top:.75rem;">';
+	} else {
+		echo '<p><strong>One approval needed:</strong> a one-time key from ' . htmlspecialchars($provider_label) . '.</p>';
+	}
+	echo mailbox_relay_token_steps($provider);
+	$form->passwordinput('cloud_token', 'API token', array());
 	echo '<button type="submit" name="grant" value="token" class="btn btn-primary" style="margin-top:.5rem;">'
 		. htmlspecialchars($start_label) . '</button>';
 	echo '<p class="text-muted small" style="margin-top:.75rem;">The key is used for this one job and never kept. '
-		. 'You can also delete it at Linode afterward.</p>';
-	if ($oauth) {
+		. 'You can also delete it at ' . htmlspecialchars($provider_label) . ' afterward.</p>';
+	if ($folded) {
 		echo '</div></details>';
 	}
 	echo $form->end_form();
@@ -147,8 +206,15 @@ function mailbox_relay_grant_script(): string {
  * (so nothing is lost), "your mail server will be offline for several minutes"
  * is a fact somebody may want to act on at 2pm on a Tuesday.
  */
-function mailbox_relay_upgrade_control($page, int $relay_id, array $up, bool $oauth = false): string {
+function mailbox_relay_upgrade_control($page, int $relay_id, array $up, bool $oauth = false, string $provider = '',
+		array $accounts = array()): string {
 	$route = (string)($up['route'] ?? '');
+	$sole = $up['sole'] ?? null;
+	if ($sole === false && in_array($route, array('cloud', 'brought'), true)) {
+		return '<p class="text-danger small" style="margin-top:.5rem;">This relay serves other '
+			. 'deployments as well as this one, so it cannot be rebuilt from here — doing so would '
+			. 'destroy their mail and their configuration.</p>';
+	}
 
 	if ($route === 'hosted') {
 		// A tenant cannot wipe a shard they share with strangers, and should not
@@ -156,6 +222,17 @@ function mailbox_relay_upgrade_control($page, int $relay_id, array $up, bool $oa
 		// request the operator has no console to see is a message into nothing.
 		return '<p class="text-muted small" style="margin-top:.5rem;">This relay is run and upgraded by '
 			. 'the relay service operator.</p>';
+	}
+
+	if ($route === 'brought') {
+		// A server the owner brought: emptied first, then they re-image it at
+		// their provider and run a new command there.
+		return '<div style="margin-top:.5rem;">' . mailbox_relay_action_button($relay_id, 'relay_upgrade', 'Update relay',
+			'btn-warning', 'Update this relay? It is emptied of stored mail first; then this section shows a command. '
+			. 'Re-image the server at your provider and run it there. The relay stops accepting mail until it is '
+			. 'running again; senders retry.', 'Start the update', $sole === null ? array('shared_ack' => '1') : array())
+			. '<span class="text-muted small">Emptied first, then you re-image the server at your provider and run one '
+			. 'command on it.</span></div>';
 	}
 
 	if ($route === 'manual') {
@@ -210,7 +287,8 @@ function mailbox_relay_upgrade_control($page, int $relay_id, array $up, bool $oa
 	return '<div style="margin-top:.5rem;">'
 		. '<button type="button" class="btn btn-sm btn-warning" data-relay-grant="' . $modal_id . '">Update relay</button> '
 		. mailbox_relay_grant_modal($page, $modal_id, '<h5>Update this relay</h5><p>' . htmlspecialchars($confirm) . '</p>'
-			. ($warn !== '' ? '<p>' . $warn . '</p>' : ''), $hidden, $oauth, 'Start the update', array(), $relay_id)
+			. ($warn !== '' ? '<p>' . $warn . '</p>' : ''), $hidden, $oauth, 'Start the update', array(), $relay_id,
+			$provider, $accounts)
 		. '<span class="text-muted small">Drains the relay, then re-images the same server from this site\'s '
 		. 'current release. It stops accepting mail for several minutes; senders retry and its address does not '
 		. 'change.' . $warn . '</span></div>';
@@ -220,6 +298,21 @@ function mailbox_relay_upgrade_control($page, int $relay_id, array $up, bool $oa
  * What a relay row means, in one sentence: mail arrives there and this server
  * collects it, so this server's address stays out of public DNS.
  */
+/**
+ * A relay run on a server the owner brought, before a server is confirmed
+ * (specs/server_rollouts.md D4): the command, the code to paste at its prompt,
+ * the copy for a provider's startup box, and each server that has called with
+ * the code, with the short code it shows, to confirm or refuse.
+ */
+function mailbox_relay_brought_box($run): string {
+	return ServerRolloutView::broughtBox($run, array(
+		'confirm'     => 'relay_brought_confirm',
+		'refuse'      => 'relay_brought_refuse',
+		'new_command' => 'relay_brought_new_command',
+		'cancel'      => 'relay_cloud_cancel',
+	), 'the relay setup, and its SSH access is removed');
+}
+
 function mailbox_relay_summary(bool $enabled): string {
 	return $enabled
 		? 'Mail for your domains arrives at this relay first, and this server collects it from there, so this '
@@ -458,8 +551,8 @@ function mailbox_relay_section_render($page, array $v): void {
 			// (or not at all) until its birth report lands: that is the update
 			// under way, not a fault, so the health line says so.
 			$rebuilding = !empty($v['cloud_run']) && $v['cloud_run']->isLive()
-				&& (string)$v['cloud_run']->get('rcl_kind') === 'upgrade'
-				&& in_array((string)$v['cloud_run']->get('rcl_status'), array('rebuilding', 'booting', 'provisioning'), true);
+				&& (string)$v['cloud_run']->get('sro_kind') === 'upgrade'
+				&& in_array((string)$v['cloud_run']->get('sro_status'), array('rebuilding', 'reimaging', 'booting', 'provisioning', 'switching'), true);
 			if ($rebuilding) {
 				echo '<p class="mb-2">The relay is being updated. Its health shows here again once it reports in.</p>';
 			} elseif (is_array($row['health'])) {
@@ -474,7 +567,9 @@ function mailbox_relay_section_render($page, array $v): void {
 				if (!empty($up['offers'])) {
 					echo '<p class="mb-1">' . htmlspecialchars((string)$up['describe']) . '</p>';
 				}
-				echo mailbox_relay_upgrade_control($page, $rid, $up, !empty($v['cloud_oauth_configured']));
+				$relay_provider = (string)$relay->get('mrl_cloud_provider');
+				echo mailbox_relay_upgrade_control($page, $rid, $up, !empty($v['cloud_oauth_configured']), $relay_provider,
+					(array)($v['cloud_accounts_by_provider'][$relay_provider] ?? array()));
 			}
 
 			echo '<details style="margin-top:.75rem;"><summary class="small">Details</summary>';
@@ -608,14 +703,14 @@ function mailbox_relay_section_render($page, array $v): void {
 	// A failed update of an existing relay: say so, with the reason, until it is
 	// dismissed. Without this, a failed run left the section showing only
 	// "running version 3.0", as if nothing had been tried.
-	if (!empty($v['relays']) && !empty($v['cloud_run']) && (string)$v['cloud_run']->get('rcl_status') === 'failed') {
-		$failed_kind = ((string)$v['cloud_run']->get('rcl_kind') === 'upgrade') ? 'The last relay update' : 'The last relay creation';
+	if (!empty($v['relays']) && !empty($v['cloud_run']) && (string)$v['cloud_run']->get('sro_status') === 'failed') {
+		$failed_kind = ((string)$v['cloud_run']->get('sro_kind') === 'upgrade') ? 'The last relay update' : 'The last relay creation';
 		echo '<div class="alert alert-danger" role="alert" style="margin-top:1rem;"><strong>' . $failed_kind
-			. ' did not finish.</strong> ' . htmlspecialchars((string)$v['cloud_run']->get('rcl_error'))
+			. ' did not finish.</strong> ' . htmlspecialchars((string)$v['cloud_run']->get('sro_error'))
 			. ' ' . mailbox_relay_action_button(0, 'relay_cloud_dismiss', 'Dismiss', 'btn-secondary') . '</div>';
 	}
 	if (empty($v['relays']) || $cloud_run_live) {
-	$live_is_upgrade = $cloud_run_live && (string)$v['cloud_run']->get('rcl_kind') === 'upgrade';
+	$live_is_upgrade = $cloud_run_live && (string)$v['cloud_run']->get('sro_kind') === 'upgrade';
 	echo '<h5 class="mt-3">' . ($live_is_upgrade ? 'Relay update' : ($cloud_run_live ? 'New relay' : 'Run your own relay')) . '</h5>';
 	{
 		// The cloud path: this deployment creates the relay in the customer's
@@ -624,24 +719,33 @@ function mailbox_relay_section_render($page, array $v): void {
 		// Nothing on this box has to be prepared first: the deployment's relay
 		// client identity is minted when the run starts.
 		$run = $v['cloud_run'] ?? null;
-		$run_status = $run ? (string)$run->get('rcl_status') : '';
+		$run_status = $run ? (string)$run->get('sro_status') : '';
 		$status_lines = array(
 			'ready'          => 'Creating the server in your account…',
 			'creating'       => 'Creating the server in your account…',
 			'draining'       => 'Emptying the relay\'s spool before it is re-imaged…',
 			'rebuilding'     => 'Re-imaging the relay from the current release…',
+			'reimaging'      => 'Re-imaging the relay from the current release…',
+			'waiting'        => 'Waiting for the command to be run on your server…',
+			'confirming'     => 'A server has called with the code…',
+			'switching'      => 'The new relay server has reported in. Emptying the old one and moving its address to the new one…',
+			'handing_over'   => 'The new relay server is receiving mail. Waiting for its name to move to it before the old one is deleted:',
 			'booting'        => 'Server created in your account — waiting for it to boot…',
 			'provisioning'   => 'The new server is building itself and will report in when it is done (several minutes)…',
 		);
 
 		if ($run !== null && $run->isLive()) {
-			if ($run_status === 'awaiting_grant') {
+			if ((string)$run->get('sro_target') === 'brought' && in_array($run_status, array('waiting', 'confirming'), true)) {
+				echo mailbox_relay_brought_box($run);
+			} elseif ($run_status === 'awaiting_grant') {
 				// A run opened without its permission (an older page, or an
 				// Approve at Linode not finished): one line here, and the
 				// permission itself only ever in the modal.
-				$is_upgrade = ((string)$run->get('rcl_kind') === 'upgrade');
-				echo '<p>' . ($is_upgrade ? 'An update of this relay is waiting for your Linode approval.'
-					: 'A new relay is waiting for your Linode approval.') . ' Nothing has started yet.</p>';
+				$is_upgrade = ((string)$run->get('sro_kind') === 'upgrade');
+				$run_provider = (string)$run->get('sro_provider');
+				$run_provider_label = htmlspecialchars(ComputeDriverRegistry::label($run_provider));
+				echo '<p>' . ($is_upgrade ? 'An update of this relay is waiting for your ' . $run_provider_label . ' approval.'
+					: 'A new relay is waiting for your ' . $run_provider_label . ' approval.') . ' Nothing has started yet.</p>';
 				echo '<div style="display:flex;gap:.5rem;flex-wrap:wrap;">'
 					. '<button type="button" class="btn btn-sm btn-primary" data-relay-grant="relay-resume">Continue</button> '
 					. mailbox_relay_action_button(0, 'relay_cloud_dismiss', 'Cancel', 'btn-secondary')
@@ -650,30 +754,45 @@ function mailbox_relay_section_render($page, array $v): void {
 						? '<h5>Update this relay</h5><p>The relay is drained of stored mail first, then the same server is '
 							. 're-imaged from this site\'s current release. It stops accepting mail for several minutes; senders '
 							. 'retry, and its address does not change.</p>'
-						: '<h5>Create a relay</h5><p>This creates one small server (1 GB Nanode) in your Linode account, billed '
-							. 'to you, and builds the relay on it automatically.</p>',
+						: '<h5>Create a relay</h5><p>This creates one small server (1 GB) in your ' . $run_provider_label
+							. ' account, billed to you, and builds the relay on it automatically.</p>',
 					array('action' => 'relay_cloud_token'), !empty($v['cloud_oauth_configured']),
 					$is_upgrade ? 'Start the update' : 'Start', array(),
-					$is_upgrade ? intval($run->get('rcl_mrl_mailbox_relay_id')) : 0);
+					$is_upgrade ? intval($run->field('relay_id')) : 0, $run_provider,
+					(array)($v['cloud_accounts_by_provider'][$run_provider] ?? array()));
 			} else {
 				// A started update says so, for the browser that pressed Start
 				// the update to note it (relay_grant.js).
 				// Only for the person who started it: a refused Start lands here
 				// beside someone else's run and must not note it (reviewer2 B3).
-				if ((string)$run->get('rcl_kind') === 'upgrade'
-						&& intval($run->get('rcl_usr_user_id_started')) === intval(SessionControl::get_instance()->get_user_id())) {
-					echo '<span hidden data-relay-update-started="' . intval($run->get('rcl_mrl_mailbox_relay_id'))
+				if ((string)$run->get('sro_kind') === 'upgrade'
+						&& intval($run->get('sro_usr_user_id_started')) === intval(SessionControl::get_instance()->get_user_id())) {
+					echo '<span hidden data-relay-update-started="' . intval($run->field('relay_id'))
 						. '" data-relay-run="' . intval($run->key) . '"></span>' . mailbox_relay_grant_script();
 				}
 				echo '<p>⏳ ' . htmlspecialchars($status_lines[$run_status] ?? $run_status)
 					. ' <a href="">Refresh</a></p>';
-				if ((string)$run->get('rcl_error') !== '') {
-					echo '<p class="text-muted small">' . htmlspecialchars((string)$run->get('rcl_error')) . '</p>';
+				if ((string)$run->get('sro_error') !== '') {
+					// While the name moves, what it waits for is the owner's next step.
+					echo '<p class="' . ($run_status === 'handing_over' ? '' : 'text-muted small') . '">'
+						. htmlspecialchars((string)$run->get('sro_error')) . '</p>';
+				}
+				// A waiting update can be stopped: draining has touched nothing,
+				// and a name move keeps both servers.
+				if (in_array($run_status, array('draining', 'handing_over'), true)
+						|| ($run_status === 'provisioning' && (string)$run->get('sro_target') === 'brought')) {
+					echo mailbox_relay_action_button(0, 'relay_cloud_cancel', 'Cancel the update', 'btn-secondary',
+						$run_status === 'draining'
+							? 'Stop this update? Nothing on the relay has been changed yet.'
+							: ($run_status === 'provisioning'
+								? 'Stop waiting for this server? It is left as it is; re-image it before trying again.'
+								: 'Stop this update? The relay stays on the new server, and the old one is kept for you to delete '
+									. 'at the provider once the mail hostname points at the new address.'), 'Cancel');
 				}
 			}
 		} else {
 			if ($run !== null && $run_status === 'failed') {
-				echo '<p class="text-danger">' . htmlspecialchars((string)$run->get('rcl_error')) . '</p>';
+				echo '<p class="text-danger">' . htmlspecialchars((string)$run->get('sro_error')) . '</p>';
 				echo mailbox_relay_action_button(0, 'relay_cloud_dismiss', 'Dismiss', 'btn-secondary');
 			}
 
@@ -685,49 +804,67 @@ function mailbox_relay_section_render($page, array $v): void {
 				'placeholder' => 'mx.example.com',
 				'helptext'    => 'The DNS name your domains\' mail will be addressed to. Pick a name in a zone you control.',
 			));
-			$cform->dropinput('cloud_region', 'Region', array(
-				'value'   => 'us-east',
-				'options' => array(
-					'us-southeast' => 'Atlanta, GA (US)',
-					'us-east'      => 'Newark, NJ (US)',
-					'us-central'   => 'Dallas, TX (US)',
-					'us-west'      => 'Fremont, CA (US)',
-					'us-sea'       => 'Seattle, WA (US)',
-					'us-mia'       => 'Miami, FL (US)',
-					'ca-central'   => 'Toronto (Canada)',
-					'eu-west'      => 'London (UK)',
-					'eu-central'   => 'Frankfurt (Germany)',
-					'nl-ams'       => 'Amsterdam (Netherlands)',
-					'fr-par'       => 'Paris (France)',
-					'ap-south'     => 'Singapore',
-					'ap-northeast' => 'Tokyo (Japan)',
-					'ap-southeast' => 'Sydney (Australia)',
-					'br-gru'       => 'São Paulo (Brazil)',
-				),
+			// Which provider, and where: each provider's regions show when it is
+			// picked. The plan is the provider's smallest a relay runs on.
+			$providers = (array)($v['cloud_providers'] ?? array('linode' => 'Linode'));
+			$region_fields = array();
+			foreach (array_keys($providers) as $key) {
+				$region_fields[] = 'cloud_region_' . $key;
+			}
+			$rules = array();
+			foreach (array_keys($providers) as $key) {
+				$rules[$key] = array('show' => array('cloud_region_' . $key),
+					'hide' => array_values(array_diff($region_fields, array('cloud_region_' . $key))));
+			}
+			$cform->dropinput('cloud_provider', 'Cloud provider', array(
+				'value'   => isset($providers['linode']) ? 'linode' : (string)array_key_first($providers),
+				'options' => $providers,
+				'visibility_rules' => $rules,
+				'helptext' => 'Where the relay\'s server is made, in your own account there.',
 			));
-			// Instance type is fixed to the 1 GB Nanode for now — a relay idles,
-			// and Linode's own interface can resize it later if ever needed. The
-			// button opens the Linode step with the hostname and region in it.
+			foreach (array_keys($providers) as $key) {
+				$choices = ComputeDriverRegistry::regionChoices($key);
+				if (!$choices) {
+					$cform->hiddeninput('cloud_region_' . $key, '', array('value' => ''));
+					continue;
+				}
+				$cform->dropinput('cloud_region_' . $key, 'Region', array(
+					'value'   => ComputeDriverRegistry::DEFAULT_REGIONS[$key] ?? (string)array_key_first($choices),
+					'options' => $choices,
+				));
+			}
+			// The button opens the permission step with the hostname, provider
+			// and region in it.
 			echo '<button type="button" class="btn btn-primary" data-relay-grant="relay-create" data-copy-from="relay-create-fields">'
-				. 'Provision into my Linode account</button>';
+				. 'Create the relay in my cloud account</button>';
 			echo $cform->end_form();
 			echo '</div>';
 			echo mailbox_relay_grant_modal($page, 'relay-create',
-				'<h5>Create a relay</h5><p>This creates one small server (1 GB Nanode) in your Linode account, billed to you, '
+				'<h5>Create a relay</h5><p>This creates one small server (1 GB) in your cloud account, billed to you, '
 				. 'and builds the relay on it automatically. It takes several minutes and reports in here when it is done.</p>'
 				. '<p>No Linode account yet? <a href="https://www.linode.com/lp/refer/?r=f89d0c9308eeef26368cc67356eb8fa81365d488" '
 				. 'target="_blank" rel="noopener">Sign up with this link</a> to receive two months of hosting free.</p>',
 				array('action' => 'relay_cloud_begin'), !empty($v['cloud_oauth_configured']), 'Start',
-				array('cloud_mail_hostname', 'cloud_region'));
-			echo '<p class="text-muted small">Creates one small instance (1 GB Nanode) in your Linode account, '
-				. 'billed to you, and builds the relay on it automatically. It can be resized later at Linode if ever needed.</p>';
+				array_merge(array('cloud_mail_hostname', 'cloud_provider'), $region_fields), 0, '',
+				(array)($v['cloud_accounts'] ?? array()));
+			echo '<p class="text-muted small">Creates one small server (1 GB) in your cloud account, billed to you, and '
+				. 'builds the relay on it automatically. It can be resized later at the provider if ever needed.</p>';
 		}
 
-		// The standalone floor: any VPS, by hand.
+		// A server the owner already has, at any provider (D4): one command.
 		if (empty($v['relays']) && !$cloud_run_live) {
-			echo '<p class="text-muted small">Or by hand on any fresh VPS: run '
-				. '<code>provisioning/provision_relay.sh &lt;mail-hostname&gt; --client-public-key &lt;this site\'s relay client key&gt;</code> '
-				. 'as root (see the plugin docs); such a relay cannot be updated from here.</p>';
+			echo '<h6 class="mt-3">Or on a server you already have</h6>';
+			echo '<p class="small">Any fresh Ubuntu 26.04 server with a public address of its own, at any provider. This '
+				. 'section then shows one command to run on it as root.</p>';
+			$notice = (new RelayRolloutPayload())->beforeCommandNotice();
+			$bform = $page->getFormWriter('relay_brought');
+			echo $bform->begin_form();
+			$bform->hiddeninput('action', '', array('value' => 'relay_brought_begin'));
+			$bform->textinput('brought_mail_hostname', 'Mail hostname', array('placeholder' => 'mx.example.com'));
+			echo '<p class="small"><strong>Before you go on:</strong> ' . htmlspecialchars($notice) . '</p>';
+			$bform->checkboxinput('brought_ack', 'I understand, and this server is used for nothing else', array('checked' => false));
+			$bform->submitbutton('btn_relay_brought', 'Show the command', array('class' => 'btn btn-secondary'));
+			echo $bform->end_form();
 		}
 	}
 	} // get-a-relay gate (one relay per deployment)

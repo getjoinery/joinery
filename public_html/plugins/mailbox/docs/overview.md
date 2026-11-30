@@ -2218,8 +2218,9 @@ first and its relay's Update follows.
   of the owner's mailboxes it covers, with one **Trust the new relay** (one
   step-up, then a pin per mailbox). The popup marks what this device checked with
   ✓ and what the site reports with ⓘ "This site says…": the answer carries
-  `update`, the run whose `rcl_identity_public_key` is the relay's identity
-  (`MailboxRelayPin::updateFor()`: who started it, when, its status). A done run
+  `update`, the server rollout that gave the relay its identity, which the relay
+  row names (`mrl_sro_server_rollout_id`; `MailboxRelayPin::updateFor()`: who
+  started it, when, its status). A done run
   gives "Your mail relay was updated" with the time it finished and who ran it, a
   run still going or failed gives "is being updated" / "update did not finish",
   and each says to trust it if you know of the update and to contact the site
@@ -3126,18 +3127,22 @@ A relay is **a relay without a shell** (`provision_relay.sh`,
   when they differ, and sends its address map to the new shard on the next
   push (`MailboxRelay::withApi()`, `FleetClient::applyCoordinates()`).
 
-  **Birth.** The plane renders `relay_first_boot.sh` (`RelayFirstBoot`) into
-  the provider's user-data (Linode Metadata; a StackScript with the same
-  fields in a region without it) with the plane URL, a one-time run token, the
-  bundle's sha256 and the deployment's client public key. The relay fetches
-  the run's own copy of the bundle (`GET /api/v1/relay/bundle`), builds
-  itself, and posts a signed birth report (`POST /api/v1/relay/born`,
-  `RelayBirthEndpoint`). The plane believes the report only when the token is
-  live and unspent, the report names AND arrives from the address the
-  provider gave, its signature verifies against the identity key it carries,
-  and a pinned ping to that address answers; then the row is written, the map
-  push is the gate, reverse DNS is requested and the run is done
-  (`RelayCloudProvisioner::completeBirth`).
+  **Birth.** A relay is a [server rollout](../../../docs/server_rollouts.md)
+  payload (`RelayRolloutPayload`, key `relay`; a fleet shard is
+  `RelayShardRolloutPayload`, key `relay_shard`). The rollout renders
+  `relay_first_boot.sh` with the plane URL, a one-time run token, the bundle's
+  and the agent kit's sha256 and the deployment's client public key, and hands
+  it to the provider as its first boot. The relay fetches the run's own copy of
+  the bundle (`GET /api/v1/rollout/bundle`), builds itself, has the sealer sign
+  a birth report and posts it (`POST /api/v1/rollout/born`), the token in
+  `X-Joinery-Rollout-Token` from a root-only header file; a boot that stops
+  posts the end of its log (`POST /api/v1/rollout/failed`). The plane believes
+  the report only when the token is live and unspent and the report names AND
+  arrives from an address the provider gave (the rollout's checks), and its
+  signature verifies against the identity key it carries and a pinned ping to
+  that address answers (the payload's `verifyReport()`); then the row is
+  written, the map push is the gate, reverse DNS is requested and the run is
+  done (`RelayRolloutPayload::complete()`).
 - **A relay row with no identity pin** cannot be reached: it predates the
   relay API, every consumer reports it as such (`no_identity`), and the remedy
   is to create a new relay and delete the row.
@@ -3175,7 +3180,7 @@ answer is cached for thirty seconds, and the self-test's loopback connections
 are left out of the ping's connection count. It tells a stranger nothing port 25
 does not. It cannot see a provider firewall dropping inbound 25, because the
 loopback never crosses one. Server Manager watches a relay here
-(`RelayCloudProvisioner::uptimeCheckFor`, from `RelayVersion::ANSWERS_HEALTH`,
+(`RelayRolloutPayload::uptimeCheckFor`, from `RelayVersion::ANSWERS_HEALTH`,
 3.7), because no machine of ours dials port 25.
 
 Once a relay fronts a deployment it is the MX for **all** that deployment's
@@ -3448,9 +3453,10 @@ prescribe from that. The technical facts (identity pin, last ping,
 address-list version, everything the relay reported) sit behind a Details
 disclosure. **Delete relay** appears only once the relay is disabled, in the
 Disable button's place, and a relay still enabled is not deleted. The section also holds the create path when there is no
-relay. Every confirmation here is the system modal, and the Linode permission
-an update or a create needs (Approve at Linode, or a pasted one-time token) is
-asked in the same modal, so neither starts without it.
+relay. Every confirmation here is the system modal, and the provider permission
+an update or a create needs (a cloud account Server Manager holds, Approve at
+Linode, or a pasted one-time token) is asked in the same modal, so neither
+starts without it.
 
 #### Is the relay still scanning?
 
@@ -3541,44 +3547,67 @@ does until mail already looks wrong.
 
 **Provisioning paths**, primary first:
 
-- **The customer's own cloud account** (specs — mailbox_relay_cloud_provisioning):
-  the section's form takes a mail hostname, region, and instance type;
-  submitting shows the **just-in-time credential step**, which has two
-  branches: with a `linode` OAuth client configured (Admin > OAuth
-  Providers), a single **Approve at Linode** button (consent lands via
-  `RelayCloudConsumer`, purpose `relay_cloud`); otherwise — the universal
-  floor — a short-lived Linode API token the customer mints for this one act
-  (scope Linodes read/write only, numbered walkthrough with a direct link to
-  the provider's token page), verified live with a cheap read call. Either
-  way the credential is sealed onto the run and nothing is configured
+- **The customer's own cloud account**: the section's form takes a mail
+  hostname, a provider (every one `ComputeDriverRegistry` has a driver for:
+  Linode, Hetzner) and a region there; the plan is the provider's smallest
+  with the 1 GB a relay needs. **Create the relay** opens the
+  **just-in-time credential step**, which offers: a cloud account Server
+  Manager already holds, when it is active (the run names the account and no
+  token is copied); with a `linode` OAuth client configured (Admin > OAuth
+  Providers) and a Linode server, a single **Approve at Linode** button
+  (consent lands via `RelayCloudConsumer`, purpose `relay_cloud`); and, the
+  universal floor, a short-lived API token the customer mints for this one
+  act at the chosen provider (a numbered walkthrough per provider), verified
+  live with a cheap read call and sealed onto the run. Nothing is configured
   beforehand. The platform never deletes a customer's running server —
   removing a cloud relay's instance happens at the provider, by the customer;
   a relay's Delete here removes only the deployment's row (and says so, naming
-  the machine and the MX that still points at it). The relay reconcile task
-  drives the `RelayCloudProvision` state machine, **born configured**
-  (`RelayCloudProvisioner`): `ready` copies the support bundle onto the run,
-  mints a one-time run token, renders `relay_first_boot.sh` (`RelayFirstBoot`)
-  and creates the instance with it as user-data (the Metadata service, or the
-  plane's private StackScript with the same fields in a region without it) -
-  no SSH key installed, no root password recorded; `booting` polls for running
-  plus an address (both cheap steps also advance on every Setup page load);
+  the machine and the MX that still points at it). The run is a server
+  rollout (`ServerRollout`, payload `relay`), **born configured**, moved by the
+  core Advance server rollouts task: `ready` copies the support bundle onto the
+  run, mints a one-time run token, renders `relay_first_boot.sh` and creates the
+  server with it as its first boot (on Linode the Metadata service, or a private
+  StackScript with the same fields in a region without it) - no SSH key
+  installed, no root password recorded; `booting` polls for running plus an
+  address (both one-call steps also advance on every Setup page load);
   `provisioning` waits for the birth report. The relay fetches the run's bundle
-  copy, builds itself, posts its signed report, and `completeBirth()` pins the
+  copy, builds itself, posts its signed report, and the payload pins the
   identity only after the provider's address answers a pinned ping, registers
   the `MailboxRelay` row **born enabled** (pulling and address-list pushes start
   immediately, so the relay is ready before any MX points at it; Disable is an
   emergency stop, and doctrine effects key off the recorded cutover verdict, not
-  this flag - carrying `mrl_cloud_provider`/`mrl_cloud_instance_id` and
-  `mrl_identity_fingerprint`), pushes the address list as the gate, attempts
+  this flag - carrying `mrl_cloud_provider`/`mrl_cloud_instance_id`,
+  `mrl_identity_fingerprint` and the run that made it, `mrl_sro_server_rollout_id`), pushes the address list as the gate, attempts
   reverse DNS through the provider API (refused until the hostname's A record
   resolves; the PTR check carries it from there) and, with Server Manager
   active, attaches a `ManagedNode` in the disposable posture, its uptime checked
   at `https://<mail hostname>/health`. A relay silent
-  past the birth timeout is failed and its instance destroyed within the grant.
+  past the birth timeout, or whose first boot reports a failure, is failed and
+  its server deleted within the grant. An **update** drains the spool through
+  the API (`RelayRolloutPayload::beforeRebuild()`), then re-images the same
+  server, keeping its address. At a provider whose rebuild cannot carry a new
+  first boot, a new relay server is made beside the old one: at Hetzner the
+  old one is drained and the two swap addresses, so the MX keeps pointing at
+  the same address; elsewhere the new server takes the mail at once, the old
+  one stays the relay's drain source (`MailboxRelay::drainSource()`, which the
+  spool pull also collects from), and the Relay section asks for the mail
+  hostname's A record to point at the new address; until then the old server
+  keeps the address list it had. Once the name points at the new address and
+  the record's time to live has passed, the old server is pulled empty and
+  deleted (`RelayRolloutPayload::handOver()`). A relay that serves other
+  deployments is never replaced. An update still draining, or waiting on the
+  name, has **Cancel the update**: draining has touched nothing, and a name
+  move keeps both servers, the old one for the owner to delete.
   **Grant-per-act custody**: the provider token, the run token and the bundle
   copy live on the run row and are erased at every terminal state.
-- **By hand** — run `provision_relay.sh` as root on any fresh VPS: the
-  standalone floor.
+- **A server the owner already has**, at any provider: the section's second
+  form takes the mail hostname and a tick for the notice that the server's SSH
+  access will be removed, then shows one command and a code (a
+  [brought server rollout](../../../docs/server_rollouts.md#a-server-the-owner-brings)).
+  The server prints a short code; the owner confirms the server showing it,
+  and the relay builds itself and reports in as a created one does. Such a
+  relay's **Update relay** drains it, then shows a new command: re-image the
+  server at the provider and run it there.
 
 #### Is mail being picked up?
 

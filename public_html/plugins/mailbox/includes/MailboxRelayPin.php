@@ -127,13 +127,20 @@ class MailboxRelayPin {
 		if ($identity === '') {
 			return null;
 		}
-		// A dismissed run (soft-deleted from the Relay section) is still the
-		// site's record of how the relay came by its identity.
-		$runs = new MultiRelayCloudProvision(array('identity_public_key' => $identity),
-			array('rcl_relay_cloud_provision_id' => 'DESC'), 1);
-		foreach ($runs as $run) {
+		// The relay row names the rollout that gave it its identity. A dismissed
+		// run (soft-deleted from the Relay section) is still that record.
+		$run_id = intval($relay->get('mrl_sro_server_rollout_id'));
+		if ($run_id <= 0) {
+			return null;
+		}
+		try {
+			$run = new ServerRollout($run_id, TRUE);
+		} catch (\Throwable $e) {
+			return null;
+		}
+		if ($run->key) {
 			$by = '';
-			$uid = intval($run->get('rcl_usr_user_id_started'));
+			$uid = intval($run->get('sro_usr_user_id_started'));
 			if ($uid > 0) {
 				$user = new User($uid, TRUE);
 				if ($user->key && !$user->get('usr_delete_time')) {
@@ -144,11 +151,11 @@ class MailboxRelayPin {
 			return array(
 				'relay_id'            => intval($relay->key),
 				'run_id'              => intval($run->key),
-				'kind'                => (string)$run->get('rcl_kind'),
-				'status'              => (string)$run->get('rcl_status'),
+				'kind'                => (string)$run->get('sro_kind'),
+				'status'              => (string)$run->get('sro_status'),
 				'started_by'          => $by,
-				'started_time'        => $iso($run->get('rcl_create_time')),
-				'done_time'           => $iso($run->get('rcl_done_time')),
+				'started_time'        => $iso($run->get('sro_create_time')),
+				'done_time'           => $iso($run->get('sro_done_time')),
 				'identity_public_key' => $identity,
 			);
 		}

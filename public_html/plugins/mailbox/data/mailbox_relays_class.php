@@ -35,6 +35,9 @@
  * coordinates the fleet service returned at enrollment. Either way this row
  * remains the deployment's ONE relay, so active() stays a singleton.
  *
+ * @version 1.17 - drainSource() serves a self-hosted relay too: the server an update by name move replaced
+ *                 (specs/server_rollouts.md D3a)
+ * @version 1.16 - mrl_sro_server_rollout_id: the rollout that gave the relay its identity (specs/server_rollouts.md D2)
  * @version 1.15 - mrl_drain_public_ip, mrl_drain_identity_fingerprint, mrl_drain_authserv_id and drainSource(): the shard
  *                 a moved hosted slot still collects from; mrl_coordinates_check_time
  * @version 1.14 - withApi() re-fetches a hosted slot's coordinates after any failure a moved, replaced or updated
@@ -79,6 +82,7 @@ class MailboxRelay extends SystemBase {
 		// server_manager's table, named: a site without that plugin has no
 		// model to find it by.
 		'mrl_mgn_managed_node_id' => ['action' => 'null', 'source_table' => 'mgn_managed_nodes'],
+		'mrl_sro_server_rollout_id' => ['action' => 'null', 'source_table' => 'sro_server_rollouts'],
 	];
 
 	// A relay row owns no dependent rows (the message/spool link is by value, not
@@ -181,6 +185,10 @@ class MailboxRelay extends SystemBase {
 		// the customer-account instance a destroy/rebuild targets.
 		'mrl_cloud_provider'     => array('type'=>'varchar(32)'),
 		'mrl_cloud_instance_id'  => array('type'=>'varchar(50)'),
+		// The server rollout that gave the relay its current identity
+		// (specs/server_rollouts.md D2): the owner's relay-change popup reads
+		// who started it and when it finished (MailboxRelayPin::updateFor).
+		'mrl_sro_server_rollout_id' => array('type'=>'int8'),
 		'mrl_create_time'        => array('type'=>'timestamp(6)', 'default'=>'now()'),
 		'mrl_update_time'        => array('type'=>'timestamp(6)', 'stamp_on_save'=>true),
 		'mrl_delete_time'        => array('type'=>'timestamp(6)'),
@@ -260,13 +268,15 @@ class MailboxRelay extends SystemBase {
 	}
 
 	/**
-	 * The shard a moved hosted slot left, while it still holds mail for this
-	 * site: ['ip', 'pin', 'authserv_id'], or null.
+	 * The relay this one replaced while it still holds mail for this site: the
+	 * shard a moved hosted slot left, or the server an update by name move
+	 * replaced (RelayRolloutPayload::handOver). ['ip', 'pin', 'authserv_id'],
+	 * or null.
 	 */
 	public function drainSource(): ?array {
 		$ip = trim((string)$this->get('mrl_drain_public_ip'));
 		$pin = trim((string)$this->get('mrl_drain_identity_fingerprint'));
-		if (!(bool)$this->get('mrl_is_hosted') || $ip === '' || $pin === '') {
+		if ($ip === '' || $pin === '') {
 			return null;
 		}
 		return array('ip' => $ip, 'pin' => $pin,

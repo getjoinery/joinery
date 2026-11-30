@@ -8,6 +8,9 @@
  * a person approves the request on the management node after comparing the
  * key fingerprint both screens show (Phase 1.5, decision A6).
  *
+ * @version 1.24 - the database logs name the mailbox's hourly counts and filed delivery reports
+ * @version 1.23 - Deploy a management node: a new server at a provider or one the owner already has, set up as a
+ *                 management node and then joined from the card above (specs/server_rollouts.md D7)
  * @version 1.22 - the database logs read any rows of the last week and name the error table and the outbox
  * @version 1.21 - the host converger log names its container path too
  * @version 1.20 - the log list names the follow_main pull log (a box that follows git main)
@@ -231,6 +234,129 @@ if ($is_managed) {
 }
 echo '</div></div>';
 
+// ---- Deploy a management node (specs/server_rollouts.md D7) ----------------
+// On a site that has none: a new server at a provider, or one the owner
+// already has, set up as a management node, then joined from the card above.
+$mn_run = $page_vars['mn_run'];
+if ($mn_run !== null || (!$is_managed && $request === null)) {
+	echo '<div class="card mb-3" id="deploy" style="max-width:46rem;"><div class="card-body">';
+	echo '<h5 class="card-title mb-2">Deploy a management node</h5>';
+	if ($page_vars['mn_password'] !== '') {
+		echo '<div class="alert alert-warning" role="alert"><div><p class="mb-2"><strong>The management node\'s first password.</strong> '
+		   . 'Copy it now: it is not shown again. Sign in with it once the node is installed; it then asks for a new one. '
+		   . 'The new node has no other way in yet: if you lose it before signing in, delete that server and deploy again.</p>'
+		   . PublicPageBase::copy_field($page_vars['mn_password']) . '</div></div>';
+	}
+	if ($mn_run !== null) {
+		$mn_status = (string)$mn_run->get('sro_status');
+		$mn_domain = $mn_run->field('domain');
+		if ((string)$mn_run->get('sro_target') === 'brought' && in_array($mn_status, array('waiting', 'confirming'), true)) {
+			echo ServerRolloutView::broughtBox($mn_run, array(
+				'confirm' => 'mn_brought_confirm', 'refuse' => 'mn_brought_refuse',
+				'new_command' => 'mn_brought_new_command', 'cancel' => 'mn_rollout_cancel',
+			), 'the management node setup, and root SSH login on it is turned off');
+		} elseif ($mn_run->isLive()) {
+			$lines = array(
+				'awaiting_grant' => 'Waiting to start.',
+				'ready'          => 'Creating the server…',
+				'creating'       => 'Creating the server…',
+				'booting'        => 'Server created; waiting for it to boot…',
+				'provisioning'   => 'Installing Joinery with Server Manager on it. This takes up to an hour; this page says when it is done.',
+			);
+			echo '<p>⏳ ' . htmlspecialchars($lines[$mn_status] ?? $mn_status) . ' <a href="">Refresh</a></p>';
+			if ((string)$mn_run->get('sro_error') !== '') {
+				echo '<p class="text-muted small">' . htmlspecialchars((string)$mn_run->get('sro_error')) . '</p>';
+			}
+			if ($mn_status === 'awaiting_grant' || ($mn_status === 'provisioning' && (string)$mn_run->get('sro_target') === 'brought')) {
+				echo AdminPage::action_button('Cancel', $self, array('hidden' => array('action' => 'mn_rollout_cancel'),
+					'class' => 'btn btn-sm btn-secondary'));
+			}
+		} elseif ($mn_status === 'done') {
+			$node_url = $mn_run->field('node_url');
+			$node_ip = $mn_run->field('node_ip');
+			echo '<p><strong>Your management node is installed</strong> at <code>' . htmlspecialchars($node_ip) . '</code>.</p>'
+			   . '<ol style="list-style:decimal;padding-left:1.25rem;">'
+			   . '<li>Point <code>' . htmlspecialchars($mn_domain) . '</code> (its A record) at <code>' . htmlspecialchars($node_ip)
+			   . '</code>, if it does not yet. The node gets its certificate once it does.</li>'
+			   . '<li>Sign in at <a href="' . htmlspecialchars($node_url) . '" target="_blank" rel="noopener">' . htmlspecialchars($node_url)
+			   . '</a> as <code>' . htmlspecialchars($mn_run->field('admin_email')) . '</code> with the password shown when you started. '
+			   . 'It asks you for a new one.</li>'
+			   . '<li>Join this site to it. You approve the request there after matching the fingerprint.</li></ol>';
+			if (!$is_managed && $request === null) {
+				echo '<p><a class="btn btn-primary" href="' . htmlspecialchars($self . '?connect_to=' . rawurlencode($node_url)) . '">'
+				   . 'Join this site to it</a></p>';
+			}
+			echo AdminPage::action_button('Dismiss', $self, array('hidden' => array('action' => 'mn_rollout_dismiss'),
+				'class' => 'btn btn-sm btn-secondary'));
+		} else {
+			echo '<div class="alert alert-danger" role="alert"><strong>The deployment did not finish.</strong> '
+			   . htmlspecialchars((string)$mn_run->get('sro_error')) . '</div>';
+			if ((string)$mn_run->get('sro_failed_log') !== '') {
+				echo '<details class="mb-2"><summary class="small">The end of the server\'s log</summary><pre style="max-height:20rem;'
+				   . 'overflow:auto;font-size:.8rem;">' . htmlspecialchars((string)$mn_run->get('sro_failed_log')) . '</pre></details>';
+			}
+			echo AdminPage::action_button('Dismiss', $self, array('hidden' => array('action' => 'mn_rollout_dismiss'),
+				'class' => 'btn btn-sm btn-secondary'));
+		}
+	} else {
+		echo '<p class="text-muted">A management node is a Joinery site with Server Manager, on its own server, from which '
+		   . 'this site and others are backed up, upgraded and watched. It needs a domain name of its own and a server with '
+		   . 'at least 1 GB of memory.</p>';
+		echo '<h6 class="mt-3">At a cloud provider</h6>';
+		$mf = $page->getFormWriter('mn_made_form');
+		echo $mf->begin_form();
+		$mf->hiddeninput('action', '', array('value' => 'mn_deploy'));
+		$mf->hiddeninput('mn_target', '', array('value' => 'made'));
+		$mf->textinput('mn_domain', 'Domain name', array('placeholder' => 'manage.example.com',
+			'helptext' => 'Point it at the server once this page shows its address.'));
+		$mf->textinput('mn_admin_email', 'Its first administrator\'s email', array('value' => $page_vars['mn_email']));
+		$providers = (array)$page_vars['mn_providers'];
+		$region_fields = array();
+		foreach (array_keys($providers) as $key) {
+			$region_fields[] = 'mn_region_' . $key;
+		}
+		$rules = array();
+		foreach (array_keys($providers) as $key) {
+			$rules[$key] = array('show' => array('mn_region_' . $key),
+				'hide' => array_values(array_diff($region_fields, array('mn_region_' . $key))));
+		}
+		$mf->dropinput('mn_provider', 'Cloud provider', array(
+			'value' => isset($providers['linode']) ? 'linode' : (string)array_key_first($providers),
+			'options' => $providers, 'visibility_rules' => $rules,
+		));
+		foreach (array_keys($providers) as $key) {
+			$choices = ComputeDriverRegistry::regionChoices($key);
+			if ($choices) {
+				$mf->dropinput('mn_region_' . $key, 'Region', array(
+					'value' => ComputeDriverRegistry::DEFAULT_REGIONS[$key] ?? (string)array_key_first($choices),
+					'options' => $choices,
+				));
+			}
+		}
+		$mf->passwordinput('mn_token', 'API token', array(
+			'helptext' => 'Made for this one job, with read and write access to servers (Linode: cloud.linode.com/profile/tokens, '
+				. 'Linodes Read/Write; Hetzner: the project\'s Security, API tokens, Read & Write). Used once and not kept.',
+		));
+		$mf->submitbutton('btn_mn_made', 'Create the server and deploy', array('class' => 'btn btn-primary'));
+		echo $mf->end_form();
+		echo '<p class="text-muted small">One small server (the provider\'s smallest with 1 GB), billed to your account there.</p>';
+
+		echo '<h6 class="mt-3">Or on a server you already have</h6>';
+		$bf = $page->getFormWriter('mn_brought_form');
+		echo $bf->begin_form();
+		$bf->hiddeninput('action', '', array('value' => 'mn_deploy'));
+		$bf->hiddeninput('mn_target', '', array('value' => 'brought'));
+		$bf->textinput('mn_b_domain', 'Domain name', array('placeholder' => 'manage.example.com'));
+		$bf->textinput('mn_b_admin_email', 'Its first administrator\'s email', array('value' => $page_vars['mn_email']));
+		echo '<p class="small"><strong>Before you go on:</strong> '
+		   . htmlspecialchars((new ManagementNodeRolloutPayload())->beforeCommandNotice()) . '</p>';
+		$bf->checkboxinput('mn_ack', 'I understand, and this server runs nothing else', array('checked' => false));
+		$bf->submitbutton('btn_mn_brought', 'Show the command', array('class' => 'btn btn-secondary'));
+		echo $bf->end_form();
+	}
+	echo '</div></div>';
+}
+
 // ---- What the agent does (illustrative, not exhaustive) -------------------
 // The admin theme resets every list to list-style:none, so the lists on this page state their own bullets.
 $bullets = 'list-style:disc;padding-left:1.25rem;margin:0 0 .75rem;';
@@ -287,6 +413,7 @@ echo '<ul style="' . $bullets . '">'
    . '<li>Webhooks: provider, event and result, not the payload</li>'
    . '<li>Errors: the site\'s error table</li>'
    . '<li>Outbox: when the site sent mail, which kind (its template, such as password reset or a payment reminder) and to which domain. Never an address, a subject or a body, and never the mail members write or forward themselves.</li>'
+   . '<li>Mailbox, where the Mailbox plugin runs: how many messages each of this site\'s mail domains received in each hour and what became of them (stored, forwarded, rejected, filed as a report), as counts only; and the delivery reports from mail providers it filed (when, which provider, whether it could be read). Never who wrote, what about, or any address.</li>'
    . '</ul>';
 
 echo '<p class="mb-1"><strong>System service logs</strong> <span class="text-muted small">(last 200 lines)</span></p>';

@@ -11,6 +11,8 @@
  * A capability a driver lacks is asked with `instanceof` on the driver, or
  * supports() before there is a credential to build one with.
  *
+ * @version 1.1 - REGION_CHOICES / regionChoices(): the regions a form offers before a credential is held
+ *                (specs/server_rollouts.md D3)
  * @version 1.0
  */
 
@@ -23,6 +25,33 @@ class ComputeDriverRegistry {
 		'linode'  => array('class' => 'LinodeComputeDriver',  'label' => 'Linode'),
 		'hetzner' => array('class' => 'HetznerComputeDriver', 'label' => 'Hetzner'),
 	);
+
+	/**
+	 * Where a form offers to make a server, before there is a credential to ask
+	 * the provider with: provider key => [region id => label]. The provider's
+	 * own regions() is the live answer once a credential is held.
+	 */
+	const REGION_CHOICES = array(
+		'linode' => array(
+			'us-southeast' => 'Atlanta, GA (US)', 'us-east' => 'Newark, NJ (US)', 'us-central' => 'Dallas, TX (US)',
+			'us-west' => 'Fremont, CA (US)', 'us-sea' => 'Seattle, WA (US)', 'us-mia' => 'Miami, FL (US)',
+			'ca-central' => 'Toronto (Canada)', 'eu-west' => 'London (UK)', 'eu-central' => 'Frankfurt (Germany)',
+			'nl-ams' => 'Amsterdam (Netherlands)', 'fr-par' => 'Paris (France)', 'ap-south' => 'Singapore',
+			'ap-northeast' => 'Tokyo (Japan)', 'ap-southeast' => 'Sydney (Australia)', 'br-gru' => 'São Paulo (Brazil)',
+		),
+		'hetzner' => array(
+			'fsn1' => 'Falkenstein (Germany)', 'nbg1' => 'Nuremberg (Germany)', 'hel1' => 'Helsinki (Finland)',
+			'ash' => 'Ashburn, VA (US)', 'hil' => 'Hillsboro, OR (US)', 'sin' => 'Singapore',
+		),
+	);
+
+	/** The default region a form offers for a provider. */
+	const DEFAULT_REGIONS = array('linode' => 'us-east', 'hetzner' => 'fsn1');
+
+	/** A provider's region choices for a form: [id => label], empty when none are listed. */
+	public static function regionChoices(string $provider): array {
+		return self::REGION_CHOICES[$provider] ?? array();
+	}
 
 	/**
 	 * Test seam: provider key => fn(string $token) returning a driver. A key

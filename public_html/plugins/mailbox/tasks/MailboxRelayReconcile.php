@@ -5,7 +5,7 @@
  * Everything that keeps a hardened ingest relay in step with this deployment,
  * in one pass with one place to look when mail stops arriving.
  *
- * The five phases have a real order, which is why they belong together:
+ * The four phases have a real order, which is why they belong together:
  *
  *  1. Alias map      push the routing map BEFORE pulling spool, so a newly
  *                    created alias is valid on the relay and reject_unmatched
@@ -18,16 +18,20 @@
  *                    once, when pickup stops or resumes.
  *  3. Relay scanner  ask the relay whether its spam scanner is working, cache
  *                    the answer, and raise it when it changes.
- *  4. Cloud provision  advance the relay cloud-provision state machine.
- *  5. Fleet          reconcile the hosted relay fleet (operator side only).
+ *  4. Fleet          reconcile the hosted relay fleet (operator side only).
  *
- * Phases 1-3 no-op on a colocated deployment, phase 4 when nothing is
- * provisioning, phase 5 unless this deployment runs the fleet service — so the
- * pass is cheap on the deployments that use none of it.
+ * A relay or a shard being created or updated is a server rollout, moved by
+ * the core Advance server rollouts task (specs/server_rollouts.md).
+ *
+ * Phases 1-3 no-op on a colocated deployment, phase 4 unless this deployment
+ * runs the fleet service — so the pass is cheap on the deployments that use
+ * none of it.
  *
  * A phase that throws is caught and recorded, and the later phases still run.
  * Phase 1 failing must not strand mail already sitting on the relay's spool.
  *
+ * @version 1.13 - the cloud provisioning phase is gone: a relay's run is a server rollout, which the core
+ *                 Advance server rollouts task moves (specs/server_rollouts.md WP2)
  * @version 1.12 - a site asks for its hosted slot's coordinates each hour and collects from the shard a moved slot
  *                 left; the fleet pass registers a moved slot on its new shard and takes it off the old one
  * @version 1.11 - phase 5 empties a released slot's allowlist before removing it, and removes it with its
@@ -59,7 +63,6 @@ class MailboxRelayReconcile implements ScheduledTaskInterface {
 			'Relay map'   => function () use ($config) { return $this->syncAliasMap($config); },
 			'Relay spool' => function () use ($config) { return $this->pullSpool($config); },
 			'Relay scanner' => function () { return $this->pollScannerHealth(); },
-			'Cloud'       => function () { return $this->advanceCloudProvisions(); },
 			'Fleet'       => function () { return $this->reconcileFleet(); },
 		);
 
@@ -296,66 +299,7 @@ class MailboxRelayReconcile implements ScheduledTaskInterface {
 	}
 
 	/**
-	 * Phase 4 — advance the relay cloud-provision state machine.
-	 *
-	 * ready -> create instance -> booting -> (running + IP) -> provisioning
-	 * (the SSH relay build, run synchronously here — it is the long step) ->
-	 * done | failed. Credentials are erased at every terminal state by the run
-	 * model.
-	 *
-	 * An UPGRADE run takes the same path with two states in front of it —
-	 * draining, then rebuilding — because a relay cannot be logged in to and so
-	 * cannot be patched; its contents are replaced instead
-	 * (specs/mailbox_relay_upgrade_without_server_manager.md). This phase is
-	 * kind-agnostic: it advances whatever live runs exist.
-	 *
-	 * The platform does not delete a customer's running server. A failed
-	 * PROVISION destroys the instance IT created inside the same grant, which is
-	 * cleanup, not a lifecycle operation; a failed UPGRADE destroys nothing,
-	 * because the instance is the customer's existing relay. Removing a cloud
-	 * relay drops this deployment's row and leaves the instance to its owner.
-	 */
-	private function advanceCloudProvisions() {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
-		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
-
-		$actionable = new MultiRelayCloudProvision(array('live' => true, 'deleted' => false));
-		$actionable->load();
-
-		$work = array();
-		foreach ($actionable as $run) {
-			if ((string)$run->get('rcl_status') !== 'awaiting_grant') {
-				$work[] = $run;
-			}
-		}
-		if (count($work) === 0) {
-			return array('status' => 'skipped', 'message' => '');
-		}
-
-		// The SSH build step can take many minutes; this tick is allowed to.
-		set_time_limit(2400);
-
-		$provisioner = new RelayCloudProvisioner();
-		$lines = array();
-		$errors = 0;
-		foreach ($work as $run) {
-			try {
-				$lines[] = 'run #' . intval($run->key) . ': ' . $provisioner->advance($run);
-			} catch (\Throwable $e) {
-				$errors++;
-				$lines[] = 'run #' . intval($run->key) . ': ERROR ' . $e->getMessage();
-				error_log('MailboxRelayReconcile cloud run #' . intval($run->key) . ': ' . $e->getMessage());
-			}
-		}
-
-		return array(
-			'status' => $errors ? 'error' : 'success',
-			'message' => implode('; ', $lines),
-		);
-	}
-
-	/**
-	 * Phase 5 — operator-side brain of the shared relay fleet.
+	 * Phase 4 — operator-side brain of the shared relay fleet.
 	 *
 	 * Applies pending work on the shards, then walks every active or suspended
 	 * slot one step down (or back up) the entitlement ladder.

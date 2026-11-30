@@ -6,6 +6,8 @@
  * instances it creates are billed by Linode to the customer. Requires the
  * 'linodes:read_write' OAuth scope.
  *
+ * @version 1.26 - CloudFirstBootScript: the Metadata service where the region has it, else a private StackScript per
+ *                template; CloudRebuildFirstBoot, since a rebuild takes both (specs/server_rollouts.md D3)
  * @version 1.25 - createInstance() asks TestCloudCleanup::refuse_oversized_server() first: a test account makes nothing bigger than its size limit
  * @version 1.24 - a refused call carries Linode's own words (CloudComputeException::$provider_reason)
  * @version 1.23 - every new instance is created with swap_size 0 unless the caller names one: Linode's default
@@ -71,7 +73,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Exception\RequestException;
 
-class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfers, CloudAddressSwap, CloudAccountIdentity, CloudMachineTransfer, CloudAccountCleanup, CloudRegionFacts, CloudProviderEvents, CloudVolumeFacts, CloudKeyExpiry, CloudInstanceTypes, CloudTokenScopes {
+class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfers, CloudAddressSwap, CloudAccountIdentity, CloudMachineTransfer, CloudAccountCleanup, CloudRegionFacts, CloudProviderEvents, CloudVolumeFacts, CloudKeyExpiry, CloudInstanceTypes, CloudTokenScopes, CloudFirstBootScript, CloudRebuildFirstBoot {
 
 	const API_BASE = 'https://api.linode.com/v4/';
 
@@ -276,12 +278,42 @@ class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfer
 		}
 		$created = $this->request('POST', 'linode/stackscripts', array(
 			'label'       => $label,
-			'description' => 'Joinery relay first boot (specs/relay_without_a_shell.md); managed by the plane.',
+			'description' => 'Joinery first boot (' . $label . '); kept in step by the site that creates its servers.',
 			'images'      => array_values($images),
 			'is_public'   => false,
 			'script'      => $script,
 		));
 		return (string)($created['id'] ?? '');
+	}
+
+	/**
+	 * CloudFirstBootScript: the Metadata service carries the rendered script as
+	 * user_data where the region has it. Where it does not, a private
+	 * StackScript of this account's, one per template and kept in step with it,
+	 * runs the template with the fields as its UDF values. A region whose
+	 * capabilities cannot be read is tried with user_data, which most regions
+	 * take; one that ignores it shows why in the server's console.
+	 */
+	public function firstBootOptions(string $region, string $rendered, string $template, array $fields): array {
+		$metadata = true;
+		try {
+			$metadata = $this->regionSupportsMetadata($region);
+		} catch (\Throwable $e) {
+			$metadata = true;
+		}
+		if ($metadata) {
+			return array('user_data' => $rendered);
+		}
+		$values = FirstBootScript::normalise($fields);
+		// One StackScript per template: named by the file for people, and by
+		// a hash of its path within the tree so two templates sharing a file
+		// name (first_boot.sh in two plugins) never share one.
+		$in_tree = preg_replace('#^.*/public_html/#', '', $template);
+		$label = 'joinery-' . trim((string)preg_replace('/[^a-z0-9]+/', '-', strtolower(basename($template, '.sh'))), '-')
+			. '-' . substr(sha1((string)$in_tree), 0, 8);
+		$id = $this->ensureStackScript(substr($label, 0, 128),FirstBootScript::withFieldsHeader($template, array_keys($values)),
+			array($this->defaultImage()));
+		return array('stackscript_id' => $id, 'stackscript_data' => $values);
 	}
 
 	/**

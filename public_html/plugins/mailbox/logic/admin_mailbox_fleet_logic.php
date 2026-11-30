@@ -257,7 +257,6 @@ function admin_mailbox_relay_create_fleet_product(): array {
  * and the nodes a shard can be provisioned onto.
  */
 function admin_mailbox_relay_operator_vars(): array {
-	require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
 	$settings = Globalvars::get_instance();
 	$server_manager_active = PluginHelper::isPluginActive('server_manager');
 
@@ -314,8 +313,9 @@ function admin_mailbox_relay_operator_vars(): array {
 		'fleet_shards'          => $fleet_shards,
 		'fleet_moves'           => $fleet_moves,
 		// A shard is born like any relay: the live run, if one is in flight.
-		'shard_run'             => RelayCloudProvision::live(),
+		'shard_run'             => ServerRollout::liveFor('relay_shard'),
 		'cloud_oauth_configured'=> admin_mailbox_relay_linode_oauth_configured(),
+		'cloud_providers'       => ComputeDriverRegistry::providers(),
 		'store_active'          => PluginHelper::isPluginActive('store'),
 		'fleet_products'        => $fleet_service_on ? admin_mailbox_relay_fleet_products() : array(),
 	);
@@ -332,10 +332,16 @@ function admin_mailbox_relay_operator_vars(): array {
  */
 function admin_mailbox_relay_provision_shard(array $input, $session): array {
 	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/FleetService.php'));
-	require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
 
 	$hostname = strtolower(trim((string)($input['shard_hostname'] ?? '')));
-	$region = trim((string)($input['shard_region'] ?? ''));
+	$provider = (string)($input['shard_provider'] ?? 'linode');
+	if (!ComputeDriverRegistry::known($provider)) {
+		return array('title' => 'Cannot provision shard', 'message' => 'Pick a provider.');
+	}
+	$region = trim((string)($input['shard_region_' . $provider] ?? ''));
+	if ($region !== '' && !isset(ComputeDriverRegistry::regionChoices($provider)[$region])) {
+		$region = '';
+	}
 	$capacity = max(1, intval($input['shard_capacity'] ?? 25));
 	if ($hostname === '' || strpos($hostname, '.') === false) {
 		return array('title' => 'Cannot provision shard', 'message' => 'Give the shard a mail hostname (FQDN).');
@@ -343,7 +349,7 @@ function admin_mailbox_relay_provision_shard(array $input, $session): array {
 	if ($region === '') {
 		return array('title' => 'Cannot provision shard', 'message' => 'Pick a region.');
 	}
-	if (RelayCloudProvision::live() !== null) {
+	if (admin_mailbox_relay_live_run() !== null) {
 		return array('title' => 'Cannot provision shard', 'message' => 'A relay update or creation is already under way — one at a time.');
 	}
 
@@ -352,17 +358,20 @@ function admin_mailbox_relay_provision_shard(array $input, $session): array {
 	$shard->set('mfs_hostname', substr($hostname, 0, 255));
 	$shard->set('mfs_capacity', $capacity);
 	$shard->set('mfs_region', substr($region, 0, 50));
-	$shard->set('mfs_cloud_provider', 'linode');
+	$shard->set('mfs_cloud_provider', $provider);
 	$shard->set('mfs_is_active', false); // active once born
 	$shard->save();
 
-	$run = new RelayCloudProvision(NULL);
-	$run->set('rcl_kind', 'provision');
-	$run->set('rcl_provider', 'linode');
-	$run->set('rcl_mail_hostname', substr($hostname, 0, 255));
-	$run->set('rcl_region', substr($region, 0, 50));
-	$run->set('rcl_instance_type', 'g6-nanode-1');
-	$run->set('rcl_mfs_mailbox_fleet_shard_id', intval($shard->key));
+	$run = new ServerRollout(NULL);
+	$run->set('sro_payload', 'relay_shard');
+	$run->set('sro_target', 'made');
+	$run->set('sro_kind', 'provision');
+	$run->set('sro_status', 'awaiting_grant');
+	$run->set('sro_usr_user_id_started', intval($session->get_user_id()) ?: null);
+	$run->set('sro_provider', $provider);
+	$run->set('sro_region', substr($region, 0, 50));
+	$run->set('sro_subject', substr($hostname, 0, 255));
+	$run->setFields(array('mail_hostname' => $hostname, 'shard_id' => intval($shard->key)));
 	$run->save();
 
 	return array('title' => 'Shard birth started',

@@ -12,6 +12,7 @@
  * Capacity is the blast-radius dial: a compromise is bounded to a shard's
  * tenant list, so shard size is policy, not architecture.
  *
+ * @version 1.4 - retire() finds a shard still being born among the server rollouts (specs/server_rollouts.md WP2)
  * @version 1.3 - leavingCount(); retire() refuses while a tenant moved off this shard is still collecting from it
  * @version 1.2 - retire(): the shard and its managed node leave together
  * @version 1.1 - mfs_provisioned_version (the operator's view of shard code age)
@@ -123,10 +124,13 @@ class MailboxFleetShard extends SystemBase {
 				. ' moved off this shard ' . ($leaving === 1 ? 'is' : 'are') . ' still collecting mail from it. '
 				. 'It can be retired once Moves in progress is empty.');
 		}
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
-		$runs = new MultiRelayCloudProvision(array('live' => true, 'deleted' => false,
-			'rcl_mfs_mailbox_fleet_shard_id' => intval($this->key)));
-		if ($runs->count() > 0) {
+		$being_born = false;
+		foreach (new MultiServerRollout(array('payload' => 'relay_shard', 'live' => true, 'deleted' => false)) as $run) {
+			if (intval($run->field('shard_id')) === intval($this->key)) {
+				$being_born = true;
+			}
+		}
+		if ($being_born) {
 			throw new MailboxFleetShardException('This shard is still being born. Let the run finish, or cancel it in the Relay section, before retiring it.');
 		}
 

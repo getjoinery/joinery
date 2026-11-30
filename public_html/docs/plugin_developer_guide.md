@@ -82,6 +82,7 @@ Before diving in, a quick reference for the four common things plugins need to r
 | Receiving email addressed to a feature of your plugin | `inboundHandlers` key in `plugin.json` — handler key → `InboundAddressHandler` class | [Mailbox: email handlers](../plugins/mailbox/docs/overview.md#email-handlers-and-personal-addresses) |
 | A button on a message in the mailbox reader | `mailboxMessageActions` key in `plugin.json` — action key → label, icon, same-site url | [Mailbox: buttons on a message](../plugins/mailbox/docs/overview.md#buttons-on-a-message-in-the-reader) |
 | A cross-instance payload kind on the Joinery Direct channel | `directKinds` key in `plugin.json` — kind name → handler class (`gate`/`ingest`) | [Joinery Direct](joinery_direct.md#serving-a-kind-the-plugin-surface) |
+| Something to put on a server this site creates (a relay, say) | `rolloutPayloads` key in `plugin.json` — payload key → `RolloutPayload` class | [Server Rollouts](server_rollouts.md#writing-a-payload) |
 | Default content in models that open to packs (products, versions, settings) | a content pack folder in `content_packs/` — applied once per install | [Content Packs](#content-packs) |
 | Other initial data (seed rows, categories, etc.) | `.sql` file in `migrations/`, numbered for order, idempotent | [Migration System](#migration-system) |
 | Activate/deactivate logic | `activate.php`, `deactivate.php` at the plugin root, each defining `{plugin}_activate()` / `_deactivate()` | [Plugin Lifecycle](#plugin-lifecycle) |
@@ -335,7 +336,7 @@ Routes outside the namespace are dropped with a logged warning.
 > declaring `provides: ["widget-support"]` does not make another plugin able to `depends` on it.
 > The keys the loader actually consumes are `name`, `version`, `description`, `requires`,
 > `depends`/`conflicts`, `settings`, `adminMenu`, `profileMenu`, `provisioners`,
-> `directKinds`, `inboundHandlers`, `mailboxMessageActions`, `appAccess`, `host_installer`, `host_remover`, `receives_upgrades`, `included_in_publish`,
+> `directKinds`, `rolloutPayloads`, `inboundHandlers`, `mailboxMessageActions`, `appAccess`, `host_installer`, `host_remover`, `receives_upgrades`, `included_in_publish`,
 > `audience`, `status`, and `deprecated`/`superseded_by`.
 
 #### Licensing and maturity metadata

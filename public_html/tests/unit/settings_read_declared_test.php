@@ -230,7 +230,7 @@ check(empty($stale_deliberate), 'every deliberate exemption is still used',
 // reason survives: it was a setting in name only, and hardcoding it was the
 // decision rather than an oversight.
 check(!isset($reads['mailbox_relay_cloud_image']),
-	'the relay image is a constant, not an unreachable setting',
-	'RelayCloudProvisioner::INSTANCE_IMAGE');
+	'the relay image is not an unreachable setting',
+	'the image is the provider driver\'s defaultImage() (ServerRolloutRunner)');
 
 harness_finish();

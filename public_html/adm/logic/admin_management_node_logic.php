@@ -12,6 +12,10 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
  * agent_join_state, which this page renders. No credential ever exists in the
  * web tier, and nothing this page stores could enroll anyone.
  *
+ * @version 2.5 - the domain and email are checked before a provider is asked; two deploys at once keep the older; a
+ *                brought install can be cancelled; a failure to start is said, not a server error (reviewer2 Z5, Z7)
+ * @version 2.4 - deploy a management node: a server rollout at a provider or on a server the owner already
+ *                has (specs/server_rollouts.md D7); the first admin password shown once
  * @version 2.3 - connect records its request through BetaPermissions::ask_to_join(), which the setup
  *                wizard's Help from getjoinery step uses too; the URL refusal lives there
  * @version 2.2 - Disconnect keeps the management node address the admin was sent with (connect_to)
@@ -142,6 +146,14 @@ function admin_management_node_logic(array $input): LogicResult {
 		return LogicResult::redirect('/admin/admin_management_node');
 	}
 
+	// Deploy a management node (specs/server_rollouts.md D7): a server rollout
+	// of the management_node payload, at a provider or on a server the owner
+	// already has.
+	$deploy = admin_management_node_deploy_actions($input, $session);
+	if ($deploy !== null) {
+		return $deploy;
+	}
+
 	$request = json_decode((string)$settings->get_setting('agent_join_request'), true);
 	$state   = json_decode((string)$settings->get_setting('agent_join_state'), true);
 	$leave   = json_decode((string)$settings->get_setting('agent_leave_request'), true);
@@ -162,7 +174,166 @@ function admin_management_node_logic(array $input): LogicResult {
 		'hosted_here'     => HostedPlanNotice::hostedHere(),
 		'requested'       => !empty($input['requested']),
 		'cancelled'       => !empty($input['cancelled']),
-	]);
+	] + admin_management_node_deploy_vars($session));
+}
+
+/**
+ * The deploy actions. Null when the input was none of them.
+ *
+ *   mn_deploy           open a run: at a provider with a token pasted for this
+ *                       one act (checked live), or on a server the owner
+ *                       already has (the notice ticked); the first admin
+ *                       password is shown once, on the next page
+ *   mn_brought_*        the owner's answer about a server that called with the
+ *                       code: confirm, refuse (Not mine), or a new command
+ *   mn_rollout_cancel   stop a run nothing has been made for yet
+ *   mn_rollout_dismiss  clear a finished run from the page
+ */
+function admin_management_node_deploy_actions(array $input, $session): ?LogicResult {
+	$action = (string)($input['action'] ?? '');
+	$back = '/admin/admin_management_node#deploy';
+	$fail = function (string $why) {
+		return LogicResult::redirect('/admin/admin_management_node?error=' . urlencode($why) . '#deploy');
+	};
+	if ($action === 'mn_deploy') {
+		if (ServerRollout::liveFor('management_node') !== null) {
+			return $fail('A management node is already being deployed from here.');
+		}
+		$target = ((string)($input['mn_target'] ?? 'made')) === 'brought' ? 'brought' : 'made';
+		$provider = (string)($input['mn_provider'] ?? '');
+		$token = trim((string)($input['mn_token'] ?? ''));
+		if ($target === 'brought' && empty($input['mn_ack'])) {
+			return $fail('Tick the box to say you have read what happens to the server.');
+		}
+		// The brought form's fields carry their own names (one page, two forms).
+		// Checked before a provider is asked anything.
+		$prefix = $target === 'brought' ? 'mn_b_' : 'mn_';
+		try {
+			list($domain, $admin_email) = ManagementNodeRolloutPayload::cleanInput((string)($input[$prefix . 'domain'] ?? ''),
+				(string)($input[$prefix . 'admin_email'] ?? ''));
+		} catch (InvalidArgumentException $e) {
+			return $fail($e->getMessage());
+		}
+		if ($target === 'made') {
+			if (!ComputeDriverRegistry::known($provider)) {
+				return $fail('Pick a provider.');
+			}
+			if ($token === '') {
+				return $fail('Paste an API token for ' . ComputeDriverRegistry::label($provider) . '.');
+			}
+			try {
+				$driver = ComputeDriverRegistry::driver($provider, $token);
+				if ($driver instanceof CloudRegionFacts) {
+					$driver->regions();
+				}
+			} catch (CloudComputeException $e) {
+				if (in_array((int)$e->getCode(), array(401, 403), true)) {
+					return $fail(ComputeDriverRegistry::label($provider) . ' rejected that token, so nothing started.');
+				}
+			}
+		}
+		try {
+			list($run, $password) = ManagementNodeRolloutPayload::openRun($domain, $admin_email, $target,
+				intval($session->get_user_id()));
+			// Two deploys pressed at once: the older one goes on, this one stops
+			// before any server is made for it.
+			foreach (new MultiServerRollout(array('payload' => 'management_node', 'live' => true, 'deleted' => false)) as $other) {
+				if (intval($other->key) < intval($run->key)) {
+					$run->failIfLive('Another deployment started at the same moment; this one was stopped.');
+					return $fail('A management node is already being deployed from here.');
+				}
+			}
+			if ($target === 'made') {
+				$region = trim((string)($input['mn_region_' . $provider] ?? ''));
+				$run->set('sro_provider', $provider);
+				$run->set('sro_region', isset(ComputeDriverRegistry::regionChoices($provider)[$region]) ? $region : '');
+				$run->sealToken($token);
+				$run->save();
+				$run->moveStatus('awaiting_grant', 'ready');
+			} else {
+				(new ServerRolloutRunner())->openCommand($run);
+			}
+		} catch (\Throwable $e) {
+			if (isset($run) && $run instanceof ServerRollout && $run->key) {
+				$run->failIfLive('Could not start: ' . $e->getMessage());
+			}
+			return $fail('Could not start the deployment: ' . $e->getMessage());
+		}
+		// Shown once, on the page this lands on, and kept nowhere else here.
+		$_SESSION['mn_rollout_password'] = array('run' => intval($run->key), 'password' => $password);
+		return LogicResult::redirect($back);
+	}
+	if (in_array($action, array('mn_brought_confirm', 'mn_brought_refuse', 'mn_brought_new_command'), true)) {
+		$run = ServerRollout::liveFor('management_node');
+		if ($run !== null && (string)$run->get('sro_target') === 'brought'
+				&& in_array((string)$run->get('sro_status'), array('waiting', 'confirming'), true)) {
+			$runner = new ServerRolloutRunner();
+			$ip = trim((string)($input['brought_ip'] ?? ''));
+			if ($action === 'mn_brought_confirm') {
+				if (!$runner->confirmServer($run, $ip)) {
+					return $fail('No server at that address has called with this code.');
+				}
+			} elseif ($action === 'mn_brought_refuse') {
+				$runner->refuseServer($run, $ip);
+			} else {
+				$runner->openCommand($run);
+			}
+		}
+		return LogicResult::redirect($back);
+	}
+	if ($action === 'mn_rollout_cancel') {
+		$run = ServerRollout::liveFor('management_node');
+		$status = $run !== null ? (string)$run->get('sro_status') : '';
+		if (in_array($status, array('awaiting_grant', 'waiting', 'confirming'), true)) {
+			$run->failIfLive('Cancelled before a server was set up.');
+		} elseif ($status === 'provisioning' && (string)$run->get('sro_target') === 'brought') {
+			// A server the owner brought is never touched from here: this only
+			// stops waiting for it.
+			$run->failIfLive('Cancelled while the server was installing. Re-image it before trying again.');
+		}
+		return LogicResult::redirect($back);
+	}
+	if ($action === 'mn_rollout_dismiss') {
+		$run = ServerRollout::latestFor('management_node');
+		if ($run !== null && !$run->isLive()) {
+			$run->eraseCredentials();
+			$run->soft_delete();
+		}
+		return LogicResult::redirect($back);
+	}
+	return null;
+}
+
+/**
+ * What the page shows of a management node deployment: the latest run (whose
+ * one-call steps advance here, so it moves while the owner watches), the
+ * password to show once, and the form's choices.
+ */
+function admin_management_node_deploy_vars($session): array {
+	$run = ServerRollout::latestFor('management_node');
+	if ($run !== null && $run->isLive() && (string)$run->get('sro_target') === 'made'
+			&& in_array((string)$run->get('sro_status'), array('ready', 'booting'), true)) {
+		try {
+			SystemBase::server_initiated_write(function () use ($run) {
+				(new ServerRolloutRunner())->advanceCheap($run);
+			});
+		} catch (\Throwable $e) {
+			error_log('admin_management_node: rollout page-advance failed for run ' . intval($run->key) . ': ' . $e->getMessage());
+		}
+	}
+	$password = '';
+	$flash = $_SESSION['mn_rollout_password'] ?? null;
+	if (is_array($flash) && $run !== null && intval($flash['run'] ?? 0) === intval($run->key)) {
+		$password = (string)($flash['password'] ?? '');
+		unset($_SESSION['mn_rollout_password']);
+	}
+	$user = new User(intval($session->get_user_id()), TRUE);
+	return array(
+		'mn_run'       => $run,
+		'mn_password'  => $password,
+		'mn_providers' => ComputeDriverRegistry::providers(),
+		'mn_email'     => $user->key ? (string)$user->get('usr_email') : '',
+	);
 }
 
 /**

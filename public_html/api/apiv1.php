@@ -2,6 +2,9 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.47 - /api/v1/rollout/*: the calls a server being rolled out makes, authenticated by its run token
+ *                (ServerRolloutEndpoint, specs/server_rollouts.md D2); a relay is born through it, so the
+ *                /api/v1/relay/* birth channel is gone
  * @version 2.46 - {plugin}/{action} of an active sandboxed plugin resolves to its stored descriptor, with no file
  *                included (api_resolve_logic_path()'s third value names the plugin; spec sandboxed_plugin_api_actions)
  * @version 2.45 - a sandboxed plugin's own key on its own models (SandboxRecord::isOwnRequest()) reads and writes them
@@ -500,18 +503,14 @@ if (strtolower(explode('/', trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH
 	// dispatchPreAuth() always exits.
 }
 
-// Relay birth channel (/api/v1/relay/*): a relay born from first-boot user-data
-// fetches its bundle and posts its birth report here
-// (specs/relay_without_a_shell.md). Its credential is a one-time run token plus
-// a signature by the relay's own identity key, never an API key, so like the
-// agent channel it authenticates itself before the key-header requirement
-// below. Present only where the mailbox plugin is active; metered in its own
-// bucket by the endpoint.
-if (strtolower(explode('/', trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/'))[2] ?? '') === 'relay') {
-	if (!class_exists('RelayBirthEndpoint')) {
-		api_error('Not found', 'ActionError', 404);
-	}
-	RelayBirthEndpoint::dispatchPreAuth(explode('/', trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/')));
+// Server rollout channel (/api/v1/rollout/*): a server a rollout creates
+// fetches what its first-boot script needs and posts its report here
+// (specs/server_rollouts.md D2). Its credential is the run's one-time token,
+// never an API key, so it authenticates itself before the key-header
+// requirement below. Core: a relay rolls out on a site with no Server
+// Manager. Metered in its own bucket by the endpoint.
+if (strtolower(explode('/', trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/'))[2] ?? '') === 'rollout') {
+	ServerRolloutEndpoint::dispatchPreAuth(explode('/', trim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/')));
 	// dispatchPreAuth() always exits.
 }
 

@@ -5,5 +5,11 @@
         "label": "Personal suite",
         "description": "A self-hosted replacement for the everyday Google tools: files, calendar, mail and an assistant.",
         "plugins": ["mailbox", "joinery_ai"]
+    },
+
+    "management_node": {
+        "label": "Management node",
+        "description": "Server Manager, for running other sites and servers from one dashboard (deployed from a site's Management Node page).",
+        "plugins": ["server_manager"]
     }
 }

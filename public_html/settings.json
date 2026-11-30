@@ -2644,7 +2644,7 @@
       "name": "agent_log_access",
       "default": "",
       "managed": true,
-      "helptext": "Whether a management node this machine is connected to may read this site's logs and host configuration: the last lines of the error and task logs, any rows of the last week, 200 at a time and selected columns only, of the login, request, event, form-error, webhook and error logs and the outbox (when the site sent mail, which kind and to which domain, never an address, a subject, a body or the mail members write or forward themselves), the last lines of a service's journal, and the first lines of the host's configuration files. Member data and keys are never sent: the agent never reads a file that holds a key or a password, masks passwords, tokens, addresses and the personal half of email addresses on this machine before anything is sent, and leaves member addresses, submitted forms and raw payloads out entirely. Off until an administrator turns it on, on the setup wizard's Help from getjoinery step or the Management Node admin page, where what it grants is explained. Off refuses every such request on this machine, and the management node is told why. No effect until the machine is connected to a management node. specs/agent_log_access.md."
+      "helptext": "Whether a management node this machine is connected to may read this site's logs and host configuration: the last lines of the error and task logs, any rows of the last week, 200 at a time and selected columns only, of the login, request, event, form-error, webhook and error logs and the outbox (when the site sent mail, which kind and to which domain, never an address, a subject, a body or the mail members write or forward themselves), and where the Mailbox plugin runs, how many messages each of the site's mail domains received in each hour and what became of them, as counts, and the delivery reports from mail providers it filed (never who wrote, what about, or any address), the last lines of a service's journal, and the first lines of the host's configuration files. Member data and keys are never sent: the agent never reads a file that holds a key or a password, masks passwords, tokens, addresses and the personal half of email addresses on this machine before anything is sent, and leaves member addresses, submitted forms and raw payloads out entirely. Off until an administrator turns it on, on the setup wizard's Help from getjoinery step or the Management Node admin page, where what it grants is explained. Off refuses every such request on this machine, and the management node is told why. No effect until the machine is connected to a management node. specs/agent_log_access.md."
     },
     {
       "name": "agent_log_access_notice_seen",
@@ -3225,6 +3225,24 @@
       "feature": "Two-step sign-in (trusted devices)",
       "kind": "ephemeral",
       "locator": "usr_users.usr_second_factor_hmac_key"
+    },
+    {
+      "label": "Server rollout provider token",
+      "feature": "Server rollouts",
+      "kind": "ephemeral",
+      "locator": "sro_server_rollouts.sro_sealed_token"
+    },
+    {
+      "label": "Server rollout run token",
+      "feature": "Server rollouts",
+      "kind": "ephemeral",
+      "locator": "sro_server_rollouts.sro_sealed_run_token"
+    },
+    {
+      "label": "Server rollout one-time secret",
+      "feature": "Server rollouts",
+      "kind": "ephemeral",
+      "locator": "sro_server_rollouts.sro_sealed_secret"
     }
   ]
 }

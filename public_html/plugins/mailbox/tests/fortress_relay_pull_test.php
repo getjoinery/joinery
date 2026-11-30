@@ -72,6 +72,9 @@
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// The core Advance server rollouts task runs every minute and would move (or
+// fail, for a payload it does not know) this suite's live runs: hold its passes.
+harness_hold_task_passes();
 harness_test_mode();
 require_once(__DIR__ . '/../../../tests/lib/vault_fixtures.php');
 
@@ -714,21 +717,23 @@ try {
 
 	section('the site\'s account of a relay change, and the code people compare');
 	check(MailboxRelayPin::updateFor($pin_relay) === null, 'no run gave the relay its identity: the site has no account');
-	$pin_run = new RelayCloudProvision(NULL);
-	$pin_run->set('rcl_kind', 'upgrade');
-	$pin_run->set('rcl_status', 'booting');
-	$pin_run->set('rcl_usr_user_id_started', $pin_owner_id);
-	$pin_run->set('rcl_identity_public_key', $pin_identity);
+	// The relay row names the server rollout that gave it its identity.
+	$pin_run = new ServerRollout(NULL);
+	$pin_run->set('sro_payload', 'relay');
+	$pin_run->set('sro_kind', 'upgrade');
+	$pin_run->set('sro_status', 'booting');
+	$pin_run->set('sro_usr_user_id_started', $pin_owner_id);
 	$pin_run->save();
-	harness_register_row('rcl_relay_cloud_provisions', 'rcl_relay_cloud_provision_id', intval($pin_run->key));
+	harness_register_model('ServerRollout', intval($pin_run->key));
+	$pin_relay->set('mrl_sro_server_rollout_id', intval($pin_run->key));
 	$pin_upd = MailboxRelayPin::updateFor($pin_relay);
 	check($pin_upd !== null && $pin_upd['run_id'] === intval($pin_run->key) && $pin_upd['status'] === 'booting'
 		&& $pin_upd['done_time'] === null && $pin_upd['identity_public_key'] === $pin_identity,
 		'a run still going that wrote the identity is the account, with its status');
 	check($pin_upd['started_by'] === (string)$pin_owner->display_name() && preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/', (string)$pin_upd['started_time']) === 1,
 		'it names who started it, and when (UTC)');
-	$pin_run->set('rcl_status', 'done');
-	$pin_run->set('rcl_done_time', '2026-11-15 12:07:00');
+	$pin_run->set('sro_status', 'done');
+	$pin_run->set('sro_done_time', '2026-11-15 12:07:00');
 	$pin_run->save();
 	$pin_upd = MailboxRelayPin::updateFor($pin_relay);
 	check($pin_upd['status'] === 'done' && $pin_upd['done_time'] === '2026-11-15T12:07:00Z', 'a finished run says when it finished');
@@ -743,7 +748,7 @@ try {
 		"base64 -d 2>/dev/null | sha256sum | cut -c1-32 | sed 's/..../& /g; s/ \$//'") !== false,
 		'the relay computes the same code for its console');
 
-	$pin_run->set('rcl_delete_time', gmdate('Y-m-d H:i:s'));
+	$pin_run->set('sro_delete_time', gmdate('Y-m-d H:i:s'));
 	$pin_run->save();
 	check((MailboxRelayPin::updateFor($pin_relay)['run_id'] ?? 0) === intval($pin_run->key),
 		'a run dismissed from the Relay section is still the site\'s account (reviewer2 B1)');
@@ -762,7 +767,7 @@ try {
 	$pin_tb_other = MailboxRelayPin::trustBox(intval($pin_stranger->key), $pin_relay);
 	check($pin_tb_other !== null && $pin_tb_other['mine'] === array() && $pin_tb_other['others'] === 1,
 		'someone with no mailbox under the relay is told how many others will be asked');
-	$pin_run->set('rcl_status', 'provisioning');
+	$pin_run->set('sro_status', 'provisioning');
 	$pin_run->save();
 	check(MailboxRelayPin::trustBox($pin_owner_id, $pin_relay) === null, 'nor while the run is still going');
 	MailboxRelayPin::setPin($pin_owner_id, $pin_alias_id, $pin_identity, $pin_a_mac);

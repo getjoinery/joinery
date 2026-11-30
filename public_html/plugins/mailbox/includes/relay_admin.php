@@ -13,6 +13,11 @@
  * battery, DNS rows, reconciles). The local-listener decommission machinery
  * lives in listener_admin.php; its actions and view vars are folded in here.
  *
+ * @version 3.1 - a relay on a server the owner brings (specs/server_rollouts.md D4): relay_brought_begin (the notice
+ *   ticked), confirm, Not mine, a new command, cancel; such a relay's update drains and then asks for a new command
+ * @version 3.0 - a relay is a server rollout payload (specs/server_rollouts.md WP2): its runs are ServerRollout rows;
+ *   a create offers every provider with a driver and its regions; the one-time permission is a token pasted for
+ *   that provider, Approve at Linode, or a cloud account Server Manager holds (grant=token|oauth|account)
  * @version 2.14 - a run records who opened it (rcl_usr_user_id_started)
  * @version 2.13 - the relay card's setup link always points at the Server tab
  * @version 2.12 - a run being created (creating) is never dismissed
@@ -65,18 +70,66 @@ function admin_mailbox_relay_flash($session, string $msg, string $title = 'Done'
 	$_SESSION['mailbox_relay_notice'] = array('title' => $title, 'message' => $msg);
 }
 
+/** Was this relay set up on a server its owner brought (its rollout's target)? */
+function admin_mailbox_relay_brought(MailboxRelay $relay): bool {
+	$run_id = intval($relay->get('mrl_sro_server_rollout_id'));
+	if ($run_id <= 0) {
+		return false;
+	}
+	try {
+		$run = new ServerRollout($run_id, TRUE);
+	} catch (\Throwable $e) {
+		return false;
+	}
+	return $run->key && (string)$run->get('sro_target') === 'brought';
+}
+
+/** The rollout payloads the Relay section shows runs of: this deployment's relay, and a fleet shard. */
+const MAILBOX_RELAY_PAYLOADS = array('relay', 'relay_shard');
+
+/** The relay or shard run in flight, newest first, or null. */
+function admin_mailbox_relay_live_run(): ?ServerRollout {
+	return ServerRollout::liveFor(MAILBOX_RELAY_PAYLOADS);
+}
+
+/** The most recent relay or shard run of any state (the section shows its outcome), or null. */
+function admin_mailbox_relay_latest_run(): ?ServerRollout {
+	return ServerRollout::latestFor(MAILBOX_RELAY_PAYLOADS);
+}
+
 /**
- * Clear the way for a new relay act: a run still waiting for its Linode
- * permission has done nothing, so a new update or create replaces it. True
- * when nothing is under way now; false when a run has actually started.
+ * The cloud accounts Server Manager holds that can make a server now:
+ * [id => label], those of $provider only when given. Empty without Server
+ * Manager.
+ */
+function admin_mailbox_relay_held_accounts(string $provider = ''): array {
+	if (!PluginHelper::isPluginActive('server_manager') || !class_exists('OperatorCloudAccount')) {
+		return array();
+	}
+	$out = array();
+	foreach (OperatorCloudAccount::held() as $account) {
+		if (!$account->usable() || !$account->can_create() || !ComputeDriverRegistry::known($account->provider())) {
+			continue;
+		}
+		if ($provider !== '' && $account->provider() !== $provider) {
+			continue;
+		}
+		$out[intval($account->key)] = $account->label();
+	}
+	return $out;
+}
+
+/**
+ * Clear the way for a new relay act: a run still waiting for its permission
+ * has done nothing, so a new update or create replaces it. True when nothing
+ * is under way now; false when a run has actually started.
  */
 function admin_mailbox_relay_nothing_under_way(): bool {
-	require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
-	$live = RelayCloudProvision::live();
+	$live = admin_mailbox_relay_live_run();
 	if ($live === null) {
 		return true;
 	}
-	if ((string)$live->get('rcl_status') === 'awaiting_grant') {
+	if ((string)$live->get('sro_status') === 'awaiting_grant') {
 		$live->eraseCredentials();
 		$live->soft_delete();
 		return true;
@@ -180,7 +233,6 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 	// upgrade drains it and replaces the machine's contents in place
 	// (specs/mailbox_relay_upgrade_without_server_manager.md).
 	if ($action === 'relay_upgrade') {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
 		$relay_id = intval($input['mrl_mailbox_relay_id'] ?? 0);
 		$relay = null;
 		if ($relay_id > 0) {
@@ -195,7 +247,7 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 			return LogicResult::redirect($back);
 		}
 		$vars = admin_mailbox_relay_upgrade_vars($relay);
-		if ($vars['route'] !== 'cloud') {
+		if (!in_array($vars['route'], array('cloud', 'brought'), true)) {
 			// The button is not rendered for these, so reaching here means a stale
 			// page or a hand-posted form. Refuse rather than guess a route.
 			admin_mailbox_relay_flash($session,
@@ -227,18 +279,38 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 			return LogicResult::redirect($back);
 		}
 
-		$run = new RelayCloudProvision(NULL);
-		$run->set('rcl_usr_user_id_started', intval($session->get_user_id()) ?: null);
-		$run->set('rcl_kind', 'upgrade');
-		$run->set('rcl_mrl_mailbox_relay_id', intval($relay->key));
-		$run->set('rcl_provider', (string)$relay->get('mrl_cloud_provider'));
-		$run->set('rcl_instance_id', (string)$relay->get('mrl_cloud_instance_id'));
-		$run->set('rcl_instance_ip', (string)$relay->get('mrl_public_ip'));
 		// The re-image builds the relay again under the same hostname it already
 		// answers to: it is the milters' AuthservID and the HELO name, so a
 		// different value here would silently change what the relay is.
-		$run->set('rcl_mail_hostname', (string)$relay->get('mrl_mx_hostname')
-			?: (string)$relay->get('mrl_name'));
+		$host = strtolower((string)$relay->get('mrl_mx_hostname') ?: (string)$relay->get('mrl_name'));
+		if ($vars['route'] === 'brought') {
+			// No provider to ask: drained, then the owner re-images the server
+			// and runs a new command on it.
+			$run = new ServerRollout(NULL);
+			$run->set('sro_payload', 'relay');
+			$run->set('sro_target', 'brought');
+			$run->set('sro_kind', 'upgrade');
+			$run->set('sro_status', 'ready');
+			$run->set('sro_usr_user_id_started', intval($session->get_user_id()) ?: null);
+			$run->set('sro_instance_ip', (string)$relay->get('mrl_public_ip'));
+			$run->set('sro_subject', substr($host, 0, 255));
+			$run->setFields(array('mail_hostname' => $host, 'relay_id' => intval($relay->key)));
+			$run->save();
+			admin_mailbox_relay_flash($session, 'The relay is being emptied. When it is, this section shows a command: '
+				. 're-image the server at your provider, then run it there.');
+			return LogicResult::redirect($back);
+		}
+		$run = new ServerRollout(NULL);
+		$run->set('sro_payload', 'relay');
+		$run->set('sro_target', 'made');
+		$run->set('sro_kind', 'upgrade');
+		$run->set('sro_status', 'awaiting_grant');
+		$run->set('sro_usr_user_id_started', intval($session->get_user_id()) ?: null);
+		$run->set('sro_provider', (string)$relay->get('mrl_cloud_provider'));
+		$run->set('sro_instance_id', (string)$relay->get('mrl_cloud_instance_id'));
+		$run->set('sro_instance_ip', (string)$relay->get('mrl_public_ip'));
+		$run->set('sro_subject', substr($host, 0, 255));
+		$run->setFields(array('mail_hostname' => $host, 'relay_id' => intval($relay->key)));
 		$run->save();
 		$granted = admin_mailbox_relay_take_grant($run, $input, $session, $back);
 		if ($granted !== null) {
@@ -255,18 +327,30 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 	// the section then shows the just-in-time credential step. Nothing to
 	// configure beforehand.
 	if ($action === 'relay_cloud_begin') {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
-
 		$mail_hostname = strtolower(trim((string)($input['cloud_mail_hostname'] ?? '')));
-		$region = trim((string)($input['cloud_region'] ?? ''));
-		// Instance type is fixed to the 1 GB Nanode for now — a relay idles,
-		// and the provider's own interface can resize it later.
-		$type = 'g6-nanode-1';
-		if ($mail_hostname === '' || strpos($mail_hostname, '.') === false) {
+		if ($mail_hostname === '' || strpos($mail_hostname, '.') === false
+				|| !preg_match('/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/', $mail_hostname)) {
 			admin_mailbox_relay_flash($session, 'A mail hostname (FQDN, e.g. mx.example.com) is required.', 'Cannot provision');
 			return LogicResult::redirect($back);
 		}
-		if ($region === '') {
+		// The provider: the held account's when one was chosen, else the form's.
+		$provider = (string)($input['cloud_provider'] ?? 'linode');
+		if (($input['grant'] ?? '') === 'account') {
+			$held = admin_mailbox_relay_held_accounts();
+			$account_id = intval($input['cloud_account_id'] ?? 0);
+			if (!isset($held[$account_id])) {
+				admin_mailbox_relay_flash($session, 'That cloud account cannot make a server now.', 'Cannot provision');
+				return LogicResult::redirect($back);
+			}
+			$provider = (new OperatorCloudAccount($account_id, TRUE))->provider();
+		}
+		if (!ComputeDriverRegistry::known($provider)) {
+			admin_mailbox_relay_flash($session, 'Pick a provider.', 'Cannot provision');
+			return LogicResult::redirect($back);
+		}
+		// The region the form offered for that provider; blank takes the provider's default.
+		$region = trim((string)($input['cloud_region_' . $provider] ?? ''));
+		if ($region !== '' && !isset(ComputeDriverRegistry::regionChoices($provider)[$region])) {
 			admin_mailbox_relay_flash($session, 'Pick a region.', 'Cannot provision');
 			return LogicResult::redirect($back);
 		}
@@ -275,13 +359,19 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 			return LogicResult::redirect($back);
 		}
 
-		$run = new RelayCloudProvision(NULL);
-		$run->set('rcl_usr_user_id_started', intval($session->get_user_id()) ?: null);
-		$run->set('rcl_kind', 'provision');
-		$run->set('rcl_provider', 'linode');
-		$run->set('rcl_mail_hostname', substr($mail_hostname, 0, 255));
-		$run->set('rcl_region', substr($region, 0, 50));
-		$run->set('rcl_instance_type', substr($type, 0, 50));
+		// The plan is the provider's smallest a relay runs on (the runner
+		// chooses it from RelayRolloutPayload::minimumMemoryMb()); it can be
+		// resized at the provider later.
+		$run = new ServerRollout(NULL);
+		$run->set('sro_payload', 'relay');
+		$run->set('sro_target', 'made');
+		$run->set('sro_kind', 'provision');
+		$run->set('sro_status', 'awaiting_grant');
+		$run->set('sro_usr_user_id_started', intval($session->get_user_id()) ?: null);
+		$run->set('sro_provider', $provider);
+		$run->set('sro_region', substr($region, 0, 50));
+		$run->set('sro_subject', substr($mail_hostname, 0, 255));
+		$run->setFields(array('mail_hostname' => $mail_hostname));
 		$run->save();
 		$granted = admin_mailbox_relay_take_grant($run, $input, $session, $back);
 		return $granted ?? LogicResult::redirect($back);
@@ -291,27 +381,109 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 	// by the customer for this one act, verified live, sealed onto the run,
 	// and erased at the run's terminal state (grant-per-act custody).
 	if ($action === 'relay_cloud_token') {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
-		require_once(PathHelper::getIncludePath('includes/cloud_compute/LinodeComputeDriver.php'));
-
-		$run = RelayCloudProvision::live();
-		if ($run === null || (string)$run->get('rcl_status') !== 'awaiting_grant') {
+		$run = admin_mailbox_relay_live_run();
+		if ($run === null || (string)$run->get('sro_status') !== 'awaiting_grant') {
 			return LogicResult::redirect($back);
 		}
-		// A run already waiting (the section's Continue): Approve at Linode or a
-		// token, and a missing or rejected token leaves it waiting.
+		// A run already waiting (the section's Continue): any of the three
+		// permissions, and a missing or rejected one leaves it waiting.
+		$grant = (string)($input['grant'] ?? '');
 		return admin_mailbox_relay_take_grant($run, array(
-			'grant'       => (($input['grant'] ?? '') === 'oauth') ? 'oauth' : 'token',
-			'cloud_token' => $input['cloud_token'] ?? '',
-			'keep_run'    => 1,
+			'grant'            => in_array($grant, array('oauth', 'account'), true) ? $grant : 'token',
+			'cloud_token'      => $input['cloud_token'] ?? '',
+			'cloud_account_id' => $input['cloud_account_id'] ?? '',
+			'keep_run'         => 1,
 		), $session, $back) ?? LogicResult::redirect($back);
+	}
+
+	// A relay on a server the owner already has (specs/server_rollouts.md D4):
+	// the run waits for the owner to run the command shown, with its code.
+	if ($action === 'relay_brought_begin') {
+		$mail_hostname = strtolower(trim((string)($input['brought_mail_hostname'] ?? '')));
+		if ($mail_hostname === '' || !preg_match('/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/', $mail_hostname)) {
+			admin_mailbox_relay_flash($session, 'A mail hostname (FQDN, e.g. mx.example.com) is required.', 'Cannot start');
+			return LogicResult::redirect($back);
+		}
+		if (empty($input['brought_ack'])) {
+			admin_mailbox_relay_flash($session, 'Tick the box to say you have read what happens to the server.', 'Cannot start');
+			return LogicResult::redirect($back);
+		}
+		// One relay per deployment: an existing one is updated, not replaced
+		// by a second server under its name.
+		foreach (new MultiMailboxRelay(array('deleted' => false)) as $existing) {
+			if (!(bool)$existing->get('mrl_is_hosted')) {
+				admin_mailbox_relay_flash($session, 'This site already has a relay. Update it, or delete it first.', 'Cannot start');
+				return LogicResult::redirect($back);
+			}
+		}
+		if (!admin_mailbox_relay_nothing_under_way()) {
+			admin_mailbox_relay_flash($session, 'A relay update or creation is already under way — one at a time.', 'Cannot start');
+			return LogicResult::redirect($back);
+		}
+		$run = new ServerRollout(NULL);
+		$run->set('sro_payload', 'relay');
+		$run->set('sro_target', 'brought');
+		$run->set('sro_kind', 'provision');
+		$run->set('sro_status', 'waiting');
+		$run->set('sro_usr_user_id_started', intval($session->get_user_id()) ?: null);
+		$run->set('sro_subject', substr($mail_hostname, 0, 255));
+		$run->setFields(array('mail_hostname' => $mail_hostname));
+		$run->save();
+		try {
+			(new ServerRolloutRunner())->openCommand($run);
+		} catch (\Throwable $e) {
+			$run->failIfLive('Could not prepare the command: ' . $e->getMessage());
+		}
+		return LogicResult::redirect($back);
+	}
+
+	// The owner's answer about a server that called with the code.
+	if (in_array($action, array('relay_brought_confirm', 'relay_brought_refuse', 'relay_brought_new_command'), true)) {
+		$run = admin_mailbox_relay_live_run();
+		if ($run === null || (string)$run->get('sro_target') !== 'brought'
+				|| !in_array((string)$run->get('sro_status'), array('waiting', 'confirming'), true)) {
+			return LogicResult::redirect($back);
+		}
+		$runner = new ServerRolloutRunner();
+		$ip = trim((string)($input['brought_ip'] ?? ''));
+		if ($action === 'relay_brought_confirm') {
+			if (!$runner->confirmServer($run, $ip)) {
+				admin_mailbox_relay_flash($session, 'No server at that address has called with this code.', 'Not confirmed');
+			}
+		} elseif ($action === 'relay_brought_refuse') {
+			$runner->refuseServer($run, $ip);
+		} else {
+			$runner->openCommand($run);
+		}
+		return LogicResult::redirect($back);
+	}
+
+	// Cancel an update that is waiting: one still draining has touched
+	// nothing; one handing over leaves both servers in place, the new one
+	// receiving and the old one collected from until it is deleted by hand.
+	if ($action === 'relay_cloud_cancel') {
+		$run = admin_mailbox_relay_live_run();
+		$status = $run !== null ? (string)$run->get('sro_status') : '';
+		if ($status === 'draining') {
+			$run->failIfLive('Cancelled before anything on the relay was changed.');
+		} elseif (in_array($status, array('waiting', 'confirming'), true)) {
+			$run->failIfLive('Cancelled before a server was confirmed; its code no longer works.');
+		} elseif ($status === 'provisioning' && (string)$run->get('sro_target') === 'brought') {
+			$run->failIfLive('Cancelled while the server was building. Re-image it before trying again.');
+		} elseif ($status === 'handing_over') {
+			$old = $run->replaced();
+			$run->failIfLive('Cancelled while the name moved. The relay runs on the new server '
+				. (string)$run->get('sro_instance_id') . ' (' . (string)$run->get('sro_instance_ip') . '); the old server '
+				. $old['instance_id'] . ' (' . $old['ip'] . ') was kept and is still collected from. Delete it at the '
+				. 'provider once the mail hostname points at the new address.');
+		}
+		return LogicResult::redirect($back);
 	}
 
 	// Dismiss a finished (or abandoned-at-consent) run from the section.
 	if ($action === 'relay_cloud_dismiss') {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
-		$run = RelayCloudProvision::latest();
-		if ($run !== null && !in_array((string)$run->get('rcl_status'), array('creating', 'booting', 'provisioning'), true)) {
+		$run = admin_mailbox_relay_latest_run();
+		if ($run !== null && (in_array((string)$run->get('sro_status'), array('done', 'failed', 'awaiting_grant'), true))) {
 			$run->eraseCredentials();
 			$run->soft_delete();
 		}
@@ -352,18 +524,51 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 
 
 /**
- * The Linode permission, taken in the same post that opened the run (the Relay
- * section's modal asks for it with the update or the create): grant=token with
- * cloud_token, verified live, sealed onto the run, the run started; or
- * grant=oauth, the consent begun at Linode. Null when the post carried no
- * grant, and the run waits in awaiting_grant for the section's own step.
+ * The one-time permission, taken in the same post that opened the run (the
+ * Relay section's modal asks for it with the update or the create):
  *
- * A token Linode rejects removes the run it came with, so a refused modal
- * leaves nothing half-started behind.
+ *   grant=token    cloud_token for the run's provider, verified live, sealed
+ *                  onto the run, and the run started
+ *   grant=account  a cloud account Server Manager holds, of the run's
+ *                  provider: the run names it, and no token is copied
+ *   grant=oauth    the consent begun at Linode (Linode runs only)
+ *
+ * Null when the post carried no grant, and the run waits in awaiting_grant
+ * for the section's own step. A rejected token removes the run it came with,
+ * so a refused modal leaves nothing half-started behind.
  */
-function admin_mailbox_relay_take_grant(RelayCloudProvision $run, array $input, $session, string $back): ?LogicResult {
+function admin_mailbox_relay_take_grant(ServerRollout $run, array $input, $session, string $back): ?LogicResult {
 	$grant = (string)($input['grant'] ?? '');
+	$provider = (string)$run->get('sro_provider');
+	$provider_label = ComputeDriverRegistry::label($provider);
+	$drop = function () use ($run, $input) {
+		if (empty($input['keep_run'])) {
+			$run->eraseCredentials();
+			$run->soft_delete();
+		}
+	};
+	if ($grant === 'account') {
+		$held = admin_mailbox_relay_held_accounts($provider);
+		$account_id = intval($input['cloud_account_id'] ?? 0);
+		if (!isset($held[$account_id])) {
+			$drop();
+			admin_mailbox_relay_flash($session, 'That cloud account cannot make or change a ' . $provider_label
+				. ' server now, so nothing started.', 'Cannot use that account');
+			return LogicResult::redirect($back);
+		}
+		$run->set('sro_cloud_account_id', $account_id);
+		$run->set('sro_error', null);
+		$run->save();
+		$run->moveStatus('awaiting_grant', 'ready');
+		return LogicResult::redirect($back);
+	}
 	if ($grant === 'oauth') {
+		if ($provider !== 'linode') {
+			$drop();
+			admin_mailbox_relay_flash($session, 'Approve at Linode is for a Linode server. Paste a ' . $provider_label
+				. ' token instead.', 'Cannot use that approval');
+			return LogicResult::redirect($back);
+		}
 		require_once(PathHelper::getIncludePath('includes/oauth/OAuth2Client.php'));
 		try {
 			$consent_url = (new OAuth2Client())->beginConsent(
@@ -378,14 +583,7 @@ function admin_mailbox_relay_take_grant(RelayCloudProvision $run, array $input, 
 	if ($grant !== 'token') {
 		return null;
 	}
-	require_once(PathHelper::getIncludePath('includes/cloud_compute/LinodeComputeDriver.php'));
 	$token = trim((string)($input['cloud_token'] ?? ''));
-	$drop = function () use ($run, $input) {
-		if (empty($input['keep_run'])) {
-			$run->eraseCredentials();
-			$run->soft_delete();
-		}
-	};
 	if ($token === '') {
 		$drop();
 		admin_mailbox_relay_flash($session, 'Paste the token to continue.', 'Token required');
@@ -394,22 +592,24 @@ function admin_mailbox_relay_take_grant(RelayCloudProvision $run, array $input, 
 	// Fail fast on a bad token (a cheap read call); transient provider
 	// trouble is not the customer's fault, so only a rejection blocks.
 	try {
-		(new LinodeComputeDriver($token))->regions();
+		$driver = ComputeDriverRegistry::driver($provider, $token);
+		if ($driver instanceof CloudRegionFacts) {
+			$driver->regions();
+		}
 	} catch (CloudComputeException $e) {
-		if ((int)$e->getCode() === 401) {
+		if (in_array((int)$e->getCode(), array(401, 403), true)) {
 			$drop();
-			admin_mailbox_relay_flash($session,
-				'Linode rejected that token, so nothing started. Create a fresh one (scope: Linodes read/write) and try again.',
-				'Token rejected');
+			admin_mailbox_relay_flash($session, $provider_label . ' rejected that token, so nothing started. Create a fresh '
+				. 'one with read and write access to servers and try again.', 'Token rejected');
 			return LogicResult::redirect($back);
 		}
 	} catch (\Throwable $e) {
 		// Network hiccup — proceed; the run's own error handling covers it.
 	}
 	$run->sealToken($token);
-	$run->set('rcl_status', 'ready');
-	$run->set('rcl_error', null);
+	$run->set('sro_error', null);
 	$run->save();
+	$run->moveStatus('awaiting_grant', 'ready');
 	// No notice: the section's progress line says where the run stands, and a
 	// "started" notice would sit beside its error when the create is refused
 	// on the very page load this redirect lands on.
@@ -445,6 +645,8 @@ function admin_mailbox_relay_upgrade_vars(MailboxRelay $relay): array {
 	} elseif ((string)$relay->get('mrl_cloud_instance_id') !== ''
 			&& (string)$relay->get('mrl_cloud_provider') !== '') {
 		$route = 'cloud';
+	} elseif (admin_mailbox_relay_brought($relay)) {
+		$route = 'brought';
 	} else {
 		$route = 'manual';
 	}
@@ -509,16 +711,14 @@ function admin_mailbox_relay_tenant_vars(): array {
 	}
 
 	// Cloud path state: the latest act (live progress or last outcome). The
-	// cheap transitions (create instance, poll boot) advance right here on
-	// page load so a watching admin sees progress; the long SSH build stays
-	// with the scheduled task.
-	require_once(PathHelper::getIncludePath('plugins/mailbox/data/relay_cloud_provisions_class.php'));
-	$live_run = RelayCloudProvision::live();
-	if ($live_run !== null && in_array((string)$live_run->get('rcl_status'), array('ready', 'booting'), true)) {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/RelayCloudProvisioner.php'));
+	// one-call steps (create the server, poll its boot) advance right here on
+	// page load so a watching admin sees progress; the rest stays with the
+	// Advance server rollouts task.
+	$live_run = admin_mailbox_relay_live_run();
+	if ($live_run !== null && in_array((string)$live_run->get('sro_status'), array('ready', 'rebuilding', 'booting'), true)) {
 		try {
 			SystemBase::server_initiated_write(function () use ($live_run) {
-				(new RelayCloudProvisioner())->advanceCheap($live_run);
+				(new ServerRolloutRunner())->advanceCheap($live_run);
 			});
 		} catch (\Throwable $e) {
 			error_log('relay cloud page-advance failed for run ' . intval($live_run->key) . ': ' . $e->getMessage());
@@ -542,8 +742,12 @@ function admin_mailbox_relay_tenant_vars(): array {
 		'fleet_configured'      => $fleet_configured,
 		'fleet_status'          => $fleet_status,
 		'fleet_error'           => $fleet_error,
-		'cloud_run'             => RelayCloudProvision::latest(),
+		'cloud_run'             => admin_mailbox_relay_latest_run(),
 		'cloud_oauth_configured'=> admin_mailbox_relay_linode_oauth_configured(),
+		'cloud_providers'       => ComputeDriverRegistry::providers(),
+		'cloud_accounts'        => admin_mailbox_relay_held_accounts(),
+		'cloud_accounts_by_provider' => array_map('admin_mailbox_relay_held_accounts',
+			array_combine(array_keys(ComputeDriverRegistry::providers()), array_keys(ComputeDriverRegistry::providers()))),
 		// No enabled relay, but the cutover was recorded complete: the world
 		// still sends this deployment's mail to a relay it no longer has.
 		'mx_points_at_gone_relay' => ($active === null

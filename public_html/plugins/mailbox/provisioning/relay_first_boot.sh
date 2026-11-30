@@ -2,7 +2,8 @@
 #
 # relay_first_boot.sh - the user-data a relay is born from.
 #
-# specs/relay_without_a_shell.md § Birth. The plane renders this TEMPLATE (the
+# specs/relay_without_a_shell.md § Birth; served by the server rollout core
+# (specs/server_rollouts.md). The plane renders this TEMPLATE (the
 # double-underscore placeholders below) into the provider's first-boot user-data; the provider
 # runs it once, as root, on a fresh image. It fetches the release's support
 # bundle from the plane over the plane's own TLS, refuses a sha256 mismatch,
@@ -24,6 +25,12 @@
 #   sed -e 's#__PLANE__#https://dev.example#' -e 's#__RUN_ID__#17#' ... relay_first_boot.sh > /root/first_boot.sh
 #   bash /root/first_boot.sh --keep-sshd
 #
+# Version: 2.1 - the report is retried over about ten minutes, each answer logged, and a boot whose report is never
+#                accepted posts its log to /rollout/failed; the log is read for that with bad bytes replaced
+# Version: 2.0 - a server rollout payload (specs/server_rollouts.md WP2): the bundle, the agent kit and the
+#                report go to /api/v1/rollout/*, the run token rides in X-Joinery-Rollout-Token from a
+#                root-only header file (never on a command line), the report is written by the sealer and
+#                posted with curl, and a boot that stops posts the end of its log to /rollout/failed
 # Version: 1.3 - after sshd is gone, the unjoined Joinery agent from the agent kit the plane pins by hash
 #                (AGENT_SHA256), then the support bundle through it, which installs the host converger: the
 #                hourly security check and our early package fixes (specs/security_fixes_on_relay_and_dns.md
@@ -70,6 +77,12 @@ fi
 
 say() { echo "first-boot: $*"; }
 
+# Everything this boot says goes to the console and to a log, whose end is
+# posted to the plane if the boot stops (below).
+LOG="/var/log/joinery-first-boot.log"
+touch "${LOG}" && chmod 600 "${LOG}"
+exec > >(tee -a "${LOG}") 2>&1
+
 # A placeholder that was not rendered is a template, not a relay.
 for v in PLANE RUN_ID RUN_TOKEN BUNDLE_SHA256 MAIL_HOSTNAME; do
     if [[ "${!v}" == __*__ || -z "${!v}" ]]; then
@@ -97,18 +110,36 @@ fi
 # --- 2. fetch the bundle the run was created against ------------------------------
 mkdir -p "${BOOTSTRAP}"
 chmod 700 "${BOOTSTRAP}"
-TOKEN_FILE="${BOOTSTRAP}/run_token"
+# The token lives in a root-only header file that curl reads (-H @file), so it
+# never appears on a command line.
+HEADER_FILE="${BOOTSTRAP}/rollout_header"
 umask 077
-printf '%s' "${RUN_TOKEN}" > "${TOKEN_FILE}"
+printf 'X-Joinery-Rollout-Token: %s\n' "${RUN_TOKEN}" > "${HEADER_FILE}"
 umask 022
 RUN_TOKEN=""
+
+# A boot that stops tells the plane, with the end of its log, so the run fails
+# with the reason instead of waiting out its window. Best effort.
+report_failure() {
+    local code=$?
+    trap - ERR EXIT
+    [[ "${code}" -eq 0 ]] && return 0
+    [[ -f "${HEADER_FILE}" ]] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    tail -c 16384 "${LOG}" | python3 -c 'import json,sys; sys.stdin.reconfigure(errors="replace"); print(json.dumps({"run_id": sys.argv[1], "log": sys.stdin.read()}))' "${RUN_ID}" \
+        | curl -fsS --max-time 30 -H @"${HEADER_FILE}" -H 'Content-Type: application/json' --data-binary @- \
+            "${PLANE%/}/api/v1/rollout/failed" >/dev/null 2>&1 || true
+    rm -rf "${BOOTSTRAP:?}"
+    exit "${code}"
+}
+trap report_failure EXIT
 
 BUNDLE="${BOOTSTRAP}/support_bundle.tar.gz"
 say "fetching the bundle (${BUNDLE_SHA256})"
 if ! curl -fsS --retry 8 --retry-delay 10 --retry-all-errors --max-time 300 \
-        -H "X-Joinery-Relay-Run-Token: $(cat "${TOKEN_FILE}")" \
+        -H @"${HEADER_FILE}" \
         -o "${BUNDLE}" \
-        "${PLANE%/}/api/v1/relay/bundle?run=${RUN_ID}&sha256=${BUNDLE_SHA256}"; then
+        "${PLANE%/}/api/v1/rollout/bundle?run=${RUN_ID}&sha256=${BUNDLE_SHA256}"; then
     say "ERROR: could not fetch the bundle from the plane"; exit 1
 fi
 GOT="$(sha256sum "${BUNDLE}" | cut -d' ' -f1)"
@@ -161,8 +192,8 @@ if [[ -n "${AGENT_SHA256}" ]]; then
     KIT="${BOOTSTRAP}/agent_kit.tar.gz"
     say "fetching the agent kit (${AGENT_SHA256})"
     if curl -fsS --retry 8 --retry-delay 10 --retry-all-errors --max-time 300 \
-            -H "X-Joinery-Relay-Run-Token: $(cat "${TOKEN_FILE}")" -o "${KIT}" \
-            "${PLANE%/}/api/v1/relay/agent?run=${RUN_ID}&sha256=${AGENT_SHA256}" \
+            -H @"${HEADER_FILE}" -o "${KIT}" \
+            "${PLANE%/}/api/v1/rollout/agent?run=${RUN_ID}&sha256=${AGENT_SHA256}" \
             && [[ "$(sha256sum "${KIT}" | cut -d' ' -f1)" == "${AGENT_SHA256}" ]]; then
         mkdir -p "${BOOTSTRAP}/agent_dist"
         tar -xzf "${KIT}" -C "${BOOTSTRAP}/agent_dist" --no-same-owner || say "WARN: the agent kit could not be unpacked"
@@ -183,25 +214,37 @@ if [[ -n "${AGENT_SHA256}" ]]; then
 fi
 
 # --- 5. tell the plane -------------------------------------------------------------
-# Retried: the plane may be mid-request when we first call. The token file is
-# read by the binary; it never appears on a command line.
+# The sealer signs the report with the relay's identity and writes it; curl
+# posts it with the token from the header file. Retried over about ten
+# minutes: the plane may be mid-request, or refuse for now something that
+# clears (the address list not landing yet). Each answer goes to the log.
+REPORT="${RELAY_HOME}/birth/report.json"
+say "signing the birth report"
+"${RELAY_HOME}/relay-sealer" birth-report --home "${RELAY_HOME}" --run-id "${RUN_ID}" --out "${REPORT}"
 say "posting the birth report"
 posted=0
-for attempt in 1 2 3 4 5 6; do
-    if "${RELAY_HOME}/relay-sealer" birth-report --home "${RELAY_HOME}" --run-id "${RUN_ID}" \
-            --out "${RELAY_HOME}/birth/report.json" --post "${PLANE}" --token-file "${TOKEN_FILE}"; then
+attempt=0
+for wait in 10 20 30 60 60 120 120 180 0; do
+    attempt=$((attempt + 1))
+    if curl -sS --fail-with-body --max-time 60 -H @"${HEADER_FILE}" -H 'Content-Type: application/json' \
+            --data-binary @"${REPORT}" "${PLANE%/}/api/v1/rollout/born"; then
         posted=1
         break
     fi
-    say "birth report attempt ${attempt} failed; retrying"
-    sleep 10
+    echo
+    [[ "${wait}" -gt 0 ]] || break
+    say "birth report attempt ${attempt} was not accepted; trying again in ${wait}s"
+    sleep "${wait}"
 done
 
 # --- 6. nothing of the boot outlives it -------------------------------------------
-rm -rf "${BOOTSTRAP:?}"
-if [[ "${posted}" -eq 1 ]]; then
-    say "FIRST_BOOT_DONE"
-    exit 0
+if [[ "${posted}" -ne 1 ]]; then
+    # The EXIT trap posts the end of this log, with the plane's last answer,
+    # to /rollout/failed, so the run fails now with the reason.
+    say "FIRST_BOOT_BUILT_BUT_UNREPORTED - the plane did not accept the birth report; see ${REPORT}"
+    exit 1
 fi
-say "FIRST_BOOT_BUILT_BUT_UNREPORTED - the plane did not accept the birth report; see ${RELAY_HOME}/birth/report.json"
-exit 1
+trap - EXIT
+rm -rf "${BOOTSTRAP:?}"
+say "FIRST_BOOT_DONE"
+exit 0

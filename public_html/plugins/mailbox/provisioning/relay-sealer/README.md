@@ -138,8 +138,11 @@ groups (`build`, `identity`, `service_detail`, `listeners`, `tls`, `clock`,
 **Birth.** `relay-sealer birth-report --run-id <id> [--out FILE] [--post <plane> --token-file F]`
 signs `{run_id, public_ip, identity_public_key, identity_fingerprint,
 relay_version, postfix, listener_443}` with the identity key over
-`"joinery-relay:born:v1\n" + canonical JSON` and posts it to
-`/api/v1/relay/born` with the one-time run token in `X-Joinery-Relay-Run-Token`.
+`"joinery-relay:born:v1\n" + canonical JSON` and writes it to `--out`. The
+first-boot script posts that file to `/api/v1/rollout/born` with the one-time
+run token in `X-Joinery-Rollout-Token` (the server rollout channel,
+docs/server_rollouts.md). The `--post` flag posts the same body to
+`/api/v1/relay/born`, a route no plane serves; the first-boot script does not use it.
 The plane believes it only after dialling the provider's address with the
 reported fingerprint pinned.
 
