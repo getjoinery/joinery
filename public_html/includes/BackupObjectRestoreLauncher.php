@@ -138,7 +138,7 @@ class BackupObjectRestoreLauncher {
 		CloudStoreInventory::note_bring_back(array(
 			'started' => gmdate('Y-m-d H:i:s'), 'finished' => null, 'mode' => $request['mode'],
 			'run' => $request['chain_id'] . '/' . $request['seq'], 'result' => null, 'reason' => '',
-			'restored' => 0, 'kept' => 0, 'skipped' => 0, 'bytes' => 0, 'wanted' => 0, 'by' => 'this site',
+			'restored' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0, 'bytes' => 0, 'wanted' => 0, 'by' => 'this site',
 		));
 		try {
 			BackupVerifyLauncher::detach(PathHelper::getIncludePath('utils/bring_back_objects.php'), json_encode($request));
@@ -177,7 +177,7 @@ class BackupObjectRestoreLauncher {
 		$current = CloudStoreInventory::read()['bring_back'] ?? null;
 		if (!self::in_progress($current)) {
 			CloudStoreInventory::note_bring_back(array('started' => gmdate('Y-m-d H:i:s'), 'finished' => null, 'mode' => $mode,
-				'run' => $base_result['run'], 'result' => null, 'reason' => '', 'restored' => 0, 'kept' => 0, 'skipped' => 0,
+				'run' => $base_result['run'], 'result' => null, 'reason' => '', 'restored' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0,
 				'bytes' => 0, 'wanted' => 0, 'by' => 'this site'));
 		}
 		try {
@@ -216,7 +216,7 @@ class BackupObjectRestoreLauncher {
 			$settled = (int)$survey['served'] + (int)$survey['local'] + (int)$survey['no_row'];
 			CloudStoreInventory::note_bring_back(array('wanted' => (int)$survey['wanted']));
 
-			$counts = array('restored' => 0, 'bytes' => 0, 'kept' => 0, 'skipped' => 0);
+			$counts = array('restored' => 0, 'bytes' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0);
 			if ($survey['want']) {
 				$work = rtrim(BackupObjects::tmp_dir($plan), '/') . '/bring-back-' . getmypid();
 				BackupStaging::prepare_workspace($work);
@@ -290,6 +290,7 @@ class BackupObjectRestoreLauncher {
 			'restored' => (int)($result['restored'] ?? 0),
 			'kept'     => (int)($result['kept'] ?? 0),
 			'skipped'  => (int)($result['skipped'] ?? 0),
+			'size_only' => (int)($result['size_only'] ?? 0),
 			'bytes'    => (int)($result['bytes'] ?? 0),
 			'wanted'   => (int)($result['wanted'] ?? 0),
 			'run'      => (string)$result['run'],
@@ -339,7 +340,7 @@ class BackupObjectRestoreLauncher {
 		$r = array(
 			'result' => $bb['result'] ?? BackupObjectRestore::RESULT_FAIL, 'reason' => $bb['reason'] ?? '',
 			'restored' => (int)($bb['restored'] ?? 0), 'bytes' => (int)($bb['bytes'] ?? 0), 'kept' => (int)($bb['kept'] ?? 0),
-			'skipped' => (int)($bb['skipped'] ?? 0),
+			'skipped' => (int)($bb['skipped'] ?? 0), 'size_only' => (int)($bb['size_only'] ?? 0),
 		);
 		return 'Last brought back ' . BackupVerifier::when_words((string)$bb['finished'])
 			. (!empty($bb['by']) && $bb['by'] !== 'this site' ? ' by ' . $bb['by'] : '')

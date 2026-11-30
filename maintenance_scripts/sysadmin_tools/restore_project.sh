@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 # restore_project.sh - Complete project restore script
+# Version: 1.9.0 - the envelope beside an archive is opened with --archive: one whose key says it carries a
+#   tamper tag opens only when the archive is the one the tag names, and a mismatch stops the restore instead of
+#   falling through to another key
 # Version: 1.8.1 - colours only on a terminal: captured output carries no escape codes
 # Version: 1.8.0 - the database-exists check runs as the --db-user (else postgres) against the postgres
 #   database, so a site's own role can run it (mail_access_hardening WP4)
@@ -354,11 +357,22 @@ resolve_archive_key() {
     local site_key="/var/www/html/${PROJECT_NAME}/config/backup_site_key"
     if [ -f "$sidecar" ] && [ -f "$site_key" ] && [ -f "$envelope_tool" ] && command -v php >/dev/null 2>&1; then
         local unsealed="${TEMP_DIR}/archive.key"
-        if php "$envelope_tool" open --sidecar "$sidecar" --private "$site_key" \
-                --key-out "$unsealed" >/dev/null 2>&1; then
+        # --archive: an envelope whose key says it carries a tamper tag is
+        # opened only once the archive matches the size and hash the tag names.
+        local open_rc=0 open_err=""
+        open_err=$(php "$envelope_tool" open --sidecar "$sidecar" --private "$site_key" \
+                --archive "$archive_path" --key-out "$unsealed" 2>&1 >/dev/null) || open_rc=$?
+        if [ "$open_rc" -eq 0 ]; then
             print_success "Archive key recovered from $(basename "$sidecar") using this site's key"
             ARCHIVE_KEY_FILE="$unsealed"
             return 0
+        fi
+        if [ "$open_rc" -eq 3 ]; then
+            # The key opened and the archive is not the one it was sealed for.
+            # No other key source is tried: none of them would make it so.
+            print_error "This archive does not match its tamper tag; nothing is restored."
+            print_error "$open_err"
+            exit 1
         fi
         print_warning "The envelope beside this archive did not open with this site's key"
     fi
@@ -387,7 +401,7 @@ verify_archive() {
         if ! resolve_archive_key "$archive_path"; then
             print_error "This archive is encrypted and no key is available."
             print_error "Pass --key-file PATH, or recover the key from the envelope beside it:"
-            print_error "  php backup_envelope.php open --sidecar ${archive_path}.keys.json --private RECOVERY_KEY --key-out /tmp/k"
+            print_error "  php backup_envelope.php open --sidecar ${archive_path}.keys.json --archive ${archive_path} --private RECOVERY_KEY --key-out /tmp/k"
             return 1
         fi
         # Decrypt straight into tar: the plaintext archive never lands on disk,

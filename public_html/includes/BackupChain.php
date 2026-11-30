@@ -48,6 +48,13 @@
  * manifest under that name, so everything that reads a local chain reads one
  * file whatever the version.
  *
+ * A chain whose data key begins `tagged.` (BackupEnvelope::mint_tagged) carries
+ * a tamper tag on every run: an HMAC, under a key derived from the data key,
+ * over that run's artifacts and the tag of the run before it (run_statement()).
+ * verify_tags() is what a reader holding the key checks before it trusts a
+ * size or a hash the manifest names.
+ *
+ * @version 2.0 - tamper tags: add_run() takes the data key and tags the run; run_statement(), verify_tags()
  * @version 1.9 - version 3: one manifest per run, manifest-{seq}.json (manifest_name(), stored_manifest_name(),
  *                newest_manifest_name(), is_manifest_name()); object_keys() names every run's manifest
  * @version 1.8 - should_start_new: destination_changed, when the chain's runs went somewhere other than where
@@ -233,8 +240,12 @@ class BackupChain {
 	 * and pgdata) carries its own 'level', and may carry why it started over
 	 * ('rebased_because'); pgdata also 'raw_bytes' and 'pg'. The run's level is
 	 * derived — 0 exactly when every kind in it is — and $level is not read.
+	 *
+	 * $data_key is the chain's data key. When it is a tagged key the run is
+	 * given its tamper tag, chained to the run before it; that run must carry
+	 * one, since a tagged chain has a tag on every run.
 	 */
-	public static function add_run(array $manifest, $seq, $level, array $artifacts) {
+	public static function add_run(array $manifest, $seq, $level, array $artifacts, $data_key = null) {
 		$v2 = ((int)($manifest['version'] ?? 1) >= 2);
 		$run = array(
 			'seq'       => (int)$seq,
@@ -265,9 +276,102 @@ class BackupChain {
 				if (self::kind_level($manifest, $run, $kind) !== 0) { $run['level'] = 1; }
 			}
 		}
+		if ($data_key !== null && BackupEnvelope::key_requires_tags($data_key)) {
+			$runs = $manifest['runs'] ?? array();
+			if ((int)$seq !== count($runs)) {
+				throw new BackupChainException('Run ' . (int)$seq . ' is not the next run of this chain, so it cannot be tagged.');
+			}
+			$prev = '-';
+			if ($runs) {
+				$prev = (string)($runs[count($runs) - 1]['tag'] ?? '');
+				if ($prev === '') {
+					throw new BackupChainException('The run before this one carries no tamper tag, so this chain cannot be extended.');
+				}
+			}
+			try {
+				$run['tag'] = BackupEnvelope::tag($data_key, self::run_statement($manifest, $run, $prev));
+			} catch (BackupTagException $e) {
+				throw new BackupChainException($e->getMessage());
+			}
+		}
 		$manifest['runs'][] = $run;
 		$manifest['updated'] = gmdate('Y-m-d\TH:i:s\Z');
 		return $manifest;
+	}
+
+	// ------------------------------------------------------------ tamper tags
+
+	/** First line of a run's statement. */
+	const RUN_STATEMENT = 'joinery-backup-run:v1';
+
+	/**
+	 * What one run's tag is computed over: the chain it belongs to, its place
+	 * in it, the tag of the run before it ('-' for the first), and every
+	 * artifact's name, size, hash and level, one line a kind in byte order.
+	 * Built field by field, so no two writers can disagree about encoding.
+	 *
+	 * @throws BackupTagException a field that is missing or would not read back
+	 */
+	public static function run_statement(array $manifest, array $run, $prev) {
+		$out = self::RUN_STATEMENT . "\n"
+			. 'version ' . BackupEnvelope::statement_field('manifest version', $manifest['version'] ?? null, 'int') . "\n"
+			. 'chain ' . BackupEnvelope::statement_field('chain id', $manifest['chain_id'] ?? '') . "\n"
+			. 'seq ' . BackupEnvelope::statement_field('run number', $run['seq'] ?? null, 'int') . "\n"
+			. 'time ' . BackupEnvelope::statement_field('run time', $run['time'] ?? '') . "\n"
+			. 'prev ' . BackupEnvelope::statement_field('previous tag', $prev) . "\n";
+		$artifacts = is_array($run['artifacts'] ?? null) ? $run['artifacts'] : array();
+		$kinds = array_map('strval', array_keys($artifacts));
+		sort($kinds, SORT_STRING);
+		foreach ($kinds as $kind) {
+			$a = is_array($artifacts[$kind]) ? $artifacts[$kind] : array();
+			$out .= 'artifact ' . BackupEnvelope::statement_field('artifact kind', $kind)
+				. ' ' . BackupEnvelope::statement_field($kind . ' name', $a['name'] ?? '')
+				. ' ' . BackupEnvelope::statement_field($kind . ' size', $a['bytes'] ?? '', 'bytes')
+				. ' ' . BackupEnvelope::statement_field($kind . ' hash', $a['sha256'] ?? '', 'sha256')
+				. ' ' . (array_key_exists('level', $a) ? BackupEnvelope::statement_field($kind . ' level', $a['level'], 'int') : '-') . "\n";
+		}
+		return $out;
+	}
+
+	/**
+	 * Check every run's tamper tag. False when the key owes none (a chain
+	 * from before tags, read as it always was); true when every run carries
+	 * the right one, in order from the first.
+	 *
+	 * Every run is checked, not only those a restore would read: each tag
+	 * covers the one before it, so a run cut from the middle, two swapped or
+	 * one altered all fail here, whichever run is asked for.
+	 *
+	 * @throws BackupTagException
+	 */
+	public static function verify_tags(array $manifest, $data_key) {
+		if (!BackupEnvelope::key_requires_tags($data_key)) {
+			return false;
+		}
+		$runs = $manifest['runs'] ?? array();
+		if (!is_array($runs) || !$runs) {
+			throw new BackupTagException('This chain manifest lists no runs, so nothing in it is vouched for.');
+		}
+		$prev = '-';
+		$i = 0;
+		foreach ($runs as $position => $run) {
+			if ($position !== $i || !is_array($run) || (int)($run['seq'] ?? -1) !== $i) {
+				throw new BackupTagException('This chain manifest\'s runs are not in order at run ' . $i
+					. '. It was altered; nothing is restored from it.');
+			}
+			$tag = $run['tag'] ?? null;
+			if (!is_string($tag) || $tag === '') {
+				throw new BackupTagException('This chain\'s key says every run carries a tamper tag, and run ' . $i
+					. ' has none. The manifest was altered; nothing is restored from it.');
+			}
+			if (!hash_equals(BackupEnvelope::tag($data_key, self::run_statement($manifest, $run, $prev)), $tag)) {
+				throw new BackupTagException('Run ' . $i . ' of this chain does not match its tamper tag. '
+					. 'The manifest was altered, or this is not this chain\'s key; nothing is restored from it.');
+			}
+			$prev = $tag;
+			$i++;
+		}
+		return true;
 	}
 
 	// ------------------------------------------------------------- decisions

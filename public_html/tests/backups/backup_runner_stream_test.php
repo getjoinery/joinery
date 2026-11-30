@@ -171,6 +171,20 @@ check($data_hist !== null && ($data_hist['key'] ?? '') === $key && !isset($data_
 check(strpos((string)$history->get('bkh_message'), 'Full run 0') === 0, 'the history message names the run', (string)$history->get('bkh_message'));
 
 $data_key = BackupEnvelope::open_as_site($manifest['envelope']);
+check(BackupEnvelope::key_requires_tags($data_key), 'the chain\'s data key is a tagged key');
+check(!empty($run0['tag']) && BackupChain::verify_tags($manifest, $data_key) === true, 'the run carries its tamper tag, and it verifies');
+
+// Staging recovers the chain key only for a manifest whose tags verify.
+$stage_dir = $work . '/stage';
+@mkdir($stage_dir, 0700, true);
+$staged_key = BackupStaging::write_chain_key($manifest, $stage_dir);
+check(is_file($staged_key) && file_get_contents($staged_key) === $data_key, 'staging writes the chain key for a manifest that passes its tags');
+@unlink($staged_key);
+$altered = $manifest;
+$altered['runs'][0]['artifacts']['data']['sha256'] = str_repeat('0', 64);
+$threw = '';
+try { BackupStaging::write_chain_key($altered, $stage_dir); } catch (BackupStagingException $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'tamper tag') !== false && !is_file($staged_key), 'and refuses an altered one, with no key written', $threw);
 $decrypt_sql = function ($bytes, $data_key) use ($work) {
 	$enc = $work . '/dl.enc'; $keyf = $work . '/dl.key';
 	file_put_contents($enc, $bytes);
@@ -461,6 +475,74 @@ $db_env = BackupEnvelope::read_sidecar($db_dir . '/' . $left[0]);
 list($rc, $sql) = $decrypt_sql($db_obj, BackupEnvelope::open_as_site($db_env));
 check($rc === 0 && strpos($sql, 'COPY public.t') !== false, 'the dump opens with the sidecar\'s key and carries the table', 'rc ' . $rc);
 check(!glob('/tmp/jy_backup_*'), 'no plaintext dump temp file exists');
+$db_obj_file = $work . '/' . $db_obj_name;
+file_put_contents($db_obj_file, (string)$db_obj);
+$db_data_key = BackupEnvelope::open_as_site($db_env);
+check(($db_env['archive']['name'] ?? '') === $db_obj_name && (int)($db_env['archive']['bytes'] ?? 0) === strlen((string)$db_obj)
+	&& ($db_env['archive']['sha256'] ?? '') === hash('sha256', (string)$db_obj) && !isset($db_env['index']),
+	'the sidecar records the dump\'s name, size and hash', json_encode($db_env['archive'] ?? null));
+check(BackupEnvelope::key_requires_tags($db_data_key) && BackupEnvelope::verify_archive_tag($db_env, $db_data_key, $db_obj_file) === true,
+	'its key is a tagged key and the dump in backup storage passes its tamper tag');
+@unlink($db_obj_file);
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('A chain from before tamper tags');
+
+// A chain whose key carries no prefix, with snapshots on disk: what a site
+// holds on the day it takes this release. $full_days is the plan's interval.
+$old_chain = function ($label, $full_days) use ($plan, $out) {
+	$p = $plan;
+	$p['slug'] = $plan['slug'] . '-' . $label;
+	$p['output_dir'] = $out . '/' . $label;
+	$p['full_days'] = $full_days;
+	$id = 'chain-' . gmdate('Ymd_His', time() - 3600);
+	@mkdir($p['output_dir'] . '/' . $id, 0700, true);
+	$mint = BackupEnvelope::mint($id, $p['recipients']);
+	$one = function ($name) { return array('name' => $name, 'bytes' => 10, 'sha256' => str_repeat('a', 64), 'level' => 0); };
+	$m = BackupChain::add_run(BackupChain::start($id, $p['slug'], $mint['envelope'], 'no_chain', BackupChain::VERSION), 0, 0,
+		array('data' => $one('data-0000.tar.gz.enc'), 'code' => $one('code-0000.tar.gz.enc')), $mint['data_key']);
+	BackupChain::write($m, $p['output_dir'] . '/' . $id . '/manifest.json');
+	foreach (array('data', 'code') as $part) {
+		file_put_contents($p['output_dir'] . '/.' . $p['slug'] . '.' . $part . '.snar', 'a snapshot');
+	}
+	$h = new BackupHistory(NULL);
+	$h->set('bkh_type', 'project'); $h->set('bkh_outcome', 'success'); $h->set('bkh_slug', $p['slug']);
+	$h->set('bkh_profile', $p['profile']); $h->set('bkh_chain_id', $id); $h->set('bkh_chain_seq', 0);
+	$h->set('bkh_encrypted', true); $h->set('bkh_target_name', 'local fixture');
+	$h->save();
+	harness_register_row('bkh_backup_history', 'bkh_backup_history_id', $h->key);
+	return array($p, $id, $m);
+};
+$old_run = function (array $p) use ($execute) {
+	$history = new BackupHistory(NULL);
+	$history->set('bkh_type', 'project'); $history->set('bkh_outcome', 'running'); $history->set('bkh_slug', $p['slug']);
+	$history->set('bkh_profile', $p['profile']); $history->set('bkh_recovery_fpr', $p['recovery_fpr']);
+	$history->set('bkh_encrypted', true); $history->set('bkh_target_name', 'local fixture');
+	$history->save();
+	harness_register_row('bkh_backup_history', 'bkh_backup_history_id', $history->key);
+	try { $execute->invoke(null, $p, $history); return array(null, $history); } catch (\Throwable $e) { return array($e->getMessage(), $history); }
+};
+
+list($kept_plan, $kept_id, $kept_m) = $old_chain('untagged', 7);
+check(empty($kept_m['runs'][0]['tag']), 'a run added with an untagged key carries no tag');
+list($error, $kept_hist) = $old_run($kept_plan);
+check($error === null && (string)$kept_hist->get('bkh_chain_id') === $kept_id && (int)$kept_hist->get('bkh_chain_seq') === 1,
+	'with a full interval set, the next run extends it', (string)$error . ' ' . (string)$kept_hist->get('bkh_message'));
+$kept_after = BackupChain::read($kept_plan['output_dir'] . '/' . $kept_id . '/manifest.json');
+check(count($kept_after['runs']) === 2 && empty($kept_after['runs'][1]['tag']), 'and the run it adds is untagged too: the chain stays as it was until it rolls');
+
+list($zero_plan, $zero_id) = $old_chain('untagged0', 0);
+list($error, $zero_hist) = $old_run($zero_plan);
+check($error === null && strpos((string)$zero_hist->get('bkh_message'), 'new chain: untagged_key') !== false,
+	'with the full interval at 0, the next run starts a new chain, saying untagged_key', (string)$error . ' ' . (string)$zero_hist->get('bkh_message'));
+check((string)$zero_hist->get('bkh_chain_id') !== $zero_id, 'not the untagged chain');
+$zero_new = BackupChain::read($zero_plan['output_dir'] . '/' . $zero_hist->get('bkh_chain_id') . '/manifest.json');
+check(($zero_new['started_because'] ?? '') === 'untagged_key'
+	&& BackupChain::verify_tags($zero_new, BackupEnvelope::open_as_site($zero_new['envelope'])) === true,
+	'the new chain says why it started, and its run passes its tamper tag');
+list($error, $zero_hist2) = $old_run($zero_plan);
+check($error === null && (string)$zero_hist2->get('bkh_chain_id') === (string)$zero_hist->get('bkh_chain_id'),
+	'and the run after that extends the new chain', (string)$error . ' ' . (string)$zero_hist2->get('bkh_message'));
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('A standalone whole-site run streams its archive; only the sidecar is written');

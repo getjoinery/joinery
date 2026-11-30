@@ -32,6 +32,7 @@
  * the shape format_contract() prints; nothing here prints, and nothing here
  * accepts a key other than the file it is pointed at.
  *
+ * @version 1.6 - read_all() checks a tagged chain's tamper tags with the chain key before it reads an artifact
  * @version 1.5 - a pass on a site run kept in getjoinery's backup storage is reported there (shelf_verified_run):
  *                getjoinery's retention keeps the newest verified chain, and its alarm counts a customer never
  *                verified until it hears (specs/easy_signup_completion.md WP4)
@@ -285,6 +286,15 @@ class BackupVerifier {
 
 		if (!is_file($key_file) || !is_readable($key_file)) {
 			return self::failed($result, 'the chain key at ' . basename((string)$key_file) . ' is not readable', $started);
+		}
+
+		// A chain whose key says it carries tamper tags: every run's tag,
+		// before the manifest is believed about a size or a hash. This is what
+		// proves the tags are good while the machine that wrote them exists.
+		try {
+			BackupChain::verify_tags($manifest, (string)@file_get_contents($key_file));
+		} catch (BackupTagException $e) {
+			return self::failed($result, $e->getMessage(), $started);
 		}
 
 		// In restore order: each tree kind from its full forward, the database,

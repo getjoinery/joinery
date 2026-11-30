@@ -18,6 +18,9 @@
  *
  *   A downloaded tree — restore_chain.sh --objects DIR, or by hand — in the
  *   shelf's own layout, DIR/{epoch}/envelope.json and DIR/{epoch}/{name}.enc.
+ *   The index is read as it is handed over: restore_chain.sh checks it against
+ *   the chain's manifest first where the chain carries tamper tags, and a run
+ *   by hand is trusting the index it names.
  *   Envelopes open with this machine's own config/backup_site_key; for an
  *   epoch it does not open, recover the key with backup_envelope.php and hand
  *   it over as --epoch-key:
@@ -52,6 +55,7 @@
  *   RESTORE_OBJECTS_RESTORED=<n placed>                 (page, tree)
  *   RESTORE_OBJECTS_BYTES=<plaintext bytes placed>      (page, tree)
  *   RESTORE_OBJECTS_KEPT=<n already on disk, adopted>   (page, tree)
+ *   RESTORE_OBJECTS_SIZE_ONLY=<n placed with no hash to check, in the row or the index>  (page, tree)
  *   RESTORE_OBJECTS_SKIPPED=<n served, local or without a row>
  *   RESTORE_OBJECTS_DURATION=<seconds>
  *   RESTORE_OBJECTS_REASON=<one line>                   (fail only)

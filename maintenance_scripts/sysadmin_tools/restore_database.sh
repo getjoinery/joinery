@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#Version 3.19 - The envelope beside an archive is opened with --archive: one whose key says it carries a tamper
+#              tag opens only when the archive is the one the tag names, and a mismatch stops the restore instead
+#              of falling through to a standing key
 #Version 3.18 - As postgres, root signs in by peer (_pg_admin.sh, specs/postgres_superuser_peer_auth.md); the .pgpass,
 #              db_admin.php and config-password lookups go. A restored site still on postgres, or on a role this
 #              server lacks, is given its role in the same run (site_db_role.sh) when the restore runs as root
@@ -238,8 +241,21 @@ resolve_key_from_envelope() {
     command -v php >/dev/null 2>&1 || return 1
 
     KEY_TMP=$(mktemp --suffix=.key /tmp/jy_restore_XXXXXXXX)
-    if ! php "$envelope_tool" open --sidecar "$sidecar" --private "$site_key" \
-            --key-out "$KEY_TMP" >/dev/null 2>&1; then
+    # --archive: an envelope whose key says it carries a tamper tag is opened
+    # only once the archive matches the size and hash the tag names.
+    local open_rc=0 open_err=""
+    open_err=$(php "$envelope_tool" open --sidecar "$sidecar" --private "$site_key" \
+            --archive "$INPUT_FILE" --key-out "$KEY_TMP" 2>&1 >/dev/null) || open_rc=$?
+    if [ "$open_rc" -eq 3 ]; then
+        # The key opened and the archive is not the one it was sealed for. The
+        # standing keys are not tried: none of them would make it so.
+        rm -f "$KEY_TMP"; KEY_TMP=""
+        info "✗ This archive does not match its tamper tag; nothing is restored. Database untouched."
+        info "  $open_err"
+        echo "ARCHIVE_CORRUPT"
+        exit 5
+    fi
+    if [ "$open_rc" -ne 0 ]; then
         info "⚠️  The envelope beside this archive did not open with this machine's key."
         rm -f "$KEY_TMP"; KEY_TMP=""
         return 1

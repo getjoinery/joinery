@@ -33,6 +33,8 @@
  * profile sweeps its own working directory by age, because the machine holding
  * the files is the only one that can.
  *
+ * @version 1.44 - tamper tags: a chain and a standalone archive are minted a tagged key; each chain run and each
+ *                sidecar carries its tag; an untagged chain ends at once where the full interval is 0 (untagged_key)
  * @version 1.43 - an upload that failed says how many tries it took (S3Signer::failure_text)
  * @version 1.42 - the working directory is always the site's backups/ folder; the backup_output_dir setting is gone
  * @version 1.41 - plan_for_run() plans on the run's own target, so a run is read (verified, restored) where it
@@ -1065,6 +1067,24 @@ class BackupRunner {
 					. $e->getMessage() . '); starting a new chain.');
 				$reason = 'envelope_unopenable';
 			}
+			if ($reason === '' && !BackupEnvelope::key_requires_tags($data_key) && (int)$plan['full_days'] === 0) {
+				// A chain from before tamper tags keeps running untagged until
+				// it rolls over by age. With the age rule off only the length
+				// rule would end it, months away, so it ends here.
+				$reason = 'untagged_key';
+			}
+			if ($reason === '' && BackupEnvelope::key_requires_tags($data_key)) {
+				// A tagged chain has a tag on every run. One that does not
+				// verify (a run added by a release from before tags) cannot
+				// be extended into a chain a restore would accept.
+				try {
+					BackupChain::verify_tags($manifest, $data_key);
+				} catch (BackupTagException $e) {
+					error_log('BackupRunner: chain ' . $chain_id . ' does not pass its own tamper tags ('
+						. $e->getMessage() . '); starting a new chain.');
+					$reason = 'tags_broken';
+				}
+			}
 		}
 
 		// Before anything is minted, unlinked or written: can this disk hold
@@ -1084,7 +1104,7 @@ class BackupRunner {
 			// and reusing its snapshot would produce an "incremental" whose
 			// full lives in a chain retention may already have deleted.
 			$chain_id = BackupChain::new_chain_id();
-			$mint     = BackupEnvelope::mint($chain_id, $plan['recipients']);
+			$mint     = BackupEnvelope::mint_tagged($chain_id, $plan['recipients']);
 			$data_key = $mint['data_key'];
 			$manifest = BackupChain::start($chain_id, $plan['slug'], $mint['envelope'], $reason, BackupChain::VERSION);
 			foreach ($snars as $s) { @unlink($s); @unlink($s . '.tree'); }
@@ -1183,7 +1203,7 @@ class BackupRunner {
 				}
 			}
 
-			$manifest = BackupChain::add_run($manifest, $seq, 0, $artifacts);
+			$manifest = BackupChain::add_run($manifest, $seq, 0, $artifacts, $data_key);
 			$level = (int)$manifest['runs'][count($manifest['runs']) - 1]['level'];
 			BackupChain::write($manifest, $manifest_path);
 
@@ -1290,8 +1310,9 @@ class BackupRunner {
 
 	/**
 	 * What a run writes to this disk besides the archive, which streams: the
-	 * metadata artifact, the offloaded-files index, the envelope sidecar and
-	 * the engine's report files. Generous on purpose — a large site's index is
+	 * metadata artifact, the offloaded-files index, a standalone archive's
+	 * envelope sidecar (a chain run writes none: its envelope is in the
+	 * manifest) and the engine's report files. Generous on purpose — a large site's index is
 	 * the biggest of them and still a few megabytes.
 	 */
 	const PREFLIGHT_LOCAL_OVERHEAD = 67108864;   // 64 MiB
@@ -2138,13 +2159,15 @@ class BackupRunner {
 			// the name), so the index that goes with it can be named here too.
 			$name     = $plan['project'] . '-' . gmdate('Ymd_His');
 			$objects  = self::begin_objects($plan, $name . '.tar.gz.enc');
+			// The index is written once the archive is in backup storage and
+			// before the envelope, whose tamper tag covers both.
+			$write_index = !$objects ? null : function ($archive_name) use ($plan, &$objects, $dir) {
+				return self::write_index_artifact($plan, $objects, $dir . '/' . BackupNaming::index_for_archive($archive_name));
+			};
 			try {
-				$artifacts = self::stream_standalone_project($plan, $dir, $name, $objects ? $objects['exclude'] : '');
+				$artifacts = self::stream_standalone_project($plan, $dir, $name, $objects ? $objects['exclude'] : '', $write_index);
 			} finally {
 				if ($objects && $objects['exclude'] !== '') { @unlink($objects['exclude']); }
-			}
-			if ($objects) {
-				$artifacts[] = self::write_index_artifact($plan, $objects, $dir . '/' . BackupNaming::index_for_archive($artifacts[0]['name']));
 			}
 		} else {
 			$artifacts = self::stream_standalone_database($plan, $dir);
@@ -2205,14 +2228,19 @@ class BackupRunner {
 	 * minted for it and its sidecar written beside where the archive would
 	 * have been — the sidecar is the one artifact of this run that is a file.
 	 *
-	 * Returns [archive artifact (streamed: key, no path), envelope artifact (path)].
+	 * $write_index, when the run has offloaded files, takes the archive's name
+	 * and writes the index that goes with it; the envelope's tamper tag covers
+	 * the archive and that index.
+	 *
+	 * Returns [archive artifact (streamed: key, no path), envelope artifact (path)],
+	 * then the index artifact when one was written.
 	 */
-	private static function stream_standalone_project(array $plan, $dir, $name = '', $exclude_file = '') {
+	private static function stream_standalone_project(array $plan, $dir, $name = '', $exclude_file = '', ?callable $write_index = null) {
 		$tools  = PathHelper::getSiteRoot() . '/maintenance_scripts/sysadmin_tools';
 		if ($name === '') { $name = $plan['project'] . '-' . gmdate('Ymd_His'); }
 		$object = $name . '.tar.gz.enc';
 
-		$mint     = BackupEnvelope::mint($object, $plan['recipients']);
+		$mint     = BackupEnvelope::mint_tagged($object, $plan['recipients']);
 		$key_file = $dir . '/.jy_selfbackup_' . getmypid() . '.key';
 		$report   = $dir . '/.project-report-' . getmypid();
 		self::write_private($key_file, $mint['data_key']);
@@ -2251,14 +2279,26 @@ class BackupRunner {
 		}
 		unset($artifact['report']);
 
+		$index = $write_index ? $write_index($artifact['name']) : null;
 		$sidecar = $dir . '/' . $object . BackupEnvelope::SIDECAR_SUFFIX;
-		BackupEnvelope::write_sidecar($sidecar, $mint['envelope']);
+		BackupEnvelope::write_sidecar($sidecar, self::tagged_envelope($mint, $artifact, $index));
 
-		return array(
+		$out = array(
 			$artifact,
 			array('name' => basename($sidecar), 'path' => $sidecar,
 			      'bytes' => (int)@filesize($sidecar), 'kind' => 'envelope'),
 		);
+		if ($index) { $out[] = $index; }
+		return $out;
+	}
+
+	/** A standalone archive's envelope with its tamper tag over the archive, and the index beside it. */
+	private static function tagged_envelope(array $mint, array $archive, ?array $index = null) {
+		try {
+			return BackupEnvelope::with_archive_tag($mint['envelope'], $mint['data_key'], $archive, $index);
+		} catch (BackupTagException $e) {
+			throw new BackupRunnerException($e->getMessage());
+		}
 	}
 
 	/**
@@ -2273,7 +2313,7 @@ class BackupRunner {
 		$db     = $plan['database'] ?? self::database_name();
 		$object = $db . '-' . gmdate('Ymd_His') . '.sql.gz.enc';
 
-		$mint     = BackupEnvelope::mint($object, $plan['recipients']);
+		$mint     = BackupEnvelope::mint_tagged($object, $plan['recipients']);
 		$key_file = $dir . '/.jy_selfbackup_' . getmypid() . '.key';
 		$report   = $dir . '/.db-report-' . getmypid();
 		self::write_private($key_file, $mint['data_key']);
@@ -2287,7 +2327,7 @@ class BackupRunner {
 		unset($artifact['report']);
 
 		$sidecar = $dir . '/' . $object . BackupEnvelope::SIDECAR_SUFFIX;
-		BackupEnvelope::write_sidecar($sidecar, $mint['envelope']);
+		BackupEnvelope::write_sidecar($sidecar, self::tagged_envelope($mint, $artifact));
 
 		return array(
 			$artifact,

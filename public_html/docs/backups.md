@@ -654,9 +654,12 @@ and data apart, and its single `.{slug}.snar` is deleted), when a snapshot file
 is missing or empty, when the chain is older than the configured interval
 (measured with an hour's slack, so a weekly run on a fixed schedule rolls on the
 seventh day even when the tick lands a few seconds earlier in the minute than
-the run that started the chain), when one full is carrying more than 180 incrementals (a week of hourly runs), or when the chain's
+the run that started the chain), when one full is carrying more than 180 incrementals (a week of hourly runs), when the chain's
 envelope no longer opens with the site key (the site key is disposable; a chain
-sealed to a lost one cannot be extended, only restored). Losing the snapshot —
+sealed to a lost one cannot be extended, only restored), when the chain carries
+no tamper tags and `backup_full_interval_days` is 0 (`untagged_key`: with the
+age rule off, nothing else would end it for months), or when a chain that
+carries tags does not pass them (`tags_broken`). Losing the snapshot —
 or the local manifest — is therefore safe: the next run costs one extra full,
 and never produces a broken backup. The manifest records why its chain started
 (`started_because`).
@@ -730,23 +733,32 @@ right up until someone needed it.
 
 ```
 php maintenance_scripts/sysadmin_tools/backup_envelope.php open \
-    --sidecar manifest-0007.json --manifest-sha256 {recorded hash} \
-    --private ~/recovery.key --key-out /tmp/k
+    --sidecar manifest-0007.json --private ~/recovery.key --key-out /tmp/k
 bash maintenance_scripts/sysadmin_tools/restore_chain.sh {project} \
-    --artifacts {downloaded chain dir} --key-file /tmp/k \
-    --manifest-sha256 {recorded hash} [--seq N] [--domain d]
+    --artifacts {downloaded chain dir} --key-file /tmp/k [--seq N] [--domain d]
 ```
 
 Download the chain folder; the newest `manifest-NNNN.json` names every run, and
 `restore_chain.sh` reads it (a version-2 chain's `manifest.json` likewise). The
 manifest names every archive's size and hash, so the archives are only as good
-as it is: `backup_envelope.php open` opens a chain manifest only against the
-sha256 recorded when it was written — the management node shows it beside each
-run on the node's Backups tab, and the run's ledger file in the bucket holds it
-(*Ledger files*, below) — and `restore_chain.sh` checks it again and prints the
-hash it used. A manifest whose hash differs is refused before anything is read.
-Only for a bucket with neither record does `--trust-bucket-manifest` open one,
-saying that nothing vouches for it.
+as it is. What vouches for the manifest is its **tamper tags** (*Tamper tags*,
+below): `backup_envelope.php open` checks every run's tag with the key it has
+just opened and hands the key over only when they verify, and
+`restore_chain.sh` checks them again with the key file, before anything is
+decrypted, printing `Chain tags: verified`. A manifest that was altered stops
+both. `restore_chain.sh` runs the check through the `backup_envelope.php`
+beside it, and stops when that tool is missing or cannot do it.
+
+A chain that carries no tags (its key does not begin `tagged.`;
+`restore_chain.sh` prints `Chain tags: none`) is vouched for by the sha256
+recorded when its manifest was written: the management node shows it beside
+each run on the node's Backups tab, and the run's ledger file in the bucket
+holds it (*Ledger files*, below). Pass it to both commands as
+`--manifest-sha256 {recorded hash}`. `open` refuses such a manifest without it,
+and `restore_chain.sh` prints the hash it used; a manifest whose hash differs
+is refused before anything is read. Only for a bucket with neither record does
+`--trust-bucket-manifest` open one, saying that nothing vouches for it. A
+`--manifest-sha256` given for a chain that carries tags is enforced as well.
 
 Every artifact is checked against its recorded size and hash **before anything
 is written**, so a truncated download fails while the live site is still intact.
@@ -802,7 +814,16 @@ brings every offloaded file home, for a site leaving its bucket. Nothing on
 disk is overwritten (a file already at the placement is adopted when it matches
 its row and refused by name when it does not) and nothing in any bucket is
 deleted; running it again finishes what an interrupted run left. Variants are
-regenerated on demand. Each epoch's envelope opens with the machine's own
+regenerated on demand.
+
+For a chain that carries tamper tags, `restore_chain.sh` settles the index
+before anything is written: the run's manifest says which index it wrote, so
+the file must be there and match its size and hash, and an index the run did
+not write is refused. The chain's database rows and the index's own hashes then
+vouch for each file. A file is **checked by size only** when its row records no
+hash and its index entry carries none: it is placed like any other, and the
+result counts it (`RESTORE_OBJECTS_SIZE_ONLY`, "checked by size only" in the
+summary), so the operator knows how many files were not proven unaltered. Each epoch's envelope opens with the machine's own
 `backup_site_key`; for an epoch it does not open, recover the key with
 `backup_envelope.php open --sidecar {epoch}/envelope.json --private …` and pass
 it as `--epoch-key`. The script can be run on its own, and `--dry-run` says
@@ -1007,6 +1028,114 @@ rather than owner-only. A key that exists but cannot be read is an error, never
 treated as absent — minting over a live key would orphan the site recipient for
 every backup already sealed to the first one.
 
+### Tamper tags
+
+Encryption stops a backup being read; it does not stop it being changed. The
+archives are `openssl enc` AES-256-CBC, which carries no integrity check, and
+the manifest that names their hashes is plain JSON in the same storage. So
+every backup carries a **tag** that only someone holding its data key can
+compute, and it is checked before anything is decrypted or written: when the
+key is recovered from the envelope, and again by a chain restore with the key
+in hand.
+Whoever can write to backup storage, and nothing more, cannot alter a backup
+unnoticed.
+
+**The key says a tag is owed.** A backup's data key is `tagged.` followed by
+base64 of 32 random bytes (`BackupEnvelope::mint_tagged()`). It is one line of
+text, which is all `openssl` asks of a passphrase, and the prefix is part of
+what decrypts the archive. A reader holding such a key restores nothing whose
+tag is missing or wrong, so a tag cannot be stripped to make a backup read as
+one that never had any. A key without the prefix belongs to a backup that
+carries no tags, and is read without them. Offloaded-file epochs
+(`BackupEnvelope::mint()`) are the one thing minted without the prefix: each
+object is vouched for through the run's index instead.
+
+**The tag** is HMAC-SHA256 under a key derived from the data key:
+
+```
+mac_key = HMAC-SHA256(key = the data key text, message = "joinery-backup-mac:v1")   32 raw bytes
+tag     = hex(HMAC-SHA256(key = mac_key, message = statement))
+```
+
+The data key text is the bytes of the key file before its first newline, with
+nothing else trimmed — exactly what `openssl -pass fd:3` reads.
+
+**A chain** carries one tag on every run in its manifest (`runs[].tag`), over
+this statement:
+
+```
+joinery-backup-run:v1
+version <manifest version>
+chain <chain_id>
+seq <seq>
+time <the run's time>
+prev <the tag of the run before it, or - for the first>
+artifact <kind> <name> <bytes> <sha256> <level, or - when the entry has none>
+...one line per artifact, kinds in byte order
+```
+
+Each tag covers the one before it, so a run cannot be cut out of the middle of
+a chain, or two swapped. `BackupChain::add_run()` writes the tag;
+`BackupChain::verify_tags()` checks every run from the first.
+
+**A standalone archive** carries its tag in its sidecar, which also records
+the archive (`archive: {name, bytes, sha256}`) and, where the run wrote an
+offloaded-files index, the index (`index`):
+
+```
+joinery-backup-archive:v1
+name <archive name>
+bytes <bytes>
+sha256 <sha256>
+index <index name> <bytes> <sha256>      only when the run wrote one
+```
+
+A statement is plain lines, each ending in a newline; a name with whitespace in
+it, a size that is not a whole number above zero, a hash that is not 64
+lowercase hex characters, or a run number, level or manifest version that is
+not an integer, is refused by the writer and by every reader.
+
+**Where it is checked.** Each of these refuses before it reads an archive:
+
+| Reader | What it checks |
+|---|---|
+| `restore_chain.sh` | Every run's tag, with the key file, through `backup_envelope.php verify-chain`; and the run's offloaded-files index against the manifest |
+| `backup_envelope.php open` | A chain manifest's tags, or a sidecar's tag and the archive given as `--archive` (and the index given as `--index`), before the key is written or printed. A refused tag exits 3 |
+| `restore_project.sh`, `restore_database.sh` | Open the sidecar beside an archive with `--archive`, and stop on exit 3 rather than trying another key. Given `--key-file` they check nothing themselves: that key came from `open` or from a chain restore, which did |
+| `BackupStaging::write_chain_key()` | The chain's tags, before the key is written and before any archive is downloaded |
+| `BackupVerifier::read_all()` | The chain's tags, on every scheduled verify |
+
+The rules are written twice — `BackupEnvelope` and `BackupChain` in core, and
+`backup_envelope.php`, which loads no site — and
+`tests/backups/backup_tamper_tags_test.php` holds the two to the same answers.
+
+**What a tag does not do.**
+
+- It does not stop a backup built from nothing. Sealing a data key to the
+  recovery key takes only the public half, which a site's settings and its
+  management node both hold; someone with that and write access to backup
+  storage can make a backup whose tags verify.
+- It covers what a restore is planned from: each artifact's name, size, hash
+  and level, and the order of the runs. A run's own `level`, an artifact's
+  `rebased_because`, `raw_bytes` and `pg`, and the manifest's `slug`, `created`
+  and `started_because` are not under it.
+- It does not stop an older genuine backup being offered as the newest, or
+  notice runs cut off the end of a chain: every run's own manifest is a
+  complete, shorter chain. The operator sees the backup's real name and date.
+- A release that does not know about tags restores a tagged backup without
+  checking it.
+
+A chain started without tags stays without them until it rolls over
+(`backup_full_interval_days`), or at its next run where that interval is 0.
+
+A tagged chain with a run that has no tag — one added by a release that does
+not write them, after a rollback — is refused from that run on, and no flag
+overrides it. The runs before it restore from their own `manifest-NNNN.json`,
+which lists only them, and the next backup starts a new chain (`tags_broken`).
+
+A mismatch at a chain's first run means the manifest was altered or the key is
+another chain's; the refusal says both.
+
 ### Opening a backup with no Joinery anywhere
 
 The format is standard building blocks — X-Wing
@@ -1026,16 +1155,19 @@ Step 1 — recover the data key from the envelope:
 
 ```bash
 php maintenance_scripts/sysadmin_tools/backup_envelope.php open \
-    --sidecar {archive}.keys.json --private recovery.key --key-out data_key.txt
+    --sidecar {archive}.keys.json --archive {archive} \
+    --private recovery.key --key-out data_key.txt
 ```
 
 It derives the public key the private key makes, opens the recipient whose
-recorded fingerprint matches, writes the data key to `data_key.txt` (mode 0600)
-and prints `ENVELOPE_KEY_FILE=data_key.txt`; without `--key-out` it prints the
-data key itself. A chain manifest also takes `--manifest-sha256` (Restoring a
-chain, above). A key that opens nothing is refused, naming the recipients the
-envelope is sealed to, and a public key supplied by mistake is named as the
-public half.
+recorded fingerprint matches, checks the archive against the sidecar's tamper
+tag, writes the data key to `data_key.txt` (mode 0600) and prints
+`ENVELOPE_KEY_FILE=data_key.txt`; without `--key-out` it prints the data key
+itself. A tag that is missing or wrong exits 3 and no key is written. A chain
+manifest needs no `--archive`: its tags are checked as it opens, and one that
+carries none takes `--manifest-sha256` (Restoring a chain, above). A key that
+opens nothing is refused, naming the recipients the envelope is sealed to, and
+a public key supplied by mistake is named as the public half.
 
 `escrow_keypair.php unseal` opens one sealed value on its own: give it a
 recipient's `sealed` field (base64, on stdin or `--in FILE`) and it prints the
@@ -1058,7 +1190,19 @@ Then shred `data_key.txt`. The same two steps work with the site key: pass
 `config/backup_site_key` as `--private` — and that is all the
 platform's own restore path does. A chain restores by decrypting the full plus
 each incremental with the one data key from the chain manifest's envelope and
-applying them oldest-first. Check the manifest first — `sha256sum
+applying them oldest-first.
+
+A tamper tag can be checked with stock `openssl` as well, in two steps because
+the tag key is raw bytes. Write the statement (*Tamper tags*, above) to a file,
+each line ending in a newline, and with the data key in `$K`:
+
+```bash
+MK=$(printf 'joinery-backup-mac:v1' | openssl dgst -sha256 -mac HMAC -macopt "key:$K" -r | cut -d' ' -f1)
+openssl dgst -sha256 -mac HMAC -macopt hexkey:$MK -r statement.txt
+```
+
+The result is the `tag` beside that run in the manifest, or in the sidecar. For
+a chain that carries no tags, check the manifest instead — `sha256sum
 manifest-NNNN.json` against the hash recorded when it was written (beside the
 run on the management node, or in the run's ledger file in the bucket) — since
 every archive is checked against the hashes it names.
@@ -1381,8 +1525,9 @@ id is its history row); a management node writes them for the runs its broker
 took (`ShelfBroker::writeLedgerFile()`; the run id is the broker run), with its
 key, at a folder no run's base key reaches, so the broker never signs a write
 there. A file that could not be written is logged; the management node's
-fleet pass writes any its broker runs still lack. A shell restore takes the
-manifest's hash from here when nothing else holds it. Ledger files are kept
+fleet pass writes any its broker runs still lack. A shell restore of a chain
+that carries no tamper tags takes the manifest's hash from here when nothing
+else holds it. Ledger files are kept
 after their runs are pruned: each is a few kilobytes, and a record of a run
 that is gone answers questions too. On a target without object lock a ledger
 file is only as trustworthy as the target's key.
@@ -1529,9 +1674,15 @@ From the bucket, with only the recovery key:
 
 ```
 php maintenance_scripts/sysadmin_tools/backup_envelope.php open \
-    --sidecar {archive}.keys.json --private ~/recovery.key --key-out /tmp/k
+    --sidecar {archive}.keys.json --archive {archive} \
+    --private ~/recovery.key --key-out /tmp/k
 bash maintenance_scripts/sysadmin_tools/restore_project.sh {project} {archive} --key-file /tmp/k
 ```
+
+Either way the archive is checked against the tamper tag in its sidecar before
+its key is used (*Tamper tags*, above): `open` is given the archive as
+`--archive`, and an archive that is not the one the sidecar names stops the
+restore.
 
 `restore_project.sh` decides whether an archive is encrypted by reading the
 openssl magic bytes, not the filename, so a renamed archive still restores. It
@@ -1781,7 +1932,8 @@ key), written to `{backup working directory}/download/` instead of to a bucket.
   is the record the page reads: building, ready or failed, with the reason.
 - **The file.** One tar, `{project}-{stamp}.joinery-backup.tar`, holding a
   `README.txt` (what it is and the commands that open it), the envelope
-  (`{archive}.keys.json`) and the archive, under one directory. It is written
+  (`{archive}.keys.json`, with the archive's size and hash under its tamper
+  tag) and the archive, under one directory. It is written
   as it is sent, so nothing is copied, and its length is known before the first
   byte. `?download=backup` on the page sends it.
 - **Its day.** It is deleted a day after it is built: by any read of its state
@@ -1996,9 +2148,10 @@ still opens a real backup:
 ```bash
 # 1. Download the chain's whole directory from the bucket to DIR
 #    (its manifests and every artifact they name).
-# 2. Recover the chain key with the recovery private key, against the newest
-#    manifest's recorded sha256 (Restoring a chain, above).
-php backup_envelope.php open --sidecar DIR/manifest-NNNN.json --manifest-sha256 HASH \
+# 2. Recover the chain key with the recovery private key. The newest manifest's
+#    tamper tags are checked as it opens; a chain that carries none also needs
+#    --manifest-sha256 HASH (Restoring a chain, above).
+php backup_envelope.php open --sidecar DIR/manifest-NNNN.json \
     --private /path/to/recovery.key --key-out /tmp/chain.key
 # 3. Open and read (level 2), or rehearse a restore (level 3).
 ./verify_backup.sh --artifacts DIR --key-file /tmp/chain.key --level 2
@@ -2038,7 +2191,7 @@ double-space need is a restore's and a verify's, not a backup's.
 ## The node tool
 
 `maintenance_scripts/sysadmin_tools/backup_envelope.php` reads a backup's key
-back. `open`, `relabel` and `site-key` are deliberately standalone — no platform
+back. `open`, `verify-chain`, `relabel` and `site-key` are deliberately standalone — no platform
 bootstrap — so they work during disaster recovery when the site will not boot,
 which is the moment that matters. `mint` runs only on a live site and does read
 its settings, because it must know which recovery key that site holds: nobody
@@ -2047,7 +2200,8 @@ hands it one, and `--recovery-pub` is refused.
 | Command | What it does |
 |---|---|
 | `mint` | Mints a data key, seals it to this site's own verified recovery key, writes the key file and the envelope |
-| `open` | Recovers the data key from an envelope or manifest, given a recovery or site key |
+| `open` | Recovers the data key from an envelope or manifest, given a recovery or site key, and hands it over only once the backup's tamper tags verify (`--archive`, `--index` for a standalone archive) |
+| `verify-chain` | Checks a chain manifest's tamper tags with the chain's key file: `CHAIN_TAGS=verified`, `CHAIN_TAGS=none` for a chain that carries none, exit 3 when one is missing or wrong |
 | `relabel` | Points an envelope at the archive it belongs to |
 | `site-key` | Prints this site's X-Wing public key, minting the key (a 32-byte seed) if absent |
 

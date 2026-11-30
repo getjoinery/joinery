@@ -215,6 +215,7 @@ $progress = function ($what, $name, $detail = '') use (&$log) { $log[] = $what .
 $survey = BackupObjectRestore::survey($index, 'missing');
 $r = BackupObjectRestore::restore($index, $survey['want'], 'missing', $keys, BackupObjectRestore::tree_source($tree_dir), $progress);
 check($r['restored'] === 2 && $r['bytes'] === 9000 + 305 && $r['kept'] === 0 && $r['skipped'] === 0, 'two files brought home, their plaintext bytes counted', json_encode($r));
+check($r['size_only'] === 0, 'neither counts as checked by size only: the index holds each stored object\'s hash, whatever its row holds', json_encode($r));
 check(is_file($home . '/' . $tag . 'mid.bin') && file_get_contents($home . '/' . $tag . 'mid.bin') === $plain[$tag . 'mid.bin']
 	&& file_get_contents($home . '/' . $tag . 'tiny.pdf') === $plain[$tag . 'tiny.pdf'], 'each landed at its placement with the original bytes');
 check(!is_file($home . '/' . $tag . 'big.jpg'), 'the one the file bucket serves was not fetched');
@@ -408,5 +409,39 @@ check($code === 2 && strpos($err_t, "'seq' must name the run") !== false, 'a lin
 list($code, $out_t, $err_t) = $run_script(array(), json_encode(array('chain_id' => 'chain-1', 'profile' => 'manager', 'seq' => 0, 'mode' => 'missing',
 	'index_url' => 'https://x/i', 'object_urls' => array('../a' => 'https://x/a'))));
 check($code === 2 && strpos($err_t, 'not a name') !== false, 'an object link keyed by a path is refused', $err_t);
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('A file with no hash anywhere is placed, and counted');
+
+// An index entry with no hash of its stored object (one held without a hash).
+// mid.bin's row keeps no hash either, so nothing but its size can be compared;
+// tiny.pdf's row keeps one. Both are placed; one is counted.
+$no_hash = $index;
+foreach ($no_hash['objects'] as $i => $e) {
+	if (in_array($e['name'], array($tag . 'mid.bin', $tag . 'tiny.pdf'), true)) { $no_hash['objects'][$i]['object_sha256'] = ''; }
+}
+$log = array();
+$detail = function ($what, $name, $text = '') use (&$log) { $log[$name] = $text; };
+$r = BackupObjectRestore::restore($no_hash, array($tag . 'mid.bin', $tag . 'tiny.pdf'), 'missing', $keys, BackupObjectRestore::tree_source($tree_dir), $detail);
+check($r['restored'] === 2 && $r['size_only'] === 1, 'both are placed, and the one with no hash on its row or in the index is counted', json_encode($r));
+check(file_get_contents($home . '/' . $tag . 'mid.bin') === $plain[$tag . 'mid.bin'] && $row($tag . 'mid.bin') === 'local', 'it is placed like any other');
+check(strpos($log[$tag . 'mid.bin'], 'checked by size only') !== false && strpos($log[$tag . 'tiny.pdf'], 'size only') === false,
+	'progress says which', json_encode($log));
+$said = BackupObjectRestore::format_contract(array('result' => 'ok', 'mode' => 'missing', 'run' => 'c/0') + $r);
+check(strpos($said, "RESTORE_OBJECTS_SIZE_ONLY=1\n") !== false && BackupObjectRestore::parse_contract($said)['size_only'] === 1,
+	'the result carries the count, and it reads back', $said);
+check(strpos(BackupObjectRestore::describe(array('result' => 'ok') + $r), '1 checked by size only: no hash was recorded for them') !== false,
+	'and the summary says it in words', BackupObjectRestore::describe(array('result' => 'ok') + $r));
+check(strpos(BackupObjectRestore::describe(array('result' => 'ok', 'restored' => 2, 'bytes' => 10, 'size_only' => 0)), 'size only') === false,
+	'a restore where every file had a hash says nothing about it');
+
+// A row whose hash is not the file's: refused, whatever the index says.
+$set_cloud($tag . 'tiny.pdf'); @unlink($home . '/' . $tag . 'tiny.pdf');
+$pdo->prepare('UPDATE fbb_file_blobs SET fbb_sha256 = ? WHERE fbb_file_blob_id = ?')->execute(array(str_repeat('0', 64), $ids[$tag . 'tiny.pdf']));
+$threw = '';
+try { BackupObjectRestore::restore($no_hash, array($tag . 'tiny.pdf'), 'missing', $keys, BackupObjectRestore::tree_source($tree_dir)); }
+catch (BackupObjectRestoreException $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'hash is not the one its record holds') !== false && !is_file($home . '/' . $tag . 'tiny.pdf') && $row($tag . 'tiny.pdf') === 'cloud',
+	'a file whose row holds a different hash is refused and not placed', $threw);
 
 harness_finish();

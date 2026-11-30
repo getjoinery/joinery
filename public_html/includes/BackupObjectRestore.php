@@ -37,6 +37,8 @@
  * it is handed; the two test hooks stand in for the file bucket and the
  * placement so a suite can run against scratch.
  *
+ * @version 1.2 - a file placed with nothing to compare but its size is counted (size_only): its row keeps no hash
+ *               and its index entry none; bring() reports it, restore() counts it, the contract and describe() say it
  * @version 1.1.1 - row_for() walks StorageProfileRegistry::present(): a never-installed plugin's profile has no table
  * @version 1.1.0 - a stored object is restored by the row its profile names for it (backupRow()), so offloaded
  *                  mail comes home as offloaded files do; whether the store still serves it is asked of the
@@ -423,7 +425,12 @@ class BackupObjectRestore {
 	 *
 	 * @param array    $keys     epoch => data key (epoch_keys())
 	 * @param callable $progress fn(string $what, string $name, string $detail)
-	 * @return array ['restored' => n, 'bytes' => n, 'kept' => n, 'skipped' => n]
+	 * 'size_only' counts the files placed with nothing to compare but their
+	 * size: the row keeps no hash and the index entry has none. Such a file is
+	 * placed like any other, and the count says how many were not proven
+	 * unaltered.
+	 *
+	 * @return array ['restored' => n, 'bytes' => n, 'kept' => n, 'skipped' => n, 'size_only' => n]
 	 * @throws BackupObjectRestoreException
 	 */
 	public static function restore(array $index, array $names, $mode, array $keys, callable $source, ?callable $progress = null) {
@@ -434,7 +441,7 @@ class BackupObjectRestore {
 					. ', which this run\'s index does not mark stored', BackupObjectRestoreException::MALFORMED);
 			}
 		}
-		$out = array('restored' => 0, 'bytes' => 0, 'kept' => 0, 'skipped' => 0);
+		$out = array('restored' => 0, 'bytes' => 0, 'kept' => 0, 'skipped' => 0, 'size_only' => 0);
 		foreach ($names as $name) {
 			$name  = (string)$name;
 			$entry = $entries[$name];
@@ -456,14 +463,16 @@ class BackupObjectRestore {
 				throw new BackupObjectRestoreException('no key for ' . $epoch . ', which ' . $name . ' is sealed under');
 			}
 			$got = $source($name, $entry);
+			$size_only = false;
 			try {
-				$bytes = self::bring($name, $entry, (string)$got['path'], $keys[$epoch], $row);
+				$bytes = self::bring($name, $entry, (string)$got['path'], $keys[$epoch], $row, $size_only);
 			} finally {
 				if (!empty($got['temporary'])) { @unlink((string)$got['path']); }
 			}
 			$out['restored']++;
 			$out['bytes'] += (int)$bytes;
-			if ($progress) { $progress('restored', $name, BackupFetch::human($bytes)); }
+			if ($size_only) { $out['size_only']++; }
+			if ($progress) { $progress('restored', $name, BackupFetch::human($bytes) . ($size_only ? ', checked by size only' : '')); }
 		}
 		return $out;
 	}
@@ -484,10 +493,15 @@ class BackupObjectRestore {
 	 * set to local. Nothing is overwritten: a file already at the placement
 	 * is a refusal by name (decide() adopts one that matches instead).
 	 *
+	 * $size_only comes back true when nothing but the file's size could be
+	 * compared: its index entry carries no hash of the stored object, and its
+	 * row keeps none of the file.
+	 *
 	 * @return int plaintext bytes placed
 	 * @throws BackupObjectRestoreException
 	 */
-	public static function bring($name, array $entry, $ciphertext, $data_key, array $row) {
+	public static function bring($name, array $entry, $ciphertext, $data_key, array $row, &$size_only = null) {
+		$index_hashed = ((string)($entry['object_sha256'] ?? '') !== '');
 		try {
 			BackupChain::verify_artifact($ciphertext, array('bytes' => (int)$entry['object_bytes'], 'sha256' => (string)$entry['object_sha256']));
 		} catch (Exception $ex) {
@@ -509,11 +523,12 @@ class BackupObjectRestore {
 			throw new BackupObjectRestoreException('offloaded file ' . $name . ': ' . $ex->getMessage());
 		}
 		try {
-			self::check_against_row($name, $part, $row);
+			$row_hashed = self::check_against_row($name, $part, $row);
 		} catch (BackupObjectRestoreException $ex) {
 			@unlink($part);
 			throw $ex;
 		}
+		$size_only = !$index_hashed && !$row_hashed;
 		if (!@rename($part, $dest)) {
 			@unlink($part);
 			throw new BackupObjectRestoreException('offloaded file ' . $name . ': could not put it in place at ' . $dest);
@@ -535,7 +550,8 @@ class BackupObjectRestore {
 	/**
 	 * The plaintext against the row's own record: size and hash where the
 	 * record keeps them. $is_placed words the refusal for a file found on disk
-	 * rather than one just decrypted.
+	 * rather than one just decrypted. Returns whether the record kept a hash
+	 * to compare.
 	 */
 	private static function check_against_row($name, $path, array $row, $is_placed = false) {
 		$size = (int)@filesize($path);
@@ -549,6 +565,7 @@ class BackupObjectRestore {
 			throw new BackupObjectRestoreException('offloaded file ' . $name . ($is_placed ? ': the file already at ' . $path . ' is not this file'
 				: ' decrypts to bytes whose hash is not the one its record holds') . ($is_placed ? '; nothing is overwritten' : ' — backup storage holds a different file'));
 		}
+		return $sha !== '';
 	}
 
 	/**
@@ -655,6 +672,7 @@ class BackupObjectRestore {
 			$lines[] = 'RESTORE_OBJECTS_RESTORED=' . (int)$r['restored'];
 			$lines[] = 'RESTORE_OBJECTS_BYTES=' . (int)($r['bytes'] ?? 0);
 			$lines[] = 'RESTORE_OBJECTS_KEPT=' . (int)($r['kept'] ?? 0);
+			$lines[] = 'RESTORE_OBJECTS_SIZE_ONLY=' . (int)($r['size_only'] ?? 0);
 		}
 		$lines[] = 'RESTORE_OBJECTS_SKIPPED=' . (int)($r['skipped'] ?? (($r['served'] ?? 0) + ($r['local'] ?? 0) + ($r['no_row'] ?? 0)));
 		$lines[] = 'RESTORE_OBJECTS_DURATION=' . (int)($r['duration'] ?? 0);
@@ -678,7 +696,7 @@ class BackupObjectRestore {
 			$val = trim($m[2]);
 			switch ($key) {
 				case 'indexed': case 'not_on_shelf': case 'wanted': case 'restored': case 'bytes':
-				case 'kept': case 'skipped': case 'duration': case 'more':
+				case 'kept': case 'skipped': case 'duration': case 'more': case 'size_only':
 					$out[$key === 'not_on_shelf' ? 'not_stored' : $key] = (int)$val;
 					break;
 				case 'want':
@@ -711,7 +729,8 @@ class BackupObjectRestore {
 	/**
 	 * The result in plain words. A survey: "1,204 offloaded files to bring
 	 * home (8,811 need nothing: served by the file store, or already here)".
-	 * A page: "Brought 36 offloaded files home (412 MB) (2 already on disk)".
+	 * A page: "Brought 36 offloaded files home (412 MB) (2 already on disk)",
+	 * with how many of them were checked by size only when any were.
 	 */
 	public static function describe(array $r) {
 		if (($r['result'] ?? '') !== self::RESULT_OK) {
@@ -725,6 +744,7 @@ class BackupObjectRestore {
 			$text = 'Brought ' . $files($r['restored']) . ' home (' . BackupFetch::human((int)($r['bytes'] ?? 0)) . ')';
 			if (!empty($r['kept'])) { $notes[] = $n($r['kept']) . ' already on disk'; }
 			if (!empty($r['skipped'])) { $notes[] = $n($r['skipped']) . ' skipped'; }
+			if (!empty($r['size_only'])) { $notes[] = $n($r['size_only']) . ' checked by size only: no hash was recorded for them'; }
 		} else {
 			$text = $files($r['wanted'] ?? 0) . ' to bring home';
 			$settled = isset($r['skipped']) ? (int)$r['skipped'] : ((int)($r['served'] ?? 0) + (int)($r['local'] ?? 0) + (int)($r['no_row'] ?? 0));

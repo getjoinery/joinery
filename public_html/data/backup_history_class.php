@@ -98,9 +98,10 @@ class BackupHistory extends SystemBase {
 		'bkh_remote_space_id' => array('type'=>'int8'),
 		'bkh_slug'          => array('type'=>'varchar(255)'),
 
-		// Every object this run produced: [{name, key, bytes, kind}] where kind
-		// is archive | envelope. A run is more than one object once envelopes
-		// exist, and will be more again once chains do.
+		// Every object this run put in backup storage: [{name, key, bytes,
+		// sha256, kind, ...}]. A standalone run's kinds are archive, envelope
+		// and objects (its offloaded-files index); a chain run's are the
+		// chain's own (data, code, db, meta, objects) and manifest.
 		'bkh_artifacts'     => array('type'=>'jsonb'),
 		'bkh_bytes'         => array('type'=>'int8', 'default'=>0),
 

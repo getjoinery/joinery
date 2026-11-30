@@ -25,6 +25,7 @@
  * file was kept. It is deleted KEEP_SECONDS after it is built, by the hourly
  * BackupDownloadSweep task and by any read of its state after that.
  *
+ * @version 1.2 - the envelope carries the archive's size and hash under a tamper tag; the readme opens it with --archive
  * @version 1.1 - the download's readme says how its X-Wing envelope opens
  * @version 1.0
  */
@@ -309,7 +310,7 @@ class BackupDownload {
 		$dir      = self::dir();
 		$name     = (string)$s['name'];
 		$archive  = $name . '.tar.gz.enc';
-		$mint     = BackupEnvelope::mint($archive, self::recipients());
+		$mint     = BackupEnvelope::mint_tagged($archive, self::recipients());
 		$key_file = $dir . '/.key-' . getmypid();
 		$report   = $dir . '/.report-' . getmypid();
 		$err_file = $dir . '/.stderr-' . getmypid();
@@ -352,7 +353,15 @@ class BackupDownload {
 			throw new BackupDownloadException($why);
 		}
 
-		BackupEnvelope::write_sidecar($dir . '/' . $archive . BackupEnvelope::SIDECAR_SUFFIX, $mint['envelope']);
+		// The envelope records the archive's size and hash under a tamper tag,
+		// so whoever restores it can tell it is the archive this run wrote.
+		try {
+			$envelope = BackupEnvelope::with_archive_tag($mint['envelope'], $mint['data_key'], array(
+				'name' => $archive, 'bytes' => $bytes, 'sha256' => (string)hash_file('sha256', $dir . '/' . $archive)));
+		} catch (BackupTagException $e) {
+			throw new BackupDownloadException($e->getMessage());
+		}
+		BackupEnvelope::write_sidecar($dir . '/' . $archive . BackupEnvelope::SIDECAR_SUFFIX, $envelope);
 		if (@file_put_contents($dir . '/' . self::README_NAME, self::readme($name, $archive)) === false) {
 			throw new BackupDownloadException('Could not write the README.');
 		}
@@ -596,7 +605,8 @@ still on the server; they stay in the file store.
 Restoring onto a Joinery site (install the site first, then, as root):
 
   php maintenance_scripts/sysadmin_tools/backup_envelope.php open \\
-      --sidecar {$keys} --private ~/recovery.key --key-out /tmp/k
+      --sidecar {$keys} --archive {$archive} \\
+      --private ~/recovery.key --key-out /tmp/k
   bash maintenance_scripts/sysadmin_tools/restore_project.sh PROJECT \\
       {$archive} --key-file /tmp/k
   shred -u /tmp/k
@@ -606,7 +616,9 @@ the sodium and FFI extensions, OpenSSL 3.5 or later, and openssl):
 
   1. Unseal the data key from {$keys} with the recovery private key: each
      recipients[].sealed entry is the data key sealed with X-Wing (a v2 seal);
-     backup_envelope.php open (above) does it from the source copy alone.
+     backup_envelope.php open (above) does it from the source copy alone,
+     and checks the archive against the tamper tag in {$keys}
+     before it hands the key over.
   2. openssl enc -d -aes-256-cbc -pbkdf2 -pass file:data_key.txt \\
          -in {$archive} -out {$name}.tar.gz
   3. Shred data_key.txt.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # verify_backup.sh - Prove a downloaded backup chain can be recovered, without restoring it
+# Version: 1.1.2 - the help opens a chain on its tamper tags; --manifest-sha256 is for a chain that carries none
 # Version: 1.1.1 - colours only on a terminal: captured output carries no escape codes
 # Version: 1.1.0 - a version-3 chain's run manifests are read in place of manifest.json
 # Version: 1.0.0
@@ -34,9 +35,10 @@
 #                     (download the chain's whole directory from the bucket)
 #   --key-file PATH   The chain data key. Recover it with the recovery private key:
 #                       php backup_envelope.php open --sidecar DIR/manifest-NNNN.json \
-#                           --manifest-sha256 HASH --private /path/to/recovery.key \
-#                           --key-out /tmp/chain.key
-#                     HASH is the manifest's sha256 as recorded when it was written.
+#                           --private /path/to/recovery.key --key-out /tmp/chain.key
+#                     A chain that carries tamper tags is checked against them as
+#                     it opens. One from before tags also needs --manifest-sha256
+#                     HASH, the manifest's sha256 as recorded when it was written.
 #   --seq N           Verify as at run N. Default: the newest run in the chain.
 #   --level 2|3       2 opens and reads (default); 3 rehearses a restore.
 #   --project NAME    The directory name the archive carries, for a rehearsal.

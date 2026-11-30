@@ -16,8 +16,8 @@
  *   {prefix}/{slug}/{profile}/objects/{epoch}/{name}.enc      one object per offloaded blob
  *
  * and every run writes an INDEX — every cloud blob, with whether it is stored —
- * as an artifact of the run (kind `objects`, plain gzipped JSON like the
- * manifest), so restore point N restores the tar chain to N plus the objects
+ * as an artifact of the run (kind `objects`, gzipped JSON, unencrypted as the
+ * manifest is), so restore point N restores the tar chain to N plus the objects
  * index N names, and retention keeps an object while any retained run names it.
  *
  * On the node, beside the profile's chain directories:

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 
 # restore_chain.sh - Restore a project from an incremental backup chain
+# Version: 1.15.0 - tamper tags: with the key in hand, backup_envelope.php verify-chain checks every run's tag
+#   before anything is decrypted, and a missing or wrong one stops the restore (so does a tool that is missing or
+#   too old to check). A chain that carries tags has its offloaded-files index settled against the manifest
+#   before anything is written: a changed, missing or unlisted index is refused
 # Version: 1.14.1 - colours only on a terminal: captured output carries no escape codes
 # Version: 1.14.0 - --db-user USER is forwarded to the database engine (the gates run it as the site's own
 #   role; a root restore keeps postgres)
@@ -94,13 +98,18 @@
 #   --artifacts DIR   Directory holding the chain's manifest (manifest.json, or a
 #                     version-3 chain's newest manifest-NNNN.json) and the
 #                     downloaded artifacts
-#   --key-file PATH   The chain data key (recover it with backup_envelope.php open)
+#   --key-file PATH   The chain data key (recover it with backup_envelope.php open).
+#                     A key beginning "tagged." says the chain carries tamper
+#                     tags: every run's tag is checked with it before anything
+#                     is decrypted, and a missing or wrong one stops the restore.
 #   --manifest-sha256 HEX
 #                     The manifest's sha256 as recorded when it was written (the
 #                     management node shows it beside the run; the run's ledger
 #                     file in the bucket holds it). A manifest that differs is
-#                     refused before anything is read. Without it, the hash of
-#                     the manifest used is printed for the operator to compare.
+#                     refused before anything is read. Without it, a chain whose
+#                     tags verify needs nothing more; for one that carries none,
+#                     the hash of the manifest used is printed for the operator
+#                     to compare.
 #   --seq N           Restore as at run N. Default: the newest run in the chain.
 #   --domain DOMAIN   The domain the restored site is to answer to. Defaults to
 #                     the domain THIS machine's config already names — a restore
@@ -230,12 +239,57 @@ if [ -n "$MANIFEST_SHA256" ] && [ "$MANIFEST_SHA256" != "$MANIFEST_ACTUAL" ]; th
     print_error "It is not the manifest that run wrote; nothing is restored from it."
     exit 1
 fi
+
+# Tamper tags. A chain whose key begins "tagged." carries a tag on every run,
+# computed under a key derived from the chain's own data key, so only someone
+# who can open the chain could have written its manifest. Checked here, with
+# the key in hand, before the manifest is believed about anything and before a
+# byte is decrypted. It fails closed: for a tagged key, a tool that is missing,
+# or too old to check, stops the restore. A key without the prefix owes no tag,
+# and needs neither the tool nor php. A run with no key file (a dry run) checks
+# nothing here and says so below; a restore never gets that far without one.
+CHAIN_TAGS=""
+if [ -n "$KEY_FILE" ] && [ -f "$KEY_FILE" ]; then
+    if [ "$(head -c 7 "$KEY_FILE" 2>/dev/null | tr -d '\0')" != "tagged." ]; then
+        CHAIN_TAGS="none"
+    else
+        ENVELOPE_TOOL="${SCRIPT_DIR}/backup_envelope.php"
+        [ -f "$ENVELOPE_TOOL" ] || { print_error "backup_envelope.php is not beside this script, so the chain's tamper tags cannot be checked; nothing is restored."; exit 1; }
+        command -v php >/dev/null 2>&1 || { print_error "php is required to check the chain's tamper tags; nothing is restored."; exit 1; }
+        # The answer is the tool's stdout alone; what it says on stderr is
+        # shown when it refuses and never read as the answer.
+        TAG_ERR=$(mktemp)
+        TAG_OUT=$(php "$ENVELOPE_TOOL" verify-chain --manifest "$MANIFEST" --key-file "$KEY_FILE" 2>"$TAG_ERR") || {
+            print_error "The chain's tamper tags did not verify; nothing is restored."
+            print_error "$(cat "$TAG_ERR") $TAG_OUT"
+            rm -f "$TAG_ERR"
+            exit 1
+        }
+        # A tagged key owes tags: only "verified" lets the restore go on.
+        if [ "$TAG_OUT" != "CHAIN_TAGS=verified" ]; then
+            print_error "backup_envelope.php did not answer that the chain's tamper tags verify; nothing is restored."
+            print_error "$(cat "$TAG_ERR") $TAG_OUT"
+            rm -f "$TAG_ERR"
+            exit 1
+        fi
+        rm -f "$TAG_ERR"
+        CHAIN_TAGS="verified"
+    fi
+fi
+
 if [ -n "$MANIFEST_SHA256" ]; then
     echo "Manifest: $(basename "$MANIFEST") sha256 ${MANIFEST_ACTUAL} (matches the recorded hash)"
+elif [ "$CHAIN_TAGS" = "verified" ]; then
+    echo "Manifest: $(basename "$MANIFEST") sha256 ${MANIFEST_ACTUAL}"
 else
     echo "Manifest: $(basename "$MANIFEST") sha256 ${MANIFEST_ACTUAL} -- nothing vouches for it here: no --manifest-sha256 was"
     echo "  given. Compare it with the hash recorded when it was written before trusting this restore."
 fi
+case "$CHAIN_TAGS" in
+    verified) echo "Chain tags: verified" ;;
+    none)     echo "Chain tags: none (a backup from before tags)" ;;
+    *)        echo "Chain tags: not checked (no --key-file)" ;;
+esac
 command -v python3 >/dev/null 2>&1 || { print_error "python3 is required to read the manifest."; exit 1; }
 
 # ── Plan and verify ─────────────────────────────────────────────────────────
@@ -367,6 +421,39 @@ done <<< "$PLAN"
 
 print_success "Chain ${CHAIN_ID} verified: $(( ${#FILES_ARCHIVES[@]} + ${#CODE_ARCHIVES[@]} )) archive(s) to apply, restoring as at run ${RESTORE_SEQ}"
 
+# The offloaded-files index is handed to restore_objects.php as it is, and it
+# decides which files come home. In a chain whose tags verify, the manifest is
+# what says which index the run wrote, so it is settled here, before anything
+# is written: the file the run names, matching it, or nothing. An index that
+# is missing would otherwise only be a warning further down, and deleting one
+# small file would drop every offloaded file from the restore.
+if [ "$CHAIN_TAGS" = "verified" ] && [ -n "$OBJECTS_DIR" ]; then
+    INDEX_CHECK=$(python3 - "$MANIFEST" "$RESTORE_SEQ" 2>&1 <<'PY'
+import hashlib, json, os, sys
+
+manifest_path, seq = sys.argv[1], int(sys.argv[2])
+with open(manifest_path) as fh:
+    m = json.load(fh)
+name = "objects-%04d.json.gz" % seq
+path = os.path.join(os.path.dirname(manifest_path), name)
+entry = ((m.get('runs') or [])[seq].get('artifacts') or {}).get('objects')
+if entry is None:
+    if os.path.exists(path):
+        sys.exit("%s is here, and run %d wrote no offloaded-files index. It is not this chain's; nothing is restored." % (name, seq))
+    sys.exit(0)
+if entry.get('name') != name or not os.path.isfile(path):
+    sys.exit("run %d wrote an offloaded-files index (%s) that is not here. Without it no offloaded file would be brought home; nothing is restored."
+             % (seq, entry.get('name')))
+h = hashlib.sha256()
+with open(path, 'rb') as fh:
+    for chunk in iter(lambda: fh.read(1 << 20), b''):
+        h.update(chunk)
+if os.path.getsize(path) != int(entry['bytes']) or h.hexdigest() != entry['sha256']:
+    sys.exit("%s is not the offloaded-files index run %d wrote. It was changed or replaced; nothing is restored." % (name, seq))
+PY
+    ) || { print_error "$INDEX_CHECK"; exit 1; }
+fi
+
 # Refused before anything is written: a restore that brought the files back and
 # then could not load the database would leave the site half-restored.
 if [ "${#PGDATA_ARCHIVES[@]}" -gt 0 ] && [ "$SKIP_DATABASE" = false ]; then
@@ -416,7 +503,8 @@ fi
 if [ -z "$ARCHIVE_ROOT" ]; then
     print_error "Could not read the archive's contents with this key."
     print_error "Check --key-file: it must be the chain data key, recovered with"
-    print_error "  backup_envelope.php open --sidecar <manifest> --manifest-sha256 <recorded hash> --private <recovery key>"
+    print_error "  backup_envelope.php open --sidecar <manifest> --private <recovery key>"
+    print_error "(for a chain from before tamper tags, add --manifest-sha256 <recorded hash>)"
     exit 1
 fi
 

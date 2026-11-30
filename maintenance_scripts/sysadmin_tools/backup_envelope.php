@@ -49,20 +49,39 @@
  *              it is the one mode that must know whose key this site holds.
  *
  *   open:      php backup_envelope.php open --sidecar PATH [--private PATH] [--key-out PATH]
+ *                  [--archive PATH [--index PATH]]
  *                  [--manifest-sha256 HEX | --trust-bucket-manifest]
  *              Recovers the data key. --sidecar takes either a standalone
  *              envelope or a chain's manifest (manifest.json, or a version-3
  *              chain's manifest-NNNN.json), which nests one -- a chain writes no
  *              separate sidecar, so the manifest is the only envelope it has.
- *              A chain manifest is opened only against its expected sha256
- *              (--manifest-sha256): the hash the management node shows beside
- *              the run, or the one in the run's ledger file in the bucket
- *              ({space}/ledger/{run}.json). The manifest names every archive's
- *              hash, so a manifest nothing vouches for vouches for nothing.
- *              --trust-bucket-manifest opens one with no hash, and says so.
+ *              A key beginning `tagged.` says the backup carries tamper tags,
+ *              and the key is handed over only once they verify:
+ *                a chain manifest  every run's tag, in order. Nothing else has
+ *                                  to vouch for the manifest; a --manifest-sha256
+ *                                  that is given is still enforced.
+ *                a sidecar         --archive PATH is required: the archive is
+ *                                  checked against the size and hash the tag
+ *                                  names. --index PATH checks the offloaded-files
+ *                                  index written beside it the same way.
+ *              A tag that is missing or wrong exits 3, and no key is written.
+ *              A chain manifest whose key carries no such prefix is opened only
+ *              against its expected sha256 (--manifest-sha256): the hash the
+ *              management node shows beside the run, or the one in the run's
+ *              ledger file in the bucket ({space}/ledger/{run}.json). The
+ *              manifest names every archive's hash, so a manifest nothing
+ *              vouches for vouches for nothing. --trust-bucket-manifest opens
+ *              one with no hash, and says so.
  *              --private takes the recovery private key or the site key file;
  *              with neither, the key is read from stdin.
  *              Writes to --key-out (0600) or prints to stdout.
+ *
+ *   verify-chain: php backup_envelope.php verify-chain --manifest PATH --key-file PATH
+ *              Checks a chain manifest's tamper tags with the chain's data key
+ *              (what open recovered). Prints CHAIN_TAGS=verified, or
+ *              CHAIN_TAGS=none for a key that owes none; exits 3 when a tag is
+ *              missing or wrong. Needs no key but the one it is handed, and no
+ *              post-quantum support.
  *
  *   relabel:   php backup_envelope.php relabel --sidecar PATH --artifact NAME [--out PATH]
  *              Points an envelope at the archive it belongs to, once the engine
@@ -72,8 +91,15 @@
  *              Prints the site's PUBLIC key, minting the key if absent.
  *
  * The envelope format written here is the same one includes/BackupEnvelope.php
- * reads; backup_envelope_cli_test.php holds both to that contract.
+ * reads; backup_envelope_cli_test.php holds both to that contract. The tamper
+ * tag rules (be_key_text() to be_verify_archive_tag()) are the ones in
+ * includes/BackupEnvelope.php and BackupChain.php, written again because this
+ * tool loads no site; backup_tamper_tags_test.php holds the two to the same
+ * answers.
  *
+ * @version 1.6 - tamper tags: verify-chain; open verifies a tagged chain's tags (and then needs no
+ *                --manifest-sha256) and a tagged sidecar's archive (--archive, --index), hands the
+ *                key over only after, and exits 3 on a refused tag
  * @version 1.5 - X-Wing only: open takes a 32-byte seed and opens only `xwing` recipients; a 64-byte
  *                keypair is not a key
  * @version 1.4 - envelope version 2: X-Wing recipients with `alg`, the site key a 32-byte seed; open
@@ -119,7 +145,8 @@ const BE_CIPHER  = 'aes-256-cbc-pbkdf2';
 function be_usage($stream = STDERR) {
     fwrite($stream, "Usage:\n");
     fwrite($stream, "  php backup_envelope.php mint --artifact NAME --key-out PATH --sidecar-out PATH [--site-key PATH]\n");
-    fwrite($stream, "  php backup_envelope.php open --sidecar PATH|MANIFEST [--private PATH] [--key-out PATH]\n");
+    fwrite($stream, "  php backup_envelope.php open --sidecar PATH|MANIFEST [--private PATH] [--key-out PATH] [--archive PATH [--index PATH]]\n");
+    fwrite($stream, "  php backup_envelope.php verify-chain --manifest PATH --key-file PATH\n");
     fwrite($stream, "  php backup_envelope.php relabel --sidecar PATH --artifact NAME [--out PATH]\n");
     fwrite($stream, "  php backup_envelope.php site-key --site-key PATH\n");
 }
@@ -127,6 +154,166 @@ function be_usage($stream = STDERR) {
 function be_fail($message) {
     fwrite(STDERR, "ERROR: {$message}\n");
     exit(1);
+}
+
+// ---------------------------------------------------------------- tamper tags
+
+/** Exit status of a tamper tag that is missing or wrong: not "this key does not open it". */
+const BE_EXIT_TAG = 3;
+
+const BE_TAGGED_PREFIX     = 'tagged.';
+const BE_MAC_CONTEXT       = 'joinery-backup-mac:v1';
+const BE_RUN_STATEMENT     = 'joinery-backup-run:v1';
+const BE_ARCHIVE_STATEMENT = 'joinery-backup-archive:v1';
+
+function be_tag_fail($message) {
+    fwrite(STDERR, "ERROR: {$message}\n");
+    exit(BE_EXIT_TAG);
+}
+
+/** The data key as openssl reads it from a key file: the bytes before the first newline. */
+function be_key_text($data_key) {
+    $data_key = (string)$data_key;
+    $nl = strpos($data_key, "\n");
+    return ($nl === false) ? $data_key : substr($data_key, 0, $nl);
+}
+
+function be_key_requires_tags($data_key) {
+    return strncmp(be_key_text($data_key), BE_TAGGED_PREFIX, strlen(BE_TAGGED_PREFIX)) === 0;
+}
+
+function be_tag($data_key, $statement) {
+    return hash_hmac('sha256', (string)$statement, hash_hmac('sha256', BE_MAC_CONTEXT, be_key_text($data_key), true));
+}
+
+/** One statement field, refused when it could not be read back as written. */
+function be_statement_field($what, $value, $type = 'word') {
+    if ($type === 'int') {
+        if (!is_int($value) || $value < 0) {
+            be_tag_fail("this backup records no usable {$what}, so no tag can vouch for it.");
+        }
+        return (string)$value;
+    }
+    $value = is_int($value) ? (string)$value : (is_string($value) ? $value : '');
+    $ok = ($type === 'bytes') ? (preg_match('/^[1-9][0-9]*\z/', $value) === 1)
+        : (($type === 'sha256') ? (preg_match('/^[0-9a-f]{64}\z/', $value) === 1)
+        : (preg_match('/^[^\s]+\z/', $value) === 1));
+    if (!$ok) {
+        be_tag_fail("this backup records no usable {$what}, so no tag can vouch for it.");
+    }
+    return $value;
+}
+
+function be_run_statement(array $manifest, array $run, $prev) {
+    $out = BE_RUN_STATEMENT . "\n"
+        . 'version ' . be_statement_field('manifest version', $manifest['version'] ?? null, 'int') . "\n"
+        . 'chain ' . be_statement_field('chain id', $manifest['chain_id'] ?? '') . "\n"
+        . 'seq ' . be_statement_field('run number', $run['seq'] ?? null, 'int') . "\n"
+        . 'time ' . be_statement_field('run time', $run['time'] ?? '') . "\n"
+        . 'prev ' . be_statement_field('previous tag', $prev) . "\n";
+    $artifacts = is_array($run['artifacts'] ?? null) ? $run['artifacts'] : [];
+    $kinds = array_map('strval', array_keys($artifacts));
+    sort($kinds, SORT_STRING);
+    foreach ($kinds as $kind) {
+        $a = is_array($artifacts[$kind]) ? $artifacts[$kind] : [];
+        $out .= 'artifact ' . be_statement_field('artifact kind', $kind)
+            . ' ' . be_statement_field($kind . ' name', $a['name'] ?? '')
+            . ' ' . be_statement_field($kind . ' size', $a['bytes'] ?? '', 'bytes')
+            . ' ' . be_statement_field($kind . ' hash', $a['sha256'] ?? '', 'sha256')
+            . ' ' . (array_key_exists('level', $a) ? be_statement_field($kind . ' level', $a['level'], 'int') : '-') . "\n";
+    }
+    return $out;
+}
+
+function be_archive_statement(array $archive, $index = null) {
+    $out = BE_ARCHIVE_STATEMENT . "\n"
+        . 'name ' . be_statement_field('archive name', $archive['name'] ?? '') . "\n"
+        . 'bytes ' . be_statement_field('archive size', $archive['bytes'] ?? '', 'bytes') . "\n"
+        . 'sha256 ' . be_statement_field('archive hash', $archive['sha256'] ?? '', 'sha256') . "\n";
+    if ($index !== null) {
+        $out .= 'index ' . be_statement_field('index name', $index['name'] ?? '')
+            . ' ' . be_statement_field('index size', $index['bytes'] ?? '', 'bytes')
+            . ' ' . be_statement_field('index hash', $index['sha256'] ?? '', 'sha256') . "\n";
+    }
+    return $out;
+}
+
+/**
+ * Every run's tag, in order from the first. False when the key owes none;
+ * exits BE_EXIT_TAG when one is missing or wrong.
+ */
+function be_verify_chain_tags(array $manifest, $data_key) {
+    if (!be_key_requires_tags($data_key)) {
+        return false;
+    }
+    $runs = $manifest['runs'] ?? [];
+    if (!is_array($runs) || !$runs) {
+        be_tag_fail('this chain manifest lists no runs, so nothing in it is vouched for.');
+    }
+    $prev = '-';
+    $i = 0;
+    foreach ($runs as $position => $run) {
+        if ($position !== $i || !is_array($run) || (int)($run['seq'] ?? -1) !== $i) {
+            be_tag_fail("this chain manifest's runs are not in order at run {$i}. It was altered; nothing is restored from it.");
+        }
+        $tag = $run['tag'] ?? null;
+        if (!is_string($tag) || $tag === '') {
+            be_tag_fail("this chain's key says every run carries a tamper tag, and run {$i} has none. "
+                . 'The manifest was altered; nothing is restored from it.');
+        }
+        if (!hash_equals(be_tag($data_key, be_run_statement($manifest, $run, $prev)), $tag)) {
+            be_tag_fail("run {$i} of this chain does not match its tamper tag. The manifest was altered, or this is not this chain's key; nothing is restored from it.");
+        }
+        $prev = $tag;
+        $i++;
+    }
+    return true;
+}
+
+function be_verify_tagged_file($path, array $record, $what) {
+    if (!is_string($path) || $path === '' || !is_file($path)) {
+        be_tag_fail("the {$what} " . (string)$record['name'] . ' is not here to check against its tamper tag.');
+    }
+    clearstatcache(true, $path);
+    if ((int)filesize($path) !== (int)$record['bytes']
+            || !hash_equals((string)$record['sha256'], (string)hash_file('sha256', $path))) {
+        be_tag_fail(basename($path) . " is not the {$what} its tamper tag names. It was changed or replaced; nothing is restored from it.");
+    }
+}
+
+/**
+ * A standalone archive against its envelope's tag. False when the key owes
+ * none; exits BE_EXIT_TAG when the tag, the archive or the index is wrong.
+ */
+function be_verify_archive_tag(array $envelope, $data_key, $path, $index_path = null) {
+    if (!be_key_requires_tags($data_key)) {
+        return false;
+    }
+    $archive = $envelope['archive'] ?? null;
+    $tag = $envelope['tag'] ?? null;
+    if (!is_array($archive) || !is_string($tag) || $tag === '') {
+        be_tag_fail("this backup's key says it carries a tamper tag, and its envelope has none. "
+            . 'The envelope was altered; nothing is restored from it.');
+    }
+    $index = $envelope['index'] ?? null;
+    if ($index !== null && !is_array($index)) {
+        be_tag_fail("this backup's envelope does not read as the one its run wrote; nothing is restored from it.");
+    }
+    if (!hash_equals(be_tag($data_key, be_archive_statement($archive, $index)), $tag)) {
+        be_tag_fail("this backup's tamper tag does not match its envelope. The envelope was altered; nothing is restored from it.");
+    }
+    if (!is_string($path) || $path === '') {
+        be_tag_fail('this backup carries a tamper tag: pass --archive PATH (the archive this envelope belongs to) so it can '
+            . 'be checked before its key is handed over.');
+    }
+    be_verify_tagged_file($path, $archive, 'archive');
+    if (is_string($index_path) && $index_path !== '') {
+        if ($index === null) {
+            be_tag_fail(basename($index_path) . ' is not an offloaded-files index this backup wrote; nothing is restored from it.');
+        }
+        be_verify_tagged_file($index_path, $index, 'offloaded-files index');
+    }
+    return true;
 }
 
 /** Minimal --flag value parser. */
@@ -373,29 +560,27 @@ if ($mode === 'open') {
     // Unwrap BEFORE the version check, so the version compared is the envelope's
     // own rather than the manifest's — they are separate formats that are free to
     // diverge, and comparing the wrong one would reject a readable envelope.
+    $manifest = null;
+    $manifest_actual = '';
+    $manifest_vouched = false;
     if (isset($envelope['envelope']) && is_array($envelope['envelope'])) {
         // A chain manifest names every archive's size and hash, so the archives
-        // are only as trustworthy as it is. It is opened against the hash
-        // recorded when it was written, never on the bucket's word.
+        // are only as trustworthy as it is. A hash that is given is enforced
+        // here; what vouches for a manifest given none is settled once its key
+        // is open and says whether the chain carries tamper tags.
         $expected = strtolower(trim((string)($opts['manifest-sha256'] ?? '')));
-        $actual = hash('sha256', $raw);
+        $manifest_actual = hash('sha256', $raw);
         if ($expected !== '') {
             if (!preg_match('/^[0-9a-f]{64}$/', $expected)) {
                 be_fail('--manifest-sha256 takes the 64-character hex sha256 of the manifest.');
             }
-            if (!hash_equals($expected, $actual)) {
-                be_fail("this manifest's sha256 is {$actual}, not the {$expected} recorded when it was written. "
+            if (!hash_equals($expected, $manifest_actual)) {
+                be_fail("this manifest's sha256 is {$manifest_actual}, not the {$expected} recorded when it was written. "
                     . 'It is not the manifest that run wrote; do not restore from it.');
             }
-        } elseif (!empty($opts['trust-bucket-manifest'])) {
-            fwrite(STDERR, "WARNING: nothing vouches for this manifest (sha256 {$actual}). Its archives are checked against "
-                . "it, so a replaced manifest would pass a replaced archive. Opened only because --trust-bucket-manifest was given.\n");
-        } else {
-            be_fail("a chain manifest is opened against its expected sha256: pass --manifest-sha256 with the hash the "
-                . "management node shows beside the run, or the one in the run's ledger file in the bucket "
-                . "({space}/ledger/{run}.json). This manifest's sha256 is {$actual}. Only for a bucket with neither, "
-                . "pass --trust-bucket-manifest.");
+            $manifest_vouched = true;
         }
+        $manifest = $envelope;
         $envelope = $envelope['envelope'];
     }
 
@@ -463,6 +648,28 @@ if ($mode === 'open') {
             . implode(', ', array_column($recipients, 'kind')) . '.');
     }
 
+    // Nothing is handed over until what the key opens is vouched for: by its
+    // tamper tags where the key says it carries them, and for a chain from
+    // before tags by the hash recorded when its manifest was written.
+    if ($manifest !== null) {
+        if (!be_verify_chain_tags($manifest, $data_key) && !$manifest_vouched) {
+            if (!empty($opts['trust-bucket-manifest'])) {
+                fwrite(STDERR, "WARNING: nothing vouches for this manifest (sha256 {$manifest_actual}). Its archives are checked against "
+                    . "it, so a replaced manifest would pass a replaced archive. Opened only because --trust-bucket-manifest was given.\n");
+            } else {
+                be_fail("this chain carries no tamper tags, so its manifest is opened against its expected sha256: pass "
+                    . "--manifest-sha256 with the hash the management node shows beside the run, or the one in the run's ledger "
+                    . "file in the bucket ({space}/ledger/{run}.json). This manifest's sha256 is {$manifest_actual}. Only for a "
+                    . "bucket with neither, pass --trust-bucket-manifest.");
+            }
+        }
+    } else {
+        $archive_path = $opts['archive'] ?? null;
+        $index_path   = $opts['index'] ?? null;
+        be_verify_archive_tag($envelope, $data_key, is_string($archive_path) ? $archive_path : '',
+            is_string($index_path) ? $index_path : '');
+    }
+
     $key_out = $opts['key-out'] ?? null;
     if (is_string($key_out) && $key_out !== '') {
         be_write_private($key_out, $data_key);
@@ -470,6 +677,29 @@ if ($mode === 'open') {
     } else {
         fwrite(STDOUT, $data_key . "\n");
     }
+    exit(0);
+}
+
+// -------------------------------------------------------------- verify-chain
+
+if ($mode === 'verify-chain') {
+    $opts = be_opts($argv);
+    $manifest_path = be_require_opt($opts, 'manifest');
+    $key_path = be_require_opt($opts, 'key-file');
+
+    $raw = @file_get_contents($manifest_path);
+    if ($raw === false) {
+        be_fail("could not read the chain manifest at {$manifest_path}.");
+    }
+    $manifest = json_decode($raw, true);
+    if (!is_array($manifest) || !is_array($manifest['runs'] ?? null)) {
+        be_fail('this chain manifest is not readable JSON.');
+    }
+    $data_key = @file_get_contents($key_path);
+    if ($data_key === false || be_key_text($data_key) === '') {
+        be_fail("could not read the chain key at {$key_path}.");
+    }
+    fwrite(STDOUT, 'CHAIN_TAGS=' . (be_verify_chain_tags($manifest, $data_key) ? 'verified' : 'none') . "\n");
     exit(0);
 }
 

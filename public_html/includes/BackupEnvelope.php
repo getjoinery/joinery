@@ -29,6 +29,17 @@
  * seed it is handed and opens the recipient whose recorded fingerprint
  * matches. A recipient with no `alg` is passed over.
  *
+ * A data key beginning `tagged.` (mint_tagged()) says the backup it encrypts
+ * carries a tamper tag: HMAC-SHA256, under a key derived from the data key,
+ * over a statement of what the backup holds. A chain keeps one on every run of
+ * its manifest (BackupChain); a standalone archive keeps one in its sidecar,
+ * over the archive's name, size and hash. A reader holding a tagged key
+ * restores nothing whose tag is missing or wrong; any other key reads a backup
+ * that carries none. maintenance_scripts/sysadmin_tools/backup_envelope.php
+ * holds the same rules for a machine with no site.
+ *
+ * @version 1.5 - tamper tags: mint_tagged(), key_text(), key_requires_tags(), mac_key(), tag(),
+ *                statement_field(), archive_statement(), with_archive_tag(), verify_archive_tag()
  * @version 1.4 - X-Wing only: X25519 recipients, 64-byte keypairs and the retired site keys are gone;
  *                open_as_site() opens with the current site key
  * @version 1.3 - open_as_site() also tries the retired site keys the converger moved aside, so an
@@ -44,6 +55,9 @@
 require_once(PathHelper::getIncludePath('includes/BackupRecoveryKey.php'));
 
 class BackupEnvelopeException extends Exception {}
+
+/** A backup whose key says a tamper tag is owed, and whose tag is missing or wrong. */
+class BackupTagException extends Exception {}
 
 class BackupEnvelope {
 
@@ -65,6 +79,15 @@ class BackupEnvelope {
 	/** Suffix appended to an archive name to get its sidecar name. */
 	const SIDECAR_SUFFIX = '.keys.json';
 
+	/** What a data key begins with when the backup it encrypts carries tamper tags. */
+	const TAGGED_PREFIX = 'tagged.';
+
+	/** The message the tag key is derived over. */
+	const MAC_CONTEXT = 'joinery-backup-mac:v1';
+
+	/** First line of a standalone archive's statement. */
+	const ARCHIVE_STATEMENT = 'joinery-backup-archive:v1';
+
 	// ---------------------------------------------------------------- minting
 
 	/**
@@ -83,6 +106,162 @@ class BackupEnvelope {
 			'data_key' => $data_key,
 			'envelope' => self::build($data_key, $artifact_name, $recipients ?? self::recipients()),
 		];
+	}
+
+	/**
+	 * mint(), for a backup that carries tamper tags: the key is `tagged.` and
+	 * then the usual base64. It is still one line of text, which is all openssl
+	 * asks of a passphrase, and the prefix is part of what decrypts the archive.
+	 */
+	public static function mint_tagged($artifact_name, ?array $recipients = null) {
+		$data_key = self::TAGGED_PREFIX . base64_encode(random_bytes(32));
+		return [
+			'data_key' => $data_key,
+			'envelope' => self::build($data_key, $artifact_name, $recipients ?? self::recipients()),
+		];
+	}
+
+	// ------------------------------------------------------------ tamper tags
+
+	/**
+	 * The data key as openssl reads it from a key file: the bytes before the
+	 * first newline, nothing else trimmed. The tag key and the `tagged.` test
+	 * both start from exactly this, so a key file and the key in hand agree.
+	 */
+	public static function key_text($data_key) {
+		$data_key = (string)$data_key;
+		$nl = strpos($data_key, "\n");
+		return ($nl === false) ? $data_key : substr($data_key, 0, $nl);
+	}
+
+	/** Whether a backup encrypted with this key owes a tamper tag. */
+	public static function key_requires_tags($data_key) {
+		return strncmp(self::key_text($data_key), self::TAGGED_PREFIX, strlen(self::TAGGED_PREFIX)) === 0;
+	}
+
+	/** The 32 raw bytes tags are computed under. */
+	public static function mac_key($data_key) {
+		return hash_hmac('sha256', self::MAC_CONTEXT, self::key_text($data_key), true);
+	}
+
+	/** The tag of one statement: lowercase hex. */
+	public static function tag($data_key, $statement) {
+		return hash_hmac('sha256', (string)$statement, self::mac_key($data_key));
+	}
+
+	/**
+	 * One field of a statement, refused when it could not be read back as
+	 * written: 'word' is non-empty with no whitespace, 'bytes' a whole number
+	 * above zero, 'sha256' 64 lowercase hex characters, 'int' an integer of
+	 * zero or more and nothing that merely casts to one.
+	 */
+	public static function statement_field($what, $value, $type = 'word') {
+		if ($type === 'int') {
+			if (!is_int($value) || $value < 0) {
+				throw new BackupTagException('This backup records no usable ' . $what . ', so no tag can vouch for it.');
+			}
+			return (string)$value;
+		}
+		$value = is_int($value) ? (string)$value : (is_string($value) ? $value : '');
+		$ok = ($type === 'bytes') ? (preg_match('/^[1-9][0-9]*\z/', $value) === 1)
+			: (($type === 'sha256') ? (preg_match('/^[0-9a-f]{64}\z/', $value) === 1)
+			: (preg_match('/^[^\s]+\z/', $value) === 1));
+		if (!$ok) {
+			throw new BackupTagException('This backup records no usable ' . $what . ', so no tag can vouch for it.');
+		}
+		return $value;
+	}
+
+	/**
+	 * What a standalone archive's tag is computed over: its name, size and
+	 * hash, and those of the offloaded-files index written beside it when the
+	 * run wrote one. $archive and $index are ['name', 'bytes', 'sha256'].
+	 */
+	public static function archive_statement(array $archive, ?array $index = null) {
+		$out = self::ARCHIVE_STATEMENT . "\n"
+			. 'name ' . self::statement_field('archive name', $archive['name'] ?? '') . "\n"
+			. 'bytes ' . self::statement_field('archive size', $archive['bytes'] ?? '', 'bytes') . "\n"
+			. 'sha256 ' . self::statement_field('archive hash', $archive['sha256'] ?? '', 'sha256') . "\n";
+		if ($index !== null) {
+			$out .= 'index ' . self::statement_field('index name', $index['name'] ?? '')
+				. ' ' . self::statement_field('index size', $index['bytes'] ?? '', 'bytes')
+				. ' ' . self::statement_field('index hash', $index['sha256'] ?? '', 'sha256') . "\n";
+		}
+		return $out;
+	}
+
+	/**
+	 * A standalone archive's envelope with its record of the archive (and of
+	 * the index beside it) and the tag over both. A key that owes no tag
+	 * returns the envelope as it came.
+	 */
+	public static function with_archive_tag(array $envelope, $data_key, array $archive, ?array $index = null) {
+		if (!self::key_requires_tags($data_key)) {
+			return $envelope;
+		}
+		$record = function (array $a) {
+			return ['name' => (string)$a['name'], 'bytes' => (int)$a['bytes'], 'sha256' => (string)$a['sha256']];
+		};
+		$envelope['archive'] = $record($archive);
+		unset($envelope['index']);
+		if ($index !== null) {
+			$envelope['index'] = $record($index);
+		}
+		$envelope['tag'] = self::tag($data_key, self::archive_statement($envelope['archive'], $envelope['index'] ?? null));
+		return $envelope;
+	}
+
+	/**
+	 * Check a standalone archive against its envelope's tag, before a byte of
+	 * it is decrypted. False when the key owes no tag (a backup that carries
+	 * none); true when the tag is right and the file at $path is the archive
+	 * it names. $index_path, when given, must be the index the tag names.
+	 *
+	 * @throws BackupTagException
+	 */
+	public static function verify_archive_tag(array $envelope, $data_key, $path, $index_path = null) {
+		if (!self::key_requires_tags($data_key)) {
+			return false;
+		}
+		$archive = $envelope['archive'] ?? null;
+		$tag = $envelope['tag'] ?? null;
+		if (!is_array($archive) || !is_string($tag) || $tag === '') {
+			throw new BackupTagException('This backup\'s key says it carries a tamper tag, and its envelope has none. '
+				. 'The envelope was altered; nothing is restored from it.');
+		}
+		$index = $envelope['index'] ?? null;
+		if ($index !== null && !is_array($index)) {
+			throw new BackupTagException('This backup\'s envelope does not read as the one its run wrote; nothing is restored from it.');
+		}
+		if (!hash_equals(self::tag($data_key, self::archive_statement($archive, $index)), $tag)) {
+			throw new BackupTagException('This backup\'s tamper tag does not match its envelope. '
+				. 'The envelope was altered; nothing is restored from it.');
+		}
+		self::verify_tagged_file($path, $archive, 'archive');
+		if ($index_path !== null && $index_path !== '') {
+			if ($index === null) {
+				throw new BackupTagException(basename((string)$index_path) . ' is not an offloaded-files index this backup wrote; '
+					. 'nothing is restored from it.');
+			}
+			self::verify_tagged_file($index_path, $index, 'offloaded-files index');
+		}
+		return true;
+	}
+
+	/**
+	 * A file against the size and hash a verified tag names. Its name on this
+	 * disk is not compared: a renamed archive is still that archive.
+	 */
+	private static function verify_tagged_file($path, array $record, $what) {
+		if (!is_string($path) || $path === '' || !is_file($path)) {
+			throw new BackupTagException('The ' . $what . ' ' . (string)$record['name'] . ' is not here to check against its tamper tag.');
+		}
+		clearstatcache(true, $path);
+		if ((int)filesize($path) !== (int)$record['bytes']
+				|| !hash_equals((string)$record['sha256'], (string)hash_file('sha256', $path))) {
+			throw new BackupTagException(basename($path) . ' is not the ' . $what . ' its tamper tag names. '
+				. 'It was changed or replaced; nothing is restored from it.');
+		}
 	}
 
 	/**

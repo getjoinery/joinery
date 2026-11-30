@@ -25,6 +25,7 @@
  * should use — 2 for a malformed request, 1 for a transfer, envelope or
  * integrity failure — and whose message is exactly what the script used to say.
  *
+ * @version 1.10 - write_chain_key() checks a tagged chain's tamper tags before it writes the key
  * @version 1.9 - prepare_workspace() names the owner of a workspace this run cannot write
  * @version 1.8 - recovery_box() carries the recipient's alg, so its opener knows the seal version
  * @version 1.7 - fetch_manifest() records the artifacts a matched manifest names that the ledger lacks, so a chain
@@ -348,6 +349,10 @@ class BackupStaging {
 	 * so there is no window in which a usable decryption key is readable by
 	 * anything else on the machine.
 	 *
+	 * A chain whose key says it carries tamper tags has every run's tag checked
+	 * first (BackupChain::verify_tags), and no key is written for one that
+	 * fails.
+	 *
 	 * @return string path of the key file
 	 * @throws BackupStagingException
 	 */
@@ -363,7 +368,18 @@ class BackupStaging {
 				'the chain envelope did not open with this machine\'s own backup key — '
 				. 'this chain was taken by a different machine. ' . $e->getMessage() . "\n"
 				. 'Restore it from a shell with the recovery key: backup_envelope.php open '
-				. '--sidecar manifest.json --manifest-sha256 <the hash recorded beside the run> --private <recovery key>');
+				. '--sidecar manifest.json --private <recovery key> (a chain from before tamper tags also needs '
+				. '--manifest-sha256 <the hash recorded beside the run>)');
+		}
+
+		// A chain whose key says it carries tamper tags is checked against
+		// them before the key is written, so a manifest that was altered stops
+		// here: before an archive is downloaded, and with no key on disk.
+		try {
+			BackupChain::verify_tags($manifest, $data_key);
+		} catch (BackupTagException $e) {
+			sodium_memzero($data_key);
+			throw new BackupStagingException('the chain manifest does not pass its tamper tags. ' . $e->getMessage());
 		}
 
 		$old_umask = umask(0077);
