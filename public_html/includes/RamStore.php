@@ -36,6 +36,8 @@
  *
  * Specified in strategy/object_free_window_store.md.
  *
+ * @version 1.6 - a read that a zeroing overtook (the old value's start, then zeros) is a replaced value, not a
+ *                corrupt entry: get() reads the new file instead of logging a refusal and missing
  * @version 1.5 - the mount table is read from /proc/self/mounts: under ProcSubset=pid (the Postfix pipe) /proc/mounts
  *                does not exist, every type read as unknown and the store was refused. A process that
  *                cannot read the boot id judges no generation by its boot, so it sweeps no live window
@@ -112,11 +114,12 @@ final class RamStore {
 			}
 			$raw = stream_get_contents($fh);
 			fclose($fh);
-			if ($raw !== '' && $raw !== false && $raw[0] !== "\0") {
+			if ($raw !== '' && $raw !== false && strpos($raw, "\0") === false) {
 				break;
 			}
-			// Empty or zeroed (zeroing starts at offset 0, and no JSON value
-			// begins with NUL). If a set() replaced the file meanwhile, the new
+			// Empty, zeroed or being zeroed: json_encode never writes a NUL
+			// byte, and a zeroing that overtakes this read leaves the start of
+			// the old value followed by zeros. If a set() replaced the file meanwhile, the new
 			// one is already in place: read that. Otherwise a delete is under
 			// way, or a touch() raced one: a miss.
 			clearstatcache(true, $path);

@@ -28,6 +28,7 @@
  *
  * Run: php tests/unit/ram_store_test.php
  *
+ * @version 1.4 - a read overtaken by the zeroing (the value's start, then zeros) is a quiet miss
  * @version 1.3 - the mount table is the process's own; a process with no boot id judges generations by pid alone
  * @version 1.2 - the sweep removes this user's old /dev/shm/vault_window_* markers
  * @version 1.1 - reviewer2 B1-B8: a set() zeroes the value it replaces, a half-zeroed read is a quiet
@@ -128,6 +129,11 @@ file_put_contents(rs_path('half'), "\0\0\0lo\"}");
 touch(rs_path('half'), time() + 100);
 check(RamStore::get('half', $ok) === null && $ok === false && file_exists(rs_path('half')),
 	'a half-zeroed entry is a quiet miss, left to the delete already under way');
+// A zeroing that overtook the read: the old value's start, then zeros.
+file_put_contents(rs_path('tail'), "{\"k\":\"va\0\0\0\0");
+touch(rs_path('tail'), time() + 100);
+check(RamStore::get('tail', $ok) === null && $ok === false && file_exists(rs_path('tail')),
+	'an entry zeroed from behind the read is a quiet miss too, never refused as corrupt');
 
 section('Expiry is the mtime');
 RamStore::set('exp', 'v', 60);
