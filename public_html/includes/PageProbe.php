@@ -29,6 +29,7 @@
  * peak memory, and each PHP warning or error raised as its type and file:line
  * only — never the message text, which can carry a row's value.
  *
+ * @version 1.4 - a warning silenced with @ is not recorded
  * @version 1.3 - node_pages() lists every admin page of an active plugin, so a plugin's tabs can be probed
  * @version 1.2 - the step-up page lives at /profile/verify-stepup
  * @version 1.1 - review 2026-09-23: view-only enforced at the database layer (B3); failed assets named
@@ -164,9 +165,13 @@ class PageProbe {
 		register_shutdown_function([self::class, 'finish']);
 	}
 
-	/** Record a warning's type and place; never its message. Then carry on as before. */
+	/**
+	 * Record a warning's type and place; never its message. Then carry on as
+	 * before. A warning the code silenced with @ (error_reporting() no longer
+	 * includes it) is not a fault of the page and is not recorded.
+	 */
 	public static function collect($errno, $errstr, $file = '', $line = 0) {
-		if (count(self::$warnings) < self::MAX_WARNINGS) {
+		if ((error_reporting() & $errno) && count(self::$warnings) < self::MAX_WARNINGS) {
 			self::$warnings[] = ['type' => self::type_name($errno), 'at' => self::relative($file) . ':' . (int)$line];
 		}
 		if (self::$previous_handler) {

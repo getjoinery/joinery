@@ -20,6 +20,7 @@
  *     is refused before the database is asked.
  *   - A report carries a warning's type and place, never its text.
  *
+ * @version 1.4 - a warning silenced with @ is not recorded
  * @version 1.3 - an active plugin's admin pages are on the list; none of them writes on arrival
  * @version 1.2 - a refused page under a section (/profile/verify-stepup) is found at its own path
  * @version 1.1 - a page view does not write: GuardedPdo logs or refuses a write on GET, HEAD and OPTIONS
@@ -202,5 +203,18 @@ $rel = PageProbe::relative(dirname($root) . '/public_html/includes/Foo.php');
 check($rel === 'public_html/includes/Foo.php', 'a file is named relative to the site root', $rel);
 $src = (string)file_get_contents($root . '/includes/PageProbe.php');
 check(preg_match('/\\$warnings\\[\\] = \\[[^\\]]*errstr/', $src) === 0, 'the collector never stores a warning\'s message');
+
+$held = new ReflectionProperty(PageProbe::class, 'warnings');
+$held->setAccessible(true);
+$held->setValue(null, array());
+$saved_level = error_reporting();
+error_reporting(E_ERROR | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR | E_RECOVERABLE_ERROR | E_PARSE); // what @ leaves in PHP 8
+PageProbe::collect(E_WARNING, 'stat(): No such file', $root . '/includes/ManifestCache.php', 35);
+check(count($held->getValue()) === 0, 'a warning silenced with @ is not recorded');
+error_reporting(E_ALL);
+PageProbe::collect(E_WARNING, 'Undefined variable', $root . '/views/foo.php', 4);
+check(count($held->getValue()) === 1, 'an unsilenced warning is');
+error_reporting($saved_level);
+$held->setValue(null, array());
 
 harness_finish();
