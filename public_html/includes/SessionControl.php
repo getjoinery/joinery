@@ -110,6 +110,9 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.37 - must_change_password() also asks, over HTTPS only, for a password that crossed plain http
+ *                 (usr_password_exposed_time, PlainHttpPassword); end_other_sessions() can keep no remembered
+ *                 device, and then closes every vault window and gives this browser a new session id
  * @version 1.36 - the domain-move gate: an account holding a passkey made for another domain and no working
  *                second factor adds a new one before anything else (must_reenroll_after_domain_move)
  * @version 1.35 - the admin second-factor gate lets /services_connected through (the wizard's Connect return)
@@ -1400,14 +1403,19 @@ class SessionControl{
 	 * its own account keeps going; through the API, the change ends every
 	 * session, the caller's included, as it ends every API session key. Called
 	 * by User::save(); a silent rehash at sign-in is not a change.
+	 *
+	 * With $keep_this_device false (the change replaced a password that
+	 * crossed plain http), this browser's remembered device goes too and its
+	 * session moves to a new id: both cookies crossed unprotected. It stays
+	 * signed in through its session.
 	 */
-	public function end_other_sessions(User $user): void {
+	public function end_other_sessions(User $user, bool $keep_this_device = true): void {
 		if (!$user->key) {
 			return;
 		}
 		$here = !$this->is_api_context() && session_status() === PHP_SESSION_ACTIVE
 			&& !empty($_SESSION['loggedin']) && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$user->key;
-		$keep_hash = ($here && preg_match('/^[0-9a-f]{64}$/', (string)($_COOKIE['tt'] ?? '')))
+		$keep_hash = ($here && $keep_this_device && preg_match('/^[0-9a-f]{64}$/', (string)($_COOKIE['tt'] ?? '')))
 			? hash('sha256', (string)$_COOKIE['tt']) : null;
 		$tokens = $user->get('usr_remember_tokens');
 		if (is_string($tokens)) {
@@ -1436,6 +1444,15 @@ class SessionControl{
 		$user->set_as_stored('usr_session_generation', $generation);
 		if ($here) {
 			$_SESSION['session_generation'] = $generation;
+			if (!$keep_this_device) {
+				// A credential event, as any password change from the account
+				// page is: every vault window closes, this session's too, before
+				// its id moves on and leaves the window stranded under the old one.
+				VaultUnlock::lockAll((int)$user->key);
+				if (PHP_SAPI !== 'cli' || !headers_sent()) {
+					session_regenerate_id(true);
+				}
+			}
 		}
 	}
 
@@ -2170,7 +2187,11 @@ class SessionControl{
 	}
 
 	/**
-	 * Check if the current user must change their password
+	 * Check if the current user must change their password: the account is
+	 * flagged to choose its own (usr_force_password_change), or, on a secure
+	 * connection, its password crossed plain http (password_exposed()). On
+	 * plain http the second is not asked: a new password typed there would
+	 * cross unprotected in turn.
 	 * @return bool True if password change is required
 	 */
 	function must_change_password() {
@@ -2185,7 +2206,20 @@ class SessionControl{
 			$_SESSION['force_password_change'] = (bool)$user->get('usr_force_password_change');
 		}
 
-		return $_SESSION['force_password_change'];
+		return $_SESSION['force_password_change']
+			|| (LibraryFunctions::isSecure() && $this->password_exposed());
+	}
+
+	/** Whether the signed-in account's password crossed plain http since it was last changed (cached per session). */
+	function password_exposed(): bool {
+		if (!isset($_SESSION['usr_user_id'])) {
+			return false;
+		}
+		if (!isset($_SESSION['password_exposed'])) {
+			$user = new User($_SESSION['usr_user_id'], true);
+			$_SESSION['password_exposed'] = $user->get('usr_password_exposed_time') !== NULL;
+		}
+		return $_SESSION['password_exposed'];
 	}
 
 	/**
@@ -2232,7 +2266,8 @@ class SessionControl{
 		// arriving user on the departing user's vault or password flag.
 		unset($_SESSION['has_encryption_vault'],
 			$_SESSION['has_encryption_vault_uid'],
-			$_SESSION['force_password_change']);
+			$_SESSION['force_password_change'],
+			$_SESSION['password_exposed']);
 
 		$_SESSION['loggedin'] = TRUE;
 		$_SESSION['usr_user_id'] = $user->key;

@@ -26,7 +26,9 @@
 
         <div class="alert alert-warning jy-auth-note">
             <strong>Password Change Required</strong>
-            <p class="jy-auth-subhead">Choose your own password before you continue. The one you signed in with was only for getting in.</p>
+            <p class="jy-auth-subhead"><?php echo !empty($page_vars['exposed_line'])
+                ? htmlspecialchars($page_vars['exposed_line'])
+                : 'Choose your own password before you continue. The one you signed in with was only for getting in.'; ?></p>
         </div>
 
         <?php

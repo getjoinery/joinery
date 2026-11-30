@@ -14,6 +14,7 @@
  * one term of art is "A record", the label they must find where their DNS is
  * managed.
  *
+ * @version 1.1 - signing in on plain http is allowed and the site asks for a new password once secure (specs/plain_http_sign_in.md)
  * @version 1.0 - specs: none (Ian's StackScript install, 2026-11-27)
  */
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
@@ -43,7 +44,7 @@ $marks = array('ok' => '✓', 'problem' => '✗', 'waiting' => '…');
 		<?php if ($secure_now): ?>
 			<p><a href="https://<?php echo $h($domain); ?>/">Go to https://<?php echo $h($domain); ?></a></p>
 		<?php else: ?>
-			<p>Until it is, don't sign in here: your password would cross the internet unprotected. The server gets its certificate by itself once everything below is in order.</p>
+			<p>Until it is, a password typed on this site crosses the internet unprotected, so don't use one you use anywhere else; once it is secure, you'll be asked to choose a new one. The server gets its certificate by itself once everything below is in order.</p>
 		<?php endif; ?>
 		<ul>
 			<?php foreach ($findings as $item): ?>

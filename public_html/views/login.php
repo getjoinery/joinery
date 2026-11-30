@@ -29,13 +29,15 @@
         <h3>Login to your Account</h3>
 
         <?php
-        // Before the site's first certificate: a password typed here would
-        // cross the internet unprotected. Local file reads only; the reasons
-        // are on /https-status.
-        require_once(PathHelper::getIncludePath('logic/setup_https_check_logic.php'));
-        if (!LibraryFunctions::isSecure() && setup_https_waiting_for_certificate()) { ?>
+        // On plain http, from anywhere but the server itself: a password typed
+        // here crosses the internet unprotected, and the first sign-in over
+        // HTTPS asks for a new one (PlainHttpPassword). The reasons a site with
+        // a domain has no certificate yet are on /https-status; a site named
+        // by an IP never gets one on its own, so it has no such link.
+        if (PlainHttpPassword::exposing_request()) {
+            require_once(PathHelper::getIncludePath('logic/setup_https_check_logic.php')); ?>
             <div class="jy-auth-note">
-                <p><strong>This site is not on a secure connection yet.</strong> A password typed here would be sent unprotected. <a href="/https-status">See what is holding it up</a>.</p>
+                <p><strong>This site is not on a secure connection yet.</strong> A password typed here is sent unprotected, so don't use one you use anywhere else. Once the site has a secure connection, you'll be asked to choose a new one.<?php $https_domain = setup_https_site_domain(); if ($https_domain !== '' && $https_domain !== 'localhost' && !filter_var($https_domain, FILTER_VALIDATE_IP)) { ?> <a href="/https-status">See what is holding it up</a>.<?php } ?></p>
             </div>
         <?php } ?>
 

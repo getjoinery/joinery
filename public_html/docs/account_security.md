@@ -154,6 +154,35 @@ site's operators (permission 10) owe getjoinery's terms, fixed in `TermsOwed`
 rather than read from the site's settings; a self-hosted site's operators,
 including one renting only getjoinery's services, owe none.
 
+## Signing in before HTTPS
+
+A site with no certificate yet runs on plain http, and its owner still signs in
+there to run the setup wizard. The sign-in is allowed. `PlainHttpPassword`
+decides whether a request carried a password across the internet unprotected:
+a web request, not secure (`LibraryFunctions::isSecure()`), and not from the
+server itself (loopback over IPv4 or IPv6, so an SSH tunnel to the box is a safe
+way in).
+
+- **The mark.** `User::check_password()` succeeding in such a request, and
+  `User::save()` storing a new password chosen in one (a change, a reset, the
+  wizard, a new account), set `usr_password_exposed_time`. A real password
+  change made any other way (HTTPS, the server itself, the console) clears it.
+  The column is unreadable and unwritable through the API.
+- **The ask.** Over HTTPS, `must_change_password()` is true for a marked
+  account, so the first navigation gate holds the person on
+  `/change-password-required`, which says why and refuses the same password
+  again; a reset link refuses it too. On plain http nothing is asked: a new password typed there would cross
+  unprotected in turn.
+- **The clean-up.** The change that clears the mark ends every other session,
+  revokes API session keys, drops every remembered device (this browser's too),
+  closes every vault window and gives this browser a new session id, since
+  those cookies crossed unprotected as well.
+- **The notice.** `/login` tells anyone signing in on plain http from outside
+  the server that the password is sent unprotected and that a new one will be
+  asked for, with a link to `/https-status` when the site has a domain.
+
+Pinned by `tests/account_security/plain_http_password_test.php`.
+
 ## Admin second-factor requirement
 
 `totp_require_admins` sends every admin (permission 5 and above) who holds no

@@ -2,6 +2,8 @@
 /**
  * /change-password-required: an account flagged to choose its own password does so here.
  *
+ * @version 1.3 - also asks for a password that crossed plain http (usr_password_exposed_time), on HTTPS only,
+ *               and says why
  * @version 1.2 - a hosted site whose included email is still being set up says that instead of pointing at a provider
  * @version 1.1 - the email setup line shows only while no mail provider is configured; the unused
  *               XMLHttpRequest branch is gone (the page is a plain form post)
@@ -26,12 +28,20 @@ function change_password_required_logic(array $input): LogicResult{
 	// Get current user
 	$user = new User($session->get_user_id(), true);
 
-	// If user doesn't need to change password, redirect to admin
-	if (!$user->get('usr_force_password_change')) {
+	// Two reasons to be here: the account is flagged to choose its own
+	// password, or its password crossed plain http and this connection is
+	// secure (a new one typed on plain http would cross unprotected in turn).
+	$forced = (bool)$user->get('usr_force_password_change');
+	$exposed = $user->get('usr_password_exposed_time') !== NULL && LibraryFunctions::isSecure();
+	$done_to = $forced ? '/admin/admin_users' : '/';
+	if (!$forced && !$exposed) {
 		// Clear the session cache to prevent redirect loops
-		unset($_SESSION['force_password_change']);
-		return LogicResult::redirect('/admin/admin_users');
+		unset($_SESSION['force_password_change'], $_SESSION['password_exposed']);
+		return LogicResult::redirect($done_to);
 	}
+	$page_vars['exposed_line'] = $exposed
+		? 'You signed in before this site had a secure connection, so your password crossed the internet unprotected. Choose a new one.'
+		: '';
 
 	if (!empty($_POST)) {
 		// Validate passwords
@@ -47,15 +57,21 @@ function change_password_required_logic(array $input): LogicResult{
 			return LogicResult::error('Password must be at least 8 characters long.');
 		}
 
-		// Update password and clear flag
+		// The point of the plain-http ask is a password nobody could have read.
+		if ($exposed && $user->check_password($input['new_password'])) {
+			return LogicResult::error('Choose a password different from the one that crossed unprotected.');
+		}
+
+		// Update password and clear flag. Saved over HTTPS, the new password
+		// also clears the plain-http mark (User::save()).
 		$user->set('usr_password', User::GeneratePassword($input['new_password']));
 		$user->set('usr_force_password_change', false);
 		$user->save();
 
 		// Clear the session cache so check_permission won't redirect anymore
-		unset($_SESSION['force_password_change']);
+		unset($_SESSION['force_password_change'], $_SESSION['password_exposed']);
 
-		return LogicResult::redirect('/admin/admin_users');
+		return LogicResult::redirect($done_to);
 	}
 
 	// A superadmin standing here is, on most sites, the owner of a deployment

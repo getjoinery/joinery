@@ -29,6 +29,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	// CREDENTIAL_FIELD_PATTERN; these are the real secrets whose names do NOT match it.
 	public static $api_unreadable_fields = array(
 		'usr_authhash', 'usr_remember_tokens', 'usr_totp_backup_codes',
+		'usr_password_exposed_time',
 	);
 
 	// REST CRUD exposure (Layer 1) + write floor (Layer 3). User is readable and
@@ -40,6 +41,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	public static $api_unwritable_fields = array(
 		'usr_permission', 'usr_is_disabled', 'usr_disabled_time', 'usr_is_machine',
 		'usr_email_is_verified', 'usr_password_recovery_disabled', 'usr_session_generation',
+		'usr_password_exposed_time',
 	);
 	// The sign-in identifiers change only through the account page, behind a
 	// second-factor re-check (and, for an email, a link mailed to the new address:
@@ -199,6 +201,9 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	    // with an older value is signed out (SessionControl::end_other_sessions()).
 	    'usr_session_generation' => array('type'=>'int4', 'default'=>0),
 	    'usr_force_password_change' => array('type'=>'bool', 'default'=>false),
+	    // When a password of this account last crossed a plain-http request
+	    // (PlainHttpPassword); the first sign-in over HTTPS asks for a new one.
+	    'usr_password_exposed_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 	    'usr_bio' => array('type'=>'varchar(500)'),
 	    'usr_date_of_birth' => array('type'=>'date'),
 	    'usr_gender' => array('type'=>'varchar(30)'),
@@ -783,7 +788,35 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		return password_hash($password, PASSWORD_ARGON2ID, self::password_hash_options());
 	}
 
+	/**
+	 * True when $password is this account's. A good password that just
+	 * crossed plain http marks the account (usr_password_exposed_time): every
+	 * caller receives a password the person typed, whether at the sign-in, the
+	 * API sign-in, a password change or a passkey enrolment.
+	 */
 	function check_password($password) {
+		$ok = $this->check_password_hash($password);
+		if ($ok && $this->key && PlainHttpPassword::exposing_request()) {
+			$this->mark_password_exposed();
+		}
+		return $ok;
+	}
+
+	/** Record that this account's password just crossed plain http. */
+	private function mark_password_exposed(): void {
+		$now = gmdate('Y-m-d H:i:s');
+		try {
+			$q = DbConnector::get_instance()->get_db_link()->prepare(
+				'UPDATE usr_users SET usr_password_exposed_time = :t WHERE usr_user_id = :id');
+			$q->execute(array(':t' => $now, ':id' => (int)$this->key));
+			$this->set_as_stored('usr_password_exposed_time', $now);
+		} catch (\Throwable $e) {
+			error_log('mark_password_exposed: user ' . $this->key . ': ' . $e->getMessage());
+		}
+		unset($_SESSION['password_exposed']);
+	}
+
+	private function check_password_hash($password) {
 		$password = trim($password);
 		$stored = trim($this->get('usr_password'));
 
@@ -1299,6 +1332,22 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			&& $this->get('usr_password') !== NULL
 			&& $this->get('usr_password') !== $this->loaded_password_hash);
 
+		// A password chosen in a request that carried it across plain http
+		// crossed unprotected too: the account is marked. A real change made
+		// any other way (HTTPS, the server itself, the console) clears the
+		// mark. A silent rehash at sign-in is the same password: no change.
+		$clears_exposure = FALSE;
+		$new_password = ($password_changed || ($this->key === NULL && $this->get('usr_password') !== NULL))
+			&& !$this->suppress_session_key_revocation;
+		if ($new_password) {
+			if (PlainHttpPassword::exposing_request()) {
+				$this->set('usr_password_exposed_time', gmdate('Y-m-d H:i:s'));
+			} elseif ($this->get('usr_password_exposed_time') !== NULL) {
+				$this->set('usr_password_exposed_time', NULL);
+				$clears_exposure = TRUE;
+			}
+		}
+
 		// Only what this save set counts as a change: the copy is read back
 		// after the save, so a field another save changed since this copy was
 		// loaded is not this save's change.
@@ -1347,7 +1396,13 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			ApiKey::RevokeSessionKeysForUser($this->key);
 			// And every other way back in: the other browser sessions, and the
 			// remembered devices but this one.
-			SessionControl::get_instance()->end_other_sessions($this);
+			// A password that crossed plain http takes this browser's
+			// remembered device and session id with it: their cookies crossed
+			// unprotected too.
+			SessionControl::get_instance()->end_other_sessions($this, !$clears_exposure);
+		}
+		if ($new_password && $this->key) {
+			unset($_SESSION['password_exposed']);
 		}
 		$this->loaded_password_hash = $this->get('usr_password');
 		$this->loaded_permission = (int)$this->get('usr_permission');

@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.4 - refuses the password that crossed plain http as the new one (specs/plain_http_sign_in.md)
  * @version 1.3 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.2 - opened with no act_code, the page shows its form instead of warning on the missing key
  * @version 1.1 - the terms checkbox appears only for terms the person owes (TermsOwed); its links sit above
@@ -58,6 +59,18 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 
 		if ($input['usr_password'] != $input['usr_password_again']) {
 			return LogicResult::error('Your password did not match in both fields.');
+		}
+
+		// A password that crossed plain http is not chosen again here, which
+		// would clear the site's ask for a new one (User::save()). Asked before
+		// the code is spent, so the person can try another.
+		$reset_id = Activation::getIdFromTempCode((string)$act_code, Activation::EMAIL_VERIFY);
+		if ($reset_id) {
+			$reset_user = new User($reset_id, TRUE);
+			if ($reset_user->get('usr_password_exposed_time') !== NULL && !PlainHttpPassword::exposing_request()
+					&& $reset_user->check_password($input['usr_password'])) {
+				return LogicResult::error('Choose a password different from the one that crossed unprotected.');
+			}
 		}
 
 		// Attempt to activiate the user if they aren't already activated and get the user

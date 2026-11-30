@@ -96,9 +96,9 @@ $tmp = harness_scratch_dir('https_findings');
 file_put_contents($tmp . '/x.status', "CHECKED=1795790000\nSTATE=failed\nDETAIL=Timeout during connect\n");
 check(preg_match('/^(CHECKED|STATE|DETAIL)=/m', (string)file_get_contents($tmp . '/x.status')) === 1, 'the status format is the one setup_https_retry_status() reads');
 
-section('The sign-in page warns before the first certificate');
+section('The sign-in page warns on plain http');
 $login = (string)file_get_contents(PathHelper::getIncludePath('views/login.php'));
-check(strpos($login, 'setup_https_waiting_for_certificate()') !== false && strpos($login, '/https-status') !== false,
-	'login.php warns on plain http while the server waits for a certificate, and links the reasons');
+check(strpos($login, 'PlainHttpPassword::exposing_request()') !== false && strpos($login, '/https-status') !== false,
+	'login.php warns on every plain-http sign-in from outside the server, and links the reasons');
 
 harness_finish();
