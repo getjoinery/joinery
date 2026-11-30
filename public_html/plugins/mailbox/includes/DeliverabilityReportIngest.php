@@ -31,6 +31,7 @@
  * live there. A failure of any kind is recorded rather than ever aborting
  * ingest of the carrying message.
  *
+ * @version 1.3 - a report the jail failed on keeps the launcher's own refusal words (jailFailureText())
  * @version 1.2 - an unread report says why, as a compiled word (dvr_unread_reason), with the shape of the last
  *   part tried (name, type, real size, first four bytes) and who sent it; dvr_parse_error states that reason
  *   instead of "No parser for this report kind" for all of them (specs/agent_words_outbox_email_window.md WP4)
@@ -345,7 +346,7 @@ class DeliverabilityReportIngest {
 			: DocumentText::parseWith((string)self::$parser_class, $bytes);
 		if ($r['status'] !== DocumentText::OK) {
 			error_log('DeliverabilityReportIngest: report parser failed: ' . (string)$r['detail']);
-			return array('kind' => null, 'extract' => null, 'error' => mb_substr((string)$r['status'], 0, 40),
+			return array('kind' => null, 'extract' => null, 'error' => self::jailFailureText($r),
 				'jail_failed' => true);
 		}
 		$answer = json_decode($r['text'], true);
@@ -358,6 +359,23 @@ class DeliverabilityReportIngest {
 			'extract' => isset($answer['extract']) && is_array($answer['extract']) ? $answer['extract'] : null,
 			'error'   => isset($answer['error']) && is_string($answer['error']) ? $answer['error'] : null,
 		);
+	}
+
+	/**
+	 * What the report row says when the subprocess failed: the launcher's or
+	 * DocumentText's own words (a refusal such as "scratch: chmod: operation
+	 * not permitted", a timeout, the memory cap), never the parser's stderr,
+	 * which can carry the report's bytes. Under a mail pipe nothing else of it
+	 * is readable: its stderr reaches only Postfix's log (2026-11-29).
+	 */
+	public static function jailFailureText(array $r): string {
+		$detail = (string)($r['detail'] ?? '');
+		if (preg_match('/^parser jail launcher refused: joinery-jail: [A-Za-z0-9 _:.\/(),=-]{1,160}$/', $detail)
+				|| in_array($detail, array('timed out', 'ran out of memory', 'parser jail not installed', 'extractor missing',
+					'could not spawn extractor', 'answer too large'), true)) {
+			return $detail;
+		}
+		return mb_substr((string)$r['status'], 0, 40);
 	}
 
 	/** The jail's kind name → this plugin's constant. */

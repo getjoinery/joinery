@@ -38,6 +38,8 @@
 // discarded and replaced: a setuid binary that honours the caller's
 // environment is a privilege bug waiting for a library that reads one.
 //
+// Version 2.1.1 - the scratch folder's mode is set before it is handed to the run's uid, so a caller
+// whose service dropped CAP_FOWNER (Postfix's pipe) is not refused at chmod; a folder refused is removed
 // Version 2.1.0 - --watch-fd=N: the supervisor kills the run when that descriptor, which the caller
 // keeps the other end of, reaches end of file. The caller cannot signal the supervisor (it holds the
 // run's uid, then root's), so closing its end is how it ends a run before the deadline, and a caller
@@ -548,11 +550,18 @@ func makeScratch(uid, gid int) *scratchDir {
 	if err != nil {
 		fail(exitUsage, "scratch: open: %v", err)
 	}
-	if err := syscall.Fchown(fd, uid, gid); err != nil {
-		fail(exitUsage, "scratch: chown: %v", err)
-	}
+	// The mode is set while root still owns the folder: once it is the run's,
+	// root changing it needs CAP_FOWNER, which a caller's service may have
+	// dropped (Ubuntu's postfix.service bounding set, so every report a mail
+	// pipe handed the jail was refused, 2026-11-29).
+	// A folder made and then refused is removed, never left in /dev/shm.
 	if err := syscall.Fchmod(fd, 0700); err != nil {
+		_ = unlinkat(parent, name, atRemoveDir)
 		fail(exitUsage, "scratch: chmod: %v", err)
+	}
+	if err := syscall.Fchown(fd, uid, gid); err != nil {
+		_ = unlinkat(parent, name, atRemoveDir)
+		fail(exitUsage, "scratch: chown: %v", err)
 	}
 	return &scratchDir{path: scratchParent + "/" + name, name: name, parent: parent, fd: fd}
 }

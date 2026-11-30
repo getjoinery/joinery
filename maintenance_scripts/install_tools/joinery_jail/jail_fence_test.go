@@ -25,6 +25,7 @@ import (
 // fenceEnv carries the run's options to the re-executed test binary.
 const fenceEnv = "JJ_TEST_FENCE"
 const supervisorEnv = "JJ_TEST_SUPERVISOR"
+const scratchTestEnv = "JJ_TEST_SCRATCH"
 
 type fenceOpts struct {
 	Reads   []string `json:"reads"`
@@ -39,6 +40,16 @@ type fenceOpts struct {
 func TestMain(m *testing.M) {
 	if os.Getenv(supervisorEnv) != "" {
 		standInSupervisor()
+		return
+	}
+	if os.Getenv(scratchTestEnv) != "" {
+		s := makeScratch(65534, 65534)
+		var st syscall.Stat_t
+		if err := syscall.Fstat(s.fd, &st); err != nil || st.Uid != 65534 || st.Mode&0777 != 0700 {
+			fail(1, "scratch folder not the run's: %v uid=%d mode=%o", err, st.Uid, st.Mode&0777)
+		}
+		s.remove()
+		os.Stdout.WriteString("scratch ok\n")
 		return
 	}
 	if raw := os.Getenv(fenceEnv); raw != "" {
@@ -275,5 +286,25 @@ func TestAddressSpaceCap(t *testing.T) {
 	out, err = runFenced(t, fenceOpts{AS: 256 << 20, Argv: []string{php, "-n", "-r", `echo strlen(str_repeat("x", 1 << 20));`}})
 	if err != nil || strings.TrimSpace(out) != "1048576" {
 		t.Fatalf("a small run under the cap must work: %v %q", err, out)
+	}
+}
+
+// The launcher runs as root under whatever service called it, and Ubuntu's
+// postfix.service drops CAP_FOWNER from its bounding set: every report a mail
+// pipe handed the jail was refused at the scratch folder's chmod (2026-11-29).
+// The folder is made, handed over and removed with CAP_FOWNER gone. Root only.
+func TestScratchWithoutFowner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root: the launcher's scratch folder is made as root")
+	}
+	setpriv, err := exec.LookPath("setpriv")
+	if err != nil {
+		t.Skip("no setpriv")
+	}
+	cmd := exec.Command(setpriv, "--bounding-set=-fowner", "--inh-caps=-fowner", os.Args[0])
+	cmd.Env = []string{scratchTestEnv + "=1"}
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "scratch ok") {
+		t.Fatalf("scratch folder without CAP_FOWNER: %v %q", err, out)
 	}
 }

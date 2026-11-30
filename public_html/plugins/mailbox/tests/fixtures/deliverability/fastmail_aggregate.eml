@@ -1,0 +1,55 @@
+From: reports@fastmaildmarc.com
+To: postmaster@dev.getjoinery.com
+Date: Sat, 28 Nov 2026 20:38:31 -0500
+MIME-Version: 1.0
+Content-Transfer-Encoding: 7bit
+Content-Type: multipart/mixed; boundary=179591631115.eee4.561407
+Message-ID: <202611282038.0.604522922011263@phl-root-02.messagingengine.com>
+Feedback-ID: ifea94594:Fastmail
+Subject: Report Domain: dev.getjoinery.com Submitter: fastmail.com Report-ID:2026.11.28.2255764191
+
+--179591631115.eee4.561407
+Date: Sat, 28 Nov 2026 20:38:31 -0500
+MIME-Version: 1.0
+Content-Type: text/plain; charset=US-ASCII
+Content-Disposition: inline
+
+
+This is a DMARC aggregate report for dev.getjoinery.com
+
+14 records.
+14 passed.
+0 failed.
+
+Submitted by Fastmail Pty Ltd
+Generated with Mail::DMARC 1.20250610
+
+
+--179591631115.eee4.561407
+Date: Sat, 28 Nov 2026 20:38:31 -0500
+MIME-Version: 1.0
+Content-Type: application/gzip;
+ name=fastmail.com!dev.getjoinery.com!1795824000!1795910399!2255764191.xml.gz
+Content-Transfer-Encoding: base64
+Content-Disposition: inline;
+ filename=fastmail.com!dev.getjoinery.com!1795824000!1795910399!2255764191.xml.gz
+
+H4sIAAAAAAAC/+2bzZKbOBCAz5OncOW0e7CRhAGTYsnm95RD3oDSgLCVgKSS5MnMPv1KCP/MjD2k
+UpkJpnRD3Y261epPCGFnb2/bZnZDpKKc/fMaLsDrt/mrrCakusbl9/zVVdYrc6PLgl3DyCURXOqi
+JRpXWGMjusq4XBcMtyT/jJVuMW1mX/Xd7IuusmCvsnbE6nLXg/q37o2rFstyUfI2C5xBZ3qrJS5K
+zjQudUFZzfON1kK9CYLdffaWwNzz2NJ20MdJqxyhKEriJUxhFhyk1sYMgBQSs3UX3lV2TdbUjDhJ
+oxVaAmAG7iSdkrCqU6UQhGlq/DLXSXCvl72LowRlgje0vCvE9rqhakN659wMguUVuVmsif7GKSPy
+zqWhV1krkTPOSBaIrqV2TeXaotQ5tHHaCyswgzetLgVG+NitSUvJpQtA8h9uZIpvZUkKKnKYogVY
+oAVaGhd7aWdU8i0zzrLAXXSy3gG5wc3WJKHr1o6MKsEV1bZiXLjHkt7mO21zgZUySnvppErUeW2m
+1g6wdj6CU05Mll3wGa0I07SmpkB303RDGi5IUUve5srMEpEwWpBb3IqG2Gk71ne3bAg2Rk5wajqO
+9Z3zB04zvNWbQhK1bXQfxdGY+snsIwGHSA6zbEdOGlJqLnNKdD0XyGRgJ3EGrvs+ZX3DaTbbFrPi
+nv6eyKVxH9GJ2J6uwePoWjc5LxeaS1sylDXFzRJFGTwXmyuq87FZ/eyvliiF12S2wWp2TQib4UYT
+Saq/B8LeFevDyY7OhV2aAsxbW1Am4K7xdCb3PGTBg1qzZj3RP8t26Nn2bHu2p8g2PMd2eGFsn6pa
+T/cF0o2GsoYAikECkpHQPZzQAb4Vr/WjmH8r4+kZxhPPuGfcMz4JxpNp7dGXfo9+0YTDoaxJhce1
+PV+O8tUbTQtr5LG+bKwHueZKC3z3Z9D+9ahB9PHzewDjeRS/Q3MIP72fv/v0AcxhFMarjyEKwxCM
+a7lCozxNWPldiF+uxrNchUNZwy3+jzNT2ucz53cjh90InBbescfb70b8buQ3LFfxKHcjZ5erNHr+
+BcsJ/cmnX7KO07Yc/HbZX8CpHH0+L+LnzkeQ/7ThAf8je5LBd44152ur9V82fg7x2J8peMDHA3g0
+/O0SrkACYn+gMMx25Nn2bPuvllPDeip/BvAYXyTG6VDWhFAgQeM6Q3v6CG1jqvAkyI6Q5zrwB5N6
+Pq/849n/bPDFwV695CM6Cw5/yfwfTCrewbQ5AAA=
+
+--179591631115.eee4.561407--

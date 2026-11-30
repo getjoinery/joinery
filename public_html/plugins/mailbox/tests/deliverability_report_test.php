@@ -21,6 +21,7 @@
  *
  * Run: php plugins/mailbox/tests/deliverability_report_test.php
  *
+ * @version 1.2 - a real Fastmail report, inline gzip part and all; a failed jail run's words
  * @version 1.1 - the parse runs in the jail (DeliverabilityReportParser)
  */
 
@@ -149,6 +150,42 @@ check($bad !== null && $bad['aligned'] === false && $bad['disposition'] === 'rej
 	'the failing source reads unaligned with its reject disposition');
 check($good !== null && $good['aligned'] === true, 'the passing source reads aligned');
 check($m['message_count'] === 17, 'message count summed across records', (string)$m['message_count']);
+
+section('RFC 7489 parser: the Fastmail dialect');
+
+// Fastmail's reports (Mail::DMARC): the gzip part is inline, not an
+// attachment, its name unquoted and full of '!'; 'Report Domain:' with a
+// capital D and no space after 'Report-ID:'; DKIM results carry a selector
+// and a human_result, several to a record; one record has an empty
+// envelope_from with SPF at helo scope. From a real report of 2026-11-28,
+// names and addresses replaced.
+$fm_xml = file_get_contents($FIX . 'fastmail_aggregate.xml');
+$fm = dv_detect($router, file_get_contents($FIX . 'fastmail_aggregate.eml'));
+check($fm !== null && $fm['kind'] === DeliverabilityReport::KIND_DMARC_AGGREGATE && $fm['unread_reason'] === null,
+	'a Fastmail report email, exactly as Fastmail sends it, is detected and opened',
+	$fm === null ? 'not detected' : ($fm['kind'] . ' ' . (string)$fm['unread_reason'] . ' ' . (string)$fm['parse_error']));
+$fp = $fm['parsed_payload'] ?? null;
+check(is_array($fp) && ($fp['domain'] ?? '') === 'dev.getjoinery.com' && ($fp['org_name'] ?? '') === 'Fastmail Pty Ltd'
+	&& ($fp['report_id'] ?? '') === '2255764191',
+	'and parsed: its domain, reporter and the XML report id (not the subject\'s dated one)');
+$fp_sources = is_array($fp) ? ($fp['sources'] ?? $fp['records'] ?? null) : null;
+check(is_array($fp_sources) && count($fp_sources) === 14, 'every one of its 14 records is kept, the empty envelope_from among them',
+	is_array($fp_sources) ? count($fp_sources) . ' records' : 'no record list: ' . implode(',', array_keys((array)$fp)));
+
+section('A failed jail run keeps the launcher\'s words, never the parser\'s');
+
+// Under Postfix's pipe the jail's stderr reaches only Postfix's log, so the
+// report row is the one place the reason can be read (2026-11-29: every
+// report was refused at the scratch folder's chmod and the row said "failed").
+check(DeliverabilityReportIngest::jailFailureText(array('status' => 'failed',
+		'detail' => 'parser jail launcher refused: joinery-jail: scratch: chmod: operation not permitted'))
+	=== 'parser jail launcher refused: joinery-jail: scratch: chmod: operation not permitted',
+	'a launcher refusal is kept word for word');
+check(DeliverabilityReportIngest::jailFailureText(array('status' => 'failed', 'detail' => 'timed out')) === 'timed out',
+	'a timeout says so');
+check(DeliverabilityReportIngest::jailFailureText(array('status' => 'failed',
+		'detail' => 'PHP Warning: DOMDocument::loadXML(): <org_name>Secret Org</org_name> line 3')) === 'failed',
+	'the parser\'s own stderr, which can carry the report\'s bytes, is not');
 
 section('TLS-RPT parser');
 
