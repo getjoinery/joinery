@@ -12,6 +12,8 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.22 - when a publish has to run from a shell, the page still writes its notes (Auto-notes) and
+ *                hands over the whole command with them in it, ready to copy
  * @version 1.21 - the publish job is created by ApplyAndPublish::createPublishJob(): a second press while one runs is refused
  * @version 1.20 - saved messages are shown once, by the admin header (they were shown twice)
  * @version 1.19 - a site that does not publish (SmPublishing) sees only the sentence saying so, and its POSTs do nothing
@@ -323,9 +325,13 @@ if ($current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $m)) {
 // a form whose submit is refused.
 $self_node = ManagedNode::self_node();
 $cannot_publish = '';
+// Set when the one way to publish is a shell command: the page then still drafts the notes and builds that command.
+$shell_publish = false;
+$shell_publish_command = 'sudo /usr/bin/php ' . PathHelper::getRootDir() . '/plugins/server_manager/includes/publish_upgrade.php';
 if (!$self_node) {
 	$cannot_publish = publish_self_pairing_advice();
 } elseif (!JobCommandBuilder::has_primitive($self_node, 'publish_upgrade')) {
+	$shell_publish = true;
 	$cannot_publish = 'This management node is paired to itself as '
 		. htmlspecialchars($self_node->get('mgn_name')) . ', but its agent ('
 		. htmlspecialchars((string)$self_node->get('mgn_agent_version') ?: 'not reporting')
@@ -335,6 +341,7 @@ if (!$self_node) {
 		. 'minute after the publish finishes.';
 } elseif (($publisher_state = publisher_matches_signed_release()) !== '') {
 	$cannot_publish = $publisher_state;
+	$shell_publish = true;
 } elseif (($uncommitted = AgentDistPublisher::uncommittedAdvice()['lines'])) {
 	// The job's own first check, asked ahead of it: no point queueing a publish
 	// that can only refuse after the tests have run.
@@ -537,6 +544,23 @@ $page->begin_box($pageoptions);
 ?>
 <?php if ($cannot_publish): ?>
 <div class="jy-callout jy-callout-warning"><?php echo $cannot_publish; ?></div>
+<?php if ($shell_publish): ?>
+<p>Write the notes here, then copy the command below and run it in a shell on this server.</p>
+<?php
+	$formwriter = $page->getFormWriter('shell_publish_form');
+	$formwriter->begin_form();
+	$formwriter->textarea('release_notes', 'Release notes', [
+		'rows'        => 6,
+		'placeholder' => 'Describe what changed in this release...',
+	]);
+	echo ReleaseNotesDrafter::buttonHtml('#shell_publish_form textarea[name="release_notes"]');
+	$formwriter->end_form();
+?>
+<p class="mb-1"><strong>Command</strong> <button type="button" class="btn btn-sm btn-outline-secondary" id="shell_publish_copy">Copy</button>
+	<small class="text-muted" id="shell_publish_copy_status"></small></p>
+<pre id="shell_publish_command" style="white-space: pre-wrap; overflow-wrap: anywhere;" data-base="<?php echo htmlspecialchars($shell_publish_command, ENT_QUOTES); ?>" data-notes="#shell_publish_form textarea[name=&quot;release_notes&quot;]"><?php echo htmlspecialchars($shell_publish_command . " ''"); ?></pre>
+<?php echo PageScript::src('plugins/server_manager/assets/js/shell-publish-command.js'); ?>
+<?php endif; ?>
 <?php elseif ($may_mint): ?>
 <p class="text-muted">Build upgrade archives from the current management node source code, as a job of this node's own agent (<?php echo htmlspecialchars($self_node->get('mgn_name')); ?>). The version numbers default to the auto-detected next patch; override if you need a specific version.</p>
 <?php elseif ($apply_target !== ''): ?>

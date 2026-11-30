@@ -3,6 +3,7 @@
  * notes into the box its data-target names. data-through, when set, is the
  * version the draft runs to.
  *
+ * @version 1.1 - a filled box says so (an input event), so what reads it follows
  * @version 1.0
  */
 (function () {
@@ -16,6 +17,7 @@
 		window.joineryApi.post('server_manager/release_notes_draft', btn.getAttribute('data-through') ? { through: btn.getAttribute('data-through') } : {}).then(function (data) {
 			if (data && data.ok) {
 				box.value = data.notes;
+				box.dispatchEvent(new Event('input', { bubbles: true }));
 				status.textContent = 'Drafted from ' + data.source + ' by ' + data.model + '. Read it over before publishing.';
 			} else {
 				status.textContent = (data && data.message) || 'No draft came back.';
