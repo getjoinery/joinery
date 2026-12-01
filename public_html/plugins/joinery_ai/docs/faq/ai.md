@@ -12,7 +12,7 @@ Open **Joinery AI > Settings** in the admin menu, which is the same page as **Ad
 - **Limits**: the monthly token limit, recipes at once, failure email spacing, reply length and attachment sizes
 - **Advanced**: fine tuning most sites leave alone
 
-The **Test it** button at the bottom proves the site can reach a model. Save first, then test.
+The **Test it** button is at the very bottom of that page, below the settings. It proves the site can reach a model. Save first, then test. A model is offered as soon as its key is saved; testing is not needed for it to appear.
 
 The AI step of the setup wizard sets the same settings and can be opened again at any time.
 
@@ -32,9 +32,21 @@ Clear that service's API key on the Joinery AI settings page (`/admin/admin_sett
 
 See: plugins/joinery_ai/docs/overview.md > Settings
 
+## Which AI models can I choose, and who decides?
+
+Joinery decides. Each AI service you add a key for (Anthropic, Fireworks, Venice, your own machine) brings the models Joinery lists for it, with their prices and what each can do. Joinery does not read the service's own model list, so a model the service offers but Joinery does not list will not appear, and there is no setting to add one. To ask for a model that is not offered, contact support.
+
+Joinery keeps the list short on purpose: each model is graded by where your text goes (your own machine, a service that keeps no copy, or a general cloud service), and Private chats only use the models that keep your text private.
+
+To pick a model, open a chat in **Joinery AI > Chat**, open the chat's **Settings** (the gear), and choose from **Model**. **Default model for new chats** on the Joinery AI settings page sets the one new chats start on.
+
+## Can the AI assistant answer questions about Joinery itself?
+
+Yes. In every chat the assistant can search the Joinery documentation that came with your site's release, on your own server, and is told to answer questions about how Joinery works from it rather than from guesses or the web. Nothing is sent anywhere to search it. For something the documentation does not cover, use the **Help** button, which reaches the support desk.
+
 ## Can I use Venice?
 
-Yes. Put your Venice API key in **Venice API key** under **Cloud AI services** on the Joinery AI settings page (`/admin/admin_settings_plugins?plugin=joinery_ai`), or choose Venice in the AI step of the setup wizard, then save and press **Test it**.
+Yes. Put your Venice API key in **Venice API key** under **Cloud AI services** on the Joinery AI settings page (`/admin/admin_settings_plugins?plugin=joinery_ai`) and save, or choose Venice in the AI step of the setup wizard. Venice's models then appear in the chat's model list.
 
 The model list in a chat offers a chosen set of Venice's models, not all of them.
 
