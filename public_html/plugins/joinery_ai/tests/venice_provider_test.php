@@ -58,7 +58,31 @@ $expect = [
 	'zai-org-glm-5-2'          => ['frontier', 1.40, 4.40],
 ];
 $served = array_keys(AiEndpointRegistry::modelsFor('venice'));
-check($served === array_keys($expect), 'it serves the three private models, in order', json_encode($served));
+check(array_slice($served, 0, 3) === array_keys($expect), 'it serves the three original private models first', json_encode($served));
+check(count($served) === 15, 'and fifteen in all (the curated set)', (string)count($served));
+
+// Private models keep the endpoint's grade; the ones Venice passes to their
+// maker are cloud, each by its own declaration.
+$private = ['z-ai-glm-5-3', 'kimi-k3-1-pro', 'qwen-4-max', 'deepseek-v4-pro', 'venice-uncensored-1-2'];
+$passed_on = ['venice/claude-opus-5-5', 'venice/claude-sonnet-5-5', 'venice/claude-haiku-5-5',
+	'openai-gpt-62-sol', 'openai-gpt-6-luna', 'gemini-4-carbon', 'gemini-3-8-flash'];
+check(count(array_filter($private, function ($id) { return AiEndpointRegistry::trustForModel($id) === 'trusted'; })) === count($private),
+	'Venice\'s private models are trusted');
+check(count(array_filter($passed_on, function ($id) { return AiEndpointRegistry::trustForModel($id) === 'cloud'; })) === count($passed_on),
+	'its Claude, GPT and Gemini models are cloud: Venice passes the text to their maker');
+$opus = AiEndpointRegistry::model('venice/claude-opus-5-5');
+check($opus !== null && $opus['wire_id'] === 'claude-opus-5-5' && $opus['endpoint'] === 'venice',
+	'Claude through Venice has its own catalog id and sends Venice\'s name', json_encode($opus['wire_id'] ?? null));
+$direct = AiEndpointRegistry::endpoint('anthropic');
+check($direct !== null && in_array('claude-opus-5-5', array_column($direct['models'], 'id'), true),
+	'and the plain id stays Anthropic\'s own');
+$res = AiModelResolver::resolve(AiModelRequirement::make()->withPurpose('the test')->withPin('venice/claude-opus-5-5')
+	->withTrustFloor(AiModelRequirement::TRUST_ANY));
+check($res->modelId() === 'venice/claude-opus-5-5' && $res->wireId() === 'claude-opus-5-5',
+	'a pin to it resolves, and the request carries the wire name', $res->wireId());
+$refused = AiModelResolver::tryResolve(AiModelRequirement::make()->withPurpose('the test')
+	->withPin('venice/claude-opus-5-5')->withTrustFloor(AiModelRequirement::TRUST_TRUSTED), $why);
+check($refused === null || $refused->trust() !== 'cloud', 'a trusted floor never runs a cloud Venice model', (string)$why);
 foreach ($expect as $id => [$tier, $in, $out]) {
 	$e = AiEndpointRegistry::model($id);
 	check($e !== null && $e['endpoint'] === 'venice' && $e['trust'] === 'trusted' && $e['tier'] === $tier

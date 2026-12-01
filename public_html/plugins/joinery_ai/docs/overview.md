@@ -50,7 +50,7 @@ plugins/joinery_ai/
       AnthropicProvider.php      # Anthropic Messages API (canonical IR passthrough)
       OpenAiCompatibleProvider.php # Ollama / llama.cpp / vLLM / LM Studio; base for remote OpenAI-compatible
       FireworksProvider.php      # Fireworks AI (extends OpenAiCompatibleProvider)
-      VeniceProvider.php         # Venice AI, private models only (extends OpenAiCompatibleProvider)
+      VeniceProvider.php         # Venice AI (extends OpenAiCompatibleProvider)
       TrustedRouterProvider.php  # The hosted AI credit endpoint (extends OpenAiCompatibleProvider; forces zero-retention routing)
     CostGuard.php              # Per-run token/dollar ceilings
     ModelRegistry.php          # Generic reads: finds models with $ai_readable
@@ -790,7 +790,10 @@ An **endpoint** carries a key, a wire dialect (`anthropic` | `openai`), a base U
 **trust class**. It then either lists the models it serves, or names a setting
 holding whatever the operator's own host serves.
 
-A **catalog model** carries its wire `id`, a label, a capability `tier`, whether it
+A **catalog model** carries its `id` (unique across every endpoint; `wire_id` names
+what the provider takes when the two differ, as for Claude offered both by Anthropic
+and through Venice), its own `trust` when it is less trusted than its endpoint (a model
+can only lower it: a higher or unknown class reads as `cloud`), a label, a capability `tier`, whether it
 can reason (`thinking`: `none` | `optional` | `always`), how the wire asks for it
 (`thinking_style`: `budget`, a token budget, the default; or `adaptive`, the model decides
 and refuses a budget), the effort levels it accepts (`effort_levels`, least first, default
@@ -858,7 +861,7 @@ The model always reasons; work that asks for no reasoning runs it at `low`.
 | Class | Meaning | Example |
 |---|---|---|
 | `local` | the bytes never leave hardware the operator controls | Ollama on this box or their own LAN host |
-| `trusted` | leaves the box to a named vendor under terms the operator accepted | Fireworks (contractual no-train on open-model traffic); Venice (its private models only, which run on Venice's own servers and keep no copy); the hosted AI credit endpoint (zero retention or confidential routing on every request) |
+| `trusted` | leaves the box to a named vendor under terms the operator accepted | Fireworks (contractual no-train on open-model traffic); Venice's private models (they run on Venice's own servers and keep no copy; its anonymized models are graded `cloud` each); the hosted AI credit endpoint (zero retention or confidential routing on every request) |
 | `cloud` | a general vendor on ordinary terms | Anthropic |
 
 One value answers three questions that used to be asked separately: whether the
@@ -1203,9 +1206,10 @@ whose cost is above zero.
 - **`VeniceProvider`** — Venice AI, an OpenAI-compatible remote, as a subclass of
   `OpenAiCompatibleProvider`. Sends `venice_parameters.include_venice_system_prompt: false`
   on every request, so Venice adds no system prompt of its own beside ours, and
-  `venice_parameters.disable_thinking` when thinking is off. The catalog lists only
-  Venice's private models: its anonymized models forward the text to the original
-  vendor, and trust is graded per endpoint, so they would make the whole endpoint `cloud`.
+  `venice_parameters.disable_thinking` when thinking is off. The catalog lists a
+  curated set: Venice's private models carry the endpoint's `trusted` grade; its
+  anonymized models (Claude, GPT, Gemini through Venice) forward the text to their
+  maker, so each states `trust: cloud` and Private chats refuse it.
 - **`TrustedRouterProvider`** — the hosted AI credit endpoint, as a subclass of
   `OpenAiCompatibleProvider`. Adds `"provider": {"zdr": true}` to every request, labels
   its errors `Hosted AI credit`, and uses the remote timeouts.

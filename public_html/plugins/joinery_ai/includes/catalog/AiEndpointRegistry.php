@@ -30,6 +30,9 @@ class AiCatalogException extends Exception {}
  *
  * See specs/joinery_ai_model_capability_resolution.md §1, §3a, §3b.
  *
+ * @version 1.2 - a declared model may state its own trust, never above its endpoint's (Venice's
+ *   anonymized models are cloud on a trusted endpoint), and its own wire_id (the name the provider
+ *   takes, when the catalog id must differ to stay unique)
  * @version 1.1 - privacy levels: privacyLevel(), privacyLevels(), and a model's cost at the chosen level
  */
 class AiEndpointRegistry {
@@ -328,7 +331,7 @@ class AiEndpointRegistry {
         $m = self::model($id);
         if ($m !== null) return (string)$m['trust'];
         foreach (self::endpoints() as $key => $endpoint) {
-            if (isset(self::modelsFor($key)[$id])) return (string)$endpoint['trust'];
+            if (isset(self::modelsFor($key)[$id])) return (string)self::modelsFor($key)[$id]['trust'];
         }
         return null;
     }
@@ -388,13 +391,34 @@ class AiEndpointRegistry {
     }
 
     /** A declared catalog entry, filled out with its endpoint's facts. */
+    /**
+     * A declared model's trust: its own when it states one, else its
+     * endpoint's. A model may only be LESS trusted than its endpoint (Venice's
+     * anonymized models pass the text to their maker, so they are cloud on an
+     * endpoint graded trusted); a model claiming more, or a class that does not
+     * exist, is graded cloud, the safe direction.
+     */
+    private static function declaredTrust(array $m, array $e): string {
+        $endpoint = (string)($e['trust'] ?? 'cloud');
+        if (!isset($m['trust'])) return $endpoint;
+        $own = (string)$m['trust'];
+        $rank = array_flip(AiModelRequirement::TRUST_CLASSES);
+        if (!isset($rank[$own]) || !isset($rank[$endpoint]) || $rank[$own] < $rank[$endpoint]) return 'cloud';
+        return $own;
+    }
+
     private static function normalizeDeclared(array $m, array $e): array {
         return [
             'id'          => (string)$m['id'],
             'label'       => (string)($m['label'] ?? $m['id']),
             'endpoint'    => (string)$e['key'],
             'dialect'     => (string)($e['dialect'] ?? 'openai'),
-            'trust'       => (string)($e['trust'] ?? 'cloud'),
+            'trust'       => self::declaredTrust($m, $e),
+            // The name the provider takes. The catalog id is unique across
+            // endpoints; the same model offered by two (Claude from Anthropic
+            // and through Venice) needs a different id here and the same name
+            // on the wire.
+            'wire_id'     => (string)($m['wire_id'] ?? $m['id']),
             'tier'        => (string)($m['tier'] ?? AiModelRequirement::TIER_BASIC),
             'thinking'    => (string)($m['thinking'] ?? 'optional'),
             // How the wire asks for reasoning: 'budget' (a token budget) or

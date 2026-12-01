@@ -165,6 +165,7 @@ check($shipped_ok, 'ai_endpoints.json parses', $shipped_why);
 check(count($endpoints) > 0, 'and declares at least one endpoint');
 
 $seen_ids = [];
+$wires = [];
 $bad = [];
 foreach ($endpoints as $key => $endpoint) {
 	if (!in_array((string)($endpoint['trust'] ?? ''), AiModelRequirement::TRUST_CLASSES, true)) {
@@ -184,9 +185,19 @@ foreach ($endpoints as $key => $endpoint) {
 		if (!in_array((string)($m['thinking'] ?? ''), ['none', 'optional', 'always'], true)) {
 			$bad[] = "$id: thinking '" . (string)($m['thinking'] ?? '') . "' is not a capability";
 		}
+		// A model's own trust may only lower its endpoint's.
+		if (isset($m['trust'])) {
+			$rank = array_flip(AiModelRequirement::TRUST_CLASSES);
+			if (!isset($rank[(string)$m['trust']]) || $rank[(string)$m['trust']] < ($rank[(string)($endpoint['trust'] ?? 'cloud')] ?? 2)) {
+				$bad[] = "$id: trust '" . (string)$m['trust'] . "' is above its endpoint's or not a class";
+			}
+		}
+		$wire = (string)($m['wire_id'] ?? $id);
+		if (isset($wires[$key][$wire])) $bad[] = "$id: wire name $wire is served twice by $key";
+		$wires[$key][$wire] = true;
 	}
 }
-check(count($bad) === 0, 'every shipped model declares a valid tier, thinking and trust',
+check(count($bad) === 0, 'every shipped model declares a valid tier, thinking and trust (its own only lowering its endpoint\'s), one wire name each',
 	implode('; ', $bad));
 
 // A *_setting field naming a setting nothing declares is a misspelling that
@@ -504,6 +515,28 @@ with_catalog($FIXTURE, $REFERENCE, function () {
 		'a named reference entry matches by glob');
 	check((AiEndpointRegistry::referenceEntryFor('downgraded:70b-x')['tier'] ?? '') === 'basic',
 		'and overrides the ladder even downwards');
+});
+
+// ===========================================================================
+section('K2. A model may lower its endpoint\'s trust, never raise it');
+// ===========================================================================
+
+$mixed = $FIXTURE;
+$mixed[1]['models'][] = $model('passed-on', 'frontier', ['trust' => 'cloud', 'cost' => ['input' => 0.01, 'output' => 0.01],
+	'wire_id' => 'maker-model']);
+$mixed[1]['models'][] = $model('claims-local', 'frontier', ['trust' => 'local', 'cost' => ['input' => 0.01, 'output' => 0.01]]);
+with_catalog($mixed, $REFERENCE, function () use ($req) {
+	check(AiEndpointRegistry::trustForModel('passed-on') === 'cloud' && AiEndpointRegistry::trustForModel('trusted-mid') === 'trusted',
+		'a model stating cloud on a trusted endpoint is cloud; its siblings keep trusted');
+	check(AiEndpointRegistry::trustForModel('claims-local') === 'cloud',
+		'a model claiming more than its endpoint reads as cloud, the safe direction');
+	$r = AiModelResolver::tryResolve($req()->withTrustFloor(AiModelRequirement::TRUST_TRUSTED)
+		->withPolicy(AiModelResolver::POLICY_CHEAPEST)->withMinTier('frontier'));
+	check($r !== null && !in_array($r->modelId(), ['passed-on', 'claims-local'], true),
+		'a trusted floor never picks them, even when they are cheapest', $r ? $r->modelId() : 'none');
+	$p = AiModelResolver::tryResolve($req()->withPin('passed-on'));
+	check($p !== null && $p->wireId() === 'maker-model' && $p->modelId() === 'passed-on',
+		'a pin runs it under its catalog id and sends its wire name', $p ? $p->wireId() : 'none');
 });
 
 // ===========================================================================

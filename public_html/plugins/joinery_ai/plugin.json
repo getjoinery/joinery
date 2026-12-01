@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.26.44",
+    "version": "0.26.45",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -192,7 +192,7 @@
             "secret": true,
             "group": "cloud",
             "label": "Venice API key",
-            "helptext": "Required to use Venice models. Get one from venice.ai under Settings, API. Only Venice's private models are used: they run on Venice's own servers, which keep no copy of your text."
+            "helptext": "Required to use Venice models. Get one from venice.ai under Settings, API. Venice's private models run on its own servers, which keep no copy of your text; the Claude, GPT and Gemini models it offers pass your text on to their maker, so Private chats will not use them."
         },
         {
             "name": "joinery_ai_brave_search_api_key",

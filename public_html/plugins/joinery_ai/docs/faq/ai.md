@@ -36,6 +36,11 @@ See: plugins/joinery_ai/docs/overview.md > Settings
 
 Yes. Put your Venice API key in **Venice API key** under **Cloud AI services** on the Joinery AI settings page (`/admin/admin_settings_plugins?plugin=joinery_ai`), or choose Venice in the AI step of the setup wizard, then save and press **Test it**.
 
-Only Venice's private models are used: gpt-oss 120B, DeepSeek V4.1 Flash and GLM 5.2. They run on Venice's own servers, which keep no copy of your text. Venice's anonymized models (Claude, GPT, Gemini and others) pass your text on to the company that made the model, so they are not offered; use that company's own key instead.
+The model list in a chat offers a chosen set of Venice's models, not all of them.
+
+- **Venice's private models** (gpt-oss 120B, DeepSeek V4.1 Flash and V4 Pro, GLM 5.2 and 5.3, Kimi K3.1 Pro, Qwen 4 Max, Venice Uncensored 1.2) run on Venice's own servers, which keep no copy of your text. Private chats can use them.
+- **Models from other companies through Venice** (Claude, GPT and Gemini, labelled "via Venice") are passed on to the company that made them, so they are treated like any big cloud AI service: Private chats will not use them, and an automatic choice picks them only when nothing safer can do the job.
+
+Joinery chooses which models are offered; Venice's own model list does not change it. To ask for a model that is not offered, contact support.
 
 See: plugins/joinery_ai/docs/overview.md > Trust classes

@@ -97,6 +97,8 @@ class AiModelResolution {
     // --- what was chosen ---
 
     public function modelId(): string      { return (string)$this->model['id']; }
+    /** The name the provider takes for the chosen model (its catalog id unless the catalog says otherwise). */
+    public function wireId(): string       { return (string)($this->model['wire_id'] ?? $this->model['id']); }
     public function label(): string        { return (string)$this->model['label']; }
     public function endpointKey(): string  { return (string)$this->model['endpoint']; }
     public function trust(): string        { return (string)$this->model['trust']; }
@@ -299,7 +301,7 @@ class AiModelResolution {
                 $emitted = true;
                 $onTextDelta($delta);
             };
-            $params['model'] = $this->modelId();
+            $params['model'] = $this->wireId();
             try {
                 $response = $this->provider()->createMessageStreamed($this->shapeFor($params), $sink, $shouldAbort);
                 $this->served_by = $this->modelId();
