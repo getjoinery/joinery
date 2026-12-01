@@ -232,7 +232,7 @@ renders one UNKNOWN naming the error and the rest of the page is unaffected.
 #### The Server tab
 
 What belongs to the whole mail server rather than one mailbox lives on the
-**Server** tab (`admin_mailbox_server`), which needs nothing chosen first: the
+**Server** tab (`/plugins/mailbox/admin/admin_mailbox_server`), which needs nothing chosen first: the
 **Relay** section, this server's **mail identity** — the FQDN
 (`mailbox_mail_hostname`, used as the MX target, HELO name, and PTR name) and
 public IP — and the **health checks**: every layer (Postfix/pipe transport/domain
@@ -258,7 +258,7 @@ Hosted (MX) domains keep a distinct **+ IMAP feed** per mailbox, which opens the
 connect wizard — the feed is created there, attached to the hosted mailbox.
 
 **+ Connect a mailbox** is how a pulled-in mailbox is created, and the only way
-(`admin_mailbox_connect`); **+ Mailbox** on an IMAP-source domain leads there too.
+(`/plugins/mailbox/admin/admin_mailbox_connect`); **+ Mailbox** on an IMAP-source domain leads there too.
 See *Connecting a mailbox* below.
 
 ### Adding a Domain
@@ -5316,7 +5316,7 @@ report naming a domain this platform does not host is discarded without
 granting it anything. A failure anywhere files or falls back to ordinary
 delivery — it never aborts ingest of the carrying message.
 
-**Surfaces.** The reports view (`admin_mailbox_reports`) is the sender
+**Surfaces.** The reports view (`/plugins/mailbox/admin/admin_mailbox_reports`) is the sender
 inventory — sources over a chosen window, unaligned senders first, plus the
 report list with parse status. It has no tab of its own (the same reasoning as
 the relay: a diagnostic, not a daily workspace) — it is reached from the Setup
@@ -6067,7 +6067,7 @@ export, offered on every message the server can read — see **The message kebab
 **Deleting a feed with mirrored mail.** Because a `remote` message's attachments
 live on the source account, removing the IMAP feed — or permanently deleting the
 mailbox that owns it — presents a **keep/remove** choice rather than silently
-stranding those rows (`admin_mailbox_imap_delete`). *Keep* materializes each
+stranding those rows (`/plugins/mailbox/admin/admin_mailbox_imap_delete`). *Keep* materializes each
 mirrored message into a self-contained local copy (fetch the full RFC822 while the
 account is still connected, split attachments into private `File`s, drop the IMAP
 locator) via `InboundEmailRouter::materializeRemoteMessage`, then removes the feed;

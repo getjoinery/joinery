@@ -6,6 +6,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeToolI
  * site runs that answer a question (JoineryDocs). Read-only and local: the
  * documents are on this server, and nothing is sent anywhere.
  *
+ * @version 1.1 - an address only as the documentation writes it
  * @version 1.0
  */
 class SearchJoineryDocsTool implements RecipeToolInterface {
@@ -20,7 +21,9 @@ class SearchJoineryDocsTool implements RecipeToolInterface {
 			. 'Never answer such a question from general knowledge or a web search: Joinery decides things '
 			. '(which AI models are offered, where a setting lives) that another product\'s documentation does not '
 			. 'describe. Returns the best matching section in full and a short excerpt of the others, each with '
-			. 'its path and heading; read another with read_joinery_doc. Cite what you used as path > heading.';
+			. 'its path and heading; read another with read_joinery_doc. Cite what you used as path > heading. '
+			. 'Give a page\'s address only exactly as the documentation writes it, starting with /; never build one. '
+			. 'A bare name such as admin_x is a file, not an address: name the menu and tab instead.';
 	}
 
 	public static function inputSchema(): array {

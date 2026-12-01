@@ -87,7 +87,7 @@ the callback only.
   Reports with no recorded error are each their own and are triaged on their pages.
   **Every report** lists them singly with their counts and filters by host, version,
   verdict, status and group.
-- **One report** (`admin_bug_report`). Who sent it (a member, or the site
+- **One report** (`/plugins/bug_reports/admin/admin_bug_report`). Who sent it (a member, or the site
   automatically), times seen and when last, the member's words, the image, the verdict
   and its reason, and every bundle section. **Resolve**, **Ignore**, **Reopen** and
   **Snooze** apply to every report of its fault (to this report alone when it recorded
