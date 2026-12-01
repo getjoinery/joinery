@@ -3,6 +3,8 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.68 - the refreshed copy a stale run execs into goes on under the runner lock (2.66 read its own
+#                 descriptor 9 as a caller's and did nothing until the next tick)
 # Version: 2.67 - every quiet tick holds the connection table (_kernel_settings.sh connection_table_hold):
 #                 sized by memory, grown when 90% full, idle open connections forgotten after 6 hours
 # Version: 2.66 - a run started from inside the lock's holder (a browser upgrade's installers, run by the
@@ -906,9 +908,18 @@ fi
 # hung upgrade. Checked before descriptor 9 is reopened, while it is still the
 # caller's. The converger took its stamp before the request ran, so a release
 # the request changed is converged on the converger's next tick.
+# The one exception is this very run: a stale copy that refreshed itself execs
+# the new copy (below, "running the refreshed copy"), and exec keeps the process
+# and descriptor 9 with the lock on it. It is that run when it was handed on
+# (JOINERY_CONVERGER_REEXEC) and the lock's record names this process: it goes
+# on, reopening the lock and taking it again below.
 if caller_holds_runner_lock "${LOCK_FILE}"; then
-    echo "host installers: the run that started this one holds the runner lock, so this run does nothing; the host converger runs the installers on its next tick when the release or the installers changed"
-    exit 0
+    lock_pid=""
+    { read -r lock_pid; } < "${LOCK_FILE}" 2>/dev/null || true
+    if [[ -z "${JOINERY_CONVERGER_REEXEC:-}" || "${lock_pid}" != "$$" ]]; then
+        echo "host installers: the run that started this one holds the runner lock, so this run does nothing; the host converger runs the installers on its next tick when the release or the installers changed"
+        exit 0
+    fi
 fi
 if ! exec 9>>"${LOCK_FILE}"; then
     echo "host installers: cannot open ${LOCK_FILE} - refusing to run unlocked" >&2

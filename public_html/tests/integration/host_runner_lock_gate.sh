@@ -188,6 +188,16 @@ chk "without waiting" "$( [ "$took" -lt 10 ] && echo prompt || echo "waited ${to
 chk "it ran no installer" "$(echo "$nested" | grep -c 'core installers: running')" "0"
 chk "and recorded no last run" "$(test -e "$LAST" && echo recorded || echo none)" "none"
 
+echo "== a child that says it was handed on is still refused =="
+# JOINERY_CONVERGER_REEXEC marks the refreshed copy a run execs into, which
+# keeps the lock as its own. A child that sets it is a different process: the
+# lock's record names its holder, not the child, so the child still leaves.
+rm -f "$LAST"
+nested=$( exec 9>>"$LOCK"; flock 9; printf '%s\n%s\n' "$BASHPID" "$(date +%s)" > "$LOCK"; JOINERY_CONVERGER_REEXEC=1 JOINERY_LOCK_WAIT_SECONDS=30 bash "$RUNNER" --site-root="$T" 2>&1 ); rc=$?
+chk "exits 0" "$rc" "0"
+chk "says the run that started it holds the lock" "$(echo "$nested" | grep -c 'the run that started this one holds the runner lock, so this run does nothing')" "1"
+chk "it ran no installer" "$(echo "$nested" | grep -c 'core installers: running')" "0"
+
 echo "== --only=bogus is refused with exit 2 and runs nothing =="
 rm -f "$LOCK" "$STAMP" "$LAST"
 out=$(bash "$RUNNER" --only=bogus.sh --site-root="$T" 2>&1); rc=$?
