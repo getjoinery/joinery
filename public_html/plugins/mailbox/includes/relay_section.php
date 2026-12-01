@@ -11,6 +11,7 @@
  * and actions post back to the Server tab
  * (admin_mailbox_relay_tenant_actions()).
  *
+ * @version 3.2 - an update moving the mail hostname shows the publish box for it (specs/server_rollouts.md D3a)
  * @version 3.1 - a relay on a server the owner already has (specs/server_rollouts.md D4) replaces the by-hand line:
  *                the notice ticked, then the command, the code, the startup-box copy, and Confirm / Not mine for each
  *                server that called; such a relay's Update needs no provider permission
@@ -776,6 +777,12 @@ function mailbox_relay_section_render($page, array $v): void {
 					// While the name moves, what it waits for is the owner's next step.
 					echo '<p class="' . ($run_status === 'handing_over' ? '' : 'text-muted small') . '">'
 						. htmlspecialchars((string)$run->get('sro_error')) . '</p>';
+				}
+				// The name to move, published from here where this site has a
+				// driver for the zone's DNS host (the run's own plan).
+				if ($run_status === 'handing_over' && !empty($v['name_move_box'])) {
+					require_once(PathHelper::getIncludePath('includes/dns/dns_publish_box.php'));
+					dns_publish_box_render($page, $v['name_move_box'], 'Move the mail hostname to the new server', 'nested');
 				}
 				// A waiting update can be stopped: draining has touched nothing,
 				// and a name move keeps both servers.

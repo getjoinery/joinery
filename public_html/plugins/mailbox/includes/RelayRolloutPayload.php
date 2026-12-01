@@ -23,6 +23,7 @@
  *
  * A run's own values (sro_fields): mail_hostname, and relay_id on an update.
  *
+ * @version 1.4 - a name move also waits until the name answers no IPv6 address but the new server's
  * @version 1.3 - a brought server's relay row is found by its confirmed address, then its mail hostname
  * @version 1.2 - a refused completion of a replacing update puts the relay row back; the old server is the drain
  *                source after a swap too, at its new address; a shared relay is not replaced by name move; the old
@@ -257,11 +258,26 @@ class RelayRolloutPayload implements RolloutPayload {
 			} catch (\Throwable $e) {
 				$found = array();
 			}
-			if (!in_array($new_ip, $found, true) || in_array($old['ip'], $found, true)) {
-				return 'Point ' . $host . ' (its A record) at ' . $new_ip . ' only. It answers '
-					. ($found ? implode(', ', $found) : 'nothing') . ' now. Mail reaching the old server is still '
-					. 'collected; until the name moves, the old server keeps the address list it had, so an address '
-					. 'added now is refused there and one removed is still accepted.';
+			// An IPv6 answer counts too: a sender that prefers it would still
+			// reach whatever server holds it.
+			try {
+				$found6 = DnsResolver::getAaaa($host);
+			} catch (\Throwable $e) {
+				$found6 = array();
+			}
+			$new_ipv6 = trim((string)$run->get('sro_instance_ipv6'));
+			$stray6 = array();
+			foreach ($found6 as $address) {
+				if ($new_ipv6 === '' || !IpAddress::same($address, $new_ipv6)) {
+					$stray6[] = $address;
+				}
+			}
+			if (!in_array($new_ip, $found, true) || in_array($old['ip'], $found, true) || $stray6) {
+				return 'Point ' . $host . ' at the new server only: its A record at ' . $new_ip
+					. ($found6 ? ', and its AAAA record ' . ($new_ipv6 !== '' ? 'at ' . $new_ipv6 : 'removed') : '')
+					. '. It answers ' . (($found || $found6) ? implode(', ', array_merge($found, $found6)) : 'nothing')
+					. ' now. Mail reaching the old server is still collected; until the name moves, the old server keeps '
+					. 'the address list it had, so an address added now is refused there and one removed is still accepted.';
 			}
 			// Senders that looked the name up before it moved still hold the old
 			// address until their copy expires: keep the old server that long.

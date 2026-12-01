@@ -24,7 +24,8 @@
  *   diff           the four outcomes, with cutovers called out
  *   all_green      every record is published as planned
  *
- * @version 1.10
+ * @version 1.11
+ * @changelog 1.11 - urlWith() keeps a fragment last, so a page returning to its own section keeps the box's query
  * @changelog 1.10 - handle() takes the floor a page sets for its own box (a buyer publishing their own domain), carried to the OAuth callback
  * @version 1.9
  * @changelog 1.9 - credentialFrom() and connect(), so a caller can write two plans with one credential in one request
@@ -644,12 +645,22 @@ class DnsPublishBox {
 		return $accounts;
 	}
 
-	/** Add query parameters to a URL that may already carry some. */
+	/**
+	 * Add query parameters to a URL that may already carry some. A fragment
+	 * (#relay-section) stays last: a query written after it never reaches the
+	 * server.
+	 */
 	public static function urlWith(string $url, array $params): string {
+		$fragment = '';
+		$hash = strpos($url, '#');
+		if ($hash !== false) {
+			$fragment = substr($url, $hash);
+			$url = substr($url, 0, $hash);
+		}
 		foreach ($params as $key => $value) {
 			$url .= (strpos($url, '?') === false ? '?' : '&') . rawurlencode($key) . '=' . rawurlencode((string)$value);
 		}
-		return $url;
+		return $url . $fragment;
 	}
 
 	/**

@@ -3594,8 +3594,10 @@ does until mail already looks wrong.
   the same address; elsewhere the new server takes the mail at once, the old
   one stays the relay's drain source (`MailboxRelay::drainSource()`, which the
   spool pull also collects from), and the Relay section asks for the mail
-  hostname's A record to point at the new address; until then the old server
-  keeps the address list it had. Once the name points at the new address and
+  hostname's A record (and its AAAA record, where it has one) to point at the
+  new server, with the DNS publish box beneath that publishes the change where
+  the zone's host has a driver; until then the old server keeps the address
+  list it had. Once the name answers only the new server's addresses and
   the record's time to live has passed, the old server is pulled empty and
   deleted (`RelayRolloutPayload::handOver()`). A relay that serves other
   deployments is never replaced. An update still draining, or waiting on the

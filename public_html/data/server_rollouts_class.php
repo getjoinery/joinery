@@ -47,6 +47,7 @@
  * moved the run can never move it back, and save() writes only the columns a
  * copy changed, so it never writes the status at all.
  *
+ * @version 1.5 - nameMovePlan(): the records an update by name move waits on, for the page's publish box
  * @version 1.4 - a brought target (D4): waiting and confirming, the code, the servers seen, the link value, the
  *                rerun update path
  * @version 1.3 - an update that replaces the server: sro_update_path, sro_replaces_*, sro_report, sro_switch_step,
@@ -542,6 +543,49 @@ class ServerRollout extends SystemBase {
 			'ip'          => (string)$this->get('sro_replaces_ip'),
 			'ipv6'        => (string)$this->get('sro_replaces_ipv6'),
 		);
+	}
+
+	/**
+	 * The records an update by name move waits on, while it waits: the
+	 * payload's address name (addressName()) pointing at the new server only,
+	 * for the page to offer in its publish box. Null at any other time.
+	 *
+	 * The A record names the new IPv4 address. An IPv6 record is planned only
+	 * where the name answers one now: the new server's address when it has
+	 * one, else none at all, so the old server's never outlives it.
+	 */
+	public function nameMovePlan(): ?DnsRecordPlan {
+		if (!$this->isUpgrade() || (string)$this->get('sro_update_path') !== 'rename'
+				|| (string)$this->get('sro_status') !== 'handing_over') {
+			return null;
+		}
+		$new_ip = trim((string)$this->get('sro_instance_ip'));
+		try {
+			$host = strtolower(trim($this->payload()->addressName($this)));
+		} catch (\Throwable $e) {
+			return null;
+		}
+		if ($host === '' || $new_ip === '') {
+			return null;
+		}
+		require_once(PathHelper::getIncludePath('includes/dns/DnsRecordPlan.php'));
+		$plan = new DnsRecordPlan($host, (string)$this->get('sro_payload'));
+		$plan->addRecord('A', $host, $new_ip, null, null, 'The new server. The old one is deleted once this is the only answer.');
+		try {
+			$aaaa = DnsResolver::getAaaa($host);
+		} catch (\Throwable $e) {
+			$aaaa = array();
+		}
+		if ($aaaa) {
+			$new_ipv6 = trim((string)$this->get('sro_instance_ipv6'));
+			if ($new_ipv6 !== '') {
+				$plan->addRecord('AAAA', $host, $new_ipv6, null, null, 'The new server\'s IPv6 address.');
+			} else {
+				$plan->addAbsent('AAAA', $host, DnsRecord::ANY_VALUE, 'The new server has no IPv6 address, so this name '
+					. 'must not answer one.');
+			}
+		}
+		return $plan;
 	}
 
 	/** True when this update replaces its server with a new one (swap or rename). */

@@ -100,4 +100,12 @@ check(DnsPublishBox::resultSeverity(publish_result(array(
 	result_row('skipped', true), result_row('skipped', true),
 ))) === DisplayMessage::MESSAGE_WARNING, 'a publish that skipped everything is never green');
 
+section('Where the box sends the operator back to');
+
+check(DnsPublishBox::urlWith('/admin/page#relay-section', array('dns_show' => '1', 'dns_provider' => 'cloudflare'))
+	=== '/admin/page?dns_show=1&dns_provider=cloudflare#relay-section',
+	'a page returning to its own section keeps the query before the fragment, where the server sees it');
+check(DnsPublishBox::urlWith('/admin/page?id=4', array('dns_show' => '1')) === '/admin/page?id=4&dns_show=1',
+	'a query already there is added to');
+
 harness_finish();

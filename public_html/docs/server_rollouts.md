@@ -229,7 +229,11 @@ records it (`sro_update_path`):
 3. **Replace, then move the name** (`rename`), at any other provider, when the payload names one
    (`addressName()`). The new server keeps its own address; its report completes the payload at
    once, and each pass asks the payload's `handOver()` until it lets the old server go, which is
-   then deleted.
+   then deleted. While it waits, `ServerRollout::nameMovePlan()` is the change to publish: the
+   name's A record at the new server, and its AAAA record at the new server's IPv6 address (or
+   removed, when the new server has none) where the name answers one. A page hands that plan to
+   the shared DNS publish box (`DnsPublishBox`, see [DNS Management](dns_management.md)), so a
+   zone at a host with a driver is changed from the page.
 
 With none of the three, the update is refused before anything is touched. The old server's id and
 addresses are kept on the run (`sro_replaces_*`). Before the switch-over a failure deletes only the

@@ -917,9 +917,14 @@ class ServerRolloutTest {
 		$r->advance($run);
 		check((string)$run->get('sro_status') === 'handing_over' && strpos((string)$run->get('sro_error'), 'Point mx.rename.example') !== false
 			&& count($this->driver->deleted) === 0, 'while the payload waits, the page says for what and nothing is deleted');
+		$plan = $run->nameMovePlan();
+		$records = $plan ? array_map(function ($rec) { return $rec->type . ' ' . $rec->name . ' ' . $rec->value; }, $plan->getRecords()) : array();
+		check($records === array('A mx.rename.example 198.51.100.77') && $plan->getOwner() === 'sro_test',
+			'the page\'s publish box is offered the name at the new address, owned by the payload', json_encode($records));
 		$r->advance($run);
 		check((string)$run->get('sro_status') === 'done' && $this->driver->deleted === array('sro-old')
 			&& ($this->payload->handovers[0]['instance_id'] ?? '') === 'sro-old', 'then the old server is deleted and the run is done');
+		check($run->nameMovePlan() === null, 'and nothing is offered to publish once it is done');
 	}
 
 	private function broughtRun(): ServerRollout {
