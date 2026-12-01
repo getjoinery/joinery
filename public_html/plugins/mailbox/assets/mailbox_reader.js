@@ -1,5 +1,7 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.14 - Reply and Reply All answer the message's Reply-To when it names one; the message shows a
+ *                 Reply-To line when it differs from the sender
  * @version 3.13 - a reply or forward shows its quote in the composer, folded behind Show quoted text, to read,
  *                 trim or delete; left untouched the server still adds the original, edited or removed the
  *                 body is sent as written (quote=in_body)
@@ -2540,6 +2542,13 @@
 		// to the one routing address it has.
 		left.appendChild(addressLine('to', m.to || m.recipient || '', m.alias_id));
 		if (m.cc) left.appendChild(addressLine('Cc:', m.cc, m.alias_id));
+		// Reply-To, when it names someone other than the sender: Reply goes there.
+		if (!outbound && m.reply_to && /@/.test(m.reply_to)
+				&& splitAddrs(m.reply_to).some(function (a) {
+					return extractEmail(a).toLowerCase() !== extractEmail(m.sender || '').toLowerCase();
+				})) {
+			left.appendChild(addressLine('Reply-To:', m.reply_to, m.alias_id));
+		}
 		// Bcc line: only your own Sent copy carries it (its own sealed column).
 		if (outbound && m.bcc) left.appendChild(addressLine('Bcc:', m.bcc, m.alias_id));
 		if (!outbound && !directMark) {
@@ -5093,19 +5102,29 @@
 			to = splitAddrs(source.to || source.recipient).filter(keep).join(', ');
 			if (mode === 'reply_all') cc = splitAddrs(source.cc).filter(keep).join(', ');
 		} else {
-			to = sender;
+			// Where the sender asked replies to go (Reply-To: a mailing list, a
+			// support desk behind a no-reply sender, the person who filled in a
+			// form), else the sender, as every mail program does. Only real
+			// addresses count, and never this mailbox itself.
+			var replyTo = splitAddrs(source.reply_to || '').filter(function (a) {
+				var e = extractEmail(a).toLowerCase();
+				return e.indexOf('@') > 0 && e !== own;
+			});
+			to = replyTo.length ? replyTo.join(', ') : sender;
 			if (mode === 'reply_all') {
-				// Everyone the message went to (To + Cc), minus this mailbox and
-				// the sender, who is already in To. A row with neither list
+				// Everyone the message went to (To + Cc), minus this mailbox, the
+				// sender and whoever is already in To. A row with neither list
 				// stored has only its routing address to offer.
 				var seen = {};
+				splitAddrs(to).forEach(function (a) { seen[extractEmail(a).toLowerCase()] = true; });
 				var everyone = (source.to || source.cc)
 					? splitAddrs(source.to).concat(splitAddrs(source.cc))
 					: splitAddrs(source.recipient);
 				cc = everyone.filter(function (a) {
 					var la = a.toLowerCase();
-					if (la === own || la === sender.toLowerCase() || seen[la]) return false;
-					seen[la] = true;
+					var e = extractEmail(a).toLowerCase();
+					if (la === own || e === own || e === sender.toLowerCase() || seen[e]) return false;
+					seen[e] = true;
 					return true;
 				}).join(', ');
 			}

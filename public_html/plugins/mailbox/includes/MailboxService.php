@@ -49,6 +49,7 @@
  * File::is_viewable() (owner-or-admin), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.72 - a message carries reply_to (iem_reply_to, or its retained header block's Reply-To)
  * @version 1.71 - the list preview never shows an AI summary of a sent message
  * @version 1.70 - the sender-check readout knows a Joinery Direct row (InboundEmailMessage::authOrigin)
  * @version 1.69 - previewMaxBytes() and PREVIEW_MAX_CHARS: the text preview's limits, one place for the server's
@@ -1830,6 +1831,9 @@ class MailboxService {
 				// from. '' when the message carried none.
 				'to'                => $lists['to'],
 				'cc'                => $lists['cc'],
+				// Where the sender asked replies to go (iem_reply_to): Reply sends
+				// there. '' when the message named none.
+				'reply_to'          => $lists['reply_to'],
 				'subject'           => $decrypted['iem_subject'],
 				'received_time'     => $r['iem_received_time'],
 				'is_read'           => (bool)$this->pgBool($r['iem_is_read']),
@@ -1911,7 +1915,7 @@ class MailboxService {
 	/** The columns a thread payload is built from (getThread, fortressExportMessages). */
 	private static function threadColumnsSql(): string {
 		return "iem_inbound_email_message_id, iem_iea_inbound_email_alias_id,
-					iem_sender, iem_recipient, iem_bcc, iem_to, iem_cc, iem_subject, iem_received_time,
+					iem_sender, iem_recipient, iem_bcc, iem_to, iem_cc, iem_reply_to, iem_subject, iem_received_time,
 					iem_is_read, iem_is_starred, iem_read_time, iem_dkim_result,
 					iem_spf_result, iem_dmarc_result, iem_dmarc_policy, iem_auth_source, iem_spam_score,
 					iem_spam_verdict, iem_spam_reason, iem_spam_meta,
@@ -1923,7 +1927,7 @@ class MailboxService {
 					iem_raw_storage_driver, iem_raw_storage_key, iem_source_gone_time,
 					(COALESCE(length(iem_raw_message), 0) > 0) AS iem_has_inline_raw,
 					(COALESCE(length(iem_raw_headers), 0) > 0) AS iem_has_raw_headers,
-					CASE WHEN iem_to IS NULL AND iem_cc IS NULL THEN iem_raw_headers END AS iem_raw_headers_for_lists,
+					CASE WHEN (iem_to IS NULL AND iem_cc IS NULL) OR iem_reply_to IS NULL THEN iem_raw_headers END AS iem_raw_headers_for_lists,
 					CASE WHEN " . InboundEmailMessage::mailKeySql() . " THEN iem_raw_headers END AS iem_raw_headers,
 					iem_attachment_manifest";
 	}
@@ -1991,7 +1995,7 @@ class MailboxService {
 		// The AI verdicts the owner's browser sealed, and the header block its
 		// digest reads, travel sealed too (specs/fortress_mail_device_ai.md § R4).
 		$sealed = InboundEmailMessage::sealedForBrowser($r, array('iem_sender', 'iem_subject', 'iem_body_plain',
-			'iem_body_html', 'iem_to', 'iem_cc', 'iem_recipient', 'iem_bcc', 'iem_attachment_manifest',
+			'iem_body_html', 'iem_to', 'iem_cc', 'iem_reply_to', 'iem_recipient', 'iem_bcc', 'iem_attachment_manifest',
 			'iem_ai_summary', 'iem_ai_scan', 'iem_raw_headers'));
 		if ($pending) {
 			$sealed['pending'] = true;
@@ -2136,17 +2140,25 @@ class MailboxService {
 	 * @return array<string,string> the same column names, decrypted (or unchanged)
 	 */
 	/**
-	 * A message's To / Cc lists for the reader. iem_to / iem_cc when the row has
-	 * them; a row stored before those columns existed answers from its retained
-	 * wire header block instead (parsed in memory, never written back — a page
-	 * view writes nothing), and a row with neither says ''. A locked sealed
-	 * column renders the same placeholder as every other locked content field.
+	 * A message's To / Cc / Reply-To lists for the reader. The stored columns
+	 * when the row has them; what a row lacks (stored before the column existed,
+	 * or a message that carried no Reply-To) is answered from its retained wire
+	 * header block (parsed in memory, never written back — a page view writes
+	 * nothing), and a row with neither says ''. A locked sealed column renders
+	 * the same placeholder as every other locked content field; a locked
+	 * Reply-To is '' (Reply falls back to the sender, never to a placeholder).
 	 *
-	 * @return array{to:string,cc:string}
+	 * @return array{to:string,cc:string,reply_to:string}
 	 */
 	private function addressListsFor(array $row, array $decrypted): array {
-		$lists = array('to' => (string)($decrypted['iem_to'] ?? ''), 'cc' => (string)($decrypted['iem_cc'] ?? ''));
-		if ($lists['to'] !== '' || $lists['cc'] !== '') {
+		$lists = array('to' => (string)($decrypted['iem_to'] ?? ''), 'cc' => (string)($decrypted['iem_cc'] ?? ''),
+			'reply_to' => (string)($decrypted['iem_reply_to'] ?? ''));
+		if ($lists['reply_to'] === self::SEALED_PLACEHOLDER) {
+			$lists['reply_to'] = '';
+		}
+		$need_lists = ($lists['to'] === '' && $lists['cc'] === '');
+		$need_reply_to = ($lists['reply_to'] === '');
+		if (!$need_lists && !$need_reply_to) {
 			return $lists;
 		}
 		$block = $row['iem_raw_headers_for_lists'] ?? null;
@@ -2157,18 +2169,30 @@ class MailboxService {
 			$block = InboundEmailMessage::decryptSealedFieldStatic('iem_raw_headers', $block, $row);
 		} catch (VaultLockedException $e) {
 			$this->content_locked = true;
-			return array('to' => self::SEALED_PLACEHOLDER, 'cc' => self::SEALED_PLACEHOLDER);
+			if ($need_lists) {
+				$lists['to'] = self::SEALED_PLACEHOLDER;
+				$lists['cc'] = self::SEALED_PLACEHOLDER;
+			}
+			return $lists;
 		} catch (Throwable $e) {
 			return $lists;
 		}
-		return MailAddressList::fromHeaderBlock((string)$block);
+		$found = MailAddressList::fromHeaderBlock((string)$block);
+		if ($need_lists) {
+			$lists['to'] = $found['to'];
+			$lists['cc'] = $found['cc'];
+		}
+		if ($need_reply_to) {
+			$lists['reply_to'] = $found['reply_to'];
+		}
+		return $lists;
 	}
 
 	private function decryptThreadRow(array $row): array {
 		$fields = array('iem_sender', 'iem_recipient', 'iem_bcc', 'iem_subject', 'iem_body_plain', 'iem_body_html', 'iem_ai_summary', 'iem_ai_scan');
 		// iem_to / iem_cc are read by getThread only; a caller that did not select
 		// them (allowSender) gets no key for them rather than a warning.
-		foreach (array('iem_to', 'iem_cc') as $col) {
+		foreach (array('iem_to', 'iem_cc', 'iem_reply_to') as $col) {
 			if (array_key_exists($col, $row)) {
 				$fields[] = $col;
 			}

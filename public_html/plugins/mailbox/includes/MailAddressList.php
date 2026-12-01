@@ -97,14 +97,15 @@ class MailAddressList {
 	}
 
 	/**
-	 * The To and Cc lists from a raw wire header block — what a row stored
-	 * before iem_to / iem_cc existed can still answer from its retained
-	 * iem_raw_headers. Folded lines are joined; a repeated header is one list.
+	 * The To, Cc and Reply-To lists from a raw wire header block — what a row
+	 * stored before iem_to / iem_cc / iem_reply_to existed can still answer from
+	 * its retained iem_raw_headers. Folded lines are joined; a repeated header is
+	 * one list.
 	 *
-	 * @return array{to:string,cc:string} canonical stored strings ('' when absent)
+	 * @return array{to:string,cc:string,reply_to:string} canonical stored strings ('' when absent)
 	 */
 	public static function fromHeaderBlock(string $block): array {
-		$found = array('to' => array(), 'cc' => array());
+		$found = array('to' => array(), 'cc' => array(), 'reply-to' => array());
 		$current = null;
 		foreach (preg_split('/\r\n|\n/', $block) as $line) {
 			if ($line !== '' && ($line[0] === ' ' || $line[0] === "\t")) {
@@ -114,7 +115,7 @@ class MailAddressList {
 				continue;
 			}
 			$current = null;
-			if (preg_match('/^(to|cc):\s*(.*)$/i', $line, $m)) {
+			if (preg_match('/^(to|cc|reply-to):\s*(.*)$/i', $line, $m)) {
 				$current = strtolower($m[1]);
 				$found[$current][] = trim($m[2]);
 			}
@@ -122,6 +123,7 @@ class MailAddressList {
 		return array(
 			'to' => self::fromHeader($found['to']),
 			'cc' => self::fromHeader($found['cc']),
+			'reply_to' => self::fromHeader($found['reply-to']),
 		);
 	}
 

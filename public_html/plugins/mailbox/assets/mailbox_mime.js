@@ -37,6 +37,7 @@
  *     as a text/plain body, so a broken message still shows its words.
  *   - Body text keeps the message's own line endings.
  *
+ * @version 1.2 - replyTo: the Reply-To header, decoded
  * @version 1.1 - a part is inline only when the HTML body shows it by cid: (inlineIds/isInline,
  *   the rule InlineParts.php applies on the server), whatever its disposition says (B5)
  * @version 1.0
@@ -607,7 +608,7 @@
 
 	function emptyResult() {
 		return {
-			headers: '', from: '', to: '', cc: '', subject: '', date: '', messageId: '',
+			headers: '', from: '', to: '', cc: '', replyTo: '', subject: '', date: '', messageId: '',
 			inReplyTo: '', references: '', textPlain: '', textHtml: '', attachments: []
 		};
 	}
@@ -643,6 +644,7 @@
 			result.from = dec('from');
 			result.to = dec('to');
 			result.cc = dec('cc');
+			result.replyTo = dec('reply-to');
 			result.subject = dec('subject');
 			result.date = raw('date');
 			result.messageId = raw('message-id');

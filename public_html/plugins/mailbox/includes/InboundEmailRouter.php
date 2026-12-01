@@ -1822,27 +1822,30 @@ class InboundEmailRouter {
 		return InboundEmailMessage::sealAndPersistContent($message_id, $vault, $sender,
 			(string)$recipient, $subject, $body_plain, $body_html, $recipient !== null,
 			'', null, null, $raw_headers,
-			(string)($lists['to'] ?? ''), (string)($lists['cc'] ?? ''));
+			(string)($lists['to'] ?? ''), (string)($lists['cc'] ?? ''), (string)($lists['reply_to'] ?? ''));
 	}
 
 	/**
-	 * The To and Cc lists from a parsed header set, in MailAddressList's canonical
-	 * form — what iem_to / iem_cc hold. '' when the header is absent.
+	 * The To, Cc and Reply-To lists from a parsed header set, in MailAddressList's
+	 * canonical form — what iem_to / iem_cc / iem_reply_to hold. '' when the
+	 * header is absent.
 	 *
-	 * @return array{to:string,cc:string}
+	 * @return array{to:string,cc:string,reply_to:string}
 	 */
 	public function addressListsFromHeaders(array $headers): array {
 		return array(
 			'to' => MailAddressList::fromHeader($headers['to'] ?? ''),
 			'cc' => MailAddressList::fromHeader($headers['cc'] ?? ''),
+			'reply_to' => MailAddressList::fromHeader($headers['reply-to'] ?? ''),
 		);
 	}
 
-	/** iem_to / iem_cc column values for a row insert: NULL for an empty list. */
+	/** iem_to / iem_cc / iem_reply_to column values for a row insert: NULL for an empty list. */
 	private function addressListColumns(array $lists, bool $sealing): array {
 		return array(
 			'iem_to' => ($sealing || $lists['to'] === '') ? null : $lists['to'],
 			'iem_cc' => ($sealing || $lists['cc'] === '') ? null : $lists['cc'],
+			'iem_reply_to' => ($sealing || ($lists['reply_to'] ?? '') === '') ? null : $lists['reply_to'],
 		);
 	}
 

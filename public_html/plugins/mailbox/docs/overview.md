@@ -2396,6 +2396,18 @@ a name). An empty list is NULL. A row stored before the columns existed answers
 from its retained `iem_raw_headers` at read time (`MailboxService::addressListsFor`,
 parsed in memory, never written back); a row with neither answers `''`.
 
+**Where replies go.** The message's **Reply-To** list is kept the same way, in
+`iem_reply_to` (sealed like `iem_to`, filled on every ingest path through the same
+parser, NULL when the message named none; an end-to-end message's browser parse
+seals it as well). A row without it answers from its retained header block, as
+above, so older mail honours Reply-To too; a locked one answers `''`. The reader
+shows a **Reply-To:** line when it names someone other than the sender, and
+**Reply** addresses it instead of the sender (a mailing list, the support address
+behind a no-reply sender, the person who filled in a form); **Reply All** puts it
+in To and copies everyone else the message named, minus the mailbox and the
+sender. A Reply-To naming only the mailbox itself, or nothing that is an address,
+is ignored, and Reply goes to the sender.
+
 **Reading.** `InboundEmailMessage::$sealed_fields` + `decryptSealedField()` /
 `decryptSealedFieldStatic()` are the Sealed Vault's generic model read hook: any
 `$msg->get('iem_body_plain')` on a loaded model decrypts automatically when the owner's

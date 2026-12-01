@@ -6,7 +6,8 @@
  * needs: []
  */
 /**
- * Who else a message went to: the To and Cc lists (iem_to / iem_cc) survive
+ * Who else a message went to, and where replies go: the To, Cc and Reply-To
+ * lists (iem_to / iem_cc / iem_reply_to) survive
  * every ingest path and reach the reader.
  *
  *  - MailAddressList: quoted names containing commas, comments, groups,
@@ -25,6 +26,7 @@
  *
  * Run: php tests/run.php db --filter=message_address_lists
  *
+ * @version 1.2 - Reply-To (iem_reply_to): stored on every ingest path, sealed, read back, and from the header block on an older row
  * @version 1.1 - the typed compose field: MailboxSender::parseAddressList keeps names
  */
 
@@ -83,8 +85,10 @@ $block = "Return-Path: <z@a.example>\r\nTo: \"info@x.example\" <info@x.example>\
 $lists = MailAddressList::fromHeaderBlock($block);
 check($lists['to'] === 'info@x.example' && $lists['cc'] === $CC_CANON,
 	'fromHeaderBlock() unfolds a continued Cc and ignores X-To', json_encode($lists));
-check(MailAddressList::fromHeaderBlock("Subject: none\r\n") === array('to' => '', 'cc' => ''),
-	'a block with neither header answers two empty lists');
+check(MailAddressList::fromHeaderBlock("Subject: none\r\n") === array('to' => '', 'cc' => '', 'reply_to' => ''),
+	'a block with none of the headers answers three empty lists');
+check(MailAddressList::fromHeaderBlock("Reply-To: \"Lists, All\" <list@x.example>\r\nX-Reply-To: no@x.example\r\n")['reply_to']
+		=== '"Lists, All" <list@x.example>', 'fromHeaderBlock() reads Reply-To, and ignores X-Reply-To');
 
 // ---- Fixtures --------------------------------------------------------------
 $user = make_user('AddrLists');
@@ -141,6 +145,7 @@ $raw_email = function (string $token, string $recipient) use ($CC_HEADER) {
 		'From: "Hartleb, Zak" <zhartleb@akamai.example>',
 		'To: "' . $recipient . '" <' . $recipient . '>',
 		'CC: ' . $CC_HEADER,
+		'Reply-To: "The List" <list@akamai.example>',
 		'Subject: Thread ' . $token,
 		'Message-ID: <' . $token . '@example.com>',
 		'MIME-Version: 1.0',
@@ -207,28 +212,37 @@ $m = $reload($plain_id);
 check((string)$m->get('iem_to') === $plain_addr, 'iem_to holds the To list (name equal to address dropped)', (string)$m->get('iem_to'));
 check((string)$m->get('iem_cc') === $CC_CANON, 'iem_cc holds the Cc list in canonical form', (string)$m->get('iem_cc'));
 check((string)$m->get('iem_recipient') === $plain_addr, 'iem_recipient is still the one routing address');
+check((string)$m->get('iem_reply_to') === '"The List" <list@akamai.example>', 'iem_reply_to holds the Reply-To list', (string)$m->get('iem_reply_to'));
 
 $thread = $thread_of($plain_alias, $m);
 check(count($thread) === 1 && $thread[0]['to'] === $plain_addr && $thread[0]['cc'] === $CC_CANON,
 	'getThread returns to and cc', json_encode(array($thread[0]['to'] ?? null, $thread[0]['cc'] ?? null)));
+check(($thread[0]['reply_to'] ?? null) === '"The List" <list@akamai.example>', 'and reply_to', (string)($thread[0]['reply_to'] ?? 'null'));
 
 // ---- Rows from before the columns existed ---------------------------------
 section('A legacy row answers from its retained header block, or says nothing');
 
+// A row stored before iem_reply_to existed, with its To and Cc stored: the
+// Reply-To comes from the header block, and the stored lists stay as they are.
+$db->prepare('UPDATE iem_inbound_email_messages SET iem_reply_to = NULL
+	WHERE iem_inbound_email_message_id = ?')->execute(array($plain_id));
+$thread = $thread_of($plain_alias, $reload($plain_id));
+check($thread[0]['reply_to'] === '"The List" <list@akamai.example>' && $thread[0]['to'] === $plain_addr,
+	'NULL iem_reply_to + retained headers: Reply-To comes from iem_raw_headers', json_encode(array($thread[0]['reply_to'], $thread[0]['to'])));
 $db->prepare('UPDATE iem_inbound_email_messages SET iem_to = NULL, iem_cc = NULL
 	WHERE iem_inbound_email_message_id = ?')->execute(array($plain_id));
 $thread = $thread_of($plain_alias, $reload($plain_id));
 check($thread[0]['to'] === $plain_addr && $thread[0]['cc'] === $CC_CANON,
 	'NULL columns + retained headers: the lists come from iem_raw_headers', json_encode(array($thread[0]['to'], $thread[0]['cc'])));
 $after = $raw_row($plain_id);
-check($after['iem_to'] === null && $after['iem_cc'] === null,
+check($after['iem_to'] === null && $after['iem_cc'] === null && $after['iem_reply_to'] === null,
 	'…and the page view wrote nothing back');
 
 $db->prepare('UPDATE iem_inbound_email_messages SET iem_raw_headers = NULL
 	WHERE iem_inbound_email_message_id = ?')->execute(array($plain_id));
 $thread = $thread_of($plain_alias, $reload($plain_id));
-check($thread[0]['to'] === '' && $thread[0]['cc'] === '',
-	'NULL columns and no header block: both lists are empty strings');
+check($thread[0]['to'] === '' && $thread[0]['cc'] === '' && $thread[0]['reply_to'] === '',
+	'NULL columns and no header block: every list is an empty string');
 
 // ---- IMAP-extracted path ---------------------------------------------------
 section('The IMAP-extracted path stores the lists from its parsed headers');
@@ -241,7 +255,7 @@ $res = $router->storeExtracted(array(
 	'body_plain'        => 'Body of ' . $token . '.',
 	'body_html'         => '',
 	'message_id_header' => '<' . $token . '@example.com>',
-	'headers'           => array('to' => $plain_addr . ', other@x.example', 'cc' => $CC_HEADER),
+	'headers'           => array('to' => $plain_addr . ', other@x.example', 'cc' => $CC_HEADER, 'reply-to' => 'help@x.example'),
 	'size_bytes'        => 100,
 	'received_time'     => gmdate('Y-m-d H:i:s'),
 ), $plain_alias, $plain_domain, $plain_addr, $auth);
@@ -250,6 +264,7 @@ harness_register_model('InboundEmailMessage', $imap_id);
 $m = $reload($imap_id);
 check((string)$m->get('iem_to') === $plain_addr . ', other@x.example' && (string)$m->get('iem_cc') === $CC_CANON,
 	'storeExtracted stores To and Cc', json_encode(array($m->get('iem_to'), $m->get('iem_cc'))));
+check((string)$m->get('iem_reply_to') === 'help@x.example', 'and Reply-To', (string)$m->get('iem_reply_to'));
 
 // ---- Joinery Direct --------------------------------------------------------
 section('Joinery Direct carries To and Cc in the header part, never Bcc');
@@ -296,10 +311,14 @@ check($crypto->openField((string)$row['iem_cc'], $dek, InboundEmailMessage::seal
 	'the sealed Cc opens with the row DEK to the canonical list');
 check($crypto->openField((string)$row['iem_to'], $dek, InboundEmailMessage::sealAd($sealed_id, 'iem_to')) === $sealed_addr,
 	'so does the sealed To');
+check(strpos((string)$row['iem_reply_to'], 'v1.aead.') === 0
+	&& $crypto->openField((string)$row['iem_reply_to'], $dek, InboundEmailMessage::sealAd($sealed_id, 'iem_reply_to')) === '"The List" <list@akamai.example>',
+	'Reply-To is sealed too, and opens to the canonical list');
 
 $thread = $thread_of($sealed_alias, $reload($sealed_id));
 check($thread[0]['to'] === MailboxService::SEALED_PLACEHOLDER && $thread[0]['cc'] === MailboxService::SEALED_PLACEHOLDER,
 	'with no unlock window the reader gets the placeholder, not ciphertext', json_encode(array($thread[0]['to'], $thread[0]['cc'])));
+check($thread[0]['reply_to'] === '', 'and a locked Reply-To is empty, never a placeholder Reply would address', (string)$thread[0]['reply_to']);
 
 // A sealed legacy row (lists NULL, header block sealed) is locked, not empty.
 $db->prepare('UPDATE iem_inbound_email_messages SET iem_to = NULL, iem_cc = NULL

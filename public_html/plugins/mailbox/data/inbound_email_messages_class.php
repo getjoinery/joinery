@@ -106,6 +106,7 @@
  * cleared last). aliasSealedContentActive() is the search-path key: the sealed FTS index
  * serves a mailbox only while sealed content actually remains.
  *
+ * @version 1.59 - iem_reply_to: the Reply-To list as the message carried it, sealed like iem_to
  * @version 1.58 - drainAllowed() checks the mailbox and domain rows too; endFinishedDrains() (reviewer2 R6)
  * @version 1.57 - drainAllowed(): the Fortress lowering walk acts only where the app lowered (D3)
  * @version 1.56 - singleOwnerUserId() and domainOwnerUserId() check the Fortress anchor seal of the row they answer from
@@ -308,13 +309,14 @@ class InboundEmailMessage extends SystemBase {
 	// iem_to / iem_cc (the To and Cc lists as the message carried them) are content
 	// on EVERY direction — who else a received message went to is as much the
 	// owner's business as who they wrote to — so they seal like iem_sender, with no
-	// direction guard.
+	// direction guard. iem_reply_to (where the sender asked replies to go) is the
+	// same kind of content and seals the same way.
 	// iem_search_text / iem_snippet / iem_attachment_manifest (FORTRESS_DERIVED)
 	// exist only on a Fortress row (specs/client_custody_mail.md § R2), where the
 	// server can open nothing: they carry what the server derives from the
 	// plaintext on every other row (the search index input, the list preview, the
 	// attachment names). A row leaving Fortress drops them.
-	public static $sealed_fields = array('iem_sender', 'iem_subject', 'iem_body_plain', 'iem_body_html', 'iem_recipient', 'iem_bcc', 'iem_draft_state', 'iem_ai_summary', 'iem_ai_scan', 'iem_raw_headers', 'iem_to', 'iem_cc', 'iem_search_text', 'iem_snippet', 'iem_attachment_manifest');
+	public static $sealed_fields = array('iem_sender', 'iem_subject', 'iem_body_plain', 'iem_body_html', 'iem_recipient', 'iem_bcc', 'iem_draft_state', 'iem_ai_summary', 'iem_ai_scan', 'iem_raw_headers', 'iem_to', 'iem_cc', 'iem_reply_to', 'iem_search_text', 'iem_snippet', 'iem_attachment_manifest');
 
 	// Sealing runs through this class's own sealAndPersistContent() /
 	// sealExistingRow() paths,
@@ -341,7 +343,7 @@ class InboundEmailMessage extends SystemBase {
 	 */
 	public static $browser_appendable_fields = array('iem_ai_summary', 'iem_ai_scan');
 
-	public static $optional_sealed_fields = array('iem_bcc', 'iem_draft_state', 'iem_ai_summary', 'iem_ai_scan', 'iem_raw_headers', 'iem_to', 'iem_cc', 'iem_search_text', 'iem_snippet', 'iem_attachment_manifest');
+	public static $optional_sealed_fields = array('iem_bcc', 'iem_draft_state', 'iem_ai_summary', 'iem_ai_scan', 'iem_raw_headers', 'iem_to', 'iem_cc', 'iem_reply_to', 'iem_search_text', 'iem_snippet', 'iem_attachment_manifest');
 
 	// AI surface (docs/example_class.php § AI): recipes may read mail through the
 	// query_model tool. On a protected domain a locked row is EXCLUDED from
@@ -420,6 +422,10 @@ class InboundEmailMessage extends SystemBase {
 		// columns existed (the read path then falls back to iem_raw_headers).
 		'iem_to'                  => array('type'=>'text', 'is_nullable'=>true),
 		'iem_cc'                  => array('type'=>'text', 'is_nullable'=>true),
+		// The Reply-To list as the message carried it (canonical form), sealed like
+		// iem_to: where Reply sends. NULL when the message had none, or on a row
+		// stored before the column (the read path falls back to iem_raw_headers).
+		'iem_reply_to'            => array('type'=>'text', 'is_nullable'=>true),
 		// Draft scratch state (specs/mailbox_compose_maturity.md § Phase 2): a sealed JSON
 		// string {mode, source_id, to, cc} holding what the existing columns can't (To vs Cc
 		// split, reply/forward source + mode) so reopening a draft restores the exact fields.
@@ -1854,7 +1860,7 @@ class InboundEmailMessage extends SystemBase {
 			string $recipient, string $subject, string $body_plain, string $body_html,
 			bool $seal_recipient = false, string $bcc = '', ?string $draft_state = null,
 			?string $reuse_dek = null, ?string $raw_headers = null,
-			?string $to = null, ?string $cc = null): string {
+			?string $to = null, ?string $cc = null, ?string $reply_to = null): string {
 		require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
 
 		// The always-sealed content columns. iem_recipient/iem_bcc are added only
@@ -1890,6 +1896,9 @@ class InboundEmailMessage extends SystemBase {
 		}
 		if ($cc !== null && $cc !== '') {
 			$columns['iem_cc'] = $cc;
+		}
+		if ($reply_to !== null && $reply_to !== '') {
+			$columns['iem_reply_to'] = $reply_to;
 		}
 
 		// SystemBase::sealColumns() mints or reuses the DEK, seals each value under

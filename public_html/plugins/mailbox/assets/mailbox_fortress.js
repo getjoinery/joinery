@@ -44,6 +44,7 @@
  * sends: a message leaves as plaintext for its recipients (B10), so a reply
  * carries the quoted source and a forward its parts.
  *
+ * @version 1.23 - an opened message carries reply_to (sealed at parse, or read from its header block)
  * @version 1.22 - Word, Excel, PowerPoint, OpenDocument and plain-text attachments offer the text preview, read on this
  *   device (attachmentText, MailboxDocText); onLock(fn) returns a function that takes fn off again
  * @version 1.21.1 - the relay-change popup closes at the Trust press, before the passkey prompt; a trust that
@@ -284,6 +285,10 @@ window.MailboxFortress = (function () {
 		m.body_html = o.iem_body_html || '';
 		m.to = o.iem_to || '';
 		m.cc = o.iem_cc || '';
+		// Where replies go: sealed at parse; a row parsed before that answers
+		// from its own header block, as the server does for a readable row.
+		m.reply_to = o.iem_reply_to
+			|| (o.iem_raw_headers ? MailboxMime.headerValue({ headers: o.iem_raw_headers }, 'reply-to') : '');
 		if (o.iem_recipient) m.recipient = o.iem_recipient;
 		if (o.iem_bcc) m.bcc = o.iem_bcc;
 		// What the owner's own model found, sealed under the row
@@ -861,6 +866,7 @@ window.MailboxFortress = (function () {
 			iem_raw_headers: p.headers,
 			iem_to: p.to,
 			iem_cc: p.cc,
+			iem_reply_to: p.replyTo || '',
 			iem_snippet: snippetOf(p.textPlain) || readable.replace(/\s+/g, ' ').trim().slice(0, 240),
 			iem_search_text: await packSearchText([p.from, p.subject, names.join(' '), p.textPlain, readable].join(' ')),
 			iem_attachment_manifest: p.attachments.length ? JSON.stringify(p.attachments.map(function (a) {

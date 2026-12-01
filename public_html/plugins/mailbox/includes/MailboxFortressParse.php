@@ -30,6 +30,7 @@
  * offset: PHP drops every upload past max_file_uploads (20 on this stack), and
  * a newsletter with more inline images than that is ordinary (B37).
  *
+ * @version 1.9 - a parse may fill iem_reply_to
  * @version 1.8 - attachment rows are marked ima_inline_by_body: decided by the body they were written with (B5)
  * @version 1.7 - a refused parse removes its own part Files as rule_checked_write() (standing() checked the owner)
  * @version 1.6 - the device parse's auth verdicts carry the stored DMARC policy (iem_dmarc_policy)
@@ -50,7 +51,7 @@ class MailboxFortressParse {
 
 	/** The columns a parse may fill (InboundEmailMessage::$sealed_fields, less the compose-only ones). */
 	const FIELDS = array('iem_sender', 'iem_subject', 'iem_body_plain', 'iem_body_html', 'iem_raw_headers',
-		'iem_to', 'iem_cc', 'iem_search_text', 'iem_snippet', 'iem_attachment_manifest');
+		'iem_to', 'iem_cc', 'iem_reply_to', 'iem_search_text', 'iem_snippet', 'iem_attachment_manifest');
 
 	/** A part name as the parser numbers it: '1', '2.1', '2.1.3'. */
 	const PART_PATTERN = '/^[1-9][0-9]{0,4}(\.[1-9][0-9]{0,4}){0,29}$/';
