@@ -12,6 +12,8 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * (no delete_time column) — the ieg_ precedent. Authorization for who may sync
  * lives in the logic layer (drive_share_sync); this class stays CRUD.
  *
+ * @version 1.3.0 - a grant re-seals the Fortress folders and files it reaches (anchor_fed_rows(),
+ *                  specs/fortress_new_material_anchors.md)
  * @version 1.2.0 - fga_entity_type indexed with fga_entity_id, for lookups by entity
  * @version 1.1.0
  */
@@ -19,6 +21,9 @@ class FileAccessGrant extends SystemBase {
 	public static $prefix = 'fga';
 	public static $tablename = 'fga_file_access_grants';
 	public static $access_class = 'personal';
+	// A grant on a folder decides the readers of every Fortress folder at or
+	// below it, so its writes check and re-seal them (anchor_fed_rows()).
+	public static $anchor_feeds = array();
 	public static $pkey_column = 'fga_file_access_grant_id';
 
 	// The grantee reference cascades on user delete. fga_granted_by_user_id is a
@@ -130,6 +135,38 @@ class FileAccessGrant extends SystemBase {
 		}
 
 		return $newly_granted;
+	}
+
+	/**
+	 * The sealed rows this grant reaches: on a folder, it and every Fortress
+	 * folder below it, then the Fortress files below it that sit in a folder
+	 * below Fortress (their own list is what such a grant changes); on a file,
+	 * the file. Folders come first, so a file's base is re-listed before it.
+	 */
+	protected function anchor_fed_rows(?array $stored, array $current): array {
+		$folders = array();
+		$files = array();
+		foreach (array($stored, $current) as $row) {
+			$id = (int)(($row ?? array())['fga_entity_id'] ?? 0);
+			if ($id <= 0) {
+				continue;
+			}
+			if (($row['fga_entity_type'] ?? '') === 'file') {
+				$files['file:' . $id] = array('file', $id);
+				continue;
+			}
+			if (($row['fga_entity_type'] ?? '') !== 'folder') {
+				continue;
+			}
+			foreach (Folder::fortress_rows_below($id, true) as $f) {
+				if ($f[0] === 'folder') {
+					$folders[$f[0] . ':' . $f[1]] = $f;
+				} else {
+					$files[$f[0] . ':' . $f[1]] = $f;
+				}
+			}
+		}
+		return array_values(array_merge($folders, $files));
 	}
 }
 

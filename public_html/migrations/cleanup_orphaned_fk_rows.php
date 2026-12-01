@@ -21,6 +21,16 @@ function cleanup_orphaned_fk_rows() {
 
 	// 1. Stray test-fixture users. Harness emails are @getjoinery.com and the
 	// prefixes are reserved for fixtures; real accounts never carry them.
+	// Their vault rows first, each Fortress anchor seal retired with it: the
+	// vault foreign key refuses a user delete that would leave them.
+	$stray = "SELECT usr_user_id FROM usr_users
+		 WHERE usr_email LIKE 'harnesstest\\_%@getjoinery.com'
+		    OR usr_email LIKE 'vaulttest\\_%@getjoinery.com'";
+	$vault_ids = $dblink->query('SELECT uev_user_encryption_vault_id FROM uev_user_encryption_vaults
+		WHERE uev_usr_user_id IN (' . $stray . ')')->fetchAll(PDO::FETCH_COLUMN);
+	FortressAnchorRows::bulkWrite('vault', $vault_ids, function () use ($dblink, $stray) {
+		$dblink->exec('DELETE FROM uev_user_encryption_vaults WHERE uev_usr_user_id IN (' . $stray . ')');
+	}, true);
 	$q = $dblink->prepare(
 		"DELETE FROM usr_users
 		 WHERE usr_email LIKE 'harnesstest\\_%@getjoinery.com'

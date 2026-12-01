@@ -15,6 +15,9 @@ class FolderException extends SystemBaseException {}
  * move, depth cap, and soft-delete cascade/selective-restore — are enforced in
  * the drive logic layer (logic/drive_*), not here; this class stays CRUD.
  *
+ * @version 1.3.0 - $anchor_fact = 'folder': every row carries a Fortress anchor seal, and a Fortress
+ *                  folder its sealed reader list (fol_fortress_readers; specs/fortress_new_material_anchors.md);
+ *                  protection_level() checks the seal; a move re-seals the Fortress folders and files below
  * @version 1.2.0 - a folder is owned by its member: permanent_delete on the owner, not a re-home
  *                  under USER_DELETED (which collided on the sibling-name index and failed the delete)
  * @version 1.1.0
@@ -24,6 +27,7 @@ class Folder extends SystemBase {
 	public static $tablename = 'fol_folders';
 	public static $access_class = 'personal';
 	public static $pkey_column = 'fol_folder_id';
+	public static $anchor_fact = 'folder';
 
 	// Not a REST/AI resource — all access flows through the drive_* actions.
 
@@ -53,6 +57,12 @@ class Folder extends SystemBase {
 		'fol_protection_level' => array('type' => 'varchar(16)', 'is_nullable' => false, 'default' => 'standard'),
 		'fol_create_time'      => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
 		'fol_delete_time'      => array('type' => 'timestamp(6)', 'is_nullable' => true),
+		// A Fortress folder's readers, as a JSON list of user ids, covered by its
+		// seal; NULL below Fortress (FortressAnchorRows).
+		'fol_fortress_readers' => array('type' => 'text', 'is_nullable' => true),
+		// The Fortress anchor's own columns (FortressAnchor): written only by the anchor.
+		'fol_anchor_seal'      => array('type' => 'varchar(64)', 'is_nullable' => true),
+		'fol_anchor_counter'   => array('type' => 'int8', 'is_nullable' => false, 'default' => 0),
 	);
 
 	// Sibling-name uniqueness among live rows. NULL parents must collide, so
@@ -74,7 +84,69 @@ class Folder extends SystemBase {
 	/** This folder's protection level, normalized (see ProtectionLevel). */
 	public function protection_level() {
 		require_once(PathHelper::getIncludePath('includes/ProtectionLevel.php'));
+		// The row must be what the server sealed (log-only until FortressAnchor::ENFORCE).
+		FortressAnchorRows::verifyModel('folder', $this);
 		return ProtectionLevel::normalize($this->get('fol_protection_level'));
+	}
+
+	/**
+	 * A folder moved under another parent takes that parent's grants, so every
+	 * Fortress folder below it is checked before the move and re-sealed after
+	 * (its own row is re-sealed as the fact it is).
+	 */
+	protected function anchor_fed_rows(?array $stored, array $current): array {
+		if ($stored === null || (int)($stored['fol_parent_folder_id'] ?? 0) === (int)($current['fol_parent_folder_id'] ?? 0)) {
+			return array();
+		}
+		return self::fortress_rows_below((int)$this->key, false);
+	}
+
+	/**
+	 * The sealed rows whose readers a folder's grants reach: the Fortress
+	 * folders in its subtree (it too when $self), then the Fortress files in
+	 * the subtree that sit in a folder below Fortress (their own list is what
+	 * such a grant decides; reviewer2 R7). Folders first, so a file's base is
+	 * re-listed before the file.
+	 *
+	 * @return array<int, array{0:string, 1:int}>
+	 */
+	public static function fortress_rows_below(int $folder_id, bool $self): array {
+		$out = self::fortress_folders_below($folder_id, $self);
+		$below = DriveHelper::descendant_folder_ids($folder_id);
+		$below[] = $folder_id;
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT f.fil_file_id FROM fil_files f
+			JOIN fol_folders d ON d.fol_folder_id = f.fil_fol_folder_id
+			WHERE f.fil_protection_level = 'fortress' AND d.fol_protection_level <> 'fortress'
+			  AND f.fil_fol_folder_id IN (" . DriveHelper::int_in_list($below) . ') ORDER BY 1');
+		$q->execute();
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $fid) {
+			$out[] = array('file', (int)$fid);
+		}
+		return $out;
+	}
+
+	/**
+	 * The Fortress folders in a folder's subtree, as [fact, id] for the anchor;
+	 * the folder itself too when $self.
+	 *
+	 * @return array<int, array{0:string, 1:int}>
+	 */
+	public static function fortress_folders_below(int $folder_id, bool $self): array {
+		$ids = DriveHelper::descendant_folder_ids($folder_id);
+		if ($self) {
+			$ids[] = $folder_id;
+		}
+		if (!$ids) {
+			return array();
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT fol_folder_id FROM fol_folders
+			WHERE fol_protection_level = 'fortress' AND fol_folder_id IN (" . DriveHelper::int_in_list($ids) . ') ORDER BY 1');
+		$q->execute();
+		$out = array();
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) {
+			$out[] = array('folder', (int)$id);
+		}
+		return $out;
 	}
 }
 

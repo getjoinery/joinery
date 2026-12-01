@@ -23,6 +23,7 @@ class QueuedEmailException extends SystemBaseException {}
  * give_up() and expire_stale(). EmailSender::send() writes the row and its
  * outcome; the SendQueuedEmails task sends Ready rows and retries Error rows.
  *
+ * @version 3.3 - outbox_write() saves behind DbConnector::savepoint()
  * @version 3.2 - equ_is_member_mail: every row written says whether it is a member's own mail (true) or the
  *   site's (false); NULL only on rows from before the mark (specs/agent_words_outbox_email_window.md B1, B15)
  * @version 3.1 - equ_given_up_time (kept across a send-once revive, cleared by Sent); readdress() for a retry sent
@@ -175,15 +176,7 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 			if (!$db->inTransaction()) {
 				return $write($db);
 			}
-			$db->exec('SAVEPOINT email_outbox');
-			try {
-				$result = $write($db);
-			} catch (Throwable $e) {
-				$db->exec('ROLLBACK TO SAVEPOINT email_outbox');
-				throw $e;
-			}
-			$db->exec('RELEASE SAVEPOINT email_outbox');
-			return $result;
+			return DbConnector::savepoint('email_outbox', $write);
 		};
 		return SystemBase::server_initiated_write(function () use ($run, $content_free) {
 			if ($content_free) {

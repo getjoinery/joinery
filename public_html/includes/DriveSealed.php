@@ -18,7 +18,8 @@
  * mail and chat use. The 'drive' scope is CLIENT custody and belongs to Fortress
  * folders, whose keys the server must never hold.
  *
- * @version 1.4.0
+ * @version 1.5.0
+ * @changelog 1.5.0 - finishLower()'s raw write goes through FortressAnchorRows::write()
  * @changelog 1.4.0 - createSealedFile() split into sealForCreate() and
  *   createFromSealed(), so an upload seals outside the owner's trash lock
  * @changelog 1.3.0 - registers the drive scope's client-custody resealer
@@ -419,11 +420,15 @@ class DriveSealed {
 		// Drop the wrapping with the seal: a row that is no longer sealed must not
 		// keep a key that opens nothing, and the rotation sweep selects on these.
 		$db = DbConnector::get_instance()->get_db_link();
-		$db->prepare(
-			"UPDATE fil_files SET fil_protection_level = ?, fil_content_sealed = false,
-			 fil_sealed_key = NULL, fil_sealed_owner_user_id = NULL, fil_key_generation = 0,
-			 fil_plain_size_bytes = NULL WHERE fil_file_id = ?")
-			->execute(array(ProtectionLevel::STANDARD, (int)$file->key));
+		// A sealed row is checked before this raw write and re-sealed after
+		// (FortressAnchorRows; a Private file carries no seal, so today both do nothing).
+		FortressAnchorRows::write('file', (int)$file->key, function () use ($db, $file) {
+			$db->prepare(
+				"UPDATE fil_files SET fil_protection_level = ?, fil_content_sealed = false,
+				 fil_sealed_key = NULL, fil_sealed_owner_user_id = NULL, fil_key_generation = 0,
+				 fil_plain_size_bytes = NULL WHERE fil_file_id = ?")
+				->execute(array(ProtectionLevel::STANDARD, (int)$file->key));
+		});
 		$file->load();
 
 		// Plaintext bytes get plaintext variants again — but the blob has to be

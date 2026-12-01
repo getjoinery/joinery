@@ -17,6 +17,11 @@
  * link made between the prompt and the flip does not survive it. Each member
  * who lost a grant is told through the change feed, as a share sync tells them.
  *
+ * @version 1.4 - revokeSharing() re-seals the Fortress rows its grants fed (reviewer2 R7)
+ * @version 1.3 - a lowering marks the drain each folder owes, a raise ends it, and pending() unseals
+ *   only where one is owed (spec D3)
+ * @version 1.2 - flip checks each folder's Fortress anchor seal before its raw UPDATE and re-seals
+ *   each after (specs/fortress_new_material_anchors.md D6)
  * @version 1.1 - flip always revokes when going Private and tells each member who lost a
  *   grant; hasWork()/drain() finish a change the dialog did not, as the vault's deferred work
  * @version 1.0
@@ -77,18 +82,43 @@ class DriveFolderLevel implements ProtectionLevelScope {
 		$lost = array();
 		if ($own) $db->beginTransaction();
 		try {
+			// The rows are sealed (FortressAnchorRows): each is checked as
+			// stored before the write and re-sealed after, in this transaction.
+			// A lowering marks the drain each folder owes first (D3).
+			$was = ProtectionLevel::normalize($this->folder->get('fol_protection_level'));
+			foreach ($ids as $id) {
+				FortressAnchorRows::verifyStored('folder', (int)$id, true);
+				if (ProtectionLevel::rank($target) < ProtectionLevel::rank($was)) {
+					FortressAnchor::lowered('folder', (int)$id);
+				}
+			}
 			if ($target === ProtectionLevel::PRIVATE_) {
 				$lost = self::revokeSharing($ids);
 			}
 			$db->prepare("UPDATE fol_folders SET fol_protection_level = ?
 			              WHERE fol_folder_id IN (" . DriveHelper::int_in_list($ids) . ")")
 				->execute(array($target));
+			foreach ($ids as $id) {
+				FortressAnchorRows::reseal('folder', (int)$id);
+			}
 			if ($own) $db->commit();
 		} catch (Throwable $e) {
 			if ($own && $db->inTransaction()) $db->rollBack();
 			throw $e;
 		}
+		FortressAnchorRows::afterCommit();
+		if (ProtectionLevel::rank($target) > ProtectionLevel::rank($was)) {
+			foreach ($ids as $id) {
+				FortressAnchor::drained('folder', (int)$id);
+			}
+		}
 		$this->folder->set_as_stored('fol_protection_level', $target);
+		$stored = FortressAnchorRows::row('folder', (int)$this->folder->key);
+		foreach (FortressAnchorRows::anchorColumns('folder') as $c) {
+			if ($stored !== null && array_key_exists($c, $stored)) {
+				$this->folder->set_as_stored($c, $stored[$c]);
+			}
+		}
 		FileChange::record(FileChange::KIND_LEVEL_CHANGED, DriveHelper::ENTITY_FOLDER, (int)$this->folder->key,
 			$this->owner_id, $this->owner_id);
 		// A member who lost a grant matches nothing in the feed once the grant row
@@ -101,14 +131,32 @@ class DriveFolderLevel implements ProtectionLevelScope {
 
 	public function pending(int $limit): array {
 		$ids = DriveSealed::subtreeFolderIds((int)$this->folder->key);
+		$level = $this->currentLevel();
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
-			"SELECT fil_file_id FROM fil_files
+			"SELECT fil_file_id, fil_fol_folder_id FROM fil_files
 			 WHERE fil_fol_folder_id IN (" . DriveHelper::int_in_list($ids) . ")
 			   AND fil_protection_level <> ? AND fil_protection_level <> '" . ProtectionLevel::FORTRESS . "'
 			   AND fil_delete_time IS NULL AND " . self::readySql('fil_level_attempt_time') . "
 			 ORDER BY fil_file_id ASC LIMIT " . intval($limit));
-		$stmt->execute(array($this->currentLevel()));
-		return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+		$stmt->execute(array($level));
+		$out = array();
+		foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+			// Unsealing acts only where the app lowered the folder (spec D3);
+			// a file moved there by hand is reported.
+			if ($level === ProtectionLevel::STANDARD
+					&& !FortressAnchor::mayDrain('folder', (int)$row['fil_fol_folder_id'], $this->owner_id)) {
+				continue;
+			}
+			$out[] = (int)$row['fil_file_id'];
+		}
+		if (!$out && $level === ProtectionLevel::STANDARD
+				&& !DbConnector::get_instance()->get_db_link()->inTransaction() && $this->remaining() === 0) {
+			// Nothing left after the last batch committed: the drain is over.
+			foreach ($ids as $id) {
+				FortressAnchor::drained('folder', (int)$id);
+			}
+		}
+		return $out;
 	}
 
 	public function browserSealed($item): bool {
@@ -259,7 +307,12 @@ class DriveFolderLevel implements ProtectionLevelScope {
 			   AND ((fsl_entity_type = 'folder' AND fsl_entity_id IN ($in))
 			     OR (fsl_entity_type = 'file' AND fsl_entity_id IN
 			         (SELECT fil_file_id FROM fil_files WHERE fil_fol_folder_id IN ($in))))");
-		$db->exec("DELETE $grants_sql");
+		// The grants feed Fortress reader lists: what they reach is checked
+		// first and re-sealed after, so a list shrinks with them (reviewer2 R7).
+		$fed = FileAccessGrant::anchor_fed_by_rows($db->query("SELECT * $grants_sql")->fetchAll(PDO::FETCH_ASSOC));
+		FortressAnchorRows::feedWrite(array_values($fed), function () use ($db, $grants_sql) {
+			$db->exec("DELETE $grants_sql");
+		});
 		return $lost;
 	}
 

@@ -35,6 +35,7 @@
  * The documents are this platform's own, read from its own archives; nothing
  * here reads a path a request named.
  *
+ * @version 0.4.1 - atomically() uses DbConnector::savepoint()
  * @version 0.4.0 - a release's index carries its menus: every page and its address (menuText, menuFor)
  * @version 0.3.0 - the map is one line a document; the prefix lists FAQ questions, not answers; a search hit carries its body
  * @version 0.2.1 - inside a caller's transaction (a plugin sync during activation) it works in a savepoint
@@ -822,16 +823,8 @@ class SupportDocIndex {
 		if (!$db->inTransaction()) {
 			return DbConnector::transaction(function () use ($work) { return $work(); });
 		}
-		$db->exec('SAVEPOINT support_doc_index');
-		try {
-			$result = $work();
-			$db->exec('RELEASE SAVEPOINT support_doc_index');
-			return $result;
-		} catch (\Throwable $e) {
-			if ($db->inTransaction()) {
-				$db->exec('ROLLBACK TO SAVEPOINT support_doc_index');
-			}
-			throw $e;
-		}
+		return DbConnector::savepoint('support_doc_index', function () use ($work) {
+			return $work();
+		});
 	}
 }

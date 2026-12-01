@@ -24,6 +24,7 @@
  * is enough to tie an open to its close and useless to anyone reading the log.
  * No secret key, no wrapping, and no sealed content passes through here.
  *
+ * @version 1.8 - anchorFailed(): a Fortress fact's row failed its anchor check (fortress_new_material_anchors)
  * @version 1.7 - custodyDeclined(): the person refused a hand-over of stored keys their browser was asked for
  * @version 1.6 - REASON_REPLACED: a window a later arm of the same slot took the place of is closed in the log
  * @version 1.5 - opened() records where the key is held (holder=daemon|pool, fallback=pool_rung); parseNote()
@@ -43,6 +44,8 @@ class VaultAudit {
 	const EVENT_CLOSED = 'vault_window_closed';
 	/** The person refused a hand-over of stored keys the server asked their browser for. */
 	const EVENT_CUSTODY_DECLINED = 'vault_custody_declined';
+	/** A Fortress fact's row failed its anchor check: the database was changed by hand. */
+	const EVENT_ANCHOR_FAILED = 'fortress_anchor_failed';
 	const ANSWER_NO     = 'no';       // the No button
 	const ANSWER_CLOSED = 'closed';   // the dialog was closed without an answer
 
@@ -126,6 +129,21 @@ class VaultAudit {
 			. ' items=' . max(0, $items)
 			. ' session=' . self::handle($session_id);
 		self::write(self::EVENT_CUSTODY_DECLINED, $user_id, $note);
+	}
+
+	/**
+	 * A Fortress fact failed its anchor check (FortressAnchor): a mailbox,
+	 * domain, folder, Fortress file or vault key whose row does not carry the
+	 * seal the server wrote. Outside a migration that is not finished, it means
+	 * someone changed the database by hand. $user_id is the fact's owner when
+	 * known, else 0. Ids and words only: the row id, the fact type, what failed.
+	 */
+	public static function anchorFailed(int $user_id, string $fact, int $row_id, string $outcome, bool $refused): void {
+		$note = 'fact=' . (preg_match('/^[a-z][a-z0-9_]{0,31}$/', $fact) ? $fact : 'other')
+			. ' row=' . max(0, $row_id)
+			. ' outcome=' . (preg_match('/^[a-z][a-z0-9_]{0,31}$/', $outcome) ? $outcome : 'other')
+			. ' refused=' . ($refused ? 'yes' : 'no');
+		self::write(self::EVENT_ANCHOR_FAILED, $user_id, $note);
 	}
 
 	/**

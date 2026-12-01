@@ -18,6 +18,9 @@
  * decision asks the alias; domain identity (DKIM, protected identity, DNS shape,
  * relay export) keeps asking the domain.
  *
+ * @version 2.1 - $anchor_fact = 'mailbox': every row carries a Fortress anchor seal
+ *   (iea_anchor_seal, iea_anchor_counter; specs/fortress_new_material_anchors.md); record_forward()
+ *   writes its two counters alone, so a forward never re-seals the row; security_level() checks the seal
  * @version 2.0 - iea_handler: a store-mode alias that also hands each new message to a plugin's
  *   InboundAddressHandler; such an alias accepts `+tag` sub-addresses (resolveRecipient())
  * @version 1.9 - forwarding_offered(): a Fortress mailbox, or one on a domain sealed at the
@@ -41,6 +44,7 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/NotifiesRelayM
 
 class InboundEmailAlias extends SystemBase {
 	use NotifiesRelayMapOnChange;
+	public static $anchor_fact = 'mailbox';
 	public static $prefix = 'iea';
 	public static $tablename = 'iea_inbound_email_aliases';
 	public static $access_class = 'config';
@@ -90,6 +94,9 @@ class InboundEmailAlias extends SystemBase {
 		'iea_create_time'        => array('type'=>'timestamp(6)', 'default'=>'now()'),
 		'iea_update_time'        => array('type'=>'timestamp(6)', 'stamp_on_save'=>true),
 		'iea_delete_time'        => array('type'=>'timestamp(6)'),
+		// The Fortress anchor's own columns (FortressAnchor): written only by the anchor.
+		'iea_anchor_seal'        => array('type'=>'varchar(64)', 'is_nullable'=>true),
+		'iea_anchor_counter'     => array('type'=>'int8', 'is_nullable'=>false, 'default'=>0),
 	);
 
 	function prepare() {
@@ -209,12 +216,23 @@ class InboundEmailAlias extends SystemBase {
 	}
 
 	/**
-	 * Increment the forward counter and update last forward time.
+	 * Count a forwarded message. Only the two counters are written: a save of
+	 * the whole row on every message would re-seal it each time (and, run by
+	 * the router where no one watches, would be the save that seals over a
+	 * hand edit), and the counters are not part of what the mailbox's seal
+	 * covers.
 	 */
 	function record_forward() {
-		$this->set('iea_forward_count', intval($this->get('iea_forward_count')) + 1);
-		$this->set('iea_last_forward_time', gmdate('Y-m-d H:i:s'));
-		$this->save();
+		$now = gmdate('Y-m-d H:i:s');
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'UPDATE iea_inbound_email_aliases SET iea_forward_count = COALESCE(iea_forward_count, 0) + 1,
+				iea_last_forward_time = ? WHERE iea_inbound_email_alias_id = ? RETURNING iea_forward_count');
+		$q->execute(array($now, (int)$this->key));
+		$count = $q->fetchColumn();
+		if ($count !== false && is_object($this->data)) {
+			$this->data->iea_forward_count = (int)$count;
+			$this->data->iea_last_forward_time = $now;
+		}
 	}
 
 	/**
@@ -232,6 +250,8 @@ class InboundEmailAlias extends SystemBase {
 	 */
 	function security_level() {
 		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
+		// The row must be what the server sealed (log-only until FortressAnchor::ENFORCE).
+		FortressAnchorRows::verifyModel('mailbox', $this);
 		$own = strtolower(trim((string)$this->get('iea_security_level')));
 		if ($own !== '') {
 			return in_array($own, InboundEmailDomain::SETTABLE_LEVELS, true)

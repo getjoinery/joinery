@@ -30,6 +30,8 @@
  * have their own gates, and a mailbox lowers before its grants sync and raises
  * after.
  *
+ * @version 1.2 - a lowering marks the drain it owes, a raise ends it, and the unseal pass acts only
+ *   where one is owed (FortressAnchor drain marks; specs/fortress_new_material_anchors.md D3)
  * @version 1.1 - MailboxContactConvergence: a level change takes the contacts with it
  * @version 1.0
  */
@@ -160,7 +162,9 @@ class MailboxUnsealConvergence implements ProtectionLevelConvergence {
 
 	public function pending(int $limit): array {
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
-			"SELECT m.iem_inbound_email_message_id, m.iem_sealed_key FROM iem_inbound_email_messages m
+			"SELECT m.iem_inbound_email_message_id, m.iem_sealed_key,
+			        m.iem_iea_inbound_email_alias_id, m.iem_ied_inbound_email_domain_id, a.iea_security_level
+			 FROM iem_inbound_email_messages m
 			 " . mailbox_protection_posture_join() . "
 			 WHERE " . $this->scope_sql . "
 			   AND m.iem_content_sealed = true AND m.iem_pending_parse = false
@@ -173,7 +177,27 @@ class MailboxUnsealConvergence implements ProtectionLevelConvergence {
 			        OR m.iem_unseal_attempt_time < NOW() AT TIME ZONE 'UTC' - INTERVAL '" . self::RETRY_SECONDS . " seconds')
 			 ORDER BY m.iem_inbound_email_message_id ASC LIMIT " . intval($limit));
 		$stmt->execute(array($this->caller_user_id));
-		return $stmt->fetchAll(PDO::FETCH_ASSOC);
+		$rows = array();
+		foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+			// Only where the app lowered (spec D3); reported where it did not.
+			if (InboundEmailMessage::drainAllowed($row, $this->caller_user_id)) {
+				$rows[] = $row;
+			}
+		}
+		if (!$rows) {
+			$this->endDrainIfDone();
+		}
+		return $rows;
+	}
+
+	/**
+	 * A pass that finds nothing left for anyone ends the drain of what it
+	 * covers. Never inside a batch's transaction: a mark cleared before the
+	 * batch commits could leave rows sealed with no way to drain (D3).
+	 */
+	private function endDrainIfDone(): void {
+		// Per pair, whatever this pass's scope (reviewer2 R6).
+		InboundEmailMessage::endFinishedDrains();
 	}
 
 	public function browserSealed($item): bool {
@@ -532,6 +556,24 @@ abstract class MailboxLevelScope implements ProtectionLevelScope {
 	}
 
 	/**
+	 * Around a flip of $fact row $id from $was to $target: a lowering marks the
+	 * row as owing a drain before it writes (FortressAnchor::lowered(); D3), so
+	 * the unseal passes may act on what it covers; a raise ends the drain once
+	 * it has written.
+	 */
+	protected static function drainBefore(string $fact, int $id, string $was, string $target): void {
+		if (ProtectionLevel::rank($target) < ProtectionLevel::rank($was)) {
+			FortressAnchor::lowered($fact, $id);
+		}
+	}
+
+	protected static function drainAfter(string $fact, int $id, string $was, string $target): void {
+		if (ProtectionLevel::rank($target) > ProtectionLevel::rank($was)) {
+			FortressAnchor::drained($fact, $id);
+		}
+	}
+
+	/**
 	 * Re-read after a flip: the convergence follows the level it now promises,
 	 * and the contacts' memoized posture is dropped so a read in this same
 	 * request sees the new level.
@@ -589,9 +631,12 @@ class MailboxDomainLevel extends MailboxLevelScope {
 	 * has already set on it, so a change lands in one write.
 	 */
 	public function flip(string $target): void {
+		$was = $this->currentLevel();
+		self::drainBefore('domain', intval($this->domain->key), $was, $target);
 		$this->domain->set_security_level($target);
 		$this->domain->prepare();
 		$this->domain->save();
+		self::drainAfter('domain', intval($this->domain->key), $was, $target);
 		$this->forgetConvergence();
 	}
 
@@ -634,10 +679,13 @@ class MailboxAliasLevel extends MailboxLevelScope {
 	}
 
 	public function flip(string $target): void {
+		$was = $this->currentLevel();
+		self::drainBefore('mailbox', intval($this->alias->key), $was, $target);
 		$this->alias->set('iea_security_level', $target);
 		$this->alias->prepare();
 		$this->alias->save();
 		$this->alias->load();
+		self::drainAfter('mailbox', intval($this->alias->key), $was, $target);
 		$this->forgetConvergence();
 	}
 

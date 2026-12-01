@@ -74,6 +74,29 @@ abstract class SystemBase {
 	 * @var SystemBaseRemoteStore|null
 	 */
 	public static $remote_store = null;
+
+	/**
+	 * The Fortress fact this model's rows carry (a key of FortressAnchor::FACTS),
+	 * or null. A model that names one has every save checked and re-sealed and
+	 * every permanent delete's seal retired, here in the base, so no override of
+	 * save() or permanent_delete() can step around the seal: each one ends in
+	 * this class's (specs/fortress_new_material_anchors.md).
+	 *
+	 * @var string|null
+	 */
+	public static $anchor_fact = null;
+
+	/**
+	 * The Fortress facts this model's rows feed, as fact => the column naming
+	 * that fact's row, or null. A mailbox's owner is read from its grants, so a
+	 * grant's save or delete checks the mailbox first and re-seals it after,
+	 * in the same transaction. A model whose rows feed facts it must look up
+	 * (a Drive grant on a folder feeds every Fortress folder below it)
+	 * declares an empty array and overrides anchor_fed_rows().
+	 *
+	 * @var array<string, string>|null
+	 */
+	public static $anchor_feeds = null;
 	
 	public $key;
 	protected $data;
@@ -3230,6 +3253,60 @@ abstract class SystemBase {
 	 * Perform the actual permanent deletion
 	 */
 	public function permanent_delete($debug=false) {
+		if ((static::$anchor_fact === null && static::$anchor_feeds === null)
+				|| !$this->key || $debug || self::$remote_store !== null) {
+			return $this->permanent_delete_row($debug);
+		}
+		return $this->anchored_write(function () use ($debug) {
+			return $this->permanent_delete_row($debug);
+		}, true);
+	}
+
+	/**
+	 * A raw cascade step on a dependent table. When that table carries a
+	 * Fortress fact, the rows it touches have their seals retired (a delete) or
+	 * are checked and re-sealed (a null or set), in this transaction
+	 * (FortressAnchorRows::bulkWrite(); specs/fortress_new_material_anchors.md D5).
+	 * The cascade is one level, so nothing recurses.
+	 */
+	private static function anchored_cascade(string $dep_table, string $dep_column, $key, bool $deleting, callable $write): void {
+		$fact = FortressAnchorRows::factForTable($dep_table);
+		if ($fact !== null) {
+			FortressAnchorRows::bulkWrite($fact,
+				FortressAnchorRows::applyingIds($fact, FortressAnchorRows::idsWhere($fact, $dep_column, $key)), $write, $deleting);
+			return;
+		}
+		// Rows that feed facts (a user's Drive grants): what they feed is
+		// checked first and re-sealed after, so a reader list shrinks with the
+		// grants it came from (reviewer2 R7).
+		$class = static::getModelClassForTable($dep_table);
+		if ($class && $class::$anchor_feeds !== null) {
+			$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT * FROM {$dep_table} WHERE {$dep_column} = ?");
+			$q->execute(array($key));
+			FortressAnchorRows::feedWrite(array_values($class::anchor_fed_by_rows($q->fetchAll(PDO::FETCH_ASSOC))), $write);
+			return;
+		}
+		$write();
+	}
+
+	/**
+	 * The sealed rows that rows of this model, as given, feed
+	 * (anchor_fed_rows() of each). For a write that skips the model.
+	 *
+	 * @return array<string, array{0:string, 1:int}>
+	 */
+	public static function anchor_fed_by_rows(array $rows): array {
+		$probe = new static(NULL);
+		$out = array();
+		foreach ($rows as $row) {
+			foreach ($probe->anchor_fed_rows($row, $row) as $d) {
+				$out[$d[0] . ':' . $d[1]] = $d;
+			}
+		}
+		return $out;
+	}
+
+	private function permanent_delete_row($debug) {
 		self::assert_not_get_mutation('permanent_delete');
 		if (self::$remote_store !== null) {
 			throw new SystemBaseException('A sandboxed plugin deletes a row to the trash (soft_delete()); it never removes one.');
@@ -3276,9 +3353,11 @@ abstract class SystemBase {
 							if($debug){
 								echo "DELETE FROM {$dep_table} WHERE {$dep_column} = {$this->key}<br>";
 							} else {
-								$del_sql = "DELETE FROM {$dep_table} WHERE {$dep_column} = ?";
-								$del_stmt = $db->prepare($del_sql);
-								$del_stmt->execute([$this->key]);
+								self::anchored_cascade($dep_table, $dep_column, $this->key, true, function () use ($db, $dep_table, $dep_column) {
+									$del_sql = "DELETE FROM {$dep_table} WHERE {$dep_column} = ?";
+									$del_stmt = $db->prepare($del_sql);
+									$del_stmt->execute([$this->key]);
+								});
 							}
 							break;
 
@@ -3286,9 +3365,11 @@ abstract class SystemBase {
 							if($debug){
 								echo "UPDATE {$dep_table} SET {$dep_column} = NULL WHERE {$dep_column} = {$this->key}<br>";
 							} else {
-								$null_sql = "UPDATE {$dep_table} SET {$dep_column} = NULL WHERE {$dep_column} = ?";
-								$null_stmt = $db->prepare($null_sql);
-								$null_stmt->execute([$this->key]);
+								self::anchored_cascade($dep_table, $dep_column, $this->key, false, function () use ($db, $dep_table, $dep_column) {
+									$null_sql = "UPDATE {$dep_table} SET {$dep_column} = NULL WHERE {$dep_column} = ?";
+									$null_stmt = $db->prepare($null_sql);
+									$null_stmt->execute([$this->key]);
+								});
 							}
 							break;
 
@@ -3297,9 +3378,11 @@ abstract class SystemBase {
 							if($debug){
 								echo "UPDATE {$dep_table} SET {$dep_column} = {$value} WHERE {$dep_column} = {$this->key}<br>";
 							} else {
-								$set_sql = "UPDATE {$dep_table} SET {$dep_column} = ? WHERE {$dep_column} = ?";
-								$set_stmt = $db->prepare($set_sql);
-								$set_stmt->execute([$value, $this->key]);
+								self::anchored_cascade($dep_table, $dep_column, $this->key, false, function () use ($db, $dep_table, $dep_column, $value) {
+									$set_sql = "UPDATE {$dep_table} SET {$dep_column} = ? WHERE {$dep_column} = ?";
+									$set_stmt = $db->prepare($set_sql);
+									$set_stmt->execute([$value, $this->key]);
+								});
 							}
 							break;
 
@@ -3328,9 +3411,11 @@ abstract class SystemBase {
 								if($debug){
 									echo "permanent_delete fallback: DELETE FROM {$dep_table} WHERE {$dep_column} = {$this->key}<br>";
 								} else {
-									$del_sql = "DELETE FROM {$dep_table} WHERE {$dep_column} = ?";
-									$del_stmt = $db->prepare($del_sql);
-									$del_stmt->execute([$this->key]);
+									self::anchored_cascade($dep_table, $dep_column, $this->key, true, function () use ($db, $dep_table, $dep_column) {
+										$del_sql = "DELETE FROM {$dep_table} WHERE {$dep_column} = ?";
+										$del_stmt = $db->prepare($del_sql);
+										$del_stmt->execute([$this->key]);
+									});
 								}
 							}
 							break;
@@ -3536,6 +3621,137 @@ abstract class SystemBase {
 	}
 
 	function save($debug=false) {
+		if ((static::$anchor_fact === null && static::$anchor_feeds === null) || self::$remote_store !== null) {
+			return $this->save_row($debug);
+		}
+		return $this->anchored_write(function () use ($debug) {
+			return $this->save_row($debug);
+		}, false);
+	}
+
+	/**
+	 * A save or permanent delete of a row the Fortress anchor reads, in one
+	 * transaction (specs/fortress_new_material_anchors.md):
+	 * - first, the row as stored, and every fact it names or feeds, must still
+	 *   be what the server sealed, so an honest write never seals over a hand
+	 *   edit;
+	 * - then the write;
+	 * - then a new seal from the rows as they now stand: this row's (a delete
+	 *   retires its last seal instead), and every fact it names or feeds,
+	 *   before or after the write (a vault's first key changes what its owner's
+	 *   mailboxes name).
+	 * The anchor's own columns (seal, counter, a reader list) are never written from a copy.
+	 */
+	private function anchored_write(callable $write, bool $deleting) {
+		$fact = static::$anchor_fact;
+		if ($fact !== null && static::$anchor_feeds === null
+				&& !FortressAnchorRows::writeApplies($fact, $this->key, is_object($this->data) ? get_object_vars($this->data) : array())) {
+			return $write();   // a row that carries no seal (a plain file): nothing to check or seal
+		}
+		if ($fact !== null && !$deleting) {
+			foreach (FortressAnchorRows::anchorColumns($fact) as $c) {
+				unset($this->changed[$c], $this->original[$c]);
+				// A new row starts with none of the anchor's columns, whatever the copy held.
+				if ($this->key === NULL && is_object($this->data)) {
+					$this->data->$c = ($c === FortressAnchor::FACTS[$fact][3]) ? 0 : null;
+				}
+			}
+		}
+		// Its own transaction, or a savepoint inside the caller's (reviewer2 R4).
+		$result = FortressAnchorRows::atomically(function () use ($write, $deleting, $fact) {
+			$others = $this->anchor_others();
+			if ($fact !== null && $this->key && !$deleting) {
+				FortressAnchorRows::checkBeforeSave($fact, $this->key);
+			}
+			foreach ($others as $o) {
+				FortressAnchorRows::verifyStored($o[0], $o[1], true);
+			}
+			if ($fact !== null && $deleting) {
+				// The row's last seal is retired by the transaction that deletes it.
+				FortressAnchorRows::retire($fact, (int)$this->key);
+			}
+			$result = $write();
+			if (!$deleting) {
+				if ($fact !== null && $this->key) {
+					// This copy takes what the anchor wrote (seal, counter, a
+					// reader list), so a later check of it is of the row as stored.
+					$written = FortressAnchorRows::reseal($fact, (int)$this->key);
+					$stored = $written === null ? null : FortressAnchorRows::row($fact, (int)$this->key);
+					if ($stored !== null && is_object($this->data)) {
+						foreach (FortressAnchorRows::anchorColumns($fact) as $c) {
+							if (array_key_exists($c, $stored)) {
+								$this->data->$c = $stored[$c];
+							}
+						}
+					}
+				}
+				foreach ($this->anchor_others() as $o) {
+					$others[$o[0] . ':' . $o[1]] = $o;
+				}
+			}
+			foreach ($others as $o) {
+				FortressAnchorRows::reseal($o[0], $o[1]);
+			}
+			return $result;
+		});
+		FortressAnchorRows::afterCommit();
+		return $result;
+	}
+
+	/**
+	 * The other sealed rows this row bears on, keyed "fact:id": the facts that
+	 * name it (FortressAnchorRows::dependentsOfRow()) and the facts it feeds
+	 * (anchor_fed_rows()), read from the row as stored and as this object holds it.
+	 *
+	 * @return array<string, array{0:string, 1:int}>
+	 */
+	private function anchor_others(): array {
+		$stored = null;
+		if ($this->key) {
+			$q = DbConnector::get_instance()->get_db_link()->prepare(
+				'SELECT * FROM ' . static::$tablename . ' WHERE ' . static::$pkey_column . ' = ?');
+			$q->execute(array($this->key));
+			$row = $q->fetch(PDO::FETCH_ASSOC);
+			$stored = $row === false ? null : $row;
+		}
+		$current = is_object($this->data) ? get_object_vars($this->data) : array();
+		$out = array();
+		if (static::$anchor_fact !== null) {
+			foreach (array($stored, $current) as $row) {
+				if ($row) {
+					foreach (FortressAnchorRows::dependentsOfRow(static::$anchor_fact, $row) as $d) {
+						$out[$d[0] . ':' . $d[1]] = $d;
+					}
+				}
+			}
+		}
+		foreach ($this->anchor_fed_rows($stored, $current) as $d) {
+			$out[$d[0] . ':' . $d[1]] = $d;
+		}
+		return $out;
+	}
+
+	/**
+	 * The sealed rows this row feeds, from the row as stored (null for a new
+	 * row) and as this object holds it. By default, the rows its
+	 * $anchor_feeds columns name.
+	 *
+	 * @return array<int, array{0:string, 1:int}>
+	 */
+	protected function anchor_fed_rows(?array $stored, array $current): array {
+		$out = array();
+		foreach (array($stored, $current) as $row) {
+			foreach ((array)static::$anchor_feeds as $fed_fact => $column) {
+				$id = (int)(($row ?? array())[$column] ?? 0);
+				if ($id > 0) {
+					$out[] = array($fed_fact, $id);
+				}
+			}
+		}
+		return $out;
+	}
+
+	private function save_row($debug) {
 		self::assert_not_get_mutation('save');
 		if ($this->data === NULL) {
 			throw new SystemBaseException('This '.static::$tablename.' object has no data.');
@@ -4161,6 +4377,11 @@ abstract class SystemBase {
 			throw new SystemAuthenticationError(
 				'Changing ' . $column . ' in ' . static::$tablename . ' needs level ' . $needed . '.');
 		}
+	}
+
+	/** Whether set() has given this object a value the database does not hold yet. */
+	public function has_unsaved_changes(): bool {
+		return !empty($this->changed);
 	}
 
 	/** Whether set() gave a column a value other than the one loaded. */

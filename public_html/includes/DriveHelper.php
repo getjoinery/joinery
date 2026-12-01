@@ -222,9 +222,33 @@ class DriveHelper {
 	 * to — see docs/drive_encryption.md.
 	 */
 	public static function reader_user_ids_for_folder($folder) {
-		require_once(PathHelper::getIncludePath('data/file_access_grants_class.php'));
-		$ids = array((int)$folder->get('fol_usr_user_id') => true);
 		$folder_id = (int)$folder->get('fol_folder_id');
+		$ids = self::granted_readers_of_folder($folder_id, (int)$folder->get('fol_usr_user_id'));
+		// A Fortress folder's readers are its sealed list (specs/fortress_new_material_anchors.md).
+		// While the anchor only logs, the grants still answer, and a reader the
+		// list lacks (one who arrived outside the app) is reported.
+		if (self::folder_level($folder) === ProtectionLevel::FORTRESS && $folder_id > 0) {
+			$listed = array_flip(FortressAnchorRows::listedReaders($folder->get('fol_fortress_readers')));
+			foreach ($ids as $uid) {
+				if (!isset($listed[(int)$uid])) {
+					FortressAnchor::failed('folder', $folder_id, FortressAnchor::UNLISTED_READER, (int)$folder->get('fol_usr_user_id'));
+					break;
+				}
+			}
+		}
+		return $ids;
+	}
+
+	/**
+	 * A folder's readers as its grants give them: the owner plus every holder
+	 * of an access grant on the folder or any ancestor. No check: the Fortress
+	 * anchor keeps a Fortress folder's sealed list from this.
+	 *
+	 * @return int[]
+	 */
+	public static function granted_readers_of_folder(int $folder_id, int $owner_id): array {
+		require_once(PathHelper::getIncludePath('data/file_access_grants_class.php'));
+		$ids = array($owner_id => true);
 		$chain = array_merge(array($folder_id), self::ancestors($folder_id));
 		foreach ($chain as $anc_id) {
 			foreach (FileAccessGrant::user_ids_for_entity(self::ENTITY_FOLDER, $anc_id) as $uid) {
@@ -458,18 +482,52 @@ class DriveHelper {
 	 * to, and the only users it may be wrapped to.
 	 */
 	public static function reader_user_ids_for_file($file) {
-		require_once(PathHelper::getIncludePath('data/file_access_grants_class.php'));
-		$ids = array((int)$file->get('fil_usr_user_id') => true);
+		$owner = (int)$file->get('fil_usr_user_id');
 		$folder_id = (int)$file->get('fil_fol_folder_id');
 		if ($folder_id > 0) {
 			$folder = self::load_folder($folder_id);
 			if ($folder) {
-				foreach (self::reader_user_ids_for_folder($folder) as $uid) {
-					$ids[(int)$uid] = true;
+				// The folder's own answer, so its check runs too.
+				self::reader_user_ids_for_folder($folder);
+			}
+		}
+		$ids = self::granted_readers_of_file((int)$file->key, $owner, $folder_id);
+		// A Fortress file's readers are its base (its folder's sealed list, or
+		// its owner alone below Fortress) and its own sealed list
+		// (specs/fortress_new_material_anchors.md). While the anchor only logs,
+		// the grants still answer, and a reader neither list has is reported.
+		if ($file->key && $file->is_encrypted()) {
+			$listed = array_flip(array_merge(FortressAnchorRows::fileBaseReaders($owner, $folder_id),
+				FortressAnchorRows::listedReaders($file->get('fil_fortress_readers'))));
+			foreach ($ids as $uid) {
+				if (!isset($listed[(int)$uid])) {
+					FortressAnchor::failed('file', (int)$file->key, FortressAnchor::UNLISTED_READER, $owner);
+					break;
 				}
 			}
 		}
-		foreach (FileAccessGrant::user_ids_for_entity(self::ENTITY_FILE, (int)$file->key) as $uid) {
+		return $ids;
+	}
+
+	/**
+	 * One file's readers as its grants give them: its owner, its folder's
+	 * granted readers, and the holders of a grant on the file itself. No check:
+	 * the Fortress anchor keeps a Fortress file's own list from this.
+	 *
+	 * @return int[]
+	 */
+	public static function granted_readers_of_file(int $file_id, int $owner_id, int $folder_id): array {
+		require_once(PathHelper::getIncludePath('data/file_access_grants_class.php'));
+		$ids = array($owner_id => true);
+		if ($folder_id > 0) {
+			$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT fol_usr_user_id FROM fol_folders WHERE fol_folder_id = ?');
+			$q->execute(array($folder_id));
+			$folder_owner = (int)$q->fetchColumn();
+			foreach (self::granted_readers_of_folder($folder_id, $folder_owner > 0 ? $folder_owner : $owner_id) as $uid) {
+				$ids[(int)$uid] = true;
+			}
+		}
+		foreach (FileAccessGrant::user_ids_for_entity(self::ENTITY_FILE, $file_id) as $uid) {
 			$ids[(int)$uid] = true;
 		}
 		return array_keys($ids);
@@ -636,6 +694,8 @@ class DriveHelper {
 	/** A loaded folder's protection level, normalized (see ProtectionLevel). */
 	public static function folder_level($folder) {
 		require_once(PathHelper::getIncludePath('includes/ProtectionLevel.php'));
+		// The row must be what the server sealed (log-only until FortressAnchor::ENFORCE).
+		FortressAnchorRows::verifyModel('folder', $folder);
 		return ProtectionLevel::normalize($folder->get('fol_protection_level'));
 	}
 
@@ -1822,14 +1882,9 @@ class DriveHelper {
 			$model->save();
 			return;
 		}
-		$db->exec('SAVEPOINT drive_save');
-		try {
+		DbConnector::savepoint('drive_save', function () use ($model) {
 			$model->save();
-		} catch (Exception $e) {
-			$db->exec('ROLLBACK TO SAVEPOINT drive_save');
-			throw $e;
-		}
-		$db->exec('RELEASE SAVEPOINT drive_save');
+		});
 	}
 
 	// ------------------------------------------------------------------

@@ -23,6 +23,8 @@
  * the root's secret — and nothing else. A passphrase wrapping is accepted only
  * on the root, and only for an account whose passkeys cannot hold a key (R8).
  *
+ * @version 1.11 - the Fortress anchor: statusPayload() and VaultClientResume::get() check the vault's seal before it hands out a key;
+ *   rotation begin and commit check the row before the write and re-seal it after (FortressAnchorRows::write())
  * @version 1.10 - statusPayload() counts a passkey wrapping only while its passkey is live and made for this domain
  * @version 1.9 - nothing is kept under a root a passphrase opens: createVault() refuses a content vault there,
  *   persistWrappings() refuses a passphrase once content vaults exist, and a retired passphrase wrapping
@@ -528,6 +530,9 @@ class VaultClientCustody {
 			return ['set_up' => false, 'scope' => $scope, 'prf_context' => self::contextForScope($scope),
 				'passphrase_allowed' => self::passphraseAllowed($user_id)];
 		}
+		// The browser seals new material to the key this answer names: it must
+		// be the key the server sealed (FortressAnchor).
+		FortressAnchorRows::verifyModel('vault', $vault, $user_id);
 
 		$wrappings = new MultiUserEncryptionWrapping(['vault_id' => $vault->key]);
 		$wrappings->load();
@@ -829,8 +834,11 @@ class VaultClientRotation {
 			$db->prepare('DELETE FROM uew_user_encryption_wrappings WHERE uew_uev_user_encryption_vault_id = ? AND uew_key_generation = ?')
 				->execute(array((int)$vault->key, $next));
 			VaultClientCustody::persistWrappings($user_id, $vault, $wrappings, $next);
-			$db->prepare('UPDATE uev_user_encryption_vaults SET uev_pending_public_key = ?, uev_pending_key_generation = ?, uev_update_time = now()
-				WHERE uev_user_encryption_vault_id = ?')->execute(array($public_key, $next, (int)$vault->key));
+			// Checked before and re-sealed after, in this transaction (FortressAnchorRows::write()).
+			FortressAnchorRows::write('vault', (int)$vault->key, function () use ($db, $public_key, $next, $vault) {
+				$db->prepare('UPDATE uev_user_encryption_vaults SET uev_pending_public_key = ?, uev_pending_key_generation = ?, uev_update_time = now()
+					WHERE uev_user_encryption_vault_id = ?')->execute(array($public_key, $next, (int)$vault->key));
+			});
 			$db->commit();
 		} catch (Throwable $e) {
 			if ($db->inTransaction()) $db->rollBack();
@@ -932,10 +940,14 @@ class VaultClientRotation {
 			$db->prepare('UPDATE uew_user_encryption_wrappings SET uew_delete_time = now()
 				WHERE uew_uev_user_encryption_vault_id = ? AND uew_key_generation = ? AND uew_delete_time IS NULL')
 				->execute(array((int)$vault->key, $old));
-			$db->prepare('UPDATE uev_user_encryption_vaults SET uev_public_key = uev_pending_public_key,
-				uev_key_generation = uev_pending_key_generation, uev_pending_public_key = NULL,
-				uev_pending_key_generation = NULL, uev_update_time = now() WHERE uev_user_encryption_vault_id = ?')
-				->execute(array((int)$vault->key));
+			// The vault and every fact that names its key are checked against the
+			// old key, then re-sealed to the new one (FortressAnchorRows::write()).
+			FortressAnchorRows::write('vault', (int)$vault->key, function () use ($db, $vault) {
+				$db->prepare('UPDATE uev_user_encryption_vaults SET uev_public_key = uev_pending_public_key,
+					uev_key_generation = uev_pending_key_generation, uev_pending_public_key = NULL,
+					uev_pending_key_generation = NULL, uev_update_time = now() WHERE uev_user_encryption_vault_id = ?')
+					->execute(array((int)$vault->key));
+			});
 			self::forgetScopeOnDevices($user_id, $scope);
 			$db->commit();
 		} catch (Throwable $e) {
@@ -1234,6 +1246,8 @@ class VaultClientResume {
 			self::drop($scope, $tab);
 			return null;
 		}
+		// The resumed tab seals to these keys: they must be the ones the server sealed.
+		FortressAnchorRows::verifyModel('vault', $vault, $user_id);
 		$pending = $vault->get('uev_pending_key_generation') !== null ? (string)$vault->get('uev_pending_public_key') : '';
 		return array(
 			'share'              => (string)$entry['share'],

@@ -32,6 +32,10 @@ class UserEncryptionVaultException extends SystemBaseException {}
  * will become) while every sealed DEK is re-sealed to it, and the commit makes
  * it current.
  *
+ * @version 1.9 - the usr_users foreign key is RESTRICT: vaults go with their user through the model
+ * @version 1.8 - $anchor_fact = 'vault': every row carries a seal the database alone cannot forge
+ *               (uev_anchor_seal, uev_anchor_counter); sealingPublicKey() checks it
+ *               (specs/fortress_new_material_anchors.md)
  * @version 1.7 - comments: the window lives in RamStore, not APCu (strategy/object_free_window_store.md WP4)
  * @version 1.6 - keyIsOld(), oldKeyScopesFor() and oldKeyCounts() removed: every vault key is X-Wing
  * @version 1.5 - uev_previous_keys: the account vault's retired keys, each locked under the current key
@@ -45,6 +49,7 @@ class UserEncryptionVaultException extends SystemBaseException {}
  * @version 1.0
  */
 class UserEncryptionVault extends SystemBase {
+	public static $anchor_fact = 'vault';
 	public static $prefix = 'uev';
 	public static $tablename = 'uev_user_encryption_vaults';
 	public static $access_class = 'config';
@@ -74,7 +79,10 @@ class UserEncryptionVault extends SystemBase {
 	public static $field_specifications = array(
 		'uev_user_encryption_vault_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true, 'is_primary_key'=>true),
 		'uev_usr_user_id' => array('type'=>'int8', 'is_nullable'=>false, 'index'=>true, 'unique_with'=>array('uev_scope'),
-			'foreign_key'=>array('table'=>'usr_users', 'column'=>'usr_user_id', 'on_delete'=>'CASCADE')),
+			// RESTRICT: a user's delete removes their vaults through the model
+			// ($foreign_key_actions), which retires each Fortress anchor seal; a
+			// raw user delete that would drop vault rows unseen is refused (D5).
+			'foreign_key'=>array('table'=>'usr_users', 'column'=>'usr_user_id', 'on_delete'=>'RESTRICT')),
 		'uev_scope'          => array('type'=>'varchar(32)', 'is_nullable'=>false, 'default'=>'user'),
 		'uev_custody'        => array('type'=>'varchar(10)', 'is_nullable'=>false, 'default'=>'server'),
 		'uev_public_key'     => array('type'=>'text', 'is_nullable'=>false),
@@ -91,6 +99,10 @@ class UserEncryptionVault extends SystemBase {
 		// browser-held vault waiting to reopen after a reload
 		// (VaultClientResume) — must not reopen on its own.
 		'uev_recovery_time'  => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+		// The Fortress anchor's seal over this row's key facts, and the counter
+		// it covers (FortressAnchor). Written only by FortressAnchorRows.
+		'uev_anchor_seal'    => array('type'=>'varchar(64)', 'is_nullable'=>true),
+		'uev_anchor_counter' => array('type'=>'int8', 'is_nullable'=>false, 'default'=>0),
 		'uev_create_time'   => array('type'=>'timestamp(6)', 'default'=>'now()'),
 		'uev_update_time'   => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 	);
@@ -109,6 +121,9 @@ class UserEncryptionVault extends SystemBase {
 	 * during the rotation is never left on the key the commit retires.
 	 */
 	public function sealingPublicKey(): string {
+		// The key must be the one the server sealed: a key planted by a
+		// database write fails here (log-only until FortressAnchor::ENFORCE).
+		FortressAnchorRows::verifyModel('vault', $this, (int)$this->get('uev_usr_user_id'));
 		$pending = $this->get('uev_pending_public_key');
 		return ($this->get('uev_pending_key_generation') !== null && (string)$pending !== '')
 			? (string)$pending : (string)$this->get('uev_public_key');

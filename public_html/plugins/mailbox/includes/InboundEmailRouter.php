@@ -83,6 +83,8 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.62 - mail for a Fortress address no live mailbox answers is reported (held once the
+ *   anchor refuses; specs/fortress_new_material_anchors.md section 4)
  * @version 1.61 - the delivery-failure notice is unrecorded: it carries the inbound message (specs/email_outbox.md)
  * @version 1.60 - a part is inline only when the HTML body shows it by cid: (InlineParts), whatever its
  *                Content-Disposition says; persistRawAndManifest() takes the body HTML, and Direct
@@ -253,6 +255,9 @@ class MailboxAtDiskAllowance extends MailboxStoreDeclined {}
  */
 class MailboxSealTargetMissing extends MailboxStoreDeclined {}
 
+/** Mail for a Fortress address no live mailbox answers: held, as a missing seal target is. */
+class MailboxFortressAddressHeld extends MailboxSealTargetMissing {}
+
 
 class InboundEmailRouter {
 
@@ -380,6 +385,12 @@ class InboundEmailRouter {
 		// Look up alias
 		$alias = $this->lookupAlias($local_part, $domain);
 		if (!$alias) {
+			// A Fortress address that matches no live mailbox (deleted, switched
+			// off or renamed outside a proven change) is held, never sent to the
+			// catch-all (specs/fortress_new_material_anchors.md section 4).
+			// While the anchor only logs, it is reported and goes on as before.
+			$this->holdFortressAddress($local_part, $domain);
+
 			// Catch-all branch
 			$catch_all_mode = $domain->get('ied_catch_all_mode') ?: InboundEmailDomain::CATCHALL_FORWARD;
 
@@ -2719,6 +2730,44 @@ class InboundEmailRouter {
 	 * @param InboundEmailDomain $domain Domain object
 	 * @return InboundEmailAlias|null
 	 */
+	/**
+	 * Report mail for a listed Fortress address that found no live mailbox,
+	 * and once the anchor refuses, hold it (MailboxFortressAddressHeld).
+	 */
+	private function holdFortressAddress(string $local_part, InboundEmailDomain $domain): void {
+		try {
+			$listed = FortressAnchorRows::addressListed($local_part, (string)$domain->get('ied_domain'));
+		} catch (\Throwable $e) {
+			error_log('[fortress-anchor] could not read the Fortress address set: ' . $e->getMessage());
+			$listed = FortressAnchor::ENFORCE;
+		}
+		if (!$listed) {
+			return;
+		}
+		// A Fortress mailbox an admin switched off is an honest state: its mail
+		// is held all the same, but logged apart so the fleet's count of
+		// failures stays a count of hand edits.
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT iea_inbound_email_alias_id FROM iea_inbound_email_aliases
+			WHERE iea_ied_inbound_email_domain_id = ? AND LOWER(iea_alias) = ? AND iea_delete_time IS NULL AND iea_is_enabled = false');
+		$q->execute(array((int)$domain->key, strtolower(trim($local_part))));
+		$off = $q->fetchColumn();
+		if ($off !== false && FortressAnchorRows::verifyStored('mailbox', (int)$off) === FortressAnchor::OK) {
+			error_log('[fortress-anchor] mail for switched-off Fortress mailbox ' . (int)$off
+				. (FortressAnchor::ENFORCE ? ' held' : ' (log-only release: not held)'));
+			if (FortressAnchor::ENFORCE) {
+				throw new MailboxFortressAddressHeld('Holding mail for ' . $local_part . '@' . $domain->get('ied_domain')
+					. ': its Fortress mailbox is switched off. The message stays where it is and is delivered once it is back on.');
+			}
+			return;
+		}
+		if (FortressAnchor::failed('domain', (int)$domain->key, FortressAnchor::ADDRESS_UNMATCHED,
+				(int)$domain->get('ied_owner_usr_user_id'))) {
+			throw new MailboxFortressAddressHeld('Holding mail for ' . $local_part . '@' . $domain->get('ied_domain')
+				. ': it is a Fortress address and no mailbox answers it now. The message stays where it is and is '
+				. 'delivered once the mailbox is back, or its owner lets the address go.');
+		}
+	}
+
 	public function lookupAlias($local_part, $domain) {
 		list($alias) = InboundEmailAlias::resolveRecipient(intval($domain->key), (string)$local_part);
 		return $alias;

@@ -62,6 +62,8 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.26.0 - $anchor_fact = 'file': a Fortress file carries a Fortress anchor seal and its own
+ *   reader list (fil_fortress_readers); protection_level() checks it (specs/fortress_new_material_anchors.md)
  * @version 1.25.0 - detect_mime_file() and detect_mime_bytes() never run libmagic in this process: the commonest types
  *                   are told from their leading bytes, the rest are asked outside the worker (MimeSniffer)
  * @version 1.24.1 - xml leaves INERT_EXTENSIONS: an XHTML document in an .xml file runs as a page where a web
@@ -117,6 +119,8 @@ class File extends SystemBase {	public static $prefix = 'fil';
 	public static $tablename = 'fil_files';
 	public static $access_class = 'personal';
 	public static $pkey_column = 'fil_file_id';
+	// A Fortress file carries a Fortress anchor seal (FortressAnchorRows::applies()).
+	public static $anchor_fact = 'file';
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;
@@ -373,6 +377,12 @@ class File extends SystemBase {	public static $prefix = 'fil';
 	    //             the real name, MIME type and thumbnail live in the
 	    //             FK-encrypted metadata blob below.
 	    'fil_protection_level' => array('type'=>'varchar(16)', 'is_nullable'=>false, 'default'=>'standard'),
+	    // A Fortress file's own readers beyond its folder's sealed list, as a
+	    // JSON list of user ids, covered by its seal; and the Fortress anchor's
+	    // own columns, written only by the anchor (specs/fortress_new_material_anchors.md).
+	    'fil_fortress_readers' => array('type'=>'text', 'is_nullable'=>true),
+	    'fil_anchor_seal'      => array('type'=>'varchar(64)', 'is_nullable'=>true),
+	    'fil_anchor_counter'   => array('type'=>'int8', 'is_nullable'=>false, 'default'=>0),
 	    // When converting this file to its folder's new level last failed
 	    // (DriveFolderLevel): passes take the files behind it for a while, and
 	    // the vault's deferred work does not wake for it until then.
@@ -964,6 +974,8 @@ public static function get_by_name($name, $search_deleted = false) {
 	/** This file's protection level, normalized (see ProtectionLevel). */
 	function protection_level(){
 		require_once(PathHelper::getIncludePath('includes/ProtectionLevel.php'));
+		// A Fortress file's row must be what the server sealed (log-only until FortressAnchor::ENFORCE).
+		FortressAnchorRows::verifyModel('file', $this);
 		return ProtectionLevel::normalize($this->get('fil_protection_level'));
 	}
 

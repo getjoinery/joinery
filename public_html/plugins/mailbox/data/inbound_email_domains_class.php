@@ -43,6 +43,9 @@
  * Either one hardens its holders (userHasHardenedDomain): short unlock-window
  * caps.
  *
+ * @version 1.20 - $anchor_fact = 'domain': every row carries a Fortress anchor seal
+ *   (ied_anchor_seal, ied_anchor_counter; specs/fortress_new_material_anchors.md); security_level() checks it
+ * @version 1.19 - save() pushes the relay map again: the class's own save() had hidden the trait's
  * @version 1.18 - ied_ai_processing_enabled defaults on, and means something on Fortress too
  * @version 1.17 - send_protection_setup_url(): where finishing send protection starts
  * @version 1.16 - save() keeps the domain's Direct signing key in the custody its level calls for
@@ -75,6 +78,7 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/NotifiesRelayM
 
 class InboundEmailDomain extends SystemBase {
 	use NotifiesRelayMapOnChange {
+		save as private saveNotifyingRelay;
 		permanent_delete as private permanentDeleteNotifyingRelay;
 	}
 
@@ -86,7 +90,7 @@ class InboundEmailDomain extends SystemBase {
 	 * nothing else removes them: they name the domain by text, not by key.
 	 */
 	public function save($debug = false) {
-		$result = parent::save($debug);
+		$result = $this->saveNotifyingRelay($debug);
 		if (!$debug) {
 			$this->keep_direct_key_custody();
 		}
@@ -126,6 +130,7 @@ class InboundEmailDomain extends SystemBase {
 		}
 		return $result;
 	}
+	public static $anchor_fact = 'domain';
 	public static $prefix = 'ied';
 	public static $tablename = 'ied_inbound_email_domains';
 	public static $access_class = 'config';
@@ -235,6 +240,9 @@ class InboundEmailDomain extends SystemBase {
 		'ied_create_time'       => array('type'=>'timestamp(6)', 'default'=>'now()'),
 		'ied_update_time'       => array('type'=>'timestamp(6)', 'stamp_on_save'=>true),
 		'ied_delete_time'       => array('type'=>'timestamp(6)'),
+		// The Fortress anchor's own columns (FortressAnchor): written only by the anchor.
+		'ied_anchor_seal'       => array('type'=>'varchar(64)', 'is_nullable'=>true),
+		'ied_anchor_counter'    => array('type'=>'int8', 'is_nullable'=>false, 'default'=>0),
 	);
 
 	/**
@@ -405,6 +413,8 @@ class InboundEmailDomain extends SystemBase {
 	 * the server-custody vault (is_unconverted()).
 	 */
 	function security_level() {
+		// The row must be what the server sealed (log-only until FortressAnchor::ENFORCE).
+		FortressAnchorRows::verifyModel('domain', $this);
 		$v = strtolower(trim((string)$this->get('ied_security_level')));
 		if ($v === self::LEVEL_FORTRESS && $this->is_unconverted()) {
 			return self::LEVEL_PRIVATE;

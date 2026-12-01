@@ -27,6 +27,7 @@
  * false again once the device was unlinked, so a device that knows it was
  * handed a key reads false as "unlinked".
  *
+ * @version 1.3 - the vault's seal is checked before its keys are handed out (FortressAnchor)
  * @version 1.2 - device_linked
  * @version 1.1 - pending_public_key and held_by_this_device (specs/fortress_mobile_apps.md § R2)
  * @version 1.0
@@ -80,6 +81,9 @@ function vault_client_probe_logic(array $input): LogicResult {
 		));
 	}
 
+	// The browser's rotation walk re-seals stored keys to the pending key this
+	// names: it must be the key the server sealed (FortressAnchor).
+	FortressAnchorRows::verifyModel('vault', $vault, (int)$vault->get('uev_usr_user_id'));
 	return LogicResult::render(array(
 		'ok'                  => true,
 		'scope'               => $scope,

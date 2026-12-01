@@ -1,4 +1,5 @@
 <?php
+// @version 1.11 - restoring a domain restores its mailboxes through FortressAnchorRows::bulkWrite()
 // @version 1.10 - the AI switch is kept on Fortress, where the member's own model reads the mail
 // @version 1.9 - switching the sending lock on lands in the send-protection ceremony when the key exists
 // @version 1.8 - switching the sending lock on makes the key before a raise's receipt landing
@@ -691,13 +692,21 @@ function admin_mailbox_domains_logic(array $input): LogicResult {
 				if ($domain_delete_time) {
 					$dbconnector = DbConnector::get_instance();
 					$dblink = $dbconnector->get_db_link();
-					$sql = "UPDATE iea_inbound_email_aliases
-							SET iea_delete_time = NULL
-							WHERE iea_ied_inbound_email_domain_id = ?
-							AND iea_delete_time >= ?";
-					$q = $dblink->prepare($sql);
-					$q->execute([$domain->key, $domain_delete_time]);
-					$restored_count = $q->rowCount();
+					// The mailboxes are sealed rows (FortressAnchorRows): each is
+					// checked before this bulk write and re-sealed after (spec D5).
+					$ids_q = $dblink->prepare("SELECT iea_inbound_email_alias_id FROM iea_inbound_email_aliases
+							WHERE iea_ied_inbound_email_domain_id = ? AND iea_delete_time >= ?");
+					$ids_q->execute([$domain->key, $domain_delete_time]);
+					$restored_count = FortressAnchorRows::bulkWrite('mailbox', $ids_q->fetchAll(PDO::FETCH_COLUMN),
+						function () use ($dblink, $domain, $domain_delete_time) {
+							$sql = "UPDATE iea_inbound_email_aliases
+									SET iea_delete_time = NULL
+									WHERE iea_ied_inbound_email_domain_id = ?
+									AND iea_delete_time >= ?";
+							$q = $dblink->prepare($sql);
+							$q->execute([$domain->key, $domain_delete_time]);
+							return $q->rowCount();
+						}, false);
 				}
 
 				$msg = 'Domain restored' . (!empty($restored_count) ? " along with {$restored_count} alias(es)." : '.');

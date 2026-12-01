@@ -32,7 +32,10 @@
  * mailbox whose whole promise is that it does not. The protection ceremony
  * checks both at the raise; this is what holds them afterwards.
  *
- * @version 1.7
+ * @version 1.9
+ * @changelog 1.9 - $anchor_feeds: a grant decides its mailbox's sealed owner, so its writes re-seal the mailbox
+ * @changelog 1.8 - permanent_delete() runs the relay-map hook: its own method had hidden the trait's
+ * @changelog 1.7
  * @changelog 1.6 - a Fortress mailbox's holder must hold a `mail` vault (grant_set_error() $scope)
  * @changelog 1.5 - sync_for_alias serialises per mailbox on an advisory lock
  *   (two concurrent syncs could each pass the one-holder check and each
@@ -48,7 +51,12 @@ class InboundEmailMailboxGrantException extends SystemBaseException {}
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/NotifiesRelayMapOnChange.php'));
 
 class InboundEmailMailboxGrant extends SystemBase {
-	use NotifiesRelayMapOnChange;
+	use NotifiesRelayMapOnChange {
+		permanent_delete as private permanentDeleteNotifyingRelay;
+	}
+	// A mailbox's sealed owner is its single member (FortressAnchorRows), so a
+	// grant's save or delete checks and re-seals its mailbox.
+	public static $anchor_feeds = array('mailbox' => 'ieg_iea_inbound_email_alias_id');
 	public static $prefix = 'ieg';
 	public static $tablename = 'ieg_inbound_email_mailbox_grants';
 	public static $access_class = 'config';
@@ -354,7 +362,7 @@ class InboundEmailMailboxGrant extends SystemBase {
 				}
 			}
 		}
-		return parent::permanent_delete($debug);
+		return $this->permanentDeleteNotifyingRelay($debug);
 	}
 }
 

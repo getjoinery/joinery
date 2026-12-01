@@ -13,6 +13,8 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.31 - uninstall retires the Fortress anchor seals of a sealed table before dropping it
+ * @version 1.30 - migrations run behind DbConnector::savepoint_begin()/release()/rollback()
  * @version 1.29 - a sandboxed plugin's action descriptors are stored with its row at install (spec sandboxed_plugin_api_actions)
  * @version 1.28 - a sandboxed plugin's model files are read at sync and stored with its row at install (spec
  *                 sandboxed_plugin_model_files); install() refuses one while sandboxed plugins are switched off, and drops the
@@ -571,9 +573,7 @@ class PluginManager extends AbstractExtensionManager {
 
             $dblink = $dbconnector->get_db_link();
             $use_savepoint = $dblink->inTransaction();
-            if ($use_savepoint) {
-                $dblink->exec("SAVEPOINT plugin_migration");
-            }
+            $savepoint_mark = $use_savepoint ? DbConnector::savepoint_begin('plugin_migration') : 0;
             try {
                 $up = $migration['up'] ?? null;
                 if (is_callable($up)) {
@@ -587,7 +587,7 @@ class PluginManager extends AbstractExtensionManager {
                     // would never complete.
                     if ($up_result === 'defer') {
                         if ($use_savepoint) {
-                            $dblink->exec("RELEASE SAVEPOINT plugin_migration");
+                            DbConnector::savepoint_release('plugin_migration', $savepoint_mark);
                         }
                         $results[] = array('success' => true, 'id' => $migration_id, 'deferred' => true);
                         continue;
@@ -597,13 +597,13 @@ class PluginManager extends AbstractExtensionManager {
                     $result['success'] = true; // No up function — nothing to do
                 }
                 if ($use_savepoint) {
-                    $dblink->exec("RELEASE SAVEPOINT plugin_migration");
+                    DbConnector::savepoint_release('plugin_migration', $savepoint_mark);
                 }
             } catch (Throwable $e) {
                 $result['success'] = false;
                 $result['error'] = $e->getMessage();
                 if ($use_savepoint) {
-                    $dblink->exec("ROLLBACK TO SAVEPOINT plugin_migration");
+                    DbConnector::savepoint_rollback('plugin_migration', $savepoint_mark);
                 }
             }
 
@@ -648,9 +648,7 @@ class PluginManager extends AbstractExtensionManager {
         // or mask its own error message.
         $dblink = DbConnector::get_instance()->get_db_link();
         $use_savepoint = $dblink->inTransaction();
-        if ($use_savepoint) {
-            $dblink->exec("SAVEPOINT plugin_migration");
-        }
+        $savepoint_mark = $use_savepoint ? DbConnector::savepoint_begin('plugin_migration') : 0;
         try {
             $sql = file_get_contents($file);
             if (empty(trim($sql))) {
@@ -660,12 +658,12 @@ class PluginManager extends AbstractExtensionManager {
                 $result['success'] = true;
             }
             if ($use_savepoint) {
-                $dblink->exec("RELEASE SAVEPOINT plugin_migration");
+                DbConnector::savepoint_release('plugin_migration', $savepoint_mark);
             }
         } catch (Throwable $e) {
             $result['error'] = $e->getMessage();
             if ($use_savepoint) {
-                $dblink->exec("ROLLBACK TO SAVEPOINT plugin_migration");
+                DbConnector::savepoint_rollback('plugin_migration', $savepoint_mark);
             }
         }
 
@@ -1664,7 +1662,23 @@ class PluginManager extends AbstractExtensionManager {
                     if (preg_match('/\$tablename\s*=\s*[\'"]([^\'"]+)[\'"]/', $content, $matches)) {
                         $tablename = $matches[1];
                         if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $tablename)) {
-                            $dblink->exec("DROP TABLE IF EXISTS " . $tablename . " CASCADE");
+                            // A table whose rows carry a Fortress anchor seal (the
+                            // mailbox's mailboxes and domains) retires every seal in
+                            // the transaction that drops it (FortressAnchorRows, D5).
+                            $anchor_fact = FortressAnchorRows::factForTable($tablename);
+                            $anchor_ids = array();
+                            if ($anchor_fact !== null
+                                    && $dblink->query("SELECT to_regclass('public." . $tablename . "') IS NOT NULL")->fetchColumn()) {
+                                $anchor_ids = $dblink->query('SELECT ' . FortressAnchor::FACTS[$anchor_fact][1] . ' FROM ' . $tablename)
+                                    ->fetchAll(PDO::FETCH_COLUMN);
+                            }
+                            if ($anchor_ids) {
+                                FortressAnchorRows::bulkWrite($anchor_fact, $anchor_ids, function () use ($dblink, $tablename) {
+                                    $dblink->exec("DROP TABLE IF EXISTS " . $tablename . " CASCADE");
+                                }, true);
+                            } else {
+                                $dblink->exec("DROP TABLE IF EXISTS " . $tablename . " CASCADE");
+                            }
 
                             $seq_stmt = $dblink->prepare(
                                 "SELECT relname FROM pg_class WHERE relkind = 'S' AND relname LIKE ?"

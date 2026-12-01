@@ -1,5 +1,7 @@
 <?php
 /**
+ * @version 1.9 - savepoint_release() lets the anchor's savepoint mark go (reviewer2 R12)
+ * @version 1.8 - savepoint() and savepoint_begin/release/rollback: every savepoint, and the anchor's entries with it
  * @version 1.7 - handle_query_error() is declared never and get_instance() returns self
  * @version 1.6 - connect(): over PostgreSQL's unix socket (config file db_socket_dir), TCP when it is
  *                missing or refuses the link
@@ -265,6 +267,58 @@ class DbConnector {
 			}
 			throw $e;
 		}
+	}
+
+	/**
+	 * Run $work behind a savepoint inside the caller's open transaction, so a
+	 * refusal takes back $work alone; outside a transaction, $work just runs.
+	 * Returns what $work returns; rethrows what it throws.
+	 *
+	 * Every savepoint goes through here (or savepoint_begin/release/rollback):
+	 * a rollback to a savepoint must also drop the Fortress anchor's pending
+	 * seal replacements written since it began, because the anchor names the
+	 * top-level transaction, which may still commit
+	 * (specs/fortress_new_material_anchors.md, Savepoints).
+	 */
+	public static function savepoint(string $name, callable $work) {
+		$db = self::get_instance()->get_db_link();
+		if (!$db->inTransaction()) {
+			return $work($db);
+		}
+		$mark = self::savepoint_begin($name);
+		try {
+			$result = $work($db);
+		} catch (Throwable $e) {
+			self::savepoint_rollback($name, $mark);
+			throw $e;
+		}
+		self::savepoint_release($name, $mark);
+		return $result;
+	}
+
+	/** Open a savepoint in the current transaction; returns the mark savepoint_rollback() needs. */
+	public static function savepoint_begin(string $name): int {
+		if (!preg_match('/^[a-z][a-z0-9_]{0,40}$/', $name)) {
+			throw new InvalidArgumentException('DbConnector: a savepoint name is lower-case letters, digits and underscores.');
+		}
+		$mark = FortressAnchor::savepointMark();
+		self::get_instance()->get_db_link()->exec('SAVEPOINT ' . $name);
+		return $mark;
+	}
+
+	/** Release the savepoint; $mark (from savepoint_begin()) is let go with it. */
+	public static function savepoint_release(string $name, int $mark = 0): void {
+		self::get_instance()->get_db_link()->exec('RELEASE SAVEPOINT ' . $name);
+		FortressAnchor::forgetMark($mark);
+	}
+
+	/** Roll back to the savepoint (when the transaction is still there) and drop what the anchor wrote since $mark. */
+	public static function savepoint_rollback(string $name, int $mark): void {
+		$db = self::get_instance()->get_db_link();
+		if ($db->inTransaction()) {
+			$db->exec('ROLLBACK TO SAVEPOINT ' . $name);
+		}
+		FortressAnchor::rolledBackTo($mark);
 	}
 
 	/**

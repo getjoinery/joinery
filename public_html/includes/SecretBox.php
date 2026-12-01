@@ -34,6 +34,7 @@
  * database or a rotated key is a fact a consumer can handle rather than an
  * exception that takes down a feature.
  *
+ * @version 1.5 - purposeKey(): a derived key for one named purpose, from the config file's key only
  * @version 1.4 - canaryState() takes the box to open with
  * @version 1.3 - ensureConfigKey() is checkConfigKey(): it reports, and never
  *   writes config/Globalvars_site.php. Minting the key is a root step at the
@@ -128,6 +129,32 @@ class SecretBox {
         return array('ok' => false, 'action' => 'awaiting_root',
             'message' => 'secret_box_key is not set. The host converger mints it as root '
                 . 'on its next run; nothing can be stored encrypted until it has.');
+    }
+
+    /**
+     * A key for one named purpose, derived from secret_box_key as the site's
+     * config file holds it: HMAC-SHA256(secret_box_key, $purpose), 32 raw bytes.
+     *
+     * Reads the config file's value only, never stg_settings. Settings fall back
+     * to the database when the file has no value (Globalvars::get_setting()),
+     * and a key someone could plant with a database write protects nothing
+     * against that someone. Returns null when the file has no usable key; the
+     * caller decides what that means for its purpose. The box's own key is
+     * never handed out.
+     */
+    public static function purposeKey(string $purpose): ?string {
+        if ($purpose === '') {
+            throw new InvalidArgumentException('SecretBox::purposeKey() needs a purpose.');
+        }
+        $encoded = (string)Globalvars::get_instance()->config_file_setting('secret_box_key', '');
+        if ($encoded === '') {
+            return null;
+        }
+        $key = base64_decode($encoded, true);
+        if ($key === false || strlen($key) !== self::KEY_BYTES) {
+            return null;
+        }
+        return hash_hmac('sha256', $purpose, $key, true);
     }
 
     /**

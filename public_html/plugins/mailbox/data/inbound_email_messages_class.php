@@ -106,6 +106,9 @@
  * cleared last). aliasSealedContentActive() is the search-path key: the sealed FTS index
  * serves a mailbox only while sealed content actually remains.
  *
+ * @version 1.58 - drainAllowed() checks the mailbox and domain rows too; endFinishedDrains() (reviewer2 R6)
+ * @version 1.57 - drainAllowed(): the Fortress lowering walk acts only where the app lowered (D3)
+ * @version 1.56 - singleOwnerUserId() and domainOwnerUserId() check the Fortress anchor seal of the row they answer from
  * @version 1.55 - authReadout() reads a Joinery Direct row as verified (origin 'direct', authOrigin())
  * @version 1.54 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.53 - the retention purges return the ids that went, so a caller can tell its own rows from the site's
@@ -1066,13 +1069,75 @@ class InboundEmailMessage extends SystemBase {
 	 * row still waiting to be parsed is left for the parse first: its body is
 	 * under the key the lowering would re-wrap (B45).
 	 */
+	/**
+	 * May an unseal pass act on this message? Only where the app lowered the
+	 * row that gives it its level: its mailbox when the mailbox has a level of
+	 * its own, else its domain (FortressAnchor::mayDrain(); spec D3). A message
+	 * moved by hand into a pair that was never lowered is reported, and once
+	 * the anchor refuses, left sealed. $row carries iem_iea_inbound_email_alias_id,
+	 * iem_ied_inbound_email_domain_id and the mailbox's iea_security_level.
+	 */
+	public static function drainAllowed(array $row, int $owner_user_id): bool {
+		$alias_id = intval($row['iem_iea_inbound_email_alias_id'] ?? 0);
+		$domain_id = intval($row['iem_ied_inbound_email_domain_id'] ?? 0);
+		// "Below sealing" came from the rows' level columns: both rows must be
+		// what the server sealed, as well as marked (reviewer2 R6).
+		$checked = ($alias_id <= 0 || FortressAnchorRows::verifyStored('mailbox', $alias_id) === FortressAnchor::OK)
+			&& FortressAnchorRows::verifyStored('domain', $domain_id) === FortressAnchor::OK;
+		if (!$checked && FortressAnchor::ENFORCE) {
+			return false;
+		}
+		if ($alias_id > 0 && trim((string)($row['iea_security_level'] ?? '')) !== '') {
+			return FortressAnchor::mayDrain('mailbox', $alias_id, $owner_user_id);
+		}
+		return FortressAnchor::mayDrain('domain', $domain_id, $owner_user_id);
+	}
+
+	/**
+	 * End the drain of every marked mailbox and domain with no sealed mail
+	 * left (reviewer2 R6): a pair's mark lasts only while its pair drains,
+	 * whichever pass emptied it. Never inside a batch's transaction (D3).
+	 */
+	public static function endFinishedDrains(): void {
+		$db = DbConnector::get_instance()->get_db_link();
+		if ($db->inTransaction()) {
+			return;
+		}
+		try {
+			$store = FortressAnchor::store();
+			$left_in_mailbox = $db->prepare('SELECT 1 FROM iem_inbound_email_messages
+				WHERE iem_iea_inbound_email_alias_id = ? AND (iem_content_sealed = true OR iem_pending_parse = true)
+				  AND iem_delete_time IS NULL LIMIT 1');
+			foreach ($store->drainsOf('mailbox') as $id) {
+				$left_in_mailbox->execute(array($id));
+				if (!$left_in_mailbox->fetchColumn()) {
+					FortressAnchor::drained('mailbox', $id);
+				}
+			}
+			// A domain's level reaches its messages with no mailbox and those
+			// whose mailbox has no level of its own.
+			$left_in_domain = $db->prepare('SELECT 1 FROM iem_inbound_email_messages m
+				LEFT JOIN iea_inbound_email_aliases a ON a.iea_inbound_email_alias_id = m.iem_iea_inbound_email_alias_id
+				WHERE m.iem_ied_inbound_email_domain_id = ? AND (m.iem_content_sealed = true OR m.iem_pending_parse = true)
+				  AND m.iem_delete_time IS NULL AND COALESCE(TRIM(a.iea_security_level), \'\') = \'\' LIMIT 1');
+			foreach ($store->drainsOf('domain') as $id) {
+				$left_in_domain->execute(array($id));
+				if (!$left_in_domain->fetchColumn()) {
+					FortressAnchor::drained('domain', $id);
+				}
+			}
+		} catch (\Throwable $e) {
+			error_log('[fortress-anchor] could not end finished drains: ' . $e->getMessage());
+		}
+	}
+
 	public static function browserCustodyPage(int $user_id, string $scope, int $after_id, int $limit): array {
 		if ($scope !== self::SEAL_SCOPE_FORTRESS) {
 			return parent::browserCustodyPage($user_id, $scope, $after_id, $limit);
 		}
 		$limit = max(1, min(self::CUSTODY_SCAN_MAX, $limit));
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare('SELECT m.iem_inbound_email_message_id, m.iem_sealed_key,
-				m.iem_iea_inbound_email_alias_id, m.iem_ied_inbound_email_domain_id
+				m.iem_iea_inbound_email_alias_id, m.iem_ied_inbound_email_domain_id, a.iea_security_level
 			FROM iem_inbound_email_messages m
 			LEFT JOIN iea_inbound_email_aliases a ON a.iea_inbound_email_alias_id = m.iem_iea_inbound_email_alias_id
 			JOIN ied_inbound_email_domains d ON d.ied_inbound_email_domain_id = m.iem_ied_inbound_email_domain_id
@@ -1086,6 +1151,9 @@ class InboundEmailMessage extends SystemBase {
 		$last = $after_id;
 		foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
 			$last = intval($r['iem_inbound_email_message_id']);
+			if (!self::drainAllowed($r, $user_id)) {
+				continue;
+			}
 			$rows[] = array('id' => $last, 'sealed_dek' => (string)$r['iem_sealed_key'],
 				'target_scope' => static::resolveSealScope($r));
 		}
@@ -1510,6 +1578,8 @@ class InboundEmailMessage extends SystemBase {
 			return null;
 		}
 		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mailbox_grants_class.php'));
+		// The owner is part of the mailbox's seal (log-only until FortressAnchor::ENFORCE).
+		FortressAnchorRows::verifyStored('mailbox', (int)$alias_id);
 		$grantees = InboundEmailMailboxGrant::user_ids_for_alias($alias_id);
 		return (count($grantees) === 1) ? intval($grantees[0]) : null;
 	}
@@ -1550,6 +1620,8 @@ class InboundEmailMessage extends SystemBase {
 		if (!$domain_id) {
 			return null;
 		}
+		// The owner is part of the domain's seal (log-only until FortressAnchor::ENFORCE).
+		FortressAnchorRows::verifyStored('domain', (int)$domain_id);
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare('SELECT ied_owner_usr_user_id FROM ied_inbound_email_domains
 			WHERE ied_inbound_email_domain_id = ? AND ied_delete_time IS NULL');
