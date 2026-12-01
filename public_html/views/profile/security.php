@@ -80,9 +80,9 @@
                     ?>
 
                     <form action="/profile/security" method="POST" class="jy-mt-3"
-                          data-jy-confirm="Forget all trusted devices? No one is signed out - each device, including this one, will simply be asked for your second factor at its next sign-in.">
+                          data-jy-confirm="Forget all trusted and remembered devices? No one is signed out - each device and each browser kept signed in, including this one, will be asked for your second factor at its next sign-in.">
                         <input type="hidden" name="action" value="revoke_trusted_devices">
-                        <button type="submit" class="btn btn-secondary">Forget Trusted Devices</button>
+                        <button type="submit" class="btn btn-secondary">Forget Trusted and Remembered Devices</button>
                     </form>
                 <?php endif; ?>
 

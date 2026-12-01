@@ -4,6 +4,8 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.57 - every converge holds session.gc_maxlifetime at 7200 in each PHP-FPM php.ini (_host_files.sh
+#                1.8): Ubuntu's session cleaner read 1440 there and signed people out after half an hour idle
 # Version: 1.56 - section 6a writes /etc/needrestart/conf.d/joinery-agent.conf: an automatic update never
 #                 restarts the agent, whose jobs run as its children and were lost to it
 # Version: 1.55 - section 11 holds the connection table (connection_table_hold): sized by memory, grown when
@@ -961,6 +963,18 @@ if [[ -f "${SCRIPT_DIR}/_host_files.sh" ]]; then
                     restart_php_fpm "${php_ver}" "session.upload_progress.enabled applies"
                 else
                     warn "${php_ini}: could not set session.upload_progress.enabled = Off"
+                fi
+            fi
+            # Sessions kept two hours idle, as SessionControl sets: Ubuntu's
+            # phpsessionclean deletes session files by php.ini's value, and
+            # at PHP's 1440 s it signed people out after half an hour.
+            if [[ -f "${php_ini}" ]] && ! host_files_session_lifetime_held "${php_ini}"; then
+                host_files_ensure_session_lifetime "${php_ini}"
+                if host_files_session_lifetime_held "${php_ini}"; then
+                    say "${php_ini}: session.gc_maxlifetime = ${HOST_FILES_SESSION_LIFETIME} (sessions kept two hours idle)"
+                    restart_php_fpm "${php_ver}" "session.gc_maxlifetime applies"
+                else
+                    warn "${php_ini}: could not set session.gc_maxlifetime = ${HOST_FILES_SESSION_LIFETIME}"
                 fi
             fi
             continue

@@ -295,8 +295,8 @@ function security_logic(array $input): LogicResult{
 	if ($action === 'revoke_trusted_devices' && $page_vars['has_second_factor']) {
 		$user->rotate_second_factor_hmac_key();
 		$session->delete_trusted_device_cookie();
-		$msgtxt = 'All trusted devices forgotten. Every device will be asked for your second factor at its next sign-in.';
-		$message = new DisplayMessage($msgtxt, 'Trusted devices forgotten', '/\/profile\/security.*/',
+		$msgtxt = 'All trusted and remembered devices forgotten. Every device and every browser kept signed in will be asked for your second factor at its next sign-in.';
+		$message = new DisplayMessage($msgtxt, 'Trusted and remembered devices forgotten', '/\/profile\/security.*/',
 			DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE);
 		$session->save_message($message);
 		return LogicResult::redirect('/profile/security');

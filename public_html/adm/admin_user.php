@@ -345,7 +345,7 @@ array(
 									<div class="fs-10 text-600">Browsers allowed to skip the second factor at sign-in.</div>
 								</td>
 								<td class="text-end">
-									<?php echo AdminPage::action_button('Sign out trusted devices', '/admin/admin_user', array(
+									<?php echo AdminPage::action_button('Sign out trusted and remembered devices', '/admin/admin_user', array(
 										'hidden'  => array('action' => 'admin_revoke_trusted_devices', 'usr_user_id' => $user->key),
 										'confirm' => 'Sign out every trusted device on this account? Their enrolled factors are untouched.',
 									)); ?>

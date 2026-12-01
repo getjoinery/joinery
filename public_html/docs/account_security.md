@@ -282,7 +282,7 @@ Three actions, each a single-button POST confirmed in a modal:
 |---|---|
 | Remove a passkey | Soft-deletes the credential through `PasskeyService::adminRevoke()`, cleans up its vault wrapping, ends every unlock window the user holds, and rotates the device-trust HMAC key |
 | Disable the authenticator app | `User::disable_totp()` — clears the secret, the enabled time, the backup codes and the replay counter, rotates the device-trust key, and ends every unlock window. No current code is asked for; the user no longer has one, which is the point |
-| Sign out trusted devices | Rotates the device-trust HMAC key alone. Enrolled factors and unlock windows are untouched |
+| Sign out trusted and remembered devices | Rotates the device-trust HMAC key alone, which also voids every remember-me proof: each browser asks for the factor at its next sign-in. Enrolled factors and unlock windows are untouched |
 
 **The acting admin must clear three gates.** Permission 10; a second factor
 enrolled on their *own* account; and a fresh step-up confirmation. The
@@ -349,6 +349,32 @@ proved or abandoned: `/verify-totp`, the two passkey actions that page calls,
 and `/logout`. Diverting any of them is an infinite redirect. The pending state
 is stashed once per pending login rather than per request, because stashing
 rotates the session id that carries it.
+
+**Remember me carries a sign-in on; it is not a new one.** A remember-me cookie
+(`tt`, `SessionControl::save_user_to_cookie()`) lasts `REMEMBER_DAYS` (30) from
+its issue and is never renewed. When the sign-in that set it proved the second
+factor (`Login2fa::completePendingLogin()`), its row in `usr_remember_tokens`
+carries `factor`: an HMAC over the token, signed with the account's
+`usr_second_factor_hmac_key`. A browser signed back in from that cookie is the
+same sign-in going on, so `every_login` asks nothing; a cookie set by a sign-in
+that proved no factor (a password-only sign-in on `sensitive_only`, or before a
+factor was enrolled) carries no proof and asks. Every factor-removal event
+rotates the key, which voids every proof: the next sign-in carried on from an
+older cookie asks, and proving the factor there puts the proof back on that
+cookie (`SessionControl::prove_remember_token()`, the row of this account the
+browser's own cookie names, expiry unchanged), so it asks once. A proof is bound
+to its own token and is no use on another.
+
+What a proved cookie grants, plainly: whoever holds it is signed in as that
+person for up to 30 days without the second factor, the same grant a trusted
+device has. Sensitive actions still ask for a fresh factor (step-up is keyed to
+the session, and a cookie-restored session has a new one). It ends with sign-out
+on that browser, a password change (every other device's cookie is dropped),
+**Forget Trusted and Remembered Devices**, removing a factor, or the 30 days. The
+key is minted once, by a conditional UPDATE, never a full save
+(`User::ensure_second_factor_hmac_key()`), and the token list is appended to and
+updated in single statements, so a password change landing mid-sign-in cannot be
+undone by it.
 
 **Trusted devices.** The interstitial offers a default-checked **"Trust this
 device for N days"** checkbox (N from `totp_remember_device_days`; 0 never

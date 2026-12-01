@@ -303,7 +303,9 @@ chk "the journal cap absent: written" "$(grep -c '^SystemMaxUse=100M$' "$RH/etc/
 chk "php.ini absent: rebuilt from php.ini-production and tuned" "$(grep -cE '^(upload_max_filesize = 32M|date.timezone = UTC)$' "$RH/etc/php/8.3/fpm/php.ini" 2>/dev/null)" "2"
 chk "the tuning leaves the PostgreSQL extensions to conf.d" "$(grep -c '^;extension=pdo_pgsql$' "$RH/etc/php/8.3/fpm/php.ini" 2>/dev/null)" "1"
 chk "a php.ini that exists keeps its own settings" "$(grep -c '^memory_limit = 999M$' "$RH/etc/php/8.1/fpm/php.ini")" "1"
-chk "and gains only ffi.enable = On (post-quantum sealing) and upload progress off (CVE-2026-115560)" "$(grep -vcE '^(memory_limit = 999M|\[ffi\]|ffi\.enable = On|\[Session\]|session\.upload_progress\.enabled = Off|)$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^ffi.enable = On$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^session.upload_progress.enabled = Off$' "$RH/etc/php/8.1/fpm/php.ini")" "0:1:1"
+chk "and gains only ffi.enable = On (post-quantum sealing), upload progress off (CVE-2026-115560) and a two-hour session lifetime" "$(grep -vcE '^(memory_limit = 999M|\[ffi\]|ffi\.enable = On|\[Session\]|session\.upload_progress\.enabled = Off|session\.gc_maxlifetime = 7200|)$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^ffi.enable = On$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^session.upload_progress.enabled = Off$' "$RH/etc/php/8.1/fpm/php.ini"):$(grep -c '^session.gc_maxlifetime = 7200$' "$RH/etc/php/8.1/fpm/php.ini")" "0:1:1:1"
+chk "and says the session lifetime is held" "$(printf '%s\n' "$out" | grep -c '8.1/fpm/php.ini: session.gc_maxlifetime = 7200')" "1"
+chk "the rebuilt php.ini keeps sessions two hours from the tuning" "$(grep -c '^session.gc_maxlifetime = 7200$' "$RH/etc/php/8.3/fpm/php.ini")" "1"
 chk "and says so" "$(printf '%s\n' "$out" | grep -c '8.1/fpm/php.ini: ffi.enable = On')" "1"
 chk "the rebuilt php.ini has ffi.enable = On from the tuning" "$(grep -c '^ffi.enable = On$' "$RH/etc/php/8.3/fpm/php.ini")" "1"
 # A new PHP version arrives with its php.ini an untouched copy of the template.
@@ -324,6 +326,13 @@ cp "$RH/usr/lib/php/8.5/php.ini-production" "$RH/etc/php/8.5/fpm/php.ini"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"
 chk "a template with nothing else to tune is tuned once and then left alone (no restart a minute)" "$(printf '%s\n' "$out" | grep -c '8.5/fpm/php.ini')" "0"
+# PHP's packaged 1440 s is raised in place; an owner's longer lifetime is kept.
+printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\n[Session]\nsession.gc_maxlifetime = 1440\n' > "$RH/etc/php/8.3/fpm/php.ini"
+JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" >/dev/null 2>&1
+chk "session.gc_maxlifetime = 1440 is raised to 7200 in place" "$(grep -c '^session.gc_maxlifetime = 7200$' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -c '1440' "$RH/etc/php/8.3/fpm/php.ini")" "1:0"
+printf 'upload_max_filesize = 64M\nffi.enable = On\nsession.upload_progress.enabled = Off\nsession.gc_maxlifetime = 86400\n' > "$RH/etc/php/8.3/fpm/php.ini"
+JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" >/dev/null 2>&1
+chk "an owner's longer session lifetime is kept" "$(grep -c '^session.gc_maxlifetime = 86400$' "$RH/etc/php/8.3/fpm/php.ini"):$(grep -c '7200' "$RH/etc/php/8.3/fpm/php.ini")" "1:0"
 # A php.ini an owner set to preload, PHP's default: held at On on every converge.
 printf 'upload_max_filesize = 64M\n[ffi]\nffi.enable = preload\n' > "$RH/etc/php/8.3/fpm/php.ini"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$RH" bash "$SCRIPT" 2>&1)"

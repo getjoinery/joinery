@@ -3,6 +3,10 @@
 # converge, and the repair of reclaim_managed_file). Functions only; sourcing
 # it runs nothing.
 #
+# Version: 1.8 - host_files_tune_php_ini() sets session.gc_maxlifetime = 7200 (never lowering a longer
+#                one), and host_files_ensure_session_lifetime() is the step housekeeping re-asserts: Ubuntu's
+#                phpsessionclean deletes session files by php.ini's value (1440 s), not by the 7200 s
+#                SessionControl sets at run time, so a signed-in person was signed out after half an hour idle
 # Version: 1.7 - host_files_tune_php_ini() sets session.upload_progress.enabled = Off, and
 #                host_files_ensure_upload_progress_off() is the step housekeeping re-asserts on every
 #                converge: nothing on the platform reads upload progress, and the feature is the way in
@@ -72,6 +76,38 @@ host_files_tune_php_ini() {
     sed -i 's/;date.timezone =/date.timezone = UTC/' "$ini"
     host_files_ensure_ffi_enable "$ini"
     host_files_ensure_upload_progress_off "$ini"
+    host_files_ensure_session_lifetime "$ini"
+}
+
+# How long a session file outlives its last use, in seconds: SessionControl's
+# own session.gc_maxlifetime. Ubuntu's phpsessionclean timer deletes session
+# files by each SAPI's php.ini (the longest per session folder), never by a
+# value set at run time, so php.ini has to say it too.
+HOST_FILES_SESSION_LIFETIME=7200
+
+# True when the php.ini at $1 keeps sessions at least HOST_FILES_SESSION_LIFETIME.
+host_files_session_lifetime_held() {
+    local v
+    v="$(grep -iE '^[[:space:]]*session\.gc_maxlifetime[[:space:]]*=' "$1" 2>/dev/null | tail -1 | sed -E 's/^[^=]*=[[:space:]]*"?([0-9]+)"?.*$/\1/')"
+    [[ "${v}" =~ ^[0-9]+$ ]] && (( v >= HOST_FILES_SESSION_LIFETIME ))
+}
+
+# session.gc_maxlifetime = HOST_FILES_SESSION_LIFETIME, written as
+# host_files_ensure_upload_progress_off() writes: an existing (shorter) line
+# rewritten in place, otherwise under the commented default, otherwise under a
+# [Session] section appended at the end. A longer value an owner set is kept.
+host_files_ensure_session_lifetime() {
+    local ini="$1"
+    [[ -f "${ini}" ]] || return 0
+    host_files_session_lifetime_held "${ini}" && return 0
+    if grep -qE '^[[:space:]]*session\.gc_maxlifetime[[:space:]]*=' "${ini}"; then
+        sed -i --follow-symlinks -E "s/^[[:space:]]*session\.gc_maxlifetime[[:space:]]*=.*\$/session.gc_maxlifetime = ${HOST_FILES_SESSION_LIFETIME}/" "${ini}" 2>/dev/null || true
+    elif grep -qE '^;[[:space:]]*session\.gc_maxlifetime[[:space:]]*=' "${ini}"; then
+        sed -i --follow-symlinks -E "0,/^;[[:space:]]*session\.gc_maxlifetime[[:space:]]*=.*\$/s//&\nsession.gc_maxlifetime = ${HOST_FILES_SESSION_LIFETIME}/" "${ini}" 2>/dev/null || true
+    else
+        printf '\n[Session]\nsession.gc_maxlifetime = %s\n' "${HOST_FILES_SESSION_LIFETIME}" >> "${ini}" 2>/dev/null || true
+    fi
+    return 0
 }
 
 # True when the php.ini at $1 states session.upload_progress.enabled = Off.

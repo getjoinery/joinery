@@ -32,7 +32,9 @@
  * renders instead of diverting to itself; a redirect-following browser arrives
  * rather than looping; the pending state is stashed once; the passkey actions
  * the factor page calls are answered; proving the factor returns to the page
- * that was asked for; and the way out stays reachable.
+ * that was asked for; a remembered sign-in that proved the factor is carried
+ * on without asking again (and asks again once the key rotates, or for a proof
+ * copied to another token); and the way out stays reachable.
  *
  * Run: php tests/account_security/second_factor_divert_test.php
  */
@@ -175,6 +177,11 @@ check(in_array($r['status'], array(301, 302, 303), true)
 	'a proved code returns to the page that was asked for',
 	'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
 
+// Proving the code above put the proof on this browser's cookie (it is carried
+// on from now on); rotating the key voids it, so the cookie owes the factor again.
+$user->rotate_second_factor_hmac_key();
+$user->load();
+
 // An API call is not a page a person opened: it never becomes the return.
 $jar = harness_jar_new();
 harness_request('GET', '/api/v1/ping', array('cookies' => $remembered, 'jar' => $jar, 'accept' => null));
@@ -187,6 +194,9 @@ $r = harness_request('POST', '/verify-totp', array(
 check(strpos((string)$r['redirect_url'], '/api/') === false,
 	'a pending login first seen on an API call does not return to the API',
 	'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+
+$user->rotate_second_factor_hmac_key();
+$user->load();
 
 // A public page first, then the plain Sign in link: the code returns to where a
 // sign-in lands, not to the page the visitor happened to open first.
@@ -204,6 +214,96 @@ check(in_array($r['status'], array(301, 302, 303), true)
 		&& strpos((string)$r['redirect_url'], 'no-such-page-divert-test') === false,
 	'the code returns where a sign-in lands, not to the first public page seen',
 	'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+
+// ---------------------------------------------------------------------------
+section('A remembered sign-in that proved the factor is carried on, not asked again');
+
+// As save_user_to_cookie(true) mints one after the factor was proved: the row
+// carries a proof signed with the account's second-factor key.
+if ($user->second_factor_hmac_key() === null) {
+	$user->rotate_second_factor_hmac_key();
+	$user->load();
+}
+$proved_raw = bin2hex(random_bytes(32));
+$proved_hash = hash('sha256', $proved_raw);
+$rows = json_decode((string)$user->get('usr_remember_tokens'), true) ?: array();
+$rows[] = array('hash' => $proved_hash, 'expires' => time() + 3600, 'created' => time(),
+	'factor' => hash_hmac('sha256', 'remember:' . $user->key . ':' . $proved_hash, $user->second_factor_hmac_key()));
+User::updateColumns((int)$user->key, array('usr_remember_tokens' => json_encode($rows)));
+$user->load();
+$r = harness_request('GET', '/profile/security', array('cookies' => 'tt=' . $proved_raw, 'accept' => null));
+check($r['status'] === 200, 'a remember-me token carrying the factor proof opens a member page with no factor asked',
+	'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+
+// Removing a factor rotates the key, and the proof made with the old one no
+// longer counts: the next sign-in carried on from that cookie asks again.
+$user->rotate_second_factor_hmac_key();
+$user->load();
+$r = harness_request('GET', '/profile/security', array('cookies' => 'tt=' . $proved_raw, 'accept' => null));
+check(strpos((string)$r['redirect_url'], '/verify-totp') !== false,
+	'after the key rotates, the same cookie is asked for the factor', 'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+
+// Proving the code on that browser puts the proof back on its own cookie: the
+// next session it starts is carried on, not asked again (a cookie voided by a
+// rotation, or older than the proof, asks once, not at every session).
+$jar = harness_jar_new();
+$r = harness_request('GET', '/profile/security', array('cookies' => 'tt=' . $proved_raw, 'jar' => $jar, 'accept' => null));
+$user->set('usr_totp_last_used_step', null);
+$user->save();
+harness_request('POST', '/verify-totp', array('cookies' => 'tt=' . $proved_raw, 'jar' => $jar, 'encode' => 'form',
+	'body' => array('totp_code' => \OTPHP\TOTP::createFromSecret($totp_secret)->at(time()))));
+$user->load();
+$row = array_values(array_filter(json_decode((string)$user->get('usr_remember_tokens'), true) ?: array(),
+	function ($t) use ($proved_hash) { return ($t['hash'] ?? '') === $proved_hash; }));
+check(count($row) === 1 && !empty($row[0]['factor']) && (int)$row[0]['expires'] <= time() + 3600,
+	'proving the code on a remembered browser puts the proof back on its cookie, expiry unchanged');
+$r = harness_request('GET', '/profile/security', array('cookies' => 'tt=' . $proved_raw, 'accept' => null));
+check($r['status'] === 200, 'and the next session that cookie starts asks nothing',
+	'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+// Rotate again for the checks below, which need a voided proof.
+$user->rotate_second_factor_hmac_key();
+$user->load();
+
+// The key is minted once and kept: a second ensure changes nothing.
+$minted = make_user('2fadivert_key');
+$minted->ensure_second_factor_hmac_key();
+$k1 = $minted->second_factor_hmac_key();
+$minted->ensure_second_factor_hmac_key();
+$fresh = new User((int)$minted->key, TRUE);
+check($k1 !== null && $minted->second_factor_hmac_key() === $k1 && $fresh->second_factor_hmac_key() === $k1,
+	'a missing key is minted once, and this object and the row agree on it');
+
+// A proof copied onto another token proves nothing: it is bound to its own token.
+$other_raw = bin2hex(random_bytes(32));
+$rows = json_decode((string)$user->get('usr_remember_tokens'), true) ?: array();
+$rows[] = array('hash' => hash('sha256', $other_raw), 'expires' => time() + 3600, 'created' => time(),
+	'factor' => hash_hmac('sha256', 'remember:' . $user->key . ':' . $proved_hash, $user->second_factor_hmac_key()));
+User::updateColumns((int)$user->key, array('usr_remember_tokens' => json_encode($rows)));
+$user->load();
+$r = harness_request('GET', '/profile/security', array('cookies' => 'tt=' . $other_raw, 'accept' => null));
+check(strpos((string)$r['redirect_url'], '/verify-totp') !== false,
+	'a proof made for another token is refused', 'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+
+// Proving the code at the factor page with remember-me ticked mints a cookie
+// that carries the proof, and it lasts 30 days.
+$before = array_column(json_decode((string)$user->get('usr_remember_tokens'), true) ?: array(), 'hash');
+$user->set('usr_totp_last_used_step', null);
+$user->save();
+$jar = harness_jar_new();
+$form = harness_request('GET', '/login', array('jar' => $jar, 'accept' => null));
+$token = preg_match('/name="_csrf_token"[^>]*value="([^"]+)"/', (string)$form['body'], $m) ? html_entity_decode($m[1]) : '';
+$r = harness_request('POST', '/login', array('jar' => $jar, 'encode' => 'form', 'accept' => null,
+	'body' => array('email' => $user->get('usr_email'), 'password' => 'TestPassword_2fadivert', 'setcookie' => '1', '_csrf_token' => $token)));
+check(strpos((string)$r['redirect_url'], '/verify-totp') !== false, 'a password sign-in with remember-me ticked is asked for the code',
+	'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+harness_request('POST', '/verify-totp', array('jar' => $jar, 'encode' => 'form',
+	'body' => array('totp_code' => \OTPHP\TOTP::createFromSecret($totp_secret)->at(time()))));
+$user->load();
+$new = array_values(array_filter(json_decode((string)$user->get('usr_remember_tokens'), true) ?: array(),
+	function ($t) use ($before) { return !in_array($t['hash'] ?? '', $before, true); }));
+check(count($new) === 1 && !empty($new[0]['factor']), 'proving the code mints a remember-me cookie that carries the proof', json_encode(array_map(function ($t) { return array_keys($t); }, $new)));
+check(count($new) === 1 && abs((int)$new[0]['expires'] - (time() + 30 * 86400)) < 120, 'and it lasts 30 days',
+	count($new) ? (string)((int)$new[0]['expires'] - time()) : 'none');
 
 // ---------------------------------------------------------------------------
 section('The way out stays reachable');

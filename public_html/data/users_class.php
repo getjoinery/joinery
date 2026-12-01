@@ -943,6 +943,35 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 * factor-removal event (forget trusted devices, TOTP turn-off, passkey
 	 * revocation). The factors themselves are untouched.
 	 */
+	/**
+	 * Make sure the account holds a readable second-factor key, minting one only
+	 * when it holds none (or one that can no longer be opened). Written with one
+	 * conditional UPDATE, never a full save(): a sign-in must not fail on an
+	 * unrelated field, and two sign-ins completing at once agree on one key
+	 * rather than each rotating away the other's proof. The stored value is
+	 * then re-read, so this object and the row say the same thing.
+	 */
+	function ensure_second_factor_hmac_key(): void {
+		if ($this->second_factor_hmac_key() !== null) {
+			return;
+		}
+		$old = $this->get('usr_second_factor_hmac_key');
+		$db = DbConnector::get_instance()->get_db_link();
+		// A blank stored value counts as none, whichever way it was written.
+		if ($old === null || $old === '') {
+			$q = $db->prepare("UPDATE usr_users SET usr_second_factor_hmac_key = ?
+				WHERE usr_user_id = ? AND (usr_second_factor_hmac_key IS NULL OR usr_second_factor_hmac_key = '')");
+			$q->execute(array(self::new_sealed_hmac_key(), (int)$this->key));
+		} else {
+			$q = $db->prepare('UPDATE usr_users SET usr_second_factor_hmac_key = ?
+				WHERE usr_user_id = ? AND usr_second_factor_hmac_key = ?');
+			$q->execute(array(self::new_sealed_hmac_key(), (int)$this->key, $old));
+		}
+		$r = $db->prepare('SELECT usr_second_factor_hmac_key FROM usr_users WHERE usr_user_id = ?');
+		$r->execute(array((int)$this->key));
+		$this->set_as_stored('usr_second_factor_hmac_key', $r->fetchColumn());
+	}
+
 	function rotate_second_factor_hmac_key() {
 		$this->set('usr_second_factor_hmac_key', self::new_sealed_hmac_key());
 		$this->save();

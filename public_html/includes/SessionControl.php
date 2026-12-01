@@ -110,6 +110,8 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.38 - a remember-me cookie lasts 30 days and carries the proof that its sign-in proved the second
+ *                factor; carrying that sign-in on asks nothing (every_login asks at each sign-in, not each session)
  * @version 1.37 - must_change_password() also asks, over HTTPS only, for a password that crossed plain http
  *                 (usr_password_exposed_time, PlainHttpPassword); end_other_sessions() can keep no remembered
  *                 device, and then closes every vault window and gives this browser a new session id
@@ -373,7 +375,17 @@ class SessionControl{
 		return LibraryFunctions::isSecure();
 	}
 
-	public function save_user_to_cookie() {
+	/** How long a remember-me cookie keeps a sign-in going: fixed from its issue, never renewed. */
+	const REMEMBER_DAYS = 30;
+
+	/**
+	 * Remember this browser's sign-in. $factor_proven says the sign-in was
+	 * completed with the second factor: the token's row then carries that proof
+	 * (remember_factor_proof()), and a sign-in carried on from it later is the
+	 * same sign-in going on, so the factor is not asked again. A remember-me
+	 * cookie is not a new sign-in; "every login" asks at every sign-in.
+	 */
+	public function save_user_to_cookie(bool $factor_proven = false) {
 		if (!$this->get_user_id()) return;
 
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
@@ -382,25 +394,41 @@ class SessionControl{
 		// Generate cryptographically secure random token (64 hex chars)
 		$raw_token = bin2hex(random_bytes(32));
 		$token_hash = hash('sha256', $raw_token);
-		$expires = time() + (90 * 24 * 60 * 60); // 90 days
+		$expires = time() + (self::REMEMBER_DAYS * 24 * 60 * 60);
+		$proof = null;
+		if ($factor_proven) {
+			// The key trusted devices are signed with, minted here if this is the
+			// first thing to need it. Removing a factor rotates it, which voids
+			// every proof made with the old one.
+			$user->ensure_second_factor_hmac_key();
+			$proof = self::remember_factor_proof($user, $token_hash);
+		}
 
-		// Load existing tokens, decode if string, prune expired ones
-		$tokens = $user->get('usr_remember_tokens');
-		if (is_string($tokens)) $tokens = json_decode($tokens, true);
-		if (!is_array($tokens)) $tokens = [];
-		$tokens = array_values(array_filter($tokens, fn($t) => ($t['expires'] ?? 0) > time()));
-
-		// Append new token
-		$tokens[] = [
+		$entry = [
 			'hash'    => $token_hash,
 			'expires' => $expires,
 			'created' => time(),
 		];
+		if ($proof !== null) {
+			$entry['factor'] = $proof;
+		}
 
-		// Only the token list is written: a full save() would validate every
-		// field, and an unrelated bad one (no timezone) would fail the sign-in.
-		User::updateColumns((int)$user->key, array('usr_remember_tokens' => json_encode($tokens)));
-		$user->set_as_stored('usr_remember_tokens', json_encode($tokens));
+		// Appended, and the expired ones pruned, in one statement: a read here and
+		// a write later would put back rows a password change dropped in between,
+		// proofs and all.
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"UPDATE usr_users SET usr_remember_tokens =
+				COALESCE((SELECT jsonb_agg(e) FROM jsonb_array_elements(
+						CASE WHEN jsonb_typeof(usr_remember_tokens) = 'array' THEN usr_remember_tokens ELSE '[]'::jsonb END) e
+					WHERE jsonb_typeof(e) = 'object' AND (e->>'expires') ~ '^[0-9]+$' AND (e->>'expires')::bigint > ?), '[]'::jsonb)
+					|| jsonb_build_array(?::jsonb)
+			 WHERE usr_user_id = ?
+			 RETURNING usr_remember_tokens");
+		$q->execute(array(time(), json_encode($entry), (int)$user->key));
+		$stored = $q->fetchColumn();
+		if ($stored !== false) {
+			$user->set_as_stored('usr_remember_tokens', $stored);
+		}
 
 		$this->set_secure_cookie('tt', $raw_token, $expires);
 	}
@@ -770,8 +798,11 @@ class SessionControl{
 		// (not has_totp_enabled) closes the passkey-only-account quirk
 		// (specs/mailbox_security_levels.md § 5.4). Leave the 'tt' cookie alone so a
 		// successful factor completes the auto-login.
+		// A token whose sign-in proved the factor carries that sign-in on: no new
+		// sign-in happened, so nothing is asked (save_user_to_cookie()).
 		if ($this->user_has_second_factor($user_obj) && $user_obj->two_factor_cadence() === 'every_login'
-				&& !$this->has_valid_trusted_device_cookie($user_obj)) {
+				&& !$this->has_valid_trusted_device_cookie($user_obj)
+				&& !self::remember_token_proves_factor($user_obj, $matched, $token_hash)) {
 			// Somebody typed a password in this browser and owes a factor: that
 			// sign-in is the one in progress, and the remembered account does
 			// not replace it (reviewer2 F1-2).
@@ -872,6 +903,56 @@ class SessionControl{
 	 * revocation: it happens on forget-trusted-devices, TOTP turn-off, and
 	 * passkey revocation (specs/second_factor_ux_coherence.md).
 	 */
+	/**
+	 * The factor was just proved on a browser this account's remember-me cookie
+	 * signed back in: put the proof on that cookie's row, so the next session
+	 * it starts carries the sign-in on instead of asking again. Only a live row
+	 * of THIS account, matched by the cookie this browser sent; its expiry is
+	 * left as it was (never renewed). Written in one statement.
+	 */
+	public function prove_remember_token(User $user): void {
+		$raw = (string)($_COOKIE['tt'] ?? '');
+		if (!preg_match('/^[0-9a-f]{64}$/', $raw)) {
+			return;
+		}
+		$user->ensure_second_factor_hmac_key();
+		$token_hash = hash('sha256', $raw);
+		$proof = self::remember_factor_proof($user, $token_hash);
+		if ($proof === null) {
+			return;
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"UPDATE usr_users SET usr_remember_tokens = (
+				SELECT jsonb_agg(CASE WHEN jsonb_typeof(e) = 'object' AND e->>'hash' = ?
+						AND (e->>'expires') ~ '^[0-9]+$' AND (e->>'expires')::bigint > ?
+					THEN e || jsonb_build_object('factor', ?::text) ELSE e END)
+				FROM jsonb_array_elements(usr_remember_tokens) e)
+			 WHERE usr_user_id = ? AND jsonb_typeof(usr_remember_tokens) = 'array'
+			   AND jsonb_array_length(usr_remember_tokens) > 0
+			 RETURNING usr_remember_tokens");
+		$q->execute(array($token_hash, time(), $proof, (int)$user->key));
+		$stored = $q->fetchColumn();
+		if ($stored !== false) {
+			$user->set_as_stored('usr_remember_tokens', $stored);
+		}
+	}
+
+	/** A remember-me token's proof that its sign-in proved the second factor, or null without a key. */
+	private static function remember_factor_proof($user, string $token_hash): ?string {
+		$key = $user->second_factor_hmac_key();
+		return empty($key) ? null : hash_hmac('sha256', 'remember:' . $user->key . ':' . $token_hash, $key);
+	}
+
+	/** Does this remember-me token's row carry a proof the account's current key made? */
+	private static function remember_token_proves_factor($user, array $token, string $token_hash): bool {
+		$stored = (string)($token['factor'] ?? '');
+		if ($stored === '') {
+			return false;
+		}
+		$expected = self::remember_factor_proof($user, $token_hash);
+		return $expected !== null && hash_equals($expected, $stored);
+	}
+
 	private function compute_trusted_device_hmac($user, $expiry) {
 		$key = $user->second_factor_hmac_key();
 		if (empty($key)) {
@@ -898,11 +979,10 @@ class SessionControl{
 		$settings = Globalvars::get_instance();
 		$days = (int)$settings->get_setting('totp_remember_device_days');
 		if ($days <= 0) return;
-		// The signing key is minted lazily by the first trust grant — it exists
-		// exactly when at least one trusted device could.
-		if ($user->second_factor_hmac_key() === null) {
-			$user->rotate_second_factor_hmac_key();
-		}
+		// The signing key is minted lazily by the first thing that signs with it
+		// (a trust grant or a proved remember-me cookie), once, never by a full
+		// save (User::ensure_second_factor_hmac_key()).
+		$user->ensure_second_factor_hmac_key();
 		$expiry = time() + ($days * 86400);
 		$sig = $this->compute_trusted_device_hmac($user, $expiry);
 		if (!$sig) return;

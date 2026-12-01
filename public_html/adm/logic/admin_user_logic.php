@@ -185,7 +185,7 @@ function admin_user_logic(array $input): LogicResult {
 				$user->rotate_second_factor_hmac_key();
 				error_log('[ADMIN_2FA_RESET] action=admin_revoke_trusted_devices admin=' . (int)$acting->key
 					. ' target=' . (int)$user->key . ' credential=- result=done');
-				admin_user_second_factor_alert($user, 'A site administrator signed out your trusted devices.');
+				admin_user_second_factor_alert($user, 'A site administrator signed out your trusted and remembered devices: each will ask for your second factor at its next sign-in.');
 				admin_user_say($session, 'Trusted devices signed out.', TRUE);
 				return LogicResult::redirect($back);
 			}
