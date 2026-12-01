@@ -35,6 +35,8 @@
  * coordinates the fleet service returned at enrollment. Either way this row
  * remains the deployment's ONE relay, so active() stays a singleton.
  *
+ * @version 1.18 - pickupSince(), pickupAlarmed(): a relay never pulled is measured from when its row was made, so a new relay
+ *                 is not called stopped before it could first be reached
  * @version 1.17 - drainSource() serves a self-hosted relay too: the server an update by name move replaced
  *                 (specs/server_rollouts.md D3a)
  * @version 1.16 - mrl_sro_server_rollout_id: the rollout that gave the relay its identity (specs/server_rollouts.md D2)
@@ -580,6 +582,22 @@ class MailboxRelay extends SystemBase {
 	 * The Setup tab's "Mail pickup" check uses the same threshold.
 	 */
 	const PICKUP_STALL_SECONDS = 1800;
+
+	/** Whether the "mail is not arriving" alarm stands on this relay. */
+	public function pickupAlarmed(): bool {
+		return trim((string)$this->get('mrl_pickup_alarm_time')) !== '';
+	}
+
+	/**
+	 * The time pickup is measured from, for pickupTransition(): the last pull
+	 * that reached the relay, or, for a relay never pulled, when its row was
+	 * made. A relay registers as soon as its server calls home, a pass or two
+	 * before its API answers; it has not stopped, it has not started yet.
+	 * '' when neither is known (read as never).
+	 */
+	public function pickupSince(string $last_pull_before): string {
+		return trim($last_pull_before) !== '' ? $last_pull_before : trim((string)$this->get('mrl_create_time'));
+	}
 
 	/**
 	 * What one pull result changes about the pickup alarm: 'stopped',

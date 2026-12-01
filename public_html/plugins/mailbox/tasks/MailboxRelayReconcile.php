@@ -30,6 +30,8 @@
  * A phase that throws is caught and recorded, and the later phases still run.
  * Phase 1 failing must not strand mail already sitting on the relay's spool.
  *
+ * @version 1.14 - a relay not reached this pass fails the run only once pickup has stopped (the pickup alarm
+ *                 stands); a new relay is measured from when it registered (MailboxRelay::pickupSince)
  * @version 1.13 - the cloud provisioning phase is gone: a relay's run is a server rollout, which the core
  *                 Advance server rollouts task moves (specs/server_rollouts.md WP2)
  * @version 1.12 - a site asks for its hosted slot's coordinates each hour and collects from the shard a moved slot
@@ -185,10 +187,21 @@ class MailboxRelayReconcile implements ScheduledTaskInterface {
 			$result['message'] .= ' Shard left: ' . (string)($left['message'] ?? '');
 		}
 
+		$status = self::relayPhaseStatus(($result['status'] ?? 'error') !== 'error', $relay->pickupAlarmed());
 		return array(
-			'status' => ($result['status'] === 'error') ? 'error' : 'success',
-			'message' => $result['message'],
+			'status' => $status,
+			'message' => (($result['status'] ?? '') === 'error' && $status !== 'error'
+				? 'not reached this pass, mail waits on the relay: ' : '') . $result['message'],
 		);
+	}
+
+	/**
+	 * A relay phase's status. Not reaching the relay fails the run only once
+	 * pickup has stopped (the pickup alarm stands, PICKUP_STALL_SECONDS without
+	 * a pull): one missed pass, or a relay still starting, is said, not a fault.
+	 */
+	public static function relayPhaseStatus(bool $reached, bool $alarmed): string {
+		return (!$reached && $alarmed) ? 'error' : 'success';
 	}
 
 	/**
@@ -202,8 +215,8 @@ class MailboxRelayReconcile implements ScheduledTaskInterface {
 	 * that knows is one an operator has to open. This one comes to them.
 	 */
 	private function announcePickup(MailboxRelay $relay, string $pull_status, string $message, string $last_pull_before): void {
-		$alarmed = trim((string)$relay->get('mrl_pickup_alarm_time')) !== '';
-		$transition = MailboxRelay::pickupTransition($pull_status, $last_pull_before, $alarmed, time());
+		$alarmed = $relay->pickupAlarmed();
+		$transition = MailboxRelay::pickupTransition($pull_status, $relay->pickupSince($last_pull_before), $alarmed, time());
 		if ($transition === 'none') {
 			return;
 		}
@@ -269,10 +282,10 @@ class MailboxRelayReconcile implements ScheduledTaskInterface {
 			$this->announceScanner('mailbox.relay_scanner_recovered', $relay, $health);
 		}
 
-		// An unreachable relay is a real failure of this phase, and one the spool
-		// phase will have reported too — but silence here would read as health.
+		// An unreachable relay is said here (silence would read as health), and
+		// fails the run on the same rule as the spool phase.
 		return array(
-			'status'  => ($after === MailboxRelay::HEALTH_UNREACHABLE) ? 'error' : 'success',
+			'status'  => self::relayPhaseStatus($after !== MailboxRelay::HEALTH_UNREACHABLE, $relay->pickupAlarmed()),
 			'message' => $after . ($health['reason'] !== '' ? ' (' . $health['reason'] . ')' : ''),
 		);
 	}

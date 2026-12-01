@@ -63,6 +63,23 @@ check(MailboxRelay::pickupTransition('skipped', $ago($stall + 60), false, $now) 
 check(MailboxRelay::pickupTransition('skipped', $ago(10), true, $now) === 'none',
 	'...and cannot clear an alarm either');
 
+section('A new relay is measured from when it registered, not called stopped at once');
+$born = new MailboxRelay(NULL);
+$born->set('mrl_create_time', $ago(180) . '.872196');
+check(MailboxRelay::pickupTransition('error', $born->pickupSince(''), false, $now) === 'none',
+	'a relay registered three minutes ago and not reached yet is not stopped');
+$old = new MailboxRelay(NULL);
+$old->set('mrl_create_time', $ago($stall + 60));
+check(MailboxRelay::pickupTransition('error', $old->pickupSince(''), false, $now) === 'stopped',
+	'a relay never reached in the window since it registered is stopped');
+check($born->pickupSince($ago(10)) === $ago(10), 'a relay pulled before is measured from its last pull');
+
+require_once(PathHelper::getIncludePath('plugins/mailbox/tasks/MailboxRelayReconcile.php'));
+section('Not reaching the relay fails the reconcile run only once pickup has stopped');
+check(MailboxRelayReconcile::relayPhaseStatus(false, false) === 'success', 'one missed pass is said, not a failed run');
+check(MailboxRelayReconcile::relayPhaseStatus(false, true) === 'error', 'a relay unreached past the stall window fails the run');
+check(MailboxRelayReconcile::relayPhaseStatus(true, true) === 'success', 'reaching the relay is never a failure');
+
 section('A relay row without an identity pin is an error, not a skip');
 $pinless = new MailboxRelay(NULL);
 $pinless->set('mrl_name', 'relay1');
