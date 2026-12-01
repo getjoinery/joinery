@@ -42,6 +42,7 @@
  * Needs, in the runner's home: ~/.config/joinery-test/hetzner_test_token and
  * ~/.config/joinery-test/cloudflare_test_token. Without either nothing is made.
  *
+ * @version 1.1 - one pass after the run reaches handing_over before its line is read: the pass writes it
  * @version 1.0
  */
 
@@ -215,6 +216,11 @@ if ($update === null) {
 }
 $made['runs'][] = intval($update->key);
 $status = $drive(intval($update->key), array('handing_over'), 1800);
+if ($status === 'handing_over') {
+	// The born report moves the run here; the line saying what it waits for
+	// is written by the next pass, which asks the payload's handOver().
+	(new ServerRolloutRunner())->advance(new ServerRollout(intval($update->key), TRUE));
+}
 $update = new ServerRollout(intval($update->key), TRUE);
 check((string)$update->get('sro_update_path') === 'rename', 'the run took the name-move path', (string)$update->get('sro_update_path'));
 check($status === 'handing_over', 'the new server was born and the run waits on the name', $status . ' ' . (string)$update->get('sro_error'));
