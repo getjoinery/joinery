@@ -134,6 +134,9 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	// hash upgrades (same plaintext, new hash) skip revocation.
 	private $loaded_password_hash = NULL;
 	private $suppress_session_key_revocation = FALSE;
+	// Whether the account could act as loaded (actions_allowed()); NULL for a user
+	// not loaded. A save that disables it signs every browser out (save()).
+	private $loaded_could_act = NULL;
 
 		/**
 	 * Field specifications define database column properties and validation rules
@@ -1324,6 +1327,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		$result = parent::load();
 		$this->loaded_password_hash = ($this->data !== NULL && isset($this->data->usr_password))
 			? $this->data->usr_password : NULL;
+		$this->loaded_could_act = $this->data !== NULL ? ($this->actions_allowed() === TRUE) : NULL;
 		$this->remember_profile();
 		return $result;
 	}
@@ -1331,6 +1335,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	function load_from_data($data, $fields) {
 		parent::load_from_data($data, $fields);
 		$this->loaded_password_hash = $this->get('usr_password');
+		$this->loaded_could_act = ($this->actions_allowed() === TRUE);
 		$this->remember_profile();
 	}
 
@@ -1433,6 +1438,15 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		if ($new_password && $this->key) {
 			unset($_SESSION['password_exposed']);
 		}
+		// Disabled by this save (by the person or an admin): every remembered
+		// browser and every other session goes, so re-enabling the account later
+		// brings back no browser that was signed in before. This browser's own
+		// remembered device goes too; a disabled account acts nowhere anyway.
+		$could_act = ($this->actions_allowed() === TRUE);
+		if ($this->key && $this->loaded_could_act === TRUE && !$could_act) {
+			SessionControl::get_instance()->end_other_sessions($this, false);
+		}
+		$this->loaded_could_act = $could_act;
 		$this->loaded_password_hash = $this->get('usr_password');
 		$this->loaded_permission = (int)$this->get('usr_permission');
 

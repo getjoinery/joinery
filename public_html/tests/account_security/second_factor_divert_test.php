@@ -306,6 +306,26 @@ check(count($new) === 1 && abs((int)$new[0]['expires'] - (time() + 30 * 86400)) 
 	count($new) ? (string)((int)$new[0]['expires'] - time()) : 'none');
 
 // ---------------------------------------------------------------------------
+section('Disabling an account signs out its remembered browsers for good');
+
+$gone = make_user('2fadisable');
+$gone_raw = bin2hex(random_bytes(32));
+User::updateColumns((int)$gone->key, array('usr_remember_tokens' => json_encode(array(array(
+	'hash' => hash('sha256', $gone_raw), 'expires' => time() + 3600, 'created' => time())))));
+$gone = new User((int)$gone->key, TRUE);
+$r = harness_request('GET', '/profile/security', array('cookies' => 'tt=' . $gone_raw, 'accept' => null));
+check($r['status'] === 200, 'a remembered browser is signed in (precondition)', 'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+$gone->set('usr_is_disabled', true);
+$gone->save();
+$gone = new User((int)$gone->key, TRUE);
+check(empty(json_decode((string)$gone->get('usr_remember_tokens'), true)), 'disabling the account drops every remembered browser');
+$gone->set('usr_is_disabled', false);
+$gone->save();
+$r = harness_request('GET', '/profile/security', array('cookies' => 'tt=' . $gone_raw, 'accept' => null));
+check($r['status'] !== 200 && strpos((string)$r['redirect_url'], '/login') !== false,
+	're-enabled, the account is not signed back in by a browser remembered before', 'status ' . $r['status'] . ' -> ' . $r['redirect_url']);
+
+// ---------------------------------------------------------------------------
 section('The way out stays reachable');
 
 // Runs last: logging out spends the remember-me token the fixture above minted.

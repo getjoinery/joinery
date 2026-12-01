@@ -62,7 +62,10 @@ password verifies, so it discloses nothing about account existence. Pinned by
 **A disabled or deleted account acts nowhere.** Web sign-in, remember-me and
 API login refuse it (API login only after the password verifies). A session
 it already holds ends at its next request (`SessionControl`), and lifting the
-bar does not bring that session back. Every key it owns — machine, session
+bar does not bring that session back. The save that disables it (by the person or an admin)
+also drops every remembered browser and ends every other session
+(`User::save()` calls `SessionControl::end_other_sessions()`), so re-enabling
+the account later signs no browser back in: each signs in afresh. Every key it owns — machine, session
 key, app password — is refused by `ApiAuth` for as long as the bar stands. A
 disabled account's keys are refused, not revoked, so re-enabling it brings
 them back. Pinned by `tests/functional/api/browser_session_test.php` (web
