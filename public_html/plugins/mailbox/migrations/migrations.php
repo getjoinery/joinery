@@ -11,6 +11,8 @@
  * the Mailbox Reader's thread-key index is created here (same pattern as the
  * server_manager plugin's index migration).
  *
+ * @version 1.36.0 - rcl_001, rcl_002 and rcl_003 run on a site whose run table is missing or older: a fresh install
+ *                  (no table) and an upgrade from before rcl_001 or rcl_002 (renamed table, columns added empty)
  * @version 1.35.0 - rcl_003_runs_move_to_server_rollouts: the relay's run records move to the server rollout core
  *                  (specs/server_rollouts.md D2)
  * @version 1.34.0 - rcl_002_run_names_its_identity: each relay's newest finished run names the identity the relay
@@ -965,10 +967,21 @@ return [
 				return true;
 			}
 			if (!$exists('rcl_relay_cloud_provisions')) {
-				throw new Exception('rcl_relay_cloud_provisions not yet created - run the schema pass first');
+				// The runs' class is gone (they live in sro_server_rollouts, rcl_003),
+				// so no schema pass makes the new table: the old one is renamed,
+				// column by column, for rcl_003 to move.
+				$db->exec("ALTER TABLE rcp_relay_cloud_provisions RENAME TO rcl_relay_cloud_provisions");
+				foreach ($db->query("SELECT column_name FROM information_schema.columns
+						WHERE table_name = 'rcl_relay_cloud_provisions' AND column_name LIKE 'rcp\\_%'")->fetchAll(PDO::FETCH_COLUMN) as $old) {
+					$db->exec('ALTER TABLE rcl_relay_cloud_provisions RENAME COLUMN "' . $old . '" TO "rcl_' . substr($old, 4) . '"');
+				}
+				$db->exec("DELETE FROM ssr_sealed_secret_registry WHERE ssr_locator LIKE 'rcp_relay_cloud_provisions.%'");
+				return true;
 			}
 			$columns = array();
-			foreach (array_keys(RelayCloudProvision::$field_specifications) as $new) {
+			foreach ($db->query("SELECT column_name FROM information_schema.columns
+					WHERE table_name = 'rcl_relay_cloud_provisions' AND column_name IN (SELECT 'rcl_' || substr(column_name, 5)
+						FROM information_schema.columns WHERE table_name = 'rcp_relay_cloud_provisions')")->fetchAll(PDO::FETCH_COLUMN) as $new) {
 				$columns['rcp_' . substr($new, 4)] = $new;
 			}
 			$old_cols = implode(', ', array_keys($columns));
@@ -1760,13 +1773,19 @@ return [
 		'version' => '1.146.19',
 		'up' => function($dbconnector) {
 			$db = $dbconnector->get_db_link();
+			// A site installed after the runs moved to sro_server_rollouts
+			// (rcl_003) never has this table: nothing to name.
+			if ($db->query("SELECT to_regclass('public.rcl_relay_cloud_provisions')")->fetchColumn() === null) {
+				return true;
+			}
 			$has = $db->query("SELECT COUNT(*) FROM information_schema.columns
 				WHERE table_name = 'rcl_relay_cloud_provisions'
 				AND column_name IN ('rcl_identity_public_key', 'rcl_done_time')")->fetchColumn();
 			if (intval($has) !== 2) {
-				// Plugin columns sync before migrations, so this is a fault: try again.
-				echo "rcl_002: the run columns are not there; not applied.\n";
-				return false;
+				// A table from before these columns: its class is gone, so they
+				// never come. rcl_003 moves the runs without the identity.
+				echo "rcl_002: the run table has no identity columns; nothing to name.\n";
+				return true;
 			}
 			$n = $db->exec("UPDATE rcl_relay_cloud_provisions r
 				SET rcl_identity_public_key = m.mrl_identity_public_key,
@@ -1813,6 +1832,25 @@ return [
 				echo "rcl_003: mrl_sro_server_rollout_id is not there yet; not applied.\n";
 				return false;
 			}
+			// A table from an older release may lack later columns (its class is
+			// gone, so they never sync): each is added empty, so the move reads
+			// every run alike.
+			$present = $db->query("SELECT column_name FROM information_schema.columns
+				WHERE table_name = 'rcl_relay_cloud_provisions'")->fetchAll(PDO::FETCH_COLUMN);
+			foreach (array(
+					'rcl_mfs_mailbox_fleet_shard_id' => 'int4', 'rcl_kind' => "varchar(10) DEFAULT 'provision'",
+					'rcl_status' => 'varchar(20)', 'rcl_update_time' => 'timestamp', 'rcl_create_time' => 'timestamp',
+					'rcl_mail_hostname' => 'varchar(255)', 'rcl_mrl_mailbox_relay_id' => 'int4', 'rcl_provider' => 'varchar(20)',
+					'rcl_region' => 'varchar(64)', 'rcl_instance_type' => 'varchar(64)', 'rcl_instance_id' => 'varchar(64)',
+					'rcl_instance_ip' => 'varchar(64)', 'rcl_instance_ipv6' => 'varchar(64)',
+					'rcl_run_token_spent' => 'bool DEFAULT false', 'rcl_bundle_sha256' => 'varchar(64)',
+					'rcl_agent_sha256' => 'varchar(64)', 'rcl_error' => 'text', 'rcl_usr_user_id_started' => 'int4',
+					'rcl_done_time' => 'timestamp', 'rcl_delete_time' => 'timestamp', 'rcl_identity_public_key' => 'text',
+				) as $column => $type) {
+				if (!in_array($column, $present, true)) {
+					$db->exec("ALTER TABLE rcl_relay_cloud_provisions ADD COLUMN {$column} {$type}");
+				}
+			}
 			// A rollout row already holding a run's id is another run (this table
 			// is new, and the old one goes below): refuse rather than drop history.
 			$taken = intval($db->query("SELECT COUNT(*) FROM rcl_relay_cloud_provisions r
@@ -1828,14 +1866,14 @@ return [
 					sro_usr_user_id_started, sro_done_time, sro_create_time, sro_update_time, sro_delete_time)
 				SELECT rcl_relay_cloud_provision_id,
 					CASE WHEN rcl_mfs_mailbox_fleet_shard_id IS NOT NULL THEN 'relay_shard' ELSE 'relay' END,
-					'made', rcl_kind,
+					'made', COALESCE(rcl_kind, 'provision'),
 					CASE WHEN rcl_status IN ('done', 'failed') THEN rcl_status ELSE 'failed' END,
 					COALESCE(rcl_update_time, rcl_create_time),
 					rcl_mail_hostname,
 					json_strip_nulls(json_build_object('mail_hostname', rcl_mail_hostname,
 						'relay_id', rcl_mrl_mailbox_relay_id, 'shard_id', rcl_mfs_mailbox_fleet_shard_id))::text,
 					rcl_provider, rcl_region, rcl_instance_type, rcl_instance_id, rcl_instance_ip,
-					rcl_instance_ipv6, rcl_run_token_spent, rcl_bundle_sha256, rcl_agent_sha256,
+					rcl_instance_ipv6, COALESCE(rcl_run_token_spent, false), rcl_bundle_sha256, rcl_agent_sha256,
 					CASE WHEN rcl_status IN ('done', 'failed') THEN rcl_error
 						ELSE 'This run was stopped by an upgrade of this site; start it again.'
 							|| CASE WHEN COALESCE(rcl_instance_id, '') <> '' AND rcl_kind = 'provision'

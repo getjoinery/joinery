@@ -8,6 +8,8 @@
  * a person approves the request on the management node after comparing the
  * key fingerprint both screens show (Phase 1.5, decision A6).
  *
+ * @version 1.25 - a deployed management node's sign-in names the username admin, which always works; the address
+ *                works only when the node accepted it
  * @version 1.24 - the database logs name the mailbox's hourly counts and filed delivery reports
  * @version 1.23 - Deploy a management node: a new server at a provider or one the owner already has, set up as a
  *                 management node and then joined from the card above (specs/server_rollouts.md D7)
@@ -279,8 +281,9 @@ if ($mn_run !== null || (!$is_managed && $request === null)) {
 			   . '<li>Point <code>' . htmlspecialchars($mn_domain) . '</code> (its A record) at <code>' . htmlspecialchars($node_ip)
 			   . '</code>, if it does not yet. The node gets its certificate once it does.</li>'
 			   . '<li>Sign in at <a href="' . htmlspecialchars($node_url) . '" target="_blank" rel="noopener">' . htmlspecialchars($node_url)
-			   . '</a> as <code>' . htmlspecialchars($mn_run->field('admin_email')) . '</code> with the password shown when you started. '
-			   . 'It asks you for a new one.</li>'
+			   . '</a> with the username <code>admin</code> and the password shown when you started. '
+			   . 'It asks you for a new one. Your address, ' . htmlspecialchars($mn_run->field('admin_email'))
+			   . ', also signs in once the node has accepted it: an address at a domain that takes no mail is left off the account.</li>'
 			   . '<li>Join this site to it. You approve the request there after matching the fingerprint.</li></ol>';
 			if (!$is_managed && $request === null) {
 				echo '<p><a class="btn btn-primary" href="' . htmlspecialchars($self . '?connect_to=' . rawurlencode($node_url)) . '">'
