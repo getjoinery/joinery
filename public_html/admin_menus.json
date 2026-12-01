@@ -187,6 +187,13 @@
             "icon": "cog"
         },
         {
+            "slug": "system-settings",
+            "title": "Settings",
+            "url": "admin_settings",
+            "order": 0,
+            "parent": "system"
+        },
+        {
             "slug": "system-plugins",
             "title": "Plugins",
             "url": "admin_plugins",

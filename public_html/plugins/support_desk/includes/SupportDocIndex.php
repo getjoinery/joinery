@@ -21,6 +21,12 @@
  * prefix of every thread on that release carries the map and the FAQ's
  * questions, and the answers are read from the index.
  *
+ * The release's menus ride beside the map (sdr_menu, menuText()): every page
+ * its admin sidebar, account menu and member settings link to, with its
+ * address, read from the release's admin_menus.json and each published
+ * plugin's plugin.json, so the model names real addresses and never builds
+ * one.
+ *
  * Rows tagged `current` belong to no release: this node's public pages
  * (indexMarketing(), rebuilt on every sweep) and the operator's local FAQ
  * (indexLocalFaq(), on every save). A thread searches its release's rows plus
@@ -29,6 +35,7 @@
  * The documents are this platform's own, read from its own archives; nothing
  * here reads a path a request named.
  *
+ * @version 0.4.0 - a release's index carries its menus: every page and its address (menuText, menuFor)
  * @version 0.3.0 - the map is one line a document; the prefix lists FAQ questions, not answers; a search hit carries its body
  * @version 0.2.1 - inside a caller's transaction (a plugin sync during activation) it works in a savepoint
  * @version 0.2.0 - documents come from docs/ alone: the root-file list (INSTALL_README.md) is gone with that file's guide
@@ -73,17 +80,20 @@ class SupportDocIndex {
 		}
 		$work = self::scratchDir();
 		try {
-			self::extract($archive, $work . '/core', array('./public_html/docs'));
+			self::extract($archive, $work . '/core', array('./public_html/docs', './public_html/admin_menus.json'));
 			$files = self::collect($work . '/core/public_html');
 			// Plugin documentation ships in each plugin's own archive; the ones
 			// this node serves are the set that goes with its releases.
+			$manifests = array();
 			foreach (self::heldPluginArchives() as $name => $plugin_archive) {
-				self::extract($plugin_archive, $work . '/plugins', array($name . '/docs'));
+				self::extract($plugin_archive, $work . '/plugins', array($name . '/docs', $name . '/plugin.json'));
 				foreach (self::markdownUnder($work . '/plugins/' . $name . '/docs') as $rel => $abs) {
 					$files['plugins/' . $name . '/docs/' . $rel] = $abs;
 				}
+				$manifests[$name] = self::readJson($work . '/plugins/' . $name . '/plugin.json');
 			}
-			return self::store($version, SupportDocRelease::SOURCE_ARCHIVE, $files);
+			$menu = self::menuText(self::readJson($work . '/core/public_html/admin_menus.json'), $manifests);
+			return self::store($version, SupportDocRelease::SOURCE_ARCHIVE, $files, $menu);
 		} finally {
 			self::removeDir($work);
 		}
@@ -99,6 +109,7 @@ class SupportDocIndex {
 		}
 		$public_html = rtrim($public_html ?? PathHelper::getRootDir(), '/');
 		$files = self::collect($public_html);
+		$manifests = array();
 		foreach (glob($public_html . '/plugins/*', GLOB_ONLYDIR) ?: array() as $plugin_dir) {
 			$name = basename($plugin_dir);
 			if (!preg_match('/^[a-z0-9_]+$/', $name) || !self::published($plugin_dir)) {
@@ -107,8 +118,10 @@ class SupportDocIndex {
 			foreach (self::markdownUnder($plugin_dir . '/docs') as $rel => $abs) {
 				$files['plugins/' . $name . '/docs/' . $rel] = $abs;
 			}
+			$manifests[$name] = self::readJson($plugin_dir . '/plugin.json');
 		}
-		return self::store($version, SupportDocRelease::SOURCE_TREE, $files);
+		$menu = self::menuText(self::readJson($public_html . '/admin_menus.json'), $manifests);
+		return self::store($version, SupportDocRelease::SOURCE_TREE, $files, $menu);
 	}
 
 	/**
@@ -137,14 +150,14 @@ class SupportDocIndex {
 	}
 
 	/** Store a release's files as sections, its map and its FAQ, in one transaction. */
-	private static function store(string $version, string $source, array $files): array {
+	private static function store(string $version, string $source, array $files, string $menu = ''): array {
 		ksort($files);
 		$db = DbConnector::get_instance()->get_db_link();
 		$count = 0;
 		$map_lines = array();
 		$faq_parts = array();
 		try {
-			self::atomically($db, function () use ($db, $version, $source, $files, &$count, &$map_lines, &$faq_parts) {
+			self::atomically($db, function () use ($db, $version, $source, $files, $menu, &$count, &$map_lines, &$faq_parts) {
 				// The release row first: its unique release name makes a second
 				// sweep running at the same moment wait here and then fail, rather
 				// than write every section twice.
@@ -177,6 +190,7 @@ class SupportDocIndex {
 				$release->set('sdr_sections', $count);
 				$release->set('sdr_map', implode("\n", $map_lines));
 				$release->set('sdr_faq', implode("\n\n", array_filter($faq_parts)));
+				$release->set('sdr_menu', $menu !== '' ? $menu : null);
 				$release->save();
 			});
 		} catch (\Throwable $e) {
@@ -322,6 +336,113 @@ class SupportDocIndex {
 			$out[] = '### ' . $question . "\n(" . $path . ")\n" . trim((string)$s['body']);
 		}
 		return implode("\n\n", $out);
+	}
+
+	/** Where each menu of admin_menus.json and plugin.json shows, as the model is told. */
+	const MENU_PLACES = array(
+		'adminMenu'    => 'Admin sidebar (on every admin page; a plugin\'s pages show only while the plugin is active)',
+		'profileMenu'  => 'Account menu (the person\'s name at the top right of every page; its admin entries show to admins only)',
+		'settingsMenu' => 'Member settings (Account settings, for every signed-in member)',
+	);
+
+	/**
+	 * A release's menus as the fixed prefix carries them: under each menu, one
+	 * line a page, "Section > Page — /address", with the plugin that adds it and
+	 * the setting that shows it; then each plugin's settings page. $core is
+	 * admin_menus.json decoded, $plugins name => plugin.json decoded (null for
+	 * one that could not be read). '' when there is nothing to list. An entry
+	 * with no address (a section heading) names the section of those under it;
+	 * an entry for signed-out visitors is left out, and so is any address that
+	 * is not a plain site path.
+	 */
+	public static function menuText(?array $core, array $plugins): string {
+		ksort($plugins);
+		$sources = array('' => is_array($core) ? $core : array());
+		foreach ($plugins as $name => $manifest) {
+			if (is_array($manifest) && preg_match('/^[a-z0-9_]+$/', (string)$name)) {
+				$sources[(string)$name] = $manifest;
+			}
+		}
+		$entries = array();
+		$titles = array();
+		$walk = function (string $menu, array $item, string $plugin, string $parent) use (&$walk, &$entries, &$titles) {
+			$slug = (string)($item['slug'] ?? '');
+			$title = trim(preg_replace('/\s+/', ' ', (string)($item['title'] ?? '')));
+			if ($slug !== '' && $title !== '') {
+				$titles[$menu . '|' . $slug] = $title;
+			}
+			$entries[] = array('menu' => $menu, 'title' => $title, 'url' => trim((string)($item['url'] ?? '')),
+				'parent' => (string)($item['parent'] ?? $parent), 'plugin' => $plugin,
+				'setting' => (string)($item['settingActivate'] ?? ''), 'visibility' => (string)($item['visibility'] ?? ''));
+			foreach (is_array($item['items'] ?? null) ? $item['items'] : array() as $child) {
+				if (is_array($child)) {
+					$walk($menu, $child, $plugin, $slug);
+				}
+			}
+		};
+		foreach ($sources as $plugin => $source) {
+			foreach (array_keys(self::MENU_PLACES) as $menu) {
+				foreach (is_array($source[$menu] ?? null) ? $source[$menu] : array() as $item) {
+					if (is_array($item)) {
+						$walk($menu, $item, (string)$plugin, '');
+					}
+				}
+			}
+		}
+		$lines = array();
+		foreach ($entries as $e) {
+			if ($e['title'] === '' || $e['url'] === '' || $e['visibility'] === 'out') {
+				continue;
+			}
+			$url = $e['url'][0] === '/' ? $e['url'] : '/admin/' . $e['url'];
+			if (!preg_match('#^/[A-Za-z0-9_\-/.?=&]*$#', $url) || strpos($url, '..') !== false || stripos($url, '.php') !== false) {
+				continue;
+			}
+			$section = $titles[$e['menu'] . '|' . $e['parent']] ?? '';
+			$notes = array();
+			if ($e['plugin'] !== '') {
+				$notes[] = 'plugin ' . $e['plugin'];
+			}
+			if (preg_match('/^[a-z0-9_]+$/', $e['setting'])) {
+				$notes[] = 'when ' . $e['setting'] . ' is on';
+			}
+			$line = '- ' . ($section !== '' && $section !== $e['title'] ? $section . ' > ' : '') . $e['title'] . ' — ' . $url
+				. ($notes ? ' (' . implode('; ', $notes) . ')' : '');
+			$lines[$e['menu']][$line] = true;
+		}
+		foreach ($sources as $plugin => $source) {
+			if ($plugin !== '' && is_array($source['settings'] ?? null) && $source['settings']) {
+				$label = trim((string)($source['name'] ?? '')) ?: $plugin;
+				$lines['pluginSettings']['- ' . $label . ' settings — /admin/admin_settings_plugins?plugin=' . $plugin
+					. ' (plugin ' . $plugin . ')'] = true;
+			}
+		}
+		$places = self::MENU_PLACES + array('pluginSettings' => 'Plugin settings (each active plugin\'s settings page)');
+		$out = array();
+		foreach ($places as $menu => $place) {
+			if (empty($lines[$menu])) {
+				continue;
+			}
+			$list = array_map(array(self::class, 'mapLine'), array_keys($lines[$menu]));
+			sort($list, SORT_STRING | SORT_FLAG_CASE);
+			$out[] = $place . ":\n" . implode("\n", $list);
+		}
+		return implode("\n\n", $out);
+	}
+
+	/** The menus of a release as menuText() wrote them ('' for a release indexed before it kept them). */
+	public static function menuFor(string $release): string {
+		$row = SupportDocRelease::forRelease($release);
+		return $row ? trim((string)$row->get('sdr_menu')) : '';
+	}
+
+	/** A JSON file decoded, or null. Symlinks are not followed. */
+	private static function readJson(string $path): ?array {
+		if (!is_file($path) || is_link($path)) {
+			return null;
+		}
+		$data = json_decode((string)@file_get_contents($path), true);
+		return is_array($data) ? $data : null;
 	}
 
 	private static function isFaqPath(string $path): bool {

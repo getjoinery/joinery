@@ -4,7 +4,8 @@
  * shared first (specs/support_chatbot.md, The prompt, in three layers).
  *
  *   Layer 1, the fixed prefix: the voice block, the tool rules, the release's
- *     docs map (one line a document), and the questions of the shipped FAQ
+ *     docs map (one line a document), its menus (every page and its address),
+ *     and the questions of the shipped FAQ
  *     and the local FAQ (the answers are read from the index). Byte-identical
  *     for every thread on a release with the same tools, so the provider reads
  *     it from cache; it carries the one-hour cache breakpoint. Nothing that
@@ -21,6 +22,7 @@
  * The whole docs are deliberately not loaded: retrieval keeps a turn at cents.
  * Every model call in a turn sends the prefix again, so it stays short.
  *
+ * @version 0.4.0 - the prefix carries the release's menus; the rules forbid an address from anywhere else
  * @version 0.3.1 - the tool rules point mail questions at the mailbox log's two tables
  * @version 0.3.0 - the prefix carries a one-line-a-document map and the FAQ questions only; search returns its best match in full
  * @version 0.2.0 - a signed-in member's widget thread carries what this node records about them (SupportWidget::memberFacts)
@@ -45,6 +47,10 @@ class SupportPrompt {
 		. "- When you read a log, name first every error that stopped a request (an exception, a fatal error, a 500), each with when it happened, "
 		. "then warnings. Leave out scanners probing for files and routine notices unless the person asks about them.\n"
 		. "- You cannot change anything on a site, run a command, or restart anything. Tell the person what to do and where.\n"
+		. "- Give a page's address only from the page list below or from a document you read; never put one together yourself. "
+		. "When neither has it, say you do not know the address and name the menu and section to look in. "
+		. "Addresses never end in .php. The site's own settings are Admin Settings, /admin/admin_settings, in the account menu "
+		. "(the person's name at the top right); a plugin's settings are at /admin/admin_settings_plugins?plugin=NAME.\n"
 		. "- Hand the thread to a person with escalate when the documents and the reads do not settle it, or when they ask for a person.\n"
 		. "- When what they describe is a defect in Joinery itself, offer to file it with file_bug_report.";
 
@@ -78,6 +84,13 @@ class SupportPrompt {
 		$parts[] = '## Documentation of release ' . $release . "\n\n"
 			. 'Every document you can search, one line each; search_docs finds the sections inside. Paths are what read_doc_section takes.' . "\n\n"
 			. ($map !== '' ? $map : '(No documentation is indexed for this release.)');
+		$menu = $widget ? '' : SupportDocIndex::menuFor($release);
+		if ($menu !== '') {
+			$parts[] = '## Pages of release ' . $release . "\n\n"
+				. 'Every page the menus of this release link to, with its address. A page added by a plugin or shown by a setting '
+				. 'is on the site only while that plugin is active or that setting is on; the site\'s facts below, when sent, say which plugins it runs.'
+				. "\n\n" . $menu;
+		}
 		$faq = SupportDocIndex::shippedFaqFor($release);
 		if ($faq !== '') {
 			$parts[] = '## FAQ shipped with release ' . $release . "\n\n"

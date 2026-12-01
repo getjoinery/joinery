@@ -21,7 +21,9 @@
  * a turn that searches, reads and answers, written onto its row with its
  * trace and tokens; a tool the turn was not offered refused by the loop;
  * escalate handing the thread to a person; the per-site budget; the local FAQ
- * entering and leaving the index; thumbs-down landing on the gap report.
+ * entering and leaving the index; thumbs-down landing on the gap report; a
+ * release's menus kept with its index and carried in the prefix, and every
+ * admin address the shipped menus list naming a page file.
  *
  * The model is a scripted stand-in and the origin callback a stub client;
  * nothing leaves this box. The fixture release is built from a scratch tree
@@ -129,7 +131,20 @@ file_put_contents($tree . '/public_html/docs/backups.md', $md);
 file_put_contents($tree . '/public_html/docs/email_system.md', "# Email\n\nHow mail is sent.\n\n## Sender domain\n\nVerify the sender domain with DKIM records before sending.\n");
 file_put_contents($tree . '/public_html/docs/faq/mail.md', "# Mail\n\n## Why does my site say the sender domain is not verified?\n\nAdd the DKIM and SPF records the Email step shows, then press Check again.\n");
 file_put_contents($tree . '/public_html/plugins/fixtureplugin/docs/overview.md', "# Fixture plugin\n\n## Zebra crossings\n\nStripes.\n");
-file_put_contents($tree . '/public_html/plugins/fixtureplugin/plugin.json', '{"name": "Fixture plugin"}');
+file_put_contents($tree . '/public_html/plugins/fixtureplugin/plugin.json', json_encode(array('name' => 'Fixture plugin',
+	'adminMenu' => array(array('slug' => 'fixture-parent', 'title' => 'Fixture', 'order' => 1, 'items' => array(
+		array('slug' => 'fixture-list', 'title' => 'Fixture list', 'url' => '/plugins/fixtureplugin/admin/admin_fixtures', 'settingActivate' => 'fixture_active')))),
+	'settings' => array(array('name' => 'fixture_setting', 'default' => '')))));
+file_put_contents($tree . '/public_html/admin_menus.json', json_encode(array(
+	'adminMenu' => array(
+		array('slug' => 'system', 'title' => 'System', 'url' => '', 'order' => 1),
+		array('slug' => 'system-plugins', 'title' => 'Plugins', 'url' => 'admin_plugins', 'parent' => 'system'),
+		array('slug' => 'bad-one', 'title' => 'Bad', 'url' => '/admin/../etc'),
+		array('slug' => 'php-one', 'title' => 'Php', 'url' => '/admin/admin_x.php')),
+	'profileMenu' => array(
+		array('slug' => 'core-admin-settings', 'title' => 'Admin Settings', 'url' => '/admin/admin_settings'),
+		array('slug' => 'core-signin', 'title' => 'Sign in', 'url' => '/login', 'visibility' => 'out')),
+)));
 @mkdir($tree . '/public_html/plugins/keptplugin/docs', 0700, true);
 file_put_contents($tree . '/public_html/plugins/keptplugin/docs/overview.md', "# Kept plugin\n\n## Okapi\n\nKept to this node.\n");
 file_put_contents($tree . '/public_html/plugins/keptplugin/plugin.json', '{"name": "Kept plugin", "included_in_publish": false}');
@@ -148,6 +163,16 @@ check(strpos((string)$rel->get('sdr_map'), 'docs/faq/mail.md') === false
 	'the FAQ is stored whole, not as a map line');
 check(strpos((string)$rel->get('sdr_map'), "\n    - ") === false && strpos((string)$rel->get('sdr_map'), 'Restore') === false,
 	'the map is one line a document, with no headings', (string)$rel->get('sdr_map'));
+$menu = SupportDocIndex::menuFor(SDE_RELEASE);
+check(strpos($menu, '- System > Plugins — /admin/admin_plugins') !== false
+	&& strpos($menu, '- Admin Settings — /admin/admin_settings') !== false,
+	'the release keeps its menus, a relative address read as an admin page', $menu);
+check(strpos($menu, '- Fixture > Fixture list — /plugins/fixtureplugin/admin/admin_fixtures (plugin fixtureplugin; when fixture_active is on)') !== false
+	&& strpos($menu, '- Fixture plugin settings — /admin/admin_settings_plugins?plugin=fixtureplugin') !== false,
+	'a plugin\'s pages and its settings page are listed with the plugin and setting', $menu);
+check(strpos($menu, 'Sign in') === false && strpos($menu, '..') === false && strpos($menu, '.php') === false
+	&& strpos($menu, 'keptplugin') === false,
+	'no signed-out entry, no address that is not a plain path, nothing of a plugin kept to this node');
 list($picked, $exact) = SupportDocIndex::releaseFor(SDE_RELEASE);
 check($picked === SDE_RELEASE && $exact, 'a site on an indexed release reads its own');
 list($picked2, $exact2) = SupportDocIndex::releaseFor('9.9.999');
@@ -273,8 +298,52 @@ check(strpos($b1[0]['text'], 'sender domain is not verified') !== false && strpo
 check(strpos($b1[0]['text'], 'Why does my site say the sender domain is not verified? — docs/faq/mail.md') !== false
 	&& strpos($b1[0]['text'], 'Add the DKIM and SPF records') === false,
 	'the prefix lists each FAQ question with its path, not its answer');
+check(strpos($b1[0]['text'], '## Pages of release ' . SDE_RELEASE) !== false
+	&& strpos($b1[0]['text'], '/admin/admin_plugins') !== false
+	&& strpos($b1[0]['text'], 'never put one together yourself') !== false,
+	'the prefix carries the release\'s pages and the rule against a made-up address');
 check(!array_intersect($tools, SupportNodeTools::WORDS) && in_array('search_docs', $tools, true) && in_array('escalate', $tools, true),
 	'a thread from a host not joined here is offered no reads');
+
+// ---------------------------------------------------------------------------
+section('Every admin page the shipped menus list is a page');
+
+// The menus this tree ships, as a release built from it would list them: each
+// admin address names a page file (a 404 here is an address the model would
+// hand a person).
+$real_root = rtrim(PathHelper::getRootDir(), '/');
+$real_manifests = array();
+foreach (glob($real_root . '/plugins/*/plugin.json') ?: array() as $f) {
+	$j = json_decode((string)file_get_contents($f), true);
+	if (is_array($j) && ($j['included_in_publish'] ?? true) !== false) {
+		$real_manifests[basename(dirname($f))] = $j;
+	}
+}
+$real_menu = SupportDocIndex::menuText(json_decode((string)file_get_contents($real_root . '/admin_menus.json'), true), $real_manifests);
+preg_match_all('#— (/[^ ]+)#u', $real_menu, $mm);
+$missing = array();
+$admin_count = 0;
+foreach (array_unique($mm[1]) as $url) {
+	$path = (string)strtok($url, '?');
+	$file = null;
+	if (preg_match('#^/plugins/([a-z0-9_]+)/admin/([a-z0-9_]+)$#', $path, $p)) {
+		$file = "plugins/{$p[1]}/admin/{$p[2]}.php";
+	} elseif (preg_match('#^/admin/([a-z0-9_]+)(?:/([a-z0-9_]+))?$#', $path, $p)) {
+		$file = isset($p[2]) ? "plugins/{$p[1]}/views/admin/{$p[2]}.php" : "adm/{$p[1]}.php";
+		if (!isset($p[2]) && !is_file($real_root . '/' . $file)) {
+			$file = "plugins/{$p[1]}/views/admin/index.php";
+		}
+	}
+	if ($file === null) {
+		continue;
+	}
+	$admin_count++;
+	if (!is_file($real_root . '/' . $file)) {
+		$missing[] = $url;
+	}
+}
+check($admin_count > 50 && !$missing, 'every admin address in the shipped menus names a page file',
+	$admin_count . ' checked; missing: ' . implode(', ', $missing));
 
 // ---------------------------------------------------------------------------
 section('A turn searches, reads and answers');

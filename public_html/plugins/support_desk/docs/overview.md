@@ -19,7 +19,12 @@ Postgres full text through `FullTextSearch`. A release's documents are
 `docs/**/*.md` and the `docs/**/*.md` of every plugin that goes out with
 releases (`included_in_publish` not false). A release is indexed once and never edited;
 `sdr_doc_releases` holds one row per indexed release with its docs map (one
-line a document: path, title, first sentence) and its shipped FAQ.
+line a document: path, title, first sentence), its shipped FAQ, and its
+menus (`sdr_menu`): every page the release's admin sidebar, account menu and
+member settings link to, plus each plugin's settings page, one line each with
+its address, the plugin that adds it and the setting that shows it. They are
+read from the release's `admin_menus.json` and each published plugin's
+`plugin.json`.
 
 `SupportIndexSweep` (hourly, and the plugin's sync for the node's own release)
 indexes what the node holds and has not indexed: its own release (from the
@@ -53,7 +58,9 @@ whatever Joinery AI's chat default is.
 The system prompt has three layers (`SupportPrompt`):
 
 1. The fixed prefix: the voice (`support_desk_system_prompt`, or the shipped
-   one), the tool rules, the release's docs map, and the questions of the
+   one), the tool rules, the release's docs map, its pages (admin threads
+   only; the rules allow an address only from that list or a document read),
+   and the questions of the
    shipped FAQ and the local FAQ. Every model call in a turn sends it again,
    so it carries only what tells the model where to look. The same bytes for every thread on a release with the same tools; one-
    hour cache breakpoint.

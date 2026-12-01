@@ -8,6 +8,7 @@
  * fixed prefix's map block) and how large the fixed prefix is, so the admin
  * page can say what warming a release's cache costs.
  *
+ * @version 0.2.0 - sdr_menu: the release's menus, every page and its address
  * @version 0.1.0
  */
 
@@ -30,6 +31,8 @@ class SupportDocRelease extends SystemBase {
 		'sdr_map'            => array('type' => 'text', 'is_nullable' => true),
 		// The shipped FAQ of this release, whole, as the fixed prefix carries it.
 		'sdr_faq'            => array('type' => 'text', 'is_nullable' => true),
+		// The release's menus: every page and its address (SupportDocIndex::menuText).
+		'sdr_menu'           => array('type' => 'text', 'is_nullable' => true),
 		'sdr_built_time'     => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
 	);
 
