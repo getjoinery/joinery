@@ -219,10 +219,13 @@ records it (`sro_update_path`):
    both run, the new one at the old address, the payload's `complete()` with that address (asked
    again next pass while it refuses). The
    payload's `handOver()` is then asked about the old server at its new address (a relay collects
-   what it took after its drain), and the old server is deleted, the address it ended with
-   released where the driver keeps moved addresses (`CloudAddressRelease`). The switch-over has an
-   hour. A failure before the addresses change hands boots the old server again and deletes the
-   new one; after, both are booted, kept and named.
+   what it took after its drain), and the old server is deleted. Where the driver keeps moved
+   addresses (`CloudAddressRelease`), both go with their servers again, before any server is
+   deleted: the old server's final one at once, and the one the new server took over whenever that
+   server is deleted. The same release runs when a switch-over fails, so a server the owner later
+   deletes by hand takes its address with it. The switch-over has an hour. A failure before the
+   addresses change hands puts each address back on its own server, boots the old server again
+   and deletes the new one; after, both are booted, kept and named.
 3. **Replace, then move the name** (`rename`), at any other provider, when the payload names one
    (`addressName()`). The new server keeps its own address; its report completes the payload at
    once, and each pass asks the payload's `handOver()` until it lets the old server go, which is
@@ -231,8 +234,9 @@ records it (`sro_update_path`):
 With none of the three, the update is refused before anything is touched. The old server's id and
 addresses are kept on the run (`sro_replaces_*`). Before the switch-over a failure deletes only the
 new server, when the payload allows; from the switch-over on nothing is deleted, and the run says
-which server holds what. Deleting the old server is tried again on a transient failure; a refusal
-ends the run done, naming the server still to delete.
+which server holds what. Releasing an address and deleting the old server are each tried again on a
+transient failure; a refusal ends the run done, naming the server still to delete or the address
+still kept at the provider.
 
 ## Tests
 

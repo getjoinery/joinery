@@ -30,6 +30,10 @@
  *
  * Test seam: $driver_factory.
  *
+ * @version 1.7 - addresses are released before a server is deleted, also when a swap fails; a release that fails
+ *                for a moment is tried again, and one refused is named on the run (review of 1.6)
+ *                a swap stopped with addresses on no server puts each back on its own server first
+ * @version 1.6 - after a swap, the address the new server took over goes with it again when it is deleted (live check)
  * @version 1.5 - a confirmed brought server's code lives for its report window from the confirm; a brought update's
  *                page text names the gap between the drain and the re-image (reviewer2 Y4, Y7)
  * @version 1.4 - a brought target (D4): openCommand(), confirmServer(), refuseServer(), broughtScript(), the waiting
@@ -850,18 +854,31 @@ class ServerRolloutRunner {
 		} catch (\Throwable $e) {
 			$swapped = !in_array($step, array('drain', 'power_off'), true);
 		}
-		// A swap stopped half-way may have taken the old address off the old
-		// server: it is put back before the old server is booted.
+		// A swap stopped half-way may have taken either address off its server
+		// (every address is unassigned before any is assigned): each is put
+		// back before the old server is booted, so the new server's goes with
+		// it when it is deleted instead of staying billed on no server.
 		$unattached = false;
+		$new_unattached = false;
 		if (!$swapped && $step === 'swap' && $driver instanceof CloudAddressSwap) {
-			try {
-				if (!in_array($old['ip'], (array)($driver->addressReport($old['instance_id'])['ipv4_public'] ?? array()), true)) {
-					$driver->assignIpv4((string)$run->get('sro_region'), array($old['ip'] => $old['instance_id']));
+			$home = array($old['ip'] => $old['instance_id']);
+			if ((string)$run->get('sro_instance_ip') !== '' && $new_id !== '') {
+				$home[(string)$run->get('sro_instance_ip')] = $new_id;
+			}
+			foreach ($home as $address => $server) {
+				try {
+					if (!in_array((string)$address, (array)($driver->addressReport($server)['ipv4_public'] ?? array()), true)) {
+						$driver->assignIpv4((string)$run->get('sro_region'), array((string)$address => $server));
+					}
+				} catch (\Throwable $e) {
+					if ($server === $old['instance_id']) {
+						$unattached = true;
+					} else {
+						$new_unattached = true;
+					}
+					error_log('ServerRolloutRunner: run ' . intval($run->key) . ' could not put ' . $address . ' back on '
+						. $server . ': ' . $e->getMessage());
 				}
-			} catch (\Throwable $e) {
-				$unattached = true;
-				error_log('ServerRolloutRunner: run ' . intval($run->key) . ' could not put ' . $old['ip'] . ' back on '
-					. $old['instance_id'] . ': ' . $e->getMessage());
 			}
 		}
 		$booted = array();
@@ -877,20 +894,34 @@ class ServerRolloutRunner {
 		}
 		if (!$swapped) {
 			$delete = $run->payload()->deleteOnFailure();
+			// A swap stopped half-way may have marked either address kept: each
+			// goes with its server again, before the new server is deleted. An
+			// old address not back on its server stays kept, for the owner.
+			$released = array('retry' => array(), 'kept' => array());
+			if ($step === 'swap') {
+				$released = $this->releaseAddresses($run, $driver,
+					$unattached ? array((string)$run->get('sro_instance_ip')) : array($old['ip'], (string)$run->get('sro_instance_ip')));
+			}
 			$state = $unattached
 				? ' The old server ' . $old['instance_id'] . ' may have lost its address ' . $old['ip']
 					. ': put it back on that server at the provider.'
 				: ' The old server ' . $old['instance_id'] . ' (' . $old['ip'] . ') carries on' . ($booted ? ', powered on again' : '') . '.';
+			$state .= $new_unattached ? ' The new server\'s address ' . (string)$run->get('sro_instance_ip')
+				. ' may be on no server: delete it at the provider if so, or it stays billed.' : '';
 			if ($run->failIfLive($why . $state . ($delete ? ' The new one was deleted.' : ' The new one, ' . $new_id
-					. ', was kept.')) && $delete && $new_id !== '') {
+					. ', was kept.') . $this->keptWords($released)) && $delete && $new_id !== '') {
 				$this->deleteServer($driver, $new_id);
 			}
 			return;
 		}
+		// Both servers are kept for the owner to sort out; each address goes
+		// with whichever server holds it when that server is deleted.
+		$released = $this->releaseAddresses($run, $driver,
+			array((string)$run->get('sro_instance_ip'), (string)$run->get('sro_replaces_ip')));
 		$run->failIfLive($why . ' The addresses had already changed hands: the new server ' . $new_id . ' holds '
 			. (string)$run->get('sro_instance_ip') . ' and the old one ' . $old['instance_id'] . ' holds '
 			. (string)$run->get('sro_replaces_ip') . '. Both were kept'
-			. ($booted ? ' and powered on again (' . implode(', ', $booted) . ')' : '') . '.');
+			. ($booted ? ' and powered on again (' . implode(', ', $booted) . ')' : '') . '.' . $this->keptWords($released));
 	}
 
 	/**
@@ -930,12 +961,18 @@ class ServerRolloutRunner {
 	 */
 	private function retireOld(ServerRollout $run, CloudComputeProvider $driver, string $from): string {
 		$old = $run->replaced();
-		if ($driver instanceof CloudAddressRelease && $old['ip'] !== '') {
-			try {
-				$driver->releaseAddressWithServer($old['ip']);
-			} catch (\Throwable $e) {
-				error_log('ServerRolloutRunner: run ' . intval($run->key) . ' could not release ' . $old['ip'] . ': ' . $e->getMessage());
-			}
+		// Both addresses a swap moved go with their servers again, as a new
+		// server's do: the old server's final one now, and the one the new
+		// server took over whenever it is deleted. Released before the delete,
+		// so an address is never left behind kept on a server that is gone.
+		$addresses = array($old['ip']);
+		if ((string)$run->get('sro_update_path') === 'swap') {
+			$addresses[] = (string)$run->get('sro_instance_ip');
+		}
+		$released = $this->releaseAddresses($run, $driver, $addresses);
+		if ($released['retry']) {
+			return $this->note($run, 'releasing addresses - will retry', 'Letting ' . implode(' and ', $released['retry'])
+				. ' go with its server did not go through; trying again.');
 		}
 		$outcome = $this->deleteServer($driver, $old['instance_id']);
 		if ($outcome === 'retry') {
@@ -943,13 +980,62 @@ class ServerRolloutRunner {
 				. ' did not go through; trying again.');
 		}
 		$this->finish($run, $from);
+		$left = array();
 		if ($outcome !== '') {
-			$run->set('sro_error', mb_substr('Done, but the old server ' . $old['instance_id'] . ' (' . $old['ip']
-				. ') could not be deleted: ' . $outcome . ' Delete it at the provider.', 0, 4000));
+			$left[] = 'the old server ' . $old['instance_id'] . ' (' . $old['ip'] . ') could not be deleted: ' . $outcome
+				. ' Delete it at the provider.';
+		}
+		foreach ($released['kept'] as $address => $why) {
+			$left[] = 'the address ' . $address . ' is still kept at the provider after its server is deleted: ' . $why
+				. ' Release it there.';
+		}
+		if ($left) {
+			$run->set('sro_error', mb_substr('Done, but ' . implode(' And ', $left), 0, 4000));
 			$run->save();
-			return 'done; the old server could not be deleted';
+			return 'done; something was left at the provider';
 		}
 		return 'done; the old server is deleted';
+	}
+
+	/**
+	 * Let each address go with the server holding it (CloudAddressRelease),
+	 * undoing the keep a swap put on it. Returns the addresses whose release
+	 * failed for a moment ('retry') and those the provider refused ('kept',
+	 * address => why). An address the provider no longer has is gone already.
+	 */
+	private function releaseAddresses(ServerRollout $run, CloudComputeProvider $driver, array $addresses): array {
+		$out = array('retry' => array(), 'kept' => array());
+		if (!($driver instanceof CloudAddressRelease)) {
+			return $out;
+		}
+		foreach (array_unique(array_filter(array_map('strval', $addresses), 'strlen')) as $address) {
+			try {
+				$driver->releaseAddressWithServer($address);
+			} catch (CloudComputeException $e) {
+				$code = (int)$e->getCode();
+				if ($code === 404) {
+					continue;
+				}
+				error_log('ServerRolloutRunner: run ' . intval($run->key) . ' could not release ' . $address . ': ' . $e->getMessage());
+				if ($code >= 400 && $code < 500 && $code !== 429) {
+					$out['kept'][$address] = $e->getMessage();
+				} else {
+					$out['retry'][] = $address;
+				}
+			} catch (\Throwable $e) {
+				error_log('ServerRolloutRunner: run ' . intval($run->key) . ' could not release ' . $address . ': ' . $e->getMessage());
+				$out['retry'][] = $address;
+			}
+		}
+		return $out;
+	}
+
+	/** Words for addresses a failed run could not release: '' when there are none. */
+	private function keptWords(array $released): string {
+		$kept = array_merge($released['retry'], array_keys($released['kept']));
+		return $kept ? ' ' . implode(' and ', $kept) . (count($kept) === 1 ? ' is' : ' are')
+			. ' still kept at the provider after its server is deleted: release '
+			. (count($kept) === 1 ? 'it' : 'them') . ' there when the servers go.' : '';
 	}
 
 	/** Move a swap to its next step. The switch-over's clock runs from when it began. */

@@ -3561,7 +3561,10 @@ does until mail already looks wrong.
   live with a cheap read call and sealed onto the run. Nothing is configured
   beforehand. The platform never deletes a customer's running server —
   removing a cloud relay's instance happens at the provider, by the customer;
-  a relay's Delete here removes only the deployment's row (and says so, naming
+  a relay's Delete here removes only the deployment's row and hides the
+  relay's own Server Manager node, `admin_mailbox_relay_hide_node()`, leaving
+  any node not marked as a relay alone. Its notice says what hiding left
+  behind or why a hide failed, and says the server stays (naming
   the machine and the MX that still points at it). The run is a server
   rollout (`ServerRollout`, payload `relay`), **born configured**, moved by the
   core Advance server rollouts task: `ready` copies the support bundle onto the

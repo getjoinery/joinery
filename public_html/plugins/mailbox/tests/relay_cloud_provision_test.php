@@ -99,6 +99,7 @@ class RelayCloudProvisionTest {
 			$this->testBootTimeout();
 			$this->testBirthTimeout();
 			$this->testUpdateDrainsThenReimages();
+			$this->testDeleteHidesItsNode();
 		} catch (\Throwable $e) {
 			check(false, 'uncaught ' . get_class($e), $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
 		}
@@ -358,6 +359,43 @@ class RelayCloudProvisionTest {
 	}
 
 	/** Back-date a run's last status move, as a long wait would. */
+	private function testDeleteHidesItsNode() {
+		section('deleting a relay hides its own node, and leaves any other node alone');
+		if (!class_exists('ManagedNode')) {
+			check(!PluginHelper::isPluginActive('server_manager'), 'no node to hide only when server_manager is inactive');
+			return;
+		}
+		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/relay_admin.php'));
+		$made = array();
+		foreach (array(true, false) as $is_relay) {
+			$node = new ManagedNode(NULL);
+			$node->set('mgn_name', 'HarnessTest relay delete ' . ($is_relay ? 'relay' : 'site'));
+			$node->set('mgn_slug', 'harnesstest-relay-delete-' . substr(md5(uniqid('', true)), 0, 8));
+			$node->set('mgn_host', '192.0.2.' . ($is_relay ? '60' : '61'));
+			$node->set('mgn_uptime_enabled', false);
+			$node->set('mgn_is_relay', $is_relay);
+			$node->save();
+			$node->load();
+			harness_register_model('ManagedNode', $node->key);
+			$relay = new MailboxRelay(NULL);
+			$relay->set('mrl_name', 'harnesstest relay delete ' . ($is_relay ? 'a' : 'b'));
+			$relay->set('mrl_is_enabled', false);
+			$relay->set('mrl_mgn_managed_node_id', $node->key);
+			$relay->save();
+			$relay->load();
+			harness_register_model('MailboxRelay', $relay->key);
+			$made[] = array($relay, $node, admin_mailbox_relay_hide_node($relay));
+		}
+		list($relay, $node, $notes) = $made[0];
+		$node = new ManagedNode(intval($node->key), TRUE);
+		check((bool)$node->get('mgn_delete_time') && strpos(implode(' ', $notes), 'was hidden from the dashboard') !== false,
+			'the relay\'s own node is hidden, and the notice says so', implode(' ', $notes));
+		list($relay, $node, $notes) = $made[1];
+		$node = new ManagedNode(intval($node->key), TRUE);
+		check(!$node->get('mgn_delete_time') && $notes === array(), 'a node that is not a relay is left alone');
+		check(admin_mailbox_relay_hide_node($made[0][0]) === array(), 'a node already hidden is skipped');
+	}
+
 	private function age(ServerRollout $run, int $seconds): void {
 		$at = gmdate('Y-m-d H:i:s', time() - $seconds);
 		DbConnector::get_instance()->get_db_link()

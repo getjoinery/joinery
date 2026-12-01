@@ -96,8 +96,13 @@ class SroFakeSwapDriver extends SroFakeDriver implements CloudAddressSwap, Cloud
 	public $swaps = array();
 	public $released = array();
 	public $swap_error = null;
+	public $half_way = null;
 	public $delete_errors = array();
-	public function releaseAddressWithServer(string $address): void { $this->released[] = $address; }
+	public $release_errors = array();
+	public function releaseAddressWithServer(string $address): void {
+		if (!empty($this->release_errors[$address])) { throw array_shift($this->release_errors[$address]); }
+		$this->released[] = $address;
+	}
 	public function deleteInstance(string $id): void {
 		if ($this->delete_errors) { throw array_shift($this->delete_errors); }
 		parent::deleteInstance($id);
@@ -119,6 +124,14 @@ class SroFakeSwapDriver extends SroFakeDriver implements CloudAddressSwap, Cloud
 	public function instanceFirewalls(string $id): array { return array(); }
 	public function assignIpv4(string $region, array $assignments): void {
 		if ($this->swap_error !== null) { throw $this->swap_error; }
+		if ($this->half_way !== null) {
+			// Every address taken off its server, none assigned yet, then stopped.
+			foreach ($this->servers as $id => $s) { $this->servers[$id]['ip'] = ''; }
+			$this->servers['sro-old'] = array('status' => 'off', 'ip' => '', 'ipv6' => '2001:db8::10');
+			$e = $this->half_way;
+			$this->half_way = null;
+			throw $e;
+		}
 		foreach ($assignments as $ip => $id) {
 			if ($this->getInstance($id)['status'] !== 'off') { throw new CloudComputeException('server must be off', 422); }
 		}
@@ -149,6 +162,7 @@ class SroTestPayload implements RolloutPayload {
 	public $fail_complete = '';
 	public $address_name = '';
 	public $hand_over = array();
+	public $refuse_hand_over = '';
 	public $handovers = array();
 	public $completed = array();
 
@@ -177,6 +191,7 @@ class SroTestPayload implements RolloutPayload {
 	public function acceptsBroughtServer(): bool { return true; }
 	public function handOver(ServerRollout $run, array $old): string {
 		$this->handovers[] = $old;
+		if ($this->refuse_hand_over !== '') { throw new RolloutRefused($this->refuse_hand_over); }
 		return (string)array_shift($this->hand_over);
 	}
 }
@@ -732,8 +747,8 @@ class ServerRolloutTest {
 		check(($this->payload->completed[0][1]['public_ip'] ?? '') === '198.51.100.10',
 			'the payload completed with the address the new server now holds');
 		check($this->driver->deleted === array('sro-old'), 'the old server is deleted, and only it');
-		check($this->driver->released === array('198.51.100.77'),
-			'the address the old server ended with is released, so no billed address is left behind');
+		check($this->driver->released === array('198.51.100.77', '198.51.100.10'),
+			'both moved addresses go with their servers again: the old server\'s final one, and the one the new server took over');
 		check($this->driver->getInstance('sro-fake-1')['status'] === 'running', 'the new server is running again');
 
 		$this->fresh();
@@ -807,6 +822,79 @@ class ServerRolloutTest {
 		}
 		check((string)$run->get('sro_status') === 'done' && $this->driver->deleted === array('sro-old')
 			&& in_array('deleting the old server - will retry', $said, true), 'a delete that fails for a moment is tried again', implode(' | ', $said));
+
+		// Releasing an address fails for a moment: tried again before the old
+		// server is deleted; one the provider refuses is named on the done run.
+		$this->fresh();
+		$this->driver = new SroFakeSwapDriver();
+		$this->driver->release_errors = array('198.51.100.77' => array(new CloudComputeException('try later', 503)),
+			'198.51.100.10' => array(new CloudComputeException('not allowed', 403), new CloudComputeException('not allowed', 403)));
+		$run = $this->switchedRun($r);
+		$said = array();
+		for ($i = 0; $i < 12 && (string)$this->reload($run)->get('sro_status') === 'switching'; $i++) {
+			$said[] = $r->advance($run);
+		}
+		check(in_array('releasing addresses - will retry', $said, true)
+			&& array_search('releasing addresses - will retry', $said) < count($said) - 1
+			&& in_array('198.51.100.77', $this->driver->released, true), 'a release that fails for a moment is tried again', implode(' | ', $said));
+		check((string)$run->get('sro_status') === 'done' && $this->driver->deleted === array('sro-old')
+			&& strpos((string)$run->get('sro_error'), '198.51.100.10 is still kept at the provider') !== false,
+			'a release the provider refuses is named on the finished run', (string)$run->get('sro_error'));
+
+		// The hand-over is refused after the addresses moved: both servers are
+		// kept, and each address goes with whichever server holds it.
+		$this->fresh();
+		$this->driver = new SroFakeSwapDriver();
+		$this->payload->refuse_hand_over = 'The old relay will not let go.';
+		$run = $this->switchedRun($r);
+		for ($i = 0; $i < 12 && (string)$this->reload($run)->get('sro_status') === 'switching'; $i++) {
+			$r->advance($run);
+		}
+		$released = $this->driver->released;
+		sort($released);
+		check((string)$run->get('sro_status') === 'failed' && $this->driver->deleted === array()
+			&& $released === array('198.51.100.10', '198.51.100.77')
+			&& strpos((string)$run->get('sro_error'), 'Both were kept') !== false,
+			'a swap failing after the move keeps both servers and lets both addresses go with them', (string)$run->get('sro_error'));
+
+		// The swap itself is refused: what it may have marked kept goes with its
+		// server before the new one is deleted.
+		$this->fresh();
+		$this->driver = new SroFakeSwapDriver();
+		$this->driver->swap_error = new CloudComputeException('address is locked', 422);
+		$run = $this->switchedRun($r);
+		for ($i = 0; $i < 6 && (string)$this->reload($run)->get('sro_status') === 'switching'; $i++) {
+			$r->advance($run);
+		}
+		$released = $this->driver->released;
+		sort($released);
+		check((string)$run->get('sro_status') === 'failed' && $released === array('198.51.100.10', '198.51.100.77')
+			&& $this->driver->deleted === array('sro-fake-1'), 'a refused swap releases both addresses, then deletes the new server');
+
+		// The swap stops with both addresses taken off and neither assigned:
+		// each goes back on its own server, so the new one's goes with it.
+		$this->fresh();
+		$this->driver = new SroFakeSwapDriver();
+		$this->driver->half_way = new CloudComputeException('address is locked', 422);
+		$run = $this->switchedRun($r);
+		for ($i = 0; $i < 6 && (string)$this->reload($run)->get('sro_status') === 'switching'; $i++) {
+			$r->advance($run);
+		}
+		check((string)$run->get('sro_status') === 'failed' && $this->driver->getInstance('sro-old')['ip'] === '198.51.100.10'
+			&& ($this->driver->servers['sro-fake-1']['ip'] ?? '') === '198.51.100.77' && $this->driver->deleted === array('sro-fake-1')
+			&& in_array('198.51.100.77', $this->driver->released, true),
+			'a swap stopped with both addresses off puts each back on its server before the new one is deleted', (string)$run->get('sro_error'));
+	}
+
+	/** A swap update whose new server has reported in: the next pass starts the switch-over. */
+	private function switchedRun(ServerRolloutRunner $r): ServerRollout {
+		$run = $this->makeRun(array('sro_kind' => 'upgrade', 'sro_instance_id' => 'sro-old', 'sro_instance_ip' => '198.51.100.10'));
+		$r->advance($run);
+		$r->advance($run);
+		$token = $this->tokenIn((string)($this->driver->instances['sro-fake-1']['user_data'] ?? ''));
+		ServerRolloutEndpoint::processBorn(json_encode(array('report' => array('run_id' => (string)$run->key,
+			'public_ip' => '198.51.100.77'), 'signature' => 'signed-' . $run->key)), $token, '198.51.100.77');
+		return $this->reload($run);
 	}
 
 	private function testUpdateByRename() {

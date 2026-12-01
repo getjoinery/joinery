@@ -13,6 +13,9 @@
  * battery, DNS rows, reconciles). The local-listener decommission machinery
  * lives in listener_admin.php; its actions and view vars are folded in here.
  *
+ * @version 3.3 - admin_mailbox_relay_hide_node(): the notice names the hidden node, what hiding it left behind,
+ *                and a hide that failed
+ * @version 3.2 - deleting a relay hides its Server Manager card too
  * @version 3.1 - a relay on a server the owner brings (specs/server_rollouts.md D4): relay_brought_begin (the notice
  *   ticked), confirm, Not mine, a new command, cancel; such a relay's update drains and then asks for a new command
  * @version 3.0 - a relay is a server rollout payload (specs/server_rollouts.md WP2): its runs are ServerRollout rows;
@@ -68,6 +71,32 @@ function admin_mailbox_relay_linode_oauth_configured(): bool {
  */
 function admin_mailbox_relay_flash($session, string $msg, string $title = 'Done'): void {
 	$_SESSION['mailbox_relay_notice'] = array('title' => $title, 'message' => $msg);
+}
+
+/**
+ * A deleted relay's dashboard card goes with it: a card left behind watches a
+ * machine this site no longer uses and alarms when it is gone. Only the
+ * relay's own node (mgn_is_relay) is hidden; the server is not touched.
+ * Returns what the owner should know, for the notice.
+ */
+function admin_mailbox_relay_hide_node(MailboxRelay $relay): array {
+	$node_id = intval($relay->get('mrl_mgn_managed_node_id'));
+	if ($node_id <= 0 || !class_exists('ManagedNode')) {
+		return array();
+	}
+	try {
+		$node = new ManagedNode($node_id, TRUE);
+		if (!$node->key || $node->get('mgn_delete_time') || !(bool)$node->get('mgn_is_relay')) {
+			return array();
+		}
+		$node->hide();
+		return array_merge(array('Its node "' . $node->get('mgn_name') . '" was hidden from the dashboard, so it is no longer monitored.'),
+			$node->removal_notes());
+	} catch (\Throwable $e) {
+		error_log('relay delete: could not hide the relay\'s node ' . $node_id . ': ' . $e->getMessage());
+		return array('Its node could not be hidden from the dashboard (' . $e->getMessage()
+			. '): remove it there from the Server Manager.');
+	}
 }
 
 /** Was this relay set up on a server its owner brought (its rollout's target)? */
@@ -190,7 +219,8 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 			return LogicResult::redirect($back);
 		}
 		$relay->soft_delete();
-		admin_mailbox_relay_flash($session, 'Relay removed.');
+		$notes = admin_mailbox_relay_hide_node($relay);
+		admin_mailbox_relay_flash($session, implode(' ', array_merge(array('Relay removed.'), $notes)));
 		return LogicResult::redirect($back);
 	}
 
