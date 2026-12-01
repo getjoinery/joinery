@@ -38,6 +38,12 @@
 // discarded and replaced: a setuid binary that honours the caller's
 // environment is a privilege bug waiting for a library that reads one.
 //
+// Version 2.2.0 - --stdin-file=1: for a program that reads a file and not its standard input (qpdf).
+// The launcher copies standard input into a file named input in the run's own scratch folder, as the
+// run's user, before the fence closes; hands the command /dev/null as standard input; and puts the
+// file's path wherever an argument is exactly {stdin-file}. Needs --scratch. The usage line carries
+// JOINERY_JAIL_FEATURES=watch-fd,stdin-file (specs/pdf_writer.md C2).
+//
 // Version 2.1.1 - the scratch folder's mode is set before it is handed to the run's uid, so a caller
 // whose service dropped CAP_FOWNER (Postfix's pipe) is not refused at chmod; a folder refused is removed
 // Version 2.1.0 - --watch-fd=N: the supervisor kills the run when that descriptor, which the caller
@@ -128,7 +134,14 @@ const (
 	// featuresMark names what this launcher has beyond interface 2, for a
 	// caller that needs it (SandboxRunner::FEATURES_MARK): an older
 	// interface-2 launcher refuses the option.
-	featuresMark = "JOINERY_JAIL_FEATURES=watch-fd"
+	// A caller looks for the feature it needs after the equals sign;
+	// SandboxRunner's test for "...=watch-fd" still matches this.
+	featuresMark = "JOINERY_JAIL_FEATURES=watch-fd,stdin-file"
+
+	// With --stdin-file=1 the run's input is this file in its scratch folder,
+	// and an argument that is exactly the token becomes the file's path.
+	stdinFileName  = "input"
+	stdinFileToken = "{stdin-file}"
 )
 
 // A plugin user's name: jpx- and the manifest's name pattern
@@ -158,6 +171,7 @@ type options struct {
 	reads       []string
 	readPHP     []string
 	watchFD     int
+	stdinFile   bool
 	argv        []string
 }
 
@@ -238,18 +252,39 @@ func parse(args []string) (options, error) {
 				return o, fmt.Errorf("option --watch-fd: %d is not a descriptor above 2", n)
 			}
 			o.watchFD = int(n)
+		case "stdin-file":
+			if n > 1 {
+				return o, fmt.Errorf("option --stdin-file: %d is not 0 or 1", n)
+			}
+			o.stdinFile = n == 1
 		default:
 			return o, fmt.Errorf("unknown option --%s", name)
 		}
 	}
 	o.argv = args[i:]
 	if !sawDashes || len(o.argv) == 0 {
-		return o, errors.New(interfaceMark + " " + featuresMark + " usage: joinery-jail [--user=jpx-NAME] [--watch-fd=N] [--timeout=S] [--rlimit-as=B] [--rlimit-fsize=B] [--rlimit-cpu=S] [--scratch=B] [--read=PATH]... [--read-php=DIR]... -- command [args]")
+		return o, errors.New(interfaceMark + " " + featuresMark + " usage: joinery-jail [--user=jpx-NAME] [--watch-fd=N] [--timeout=S] [--rlimit-as=B] [--rlimit-fsize=B] [--rlimit-cpu=S] [--scratch=B] [--stdin-file=1] [--read=PATH]... [--read-php=DIR]... -- command [args]")
 	}
 	if o.user != "" && o.scratch > 0 {
 		// A plugin writes nothing: a writable folder would need a total-size
 		// cap a site container cannot mount, and is somewhere to plant a file.
 		return o, errors.New("a plugin run (--user) gets no scratch folder")
+	}
+	if o.stdinFile {
+		// The file lives in the run's own folder, and a run that asks for it
+		// and never names it has a caller that forgot the token.
+		if o.scratch == 0 {
+			return o, errors.New("--stdin-file needs --scratch: the file is made in the run's own folder")
+		}
+		named := false
+		for _, a := range o.argv[1:] {
+			if a == stdinFileToken {
+				named = true
+			}
+		}
+		if !named {
+			return o, errors.New("--stdin-file needs an argument that is exactly " + stdinFileToken)
+		}
 	}
 	if o.timeout <= 0 {
 		o.timeout = defaultTimeout
@@ -698,6 +733,9 @@ func stage2() {
 		fail(exitUsage, "%v", err)
 	}
 	uid, gid := userIDs(o.runUser())
+	if o.stdinFile {
+		o.argv = withStdinFile(o.argv, scratchPath)
+	}
 
 	// Everything that needs a lookup happens before the fence closes: the
 	// command's path against the scrubbed PATH, its real file and its loader.
@@ -709,7 +747,7 @@ func stage2() {
 		fail(exitUsage, "not a runnable program: %s", o.argv[0])
 	}
 
-	rs, env, err := buildRuleset(o, realCmd, interp, scratchPath, uid)
+	rs, env, scratchFD, err := buildRuleset(o, realCmd, interp, scratchPath, uid)
 	if err != nil {
 		fail(exitUsage, "%v", err)
 	}
@@ -739,24 +777,141 @@ func stage2() {
 	setLimit(syscall.RLIMIT_FSIZE, o.rlimitFsize, o.rlimitFsize)
 	setLimit(syscall.RLIMIT_CPU, uint64(o.rlimitCPU), uint64(o.rlimitCPU+5))
 
+	// 3 to 7: the drop, the tie, the input file, the fence and the exec.
+	fenceAndExec(o, rs, scratchFD, supervisor, func() { dropTo(uid, gid) }, realCmd, argv0, argvp, envp)
+}
+
+// fenceAndExec is the end of stage 2, in the one order it has. The test's
+// fenced child (jail_fence_test.go) calls it too, with no drop, so the order
+// tested is the order shipped.
+func fenceAndExec(o options, rs *ruleset, scratchFD, supervisor int, drop func(), realCmd string, argv0 *byte, argvp, envp []*byte) {
 	// 3. Become the run's user. This must precede the filter, which allows no
 	//    setuid call.
-	dropTo(uid, gid)
+	if drop != nil {
+		drop()
+	}
 
 	// 4. Die with the supervisor. Set after the drop (a credential change
 	//    clears it), then checked: the supervisor may have died before it was
-	//    set, and then nothing would ever deliver it.
+	//    set, and then nothing would ever deliver it. Before the input is
+	//    copied: that copy blocks on the caller's bytes for as long as they
+	//    take, and a supervisor killed meanwhile must take this process along.
 	tieToSupervisor(supervisor)
 
-	// 5. No way back up, then the file allowlist, then the call allowlist.
+	// 5. The run's input as a file of its own, where the caller asked for
+	//    one. After the drop, so the file is the run's user's; before the
+	//    fence, so the copy is this launcher's and not the command's.
+	if o.stdinFile {
+		if err := stdinToScratch(scratchFD, o.rlimitFsize); err != nil {
+			fail(exitUsage, "%v", err)
+		}
+	}
+	if scratchFD >= 0 {
+		syscall.Close(scratchFD)
+	}
+
+	// 6. No way back up, then the file allowlist, then the call allowlist.
 	closeFence(rs)
 
-	// 6. Files the command creates are its own.
+	// 7. Files the command creates are its own.
 	syscall.Umask(0077)
 
-	// 7. The address-space cap, on this process, last: the exec replaces the
+	// 8. The address-space cap, on this process, last: the exec replaces the
 	//    Go runtime that could not live under it.
 	capAndExec(o.rlimitAS, realCmd, argv0, argvp, envp)
+}
+
+// withStdinFile puts the input file's path wherever an argument after the
+// command is exactly the token. The command itself is never the token.
+func withStdinFile(argv []string, scratchPath string) []string {
+	out := append([]string{}, argv...)
+	for i := 1; i < len(out); i++ {
+		if out[i] == stdinFileToken {
+			out[i] = scratchPath + "/" + stdinFileName
+		}
+	}
+	return out
+}
+
+// stdinToScratch copies standard input into the input file in the run's
+// folder and leaves /dev/null as standard input. It reads bytes and writes
+// them; it never looks at them. dfd is the folder as buildRuleset opened and
+// checked it (this run's, 0700), the same descriptor the fence's rule was made
+// from: the folder is never looked up by name a second time. The file is made
+// new in it, so nothing already there is written through.
+//
+// limit is the run's file-size limit, taken down to a whole number of pages:
+// the supervisor sums the folder in whole pages, so a file inside a last
+// partial page would be accepted here and then killed by that sum. The copy
+// stops with an error at the first byte past it, well short of where the
+// kernel would send SIGXFSZ; the supervisor's sum is the second count.
+func stdinToScratch(dfd int, limit uint64) error {
+	if dfd < 0 {
+		return errors.New("scratch folder missing")
+	}
+	limit -= limit % uint64(os.Getpagesize())
+	fd, err := openatMode(dfd, stdinFileName, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	if err != nil {
+		return fmt.Errorf("stdin file: create: %v", err)
+	}
+	defer syscall.Close(fd)
+
+	buf := make([]byte, 64*1024)
+	var total uint64
+	for {
+		n, err := syscall.Read(0, buf)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("stdin file: read: %v", err)
+		}
+		if n == 0 {
+			break
+		}
+		total += uint64(n)
+		if total > limit {
+			return errors.New("input is larger than the scratch folder allows")
+		}
+		for off := 0; off < n; {
+			w, err := syscall.Write(fd, buf[off:n])
+			if err == syscall.EINTR {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("stdin file: write: %v", err)
+			}
+			off += w
+		}
+	}
+
+	null, err := syscall.Open("/dev/null", syscall.O_RDONLY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("stdin file: /dev/null: %v", err)
+	}
+	defer syscall.Close(null)
+	if err := syscall.Dup3(null, 0, 0); err != nil {
+		return fmt.Errorf("stdin file: /dev/null: %v", err)
+	}
+	return nil
+}
+
+// openatMode is openat for a file that may be created, with its mode.
+func openatMode(dfd int, name string, flags int, mode uint32) (int, error) {
+	p, err := syscall.BytePtrFromString(name)
+	if err != nil {
+		return -1, err
+	}
+	for {
+		fd, _, e := syscall.Syscall6(syscall.SYS_OPENAT, uintptr(dfd), uintptr(unsafe.Pointer(p)), uintptr(flags), uintptr(mode), 0, 0)
+		if e == syscall.EINTR {
+			continue
+		}
+		if e != 0 {
+			return -1, e
+		}
+		return int(fd), nil
+	}
 }
 
 // tieToSupervisor: die with the supervisor. Set after the drop (a credential
@@ -790,50 +945,53 @@ func capAndExec(as uint64, path string, argv0 *byte, argvp, envp []*byte) {
 // buildRuleset is the whole list of what the command may touch: its binary
 // and loader, the system's libraries and time zones, the caller's grants and
 // the run's own scratch folder. Nothing is applied yet.
-func buildRuleset(o options, realCmd, interp, scratchPath string, uid int) (*ruleset, []string, error) {
+func buildRuleset(o options, realCmd, interp, scratchPath string, uid int) (*ruleset, []string, int, error) {
 	rs, err := newRuleset()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, -1, err
 	}
 	if err := rs.addSystemPath(realCmd, grantExec); err != nil {
-		return nil, nil, err
+		return nil, nil, -1, err
 	}
 	if interp != "" {
 		if err := rs.addSystemPath(interp, grantExec); err != nil {
-			return nil, nil, err
+			return nil, nil, -1, err
 		}
 	}
 	for _, p := range systemReadPaths {
 		if err := rs.addSystemPath(p, grantRead); err != nil {
-			return nil, nil, err
+			return nil, nil, -1, err
 		}
 	}
 	for _, p := range o.reads {
 		if err := rs.addExact(p, grantRead); err != nil {
-			return nil, nil, err
+			return nil, nil, -1, err
 		}
 	}
 	for _, d := range o.readPHP {
 		if err := rs.addPHPFiles(d); err != nil {
-			return nil, nil, err
+			return nil, nil, -1, err
 		}
 	}
 	env := append([]string{}, childEnv...)
 	if o.scratch == 0 {
-		return rs, append(env, "TMPDIR=/nonexistent"), nil
+		return rs, append(env, "TMPDIR=/nonexistent"), -1, nil
 	}
 	if !strings.HasPrefix(scratchPath, scratchParent+"/"+scratchPrefix) {
-		return nil, nil, errors.New("scratch folder missing")
+		return nil, nil, -1, errors.New("scratch folder missing")
 	}
 	fd, st, err := openExact(scratchPath)
 	if err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFDIR || int(st.Uid) != uid || st.Mode&0777 != 0700 {
-		return nil, nil, fmt.Errorf("scratch folder %s is not this run's", scratchPath)
+		if err == nil {
+			syscall.Close(fd)
+		}
+		return nil, nil, -1, fmt.Errorf("scratch folder %s is not this run's", scratchPath)
 	}
-	defer syscall.Close(fd)
 	if err := rs.addFD(fd, grantWrite, true); err != nil {
-		return nil, nil, err
+		syscall.Close(fd)
+		return nil, nil, -1, err
 	}
-	return rs, append(env, "TMPDIR="+scratchPath), nil
+	return rs, append(env, "TMPDIR="+scratchPath), fd, nil
 }
 
 // closeFence: no way back up, then the file allowlist, then the call

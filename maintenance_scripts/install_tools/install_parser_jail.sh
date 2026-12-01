@@ -3,6 +3,10 @@
 # install_parser_jail.sh - install or converge the parser jail's launcher on
 # this machine (specs/parser_jail.md, docs/document_text.md).
 #
+# Version: 2.4 - ships launcher 2.2.0 (--stdin-file, JOINERY_JAIL_FEATURES=watch-fd,stdin-file): a program
+#              that reads a file and not its standard input gets the caller's bytes as a file in the
+#              run's own folder; where the distribution confines qpdf with AppArmor (Ubuntu), a local
+#              addition to that profile lets it read that one file
 # Version: 2.3 - ships launcher 2.1.0 (--watch-fd, JOINERY_JAIL_FEATURES=watch-fd): core ends a sandboxed
 #              plugin's run by closing a pipe, since it cannot signal the supervisor (reviewer2 E2)
 # Version: 2.2 - the read probe opens the file (head -c 0) instead of test -r, which on Ubuntu
@@ -30,7 +34,10 @@
 #   - read access for that user to the code tree, the vendor directory and the
 #     cache — as an ACL, and only where the user cannot already read them (a
 #     container's 755/644 tree needs none). The config directory, uploads and
-#     everything else stay exactly as unreadable as they were.
+#     everything else stay exactly as unreadable as they were;
+#   - where the distribution ships an AppArmor profile for qpdf (Ubuntu), a
+#     marked block in /etc/apparmor.d/local/qpdf letting it read the input
+#     file the launcher stages in a run's own folder, and nothing else.
 #
 # Runs at the platform's root moments — container start, site build, node
 # upgrade, the Run Plugin Installers action — through _plugin_installers_start.sh,
@@ -210,6 +217,65 @@ if [[ "${got}" == "${want}" ]]; then
     echo "parser jail: ok - commands run as ${JAIL_USER} (uid ${want})"
 else
     echo "parser jail: WARNING - a jailed command reported uid '${got}', expected ${want}" >&2
+fi
+
+# --- 4b. qpdf may read the input the launcher stages for it -------------------
+# PdfWriter runs qpdf under the launcher with --stdin-file: the PDF is a file
+# named `input` in the run's own folder (/dev/shm/joinery-jail-run.<hex>).
+# Ubuntu's qpdf package ships an AppArmor profile that lets qpdf read *.pdf in
+# a home directory, /tmp and a few other places and nothing in /dev/shm, and
+# the profile applies inside the fence too, so qpdf is refused its own input
+# (specs/pdf_writer.md B15). The profile includes local/qpdf for exactly this;
+# the block below adds the one file, owned by whoever runs qpdf.
+#
+# Applies where the profile is loaded for this machine's processes. A site
+# container runs under the container runtime's own profile and never enters
+# this one, and cannot load one either: nothing is reloaded there.
+AA_PROFILE="/etc/apparmor.d/qpdf"
+AA_LOCAL="/etc/apparmor.d/local/qpdf"
+AA_BEGIN="# joinery-jail begin (install_parser_jail.sh writes this block; edit outside it)"
+AA_END="# joinery-jail end"
+AA_RULE="owner /dev/shm/joinery-jail-run.*/input r,"
+if [[ -f "${AA_PROFILE}" && -d /etc/apparmor.d/local && ! -L "${AA_LOCAL}" ]] \
+        && grep -q 'local/qpdf' "${AA_PROFILE}" 2>/dev/null; then
+    aa_block="$(printf '%s\n%s\n%s' "${AA_BEGIN}" "${AA_RULE}" "${AA_END}")"
+    aa_begins=0; aa_ends=0
+    if [[ -f "${AA_LOCAL}" ]]; then
+        aa_begins="$(grep -c '^# joinery-jail begin' "${AA_LOCAL}" 2>/dev/null)" || true
+        aa_ends="$(grep -c '^# joinery-jail end' "${AA_LOCAL}" 2>/dev/null)" || true
+    fi
+    if [[ "${aa_begins}" == "0" && "${aa_ends}" == "0" ]]; then
+        aa_have=""
+        aa_rest=""
+        [[ -f "${AA_LOCAL}" ]] && aa_rest="$(cat "${AA_LOCAL}")"
+        aa_ours=1
+    elif [[ "${aa_begins}" == "1" && "${aa_ends}" == "1" ]]; then
+        aa_have="$(sed -n '/^# joinery-jail begin/,/^# joinery-jail end/p' "${AA_LOCAL}")"
+        aa_rest="$(sed '/^# joinery-jail begin/,/^# joinery-jail end/d' "${AA_LOCAL}")"
+        aa_ours=1
+    else
+        # A begin without its end (or two of either): a range delete would
+        # take an operator's lines with it. The file is left as it is.
+        aa_ours=0
+        echo "parser jail: WARNING - ${AA_LOCAL} has an incomplete joinery-jail block; fix or remove the block by hand" >&2
+    fi
+    if [[ "${aa_ours}" == "1" && "${aa_have}" != "${aa_block}" ]]; then
+        # Whatever else an operator put in the file stays; only the block is ours.
+        if { [[ -z "${aa_rest}" ]] || printf '%s\n' "${aa_rest}"; printf '%s\n' "${aa_block}"; } > "${AA_LOCAL}.joinery-new" \
+                && chown root:root "${AA_LOCAL}.joinery-new" && chmod 644 "${AA_LOCAL}.joinery-new" \
+                && mv -f "${AA_LOCAL}.joinery-new" "${AA_LOCAL}"; then
+            echo "parser jail: qpdf's AppArmor profile lets it read a run's input file (${AA_LOCAL})"
+        else
+            rm -f "${AA_LOCAL}.joinery-new"
+            echo "parser jail: WARNING - could not write ${AA_LOCAL}; qpdf will be refused its input" >&2
+        fi
+    fi
+    # Reload only where the profile is in force for this machine.
+    if command -v apparmor_parser >/dev/null 2>&1 \
+            && grep -q '^qpdf (' /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+        apparmor_parser -r "${AA_PROFILE}" >/dev/null 2>&1 \
+            || echo "parser jail: WARNING - could not reload ${AA_PROFILE}; qpdf will be refused its input until it is" >&2
+    fi
 fi
 
 # --- 5. one user per sandboxed PHP plugin ------------------------------------

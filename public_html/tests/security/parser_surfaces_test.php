@@ -23,6 +23,8 @@
  *
  * Run: php tests/security/parser_surfaces_test.php
  *
+ * @version 1.8 - PDFs: the library's document classes only in PdfComposer, its signing classes only in PdfSeal,
+ *   qpdf only from PdfWriter (specs/pdf_writer.md C4)
  * @version 1.7 - copyAgentKit() lives in the server rollout run (data/server_rollouts_class.php)
  * @version 1.6 - libmagic (finfo, mime_content_type) is a parser token: a file's type is asked outside the worker
  *   (MimeSniffer, specs/mime_sniff_outside_the_worker.md)
@@ -184,6 +186,46 @@ $src = (string)file_get_contents($root . '/data/seo_page_metadata_class.php');
 preg_match('/function summarize_untrusted_html.*?\n\t}\n/s', $src, $fn);
 check(!empty($fn[0]) && strpos($fn[0], 'visible_dom') === false && strpos($fn[0], 'DOMDocument') === false,
 	'summarize_untrusted_html() never reaches the parser');
+
+// ---------------------------------------------------------------------------
+section('PDFs are written in one place, sealed in another, and qpdf is run from a third');
+
+// specs/pdf_writer.md C4. The PDF library opens outside PDFs and images, so
+// its document classes are named only by the sandbox parser PdfComposer. Its
+// signing classes hold the key, so they are named only by PdfSeal, which
+// parses nothing. The qpdf program opens outside PDFs, so only PdfWriter
+// names it, and only through DocumentText::runTool().
+$pdf_rules = array(
+	'the PDF library\'s document classes' => array('/^[^*\n]*Com\\\\Tecnick\\\\Pdf\\\\(?!Sign\b)/m', array('includes/PdfComposer.php')),
+	'importing an outside PDF' => array('/^[^*\n]*\bsetImportSource(Data|File)\s*\(/m', array('includes/PdfComposer.php')),
+	'the PDF library\'s signing classes' => array('/^[^*\n]*Com\\\\Tecnick\\\\Pdf\\\\Sign\b/m', array('includes/PdfSeal.php')),
+	'the qpdf program' => array('/^[^*\n]*[\'"\/]qpdf[\'"]/m', array('includes/PdfWriter.php')),
+);
+$pdf_named = array_fill_keys(array_keys($pdf_rules), array());
+foreach ($dirs as $dir) {
+	$base = $root . '/' . $dir;
+	if (!is_dir($base)) continue;
+	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($base, FilesystemIterator::SKIP_DOTS));
+	foreach ($it as $f) {
+		if (!$f->isFile() || strtolower($f->getExtension()) !== 'php') continue;
+		$rel = substr($f->getPathname(), strlen($root) + 1);
+		if (preg_match('#(^|/)(tests|fixtures|vendor|node_modules)/#', $rel)) continue;
+		$src = (string)@file_get_contents($f->getPathname());
+		foreach ($pdf_rules as $what => $rule) {
+			if (preg_match($rule[0], $src)) $pdf_named[$what][] = $rel;
+		}
+	}
+}
+foreach ($pdf_rules as $what => $rule) {
+	sort($pdf_named[$what]);
+	check($pdf_named[$what] === $rule[1], $what . ': named only in ' . implode(', ', $rule[1]), implode(', ', $pdf_named[$what]));
+}
+check(in_array('includes/PdfComposer.php', $sandbox_parsers, true), 'includes/PdfComposer.php is a sandbox parser');
+$pdf_writer_src = (string)file_get_contents($root . '/includes/PdfWriter.php');
+check(!preg_match('/^[^*\n]*\b(proc_open|exec|shell_exec|passthru|system|popen)\s*\(/m', $pdf_writer_src)
+	&& preg_match_all('/^[^*\n]*DocumentText::runTool\(/m', $pdf_writer_src) === 2,
+	'PdfWriter starts qpdf through DocumentText::runTool() and no other way');
+check(!in_array('curl', DocumentText::PARSER_EXTENSIONS, true), 'the subprocess that parses PDFs is not given the curl extension');
 
 // ---------------------------------------------------------------------------
 section('The one XML door');

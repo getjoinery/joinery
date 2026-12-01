@@ -9,9 +9,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +36,9 @@ type fenceOpts struct {
 	Scratch string   `json:"scratch"`
 	AS      uint64   `json:"as"`
 	Argv    []string `json:"argv"`
+	// StdinFile is --stdin-file=1; StdinLimit stands in for the file-size limit.
+	StdinFile  bool   `json:"stdin_file"`
+	StdinLimit uint64 `json:"stdin_limit"`
 }
 
 // TestMain doubles as the fenced child and as a stand-in supervisor when the
@@ -59,8 +65,9 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fencedChild is stage 2 without the user switch: the same ruleset, the same
-// death signal, the same filter, the same cap and exec.
+// fencedChild is stage 2 without the user switch: the same ruleset, then
+// fenceAndExec itself, so the tie, the input file, the filter, the cap and the
+// exec run here in the order the launcher runs them.
 func fencedChild(raw string) {
 	var f fenceOpts
 	if err := json.Unmarshal([]byte(raw), &f); err != nil {
@@ -71,20 +78,23 @@ func fencedChild(raw string) {
 	if f.Scratch != "" {
 		o.scratch = 1 << 20
 	}
+	if f.StdinFile {
+		o.stdinFile = true
+		o.rlimitFsize = f.StdinLimit
+		o.argv = withStdinFile(o.argv, f.Scratch)
+	}
 	realCmd, interp, ok := resolveCommand(f.Argv[0])
 	if !ok {
 		fail(exitUsage, "not a runnable program: %s", f.Argv[0])
 	}
-	rs, env, err := buildRuleset(o, realCmd, interp, f.Scratch, os.Getuid())
+	rs, env, scratchFD, err := buildRuleset(o, realCmd, interp, f.Scratch, os.Getuid())
 	if err != nil {
 		fail(exitUsage, "%v", err)
 	}
 	argv0, _ := syscall.BytePtrFromString(realCmd)
-	argvp, _ := syscall.SlicePtrFromStrings(f.Argv)
+	argvp, _ := syscall.SlicePtrFromStrings(o.argv)
 	envp, _ := syscall.SlicePtrFromStrings(env)
-	tieToSupervisor(supervisor)
-	closeFence(rs)
-	capAndExec(o.rlimitAS, realCmd, argv0, argvp, envp)
+	fenceAndExec(o, rs, scratchFD, supervisor, nil, realCmd, argv0, argvp, envp)
 }
 
 // standInSupervisor starts one fenced child, prints its pid, and waits to be
@@ -92,6 +102,9 @@ func fencedChild(raw string) {
 func standInSupervisor() {
 	cmd := exec.Command(os.Args[0])
 	cmd.Env = []string{fenceEnv + "=" + os.Getenv(supervisorEnv)}
+	// The child reads what this process was given to read: a test that holds
+	// the other end of that pipe decides when, if ever, the input ends.
+	cmd.Stdin = os.Stdin
 	if err := cmd.Start(); err != nil {
 		fail(1, "%v", err)
 	}
@@ -232,15 +245,15 @@ func TestGrantThroughALinkIsRefused(t *testing.T) {
 	}
 	for _, p := range []string{filepath.Join(dir, "src"), filepath.Join(linkedParent, "config"), real + "/", "relative/src", "/"} {
 		o := options{reads: []string{p}}
-		if _, _, err := buildRuleset(o, "/bin/true", "", "", os.Getuid()); err == nil {
+		if _, _, _, err := buildRuleset(o, "/bin/true", "", "", os.Getuid()); err == nil {
 			t.Errorf("grant %s must be refused", p)
 		}
 		o = options{readPHP: []string{p}}
-		if _, _, err := buildRuleset(o, "/bin/true", "", "", os.Getuid()); err == nil {
+		if _, _, _, err := buildRuleset(o, "/bin/true", "", "", os.Getuid()); err == nil {
 			t.Errorf("php grant %s must be refused", p)
 		}
 	}
-	if _, _, err := buildRuleset(options{reads: []string{real}}, "/bin/true", "", "", os.Getuid()); err != nil {
+	if _, _, _, err := buildRuleset(options{reads: []string{real}}, "/bin/true", "", "", os.Getuid()); err != nil {
 		t.Errorf("a plain folder must be grantable: %v", err)
 	}
 }
@@ -276,6 +289,61 @@ func TestKilledSupervisorKillsTheRun(t *testing.T) {
 	t.Fatal("the fenced run outlived its supervisor")
 }
 
+// The copy of standard input blocks for as long as the caller's bytes take. A
+// supervisor killed in that time (the kernel's memory killer, in a small
+// container) must take the child with it: the tie is made before the copy. The
+// test holds the pipe's other end open, so nothing but the tie can end the child.
+func TestKilledSupervisorKillsTheCopy(t *testing.T) {
+	php := needFence(t)
+	scratch := testScratch(t)
+	raw, _ := json.Marshal(fenceOpts{Scratch: scratch, StdinFile: true, StdinLimit: 1 << 20,
+		Argv: []string{php, "-n", "-r", `echo "the command ran";`, stdinFileToken}})
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	sup := exec.Command(os.Args[0])
+	sup.Env = []string{supervisorEnv + "=" + string(raw)}
+	sup.Stdin = r
+	stdout, _ := sup.StdoutPipe()
+	if err := sup.Start(); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, _ := strconv.Atoi(strings.TrimSpace(line))
+	if _, err := w.Write([]byte("the first bytes, and then nothing")); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until the child is inside the copy: the file exists and holds them.
+	inCopy := false
+	for i := 0; i < 60 && !inCopy; i++ {
+		if st, err := os.Stat(scratch + "/" + stdinFileName); err == nil && st.Size() > 0 {
+			inCopy = true
+		} else {
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	if !inCopy || syscall.Kill(child, 0) != nil {
+		_ = sup.Process.Kill()
+		t.Fatal("the fenced child never reached the copy")
+	}
+	_ = sup.Process.Kill()
+	_, _ = sup.Process.Wait()
+	for i := 0; i < 40; i++ {
+		if b, err := os.ReadFile("/proc/" + strconv.Itoa(child) + "/stat"); err != nil || strings.Contains(string(b), ") Z ") {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(child, syscall.SIGKILL)
+	t.Fatal("the child went on copying after its supervisor was killed")
+}
+
 // The address-space cap is set by the launcher itself, just before the exec.
 func TestAddressSpaceCap(t *testing.T) {
 	php := needFence(t)
@@ -306,5 +374,133 @@ func TestScratchWithoutFowner(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "scratch ok") {
 		t.Fatalf("scratch folder without CAP_FOWNER: %v %q", err, out)
+	}
+}
+
+// runFencedStdin is runFenced with bytes on the child's standard input.
+func runFencedStdin(t *testing.T, f fenceOpts, stdin []byte) (string, error) {
+	t.Helper()
+	raw, _ := json.Marshal(f)
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = []string{fenceEnv + "=" + string(raw)}
+	cmd.Stdin = bytes.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func testScratch(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	scratch := scratchParent + "/" + scratchPrefix + "test" + hex.EncodeToString(b)
+	if err := os.Mkdir(scratch, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(scratch) })
+	return scratch
+}
+
+// --stdin-file: a program that reads a file and not its standard input (qpdf)
+// finds the caller's bytes in a file of its own in the run's folder, named in
+// its arguments where the token was, and reads nothing on standard input.
+func TestStdinFile(t *testing.T) {
+	php := needFence(t)
+	// Every byte value, more than one buffer of them: nothing is read as text.
+	input := make([]byte, 200*1024)
+	for i := range input {
+		input[i] = byte(i * 7)
+	}
+	want := sha256.Sum256(input)
+	scratch := testScratch(t)
+	code := `echo hash_file("sha256", $argv[1]), "|", $argv[1], "|", strlen((string)stream_get_contents(STDIN)), "|", $argv[2];`
+	out, err := runFencedStdin(t, fenceOpts{
+		Scratch: scratch, StdinFile: true, StdinLimit: 1 << 20,
+		Argv: []string{php, "-n", "-r", code, stdinFileToken, "x" + stdinFileToken},
+	}, input)
+	if err != nil {
+		t.Fatalf("fenced run failed: %v\n%s", err, out)
+	}
+	path := scratch + "/" + stdinFileName
+	// The file's bytes; its path where the token stood; nothing on standard
+	// input; and an argument that only contains the token left as it was.
+	if out != hex.EncodeToString(want[:])+"|"+path+"|0|x"+stdinFileToken {
+		t.Fatalf("the command saw %q", out)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Lstat(path, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG ||
+		st.Mode&0777 != 0600 || int(st.Uid) != os.Getuid() || st.Size != int64(len(input)) {
+		t.Fatalf("the input file is not the run's own 0600 file of %d bytes: %v mode=%o uid=%d size=%d",
+			len(input), err, st.Mode&0777, st.Uid, st.Size)
+	}
+}
+
+// An input over the limit is refused by the launcher and the command never
+// runs; so is a run whose folder already holds a file by that name.
+func TestStdinFileRefusals(t *testing.T) {
+	php := needFence(t)
+	ran := `echo "the command ran";`
+
+	scratch := testScratch(t)
+	out, err := runFencedStdin(t, fenceOpts{
+		Scratch: scratch, StdinFile: true, StdinLimit: 100 * 1024,
+		Argv: []string{php, "-n", "-r", ran, stdinFileToken},
+	}, make([]byte, 100*1024+1))
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ExitCode() != exitUsage || !strings.Contains(out, "input is larger than the scratch folder allows") || strings.Contains(out, "the command ran") {
+		t.Fatalf("an input one byte over the limit must be refused with 125: %v %q", err, out)
+	}
+	if st, err := os.Stat(scratch + "/" + stdinFileName); err != nil || st.Size() > 100*1024 {
+		t.Fatalf("the refused copy must not pass the limit on disk: %v", err)
+	}
+
+	// Exactly at the limit is allowed.
+	scratch = testScratch(t)
+	out, err = runFencedStdin(t, fenceOpts{
+		Scratch: scratch, StdinFile: true, StdinLimit: 100 * 1024,
+		Argv: []string{php, "-n", "-r", `echo filesize($argv[1]);`, stdinFileToken},
+	}, make([]byte, 100*1024))
+	if err != nil || out != "102400" {
+		t.Fatalf("an input exactly at the limit must run: %v %q", err, out)
+	}
+
+	// The limit counts in whole pages, as the supervisor's sum of the folder
+	// does: 5000 allows one page and not a byte of the second.
+	for size, runs := range map[int]bool{4096: true, 4097: false} {
+		scratch = testScratch(t)
+		out, err = runFencedStdin(t, fenceOpts{
+			Scratch: scratch, StdinFile: true, StdinLimit: 5000,
+			Argv: []string{php, "-n", "-r", `echo filesize($argv[1]);`, stdinFileToken},
+		}, make([]byte, size))
+		if runs != (err == nil) {
+			t.Fatalf("a limit of 5000 and an input of %d: ran=%v, want %v (%q)", size, err == nil, runs, out)
+		}
+	}
+
+	// A file already there is never written through, link or not.
+	scratch = testScratch(t)
+	victim := filepath.Join(t.TempDir(), "victim")
+	writeFile(t, victim, "untouched", 0600)
+	if err := os.Symlink(victim, scratch+"/"+stdinFileName); err != nil {
+		t.Fatal(err)
+	}
+	out, err = runFencedStdin(t, fenceOpts{
+		Scratch: scratch, StdinFile: true, StdinLimit: 1 << 20,
+		Argv: []string{php, "-n", "-r", ran, stdinFileToken},
+	}, []byte("overwrite"))
+	if !errors.As(err, &ee) || ee.ExitCode() != exitUsage || strings.Contains(out, "the command ran") {
+		t.Fatalf("a name already taken must be refused with 125: %v %q", err, out)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != "untouched" {
+		t.Fatalf("the launcher wrote through a link: %q", b)
+	}
+
+	// Empty input is an empty file, not a refusal.
+	scratch = testScratch(t)
+	out, err = runFencedStdin(t, fenceOpts{
+		Scratch: scratch, StdinFile: true, StdinLimit: 1 << 20,
+		Argv: []string{php, "-n", "-r", `echo filesize($argv[1]);`, stdinFileToken},
+	}, nil)
+	if err != nil || out != "0" {
+		t.Fatalf("an empty input must give an empty file: %v %q", err, out)
 	}
 }

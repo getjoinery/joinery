@@ -940,6 +940,17 @@
 			echo "⚠️  Browser push key pair provisioning failed: " . htmlspecialchars($e->getMessage()) . "<br>\n";
 		}
 
+		// Step: the PDF sealing certificate and key, minted here so no request
+		// ever has to, and renewed here when under a year remains. One that
+		// exists but cannot be opened is left for the sealed-secret reconcile.
+		try {
+			echo PdfSeal::provisionIdentity()
+				? "✓ PDF sealing identity present<br>\n"
+				: "⚠️  PDF sealing identity not usable yet (the sealed-secret reconcile re-mints it)<br>\n";
+		} catch (Throwable $e) {
+			echo "⚠️  PDF sealing identity provisioning failed: " . htmlspecialchars($e->getMessage()) . "<br>\n";
+		}
+
 		// Step: Seed the sealed-secret registry from every on-disk manifest, and
 		// mint the key canary. Both are cold writes and both want secret_box_key
 		// present (ensured above) and the ssr table created (schema step above).

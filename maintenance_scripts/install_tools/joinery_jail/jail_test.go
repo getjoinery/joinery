@@ -202,8 +202,48 @@ func TestParseWatchFD(t *testing.T) {
 			t.Fatalf("%s must be refused", bad)
 		}
 	}
-	if _, err := parse([]string{"--watch-fd=3"}); err == nil || !strings.Contains(err.Error(), featuresMark) || !strings.Contains(err.Error(), interfaceMark) {
+	// The features list ends at a space: DocumentText::featuresIn() reads up to
+	// one, so the next string in the binary can never join the last name.
+	if _, err := parse([]string{"--watch-fd=3"}); err == nil || !strings.Contains(err.Error(), featuresMark+" ") || !strings.Contains(err.Error(), interfaceMark) {
 		t.Fatalf("the usage line must carry both marks: %v", err)
+	}
+}
+
+// --stdin-file is on or off, needs the run's own folder to put the file in
+// (so a plugin run, which gets none, cannot have it), and needs an argument
+// after the command that is exactly the token. The usage line names it.
+func TestParseStdinFile(t *testing.T) {
+	o, err := parse([]string{"--scratch=4096", "--stdin-file=1", "--", "qpdf", stdinFileToken, "-"})
+	if err != nil || !o.stdinFile {
+		t.Fatalf("--stdin-file=1 with a scratch folder and the token: %+v %v", o, err)
+	}
+	o, err = parse([]string{"--scratch=4096", "--stdin-file=0", "--", "qpdf", "in.pdf", "-"})
+	if err != nil || o.stdinFile {
+		t.Fatalf("--stdin-file=0 is off: %+v %v", o, err)
+	}
+	for _, bad := range [][]string{
+		{"--stdin-file=1", "--", "qpdf", stdinFileToken},                                // no scratch folder
+		{"--scratch=4096", "--stdin-file=1", "--", "qpdf", "in.pdf"},                    // no token
+		{"--scratch=4096", "--stdin-file=1", "--", stdinFileToken},                      // the command is not an argument
+		{"--scratch=4096", "--stdin-file=1", "--", "qpdf", "a" + stdinFileToken},        // not exactly the token
+		{"--scratch=4096", "--stdin-file=2", "--", "qpdf", stdinFileToken},              // not 0 or 1
+		{"--scratch=4096", "--stdin-file=yes", "--", "qpdf", stdinFileToken},            // not a number
+		{"--user=jpx-ab", "--stdin-file=1", "--", "php", stdinFileToken},                // a plugin run has no folder
+		{"--user=jpx-ab", "--scratch=1", "--stdin-file=1", "--", "php", stdinFileToken}, // and may not ask for one
+	} {
+		if _, err := parse(bad); err == nil {
+			t.Fatalf("%v must be refused", bad)
+		}
+	}
+	if _, err := parse([]string{"--"}); err == nil || !strings.Contains(err.Error(), "stdin-file") || !strings.Contains(err.Error(), "JOINERY_JAIL_FEATURES=watch-fd") {
+		t.Fatalf("the usage line names the feature and still begins the list with watch-fd: %v", err)
+	}
+	got := withStdinFile([]string{stdinFileToken, "-a", stdinFileToken, "x" + stdinFileToken}, "/dev/shm/joinery-jail-run.ab")
+	want := []string{stdinFileToken, "-a", "/dev/shm/joinery-jail-run.ab/input", "x" + stdinFileToken}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("withStdinFile: got %v want %v", got, want)
+		}
 	}
 }
 

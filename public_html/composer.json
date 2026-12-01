@@ -14,7 +14,8 @@
         "chillerlan/php-qrcode": "^5.0",
         "bytestream/horde-imap-client": "^2.34",
         "smalot/pdfparser": "^2.0",
-        "web-auth/webauthn-lib": "^5.0"
+        "web-auth/webauthn-lib": "^5.0",
+        "tecnickcom/tc-lib-pdf": "^8.89"
     },
     "config": {
         "platform": {
@@ -25,7 +26,8 @@
     "extra": {
         "joinery-system-packages": [
             "libjpeg-turbo-progs",
-            "file"
+            "file",
+            "qpdf"
         ]
     }
 }

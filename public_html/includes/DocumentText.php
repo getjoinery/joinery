@@ -36,6 +36,9 @@
  *
  * See specs/safe_attachment_preview.md and docs/document_text.md.
  *
+ * @version 1.8.0 - a handler class may name folders its subprocess reads (sandboxReads(), an allowlist);
+ *   runTool() can hand a program its input as a file (the launcher's --stdin-file, or a file of the caller's own
+ *   where there is no launcher); jailFeatures() is the one reader of the launcher's features line
  * @version 1.7.3 - runTool() takes the data files a program may read besides its binary (MimeSniffer's magic database)
  * @version 1.7.2 - a subprocess's answer has a ceiling (MAX_ANSWER_BYTES, runTool()'s $max_out): one that ran past
  *   what the caller's memory holds was a fatal no caller could catch
@@ -126,6 +129,19 @@ class DocumentText {
 	 * replaces it, that launcher is called the old way.
 	 */
 	const JAIL_INTERFACE_MARK = 'JOINERY_JAIL_INTERFACE=2';
+	/**
+	 * The launcher's usage line names what it can do beyond the fence after
+	 * this (joinery_jail/main.go featuresMark): `watch-fd`, `stdin-file`.
+	 * jailFeatures() is the one reader.
+	 */
+	const JAIL_FEATURES_MARK = 'JOINERY_JAIL_FEATURES=';
+	/**
+	 * In runTool()'s argv with $stdin_as_file: the argument that becomes the
+	 * path of the file holding the input (joinery_jail/main.go stdinFileToken).
+	 */
+	const STDIN_FILE_TOKEN = '{stdin-file}';
+	/** The caller's own input file where no launcher stages one (runTool()). */
+	const TOOL_INPUT_PREFIX = 'joinery_tool_input_';
 	/**
 	 * Shared extensions the parser and its handler classes use, loaded by name
 	 * under `php -n`: the fence grants no ini file. One compiled into PHP needs
@@ -363,12 +379,28 @@ class DocumentText {
 	 *         Never throws. `category` is the class name.
 	 */
 	public static function parseWith(string $class, string $bytes, array $options = array(), int $max_answer = self::MAX_ANSWER_BYTES): array {
+		return self::parseWithConsuming($class, $bytes, $options, $max_answer);
+	}
+
+	/**
+	 * parseWith() for a large input: $bytes is emptied as soon as the
+	 * subprocess has all of it, so the input and the answer are never both
+	 * held in the caller's memory. Treat $bytes as gone after the call: it
+	 * is emptied on every ordinary path, and left as it was only when the
+	 * run was cut short (a stalled pipe, an answer over the ceiling).
+	 */
+	public static function parseWithConsuming(string $class, string &$bytes, array $options = array(), int $max_answer = self::MAX_ANSWER_BYTES): array {
 		$file = self::handlerFile($class);
 		if ($file === null) {
 			return self::result(self::FAILED, null, '', $class . ' is not a SandboxParserInterface class');
 		}
-		return self::run($bytes, array('parser', $file, $class, self::encodeOptions($options)),
-			$class . ', ' . strlen($bytes) . ' bytes', $max_answer);
+		$reads = self::sandboxReadFolders($class);
+		if ($reads['refused'] !== null) {
+			error_log('DocumentText: ' . $reads['refused']);
+			return self::result(self::FAILED, null, '', $reads['refused']);
+		}
+		$label = $class . ', ' . strlen($bytes) . ' bytes';
+		return self::run($bytes, array('parser', $file, $class, self::encodeOptions($options)), $label, $max_answer);
 	}
 
 	/**
@@ -388,6 +420,11 @@ class DocumentText {
 		$file = self::handlerFile($class);
 		if ($file === null) {
 			error_log('DocumentText: ' . $class . ' is not a SandboxParserInterface class');
+			return $nulls;
+		}
+		$reads = self::sandboxReadFolders($class);
+		if ($reads['refused'] !== null) {
+			error_log('DocumentText: ' . $reads['refused']);
 			return $nulls;
 		}
 		// Keys travel as a list so a numeric key never becomes a string one on
@@ -426,6 +463,61 @@ class DocumentText {
 			return null;
 		}
 		return is_string($file) && $file !== '' ? $file : null;
+	}
+
+	/**
+	 * The folders a handler class asks its subprocess to read, checked. A
+	 * class may declare `public static function sandboxReads(): array` of
+	 * folders holding data its library reads (font definitions). A grant on a
+	 * folder is every file beneath it, so this is an allowlist: each entry is
+	 * a real directory with no link on the way to it, under core's includes/
+	 * or under the handler's own plugin folder, and is neither the folder the
+	 * handler file sits in nor any folder above it. One bad entry refuses the
+	 * whole declaration: the parse does not run.
+	 *
+	 * @return array{folders:string[], refused:?string} real paths; `refused` says why not
+	 */
+	public static function sandboxReadFolders(string $class): array {
+		$file = self::handlerFile($class);
+		if ($file === null || !method_exists($class, 'sandboxReads')) {
+			return array('folders' => array(), 'refused' => null);
+		}
+		$refuse = function (string $why) use ($class): array {
+			return array('folders' => array(), 'refused' => $class . '::sandboxReads() ' . $why);
+		};
+		try {
+			$declared = $class::sandboxReads();
+		} catch (Throwable $e) {
+			return $refuse('threw');
+		}
+		if (!is_array($declared)) return $refuse('did not return a list');
+		$tree = realpath(PathHelper::getRootDir());
+		$handler = realpath($file);
+		if ($tree === false || $handler === false) return $refuse('cannot be checked: the tree or the handler file has no real path');
+		$allowed = array($tree . '/includes/');
+		if (preg_match('#^' . preg_quote($tree, '#') . '/plugins/([^/]+)/#', $handler, $m)) {
+			$allowed[] = $tree . '/plugins/' . $m[1] . '/';
+		}
+		$folders = array();
+		foreach ($declared as $entry) {
+			if (!is_string($entry) || $entry === '' || $entry[0] !== '/') return $refuse('names something that is not an absolute path');
+			$entry = rtrim($entry, '/');
+			$real = realpath($entry);
+			if ($real === false || !is_dir($real)) return $refuse('names ' . $entry . ', which is not a folder');
+			// No link anywhere on the way: the name given is the real name,
+			// once the tree's own root is read as its real path.
+			$root = PathHelper::getRootDir();
+			$given = strpos($entry . '/', $root . '/') === 0 ? $tree . substr($entry, strlen($root)) : $entry;
+			if ($given !== $real) return $refuse('names ' . $entry . ', which is not the folder\'s real name (a link, or a name with .. or // in it)');
+			$inside = false;
+			foreach ($allowed as $base) {
+				if (strpos($real . '/', $base) === 0 && $real . '/' !== $base) $inside = true;
+			}
+			if (!$inside) return $refuse('names ' . $entry . ', which is outside includes/ and the handler\'s own plugin');
+			if (strpos($handler, $real . '/') === 0) return $refuse('names ' . $entry . ', which holds the handler itself');
+			$folders[] = $real;
+		}
+		return array('folders' => array_values(array_unique($folders)), 'refused' => null);
 	}
 
 	private static function encodeOptions(array $options): string {
@@ -470,6 +562,41 @@ class DocumentText {
 	}
 
 	/**
+	 * What the installed launcher says it can do beyond the fence: the names
+	 * after JAIL_FEATURES_MARK in its usage line (`watch-fd`, `stdin-file`).
+	 * Read from the binary itself, once per binary. Empty with no launcher.
+	 *
+	 * @return string[]
+	 */
+	public static function jailFeatures(): array {
+		static $known = array();
+		$st = @stat(self::JAIL_LAUNCHER);
+		if ($st === false) return array();
+		$key = $st['ino'] . ':' . $st['size'] . ':' . $st['mtime'];
+		if (isset($known[$key])) return $known[$key];
+		$apcu = 'joinery_jail_feature_list_' . $key;
+		if (ApcuStore::enabled()) {
+			$hit = ApcuStore::fetch($apcu, $ok);
+			if ($ok && is_array($hit)) return $known[$key] = $hit;
+		}
+		$bin = @file_get_contents(self::JAIL_LAUNCHER);
+		// Unreadable is not "no features": nothing is remembered, since a
+		// fixed permission changes neither the size nor the time.
+		if (!is_string($bin)) return array();
+		$features = self::featuresIn($bin);
+		ApcuStore::store($apcu, $features, 86400);
+		return $known[$key] = $features;
+	}
+
+	/** The feature names in a launcher's bytes. */
+	public static function featuresIn(string $bin): array {
+		// The list ends at a space: the launcher's usage line. Without that
+		// the next string in the binary could join the last name.
+		if (!preg_match('/' . preg_quote(self::JAIL_FEATURES_MARK, '/') . '([a-z0-9,-]+)(?=[ \n])/', $bin, $m)) return array();
+		return array_values(array_filter(explode(',', $m[1]), 'strlen'));
+	}
+
+	/**
 	 * What the fenced parser may read, as launcher options: the extractor
 	 * script, the .php files of core's includes/ and data/ (it resolves core
 	 * classes only, ClassAutoloader::restrictToCore()), the one handler file a
@@ -491,6 +618,13 @@ class DocumentText {
 		if (($args[0] ?? '') === 'parser' && isset($args[1])) {
 			$handler = realpath((string)$args[1]);
 			if ($handler !== false && is_file($handler)) $grants[] = '--read=' . $handler;
+			// Folders the handler class declared (sandboxReadFolders() checked
+			// them before this run was started, and checks them again here).
+			if (isset($args[2])) {
+				foreach (self::sandboxReadFolders((string)$args[2])['folders'] as $folder) {
+					$grants[] = '--read=' . $folder;
+				}
+			}
 		}
 		$vendor = realpath(PathHelper::getComposerVendorPath());
 		if ($vendor !== false) $grants[] = '--read=' . $vendor;
@@ -579,7 +713,7 @@ class DocumentText {
 	 * opposite a child blocked the same way — a deadlock `timeout` converts into
 	 * a guaranteed 20-second stall on every bad file.
 	 */
-	private static function run(string $stdin, array $args, string $label, int $max_answer = self::MAX_ANSWER_BYTES): array {
+	private static function run(string &$stdin, array $args, string $label, int $max_answer = self::MAX_ANSWER_BYTES): array {
 		$max_answer = max(4096, min(self::MAX_ANSWER_BYTES, $max_answer));
 		$script = PathHelper::getIncludePath('utils/extract_document_text.php');
 		if (!is_file($script)) {
@@ -622,6 +756,21 @@ class DocumentText {
 	 * without the jail, or when the caller says not fenced, under `timeout`
 	 * and an address-space limit as the calling user.
 	 *
+	 * A program that cannot read standard input (qpdf) gets the bytes as a
+	 * file: pass $stdin_as_file and put STDIN_FILE_TOKEN in $argv where the
+	 * path belongs. Fenced, the launcher writes the file in the run's own
+	 * folder (--stdin-file). A launcher that cannot do that starts nothing:
+	 * the answer has `unavailable` true, and the program is never run outside
+	 * the fence on a box that has one. With no launcher, or not fenced, the
+	 * file is the caller's own, 0600, in the temporary directory, removed
+	 * when the program ends. That directory may be disk, and a worker killed
+	 * mid-run leaves the file until the next such call sweeps it: a box with
+	 * no launcher is a development box or one whose owner never ran the
+	 * installer, and this is its posture. $stdin_as_file may be an extension for that file
+	 * ("pdf") in place of true: a distribution's AppArmor profile can limit
+	 * the program to files of its own type in a few places (Ubuntu's does for
+	 * qpdf), and the temporary directory with the right extension is one.
+	 *
 	 * Exit codes are the launcher's and `timeout`'s: 124 timed out, 125 the
 	 * launcher refused, over 128 killed by a signal.
 	 *
@@ -632,14 +781,69 @@ class DocumentText {
 	 * @param bool     $fenced      false to skip the launcher (a test's stand-in script)
 	 * @param int      $max_out     the most it may answer; past it the program is killed and `overflow` is true
 	 * @param string[] $reads       files the program may read besides its own binary (its data: a magic database)
-	 * @return array{exit:int,stdout:string,stderr:string,fenced:bool,overflow:bool}
+	 * @param bool|string $stdin_as_file hand the bytes over as a file named where STDIN_FILE_TOKEN stands;
+	 *                              a string is the extension the caller's own file carries
+	 * @return array{exit:int,stdout:string,stderr:string,fenced:bool,overflow:bool,unavailable:bool}
 	 */
-	public static function runTool(array $argv, string $stdin, int $timeout, int $limit_bytes, bool $fenced = true, int $max_out = self::MAX_ANSWER_BYTES, array $reads = array()): array {
+	public static function runTool(array $argv, string $stdin, int $timeout, int $limit_bytes, bool $fenced = true, int $max_out = self::MAX_ANSWER_BYTES, array $reads = array(), $stdin_as_file = false): array {
+		$extension = is_string($stdin_as_file) ? $stdin_as_file : '';
+		$stdin_as_file = $stdin_as_file === true || $extension !== '';
 		$argv = array_map('strval', array_values($argv));
 		$timeout = max(1, $timeout);
 		$limit_bytes = max(16777216, $limit_bytes);
-		$in_fence = $fenced && self::jailAvailable() && self::jailFenced();
-		if ($in_fence) {
+		$plan = self::toolCommand($argv, $timeout, $limit_bytes, $reads, $stdin_as_file,
+			$fenced && self::jailAvailable(), self::jailFenced(), self::jailFeatures());
+		$in_fence = $plan['mode'] === 'fence';
+		$none = array('stdout' => '', 'fenced' => $in_fence, 'overflow' => false, 'unavailable' => false);
+		if ($plan['mode'] === 'refused') {
+			return array('exit' => 127, 'stderr' => $plan['why']) + $none;
+		}
+		if ($plan['mode'] === 'unavailable') {
+			return array('exit' => 125, 'stderr' => $plan['why'], 'unavailable' => true) + $none;
+		}
+		if ($plan['mode'] === 'plain' && $fenced) self::noteUnjailed();
+		$cmd = $plan['cmd'];
+		$own_file = null;
+		if ($plan['own_file']) {
+			// The caller's own file: this user reading what this user wrote.
+			$own_file = self::toolInputFile($stdin, $timeout, $extension);
+			if ($own_file === null) {
+				return array('exit' => 127, 'stderr' => 'could not write the input file') + $none;
+			}
+			foreach ($cmd as $i => $arg) {
+				if ($arg === self::STDIN_FILE_TOKEN) $cmd[$i] = $own_file;
+			}
+			$stdin = '';
+		}
+		try {
+			$r = self::runCommand($cmd, $stdin, $timeout, $max_out, basename($argv[0]));
+		} finally {
+			if ($own_file !== null) @unlink($own_file);
+		}
+		return $r + array('fenced' => $in_fence, 'unavailable' => false);
+	}
+
+	/**
+	 * The command line runTool() runs, decided from what is installed and
+	 * nothing else, so every branch can be read (and tested) without a
+	 * launcher of each age on the box.
+	 *
+	 * @param bool     $jail     the launcher is installed and the caller wants it
+	 * @param bool     $allowlist the launcher is the allowlist fence
+	 * @param string[] $features what jailFeatures() said
+	 * @return array{mode:string, cmd:string[], own_file:bool, why:string}
+	 *         mode: fence, old (the deny-list launcher), plain, unavailable, refused
+	 */
+	public static function toolCommand(array $argv, int $timeout, int $limit_bytes, array $reads, bool $stdin_as_file, bool $jail, bool $allowlist, array $features): array {
+		$plan = array('mode' => 'plain', 'cmd' => array(), 'own_file' => false, 'why' => '');
+		if ($stdin_as_file && count(array_keys(array_slice($argv, 1), self::STDIN_FILE_TOKEN, true)) < 1) {
+			return array('mode' => 'refused', 'why' => 'no ' . self::STDIN_FILE_TOKEN . ' argument to put the input file at') + $plan;
+		}
+		if ($jail && $stdin_as_file && !($allowlist && in_array('stdin-file', $features, true))) {
+			return array('mode' => 'unavailable',
+				'why' => 'the installed joinery-jail launcher cannot hand a program a file; the next root step installs one that can') + $plan;
+		}
+		if ($jail && $allowlist) {
 			$real = realpath($argv[0]);
 			$grants = array('--read=' . ($real !== false ? $real : $argv[0]));
 			// Real paths only: the launcher refuses a grant through a link.
@@ -647,29 +851,77 @@ class DocumentText {
 				$real_read = realpath((string)$read);
 				if ($real_read !== false) $grants[] = '--read=' . $real_read;
 			}
-			$cmd = array_merge(array(
+			$plan['mode'] = 'fence';
+			$plan['cmd'] = array_merge(array(
 				self::JAIL_LAUNCHER,
 				'--timeout=' . $timeout,
 				'--rlimit-as=' . $limit_bytes,
 				'--scratch=' . (int)self::JAIL_SCRATCH_BYTES,
-			), $grants, array('--'), $argv);
-		} elseif ($fenced && self::jailAvailable()) {
-			$cmd = array_merge(array(self::JAIL_LAUNCHER, '--timeout=' . $timeout, '--rlimit-as=' . $limit_bytes, '--'), $argv);
-		} else {
-			if ($fenced) self::noteUnjailed();
-			$cmd = array_merge(array('timeout', '-k', '5', (string)$timeout, '/bin/sh', '-c',
-				'ulimit -v ' . (int)floor($limit_bytes / 1024) . ' 2>/dev/null; exec "$0" "$@"'), $argv);
+			), $stdin_as_file ? array('--stdin-file=1') : array(), $grants, array('--'), $argv);
+			return $plan;
 		}
+		if ($jail) {
+			$plan['mode'] = 'old';
+			$plan['cmd'] = array_merge(array(self::JAIL_LAUNCHER, '--timeout=' . $timeout, '--rlimit-as=' . $limit_bytes, '--'), $argv);
+			return $plan;
+		}
+		$plan['own_file'] = $stdin_as_file;
+		$plan['cmd'] = array_merge(array('timeout', '-k', '5', (string)$timeout, '/bin/sh', '-c',
+			'ulimit -v ' . (int)floor($limit_bytes / 1024) . ' 2>/dev/null; exec "$0" "$@"'), $argv);
+		return $plan;
+	}
+
+	/**
+	 * Write $bytes to a new 0600 file of this user's own in the temporary
+	 * directory and return its path, for a program run with no launcher to
+	 * stage its input. First removes this user's files of the same prefix
+	 * older than a run could still be using: what a killed worker left behind.
+	 *
+	 * @param string $extension letters and digits the name ends in after a dot, or none
+	 */
+	public static function toolInputFile(string $bytes, int $timeout, string $extension = ''): ?string {
+		$dir = rtrim((string)sys_get_temp_dir(), '/');
+		if ($dir === '' || !is_dir($dir) || !is_writable($dir)) return null;
+		$extension = preg_match('/^[A-Za-z0-9]{1,8}$/', $extension) ? '.' . $extension : '';
+		$uid = function_exists('posix_geteuid') ? posix_geteuid() : null;
+		$cutoff = time() - ($timeout + 60);
+		foreach ((array)@glob($dir . '/' . self::TOOL_INPUT_PREFIX . '*') as $old) {
+			$st = @lstat($old);
+			if ($st === false || ($st['mode'] & 0170000) !== 0100000) continue;
+			if ($uid !== null && (int)$st['uid'] !== (int)$uid) continue;
+			if ((int)$st['mtime'] < $cutoff) @unlink($old);
+		}
+		try {
+			$path = $dir . '/' . self::TOOL_INPUT_PREFIX . bin2hex(random_bytes(12)) . $extension;
+		} catch (Throwable $e) {
+			return null;
+		}
+		// 'x': a new file or nothing; never a name somebody else put there.
+		$old_mask = umask(0077);
+		$fh = @fopen($path, 'xb');
+		umask($old_mask);
+		if ($fh === false) return null;
+		$ok = strlen($bytes) === 0 || @fwrite($fh, $bytes) === strlen($bytes);
+		fclose($fh);
+		if (!$ok) {
+			@unlink($path);
+			return null;
+		}
+		return $path;
+	}
+
+	/** Start one command, pump $stdin through it, and read how it ended. */
+	private static function runCommand(array $cmd, string &$stdin, int $timeout, int $max_out, string $name): array {
 		$pipes = array();
 		$proc = @proc_open($cmd, array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
 		if (!is_resource($proc)) {
-			return array('exit' => 127, 'stdout' => '', 'stderr' => 'could not start ' . basename($argv[0]), 'fenced' => $in_fence, 'overflow' => false);
+			return array('exit' => 127, 'stdout' => '', 'stderr' => 'could not start ' . $name, 'overflow' => false);
 		}
 		$out = self::pump($pipes, $stdin, $max_out);
 		if ($out['overflow']) {
 			@proc_terminate($proc, 9);
 			proc_close($proc);
-			return array('exit' => 126, 'stdout' => '', 'stderr' => 'answered more than ' . $max_out . ' bytes', 'fenced' => $in_fence, 'overflow' => true);
+			return array('exit' => 126, 'stdout' => '', 'stderr' => 'answered more than ' . $max_out . ' bytes', 'overflow' => true);
 		}
 		// Read the end from the status, not proc_close(): a command killed by a
 		// signal must not read as one that exited with that number.
@@ -686,7 +938,7 @@ class DocumentText {
 			$exit = !empty($status['signaled']) ? 128 + (int)$status['termsig'] : (int)$status['exitcode'];
 		}
 		proc_close($proc);
-		return array('exit' => $exit, 'stdout' => $out['stdout'], 'stderr' => $out['stderr'], 'fenced' => $in_fence, 'overflow' => false);
+		return array('exit' => $exit, 'stdout' => $out['stdout'], 'stderr' => $out['stderr'], 'overflow' => false);
 	}
 
 	/**
@@ -712,9 +964,11 @@ class DocumentText {
 
 	/**
 	 * Write $stdin (if any) while draining stdout/stderr, so neither side can
-	 * fill a pipe and block the other.
+	 * fill a pipe and block the other. $stdin is emptied once it is written:
+	 * where the caller handed over its only copy (parseWithConsuming()), the
+	 * input is out of memory before the answer has finished arriving.
 	 */
-	private static function pump(array $pipes, ?string $stdin, int $max_out = 0): array {
+	private static function pump(array $pipes, ?string &$stdin, int $max_out = 0): array {
 		stream_set_blocking($pipes[0], false);
 		stream_set_blocking($pipes[1], false);
 		stream_set_blocking($pipes[2], false);
@@ -728,6 +982,7 @@ class DocumentText {
 			fclose($pipes[0]);
 			$pipes[0] = null;
 		}
+		$held = $stdin !== null;
 
 		$stdout = '';
 		$stderr = '';
@@ -759,6 +1014,12 @@ class DocumentText {
 					fclose($pipes[0]);
 					$pipes[0] = null;
 				}
+			}
+			if ($held && !is_resource($pipes[0])) {
+				// All written, or the child wants no more of it.
+				$held = false;
+				$to_write = '';
+				$stdin = '';
 			}
 			foreach ($read as $r) {
 				$chunk = fread($r, 65536);

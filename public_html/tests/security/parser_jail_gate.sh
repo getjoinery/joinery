@@ -113,6 +113,54 @@ else
     echo "  NOTE: the installed launcher is the deny-list one; the allowlist rows run once install_parser_jail.sh installs the new binary"
 fi
 
+if grep -aq 'JOINERY_JAIL_FEATURES=[a-z,-]*stdin-file' "$LAUNCHER"; then
+    # --stdin-file (launcher 2.2.0, specs/pdf_writer.md C2): a program that
+    # reads a file and not its standard input finds the caller's bytes in a
+    # file of the run's own. The supervisor killed mid-copy is the launcher's
+    # own test (go test, TestKilledSupervisorKillsTheCopy): nobody but root
+    # can signal the supervisor here.
+    echo "== input as a file =="
+    GATE_TMP="$(mktemp -d)"
+    head -c 300000 /dev/urandom > "$GATE_TMP/in"
+    want="$(sha256sum "$GATE_TMP/in" | cut -d' ' -f1)"
+    chk "the program reads the caller's bytes from a 0600 file of the jail user's, and nothing on stdin" \
+        "$("$LAUNCHER" --scratch=1048576 --stdin-file=1 -- /usr/bin/php -n -r 'echo hash_file("sha256", $argv[1]), ":", fileowner($argv[1]), ":", decoct(fileperms($argv[1]) & 0777), ":", strlen((string)stream_get_contents(STDIN)), ":", basename($argv[1]);' '{stdin-file}' < "$GATE_TMP/in")" \
+        "$want:$JAIL_UID:600:0:input"
+    before="$(ls -d /dev/shm/joinery-jail-run.* 2>/dev/null | sort)"
+    out="$(head -c 1048577 /dev/zero | "$LAUNCHER" --scratch=1048576 --stdin-file=1 -- /usr/bin/php -n -r 'echo "ran";' '{stdin-file}' 2>/dev/null; echo ":$?")"
+    chk "one byte over the folder's limit is refused and the program never runs" "$out" ":125"
+    chk "exactly at the limit runs" \
+        "$(head -c 1048576 /dev/zero | "$LAUNCHER" --scratch=1048576 --stdin-file=1 -- /usr/bin/php -n -r 'echo filesize($argv[1]);' '{stdin-file}' 2>/dev/null)" "1048576"
+    # The refused run's folder is removed. Other runs come and go on a busy
+    # box, so wait for every folder that appeared since to be gone.
+    left="yes"
+    for _ in $(seq 1 50); do
+        left="$(ls -d /dev/shm/joinery-jail-run.* 2>/dev/null | grep -vxFf <(printf '%s\n' "$before") | grep -c .)"
+        [ "$left" = "0" ] && break
+        sleep 0.5
+    done
+    chk "a refused run leaves no folder behind" "$left" "0"
+    chk "--stdin-file without a run folder is refused" \
+        "$(printf x | "$LAUNCHER" --stdin-file=1 -- /bin/cat '{stdin-file}' 2>&1 | grep -c 'needs --scratch')" "1"
+    chk "--stdin-file with nowhere to put the path is refused" \
+        "$(printf x | "$LAUNCHER" --scratch=1048576 --stdin-file=1 -- /bin/cat 'x{stdin-file}' 2>&1 | grep -c 'needs an argument that is exactly')" "1"
+    chk "a plugin run cannot have one" \
+        "$(printf x | "$LAUNCHER" --user=jpx-nosuchplugin --scratch=1048576 --stdin-file=1 -- /bin/cat '{stdin-file}' >/dev/null 2>&1; echo $?)" "125"
+    if [ -x /usr/bin/qpdf ]; then
+        # Ubuntu confines qpdf with AppArmor to *.pdf in a few places, none of
+        # them /dev/shm, and the profile applies inside the fence. The
+        # installer's block in /etc/apparmor.d/local/qpdf allows the run's
+        # input file (specs/pdf_writer.md B15); without it this is exit 2.
+        chk "qpdf reads the run's input file (the AppArmor addition is in force where AppArmor confines qpdf)" \
+            "$(cd "$ROOT" && php -r 'require "tests/fixtures/pdf/pdf_fixtures.php"; echo pdffix_simple("gate");' | "$LAUNCHER" --scratch=67108864 --stdin-file=1 --read=/usr/bin/qpdf -- /usr/bin/qpdf --check '{stdin-file}' >/dev/null 2>&1; echo $?)" "0"
+    else
+        echo "  NOTE: qpdf is not installed; its row runs once it is"
+    fi
+    rm -f "$GATE_TMP/in"; rmdir "$GATE_TMP"
+else
+    echo "  NOTE: the installed launcher has no --stdin-file; its rows run once install_parser_jail.sh installs launcher 2.2.0"
+fi
+
 echo "== limits the kernel enforces =="
 start=$(date +%s)
 "$LAUNCHER" --timeout=1 -- /bin/sleep 10 >/dev/null 2>&1; code=$?

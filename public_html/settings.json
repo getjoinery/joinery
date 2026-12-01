@@ -2914,6 +2914,13 @@
       "helptext": "This site's browser-push key pair (VAPID), minted by update_database through WebPushDriver::provisionKeys(). Never entered by hand; a new pair retires every browser that turned push on."
     },
     {
+      "name": "pdf_seal_identity",
+      "default": "",
+      "managed": true,
+      "secret": true,
+      "helptext": "This site's PDF sealing certificate and its private key, minted by update_database through PdfSeal::provisionIdentity() and renewed there when under a year remains. Never entered by hand. A PDF reader shows the seal's issuer as not trusted: the certificate is this site's own."
+    },
+    {
       "name": "_email_lists_autoactivate_v1",
       "default": "",
       "managed": true,
@@ -3133,6 +3140,13 @@
       "kind": "regenerable",
       "locator": "push_vapid_keys",
       "reprovision": "WebPushDriver::provisionKeys"
+    },
+    {
+      "label": "PDF sealing certificate and key",
+      "feature": "Sealed PDFs",
+      "kind": "regenerable",
+      "locator": "pdf_seal_identity",
+      "reprovision": "PdfSeal::provisionIdentity"
     },
     {
       "label": "Services API secret key",

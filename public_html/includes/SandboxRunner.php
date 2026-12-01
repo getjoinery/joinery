@@ -33,6 +33,7 @@
  * then the run's uid. Conversation is in strict turns: nothing more is read
  * from the process while an answer to it is unwritten.
  *
+ * @version 1.8 - the launcher's features are read by DocumentText::jailFeatures(), the one reader
  * @version 1.7 - the plugin's PHP starts with enable_dl=0: dl() loaded any extension on the machine, whatever the list said
  * @version 1.6 - the fence reads the file layer (utils/sandbox_runtime_files.php, spec sandboxed_plugin_uploads)
  * @version 1.5 - the fence reads the mail layer (utils/sandbox_runtime_mail.php, spec sandboxed_plugin_email); the
@@ -93,9 +94,6 @@ class SandboxRunner {
 	/** What a call says where the launcher is the allowlist but older than 2.1 (no --watch-fd). */
 	const OLD_LAUNCHER = 'This server\'s fence launcher is older than sandboxed plugins need; the next root step installs the new one.';
 
-	/** What the launcher's usage line carries when it has --watch-fd (launcher 2.1.0). */
-	const FEATURES_MARK = 'JOINERY_JAIL_FEATURES=watch-fd';
-
 	/** What a call says while the plugin's own user is not made yet. */
 	const NOT_SET_UP = 'The plugin is still being set up on this server (its own user is made within a minute of it arriving). Try again shortly.';
 
@@ -148,27 +146,9 @@ class SandboxRunner {
 		return null;
 	}
 
-	/** Whether the installed launcher names FEATURES_MARK. Read from the binary, once per binary. */
+	/** Whether the installed launcher has --watch-fd (DocumentText::jailFeatures() reads its features line). */
 	private static function launcherHasFeatures(): bool {
-		static $known = array();
-		$st = @stat(self::LAUNCHER);
-		if ($st === false) {
-			return false;
-		}
-		$key = $st['ino'] . ':' . $st['size'] . ':' . $st['mtime'];
-		if (!isset($known[$key])) {
-			$apcu = 'joinery_jail_features_' . $key;
-			$ok = false;
-			$hit = ApcuStore::enabled() ? ApcuStore::fetch($apcu, $ok) : null;
-			if (!empty($ok)) {
-				$known[$key] = (bool)$hit;
-			} else {
-				$bin = @file_get_contents(self::LAUNCHER);
-				$known[$key] = is_string($bin) && strpos($bin, self::FEATURES_MARK) !== false;
-				ApcuStore::store($apcu, $known[$key], 86400);
-			}
-		}
-		return $known[$key];
+		return in_array('watch-fd', DocumentText::jailFeatures(), true);
 	}
 
 	/**

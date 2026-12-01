@@ -1200,7 +1200,8 @@ unwritten, nothing more is read from the plugin. Core ends a run, at its
 deadline, at a refusal or just after its answer, by closing the launcher's
 watch pipe (descriptor 3), since it cannot signal the supervisor; a call
 that answered is answered whatever the plugin does after. The launcher must
-carry `JOINERY_JAIL_FEATURES=watch-fd` (2.1.0), or every call is unavailable.
+name `watch-fd` on its `JOINERY_JAIL_FEATURES=` line (2.1.0), which
+`DocumentText::jailFeatures()` reads, or every call is unavailable.
 A plugin's API requests are logged with `rql_key` `sandbox:{install id}`
 and left out of the loopback address's count, so one plugin cannot spend it
 for the rest. They have no request budget: the key is accepted only from this

@@ -28,6 +28,7 @@
  *
  * Run: php tests/unit/document_text_test.php
  *
+ * @version 1.4.0 - sandboxReads() (the allowlist, from inside the fence); runTool() handing a program a file
  * @version 1.3.0 - under the allowlist fence: no /etc/passwd, no /dev/shm, staging in
  *   the run's own folder
  * @version 1.2.0 - the jail: parseWith()/parseWithMany() contract, and the
@@ -372,6 +373,125 @@ check(is_array($probe) && array_key_exists('dl_loaded', $probe) && $probe['dl_lo
 	'the subprocess cannot load an extension it was not started with (enable_dl=0)', json_encode(array($probe['dl_loaded'] ?? null, $probe['enable_dl'] ?? null)));
 check(strpos((string)file_get_contents(PathHelper::getIncludePath('includes/SandboxRunner.php')), "'-n', '-d', 'enable_dl=0'") !== false,
 	'and a sandboxed plugin\'s PHP is started the same way');
+// ── A handler's own data folder ───────────────────────────────────────────────
+section('A handler names folders its subprocess may read (sandboxReads)');
+
+require_once(__DIR__ . '/../fixtures/parsers/ReadsProbeParser.php');
+require_once(__DIR__ . '/../fixtures/parsers/NoReadsProbeParser.php');
+
+$tree = realpath(PathHelper::getRootDir());
+$fonts = $tree . '/includes/pdf_fonts';
+$scratch_reads = harness_owned_scratch_dir('document_text_reads');
+@symlink($fonts, $scratch_reads . '/fonts_link');
+
+ReadsProbeParser::$declare = array($fonts);
+$verdict = DocumentText::sandboxReadFolders('ReadsProbeParser');
+check($verdict['refused'] === null && $verdict['folders'] === array($fonts), 'a real folder under includes/ is accepted', json_encode($verdict));
+ReadsProbeParser::$declare = array($fonts . '/', $fonts . '/core');
+$verdict = DocumentText::sandboxReadFolders('ReadsProbeParser');
+check($verdict['refused'] === null && $verdict['folders'] === array($fonts, $fonts . '/core'), 'a trailing slash and a folder beneath one are too', json_encode($verdict));
+check(DocumentText::sandboxReadFolders('NoReadsProbeParser') === array('folders' => array(), 'refused' => null), 'a handler that declares nothing gets nothing');
+
+$refused_shapes = array(
+	'a folder outside the tree' => array('/etc'),
+	'includes/ itself' => array($tree . '/includes'),
+	'the whole tree' => array($tree),
+	'the site\'s config folder' => array(dirname($tree) . '/config'),
+	'a folder of code outside includes/' => array($tree . '/data'),
+	'the folder the handler sits in' => array($tree . '/tests/fixtures/parsers'),
+	'a file' => array($fonts . '/README.md'),
+	'a folder that is not there' => array($fonts . '/no_such_folder'),
+	'a link to an allowed folder' => array($scratch_reads . '/fonts_link'),
+	'a name that climbs back out' => array($fonts . '/../../config'),
+	'a relative name' => array('includes/pdf_fonts'),
+	'something that is not a name' => array(array($fonts)),
+	'one bad entry among good ones' => array($fonts, '/etc'),
+);
+foreach ($refused_shapes as $what => $declared) {
+	ReadsProbeParser::$declare = $declared;
+	$verdict = DocumentText::sandboxReadFolders('ReadsProbeParser');
+	check($verdict['folders'] === array() && is_string($verdict['refused']) && strpos($verdict['refused'], 'ReadsProbeParser::sandboxReads()') === 0,
+		'refused: ' . $what, json_encode($verdict));
+}
+$r = DocumentText::parseWith('ReadsProbeParser', 'x', array('path' => '/etc/hostname'));
+check($r['status'] === DocumentText::FAILED && strpos((string)$r['detail'], 'sandboxReads()') !== false,
+	'a refused declaration fails the parse before anything is started, with the reason', $r['status'] . ' ' . (string)$r['detail']);
+check(DocumentText::parseWithMany('ReadsProbeParser', array('a' => 'x')) === array('a' => null), 'and a batch the same way');
+
+ReadsProbeParser::$declare = array($fonts);
+$r = DocumentText::parseWith('ReadsProbeParser', 'x', array('path' => $fonts . '/core/helvetica.json'));
+$seen = json_decode((string)$r['text'], true);
+check($r['status'] === DocumentText::OK && ($seen['readable'] ?? false) === true && $seen['bytes'] > 100,
+	'the handler that declared the folder reads a data file in it', $r['status'] . ' ' . (string)$r['detail']);
+if (DocumentText::jailAvailable() && DocumentText::jailFenced()) {
+	$r = DocumentText::parseWith('NoReadsProbeParser', 'x', array('path' => $fonts . '/core/helvetica.json'));
+	$seen = json_decode((string)$r['text'], true);
+	check($r['status'] === DocumentText::OK && ($seen['readable'] ?? true) === false,
+		'inside the fence, a handler that declared nothing cannot read the same file', (string)$r['text']);
+	$r = DocumentText::parseWith('ReadsProbeParser', 'x', array('path' => dirname($tree) . '/config/Globalvars_site.php'));
+	$seen = json_decode((string)$r['text'], true);
+	check($r['status'] === DocumentText::OK && ($seen['readable'] ?? true) === false, 'and the declaring one still cannot read the site config');
+} else {
+	harness_skip('a handler that declared nothing cannot read the folder', 'the allowlist fence is not installed on this box');
+}
+
+// ── A program that reads a file, not its standard input ───────────────────────
+section('runTool() hands a program its input as a file');
+
+check(DocumentText::featuresIn('usage ... JOINERY_JAIL_INTERFACE=2 JOINERY_JAIL_FEATURES=watch-fd,stdin-file ...') === array('watch-fd', 'stdin-file'),
+	'the launcher\'s features are the names after its mark');
+check(DocumentText::featuresIn('JOINERY_JAIL_FEATURES=watch-fd,stdin-fileusage') === array(), 'a list that does not end at a space is not believed');
+check(DocumentText::featuresIn('JOINERY_JAIL_FEATURES=watch-fd usage') === array('watch-fd') && DocumentText::featuresIn('JOINERY_JAIL_INTERFACE=2') === array(),
+	'an older launcher names fewer, and the first allowlist launcher none');
+check(is_array(DocumentText::jailFeatures()) && (DocumentText::jailAvailable() || DocumentText::jailFeatures() === array()), 'with no launcher there are none');
+check(strpos($sources['includes/SandboxRunner.php'] ?? (string)file_get_contents(PathHelper::getIncludePath('includes/SandboxRunner.php')), "DocumentText::jailFeatures()") !== false
+	&& strpos((string)file_get_contents(PathHelper::getIncludePath('includes/SandboxRunner.php')), 'JOINERY_JAIL_FEATURES') === false,
+	'SandboxRunner asks that one reader, and keeps no copy of the mark');
+
+$tool_argv = array('/bin/cat', DocumentText::STDIN_FILE_TOKEN);
+$plan = DocumentText::toolCommand($tool_argv, 10, 268435456, array(), true, true, true, array('watch-fd', 'stdin-file'));
+check($plan['mode'] === 'fence' && in_array('--stdin-file=1', $plan['cmd'], true) && in_array(DocumentText::STDIN_FILE_TOKEN, $plan['cmd'], true)
+	&& $plan['own_file'] === false && array_search('--stdin-file=1', $plan['cmd'], true) < array_search('--', $plan['cmd'], true),
+	'a launcher with the feature is asked to stage the file, and the token is left for it', json_encode($plan['cmd']));
+foreach (array('an allowlist launcher without the feature' => array(true, array('watch-fd')), 'the deny-list launcher' => array(false, array())) as $what => $installed) {
+	$plan = DocumentText::toolCommand($tool_argv, 10, 268435456, array(), true, true, $installed[0], $installed[1]);
+	check($plan['mode'] === 'unavailable' && $plan['cmd'] === array(), $what . ' starts nothing: unavailable', json_encode($plan));
+}
+$plan = DocumentText::toolCommand($tool_argv, 10, 268435456, array(), true, false, false, array());
+check($plan['mode'] === 'plain' && $plan['own_file'] === true && $plan['cmd'][0] === 'timeout', 'with no launcher the caller stages its own file', json_encode($plan['cmd']));
+$plan = DocumentText::toolCommand(array('/bin/cat', 'x' . DocumentText::STDIN_FILE_TOKEN), 10, 268435456, array(), true, false, false, array());
+check($plan['mode'] === 'refused', 'a command with nowhere to put the file is refused', json_encode($plan));
+$plan = DocumentText::toolCommand(array('/bin/cat'), 10, 268435456, array(), false, true, true, array('watch-fd'));
+check($plan['mode'] === 'fence' && !in_array('--stdin-file=1', $plan['cmd'], true), 'a tool that reads standard input is run as before, whatever the launcher\'s age');
+
+$every_byte = '';
+for ($i = 0; $i < 256; $i++) $every_byte .= chr($i);
+$payload = str_repeat($every_byte, 300);
+$tool = DocumentText::runTool(array('/bin/sh', '-c', 'cat "$1"; stat -c " %a %n" "$1" >&2; wc -c >&2', 'x', DocumentText::STDIN_FILE_TOKEN),
+	$payload, 10, 268435456, false, 200000, array(), 'pdf');
+check($tool['exit'] === 0 && $tool['stdout'] === $payload && $tool['unavailable'] === false && $tool['fenced'] === false,
+	'not fenced: the program finds every byte in a file named where the token stood', 'exit ' . $tool['exit'] . ' ' . strlen($tool['stdout']));
+check(preg_match('#^ 600 (' . preg_quote(rtrim(sys_get_temp_dir(), '/'), '#') . '/' . DocumentText::TOOL_INPUT_PREFIX . '[0-9a-f]{24}\.pdf)\n0\s*$#', $tool['stderr'], $staged) === 1,
+	'the file is 0600, in the temporary directory, carries the extension asked for, and standard input is empty', $tool['stderr']);
+check(isset($staged[1]) && !file_exists($staged[1]), 'and it is gone when the program ends');
+$tool = DocumentText::runTool($tool_argv, 'abc', 10, 268435456, true, 4096, array(), true);
+if (DocumentText::jailAvailable() && !in_array('stdin-file', DocumentText::jailFeatures(), true)) {
+	check($tool['unavailable'] === true && $tool['stdout'] === '' && $tool['exit'] === 125, 'fenced, with this box\'s older launcher: unavailable, and nothing ran', json_encode($tool));
+} else {
+	check($tool['unavailable'] === false && $tool['exit'] === 0 && $tool['stdout'] === 'abc', 'fenced (or with no launcher at all): the program reads the file', json_encode($tool));
+}
+
+$stale = rtrim(sys_get_temp_dir(), '/') . '/' . DocumentText::TOOL_INPUT_PREFIX . 'stale_' . getmypid();
+$fresh = rtrim(sys_get_temp_dir(), '/') . '/' . DocumentText::TOOL_INPUT_PREFIX . 'fresh_' . getmypid();
+file_put_contents($stale, 'left by a killed worker');
+touch($stale, time() - 600);
+file_put_contents($fresh, 'in use by another worker');
+$mine = DocumentText::toolInputFile('x', 10);
+check(is_string($mine) && !file_exists($stale), 'a file of the caller\'s own prefix older than a run could be using is swept');
+check(file_exists($fresh), 'and a fresh one is left alone');
+@unlink($fresh);
+if (is_string($mine)) @unlink($mine);
+
 check(strpos($sources['includes/DocumentText.php'], "JAIL_LAUNCHER = '/usr/local/sbin/joinery-jail'") !== false,
 	'the launcher lives outside the tree, where the web user cannot replace it');
 check(strpos($sources['includes/DocumentText.php'], 'JAIL_REQUIRED = false') !== false,
