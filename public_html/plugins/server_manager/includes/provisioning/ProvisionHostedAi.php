@@ -42,6 +42,7 @@
  * A failure here leaves a WORKING SITE: AI is an add-on, so a failed leg is a
  * note on the node page and an operator alert, never a failed provision.
  *
+ * @version 1.3 - a low TrustedRouter balance is said and emailed, not a failed run
  * @version 1.2 - a suspended bundle site is not minted a key (B16)
  * @version 1.1 - reviewer2's review: a replaced key is retired in two steps (B1, B2); a removal that failed is
  *   retried, and a Managed site no longer hosted is ended here too (B5); a bundle site is ended only when its
@@ -63,6 +64,9 @@ class ProvisionHostedAi {
 
 	/** @var string[] */
 	private $errors = array();
+
+	/** What the run says but is not a fault of it (a low balance, already emailed). */
+	private $notices = array();
 
 	/** @var TrustedRouterClient|null */
 	private $client = null;
@@ -153,6 +157,9 @@ class ProvisionHostedAi {
 		}
 
 		$message = 'Hosted AI: ' . $steps . ' step(s) across ' . count($accounts) . ' site(s).';
+		if ($this->notices) {
+			$message .= ' ' . implode('; ', $this->notices) . '.';
+		}
 		if ($this->errors) {
 			$message .= ' ' . count($this->errors) . ' problem(s): ' . implode('; ', array_slice($this->errors, 0, 3));
 			if (count($this->errors) > 3) { $message .= ' …'; }
@@ -687,7 +694,9 @@ class ProvisionHostedAi {
 		if ($remaining >= HostedAiCap::micro($threshold_raw)) {
 			return;
 		}
-		$this->errors[] = 'our TrustedRouter balance is ' . HostedAiCap::dollars($remaining);
+		// A low balance is the operator's to act on, not a fault of this run:
+		// said in the run's message and emailed, never a failed task.
+		$this->notices[] = 'our TrustedRouter balance is ' . HostedAiCap::dollars($remaining) . ', below the alert figure (emailed)';
 		self::notify_ops('[hosted] TrustedRouter balance is low: ' . HostedAiCap::dollars($remaining),
 			"Our TrustedRouter balance is " . HostedAiCap::dollars($remaining) . ", below the alert figure of $"
 			. number_format((float)$threshold_raw, 2) . ".\n\n"

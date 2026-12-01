@@ -304,6 +304,20 @@ check(!isset($stale['sources']['imagemagick']) && isset($stale['sources']['php8.
 check(!in_array('imagemagick', array_column(UpstreamFixWatch::conclusions($stale, $now)['build'], 'source'), true), 'and nothing is built for it');
 $r = UpstreamFixWatch::run(array('tracker' => $tracker, 'drivers' => array($php), 'recipes' => array(), 'nodes' => array(), 'now' => $now, 'save' => false));
 check($r['status'] === 'success' && strpos($r['message'], 'CVEs to build ahead of Ubuntu') !== false, 'the task\'s run reports what it found', $r['message']);
+// A tracker read missed this hour is said but does not fail the run; past six hours it does.
+$fresh = $look();
+$fresh['sources']['openssh']['checked_at'] = $now - 3600;
+harness_set_setting_mem(UpstreamFixWatch::STATE_SETTING, json_encode($fresh));
+$down = array('openssh');
+$r = UpstreamFixWatch::run(array('tracker' => $tracker, 'drivers' => array($php), 'recipes' => array(), 'nodes' => array(), 'now' => $now, 'save' => false));
+check($r['status'] === 'success' && strpos($r['message'], 'not read this hour, last answer kept: openssh') !== false,
+	'one missed hour of the tracker keeps the last answer and does not fail the run', $r['message']);
+$fresh['sources']['openssh']['checked_at'] = $now - 7 * 3600;
+harness_set_setting_mem(UpstreamFixWatch::STATE_SETTING, json_encode($fresh));
+$r = UpstreamFixWatch::run(array('tracker' => $tracker, 'drivers' => array($php), 'recipes' => array(), 'nodes' => array(), 'now' => $now, 'save' => false));
+check($r['status'] === 'error' && strpos($r['message'], 'not read in six hours: openssh') !== false,
+	'unread for over six hours, the run fails and says so', $r['message']);
+$down = array();
 check(class_exists('WatchUpstreamSecurityFixes') || is_file(__DIR__ . '/../tasks/WatchUpstreamSecurityFixes.php'), 'the task is shipped');
 $task = json_decode((string)file_get_contents(__DIR__ . '/../tasks/WatchUpstreamSecurityFixes.json'), true);
 check(($task['default_frequency'] ?? '') === 'hourly' && ($task['activate_on_install'] ?? false) === true, 'hourly, on from install');

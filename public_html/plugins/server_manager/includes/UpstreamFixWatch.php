@@ -25,6 +25,7 @@
  * A source the tracker could not be read for keeps its last answer, and says
  * since when.
  *
+ * @version 1.7 - a read missed this hour keeps the last answer; the run fails only past BLIND_SECONDS
  * @version 1.6 - a package no longer watched leaves the stored state on the next check, so its last answer
  *                is not built or raised (ImageMagick's stayed on dev after 1.5)
  * @version 1.5 - ImageMagick is not watched: the platform does not run it (RefusedDependencies,
@@ -107,13 +108,21 @@ class UpstreamFixWatch {
 			self::save($state);
 		}
 		$c = self::conclusions($state, $now);
-		$blind = array_keys(array_filter($state['sources'], function ($s) { return ($s['error'] ?? '') !== ''; }));
+		// A read missed this hour keeps the last answer and is said; the run
+		// fails only when an answer is older than BLIND_SECONDS, the same rule
+		// the incident's blind warning uses.
+		$missed = array_keys(array_filter($state['sources'], function ($s) { return ($s['error'] ?? '') !== ''; }));
 		foreach ($state['drivers'] as $label => $d) {
-			if ($d['error'] !== '') { $blind[] = $label . '\'s advisories'; }
+			if ($d['error'] !== '') { $missed[] = $label . '\'s advisories'; }
+		}
+		$blind = array_keys($c['blind']);
+		foreach (array_keys($c['driver_errors']) as $label) {
+			$blind[] = $label . '\'s advisories';
 		}
 		$msg = count($c['build']) . ' CVE' . (count($c['build']) === 1 ? '' : 's') . ' to build ahead of Ubuntu, '
 			. count($c['unrated']) . ' not rated yet, ' . count($c['recipes']) . ' recipe' . (count($c['recipes']) === 1 ? '' : 's') . ' to retire or rebuild'
-			. ($blind ? '; could not read Ubuntu\'s tracker for ' . implode(', ', $blind) : '');
+			. ($blind ? '; not read in six hours: ' . implode(', ', $blind)
+				: ($missed ? '; not read this hour, last answer kept: ' . implode(', ', $missed) : ''));
 		return array('status' => $blind ? 'error' : 'success', 'message' => $msg, 'state' => $state);
 	}
 

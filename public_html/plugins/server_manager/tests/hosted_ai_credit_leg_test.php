@@ -187,6 +187,22 @@ check(!isset($fake->keys[$last]), 'and deleted on the next pass');
 check(count($mails) > 0, 'the operator is told');
 
 // ---------------------------------------------------------------------------
+section('A low TrustedRouter balance is said and emailed, not a failed run');
+
+// check_balance reads both settings fresh from the database; the test's transaction rolls these back.
+Setting::put('server_manager_hosted_ai_low_balance_usd', '50');
+Setting::put('server_manager_hosted_ai_balance_alert_day', '');
+$fake->balance = 25150000;
+$mails = array();
+$low = hai_leg();
+check($low['status'] !== 'error' && strpos((string)$low['message'], 'our TrustedRouter balance is') !== false,
+	'the run succeeds and its message names the low balance', json_encode($low));
+check(in_array('ops@example.com', $mails, true), 'the operator is emailed about it');
+$again = hai_leg();
+check(strpos((string)$again['message'], 'our TrustedRouter balance is') === false, 'once a day: the next run does not say it again');
+Setting::put('server_manager_hosted_ai_low_balance_usd', '');
+$fake->balance = 100000000;
+
 section('Buying credit');
 
 $line = random_int(800000000, 899999999);
