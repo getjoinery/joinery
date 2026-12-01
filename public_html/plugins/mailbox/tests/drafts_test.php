@@ -29,6 +29,8 @@
  * (Fix 2), and the refold queue (Fix 6, see drafts_fts_test.php) need a real transport
  * or an open window and are verified there / on dev with Playwright (§ Tests).
  *
+ * @version 1.3 - the quote state round-trips (original by default, in_body when the writer edited it);
+ *   buildBody adds no quote to a body that holds one
  * @version 1.2 - the sealing fixture carries a Private level; a vault-holding owner
  *   on a Standard mailbox no longer seals anything (specs/bugfix_self_addressed_send.md).
  */
@@ -110,16 +112,46 @@ check($got['to'] === 'alice@x.com' && $got['cc'] === 'carol@x.com', 'draft_get r
 check($got['bcc'] === 'secret@x.com', 'draft_get restores Bcc');
 check($got['mode'] === 'reply', 'draft_get restores mode');
 check(strpos($got['body_html'], '<b>there</b>') !== false, 'draft_get restores sanitized body_html', $got['body_html']);
+check($got['quote'] === 'original', 'a draft saved without a quote state reads as original: its quote is placed again on reopen');
 
 // Autosave creates once, then updates the SAME row.
 $res2 = $std_drafts->saveDraft(array(
 	'alias_id' => $std_alias, 'draft_id' => $did, 'mode' => 'reply',
-	'to' => 'alice@x.com', 'subject' => 'Draft one edited', 'body_html' => '<p>edited</p>',
+	'to' => 'alice@x.com', 'subject' => 'Draft one edited', 'body_html' => '<p>edited</p><blockquote>trimmed quote</blockquote>',
+	'quote' => 'in_body',
 ));
 check(intval($res2['draft_id']) === $did, 'second save with draft_id updates the same row (no new draft)');
 $got2 = $std_drafts->getDraft($did);
 check($got2['subject'] === 'Draft one edited', 'update persisted the new subject', $got2['subject']);
 check($got2['cc'] === '', 'update cleared the removed Cc', $got2['cc']);
+check($got2['quote'] === 'in_body' && strpos($got2['body_html'], 'trimmed quote') !== false,
+	'a draft whose writer edited the quote keeps it in the body and says so (quote=in_body)', json_encode($got2['quote']));
+
+// A send with quote=in_body adds nothing to the body; any other adds the original.
+$build = new ReflectionMethod('MailboxSender', 'buildBody');
+$sender_probe = (new ReflectionClass('MailboxSender'))->newInstanceWithoutConstructor();
+$orig = array('html' => '<p>original words</p>', 'plain' => '', 'sender' => 'ann@x.com',
+	'received_time' => '2026-12-01 10:00:00', 'subject' => 'S', 'recipient' => 'me@x.com', 'from_browser' => false);
+check(strpos($build->invoke($sender_probe, 'reply', '<p>mine</p>', null), 'original words') === false
+	&& strpos($build->invoke($sender_probe, 'forward', '<p>mine</p>', null), 'Forwarded message') === false,
+	'a body that holds its quote (quote=in_body reaches buildBody as no quote) gets none added');
+check(strpos($build->invoke($sender_probe, 'reply', '<p>mine</p>', $orig), 'original words') !== false,
+	'an untouched quote (quote=original) is the original, added by the server');
+$tz_prop = new ReflectionProperty('MailboxSender', 'quoteTimeZone');
+$tz_prop->setValue($sender_probe, 'America/New_York');
+$replied = $build->invoke($sender_probe, 'reply', '<p>mine</p>', $orig);
+check(strpos($replied, 'On Tue, Dec 1, 2026 at 5:00 AM EST, ann@x.com wrote:') !== false,
+	'the quote\'s date is the browser\'s zone, with the weekday, as the compose showed it', $replied);
+check(strpos($replied, '<blockquote style="' . MailboxSender::QUOTE_STYLE . '">') !== false, 'the quote carries its bar');
+$fwd = $build->invoke($sender_probe, 'forward', '<p>mine</p>', $orig + array('to' => 'me@x.com', 'cc' => 'bo@x.com'));
+check(strpos($fwd, 'To: me@x.com<br>Cc: bo@x.com') !== false, 'a forward\'s header names Cc when the original had one', $fwd);
+$valid = new ReflectionMethod('MailboxSender', 'validTimeZone');
+check($valid->invoke(null, 'Europe/Berlin') === 'Europe/Berlin' && $valid->invoke(null, 'Mars/Base') === ''
+	&& $valid->invoke(null, '') === '' && $valid->invoke(null, 'UTC; DROP') === '', 'only a time zone PHP knows is taken from the browser');
+$aliases = array('Asia/Calcutta', 'Europe/Kiev', 'America/Buenos_Aires', 'Asia/Saigon', 'Etc/UTC');
+check(count(array_filter($aliases, function ($z) use ($valid) { return $valid->invoke(null, $z) !== ''; })) === count($aliases)
+	&& $valid->invoke(null, 'Asia/Calcutta') === 'Asia/Kolkata',
+	'the older zone names browsers report (Asia/Calcutta, Europe/Kiev, ...) are taken too');
 
 $count_before = intval($db->query("SELECT COUNT(*) FROM iem_inbound_email_messages WHERE iem_direction='draft' AND iem_iea_inbound_email_alias_id=" . $std_alias)->fetchColumn());
 check($count_before === 1, 'exactly one draft row after create+update', (string)$count_before);

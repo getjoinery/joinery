@@ -1,5 +1,8 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.13 - a reply or forward shows its quote in the composer, folded behind Show quoted text, to read,
+ *                 trim or delete; left untouched the server still adds the original, edited or removed the
+ *                 body is sent as written (quote=in_body)
  * @version 3.12 - an unread message opens expanded wherever it sits in the conversation, and the reload after a
  *                 send marks read what it shows (a reply that arrived mid-compose left the conversation unread)
  * @version 3.11 - every message in a conversation offers Reply / Reply All / Forward (a reply arrow and the ⋮ menu);
@@ -3676,6 +3679,9 @@
 		if (r) r.innerHTML = '';
 		revokeInlineUrls();
 		inlineImages = [];
+		quotePlaced = null;
+		quoteInDraft = false;
+		syncQuoteToggle();
 		updateRichPlaceholder();
 	}
 
@@ -3711,10 +3717,18 @@
 	// URL for its cid: placeholder, and drop the editing-only data attribute.
 	// The clone lives in an inert document: in this one, an <img> given a cid:
 	// src starts a load, which the page's CSP refuses with a console error.
-	function composerHtml() {
+	function composerHtml(withoutQuote) {
 		var r = richEl();
 		if (!r) return '';
 		var clone = document.implementation.createHTMLDocument('').importNode(r, true);
+		var q = clone.querySelector('[data-mbx-quote]');
+		if (q && withoutQuote) q.parentNode.removeChild(q);
+		else if (q) {
+			// The quote's CSS gap goes with the class: a blank line keeps it.
+			q.removeAttribute('data-mbx-quote');
+			q.removeAttribute('class');
+			q.parentNode.insertBefore(clone.ownerDocument.createElement('br'), q);
+		}
 		Array.prototype.forEach.call(clone.querySelectorAll('img'), function (img) {
 			var lid = img.getAttribute('data-mbx-cid');
 			if (lid) { img.setAttribute('src', 'cid:' + lid); img.removeAttribute('data-mbx-cid'); }
@@ -3726,9 +3740,208 @@
 
 	// Plaintext fallback (mobile / degraded clients); the server re-derives its own
 	// from the sanitized HTML, so this is only the `body` param backstop.
-	function composerText() {
+	function composerText(withoutQuote) {
 		var r = richEl();
-		return r ? r.innerText.replace(/ /g, ' ').trim() : '';
+		if (!r) return '';
+		var q = r.querySelector('[data-mbx-quote]');
+		var tidy = function (t) { return String(t || '').replace(/ /g, ' ').trim(); };
+		if (!withoutQuote || !q) return tidy(r.innerText);
+		// Read around the quote, never moving it: taking the live node out and
+		// back would throw the writer's caret and selection out of it.
+		if (q.parentNode !== r) {
+			var whole = r.innerText, inner = q.innerText, at = inner ? whole.indexOf(inner) : -1;
+			return tidy(at === -1 ? whole : whole.slice(0, at) + whole.slice(at + inner.length));
+		}
+		var parts = [];
+		Array.prototype.forEach.call(r.childNodes, function (n) {
+			if (n === q) return;
+			parts.push(n.nodeType === 1 ? n.innerText : (n.nodeType === 3 ? n.nodeValue : ''));
+		});
+		return tidy(parts.join('\n'));
+	}
+
+	// ---- the quote of a reply or forward ----
+	// A reply or forward opens with the message it answers in the composer,
+	// below the writer's text and folded behind Show quoted text, to read, trim
+	// or delete. quotePlaced is what the quote held when it was put there. While
+	// the quote still holds exactly that, the send carries the writer's text
+	// alone and the server adds the original as it always has, with its
+	// formatting and images whole (quote=original). Once the writer edits or
+	// deletes it, the send carries the body as written (quote=in_body) and the
+	// server adds nothing.
+	var quotePlaced = null;
+	// A reopened draft whose body already holds the quote as the writer left it.
+	var quoteInDraft = false;
+
+	function quoteEl() { var r = richEl(); return r ? r.querySelector('[data-mbx-quote]') : null; }
+
+	// What a send or draft says about the quote: in_body once the writer changed
+	// the one placed, else original (nothing placed, or placed and untouched).
+	function quoteMode() {
+		if (quoteInDraft) return 'in_body';
+		if (quotePlaced === null) return 'original';
+		var q = quoteEl();
+		if (!q || q.innerHTML !== quotePlaced) return 'in_body';
+		// Words or an image below the quote: sent as written, or the server's
+		// quote would go under them and move them above it.
+		var r = richEl();
+		for (var n = q; n && n !== r; n = n.parentNode) {
+			for (var sib = n.nextSibling; sib; sib = sib.nextSibling) {
+				if ((sib.textContent || '').replace(/ /g, ' ').trim() !== '') return 'in_body';
+				if (sib.nodeName === 'IMG' || (sib.querySelector && sib.querySelector('img'))) return 'in_body';
+			}
+		}
+		return 'original';
+	}
+
+	// The tags the server's sanitizer keeps (MailboxHtmlSanitizer); block tags
+	// it would flatten become div, so the quote reads in lines; what cannot be
+	// shown safely in the composer (scripts, styles, frames, forms, images,
+	// media) is left out, an image keeping its alt text. Untrusted mail is
+	// parsed in an inert document and rebuilt node by node, so nothing of it
+	// runs or loads here.
+	var QUOTE_KEEP = { P: 'p', BR: 'br', DIV: 'div', B: 'b', STRONG: 'strong', I: 'i', EM: 'em', U: 'u', A: 'a',
+		UL: 'ul', OL: 'ol', LI: 'li', BLOCKQUOTE: 'blockquote' };
+	var QUOTE_BLOCK = /^(H[1-6]|TABLE|TBODY|THEAD|TFOOT|TR|TD|TH|CAPTION|SECTION|ARTICLE|HEADER|FOOTER|MAIN|NAV|ASIDE|CENTER|PRE|ADDRESS|FIGURE|FIGCAPTION|DL|DT|DD|HR)$/;
+	var QUOTE_DROP = /^(SCRIPT|STYLE|HEAD|TITLE|META|LINK|BASE|IFRAME|FRAME|FRAMESET|OBJECT|EMBED|APPLET|SVG|MATH|NOSCRIPT|TEMPLATE|FORM|INPUT|BUTTON|SELECT|TEXTAREA|IMG|PICTURE|SOURCE|VIDEO|AUDIO|TRACK|CANVAS|MAP|AREA)$/;
+
+	function cleanQuoteHtml(html) {
+		var doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
+		var out = document.implementation.createHTMLDocument('');
+		var root = out.createElement('div');
+		var walk = function (from, to) {
+			Array.prototype.forEach.call(from.childNodes, function (n) {
+				if (n.nodeType === 3) { to.appendChild(out.createTextNode(n.nodeValue)); return; }
+				if (n.nodeType !== 1) return;
+				var tag = String(n.tagName).toUpperCase();
+				if (QUOTE_DROP.test(tag)) {
+					var alt = tag === 'IMG' ? String(n.getAttribute('alt') || '').trim() : '';
+					if (alt) to.appendChild(out.createTextNode('[' + alt + ']'));
+					return;
+				}
+				var keep = QUOTE_KEEP[tag] || (QUOTE_BLOCK.test(tag) ? 'div' : null);
+				if (!keep) { walk(n, to); return; }
+				var made = out.createElement(keep);
+				if (keep === 'a') {
+					var href = String(n.getAttribute('href') || '').trim();
+					if (/^(https?:\/\/|mailto:)/i.test(href)) made.setAttribute('href', href);
+				}
+				walk(n, made);
+				// A layout table's empty cells and wrappers show nothing: left out.
+				if (keep === 'div' && !made.textContent.trim() && !made.querySelector('br')) return;
+				to.appendChild(made);
+			});
+		};
+		walk(doc.body || doc.documentElement, root);
+		return root.innerHTML;
+	}
+
+	function plainQuoteHtml(text) {
+		var out = document.implementation.createHTMLDocument('');
+		var root = out.createElement('div');
+		String(text || '').replace(/\r\n?/g, '\n').split('\n').forEach(function (line, i) {
+			if (i) root.appendChild(out.createElement('br'));
+			root.appendChild(out.createTextNode(line));
+		});
+		return root.innerHTML;
+	}
+
+	// This browser's time zone: the quote's date is written in it, here and,
+	// for an untouched quote, by the server (quote_tz), so both say one time.
+	function quoteTimeZone() {
+		try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }
+	}
+
+	// "Tue, Dec 1, 2026 at 10:00 AM EST": the server's form (MailboxSender::displayDate).
+	function quoteDate(iso) {
+		var d = new Date(String(iso || '').replace(' ', 'T') + 'Z');
+		if (isNaN(d.getTime())) return String(iso || '');
+		try {
+			var p = {};
+			new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+				hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short' })
+				.formatToParts(d).forEach(function (x) { p[x.type] = x.value; });
+			return p.weekday + ', ' + p.month + ' ' + p.day + ', ' + p.year + ' at ' + p.hour + ':' + p.minute
+				+ ' ' + String(p.dayPeriod || '').toUpperCase() + ' ' + p.timeZoneName;
+		} catch (e) {
+			return d.toLocaleString();
+		}
+	}
+
+	// The quote's HTML for a source message as this browser holds it ('' when
+	// it holds no readable body: an end-to-end message not opened here).
+	function quoteHtmlFor(mode, source) {
+		if (!source || source.fortress_placeholder) return '';
+		var body = source.body_html ? cleanQuoteHtml(source.body_html) : plainQuoteHtml(source.body_plain);
+		var esc = function (v) { return plainQuoteHtml(String(v || '').replace(/\s+/g, ' ').trim()); };
+		if (mode === 'forward') {
+			return '<div>---------- Forwarded message ----------<br>From: ' + esc(source.sender)
+				+ '<br>Date: ' + esc(quoteDate(source.received_time)) + '<br>Subject: ' + esc(source.subject)
+				+ '<br>To: ' + esc(source.to || source.recipient)
+				+ (source.cc ? '<br>Cc: ' + esc(source.cc) : '') + '</div><br><div>' + body + '</div>';
+		}
+		return '<div>On ' + esc(quoteDate(source.received_time)) + ', ' + esc(source.sender) + ' wrote:</div>'
+			+ '<blockquote>' + body + '</blockquote>';
+	}
+
+	// Put the quote of `source` at the end of the composer: a reply's folded,
+	// a forward's open (what is forwarded is the message, as in every client).
+	// A message that cannot be shown leaves a compose without one, and the
+	// server adds the original on send, as for any client.
+	function placeQuote(mode, source) {
+		try {
+			var r = richEl();
+			if (!r || mode === 'new' || quoteEl()) return;
+			var html = quoteHtmlFor(mode, source);
+			if (!html) return;
+			var block = document.createElement('div');
+			block.className = 'mbx-quote-block' + (mode === 'forward' ? '' : ' mbx-quote-folded');
+			block.setAttribute('data-mbx-quote', '1');
+			// The gap above it is CSS, not a line inside it: a line inside would be
+			// where the caret lands and the first keystroke would edit the quote.
+			block.innerHTML = html;
+			// The writer's line, outside the quote, when nothing else is (no
+			// signature): composerHtml() reads a lone blank line as empty.
+			if (!r.firstChild) r.innerHTML = '<div><br></div>';
+			r.appendChild(block);
+			quotePlaced = block.innerHTML;
+			state.composeSourceMsg = source;
+		} catch (e) {
+			var stray = quoteEl();
+			if (stray) stray.parentNode.removeChild(stray);
+			quotePlaced = null;
+		}
+		syncQuoteToggle();
+		updateRichPlaceholder();
+	}
+
+	// The Show quoted text button under the composer: there while a quote is.
+	function syncQuoteToggle() {
+		var r = richEl();
+		if (!r) return;
+		var btn = document.getElementById('mbx-quote-toggle');
+		if (!btn) {
+			btn = document.createElement('button');
+			btn.type = 'button';
+			btn.id = 'mbx-quote-toggle';
+			btn.className = 'mbx-quote-toggle';
+			btn.addEventListener('click', function () {
+				var q = quoteEl();
+				if (!q) { syncQuoteToggle(); return; }
+				q.classList.toggle('mbx-quote-folded');
+				syncQuoteToggle();
+			});
+			r.parentNode.insertBefore(btn, r.nextSibling);
+		}
+		var q = quoteEl();
+		btn.hidden = !q;
+		if (q) {
+			var folded = q.classList.contains('mbx-quote-folded');
+			var fwd = document.getElementById('mbx_mode').value === 'forward';
+			btn.textContent = folded ? (fwd ? '··· Show forwarded message' : '··· Show quoted text')
+				: (fwd ? 'Hide forwarded message' : 'Hide quoted text');
+			btn.setAttribute('aria-expanded', folded ? 'false' : 'true');
+		}
 	}
 
 	function execCmd(cmd) {
@@ -4033,7 +4246,9 @@
 		var sig = mb && mb.signature ? mb.signature : '';
 		var r = richEl();
 		if (!sig || !r) return;
+		var q = quoteEl();
 		r.innerHTML = '<div><br></div><div><br></div><div class="mbx-sig-block">' + sig + '</div>';
+		if (q) r.appendChild(q);
 		updateRichPlaceholder();
 		placeCaretAtStart(r);
 	}
@@ -4046,6 +4261,8 @@
 		var clone = r.cloneNode(true);
 		var sig = clone.querySelector('.mbx-sig-block');
 		if (sig) sig.parentNode.removeChild(sig);
+		var q = clone.querySelector('[data-mbx-quote]');
+		if (q) q.parentNode.removeChild(q);
 		return (clone.innerText || '').replace(/ /g, ' ').trim() === '' && !clone.querySelector('img');
 	}
 
@@ -4908,6 +5125,7 @@
 		resetDraftState();
 		state.draftAlias = source.alias_id;   // implicit From identity for autosave
 		insertSignature(source.alias_id);     // signature at the bottom, caret above (§ Phase 3)
+		placeQuote(mode, source);             // the message answered, folded under the text
 		loadContacts();                       // recipient autocomplete (§ Phase 4)
 		showSendPreflight(source.alias_id);   // can this mailbox send at all?
 
@@ -5008,8 +5226,11 @@
 		var bccEl = document.getElementById('mbx_bcc');
 		body.append('bcc', bccEl ? bccEl.value : '');
 		body.append('subject', document.getElementById('mbx_subject').value);
-		body.append('body_html', composerHtml());
-		body.append('body', composerText());
+		var quote = quoteMode();
+		body.append('body_html', composerHtml(quote === 'original'));
+		body.append('body', composerText(quote === 'original'));
+		body.append('quote', quote);
+		body.append('quote_tz', quoteTimeZone());
 		var sentFiles = [];
 		var sentInline = [];
 		if (includeFiles) {
@@ -5035,7 +5256,7 @@
 		var v = function (id) { var e = document.getElementById(id); return e ? e.value.trim() : ''; };
 		var hasImg = !!richEl() && !!richEl().querySelector('img');
 		return !!(v('mbx_to') || v('mbx_cc') || v('mbx_bcc') || v('mbx_subject')
-			|| composerText() || hasImg || pendingFiles.length);
+			|| composerText(true) || hasImg || pendingFiles.length);
 	}
 
 	function markDraftDirty() {
@@ -5092,6 +5313,8 @@
 		state.draftAlias = null;
 		state.draftDirty = false;
 		state.draftAttachments = [];
+		state.draftThreadKey = '';
+		state.composeSourceMsg = null;
 		// Dropped, not wiped: a save still in flight holds it until it finishes.
 		state.fortressDraft = null;
 		// A save still in flight belongs to the compose just reset; it no longer
@@ -5140,8 +5363,9 @@
 			cc: document.getElementById('mbx_cc').value,
 			bcc: (document.getElementById('mbx_bcc') || {}).value || '',
 			subject: document.getElementById('mbx_subject').value,
-			body_html: composerHtml(),
-			body_plain: composerText()
+			body_html: composerHtml(quoteMode() === 'original'),
+			body_plain: composerText(quoteMode() === 'original'),
+			quote: quoteMode()
 		};
 	}
 
@@ -5236,9 +5460,11 @@
 		var match = function (list) {
 			return (list || []).filter(function (m) { return String(m.id) === String(sourceId); })[0] || null;
 		};
+		var kept = state.composeSourceMsg;
+		if (kept && String(kept.id) === String(sourceId)) return kept;
 		var m = match(state.messages);
 		if (m) return m;
-		var tk = state.fortressDraft && state.fortressDraft.threadKey;
+		var tk = state.draftThreadKey || (state.fortressDraft && state.fortressDraft.threadKey);
 		if (!tk) return null;
 		var data = await apiGet(CFG.threadUrl + '?thread_key=' + encodeURIComponent(tk)
 			+ '&alias_id=' + encodeURIComponent(composeAliasId())).then(fortressThread);
@@ -5254,7 +5480,16 @@
 		var fortress = composeIsFortress();
 		var mode = document.getElementById('mbx_mode').value;
 		var manifest = {};
-		var src = mode !== 'new' ? await composeSource(document.getElementById('mbx_source_id').value) : null;
+		var src = null;
+		if (mode !== 'new') {
+			try {
+				src = await composeSource(document.getElementById('mbx_source_id').value);
+			} catch (e) {
+				// Only end-to-end mail needs the source here; a standard compose sends
+				// without it, and the server quotes what it reads itself.
+				if (fortress) throw e;
+			}
+		}
 		if (src && src.sealed) {
 			if (!fortressReady()) throw new Error('This page cannot open end-to-end encrypted mail.');
 			var open = MailboxFortress.sourceOpen(src);
@@ -5263,7 +5498,11 @@
 			if (mode === 'forward') {
 				var fwd = await MailboxFortress.sourceFiles(src);
 				fwd.files.forEach(function (f) { body.append('attachments[]', f, f.name); });
-				Object.keys(fwd.inline).forEach(function (k) { manifest[k] = fwd.inline[k]; });
+				// An edited forward's body shows none of the original's images, so its
+				// inline parts go as ordinary attachments (no Content-ID nothing names).
+				if (quoteMode() !== 'in_body') {
+					Object.keys(fwd.inline).forEach(function (k) { manifest[k] = fwd.inline[k]; });
+				}
 			}
 		}
 		if (!fortress) return manifest;
@@ -5400,7 +5639,21 @@
 		// re-emits cid:{content_id} on later saves/sends (Fix 7). The bytes are never
 		// re-uploaded — the server re-embeds them from storage on send.
 		setComposerHtml(rewriteInlineCids(data.body_html || '', data.inline || []));
+		quotePlaced = null;
+		quoteInDraft = !!(data.mode && data.mode !== 'new' && data.quote === 'in_body');
+		syncQuoteToggle();
 		clearPendingFiles();
+
+		// A draft whose quote was left as it came holds the writer's text alone:
+		// the quote is placed again from the message it answers, once that is
+		// read (until then the send carries quote=original, as before).
+		state.draftThreadKey = data.thread_key || '';
+		if (data.mode && data.mode !== 'new' && data.quote !== 'in_body' && data.source_id) {
+			var gen = composeGen;
+			composeSource(data.source_id).then(function (src) {
+				if (gen === composeGen && src) placeQuote(data.mode, src);
+			}, function () {});
+		}
 
 		state.draftId = data.draft_id;
 		state.draftAlias = data.alias_id;
@@ -5993,7 +6246,7 @@
 		}
 		var rich = richEl();
 		if (rich) {
-			rich.addEventListener('input', function () { updateRichPlaceholder(); markDraftDirty(); });
+			rich.addEventListener('input', function () { updateRichPlaceholder(); syncQuoteToggle(); markDraftDirty(); });
 			rich.addEventListener('paste', onRichPaste);
 			// Image dropped onto the editor → inline; other files → attachments. Stop
 			// propagation so the panel-level drop handler doesn't also add them.

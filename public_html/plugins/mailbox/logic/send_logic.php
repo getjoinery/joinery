@@ -32,6 +32,7 @@
  * result — with a reference that finds its line in the error log.
  *
  * @version 1.5.1 - upload_count
+ * @version 1.6 - quote=in_body: the body already holds the quote as the writer left it; quote_tz
  * @version 1.5 - source_open: an end-to-end source as the browser opened it, for the quote
  * @version 1.4 - `sent` and `warning` on success; an unexpected failure says the message was
  *   not sent and names a log reference
@@ -68,6 +69,10 @@ function send_logic(array $input): LogicResult {
 		'draft_id'        => $input['draft_id'] ?? 0,
 		// What the browser opened of an end-to-end source, for the quote.
 		'source_open'     => $input['source_open'] ?? null,
+		// in_body: the reply or forward already holds its quote, as the writer left it.
+		'quote'           => $input['quote'] ?? '',
+		// The browser's time zone, so an untouched quote's date reads as the compose showed it.
+		'quote_tz'        => $input['quote_tz'] ?? '',
 		// How many files the client posted, so a send PHP cut short is refused.
 		'upload_count'    => $input['upload_count'] ?? -1,
 	);
@@ -118,6 +123,8 @@ function send_logic_descriptor() {
 			'body' => ['type' => 'text', 'required' => false, 'label' => 'Plain-text body'],
 			'body_html' => ['type' => 'text', 'required' => false, 'label' => 'HTML body'],
 			'upload_count' => ['type' => 'int', 'required' => false, 'label' => 'How many files the client attached to this request'],
+			'quote_tz' => ['type' => 'string', 'required' => false, 'max_length' => 64, 'label' => 'The browser time zone (an IANA name) the quote\'s date is written in'],
+			'quote' => ['type' => 'string', 'required' => false, 'max_length' => 16, 'label' => 'in_body when body_html already holds the quote or forwarded message as the writer left it; otherwise the server adds the original'],
 			'source_open' => ['type' => 'text', 'required' => false, 'label' => 'JSON: an end-to-end source as the browser opened it ({sender, subject, recipient, body_html, body_plain}), for the reply or forward quote'],
 			'inline_manifest' => ['type' => 'string', 'required' => false, 'label' => 'Inline image manifest (local-id => filename)'],
 		],

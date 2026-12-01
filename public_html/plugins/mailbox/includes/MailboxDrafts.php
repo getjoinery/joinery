@@ -6,7 +6,7 @@
  *
  * A draft row carries: iem_iea_inbound_email_alias_id (the From identity), iem_subject /
  * iem_body_html / iem_body_plain as composed so far, iem_recipient (To + Cc combined),
- * iem_bcc, and iem_draft_state — a sealed JSON {mode, source_id, to, cc} that restores the
+ * iem_bcc, and iem_draft_state — a sealed JSON {mode, source_id, to, cc, quote} that restores the
  * exact fields (iem_recipient alone can't tell To from Cc). iem_message_id_header stays
  * NULL; iem_thread_key is the source thread's key for a reply/forward draft, NULL for a new.
  *
@@ -28,6 +28,7 @@
  * for the browser to open. saveDraft refuses such a mailbox, so a plaintext draft
  * cannot land there.
  *
+ * @version 1.9 - draft_state keeps quote (in_body or original); getDraft() returns it and the thread key
  * @version 1.8 - attachment rows are marked ima_inline_by_body: decided by the body they were written with (B5)
  * @version 1.7 - a draft's own purges (discard, a removed part, a dropped inline image) run as
  *               rule_checked_write(): the viewer's grant and authorship are checked first
@@ -126,7 +127,15 @@ class MailboxDrafts {
 		// iem_recipient mirrors an outbound row: To + Cc combined. draft_state keeps
 		// the split so reopening restores the exact fields.
 		$recipient = trim(implode(', ', array_filter(array($to, $cc), function ($v) { return $v !== ''; })));
-		$draft_state = json_encode(array('mode' => $mode, 'source_id' => $source_id, 'to' => $to, 'cc' => $cc));
+		// quote: in_body when the body holds the quote as the writer left it. Absent
+		// means original: the body holds none, so reopening places the source's quote
+		// again. Written only when it says something, so the state stays as short as
+		// it was (a sealed draft's state, opened in the same request, is compared).
+		$state = array('mode' => $mode, 'source_id' => $source_id, 'to' => $to, 'cc' => $cc);
+		if (($params['quote'] ?? '') === 'in_body') {
+			$state['quote'] = 'in_body';
+		}
+		$draft_state = json_encode($state);
 
 		$thread_key = null;
 		if (($mode === 'reply' || $mode === 'reply_all' || $mode === 'forward') && $source_id > 0) {
@@ -292,6 +301,10 @@ class MailboxDrafts {
 			'bcc'         => $bcc,
 			'subject'     => $subject,
 			'body_html'   => $body_html,
+			// A draft saved before the quote was placed in the compose has no say: its
+			// body never held the quote, so it reads as original.
+			'quote'       => ($state['quote'] ?? '') === 'in_body' ? 'in_body' : 'original',
+			'thread_key'  => (string)($row->get('iem_thread_key') ?? ''),
 			'attachments' => $this->draftAttachments($draft_id),
 			'inline'      => $this->draftInline($draft_id),
 		);

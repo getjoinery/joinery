@@ -4469,7 +4469,25 @@ see "New message" below for what differs.
   An end-to-end message not yet opened in this browser offers none of these.
 - **Compose UI.** A single `FormWriter` form is rendered once in the reader
   (hidden) and the reader's JS shows it, populates To/Cc/Subject and the quoted
-  context, and submits it by `fetch` so the page never reloads. **Reply All**
+  context, and submits it by `fetch` so the page never reloads.
+- **The quote in the composer.** A reply or forward opens with the message it
+  answers below the writer's text: a reply's folded behind **Show quoted text**
+  (the "On Tue, Dec 1, 2026 at 10:00 AM EST, … wrote:" line and the message in a
+  blockquote), a forward's open (its header, Cc included when the original had
+  one, and the message). The date is written in the browser's time zone, which
+  the send posts as `quote_tz` so the server's quote says the same time. It is read from the conversation as this browser holds it
+  (an end-to-end message once opened here) and rebuilt in an inert document from
+  the tags the server's sanitizer keeps, layout blocks as lines; scripts,
+  styles, frames, forms, images and media are left out, an image keeping its alt
+  text. While the quote is exactly as placed, the send and the draft carry the
+  writer's text alone (`quote=original`) and the server adds the original with
+  its formatting and images, as for any client that sends no quote. Once the
+  writer edits or deletes it, or writes below it, they carry the whole body
+  (`quote=in_body`) and the server adds nothing but the quote bar on its
+  blockquotes; a forward's inline images then go as ordinary attachments, since
+  the body no longer shows them. A draft keeps which: an untouched one gets its quote
+  placed again when it reopens, from its conversation; an edited one reopens as
+  written. **Reply All**
   puts the sender in To and everyone from the message's `to` + `cc` lists in Cc,
   minus the mailbox's own address and the sender; a row with neither list
   stored offers only its routing address. The open message shows a `to` line
@@ -4577,7 +4595,8 @@ same `resolveInlineImages()` path as received inline images.
 
 Drafts are `iem_inbound_email_messages` rows with `iem_direction='draft'` — no new
 table (`MailboxDrafts`). A draft carries the From alias, subject/body, `iem_recipient`
-(To + Cc), `iem_bcc`, and a sealed JSON `iem_draft_state` (`{mode, source_id, to, cc}`)
+(To + Cc), `iem_bcc`, and a sealed JSON `iem_draft_state` (`{mode, source_id, to, cc}`, plus
+`quote: in_body` when the body holds a quote the writer edited)
 that restores the exact fields on reopen. The composer autosaves (debounced, on close,
 and on `beforeunload`); the first save creates the row, later saves update it.
 

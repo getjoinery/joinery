@@ -545,7 +545,7 @@ window.MailboxFortress = (function () {
 			iem_to: c.to || '', iem_cc: c.cc || '', iem_bcc: c.bcc || '',
 			iem_subject: c.subject || '', iem_body_html: c.body_html || '', iem_body_plain: c.body_plain || '',
 			iem_draft_state: JSON.stringify({ mode: c.mode || 'new', source_id: Number(c.source_id) || 0,
-				to: c.to || '', cc: c.cc || '' }),
+				to: c.to || '', cc: c.cc || '', quote: c.quote === 'in_body' ? 'in_body' : undefined }),
 			iem_snippet: snippetOf(c.body_plain),
 			iem_attachment_manifest: parts.length ? JSON.stringify(parts.map(function (p) {
 				return { mime_part: p.mime_part, filename: p.filename, content_type: p.content_type,
@@ -578,7 +578,7 @@ window.MailboxFortress = (function () {
 	/**
 	 * Open a draft_get answer for a Fortress draft. Resolves {d, fields} where
 	 * fields is the compose state (to, cc, bcc, subject, body_html, mode,
-	 * source_id), attachments are the saved regular parts for the chips, and
+	 * source_id, quote, thread_key), attachments are the saved regular parts for the chips, and
 	 * inline the saved inline images as {content_id, url, file, mime_part}.
 	 * The draft's key stays in `d` for the compose's life: it protects what
 	 * is on screen in that compose, and its saved parts need it to stay
@@ -590,7 +590,7 @@ window.MailboxFortress = (function () {
 		d.adPrefix = data.sealed_ad_prefix;
 		d.threadKey = data.thread_key || '';
 		var out = { draft_id: data.draft_id, alias_id: data.alias_id, mode: 'new', source_id: 0, to: '', cc: '',
-			bcc: '', subject: '', body_html: '', attachments: [], inline: [] };
+			bcc: '', subject: '', body_html: '', quote: 'original', thread_key: data.thread_key || '', attachments: [], inline: [] };
 		if (!data.sealed) return { d: d, fields: out };
 
 		d.dekBytes = await JoinerySealed.openDek(SCOPE, String(data.sealed.sealed_dek || ''), { reason: 'to open this draft' });
@@ -611,6 +611,7 @@ window.MailboxFortress = (function () {
 		out.source_id = Number(state.source_id) || 0;
 		out.to = state.to || '';
 		out.cc = state.cc || '';
+		out.quote = state.quote === 'in_body' ? 'in_body' : 'original';
 		out.bcc = await open('iem_bcc');
 		out.subject = await open('iem_subject');
 		out.body_html = await open('iem_body_html');
@@ -667,6 +668,7 @@ window.MailboxFortress = (function () {
 	function sourceOpen(m) {
 		if (!m || !m.sealed || m.fortress_placeholder) return null;
 		return { sender: m.sender || '', subject: m.subject || '', recipient: m.recipient || '',
+			to: m.to || '', cc: m.cc || '',
 			body_html: m.body_html_source != null ? m.body_html_source : (m.body_html || ''),
 			body_plain: m.body_plain || '' };
 	}

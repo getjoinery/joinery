@@ -53,6 +53,10 @@
  * cid-rewritten into the stored/sent HTML). The stored iem_body_plain is derived from
  * the final sanitized HTML.
  *
+ * @version 1.30 - quote=in_body: the body already holds the quote or forwarded message as the writer
+ *   left it, so none is added; its blockquotes get the quote bar, a forward's inline parts go as
+ *   attachments; the quote's date is written in the browser's zone (quote_tz) with the weekday;
+ *   a forward's header names Cc
  * @version 1.29 - attachment rows are marked ima_inline_by_body: decided by the body they were written with (B5)
  * @version 1.28 - a sent Fortress draft's delete runs as rule_checked_write() (loadDraftInScope checked it)
  * @version 1.27 - a carried-over header keeps its raw UTF-8 (MailHeaderText, B30)
@@ -265,8 +269,13 @@ class MailboxSender {
 		// An end-to-end source's parts are opened in the browser, which posts them
 		// with the uploads (inline ones under their Content-ID as the local id).
 		$total = 0;
+		// A forward whose writer edited the message shown (quote=in_body) carries
+		// a body with none of the original's images in it, so its inline parts go
+		// as ordinary attachments: kept, and not orphaned under a Content-ID
+		// nothing names.
+		$quote_in_body = ($params['quote'] ?? '') === 'in_body';
 		if ($mode === self::MODE_FORWARD && !InboundEmailMessage::isBrowserSealed($source)) {
-			$total += $this->attachOriginal($email, $source);
+			$total += $this->attachOriginal($email, $source, $quote_in_body);
 		}
 		// Draft-morph (specs/mailbox_compose_maturity.md § Phase 2): sending from a
 		// saved draft reuses its row and its already-persisted attachments in place.
@@ -317,9 +326,16 @@ class MailboxSender {
 		}
 
 		// Wrap the (cid-rewritten) user HTML with the server-side quote/forward
-		// block, then derive the stored plaintext from the final HTML.
+		// block, then derive the stored plaintext from the final HTML. A compose
+		// whose writer edited or removed the quote it was shown posts the body
+		// with the quote in it (quote=in_body), and nothing is added but the
+		// quote bar the sanitizer took off its blockquotes.
+		if ($quote_in_body) {
+			$userHtml = preg_replace('/<blockquote>/i', '<blockquote style="' . self::QUOTE_STYLE . '">', $userHtml);
+		}
+		$this->quoteTimeZone = self::validTimeZone((string)($params['quote_tz'] ?? ''));
 		try {
-			$body_html = $this->buildBody($mode, $userHtml, $quote);
+			$body_html = $this->buildBody($mode, $userHtml, $quote_in_body ? null : $quote);
 		} catch (VaultLockedException $e) {
 			throw new MailboxLockedException('Your vault is locked — unlock it to reply to or forward this message.');
 		}
@@ -1032,6 +1048,12 @@ class MailboxSender {
 		return preg_match('/^\s*re\s*:/i', $subject) ? $subject : 'Re: ' . $subject;
 	}
 
+	/** The left bar of a quoted reply, on the server's quote and an edited one alike. */
+	const QUOTE_STYLE = 'margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex';
+
+	/** The browser's time zone for the quote's date (quote_tz), '' for the session's. */
+	private $quoteTimeZone = '';
+
 	/**
 	 * Build the outgoing HTML body: the user's note + a quoted/forwarded
 	 * original. $userHtml is already the finished (sanitized, cid-rewritten) user
@@ -1052,17 +1074,18 @@ class MailboxSender {
 
 		if ($mode === self::MODE_FORWARD) {
 			$subject = htmlspecialchars($quote['subject']);
-			$to = htmlspecialchars($quote['recipient']);
+			$to = htmlspecialchars(($quote['to'] ?? '') !== '' ? $quote['to'] : $quote['recipient']);
+			$cc = htmlspecialchars((string)($quote['cc'] ?? ''));
 			return '<div>' . $userHtml . '</div><br>'
 				. '<div class="gmail_quote">---------- Forwarded message ----------<br>'
 				. 'From: ' . $sender . '<br>Date: ' . $date . '<br>'
-				. 'Subject: ' . $subject . '<br>To: ' . $to . '<br><br>'
+				. 'Subject: ' . $subject . '<br>To: ' . $to . ($cc !== '' ? '<br>Cc: ' . $cc : '') . '<br><br>'
 				. $quoted . '</div>';
 		}
 
 		return '<div>' . $userHtml . '</div><br>'
 			. '<div class="gmail_quote">On ' . $date . ', ' . $sender . ' wrote:<br>'
-			. '<blockquote style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">'
+			. '<blockquote style="' . self::QUOTE_STYLE . '">'
 			. $quoted . '</blockquote></div>';
 	}
 
@@ -1080,6 +1103,7 @@ class MailboxSender {
 			return array(
 				'sender' => (string)$source->get('iem_sender'), 'subject' => (string)$source->get('iem_subject'),
 				'recipient' => (string)$source->get('iem_recipient'), 'html' => (string)$source->get('iem_body_html'),
+				'to' => (string)($source->get('iem_to') ?? ''), 'cc' => (string)($source->get('iem_cc') ?? ''),
 				'plain' => (string)$source->get('iem_body_plain'), 'received_time' => $received, 'from_browser' => false,
 			);
 		}
@@ -1095,6 +1119,7 @@ class MailboxSender {
 		};
 		return array(
 			'sender' => $field('sender'), 'subject' => $field('subject'), 'recipient' => $field('recipient'),
+			'to' => $field('to'), 'cc' => $field('cc'),
 			'html' => $field('body_html'), 'plain' => $field('body_plain'), 'received_time' => $received,
 			'from_browser' => true,
 		);
@@ -1128,17 +1153,53 @@ class MailboxSender {
 		return nl2br(htmlspecialchars($text));
 	}
 
-	/** Format a stored UTC time in the current user's timezone for the quote line. */
+	/** The quote's date: "Tue, Dec 1, 2026 at 10:00 AM EST", as the compose showed it. */
 	private function displayDate(string $utc): string {
 		if ($utc === '') {
 			return '';
 		}
-		$tz = 'UTC';
-		try {
-			$tz = SessionControl::get_instance()->get_timezone() ?: 'UTC';
-		} catch (Throwable $e) { /* fall back to UTC */ }
-		$out = LibraryFunctions::convert_time($utc, 'UTC', $tz, 'M j, Y g:i A T');
+		// The zone the writer's browser showed the quote in (quote_tz), else the session's.
+		$tz = $this->quoteTimeZone;
+		if ($tz === '') {
+			$tz = 'UTC';
+			try {
+				$tz = SessionControl::get_instance()->get_timezone() ?: 'UTC';
+			} catch (Throwable $e) { /* fall back to UTC */ }
+		}
+		$out = LibraryFunctions::convert_time($utc, 'UTC', $tz, 'D, M j, Y \a\t g:i A T');
 		return $out ?: $utc;
+	}
+
+	/**
+	 * The older zone names browsers report (ICU keeps them; Chrome says
+	 * Asia/Calcutta for all of India), as the current names. PHP built against a
+	 * tzdata without its legacy links (Ubuntu's, unless tzdata-legacy is
+	 * installed) knows only the current ones.
+	 */
+	const ZONE_ALIASES = array(
+		'Asia/Calcutta' => 'Asia/Kolkata', 'Asia/Saigon' => 'Asia/Ho_Chi_Minh', 'Asia/Katmandu' => 'Asia/Kathmandu',
+		'Asia/Rangoon' => 'Asia/Yangon', 'Asia/Dacca' => 'Asia/Dhaka', 'Asia/Thimbu' => 'Asia/Thimphu',
+		'Asia/Ujung_Pandang' => 'Asia/Makassar', 'Asia/Ulan_Bator' => 'Asia/Ulaanbaatar', 'Europe/Kiev' => 'Europe/Kyiv',
+		'America/Buenos_Aires' => 'America/Argentina/Buenos_Aires', 'America/Catamarca' => 'America/Argentina/Catamarca',
+		'America/Cordoba' => 'America/Argentina/Cordoba', 'America/Jujuy' => 'America/Argentina/Jujuy',
+		'America/Mendoza' => 'America/Argentina/Mendoza', 'America/Indianapolis' => 'America/Indiana/Indianapolis',
+		'America/Louisville' => 'America/Kentucky/Louisville', 'America/Godthab' => 'America/Nuuk',
+		'Atlantic/Faeroe' => 'Atlantic/Faroe', 'Africa/Asmera' => 'Africa/Asmara', 'Pacific/Truk' => 'Pacific/Chuuk',
+		'Pacific/Ponape' => 'Pacific/Pohnpei', 'Pacific/Enderbury' => 'Pacific/Kanton',
+	);
+
+	/** A time zone name PHP can use (an older alias as its current name), or ''. */
+	private static function validTimeZone(string $tz): string {
+		if ($tz === '' || strlen($tz) > 64 || !preg_match('#^[A-Za-z0-9_+\-/]+$#', $tz)) {
+			return '';
+		}
+		$tz = self::ZONE_ALIASES[$tz] ?? $tz;
+		try {
+			new DateTimeZone($tz);
+		} catch (Throwable $e) {
+			return '';
+		}
+		return $tz;
 	}
 
 	/**
@@ -1197,7 +1258,7 @@ class MailboxSender {
 	 * message is rebuilt fresh (forwarding re-signs DKIM/SRS), so byte-exact replay
 	 * was never on the wire. Returns the total bytes re-attached.
 	 */
-	private function attachOriginal(EmailMessage $email, InboundEmailMessage $source): int {
+	private function attachOriginal(EmailMessage $email, InboundEmailMessage $source, bool $inline_as_files = false): int {
 		$manifest = new MultiInboundMessageAttachment(array(
 			'message_id' => intval($source->key),
 		));
@@ -1224,7 +1285,7 @@ class MailboxSender {
 				$type = (string)$att->get('ima_content_type') ?: 'application/octet-stream';
 				$cid  = trim((string)$att->get('ima_content_id'));
 
-				if ($this->isInlineRow($att) && $cid !== '') {
+				if ($this->isInlineRow($att) && $cid !== '' && !$inline_as_files) {
 					$email->attachInlineData($bytes, $cid, $filename, $type);
 				} else {
 					$email->attachData($bytes, $filename, $type);
