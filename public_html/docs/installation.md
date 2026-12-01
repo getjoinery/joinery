@@ -455,7 +455,7 @@ Makes the host's [data root](#the-data-root) and mounts PostgreSQL's, Postfix's 
 
 The setting is written to `/etc/ssh/sshd_config.d/00-joinery-root-login.conf`. sshd takes the first value it reads, and Ubuntu's `sshd_config` includes that directory first, so a file there is what takes effect; `sshd -t` checks it before SSH restarts, and a setting sshd refuses is taken back. Commands later in the same SSH session keep running; the change applies to the next login. Running the installer again with `--keep-root-login` where root's password is the only way in removes that file, so the machine's own setting applies again.
 
-A machine a management node provisions is installed with `--keep-root-login`: the management node logs in with the root password it set, and turns password login off itself once the machine's agents are admitted (the Server Manager plugin's `retire_install_password` job).
+A machine a management node provisions installs itself from its first boot without `--keep-root-login`, and before it reports in it writes `/etc/ssh/sshd_config.d/00-joinery-agent-managed.conf` (password login off; root login off, or by key only when root keys were given), whatever installer version ran. The root password it was made with opens it only at the provider's console.
 
 #### fail2ban and the real client address
 

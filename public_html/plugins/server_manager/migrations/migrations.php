@@ -1143,4 +1143,21 @@ return [
 			});
 		},
 	],
+	[
+		// A site's server installs itself from its first boot, and nothing on
+		// the management node runs an install or a password-retire job over
+		// SSH any more. One such job left waiting would wait for ever on the
+		// node's Jobs tab; it is closed as failed, saying why.
+		'id' => 'sm_041_close_ssh_install_jobs',
+		'version' => '1.30.268',
+		'up' => function($dbconnector) {
+			$n = $dbconnector->get_db_link()->exec("UPDATE mjb_management_jobs
+				SET mjb_status = 'failed', mjb_completed_time = now(),
+					mjb_error_message = 'Closed by an upgrade: nothing on the management node runs an install over SSH any more. '
+						|| 'A failed install is retried from its node page (Retry Install).'
+				WHERE mjb_job_type IN ('install_node', 'retire_install_password')
+				AND mjb_status NOT IN ('completed', 'failed', 'cancelled')");
+			error_log('sm_041: ' . intval($n) . ' waiting SSH install job(s) closed.');
+		},
+	],
 ];

@@ -13,7 +13,8 @@
  *
  *   - A server is created with no SSH key and its root password set by the
  *     first-boot user data (cloud-init), so the password the provisioning
- *     sealed before the create is the one that logs in.
+ *     sealed before the create is the one that opens the console. A create that
+ *     also carries a first-boot script has runcmd run it after the password.
  *   - Hetzner has no disk encryption of its own: asked 'disabled', there is
  *     nothing to turn off; asked 'enabled', the create is refused.
  *   - Status 'off' is reported as 'offline', the platform's word.
@@ -22,7 +23,13 @@
  *     own network configuration at first boot, so a moved IPv6 would not be
  *     taken up.
  *   - Its activity log is the server's actions, by Hetzner's own command names.
+ *   - A server's primary IPv4 and IPv6 can outlive it (CloudAddressCarryOver):
+ *     kept, they are given to the server made in its place.
  *
+ * @version 1.10 - CloudAddressCarryOver: a server's primary IPv4 and IPv6 kept past its deletion and given to the
+ *                server made in its place (createInstance's kept_addresses)
+ * @version 1.9 - a root password is the console's only, set before any first-boot script runs, which runcmd starts
+ *                after it; no user data turns root password login over SSH on
  * @version 1.8 - CloudAddressRelease: an address a swap moved can go with its server again
  * @version 1.7 - rebuildInstance() refuses user_data, a script, a root password or keys, which it cannot carry,
  *                rather than dropping them (specs/server_rollouts.md D3)
@@ -47,7 +54,7 @@ use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
 use GuzzleHttp\Exception\RequestException;
 
-class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, CloudSwapWhileStopped, CloudAddressRelease, CloudMachineTransfer,
+class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, CloudSwapWhileStopped, CloudAddressRelease, CloudAddressCarryOver, CloudMachineTransfer,
 		CloudRegionFacts, CloudProviderEvents, CloudInstanceTypes, CloudKeyExpiry {
 
 	const API_BASE = 'https://api.hetzner.cloud/v1/';
@@ -109,14 +116,36 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 		if (!empty($opts['authorized_keys'])) {
 			throw new CloudComputeException('Hetzner takes SSH keys only as keys stored in the project; none are installed here.', 400);
 		}
+		// Addresses a replaced server left kept: the new server takes them.
+		$kept = array();
+		foreach ((array)($opts['kept_addresses'] ?? array()) as $id) {
+			$ip = (array)($this->request('GET', 'primary_ips/' . (int)$id)['primary_ip'] ?? array());
+			$family = (string)($ip['type'] ?? '');
+			if (($family !== 'ipv4' && $family !== 'ipv6') || !empty($ip['assignee_id'])) {
+				throw new CloudComputeException('Kept address ' . (int)$id . ' cannot be given to a new server (' . ($family ?: 'no such address')
+					. (!empty($ip['assignee_id']) ? ', on server ' . $ip['assignee_id'] : '') . ').', 409);
+			}
+			$body['public_net'][$family] = (int)$id;
+			$kept[] = (int)$id;
+		}
 		$user_data = (string)($opts['user_data'] ?? '');
-		if ($user_data === '' && (string)($opts['root_pass'] ?? '') !== '') {
-			$user_data = self::passwordUserData((string)$opts['root_pass']);
+		$root_pass = (string)($opts['root_pass'] ?? '');
+		if ($root_pass !== '') {
+			// A console password, and the first-boot script after it when one is given.
+			$user_data = self::consoleUserData($root_pass, $user_data);
 		}
 		if ($user_data !== '') {
 			$body['user_data'] = $user_data;
 		}
 		$created = $this->request('POST', 'servers', $body);
+		// The addresses it took go with it again.
+		foreach ($kept as $id) {
+			try {
+				$this->request('PUT', 'primary_ips/' . $id, array('auto_delete' => true));
+			} catch (CloudComputeException $e) {
+				error_log('HetznerComputeDriver: kept address ' . $id . ' stays past its new server\'s deletion: ' . $e->getMessage());
+			}
+		}
 		return $this->normalize((array)($created['server'] ?? array()));
 	}
 
@@ -360,6 +389,55 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 		$this->request('PUT', 'primary_ips/' . (int)$ip['id'], array('auto_delete' => true));
 	}
 
+	// ── CloudAddressCarryOver ────────────────────────────────────────────────
+
+	public function keepAddresses(string $instance_id): array {
+		$server = (array)($this->request('GET', 'servers/' . rawurlencode($instance_id))['server'] ?? array());
+		$ids = array();
+		foreach (array('ipv4', 'ipv6') as $family) {
+			$id = (int)($server['public_net'][$family]['id'] ?? 0);
+			if ($id <= 0) {
+				continue;
+			}
+			try {
+				$this->request('PUT', 'primary_ips/' . $id, array('auto_delete' => false));
+			} catch (CloudComputeException $e) {
+				// All or nothing: what was kept goes with its server again.
+				foreach ($ids as $done) {
+					try {
+						$this->request('PUT', 'primary_ips/' . $done, array('auto_delete' => true));
+					} catch (CloudComputeException $e2) {
+						error_log('HetznerComputeDriver: address ' . $done . ' stays kept past its server\'s deletion: ' . $e2->getMessage());
+					}
+				}
+				throw $e;
+			}
+			$ids[] = (string)$id;
+		}
+		if (!$ids) {
+			throw new CloudComputeException('Server ' . $instance_id . ' has no primary address to keep.', 409);
+		}
+		return $ids;
+	}
+
+	public function letGoOfAddresses(array $ids): void {
+		foreach ($ids as $id) {
+			try {
+				$ip = (array)($this->request('GET', 'primary_ips/' . (int)$id)['primary_ip'] ?? array());
+			} catch (CloudComputeException $e) {
+				if ((int)$e->getCode() === 404) {
+					continue;
+				}
+				throw $e;
+			}
+			if (!empty($ip['assignee_id'])) {
+				$this->request('PUT', 'primary_ips/' . (int)$id, array('auto_delete' => true));
+			} else {
+				$this->request('DELETE', 'primary_ips/' . (int)$id);
+			}
+		}
+	}
+
 	/**
 	 * Wait for the primary IP action a request started to succeed, asked at
 	 * the resource's own actions endpoint. Throws when it fails, or is still
@@ -482,28 +560,40 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 	}
 
 	/**
-	 * First-boot user data that sets root's password and lets root log in by
-	 * it over SSH, as a Linode image does: the install logs in by the password
-	 * the provisioning sealed before the create, and erases it at the join.
+	 * User data that sets root's password for the provider's console, and runs
+	 * $script (a first-boot script) after it when one is given. Nothing about
+	 * SSH changes here: the script decides how the server is reached.
 	 *
 	 * Hetzner's own vendor data also sets root's password (a random one, in
 	 * chpasswd's list form) and expires it, and cloud-init merges it with
 	 * this: its password module applies the vendor's list after this data's
 	 * users, so the vendor's would win. The password is therefore set by
 	 * runcmd, which runs after every password module, and chpasswd's expire is
-	 * turned off here, which this data's value decides. Only its SHA-512 crypt
-	 * hash is in the user data: Hetzner's metadata service hands user data to
-	 * any process on the server.
+	 * turned off here, which this data's value decides. The script is written
+	 * out and run by runcmd too, after the password, so the console opens the
+	 * server for the whole of a long or stuck install (a script part of its
+	 * own would sort before runcmd, and the password would wait for it). Only
+	 * the password's SHA-512 crypt hash is in the user data: Hetzner's
+	 * metadata service hands user data to any process on the server.
 	 */
-	private static function passwordUserData(string $password): string {
+	private static function consoleUserData(string $password, string $script = ''): string {
 		$salt = substr(strtr(base64_encode(random_bytes(12)), '+', '.'), 0, 16);
 		$hash = crypt($password, '$6$' . $salt . '$');
 		$quoted = json_encode($hash, JSON_UNESCAPED_SLASHES);
-		return "#cloud-config\nssh_pwauth: true\ndisable_root: false\nchpasswd:\n  expire: false\n"
-			. "write_files:\n  - path: /etc/ssh/sshd_config.d/10-joinery-install.conf\n"
-			. "    content: |\n      PermitRootLogin yes\nruncmd:\n  - [usermod, -p, " . $quoted . ", root]\n"
-			. "  - [systemctl, restart, ssh]\n";
+		$out = "#cloud-config\nchpasswd:\n  expire: false\n";
+		if ($script !== '') {
+			$out .= "write_files:\n  - path: " . self::FIRST_BOOT_PATH . "\n    permissions: '0700'\n    encoding: b64\n"
+				. "    content: " . base64_encode($script) . "\n";
+		}
+		$out .= "runcmd:\n  - [usermod, -p, " . $quoted . ", root]\n";
+		if ($script !== '') {
+			$out .= "  - [bash, " . self::FIRST_BOOT_PATH . "]\n";
+		}
+		return $out;
 	}
+
+	/** Where a first-boot script given with a console password is written and run from. */
+	const FIRST_BOOT_PATH = '/root/joinery-first-boot.sh';
 
 	/** Every server in the project. */
 	private function servers(): array {

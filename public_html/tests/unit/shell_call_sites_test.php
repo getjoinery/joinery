@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.4 - InstallJobExecutor and RunInstallJobs are gone (a server installs itself from its first boot)
  * @version 1.3 - DocumentText::runTool() read; ImageDecoder starts no process itself any more
  * @version 1.2 - ComposerValidator's two prune calls and upgrade.php's three (specs/email_provider_sdk_removal.md WP8)
  * @version 1.1 - SandboxRunner's proc_open read: an argv array, no shell
@@ -64,13 +65,11 @@ $read = array(
 	'plugins/office_editor/includes/OfficeEditor.php'               => 1,
 	'plugins/server_manager/includes/AgentDistPublisher.php'        => 1,
 	'plugins/server_manager/includes/AgentLiveProofRun.php'         => 2,
-	'plugins/server_manager/includes/InstallJobExecutor.php'        => 1,
 	'plugins/server_manager/includes/NodeMonitorHealth.php'         => 2,
 	'plugins/server_manager/includes/PublishTestGate.php'           => 1,
 	'plugins/server_manager/includes/ReleaseStatementPublisher.php' => 1,
 	'plugins/server_manager/includes/SupportBundlePublisher.php'    => 1,
 	'plugins/server_manager/includes/publish_upgrade.php'           => 5,
-	'plugins/server_manager/tasks/RunInstallJobs.php'               => 1,
 	'plugins/server_manager/utils/write_commit_map.php'             => 2,
 	'plugins/support_desk/includes/SupportDocIndex.php'             => 1,
 	'utils/create_install_sql.php'                                  => 2,

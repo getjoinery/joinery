@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.105 - Retry Install re-images the server with a new first boot (ProvisionCustomerCloud::retry_install); no install job
  * @version 1.104 - log_table_tail passes older_than_hours (specs/agent_words_outbox_email_window.md WP1)
  * @version 1.103 - use_reported_site_domain: the site address follows the domain the site's agent reports (Update the address)
  * @version 1.102 - mail_log_summary, from the Logs box's Mail received buttons (hours 24 or 168)
@@ -1173,7 +1174,7 @@ class NodeDetailActions {
 
 			case 'retry_install': {
 				// A Starter site in a container is installed by its host's agent
-				// (site_create), not by install_node: its retry puts the paid row
+				// (site_create), not from a first boot of its own: its retry puts the paid row
 				// back to ready, and the next provisioning pass installs it on the
 				// same node with the same sealed password.
 				$starter_row = CustomerCloudProvision::latest_for_node((int)$node->key);
@@ -1188,61 +1189,17 @@ class NodeDetailActions {
 					self::ok($session, $page_regex, 'The site\'s install will run again on its host at the next provisioning pass.');
 					return $base_url;
 				}
-				// Reuse params from the most recent install_node job for this node.
-				$prev = ManagementJob::latestForNode($node->key, 'install_node');
-				if (!$prev) {
-					self::fail($session, $page_regex, 'No prior install job found for this node.');
+				// A server this management node made is installed again from a
+				// new first boot: re-imaged, or made anew where the provider
+				// cannot re-image with one (ProvisionCustomerCloud::retry_install).
+				try {
+					$said = ProvisionCustomerCloud::retry_install(CustomerCloudProvision::latest_for_node((int)$node->key), (int)$uid);
+				} catch (Exception $e) {
+					self::fail($session, $page_regex, $e->getMessage());
 					return $base_url;
 				}
-				$params = $prev->get('mjb_parameters');
-				if (is_string($params)) { $params = json_decode($params, true); }
-				// A retry logs in with the install password, as the first run
-				// did, whatever the shape. A failed install keeps it; only a
-				// finished one retires it (the server refuses it, and this
-				// plane erases it). Without it the retry could only wait out
-				// the SSH budget, so say so instead.
-				$retry_provision = CustomerCloudProvision::latest_for_node((int)$node->key);
-				if ($retry_provision && (string)$retry_provision->get('cvp_install_password') === 'kept') {
-					self::fail($session, $page_regex,
-						'This install cannot be retried while its root password is kept for the beta: it is sealed to its holder\'s vault, '
-						. 'and the install logs in with it from this management node. The holder clicks Retire on the dashboard first.');
-					return $base_url;
-				}
-				if (!InstallJobExecutor::holds_install_password($node)) {
-					self::fail($session, $page_regex,
-						'This install cannot be retried: this plane no longer holds the server\'s install password, '
-						. 'its only way in (it is retired once an install finishes). Finish the site by hand from the '
-						. 'provider console, or delete the instance and provision again.');
-					return $base_url;
-				}
-				// An install made by the retired Clone (mode from_backup) has no
-				// bootstrap left to re-run: a site on a new server is a copy.
-				if (($params['mode'] ?? '') === 'from_backup') {
-					self::fail($session, $page_regex,
-						'This install was a clone, and cloning is retired. Copy the source site from its node\'s Copy tab instead.');
-					return $base_url;
-				}
-				// The admin password rides the bootstrap's stdin and exists only
-				// while the provision still seals one. Re-derived rather than
-				// carried forward from the stored parameters: a retry after the
-				// buyer revealed it (the reveal erases it in the same request)
-				// would otherwise ask for a password nothing can supply and fail
-				// the whole install. Without one the site mints its own, and the
-				// buyer's forgot-password is the way in.
-				$params = $params ?: [];
-				$params['admin_password_stdin'] = CustomerCloudProvision::holds_admin_password((int)$node->key);
-				$steps = JobCommandBuilder::build_install_node($node, $params);
-				$node->set('mgn_install_state', 'installing');
-				$node->save();
-				$job = ManagementJob::createJob($node->key, 'install_node', $steps, $params, $uid);
-				// Carry the auto-provisioned order linkage forward: the retry is the
-				// same fulfillment, and success must still send the buyer's welcome
-				// email (JobResultProcessor keys it off this field).
-				if ($prev->get('mjb_external_order_item_id')) {
-					$job->set('mjb_external_order_item_id', $prev->get('mjb_external_order_item_id'));
-					$job->save();
-				}
-				return self::jobUrl($job);
+				self::ok($session, $page_regex, $said);
+				return $base_url;
 			}
 
 			case 'provision_ssl': {

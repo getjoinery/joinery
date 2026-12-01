@@ -17,6 +17,8 @@
  *                    instance, 'enabled' or 'disabled'; null when the provider
  *                    does not say (unknown, never read as on)
  *
+ * @version 1.19 - CloudAddressCarryOver: a server's addresses kept past its deletion and given to the server made in
+ *                its place; createInstance() takes kept_addresses (specs/server_rollouts.md Q-WP5-1)
  * @version 1.18 - CloudAddressRelease: a moved address goes with its server (specs/server_rollouts.md D3a)
  * @version 1.17 - CloudFirstBootScript: how a server is handed its first-boot script; CloudRebuildFirstBoot: a rebuild
  *                runs a new one (specs/server_rollouts.md D3)
@@ -79,6 +81,9 @@ interface CloudComputeProvider {
 	 *                           Absent = none: a driver never leaves the
 	 *                           provider's own swap disk on by default (the
 	 *                           host's swap is compressed memory, host_swap.sh).
+	 *   kept_addresses  array   ids CloudAddressCarryOver::keepAddresses()
+	 *                           returned: the new instance takes those
+	 *                           addresses, which then go with it again.
 	 *
 	 * @return array Normalized instance array.
 	 * @throws CloudComputeException on any API failure.
@@ -533,6 +538,34 @@ interface CloudAddressRelease {
 
 	/** Let $address be deleted with the server that holds it. @throws CloudComputeException */
 	public function releaseAddressWithServer(string $address): void;
+}
+
+/**
+ * Optional capability: a server's addresses kept in the account when it is
+ * deleted, and given to the server made in its place (createInstance's
+ * kept_addresses), so replacing a server leaves its address, and every DNS
+ * record naming it, as they were (Hetzner's primary IPs). The caller asks
+ * `instanceof CloudAddressCarryOver`.
+ */
+interface CloudAddressCarryOver {
+
+	/**
+	 * Keep $instance_id's addresses past its deletion. Returns their ids, for
+	 * createInstance's kept_addresses and letGoOfAddresses().
+	 *
+	 * @return string[]
+	 * @throws CloudComputeException
+	 */
+	public function keepAddresses(string $instance_id): array;
+
+	/**
+	 * Undo a keep: an address still on a server goes with it again, and one
+	 * on none (its server deleted, nothing made in its place) is deleted, so
+	 * nothing is left billed. An id already gone is skipped.
+	 *
+	 * @throws CloudComputeException
+	 */
+	public function letGoOfAddresses(array $ids): void;
 }
 
 /**

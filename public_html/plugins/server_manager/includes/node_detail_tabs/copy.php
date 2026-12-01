@@ -18,6 +18,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.38 - whether a hand copy's install.sh keeps root login is read from its release against KEEP_ROOT_LOGIN_MIN_VERSION
  * @version 1.37 - names the variables node_detail.php sets; the switch-over wording flags start false
  * @version 1.36 - the reload while a copy runs is data-jy-reload-after
  * @version 1.35 - a press that asks first is submitbutton's confirm; the button posts copy_confirm=1 (no inline handler)
@@ -583,7 +584,8 @@ if ($copy_status === SiteCopy::STATUS_WAITING) {
 		echo '<pre class="bg-light p-2" style="white-space: pre-wrap; word-break: break-all;">'
 			. $copy_h(SiteCopyRunner::owner_command($site_copy)) . '</pre>';
 		// Its release's install.sh turns root login off only from KEEP_ROOT_LOGIN_MIN_VERSION (B115).
-		$copy_keeps_root = JobCommandBuilder::keep_root_login_flag((string)$site_copy->get('scp_release')) === '';
+		$copy_release = (string)$site_copy->get('scp_release');
+		$copy_keeps_root = $copy_release !== '' && version_compare($copy_release, JobCommandBuilder::KEEP_ROOT_LOGIN_MIN_VERSION, '<');
 		echo '<p>It installs this site\'s release under the same site name and domain, ends quiet, and asks to join here. '
 			. ($copy_keeps_root ? ''
 				: 'It turns root SSH login off (your provider\'s web console still logs in as root); to keep it, add '

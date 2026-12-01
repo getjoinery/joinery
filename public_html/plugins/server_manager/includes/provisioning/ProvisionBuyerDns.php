@@ -26,6 +26,7 @@
  * the buyer is shown the plane's records and the site is not asked again
  * every few minutes for ever.
  *
+ * @version 1.6 - overdue() reads the install's end from the site's run (SiteRolloutPayload::installEnded)
  * @version 1.5 - a starter host's own row has no buyer list: it is no site (it was asked every pass, and refused)
  * @version 1.4 - a site whose mailbox plugin is off (mailbox_inactive) is answered for too, not re-asked every 5 minutes
  * @version 1.3 - a site with its own mail server keeps its SPF record and its own signing key beside our sending records (walkthrough finding 174)
@@ -335,8 +336,7 @@ class ProvisionBuyerDns {
 
 	/** Whether the site's install ended longer ago than a buyer is made to wait for the list. */
 	public static function overdue(int $node_id): bool {
-		$install = ManagementJob::latestForNode($node_id, 'install_node');
-		$ended = $install ? trim((string)$install->get('mjb_completed_time')) : '';
+		$ended = SiteRolloutPayload::installEnded($node_id);
 		return $ended !== '' && (time() - strtotime($ended . ' UTC')) > SmHosting::DNS_WAIT_SECONDS;
 	}
 

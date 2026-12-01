@@ -14,6 +14,7 @@
  * the census compared informationally; Copy again and Discard; the node-id
  * word's builder, and the row swap made only in the answer to its result.
  *
+ * @version 1.13 - a copy's server installs from its first boot: the payload's fields and script, and its report's complete()
  * @version 1.12 - a copy of a current source runs at the copy floor (0.8.580, the rotated key), not 0.8.497
  * @version 1.11 - a copy's install passes --keep-root-login only to a release that knows it, and sources sit at the
  *                 raised floor, COPY_INSTALL_MIN_VERSION (B115)
@@ -73,45 +74,59 @@ $finish = function ($job, string $status, ?array $result, string $error = '') {
 // ---------------------------------------------------------------------------
 section('The install a copy\'s server runs');
 
+// The copy's first boot (SiteRolloutPayload): its fields from the provision,
+// the script the same for every install.
+SiteRolloutPayload::$release_pin = function (string $stream, string $version) {
+	return array('https://releases.example/static_files/joinery-core-' . ($version ?: '9.9.9') . '.tar.gz', str_repeat('0a', 32));
+};
+harness_defer(function () { SiteRolloutPayload::$release_pin = null; });
+$inst_source = $mk_node('instsrc', array('mgn_agent_public_key' => $source_key));
 $inst_node = $mk_node('inst', array('mgn_web_root' => '/var/www/html/scpsite/public_html'));
-$params = array('mode' => 'copy', 'sitename' => 'scpsite', 'domain' => 'scp.example.org', 'docker_mode' => 'bare-metal',
-	'admin_email' => 'owner@example.org', 'admin_password_stdin' => true,
-	'copy_of' => 4242, 'copy_of_key' => $source_key, 'release' => '0.8.497');
-$steps = JobCommandBuilder::build_install_node($inst_node, $params);
-$session_cmd = (string)$steps[count($steps) - 1]['cmd'];
-check(strpos($session_cmd, '/utils/latest_release?version=0.8.497') !== false,
-	'the copy fetches its source\'s exact release, never the newest');
-check(strpos($steps[0]['cmd'], 'latest_release?version=0.8.497') !== false, 'and the preflight checks that release is served');
-check(strpos($session_cmd, " --dormant --copy-of=4242 --copy-of-key='" . $source_key . "'") !== false,
-	'the site install is dormant and records the source\'s node id and agent key', $session_cmd);
-check(strpos($session_cmd, '--admin-email') === false && empty($steps[count($steps) - 1]['stdin']),
-	'a copy creates no admin account and reads no password: its accounts are its source\'s');
-// B115: the copy runs its source's release's install.sh, which stops at an option it does not know.
-check(strpos($session_cmd, '--keep-root-login') === false && strpos($session_cmd, './install.sh -y -q server --outbound-') !== false,
-	'a copy at a release before ' . JobCommandBuilder::KEEP_ROOT_LOGIN_MIN_VERSION . ' is not passed --keep-root-login (it never turns root login off)', $session_cmd);
-$krl = JobCommandBuilder::build_install_node($inst_node, array_replace($params, array('release' => JobCommandBuilder::KEEP_ROOT_LOGIN_MIN_VERSION)));
-check(strpos((string)$krl[count($krl) - 1]['cmd'], './install.sh -y -q server --keep-root-login --outbound-') !== false,
-	'one at ' . JobCommandBuilder::KEEP_ROOT_LOGIN_MIN_VERSION . ' or later keeps root login, so the plane can log in again');
+$copy_prov = function (array $over = array()) use ($inst_source) {
+	$p = new CustomerCloudProvision(NULL);
+	foreach (array_replace(array('cvp_origin' => 'admin', 'cvp_domain' => 'scp.example.org', 'cvp_slug' => 'scpsite',
+		'cvp_sitename' => 'scpsite', 'cvp_docker_mode' => 'bare-metal', 'cvp_install_mode' => 'copy',
+		'cvp_source_node_id' => (int)$inst_source->key, 'cvp_release' => '0.8.497', 'cvp_buyer_email' => 'owner@example.org'), $over) as $k => $v) {
+		$p->set($k, $v);
+	}
+	return $p;
+};
+$pinned = array();
+SiteRolloutPayload::$release_pin = function (string $stream, string $version) use (&$pinned) {
+	$pinned[] = $version;
+	return array('https://releases.example/static_files/joinery-core-' . ($version ?: '9.9.9') . '.tar.gz', str_repeat('0a', 32));
+};
+$copy_fields = SiteRolloutPayload::fields($copy_prov(), true);
+check(end($pinned) === '0.8.497' && strpos($copy_fields['RELEASE_URL'], '0.8.497') !== false,
+	'the copy installs its source\'s exact release, never the newest');
+check($copy_fields['COPY_OF'] === (string)(int)$inst_source->key && $copy_fields['COPY_OF_KEY'] === $source_key,
+	'the site install is dormant and records the source\'s node id and agent key');
+check($copy_fields['ADMIN_EMAIL'] === '' && $copy_fields['ADMIN_PASSWORD_FETCH'] === '',
+	'a copy creates no admin account and fetches no password: its accounts are its source\'s');
+check($copy_fields['BETA_ROOT_ACCESS'] === '', 'and never offers emergency root access: its settings are its source\'s');
+$script = (string)file_get_contents(SiteRolloutPayload::templatePath());
+check(strpos($script, 'SITE_EXTRA+=(--dormant "--copy-of=${COPY_OF}" "--copy-of-key=${COPY_OF_KEY}")') !== false,
+	'the script installs it dormant, by those two fields');
+// B115: the copy runs its source's release's install.sh, which stops at an
+// option it does not know; --keep-root-login is passed to no install, and
+// root password login is closed by the script itself whatever ran.
+check(strpos($script, '--keep-root-login') === false && strpos($script, "'PasswordAuthentication no'") !== false,
+	'no install is passed --keep-root-login, and the script closes root password login itself');
 check(version_compare(JobCommandBuilder::COPY_SOURCE_MIN_VERSION, JobCommandBuilder::COPY_INSTALL_MIN_VERSION, '>=')
 	&& version_compare(JobCommandBuilder::COPY_FROM_BACKUPS_MIN_VERSION, JobCommandBuilder::COPY_INSTALL_MIN_VERSION, '>='),
 	'no copy is started from a release whose install.sh lacks an option a copy\'s install passes');
 foreach (array(
-	'docker'      => array('docker_mode' => 'docker'),
-	'a bad key'   => array('copy_of_key' => 'not-a-key'),
-	'no release'  => array('release' => 'latest'),
-	'no source'   => array('copy_of' => 0),
+	'docker'      => array('cvp_docker_mode' => 'docker'),
+	'a source with no agent key' => array('cvp_source_node_id' => (int)$inst_node->key),
+	'no release'  => array('cvp_release' => 'latest'),
+	'no source'   => array('cvp_source_node_id' => 0),
 ) as $what => $over) {
 	$threw = false;
-	try { JobCommandBuilder::build_install_node($inst_node, array_replace($params, $over)); } catch (Exception $e) { $threw = true; }
+	try { SiteRolloutPayload::fields($copy_prov($over), false); } catch (Exception $e) { $threw = true; }
 	check($threw, 'a copy install with ' . $what . ' is refused');
 }
-$fresh = JobCommandBuilder::build_install_node($inst_node, array('mode' => 'fresh', 'sitename' => 'scpsite',
-	'domain' => 'scp.example.org', 'docker_mode' => 'bare-metal'));
-check(strpos((string)$fresh[count($fresh) - 1]['cmd'], 'latest_release?version') === false
-	&& strpos((string)$fresh[count($fresh) - 1]['cmd'], '--dormant') === false,
-	'every other install still takes the newest release and is not dormant');
-check(strpos((string)$fresh[count($fresh) - 1]['cmd'], './install.sh -y -q server --keep-root-login') !== false,
-	'and keeps root login: the newest release knows the option');
+$fresh = SiteRolloutPayload::fields($copy_prov(array('cvp_install_mode' => 'fresh', 'cvp_release' => '')), false);
+check(end($pinned) === '' && $fresh['COPY_OF'] === '', 'every other install takes the newest release and is not dormant');
 
 // ---------------------------------------------------------------------------
 section('A copy provision');
@@ -151,12 +166,13 @@ section('A finished copy install leaves the row a copy');
 
 $inst_copy = $mk_node('instcopy', array('mgn_web_root' => '/var/www/html/scpsite/public_html',
 	'mgn_install_state' => 'installing', 'mgn_copy_of_node_id' => (int)$inst_node->key));
-$ijob = ManagementJob::createJob($inst_copy->key, 'install_node', $steps, array(), null);
-harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $ijob->key);
-$ijob->set('mjb_status', 'completed');
-$ijob->set('mjb_output', "...\nINSTALL_SUCCESS\n");
-$ijob->save();
-JobResultProcessor::process($ijob);
+$copy_row = $copy_prov(array('cvp_slug' => 'harnessscp-instcopy-' . $tag, 'cvp_status' => 'installing',
+	'cvp_mgn_managed_node_id' => (int)$inst_copy->key, 'cvp_usr_user_id' => 1));
+$copy_row->save();
+harness_register_row('cvp_customer_cloud_provisions', 'cvp_customer_cloud_provision_id', (int)$copy_row->key);
+$copy_run = SiteRolloutPayload::openRun($copy_row, null);
+harness_register_model('ServerRollout', $copy_run->key);
+(new SiteRolloutPayload())->complete($copy_run, array('install_lines' => ''));
 $inst_copy->load();
 check($inst_copy->get('mgn_install_state') === 'copy', 'a copy\'s successful install leaves its row in state copy, not working',
 	var_export($inst_copy->get('mgn_install_state'), true));

@@ -24,6 +24,7 @@
  *  - the account: added under the name typed, checked without losing it, its
  *    key replaced only by a token that reaches the same servers.
  *
+ * @version 1.5 - a server's addresses kept past its deletion and given to the server made in its place
  * @version 1.4 - servers carry their location at the top, datacenter null, as the API answers now (B43)
  * @version 1.3 - root's password by runcmd from its hash, the plaintext nowhere in the user data (B32)
  * @version 1.2 - plans by location: one withdrawn from a location is not sold there, though its price list names it (B31)
@@ -48,7 +49,7 @@ $api = array('seen' => array(), 'unauthorized' => false, 'status' => array(), 'a
 ));
 $server = function ($id, $status, $ip, $loc = 'fsn1', $out = 0) {
 	return array('id' => $id, 'name' => 'srv-' . $id, 'status' => $status, 'created' => '2026-10-01T10:00:00+00:00',
-		'public_net' => array('ipv4' => array('id' => $id * 10, 'ip' => $ip), 'ipv6' => array('ip' => '2a01:4f8:c17:' . $id . '::/64'),
+		'public_net' => array('ipv4' => array('id' => $id * 10, 'ip' => $ip), 'ipv6' => array('id' => $id * 10 + 1, 'ip' => '2a01:4f8:c17:' . $id . '::/64'),
 			'firewalls' => array(array('id' => 77))),
 		// As Hetzner answers since its datacenter field went: the location at the top, datacenter null.
 		'location' => array('name' => $loc), 'datacenter' => null,
@@ -132,8 +133,21 @@ $handler = function (RequestInterface $req, array $opts) use (&$api, $server) {
 		return $json(array('action' => array('id' => (int)$mm[1], 'command' => $a['command'], 'status' => $status,
 			'error' => $status === 'error' ? array('message' => 'server is running') : null)));
 	}
-	if ($m === 'PUT' && preg_match('#^/v1/primary_ips/(\d+)$#', $path)) {
+	if ($m === 'PUT' && preg_match('#^/v1/primary_ips/(\d+)$#', $path, $mm)) {
+		if ((int)$mm[1] === (int)($api['put_fails'] ?? 0)) {
+			return $json(array('error' => array('code' => 'server_error', 'message' => 'try again')), 503);
+		}
 		return $json(array('primary_ip' => array()));
+	}
+	// Addresses by id, for a carry-over: kept_ips[id] = [type, assignee_id].
+	if ($m === 'GET' && preg_match('#^/v1/primary_ips/(\d+)$#', $path, $mm)) {
+		$k = $api['kept_ips'][(int)$mm[1]] ?? null;
+		return $k ? $json(array('primary_ip' => array('id' => (int)$mm[1], 'type' => $k[0], 'assignee_id' => $k[1])))
+			: $json(array('error' => array('code' => 'not_found', 'message' => 'no such primary ip')), 404);
+	}
+	if ($m === 'DELETE' && preg_match('#^/v1/primary_ips/(\d+)$#', $path, $mm)) {
+		unset($api['kept_ips'][(int)$mm[1]]);
+		return Create::promiseFor(new Response(204));
 	}
 	if ($m === 'GET' && $path === '/v1/firewalls/77') {
 		return $json(array('firewall' => array('id' => 77, 'name' => 'web-only')));
@@ -181,15 +195,53 @@ check($post[2]['name'] === 'copy-of-site.example.org-12' && $post[2]['server_typ
 	&& $post[2]['image'] === 'ubuntu-26.04' && !isset($post[2]['ssh_keys']) && $post[2]['public_net']['enable_ipv6'] === true,
 	'created with a name Hetzner takes, no key, both families', json_encode($post[2]));
 $ud = (string)$post[2]['user_data'];
-preg_match('/^runcmd:\n  - \[usermod, -p, ("[^"\n]+"), root\]\n  - \[systemctl, restart, ssh\]\n$/m', $ud, $ud_m);
+preg_match('/^runcmd:\n  - \[usermod, -p, ("[^"\n]+"), root\]\n$/m', $ud, $ud_m);
 $ud_hash = isset($ud_m[1]) ? (string)json_decode($ud_m[1]) : '';
 check(strpos($ud, '#cloud-config') === 0 && strpos($ud_hash, '$6$') === 0 && hash_equals($ud_hash, crypt('Aa1!secret"quote', $ud_hash))
-	&& strpos($ud, 'PermitRootLogin yes') !== false && $post[3] === 'Bearer hz-token',
-	'its root password is the one sealed before the create, set by runcmd from its hash, after cloud-init\'s password module (B32)', $ud);
+	&& strpos($ud, 'PermitRootLogin') === false && strpos($ud, 'ssh_pwauth') === false && $post[3] === 'Bearer hz-token',
+	'its root password is the one sealed before the create, set by runcmd from its hash, after cloud-init\'s password module (B32), '
+	. 'and SSH is not opened to it', $ud);
 check(strpos($ud, 'Aa1!secret') === false && strpos($ud, "chpasswd:\n  expire: false\n") !== false && strpos($ud, 'users:') === false,
 	'the user data, which Hetzner serves to any process on the server, holds no plaintext; the vendor\'s expiry is turned off', $ud);
 check($made['id'] === '1003' && $made['ip'] === '203.0.113.30' && $made['ipv6'] === '2a01:4f8:c17:1003::1' && $made['disk_encryption'] === 'disabled',
 	'the server in the platform\'s shape: its address, its IPv6 the ::1 of its /64, no provider layer', json_encode($made));
+// ---------------------------------------------------------------------------
+section('A server replaced at the same address (CloudAddressCarryOver)');
+
+check($driver instanceof CloudAddressCarryOver, 'Hetzner keeps a server\'s addresses for the one made in its place');
+$api['seen'] = array();
+$kept = $driver->keepAddresses('1001');
+$puts = array_values(array_filter($api['seen'], function ($s) { return $s[0] === 'PUT'; }));
+check($kept === array('10010', '10011') && count($puts) === 2 && $puts[0][1] === '/v1/primary_ips/10010' && $puts[0][2] === array('auto_delete' => false)
+	&& $puts[1][1] === '/v1/primary_ips/10011', 'its IPv4 and IPv6 are kept past its deletion', json_encode($api['seen']));
+$api['put_fails'] = 10011;
+$api['seen'] = array();
+$threw = '';
+try { $driver->keepAddresses('1001'); } catch (CloudComputeException $e) { $threw = $e->getMessage(); }
+$puts = array_values(array_filter($api['seen'], function ($s) { return $s[0] === 'PUT'; }));
+check($threw !== '' && count($puts) === 3 && $puts[2][1] === '/v1/primary_ips/10010' && $puts[2][2] === array('auto_delete' => true),
+	'a keep that fails part-way puts back what it kept: all or nothing (review B14)', json_encode($puts));
+unset($api['put_fails']);
+$api['kept_ips'] = array(10010 => array('ipv4', null), 10011 => array('ipv6', null));
+$api['seen'] = array();
+$driver->createInstance(array('label' => 'again', 'region' => 'fsn1', 'type' => 'cx22', 'image' => 'ubuntu-26.04', 'kept_addresses' => $kept));
+$post = $last('POST', '/v1/servers');
+check(($post[2]['public_net']['ipv4'] ?? null) === 10010 && ($post[2]['public_net']['ipv6'] ?? null) === 10011,
+	'the new server is made with them', json_encode($post[2]['public_net'] ?? null));
+$after = array_values(array_filter($api['seen'], function ($s) { return $s[0] === 'PUT'; }));
+check(count($after) === 2 && $after[0][2] === array('auto_delete' => true), 'and they go with it again');
+$api['kept_ips'][10010] = array('ipv4', 1003);
+$threw = '';
+try { $driver->createInstance(array('label' => 'x', 'region' => 'fsn1', 'type' => 'cx22', 'image' => 'ubuntu-26.04', 'kept_addresses' => array('10010'))); }
+catch (CloudComputeException $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'on server 1003') !== false, 'an address already on a server is never taken from it', $threw);
+$api['kept_ips'] = array(10010 => array('ipv4', 1003), 10011 => array('ipv6', null));
+$api['seen'] = array();
+$driver->letGoOfAddresses(array('10010', '10011', '99999'));
+check($last('PUT', '/v1/primary_ips/10010')[2] === array('auto_delete' => true) && $last('DELETE', '/v1/primary_ips/10011') !== null
+	&& !isset($api['kept_ips'][10011]), 'let go: one on a server goes with it again, one on none is deleted, one gone is skipped');
+$api['kept_ips'] = array();
+
 $threw = '';
 try { $driver->createInstance(array('label' => 'x', 'region' => 'fsn1', 'type' => 'cx22', 'image' => 'ubuntu-26.04', 'disk_encryption' => 'enabled')); }
 catch (CloudComputeException $e) { $threw = $e->getMessage(); }

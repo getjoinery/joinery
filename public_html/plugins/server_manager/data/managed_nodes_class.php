@@ -1670,8 +1670,7 @@ class ManagedNode extends SystemBase {
 		// out of it, but ssh itself reads an argument that starts with "-" as an
 		// option, and -oProxyCommand= runs a command on this machine. So the user is
 		// a plain account name and the host a hostname or IP address, nothing else
-		// (specs/shell_command_audit.md U2). The same test runs where the command is
-		// built, in InstallJobExecutor, so a row written any other way is refused there too.
+		// (specs/shell_command_audit.md U2).
 		// An empty user is a node made without one (an agent join, a copy, a
 		// provisioned server): the column's default, root, fills it on insert.
 		$ssh_user = (string)$this->get('mgn_ssh_user');

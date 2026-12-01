@@ -33,6 +33,7 @@
  * row at once. Both take the row's lock (SELECT … FOR UPDATE) and re-read it
  * before they decide, so neither saves over the other's state.
  *
+ * @version 1.7 - a held root password's blocker says how it is retired now (no retire_install_password job)
  * @version 1.6 - the customer emails are on the outbox, about the row; done is send-once; apply_status() names the
  *                email it owes and poll() and cancel() send it after the lock; $mailer is gone (specs/email_outbox.md)
  * @version 1.5 - a kept install password (beta_break_glass_root_access) is retired by its holder's Retire click, and the
@@ -212,10 +213,12 @@ class InstanceTransfers {
 		$password = (string)$provision->get('cvp_install_password');
 		if (in_array($password, CustomerCloudProvision::PASSWORD_HELD_STATES, true)) {
 			$items[] = self::item('install_password', 'The install password is retired', 'blocker',
-				'The machine still accepts the install password (' . $password . ').',
+				'This management node still holds the server\'s root password (' . $password . ').',
 				$password === 'kept'
 					? 'Retire it first: the holder clicks Retire on the dashboard. A working credential of ours must not ride along.'
-					: 'Retire it first (re-run retire_install_password from its job page): a working credential of ours must not ride along.');
+					: 'Retire it first: it is retired once the server\'s agents are admitted, and on a server installed over SSH by an '
+						. 'earlier release once its disable_root_login job succeeds (re-run it from its job page). A working credential '
+						. 'of ours must not ride along.');
 		} elseif ($password === '') {
 			$items[] = self::item('install_password', 'The install password is retired', 'warning',
 				'This site predates keyless provisioning, so there is no record of how it was reached.',

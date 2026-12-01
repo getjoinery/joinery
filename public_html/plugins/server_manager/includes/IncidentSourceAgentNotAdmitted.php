@@ -14,6 +14,7 @@
  * has paired with it. Read from the plane's own rows; the provider is not
  * asked here.
  *
+ * @version 1.1 - the install's end is the site's run's (SiteRolloutPayload::installEnded)
  * @version 1.0
  */
 class IncidentSourceAgentNotAdmitted implements IncidentSource {
@@ -35,8 +36,7 @@ class IncidentSourceAgentNotAdmitted implements IncidentSource {
 		if (!$provision || (string)$provision->get('cvp_status') !== 'done') {
 			return null;
 		}
-		$install = ManagementJob::latestForNode((int)$node->key, 'install_node');
-		$ended = $install ? trim((string)$install->get('mjb_completed_time')) : '';
+		$ended = SiteRolloutPayload::installEnded((int)$node->key);
 		if ($ended === '' || time() - strtotime($ended . ' UTC') < self::WAIT_SECONDS) {
 			return null;
 		}

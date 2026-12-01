@@ -31,8 +31,11 @@
  *      simply no longer managed.
  *
  * Removal never deletes an instance itself. On the test account,
- * TestSiteDiscard deletes the server and then removes its nodes.
+ * TestSiteDiscard deletes the server and then removes its nodes. Addresses a
+ * retry kept for a server never made (cvp_kept_address_ids) are let go of,
+ * since nothing will take them.
  *
+ * @version 1.7 - addresses kept for a retried site's next server are let go of with the node
  * @version 1.6 - the header names TestSiteDiscard, which deletes a test server before removing its nodes
  * @version 1.5 - a node with a copy under way, of it or as its copy's row, is refused until the copy is discarded or
  *               kept (copy_refusal, B116): the copy was left live with no source, its provision advancing every tick
@@ -427,6 +430,27 @@ class NodeRemoval {
 				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . ') deleted at '
 				. self::account_label($node) . '; typed "' . trim($typed_attest) . '"');
 		}
-		return $node->remove_permanently();
+		// Addresses a retry kept for a server that was never made: no server
+		// will take them now, and they are billed until let go of. Found
+		// first, let go of once the node is gone (its provision rows go with
+		// it, so nothing is saved to them).
+		$holding = array();
+		if (class_exists('ProvisionCustomerCloud')) {
+			foreach (new MultiCustomerCloudProvision(array('cvp_mgn_managed_node_id' => (int)$node->key, 'deleted' => false)) as $provision) {
+				if (trim((string)$provision->get('cvp_kept_address_ids')) !== '') {
+					$holding[] = $provision;
+				}
+			}
+		}
+		$released = $node->remove_permanently();
+		foreach ($holding as $provision) {
+			$ids = (string)$provision->get('cvp_kept_address_ids');
+			$why = ProvisionCustomerCloud::let_go_of_kept_addresses($provision, false);
+			if ($why !== '') {
+				$released[] = 'The addresses kept for its next server (' . $ids . ') could not be let go of: ' . $why
+					. ' Delete them in the provider\'s console; they are billed until then.';
+			}
+		}
+		return $released;
 	}
 }

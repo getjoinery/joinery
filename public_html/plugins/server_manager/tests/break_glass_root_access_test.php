@@ -35,6 +35,7 @@
  *
  * Rows go to the test database and are deleted.
  *
+ * @version 1.4 - a box installed from its first boot is retired at once (its password erased), with no retire job
  * @version 1.3 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.2 - a Docker host's own node is the machine, not a container (live check 2026-10-25)
  * @version 1.1 - disable_root_login's builder and result (WP4)
@@ -126,6 +127,9 @@ function bg_box(string $tag, array $over = array()) {
 	$prov->set('cvp_install_password', 'held');
 	$prov->set('cvp_root_access_offered', true);
 	$prov->set('cvp_root_pass_sealed', (new SecretBox())->seal(BreakGlassRootAccess::SECRETBOX_LOCATOR, 'RootPass-' . $tag . '-' . $suffix));
+	// Installed from its first boot (any run id says so): SSH never took the
+	// password, so retiring it erases it.
+	$prov->set('cvp_sro_server_rollout_id', 990000000 + random_int(0, 999999));
 	foreach ($over as $k => $v) {
 		$prov->set($k, $v);
 	}
@@ -149,8 +153,9 @@ function bg_flag($v): bool {
 
 /** The SecretBox copy, opened the way the install executor opens it. */
 function bg_executor_password($node): ?string {
-	$m = new ReflectionMethod('InstallJobExecutor', 'resolve_password');
-	return $m->invoke((new ReflectionClass('InstallJobExecutor'))->newInstanceWithoutConstructor(), $node);
+	$provision = CustomerCloudProvision::latest_for_node((int)$node->key);
+	$opened = $provision ? (new SecretBox())->open((string)$provision->get('cvp_root_pass_sealed')) : array('state' => 'none');
+	return ($opened['state'] ?? '') === 'ok' ? (string)$opened['value'] : null;
 }
 
 /** Register every job made for this node for teardown. */
@@ -243,8 +248,8 @@ $retired_when = function (string $tag, string $what, array $over = array(), ?cal
 	$probe->probe($p);
 	bg_register_jobs($n);
 	$raw = bg_raw((int)$p->key);
-	check($raw['cvp_install_password'] === 'retiring' && $raw['cvp_root_pass_vault_sealed'] === null
-		&& ManagementJob::latestForNode((int)$n->key, 'retire_install_password') !== null,
+	check($raw['cvp_install_password'] === 'retired' && $raw['cvp_root_pass_vault_sealed'] === null
+		&& $raw['cvp_root_pass_sealed'] === null,
 		'retired when ' . $what, (string)$refusal . ' / ' . $raw['cvp_install_password']);
 };
 harness_set_setting_mem(BreakGlassRootAccess::SETTING, '0');
@@ -312,7 +317,7 @@ harness_set_setting_mem(BreakGlassRootAccess::HOLDER_SETTING, (string)$holder->k
 // The next pass retires it, as today.
 $probe->probe(new CustomerCloudProvision((int)$p->key, TRUE));
 bg_register_jobs($n);
-check(bg_raw((int)$p->key)['cvp_install_password'] === 'retiring', 'and the next pass retires it');
+check(bg_raw((int)$p->key)['cvp_install_password'] === 'retired', 'and the next pass retires it');
 
 // ======================================================================
 section('Reveal and Retire: only the holder, vault open, second factor used recently');
@@ -338,7 +343,7 @@ $session = new BreakGlassFakeSession((int)$holder->key);
 check(BreakGlassRootAccess::reveal($kept, $session) === 'RootPass-kept-' . $suffix, 'Reveal shows the kept password');
 
 // ======================================================================
-section('Retire: back under SecretBox at held, and the existing retire completes it');
+section('Retire: back under SecretBox at held, and the next pass retires it');
 // ======================================================================
 // The reveal opened sealed content, so the rest of this process writes
 // under the sealed-content rule, as the dashboard's Retire does.
@@ -348,7 +353,7 @@ bg_register_events((int)$prov->key);
 $raw = bg_raw((int)$prov->key);
 check($raw['cvp_install_password'] === 'held' && $raw['cvp_root_pass_vault_sealed'] === null, 'Retire returns the row to held and clears the vault column');
 check(!bg_flag($raw['cvp_root_access_offered']), 'and clears offered, so it is never kept again');
-check(bg_executor_password($node) === 'RootPass-kept-' . $suffix, 'the SecretBox copy opens with the install executor\'s own reader');
+check(bg_executor_password($node) === 'RootPass-kept-' . $suffix, 'the SecretBox copy opens under the provision\'s own locator');
 $events = BreakGlassRootAccess::events_for_provision((int)$prov->key);
 $kinds = array_map(function ($e) { return $e['event']; }, $events);
 check(count(array_filter($kinds, function ($k) { return $k === 'retire'; })) === 1
@@ -359,13 +364,9 @@ SealedEgressGuard::reset();
 check(BreakGlassRootAccess::keep_refusal(new CustomerCloudProvision((int)$prov->key, TRUE), $node) !== null, 'a box retired by its holder is not kept again');
 $probe->probe(new CustomerCloudProvision((int)$prov->key, TRUE));
 bg_register_jobs($node);
-check(bg_raw((int)$prov->key)['cvp_install_password'] === 'retiring', 'the next pass queues the retire job');
-$job = ManagementJob::latestForNode((int)$node->key, 'retire_install_password');
-$job->set('mjb_status', 'completed');
-$job->save();
-$probe->probe(new CustomerCloudProvision((int)$prov->key, TRUE));
 $raw = bg_raw((int)$prov->key);
-check($raw['cvp_install_password'] === 'retired' && $raw['cvp_root_pass_sealed'] === null, 'and its answer retires the password, as any install password is retired');
+check($raw['cvp_install_password'] === 'retired' && $raw['cvp_root_pass_sealed'] === null,
+	'the next pass retires the password, as any root password is retired');
 
 // ======================================================================
 section('A key rotation of the holder\'s vault re-wraps a kept row');
@@ -426,10 +427,12 @@ $drl_refused = function ($n) {
 	try { JobCommandBuilder::build_disable_root_login($n); return ''; } catch (Exception $e) { return $e->getMessage(); }
 };
 list($hn, $hp) = $drl_box('drlheld');
-check(strpos($drl_refused($hn), 'install password') !== false, 'refused while the install password is held', $drl_refused($hn));
+// Nothing of this management node's signs in to the machine, so a held or
+// retiring password stands in the way of nothing.
+check($drl_refused($hn) === '', 'not refused while the password is held', $drl_refused($hn));
 $hp->set('cvp_install_password', 'retiring');
 $hp->save();
-check(strpos($drl_refused($hn), 'cleanup is running') !== false, 'refused while it is retiring', $drl_refused($hn));
+check($drl_refused($hn) === '', 'nor while it is retiring', $drl_refused($hn));
 $cn = new ManagedNode((int)$hn->key, TRUE);
 $cn->set('mgn_container_name', 'bgsite');
 check(strpos($drl_refused($cn), 'container') !== false, 'refused on a container node, which is not the machine', $drl_refused($cn));

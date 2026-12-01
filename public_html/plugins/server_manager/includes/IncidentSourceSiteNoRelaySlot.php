@@ -18,6 +18,7 @@
  * (re-run finding 113: a shard whose applier had stopped answered every add
  * with a timeout, and two sites sat enrolled in name only). Recorded facts only.
  *
+ * @version 1.2 - the install's end is the site's run's (SiteRolloutPayload::installEnded)
  * @version 1.1 - a slot assigned and never applied on its shard
  * @version 1.0
  */
@@ -46,8 +47,7 @@ class IncidentSourceSiteNoRelaySlot implements IncidentSource {
 		if ($slot !== null) {
 			return self::unapplied($provision, $slot);
 		}
-		$install = ManagementJob::latestForNode((int)$node->key, 'install_node');
-		$ended = $install ? trim((string)$install->get('mjb_completed_time')) : '';
+		$ended = SiteRolloutPayload::installEnded((int)$node->key);
 		if ($ended === '' || (time() - strtotime($ended . ' UTC')) < self::WAIT_MINUTES * 60) {
 			return null;
 		}

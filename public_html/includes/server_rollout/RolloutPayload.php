@@ -16,10 +16,19 @@
  * acceptsBroughtServer(): bool; without it, or false, no brought command is
  * offered for it (ServerRolloutEndpoint::broughtScript).
  *
+ * A payload whose feature makes the server itself (a site: its provision
+ * creates the server in the buyer's account or one of ours, with the run's
+ * first boot from ServerRolloutRunner::firstBootOptionsFor) holds the
+ * credential the runner then polls and fails it with. It says so with a
+ * method of its own, driver(ServerRollout $run): CloudComputeProvider,
+ * which throws CloudComputeException when there is none; the runner asks it
+ * before the run's own account or token.
+ *
  * A payload is registered by key in RolloutPayloadRegistry: core's in its
  * CORE list, a plugin's in its plugin.json under `rolloutPayloads`, which
  * resolves only while that plugin is active.
  *
+ * @version 1.2 - a payload's own driver(): the feature that makes the server holds its credential
  * @version 1.1 - addressName(), handOver(): an update that replaces the server (specs/server_rollouts.md D3a)
  * @version 1.0
  */

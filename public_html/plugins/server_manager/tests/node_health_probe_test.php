@@ -155,16 +155,13 @@ section('What SSH still owns');
 // operations cross. If it GROWS this fails and names the newcomer, because a new
 // SSH-only operation is a step backwards taken by accident.
 //
-// The ones that stay by design are the bootstrap pair: install_node, the single
-// bootstrap session in a machine's life (ssh_single_bootstrap.md), and its
-// closing session. provision_ssl went to the agent; enable_agent and
+// None is left. provision_ssl went to the agent; enable_agent and
 // discover_nodes were deleted outright; the relay builders died with the ssh
 // era (relay_without_a_shell.md) - a relay is born from user-data and never runs
 // a job.
-$expected_ssh_only = array(
-	'install_node',
-	'retire_install_password',   // the bootstrap's closing session: password login turned off over the same sealed password, once the machine's agents are admitted
-);
+// A server's install is its own first boot (SiteRolloutPayload), and its
+// root password was never taken over SSH, so nothing is left.
+$expected_ssh_only = array();
 
 $source   = file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/JobCommandBuilder.php'));
 $suffixes = array('_ssh', '_api', '_primitive', '_probe');

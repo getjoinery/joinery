@@ -15,6 +15,7 @@
  * not count. Every hosting page asks here, so they appear and disappear
  * together; the menus follow the setting.
  *
+ * @version 1.14 - the install's end is the site's run's (SiteRolloutPayload::installEnded)
  * @version 1.13 - awaits_address(): the Dashboard says a built site whose name is not pointed yet waits for its DNS records
  * @version 1.12 - DNS_WAIT_SECONDS is fifteen minutes: a site answers within about five, and a stuck leg held the whole list for thirty
  * @version 1.11 - support_lines() says each site's state in a buyer's words (re-run: the assistant read raw status codes)
@@ -102,8 +103,7 @@ class SmHosting {
 				return true;
 			}
 		}
-		$install = ManagementJob::latestForNode($node_id, 'install_node');
-		$ended = $install ? trim((string)$install->get('mjb_completed_time')) : '';
+		$ended = SiteRolloutPayload::installEnded($node_id);
 		return $ended === '' || (time() - strtotime($ended . ' UTC')) > self::TOLD_WAIT_SECONDS;
 	}
 

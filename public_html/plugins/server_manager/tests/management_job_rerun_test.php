@@ -11,7 +11,8 @@
  * The property under test: re-running a job queues a fresh pending job for the
  * same node with the same unit of work in the same shape. A primitive job's
  * envelope (primitive + params, and the record params the plane keeps) is
- * copied; a step job's steps are copied. A job with neither is refused, because
+ * copied. A step job from an earlier release is refused, since nothing runs a
+ * step list. A job with neither is refused, because
  * the failure this guards against was exactly that: the re-run path read only
  * `steps`, so a primitive job re-ran as a zero-step job that completed green
  * having done nothing.
@@ -20,6 +21,7 @@
  *
  * Run: php plugins/server_manager/tests/management_job_rerun_test.php
  *
+ * @version 1.1 - a step job is refused: the SSH install executor that ran them is gone
  * @version 1.0
  */
 
@@ -77,30 +79,41 @@ try {
 	check(!isset($old_page_logic['primitive']), 'the steps key of a primitive job carries no envelope (what the old re-run replayed)');
 
 	// ---------------------------------------------------------------------
-	section('A step job re-runs as a step job');
+	section('A step job from before is refused, since nothing runs a step list');
 	// ---------------------------------------------------------------------
 
+	// A row an earlier release filed (an install over SSH): stored as it was,
+	// and re-running it would queue work nothing picks up.
 	$steps = [
 		['label' => 'one', 'type' => 'ssh', 'cmd' => 'true'],
-		['label' => 'two', 'type' => 'ssh', 'cmd' => 'true'],
 		['label' => 'tidy', 'type' => 'ssh', 'cmd' => 'true', 'teardown' => true],
 	];
-	// install_node, because the bootstrap pair are the only step jobs left —
-	// everything else reaches a node as a primitive, and createJob refuses a
-	// step list under any other type.
-	$sorig = ManagementJob::createJob($node_id, 'install_node', $steps, ['note' => 'x'], $created_by);
-	$job_ids[] = (int)$sorig->key;
+	$sorig = new ManagementJob(NULL);
+	$sorig->set('mjb_mgn_managed_node_id', $node_id);
+	$sorig->set('mjb_job_type', 'install_node');
 	$sorig->set('mjb_status', 'failed');
+	$sorig->set('mjb_commands', json_encode(['steps' => $steps]));
+	$sorig->set('mjb_total_steps', 1);
+	$sorig->set('mjb_current_step', 0);
+	$sorig->set('mjb_created_by', $created_by);
 	$sorig->save();
+	$job_ids[] = (int)$sorig->key;
+	$step_refusal = '';
+	try {
+		$sagain = $sorig->rerun($created_by);
+		$job_ids[] = (int)$sagain->key;
+	} catch (Exception $e) {
+		$step_refusal = $e->getMessage();
+	}
+	check(strpos($step_refusal, 'nothing will run') !== false, 'the re-run is refused, naming why', $step_refusal);
 
-	$sagain = $sorig->rerun($created_by);
-	$job_ids[] = (int)$sagain->key;
-	check(!$sagain->isPrimitiveJob(), 'the re-run is a step job');
-	check(json_decode($sagain->get('mjb_commands'), true)['steps'] == $steps, 'same steps, teardown included');
-	check(json_decode($sagain->get('mjb_parameters'), true) == ['note' => 'x'], 'same parameters');
-	check((int)$sagain->get('mjb_total_steps') === 2, 'main-phase step count (teardown excluded)');
-	check($sagain->get('mjb_status') === 'queued',
-		'queued for the install executor, which is the only thing that runs steps');
+	$filed = false;
+	try {
+		ManagementJob::createJob($node_id, 'install_node', $steps, null, $created_by);
+		$filed = true;
+	} catch (Exception $e) {
+	}
+	check(!$filed, 'createJob() files no step list, whatever its type');
 
 	// ---------------------------------------------------------------------
 	section('A job with no work in it is refused');

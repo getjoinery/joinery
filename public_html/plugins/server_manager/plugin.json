@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.30.267",
+  "version": "1.30.268",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -1169,5 +1169,8 @@
         "order.dispute_closed"
       ]
     }
+  },
+  "rolloutPayloads": {
+    "site": "SiteRolloutPayload"
   }
 }

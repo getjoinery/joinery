@@ -10,8 +10,9 @@ A rollout joins two halves:
   that provider's driver (`ComputeDriverRegistry`). `brought` is a server the owner already has, at
   any provider, set up by one command (below).
 - **A payload**: what goes on it. A class implementing `RolloutPayload`, registered by key: core's
-  management node (`management_node`, deployed from a site's Management Node page), and the mailbox
-  plugin's mail relay (`relay`) and relay fleet shard (`relay_shard`).
+  management node (`management_node`, deployed from a site's Management Node page), the mailbox
+  plugin's mail relay (`relay`) and relay fleet shard (`relay_shard`), and Server Manager's site
+  (`site`: every server a management node makes for a site, a bare host or a copy).
 
 A page that starts a rollout onto a brought server shows its command, code and callers with
 `ServerRolloutView::broughtBox()`, naming the actions its own handler takes.
@@ -172,6 +173,17 @@ Register it. A core payload goes in `RolloutPayloadRegistry::CORE`; a plugin's g
 
 A run whose payload this site no longer has fails on its next pass and deletes nothing.
 
+Two optional methods. `acceptsBroughtServer(): bool` offers a brought server's command for the
+payload (below). `driver($run): CloudComputeProvider` says the payload's own feature makes the
+server, with a credential only it holds: the runner asks it for the driver before the run's own
+account or token. Such a feature creates (or re-images) the server itself, in its own account:
+it opens the run in `awaiting_grant`, asks `ServerRolloutRunner::firstBootOptionsFor($run,
+$driver, $region)` for the options that carry the run's first boot, adds them to its own create or
+rebuild call, and hands the server back with `attachServer($run, $instance)`, which moves the run
+to `booting`. From there the run goes as any other. Server Manager's `site` payload works this
+way: a site's provision decides the account, the encryption rule and the root password, and the
+runner polls the boot, keeps the report window and takes the report.
+
 ### The first-boot template
 
 The template writes each field as
@@ -200,6 +212,12 @@ target. A driver whose provider has more than one way to hand over a first-boot 
 `CloudFirstBootScript`; Linode's sends user data where the region has its Metadata service and a
 private StackScript per template where not. Any other driver is given the rendered script as
 `user_data`.
+
+A driver whose provider can keep a server's addresses when the server is deleted implements
+`CloudAddressCarryOver` (Hetzner's primary IPs): `keepAddresses()` keeps them and returns their
+ids, `createInstance()` takes those ids as `kept_addresses` and gives them to the new server, and
+`letGoOfAddresses()` undoes a keep. A site's Retry Install that has to replace its server uses it, so
+the site's address and every DNS record naming it stay as they were.
 
 ## Updating a server
 

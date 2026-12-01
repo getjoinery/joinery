@@ -5,6 +5,9 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.163 - process_install_node and process_retire_install_password are gone: a site's server installs itself from
+ *                  its first boot (SiteRolloutPayload); disable_root_login retires a provision's password that is retiring
+ *                  too, the way an install over SSH by an earlier release has it retired; send_welcome_for_provision()
  * @version 1.162 - sanitise_host_report keeps script_version, the host report script's own version (host_report 1.51)
  * @version 1.161 - a site's code_check keeps omitted and wrong_release_only (host_report 1.49)
  * @version 1.160 - process_log_table_tail keeps older_than_hours, so a window read says which hours it covers
@@ -1873,87 +1876,6 @@ class JobResultProcessor {
 	}
 
 	/**
-	 * retire_install_password: the closing half of the bootstrap. The
-	 * executor completes this job only after the machine refused the
-	 * password, so a completed job means retired. The provision pipeline
-	 * (ProvisionCustomerCloud) is what erases the sealed password from the
-	 * row; this only records the outcome on the job.
-	 */
-	private static function process_retire_install_password($job) {
-		$output = (string)$job->get('mjb_output');
-		$retired = $job->get('mjb_status') === 'completed' && strpos($output, 'INSTALL_PASSWORD_RETIRED') !== false;
-		$reason = '';
-		if (!$retired) {
-			$reason = preg_match('/^RETIRE_FAILED=(.+)$/m', $output, $m) ? trim($m[1]) : (string)$job->get('mjb_error_message');
-		}
-		$job->set('mjb_result', json_encode(['retired' => $retired, 'reason' => $reason]));
-		$job->save();
-	}
-
-	/**
-	 * Post-process install_node: mark the node online on success or install_failed on failure.
-	 * All fresh installs get ssl_state=pending so ProvisionPendingSsl picks them up automatically.
-	 * Also sends the welcome email for auto-provisioned orders (mjb_external_order_item_id set).
-	 * Runs for both 'completed' and 'failed' terminal states.
-	 */
-	private static function process_install_node($job) {
-		$node_id = $job->get('mjb_mgn_managed_node_id');
-		if (!$node_id) return;
-
-		try {
-			$node = new ManagedNode($node_id, TRUE);
-		} catch (Exception $e) { return; }
-
-		$status = $job->get('mjb_status');
-		$output = $job->get('mjb_output') ?: '';
-
-		if ($status === 'completed' && strpos($output, 'INSTALL_SUCCESS') !== false) {
-			// A dormant copy's install ends quiet, and its row stays a copy: the
-			// site it will hold is its source's, and nothing may treat it as a
-			// working site of its own (specs/site_copy.md).
-			$is_copy = (int)$node->get('mgn_copy_of_node_id') > 0;
-			$node->set('mgn_install_state', $is_copy ? 'copy' : null);
-			// A bare instance (a Docker host with no site) has no domain to
-			// certify; everything else awaits its certificate from here. A copy
-			// gets its source's certificate with the export.
-			if (!$is_copy && $node->get('mgn_ssl_state') !== 'active' && !$node->get('mgn_skip_joinery_checks')) {
-				$node->set('mgn_ssl_state', 'pending');
-			}
-			// Ground truth for the port ledger: install.sh auto-picks a different
-			// port when the pinned one is busy, so the recorded port is whatever
-			// Docker actually publishes (the CONTAINER_PORT= readback step).
-			if (preg_match('/CONTAINER_PORT=(\d{2,5})\b/', $output, $pm)) {
-				$actual_port = (int)$pm[1];
-				if ($actual_port > 0 && $actual_port !== (int)$node->get('mgn_port')) {
-					$node->set('mgn_port', $actual_port);
-				}
-			}
-			$node->save();
-			// What this install showed of its agents' keys, for automatic approval of
-			// their joins (the auto_approve_provisioned_joins spec). Best effort: a
-			// miss only leaves those joins for a person.
-			try {
-				JoinAutoApproval::record_from_install($node, $output);
-			} catch (Throwable $e) {
-				error_log('record_from_install: ' . $e->getMessage());
-			}
-			// Send welcome email for auto-provisioned orders
-			if ($job->get('mjb_external_order_item_id')) {
-				self::send_provisioning_welcome_email($job, $node);
-			}
-		} else {
-			$node->set('mgn_install_state', 'install_failed');
-			$node->save();
-		}
-
-		$job->set('mjb_result', json_encode([
-			'install_state' => $node->get('mgn_install_state'),
-			'ssl_state'     => $node->get('mgn_ssl_state'),
-		]));
-		$job->save();
-	}
-
-	/**
 	 * site_create: a new Starter site's install on its host (specs/starter_tier.md).
 	 *
 	 * The job is the HOST's; the site's own node is named in its record
@@ -2017,13 +1939,35 @@ class JobResultProcessor {
 	}
 
 	/**
+	 * The welcome email for a Starter site a site_create job installed: its
+	 * domain, buyer address and name from the job's parameters.
+	 */
+	public static function send_provisioning_welcome_email($job, $node) {
+		$params = $job->get('mjb_parameters');
+		$params = is_string($params) ? json_decode($params, true) : $params;
+		self::send_welcome(is_array($params) ? $params : [], $node);
+	}
+
+	/**
+	 * The welcome email for a site a provision installed on a server of its
+	 * own (SiteRolloutPayload::complete): its domain, its buyer's address and
+	 * name, as the install was given them.
+	 */
+	public static function send_welcome_for_provision($provision, $node) {
+		self::send_welcome([
+			'domain'      => (string)$provision->get('cvp_domain'),
+			'admin_email' => trim((string)$provision->get('cvp_buyer_email')),
+			'user_name'   => trim((string)$provision->get('cvp_buyer_name')) ?: 'Customer',
+		], $node);
+	}
+
+	/**
 	 * Send the post-provisioning welcome email to the customer via getjoinery's
 	 * QueuedEmail API. Reads credentials from Server Manager plugin settings.
 	 * Silently returns on any failure — email delivery is best-effort.
-	 * Public: ProvisionCustomerCloud's failed-provision recovery path also
-	 * sends it (for completed retry jobs that carry no order-item linkage).
+	 * $params: domain, admin_email, user_name.
 	 */
-	public static function send_provisioning_welcome_email($job, $node) {
+	private static function send_welcome(array $params, $node) {
 		require_once(PathHelper::getIncludePath('plugins/server_manager/includes/GetJoineryApiClient.php'));
 		require_once(PathHelper::getIncludePath('plugins/server_manager/includes/ProvisioningSetup.php'));
 		require_once(PathHelper::getIncludePath('plugins/server_manager/data/managed_hosts_class.php'));
@@ -2041,17 +1985,13 @@ class JobResultProcessor {
 		// a person is told rather than a buyer silently getting no email.
 		$is_self = $api_url === '' || $api_url === null || rtrim((string)$api_url, '/') === ProvisioningSetup::selfApiUrl();
 		if (!$is_self && (!$pub_key || !$sec_key)) {
-			error_log('send_provisioning_welcome_email: the store API at ' . $api_url
+			error_log('send_welcome: the store API at ' . $api_url
 				. ' has no credentials (Provisioning Setup); no welcome email for node #' . (int)$node->key);
 			self::alert_operator('Welcome email not sent: ' . $node->get('mgn_name'),
 				'The store API at ' . $api_url . ' has no credentials, so the welcome email for node #' . (int)$node->key
 				. ' (' . $node->get('mgn_name') . ') was not sent. Set them on Provisioning Setup, then send the buyer their welcome by hand.');
 			return;
 		}
-
-		$params = $job->get('mjb_parameters');
-		$params = is_string($params) ? json_decode($params, true) : $params;
-		$params = is_array($params) ? $params : [];
 
 		$domain      = $params['domain'] ?? '';
 		$admin_email = $params['admin_email'] ?? '';
@@ -5217,8 +5157,9 @@ HTML;
 	/**
 	 * A disable_root_login job's result. Once the machine's sshd reads
 	 * permitrootlogin no, the install password this plane holds for it opens
-	 * nothing over SSH any more: a kept or retire_failed provision belongs in
-	 * retired. One direct UPDATE, as BreakGlassRootAccess's fallback is,
+	 * nothing over SSH any more: a kept, retiring or retire_failed provision
+	 * belongs in retired (retiring: ProvisionCustomerCloud asked this, for a
+	 * server installed over SSH by an earlier release). One direct UPDATE, as BreakGlassRootAccess's fallback is,
 	 * because nobody's vault is open while a result is folded: the vault
 	 * column and its four sealing columns cleared, the SecretBox copy and the
 	 * "NOT retired" error cleared. The record of how it was closed is the
@@ -5234,7 +5175,7 @@ HTML;
 		}
 		$node = new ManagedNode((int)$job->get('mjb_mgn_managed_node_id'), TRUE);
 		$provision = $node->key ? CustomerCloudProvision::for_machine_address((string)$node->get('mgn_host')) : null;
-		if (!$provision || !in_array((string)$provision->get('cvp_install_password'), ['kept', 'retire_failed'], true)) {
+		if (!$provision || !in_array((string)$provision->get('cvp_install_password'), ['kept', 'retiring', 'retire_failed'], true)) {
 			return;
 		}
 		DbConnector::get_instance()->get_db_link()->prepare("UPDATE cvp_customer_cloud_provisions SET

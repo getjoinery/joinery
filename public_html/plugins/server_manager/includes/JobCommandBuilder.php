@@ -8,6 +8,9 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.182 - build_install_node, build_retire_install_password and keep_root_login_flag are gone: a server
+ *                 installs itself from its first boot (SiteRolloutPayload, specs/server_rollouts.md D9); disable_root_login
+ *                 is refused only for a site in a container
  * @version 1.181 - log_table_tail reads the mailbox log's hourly counts and filed reports (agent 1.141.0)
  * @version 1.180 - build_log_table_tail takes older_than_hours and reads the outbox (agent 1.139.0,
  *                specs/agent_words_outbox_email_window.md WP1, WP2)
@@ -804,7 +807,7 @@ class JobCommandBuilder {
 	 * copy run backs the source up first, through this management node's
 	 * backup broker (BROKER_MIN_CORE_VERSION), so the copy is of the site as it
 	 * is at its release: 0.8.472. And that release's install.sh takes every
-	 * option build_install_node passes a copy: COPY_INSTALL_MIN_VERSION. And
+	 * option a copy's first boot passes: COPY_INSTALL_MIN_VERSION. And
 	 * that release must be signed by a key a new server trusts: 0.8.580, the
 	 * first release signed by the release key of the 2026-11-05 rotation
 	 * (specs/release_key_rotation.md R8). An older one is signed by a retired
@@ -817,7 +820,7 @@ class JobCommandBuilder {
 	 * WP10). The owner types the recovery key on the copy's own /copy-key
 	 * page, and that page is part of the release the copy installs: the
 	 * source's (0.8.456 and later). And that release's install.sh takes every
-	 * option build_install_node passes a copy: COPY_INSTALL_MIN_VERSION. And
+	 * option a copy's first boot passes: COPY_INSTALL_MIN_VERSION. And
 	 * signed by a key a new server trusts: 0.8.580, as COPY_SOURCE_MIN_VERSION.
 	 */
 	const COPY_FROM_BACKUPS_MIN_VERSION = '0.8.580';
@@ -825,20 +828,22 @@ class JobCommandBuilder {
 	/**
 	 * The oldest release whose install.sh takes every option a copy's install
 	 * passes, on either target; a copy runs its source's own release's
-	 * install.sh. Onto a new server (build_install_node, mode copy):
+	 * install.sh. Onto a new server (site_first_boot.sh, mode copy):
 	 * --outbound-set-by=plane from 0.8.465, and an encrypted data root's
 	 * --encrypted-data-root --recovery-public-key from 0.8.484. Onto a host
 	 * (the host agent's site_install word): --release-tree-only from 0.8.497.
 	 * An older one stops at the first it does not know, after the server or
-	 * container is made (B115). --keep-root-login is passed only to a release
-	 * that knows it (keep_root_login_flag).
+	 * container is made (B115).
 	 */
 	const COPY_INSTALL_MIN_VERSION = '0.8.497';
 
 	/**
 	 * The first release whose install.sh server and docker turn root SSH login
 	 * off by default, and take --keep-root-login to leave it on. An older one
-	 * never turns it off, and stops at the option it does not know.
+	 * never turns it off. A copy a person installs by hand runs its source's
+	 * release's install.sh (the Copy tab says which it does); one this
+	 * management node installs closes root password login itself
+	 * (site_first_boot.sh).
 	 */
 	const KEEP_ROOT_LOGIN_MIN_VERSION = '0.8.535';
 
@@ -1825,7 +1830,7 @@ class JobCommandBuilder {
 	 * restore_project.sh defaults to the machine's own configured domain when
 	 * --domain is absent. So the node keeps its own identity and a compromised
 	 * plane cannot redirect a restore onto a domain of its choosing. Moving a
-	 * site to a different name is install_node's job, not this one's.
+	 * site to a different name is a site copy's job, not this one's.
 	 *
 	 * Cloud-only archives have the same gap as restore_database: no bucket, no
 	 * key, no credential crosses, so the file must already be on the node.
@@ -2858,17 +2863,6 @@ class JobCommandBuilder {
 			}
 		}
 		return $flags . ' --outbound-set-by=plane';
-	}
-
-	/**
-	 * --keep-root-login, with a leading space, for the install.sh of RELEASE
-	 * ('' is the stream's newest): this plane logs in with the root password
-	 * again (the keep or retire job, probes, Retry Install). A release before
-	 * KEEP_ROOT_LOGIN_MIN_VERSION never turns root login off and does not know
-	 * the option, so it gets nothing (B115).
-	 */
-	public static function keep_root_login_flag(string $release): string {
-		return ($release === '' || version_compare($release, self::KEEP_ROOT_LOGIN_MIN_VERSION, '>=')) ? ' --keep-root-login' : '';
 	}
 
 	/**
@@ -4104,24 +4098,14 @@ class JobCommandBuilder {
 	 * (specs/implemented/beta_break_glass_root_access.md 5.3). A container site is not the
 	 * machine: its agent reports the word too, but a job there would change
 	 * the container's files, not the host's sshd, so it is sent to the host's
-	 * node. And while the machine's provision is held or retiring, an install,
-	 * a Retry Install or the password's cleanup still logs in as root with the
-	 * password.
+	 * node. Nothing of this management node's signs in to a machine, so
+	 * nothing else stands in the way.
 	 */
 	public static function disable_root_login_refusal($node): ?string {
 		$container = self::container_node_host($node);
 		if ($container !== null) {
 			return 'This site runs in a container; turn root login off on its server'
 				. ($container['host_node'] ? ', from ' . $container['host_node']->get('mgn_name') . '\'s node.' : ', from the server\'s own node.');
-		}
-		$provision = CustomerCloudProvision::for_machine_address((string)$node->get('mgn_host'));
-		$state = $provision ? (string)$provision->get('cvp_install_password') : '';
-		if ($state === 'held') {
-			return 'This management node still logs in to the machine as root with its install password (an install, a Retry Install, '
-				. 'or the cleanup once its agents are admitted). Wait for the password to be retired; for a failed install, delete the instance.';
-		}
-		if ($state === 'retiring') {
-			return 'The install password\'s cleanup is running and logs in as root; wait for it to finish.';
 		}
 		return null;
 	}
@@ -4150,8 +4134,8 @@ class JobCommandBuilder {
 	 * Turn root SSH login off on the machine for good (agent 1.95.0).
 	 * PRIMITIVE ONLY, and it takes nothing: the script writes one value, no, in
 	 * a drop-in that sorts first, and is done only when sshd -T reads it.
-	 * JobResultProcessor::process_disable_root_login retires a kept or
-	 * retire_failed install password once it is.
+	 * JobResultProcessor::process_disable_root_login retires a kept,
+	 * retiring or retire_failed root password once it is.
 	 */
 	public static function build_disable_root_login($node) {
 		if (!self::has_primitive($node, 'disable_root_login')) {
@@ -6612,414 +6596,6 @@ class JobCommandBuilder {
 		$q->execute([(int)$host_id, (int)$exclude_node_id]);
 		$max = (int)$q->fetchColumn();
 		return $max >= 8080 ? $max + 1 : 8080;
-	}
-
-	private static function allocate_container_port($node) {
-		$host_id = (int)$node->get('mgn_mgh_managed_host_id');
-		if (!$host_id) {
-			$host = ManagedHost::ensure_for_node($node);
-			$host_id = (int)$host->key;
-		}
-		return self::next_container_port($host_id, (int)$node->key);
-	}
-
-	/**
-	 * The one SSH session in a machine's life: the bootstrap.
-	 *
-	 * A machine this plane creates is reached over SSH exactly once, to run
-	 * the installer. install.sh puts an agent on the machine and the agent
-	 * asks to join; from approval on, the plane talks to the machine only
-	 * through the agent (specs/ssh_single_bootstrap.md). So this job is one
-	 * remote command — fetch the release, `install.sh docker`, `install.sh
-	 * site` — and nothing after it: no second login, no verify round trip, no
-	 * proxy step, no cleanup. Two join requests arriving IS the verification.
-	 *
-	 * What install.sh does inside that one run, that used to be steps here:
-	 *
-	 *  - the universal proxy vhost (both ports forward X-Forwarded-Proto https,
-	 *    the :443 block guarded on the certificate path), written because the
-	 *    site command carries no --no-ssl;
-	 *  - the certificate attempt, and the host's own retry timer when DNS is
-	 *    not here yet — the host issues its own certificate.
-	 *
-	 * Shapes: docker (a host agent, then a site container), bare-metal
-	 * (install.sh server, then a site whose agent is the machine's), and
-	 * `bare` (a Docker host with no site — infrastructure roles build on it).
-	 *
-	 * The container name is the site name this plane chose, so it is set here
-	 * rather than read back. The published port is read back: install.sh
-	 * moves off a pinned port that is busy, and prints CONTAINER_PORT=N.
-	 *
-	 * THE BUYER'S ADMIN ACCOUNT IS BORN HERE OR NOT AT ALL. admin_email names
-	 * the address the site's admin account is created with (install.sh's
-	 * --admin-email, which reaches _site_init.sh as JOINERY_ADMIN_EMAIL), and
-	 * admin_password_stdin says the executor will hand the account's first
-	 * password to the bootstrap session on STDIN. Without both, the site is
-	 * born with the installer's default address and a random password written
-	 * to a file on a machine the buyer cannot reach — a site nobody can log
-	 * into (specs/hosted_trial_provisioning.md §4.1, B1).
-	 *
-	 * The password is not a parameter of this method and never appears in the
-	 * command string: mjb_commands is readable on the plane and job output is
-	 * logged. It rides the session's stdin the way the root password rides
-	 * SSHPASS — the first line of the remote script reads it into the
-	 * environment install.sh already looks in, and `set -e` turns a missing
-	 * one into a failed job rather than a silent fallback to a password
-	 * nobody holds.
-	 *
-	 * $params: mode (fresh|bare|copy), sitename, domain, docker_mode
-	 * (docker|bare-metal), admin_email, admin_password_stdin; for copy, the
-	 * source and its release (below); for an encrypted data root,
-	 * encrypted_data_root and recovery_public_key (base64); beta_root_access
-	 * when the provision may keep the root password for the beta.
-	 */
-	public static function build_install_node($node, $params) {
-		$mode     = (string)($params['mode'] ?? 'fresh');
-		$sitename = (string)($params['sitename'] ?? $node->get('mgn_slug'));
-		$domain   = strtolower(trim((string)($params['domain'] ?? '')));
-		$docker   = (string)($params['docker_mode'] ?? '');
-		if ($docker !== 'docker' && $docker !== 'bare-metal') {
-			throw new Exception("install_node requires docker_mode = 'docker' or 'bare-metal' (got: " . var_export($docker, true) . ")");
-		}
-		if (!in_array($mode, ['fresh', 'bare', 'copy'], true)) {
-			throw new Exception("install_node requires mode = 'fresh', 'bare' or 'copy' (got: " . var_export($mode, true) . ")");
-		}
-		if ($mode === 'bare' && $docker !== 'docker') {
-			throw new Exception('A bare instance is a Docker host with no site; it has no bare-metal shape.');
-		}
-		// A dormant copy (specs/site_copy.md): bare metal only (v1), at the
-		// source's exact release, recording the source's node id and agent key.
-		// The release is pinned because vendor/ is never in a backup: the copy's
-		// installed dependencies must be the ones the source's code was built for.
-		$copy_flags = '';
-		$copy_release = '';
-		if ($mode === 'copy') {
-			if ($docker !== 'bare-metal') {
-				throw new Exception('A copy is installed on bare metal only; a container target is not supported.');
-			}
-			$copy_of  = (int)($params['copy_of'] ?? 0);
-			$copy_key = (string)($params['copy_of_key'] ?? '');
-			$copy_release = (string)($params['release'] ?? '');
-			if ($copy_of <= 0) {
-				throw new Exception('A copy needs the node id of the site it copies (copy_of).');
-			}
-			if (!preg_match('#^[A-Za-z0-9+/]{43}=$#', $copy_key)) {
-				throw new Exception('A copy needs its source\'s agent public key (copy_of_key), which its install records to check every export by.');
-			}
-			if (!preg_match('/^\d+\.\d+\.\d+$/', $copy_release)) {
-				throw new Exception('A copy needs its source\'s release (X.Y.Z); it is installed at exactly that release.');
-			}
-			$copy_flags = ' --dormant --copy-of=' . $copy_of . ' --copy-of-key=' . escapeshellarg($copy_key);
-		}
-		// The site name becomes a container name, a directory and a database
-		// name on the target, so it is a shape, not an escaped string; install.sh
-		// refuses the same shape (Docker takes no one-letter container name).
-		if (!preg_match('/^[a-z0-9][a-z0-9_-]{1,49}$/', $sitename)) {
-			throw new Exception("install_node: site name '{$sitename}' is not a plain slug (2 to 50 lowercase letters, digits, _ and -).");
-		}
-		if ($mode !== 'bare') {
-			if ($domain === '' || !preg_match('/^[a-z0-9.-]+$/', $domain)) {
-				throw new Exception('install_node needs the domain the site will answer on.');
-			}
-		}
-
-		// The buyer's address becomes the site's admin account. A bare box has
-		// no site and therefore no account; anywhere else a malformed address
-		// is refused here rather than travelling to install.sh, which would
-		// take it and create an account nobody can receive mail at.
-		$admin_email = strtolower(trim((string)($params['admin_email'] ?? '')));
-		if ($admin_email !== '' && !filter_var($admin_email, FILTER_VALIDATE_EMAIL)) {
-			throw new Exception("install_node: '{$admin_email}' is not an address the site's admin account can be created with.");
-		}
-		// A copy takes its accounts from its source's database, so it creates none.
-		$admin_flags = ($admin_email !== '' && $mode !== 'bare' && $mode !== 'copy')
-			? ' --admin-email=' . escapeshellarg($admin_email) : '';
-		// The owner's name and timezone, when the order knew them: the new
-		// site's first screen does not greet its owner as "Admin" in UTC.
-		if ($admin_flags !== '') {
-			foreach (array('admin_first_name' => '--admin-first-name=', 'admin_last_name' => '--admin-last-name=',
-					'admin_timezone' => '--admin-timezone=') as $param => $flag) {
-				$value = trim((string)preg_replace('/[\x00-\x1f]/', '', (string)($params[$param] ?? '')));
-				if ($value !== '') {
-					$admin_flags .= ' ' . $flag . escapeshellarg(mb_substr($value, 0, 32));
-				}
-			}
-		}
-		$admin_password_stdin = !empty($params['admin_password_stdin']) && $mode !== 'bare' && $mode !== 'copy';
-
-		// An encrypted data root (specs/hosted_data_promise_disk_encryption.md
-		// D1a, D2): the command that makes the data root (install.sh docker on a
-		// Docker host, install.sh server on bare metal) makes it a LUKS2 volume,
-		// its break-glass copy sealed to this recovery public key (public).
-		$encrypted_flags = '';
-		if (!empty($params['encrypted_data_root'])) {
-			$recovery_key = (string)($params['recovery_public_key'] ?? '');
-			if (!preg_match('#^[A-Za-z0-9+/]{1622}==$#', $recovery_key) || strlen((string)base64_decode($recovery_key, true)) !== XWing::PUBLIC_KEY_BYTES) {
-				throw new Exception('install_node: an encrypted data root needs the recovery public key its break-glass copy '
-					. 'is sealed to (recovery_public_key, base64 of a 1216-byte X-Wing key).');
-			}
-			$encrypted_flags = ' --encrypted-data-root --recovery-public-key=' . escapeshellarg($recovery_key);
-		}
-
-		// The caller (ProvisionCustomerCloud) may keep this machine's root
-		// password for the beta, and says so: the site offers its owner the
-		// checkbox (specs/implemented/beta_break_glass_root_access.md 4.1). A fresh
-		// install only; a copy's settings are its source's.
-		$beta_flags = (!empty($params['beta_root_access']) && $mode === 'fresh') ? ' --beta-root-access' : '';
-
-		// Per-job path, and NOT under /tmp: the extracted release stays on the
-		// machine (the deferred-SSL timer may run its setup_ssl.sh until the
-		// host agent's bundle lands, and there is no later session to delete
-		// it from anyway), and Ubuntu empties /tmp at boot.
-		$transfer_id = substr(md5(uniqid(mt_rand(), true)), 0, 12);
-		$remote_install_dir = "/opt/joinery-install/{$transfer_id}";
-		$remote_tools_dir = "{$remote_install_dir}/maintenance_scripts/install_tools";
-
-		// This plane's own address, for the machine to join, from the webDir
-		// setting (our site's own hostname). It passes the same acceptance
-		// rule as the node's own page and CLI, so a bad webDir fails here,
-		// loudly, rather than as a join that never arrives. The join stays a
-		// request an operator approves; naming the plane enrolls nothing.
-		$settings = Globalvars::get_instance();
-		$webdir = $settings->get_setting('webDir') ?: $_SERVER['HTTP_HOST'] ?? 'dev.getjoinery.com';
-		require_once(PathHelper::getIncludePath('adm/logic/admin_management_node_logic.php'));
-		$plane_url = 'https://' . preg_replace('#^https?://#', '', rtrim($webdir, '/'));
-		$refusal = admin_management_node_url_refusal($plane_url);
-		if ($refusal !== null) {
-			throw new Exception("install_node cannot name a management node for the target to join ({$plane_url}): {$refusal}");
-		}
-		$plane_url_esc = escapeshellarg($plane_url);
-
-		// Where the target fetches the release, and upgrades from after: this
-		// plane when it serves releases, else where this plane takes its own
-		// (ReleaseStream). A plane that serves none would leave the site with
-		// no themes or plugins, and a pinned copy with a 404.
-		$stream_url = ReleaseStream::source_for($plane_url, $copy_release);
-		$stream_url_esc = escapeshellarg($stream_url);
-		$release_url = $stream_url . '/utils/latest_release';
-		if ($copy_release !== '') {
-			$release_url .= '?version=' . $copy_release;
-		}
-		$release_url_esc = escapeshellarg($release_url);
-
-		$sitename_esc = escapeshellarg($sitename);
-		$domain_esc   = escapeshellarg($domain);
-
-		// A container site: pin the published port so the ledger and the
-		// machine agree, and record the container name — it is the site name
-		// this plane chose, so nothing has to read it back.
-		$port_arg = '';
-		if ($docker === 'docker' && $mode !== 'bare') {
-			$port = (int)$node->get('mgn_port');
-			if (!$port) {
-				$port = self::allocate_container_port($node);
-				$node->set('mgn_port', $port);
-			}
-			$node->set('mgn_container_name', $sitename);
-			$node->save();
-			$port_arg = ' ' . escapeshellarg((string)$port);
-		}
-
-		$steps = [];
-
-		// Pre-flight, on the plane: the release the target is about to fetch
-		// is actually being served.
-		$steps[] = ['type' => 'local', 'label' => 'Pre-flight: check release archive is available',
-			'cmd' => "CODE=\$(curl -sILo /dev/null -w '%{http_code}' {$release_url_esc}) && "
-			       . "test \"\$CODE\" = '200' -o \"\$CODE\" = '302' || { echo \"Release URL {$release_url} returned HTTP \$CODE\"; exit 1; } && "
-			       . "echo PREFLIGHT_OK"];
-
-		// The one session. Runs as root — the bootstrap credential is the
-		// machine's root password — so nothing is sudo-wrapped. set -e turns
-		// any failing line into a failed job, and INSTALL_SUCCESS is printed
-		// only past the last one.
-		$lines = [];
-		$lines[] = 'set -eo pipefail';
-		// The admin password, first, from stdin — before anything can print.
-		// `read` fails at EOF, and under `set -e` that fails the whole job:
-		// an install that was meant to carry the buyer's password must not
-		// quietly fall back to one only the machine knows.
-		if ($admin_password_stdin) {
-			$lines[] = 'IFS= read -r JOINERY_ADMIN_PASSWORD';
-			$lines[] = 'test -n "$JOINERY_ADMIN_PASSWORD"';
-			$lines[] = 'export JOINERY_ADMIN_PASSWORD';
-			// This password is the plane's, shown once on the buyer's page, so
-			// the site asks for a new one at first sign-in. A deploy form's
-			// password the owner chose themselves is not marked (_site_init.sh).
-			$lines[] = 'export JOINERY_ADMIN_PASSWORD_SHOWN=1';
-		}
-		$lines[] = 'command -v curl >/dev/null || { apt-get update -qq && apt-get install -y -qq curl; }';
-		$lines[] = "rm -rf {$remote_install_dir} && mkdir -p {$remote_install_dir}";
-		$lines[] = "curl -sL {$release_url_esc} | tar xz -C {$remote_install_dir}";
-		$lines[] = "test -f {$remote_tools_dir}/install.sh && chmod +x {$remote_tools_dir}/*.sh && echo RELEASE_EXTRACTED";
-		$lines[] = "cd {$remote_tools_dir}";
-
-		if ($docker === 'docker') {
-			// Docker plus the siteless host agent, which asks to join this
-			// plane as NAME-host (the operator's pending list shows a name,
-			// not "localhost"). A bare instance is exactly this and nothing
-			// more; the machine's node IS the host, so it takes the site name.
-			$host_name = ($mode === 'bare') ? $sitename : $sitename . '-host';
-			// --keep-root-login: install.sh docker turns root SSH login off
-			// by default, and this plane logs in with the root password
-			// again (the keep or retire job, probes, Retry Install).
-			// A starter host: the site container engine and the walls that
-			// keep its sites off the host and off each other.
-			$starter_flags = ($mode === 'bare' && !empty($params['starter_host'])) ? ' --site-engine --multi-tenant' : '';
-			$lines[] = "./install.sh -y -q docker --management-node={$plane_url_esc} --node-name=" . escapeshellarg($host_name)
-				. self::keep_root_login_flag($copy_release) . self::outbound_install_flags() . $encrypted_flags . $starter_flags;
-			if ($mode !== 'bare') {
-				// No --no-ssl: install.sh writes the universal proxy vhost,
-				// tries for a certificate, and arms the host's retry timer when
-				// DNS is not here yet. `-` generates the container's own
-				// Postgres password. --enable-agent --management-node: the
-				// site's agent asks to join too.
-				// --upgrade-server names the stream the release the box just
-			// fetched came from (this plane, or this plane's own source when
-			// it serves none), so the core overlay, the theme and plugin
-			// downloads, and the site's upgrade_source all stay on it — and
-			// the agent baked into the container is the one that stream
-			// built and signed. Without it install.sh defaults to
-			// getjoinery.com, overlays that core and that agent over the
-			// plane's, and the site's agent then trusts a key this plane does
-			// not hold: every script primitive from here, apply_update first,
-			// is refused for the life of the container. Invisible on the
-			// production plane, where the two are the same machine.
-			$lines[] = "./install.sh -y -q site --docker {$sitename_esc} - {$domain_esc}{$port_arg}"
-				         . " --enable-agent --management-node={$plane_url_esc} --upgrade-server={$stream_url_esc}{$admin_flags}{$beta_flags}";
-			}
-		} else {
-			// Bare metal: prerequisites, then the site. install.sh server turns
-			// root SSH login off by default; --keep-root-login leaves root
-			// password login on a box whose root holds no SSH key
-			// (derive_ssh_access), because this plane logs in with that
-			// password again and retires it itself once the machine's agents
-			// are admitted. retry_install is refused only after that (B37). A
-			// copy at an older release gets no such option (keep_root_login_flag).
-			//
-			// An install.sh that signs root in to PostgreSQL by peer (it writes
-			// 'peer map=joinery_admin') needs no postgres password. An older one
-			// is handed a generated one in /root/.joinery_postgres_password, as
-			// it expects, and its site reads it from there. Asked of the
-			// install.sh this step runs, so a copy at any release gets what its
-			// installer takes. A machine this plane creates is bare, so the
-			// prerequisites branch only ever runs the server setup; the other
-			// arm is a refusal, not a harvest.
-			// A bare-metal site with no mail server of its own (a Managed site,
-			// which receives through the relay fleet): the server step installs
-			// no Postfix, and the site records it so nothing installs one later.
-			$no_mail_flag = !empty($params['no_mail_server']) ? ' --no-mail-server' : '';
-			// This node keeps no backups for the site (bought without them): the site says so.
-			$no_backups_flag = !empty($params['no_manager_backups']) ? ' --no-manager-backups' : '';
-			// Where the site buys email and backups: this node, when it sells them.
-			$services_url = trim((string)($params['services_url'] ?? ''));
-			$services_flag = preg_match('#^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$#', $services_url)
-				? ' --services-url=' . escapeshellarg($services_url) : '';
-			// The name the site's own mail server receives at, so its first DNS
-			// list carries the MX record. Never for a site with no mail server.
-			$mail_hostname = strtolower(trim((string)($params['mail_hostname'] ?? '')));
-			$mail_host_flag = (empty($params['no_mail_server']) && preg_match('/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/', $mail_hostname))
-				? ' --mail-hostname=' . escapeshellarg($mail_hostname) : '';
-			$server_cmd = ' ./install.sh -y -q server' . self::keep_root_login_flag($copy_release) . self::outbound_install_flags() . $encrypted_flags . $no_mail_flag . ';';
-			$lines[] = 'PWF=""; if grep -q "peer map=joinery_admin" install.sh; then PEER=1; else PEER=0; PWF=--password-file=/root/.joinery_postgres_password; fi';
-			$lines[] = 'if command -v apache2 >/dev/null && command -v psql >/dev/null && command -v php >/dev/null; then'
-			         . " echo 'PREREQS_ALREADY_INSTALLED — skipping install.sh server';"
-			         . " [ \"\$PEER\" = 1 ] || test -s /root/.joinery_postgres_password || { echo 'FATAL: prerequisites are installed but /root/.joinery_postgres_password is missing — a machine this plane creates is bare; create the file with the postgres role password.'; exit 1; };"
-			         . ' else'
-			         . ' if [ "$PEER" = 0 ]; then'
-			         . " POSTGRES_PASSWORD=\$(openssl rand -base64 18 | tr -d '/+=' | head -c 24);"
-			         . " test -n \"\$POSTGRES_PASSWORD\" || { echo 'FATAL: could not generate a postgres password'; exit 1; };"
-			         . ' echo "$POSTGRES_PASSWORD" > /root/.joinery_postgres_password && chmod 600 /root/.joinery_postgres_password;'
-			         . ' export POSTGRES_PASSWORD;'
-			         . ' fi;'
-			         . $server_cmd
-			         . ' fi';
-			$lines[] = "./install.sh -y -q site --bare-metal {$sitename_esc} \$PWF {$domain_esc}"
-			         . " --enable-agent --management-node={$plane_url_esc} --upgrade-server={$stream_url_esc}{$admin_flags}{$copy_flags}{$beta_flags}{$no_mail_flag}{$no_backups_flag}{$services_flag}{$mail_host_flag}";
-		}
-		$lines[] = 'echo INSTALL_SUCCESS';
-
-		// Docker plus a base-image build plus a site, or a bare-metal server
-		// setup, in one run: ninety minutes is a ceiling on a wedged install.
-		$step = ['type' => 'ssh', 'label' => 'Bootstrap: install, then the agent asks to join',
-			'cmd' => implode("\n", $lines), 'timeout' => 5400];
-		// NAMES, not values: the executor looks each up (the password from the
-		// provision row) and writes it to this session's stdin. The stored step
-		// therefore carries no secret.
-		$stdin_names = array();
-		if ($admin_password_stdin) { $stdin_names[] = 'admin_password'; }
-		if ($stdin_names) {
-			$step['stdin'] = $stdin_names;
-		}
-		$steps[] = $step;
-
-		// A new site is NOT given a recovery key here. It is covered from birth by
-		// this management node's own backups, which carry their key with each run;
-		// the site's own key is its operator's to set up, on its own Backups page,
-		// with the possession ceremony that makes it trustworthy. Handing one over
-		// at install time would put this management node's key in a slot whose
-		// custodian is somebody else.
-		return $steps;
-	}
-
-	/**
-	 * Retire the install password: the closing half of the bootstrap.
-	 *
-	 * A keyless machine accepts its install password until this runs. Once
-	 * every agent the install put on the machine has been admitted, the plane
-	 * uses that password one last time to turn password login off: a drop-in
-	 * under /etc/ssh/sshd_config.d named to sort before cloud-init's, since
-	 * sshd takes the first value it reads for a keyword. The joined agent is
-	 * the access path from then on, so refusing password login orphans nobody.
-	 * Nothing else is done here — the box's housekeeping (fail2ban, swap, the
-	 * journal cap) ran with its install.
-	 *
-	 * One ssh session, run by InstallJobExecutor over the sealed password. The
-	 * executor then proves the machine refuses the password before the
-	 * provision pipeline erases it — this step's own check (sshd -T) is the
-	 * first half of that proof, the refused probe is the second.
-	 */
-	public static function build_retire_install_password($node, $root_keys = '') {
-		$keys = self::root_key_lines($root_keys);
-		$login = $keys ? 'prohibit-password' : 'no';
-		// sshd -T prints prohibit-password under its older name.
-		$effective = $keys ? '(without|prohibit)-password' : 'no';
-		$lines = [];
-		$lines[] = 'set -eo pipefail';
-		if ($keys) {
-			// The keys travel base64 so nothing in them can be read as shell.
-			$lines[] = 'install -d -m 700 /root/.ssh';
-			$lines[] = 'touch /root/.ssh/authorized_keys';
-			$lines[] = 'chmod 600 /root/.ssh/authorized_keys';
-			// Every key ends in a newline, and the loop also takes a last line
-			// without one: `read` fails on an unterminated last line, and the
-			// one key a single-key list sent was silently never written.
-			$payload = base64_encode(implode("\n", $keys) . "\n");
-			$lines[] = "base64 -d <<<'" . $payload . "' | while IFS= read -r k || [ -n \"\$k\" ]; do"
-				. ' grep -qxF -- "$k" /root/.ssh/authorized_keys || printf \'%s\\n\' "$k" >> /root/.ssh/authorized_keys; done';
-			// And the job says so only when every key is on root.
-			$lines[] = "base64 -d <<<'" . $payload . "' | while IFS= read -r k || [ -n \"\$k\" ]; do"
-				. ' grep -qxF -- "$k" /root/.ssh/authorized_keys || { echo "RETIRE_FAILED=a key to keep root login with is not in /root/.ssh/authorized_keys"; exit 1; }; done';
-		}
-		$lines[] = 'install -d -m 755 /etc/ssh/sshd_config.d';
-		$lines[] = "printf '%s\\n'"
-			. " '# Written by the management node when it retired this machine install password.'"
-			. " '# The machine is reached through its Joinery agent; nothing logs in over SSH with a password.'"
-			. " 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin " . $login . "' 'MaxAuthTries 3'"
-			. ' > /etc/ssh/sshd_config.d/00-joinery-agent-managed.conf';
-		$lines[] = 'sshd -t';
-		$lines[] = 'systemctl restart ssh';
-		// The effective config is read ONCE into a variable and tested with
-		// here-strings: under `set -o pipefail` a `sshd -T | grep -q` pipeline
-		// fails with 141 whenever grep quits at its first match, which read
-		// as "sshd still accepts passwords" on a box that had just stopped.
-		$lines[] = 'cfg=$(sshd -T 2>/dev/null || true)';
-		$lines[] = 'if [ "$(grep -ci "^passwordauthentication no" <<<"$cfg")" -gt 0 ] && [ "$(grep -ci "^kbdinteractiveauthentication no" <<<"$cfg")" -gt 0 ] && [ "$(grep -ciE "^permitrootlogin ' . $effective . '$" <<<"$cfg")" -gt 0 ]; then echo INSTALL_PASSWORD_RETIRED; else echo "RETIRE_FAILED=sshd still accepts passwords or root login is not ' . $login . '"; echo "--- effective:"; grep -iE "^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|usepam) " <<<"$cfg"; echo "--- where set:"; grep -nHiE "^\\s*(PasswordAuthentication|KbdInteractiveAuthentication|ChallengeResponseAuthentication|PermitRootLogin|Include|Match)\\b" /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null; exit 1; fi';
-
-		return [
-			['type' => 'ssh', 'label' => 'Retire the install password: the machine stops accepting it',
-				'cmd' => implode("\n", $lines), 'timeout' => 900],
-		];
 	}
 
 	/**

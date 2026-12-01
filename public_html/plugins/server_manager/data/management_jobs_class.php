@@ -2,6 +2,8 @@
 /**
  * ManagementJob - A queued, running, or completed server management operation.
  *
+ * @version 1.50 - no step list is run any more (the SSH install executor is gone, specs/server_rollouts.md D9): createJob()
+ *                 refuses every one, and BOOTSTRAP_JOB_TYPES is gone
  * @version 1.49 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.48 - decommission_held_site's claim budget: the teardown and the host's hold check
  * @version 1.47 - latestForNode() takes before_id: the run before a given one
@@ -180,35 +182,23 @@ class ManagementJob extends SystemBase {
 	];
 
 	/**
-	 * The jobs the plane runs itself, over a keyless provision's sealed install
-	 * password, because the machine has no admitted agent to run them: the
-	 * bootstrap install, and the retirement of that same password once the
-	 * agent is admitted. InstallJobExecutor claims exactly these and nothing
-	 * else; they start 'queued', a status the node agent's claim ('pending'
-	 * only) never matches, so the two never fight over a job.
-	 */
-	const BOOTSTRAP_JOB_TYPES = array('install_node', 'retire_install_password');
-
-	/**
-	 * Create a new job from a command builder result.
+	 * A builder result that is not a primitive: refused, always. Nothing runs
+	 * a step list. The agent's local queue that ran any step list as root on
+	 * the management node is gone, and so is the plane-side executor that ran
+	 * a new server's install over SSH (a server installs itself from its first
+	 * boot, specs/server_rollouts.md D9). A step list filed as a job would
+	 * sit 'pending' for ever on a dashboard that shows it as waiting, so a
+	 * builder that returns one breaks its caller here, at the moment it is
+	 * wrong. The fix is always the same: give the operation a primitive, and
+	 * file it with createFromBuild().
+	 *
+	 * @throws Exception always
 	 */
 	static function createJob($node_id, $job_type, $steps, $parameters, $created_by) {
-		// A primitive envelope is not a step list, and burying one here is silent
-		// and expensive. json_encode(['steps' => $envelope]) produces
-		// {"steps":{"primitive":...}} — no top-level "primitive", so
-		// isPrimitiveJob() says no, the job goes to the step executor, and the
-		// agent dies on it with "cannot unmarshal object into ... []main.Step".
-		//
-		// That is not hypothetical either. It took the nightly fleet backup off
-		// every paired node the moment build_backup_run() grew a primitive
-		// branch: the builder started returning an envelope and four call sites
-		// kept handing it to createJob, so backups failed at 04:00 with a JSON
-		// error and nothing said the word "backup".
-		//
-		// createFromBuild() is the entry point that reads a build result and
-		// picks the right storage for it. Refusing here rather than coping means
-		// a builder that gains a primitive branch breaks its callers loudly, at
-		// the moment they are wrong, instead of at 4am on a node.
+		// A primitive envelope buried as a step list would be stored where
+		// isPrimitiveJob() cannot see it, and the agent dies on it with
+		// "cannot unmarshal object into ... []main.Step". It took the nightly
+		// fleet backup off every paired node once.
 		if (is_array($steps) && isset($steps['primitive'])) {
 			throw new Exception(
 				"createJob() was handed a primitive envelope for '{$job_type}' — it would be stored "
@@ -216,45 +206,11 @@ class ManagementJob extends SystemBase {
 				. "Call ManagementJob::createFromBuild() instead; it stores either shape correctly."
 			);
 		}
-
-		// A step list has exactly one executor left, and it claims exactly two
-		// job types. The agent's local queue — which used to run any step list
-		// as root on the management node — is gone, so a step list filed under
-		// any other type is work nothing will ever pick up: a job that sits
-		// 'pending' for ever, on a dashboard that shows it as waiting.
-		//
-		// Refusing here is the same trade as the envelope guard above. A builder
-		// that grows a step list breaks its caller at the moment it is wrong,
-		// rather than producing a job that looks queued and is actually dead.
-		// The fix is always the same: give the operation a primitive.
-		if (!in_array($job_type, self::BOOTSTRAP_JOB_TYPES, true)) {
-			throw new Exception(
-				"createJob() was handed a step list for '{$job_type}', which nothing will run. "
-				. "Step lists are executed only by the plane-side InstallJobExecutor, and only for "
-				. implode(' and ', self::BOOTSTRAP_JOB_TYPES) . ". Every other operation reaches a "
-				. "node as a primitive over the signed channel — give '{$job_type}' a "
-				. "build_{$job_type}_primitive method."
-			);
-		}
-
-		$job = new ManagementJob(NULL);
-		$job->set('mjb_mgn_managed_node_id', $node_id);
-		$job->set('mjb_job_type', $job_type);
-		// A bootstrap job (see BOOTSTRAP_JOB_TYPES) is executed by the plane-side
-		// InstallJobExecutor over the provision's sealed install password, not by
-		// a node agent. It starts 'queued'; nothing else reaches this line.
-		$job->set('mjb_status', 'queued');
-		$job->set('mjb_commands', json_encode(['steps' => $steps]));
-		$job->set('mjb_parameters', $parameters ? json_encode($parameters) : null);
-		// Progress counts the main phase only: teardown appends never advance
-		// mjb_current_step, so counting teardown steps would leave every job
-		// looking short of its total.
-		$main_steps = array_filter($steps, function ($s) { return empty($s['teardown']); });
-		$job->set('mjb_total_steps', count($main_steps));
-		$job->set('mjb_current_step', 0);
-		$job->set('mjb_created_by', $created_by);
-		$job->save();
-		return $job;
+		throw new Exception(
+			"createJob() was handed a step list for '{$job_type}', which nothing will run. Every operation "
+			. "reaches a node as a primitive over the signed channel — give '{$job_type}' a "
+			. "build_{$job_type}_primitive method."
+		);
 	}
 
 	// ── The agent channel (specs/agent_on_node_architecture.md §3.1) ──

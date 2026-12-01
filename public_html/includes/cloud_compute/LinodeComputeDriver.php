@@ -6,6 +6,7 @@
  * instances it creates are billed by Linode to the customer. Requires the
  * 'linodes:read_write' OAuth scope.
  *
+ * @version 1.27 - regionSupportsMetadata() reads the region answer regionInfo() keeps: one request per region, not two per create
  * @version 1.26 - CloudFirstBootScript: the Metadata service where the region has it, else a private StackScript per
  *                template; CloudRebuildFirstBoot, since a rebuild takes both (specs/server_rollouts.md D3)
  * @version 1.25 - createInstance() asks TestCloudCleanup::refuse_oversized_server() first: a test account makes nothing bigger than its size limit
@@ -234,6 +235,7 @@ class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfer
 			'label'           => (string)($region['label'] ?? $id),
 			'site_type'       => strtolower((string)($region['site_type'] ?? '')),
 			'disk_encryption' => in_array(self::DISK_ENCRYPTION_CAPABILITY, $capabilities, true),
+			'metadata'        => in_array('Metadata', $capabilities, true),
 		);
 	}
 
@@ -247,9 +249,7 @@ class LinodeComputeDriver implements CloudComputeProvider, CloudInstanceTransfer
 		if (trim($region) === '') {
 			throw new CloudComputeException('regionSupportsMetadata needs a region');
 		}
-		$info = $this->request('GET', 'regions/' . rawurlencode($region));
-		$capabilities = isset($info['capabilities']) && is_array($info['capabilities']) ? $info['capabilities'] : array();
-		return in_array('Metadata', $capabilities, true);
+		return !empty($this->regionInfo($region)['metadata']);
 	}
 
 	/**

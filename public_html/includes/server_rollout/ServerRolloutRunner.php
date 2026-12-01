@@ -30,6 +30,9 @@
  *
  * Test seam: $driver_factory.
  *
+ * @version 1.8 - firstBootOptionsFor() and attachServer(): a feature that makes the server itself (a site's provision)
+ *                hands it the run's first boot; the payload's own driver() is asked first (specs/server_rollouts.md D9);
+ *                such a server, whose address the create gave, waits for its report when the provider refuses a boot poll
  * @version 1.7 - addresses are released before a server is deleted, also when a swap fails; a release that fails
  *                for a moment is tried again, and one refused is named on the run (review of 1.6)
  *                a swap stopped with addresses on no server puts each back on its own server first
@@ -263,6 +266,41 @@ class ServerRolloutRunner {
 			'rendered' => FirstBootScript::render($template, $fields),
 			'fields'   => $fields,
 		);
+	}
+
+	// ------------------------------------- a server the feature makes itself
+
+	/**
+	 * A feature that creates (or re-images) the server itself, in an account
+	 * only it can reach (a site's provision), asks here for what carries the
+	 * run's first boot: the run is staged with a fresh token, its script
+	 * rendered, and the options for $driver's create or rebuild call returned.
+	 * The run must be awaiting_grant; it stays there until attachServer().
+	 *
+	 * @throws RuntimeException|InvalidArgumentException when the first boot cannot be prepared
+	 * @throws CloudComputeException from the driver
+	 */
+	public function firstBootOptionsFor(ServerRollout $run, CloudComputeProvider $driver, string $region): array {
+		if ((string)$run->get('sro_status') !== 'awaiting_grant') {
+			throw new RuntimeException('the run is ' . (string)$run->get('sro_status') . ', not waiting for its server');
+		}
+		$run->set('sro_region', substr($region, 0, 50));
+		$first_boot = $this->prepareFirstBoot($run);
+		return $this->firstBootOptions($driver, $region, $first_boot);
+	}
+
+	/**
+	 * The feature's create or rebuild call came back with $instance: the run
+	 * records the server and waits for it to boot and report, as a run that
+	 * made its own server does. False when the run had already moved on.
+	 */
+	public function attachServer(ServerRollout $run, array $instance): bool {
+		$run->set('sro_instance_id', (string)($instance['id'] ?? ''));
+		$run->set('sro_instance_ip', (string)($instance['ip'] ?? ''));
+		$run->set('sro_instance_ipv6', (string)($instance['ipv6'] ?? ''));
+		$run->set('sro_error', null);
+		$run->save();
+		return $run->moveStatus('awaiting_grant', 'booting');
 	}
 
 	// ------------------------------------------------------ a brought server
@@ -586,6 +624,19 @@ class ServerRolloutRunner {
 		try {
 			$instance = $this->driverFor($run)->getInstance((string)$run->get('sro_instance_id'));
 		} catch (CloudComputeException $e) {
+			// A server the feature made in its own account (the payload names
+			// the driver) already has its address from the create, and the
+			// feature answers for that account: a poll the provider refuses
+			// (a grant revoked while it boots) does not stop a server that
+			// installs itself. Its report, or the report window, decides.
+			if (method_exists($run->payload(), 'driver') && (string)$run->get('sro_instance_ip') !== '') {
+				$run->set('sro_error', mb_substr('The provider could not be asked about the server (' . $e->getMessage()
+					. '); waiting for its report.', 0, 4000));
+				$run->save();
+				return $run->moveStatus('booting', 'provisioning')
+					? 'boot poll refused - waiting for the server to report in'
+					: 'the run moved on while booting';
+			}
 			if ($this->ageSeconds($run) > self::BOOT_TIMEOUT_SECONDS) {
 				$this->failWithCleanup($run, 'The server did not reach running within ' . intval(self::BOOT_TIMEOUT_SECONDS / 60)
 					. ' minutes, and the provider could not be asked about it: ' . $e->getMessage());
@@ -1177,6 +1228,11 @@ class ServerRolloutRunner {
 	public function driverFor(ServerRollout $run): CloudComputeProvider {
 		if (self::$driver_factory !== null) {
 			return call_user_func(self::$driver_factory, $run);
+		}
+		// A feature that makes the server itself holds its credential (RolloutPayload).
+		$payload = $run->payload();
+		if (method_exists($payload, 'driver')) {
+			return $payload->driver($run);
 		}
 		$account_id = intval($run->get('sro_cloud_account_id'));
 		if ($account_id > 0) {

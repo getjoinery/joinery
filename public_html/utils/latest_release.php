@@ -3,8 +3,9 @@
  * Latest Release Redirect Endpoint
  *
  * Redirects to the most recent Joinery release archive.
- * Used by one-liner install commands and the install_node job to fetch the
- * latest version from a management node.
+ * Used by one-liner install commands, and by a management node that pins
+ * the release a new server's first boot installs (SiteRolloutPayload), to
+ * fetch the latest version from a management node.
  *
  * A site that publishes releases serves its own newest archive. A site that
  * consumes releases from an upstream (upgrade_source setting) chains to the
@@ -28,6 +29,7 @@
  *   curl -LO https://getjoinery.com/utils/latest_release
  *   curl -LO 'https://getjoinery.com/utils/latest_release?version=0.8.198'
  *
+ * @version 1.4 - the header names the first boot's release pin, not an install job
  * @version 1.3 - the header names the dormant copy as the install that pins a version
  * @version 1.2
  */

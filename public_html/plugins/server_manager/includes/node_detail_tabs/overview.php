@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.126 - the install banner reads the site's run (SiteRolloutPayload): its status, a failure's reason and the end of
+ *                  the server's log; Retry Install says the server is re-imaged or made again
  * @version 1.125 - Retry Install's confirmation says what a retry does: it overwrites the partial site (install.sh -y), and
  *                  names no SSH step to a server this node holds no key for
  * @version 1.124 - an Email line (check_status's email, agent 1.139.0) and a Mailbox line counting the reports this
@@ -783,24 +785,44 @@
 
 	// Install state banner (takes precedence over regular status)
 	$install_state = $node->get('mgn_install_state');
-	if ($install_state === 'installing') {
-		echo '<div class="alert alert-info"><div><strong>Install in progress.</strong> The install job is running against this node. ';
-		$install_job = ManagementJob::latestForNode($node->key, 'install_node');
-		if ($install_job) {
-			echo '<a href="/admin/server_manager/job_detail?job_id=' . $install_job->key . '">View job #' . $install_job->key . '</a>';
+	if ($install_state === 'installing' || $install_state === 'install_failed') {
+		// A server this management node made installs itself from its first
+		// boot (the site's run); the run says where it is, and a failed one
+		// shows the end of the server's log.
+		$install_provision = CustomerCloudProvision::latest_for_node((int)$node->key);
+		$install_run = $install_provision ? SiteRolloutPayload::runOf($install_provision) : null;
+		if ($install_state === 'installing') {
+			echo '<div class="alert alert-info"><div><strong>Install in progress.</strong> ';
+			echo $install_run
+				? 'The server is installing itself from its first boot (run #' . (int)$install_run->key . ', '
+					. htmlspecialchars((string)$install_run->get('sro_status')) . ').'
+				: 'The server is being installed.';
+			echo '</div></div>';
+		} else {
+			echo '<div class="alert alert-danger"><div><strong>Install failed.</strong> The last install attempt did not complete.';
+			if ($install_run && trim((string)$install_run->get('sro_error')) !== '') {
+				echo ' ' . htmlspecialchars(trim((string)$install_run->get('sro_error')));
+			}
+			if ($install_run && trim((string)$install_run->get('sro_failed_log')) !== '') {
+				echo '<details class="mt-2"><summary>The end of the server\'s log</summary><pre class="small">'
+					. htmlspecialchars((string)$install_run->get('sro_failed_log')) . '</pre></details>';
+			}
+			if ($install_run) {
+				echo ' The server is left as it is: its root password opens it at the provider\'s console, and the whole log is '
+					. '/var/log/joinery-first-boot.log on it.';
+			}
+			echo '<div class="mt-2"><form method="post" class="svm-inline-form" id="retry_install_form">';
+			echo '<input type="hidden" name="action" value="retry_install">';
+			echo SmAdminCsrf::field();
+			$retry_says = ($install_provision && $install_provision->is_container())
+				? 'Retry runs the site\'s install again on its host. Continue?'
+				: 'Retry installs the site again from a new first boot. The server is re-imaged, or deleted and made again '
+					. 'where its provider cannot re-image it (its address then changes): everything on it is erased. Continue?';
+			echo '<button type="button" class="btn btn-sm btn-warning" data-jy-confirm="'
+				. htmlspecialchars($retry_says, ENT_QUOTES)
+				. '" data-jy-submit="retry_install_form">Retry Install</button></form></div>';
+			echo '</div></div>';
 		}
-		echo '</div></div>';
-	} elseif ($install_state === 'install_failed') {
-		echo '<div class="alert alert-danger"><div><strong>Install failed.</strong> The last install attempt did not complete.';
-		$install_job = ManagementJob::latestForNode($node->key, 'install_node');
-		if ($install_job) {
-			echo ' <a href="/admin/server_manager/job_detail?job_id=' . $install_job->key . '" class="alert-link">View job #' . $install_job->key . ' output</a>.';
-		}
-		echo '<div class="mt-2"><form method="post" class="svm-inline-form" id="retry_install_form">';
-		echo '<input type="hidden" name="action" value="retry_install">';
-		echo SmAdminCsrf::field();
-		echo '<button type="button" class="btn btn-sm btn-warning" data-jy-confirm="Retry runs the install again on the same server and overwrites the partly installed site there. Continue?" data-jy-submit="retry_install_form">Retry Install</button></form></div>';
-		echo '</div></div>';
 	} elseif ($install_state === 'copy') {
 		echo '<div class="alert alert-info"><div><strong>' . htmlspecialchars($node->install_state_label()) . '.</strong> '
 			. 'This server holds a copy of another node\'s site. It is quiet: it serves no visitors, sends nothing and runs no scheduled task, '

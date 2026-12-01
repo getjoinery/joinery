@@ -7,14 +7,18 @@
  * admitted and the box may be kept, the password moves from SecretBox into
  * the holder's vault, with nobody present (keep()). When the holder clicks
  * Retire with their vault open, it moves back under SecretBox and the row
- * returns to held (retire()); from there the existing retire_install_password
- * pipeline does the rest, unchanged. Nothing removes a kept password
- * unattended.
+ * returns to held (retire()); from there the provision pipeline retires it
+ * (ProvisionCustomerCloud::handle_install_password). Nothing removes a kept
+ * password unattended.
+ *
+ * The server's first boot turns SSH password login off, so a kept password
+ * opens the server only at its provider's console (specs/server_rollouts.md D9).
  *
  * A leak of this management node's database and config does not reveal a
  * kept password: it is sealed to the holder's vault, not under SecretBox,
  * whose key sits in the config.
  *
+ * @version 1.4 - a kept password opens the server at the provider's console only; Retire hands it back to the provision pipeline
  * @version 1.3 - holder_unfit_reason() names a missing vault and a missing second factor together, and where the vault is set up
  * @version 1.2 - confirm_first_url(): where the holder confirms their second factor before Reveal or Retire, so a click is
  *                never spent on the confirmation and lost

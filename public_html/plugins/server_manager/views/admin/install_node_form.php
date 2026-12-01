@@ -131,7 +131,7 @@ if ($_POST && isset($_POST['mgn_name'])) {
 			// The slug columns (mgn_slug, cvp_slug) are 50 characters; room is
 			// left for the collision suffix below.
 			$base_slug = trim(substr(trim($base_slug, '-'), 0, 45), '-') ?: 'node';
-			// A bare install's site name is this slug, and install_node refuses
+			// A bare install's site name is this slug, and the install refuses
 			// a one-letter one (Docker takes no such container name).
 			if (strlen($base_slug) < 2) {
 				$base_slug = 'node-' . $base_slug;

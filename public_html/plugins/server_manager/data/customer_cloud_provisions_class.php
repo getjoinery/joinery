@@ -27,21 +27,23 @@
  *   ready           - grant available; instance not yet created
  *   booting         - instance created on the customer's account; waiting for
  *                     it to reach running + have an IP
- *   installing      - managed node created, install_node job dispatched
+ *   installing      - managed node created; the server is installing itself
+ *                     from its first boot (cvp_sro_server_rollout_id)
  *   done            - install succeeded (SSL + welcome email flow from there
  *                     is the standard pipeline)
  *   failed          - terminal; cvp_error says why. Admin alert sent.
  *
- * Alongside the status, cvp_install_password tracks the one credential a
- * keyless provision ever has (specs/keyless_provisioning.md): held while the
- * machine still accepts it and this row still holds it, retiring while the
- * retire_install_password job runs, retired once neither is true, or
- * retire_failed when the job could not prove the machine refuses it (the
- * password is kept, so the machine stays reachable). During the beta a fresh
- * install's password may instead be kept (specs/implemented/beta_break_glass_root_access.md):
- * sealed to one named operator's vault (the holder) in cvp_root_pass_vault_sealed,
- * until the holder's Retire puts it back under SecretBox, at held.
+ * Alongside the status, cvp_install_password tracks the root password the
+ * server is made with (specs/server_rollouts.md D9): only the provider's
+ * console takes it, and it is held while the install may need it, then
+ * retired. During the beta a fresh install's password may instead be kept
+ * (specs/implemented/beta_break_glass_root_access.md): sealed to one named
+ * operator's vault (the holder) in cvp_root_pass_vault_sealed, until the
+ * holder's Retire puts it back under SecretBox, at held.
  *
+ * @version 1.50 - cvp_sro_server_rollout_id: the run whose first boot installs the server (specs/server_rollouts.md D9);
+ *                fail() ends that run while it is live; deleting the run clears the link;
+ *                cvp_kept_address_ids: a retried server's addresses, kept for the server made in its place
  * @version 1.49 - cvp_buyer_notices is gone: what a buyer was told is on the outbox (specs/email_outbox.md)
  * @version 1.48 - bundle_order_item_id(): the email and backups line bought with the site or later for its address
  * @version 1.47 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -161,6 +163,9 @@ class CustomerCloudProvision extends SystemBase {
 			'message' => 'a hosted site lives in a container on this host - move or remove it first'),
 		// A licence ownership removed (a refund) leaves the site uncovered, not undeletable.
 		'cvp_own_ownership_id'       => array('action' => 'null', 'source_table' => 'own_ownerships'),
+		// The run that installed the server is a record of how; the site does
+		// not need it to stay.
+		'cvp_sro_server_rollout_id'  => array('action' => 'null', 'source_table' => 'sro_server_rollouts'),
 	);
 
 	// Admin origin needs no order item, so spec-generated test rows validate;
@@ -242,25 +247,26 @@ class CustomerCloudProvision extends SystemBase {
 		// release (vendor/ never travels in a backup). Empty for every other mode.
 		'cvp_release'                => array('type'=>'varchar(20)'),
 		'cvp_port'                   => array('type'=>'int4', 'is_nullable'=>false, 'default'=>8080),
-		// The instance's root password, sealed (SecretBox) for the length of the
-		// install only. It is the sole credential for a keyless provision — no
-		// SSH key is ever placed on a machine we create — and it is erased when
-		// the install password is retired, once the agent's join is approved.
-		// NULL means a pre-keyless provision, a provision whose install
-		// password has been retired, or one whose password is kept (it is then
-		// in cvp_root_pass_vault_sealed).
+		// The instance's root password, sealed (SecretBox). The server is made
+		// with it and only the provider's console takes it: its first boot turns
+		// SSH password login off before it reports. Kept while the install has
+		// failed, for the console; erased once the install is done and every
+		// agent on the machine is admitted, or kept for the beta. NULL: a
+		// provision whose password was retired or never existed, or one whose
+		// password is kept (it is then in cvp_root_pass_vault_sealed).
 		'cvp_root_pass_sealed'       => array('type'=>'text'),
-		// Public keys (one authorized_keys line each) the retire step puts on root. Empty: root login is turned off.
+		// Public keys (one authorized_keys line each) the first boot puts on root, which keeps SSH login by them.
+		// Empty: root SSH login is off.
 		'cvp_root_ssh_keys'          => array('access_class' => 'keys', 'type'=>'text'),
-		// The install password's lifecycle. held: the machine accepts it and
-		// this row holds it (from the moment it is sealed, through the install,
-		// until every agent the install put on the machine has been admitted).
-		// retiring: the retire_install_password job is queued or running.
-		// retired: the machine refuses it and this row no longer holds it.
-		// retire_failed: the job could not prove the machine refuses it, so the
-		// password is KEPT and cvp_error says why; re-running the job from its
-		// detail page retries. NULL: a provision that predates keyless
-		// provisioning, or one that never had an instance to hold a password for.
+		// The install password's lifecycle. held: this row holds it (from the
+		// moment it is sealed, through the install, until every agent the
+		// install put on the machine has been admitted). retired: this row no
+		// longer holds it. On a server installed over SSH by an earlier release,
+		// root SSH login may still take it: retiring while the machine's own
+		// agent turns root login off (disable_root_login), and retire_failed when
+		// that did not finish (the password is kept, cvp_error says why;
+		// re-running the job from its detail page retries). NULL: a provision
+		// that never had an instance to hold a password for.
 		// kept: during the beta, a fresh install's password is kept as a way
 		// back in, sealed to the holder's vault (cvp_root_pass_vault_sealed)
 		// and not under SecretBox; the holder's Retire returns it to held.
@@ -270,6 +276,15 @@ class CustomerCloudProvision extends SystemBase {
 		// that declare one, so the sweep's saves of a kept row, with nobody's
 		// vault open, never try to open it.
 		'cvp_root_pass_vault_sealed' => array('type'=>'text'),
+		// The run that installs this provision's server (ServerRollout, payload
+		// site). Set when the server's first boot is prepared; a Retry Install
+		// opens a new one. NULL: never installed, or installed over SSH by an
+		// earlier release, whose root SSH login may still take the password.
+		'cvp_sro_server_rollout_id'  => array('type'=>'int8'),
+		// The ids of the addresses a deleted server left kept for the server
+		// made in its place (CloudAddressCarryOver), comma-separated; NULL once
+		// that server has them, or when nothing is kept.
+		'cvp_kept_address_ids'       => array('type'=>'varchar(64)'),
 		// Sealed Vault convention columns (docs/sealed_vault.md). The owner
 		// is the holder, set before the seal; never the buyer.
 		'cvp_content_sealed'         => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
@@ -928,8 +943,7 @@ class CustomerCloudProvision extends SystemBase {
 	/** Is this provision's instance created on the operator's own account? */
 	/**
 	 * The name a docker provision's host agent asks to join as: the site name
-	 * and "-host", as JobCommandBuilder::build_install_node gives it to
-	 * install.sh. The site name, not the slug: the install form takes them
+	 * and "-host", as SiteRolloutPayload gives it to install.sh. The site name, not the slug: the install form takes them
 	 * separately, and they often differ (slug wp7-scratch, site wp7scratch).
 	 * Null for a bare instance, whose one agent takes the site name and is
 	 * approved from the provision's node.
@@ -1102,6 +1116,9 @@ class CustomerCloudProvision extends SystemBase {
 		if ((int)$this->get('cvp_mgn_managed_node_id')) {
 			$blockers[] = 'it has a managed node — remove the node instead';
 		}
+		if (trim((string)$this->get('cvp_kept_address_ids')) !== '') {
+			$blockers[] = 'addresses are kept in the cloud account for its next server, and are billed until it is made or its node is removed';
+		}
 		if (trim((string)$this->get('cvp_smtp2go_subaccount_id')) !== '') {
 			$blockers[] = 'it created a mail subaccount that is still live';
 		}
@@ -1219,6 +1236,15 @@ class CustomerCloudProvision extends SystemBase {
 		$this->set('cvp_status', 'failed');
 		$this->set('cvp_error', mb_substr((string)$message, 0, 4000));
 		$this->save();
+		// The run installing its server ends with it, its one-time password
+		// and token erased: nothing waits on a server for a failed site.
+		$run_id = intval($this->get('cvp_sro_server_rollout_id'));
+		if ($run_id > 0) {
+			$run = new ServerRollout($run_id, TRUE);
+			if ($run->key && $run->isLive()) {
+				$run->failIfLive('The site\'s provision failed: ' . mb_substr((string)$message, 0, 3000));
+			}
+		}
 	}
 }
 

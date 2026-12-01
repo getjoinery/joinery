@@ -30,6 +30,7 @@
  *
  * Run: php plugins/server_manager/tests/agent_channel_test.php
  *
+ * @version 1.13 - a step list is refused by createFromBuild; the sweep's step-list case is a row an earlier release filed
  * @version 1.12 - no setAccessible() (a no-op since PHP 8.1, deprecated in 8.5, where it crashed the test before its cleanup and left its nodes behind)
  * @version 1.11 - a claim's root_access is a closed set, and mgn_agent_root_access moves with the machine (beta_break_glass_root_access 5.1)
  * @version 1.10 - host addresses are drawn from those no live node, placement record or provision has, so a
@@ -349,9 +350,13 @@ check(isset($commands['steps'][0]['type']) && $commands['steps'][0]['type'] === 
 check(!in_array($commands['steps'][0]['type'], ['ssh', 'scp', 'local', 'api'], true),
 	'That step type is none of the four an older agent can run, so it fails loudly instead of silently completing');
 
-$steps_job = ManagementJob::createFromBuild($node->key, 'install_node',
-	[['type' => 'local', 'label' => 'x', 'cmd' => 'true']], null, null);
-check(!$steps_job->isPrimitiveJob(), 'createFromBuild still stores a step list as a step-list job');
+$steps_refusal = '';
+try {
+	ManagementJob::createFromBuild($node->key, 'install_node', [['type' => 'local', 'label' => 'x', 'cmd' => 'true']], null, null);
+} catch (Exception $e) {
+	$steps_refusal = $e->getMessage();
+}
+check(strpos($steps_refusal, 'nothing will run') !== false, 'createFromBuild refuses a step list: nothing runs one', $steps_refusal);
 
 $envelope_job = ManagementJob::createFromBuild($node->key, 'check_status', $built, null, null);
 check($envelope_job->isPrimitiveJob(),
@@ -637,11 +642,16 @@ $fresh = ManagementJob::createPrimitiveJob($node->key, 'check_status', 'check_st
 $db->prepare("UPDATE mjb_management_jobs SET mjb_status='running', mjb_started_time=now(), mjb_claim_attempts=1 WHERE mjb_management_job_id=?")
 	->execute([$fresh->key]);
 
-// A bootstrap job: the only kind that carries steps, and the real case this
-// sweep must not touch — it is running on the plane's own install executor,
-// which does not claim over the channel and does not report back through it.
-$steps_stale = ManagementJob::createJob($node->key, 'install_node',
-	[['type' => 'local', 'label' => 'x', 'cmd' => 'true']], null, null);
+// A step-list job an earlier release filed (an install it ran over SSH): no
+// agent claimed it, so this sweep must not touch it.
+$steps_stale = new ManagementJob(NULL);
+$steps_stale->set('mjb_mgn_managed_node_id', $node->key);
+$steps_stale->set('mjb_job_type', 'install_node');
+$steps_stale->set('mjb_status', 'queued');
+$steps_stale->set('mjb_commands', json_encode(['steps' => [['type' => 'local', 'label' => 'x', 'cmd' => 'true']]]));
+$steps_stale->set('mjb_total_steps', 1);
+$steps_stale->set('mjb_current_step', 0);
+$steps_stale->save();
 $db->prepare("UPDATE mjb_management_jobs SET mjb_status='running', mjb_started_time=? WHERE mjb_management_job_id=?")
 	->execute([$old, $steps_stale->key]);
 

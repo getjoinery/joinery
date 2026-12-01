@@ -33,6 +33,7 @@
  *
  * Run: php plugins/server_manager/tests/provision_one_layer_test.php
  *
+ * @version 1.5 - the install is the site's first boot: its fields and its script carry the flags, not an install job
  * @version 1.4 - an unencrypted provision asks the provider's own disk encryption on by name where the region offers it
  * @version 1.3 - each adoption case's address is one no provision holds and the other case did not draw
  * @version 1.2 - the adopted servers are in a real account of ours, whose provider adoption records (B40)
@@ -51,7 +52,6 @@ harness_hold_task_passes();
 require_once(PathHelper::getComposerAutoloadPath());
 require_once(PathHelper::getIncludePath('includes/cloud_compute/LinodeComputeDriver.php'));
 require_once(PathHelper::getIncludePath('plugins/server_manager/includes/provisioning/ProvisionCustomerCloud.php'));
-require_once(PathHelper::getIncludePath('plugins/server_manager/includes/JobCommandBuilder.php'));
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
@@ -170,6 +170,15 @@ $make_provision = function (string $tag, bool $encrypted, array $extra = array()
 	$p->load();
 	harness_register_row('cvp_customer_cloud_provisions', 'cvp_customer_cloud_provision_id', $p->key);
 	return $p;
+};
+// The site runs these provisions open, by subject (each domain carries the suffix).
+harness_defer(function () use ($db, $suffix) {
+	$db->prepare("DELETE FROM sro_server_rollouts WHERE sro_payload = 'site' AND sro_subject LIKE ?")
+		->execute(array('%-' . $suffix . '.example.com'));
+});
+// The release a first boot installs is pinned without reading one.
+SiteRolloutPayload::$release_pin = function (string $stream, string $version) {
+	return array('https://releases.example/static_files/joinery-core-0.0.1.tar.gz', str_repeat('cd', 32));
 };
 
 $key_ready = BackupRecoveryKey::is_ready();
@@ -314,6 +323,8 @@ if (!$key_ready) {
 
 	$p = $make_provision('onboot', true, array('cvp_status' => 'booting', 'cvp_instance_id' => '880104',
 		'cvp_provider_disk_encryption' => 'unknown'));
+	$onboot_run = SiteRolloutPayload::openRun($p, null);
+	$p->load();
 	$probe = new OneLayerProbe();
 	$probe->driver = pol_driver(array(pol_instance('880104', 'enabled', 'running', '198.51.100.104')), $h);
 	$probe->booting($p);
@@ -321,7 +332,9 @@ if (!$key_ready) {
 	check($p->get('cvp_status') === 'failed' && stripos((string)$p->get('cvp_error'), 'disk encryption is on') !== false,
 		'at booting: failed the same way', (string)$p->get('cvp_error'));
 	check(!(int)$p->get('cvp_mgn_managed_node_id') && $p->get('cvp_provider_disk_encryption') === 'enabled',
-		'before any node or install job exists, with the answer recorded');
+		'before any node exists, with the answer recorded');
+	$onboot_run->load();
+	check((string)$onboot_run->get('sro_status') === 'failed', 'and its run fails with it, its credentials erased');
 
 	// -----------------------------------------------------------------------
 	section('An absent answer is unknown, and the provision proceeds');
@@ -334,44 +347,36 @@ if (!$key_ready) {
 	check($p->get('cvp_status') === 'booting' && $p->get('cvp_provider_disk_encryption') === 'unknown',
 		'at create: recorded unknown, and it boots', $p->get('cvp_status') . ' / ' . var_export($p->get('cvp_provider_disk_encryption'), true));
 
-	// At booting, all the way to the install job: the bootstrap names the
+	// At booting, all the way to the node: the server's first boot names the
 	// encrypted data root and the recovery key it is sealed to.
 	$ip = '198.51.100.' . random_int(110, 240);
 	$p = $make_provision('install', true, array('cvp_status' => 'booting', 'cvp_instance_id' => '880106',
 		'cvp_provider_disk_encryption' => 'disabled'));
+	$install_run = SiteRolloutPayload::openRun($p, null);
+	$p->load();
 	$probe = new OneLayerProbe();
 	$probe->driver = pol_driver(array(pol_instance('880106', null, 'running', $ip)), $h);
 	$probe->booting($p);
 	$p->load();
 	$node_id = (int)$p->get('cvp_mgn_managed_node_id');
-	$job = $node_id ? ManagementJob::latestForNode($node_id, 'install_node') : null;
-	// The install job is queued for the plane-side executor: removed at once,
-	// with the node and its storage space, so nothing ever runs it.
-	$cmd = '';
-	$params = array();
-	if ($job) {
-		foreach ((array)(json_decode((string)$job->get('mjb_commands'), true)['steps'] ?? array()) as $s) {
-			if (($s['type'] ?? '') === 'ssh') { $cmd .= $s['cmd']; }
-		}
-		$params = $job->get('mjb_parameters');
-		$params = is_string($params) ? (json_decode($params, true) ?: array()) : (array)$params;
-	}
 	if ($node_id) {
-		$db->prepare('DELETE FROM mjb_management_jobs WHERE mjb_mgn_managed_node_id = ?')->execute(array($node_id));
 		$db->prepare('DELETE FROM sps_storage_spaces WHERE sps_mgn_managed_node_id = ?')->execute(array($node_id));
 		$db->prepare('UPDATE cvp_customer_cloud_provisions SET cvp_mgn_managed_node_id = NULL WHERE cvp_customer_cloud_provision_id = ?')
 			->execute(array($p->key));
 		$db->prepare('DELETE FROM mgn_managed_nodes WHERE mgn_managed_node_id = ?')->execute(array($node_id));
 	}
-	check($p->get('cvp_status') === 'installing' && $job !== null, 'an absent answer at booting does not stop the install',
+	check($p->get('cvp_status') === 'installing' && $node_id > 0, 'an absent answer at booting does not stop the install',
 		(string)$p->get('cvp_status') . ' ' . (string)$p->get('cvp_error'));
 	check($p->get('cvp_provider_disk_encryption') === 'disabled', 'and does not overwrite the answer the create gave');
-	$want = "--encrypted-data-root --recovery-public-key='" . $recovery_key . "'";
-	check(preg_match('/install\.sh -y -q server[^;]*' . preg_quote($want, '/') . '/', $cmd) === 1,
-		'the bootstrap runs install.sh server --encrypted-data-root --recovery-public-key=<this management node\'s key>', $cmd);
+	$boot = (array)($install_run->fields()['first_boot'] ?? array());
+	check(($boot['ENCRYPTED_DATA_ROOT'] ?? '') === '1' && ($boot['RECOVERY_PUBLIC_KEY'] ?? '') === $recovery_key,
+		'the first boot carries the encrypted data root and this management node\'s recovery key');
 	check(strlen($recovery_key) === 1624, 'the key passed is the base64 X-Wing public key (1624 characters)');
-	check(!empty($params['encrypted_data_root']) && ($params['recovery_public_key'] ?? '') === $recovery_key,
-		'the job\'s parameters carry it too, so a retried install is encrypted the same way');
+	$p->set('cvp_install_password', null);
+	$p->save();
+	$again = SiteRolloutPayload::fields($p, false);
+	check(($again['ENCRYPTED_DATA_ROOT'] ?? '') === '1' && ($again['RECOVERY_PUBLIC_KEY'] ?? '') === $recovery_key,
+		'and a retried install, whose fields are read from the provision again, is encrypted the same way');
 
 	// -----------------------------------------------------------------------
 	section('A distributed region is refused before anything is created');
@@ -389,75 +394,56 @@ if (!$key_ready) {
 }
 
 // ---------------------------------------------------------------------------
-section('The install command: the flags go on the line that makes the data root');
+section('The first boot: the flags go on the line that makes the data root');
 
-$node = new ManagedNode(NULL);
-$node->set('mgn_name', 'HarnessTest one layer ' . $suffix);
-$node->set('mgn_slug', 'harnesstest-ol-node-' . $suffix);
-$node->set('mgn_host', '203.0.113.' . random_int(2, 250));
-$node->set('mgn_ssh_user', 'root');
-$node->set('mgn_port', 8080);
-$node->save();
-$node->load();
-harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $node->key);
-$sample_key = base64_encode(str_repeat("\x07", XWing::PUBLIC_KEY_BYTES)); // an X-Wing key's size (post_quantum_sealing R3)
-$flags = "--encrypted-data-root --recovery-public-key='" . $sample_key . "'";
-$base = array('mode' => 'fresh', 'sitename' => 'olsite' . $suffix, 'domain' => 'ol-' . $suffix . '.example.com');
-$ssh = function (array $steps) {
-	$out = '';
-	foreach ($steps as $s) { if (($s['type'] ?? '') === 'ssh') { $out .= $s['cmd']; } }
-	return $out;
+// The script (site_first_boot.sh): the data root is made by install.sh server
+// on bare metal and install.sh docker on a Docker host, so the encryption
+// options go there and nowhere else.
+$script = (string)file_get_contents(SiteRolloutPayload::templatePath());
+check(preg_match('/install\.sh -y -q server [^\n]*"\$\{ENCRYPTED\[@\]\}"/', $script) === 1, 'bare metal: on install.sh server');
+check(preg_match('/install\.sh -y -q docker [^\n]*\n?[^\n]*"\$\{ENCRYPTED\[@\]\}"/', $script) === 1, 'Docker: on install.sh docker');
+check(preg_match('/install\.sh -y -q site [^\n]*(\n[^\n]*\\\n)?[^\n]*ENCRYPTED/', $script) === 0, 'and not on the site install');
+check(strpos($script, '--keep-root-login') === false || strpos($script, './install.sh -y -q server "${OUTBOUND[@]}"') !== false,
+	'the server step never keeps root SSH login');
+
+// The fields, from the provision: what each kind of site is told.
+$fields_for = function (array $values) use ($suffix) {
+	$p = new CustomerCloudProvision(NULL);
+	$p->set('cvp_origin', 'admin');
+	$p->set('cvp_domain', 'ol-' . $suffix . '.example.com');
+	$p->set('cvp_slug', 'olsite' . $suffix);
+	$p->set('cvp_sitename', 'olsite' . $suffix);
+	$p->set('cvp_install_mode', 'fresh');
+	$p->set('cvp_docker_mode', 'bare-metal');
+	foreach ($values as $k => $v) {
+		$p->set($k, $v);
+	}
+	return SiteRolloutPayload::fields($p, false);
 };
-
-$metal = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal',
-	'encrypted_data_root' => true, 'recovery_public_key' => $sample_key)));
-check(preg_match('/install\.sh -y -q server[^;]*' . preg_quote($flags, '/') . ';/', $metal) === 1, 'bare metal: on install.sh server', $metal);
-check(preg_match('/install\.sh -y -q site[^\n]*--encrypted-data-root/', $metal) === 0, 'and not on the site install');
-
-// A bare-metal site with no mail server of its own (a Managed site): both
-// installer steps are told, and a site that keeps its own is told nothing.
-$no_mail = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal', 'no_mail_server' => true)));
-check(preg_match('/install\.sh -y -q server[^;]*--no-mail-server;/', $no_mail) === 1, 'no mail server: install.sh server installs none', $no_mail);
-check(preg_match('/install\.sh -y -q site --bare-metal[^\n]*--no-mail-server/', $no_mail) === 1, 'and the site records it');
-$own_mail = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal')));
-check(strpos($own_mail, '--no-mail-server') === false, 'a bare-metal site that keeps its own mail server is installed as before');
-$no_backups = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal', 'no_manager_backups' => true)));
-check(preg_match('/install\.sh -y -q site --bare-metal[^\n]*--no-manager-backups/', $no_backups) === 1,
-	'a site this node keeps no backups for is told so at install');
-check(strpos($own_mail, '--no-manager-backups') === false, 'and any other site is not');
-// A node that sells email and backups names itself as where the site buys them.
-$sold = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal', 'services_url' => 'https://store.example.com')));
-check(preg_match('#install\.sh -y -q site --bare-metal[^\n]*--services-url=.?https://store\.example\.com#', $sold) === 1,
-	'a site is told where it buys email and backups', $sold);
-$odd = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal', 'services_url' => 'https://x.example.com/path; rm -rf /')));
-$receives = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal', 'mail_hostname' => 'Mine.Example.com')));
-check(preg_match('#install\.sh -y -q site --bare-metal[^\n]*--mail-hostname=.?mine\.example\.com#', $receives) === 1,
-	'a site with its own mail server is told the name it receives at', $receives);
-$no_server = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal', 'mail_hostname' => 'mine.example.com', 'no_mail_server' => true)));
-check(strpos($no_server, '--mail-hostname') === false && strpos($own_mail, '--mail-hostname') === false,
-	'and a site with no mail server, or none named, is told nothing');
-check(strpos($own_mail, '--services-url') === false && strpos($odd, '--services-url') === false,
-	'none is named where the node does not sell them, and an address that is not a bare https one is dropped');
-$named = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal',
-	'admin_email' => 'owner@example.com', 'admin_first_name' => "Wanda O'Brien", 'admin_last_name' => 'Kestrel', 'admin_timezone' => 'America/New_York')));
-check(strpos($named, "--admin-first-name='Wanda O'\\''Brien'") !== false && strpos($named, "--admin-last-name='Kestrel'") !== false
-	&& strpos($named, "--admin-timezone='America/New_York'") !== false,
-	'the owner\'s name and timezone ride with the admin address, quoted for the shell', $named);
-check(strpos($own_mail, '--admin-first-name') === false, 'an install told no name passes none');
-
-$docker = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'docker',
-	'encrypted_data_root' => true, 'recovery_public_key' => $sample_key)));
-check(preg_match('/install\.sh -y -q docker [^\n]*' . preg_quote($flags, '/') . '\n/', $docker) === 1, 'Docker: on install.sh docker', $docker);
-
-$plain = $ssh(JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal')));
-check(strpos($plain, '--encrypted-data-root') === false && strpos($plain, '--recovery-public-key') === false,
-	'an unencrypted install passes neither');
-
+$own_mail = $fields_for(array());
+check($own_mail['NO_MAIL_SERVER'] === '' && $own_mail['MAIL_HOSTNAME'] === 'ol-' . $suffix . '.example.com',
+	'a bare-metal site with its own mail server is told the name it receives at');
+$no_mail = $fields_for(array('cvp_no_mail_server' => true));
+check($no_mail['NO_MAIL_SERVER'] === '1' && $no_mail['MAIL_HOSTNAME'] === '', 'one with no mail server is told so, and no name');
+check(preg_match('/install\.sh -y -q server [^\n]*"\$\{NO_MAIL\[@\]\}"/', $script) === 1
+	&& preg_match('/install\.sh -y -q site --bare-metal[^\n]*\n[^\n]*\n[^\n]*"\$\{NO_MAIL\[@\]\}"/', $script) === 1,
+	'and both installer steps are told: the server installs none, the site records it');
+$docker = $fields_for(array('cvp_docker_mode' => 'docker'));
+check($docker['MAIL_HOSTNAME'] === '' && $docker['NO_MAIL_SERVER'] === '' && $docker['SERVICES_URL'] === '',
+	'a site in a container is told none of a server\'s mail or services options');
+check($docker['HOST_AGENT_NAME'] === 'olsite' . $suffix . '-host' && $docker['PORT'] === '8080', 'and its host agent\'s name and its port');
+$plain = $fields_for(array());
+check($plain['ENCRYPTED_DATA_ROOT'] === '' && $plain['RECOVERY_PUBLIC_KEY'] === '', 'an unencrypted install passes neither');
+$named = $fields_for(array('cvp_buyer_email' => 'Owner@Example.com'));
+check($named['ADMIN_EMAIL'] === 'owner@example.com', 'the buyer\'s address becomes the admin account, lower-cased');
+$copy_like = $fields_for(array('cvp_install_mode' => 'bare', 'cvp_docker_mode' => 'docker', 'cvp_buyer_email' => 'owner@example.com'));
+check($copy_like['ADMIN_EMAIL'] === '' && $copy_like['HOST_AGENT_NAME'] === 'olsite' . $suffix, 'a bare host makes no admin account; its agent takes the site name');
+$plain_words = new ReflectionMethod('SiteRolloutPayload', 'plainWords');
+check($plain_words->invoke(null, "Wanda \"O'Brien\" \$(x)}") === "Wanda O'Brien (x)", 'a name keeps no character that would end its quoting');
 foreach (array('' => 'no key', 'not-a-key' => 'a malformed key', base64_encode(str_repeat('a', 24)) => 'a key of the wrong size') as $bad => $what) {
 	$threw = false;
 	try {
-		JobCommandBuilder::build_install_node($node, $base + array('docker_mode' => 'bare-metal',
-			'encrypted_data_root' => true, 'recovery_public_key' => $bad));
+		$fields_for(array('cvp_data_root_encrypted' => true, 'cvp_recovery_public_key' => $bad === '' ? 'x' : $bad));
 	} catch (Exception $e) {
 		$threw = stripos($e->getMessage(), 'recovery public key') !== false;
 	}

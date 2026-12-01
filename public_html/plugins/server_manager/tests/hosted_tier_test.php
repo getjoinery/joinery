@@ -92,51 +92,38 @@ function ht_provision($slug, $mode, array $extra = array()) {
 }
 
 // ---------------------------------------------------------------------------
-section('B1: the bootstrap names the buyer and carries their password on stdin');
+section('B1: the first boot names the buyer and fetches their password once');
 
 $node = ht_node('httest-b1-' . $suffix);
-$steps = JobCommandBuilder::build_install_node($node, array(
-	'mode'        => 'fresh',
-	'sitename'    => 'httestb1',
-	'domain'      => 'httest-b1.example.com',
-	'docker_mode' => 'docker',
-	'admin_email' => 'buyer@example.com',
-	'admin_password_stdin' => true,
-));
-$ssh = null;
-foreach ($steps as $step) { if (($step['type'] ?? '') === 'ssh') { $ssh = $step; break; } }
-check($ssh !== null, 'the bootstrap is one ssh session');
-check(strpos($ssh['cmd'], "--admin-email='buyer@example.com'") !== false,
-	'the site install line names the buyer\'s address, so the admin account is theirs');
-check(strpos($ssh['cmd'], 'IFS= read -r JOINERY_ADMIN_PASSWORD') !== false,
-	'the session reads the admin password from its own stdin');
-check(strpos($ssh['cmd'], 'export JOINERY_ADMIN_PASSWORD_SHOWN=1') !== false,
-	'and marks it as the plane\'s, shown on the buyer\'s page, so the site asks for a new one at first sign-in');
-check(strpos($ssh['cmd'], 'test -n "$JOINERY_ADMIN_PASSWORD"') !== false,
-	'and refuses to continue without one — a missing password must fail loudly, '
-	. 'not fall back to one nobody holds');
-check(($ssh['stdin'] ?? null) === array('admin_password'),
-	'the step names WHAT it needs on stdin, so the executor looks it up', json_encode($ssh['stdin'] ?? null));
 
-// The whole point: nothing in the stored job is the password itself.
-$whole = json_encode($steps);
-check(strpos($whole, 'JOINERY_ADMIN_PASSWORD=') === false,
-	'no step assigns the password inline — mjb_commands is readable on this plane');
+SiteRolloutPayload::$release_pin = function (string $stream, string $version) {
+	return array('https://releases.example/static_files/joinery-core-0.0.1.tar.gz', str_repeat('ef', 32));
+};
+$b1 = new CustomerCloudProvision(NULL);
+foreach (array('cvp_origin' => 'admin', 'cvp_domain' => 'httest-b1.example.com', 'cvp_slug' => 'httestb1',
+	'cvp_sitename' => 'httestb1', 'cvp_install_mode' => 'fresh', 'cvp_docker_mode' => 'docker',
+	'cvp_buyer_email' => 'buyer@example.com') as $k => $v) {
+	$b1->set($k, $v);
+}
+$fields = SiteRolloutPayload::fields($b1, true);
+check($fields['ADMIN_EMAIL'] === 'buyer@example.com', 'the first boot names the buyer\'s address, so the admin account is theirs');
+check($fields['ADMIN_PASSWORD_FETCH'] === '1', 'and fetches the admin password once, from this management node');
+$script = (string)file_get_contents(SiteRolloutPayload::templatePath());
+check(strpos($script, '/api/v1/rollout/secret?run=') !== false && strpos($script, 'export JOINERY_ADMIN_PASSWORD_SHOWN=1') !== false,
+	'the script fetches it under its run token and marks it as the plane\'s, so the site asks for a new one at first sign-in');
+check(strpos($script, '[[ -n "${JOINERY_ADMIN_PASSWORD}" ]] || { say "ERROR: no admin password was handed over"; exit 1; }') !== false,
+	'and refuses to continue without one — a missing password must fail loudly, not fall back to one nobody holds');
+check(strpos(json_encode($fields), 'JOINERY_ADMIN_PASSWORD') === false, 'no field is the password: the script carries nothing that outlives the run');
 
-// Without the flag, no read line at all: a bring-your-own install that has no
-// password sealed must not ask for one and hang.
-$plain = JobCommandBuilder::build_install_node($node, array(
-	'mode' => 'fresh', 'sitename' => 'httestb1', 'domain' => 'httest-b1.example.com',
-	'docker_mode' => 'docker', 'admin_email' => 'buyer@example.com',
-));
-check(strpos(json_encode($plain), 'JOINERY_ADMIN_PASSWORD') === false,
-	'an install with no sealed password never asks stdin for one');
-check(strpos(json_encode($plain), "--admin-email='buyer@example.com'") !== false,
-	'but still names the buyer — the address is owed on every path');
+// Without one to hand over, nothing is fetched: a site with no sealed
+// password must not wait for one.
+$plain = SiteRolloutPayload::fields($b1, false);
+check($plain['ADMIN_PASSWORD_FETCH'] === '' && $plain['ADMIN_EMAIL'] === 'buyer@example.com',
+	'an install with no sealed password fetches none, but still names the buyer');
 
 $bad = null;
-try { JobCommandBuilder::build_install_node($node, array('mode' => 'fresh', 'sitename' => 'httestb1',
-	'domain' => 'httest-b1.example.com', 'docker_mode' => 'docker', 'admin_email' => 'not an address')); }
+$b1->set('cvp_buyer_email', 'not an address');
+try { SiteRolloutPayload::fields($b1, true); }
 catch (Exception $e) { $bad = $e->getMessage(); }
 check($bad !== null && strpos($bad, 'not an address') !== false,
 	'a malformed address is refused here, not handed to install.sh', (string)$bad);
