@@ -56,6 +56,8 @@
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 2.3 - the RECOVERY_KEY line is the key backups seal to (root's record where there is one), its
+ *                fingerprint and pub= from one key_report()
  * @version 2.2 - reports every backup key's kind on lines of their own (RECOVERY_KEY_KIND,
  *                BACKUP_SITE_KEY, BACKUP_OLD_EPOCHS); the RECOVERY_KEY line is unchanged
  * @version 2.1 - a proven key's public half rides the report (pub=): a copy of this site onto a server in its
@@ -158,6 +160,5 @@ switch ($here['state']) {
     case 'unconfigured': srk_report('none');
     case 'invalid':      srk_report('invalid');
     default:
-        srk_report('already', $here['fingerprint'], $here['state'] === 'proven',
-            $here['state'] === 'proven' ? base64_encode(BackupRecoveryKey::public_key()) : '');
+        srk_report('already', $here['fingerprint'], $here['state'] === 'proven', $here['public_key']);
 }

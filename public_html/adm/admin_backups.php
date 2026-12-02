@@ -3,6 +3,8 @@
 /**
  * admin_backups — the Backups page.
  *
+ * @version 1.32 - the data root's advice and the encrypted servers' sealing count read the key backups seal to
+ *                (root's record where there is one), not the settings key
  * @version 1.31 - a site we host is not sent to its management node's admin to verify a backup; it is told who checks
  *                them (hosting_after_purchase K2)
  * @version 1.30 - a run that failed before it chose full or incremental shows no kind, not 'Full'
@@ -314,8 +316,10 @@ if ($recovery['is_ready']) {
 echo '</td></tr>';
 // On a management node, the encrypted servers it hosts are sealed to this key
 // and follow a rotation (specs/hosted_data_promise_disk_encryption.md D8):
-// how many have, and which have not yet.
-if ($recovery['is_ready'] && class_exists('DataRootEscrowSync')) {
+// how many have, and which have not yet. 'Ready' is the key backups and the
+// data root seal to (root's record where there is one), not the settings key.
+$sealing_ready = BackupRecoveryKey::is_ready();
+if ($sealing_ready && class_exists('DataRootEscrowSync')) {
 	$sealing = DataRootEscrowSync::sealing_counts();
 	$sealing_n = count($sealing['sealed']) + count($sealing['behind']);
 	if ($sealing_n > 0) {
@@ -335,7 +339,7 @@ if ($recovery['is_ready'] && class_exists('DataRootEscrowSync')) {
 $dr = DataRootStatus::read();
 $dr_offer = DataRootStatus::encrypt_offer($dr);
 if ($dr !== null && (DataRootStatus::encrypted($dr) || $dr_offer['offered'])) {
-	$site_fpr = $recovery['is_ready'] ? (string)BackupRecoveryKey::key_report()['fingerprint'] : '';
+	$site_fpr = $sealing_ready ? (string)BackupRecoveryKey::key_report()['fingerprint'] : '';
 	// $variant names a second form for the same action (its own CSRF token and button).
 	$dr_form = function ($action, $label, $confirm, $hidden = array(), $variant = '') use ($page) {
 		$fw = $page->getFormWriter($action . $variant . '_form');
@@ -367,7 +371,7 @@ if ($dr !== null && (DataRootStatus::encrypted($dr) || $dr_offer['offered'])) {
 		}
 		echo '.';
 		$reseal = false;
-		foreach (DataRootStatus::advice($dr, $site_fpr, (bool)$recovery['is_ready']) as $a) {
+		foreach (DataRootStatus::advice($dr, $site_fpr, $sealing_ready) as $a) {
 			echo '<div class="alert alert-' . htmlspecialchars($a['level']) . ' small mt-2 mb-0">' . htmlspecialchars($a['text']) . '</div>';
 			$reseal = $reseal || $a['reseal'];
 		}

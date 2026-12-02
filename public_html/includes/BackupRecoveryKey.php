@@ -31,6 +31,9 @@
  * (specs/post_quantum_sealing.md R3). Any other stored value is not a valid
  * key.
  *
+ * @version 1.8 - key_report() describes the key public_key() seals to (root's record where there is one; an
+ *                unusable record is 'invalid') and carries its public half, so a report never names one key's
+ *                fingerprint beside another's public key
  * @version 1.7 - public_key() is root's record of the key (/etc/joinery-agent/recovery_key.json) wherever
  *                the agent keeps one for this site's database (never in test mode): a key written into the settings table is sealed to only once a
  *                change is confirmed with the previous key, so a database write cannot redirect a backup
@@ -494,25 +497,52 @@ class BackupRecoveryKey {
 	}
 
 	/**
-	 * What this site is holding, in the form something outside it can compare.
+	 * The key backups are sealed to, in the form something outside it can compare.
 	 *
 	 * A management node deciding whether a site needs a recovery key must be able
 	 * to ask without ever handling a private key, and must be able to tell "this
 	 * is the key I manage" from "this is somebody else's key" — so the answer is
 	 * the full fingerprint rather than the abbreviated one the UI shows.
 	 *
-	 * @return array{state:string, fingerprint:string}
+	 * It describes the key public_key() answers with: root's record where there
+	 * is one (proven, whatever the settings hold), the settings key otherwise. A
+	 * record that cannot be used is 'invalid', as nothing is sealed until it is
+	 * fixed. The fingerprint, the public key and the state are one key's, so a
+	 * report never pairs one key's fingerprint with another's public half.
+	 *
+	 * @return array{state:string, fingerprint:string, public_key:string, error:string}
 	 *         state: unconfigured | invalid | unproven | proven
 	 *         fingerprint: full sha256 of the public key, or '' when there isn't one
+	 *         public_key: the proven key, base64, or ''
+	 *         error: why an invalid key cannot be used, or ''
 	 */
 	public static function key_report(): array {
+		$out = array('state' => 'unconfigured', 'fingerprint' => '', 'public_key' => '', 'error' => '');
+		try {
+			$record = self::root_record();
+		} catch (BackupRecoveryKeyException $e) {
+			$out['state'] = 'invalid';
+			$out['error'] = $e->getMessage();
+			return $out;
+		}
+		if ($record !== null) {
+			$out['state']       = 'proven';
+			$out['fingerprint'] = hash('sha256', $record['raw']);
+			$out['public_key']  = base64_encode($record['raw']);
+			return $out;
+		}
 		$stored = self::read_public_key_setting();
 		$key    = self::classify_key($stored, self::read_proof_setting());
-		$fpr    = '';
+		$out['state'] = $key['state'];
+		$out['error'] = $key['error'];
 		if ($key['state'] === 'proven' || $key['state'] === 'unproven') {
-			$fpr = hash('sha256', (string)base64_decode(trim((string)$stored), true));
+			$raw = (string)base64_decode(trim((string)$stored), true);
+			$out['fingerprint'] = hash('sha256', $raw);
+			if ($key['state'] === 'proven') {
+				$out['public_key'] = base64_encode($raw);
+			}
 		}
-		return array('state' => $key['state'], 'fingerprint' => $fpr);
+		return $out;
 	}
 
 	/**

@@ -4,7 +4,7 @@
  * tier: test-db
  * env: any
  * needs: [test-db]
- * covers: [public_html/includes/BackupRecoveryKey.php, public_html/includes/BackupEnvelope.php, public_html/includes/RecoveryKeySetupPanel.php]
+ * covers: [public_html/includes/BackupRecoveryKey.php, public_html/includes/BackupEnvelope.php, public_html/includes/RecoveryKeySetupPanel.php, public_html/includes/management_api/stats_handler.php, maintenance_scripts/sysadmin_tools/set_recovery_key.php, public_html/plugins/server_manager/includes/JobResultProcessor.php]
  */
 /**
  * Backups seal to root's record of the recovery key, not to the settings row.
@@ -21,10 +21,14 @@
  * when the settings hold another proven key (a change waiting for confirmation,
  * or a swap); the envelope's recovery recipient is the record; a record that is
  * writable beyond its owner, in a folder writable beyond its owner, not owned
- * by the expected user, a link, or not a key, fails closed.
+ * by the expected user, a link, or not a key, fails closed. key_report() names
+ * the same key (B4): its fingerprint and public half are the record's, and an
+ * unusable record is reported invalid, so a management node keeps the key a
+ * backup seals to, or none.
  *
  * Run: php tests/run.php test-db --filter=recovery_key_root_record
  *
+ * @version 1.1 - key_report() is the key backups seal to (B4)
  * @version 1.0
  */
 
@@ -148,6 +152,67 @@ try {
 	check(strpos((string)rkr_refused(), '1.142.0') !== false, 'a record the site cannot read (an old agent\'s 0600) refuses, naming the agent version');
 	chmod($path, 0644);
 	check(BackupRecoveryKey::public_key() === $honest, '(setup) readable again, the record');
+	rkr_settings_key($honest);
+
+	section('The report is the key backups seal to (B4)');
+
+	// What a management node keeps from each report path: the stats call's
+	// fields, and the RECOVERY_KEY= line set_recovery_key.php prints.
+	$parse = new ReflectionMethod('JobResultProcessor', 'parse_recovery_key_token');
+	$keep  = new ReflectionMethod('JobResultProcessor', 'recovery_public_key_of');
+	$kept_from = function (array $r) use ($parse, $keep) {
+		$stats = array('backup_recovery_state' => $r['state'], 'backup_recovery_fpr' => $r['fingerprint']);
+		if ($r['public_key'] !== '') {
+			$stats['backup_recovery_public_key'] = $r['public_key'];
+		}
+		$line = 'RECOVERY_KEY=already fpr=' . $r['fingerprint'] . ' proven=' . ($r['state'] === 'proven' ? '1' : '0')
+			. ($r['public_key'] !== '' ? ' pub=' . $r['public_key'] : '') . "\n";
+		$parsed = $parse->invoke(null, $line);
+		return array($keep->invoke(null, $stats), is_array($parsed) ? $keep->invoke(null, $parsed) : null);
+	};
+
+	rkr_record($path, $honest);
+	rkr_settings_key($swapped);
+	$r = BackupRecoveryKey::key_report();
+	check($r['state'] === 'proven' && $r['fingerprint'] === hash('sha256', $honest), 'record and settings differ: the record\'s fingerprint', json_encode(array($r['state'], $r['fingerprint'])));
+	check($r['public_key'] === base64_encode($honest), 'and the record\'s public half');
+	check($r['fingerprint'] === hash('sha256', (string)base64_decode($r['public_key'], true)), 'the fingerprint names the public key it travels with');
+	check(BackupRecoveryKey::pending_change() === true, 'and the page says a change waits for confirmation');
+	check($kept_from($r) === array(base64_encode($honest), base64_encode($honest)), 'a management node keeps the record from both the stats call and the report line');
+
+	rkr_put_setting(BackupRecoveryKey::PUBLIC_KEY_SETTING, '');
+	rkr_put_setting(BackupRecoveryKey::PROOF_SETTING, '');
+	$r = BackupRecoveryKey::key_report();
+	check($r['state'] === 'proven' && $r['fingerprint'] === hash('sha256', $honest),
+		'no settings key: the record, proven');
+
+	rkr_put_setting(BackupRecoveryKey::PUBLIC_KEY_SETTING, base64_encode($swapped));
+	$r = BackupRecoveryKey::key_report();
+	check($r['state'] === 'proven' && $r['public_key'] === base64_encode($honest),
+		'an unproven settings key: the record, proven');
+
+	rkr_settings_key($honest);
+	rkr_record($path, $honest, 0664);
+	$r = BackupRecoveryKey::key_report();
+	check($r['state'] === 'invalid' && $r['fingerprint'] === '' && $r['public_key'] === '' && $r['error'] !== '',
+		'a record root alone may not have written: invalid, no key named', json_encode($r));
+	check($kept_from($r) === array(null, null), 'and a management node keeps no key from it');
+	rkr_record($path, $honest);
+	chmod($path, 0200);
+	$r = BackupRecoveryKey::key_report();
+	check($r['state'] === 'invalid' && strpos($r['error'], '1.142.0') !== false, 'a record the site cannot read: invalid, naming the agent version');
+	chmod($path, 0644);
+
+	@unlink($path);
+	rkr_settings_key($swapped);
+	$r = BackupRecoveryKey::key_report();
+	check($r['state'] === 'proven' && $r['public_key'] === base64_encode($swapped),
+		'no record: the proven settings key');
+	check($kept_from($r) === array(base64_encode($swapped), base64_encode($swapped)), 'and a management node keeps it');
+	rkr_put_setting(BackupRecoveryKey::PROOF_SETTING, '');
+	$r = BackupRecoveryKey::key_report();
+	check($r['state'] === 'unproven' && $r['fingerprint'] === hash('sha256', $swapped) && $r['public_key'] === '',
+		'no record, unproven settings key: unproven, no public half');
 	rkr_settings_key($honest);
 } catch (Throwable $e) {
 	check(false, 'unexpected exception', get_class($e) . ': ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());

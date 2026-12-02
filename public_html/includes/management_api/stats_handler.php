@@ -7,6 +7,8 @@
  * from SSH output, so the two transports populate mgn_last_status_data
  * identically.
  *
+ * @version 1.11 - the recovery key's state, fingerprint and public half are all the key backups seal to (root's
+ *                 record where there is one), from one key_report()
  * @version 1.10 - vault_host: counts and names of the unmet vault host checks (security_weak_spots_2026_11 WP3)
  * @version 1.9 - backup_recovery_public_key: a proven key's public half, so a copy of this site onto a server in its
  *               owner's own account is born encrypted to it (specs/site_copy_final_test.md E1)
@@ -139,8 +141,8 @@ function stats_handler($request) {
 		if ($recovery['fingerprint'] !== '') {
 			$result['backup_recovery_fpr'] = $recovery['fingerprint'];
 		}
-		if ($recovery['state'] === 'proven') {
-			$result['backup_recovery_public_key'] = base64_encode(BackupRecoveryKey::public_key());
+		if ($recovery['public_key'] !== '') {
+			$result['backup_recovery_public_key'] = $recovery['public_key'];
 		}
 	} catch (Throwable $e) {
 		// A site too old to have the class answers the rest of the call normally.
