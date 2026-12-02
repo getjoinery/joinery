@@ -28,6 +28,7 @@
  * their own Cloud Manager. That is said plainly, with no reconnect: there is
  * no grant to reconnect.
  *
+ * @version 1.8 - provisionForNode() of a Docker host's own node is the record of the server made for its site
  * @version 1.7 - set() names both addresses, the IPv4 alone or the IPv6 alone ($addresses); naming both renamed an
  *               IPv4 an IP swap had kept (site copy B70); refused() is what any caller of a provider's reverse DNS
  *               says when the provider refuses
@@ -80,7 +81,9 @@ class NodeReverseDns {
 
 	/**
 	 * The provision row that birthed this node, or null if the node was not
-	 * cloud-born (manually enrolled nodes have no provision linkage).
+	 * cloud-born (manually enrolled nodes have no provision linkage). A
+	 * Docker host's own node has the record of the server made for its site
+	 * (HeldCloudAccounts::host_server_record()).
 	 */
 	public static function provisionForNode($node) {
 		$multi = new MultiCustomerCloudProvision(['node_id' => (int)$node->key, 'deleted' => false]);
@@ -90,7 +93,8 @@ class NodeReverseDns {
 				return $provision;
 			}
 		}
-		return null;
+		$made = ($node instanceof ManagedNode) ? HeldCloudAccounts::host_server_record($node) : null;
+		return ($made && $made->get('cvp_instance_ip')) ? $made : null;
 	}
 
 	/**

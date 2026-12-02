@@ -272,7 +272,8 @@ $dock_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
 	'mgh_name' => 'HarnessTest NHR dock ' . $suffix, 'mgh_slug' => 'nhr-dock-' . $suffix, 'mgh_host' => '198.51.100.75',
 	'mgh_mgn_managed_node_id' => $dock_host->key));
 $docker_server = array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_instance_id' => 'nhr-inst-d-' . $suffix,
-	'cvp_instance_ip' => '198.51.100.75', 'cvp_region' => 'us-east', 'cvp_docker_mode' => 'docker');
+	'cvp_instance_ip' => '198.51.100.75', 'cvp_region' => 'us-east', 'cvp_docker_mode' => 'docker',
+	'cvp_provider_disk_encryption' => 'enabled');
 $dock_site = nhr_node('docksite', array('mgn_mgh_managed_host_id' => $dock_mgh, 'mgn_container_name' => 'nhrdock'));
 $dock_order = nhr_provision($buyer, $dock_site, $docker_server);
 // While the site is live its record is on the site's node, yet the host's own
@@ -281,6 +282,32 @@ check(HeldCloudAccounts::node_account($dock_host) !== null && (int)HeldCloudAcco
 	&& NodeRemoval::instance_id($dock_host) === $docker_server['cvp_instance_id']
 	&& NodeRemoval::machine_kind($dock_host, 'held-token') === NodeRemoval::MACHINE_PROVIDER,
 	'a live Docker site\'s host node knows its server\'s account and instance, so its removal asks the provider');
+// What is asked of the machine itself reads that record too (B7): its
+// reverse DNS, its escrow's Tier 2, its provider layer; and it is not
+// offered adoption of a server already on record.
+$made = HeldCloudAccounts::host_server_record($dock_host);
+check($made !== null && (int)$made->key === (int)$dock_order->key, 'the host\'s server record is its live site\'s provision');
+$rdns = NodeReverseDns::provisionForNode($dock_host);
+check($rdns !== null && (int)$rdns->key === (int)$dock_order->key, 'reverse DNS on the host\'s node reaches that server');
+$escrow_row = new DataRootEscrow(NULL);
+$escrow_row->set('dre_mgn_managed_node_id', (int)$dock_host->key);
+$tier_why = '';
+EscrowTier2::context($escrow_row, $tier_why);
+check(strpos($tier_why, 'no server of ours is recorded') === false, 'escrow Tier 2 finds the host\'s server', $tier_why);
+DataRootEncryptionOffer::forget_layers();
+check(DataRootEncryptionOffer::provider_layer($dock_host) === 'enabled', 'the host\'s provider layer is read from that record',
+	DataRootEncryptionOffer::provider_layer($dock_host));
+$adopt_why = implode(' ', CloudServerAdoption::refusals($dock_host));
+check(strpos($adopt_why, 'on record with the site it was made for') !== false, 'and it is not offered adoption', $adopt_why);
+// A removed site record is no live record of the machine, but still names
+// what the machine was for its removal.
+$dock_order->set('cvp_delete_time', gmdate('Y-m-d H:i:s'));
+$dock_order->save();
+check(HeldCloudAccounts::host_server_record($dock_host) === null && NodeReverseDns::provisionForNode($dock_host) === null
+	&& NodeRemoval::instance_id($dock_host) === $docker_server['cvp_instance_id'] && HeldCloudAccounts::node_account($dock_host) !== null,
+	'a removed site record is no live record of the host\'s server, yet its removal still names the instance');
+$dock_order->set('cvp_delete_time', null);
+$dock_order->save();
 $placed_host = nhr_node('placedhost', array('mgn_web_root' => ''));
 $placed_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
 	'mgh_name' => 'HarnessTest NHR placed ' . $suffix, 'mgh_slug' => 'nhr-placed-' . $suffix, 'mgh_host' => '198.51.100.77',
@@ -300,6 +327,8 @@ nhr_provision($buyer, $elsewhere_site, array('cvp_oca_operator_cloud_account_id'
 	'cvp_instance_id' => 'nhr-inst-e-' . $suffix, 'cvp_instance_ip' => '198.51.100.79', 'cvp_instance_ipv6' => '2001:db8:79::1'));
 check(HeldCloudAccounts::node_account($elsewhere_host) === null && NodeRemoval::instance_id($elsewhere_host) === '',
 	'a site record naming a server at another address names nothing for the host');
+check(HeldCloudAccounts::host_server_record($elsewhere_host) === null && NodeReverseDns::provisionForNode($elsewhere_host) === null
+	&& !CloudServerAdoption::refusals($elsewhere_host), 'nor a record for its machine: it may still adopt its own server');
 $bare_host = nhr_node('barehost', array('mgn_web_root' => '', 'mgn_host' => '198.51.100.80'));
 $bare_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
 	'mgh_name' => 'HarnessTest NHR bare ' . $suffix, 'mgh_slug' => 'nhr-bare-' . $suffix, 'mgh_host' => '198.51.100.80',

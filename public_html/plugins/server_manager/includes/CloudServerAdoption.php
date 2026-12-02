@@ -16,6 +16,7 @@
  * is never one somebody bought, so it is never billed, put on a trial or
  * handed to a customer.
  *
+ * @version 1.5 - a Docker host whose server is on record with the site it was made for is not offered adoption
  * @version 1.4 - the record names the provider of the account the server was found in, not Linode always: a
  *               Hetzner server adopted as Linode sent its IP swap and reverse DNS to the wrong driver (B40)
  * @version 1.3 - the record carries the provider's disk encryption as its listing reported it, else unknown
@@ -43,6 +44,9 @@ class CloudServerAdoption {
 		if ($existing) {
 			$why[] = 'This node already has a cloud-server record (provision #' . (int)$existing->key . ', instance '
 				. $existing->get('cvp_instance_id') . ').';
+		} elseif (($made = HeldCloudAccounts::host_server_record($node)) !== null) {
+			$why[] = 'Its server is on record with the site it was made for (provision #' . (int)$made->key . ', instance '
+				. $made->get('cvp_instance_id') . ').';
 		}
 		return $why;
 	}

@@ -24,6 +24,7 @@
  *     new server born with one layer instead.
  * The 32 MiB past the end of the backing the script checks for itself.
  *
+ * @version 1.7 - a Docker host's provider layer is read from the record of the server made for its site
  * @version 1.6 - a machine sealed to this node's key without being in one of our accounts (a plane that holds none,
  *                or one hosted Elsewhere that took this node's key) reads Its key copy kept here
  * @version 1.5 - ready() is false while the provider's layer is on, or not known to be off, on any machine but a
@@ -78,7 +79,7 @@ class DataRootEncryptionOffer {
 	}
 
 	private static function read_provider_layer(ManagedNode $node): string {
-		$provision = IpSwapMove::provision_of($node);
+		$provision = IpSwapMove::provision_of($node) ?? HeldCloudAccounts::host_server_record($node);
 		if (!$provision) {
 			return 'unknown';
 		}

@@ -17,6 +17,8 @@
  * that account's credential: provision_token(). A server whose account is no
  * longer held (removed, or a sign-in that expired) gets the reason instead.
  *
+ * @version 1.3 - host_server_record(): the live record of a host's server, for what is asked of the machine itself;
+ *               a host's name is resolved once a request
  * @version 1.2 - node_account() of a host's own node reads the record of the server made for a site on it
  *               (host_server_provision_id()), so removing that host asks its provider
  * @version 1.1 - each account's driver is its provider's (ComputeDriverRegistry); a server's credential names its
@@ -264,6 +266,9 @@ class HeldCloudAccounts {
 		return $oca->key ? $oca : null;
 	}
 
+	/** A host's name => its addresses, looked up once a request (host_server_provision_id()). */
+	private static $host_names_seen = array();
+
 	/**
 	 * A host's own node has no provision record while its site does: a fresh
 	 * Docker install makes the server for the site, and the record stays on
@@ -275,9 +280,10 @@ class HeldCloudAccounts {
 	 * on a host made no server, and a record naming a server elsewhere is
 	 * another machine's: neither answers. 0 when there is none.
 	 *
-	 * @param callable|null $resolve host name => addresses (tests pass their own)
+	 * @param callable|null $resolve   host name => addresses (tests pass their own)
+	 * @param bool          $live_only only a record not removed
 	 */
-	public static function host_server_provision_id(ManagedNode $node, ?callable $resolve = null): int {
+	public static function host_server_provision_id(ManagedNode $node, ?callable $resolve = null, bool $live_only = false): int {
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare("SELECT c.cvp_customer_cloud_provision_id, c.cvp_instance_ip, c.cvp_instance_ipv6, h.mgh_host
 			FROM cvp_customer_cloud_provisions c
@@ -287,11 +293,22 @@ class HeldCloudAccounts {
 			  AND c.cvp_oca_operator_cloud_account_id IS NOT NULL AND c.cvp_hosting_mode = 'operator'
 			  AND COALESCE(c.cvp_instance_id, '') <> ''
 			  AND COALESCE(c.cvp_docker_mode, 'docker') <> 'bare-metal'
+			  AND (? = 0 OR c.cvp_delete_time IS NULL)
 			ORDER BY c.cvp_customer_cloud_provision_id DESC");
-		$q->execute(array((int)$node->key, (int)$node->key));
+		$q->execute(array((int)$node->key, (int)$node->key, $live_only ? 1 : 0));
 		$rows = $q->fetchAll(PDO::FETCH_ASSOC);
 		if (!$rows) {
 			return 0;
+		}
+		// A host named by a name is looked up once a request, however many
+		// of a page's panels ask.
+		if ($resolve === null) {
+			$resolve = function ($name) {
+				if (!array_key_exists($name, self::$host_names_seen)) {
+					self::$host_names_seen[$name] = (array)MachineTransferWatch::resolve($name);
+				}
+				return self::$host_names_seen[$name];
+			};
 		}
 		$mine = NodeRemoval::addresses($node, $resolve);
 		$recorded = trim((string)$rows[0]['mgh_host']);
@@ -306,5 +323,22 @@ class HeldCloudAccounts {
 			}
 		}
 		return 0;
+	}
+
+	/**
+	 * The live record of the server made for a site on the host this node is
+	 * (host_server_provision_id()), for what is asked of the machine itself:
+	 * its reverse DNS, its data root's escrow and encryption layer, whether
+	 * it can be adopted. Null for a node that is not such a host. The record
+	 * stays the site's: a site copy, an IP swap and the site's own pages
+	 * read it there.
+	 */
+	public static function host_server_record(ManagedNode $node, ?callable $resolve = null): ?CustomerCloudProvision {
+		$id = self::host_server_provision_id($node, $resolve, true);
+		if ($id <= 0) {
+			return null;
+		}
+		$row = new CustomerCloudProvision($id, TRUE);
+		return $row->key ? $row : null;
 	}
 }

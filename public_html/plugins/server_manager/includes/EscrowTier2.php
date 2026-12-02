@@ -34,6 +34,8 @@
  * thing a stolen hosting login can do. A 401 from the provider marks the
  * account refused, so the Hosting tab of Provisioning Setup says so (B77).
  *
+ * @version 1.4 - a Docker host's machine is checked through the record of the server made for its site
+ *               (HeldCloudAccounts::host_server_record())
  * @version 1.3 - Hetzner's own command names for a password reset, a rescue, a rebuild, an image, an ISO and an
  *                address taken away refuse as Linode's do (specs/site_copy_anything_to_anything.md D3)
  * @version 1.2 - A key whose scopes were never read is not Tier 1 either: unread is not "chosen without the
@@ -93,7 +95,7 @@ class EscrowTier2 {
 			return null;
 		}
 		$node = new ManagedNode($node_id, TRUE);
-		$provision = $node->key ? IpSwapMove::provision_of($node) : null;
+		$provision = $node->key ? (IpSwapMove::provision_of($node) ?? HeldCloudAccounts::host_server_record($node)) : null;
 		if (!$provision) {
 			$why = 'no server of ours is recorded for it (adopt it on its node page)';
 			return null;
@@ -210,7 +212,7 @@ class EscrowTier2 {
 	 */
 	public static function account_for(DataRootEscrow $row): ?OperatorCloudAccount {
 		$node = new ManagedNode((int)$row->get('dre_mgn_managed_node_id'), TRUE);
-		$provision = $node->key ? IpSwapMove::provision_of($node) : null;
+		$provision = $node->key ? (IpSwapMove::provision_of($node) ?? HeldCloudAccounts::host_server_record($node)) : null;
 		$oca_id = $provision ? (int)$provision->get('cvp_oca_operator_cloud_account_id') : 0;
 		if (!$oca_id) {
 			return null;
