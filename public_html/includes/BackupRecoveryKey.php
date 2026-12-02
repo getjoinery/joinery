@@ -15,10 +15,26 @@
  * operator must open a challenge once before this site will seal anything to
  * the value, and encrypted backups refuse to run until they have.
  *
+ * ROOT'S RECORD IS THE KEY. The settings table is the site's, and the web tier
+ * can write it: a key written there with its "proof" (a hash of the key, also a
+ * setting) would otherwise be sealed to by the next backup, which carries the
+ * site's config, secret_box_key included, to whatever storage the management
+ * node names, and the web tier can point the agent at a node it runs. So where
+ * the agent keeps root's record of the proven key (the same record every
+ * restore is approved against: joinery-agent recoverykeypin.go), public_key()
+ * answers with that record. A changed key in the settings is sealed to once its
+ * owner confirms it on the Backups page with the previous key, which is when
+ * the agent updates the record. A record something other than root could have
+ * written fails closed.
+ *
  * The key is a 1216-byte X-Wing public key and a 32-byte seed
  * (specs/post_quantum_sealing.md R3). Any other stored value is not a valid
  * key.
  *
+ * @version 1.7 - public_key() is root's record of the key (/etc/joinery-agent/recovery_key.json) wherever
+ *                the agent keeps one for this site's database (never in test mode): a key written into the settings table is sealed to only once a
+ *                change is confirmed with the previous key, so a database write cannot redirect a backup
+ *                (and the config, secret_box_key included, that it carries); pending_change()
  * @version 1.6 - X-Wing only: no x25519 kind, OLD_KEY_MESSAGE, site_retired or old_epochs; the
  *                report prints RECOVERY_KEY_KIND and BACKUP_SITE_KEY
  * @version 1.5 - key_kind(), keys_report(), keys_report_lines(): every backup key's kind, for the report tool
@@ -43,6 +59,12 @@ class BackupRecoveryKey {
 
 	/** stg_settings name holding the sha256 of the PROVEN recovery public key. */
 	const PROOF_SETTING = 'backup_recovery_public_key_proven_fpr';
+
+	/** Root's record of the proven key, kept by the agent (joinery-agent recoverykeypin.go). */
+	const ROOT_RECORD_PATH = '/etc/joinery-agent/recovery_key.json';
+
+	/** @var array|null tests: [path, owner uid] in place of the real record and root */
+	private static $root_record_for_test = null;
 
 	/** Settings group the upsert path writes under. */
 	const SETTING_GROUP = 'backups';
@@ -75,6 +97,10 @@ class BackupRecoveryKey {
 	 * silently producing a backup nobody can open.
 	 */
 	public static function public_key() {
+		$record = self::root_record();
+		if ($record !== null) {
+			return $record['raw'];
+		}
 		$raw = self::parse_public_key();
 		if (self::read_proof_setting() !== hash('sha256', $raw)) {
 			throw new BackupRecoveryKeyException(
@@ -82,6 +108,96 @@ class BackupRecoveryKey {
 				. 'Backups settings page before encrypted backups can run.');
 		}
 		return $raw;
+	}
+
+	/**
+	 * Root's record of this site's proven recovery key, or null where the agent
+	 * keeps none (no agent, or no proven key seen yet).
+	 *
+	 * @return array{raw:string, fingerprint:string, how:string, pinned_time:string}|null
+	 * @throws BackupRecoveryKeyException when a record exists that root alone may not have written
+	 */
+	public static function root_record(): ?array {
+		if (self::$root_record_for_test === null && DbConnector::get_instance()->in_test_mode()) {
+			return null;   // the record is the live site's; the test database keeps its own keys
+		}
+		list($path, $owner) = self::$root_record_for_test ?? array(self::ROOT_RECORD_PATH, 0);
+		$dir = dirname($path);
+		clearstatcache(true, $path);
+		clearstatcache(true, $dir);
+		$unusable = function (string $why) use ($path) {
+			return new BackupRecoveryKeyException('Root\'s record of this site\'s recovery key (' . $path . ') ' . $why
+				. ', so no backup is sealed until it is fixed as root (joinery-agent recovery-key accept).');
+		};
+		$old_agent = function () use ($path) {
+			return new BackupRecoveryKeyException('Root\'s record of this site\'s recovery key (' . $path . ') cannot be '
+				. 'read by the site, so no backup is sealed. The agent makes it readable from version 1.142.0: update the '
+				. 'agent, and it is put right within a minute.');
+		};
+		if (!is_dir($dir)) {
+			return null;   // no agent folder: no record
+		}
+		if (!is_executable($dir) || !is_readable($dir)) {
+			// "Not found" and "cannot look" are not the same: a folder the site
+			// cannot enter may hold a record, and reading it as none would seal
+			// to the settings key again (reviewer2 V1).
+			throw $old_agent();
+		}
+		if (!file_exists($path) && !is_link($path)) {
+			return null;
+		}
+		if (is_link($path) || !is_file($path)) {
+			throw $unusable('is not a regular file');
+		}
+		foreach (array($path, $dir) as $p) {
+			if (@fileowner($p) !== $owner) {
+				throw $unusable('is not owned by root');
+			}
+			$mode = @fileperms($p);
+			if ($mode === false || ($mode & 0022) !== 0) {
+				throw $unusable('could have been written by someone other than root');
+			}
+		}
+		if (!is_readable($path)) {
+			throw $old_agent();   // a record an agent before 1.142.0 wrote 0600 (reviewer2 V2)
+		}
+		$data = json_decode((string)@file_get_contents($path), true);
+		$raw = is_array($data) ? base64_decode((string)($data['public_key'] ?? ''), true) : false;
+		if ($raw === false || strlen($raw) !== XWing::PUBLIC_KEY_BYTES
+				|| !hash_equals((string)($data['fingerprint'] ?? ''), hash('sha256', $raw))) {
+			throw $unusable('cannot be read as a recovery key');
+		}
+		// A record names the site database it is for (the agent stamps it): it is
+		// not this one's when another database on the machine reads it.
+		$database = (string)($data['database'] ?? '');
+		if ($database !== '' && $database !== (string)Globalvars::get_instance()->config_file_setting('dbname')) {
+			return null;
+		}
+		return array('raw' => $raw, 'fingerprint' => (string)$data['fingerprint'],
+			'how' => (string)($data['how'] ?? ''), 'pinned_time' => (string)($data['pinned_time'] ?? ''));
+	}
+
+	/**
+	 * Whether the settings hold a proven key that is not root's record: a
+	 * change waiting for its owner to confirm it with the previous key. Until
+	 * then every backup is sealed to the previous key.
+	 */
+	public static function pending_change(): bool {
+		try {
+			$record = self::root_record();
+			if ($record === null) {
+				return false;
+			}
+			$raw = self::parse_public_key();
+		} catch (BackupRecoveryKeyException $e) {
+			return false;
+		}
+		return self::read_proof_setting() === hash('sha256', $raw) && !hash_equals($record['fingerprint'], hash('sha256', $raw));
+	}
+
+	/** Tests: read the record at $path, owned by $owner_uid, in place of root's; null goes back. */
+	public static function useRootRecordForTest(?string $path, int $owner_uid = 0): void {
+		self::$root_record_for_test = $path === null ? null : array($path, $owner_uid);
 	}
 
 	/** Parse the configured public key without the possession check, or throw. */

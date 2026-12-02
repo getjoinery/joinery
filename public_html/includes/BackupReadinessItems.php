@@ -13,6 +13,8 @@
  *     the provider console login is the only non-circular way back to the
  *     backups, and the platform cannot check it for you.
  *
+ * @version 1.8.0 - the recovery-key card warns while a changed key waits for confirmation: backups still seal to
+ *                  root's record of the previous key (BackupRecoveryKey::pending_change())
  * @version 1.7.1 - the CLI proof command comes from BackupRecoveryKey::cli_unseal_command() (its own scope)
  * @version 1.7.0 - a target in getjoinery's backup storage asks for the getjoinery account sign-in, the way back to
  *                  those backups, not a bucket console it has none of (specs/easy_signup_completion.md WP4)
@@ -71,9 +73,23 @@ class BackupReadinessItems {
 			'Key fingerprint' => $state['fingerprint'] . '…',
 			'Opens'           => 'every backup made by any site holding this public key',
 		);
+		$warnings = array();
 		$retired = self::retiredEpochsWarning();
 		if ($retired !== '') {
-			$item['warnings'] = array($retired);
+			$warnings[] = $retired;
+		}
+		if (BackupRecoveryKey::pending_change()) {
+			// Backups seal to root's record, the previous key, until the change
+			// is confirmed with it: if that key is gone, they open off this
+			// machine with nothing.
+			$record = BackupRecoveryKey::root_record();
+			$warnings[] = 'New backups are still sealed to your previous recovery key ('
+				. substr((string)$record['fingerprint'], 0, 16) . '…), not to this one, until you confirm the change with the '
+				. 'previous key on the Backups page. If the previous key is lost, they cannot be opened off this machine '
+				. 'until root at this machine runs joinery-agent recovery-key accept.';
+		}
+		if ($warnings) {
+			$item['warnings'] = $warnings;
 		}
 		$item['verify_call'] = 'BackupReadinessItems::verify_recovery_key';
 		$item['ceremony'] = array(

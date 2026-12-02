@@ -1792,15 +1792,31 @@ the answer against what it sealed and only then restores.
 public key in its settings, which its web tier can write, and its web tier can
 also point the agent at another management node. So the agent does not trust
 the setting alone: the first proven key it sees is recorded as root's own, in
-`/etc/joinery-agent/recovery_key.json` (root, 0600; a container carries it on
-its `_agent` volume), and every restore and copy approval is sealed to the key
-in that file. A file open beyond its owner, or whose key and fingerprint
-disagree, is refused, and so is every approval until it is fixed. When the
+`/etc/joinery-agent/recovery_key.json` (root, 0644: a public key and its
+fingerprint, readable by the site, writable by root alone; a container carries
+it on its `_agent` volume), and every restore and copy approval is sealed to the
+key in that file. **Every backup is sealed to it too**: where the record exists,
+`BackupRecoveryKey::public_key()` answers with it, not with the settings, so a
+key written into the settings by anyone else is never one a backup (which
+carries the site's config, `secret_box_key` included) is sealed to, whatever
+storage a management node names. A file writable beyond its owner, in a folder
+writable beyond root, owned by anyone but root, a link, or whose key and
+fingerprint disagree, is refused, and so is every approval and every backup
+until it is fixed. A record the site cannot read (an agent before 1.142.0
+wrote it 0600, or root's umask left the folder closed) refuses backups too,
+saying the agent must be updated; the agent opens both within a minute. The
+record names the site database it is for (from the agent's config) and applies
+to that database alone, never in test mode: a site whose database is renamed
+seals to the settings key again until root records the key anew. A site with
+no agent, or one attacked before its agent first recorded a key, has only the
+settings key. When the
 site's proven key is not the recorded one, approvals refuse and name both
 fingerprints, and the agent asks for the change to be confirmed: the Backups
 page shows *Confirm the new recovery key* (the `rekey` approval scope), a
 challenge sealed to the **previous** key, so a key that only reached the
-settings cannot vouch for itself. Once it is opened the agent records the new
+settings cannot vouch for itself. Until then backups go on, sealed to the
+previous key, and the Backups page and the recovery key's card on Recovery
+Readiness say so. Once it is opened the agent records the new
 key; a decline quiets the question about that key for a day. An answer
 counts only if root's record is still the one it was asked against, so a
 decline cannot undo a root accept made while the screen was open. The agent

@@ -21,6 +21,8 @@
  * The unproven state remains as the fallback screen: a session that died
  * between save and proof lands there and finishes the same ceremony.
  *
+ * @version 2.8 - a verified key root has not recorded yet says backups still seal to the previous key until
+ *   the change is confirmed with it (BackupRecoveryKey::public_key() is root's record)
  * @version 2.7 - its config is the JSON block #rr-panel-config, not an inline script
  * @version 2.6 - the rotation box says restores wait for the change to be confirmed with the current key
  * @version 2.5 - loads vault-crypto.js, whose X-Wing the ceremony runs on (post_quantum_sealing WP2)
@@ -156,13 +158,15 @@ class RecoveryKeySetupPanel {
 		echo '<div class="alert alert-warning">';
 		echo '<strong>Rotating the recovery key.</strong> Backups already made stay openable only with the '
 		   . 'current key (' . htmlspecialchars($state['fingerprint']) . '…) — keep that private key until '
-		   . 'every chain sealed to it has been retired. Once the new key is verified, every backup from '
-		   . 'then on seals to it, starting with a fresh chain on the next run.';
+		   . 'every chain sealed to it has been retired. Once the new key is verified and the change is '
+		   . 'confirmed with the current key, every backup from then on seals to it, starting with a fresh '
+		   . 'chain on the next run.';
 		// Restores and copies are approved with the key this machine's agent
 		// recorded as root, so the change has to be confirmed with the current
 		// key (agent 1.116.0, the rekey approval scope).
-		echo '<p class="mt-2 mb-0"><strong>Restores and copies wait for the change to be confirmed.</strong> This machine\'s '
-		   . 'agent approves them only with the key it recorded. Once the new key is verified, this page asks you to confirm '
+		echo '<p class="mt-2 mb-0"><strong>Backups, restores and copies wait for the change to be confirmed.</strong> This machine\'s '
+		   . 'agent approves restores only with the key it recorded, and backups are sealed to that key too, so a key written '
+		   . 'into this site\'s database by anyone else is never one a backup is sealed to. Once the new key is verified, this page asks you to confirm '
 		   . 'the change with the current key; keep it to hand. If the current key is lost, restores and copies of this site '
 		   . 'need root at this machine (<code>joinery-agent recovery-key accept</code>) until the new key is accepted there.</p>';
 		// An encrypted data root sealed to this key (D8): its break-glass copy
@@ -246,6 +250,16 @@ class RecoveryKeySetupPanel {
 
 	/** Proven — say so, with the deliberate actions in a menu. */
 	private static function renderReady(array $state): void {
+		if (BackupRecoveryKey::pending_change()) {
+			// Root's record is still the previous key, and backups seal to it
+			// (BackupRecoveryKey::public_key()) until the change is confirmed.
+			$record = BackupRecoveryKey::root_record();
+			echo '<div class="alert alert-warning"><strong>Backups still seal to your previous key</strong> ('
+			   . htmlspecialchars(substr((string)$record['fingerprint'], 0, 16)) . '…) until you confirm the change to key '
+			   . htmlspecialchars($state['fingerprint']) . '… with that previous key, where this page asks for it. If you no '
+			   . 'longer have the previous key, the change needs root at this machine '
+			   . '(<code>joinery-agent recovery-key accept</code>).</div>';
+		}
 		echo '<div class="d-flex align-items-start justify-content-between">';
 		echo '<div>';
 		echo '<p class="mb-1"><strong>Verified.</strong> Key ' . htmlspecialchars($state['fingerprint'])
