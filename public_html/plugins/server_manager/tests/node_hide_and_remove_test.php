@@ -275,6 +275,49 @@ $docker_server = array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key
 	'cvp_instance_ip' => '198.51.100.75', 'cvp_region' => 'us-east', 'cvp_docker_mode' => 'docker');
 $dock_site = nhr_node('docksite', array('mgn_mgh_managed_host_id' => $dock_mgh, 'mgn_container_name' => 'nhrdock'));
 $dock_order = nhr_provision($buyer, $dock_site, $docker_server);
+// While the site is live its record is on the site's node, yet the host's own
+// node is the machine: removing it asks that account, by that instance.
+check(HeldCloudAccounts::node_account($dock_host) !== null && (int)HeldCloudAccounts::node_account($dock_host)->key === (int)$srv_oca->key
+	&& NodeRemoval::instance_id($dock_host) === $docker_server['cvp_instance_id']
+	&& NodeRemoval::machine_kind($dock_host, 'held-token') === NodeRemoval::MACHINE_PROVIDER,
+	'a live Docker site\'s host node knows its server\'s account and instance, so its removal asks the provider');
+$placed_host = nhr_node('placedhost', array('mgn_web_root' => ''));
+$placed_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
+	'mgh_name' => 'HarnessTest NHR placed ' . $suffix, 'mgh_slug' => 'nhr-placed-' . $suffix, 'mgh_host' => '198.51.100.77',
+	'mgh_mgn_managed_node_id' => $placed_host->key));
+$placed_site = nhr_node('placedsite', array('mgn_mgh_managed_host_id' => $placed_mgh, 'mgn_container_name' => 'nhrplaced'));
+nhr_provision($buyer, $placed_site, array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_docker_mode' => 'docker'));
+check(HeldCloudAccounts::node_account($placed_host) === null && NodeRemoval::instance_id($placed_host) === '',
+	'a site only placed on a host made no server, so it names no account or instance for that host');
+// A record is the host's only when its server is at the host's address and
+// is not a bare-metal install (review B6 F1).
+$elsewhere_host = nhr_node('elsehost', array('mgn_web_root' => '', 'mgn_host' => '198.51.100.78'));
+$elsewhere_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
+	'mgh_name' => 'HarnessTest NHR else ' . $suffix, 'mgh_slug' => 'nhr-else-' . $suffix, 'mgh_host' => '198.51.100.78',
+	'mgh_mgn_managed_node_id' => $elsewhere_host->key));
+$elsewhere_site = nhr_node('elsesite', array('mgn_mgh_managed_host_id' => $elsewhere_mgh, 'mgn_container_name' => 'nhrelse'));
+nhr_provision($buyer, $elsewhere_site, array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_docker_mode' => 'docker',
+	'cvp_instance_id' => 'nhr-inst-e-' . $suffix, 'cvp_instance_ip' => '198.51.100.79', 'cvp_instance_ipv6' => '2001:db8:79::1'));
+check(HeldCloudAccounts::node_account($elsewhere_host) === null && NodeRemoval::instance_id($elsewhere_host) === '',
+	'a site record naming a server at another address names nothing for the host');
+$bare_host = nhr_node('barehost', array('mgn_web_root' => '', 'mgn_host' => '198.51.100.80'));
+$bare_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
+	'mgh_name' => 'HarnessTest NHR bare ' . $suffix, 'mgh_slug' => 'nhr-bare-' . $suffix, 'mgh_host' => '198.51.100.80',
+	'mgh_mgn_managed_node_id' => $bare_host->key));
+$bare_site = nhr_node('baresite', array('mgn_mgh_managed_host_id' => $bare_mgh, 'mgn_container_name' => 'nhrbare'));
+nhr_provision($buyer, $bare_site, array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_docker_mode' => 'bare-metal',
+	'cvp_instance_id' => 'nhr-inst-b-' . $suffix, 'cvp_instance_ip' => '198.51.100.80'));
+check(HeldCloudAccounts::node_account($bare_host) === null && NodeRemoval::instance_id($bare_host) === '',
+	'a bare-metal record names nothing for a host, even at its address');
+// The same, matched by IPv6 alone: addresses compare as addresses.
+$v6_host = nhr_node('v6host', array('mgn_web_root' => '', 'mgn_host' => '2001:db8:81:0::1'));
+$v6_mgh = nhr_insert('mgh_managed_hosts', 'mgh_managed_host_id', array(
+	'mgh_name' => 'HarnessTest NHR v6 ' . $suffix, 'mgh_slug' => 'nhr-v6-' . $suffix, 'mgh_host' => '2001:db8:81::1',
+	'mgh_mgn_managed_node_id' => $v6_host->key));
+$v6_site = nhr_node('v6site', array('mgn_mgh_managed_host_id' => $v6_mgh, 'mgn_container_name' => 'nhrv6'));
+nhr_provision($buyer, $v6_site, array('cvp_oca_operator_cloud_account_id' => (int)$srv_oca->key, 'cvp_docker_mode' => 'docker',
+	'cvp_instance_id' => 'nhr-inst-6-' . $suffix, 'cvp_instance_ip' => '198.51.100.82', 'cvp_instance_ipv6' => '2001:db8:81::1'));
+check(NodeRemoval::instance_id($v6_host) === 'nhr-inst-6-' . $suffix, 'a record whose IPv6 is the host\'s, written another way, is the host\'s');
 $threw = '';
 try { $dock_site->hide(); } catch (Exception $e) { $threw = $e->getMessage(); }
 $host_rows = $live_rows($dock_host->key);

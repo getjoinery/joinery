@@ -17,6 +17,8 @@
  * that account's credential: provision_token(). A server whose account is no
  * longer held (removed, or a sign-in that expired) gets the reason instead.
  *
+ * @version 1.2 - node_account() of a host's own node reads the record of the server made for a site on it
+ *               (host_server_provision_id()), so removing that host asks its provider
  * @version 1.1 - each account's driver is its provider's (ComputeDriverRegistry); a server's credential names its
  *               provider; the watch reads every account whose driver lists machines, of any provider
  *               (specs/site_copy_anything_to_anything.md D2)
@@ -234,7 +236,9 @@ class HeldCloudAccounts {
 	/**
 	 * The account of ours a node's machine is in, from its newest provision
 	 * record in one of our accounts (removed records included: a node keeps
-	 * its machine after a record goes), or null when none names one.
+	 * its machine after a record goes), or else from the record of the server
+	 * made for a site on the host this node is (host_server_provision_id()),
+	 * or null when none names one.
 	 */
 	public static function node_account(ManagedNode $node): ?OperatorCloudAccount {
 		$db = DbConnector::get_instance()->get_db_link();
@@ -245,9 +249,62 @@ class HeldCloudAccounts {
 		$q->execute(array((int)$node->key));
 		$id = (int)$q->fetchColumn();
 		if ($id <= 0) {
+			$made = self::host_server_provision_id($node);
+			if ($made > 0) {
+				$q = $db->prepare("SELECT cvp_oca_operator_cloud_account_id FROM cvp_customer_cloud_provisions
+					WHERE cvp_customer_cloud_provision_id = ?");
+				$q->execute(array($made));
+				$id = (int)$q->fetchColumn();
+			}
+		}
+		if ($id <= 0) {
 			return null;
 		}
 		$oca = new OperatorCloudAccount($id, TRUE);
 		return $oca->key ? $oca : null;
+	}
+
+	/**
+	 * A host's own node has no provision record while its site does: a fresh
+	 * Docker install makes the server for the site, and the record stays on
+	 * the site's node until the site is hidden (then it moves to the host's
+	 * node, as an adoption). This is that site's record: the newest one in one
+	 * of our accounts for a site placed on the host whose agent this node is,
+	 * that made a server (an instance, not a bare-metal install, which is the
+	 * site's own machine) at one of this node's addresses. A site only placed
+	 * on a host made no server, and a record naming a server elsewhere is
+	 * another machine's: neither answers. 0 when there is none.
+	 *
+	 * @param callable|null $resolve host name => addresses (tests pass their own)
+	 */
+	public static function host_server_provision_id(ManagedNode $node, ?callable $resolve = null): int {
+		$db = DbConnector::get_instance()->get_db_link();
+		$q = $db->prepare("SELECT c.cvp_customer_cloud_provision_id, c.cvp_instance_ip, c.cvp_instance_ipv6, h.mgh_host
+			FROM cvp_customer_cloud_provisions c
+			JOIN mgn_managed_nodes s ON s.mgn_managed_node_id = c.cvp_mgn_managed_node_id
+			JOIN mgh_managed_hosts h ON h.mgh_managed_host_id = s.mgn_mgh_managed_host_id
+			WHERE h.mgh_mgn_managed_node_id = ? AND s.mgn_managed_node_id <> ?
+			  AND c.cvp_oca_operator_cloud_account_id IS NOT NULL AND c.cvp_hosting_mode = 'operator'
+			  AND COALESCE(c.cvp_instance_id, '') <> ''
+			  AND COALESCE(c.cvp_docker_mode, 'docker') <> 'bare-metal'
+			ORDER BY c.cvp_customer_cloud_provision_id DESC");
+		$q->execute(array((int)$node->key, (int)$node->key));
+		$rows = $q->fetchAll(PDO::FETCH_ASSOC);
+		if (!$rows) {
+			return 0;
+		}
+		$mine = NodeRemoval::addresses($node, $resolve);
+		$recorded = trim((string)$rows[0]['mgh_host']);
+		if ($recorded !== '' && IpAddress::binary($recorded) !== null) {
+			$mine[] = $recorded;
+		}
+		foreach ($rows as $row) {
+			foreach (array((string)$row['cvp_instance_ip'], (string)$row['cvp_instance_ipv6']) as $a) {
+				if (trim($a) !== '' && IpAddress::in(trim($a), $mine)) {
+					return (int)$row['cvp_customer_cloud_provision_id'];
+				}
+			}
+		}
+		return 0;
 	}
 }

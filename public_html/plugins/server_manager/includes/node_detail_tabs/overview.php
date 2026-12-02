@@ -11,6 +11,7 @@
  *
  * @version 1.128 - services on old code that only a reboot moves (RebootWhenQuietRunner::services_owing_reboot) read as a
  *                  reboot owed, with the reboot task's words; the rest as picking up new code at their next restart
+ * @version 1.127 - Retry Install's confirmation says a server made again keeps its addresses where its provider can carry them over
  * @version 1.126 - the install banner reads the site's run (SiteRolloutPayload): its status, a failure's reason and the end of
  *                  the server's log; Retry Install says the server is re-imaged or made again
  * @version 1.125 - Retry Install's confirmation says what a retry does: it overwrites the partial site (install.sh -y), and
@@ -819,7 +820,8 @@
 			$retry_says = ($install_provision && $install_provision->is_container())
 				? 'Retry runs the site\'s install again on its host. Continue?'
 				: 'Retry installs the site again from a new first boot. The server is re-imaged, or deleted and made again '
-					. 'where its provider cannot re-image it (its address then changes): everything on it is erased. Continue?';
+					. 'where it cannot be re-imaged (it keeps its addresses where its provider can carry them to the new server, '
+					. 'otherwise they change): everything on it is erased. Continue?';
 			echo '<button type="button" class="btn btn-sm btn-warning" data-jy-confirm="'
 				. htmlspecialchars($retry_says, ENT_QUOTES)
 				. '" data-jy-submit="retry_install_form">Retry Install</button></form></div>';

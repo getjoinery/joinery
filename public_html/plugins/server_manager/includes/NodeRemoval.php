@@ -35,6 +35,7 @@
  * retry kept for a server never made (cvp_kept_address_ids) are let go of,
  * since nothing will take them.
  *
+ * @version 1.8 - instance_id() of a host's own node is the server made for a site on it (HeldCloudAccounts 1.2)
  * @version 1.7 - addresses kept for a retried site's next server are let go of with the node
  * @version 1.6 - the header names TestSiteDiscard, which deletes a test server before removing its nodes
  * @version 1.5 - a node with a copy under way, of it or as its copy's row, is refused until the copy is discarded or
@@ -182,14 +183,28 @@ class NodeRemoval {
 		return self::host_addresses($node, $resolve)[0] ?? '';
 	}
 
-	/** The cloud instance on record for the node (its newest provisioning record that names one, removed ones included), or ''. */
+	/**
+	 * The cloud instance on record for the node (its newest provisioning record
+	 * that names one, removed ones included; for a host's own node, the server
+	 * made for a site on it), or ''.
+	 */
 	public static function instance_id(ManagedNode $node): string {
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare("SELECT cvp_instance_id FROM cvp_customer_cloud_provisions
 			WHERE cvp_mgn_managed_node_id = ? AND COALESCE(cvp_instance_id, '') <> ''
 			ORDER BY cvp_customer_cloud_provision_id DESC LIMIT 1");
 		$q->execute(array((int)$node->key));
-		return trim((string)$q->fetchColumn());
+		$id = trim((string)$q->fetchColumn());
+		if ($id === '') {
+			// A host's own node: the server made for a site on it.
+			$made = HeldCloudAccounts::host_server_provision_id($node);
+			if ($made > 0) {
+				$q = $db->prepare("SELECT cvp_instance_id FROM cvp_customer_cloud_provisions WHERE cvp_customer_cloud_provision_id = ?");
+				$q->execute(array($made));
+				$id = trim((string)$q->fetchColumn());
+			}
+		}
+		return $id;
 	}
 
 	/**
