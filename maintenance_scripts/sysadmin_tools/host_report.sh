@@ -8,6 +8,11 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.53 - conntrack carries up_seconds, how long the machine has been up: a report taken right after a
+#                boot, before the host converger's first tick, reads the kernel's defaults, not a refused setting
+# Version: 1.52 - package_fixes: whether each fix is installed is read from dpkg now, not from the state
+#                converge wrote before the hourly check installed it (a fix installed at once read
+#                'waiting to install' for an hour); the state's word stands where dpkg cannot be asked
 # Version: 1.51 - script_version, this script's own version read from its first Version line, so the plane
 #                can say which copy a machine ran
 # Version: 1.50 - a site's figures and code check are read with bash's own reads into variables, no process
@@ -680,6 +685,11 @@ emit_conntrack() {
             file="${key#*:}"; v="$(cat "${nf}/${file}" 2>/dev/null)"
             [[ "$v" =~ ^[0-9]+$ ]] && printf ',"%s":%d' "${key%%:*}" "$v"
         done
+        # How long the machine has been up: a boot resets the table to the
+        # kernel's defaults until the converger's first tick holds it again.
+        v=""; read -r v _ < "${HOST_REPORT_PROC:-/proc}/uptime" 2>/dev/null
+        v="${v%%.*}"
+        [[ "$v" =~ ^[0-9]+$ ]] && printf ',"up_seconds":%d' "$v"
         printf '}'
     else
         printf '"absent"'
@@ -1644,16 +1654,27 @@ emit_security_pending() {
 # "none" where none has been looked at. Each line of its state is
 #   fix=<source>|<version>|<installed>|<handed_back>|<ubuntu_lacks>|<ahead_of_build>|<source_refused>|<for_base>|<unreadable>
 # with "-" where a field does not apply; every value is read again here.
+# Converge writes the state before the hourly check installs a fix, so whether
+# each is installed is asked of dpkg now (one of the source's binaries at the
+# fix's version); the state's word stands only where dpkg cannot be asked. A
+# fix for the containers' base is never installed on the host itself.
 emit_package_fixes() {
-    local f line source version inst handed lacks ahead refused for_base unread sep="" list="" n=0 lv lc
+    local f line source version inst handed lacks ahead refused for_base unread sep="" list="" n=0 lv lc dpkg_now="" dpkg_ok=0
     f="${HOST_REPORT_PACKAGE_FIXES_DIR:-/var/lib/joinery/package-fixes}/state"  # tests only: another folder
     [[ -f "$f" && ! -L "$f" ]] || { printf '"none"'; return; }
+    if dpkg_now="$(timeout 20 dpkg-query -W -f '${db:Status-Abbrev} ${source:Package} ${Version}\n' 2>/dev/null)"; then
+        dpkg_ok=1
+        dpkg_now="$(awk '$1 ~ /^.i/ {print $2 "|" $3}' <<< "$dpkg_now" | sort -u)"
+    fi
     while IFS= read -r line; do
         [[ "$line" == fix=* ]] || continue
         (( n < 50 )) || break
         IFS='|' read -r source version inst handed lacks ahead refused for_base unread <<< "${line#fix=}"
         [[ -n "$source" && -n "$version" ]] || continue
         n=$((n+1))
+        if [[ "$dpkg_ok" == 1 && "$for_base" != 1 ]]; then
+            inst=0; grep -qxF "${source}|${version}" <<< "$dpkg_now" && inst=1
+        fi
         lv="${lacks%%:*}"; lc="${lacks#*:}"
         [[ "$lacks" == - || "$lacks" != *:* ]] && { lv=""; lc=""; }
         list+="${sep}{\"source\":$(json_version "$source"),\"version\":$(json_version "$version")"

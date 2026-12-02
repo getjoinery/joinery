@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.165 - a host report's conntrack keeps up_seconds, how long the machine has been up (host_report 1.53)
  * @version 1.164 - a host report's services_needing_restart keeps first_seen, when each service was first seen on replaced
  *                 code, carried from the report it replaces (host_report_restart_first_seen): the reboot they owe is timed by it
  * @version 1.163 - process_install_node and process_retire_install_password are gone: a site's server installs itself from
@@ -6294,7 +6295,8 @@ HTML;
 		}
 		$out = ['count' => $in['count'], 'max' => $in['max'], 'percent' => (int)floor($in['count'] * 100 / $in['max'])];
 		// What the converger holds, each kept only as a whole number.
-		foreach (['buckets', 'tcp_established_seconds', 'tcp_loose'] as $k) {
+		// up_seconds: how long the machine has been up (host_report 1.53).
+		foreach (['buckets', 'tcp_established_seconds', 'tcp_loose', 'up_seconds'] as $k) {
 			if (is_int($in[$k] ?? null) && $in[$k] >= 0) {
 				$out[$k] = $in[$k];
 			}

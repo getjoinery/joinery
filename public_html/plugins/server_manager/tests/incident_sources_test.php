@@ -171,6 +171,10 @@ $v = $ctab->evaluate($node);
 check($v !== null && strpos($v['detail']['Not held'], 'loose pickup is off') !== false, 'Loose pickup off: a warning (reviewer2 B4)', json_encode($v));
 $set(array('mgn_last_host_report' => $cr(array('count' => 300, 'max' => 65536, 'tcp_established_seconds' => 21600, 'tcp_loose' => 1), 0)));
 check($ctab->evaluate($node) === null, 'Everything held, quiet: nothing');
+$set(array('mgn_last_host_report' => $cr(array('count' => 95, 'max' => 7680, 'tcp_established_seconds' => 432000, 'tcp_loose' => 1, 'up_seconds' => 60), 0)));
+check($ctab->evaluate($node) === null, 'A minute after a boot, before the converger\'s first tick: the kernel\'s defaults are not a refused setting (joinerydemo, 2026-12-02)');
+$set(array('mgn_last_host_report' => $cr(array('count' => 95, 'max' => 7680, 'tcp_established_seconds' => 432000, 'tcp_loose' => 1, 'up_seconds' => IncidentSourceConnectionTable::BOOT_GRACE_SECONDS), 0)));
+check($ctab->evaluate($node) !== null, '  past the grace, the same report is a warning');
 
 // ---------------------------------------------------------------------------
 section('Kernel settings not held');

@@ -19,6 +19,12 @@
  * connection idle past that limit. COUNTS ONLY. Clears once a report shows
  * none of these.
  *
+ * A boot resets the table to the kernel's defaults, and the converger holds it
+ * again at its first tick: a report taken in the first BOOT_GRACE_SECONDS of a
+ * boot (conntrack.up_seconds) is not read as a setting the kernel refused.
+ *
+ * @version 1.1 - a report from the first BOOT_GRACE_SECONDS after a boot is not judged for held settings:
+ *                joinerydemo's report a minute after its automatic reboot opened a warning (2026-12-02)
  * @version 1.0
  */
 class IncidentSourceConnectionTable implements IncidentSource {
@@ -31,6 +37,9 @@ class IncidentSourceConnectionTable implements IncidentSource {
 
 	/** What _kernel_settings.sh CONNTRACK_ESTABLISHED_SECONDS holds. */
 	const HELD_ESTABLISHED_SECONDS = 21600;
+
+	/** After a boot, the converger's first tick (every minute) has this long to hold the table again. */
+	const BOOT_GRACE_SECONDS = 600;
 
 	public function name(): string {
 		return self::NAME;
@@ -96,7 +105,7 @@ class IncidentSourceConnectionTable implements IncidentSource {
 	/** What the table's report shows the converger does not hold, in words; [] when all is held or not reported. */
 	public static function not_held(?array $table): array {
 		$out = array();
-		if ($table === null) {
+		if ($table === null || (isset($table['up_seconds']) && $table['up_seconds'] < self::BOOT_GRACE_SECONDS)) {
 			return $out;
 		}
 		if (isset($table['tcp_established_seconds']) && $table['tcp_established_seconds'] > self::HELD_ESTABLISHED_SECONDS) {

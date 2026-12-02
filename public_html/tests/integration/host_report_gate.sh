@@ -83,9 +83,11 @@ chk "inode use is a percentage or unknown" "$( v=$(jv "$T/real.json" disk.inodes
 chk "kernel events are six counts or unknown" "$( t=$(jv "$T/real.json" kernel_events_24h type); [ "$t" = object ] && [ "$(jv "$T/real.json" kernel_events_24h keys)" = "oom,enospc,io_error,kernel_warning,conntrack_full,syn_flood" ] || [ "$(jv "$T/real.json" kernel_events_24h)" = unknown ]; echo $? )" "0"
 chk "the connection table is its fill, absent or unknown" "$( v=$(jv "$T/real.json" conntrack); [ "$v" = absent ] || [ "$v" = unknown ] || [ "$(jv "$T/real.json" conntrack keys | cut -d, -f1-3)" = "count,max,percent" ]; echo $? )" "0"
 CT="$T/ctproc/sys/net/netfilter"; mkdir -p "$CT"; echo 7680 > "$CT/nf_conntrack_count"; echo 7680 > "$CT/nf_conntrack_max"; echo 7680 > "$CT/nf_conntrack_buckets"; echo 432000 > "$CT/nf_conntrack_tcp_timeout_established"; echo 1 > "$CT/nf_conntrack_tcp_loose"
+echo "95.42 180.10" > "$T/ctproc/uptime"
 HOST_REPORT_PROC="$T/ctproc" bash "$SCRIPT" > "$T/ct.json" 2>/dev/null
 chk "  a full table: its count, size and percent (demona, 2026-11-29)" "$(jv "$T/ct.json" conntrack.count)/$(jv "$T/ct.json" conntrack.max)/$(jv "$T/ct.json" conntrack.percent)" "7680/7680/100"
 chk "  and what the converger holds: the idle limit, loose pickup" "$(jv "$T/ct.json" conntrack.tcp_established_seconds)/$(jv "$T/ct.json" conntrack.tcp_loose)/$(jv "$T/ct.json" conntrack.buckets)" "432000/1/ABSENT"
+chk "  and how long the machine has been up, whole seconds (host_report 1.53)" "$(jv "$T/ct.json" conntrack.up_seconds)" "95"
 chk "memory figures are integers" "$(jv "$T/real.json" memory.used_bytes type)/$(jv "$T/real.json" memory.total_bytes type)" "integer/integer"
 chk "swap figures are integers" "$(jv "$T/real.json" swap.used_bytes type)/$(jv "$T/real.json" swap.total_bytes type)" "integer/integer"
 chk "reboot_required is a boolean" "$(jv "$T/real.json" reboot_required type)" "boolean"
@@ -857,8 +859,15 @@ chk "  asked in list-only batch mode, so it never restarts anything" "$(grep -c 
 
 echo "=== The package fixes ahead of Ubuntu (host_report 1.42) ==="
 eval "$(sed -n -e '/^json_text() {/,/^}/p' -e '/^emit_package_fixes() {/,/^}/p' "$SCRIPT")"
-mkdir -p "$T/pf/state"
-pf() { HOST_REPORT_PACKAGE_FIXES_DIR="$1" emit_package_fixes; }
+mkdir -p "$T/pf/state" "$T/pf/bin"
+# dpkg as the stub reads it from $T/pf/dpkg (lines "ii <source> <version>"); no file: dpkg cannot be asked.
+cat > "$T/pf/bin/dpkg-query" <<STUB
+#!/bin/bash
+[ -f "$T/pf/dpkg" ] || exit 1
+cat "$T/pf/dpkg"
+STUB
+chmod 755 "$T/pf/bin/dpkg-query"
+pf() { PATH="$T/pf/bin:$PATH" HOST_REPORT_PACKAGE_FIXES_DIR="$1" emit_package_fixes; }
 chk "never looked at (no state): none" "$(pf "$T/pf/nothing")" '"none"'
 cat > "$T/pf/state/state" <<'STATE'
 updated=2026-11-20T03:00:00Z
@@ -869,6 +878,12 @@ fix=apache2|2.4.66-2ubuntu2.8+joinery1|0|-|-|-|1
 fix=evil;$(x)|1"<b>|1|-|-|-|0
 STATE
 pf "$T/pf/state" > "$T/pf.json"
+printf 'ii openssl 3.5.5-1ubuntu3.7+joinery1\nii apache2 2.4.66-2ubuntu2.7\nrc postfix 3.10.6-4ubuntu2.2+joinery1\n' > "$T/pf/dpkg"
+pf "$T/pf/state" > "$T/pf-live.json"
+chk "installed is read from dpkg now: one installed since converge wrote 0 reads true, one gone or only half removed (rc) reads false (host_report 1.52)" \
+    "$(jv "$T/pf-live.json" fixes.2.installed)|$(jv "$T/pf-live.json" fixes.3.installed)|$(jv "$T/pf-live.json" fixes.1.installed)" "true|false|false"
+chk "  a fix for the containers' base keeps the state's word: the host never installs it" "$(jv "$T/pf-live.json" fixes.0.installed)" "true"
+rm -f "$T/pf/dpkg"
 chk "when it was looked at" "$(jv "$T/pf.json" updated)" "2026-11-20T03:00:00Z"
 chk "ours installed, Ubuntu's newer build lacking two CVEs, for the base, a changelog unread (a 7-field line from 1.0 reads both as false/null)" "$(jv "$T/pf.json" fixes.0)" \
     '{"source":"php8.5","version":"8.5.4-0ubuntu1.5+joinery1","installed":true,"handed_back":null,"ubuntu_lacks":{"version":"8.5.4-0ubuntu1.6","cves":"CVE-2026-129289,CVE-2026-115560"},"ahead_of_build":null,"source_refused":false,"fetch_failed":false,"for_base":true,"unreadable":"8.5.4-0ubuntu1.7"}'
