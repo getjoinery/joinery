@@ -52,6 +52,8 @@
  *   server_manager_customer_cloud_type    default instance type
  *   server_manager_customer_cloud_image   default OS image
  *
+ * @version 2.35 - a first boot that stops before it reports still gets its node, failed, so Retry Install is offered;
+ *   a pass that cannot ask the provider waits, as for a live run
  * @version 2.34 - the server installs itself from its first boot (SiteRolloutPayload, specs/server_rollouts.md D9):
  *                no install_node job, no SSH; the root password is console-only, erased once the agents are
  *                admitted, or turned off by the machine's own agent on a server installed over SSH before;
@@ -543,13 +545,18 @@ class ProvisionCustomerCloud {
 			));
 			$run->load();
 		}
-		if ((string)$run->get('sro_status') === 'failed') {
-			$this->alert_and_fail($provision, 'The server\'s install stopped: ' . trim((string)$run->get('sro_error'))
-				. ' The instance is left in place for review; its root password opens it at the provider\'s console.');
-			return 1;
-		}
+		// A first boot that stopped before it reported in. The server is up and
+		// ran its script, so it still gets its node, failed: Retry Install on
+		// that node is how a failed install is retried. Without a running server
+		// to name, the provision fails on its own. A pass that cannot ask the
+		// provider (no driver, a provider error) rules as for a live run, so a
+		// failed run still gets its node on the pass that can.
+		$run_failed = (string)$run->get('sro_status') === 'failed';
+		$stopped = 'The server\'s install stopped: ' . trim((string)$run->get('sro_error'));
 		$driver = $this->get_driver($provision);
-		if ($driver === null) return 0;
+		if ($driver === null) {
+			return 0;
+		}
 
 		try {
 			$instance = $driver->getInstance((string)$provision->get('cvp_instance_id'));
@@ -557,6 +564,10 @@ class ProvisionCustomerCloud {
 			return $this->handle_compute_failure($provision, $e, 'booting');
 		}
 
+		if ($run_failed && ($instance['status'] !== 'running' || $instance['ip'] === '')) {
+			$this->alert_and_fail($provision, $stopped . ' The instance is left in place for review; its root password opens it at the provider\'s console.');
+			return 1;
+		}
 		if ($instance['status'] !== 'running' || $instance['ip'] === '') {
 			// Not up yet — give up after the boot timeout (measured from the
 			// ready->booting transition, the last time this row was saved).
@@ -699,6 +710,9 @@ class ProvisionCustomerCloud {
 		$provision->set('cvp_instance_ipv6', (string)($instance['ipv6'] ?? ''));
 		$provision->set('cvp_status',      'installing');
 		$provision->save();
+		if ($run_failed) {
+			$this->fail_install($provision, $node, $stopped);
+		}
 		return 1;
 	}
 
@@ -740,7 +754,7 @@ class ProvisionCustomerCloud {
 			$node->save();
 		}
 		$this->alert_and_fail($provision, $reason . ' The server is left in place for review; its root password opens it at the '
-			. 'provider\'s console, its log is /var/log/joinery-first-boot.log, and Retry Install on its node re-images it.');
+			. 'provider\'s console, its log is /var/log/joinery-first-boot.log, and Retry Install on its node installs it again.');
 	}
 
 	/**
@@ -748,8 +762,9 @@ class ProvisionCustomerCloud {
 	 * again from a new first boot. Where the provider re-images a server with
 	 * a new first boot (Linode), the same server and address are re-imaged and
 	 * everything on them is erased; elsewhere (Hetzner), and for a data root
-	 * we encrypt, the server is deleted and the provision makes a new one, at
-	 * a new address. Either way the
+	 * we encrypt, the server is deleted and the provision makes a new one,
+	 * keeping its addresses where the provider can carry them over
+	 * (CloudAddressCarryOver), otherwise at a new address. Either way the
 	 * server gets a new root password, sealed here first. Returns what the
 	 * page tells the operator.
 	 *

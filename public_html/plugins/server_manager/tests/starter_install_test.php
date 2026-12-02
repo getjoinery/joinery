@@ -456,4 +456,42 @@ check($places($old8) === 7, 'a starter host at eight places moves to seven');
 check($places($gen8) === 8 && $places($set5) === 5, 'a general host and a starter host set to another figure are left alone');
 
 $db->rollBack();
+
+section('A starter host is made on a plan big enough for its places (live check B5)');
+
+class SiPlanDriver implements CloudInstanceTypes {
+	public function instanceTypes(string $region = ''): array {
+		return array(array('id' => 'g6-nanode-1', 'memory_mb' => 1024, 'disk_mb' => 25600),
+			array('id' => 'g6-standard-2', 'memory_mb' => 4096, 'disk_mb' => 81920),
+			array('id' => 'g6-standard-4', 'memory_mb' => 8192, 'disk_mb' => 163840));
+	}
+	public function defaultInstanceType(string $region = ''): string { return 'g6-nanode-1'; }
+	public function defaultRegion(): string { return 'us-east'; }
+	public function defaultImage(): string { return 'linode/ubuntu26.04'; }
+}
+$small = ManagedHost::starter_plan_refusal(new SiPlanDriver(), 'us-east', 'g6-nanode-1');
+check(strpos($small, 'g6-standard-2') !== false && strpos($small, '7 sites') !== false,
+	'a 1 GB plan is refused, naming the plan to use', $small);
+check(ManagedHost::starter_plan_refusal(new SiPlanDriver(), 'us-east', 'g6-standard-2') === ''
+	&& ManagedHost::starter_plan_refusal(new SiPlanDriver(), 'us-east', 'g6-standard-4') === '', 'a 4 GB plan or bigger is taken');
+check(ManagedHost::starter_plan_refusal(null, 'us-east', 'g6-nanode-1') === ''
+	&& ManagedHost::starter_plan_refusal(new SiPlanDriver(), 'us-east', 'no-such-plan') === '',
+	'a provider with no size list, or a plan it does not list, is left to the create');
+
+// The plan named is the provider's own, the smallest big enough, whatever order it lists them in.
+class SiOtherPlanDriver extends SiPlanDriver {
+	public $plans = array();
+	public function instanceTypes(string $region = ''): array { return $this->plans; }
+}
+$other = new SiOtherPlanDriver();
+$other->plans = array(array('id' => 'cx52', 'memory_mb' => 32768, 'disk_mb' => 327680),
+	array('id' => 'cx22', 'memory_mb' => 4096, 'disk_mb' => 40960),
+	array('id' => 'cpx11', 'memory_mb' => 2048, 'disk_mb' => 40960));
+$hz = ManagedHost::starter_plan_refusal($other, 'fsn1', 'cpx11');
+check(strpos($hz, 'cx22') !== false && strpos($hz, 'g6-') === false && strpos($hz, 'cx52') === false,
+	'another provider is pointed at its own smallest 4 GB plan, never a Linode one', $hz);
+$other->plans = array(array('id' => 'tiny', 'memory_mb' => 512, 'disk_mb' => 10240));
+$none = ManagedHost::starter_plan_refusal($other, 'x', 'tiny');
+check($none !== '' && strpos($none, 'smallest plan') === false, 'with no plan big enough, the refusal names none', $none);
+
 harness_finish();

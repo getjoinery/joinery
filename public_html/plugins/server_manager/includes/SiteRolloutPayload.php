@@ -26,11 +26,13 @@
  *
  * A failed run deletes nothing: the server stays for review, and its root
  * password, sealed on the provision, opens it at the provider's console.
- * Retry Install re-images it with a new run (ProvisionCustomerCloud::retry_install).
+ * Retry Install installs it again with a new run, re-imaging the server or
+ * replacing it (ProvisionCustomerCloud::retry_install).
  *
  * A run's own values (sro_fields): provision_id, and first_boot (the script's
  * fields, none of them secret).
  *
+ * @version 1.2 - the class comment says a retry re-images or replaces the server
  * @version 1.1 - the fields are refused past FIELDS_MAX, so the first boot fits every provider's limit
  * @version 1.0
  */

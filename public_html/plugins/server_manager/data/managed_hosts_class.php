@@ -6,6 +6,8 @@
  * bare machine is only a node — its box identity IS its node — and has no
  * record here.
  *
+ * @version 1.14 - starter_plan_refusal(): a starter host is made on a 4 GB plan or bigger, the size its 7 places are counted for;
+ *   the refusal names the provider's own smallest plan that is big enough
  * @version 1.13 - a starter host takes sites only while its own agent's node is live: one whose node is hidden or
  *                gone has no agent to install them (pick_for_provisioning, starter_free_places)
  * @version 1.12 - STARTER_PLACES: a starter host takes 7 sites at 448m (hosting_paid_launch B3)
@@ -42,6 +44,42 @@ class ManagedHost extends SystemBase {
 	 * (448m) on a Linode 4 GB, leaving about 830 MB for the host itself.
 	 */
 	const STARTER_PLACES = 7;
+
+	/** The smallest plan a starter host is made on: the 4 GB its places are counted for. */
+	const STARTER_HOST_MIN_MEMORY_MB = 4096;
+
+	/**
+	 * Why $type in $region is too small to be made a starter host, or '' when
+	 * it is big enough or the provider lists no sizes to check it against (the
+	 * create then answers for a plan it does not sell).
+	 */
+	public static function starter_plan_refusal($driver, string $region, string $type): string {
+		if (!$driver instanceof CloudInstanceTypes) {
+			return '';
+		}
+		try {
+			$plans = $driver->instanceTypes($region);
+		} catch (CloudComputeException $e) {
+			return '';
+		}
+		$chosen = null;
+		$big_enough = null;
+		foreach ($plans as $plan) {
+			if ($plan['id'] === $type) {
+				$chosen = $plan;
+			}
+			$mb = (int)$plan['memory_mb'];
+			if ($mb >= self::STARTER_HOST_MIN_MEMORY_MB && ($big_enough === null || $mb < (int)$big_enough['memory_mb'])) {
+				$big_enough = $plan;
+			}
+		}
+		if ($chosen === null || (int)$chosen['memory_mb'] >= self::STARTER_HOST_MIN_MEMORY_MB) {
+			return '';
+		}
+		return 'A Starter host holds ' . self::STARTER_PLACES . ' sites and needs a plan of at least '
+			. (self::STARTER_HOST_MIN_MEMORY_MB / 1024) . ' GB; ' . $type . ' has ' . round((int)$chosen['memory_mb'] / 1024, 1)
+			. ' GB.' . ($big_enough !== null ? ' The smallest plan here that is big enough is ' . $big_enough['id'] . '.' : '');
+	}
 
 	public static $prefix = 'mgh';
 	public static $tablename = 'mgh_managed_hosts';

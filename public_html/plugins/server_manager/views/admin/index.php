@@ -4,6 +4,7 @@
  * Server Manager Dashboard
  * URL: /admin/server_manager
  *
+ * @version 1.70 - the auto-approved badge counts only joins since the provision's current install began, never an earlier server's at the same address
  * @version 1.69 - Retry setup for a paid site that failed before its node (hosting_after_purchase O1)
  * @version 1.68 - reads the paying line through CustomerCloudProvision::local_order_item(), never another store's id (hosting_after_purchase B11)
  * @version 1.67 - Approve's question names why the order was held (the limit, a suspension or a dispute)
@@ -1230,8 +1231,13 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 							else: echo htmlspecialchars($prov->get('cvp_domain')); endif; ?></strong>
 						<span class="badge badge-<?php echo $badge; ?>"><?php echo htmlspecialchars($pstatus); ?></span>
 						<?php $prov_auto = 0;
+						// Joins from this machine since its current install began: an
+						// address can have belonged to another server first (a provider
+						// hands a freed address out again, a retry replaces the server).
+						$prov_run = class_exists('SiteRolloutPayload') ? SiteRolloutPayload::runOf($prov) : null;
+						$prov_since = $prov_run !== null ? (string)$prov_run->get('sro_create_time') : (string)$prov->get('cvp_create_time');
 						foreach ($prov->machine_addresses() as $maddr) {
-							foreach (new MultiAgentJoinRequest(['source_ip' => $maddr, 'deleted' => false], ['ajr_create_time' => 'DESC'], 10) as $mjr) {
+							foreach (new MultiAgentJoinRequest(['source_ip' => $maddr, 'deleted' => false, 'created_after' => $prov_since], ['ajr_create_time' => 'DESC'], 10) as $mjr) {
 								if ($mjr->get('ajr_decided_by') === 'auto') { $prov_auto++; }
 							}
 						}

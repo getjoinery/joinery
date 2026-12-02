@@ -12,6 +12,8 @@
  * create. It is enrolled from its own Admin → System → Management Node page
  * and added on the Connect Site page.
  *
+ * @version 1.24 - a Starter host on a plan under 4 GB is refused, naming the plan (ManagedHost::starter_plan_refusal)
+ * @version 1.23 - the intro and the beta help say the server installs itself and its root password is console-only
  * @version 1.22 - a Starter host holds 7 sites (hosting_paid_launch B3)
  * @version 1.21 - Install Type shows and hides the site fields by visibility_rules (no inline script)
  * @version 1.20 - Install Type 'Starter host': a bare instance made a multi-tenant host for Starter sites
@@ -121,6 +123,15 @@ if ($_POST && isset($_POST['mgn_name'])) {
 			}
 			if (trim($_POST['cloud_instance_type'] ?? '') === '') {
 				$field_errors['cloud_instance_type'] = 'Instance type is required.';
+			} elseif ($is_starter_host && $target) {
+				// Its places are counted for a 4 GB server: a smaller one would
+				// be offered sites it cannot run.
+				$plan_driver = $target['oca'] ? $target['oca']->driver()
+					: (ProvisionCustomerCloud::account_driver($target['cca'], false)['driver'] ?? null);
+				$too_small = ManagedHost::starter_plan_refusal($plan_driver, trim($_POST['cloud_region'] ?? ''), trim($_POST['cloud_instance_type']));
+				if ($too_small !== '') {
+					$field_errors['cloud_instance_type'] = $too_small;
+				}
 			}
 		}
 
@@ -249,8 +260,8 @@ $formwriter->textinput('mgn_name', 'Display Name', [
 	'placeholder' => 'e.g., Getjoinery Orgs',
 ]);
 
-echo '<p class="text-muted small mb-3">A new instance is created in one of this management node\'s cloud accounts or a customer\'s connected one, and installed over one SSH session with a root password this '
-	. 'management node seals for the length of the install; from then on the machine is reached only through its agent. '
+echo '<p class="text-muted small mb-3">A new instance is created in one of this management node\'s cloud accounts or a customer\'s connected one, and installs itself from its first boot and reports back when it is ready. Its root password, sealed by this '
+	. 'management node, works only at the provider\'s console, never over SSH; the machine is reached through its agent. '
 	. 'To manage a server that already exists, add it on <a href="/admin/server_manager/node_add">Connect Site</a> and have it ask to join from its own Management Node page.</p>';
 
 // Cloud-instance fields
@@ -324,7 +335,7 @@ if (BreakGlassRootAccess::beta_on()) {
 	$unfit = BreakGlassRootAccess::holder_unfit_reason($holder);
 	$keep_root_help = $unfit === null
 		? 'Off by default: the new server is reached through its agent. During the beta, a fresh install with no keys here'
-			. ' still lets root log in with one emergency password, sealed to ' . BreakGlassRootAccess::holder_name($holder)
+			. ' keeps one emergency root password for the provider\'s console, sealed to ' . BreakGlassRootAccess::holder_name($holder)
 			. ', until the site\'s owner turns it off or the holder retires it.'
 		: $keep_root_help . ' During the beta a fresh install would keep an emergency root password, but '
 			. $unfit . ', so it is retired when the install finishes.';

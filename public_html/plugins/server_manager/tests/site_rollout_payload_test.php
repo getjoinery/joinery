@@ -616,6 +616,103 @@ $vrun->load();
 check((string)$vrun->get('sro_status') === 'provisioning' && strpos((string)$vrun->get('sro_error'), 'waiting for its report') !== false,
 	'a boot poll that cannot be made does not fail a server the feature made: it waits for the report (review B7)', $said);
 
+// A first boot that stopped before it reported in (the release's hash did
+// not match): the server is up, so it gets its node, failed, and Retry
+// Install on that node is offered (live check B4).
+$fprov = srp_provision('earlyfail', array('cvp_status' => 'booting', 'cvp_instance_id' => 'srp-1', 'cvp_instance_ip' => '198.51.100.71'));
+$frun = SiteRolloutPayload::openRun($fprov, null);
+harness_register_model('ServerRollout', $frun->key);
+$runner->firstBootOptionsFor($frun, SrpProvision::$driver, 'test-east');
+$runner->attachServer($frun, array('id' => 'srp-1', 'ip' => '198.51.100.71', 'ipv6' => ''));
+$frun->load();
+$frun->failIfLive('first-boot: ERROR: the release is not the one the management node pinned (sha256 mismatch)');
+$fprov->load();
+(new SrpPipeline())->booting($fprov);
+$fprov->load();
+$fnode = new ManagedNode((int)$fprov->get('cvp_mgn_managed_node_id'), TRUE);
+if ($fnode->key) {
+	harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', (int)$fnode->key);
+	if ((int)$fnode->get('mgn_mgh_managed_host_id')) {
+		harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', (int)$fnode->get('mgn_mgh_managed_host_id'));
+	}
+}
+check($fprov->get('cvp_status') === 'failed' && $fnode->key && $fnode->get('mgn_install_state') === 'install_failed'
+	&& strpos((string)$fprov->get('cvp_error'), 'sha256 mismatch') !== false,
+	'a first boot that stops before it reports leaves a failed node, not a provision with no node (live check B4)',
+	$fprov->get('cvp_status') . ' / node ' . (int)$fnode->key . ' / ' . $fprov->get('cvp_error'));
+check($fprov->retry_setup_refusal() !== '', 'and Retry setup is not offered for it: Retry Install on its node is');
+$retried = '';
+try {
+	$retried = SrpProvision::retry_install($fprov, 0);
+} catch (Exception $e) {
+	$retried = 'refused: ' . $e->getMessage();
+}
+$fprov->load();
+check(strpos($retried, 'refused') !== 0 && $fprov->get('cvp_status') === 'installing', 'Retry Install on that node starts the install again', $retried);
+
+// The same stop with no running server to name: the provision fails alone.
+class SrpGoneDriver extends SrpFakeDriver {
+	public function getInstance(string $id): array { return array('id' => $id, 'status' => 'offline', 'ip' => '', 'ipv6' => ''); }
+}
+SrpProvision::$driver = new SrpGoneDriver();
+$gprov = srp_provision('earlygone', array('cvp_status' => 'booting', 'cvp_instance_id' => 'srp-1', 'cvp_instance_ip' => '198.51.100.71'));
+$grun = SiteRolloutPayload::openRun($gprov, null);
+harness_register_model('ServerRollout', $grun->key);
+$runner->firstBootOptionsFor($grun, SrpProvision::$driver, 'test-east');
+$runner->attachServer($grun, array('id' => 'srp-1', 'ip' => '198.51.100.71', 'ipv6' => ''));
+$grun->load();
+$grun->failIfLive('first-boot: ERROR: stopped');
+$gprov->load();
+(new SrpPipeline())->booting($gprov);
+$gprov->load();
+check($gprov->get('cvp_status') === 'failed' && !(int)$gprov->get('cvp_mgn_managed_node_id'),
+	'with the server not running, the provision fails without a node', $gprov->get('cvp_status') . ' / ' . $gprov->get('cvp_error'));
+
+// A pass that cannot ask the provider waits, failed run or not, so the
+// pass that can still makes the failed node (review round 5 F1, F2).
+class SrpBusyDriver extends SrpFakeDriver {
+	public $busy = true;
+	public function getInstance(string $id): array {
+		if ($this->busy) {
+			throw new CloudComputeException('Service Unavailable', 503);
+		}
+		return parent::getInstance($id);
+	}
+}
+$busy = new SrpBusyDriver();
+SrpProvision::$driver = $busy;
+$bprov = srp_provision('earlybusy', array('cvp_status' => 'booting', 'cvp_instance_id' => 'srp-1', 'cvp_instance_ip' => '198.51.100.71'));
+$brun = SiteRolloutPayload::openRun($bprov, null);
+harness_register_model('ServerRollout', $brun->key);
+$runner->firstBootOptionsFor($brun, SrpProvision::$driver, 'test-east');
+$runner->attachServer($brun, array('id' => 'srp-1', 'ip' => '198.51.100.71', 'ipv6' => ''));
+$brun->load();
+$brun->failIfLive('first-boot: ERROR: stopped');
+$bprov->load();
+SrpProvision::$driver = null;
+$said = (new SrpPipeline())->booting($bprov);
+$bprov->load();
+check($said === 0 && $bprov->get('cvp_status') === 'booting', 'a failed run on a pass with no driver waits, neither parked nor failed',
+	$said . ' / ' . $bprov->get('cvp_status'));
+SrpProvision::$driver = $busy;
+$said = (new SrpPipeline())->booting($bprov);
+$bprov->load();
+check($said === 0 && $bprov->get('cvp_status') === 'booting' && !(int)$bprov->get('cvp_mgn_managed_node_id'),
+	'a failed run and a 503 from the provider waits a pass', $said . ' / ' . $bprov->get('cvp_status') . ' / ' . $bprov->get('cvp_error'));
+$busy->busy = false;
+(new SrpPipeline())->booting($bprov);
+$bprov->load();
+$bnode = new ManagedNode((int)$bprov->get('cvp_mgn_managed_node_id'), TRUE);
+if ($bnode->key) {
+	harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', (int)$bnode->key);
+	if ((int)$bnode->get('mgn_mgh_managed_host_id')) {
+		harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', (int)$bnode->get('mgn_mgh_managed_host_id'));
+	}
+}
+check($bprov->get('cvp_status') === 'failed' && $bnode->key && $bnode->get('mgn_install_state') === 'install_failed',
+	'and the next pass makes the failed node', $bprov->get('cvp_status') . ' / node ' . (int)$bnode->key);
+SrpProvision::$driver = new SrpFakeDriver();
+
 
 $eprov = srp_provision('ends');
 $erun = SiteRolloutPayload::openRun($eprov, 'Jy-another');
