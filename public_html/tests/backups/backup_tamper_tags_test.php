@@ -5,7 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 120
- * covers: [includes/BackupEnvelope.php, includes/BackupChain.php, includes/BackupVerifier.php, maintenance_scripts/sysadmin_tools/backup_envelope.php]
+ * covers: [public_html/includes/BackupEnvelope.php, public_html/includes/BackupChain.php, public_html/includes/BackupVerifier.php, maintenance_scripts/sysadmin_tools/backup_envelope.php]
  */
 /**
  * Tamper tags on backups (specs/backup_tamper_tags.md).

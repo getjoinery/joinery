@@ -1970,6 +1970,63 @@ sealed until it is downloaded.
   refuses to zip it itself. A Fortress mailbox is opened, rebuilt message by
   message and zipped in the tab the same way.
 
+## Fortress facts: the anchor seal and the vault proof
+
+Some settings decide who can read Fortress material: a vault's public key, a
+Fortress mailbox's owner and level, a domain's owner, a Fortress folder's or
+file's readers. Someone who can write the database could change one of them
+and have new mail or files sealed to their own key. Two things stop that.
+
+**The anchor seal** (`FortressAnchor`, `FortressAnchorRows`,
+`FortressAnchorStore`). Each such row carries an HMAC seal over its fields and a
+counter, keyed from `secret_box_key` in the config file, never from the
+database (`SecretBox::purposeKey()`). Every model that names `$anchor_fact`
+is checked before `SystemBase::save()` or `permanent_delete()` writes it, and
+re-sealed after; raw writes go through `FortressAnchorRows::write()` or
+`bulkWrite()`. The functions that answer from these rows
+(`sealingPublicKey()`, `statusPayload()`, both mailbox and domain
+`security_level()`s, the owner lookups, the Drive reader functions) check the
+row first. A replaced seal is retired in a per-database SQLite store
+(`storage/fortress_anchor/<database>.sqlite`), so a row put back from an old
+copy is refused too. The same store keeps the Fortress file and address sets
+and the drain-owed marks.
+
+**The vault proof** (`FortressProof`). An app change that makes a fact weaker
+is sealed honestly by the app, so it also needs proof that the owner's vault is
+open. The client asks `vault_proof_challenge` for a challenge naming the change
+(an action, its rows as `{fact, id}`, its new values). The server seals 32
+random bytes to the key the fact's seal names, under the proof's own scope
+(`joinery.vault-proof.v1`, never `dek`, so a challenge planted as a file's
+wrapped key cannot be re-wrapped to anyone), and keeps the hash of the change
+and of the expected answer for one use and five minutes: in the PHP session for
+a browser, in the anchor store under the API credential for a client without a
+session. The client opens the bytes with `VaultCrypto.answerProof()`, which
+takes only that scope, and answers HMAC-SHA256 of the change as the server
+wrote it, keyed by the bytes; `VaultKeyring.prove(session, action, rows,
+values)` does the round trip and refuses a challenge for any other change or
+any other key. The action that makes the change sends `proof: {id, mac}` and
+calls `FortressProof::required()`. The action that makes a challenge and every
+action that spends one declare `auth.session_write`: the API lets a browser's
+session go before an action runs unless the action keeps it, and the browser's
+record is in that session. `VaultKeyring.tryProve()` gives no proof when the
+browser cannot answer a challenge, and throws when the server will not make
+one, so the change stops and the person is told.
+
+A rotation's commit promotes only the pending key its proof named: a pending
+key that changed between the check and the write refuses the commit.
+
+| Action | Proven by |
+|---|---|
+| `vault.begin` (`vault_client_rotate_begin`) | the vault's key in use |
+| `vault.commit` (`vault_client_rotate_commit`) | the vault's key in use |
+| `vault.create` (`vault_client_setup`, a content vault) | the root vault |
+
+**Log-only.** While `FortressAnchor::ENFORCE` is false, a failed check, a
+missing proof (`proof_missing`), a wrong one (`proof_failed`) or one a
+request had no session to look up (`proof_unread`, a site fault) is a security
+event (the error log under `[fortress-anchor]`, the vault audit log as
+`fortress_anchor_failed`, the site's error reporting) and nothing is refused.
+
 ## Tests
 
 The vault test estate lives in `tests/vault/` (crypto refusals, the unlock
@@ -2297,6 +2354,10 @@ The steps are the same for both:
    generation N — retires generation N's wrappings, makes the pending key the
    key, and takes the scope off every linked device (`sde_vault_scopes`). Any
    key a hook skipped is named in the result.
+
+Both `vault_client_rotate_begin` and `vault_client_rotate_commit` carry the old
+key's **vault proof** (§ Fortress facts above): the key in use approves the new
+one, and then the switch to it.
 
 What gets re-sealed is a registry. A consumer registers in its bootstrap:
 

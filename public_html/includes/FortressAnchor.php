@@ -27,6 +27,8 @@
  * anchor does may break the request it runs in: a store it cannot open or
  * write is logged under [fortress-anchor] and the request goes on.
  *
+ * @version 1.12 - PROOF_UNREAD: a proof the site had no session to look up, a site fault (reviewer2 WP2 B1)
+ * @version 1.11 - PROOF_MISSING, PROOF_FAILED: a weakening change without the vault's proof (FortressProof)
  * @version 1.10 - forgetMark(): a released savepoint's mark is let go (reviewer2 R12)
  * @version 1.9 - onCommit(): store changes that take something away wait for their transaction's commit;
  *   a savepoint mark is a token covering entries and those actions (reviewer2 R5)
@@ -65,6 +67,9 @@ class FortressAnchor {
 	const UNLISTED_READER = 'unlisted_reader'; // grants give a Fortress folder a reader its sealed list lacks
 	const UNMARKED_DRAIN = 'unmarked_drain';   // an unseal pass would act where the app never lowered
 	const ADDRESS_UNMATCHED = 'address_unmatched'; // mail for a Fortress address no live mailbox answers
+	const PROOF_MISSING  = 'proof_missing';   // a weakening change came with no vault proof (FortressProof)
+	const PROOF_FAILED   = 'proof_failed';    // its proof answered no live challenge for this change
+	const PROOF_UNREAD   = 'proof_unread';    // a proof came but the site had no session to look it up in
 	const RETIRED        = 'retired';         // a seal that was replaced, put back
 	const NO_KEY         = 'no_key';          // the config file has no secret_box_key
 	const NOT_YET_SEALED = 'not_yet_sealed';  // the migration has not reached this row yet
@@ -484,7 +489,11 @@ class FortressAnchor {
 								? ': sealed content would be unsealed here, but the application never lowered it.'
 								: ($outcome === self::ADDRESS_UNMATCHED
 									? ': mail arrived for a Fortress address that no mailbox answers.'
-									: ': this row was changed outside the application.')))),
+									: ($outcome === self::PROOF_MISSING || $outcome === self::PROOF_FAILED
+										? ': a change that weakens it came without proof that its owner\'s vault is open.'
+										: ($outcome === self::PROOF_UNREAD
+											? ': a change that weakens it came with a proof, but this request had no session to look it up in (a site fault: the action does not keep its session).'
+											: ': this row was changed outside the application.')))))),
 				0, E_USER_WARNING, (string)($caller['file'] ?? __FILE__), (int)($caller['line'] ?? __LINE__)));
 		}
 		return $refuse;

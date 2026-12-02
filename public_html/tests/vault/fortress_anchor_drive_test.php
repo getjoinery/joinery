@@ -4,7 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: []
- * covers: [includes/FortressAnchorRows.php, includes/SystemBase.php, data/user_encryption_vaults_class.php, data/folders_class.php, data/file_access_grants_class.php, includes/DriveHelper.php, includes/DriveFolderLevel.php, includes/FortressAnchor.php, includes/FortressAnchorStore.php]
+ * covers: [public_html/includes/FortressAnchorRows.php, public_html/includes/SystemBase.php, public_html/data/user_encryption_vaults_class.php, public_html/data/folders_class.php, public_html/data/file_access_grants_class.php, public_html/includes/DriveHelper.php, public_html/includes/DriveFolderLevel.php, public_html/includes/FortressAnchor.php, public_html/includes/FortressAnchorStore.php]
  */
 /**
  * The Fortress anchor on Drive folders, against the test database

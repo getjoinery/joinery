@@ -4,7 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: []
- * covers: [includes/FortressAnchorRows.php, includes/SystemBase.php, plugins/mailbox/data/inbound_email_aliases_class.php, plugins/mailbox/data/inbound_email_domains_class.php, plugins/mailbox/data/inbound_email_mailbox_grants_class.php, plugins/mailbox/includes/MailboxProtectionLevel.php, plugins/mailbox/data/inbound_email_messages_class.php, plugins/mailbox/includes/InboundEmailRouter.php]
+ * covers: [public_html/includes/FortressAnchorRows.php, public_html/includes/SystemBase.php, public_html/plugins/mailbox/data/inbound_email_aliases_class.php, public_html/plugins/mailbox/data/inbound_email_domains_class.php, public_html/plugins/mailbox/data/inbound_email_mailbox_grants_class.php, public_html/plugins/mailbox/includes/MailboxProtectionLevel.php, public_html/plugins/mailbox/data/inbound_email_messages_class.php, public_html/plugins/mailbox/includes/InboundEmailRouter.php]
  */
 /**
  * The Fortress anchor on mailboxes and domains, against the test database

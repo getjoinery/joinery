@@ -23,6 +23,10 @@
  * the root's secret — and nothing else. A passphrase wrapping is accepted only
  * on the root, and only for an account whose passkeys cannot hold a key (R8).
  *
+ * @version 1.13 - a rotation's commit promotes only the pending key its proof named (reviewer2 WP2)
+ * @version 1.12 - FortressProof: a rotation's begin and commit and a new content vault take the vault's proof;
+ *   statusPayload() names the vault_id a proof covers
+ *   (log-only while FortressAnchor::ENFORCE is false)
  * @version 1.11 - the Fortress anchor: statusPayload() and VaultClientResume::get() check the vault's seal before it hands out a key;
  *   rotation begin and commit check the row before the write and re-seal it after (FortressAnchorRows::write())
  * @version 1.10 - statusPayload() counts a passkey wrapping only while its passkey is live and made for this domain
@@ -305,6 +309,15 @@ class VaultClientCustody {
 		if (self::loadVault($user_id, $scope)) {
 			throw new VaultClientCustodyException('Your vault is already set up.');
 		}
+		if ($scope !== VaultScopes::ROOT_SCOPE) {
+			// A content vault's key is what the facts of its scope will be sealed
+			// to: the root it opens through proves it (FortressProof). A key the
+			// server was handed with a made-up root wrapping is caught here.
+			$root_vault = self::loadVault($user_id, VaultScopes::ROOT_SCOPE);
+			FortressProof::required($user_id, FortressProof::change($user_id, 'vault.create', array(),
+				array('scope' => $scope, 'public_key' => $public_key)),
+				$input['proof'] ?? null, 'vault', $root_vault ? (int)$root_vault->key : 0);
+		}
 
 		$db = DbConnector::get_instance()->get_db_link();
 		$owns_tx = !$db->inTransaction();
@@ -581,6 +594,8 @@ class VaultClientCustody {
 		return [
 			'set_up'                     => true,
 			'scope'                      => $scope,
+			// The row a vault proof names (FortressProof).
+			'vault_id'                   => (int)$vault->key,
 			'prf_context'                => self::contextForScope($scope),
 			'public_key'                 => $vault->get('uev_public_key'),
 			'salt'                       => $vault->get('uev_salt'),
@@ -791,7 +806,7 @@ class VaultClientRotation {
 	 * setup does; a vault that opens through the root takes one `root`
 	 * wrapping, made with the root open (VaultClientCustody::opensThroughRoot()).
 	 */
-	public static function begin(int $user_id, string $scope, string $public_key, array $wrappings): array {
+	public static function begin(int $user_id, string $scope, string $public_key, array $wrappings, $proof = null): array {
 		$vault = self::assertCanBegin($user_id, $scope);
 
 		VaultClientCustody::assertNewPublicKey($public_key, 'The new public key is malformed.');
@@ -825,6 +840,12 @@ class VaultClientRotation {
 				throw new VaultClientCustodyException('The new key needs at least one recovery code.');
 			}
 		}
+
+		// A new key for this vault is what every fact sealed to it will move to:
+		// the vault's current key proves the change (FortressProof, G2).
+		FortressProof::required($user_id, FortressProof::change($user_id, 'vault.begin',
+			array(array('vault', (int)$vault->key)), array('scope' => $scope, 'public_key' => $public_key)),
+			$proof, 'vault', (int)$vault->key);
 
 		$next = (int)$vault->get('uev_key_generation') + 1;
 		$db = DbConnector::get_instance()->get_db_link();
@@ -917,7 +938,7 @@ class VaultClientRotation {
 	 * Make the pending key the key. Refused while any registered row still
 	 * sits on the old generation.
 	 */
-	public static function commit(int $user_id, string $scope): array {
+	public static function commit(int $user_id, string $scope, $proof = null): array {
 		$vault = self::pendingVault($user_id, $scope);
 		$old = (int)$vault->get('uev_key_generation');
 		$new = (int)$vault->get('uev_pending_key_generation');
@@ -933,6 +954,12 @@ class VaultClientRotation {
 		if ($refusal !== null) {
 			throw new VaultClientCustodyException($refusal);
 		}
+		// The key in use proves the switch to the pending one (FortressProof).
+		// The write below promotes that pending key and no other.
+		$proven_key = (string)$vault->get('uev_pending_public_key');
+		FortressProof::required($user_id, FortressProof::change($user_id, 'vault.commit',
+			array(array('vault', (int)$vault->key)), array('scope' => $scope, 'public_key' => $proven_key)),
+			$proof, 'vault', (int)$vault->key);
 
 		$db = DbConnector::get_instance()->get_db_link();
 		$db->beginTransaction();
@@ -942,11 +969,15 @@ class VaultClientRotation {
 				->execute(array((int)$vault->key, $old));
 			// The vault and every fact that names its key are checked against the
 			// old key, then re-sealed to the new one (FortressAnchorRows::write()).
-			FortressAnchorRows::write('vault', (int)$vault->key, function () use ($db, $vault) {
-				$db->prepare('UPDATE uev_user_encryption_vaults SET uev_public_key = uev_pending_public_key,
+			FortressAnchorRows::write('vault', (int)$vault->key, function () use ($db, $vault, $proven_key) {
+				$q = $db->prepare('UPDATE uev_user_encryption_vaults SET uev_public_key = uev_pending_public_key,
 					uev_key_generation = uev_pending_key_generation, uev_pending_public_key = NULL,
-					uev_pending_key_generation = NULL, uev_update_time = now() WHERE uev_user_encryption_vault_id = ?')
-					->execute(array((int)$vault->key));
+					uev_pending_key_generation = NULL, uev_update_time = now()
+					WHERE uev_user_encryption_vault_id = ? AND uev_pending_public_key = ?');
+				$q->execute(array((int)$vault->key, $proven_key));
+				if ($q->rowCount() !== 1) {
+					throw new VaultClientCustodyException('This vault\'s new key changed while it was being switched to. Nothing was changed; try again.');
+				}
 			});
 			self::forgetScopeOnDevices($user_id, $scope);
 			$db->commit();

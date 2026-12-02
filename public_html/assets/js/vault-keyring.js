@@ -23,6 +23,10 @@
  * (assets/js/passkeys.js), joineryApi (assets/js/joinery-api.js), and for
  * ensureUnlocked() JoineryModal (assets/js/base.js).
  *
+ * @version 1.15 - tryProve(): a server that will not make a challenge stops the change, loudly (a site
+ *   fault); only a browser that cannot answer one goes on without a proof (reviewer2 WP2 point 5)
+ * @version 1.14 - prove()/tryProve() and a session's answerProof(): the vault proof a change that weakens a
+ *   Fortress fact carries (FortressProof); createThroughRoot() sends the root's proof of the new key
  * @version 1.13 - provenSession(): a session is opened only on the public key its own secret gives; a key
  *   the server named that the opened secret does not own is refused, before a recovery code is spent
  * @version 1.12 - v1 retired (v1_key_retirement WP2): no rotation_required answer or redirect, no
@@ -128,6 +132,12 @@ window.VaultKeyring = (function () {
 				if (secret === null) return Promise.reject(new Error('Vault is locked.'));
 				return VaultCrypto.macFromSecret(secret, 'sealed-vault:pin', bytes);
 			},
+			// Answer a vault proof challenge (FortressProof) for the change the
+			// server wrote. The opened bytes stay inside VaultCrypto.answerProof.
+			answerProof: function (challengeB64, changeString) {
+				if (secret === null) return Promise.reject(new Error('Vault is locked.'));
+				return VaultCrypto.answerProof(challengeB64, secret, publicKeyB64, changeString);
+			},
 			// This session's public key worked out from its secret. `publicKey`
 			// above is what the server reported; this one nobody else can move.
 			derivedPublicKey: function () {
@@ -138,6 +148,63 @@ window.VaultKeyring = (function () {
 				if (secret) { secret.fill(0); secret = null; }
 			},
 		};
+	}
+
+	// ---- the vault proof (includes/FortressProof.php) -------------------------
+
+	function canonical(v) {
+		if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+		if (v && typeof v === 'object') {
+			return '{' + Object.keys(v).sort().map(function (k) { return JSON.stringify(k) + ':' + canonical(v[k]); }).join(',') + '}';
+		}
+		return JSON.stringify(v);
+	}
+
+	// Proof that `session`'s vault is open, for one change: { id, mac } to send
+	// as the change's `proof`. `rows` is a list of [fact, id]; `values` names
+	// each new value as text. The answer covers the change as the server wrote
+	// it, so that must be the change asked for, sealed to this session's key.
+	async function prove(session, action, rows, values) {
+		rows = (rows || []).map(function (r) { return [String(r[0]), Number(r[1])]; });
+		var asked = {};
+		Object.keys(values || {}).forEach(function (k) { asked[k] = values[k] == null ? null : String(values[k]); });
+		var c;
+		try {
+			c = await api('vault_proof_challenge', {
+				action: action,
+				rows: rows.map(function (r) { return { fact: r[0], id: r[1] }; }),
+				values: asked,
+			});
+		} catch (e) {
+			var refused = new Error('This site could not ask your vault to approve this change, so nothing was changed. Tell your site admin: '
+				+ (e && e.message ? e.message : e));
+			refused.siteFault = true;
+			throw refused;
+		}
+		var got = null;
+		try { got = JSON.parse(c.change); } catch (e) { got = null; }
+		if (!got || got.action !== action || canonical(got.rows) !== canonical(rows) || canonical(got.values) !== canonical(asked)) {
+			throw new Error('This site asked your vault to approve a change other than the one you made, so it was not approved.');
+		}
+		if (c.public_key !== session.publicKey) {
+			throw new Error('This site asked a key other than your vault\'s to approve the change, so it was not approved.');
+		}
+		return { id: c.id, mac: await session.answerProof(c.challenge, c.change) };
+	}
+
+	// prove(), or null when this browser could not answer the challenge (the
+	// server decides what a change without a proof gets; the reason is kept in
+	// the console). A server that will not make a challenge is a site fault:
+	// that is thrown, so the change stops and the person is told, rather than
+	// every honest change going without a proof unseen.
+	async function tryProve(session, action, rows, values) {
+		try {
+			return await prove(session, action, rows, values);
+		} catch (e) {
+			if (e && e.siteFault) throw e;
+			if (window.console) console.warn('Vault proof not made: ' + (e && e.message ? e.message : e));
+			return null;
+		}
 	}
 
 	// ---- passkey helpers ------------------------------------------------------
@@ -973,9 +1040,11 @@ window.VaultKeyring = (function () {
 		var pair = await VaultCrypto.generateVaultKeypair();
 		var kek = await rootSession.scopeKek(scope);
 		var blob = await VaultCrypto.wrapSecretKey(pair.secretKeyBytes, kek, adFor(scope, 'root'));
+		// The root proves the new vault's key (FortressProof 'vault.create').
+		var proof = await tryProve(rootSession, 'vault.create', [], { scope: scope, public_key: pair.publicKeyB64 });
 		await api('vault_client_setup', {
 			scope: scope, public_key: pair.publicKeyB64, salt: VaultCrypto.b64encode(VaultCrypto.randomBytes(16)),
-			acknowledged: 1, wrappings: [{ unlocker_type: 'root', wrapped_secret_key: blob }],
+			acknowledged: 1, wrappings: [{ unlocker_type: 'root', wrapped_secret_key: blob }], proof: proof,
 		});
 		var s = makeSession(scope, pair.secretKeyBytes, pair.publicKeyB64);
 		s.label = label;
@@ -1233,5 +1302,7 @@ window.VaultKeyring = (function () {
 		replacementCodes: replacementCodes,
 		passphraseEnrolment: passphraseEnrolment,
 		setupVault: setupVault,
+		prove: prove,
+		tryProve: tryProve,
 	};
 })();

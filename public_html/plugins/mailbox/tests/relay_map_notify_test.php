@@ -4,7 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: []
- * covers: [plugins/mailbox/includes/NotifiesRelayMapOnChange.php, plugins/mailbox/data/inbound_email_domains_class.php, plugins/mailbox/data/inbound_email_aliases_class.php, plugins/mailbox/data/inbound_email_mailbox_grants_class.php]
+ * covers: [public_html/plugins/mailbox/includes/NotifiesRelayMapOnChange.php, public_html/plugins/mailbox/data/inbound_email_domains_class.php, public_html/plugins/mailbox/data/inbound_email_aliases_class.php, public_html/plugins/mailbox/data/inbound_email_mailbox_grants_class.php]
  */
 /**
  * Every save and permanent delete of a row the relay map is built from tells

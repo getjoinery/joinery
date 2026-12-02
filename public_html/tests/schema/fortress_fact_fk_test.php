@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [includes/FortressAnchor.php, data/user_encryption_vaults_class.php, data/folders_class.php, data/files_class.php]
+ * covers: [public_html/includes/FortressAnchor.php, public_html/data/user_encryption_vaults_class.php, public_html/data/folders_class.php, public_html/data/files_class.php]
  */
 /**
  * No table that carries a Fortress fact has its rows deleted or changed by

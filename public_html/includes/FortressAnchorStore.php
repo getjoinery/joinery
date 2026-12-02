@@ -31,6 +31,8 @@
  * ONE STORE PER DATABASE. The live and the test database each have their
  * own file, so a check against one never resolves an entry of the other.
  *
+ * @version 1.6 - putProof() drops spent and expired proof records and keeps at most $max_open per
+ *   credential (reviewer2 WP2 B3)
  * @version 1.5 - address_of: the address listed for each mailbox
  * @version 1.4 - drain-owed marks (markDrain(), hasDrain(), clearDrain(); spec D3)
  * @version 1.3 - chmods only a store file it just created (another user's file refuses it)
@@ -137,6 +139,7 @@ class FortressAnchorStore {
 		$this->db->exec('CREATE TABLE IF NOT EXISTS files (fil_id INTEGER PRIMARY KEY, at INTEGER NOT NULL)');
 		$this->db->exec('CREATE TABLE IF NOT EXISTS proofs (id TEXT PRIMARY KEY, credential TEXT NOT NULL,
 			change_h TEXT NOT NULL, bytes_h TEXT NOT NULL, expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0)');
+		$this->db->exec('CREATE INDEX IF NOT EXISTS proofs_credential ON proofs (credential, expires)');
 		$this->db->exec('CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)');
 		$this->db->exec('CREATE TABLE IF NOT EXISTS address_of (row_id INTEGER PRIMARY KEY, h TEXT NOT NULL)');
 		$this->db->exec('CREATE TABLE IF NOT EXISTS drains (fact TEXT NOT NULL, row_id INTEGER NOT NULL, at INTEGER NOT NULL,
@@ -370,15 +373,43 @@ class FortressAnchorStore {
 
 	// ── Vault proof records of clients with no session (§ 2) ─────────
 
-	public function putProof(string $id, string $credential, string $change_h, string $bytes_h, int $expires): void {
-		$q = $this->db->prepare('INSERT INTO proofs (id, credential, change_h, bytes_h, expires, used)
-			VALUES (:id, :c, :ch, :bh, :e, 0)');
-		$q->bindValue(':id', $id, SQLITE3_TEXT);
+	/**
+	 * Keep a proof record. Spent and expired records go first, from every
+	 * credential, and a credential keeps at most $max_open open: its oldest
+	 * goes, so the table never grows past what is live.
+	 */
+	public function putProof(string $id, string $credential, string $change_h, string $bytes_h, int $expires,
+			int $max_open = 16, ?int $now = null): void {
+		$this->db->exec('BEGIN IMMEDIATE');
+		try {
+			$d = $this->db->prepare('DELETE FROM proofs WHERE used = 1 OR expires < :now');
+			$d->bindValue(':now', $now ?? time(), SQLITE3_INTEGER);
+			$d->execute();
+			$q = $this->db->prepare('INSERT INTO proofs (id, credential, change_h, bytes_h, expires, used)
+				VALUES (:id, :c, :ch, :bh, :e, 0)');
+			$q->bindValue(':id', $id, SQLITE3_TEXT);
+			$q->bindValue(':c', $credential, SQLITE3_TEXT);
+			$q->bindValue(':ch', $change_h, SQLITE3_TEXT);
+			$q->bindValue(':bh', $bytes_h, SQLITE3_TEXT);
+			$q->bindValue(':e', $expires, SQLITE3_INTEGER);
+			$q->execute();
+			$c = $this->db->prepare('DELETE FROM proofs WHERE credential = :c AND id NOT IN
+				(SELECT id FROM proofs WHERE credential = :c ORDER BY expires DESC, rowid DESC LIMIT :n)');
+			$c->bindValue(':c', $credential, SQLITE3_TEXT);
+			$c->bindValue(':n', max(1, $max_open), SQLITE3_INTEGER);
+			$c->execute();
+			$this->db->exec('COMMIT');
+		} catch (\Throwable $e) {
+			$this->db->exec('ROLLBACK');
+			throw $e;
+		}
+	}
+
+	/** Proof records kept for $credential (tests). */
+	public function proofCount(string $credential): int {
+		$q = $this->db->prepare('SELECT COUNT(*) FROM proofs WHERE credential = :c');
 		$q->bindValue(':c', $credential, SQLITE3_TEXT);
-		$q->bindValue(':ch', $change_h, SQLITE3_TEXT);
-		$q->bindValue(':bh', $bytes_h, SQLITE3_TEXT);
-		$q->bindValue(':e', $expires, SQLITE3_INTEGER);
-		$q->execute();
+		return (int)$q->execute()->fetchArray(SQLITE3_NUM)[0];
 	}
 
 	/**

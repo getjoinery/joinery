@@ -4,7 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
- * covers: [includes/FortressAnchor.php, includes/FortressAnchorStore.php, includes/SecretBox.php]
+ * covers: [public_html/includes/FortressAnchor.php, public_html/includes/FortressAnchorStore.php, public_html/includes/SecretBox.php]
  */
 /**
  * The Fortress anchor's seal and store (specs/fortress_new_material_anchors.md, WP1).

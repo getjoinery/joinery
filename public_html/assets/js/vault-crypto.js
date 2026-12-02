@@ -41,6 +41,8 @@
  * aeadEncryptGcm produce these same bytes. selfCheck() proves that against the
  * shared vectors in tests/vault/fixtures/xwing_vector.json and edge_vector.json.
  *
+ * @version 2.4 - answerProof(): a vault proof (FortressProof) opened under its own scope only, answered as an HMAC
+ *   of the change; the opened bytes never leave it
  * @version 2.3 - openChallenge opens the recovery key change challenge too (ApprovalChallenge rekey scope): five labels
  * @version 2.2 - v1 retired (v1_key_retirement WP2): no X25519 open, no 48-byte secret, no v1 key box;
  *   selfCheck opens the edge vector's field with its DEK directly
@@ -469,6 +471,29 @@ window.VaultCrypto = (function () {
 		return openV2(b64decode(sealedBlob), seedBytes, scope);
 	}
 
+	// ---- the vault proof (includes/FortressProof.php) -------------------------
+	// A change that weakens a Fortress fact carries proof that the owner's vault
+	// is open: 32 bytes sealed to the vault's key under this scope alone, and
+	// the answer HMAC-SHA256(key = the bytes, message = the change as the server
+	// wrote it). The scope is the proof's own: openFromSecretKey (scope 'dek')
+	// cannot open a challenge, so one planted as a file's wrapped key is never
+	// re-wrapped to anyone, and answerProof opens nothing but a challenge.
+	var PROOF_SCOPE = 'joinery.vault-proof.v1';
+
+	// The answer to a proof challenge, standard base64. The opened bytes are
+	// used here and zeroed; no caller ever holds them.
+	async function answerProof(sealedBlob, secretKeyBytes, recipientPublicKeyB64, changeString) {
+		if (b64decode(recipientPublicKeyB64).length !== XWING_PUBLIC_BYTES) throw new Error('That is not a public key.');
+		var bytes = await openV2(b64decode(sealedBlob), secretKeyBytes, PROOF_SCOPE);
+		try {
+			if (bytes.length !== 32) throw new Error('That is not a vault proof challenge.');
+			var key = await subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+			return b64encode(new Uint8Array(await subtle.sign('HMAC', key, utf8(changeString))));
+		} finally {
+			bytes.fill(0);
+		}
+	}
+
 	// ---- a box the agent finishes opening (a backup's data key, break-glass) ---
 	// The page works out, from a pasted 32-byte recovery key, the one value that
 	// opens this box and nothing else, checks the key is the one the box names
@@ -685,6 +710,8 @@ window.VaultCrypto = (function () {
 		sealToPublicKey: sealToPublicKey,
 		openFromSecretKey: openFromSecretKey,
 		openChallenge: openChallenge,
+		answerProof: answerProof,
+		PROOF_SCOPE: PROOF_SCOPE,
 		contentSupported: contentSupported,
 		newDek: newDek,
 		importDek: importDek,

@@ -11,6 +11,7 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
  * every consumer able to re-seal) and writes nothing: the browser asks it before
  * collecting passkey taps and the passphrase, so a refusal costs nothing.
  *
+ * @version 1.2 - proof: the vault's current key proves the new one (FortressProof); keeps its session (auth.session_write), where the proof is
  * @version 1.1 - dry_run
  */
 function vault_client_rotate_begin_logic(array $input): LogicResult {
@@ -32,8 +33,8 @@ function vault_client_rotate_begin_logic(array $input): LogicResult {
 			VaultClientRotation::assertCanBegin($user_id, $scope);
 			return LogicResult::render(['can_begin' => true]);
 		}
-		return LogicResult::render(VaultClientRotation::begin($user_id, $scope, $public_key, $wrappings));
-	} catch (VaultClientCustodyException $e) {
+		return LogicResult::render(VaultClientRotation::begin($user_id, $scope, $public_key, $wrappings, $input['proof'] ?? null));
+	} catch (VaultClientCustodyException | FortressAnchorRefused $e) {
 		return LogicResult::error($e->getMessage());
 	}
 }
@@ -41,7 +42,7 @@ function vault_client_rotate_begin_logic(array $input): LogicResult {
 function vault_client_rotate_begin_logic_descriptor() {
 	return [
 		'requires_session' => true,
-		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true),
+		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true, 'session_write' => true),
 		'mutates' => true,
 		'description' => 'Begin rotating a client-custody vault key: the new public key and its browser-produced wrappings are stored as the pending generation; requires a recent step-up',
 		'input' => [
@@ -49,6 +50,7 @@ function vault_client_rotate_begin_logic_descriptor() {
 			'public_key' => ['type' => 'string', 'required' => false, 'label' => 'New vault public key'],
 			'wrappings'  => ['type' => 'array', 'required' => false, 'items' => ['type' => 'object'], 'label' => 'Wrappings of the new secret key'],
 			'dry_run'    => ['type' => 'bool', 'required' => false, 'label' => 'Only check that a rotation can begin'],
+			'proof' => ['type' => 'object', 'required' => false, 'label' => 'The vault proof {id, mac} for this change (vault_proof_challenge)'],
 		],
 	];
 }

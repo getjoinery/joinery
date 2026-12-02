@@ -4,7 +4,7 @@
  * tier: test-db
  * env: dev-only
  * needs: []
- * covers: [includes/FortressAnchor.php, includes/FortressAnchorStore.php, includes/FortressAnchorRows.php, includes/SystemBase.php, data/user_encryption_vaults_class.php, includes/VaultClientCustody.php]
+ * covers: [public_html/includes/FortressAnchor.php, public_html/includes/FortressAnchorStore.php, public_html/includes/FortressAnchorRows.php, public_html/includes/SystemBase.php, public_html/data/user_encryption_vaults_class.php, public_html/includes/VaultClientCustody.php]
  */
 /**
  * The Fortress anchor on vault rows, against the test database

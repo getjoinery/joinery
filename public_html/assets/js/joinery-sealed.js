@@ -62,6 +62,7 @@
  * keypair: the registered models' rows through vault_client_reseal_rows /
  * vault_row_reseal, and every other key through the consumers' onReseal hooks.
  *
+ * @version 1.20 - resealScope() sends the old key's vault proof with the rotation's begin and commit (FortressProof)
  * @version 1.19 - changeCustody() asks the person, before the vault opens, whether the change the server names
  *   (opts.changes: what, and the level it is at now) is theirs (confirmHandOver); anything but an explicit yes
  *   moves nothing, and a no or a closed dialog is posted for the audit log (vault_custody_declined)
@@ -721,7 +722,10 @@ window.JoinerySealed = (function () {
 			var pair = await VaultCrypto.generateVaultKeypair();
 			var plan = await VaultKeyring.rotationPlan(scope, st, pair.secretKeyBytes, root);
 			report('Saving the new key…');
-			await joineryApi.post('vault_client_rotate_begin', { scope: scope, public_key: pair.publicKeyB64, wrappings: plan.wrappings });
+			// The key in use proves the new one (FortressProof 'vault.begin').
+			var beginProof = await VaultKeyring.tryProve(oldSession, 'vault.begin', [['vault', st.vault_id]],
+				{ scope: scope, public_key: pair.publicKeyB64 });
+			await joineryApi.post('vault_client_rotate_begin', { scope: scope, public_key: pair.publicKeyB64, wrappings: plan.wrappings, proof: beginProof });
 			if (root) await proveThroughRoot(root, scope, pair.publicKeyB64);
 			if (plan.recoveryCodes) {
 				await VaultKeyring.showRecoveryCodes(scope, st.label || 'vault', plan.recoveryCodes,
@@ -776,7 +780,10 @@ window.JoinerySealed = (function () {
 					skip: function (what) { skipped.push(what); } });
 			}
 			report('Finishing…');
-			var result = await joineryApi.post('vault_client_rotate_commit', { scope: scope });
+			// The key in use proves the switch to the new one (FortressProof 'vault.commit').
+			var commitProof = await VaultKeyring.tryProve(oldSession, 'vault.commit', [['vault', st.vault_id]],
+				{ scope: scope, public_key: newPublicKey });
+			var result = await joineryApi.post('vault_client_rotate_commit', { scope: scope, proof: commitProof });
 			result.skipped = skipped;
 			committed = true;
 			return result;
