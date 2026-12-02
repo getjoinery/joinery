@@ -8,6 +8,7 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.5 - the change-passphrase button also asks the second factor before the phrase is typed
  * @version 1.4 - the passphrase button asks the second factor before the phrase is typed
  * @version 1.3 - a passkey that cannot hold a key reveals #vault-phrase-fallback (the passphrase's cost and the
  *                passkeys that can); the phrase is chosen by that panel's own button, not a confirm
@@ -826,11 +827,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.getElementById('vault-passphrase-enroll-btn').addEventListener('click', async function () {
         if (!await JoineryModal.confirmAsync('Your passkeys cannot hold an encryption key, so your vault opens with a passphrase. What your vault holds is then as safe from a copied database as the passphrase is hard to guess, so use something long and unique. Fortress mail, Fortress folders and the password manager stay unavailable until you add a passkey that can hold a key.', { confirmLabel: 'I understand' })) return;
+        if (!await stepUpFirst()) return;
         var passphrase = await JoineryModal.promptAsync('Set a new passphrase (12+ characters):', { inputType: 'password', confirmLabel: 'Save' });
         if (!passphrase) return;
         if (passphrase.length < 12) { JoineryModal.alert('Use a passphrase of at least 12 characters.'); return; }
         try {
-            if (!await stepUpFirst()) return;
             var got = await unlockerAndRoot('to change your passphrase');
             if (!got) return;
             var st = (await apiFetch('/api/v1/action/vault_status', { method: 'POST', body: '{}' })).data;
