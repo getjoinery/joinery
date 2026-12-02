@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.22 - start_rollout and stop_rollout are the Upgrades page's (publish_upgrade): the Staged rollout page is merged into it
  * @version 1.21 - use_reported_site_domain (Update the address) is level 8, as save_node, which it is a part of
  * @version 1.20 - mail_log_summary (Diagnostics, Logs: mail received) is a look: 7
  * @version 1.19 - retry_hosted_ai and hosted_ai_add_credit (node page AI credit box) are level 10
@@ -92,10 +93,10 @@ final class SmActionLevels {
 		// The publish page's own form; node detail's publish_upgrade above is the node's job.
 		'publish_upgrade' => array(
 			'publish_upgrade' => 8, 'toggle_keep' => 8, 'delete_upgrade' => 10, 'prune_archives' => 10,
+			'start_rollout' => 8, 'stop_rollout' => 8,
 		),
 		'incident' => array('triage' => 8, 'analyze' => 8, 'note' => 8),
 		'incidents' => array('triage' => 8),
-		'rollouts' => array('start_rollout' => 8, 'stop_rollout' => 8),
 		'fleet_security' => array('start_run' => 8, 'stop_run' => 8, 'withdraw_fix' => 8, 'retry_fix' => 8),
 	);
 

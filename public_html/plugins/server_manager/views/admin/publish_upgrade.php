@@ -4,14 +4,21 @@
  * Server Manager — Upgrades
  * URL: /admin/server_manager/publish_upgrade
  *
- * Lists published upgrade archives (with delete), and provides the
- * Publish New Upgrade form with optional version override.
+ * One page for a release from publish to every node: the release and any
+ * rollout under way at the top, with Publish and roll out (the notes drafted
+ * by ReleaseNotesDrafter, then the publish with Deploy to all managed nodes);
+ * under Options, the publish form itself (notes, version, deploy or not) and
+ * a rollout in an order given by hand; recent rollouts; the upgrade history.
+ * /admin/server_manager/rollouts sends here.
  *
  * A publish is a job of this management node's OWN agent: the plane pairs to
  * itself, and the form dispatches the publish_upgrade primitive to that node.
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.23 - the Staged rollout page is merged in: the rollout under way and Stop, the hand-ordered rollout
+ *                under Options, recent rollouts; Publish and roll out drafts the notes and publishes with
+ *                Deploy to all managed nodes in one press
  * @version 1.22 - when a publish has to run from a shell, the page still writes its notes (Auto-notes) and
  *                hands over the whole command with them in it, ready to copy
  * @version 1.21 - the publish job is created by ApplyAndPublish::createPublishJob(): a second press while one runs is refused
@@ -156,6 +163,43 @@ if ($_POST && ($_POST['action'] ?? '') === 'prune_archives') {
 			'Retention aborted: ' . $e->getMessage(), 'Error', $page_regex,
 			DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE
 		));
+	}
+	header('Location: /admin/server_manager/publish_upgrade');
+	exit;
+}
+
+// ── A rollout (the Staged rollout page's own actions) ──
+if ($_POST && in_array($_POST['action'] ?? '', ['start_rollout', 'stop_rollout'], true)) {
+	if (!SmAdminCsrf::valid()) { header('Location: /admin/server_manager/publish_upgrade'); exit; }
+	$flash = function ($text, $is_error) use ($session, $page_regex) {
+		$session->save_message(new DisplayMessage($text, $is_error ? 'Error' : 'Rollout', $page_regex,
+			$is_error ? DisplayMessage::MESSAGE_ERROR : DisplayMessage::MESSAGE_ANNOUNCEMENT,
+			DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+	};
+	if ($_POST['action'] === 'start_rollout') {
+		// Each node's position is a number; blank leaves it out. Ties keep the
+		// order the list shows.
+		$order = array();
+		foreach ($_POST as $k => $v) {
+			if (preg_match('/^order_(\d+)$/', $k, $m) && trim((string)$v) !== '' && ctype_digit(trim((string)$v))) {
+				$order[] = array((int)trim((string)$v), (int)$m[1]);
+			}
+		}
+		usort($order, function ($a, $b) { return $a[0] <=> $b[0]; });
+		try {
+			$pages = StagedRolloutRunner::parse_probe_pages((string)($_POST['probe_pages'] ?? ''));
+			$r = StagedRolloutRunner::start(array_column($order, 1), $session->get_user_id(), $pages);
+			$flash('Rollout of ' . $r->get('srl_release') . ' started across ' . count($r->steps()) . ' node(s)'
+				. ($pages ? ', checking ' . count($pages) . ' page(s) on each' : '') . '.', false);
+		} catch (StagedRolloutException $e) {
+			$flash($e->getMessage(), true);
+		}
+	} else {
+		$running = StagedRollout::running();
+		if ($running && (int)$running->key === (int)($_POST['rollout_id'] ?? 0)) {
+			StagedRolloutRunner::stop($running, $session->get_user_id());
+			$flash('Rollout stopped. An apply already running on a node finishes; nothing further is queued.', false);
+		}
 	}
 	header('Location: /admin/server_manager/publish_upgrade');
 	exit;
@@ -420,6 +464,34 @@ if (!$may_mint && !$cannot_publish) {
 }
 $nothing_to_publish = $already_published && $apply_target === '';
 
+// Loading the page is a tick: a rollout moves even if the scheduler is slow.
+// Lazy processing, the server's own write: it only moves a rollout a person
+// already started (a POST), as the AdvanceStagedRollouts task would.
+$running = StagedRollout::running();
+if ($running) {
+	SystemBase::server_initiated_write(function () use ($running) { StagedRolloutRunner::advance($running); });
+	$running->load();
+	if (!$running->is_running()) {
+		$running = null;
+	}
+}
+// The newest PUBLISHED release: what a node's apply_update pulls.
+$published = StagedRolloutRunner::published_release();
+$deploy_plan = StagedRolloutRunner::deploy_all_plan();
+// Publish and roll out: one press drafts the notes, then publishes with Deploy
+// to all managed nodes. Offered only where a draft can be written, and not
+// while a changed agent word waits on its live run: that publish is the
+// publisher's say-so, ticked on the form under Options.
+$unproven_words = AgentLiveProofs::publish_warnings();
+$one_press = '';
+if (!$cannot_publish && !$nothing_to_publish && !$running) {
+	if (!ReleaseNotesDrafter::available()) {
+		$one_press = 'Drafting the notes needs the Joinery AI plugin, which is not active here: publish from Options, writing the notes yourself.';
+	} elseif ($unproven_words) {
+		$one_press = 'This release changes agent words that have not run on a real machine: publish it from Options, where you say you are publishing them anyway.';
+	}
+}
+
 $page = new AdminPage();
 $page->admin_header([
 	'menu-id' => 'server-manager',
@@ -432,6 +504,245 @@ $page->admin_header([
 	'session' => $session,
 ]);
 
+
+
+$verdict_class = array('passed' => 'text-success', 'failed' => 'text-danger', 'running' => 'text-info', 'pending' => 'text-muted', 'skipped' => 'text-muted');
+$render_rollout = function (StagedRollout $r) use ($verdict_class) {
+	$status = (string)$r->get('srl_status');
+	echo '<p class="mb-1"><strong>' . htmlspecialchars($r->get('srl_release')) . '</strong> — ' . htmlspecialchars($status)
+		. ' <small class="text-muted">started ' . htmlspecialchars($r->get_local('srl_create_time', 'M j, g:i A')) . '</small></p>';
+	$probe_pages = $r->probe_pages();
+	if ($probe_pages) {
+		$labels = array();
+		foreach ($probe_pages as $p) { $labels[] = $p['page'] . ' (as ' . $p['viewer'] . ')'; }
+		echo '<p class="small text-muted mb-1">Pages checked on each node before and after its apply: ' . htmlspecialchars(implode(', ', $labels)) . '</p>';
+	}
+	if ($r->get('srl_halt_reason')) {
+		echo '<div class="alert alert-danger small">' . ($r->is_running() ? 'Halting: ' : 'Halted at ') . htmlspecialchars($r->get('srl_halt_reason'))
+			. ($r->is_running() ? '. Nothing further starts; the applies already under way finish and are judged first.' : '') . '</div>';
+	}
+	echo '<table class="table table-sm mb-2"><thead><tr><th>#</th><th>Node</th><th>Result</th><th>Job</th></tr></thead><tbody>';
+	foreach ($r->steps() as $i => $s) {
+		$v = (string)$s['verdict'];
+		echo '<tr><td>' . ((isset($s['stage']) ? (int)$s['stage'] : $i) + 1) . '</td><td><a href="/admin/server_manager/node_detail?mgn_managed_node_id=' . (int)$s['node_id'] . '">'
+			. htmlspecialchars($s['name']) . '</a></td><td class="' . ($verdict_class[$v] ?? '') . '">' . htmlspecialchars($v)
+			. ($s['reason'] !== '' ? ' — ' . htmlspecialchars($s['reason']) : '') . '</td><td>'
+			. (!empty($s['job_id']) ? '<a href="/admin/server_manager/job_detail?job_id=' . (int)$s['job_id'] . '">#' . (int)$s['job_id'] . '</a>' : '')
+			. '</td></tr>';
+	}
+	echo '</tbody></table>';
+};
+
+// ── Release: what runs, what is published, a rollout under way, the one press ──
+$page->begin_box(['title' => 'Release']);
+echo '<p>This site runs <strong>' . htmlspecialchars($current !== '' ? $current : 'an unknown version') . '</strong>; '
+	. ($published !== null ? 'the newest release published here is <strong>' . htmlspecialchars($published) . '</strong>.' : 'nothing is published here yet.') . '</p>';
+if ($running) {
+	echo '<h6>Rollout under way</h6>';
+	$render_rollout($running);
+	echo '<form method="post" class="svm-inline-form">' . SmAdminCsrf::field()
+		. '<input type="hidden" name="action" value="stop_rollout">'
+		. '<input type="hidden" name="rollout_id" value="' . (int)$running->key . '">'
+		. '<button type="button" class="btn btn-sm btn-outline-danger" data-jy-confirm="Stop this rollout? An apply already running on a node finishes; no further node is started." data-jy-submit="">Stop</button></form>';
+} elseif ($cannot_publish) {
+?>
+<?php if ($cannot_publish): ?>
+<div class="jy-callout jy-callout-warning"><?php echo $cannot_publish; ?></div>
+<?php if ($shell_publish): ?>
+<p>Write the notes here, then copy the command below and run it in a shell on this server.</p>
+<?php
+	$formwriter = $page->getFormWriter('shell_publish_form');
+	$formwriter->begin_form();
+	$formwriter->textarea('release_notes', 'Release notes', [
+		'rows'        => 6,
+		'placeholder' => 'Describe what changed in this release...',
+	]);
+	echo ReleaseNotesDrafter::buttonHtml('#shell_publish_form textarea[name="release_notes"]');
+	$formwriter->end_form();
+?>
+<p class="mb-1"><strong>Command</strong> <button type="button" class="btn btn-sm btn-outline-secondary" id="shell_publish_copy">Copy</button>
+	<small class="text-muted" id="shell_publish_copy_status"></small></p>
+<pre id="shell_publish_command" style="white-space: pre-wrap; overflow-wrap: anywhere;" data-base="<?php echo htmlspecialchars($shell_publish_command, ENT_QUOTES); ?>" data-notes="#shell_publish_form textarea[name=&quot;release_notes&quot;]"><?php echo htmlspecialchars($shell_publish_command . " ''"); ?></pre>
+<?php echo PageScript::src('plugins/server_manager/assets/js/shell-publish-command.js'); ?>
+<?php endif; ?>
+<?php endif; ?>
+<?php
+} elseif ($nothing_to_publish) {
+	echo '<p class="text-muted mb-0">There is nothing new to publish until the upgrade source offers a newer release'
+		. ($offer_error !== '' ? ' (asking it just now: ' . htmlspecialchars($offer_error) . ')' : '') . '.</p>';
+} elseif ($one_press !== '') {
+	echo '<div class="jy-callout jy-callout-info">' . htmlspecialchars($one_press) . '</div>';
+} else {
+	// The notes are drafted in the browser (the Auto-notes call), put in the
+	// form, and the form is the publish form's own post, Deploy ticked.
+	$label = $apply_target !== ''
+		? 'Apply ' . $apply_target . ', publish and roll out'
+		: ($may_mint ? 'Publish ' . $next_major . '.' . $next_minor . '.' . $next_patch . ' and roll out' : 'Republish ' . $current . ' and roll out');
+	$fw = $page->getFormWriter('one_press_form');
+	$fw->begin_form();
+	$fw->hiddeninput('action', '', ['value' => 'publish_upgrade']);
+	$fw->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
+	$fw->hiddeninput('version_major', '', ['value' => $next_major]);
+	$fw->hiddeninput('version_minor', '', ['value' => $next_minor]);
+	$fw->hiddeninput('version_patch', '', ['value' => $next_patch]);
+	$fw->hiddeninput('deploy_all', '', ['value' => '1']);
+	$fw->hiddeninput('release_notes', '', ['value' => '']);
+	if ($apply_target !== '') {
+		$fw->hiddeninput('apply_target', '', ['value' => $apply_target]);
+		$fw->hiddeninput('btn_apply_and_publish', '', ['value' => '1']);
+	}
+	$fw->end_form();
+	echo '<p class="mb-2"><button type="button" class="btn btn-primary" id="one_press_btn" data-form="one_press_form"'
+		. ' data-through="' . htmlspecialchars($may_mint ? '' : $apply_target, ENT_QUOTES) . '">' . htmlspecialchars($label) . '</button>'
+		. ' <small class="text-muted" id="one_press_status"></small></p>';
+	echo '<p class="small text-muted mb-0">Writes the release notes from '
+		. htmlspecialchars($may_mint ? 'the commits since the last release' : 'the notes of the upstream releases it carries')
+		. ' and publishes with them. ' . htmlspecialchars(StagedRolloutRunner::deploy_all_description($deploy_plan)) . '</p>';
+	echo PageScript::src('plugins/server_manager/assets/js/publish-and-roll-out.js');
+}
+
+// ── Options: the publish form itself, and a rollout in an order given by hand ──
+$show_publish_form = !$cannot_publish && !$nothing_to_publish;
+if ($show_publish_form || !$running) {
+	echo '<details class="mt-3"><summary>Options</summary><div class="mt-2">';
+	if ($show_publish_form) {
+		echo '<h6>Publish by hand</h6>';
+?>
+<?php if ($may_mint): ?>
+<p class="text-muted">Build upgrade archives from the current management node source code, as a job of this node's own agent (<?php echo htmlspecialchars($self_node->get('mgn_name')); ?>). The version numbers default to the auto-detected next patch; override if you need a specific version.</p>
+<?php elseif ($apply_target !== ''): ?>
+<div class="jy-callout jy-callout-info">This site runs <?php echo htmlspecialchars($current); ?>, exactly what
+its upgrade source delivered, and the source now offers <?php echo htmlspecialchars($apply_target); ?>.
+<strong>Apply and publish</strong> brings <?php echo htmlspecialchars($apply_target); ?> in, then publishes it
+from here once the apply passes its checks (job completed, nothing rolled back).<?php
+	echo $already_published ? ' ' . htmlspecialchars($current) . ' itself is already published here.' : ''; ?></div>
+<?php else: ?>
+<div class="jy-callout jy-callout-info">This deployment is running exactly the version upstream
+delivered (<?php echo htmlspecialchars($current); ?>), so it republishes that version rather than
+minting a new number.</div>
+<?php endif; ?>
+<?php
+$formwriter = $page->getFormWriter('publish_form');
+$formwriter->begin_form();
+$formwriter->hiddeninput('action', '', ['value' => 'publish_upgrade']);
+$formwriter->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
+$formwriter->numberinput('version_major', 'Major', [
+	'required' => true,
+	'value'    => $next_major,
+	'min'      => 0,
+	'readonly' => !$may_mint,
+]);
+$formwriter->numberinput('version_minor', 'Minor', [
+	'required' => true,
+	'value'    => $next_minor,
+	'min'      => 0,
+	'readonly' => !$may_mint,
+]);
+$formwriter->numberinput('version_patch', 'Patch', [
+	'required' => true,
+	'value'    => $next_patch,
+	'min'      => 0,
+	'readonly' => !$may_mint,
+]);
+$formwriter->textarea('release_notes', 'Release notes', [
+	'required'    => true,
+	'rows'        => 4,
+	'placeholder' => 'Describe what changed in this release...',
+]);
+echo ReleaseNotesDrafter::buttonHtml('#publish_form textarea[name="release_notes"]', $apply_target);
+if ($apply_target !== '') {
+	$formwriter->hiddeninput('apply_target', '', ['value' => $apply_target]);
+}
+$formwriter->checkboxinput('deploy_all', 'Deploy to all managed nodes', [
+	'checked'  => false,
+	'helptext' => StagedRolloutRunner::deploy_all_description(StagedRolloutRunner::deploy_all_plan()),
+]);
+// The changed agent words with no recorded run on a real machine (WP7, Q5): a
+// root process the fleet runs on this plane's say-so, shipped untried only
+// when the publisher says so.
+$unproven = AgentLiveProofs::publish_warnings();
+if ($unproven) {
+	echo '<div class="jy-callout jy-callout-warning"><strong>Agent words that have not run on a real machine.</strong> '
+		. 'Each runs as root on the fleet. A gate stubs what a machine runs, and install_security_updates once passed its gate and waited ten minutes on every real machine. '
+		. 'Run each on a test server, then record it with <code>php maintenance_scripts/dev_tools/record_live_proof.php WORD --where=... --what=...</code>.<ul class="mb-0">';
+	foreach ($unproven as $word => $why) {
+		echo '<li><code>' . htmlspecialchars($word) . '</code>: ' . htmlspecialchars($why) . '</li>';
+	}
+	echo '</ul></div>';
+	$formwriter->checkboxinput('live_proof_ack', 'Publish these without a live run', [
+		'checked'  => false,
+		'helptext' => 'The publish is refused unless this is ticked while the list above is not empty.',
+	]);
+}
+if (!$already_published) {
+	$formwriter->submitbutton('btn_submit', $may_mint ? 'Publish Upgrade' : 'Republish ' . htmlspecialchars($current));
+}
+if ($apply_target !== '') {
+	echo ' ';
+	$formwriter->submitbutton('btn_apply_and_publish', 'Apply and publish', ['class' => 'btn btn-primary']);
+}
+$formwriter->end_form();
+	}
+	if (!$running) {
+		echo '<h6 class="mt-3">Roll out ' . htmlspecialchars($published ?? 'nothing published') . ' in an order you give</h6>';
+		echo '<p class="text-muted">Give each node to include a position: 1 is applied first. Put the node you would least mind breaking first. Leave a node blank to leave it out. '
+			. 'Each node is applied one at a time, and the next starts only when the last one\'s apply completed, passed its deploy tier, reports the new version and did not roll back.</p>';
+		$fw = $page->getFormWriter('rollout_form');
+		$fw->begin_form();
+		$fw->hiddeninput('action', '', ['value' => 'start_rollout']);
+		$fw->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
+		$any = false;
+		foreach (new MultiManagedNode(array('deleted' => false), array('mgn_name' => 'ASC')) as $node) {
+			if (!$node->hosts_site()) { continue; }
+			$why = StagedRolloutRunner::node_refusal($node);
+			$label = $node->get('mgn_name') . ' — site ' . ($node->get('mgn_joinery_version') ?: 'version unknown')
+				. ', agent ' . (AgentVocabulary::version($node) ?: 'unknown');
+			if ($why !== null) {
+				echo '<div class="small text-muted mb-2">' . htmlspecialchars($label) . ': ' . htmlspecialchars($why) . '</div>';
+				continue;
+			}
+			$any = true;
+			$fw->numberinput('order_' . $node->key, $label, ['min' => 1, 'max' => 999]);
+		}
+		if ($any) {
+			// Pages each node renders as a throwaway viewer before and after its
+			// apply (page_probe); the rollout halts at a node where one got worse.
+			$fw->textbox('probe_pages', 'Pages to check on each node (optional)', [
+				'rows' => 3,
+				'placeholder' => "/\nadmin /admin/admin_users",
+				'helptext' => 'One per line, at most ' . StagedRolloutRunner::MAX_PROBE_PAGES . '. A page path, after admin or member to view it signed in (anonymous otherwise). '
+					. 'Each node renders them before its apply and again after; the rollout halts at a node where a page answers an error it did not, raises more PHP errors, or fails to load an asset it loaded.',
+			]);
+			$fw->submitbutton('btn_start', 'Start rollout');
+		} else {
+			echo '<p class="text-muted">No node can take a rollout right now.</p>';
+		}
+		$fw->end_form();
+	}
+	echo '</div></details>';
+}
+$page->end_box();
+
+// ── Recent rollouts: the newest open, the rest folded ──
+$page->begin_box(['title' => 'Recent rollouts']);
+$recent = array();
+foreach (new MultiStagedRollout(array('deleted' => false), array('srl_staged_rollout_id' => 'DESC'), 10) as $r) {
+	if ($running && (int)$r->key === (int)$running->key) { continue; }
+	$recent[] = $r;
+}
+if (!$recent) {
+	echo '<p class="text-muted mb-0">None yet.</p>';
+} else {
+	$render_rollout(array_shift($recent));
+	if ($recent) {
+		echo '<details><summary>' . count($recent) . ' earlier rollout' . (count($recent) === 1 ? '' : 's') . '</summary><div class="mt-2">';
+		foreach ($recent as $r) {
+			$render_rollout($r);
+		}
+		echo '</div></details>';
+	}
+}
+$page->end_box();
 
 // ── Upgrade History ──
 $pageoptions = ['title' => 'Upgrade History'];
@@ -537,114 +848,4 @@ $page->begin_box($pageoptions);
 <?php endif; ?>
 <?php
 $page->end_box();
-
-// ── Publish Form ──
-$pageoptions = ['title' => 'Publish New Upgrade'];
-$page->begin_box($pageoptions);
-?>
-<?php if ($cannot_publish): ?>
-<div class="jy-callout jy-callout-warning"><?php echo $cannot_publish; ?></div>
-<?php if ($shell_publish): ?>
-<p>Write the notes here, then copy the command below and run it in a shell on this server.</p>
-<?php
-	$formwriter = $page->getFormWriter('shell_publish_form');
-	$formwriter->begin_form();
-	$formwriter->textarea('release_notes', 'Release notes', [
-		'rows'        => 6,
-		'placeholder' => 'Describe what changed in this release...',
-	]);
-	echo ReleaseNotesDrafter::buttonHtml('#shell_publish_form textarea[name="release_notes"]');
-	$formwriter->end_form();
-?>
-<p class="mb-1"><strong>Command</strong> <button type="button" class="btn btn-sm btn-outline-secondary" id="shell_publish_copy">Copy</button>
-	<small class="text-muted" id="shell_publish_copy_status"></small></p>
-<pre id="shell_publish_command" style="white-space: pre-wrap; overflow-wrap: anywhere;" data-base="<?php echo htmlspecialchars($shell_publish_command, ENT_QUOTES); ?>" data-notes="#shell_publish_form textarea[name=&quot;release_notes&quot;]"><?php echo htmlspecialchars($shell_publish_command . " ''"); ?></pre>
-<?php echo PageScript::src('plugins/server_manager/assets/js/shell-publish-command.js'); ?>
-<?php endif; ?>
-<?php elseif ($may_mint): ?>
-<p class="text-muted">Build upgrade archives from the current management node source code, as a job of this node's own agent (<?php echo htmlspecialchars($self_node->get('mgn_name')); ?>). The version numbers default to the auto-detected next patch; override if you need a specific version.</p>
-<?php elseif ($apply_target !== ''): ?>
-<div class="jy-callout jy-callout-info">This site runs <?php echo htmlspecialchars($current); ?>, exactly what
-its upgrade source delivered, and the source now offers <?php echo htmlspecialchars($apply_target); ?>.
-<strong>Apply and publish</strong> brings <?php echo htmlspecialchars($apply_target); ?> in, then publishes it
-from here once the apply passes its checks (job completed, nothing rolled back).<?php
-	echo $already_published ? ' ' . htmlspecialchars($current) . ' itself is already published here.' : ''; ?></div>
-<?php elseif ($nothing_to_publish): ?>
-<div class="jy-callout jy-callout-info">This site runs <?php echo htmlspecialchars($current); ?>, exactly what
-its upgrade source delivered, and <?php echo htmlspecialchars($current); ?> is already published here.
-There is nothing to publish until the source offers a newer release<?php
-	echo $offer_error !== '' ? ' (asking it just now: ' . htmlspecialchars($offer_error) . ')' : ''; ?>.</div>
-<?php else: ?>
-<div class="jy-callout jy-callout-info">This deployment is running exactly the version upstream
-delivered (<?php echo htmlspecialchars($current); ?>), so it republishes that version rather than
-minting a new number.</div>
-<?php endif; ?>
-<?php
-if (!$cannot_publish && !$nothing_to_publish) {
-$formwriter = $page->getFormWriter('publish_form');
-$formwriter->begin_form();
-$formwriter->hiddeninput('action', '', ['value' => 'publish_upgrade']);
-$formwriter->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
-$formwriter->numberinput('version_major', 'Major', [
-	'required' => true,
-	'value'    => $next_major,
-	'min'      => 0,
-	'readonly' => !$may_mint,
-]);
-$formwriter->numberinput('version_minor', 'Minor', [
-	'required' => true,
-	'value'    => $next_minor,
-	'min'      => 0,
-	'readonly' => !$may_mint,
-]);
-$formwriter->numberinput('version_patch', 'Patch', [
-	'required' => true,
-	'value'    => $next_patch,
-	'min'      => 0,
-	'readonly' => !$may_mint,
-]);
-$formwriter->textarea('release_notes', 'Release notes', [
-	'required'    => true,
-	'rows'        => 4,
-	'placeholder' => 'Describe what changed in this release...',
-]);
-echo ReleaseNotesDrafter::buttonHtml('#publish_form textarea[name="release_notes"]', $apply_target);
-if ($apply_target !== '') {
-	$formwriter->hiddeninput('apply_target', '', ['value' => $apply_target]);
-}
-$formwriter->checkboxinput('deploy_all', 'Deploy to all managed nodes', [
-	'checked'  => false,
-	'helptext' => StagedRolloutRunner::deploy_all_description(StagedRolloutRunner::deploy_all_plan()),
-]);
-// The changed agent words with no recorded run on a real machine (WP7, Q5): a
-// root process the fleet runs on this plane's say-so, shipped untried only
-// when the publisher says so.
-$unproven = AgentLiveProofs::publish_warnings();
-if ($unproven) {
-	echo '<div class="jy-callout jy-callout-warning"><strong>Agent words that have not run on a real machine.</strong> '
-		. 'Each runs as root on the fleet. A gate stubs what a machine runs, and install_security_updates once passed its gate and waited ten minutes on every real machine. '
-		. 'Run each on a test server, then record it with <code>php maintenance_scripts/dev_tools/record_live_proof.php WORD --where=... --what=...</code>.<ul class="mb-0">';
-	foreach ($unproven as $word => $why) {
-		echo '<li><code>' . htmlspecialchars($word) . '</code>: ' . htmlspecialchars($why) . '</li>';
-	}
-	echo '</ul></div>';
-	$formwriter->checkboxinput('live_proof_ack', 'Publish these without a live run', [
-		'checked'  => false,
-		'helptext' => 'The publish is refused unless this is ticked while the list above is not empty.',
-	]);
-}
-if (!$already_published) {
-	$formwriter->submitbutton('btn_submit', $may_mint ? 'Publish Upgrade' : 'Republish ' . htmlspecialchars($current));
-}
-if ($apply_target !== '') {
-	echo ' ';
-	$formwriter->submitbutton('btn_apply_and_publish', 'Apply and publish', ['class' => 'btn btn-primary']);
-}
-$formwriter->end_form();
-}
-?>
-<a href="/admin/server_manager" class="btn btn-link">Cancel</a>
-<?php
-$page->end_box();
 $page->admin_footer();
-?>

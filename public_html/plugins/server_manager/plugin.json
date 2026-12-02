@@ -81,13 +81,6 @@
           "settingActivate": "upgrade_server_active"
         },
         {
-          "slug": "server-manager-rollouts",
-          "title": "Staged Rollout",
-          "url": "/admin/server_manager/rollouts",
-          "order": 3,
-          "settingActivate": "upgrade_server_active"
-        },
-        {
           "slug": "server-manager-targets",
           "title": "Remote Backup",
           "url": "/admin/server_manager/targets",

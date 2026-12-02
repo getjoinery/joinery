@@ -46,7 +46,7 @@ foreach (array('restore_database', 'restore_chain', 'delete_node', 'purge_node',
 check(SmActionLevels::level('node_detail', 'no_such_action') === 10, 'an action not placed needs 10');
 
 section('every page action is placed');
-foreach (array('index', 'job_detail', 'publish_upgrade', 'incident', 'incidents', 'rollouts', 'fleet_security') as $page) {
+foreach (array('index', 'job_detail', 'publish_upgrade', 'incident', 'incidents', 'fleet_security') as $page) {
 	$src = (string)file_get_contents(PathHelper::getIncludePath("plugins/server_manager/views/admin/$page.php"));
 	preg_match_all("/(?:action'\\] \\?\\? ''\\) === |post_action === |\\\$action === )'([a-z_]+)'/", $src, $m);
 	if (preg_match("/in_array\\(\\\$_POST\\['action'\\] \\?\\? '', \\[([^\\]]*)\\]/", $src, $in)) {

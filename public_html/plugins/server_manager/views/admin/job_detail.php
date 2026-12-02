@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.52 - a deploy-all publish's rollout is followed on the Upgrades page, where the Staged rollout page is merged
  * @version 1.51 - mailbox_status: the reports the site could not read this week (unread_reports), counts and the newest five
  * @version 1.50 - mail_log_summary: a blocklist refusal says which check listed it and the sending server's domain
  * @version 1.49 - mail_log_summary: what the site's Postfix did with its mail, counts and the newest 20 outcomes
@@ -306,14 +307,14 @@ $status_class = match($job->get('mjb_status')) {
 			<div class="jy-callout <?php echo $da_outcome === 'refused' || in_array($da_status, ['failed', 'cancelled'], true) ? 'jy-callout-warning' : 'jy-callout-info'; ?> mt-2">
 				<strong>Deploy to all managed nodes:</strong>
 				<?php if ($da_outcome === 'started'): ?>
-					rollout started. <a href="/admin/server_manager/rollouts">Follow it on the Staged rollout page</a>.
+					rollout started. <a href="/admin/server_manager/publish_upgrade">Follow it on the Upgrades page</a>.
 				<?php elseif ($da_outcome === 'refused'): ?>
 					not started — <?php echo htmlspecialchars((string)($deploy_all['deploy_all_reason'] ?? '')); ?>.
 				<?php elseif (in_array($da_status, ['failed', 'cancelled'], true)): ?>
 					nothing was deployed, because this publish did not complete.
 				<?php elseif ($da_status === 'completed'): ?>
 					waiting for the rollout already running to finish; this one starts after it.
-					<a href="/admin/server_manager/rollouts">Staged rollout</a>
+					<a href="/admin/server_manager/publish_upgrade">Upgrades</a>
 				<?php else: ?>
 					<?php
 					$da_plan  = StagedRolloutRunner::deploy_all_plan();
