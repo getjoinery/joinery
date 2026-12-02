@@ -49,6 +49,7 @@
  * File::is_viewable() (owner-or-admin), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.73 - a PDF attachment previews as 'pdf' (pages and words drawn in the browser)
  * @version 1.72 - a message carries reply_to (iem_reply_to, or its retained header block's Reply-To)
  * @version 1.71 - the list preview never shows an AI summary of a sent message
  * @version 1.70 - the sender-check readout knows a Joinery Direct row (InboundEmailMessage::authOrigin)
@@ -2270,7 +2271,11 @@ class MailboxService {
 	);
 
 	/**
-	 * What Preview can offer for one attachment: 'text', 'image', or null.
+	 * What Preview can offer for one attachment: 'pdf', 'text', 'image', or null.
+	 *
+	 * A PDF is 'pdf': the reader draws its pages, and reads its words, in the
+	 * browser with pdf.js (assets/js/joinery-pdf-pages.js), the same way on
+	 * every security level; nothing in it is run.
 	 *
 	 * A UI HINT ONLY. It draws a button; it never decides what anything is
 	 * handed. The text path re-sniffs the bytes inside its sandbox. The image
@@ -2285,6 +2290,9 @@ class MailboxService {
 	 * the modal says plainly that this one is decoded as an image.
 	 */
 	public static function previewKind($declared, ?string $filename): ?string {
+		if (DocumentText::bestMimeGuess($declared, $filename) === 'application/pdf') {
+			return 'pdf';
+		}
 		if (DocumentText::canPreview($declared, $filename)) {
 			return 'text';
 		}

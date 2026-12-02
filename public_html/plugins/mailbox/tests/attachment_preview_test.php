@@ -144,9 +144,10 @@ $kind = function ($declared, $filename) {
 	return MailboxService::previewKind($declared, $filename);
 };
 
-check($kind('application/octet-stream', 'statement.pdf') === 'text',
-	'a PDF declared octet-stream is still offered a preview (the 71% case)');
-check($kind('application/pdf', 'statement.pdf') === 'text', 'an honestly declared PDF is offered a preview');
+check($kind('application/octet-stream', 'statement.pdf') === 'pdf',
+	'a PDF declared octet-stream is still offered the page preview (the 71% case)');
+check($kind('application/pdf', 'statement.pdf') === 'pdf', 'an honestly declared PDF is offered the page preview');
+check($kind('application/pdf', 'STATEMENT') === 'pdf', 'a PDF with no extension is known by its declared type');
 check($kind('application/octet-stream', 'passwords.kdbx') === null,
 	'an encrypted database declared octet-stream is offered nothing');
 check($kind('application/octet-stream', 'archive.7z') === null,

@@ -19,8 +19,10 @@
  * holds the two to the same output over the same files.
  *
  * Read here: Word, Excel and PowerPoint (OOXML), Word 97-2003 (.doc), OpenDocument, and plain text.
- * Not read here: PDF, RTF, HTML, saved emails, calendar files, EPUB and zip
- * listings; those keep no preview on Fortress mail.
+ * Not read here: RTF, HTML, saved emails, calendar files, EPUB and zip
+ * listings; those keep no preview on Fortress mail. A PDF is not read here
+ * either: it previews as its pages, drawn by JoineryPdfPages, which also
+ * reads its words.
  *
  * The zip reader is read-only and holds the server's limits (12 MiB per entry,
  * 40 MiB in all, 200:1 above 1 MiB, 400 parts, 50 sheets). A zip's directory

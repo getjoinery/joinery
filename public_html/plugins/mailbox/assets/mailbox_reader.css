@@ -1,7 +1,7 @@
 /*
  * Mailbox Reader styles — two-pane Gmail layout: a left rail plus a single main
  * pane that swaps between the conversation list and an opened conversation.
- * Vanilla CSS, no framework. @version 2.61 — .mbx-attachments-all (Download all beside the attachment count); @version 2.60 — .mbx-quote-block (a reply's quote in the composer, folded) and .mbx-quote-toggle; @version 2.59 — .mbx-message-reply (a reply arrow on each message), .mbx-kebab-sep, .mbx-compose-context; @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
+ * Vanilla CSS, no framework. @version 2.62 — .mbx-preview-pdf (a PDF's pages in the preview); @version 2.61 — .mbx-attachments-all (Download all beside the attachment count); @version 2.60 — .mbx-quote-block (a reply's quote in the composer, folded) and .mbx-quote-toggle; @version 2.59 — .mbx-message-reply (a reply arrow on each message), .mbx-kebab-sep, .mbx-compose-context; @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
  * @version 2.53 — contacts pane: .mbx-contact-edit pencils, .mbx-contacts-locked;
  *   the add/import controls and the delete button are gone (the Contacts page has them)
  * @version 2.52 — .mbx-thread-purge removed (Trash rows show the received date)
@@ -1544,6 +1544,15 @@ button.mbx-setup-banner-btn:disabled { opacity: 0.6; cursor: default; }
 	background: #f7f8fa;
 	object-fit: contain;
 }
+/* A PDF's pages, drawn by pdf.js (JoineryPdfPages), one under another. */
+.mbx-preview-pdf {
+	max-height: 62vh; overflow-y: auto;
+	padding: 10px; background: #eef0f3;
+	border: 1px solid #e4e7eb; border-radius: 6px;
+	display: flex; flex-direction: column; gap: 10px;
+}
+.mbx-preview-pdf[hidden] { display: none; }
+.mbx-preview-pdf .jy-pdf-page { background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .18); flex: none; }
 .mbx-preview-text.mbx-preview-mono {
 	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 	font-size: var(--mbx-text-sm);

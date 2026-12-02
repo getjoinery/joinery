@@ -1,5 +1,7 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.16 - a PDF attachment's eye opens its pages, drawn in the tab by pdf.js, with Show text for its words;
+ *                 the same on every level, Fortress included
  * @version 3.15 - a message with two or more attachments offers Download all: one zip built in the tab, on every level
  * @version 3.14 - Reply and Reply All answer the message's Reply-To when it names one; the message shows a
  *                 Reply-To line when it differs from the sender
@@ -2692,11 +2694,12 @@
 
 			if (a.preview_kind) {
 				var isImage = a.preview_kind === 'image';
+				var isPdf = a.preview_kind === 'pdf';
 				var eye = el('button', 'mbx-attachment-preview');
 				eye.type = 'button';
-				eye.title = isImage ? 'View the picture' : 'Preview as text';
-				eye.setAttribute('aria-label', isImage
-					? ('View ' + name) : ('Preview ' + name + ' as text'));
+				eye.title = isImage ? 'View the picture' : (isPdf ? 'Preview the pages' : 'Preview as text');
+				eye.setAttribute('aria-label', isImage ? ('View ' + name)
+					: (isPdf ? ('Preview the pages of ' + name) : ('Preview ' + name + ' as text')));
 				eye.innerHTML = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">'
 					+ '<path fill="none" stroke="currentColor" stroke-width="1.8" '
 					+ 'd="M1.8 12S5.5 5.5 12 5.5 22.2 12 22.2 12 18.5 18.5 12 18.5 1.8 12 1.8 12z"/>'
@@ -2819,14 +2822,25 @@
 	//           fetched through the same gated download endpoint and given an
 	//           image type here, so a sender's declared type never decides how
 	//           the response is treated.
+	//
+	//   pdf   — the pages are drawn as pictures by pdf.js in this tab
+	//           (JoineryPdfPages): no script, link or form field in the file
+	//           runs. Show text reads its words, also here. The bytes come the
+	//           same way as a picture's, so this is the one path on every level.
 	function openAttachmentPreview(att, downloadUrl) {
 		var name = att.filename || 'attachment';
 		var isImage = att.preview_kind === 'image';
+		var isPdf = att.preview_kind === 'pdf' && !!window.JoineryPdfPages;
 		var overlay = el('div', 'mbx-modal-overlay');
 		var modal = el('div', 'mbx-modal mbx-preview-modal');
 		modal.appendChild(el('h3', 'mbx-modal-title', name));
-		var note = el('p', 'mbx-modal-help', isImage ? 'Loading the picture…' : 'Reading…');
+		var note = el('p', 'mbx-modal-help', isImage ? 'Loading the picture…' : (isPdf ? 'Opening the PDF…' : 'Reading…'));
 		modal.appendChild(note);
+
+		var pages = el('div', 'mbx-preview-pdf');
+		pages.hidden = true;
+		modal.appendChild(pages);
+		var pdfDoc = null, pdfView = null, pdfText = null, closed = false;
 
 		var pre = el('pre', 'mbx-preview-text');
 		pre.hidden = true;
@@ -2868,6 +2882,12 @@
 		var close = el('button', 'mbx-action mbx-primary', 'Close');
 		close.type = 'button';
 		close.addEventListener('click', function () { dismiss(); });
+		// A PDF opens on its pages; this switches to its words and back.
+		var toggle = el('button', 'mbx-action', 'Show text');
+		toggle.type = 'button';
+		toggle.disabled = true;
+		toggle.addEventListener('click', function () { showPdfText(!pages.hidden); });
+		if (isPdf) actions.appendChild(toggle);
 		// Copying a picture is not what the Copy button does — it copies the
 		// extracted text — so it is left out entirely rather than offered dead.
 		if (!isImage) actions.appendChild(copy);
@@ -2887,6 +2907,9 @@
 		// The blob URL holds the picture's bytes in memory until it is revoked,
 		// so every way out of this modal goes through here.
 		function dismiss() {
+			closed = true;
+			if (pdfView) { pdfView.destroy(); pdfView = null; }
+			if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
 			if (offLock) { offLock(); offLock = null; }
 			if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
 			document.removeEventListener('keydown', onKey);
@@ -3020,7 +3043,81 @@
 				});
 		}
 
-		if (isImage) loadImage(); else load();
+		// The PDF's plaintext bytes: opened here on Fortress, fetched through
+		// the download endpoint otherwise (after the unlock on a locked thread).
+		async function pdfBytes() {
+			if (att.fortress) return MailboxFortress.attachmentBytes(att);
+			if (state.threadLocked) {
+				note.textContent = 'Your vault is locked. Unlocking…';
+				if (!(await unlockVault())) throw new Error('Your vault is locked, so this attachment stays sealed.');
+				state.threadLocked = false;
+				note.textContent = 'Opening the PDF…';
+			}
+			var res = await fetch(downloadUrl, { credentials: 'same-origin' });
+			var type = res.headers.get('content-type') || '';
+			// The download endpoint renders an HTML page for its own refusals.
+			if (!res.ok || /text\/html/i.test(type)) throw new Error('This PDF could not be fetched.');
+			return new Uint8Array(await res.arrayBuffer());
+		}
+
+		function pagesNote() {
+			note.textContent = (pdfDoc.count === 1 ? '1 page' : pdfDoc.count + ' pages')
+				+ ', drawn as pictures' + (att.fortress ? ' on this device' : '')
+				+ '. Nothing in this file is run, and its links do not open. '
+				+ fmtBytes(att.size_bytes) + '.';
+		}
+
+		async function loadPdf() {
+			try {
+				var doc = await JoineryPdfPages.open(await pdfBytes());
+				if (closed) { doc.destroy(); return; }
+				pdfDoc = doc;
+				pages.hidden = false;
+				pdfView = await doc.mount(pages);
+				if (closed) return;
+				pagesNote();
+				toggle.disabled = false;
+			} catch (err) {
+				if (closed) return;
+				pages.hidden = true;
+				var why = (err && err.name === 'PasswordException')
+					? 'This PDF is password-protected, so its pages cannot be shown.'
+					: ((err && /vault|fetched/i.test(err.message || '')) ? err.message
+						: 'This file could not be opened as a PDF. Download it if you want to open it yourself.');
+				note.textContent = why;
+			}
+		}
+
+		function showPdfText(on) {
+			pages.hidden = on;
+			pre.hidden = !on || !pre.textContent;
+			copy.disabled = !on || !pre.textContent;
+			toggle.textContent = on ? 'Show pages' : 'Show text';
+			if (!on) { pagesNote(); if (pdfView) pdfView.redraw(); return; }
+			if (pdfText) { note.textContent = pdfText; return; }
+			note.textContent = 'Reading…';
+			pdfDoc.text().then(function (got) {
+				if (closed) return;
+				if (!got.text) {
+					pdfText = 'There are no words to read in this PDF: it looks like a scanned '
+						+ 'document. Show pages to see it.';
+				} else {
+					pre.textContent = got.text;
+					pre.classList.remove('mbx-preview-mono');
+					pre.hidden = !pages.hidden;
+					pdfText = 'Text only' + (att.fortress ? ', read on this device' : '')
+						+ '. Nothing in this file is run.'
+						+ (got.truncated ? ' Shown in part; the download has the rest.' : '');
+				}
+				// Still on the text view (pages hidden) when the words arrive.
+				if (pages.hidden) { note.textContent = pdfText; copy.disabled = !pre.textContent; }
+			}).catch(function () {
+				pdfText = 'The words in this PDF could not be read.';
+				if (pages.hidden) note.textContent = pdfText;
+			});
+		}
+
+		if (isImage) loadImage(); else if (isPdf) loadPdf(); else load();
 	}
 
 	// ---- Open a copy in the editor (Drive's opener offers) ----

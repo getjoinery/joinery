@@ -44,6 +44,7 @@
  * sends: a message leaves as plaintext for its recipients (B10), so a reply
  * carries the quoted source and a forward its parts.
  *
+ * @version 1.24 - a PDF attachment offers the page preview (preview_kind pdf), drawn on this device
  * @version 1.23 - an opened message carries reply_to (sealed at parse, or read from its header block)
  * @version 1.22 - Word, Excel, PowerPoint, OpenDocument and plain-text attachments offer the text preview, read on this
  *   device (attachmentText, MailboxDocText); onLock(fn) returns a function that takes fn off again
@@ -277,6 +278,14 @@ window.MailboxFortress = (function () {
 		return IMAGE_EXTENSIONS[ext] ? 'image' : null;
 	}
 
+	/** 'pdf' for a PDF (MailboxService::previewKind's rule), when the page can draw one. */
+	function pdfPreviewKind(type, name) {
+		if (!window.JoineryPdfPages) return null;
+		type = String(type || '').toLowerCase().split(';')[0].trim();
+		var ext = String(name || '').toLowerCase().split('.').pop();
+		return (type === 'application/pdf' || ext === 'pdf') ? 'pdf' : null;
+	}
+
 	async function openMessage(m) {
 		var o = await JoinerySealed.open(m.sealed);
 		m.sender = o.iem_sender || '';
@@ -324,6 +333,7 @@ window.MailboxFortress = (function () {
 			// Pictures and documents preview here, decrypted in this browser;
 			// the server's extractor cannot read this file.
 			a.preview_kind = imagePreviewKind(a.content_type, a.filename)
+				|| pdfPreviewKind(a.content_type, a.filename)
 				|| (window.MailboxDocText ? MailboxDocText.kindFor(a.content_type, a.filename) : null);
 			return a;
 		});

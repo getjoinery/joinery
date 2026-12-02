@@ -36,6 +36,7 @@
  * mailbox is open. See plugins/mailbox/docs/overview.md § The list toolbar and
  * multi-select.
  *
+ * @version 1.40.0 - loads joinery-pdf-pages.js for the PDF page preview
  * @version 1.39.0 - loads zip-writer.js for Download all (a message's attachments in one zip)
  * @version 1.38.0 - the compose names the message it answers (#mbx-compose-context)
  * @version 1.37.0 - attachmentOpeners (Drive's opener offers: "Open in editor" saves a copy to Drive), the shared
@@ -491,6 +492,8 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
      Not deferred: it must define window.JoineryPasskeys before the reader script
      below runs. Same include convention as views/login.php and profile/security.php. -->
 <script src="/assets/js/passkeys.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/passkeys.js')) ?: '1'; ?>"></script>
+<!-- A PDF attachment's preview: pages drawn in the tab (JoineryPdfPages; pdf.js loads on first use). -->
+<script src="/assets/js/joinery-pdf-pages.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/joinery-pdf-pages.js')) ?: '1'; ?>"></script>
 <!-- Download all: a message's attachments zipped in the tab (JoineryZip). -->
 <script src="/assets/js/zip-writer.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/zip-writer.js')) ?: '1'; ?>"></script>
 <?php if (!empty($config['attachmentOpeners'])): ?>
