@@ -24,6 +24,7 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_anchor_drive
  *
+ * @version 1.5 - fad_events() counts one outcome when asked: an unproven rename is its own event (FortressGate)
  * @version 1.4 - reviewer2 R1-R4, R7, R8
  * @version 1.3 - drain-owed marks (D3)
  * @version 1.2 - deletes that skip the models (D5)
@@ -92,10 +93,11 @@ function fad_list(int $id): array {
 	return $ids;
 }
 
-function fad_events(int $folder_id): int {
+/** Failed checks on a folder, optionally of one outcome only. */
+function fad_events(int $folder_id, string $outcome = ''): int {
 	$q = DbConnector::get_instance()->get_db_link()->prepare(
 		"SELECT COUNT(*) FROM evl_event_logs WHERE evl_event = 'fortress_anchor_failed' AND evl_note LIKE ?");
-	$q->execute(array('fact=folder row=' . $folder_id . ' %'));
+	$q->execute(array('fact=folder row=' . $folder_id . ' outcome=' . ($outcome === '' ? '' : $outcome . ' ') . '%'));
 	return (int)$q->fetchColumn();
 }
 
@@ -402,11 +404,11 @@ try {
 	fad_sql('INSERT INTO fga_file_access_grants (fga_entity_type, fga_entity_id, fga_usr_user_id, fga_role, fga_granted_by_user_id)
 		VALUES (?, ?, ?, ?, ?)', array('folder', (int)$r2->key, $xid, 'viewer', $oid));
 	fad_fresh();
-	$n = fad_events((int)$r2->key);
+	$n = fad_events((int)$r2->key, FortressAnchor::UNLISTED_READER);
 	$rename = new Folder((int)$r2->key, TRUE);
 	$rename->set('fol_name', 'r2-renamed-' . $tag);
 	$rename->save();
-	check(fad_events((int)$r2->key) === $n + 1, 'the owner\'s rename reports the planted reader before sealing it in');
+	check(fad_events((int)$r2->key, FortressAnchor::UNLISTED_READER) === $n + 1, 'the owner\'s rename reports the planted reader before sealing it in');
 
 	section('reviewer2 R3: a list that is not JSON cannot abort a vault save');
 

@@ -17,6 +17,7 @@
  * link made between the prompt and the flip does not survive it. Each member
  * who lost a grant is told through the change feed, as a share sync tells them.
  *
+ * @version 1.5 - flip() runs as one sealed unit (FortressAnchorRows::atomically()), so the proof gate judges each folder once (reviewer2 T1)
  * @version 1.4 - revokeSharing() re-seals the Fortress rows its grants fed (reviewer2 R7)
  * @version 1.3 - a lowering marks the drain each folder owes, a raise ends it, and pending() unseals
  *   only where one is owed (spec D3)
@@ -78,20 +79,20 @@ class DriveFolderLevel implements ProtectionLevelScope {
 	public function flip(string $target): void {
 		$ids = DriveSealed::subtreeFolderIds((int)$this->folder->key);
 		$db = DbConnector::get_instance()->get_db_link();
-		$own = !$db->inTransaction();
-		$lost = array();
-		if ($own) $db->beginTransaction();
-		try {
-			// The rows are sealed (FortressAnchorRows): each is checked as
-			// stored before the write and re-sealed after, in this transaction.
-			// A lowering marks the drain each folder owes first (D3).
-			$was = ProtectionLevel::normalize($this->folder->get('fol_protection_level'));
+		$was = ProtectionLevel::normalize($this->folder->get('fol_protection_level'));
+		// The rows are sealed (FortressAnchorRows): each is checked as stored
+		// before the write and re-sealed after, as one sealed unit, so the proof
+		// gate judges each folder once, its first state against its last, when
+		// the unit ends (FortressGate). A lowering marks the drain each folder
+		// owes first (D3).
+		$lost = FortressAnchorRows::atomically(function () use ($ids, $db, $was, $target) {
 			foreach ($ids as $id) {
 				FortressAnchorRows::verifyStored('folder', (int)$id, true);
 				if (ProtectionLevel::rank($target) < ProtectionLevel::rank($was)) {
 					FortressAnchor::lowered('folder', (int)$id);
 				}
 			}
+			$lost = array();
 			if ($target === ProtectionLevel::PRIVATE_) {
 				$lost = self::revokeSharing($ids);
 			}
@@ -101,11 +102,8 @@ class DriveFolderLevel implements ProtectionLevelScope {
 			foreach ($ids as $id) {
 				FortressAnchorRows::reseal('folder', (int)$id);
 			}
-			if ($own) $db->commit();
-		} catch (Throwable $e) {
-			if ($own && $db->inTransaction()) $db->rollBack();
-			throw $e;
-		}
+			return $lost;
+		});
 		FortressAnchorRows::afterCommit();
 		if (ProtectionLevel::rank($target) > ProtectionLevel::rank($was)) {
 			foreach ($ids as $id) {

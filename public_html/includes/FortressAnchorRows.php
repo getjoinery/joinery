@@ -13,6 +13,11 @@
  * a key (a mailbox names its owner's mail key): when the key changes, those
  * facts are checked against the old key first, then re-sealed to the new one.
  *
+ * @version 1.9 - the proof gate (FortressGate): each row's first fact in the outermost sealed unit
+ *   (atomically()) is judged against its last as the unit ends, still inside its transaction
+ *   (reviewer2 T1, T6, T8); provingOwner() names whose vault proves a change; a Fortress mailbox's
+ *   permanent delete is loud; a store that cannot say whether a file is listed refuses once
+ *   enforcing (T2); a folder below Fortress keeps no list once enforcing (T3)
  * @version 1.8 - reviewer2 R1-R5, R7, R8: a failing copy answers from the stored row that passed; a
  *   pre-write check reports readers the lists lack; no JSON cast in SQL; sealed writes run behind a
  *   savepoint inside a caller's transaction (atomically()); address removals wait for the commit;
@@ -38,6 +43,17 @@ class FortressAnchorRows {
 
 	/** @var array<string, int> when verify() last found a row good, by fact:id:counter:seal:fields */
 	private static $verified = array();
+
+	/**
+	 * @var array<string, array> the fact each row stated when the outermost
+	 * sealed unit first checked it, by fact:id: what the unit's end judges its
+	 * last state against (FortressGate). Only a row that checked is kept; a
+	 * later failed check drops it.
+	 */
+	private static $before = array();
+
+	/** How deep in sealed units (atomically()) this request is; the gate judges when the outermost ends. */
+	private static $depth = 0;
 
 	// ── Building a fact ──────────────────────────────────────────────
 
@@ -235,7 +251,13 @@ class FortressAnchorRows {
 			try {
 				return FortressAnchor::store()->hasFile($row_id);
 			} catch (\Throwable $e) {
-				return false;   // no store: the checks of Fortress rows report that
+				// No store. Log-only: the checks of Fortress rows report that.
+				// Enforcing: "cannot tell" never reads as "not listed", or a file
+				// lowered while the store is down would carry no seal (reviewer2 T2).
+				if (FortressAnchor::ENFORCE) {
+					throw new FortressAnchorRefused('This file\'s settings could not be checked just now. Try again shortly.');
+				}
+				return false;
 			}
 		});
 	}
@@ -269,6 +291,14 @@ class FortressAnchorRows {
 	 */
 	private static function refreshList(string $fact, int $row_id, array $row): void {
 		if (FortressAnchor::ENFORCE) {
+			// A folder below Fortress carries no list: one written there by hand
+			// is outside its seal, and a raise would seal it in (reviewer2 T3).
+			// A raise therefore starts with the owner alone.
+			if ($fact === 'folder' && array_key_exists('fol_fortress_readers', $row) && $row['fol_fortress_readers'] !== null
+					&& ProtectionLevel::normalize($row['fol_protection_level'] ?? null) !== ProtectionLevel::FORTRESS) {
+				DbConnector::get_instance()->get_db_link()->prepare(
+					'UPDATE fol_folders SET fol_fortress_readers = NULL WHERE fol_folder_id = ?')->execute(array($row_id));
+			}
 			return;
 		}
 		if ($fact === 'file' && array_key_exists('fil_fortress_readers', $row)) {
@@ -444,6 +474,12 @@ class FortressAnchorRows {
 	 * @return array{0:string, 1:?array}
 	 */
 	private static function verifyStoredRow(string $fact, int $row_id, bool $lock = false): array {
+		if ($lock && self::$depth === 0) {
+			// A locked check is the start of a sealed write, and only a sealed
+			// unit judges what the write weakened (reviewer2 U2): outside one, the
+			// change would never be judged at all.
+			throw new LogicException('FortressAnchorRows: a check before a write (lock) must run inside FortressAnchorRows::atomically().');
+		}
 		if (SystemBase::$remote_store !== null) {
 			return array(FortressAnchor::OK, null);
 		}
@@ -459,6 +495,20 @@ class FortressAnchorRows {
 			// arrived outside the app, and is reported now, before the re-seal
 			// that follows the write lists them (reviewer2 R2).
 			self::reportUnlisted($fact, $row_id, $row);
+			// The first state of this row in the outermost sealed unit is what
+			// the unit's end judges against (FortressGate).
+			$k = $fact . ':' . $row_id;
+			if (self::$depth > 0 && !isset(self::$before[$k])) {
+				$col = function ($c) use ($row) {
+					return $row[$c] ?? null;
+				};
+				if (self::applies($fact, $row_id, $col)) {
+					self::$before[$k] = self::fields($fact, $row_id, $col);
+				}
+			}
+		} elseif ($lock) {
+			// A row that fails is reported; nothing is judged against it (reviewer2 T6).
+			unset(self::$before[$fact . ':' . $row_id]);
 		}
 		return array($outcome, $row);
 	}
@@ -528,6 +578,9 @@ class FortressAnchorRows {
 					FortressAnchor::replacing($fact, $row_id, (string)$row[$seal_col], FortressAnchorStore::DELETED);
 				} catch (\Throwable $e) {
 					error_log('[fortress-anchor] could not record the dropped seal of ' . $fact . ' ' . $row_id . ': ' . $e->getMessage());
+					if (FortressAnchor::ENFORCE) {
+						throw new FortressAnchorRefused('This change could not be recorded safely just now. Try again shortly.');
+					}
 				}
 				DbConnector::get_instance()->get_db_link()->prepare(
 					'UPDATE ' . $table . ' SET ' . $seal_col . ' = NULL WHERE ' . $pk . ' = ?')->execute(array($row_id));
@@ -709,14 +762,51 @@ class FortressAnchorRows {
 	 * @return mixed what $work returns
 	 */
 	public static function atomically(callable $work) {
-		if (DbConnector::get_instance()->get_db_link()->inTransaction()) {
-			return DbConnector::savepoint('fortress_anchor', function () use ($work) {
-				return $work();
-			});
+		$outer = self::$depth === 0;
+		self::$depth++;
+		try {
+			// The outermost unit judges every row it touched, first state
+			// against last, before it commits, so a refusal rolls it all back:
+			// one judgement per row, whatever order the writes inside ran in
+			// and however many re-seals they made (reviewer2 T1, T8).
+			$unit = function () use ($work, $outer) {
+				$result = $work();
+				if ($outer) {
+					self::judge();
+				}
+				return $result;
+			};
+			if (DbConnector::get_instance()->get_db_link()->inTransaction()) {
+				return DbConnector::savepoint('fortress_anchor', $unit);
+			}
+			return DbConnector::transaction($unit);
+		} finally {
+			self::$depth--;
+			if ($outer) {
+				self::$before = array();
+				FortressGate::forget();
+			}
 		}
-		return DbConnector::transaction(function () use ($work) {
-			return $work();
-		});
+	}
+
+	/** Judge each row the unit checked: its first fact against the one it states now (FortressGate). */
+	private static function judge(): void {
+		self::$lookups = array();
+		while (self::$before) {
+			$k = array_key_first(self::$before);
+			$before = self::$before[$k];
+			unset(self::$before[$k]);
+			list($fact, $id) = explode(':', $k);
+			$row = self::row($fact, (int)$id);
+			if ($row === null) {
+				continue;   // deleted: retire() judged what a delete needs
+			}
+			// Judged whether or not the row still carries a seal: one that had a
+			// "before" was sealed, and a lowering is exactly what takes it off (T2).
+			FortressGate::assess($fact, (int)$id, $before, self::fields($fact, (int)$id, function ($c) use ($row) {
+				return $row[$c] ?? null;
+			}));
+		}
 	}
 
 	/**
@@ -839,7 +929,15 @@ class FortressAnchorRows {
 
 	/** Retire a row's last seal in the caller's transaction, as its delete is about to commit. */
 	public static function retire(string $fact, int $row_id): void {
+		unset(self::$before[$fact . ':' . $row_id]);
 		if ($fact === 'mailbox') {
+			// Q1: a Fortress mailbox deleted is loud (FortressGate).
+			$row = self::row('mailbox', $row_id);
+			if ($row !== null) {
+				FortressGate::mailboxDeleted($row_id, self::fields('mailbox', $row_id, function ($c) use ($row) {
+					return $row[$c] ?? null;
+				}));
+			}
 			// The app's own delete takes a Fortress address off while the anchor only logs.
 			try {
 				self::listAddress($row_id, null);
@@ -1001,6 +1099,46 @@ class FortressAnchorRows {
 	public static function forget(): void {
 		self::$verified = array();
 		self::$lookups = array();
+		self::$before = array();
 		FortressAnchor::forgetChecks();
+	}
+
+	/**
+	 * Whose vault proves a change to this row (G2): [owner user id, vault
+	 * scope, whether the seal holds]. The seal names the owner's key as it was
+	 * sealed; it checks only while that is still the owner's key, so a row
+	 * that fails (a vault replaced, a row edited) can take no proof. A Fortress
+	 * file is proven by its Fortress folder's owner, whose folder must check
+	 * too, or by its own owner when its folder is below Fortress.
+	 *
+	 * @return array{0:int, 1:string, 2:bool}|null null when the row is gone
+	 */
+	public static function provingOwner(string $fact, int $row_id): ?array {
+		$row = self::row($fact, $row_id);
+		if ($row === null) {
+			return null;
+		}
+		$ok = self::verifyStored($fact, $row_id) === FortressAnchor::OK;
+		$f = self::fields($fact, $row_id, function ($c) use ($row) {
+			return $row[$c] ?? null;
+		});
+		switch ($fact) {
+			case 'folder':
+				return array((int)$f['owner'], 'drive', $ok);
+			case 'file':
+				$folder_id = (int)$f['folder'];
+				if ($folder_id > 0) {
+					$folder = self::row('folder', $folder_id);
+					if ($folder !== null && ProtectionLevel::normalize($folder['fol_protection_level'] ?? null) === ProtectionLevel::FORTRESS) {
+						return array((int)$folder['fol_usr_user_id'], 'drive',
+							$ok && self::verifyStored('folder', $folder_id) === FortressAnchor::OK);
+					}
+				}
+				return array((int)$f['owner'], 'drive', $ok);
+			case 'mailbox':
+			case 'domain':
+				return array((int)$f['owner'], 'mail', $ok);
+		}
+		return null;
 	}
 }

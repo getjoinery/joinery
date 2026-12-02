@@ -12,6 +12,8 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * (no delete_time column) — the ieg_ precedent. Authorization for who may sync
  * lives in the logic layer (drive_share_sync); this class stays CRUD.
  *
+ * @version 1.4.0 - sync_for_entity() is one sealed unit (FortressAnchorRows::atomically()): one share
+ *                  change is all or nothing, and a Fortress folder it reaches is judged once (FortressGate)
  * @version 1.3.0 - a grant re-seals the Fortress folders and files it reaches (anchor_fed_rows(),
  *                  specs/fortress_new_material_anchors.md)
  * @version 1.2.0 - fga_entity_type indexed with fga_entity_id, for lookups by entity
@@ -103,6 +105,19 @@ class FileAccessGrant extends SystemBase {
 			$current[(int)$g->get('fga_usr_user_id')] = $g;
 		}
 
+		// One share change is one sealed unit: all of it or none, and each
+		// Fortress folder it reaches is judged once, its readers before against
+		// after, so one proof names everyone it adds (FortressGate).
+		$changes = FortressAnchorRows::atomically(function () use ($current, $desired, $entity_type, $entity_id, $granted_by_user_id) {
+			return self::apply_sync($current, $desired, $entity_type, $entity_id, $granted_by_user_id);
+		});
+		$revoked = $changes[1];
+		return $changes[0];
+	}
+
+	/** sync_for_entity()'s writes: [newly granted user ids, revoked user ids]. */
+	private static function apply_sync(array $current, array $desired, $entity_type, $entity_id, $granted_by_user_id): array {
+		$revoked = array();
 		$newly_granted = array();
 
 		// Remove grants no longer wanted (hard delete).
@@ -134,7 +149,7 @@ class FileAccessGrant extends SystemBase {
 			}
 		}
 
-		return $newly_granted;
+		return array($newly_granted, $revoked);
 	}
 
 	/**

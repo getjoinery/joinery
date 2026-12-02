@@ -99,6 +99,27 @@
             "link_template": "{link}"
         }
     },
+    "fortress.unproven_change": {
+        "label": "Fortress item changed without its owner's approval",
+        "description": "A Fortress folder was trashed or renamed without its owner's vault approving it, or a Fortress mailbox was deleted. It went through, and is recorded as a security event in the vault audit log.",
+        "personal_data": "That one of the owner's Fortress folders or mailboxes changed, and how; never its name or address.",
+        "category": "System",
+        "payload": {
+            "what": "What changed, in words",
+            "recipients": "The item's owner",
+            "link": "Where the owner can review their security"
+        },
+        "notify": {
+            "ntf_type": "system",
+            "supports_topic": true,
+            "audience": "admins",
+            "default_email": true,
+            "push_text": "generic",
+            "title_template": "A Fortress item changed without its owner's approval",
+            "body_template": "{what}",
+            "link_template": "{link}"
+        }
+    },
     "site.outbound_transfer_high": {
         "label": "This server sent more than its monthly figure",
         "description": "What this server has sent this month passed the figure its owner set (outbound_monthly_notice_gb). Most providers bill outbound transfer past an allowance. Raised once a month, the first time the count passes the figure; never on a site the operator hosts on its own account.",

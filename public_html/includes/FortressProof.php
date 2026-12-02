@@ -37,6 +37,8 @@
  * recorded as a security event (FortressAnchor::failed(), outcomes
  * proof_missing / proof_failed) and the change goes ahead.
  *
+ * @version 1.2 - the proof table's changes: '<fact>.change' for a folder, file, mailbox or domain, proven
+ *   by the owner the row's seal names (FortressGate); offer() and offeredFor(): a proof sent with a write
  * @version 1.1 - the record keeps the answer's hash, never the answer; a proof the request has no
  *   session to look up reads as proof_unread, not proof_failed (reviewer2 WP2 B1, B2)
  * @version 1.0
@@ -60,14 +62,24 @@ class FortressProof {
 	/**
 	 * Action => how its proving key is found. Every action names exactly the
 	 * rows a proof covers; the key is never the caller's choice.
-	 *   vault_key: the vault the one row names, by its own current key
-	 *   root_key:  the user's root vault (content vaults open through it)
+	 *   vault_key:  the vault the one row names, by its own current key
+	 *   root_key:   the user's root vault (content vaults open through it)
+	 *   fact_owner: the owner of the one row, by the vault its seal names
+	 *               (FortressAnchorRows::provingOwner()); the values are the
+	 *               weakened fields' new values (FortressGate::weakened())
 	 */
 	const ACTIONS = array(
-		'vault.begin'  => 'vault_key',   // a rotation stores a new pending key
-		'vault.commit' => 'vault_key',   // a rotation makes the pending key the key
-		'vault.create' => 'root_key',    // a new content vault (VaultClientCustody.php createVault)
+		'vault.begin'    => 'vault_key',    // a rotation stores a new pending key
+		'vault.commit'   => 'vault_key',    // a rotation makes the pending key the key
+		'vault.create'   => 'root_key',     // a new content vault (VaultClientCustody.php createVault)
+		'folder.change'  => 'fact_owner',   // a Fortress folder's owner, level, readers, trash or name
+		'file.change'    => 'fact_owner',   // a Fortress file's level, or who can read it
+		'mailbox.change' => 'fact_owner',   // a Fortress mailbox's owner, address or level
+		'domain.change'  => 'fact_owner',   // a Fortress domain's owner, level or catch-all
 	);
+
+	/** @var array<int, array> proofs a client sent with this request's write (offer()) */
+	private static $offered = array();
 
 	/** @var string|null|false a credential tests name; false = work it out from the request */
 	private static $credential_for_test = false;
@@ -183,6 +195,24 @@ class FortressProof {
 					throw new FortressProofException('Set up your vault first.');
 				}
 				break;
+			case 'fact_owner':
+				$fact = substr($action, 0, (int)strpos($action, '.'));
+				if (count($rows) !== 1 || (string)$rows[0][0] !== $fact) {
+					throw new FortressProofException('A change to a ' . $fact . ' names that ' . $fact . ' alone.');
+				}
+				$owner = FortressAnchorRows::provingOwner($fact, (int)$rows[0][1]);
+				// Only the owner proves: staff and a co-reader cannot (Q1).
+				if ($owner === null || $owner[0] !== $user_id) {
+					throw new FortressProofException('Only this ' . $fact . '\'s owner can approve that change.');
+				}
+				if (!$owner[2]) {
+					throw new FortressProofException('This ' . $fact . '\'s settings failed a security check, so no change to it can be approved. The site admin has been told.');
+				}
+				$vault = VaultClientCustody::loadVault($user_id, $owner[1]);
+				if (!$vault) {
+					throw new FortressProofException('Set up your vault first.');
+				}
+				break;
 			default:
 				throw new FortressProofException('That is not a change a vault proof covers.');
 		}
@@ -245,6 +275,39 @@ class FortressProof {
 			throw new FortressAnchorRefused('This change needs your vault open on this device. Open it and try again.');
 		}
 		return $outcome;
+	}
+
+	// ── A proof sent with a write ────────────────────────────────────
+
+	/**
+	 * The proofs a client sent with the write this request makes, each
+	 * {id, mac, change} with the change as the challenge returned it. The
+	 * write's re-seal finds the one for its change (offeredFor()).
+	 *
+	 * @param mixed $proofs a list of proofs, as the request carried them
+	 */
+	public static function offer($proofs): void {
+		foreach (is_array($proofs) ? $proofs : array() as $p) {
+			if (is_array($p) && isset($p['change']) && is_string($p['change'])) {
+				self::$offered[] = $p;
+			}
+		}
+	}
+
+	/** The offered proof for exactly $change, taken for its one use; null when none was sent. */
+	public static function offeredFor(string $change): ?array {
+		foreach (self::$offered as $i => $p) {
+			if (hash_equals($p['change'], $change)) {
+				unset(self::$offered[$i]);
+				return $p;
+			}
+		}
+		return null;
+	}
+
+	/** Tests: drop the offered proofs. */
+	public static function forgetOffered(): void {
+		self::$offered = array();
 	}
 
 	// ── Where a record is kept ───────────────────────────────────────

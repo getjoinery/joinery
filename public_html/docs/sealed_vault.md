@@ -2020,6 +2020,48 @@ key that changed between the check and the write refuses the commit.
 | `vault.begin` (`vault_client_rotate_begin`) | the vault's key in use |
 | `vault.commit` (`vault_client_rotate_commit`) | the vault's key in use |
 | `vault.create` (`vault_client_setup`, a content vault) | the root vault |
+| `folder.change` | the folder's owner, by their Drive key |
+| `file.change` | the owner of the file's Fortress folder, by their Drive key; the file's own owner when its folder is below Fortress |
+| `mailbox.change` | the mailbox's owner, by their mail key |
+| `domain.change` | the domain's owner, by their mail key |
+
+**The proof gate** (`FortressGate`). The four `.change` actions are not asked
+for by any one action. Every sealed write runs inside a sealed unit
+(`FortressAnchorRows::atomically()`): it checks the row as stored before it
+writes and re-seals it after. The first check of a row in the outermost unit
+keeps the fact it found, and as that unit ends, still inside its transaction,
+the gate judges each row once: its first fact against its last, whatever
+writes and re-seals ran between, and whether or not the row still carries a
+seal. What it finds weaker needs the owner's proof; anything else needs none.
+A refusal rolls back the whole unit.
+
+| Fact (at Fortress before the write) | Needs the proof | Needs none |
+|---|---|---|
+| Folder | owner changed, level below Fortress, a reader added | a reader removed, a raise that lists the owner alone |
+| Folder (below Fortress before) | a raise that lists anyone but the owner (a raise starts with the owner alone) | |
+| File | level below Fortress, anyone new able to read it (its folder's list and owner, or its owner alone, plus its own list) | a move among folders with the same readers or fewer |
+| Mailbox | owner changed (to anyone else, or to no one), domain or address changed, level below Fortress | a first owner where there was none |
+| Domain | owner changed (as for a mailbox), level, catch-all mode or address, sealing at the relay switched off | a first owner, sealing at the relay switched on |
+
+The values a proof names are the weakened fields' new values as text: an owner
+or folder by id, a level by name, a reader list as everyone but the owner, by
+user id, sorted and comma-separated. A client sends the proof with the write
+through `FortressProof::offer()` ({id, mac, change}, the change as the challenge
+returned it), and the gate finds it by its change. One unit is one proof per
+row: `FileAccessGrant::sync_for_entity()` is one unit, so a share adding two
+readers takes one proof naming both. A folder below Fortress keeps no reader
+list once refusing.
+
+Only the owner gets a challenge for these actions, and only while the row's
+seal checks: a row whose seal fails (a vault replaced, a row edited) takes no
+proof.
+
+**Loud changes.** A Fortress folder trashed or renamed without its owner's
+proof, and a Fortress mailbox deleted (soft or permanent, proof or not), go
+through as a security event: the vault audit log (outcome `unproven_trash`,
+`unproven_rename` or `mailbox_deleted`), the error log, the site's error
+reporting, and, once the write commits, the signal
+`fortress.unproven_change`, which tells the owner and the site's admins.
 
 **Log-only.** While `FortressAnchor::ENFORCE` is false, a failed check, a
 missing proof (`proof_missing`), a wrong one (`proof_failed`) or one a
