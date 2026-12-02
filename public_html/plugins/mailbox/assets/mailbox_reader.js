@@ -1,5 +1,6 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.15 - a message with two or more attachments offers Download all: one zip built in the tab, on every level
  * @version 3.14 - Reply and Reply All answer the message's Reply-To when it names one; the message shows a
  *                 Reply-To line when it differs from the sender
  * @version 3.13 - a reply or forward shows its quote in the composer, folded behind Show quoted text, to read,
@@ -2641,8 +2642,10 @@
 	// a link, which is why the chip itself is a div).
 	function attachmentsBlock(atts, sourceGone, m) {
 		var box = el('div', 'mbx-attachments');
-		box.appendChild(el('div', 'mbx-attachments-label',
-			atts.length + (atts.length === 1 ? ' attachment' : ' attachments')));
+		var label = el('div', 'mbx-attachments-label',
+			atts.length + (atts.length === 1 ? ' attachment' : ' attachments'));
+		if (atts.length > 1 && window.JoineryZip) label.appendChild(downloadAllButton(atts, m));
+		box.appendChild(label);
 		// The source server no longer holds this message: attachments that were
 		// only ever fetched from it on demand cannot be opened any more. Said up
 		// front rather than as an error on each click.
@@ -2729,6 +2732,75 @@
 		});
 		box.appendChild(grid);
 		return box;
+	}
+
+	// Download all: every attachment of one message in a single zip, built in
+	// this tab (JoineryZip) from the same bytes each chip downloads, so it works
+	// on every level: an end-to-end attachment is opened on this device, a
+	// Private one after the vault opens. One that cannot be fetched is left out,
+	// and the zip names it in a note.
+	var DOWNLOAD_ALL_NOTE = 'NOT INCLUDED.txt';
+	function downloadAllButton(atts, m) {
+		var wrap = el('span', 'mbx-attachments-all');
+		var btn = el('button', 'mbx-attachments-all-btn', 'Download all');
+		btn.type = 'button';
+		btn.title = 'Download all ' + atts.length + ' attachments as one zip';
+		var status = el('span', 'mbx-attachments-all-status');
+		status.setAttribute('aria-live', 'polite');
+		btn.addEventListener('click', function (ev) {
+			ev.preventDefault();
+			ev.stopPropagation();
+			if (atts.some(function (a) { return a.fortress_locked; })) {
+				// Opening the vault re-renders the thread with real chips.
+				MailboxFortress.unlock().catch(function () {});
+				return;
+			}
+			btn.disabled = true;
+			downloadAll(atts, m, function (text) { status.textContent = text; })
+				.catch(function (err) { status.textContent = (err && err.message) || 'The zip could not be made.'; })
+				.then(function () { btn.disabled = false; });
+		});
+		wrap.appendChild(btn);
+		wrap.appendChild(status);
+		return wrap;
+	}
+
+	async function downloadAll(atts, m, say) {
+		var Z = window.JoineryZip, chunks = [], taken = {}, missed = [];
+		var date = m && m.received_time ? new Date(m.received_time) : new Date();
+		if (isNaN(date.getTime())) date = new Date();
+		var zip = new Z.Writer({ write: function (u8) { chunks.push(u8); }, close: function () {} });
+		for (var i = 0; i < atts.length; i++) {
+			var a = atts[i];
+			var name = Z.uniqueName(Z.cleanName(String(a.filename || '').trim() || 'attachment'), taken);
+			say('Getting ' + (i + 1) + ' of ' + atts.length + '…');
+			try {
+				var url = CFG.attachmentUrlBase + '?ima_inbound_message_attachment_id=' + encodeURIComponent(a.id);
+				var blob = await attachmentCopyBlob(a, url);
+				var bytes = new Uint8Array(await blob.arrayBuffer());
+				await zip.addFile(name, bytes, { date: date, mime: a.content_type || '' });
+				taken[name.toLowerCase()] = true;
+			} catch (err) {
+				// A locked vault stops the whole download: every other one would fail the same way.
+				if (/vault is locked/i.test((err && err.message) || '')) throw err;
+				missed.push(name + ': ' + ((err && err.message) || 'could not be fetched'));
+			}
+		}
+		if (missed.length === atts.length) throw new Error('None of the attachments could be fetched.');
+		if (missed.length) {
+			await zip.addFile(DOWNLOAD_ALL_NOTE, new TextEncoder().encode(
+				'These attachments could not be fetched, so they are not in this zip:\r\n\r\n'
+				+ missed.join('\r\n') + '\r\n'), { date: date });
+		}
+		await zip.finish();
+		var base = String((m && m.subject) || '').replace(/[^\w\- ]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+		var fileName = (base || 'attachments') + ' - attachments.zip';
+		var href = URL.createObjectURL(new Blob(chunks, { type: 'application/zip' }));
+		var link = document.createElement('a');
+		link.href = href; link.download = fileName;
+		document.body.appendChild(link); link.click(); link.remove();
+		setTimeout(function () { URL.revokeObjectURL(href); }, 60000);
+		say(missed.length ? (missed.length + ' could not be fetched; the zip names them in ' + DOWNLOAD_ALL_NOTE + '.') : '');
 	}
 
 	// Read an attachment WITHOUT opening it. Two shapes, and the difference is

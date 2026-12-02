@@ -1594,6 +1594,13 @@ gates first with its own authorization posture, then retrieves. A whole message 
 rebuilt from these parts where no original is stored (`MessageRebuild`; see **The
 message kebab**).
 
+**Download all.** A message with two or more attachments shows **Download all** beside
+its attachment count. The reader fetches each attachment exactly as its chip would
+(an end-to-end one is opened on the device, a Private one after the vault opens),
+zips them in the tab with `assets/js/zip-writer.js`, and saves one zip named after
+the subject. An attachment that cannot be fetched is left out and named in
+`NOT INCLUDED.txt` inside the zip.
+
 **Preview reads an attachment without opening it.** Beside every attachment the platform
 can turn into text, the reader draws an eye button; it opens a modal containing the
 document's **words as plain text** and nothing else — no page is rendered, no markup

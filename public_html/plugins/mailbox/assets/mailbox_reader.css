@@ -1,7 +1,7 @@
 /*
  * Mailbox Reader styles — two-pane Gmail layout: a left rail plus a single main
  * pane that swaps between the conversation list and an opened conversation.
- * Vanilla CSS, no framework. @version 2.60 — .mbx-quote-block (a reply's quote in the composer, folded) and .mbx-quote-toggle; @version 2.59 — .mbx-message-reply (a reply arrow on each message), .mbx-kebab-sep, .mbx-compose-context; @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
+ * Vanilla CSS, no framework. @version 2.61 — .mbx-attachments-all (Download all beside the attachment count); @version 2.60 — .mbx-quote-block (a reply's quote in the composer, folded) and .mbx-quote-toggle; @version 2.59 — .mbx-message-reply (a reply arrow on each message), .mbx-kebab-sep, .mbx-compose-context; @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
  * @version 2.53 — contacts pane: .mbx-contact-edit pencils, .mbx-contacts-locked;
  *   the add/import controls and the delete button are gone (the Contacts page has them)
  * @version 2.52 — .mbx-thread-purge removed (Trash rows show the received date)
@@ -762,7 +762,15 @@
 .mbx-attachments-label {
 	font-size: var(--mbx-text-sm); color: #6b7280; font-weight: 600;
 	margin: 8px 0 6px;
+	display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
 }
+.mbx-attachments-all { display: inline-flex; align-items: center; gap: 8px; font-weight: 400; }
+.mbx-attachments-all-btn {
+	font: inherit; font-weight: 600; color: #1a56db; background: none; border: 0;
+	padding: 2px 4px; border-radius: 4px; cursor: pointer;
+}
+.mbx-attachments-all-btn:hover { background: #eef2ff; }
+.mbx-attachments-all-btn:disabled { color: #9ca3af; cursor: default; background: none; }
 .mbx-attachments-note {
 	font-size: var(--mbx-text-sm); color: #6b7280;
 	margin: 0 0 8px;
