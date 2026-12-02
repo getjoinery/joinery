@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.128 - services on old code that only a reboot moves (RebootWhenQuietRunner::services_owing_reboot) read as a
+ *                  reboot owed, with the reboot task's words; the rest as picking up new code at their next restart
  * @version 1.126 - the install banner reads the site's run (SiteRolloutPayload): its status, a failure's reason and the end of
  *                  the server's log; Retry Install says the server is re-imaged or made again
  * @version 1.125 - Retry Install's confirmation says what a retry does: it overwrites the partial site (install.sh -y), and
@@ -2044,9 +2046,23 @@
 			}
 			$snr = $hr['services_needing_restart'] ?? null;
 			if (is_array($snr) && $snr['services']) {
-				// Normal after updates: these pick up the new code at their next
-				// restart or the next reboot.
-				echo '<div class="small text-muted">Picks up updated code at its next restart or reboot: ' . $hr_str(implode(', ', $snr['services'])) . '</div>';
+				// The reboot task's own rule: what only a reboot moves owes one,
+				// and the task's words say what it is doing about it.
+				$owing = RebootWhenQuietRunner::services_owing_reboot($hr, time());
+				if ($owing['services'] && trim((string)$node->get('mgn_container_name')) === '') {
+					$mc_tone = $worse($mc_tone, 'info');
+					if ($hr['reboot_required'] !== true) { $mc_bits[] = 'reboot owed for services on old code'; }
+					echo '<div class="small">On old code until a reboot: ' . $hr_str(implode(', ', $owing['services']))
+						. ' <span class="text-muted">(since ' . $hr_str($hr_when((int)$owing['since'])) . ')</span></div>';
+					if ($hr['reboot_required'] !== true) {
+						echo '<div class="small text-muted">' . htmlspecialchars(ucfirst(RebootWhenQuietRunner::waiting_words($node))) . '.</div>';
+					}
+				}
+				$rest = array_values(array_diff($snr['services'], $owing['services']));
+				if ($rest) {
+					// Restarted by the updates themselves or the hourly check.
+					echo '<div class="small text-muted">Picks up updated code at its next restart: ' . $hr_str(implode(', ', $rest)) . '</div>';
+				}
 			}
 			if (is_array($hr['os'])) {
 				$ru = $hr['os']['release_upgrade'];

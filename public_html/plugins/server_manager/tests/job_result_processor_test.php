@@ -796,7 +796,22 @@ check(is_array($pf) && count($pf['fixes']) === 2 && $pf['fixes'][0]['ubuntu_lack
 check($pff('none') === 'none' && $pff(7) === 'unknown' && JobResultProcessor::sanitise_host_report(array())['package_fixes'] === null,
 	'package_fixes: none where none was looked at, unknown for anything not its shape, null from an older node');
 $nr = JobResultProcessor::sanitise_host_report(array('services_needing_restart' => array('source' => 'needrestart', 'services' => array('php8.3-fpm.service', 'a b;c', 7))))['services_needing_restart'];
-check($nr === array('source' => 'needrestart', 'services' => array('php8.3-fpm.service')), 'services_needing_restart keeps its source and the names that are names', json_encode($nr));
+check($nr === array('source' => 'needrestart', 'services' => array('php8.3-fpm.service'), 'first_seen' => array()), 'services_needing_restart keeps its source and the names that are names', json_encode($nr));
+$nr = JobResultProcessor::sanitise_host_report(array('services_needing_restart' => array('source' => 'needrestart', 'services' => array('dbus.service'),
+	'first_seen' => array('dbus.service' => 1700000000, 'gone.service' => 1700000000, 'x' => 'soon'))))['services_needing_restart'];
+check($nr['first_seen'] === array('dbus.service' => 1700000000), '  first_seen keeps a time for a service listed, nothing else', json_encode($nr));
+$prev = array('services_needing_restart' => array('source' => 'needrestart', 'services' => array('dbus.service', 'cron.service'),
+	'first_seen' => array('dbus.service' => 1700000000, 'cron.service' => 1700000000)));
+$next = array('services_needing_restart' => array('source' => 'needrestart', 'services' => array('dbus.service', 'ssh.service'), 'first_seen' => array()));
+$c = JobResultProcessor::host_report_restart_first_seen($prev, $next, 1700009999)['services_needing_restart']['first_seen'];
+check($c === array('dbus.service' => 1700000000, 'ssh.service' => 1700009999),
+	'host_report_restart_first_seen: a service still listed keeps the time it was first seen, a new one is seen now, one gone is dropped', json_encode($c));
+$c = JobResultProcessor::host_report_restart_first_seen(null, $next, 1700009999)['services_needing_restart']['first_seen'];
+check($c === array('dbus.service' => 1700009999, 'ssh.service' => 1700009999), '  with no report before it, every one is seen now', json_encode($c));
+check(JobResultProcessor::host_report_restart_first_seen($prev, array('services_needing_restart' => 'unknown'), 1700009999) === array('services_needing_restart' => 'unknown'),
+	'  a report that could not tell is left as it is');
+check(strpos(file_get_contents(__DIR__ . '/../includes/JobResultProcessor.php'), '$report = self::host_report_restart_first_seen($previous, $report, time());') !== false,
+	'  a host report is stored with the times carried from the one it replaces');
 check(JobResultProcessor::sanitise_host_report(array('services_needing_restart' => 'unknown'))['services_needing_restart'] === 'unknown'
 		&& JobResultProcessor::sanitise_host_report(array())['services_needing_restart'] === null,
 	'services_needing_restart: unknown when the node could not tell, null from an older node');

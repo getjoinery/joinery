@@ -67,11 +67,21 @@ check($row['verdict'] === 'red' && $row['code'] === 'old' && strpos($row['reason
 $row = FleetSecurityView::row(fs_machine(3, 'svc', array_merge($clean_hr, array('services_needing_restart' => array('source' => 'needrestart', 'services' => array('apache2.service'))))), null, $NOW);
 check($row['verdict'] === 'red' && $row['code'] === 'old' && in_array('apache2.service', $row['old_code'], true),
 	'Apache among what needrestart names: old code serving, red', json_encode($row));
-$row = FleetSecurityView::row(fs_machine(3, 'sysd', array_merge($clean_hr, array('services_needing_restart' => array('source' => 'needrestart',
-	'services' => array('networkd-dispatcher.service', 'unattended-upgrades.service'))))), null, $NOW);
+$sysd = function ($seen) use ($clean_hr) {
+	$svcs = array('dbus.service', 'networkd-dispatcher.service', 'unattended-upgrades.service');
+	return array_merge($clean_hr, array('services_needing_restart' => array('source' => 'needrestart', 'services' => $svcs,
+		'first_seen' => array_fill_keys($svcs, $seen))));
+};
+$row = FleetSecurityView::row(fs_machine(3, 'sysd', $sysd($NOW - 600)), null, $NOW);
 check($row['verdict'] === 'amber' && $row['code'] !== 'old' && $row['old_code'] === array()
-		&& $row['reasons'] === array('2 other services run replaced code until they restart (networkd-dispatcher.service, unattended-upgrades.service)'),
-	'a service that does not serve the sites: amber until it restarts, not red (the incident\'s own rule; B25)', json_encode($row));
+		&& $row['reasons'] === array('1 other service runs replaced code until the machine reboots (dbus.service)'),
+	'a service that does not serve the sites: amber, a reboot owed, not red (the incident\'s own rule; B25); the two the hourly check restarts are no issue in their first two hours', json_encode($row));
+$row = FleetSecurityView::row(fs_machine(3, 'sysd', $sysd($NOW - 3 * 3600)), null, $NOW);
+check($row['reasons'] === array('3 other services run replaced code until the machine reboots (dbus.service, networkd-dispatcher.service, unattended-upgrades.service)'),
+	'  past two hours, the hourly check did not restart them: they owe a reboot too', json_encode($row));
+$row = FleetSecurityView::row(fs_machine(3, 'sysd', array_merge($clean_hr, array('services_needing_restart' => array('source' => 'needrestart',
+	'services' => array('networkd-dispatcher.service'), 'first_seen' => array('networkd-dispatcher.service' => $NOW - 60))))), null, $NOW);
+check($row['verdict'] === 'green' && $row['reasons'] === array(), '  one the hourly check restarts, alone and just seen: green', json_encode($row));
 
 $row = FleetSecurityView::row(fs_machine(4, 'crit', array_merge($clean_hr, array('security_pending' => fs_pending(array(fs_pkg('php8.3-fpm', true), fs_pkg('curl', false)))))), null, $NOW);
 check($row['verdict'] === 'red' && $row['pending'] === 2 && $row['critical'] === array('php8.3-fpm')
@@ -214,7 +224,7 @@ $rows = FleetSecurityView::rows(array(
 $sum = FleetSecurityView::summary($rows);
 check($sum['total'] === 4 && $sum['up_to_date'] === 1 && count($sum['reboot']) === 2 && !$sum['now'] && !$sum['look'] && !$sum['wait'] && count($sum['unseen']) === 1,
 	'reboots owed only: nothing needs you, two owe a reboot, one up to date, one not watched', json_encode(array_map('count', array_filter($sum, 'is_array'))));
-check($sum['reboot'][0][1] === array('reboot owed since Oct 19', '2 background services on old code until a restart'),
+check($sum['reboot'][0][1] === array('reboot owed since Oct 19', '2 background services on old code until a reboot'),
 	'the reboot and the services it restarts are one thing to do, in short words', json_encode($sum['reboot'][0][1]));
 check($rows[0]['issues'][0]['kind'] === 'reboot' && $rows[0]['reasons'][0] === 'a reboot owed for over a day', 'the long reason stays for the detail');
 $rows = FleetSecurityView::rows(array(

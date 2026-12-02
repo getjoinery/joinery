@@ -11,8 +11,9 @@
  *     (JobResultProcessor::reboot_awaited()), one came back less than
  *     SETTLE_SECONDS ago, or a plane:reboot_not_back incident is open: one
  *     machine at a time, and a machine that did not come back stops the rest.
- *   - A candidate is a machine (not a site container) whose host report says
- *     a reboot has been owed OWED_SECONDS or more, whose switch
+ *   - A candidate is a machine (not a site container) that has owed a reboot
+ *     OWED_SECONDS or more (owed_since: the kernel's reboot-required flag, or
+ *     a service on replaced code that nothing restarts, services_owing_reboot), whose switch
  *     (mgn_auto_reboot) is not 'never', and that reboot_machine would not
  *     refuse (JobCommandBuilder::reboot_refusal()).
  *   - 'quiet' (the default): quiet_check is asked of the machine and of every
@@ -30,6 +31,10 @@
  * 'automatic' => 'reboot_when_quiet' in its parameters. decide() is pure; the
  * test drives it with arrays.
  *
+ * @version 1.4 - a reboot is owed for a service left on replaced code that nothing restarts (dbus; networkd-dispatcher
+ *                 and unattended-upgrades once security_check.sh has had two hours to restart them), from when it was
+ *                 first seen (owed_since, services_owing_reboot), not only for the kernel's flag; waiting_words says
+ *                 when nothing is owed. Fleet Security showed five machines owing a reboot the task never acted on.
  * @version 1.3 - a reboot job queued and not yet run counts as one under way, and a tick holds an advisory lock:
  *                 two ticks 4 s apart queued joinerydemo's reboot twice, and could have started two machines
  * @version 1.2 - hosted_containers finds a machine's sites through the host group naming it (mgh_mgn_managed_node_id), as tick() does
@@ -60,6 +65,15 @@ class RebootWhenQuietRunner {
 	const WINDOW_HOUR = 4;
 
 	const MODES = array('quiet', 'window', 'never');
+
+	/**
+	 * Services security_check.sh restarts itself when an update leaves them on
+	 * replaced code (its RESTART_SAFE; the test pins the two together). One
+	 * still listed RESTART_SAFE_GRACE after it was first seen was not restarted,
+	 * and owes a reboot like any other.
+	 */
+	const RESTART_SAFE = '/^(networkd-dispatcher|unattended-upgrades)\.service$/';
+	const RESTART_SAFE_GRACE = 7200;
 
 	/** Held while a tick decides: two ticks at once would each start a reboot. */
 	const LOCK_KEY = 7720231128;
@@ -193,10 +207,7 @@ class RebootWhenQuietRunner {
 				if ($t !== false) { $last_back = max((int)$last_back, $t); }
 			}
 			if (IncidentRecord::open_for($id, IncidentSourceRebootNotBack::NAME) !== null) { $not_back = true; }
-			$hr = $n->get('mgn_last_host_report');
-			if (is_string($hr)) { $hr = json_decode($hr, true); }
-			$hr = is_array($hr) ? JobResultProcessor::sanitise_host_report($hr) : array();
-			$owed = (($hr['reboot_required'] ?? null) === true && is_int($hr['reboot_required_since'] ?? null)) ? $hr['reboot_required_since'] : null;
+			$owed = self::owed_since(self::host_report_of($n), $now);
 			$can_ask = JobCommandBuilder::has_primitive($n, 'quiet_check');
 			foreach ($containers[$id] ?? array() as $cid) {
 				if (!JobCommandBuilder::has_primitive($nodes[$cid], 'quiet_check')) { $can_ask = false; }
@@ -237,6 +248,61 @@ class RebootWhenQuietRunner {
 			return 'Waiting: ' . $d['why'] . '.';
 		}
 		return $d['ask'] ? 'Asked ' . count($d['ask']) . ' node(s) whether they are quiet.' : 'No machine owes a reboot it can take now.';
+	}
+
+	/**
+	 * The services a machine's host report lists on replaced code that only a
+	 * reboot will move, and from when: every one but what serves the sites
+	 * (PHP-FPM, Apache, PostgreSQL, Postfix: reloaded by the updates
+	 * themselves, and old code serving is its own incident), and but one
+	 * security_check.sh restarts itself, until it has had RESTART_SAFE_GRACE to.
+	 * since is the earliest a listed one was first seen (a restart-safe one's
+	 * plus the grace); a report with no first_seen counts from $now.
+	 * 'waiting' are the restart-safe ones still inside their grace.
+	 *
+	 * @param array $hr a sanitised host report
+	 * @return array{services: string[], since: ?int, waiting: string[]}
+	 */
+	public static function services_owing_reboot(array $hr, int $now): array {
+		$out = array('services' => array(), 'since' => null, 'waiting' => array());
+		$snr = $hr['services_needing_restart'] ?? null;
+		if (!is_array($snr) || !is_array($snr['services'] ?? null)) { return $out; }
+		$seen = is_array($snr['first_seen'] ?? null) ? $snr['first_seen'] : array();
+		foreach ($snr['services'] as $svc) {
+			if (preg_match(IncidentSourceOldCodeServing::SITE_SERVICES, $svc) || preg_match(IncidentSourceOldCodeServing::SITE_BINARIES, $svc)) {
+				continue;
+			}
+			$at = (is_int($seen[$svc] ?? null) && $seen[$svc] > 0) ? min($seen[$svc], $now) : $now;
+			if (preg_match(self::RESTART_SAFE, $svc)) {
+				$at += self::RESTART_SAFE_GRACE;
+				if ($at > $now) { $out['waiting'][] = $svc; continue; }
+			}
+			$out['services'][] = $svc;
+			$out['since'] = $out['since'] === null ? $at : min($out['since'], $at);
+		}
+		return $out;
+	}
+
+	/**
+	 * Since when a machine has owed a reboot, or null when it owes none: the
+	 * earlier of the kernel's reboot-required flag (with its time) and a
+	 * service only a reboot moves (services_owing_reboot).
+	 */
+	public static function owed_since(array $hr, int $now): ?int {
+		$since = null;
+		if (($hr['reboot_required'] ?? null) === true && is_int($hr['reboot_required_since'] ?? null)) {
+			$since = $hr['reboot_required_since'];
+		}
+		$svc = self::services_owing_reboot($hr, $now)['since'];
+		if ($svc !== null) { $since = $since === null ? $svc : min($since, $svc); }
+		return $since;
+	}
+
+	/** A machine's sanitised host report, or an empty array. */
+	private static function host_report_of($node): array {
+		$hr = $node->get('mgn_last_host_report');
+		if (is_string($hr)) { $hr = json_decode($hr, true); }
+		return is_array($hr) ? JobResultProcessor::sanitise_host_report($hr) : array();
 	}
 
 	/** A machine's switch: 'quiet' unless set to 'window' or 'never'. */
@@ -284,7 +350,12 @@ class RebootWhenQuietRunner {
 	 * a container's), or that it has not been asked yet. The site containers
 	 * it hosts are found here, so every page judges the same set tick() does.
 	 */
-	public static function waiting_words($node): string {
+	public static function waiting_words($node, ?int $now = null): string {
+		$now = $now ?? time();
+		$owed = self::owed_since(self::host_report_of($node), $now);
+		if ($owed === null) {
+			return 'no reboot is owed';
+		}
 		$container_ids = self::hosted_containers($node);
 		$mode = self::mode($node);
 		if ($mode === 'never') {
@@ -318,6 +389,9 @@ class RebootWhenQuietRunner {
 			if (is_array($r) && ($r['quiet'] ?? false) !== true) {
 				return 'busy: ' . JobResultProcessor::quiet_check_words($r) . ($id !== (int)$node->key ? ' (on a site it hosts)' : '');
 			}
+		}
+		if ($now - $owed < self::OWED_SECONDS) {
+			return 'reboots by itself at the first quiet moment once it has owed one an hour';
 		}
 		return 'reboots by itself at the first quiet moment';
 	}

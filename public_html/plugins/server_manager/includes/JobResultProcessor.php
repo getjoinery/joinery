@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.164 - a host report's services_needing_restart keeps first_seen, when each service was first seen on replaced
+ *                 code, carried from the report it replaces (host_report_restart_first_seen): the reboot they owe is timed by it
  * @version 1.163 - process_install_node and process_retire_install_password are gone: a site's server installs itself from
  *                  its first boot (SiteRolloutPayload); disable_root_login retires a provision's password that is retiring
  *                  too, the way an install over SSH by an earlier release has it retired; send_welcome_for_provision()
@@ -5576,8 +5578,10 @@ HTML;
 			try {
 				$node = new ManagedNode($node_id, TRUE);
 				// Rates need the report this one replaces, so they are worked out here.
-				$report = self::host_report_container_rates(
-					json_decode((string)$node->get('mgn_last_host_report'), true), $report);
+				$previous = json_decode((string)$node->get('mgn_last_host_report'), true);
+				$report = self::host_report_container_rates($previous, $report);
+				// As are the times a service was first seen on replaced code.
+				$report = self::host_report_restart_first_seen($previous, $report, time());
 				$node->set('mgn_last_host_report', json_encode($report));
 				$node->set('mgn_last_host_report_time', $read_at);
 				$node->save();
@@ -6545,7 +6549,37 @@ HTML;
 		foreach (array_slice(is_array($in['services'] ?? null) ? $in['services'] : array(), 0, self::HOST_REPORT_MAX_LIST) as $v) {
 			if (is_string($v) && preg_match('#^[A-Za-z0-9._@:/-]{1,200}$#', $v)) { $services[] = $v; }
 		}
-		return array('source' => $source, 'services' => $services);
+		// When each was first seen on old code: this plane's own record
+		// (host_report_restart_first_seen), kept only for a service listed.
+		$first_seen = array();
+		if (is_array($in['first_seen'] ?? null)) {
+			foreach ($services as $v) {
+				if (is_int($in['first_seen'][$v] ?? null) && $in['first_seen'][$v] > 0) { $first_seen[$v] = $in['first_seen'][$v]; }
+			}
+		}
+		return array('source' => $source, 'services' => $services, 'first_seen' => $first_seen);
+	}
+
+	/**
+	 * When each service a host report lists on replaced code was first seen
+	 * there: its time in the report this one replaces where that report listed
+	 * it too, else $now. A service that left the list and came back starts
+	 * again. The report does not say this itself; the reboot it owes is judged
+	 * from it (RebootWhenQuietRunner::owed_since).
+	 */
+	public static function host_report_restart_first_seen($previous, array $report, int $now): array {
+		$snr = $report['services_needing_restart'] ?? null;
+		if (!is_array($snr)) { return $report; }
+		$prev = is_array($previous) && is_array($previous['services_needing_restart'] ?? null) ? $previous['services_needing_restart'] : array();
+		$prev_listed = is_array($prev['services'] ?? null) ? $prev['services'] : array();
+		$prev_seen = is_array($prev['first_seen'] ?? null) ? $prev['first_seen'] : array();
+		$first_seen = array();
+		foreach ($snr['services'] as $svc) {
+			$t = $prev_seen[$svc] ?? null;
+			$first_seen[$svc] = (in_array($svc, $prev_listed, true) && is_int($t) && $t > 0 && $t <= $now) ? $t : $now;
+		}
+		$report['services_needing_restart']['first_seen'] = $first_seen;
+		return $report;
 	}
 
 	/** The email providers a site may send through (includes/email_providers/), as check_status names them. */

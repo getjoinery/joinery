@@ -50,7 +50,17 @@ cat > "$T/bin/systemctl" <<'EOF'
 echo "$*" >> "$STUB/systemctl"
 case "$1" in is-enabled|is-active) [ -f "$STUB/timer_on" ] ;; enable) touch "$STUB/timer_on" ;; disable) rm -f "$STUB/timer_on" ;; esac
 EOF
-chmod 755 "$T/bin/apt-get" "$T/bin/systemctl"
+# needrestart lists what $STUB/stale holds; pgrep finds a package run where $STUB/apt_busy exists.
+cat > "$T/bin/needrestart" <<'EOF2'
+#!/bin/bash
+[ -f "$STUB/stale" ] && sed 's/^/NEEDRESTART-SVC: /' "$STUB/stale"
+exit 0
+EOF2
+cat > "$T/bin/pgrep" <<'EOF2'
+#!/bin/bash
+[ -f "$STUB/apt_busy" ]
+EOF2
+chmod 755 "$T/bin/apt-get" "$T/bin/systemctl" "$T/bin/needrestart" "$T/bin/pgrep"
 export PATH="$T/bin:$PATH"
 
 # The script runs from a tree of its own, beside stand-ins for the two scripts
@@ -152,6 +162,20 @@ chk "  no site behind and nothing critical: nothing starts" "$(run run)|$(grep -
 rm -f "$R/etc/systemd/system/joinery-site-refresh.service" "$STUB/timer_on"; : > "$STUB/calls"
 run run > /dev/null
 chk "  and not elsewhere" "$(grep -c '^site_refresh' "$STUB/calls")" "0"
+
+echo "=== services left on replaced code ==="
+printf 'NOTE: This is only a simulation!\n' > "$STUB/sim"
+printf '%s\n' dbus.service networkd-dispatcher.service unattended-upgrades.service ssh.service > "$STUB/stale"; : > "$STUB/systemctl"
+chk "networkd-dispatcher and unattended-upgrades are restarted; dbus and anything else are left to a reboot" \
+    "$(run run)|$(grep '^restart ' "$STUB/systemctl" | paste -sd ' ')|$(grep -c '^security_check: restarted ' "$T/out")" \
+    "0|restart networkd-dispatcher.service restart unattended-upgrades.service|2"
+touch "$STUB/apt_busy"; : > "$STUB/systemctl"
+chk "  never while a package run is under way (stopping unattended-upgrades would stop that run): said, left for the next hour" \
+    "$(run run)|$(grep -c '^restart ' "$STUB/systemctl")|$(grep -c 'package run is under way' "$T/out")" "0|0|1"
+rm -f "$STUB/apt_busy"; mkdir -p "$R/run"; touch "$R/run/.containerenv"; : > "$STUB/systemctl"
+chk "  never in a container" "$(run run)|$(grep -c '^restart ' "$STUB/systemctl")" "0|0"
+rm -f "$R/run/.containerenv" "$STUB/stale"; : > "$STUB/systemctl"
+chk "  nothing stale: nothing restarted" "$(run run)|$(grep -c '^restart ' "$STUB/systemctl")" "0|0"
 
 echo "=== install ==="
 rm -rf "$R/etc/systemd" "$R/var/lib/joinery/security-check"; : > "$STUB/systemctl"; rm -f "$STUB/timer_on"

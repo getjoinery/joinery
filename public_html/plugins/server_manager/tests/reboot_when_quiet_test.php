@@ -139,6 +139,29 @@ $v = IncidentSourceRebootNotBack::verdict(true, false, $NOW - 900, array(), $NOW
 check(strpos($v['detail']['What'], 'rebooted from its page') !== false, 'a reboot a person pressed counts too');
 check(isset(IncidentSources::all()[IncidentSourceRebootNotBack::NAME]), 'the source is registered');
 
+section('What owes a reboot: the kernel\'s flag, or a service nothing restarts');
+
+$snr = function (array $seen) { return array('source' => 'needrestart', 'services' => array_keys($seen), 'first_seen' => $seen); };
+$o = RebootWhenQuietRunner::services_owing_reboot(array('services_needing_restart' => $snr(array(
+	'dbus.service' => $NOW - 5 * 3600, 'php8.5-fpm.service' => $NOW - 9 * 3600, 'apache2.service' => $NOW - 9 * 3600,
+	'networkd-dispatcher.service' => $NOW - 600, 'unattended-upgrades.service' => $NOW - 3 * 3600))), $NOW);
+check($o['services'] === array('dbus.service', 'unattended-upgrades.service') && $o['since'] === $NOW - 5 * 3600 && $o['waiting'] === array('networkd-dispatcher.service'),
+	'dbus owes a reboot from when it was first seen; what serves the sites does not (its updates reload it); one the hourly check restarts owes one only past its two hours, counted from their end', json_encode($o));
+check(RebootWhenQuietRunner::services_owing_reboot(array('services_needing_restart' => array('source' => 'needrestart', 'services' => array('dbus.service'))), $NOW)['since'] === $NOW,
+	'  a report with no first_seen counts from now');
+check(RebootWhenQuietRunner::owed_since(array('reboot_required' => false, 'services_needing_restart' => 'unknown'), $NOW) === null
+		&& RebootWhenQuietRunner::owed_since(array('reboot_required' => true, 'reboot_required_since' => $NOW - 100,
+			'services_needing_restart' => $snr(array('dbus.service' => $NOW - 7200))), $NOW) === $NOW - 7200
+		&& RebootWhenQuietRunner::owed_since(array('reboot_required' => false, 'services_needing_restart' => $snr(array('dbus.service' => $NOW - 7200))), $NOW) === $NOW - 7200,
+	'owed_since: nothing owed is null; otherwise the earlier of the kernel\'s flag and the services (five machines owed a reboot for dbus alone that the task never took)');
+preg_match("/^RESTART_SAFE='\\^\\(([^)]*)\\)/m", file_get_contents(__DIR__ . '/../../../../maintenance_scripts/sysadmin_tools/security_check.sh'), $rs);
+check(isset($rs[1]) && RebootWhenQuietRunner::RESTART_SAFE === '/^(' . $rs[1] . ')\\.service$/',
+	'the services the task gives the hourly check time to restart are the ones security_check.sh restarts', json_encode($rs));
+$src_t = file_get_contents(__DIR__ . '/../includes/RebootWhenQuietRunner.php');
+check(strpos($src_t, '$owed = self::owed_since(self::host_report_of($n), $now);') !== false
+		&& strpos($src_t, "if (\$owed === null) {\n\t\t\treturn 'no reboot is owed';") !== false,
+	'tick() and waiting_words judge a reboot owed by the same rule');
+
 section('The task');
 
 $json = json_decode(file_get_contents(__DIR__ . '/../tasks/RebootWhenQuiet.json'), true);
@@ -150,13 +173,14 @@ section('Why a machine waits, on every page');
 // The words find the machine's hosted sites themselves: Fleet Security once
 // passed none, and called a machine whose sites could not answer ready.
 $wp = new ReflectionMethod('RebootWhenQuietRunner', 'waiting_words');
-check($wp->getNumberOfParameters() === 1, 'waiting_words takes the machine alone and finds the sites it hosts');
+check($wp->getNumberOfRequiredParameters() === 1, 'waiting_words takes the machine alone and finds the sites it hosts');
 $calls = array();
 foreach (array('views/admin/fleet_security.php', 'includes/node_detail_tabs/overview.php') as $f) {
 	preg_match_all('/waiting_words\(([^)]*)\)/', file_get_contents(__DIR__ . '/../' . $f), $m);
 	foreach ($m[1] as $args) { $calls[] = $f . ': ' . $args; }
 }
-check(count($calls) === 2, 'Fleet Security and the node page both say why a machine waits', implode(' | ', $calls));
+check(count($calls) === 3 && count(array_filter($calls, function ($c) { return substr($c, -7) === ': $node' || substr($c, -4) === ': $n'; })) === 3,
+	'Fleet Security and the node page (for the kernel\'s flag, and for services only a reboot moves) say why a machine waits', implode(' | ', $calls));
 $src = file_get_contents(__DIR__ . '/../includes/RebootWhenQuietRunner.php');
 check(strpos($src, "new MultiManagedHost(array('mgh_mgn_managed_node_id'") !== false, 'the sites a machine hosts are found through the host group naming it, as tick() pairs them (the machine itself carries no group)');
 check(strpos($src, "a site it hosts (") !== false, 'a hosted site whose agent cannot answer is named, as tick() does not ask that machine');

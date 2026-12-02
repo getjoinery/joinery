@@ -37,6 +37,8 @@
  * person (KINDS), and a few plain words for the page; summary() gathers them
  * into the page's one answer: is everything patched, and is anything mine to do.
  *
+ * @version 1.10 - a service on replaced code owes a reboot by RebootWhenQuietRunner::services_owing_reboot, the rule the
+ *                reboot task acts on: one the hourly check restarts itself is no issue for its first two hours
  * @version 1.9 - a machine on an Ubuntu our early fixes are not built for says it takes none (package_fixes.other_release);
  *               one that refused a newer early-fix list is red (channel_refused); a container host on another release that
  *               takes them for its containers' base is not flagged
@@ -249,24 +251,25 @@ class FleetSecurityView {
 					$add('amber', 'reboot', 'a reboot owed for over a day', 'reboot owed since ' . gmdate('M j', $since));
 				}
 			}
-			// What serves the sites on replaced code is old code serving;
-			// any other service waits for its own restart (B25).
+			// What serves the sites on replaced code is old code serving (B25);
+			// any other service owes a reboot by the reboot task's own rule
+			// (RebootWhenQuietRunner::services_owing_reboot), so this page
+			// never says a reboot is owed that the task would not take. One the
+			// hourly check restarts itself, inside its grace, is no issue.
 			$snr = $hr['services_needing_restart'] ?? null;
 			if (is_array($snr) && $snr['services']) {
-				$others = array();
 				foreach ($snr['services'] as $svc) {
 					if (preg_match(IncidentSourceOldCodeServing::SITE_SERVICES, $svc) || preg_match(IncidentSourceOldCodeServing::SITE_BINARIES, $svc)) {
 						$row['old_code'][] = $svc;
 						$row['code'] = 'old';
-					} else {
-						$others[] = $svc;
 					}
 				}
+				$others = RebootWhenQuietRunner::services_owing_reboot($hr, $now)['services'];
 				if ($others) {
-					$add('amber', 'reboot', count($others) . ' other service' . (count($others) === 1 ? ' runs' : 's run') . ' replaced code until '
-						. (count($others) === 1 ? 'it restarts' : 'they restart') . ' (' . implode(', ', array_slice($others, 0, 4))
+					$add('amber', 'reboot', count($others) . ' other service' . (count($others) === 1 ? ' runs' : 's run') . ' replaced code until the machine reboots ('
+						. implode(', ', array_slice($others, 0, 4))
 						. (count($others) > 4 ? ', and ' . (count($others) - 4) . ' more' : '') . ')',
-						count($others) . ' background service' . (count($others) === 1 ? '' : 's') . ' on old code until a restart');
+						count($others) . ' background service' . (count($others) === 1 ? '' : 's') . ' on old code until a reboot');
 				}
 			}
 			// Our own builds ahead of Ubuntu: what each machine runs, in words.

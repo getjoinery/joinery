@@ -3,6 +3,10 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.8 - after the check, the services an update left on replaced code that restart safely
+#                (networkd-dispatcher, unattended-upgrades: RESTART_SAFE) are restarted, never while a package
+#                run is under way; needrestart's own list leaves both to a reboot, and Fleet Security showed
+#                every machine owing one for them
 # Version: 1.7 - after converge, a withdrawn build is installed back down by install_package_fixes.sh rollback,
 #                under its own 30-minute bound (reviewer2 B7); the runner's timer only where this box issues
 #                or mirrors the package fix channel (B10)
@@ -443,6 +447,31 @@ if [ "${#AT_ONCE[@]}" -gt 0 ] && [ -f "$INSTALL_UPDATES" ]; then
     S[checked_at]="$(now)"
     simulate || say "${S[check_error]}"
     state_save
+fi
+
+# Services an update left running replaced code that are safe to restart
+# now. needrestart restarts what it can after every package run, but leaves
+# networkd-dispatcher (its rule for anything named network*) and
+# unattended-upgrades (listed as a oneshot, which on Ubuntu it is not: it is
+# the helper that waits for shutdown) to a reboot, so they stayed on old code
+# for good and the machine read as owing a reboot. Both restart cleanly. The
+# second, stopped while an update runs, stops that update, so nothing is
+# restarted while a package run is under way; the next hour does it. dbus is
+# never restarted here: what a restart of it breaks only a reboot mends.
+RESTART_SAFE='^(networkd-dispatcher|unattended-upgrades)\.service$'
+if [ ! -f "${TROOT}/.dockerenv" ] && [ ! -f "${TROOT}/run/.containerenv" ] && command -v needrestart > /dev/null 2>&1; then
+    if pgrep -x 'apt-get|apt|dpkg|aptitude' > /dev/null 2>&1 || pgrep -f 'unattended-upgrade( |$)' > /dev/null 2>&1; then
+        say "a package run is under way: services on replaced code are left for the next check"
+    else
+        while IFS= read -r svc; do
+            [[ "$svc" =~ $RESTART_SAFE ]] || continue
+            if timeout --kill-after=10 120 systemctl restart "$svc" < /dev/null > /dev/null 2>&1; then
+                say "restarted ${svc}, which ran code an update replaced"
+            else
+                say "${svc} runs code an update replaced and could not be restarted"
+            fi
+        done < <(timeout --kill-after=10 120 needrestart -b -r l 2> /dev/null < /dev/null | sed -n 's/^NEEDRESTART-SVC: //p')
+    fi
 fi
 
 # A container host's sites run on its base image, which only site_refresh.sh
