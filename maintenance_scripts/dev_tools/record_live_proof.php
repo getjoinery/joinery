@@ -2,8 +2,8 @@
 <?php
 /**
  * Record that an agent word ran once on a real machine (specs/fleet_security_patching.md
- * WP7): a row of plugins/server_manager/agent_live_proofs.json, which the publish page
- * reads to say which changed words a release would ship without such a run.
+ * WP7): a row of plugins/server_manager/agent_live_proofs.json. 'list' reads it to say
+ * which changed words a release would ship without such a run.
  *
  * Usage:
  *   php record_live_proof.php list                 the words this release changes, proven or not
@@ -14,6 +14,7 @@
  * ran on: the agent source's committed version unless --agent-version names the build
  * the run used. Run it after the live run, on the files that ran.
  *
+ * @version 1.2 - the publish page no longer reads the record
  * @version 1.1 - the row is written by AgentLiveProofs::record(), which the live test also uses
  * @version 1.0
  */

@@ -66,6 +66,7 @@
         "/admin/server_manager/node_detail",
         "/admin/server_manager/nodes",
         "/admin/server_manager/nodes_edit",
+        "/admin/server_manager/rollouts",
         "/admin/server_manager/target_info",
         "/admin/server_manager/updates",
         "/app_bridge",

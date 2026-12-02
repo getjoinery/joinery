@@ -16,6 +16,8 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.24 - a release that changes agent words publishes like any other: no list of unproven words, no
+ *                Publish these without a live run box, and Publish and roll out is offered for it
  * @version 1.23 - the Staged rollout page is merged in: the rollout under way and Stop, the hand-ordered rollout
  *                under Options, recent rollouts; Publish and roll out drafts the notes and publishes with
  *                Deploy to all managed nodes in one press
@@ -242,11 +244,6 @@ if ($_POST && ($_POST['action'] ?? '') === 'publish_upgrade') {
 			}
 			if (($blocked = AgentDistPublisher::uncommittedAdvice()['lines'])) {
 				throw new Exception('Commit and push first. ' . implode(' ', $blocked));
-			}
-			// A changed agent word that has never run on a real machine ships only
-			// when the publisher says so (fleet_security_patching WP7, Q5).
-			if (AgentLiveProofs::publish_warnings() && empty($_POST['live_proof_ack'])) {
-				throw new Exception('This release changes agent words that have not run on a real machine. Tick the box that says you are publishing them anyway, or record their live run first.');
 			}
 			$built = JobCommandBuilder::build_publish_upgrade($self, $params);
 			$job = ApplyAndPublish::createPublishJob($self, $built, $params, $session->get_user_id());
@@ -479,17 +476,10 @@ if ($running) {
 $published = StagedRolloutRunner::published_release();
 $deploy_plan = StagedRolloutRunner::deploy_all_plan();
 // Publish and roll out: one press drafts the notes, then publishes with Deploy
-// to all managed nodes. Offered only where a draft can be written, and not
-// while a changed agent word waits on its live run: that publish is the
-// publisher's say-so, ticked on the form under Options.
-$unproven_words = AgentLiveProofs::publish_warnings();
+// to all managed nodes. Offered only where a draft can be written.
 $one_press = '';
-if (!$cannot_publish && !$nothing_to_publish && !$running) {
-	if (!ReleaseNotesDrafter::available()) {
-		$one_press = 'Drafting the notes needs the Joinery AI plugin, which is not active here: publish from Options, writing the notes yourself.';
-	} elseif ($unproven_words) {
-		$one_press = 'This release changes agent words that have not run on a real machine: publish it from Options, where you say you are publishing them anyway.';
-	}
+if (!$cannot_publish && !$nothing_to_publish && !$running && !ReleaseNotesDrafter::available()) {
+	$one_press = 'Drafting the notes needs the Joinery AI plugin, which is not active here: publish from Options, writing the notes yourself.';
 }
 
 $page = new AdminPage();
@@ -657,23 +647,6 @@ $formwriter->checkboxinput('deploy_all', 'Deploy to all managed nodes', [
 	'checked'  => false,
 	'helptext' => StagedRolloutRunner::deploy_all_description(StagedRolloutRunner::deploy_all_plan()),
 ]);
-// The changed agent words with no recorded run on a real machine (WP7, Q5): a
-// root process the fleet runs on this plane's say-so, shipped untried only
-// when the publisher says so.
-$unproven = AgentLiveProofs::publish_warnings();
-if ($unproven) {
-	echo '<div class="jy-callout jy-callout-warning"><strong>Agent words that have not run on a real machine.</strong> '
-		. 'Each runs as root on the fleet. A gate stubs what a machine runs, and install_security_updates once passed its gate and waited ten minutes on every real machine. '
-		. 'Run each on a test server, then record it with <code>php maintenance_scripts/dev_tools/record_live_proof.php WORD --where=... --what=...</code>.<ul class="mb-0">';
-	foreach ($unproven as $word => $why) {
-		echo '<li><code>' . htmlspecialchars($word) . '</code>: ' . htmlspecialchars($why) . '</li>';
-	}
-	echo '</ul></div>';
-	$formwriter->checkboxinput('live_proof_ack', 'Publish these without a live run', [
-		'checked'  => false,
-		'helptext' => 'The publish is refused unless this is ticked while the list above is not empty.',
-	]);
-}
 if (!$already_published) {
 	$formwriter->submitbutton('btn_submit', $may_mint ? 'Publish Upgrade' : 'Republish ' . htmlspecialchars($current));
 }

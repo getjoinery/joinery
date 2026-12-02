@@ -7,8 +7,8 @@
  * its gate stubbed pgrep as "nothing running", and on every real machine it
  * waited ten minutes and said busy. A word is a root process the fleet runs
  * on the plane's say-so, so a new or changed one gets one live run on a real
- * test server before it ships, and the publish page warns about any that has
- * not (the owner's choice: a warning, not a block).
+ * test server before it ships. Nothing gates a publish on it: the record and
+ * record_live_proof.php's list say which changed words have had their run.
  *
  * A word has changed when, since the release this plane last published:
  *   - its Go file under the agent's primitives/ changed (git, from the commit
@@ -26,6 +26,7 @@
  * server and runs each changed word through an agent built for the run
  * (AgentLiveProofRun, agent_live_proofs_live_test).
  *
+ * @version 1.3 - publish_warnings() removed: a publish is not held or warned on a changed word
  * @version 1.2 - a script's change is read from the commit a publish ships (shipped_sha256), not the working tree
  * @version 1.1 - record(): one place a proof is written, for the script and the live test
  * @version 1.0
@@ -211,7 +212,7 @@ class AgentLiveProofs {
 		if (!is_array($d)) {
 			$d = array('_about' => 'Agent words run once on a real machine before release (specs/fleet_security_patching.md WP7). '
 				. 'Added with maintenance_scripts/dev_tools/record_live_proof.php or the live test agent_live_proofs_live; '
-				. 'the publish page warns about a changed word with no row here.', 'proofs' => array());
+				. 'record_live_proof.php list names a changed word with no row here.', 'proofs' => array());
 		}
 		$kept = array();
 		foreach ((array)($d['proofs'] ?? array()) as $p) {
@@ -226,15 +227,5 @@ class AgentLiveProofs {
 		return $row;
 	}
 
-	public static function publish_warnings(): array {
-		$src = AgentDistPublisher::sourcePath();
-		if (!is_dir($src . '/primitives')) {
-			return array();
-		}
-		$manifest = AgentDistPublisher::readManifest(PathHelper::getIncludePath('agent_dist'));
-		$since = is_array($manifest) ? ($manifest['source_commit'] ?? null) : null;
-		$version = (string)(AgentDistPublisher::readCommittedVersion($src) ?? '');
-		return self::unproven(self::changed($src, is_string($since) ? $since : null, dirname(PathHelper::getRootDir())), $version, self::proofs());
-	}
 }
 ?>
