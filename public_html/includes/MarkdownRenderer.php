@@ -2,10 +2,11 @@
 /**
  * MarkdownRenderer - Shared markdown-to-HTML renderer
  *
- * Extracted from adm/admin_spec_view.php for reuse across
- * the spec viewer and help documentation viewer.
+ * Renders the admin help documentation viewer's pages, and any other
+ * markdown the admin shows.
  *
- * Version: 1.12
+ * Version: 1.13
+ * @changelog 1.13 - Header no longer names the removed spec viewer.
  * @changelog 1.12 - Placeholders are expanded only where present (a heading's
  *   slug, a mention's name): the full-map expansion per heading was quadratic.
  *   A link or image whose target holds a placeholder (code, a mention) stays

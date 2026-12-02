@@ -107,13 +107,6 @@
           "order": 7
         },
         {
-          "slug": "system-specs",
-          "title": "Specifications",
-          "url": "/admin/server_manager/specs",
-          "order": 8,
-          "settingActivate": "upgrade_server_active"
-        },
-        {
           "slug": "server-manager-domains",
           "title": "Domains",
           "url": "/admin/server_manager/domains",
