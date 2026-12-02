@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -558,6 +558,36 @@ chk "  and one this run cannot read is unread, not drift" "$(jv "$T/hard.json" h
 hard "$T/no/_kernel_settings.sh"
 chk "without _kernel_settings.sh beside it: unknown" "$(jv "$T/hard.json" hardening)" "unknown"
 chk "  where it is looked for beside the script, by default" "$(grep -c 'pwd)/../install_tools/_kernel_settings.sh}"' "$SCRIPT")" "1"
+echo "=== The parser jail (parser_jail) ==="
+# The reader alone, pointed at a stub launcher: the real one's answer depends
+# on this box's kernel.
+sed -n -e '/^CMD_TIMEOUT=/p' -e '/^JAIL_BIN=/p' -e '/^emit_parser_jail() {/,/^}/p' "$SCRIPT" > "$T/jail_fns.sh"
+chk "the reader was found, and parses" "$(grep -c -E '^(CMD_TIMEOUT=|JAIL_BIN=|emit_parser_jail\(\))' "$T/jail_fns.sh")|$(bash -n "$T/jail_fns.sh" && echo parses)" "3|parses"
+pj() { (HOST_REPORT_JAIL="$1"; . "$T/jail_fns.sh"; CMD_TIMEOUT="${2:-10}"; emit_parser_jail) 2>/dev/null; }
+mkjail() { printf '#!/bin/sh\n%s\n' "$2" > "$T/$1"; chmod 755 "$T/$1"; }
+mkjail jail_ok 'printf "%s\n" "$*" > "$0.args"; echo 997'
+chk "a run that answers as the jail user: ok" "$(pj "$T/jail_ok")" '{"state":"ok"}'
+chk "  asked the installer's way: id -u under a five-second limit" "$(cat "$T/jail_ok.args")" "--timeout=5 -- /usr/bin/id -u"
+mkjail jail_old 'echo "joinery-jail: Landlock ABI 4 on this kernel; the fence needs 6 or later" >&2; exit 70'
+printf '{"parser_jail":%s}' "$(pj "$T/jail_old")" > "$T/pj.json"
+chk "a kernel below the jail's floor: refused, with the launcher's own words (docker-prod, 2026-12-02)" \
+    "$(jv "$T/pj.json" parser_jail.state)|$(jv "$T/pj.json" parser_jail.reason)" "refused|joinery-jail: Landlock ABI 4 on this kernel; the fence needs 6 or later"
+mkjail jail_root 'echo 0'
+chk "a run that answers as root is no jail: refused" "$(printf '{"p":%s}' "$(pj "$T/jail_root")" > "$T/pj.json"; jv "$T/pj.json" p.state)" "refused"
+mkjail jail_hostile 'echo "first line" >&2; printf "%s\n" "bad \"},\"x\":{\"y <b>\\\\" >&2; exit 1'
+printf '{"parser_jail":%s}' "$(pj "$T/jail_hostile")" > "$T/pj.json"
+chk "a reason is its last line, quotes, brackets and backslashes dropped, and the object stays JSON" \
+    "$(jv "$T/pj.json" parser_jail.reason)" "bad ,x:y b"
+mkjail jail_long "printf 'x%.0s' \$(seq 1 400) >&2; exit 1"
+printf '{"parser_jail":%s}' "$(pj "$T/jail_long")" > "$T/pj.json"
+chk "  and is at most 160 characters" "$(jv "$T/pj.json" parser_jail.reason | wc -c | tr -d ' ')" "160"
+mkjail jail_hang 'sleep 5'
+printf '{"parser_jail":%s}' "$(pj "$T/jail_hang" 1)" > "$T/pj.json"
+chk "a launcher that hangs costs its key, not the report" "$(jv "$T/pj.json" parser_jail.state)|$(jv "$T/pj.json" parser_jail.reason)" "refused|no answer within 1 seconds"
+chk "no launcher on the machine (a site container host): none" "$(pj "$T/no/joinery-jail")" '"none"'
+chk "  where it is looked for, by default, is where the installer puts it" "$(grep -c '^JAIL_BIN="${HOST_REPORT_JAIL:-/usr/local/sbin/joinery-jail}"' "$SCRIPT")" "1"
+chk "  and it is never asked into a site container" "$(grep -A14 '^emit_parser_jail() {' "$SCRIPT" | grep -c -E 'engine|docker|podman')" "0"
+
 chk "with no limits on the machine, a site's drops are none" "$(jv "$T/root.json" containers.0.outbound_dropped)" "none"
 
 echo "=== Outbound limits (outbound_limits.sh) ==="

@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.166 - a host report's parser_jail (host_report 1.54): ok, refused with the launcher's reason, or none
  * @version 1.165 - a host report's conntrack keeps up_seconds, how long the machine has been up (host_report 1.53)
  * @version 1.164 - a host report's services_needing_restart keeps first_seen, when each service was first seen on replaced
  *                 code, carried from the report it replaces (host_report_restart_first_seen): the reboot they owe is timed by it
@@ -5771,6 +5772,8 @@ HTML;
 			// The pinned kernel and network settings against the running kernel (host_report 1.29); null from an older node.
 			// A stored report from an older node holds null here, kept null when it is read back (reviewer2 R5).
 			'hardening'                    => (array_key_exists('hardening', $in) && $in['hardening'] !== null) ? self::host_report_hardening($in['hardening']) : null,
+			// One run through the parser jail where it is installed (host_report 1.54); null from an older node.
+			'parser_jail'                  => (array_key_exists('parser_jail', $in) && $in['parser_jail'] !== null) ? self::host_report_parser_jail($in['parser_jail']) : null,
 			'containers'                   => array_key_exists('containers', $in) ? self::host_report_containers($in['containers']) : null,
 			// The sites in /var/www/html on the machine (host_report 1.32); null from an older node.
 			'sites'                        => array_key_exists('sites', $in) ? self::host_report_names($in['sites']) : null,
@@ -6349,6 +6352,26 @@ HTML;
 			'unread' => self::host_report_count($in['unread'] ?? null),
 			'drift'  => $drift,
 		);
+	}
+
+	/**
+	 * One run of a harmless command through the parser jail (host_report 1.54):
+	 * none where the machine has no launcher (a site container host: its sites'
+	 * own reports carry it), unknown for anything not its shape, else ok, or
+	 * refused with the launcher's last line, reduced to plain text and capped.
+	 */
+	public static function host_report_parser_jail($in) {
+		if ($in === 'none') {
+			return 'none';
+		}
+		if (!is_array($in) || !in_array($in['state'] ?? null, array('ok', 'refused'), true)) {
+			return 'unknown';
+		}
+		if ($in['state'] === 'ok') {
+			return array('state' => 'ok');
+		}
+		$reason = is_string($in['reason'] ?? null) ? substr(preg_replace('#[^A-Za-z0-9 .,:;()/_-]#', '', $in['reason']), 0, 160) : '';
+		return array('state' => 'refused', 'reason' => $reason);
 	}
 
 	/**

@@ -182,9 +182,11 @@ function admin_file_upload_process_logic(array $input): LogicResult {
 			// is announced from there, if it is public then (admin_file_edit).
 			false
 		);
-		if (!$file->resize() && $file->variant_refusal() !== null) {
-			// Saved, but too large to make sizes from: the row says so.
-			$thisfile->warning = $file->variant_refusal();
+		// Saved, but no sizes made (too large to decode, or the decoder could
+		// not run just then): the row says so.
+		$warning = $file->resize_for_upload();
+		if ($warning !== null) {
+			$thisfile->warning = $warning;
 		}
 
 		// Add the file ID to the response object, and answer the file's own

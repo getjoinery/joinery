@@ -13,6 +13,7 @@
  * sources (IncidentSources), which the Reconcile Incidents task turns into
  * incidents (incident_triage.md). All read stored facts and never probe.
  *
+ * @version 1.39 - the plane:parser_jail incident source (the parser jail cannot run where the site runs)
  * @version 1.38 - the plane:connection_table incident source (a connection table nearly full, or connections dropped)
  * @version 1.37 - the hosted_ai_credit fulfillment provider (AI credit for one of the buyer's sites; specs/hosted_ai_credit.md)
  * @version 1.36 - plane:reboot_not_back (a machine asked to reboot that has not come back; specs/automatic_reboot_when_quiet.md WP3)
@@ -80,7 +81,7 @@ foreach (array('IncidentSourceSiteDown', 'IncidentSourceBackupFailed', 'Incident
 	'IncidentSourceBreakGlassAttention', 'IncidentSourceBreakGlassNoHolder', 'IncidentSourceNeverDo',
 	'IncidentSourceUnsealDaemon', 'IncidentSourceAgentNotAdmitted', 'IncidentSourceBuyerMailFailed',
 	'IncidentSourceSiteNoRelaySlot', 'IncidentSourceSiteBuildFailed', 'IncidentSourceFixAheadOfUbuntu',
-	'IncidentSourcePackageFixUbuntuNewer', 'IncidentSourceRebootNotBack') as $incident_source) {
+	'IncidentSourcePackageFixUbuntuNewer', 'IncidentSourceRebootNotBack', 'IncidentSourceParserJail') as $incident_source) {
 	IncidentSources::register(new $incident_source());
 }
 // A kept root password is sealed to its holder's vault (beta_break_glass_root_access

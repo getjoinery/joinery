@@ -18,6 +18,7 @@
  *                (specs/image_decode_memory.md)
  * @version 1.2 - base_sha256 / base_metadata_sha256 guard a new version (B10)
  * @version 1.3 - a collaborator's new version of the owner's file is written under rule_checked_write() behind can_write()
+ * @version 1.4 - the warning also covers sizes not made just then (the image decoder could not start): File::resize_for_upload()
  */
 
 function drive_upload_complete_logic(array $input): LogicResult {
@@ -481,11 +482,10 @@ function drive_upload_complete_logic(array $input): LogicResult {
 			}
 			_drive_store_encrypted_thumbnail($file, $enc_thumb_b64);
 		} elseif ($file->is_image()) {
-			// A photo too large to decode within image_decode_max_mb is kept as
-			// uploaded, without sizes; the response says so.
-			if (!$file->resize('all') && $file->variant_refusal() !== null) {
-				$warning = $file->variant_refusal();
-			}
+			// A photo kept without sizes (too large to decode within
+			// image_decode_max_mb, or the decoder could not run just then) is
+			// still saved; the response says so.
+			$warning = $file->resize_for_upload();
 		}
 		$up->discard();
 		DriveUsage::recompute($owner_id);

@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_sources_test.php
  *
+ * @version 1.13 - plane:parser_jail: critical when a run through the parser jail is refused, with the launcher's reason
  * @version 1.12 - plane:security_fix_pending measures a wait to the machine's last look, not the plane's clock
  * @version 1.11 - plane:backups_stopped waits two days, not a week, for a new node with no recovery key
  * @version 1.10 - plane:site_refresh: a host running site containers with no nightly timer on (fleet_security_patching WP4)
@@ -83,7 +84,7 @@ foreach (array('plane:site_down', 'plane:backup_failed', 'plane:backups_stopped'
 	'plane:release_log', 'plane:release_log_blind', 'plane:agent_update_refused',
 	'plane:release_log_entry', 'plane:release_log_tail_blind', 'plane:mail_gateway', 'plane:site_code_unverified',
 	'plane:cloud_account_key', 'plane:kernel_warning', 'plane:kernel_settings', 'plane:site_refresh',
-	'plane:security_fix_pending', 'plane:old_code_serving') as $want) {
+	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail') as $want) {
 	check(in_array($want, $names, true), $want . ' is registered');
 }
 
@@ -201,6 +202,38 @@ check($ks->evaluate($node) === null, 'A container, or a report that could not re
 $set(array('mgn_last_host_report' => JobResultProcessor::sanitise_host_report(array())));
 check($ks->evaluate($node) === null && JobResultProcessor::sanitise_host_report(array())['hardening'] === null,
 	'A report from before the field: nothing');
+
+// ---------------------------------------------------------------------------
+section('The parser jail cannot run');
+
+$pj = new IncidentSourceParserJail();
+$hj = function ($j) { return JobResultProcessor::sanitise_host_report(array('parser_jail' => $j)); };
+$set(array('mgn_last_host_report' => $hj(array('state' => 'refused', 'reason' => 'joinery-jail: Landlock ABI 4 on this kernel; the fence needs 6 or later'))));
+$v = $pj->evaluate($node);
+check($v !== null && $v['severity'] === 'critical' && $v['detail']['Reason'] === 'joinery-jail: Landlock ABI 4 on this kernel; the fence needs 6 or later'
+	&& strpos($v['detail']['Fix'] ?? '', 'Ubuntu 26.04') !== false,
+	'A kernel below the jail\'s floor: critical, the launcher\'s words, and the upgrade as the fix (docker-prod, 2026-12-02)', json_encode($v));
+$set(array('mgn_last_host_report' => $hj(array('state' => 'refused', 'reason' => 'joinery-jail: user joinery-jail does not exist'))));
+$v = $pj->evaluate($node);
+check($v !== null && !isset($v['detail']['Fix']) && $v['detail']['Reason'] === 'joinery-jail: user joinery-jail does not exist',
+	'Any other refusal: still an incident, with no kernel advice', json_encode($v));
+$set(array('mgn_last_host_report' => $hj(array('state' => 'refused', 'reason' => '<script>"x"</script>'))));
+$v = $pj->evaluate($node);
+check($v !== null && $v['detail']['Reason'] === 'scriptx/script', 'A reason is plain text: markup and quotes dropped', json_encode($v));
+$set(array('mgn_last_host_report' => $hj(array('state' => 'refused'))));
+$v = $pj->evaluate($node);
+check($v !== null && $v['detail']['Reason'] === 'the launcher gave none', 'A refusal with no reason still opens', json_encode($v));
+$set(array('mgn_last_host_report' => $hj(array('state' => 'ok'))));
+check($pj->evaluate($node) === null, 'A run went through: nothing');
+$set(array('mgn_last_host_report' => $hj('none')));
+check($pj->evaluate($node) === null, 'No launcher on the machine (a site container host): nothing');
+$set(array('mgn_last_host_report' => $hj(array('state' => 'broken'))));
+check($pj->evaluate($node) === null && $hj(array('state' => 'broken'))['parser_jail'] === 'unknown', 'Anything not its shape: unknown, nothing');
+$set(array('mgn_last_host_report' => JobResultProcessor::sanitise_host_report(array())));
+check($pj->evaluate($node) === null && JobResultProcessor::sanitise_host_report(array())['parser_jail'] === null,
+	'A report from before the field: nothing');
+$again = $hj(array('state' => 'refused', 'reason' => 'joinery-jail: Landlock ABI 4'));
+check(JobResultProcessor::sanitise_host_report($again)['parser_jail'] === $again['parser_jail'], 'A stored reading reads back the same');
 
 // ---------------------------------------------------------------------------
 section('The nightly replacement of a host\'s site containers');

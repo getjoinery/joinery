@@ -28,6 +28,9 @@ class FileBlobException extends SystemBaseException {}
  * pointing at a blob is in the same visibility class. Dedup scoping and the
  * flip / copy-on-write split in File::move_to_correct_directory() maintain it.
  *
+ * @version 1.6.0 - last_resize_refusal(): why this request's resize() made no sizes, a transient refusal too, so an
+ *                upload can tell the person who sent it (docker-prod, 2026-12-02: the jail could not start and the
+ *                photo card said nothing)
  * @version 1.5.1 - a blob kept as unknown bytes is asked its type again when the same bytes next arrive: a type
  *                  question that could not be asked no longer stands for good (reviewer2 B9)
  * @version 1.5.0 - sizes are cut in the parser jail (ImageCutter): this class writes finished bytes and
@@ -1124,6 +1127,7 @@ class FileBlob extends SystemBase {
 	 * @return bool true when the sizes were written
 	 */
 	public function resize($size_key = 'all') {
+		$this->last_resize_refusal = null;
 		if (!$this->is_image()) {
 			return false;
 		}
@@ -1197,6 +1201,24 @@ class FileBlob extends SystemBase {
 		} catch (Throwable $e) {
 			error_log('FileBlob: could not correct the type of the files on blob ' . (int)$blob->key . ': ' . $e->getMessage());
 		}
+	}
+
+	/** @var array|null why this request's last resize() made no sizes: {why, transient} */
+	private $last_resize_refusal = null;
+
+	/**
+	 * Why this request's last resize() made no sizes, in words for a person, and
+	 * whether a later try may succeed (transient: the site was out of memory
+	 * just then, or the decoder could not be started). A transient refusal is
+	 * never recorded on the blob (variant_refusal()), so this is the only place
+	 * the request that met it can read it. Null when the last resize() made its
+	 * sizes, or made none for another reason (not a picture, a refusal recorded
+	 * earlier).
+	 *
+	 * @return array|null {why: string, transient: bool}
+	 */
+	public function last_resize_refusal() {
+		return $this->last_resize_refusal;
 	}
 
 	/** The reason this blob's last resize was refused, or null. */
@@ -1384,6 +1406,7 @@ class FileBlob extends SystemBase {
 				$cut = ImageCutter::cut($src_path, $wanted, $max['width'], $max['height']);
 			} catch (ImageDecodeRefused $e) {
 				error_log('FileBlob resize refused for ' . basename($src_path) . ': ' . $e->getMessage());
+				$this->last_resize_refusal = array('why' => $e->getMessage(), 'transient' => (bool)$e->transient);
 				// A transient refusal (the site was out of memory just then) is
 				// not recorded: the next ensure_variant() or regenerate tries again.
 				if ($record && !$e->transient) {

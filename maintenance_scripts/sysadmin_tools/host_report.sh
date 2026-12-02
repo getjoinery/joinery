@@ -8,6 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.54 - parser_jail: one run of a harmless command through the parser jail (joinery-jail) where it is
+#                installed (a site's machine, or inside a site container, where the site's own agent runs this):
+#                ok, refused with the launcher's own reason (a kernel below the jail's Landlock floor), or none
 # Version: 1.53 - conntrack carries up_seconds, how long the machine has been up: a report taken right after a
 #                boot, before the host converger's first tick, reads the kernel's defaults, not a refused setting
 # Version: 1.52 - package_fixes: whether each fix is installed is read from dpkg now, not from the state
@@ -1617,6 +1620,29 @@ emit_hardening() {
     printf '{"state":"%s","pinned":%d,"unread":%d,"drift":[%s]}' "$([[ $n -eq 0 ]] && echo ok || echo drift)" "$pinned" "$unread" "$drift"
 }
 
+# The parser jail (install_tools/install_parser_jail.sh, joinery_jail/): one
+# run of a harmless command through it, the way its installer proves it, so a
+# machine whose kernel the launcher refuses (below its Landlock floor), or that
+# cannot run it for any other reason, is seen before an upload fails. Asked
+# where it is installed: a site's machine, or inside a site container, where
+# the site's own agent runs this report. A site container host's own report
+# says none; it is never asked into a container (the host does not run a
+# site's commands). ok, refused with the launcher's own last line, or none.
+JAIL_BIN="${HOST_REPORT_JAIL:-/usr/local/sbin/joinery-jail}"   # tests only: another file
+emit_parser_jail() {
+    local both last
+    [[ -x "$JAIL_BIN" ]] || { printf '"none"'; return; }
+    both="$(timeout "$CMD_TIMEOUT" "$JAIL_BIN" --timeout=5 -- /usr/bin/id -u 2>&1 </dev/null)"
+    if [[ "$both" =~ ^[1-9][0-9]*$ ]]; then
+        printf '{"state":"ok"}'
+        return
+    fi
+    last="$(printf '%s\n' "$both" | grep -v '^[[:space:]]*$' | tail -n 1)"
+    last="${last//[^A-Za-z0-9 .,:;()\/_-]/}"
+    [[ -n "$last" ]] || last="no answer within ${CMD_TIMEOUT} seconds"
+    printf '{"state":"refused","reason":"%s"}' "${last:0:160}"
+}
+
 # The security fixes this machine is waiting for, from its hourly check
 # (security_check.sh, specs/fleet_security_patching.md WP1): "none" where it
 # has never run. Every value is read again here, as the refresh's state is.
@@ -2007,6 +2033,7 @@ printf '"served_certificates":%s,' "$(emit_served_certificates)"
 printf '"host_restrictions":%s,' "$(emit_host_restrictions)"
 printf '"site_engine":%s,' "$(emit_site_engine)"
 printf '"hardening":%s,' "$(emit_hardening)"
+printf '"parser_jail":%s,' "$(emit_parser_jail)"
 printf '"containers":%s,' "$(emit_containers)"
 printf '"sites":%s,' "$(emit_sites)"
 printf '"site_security":%s,' "$(emit_site_security)"

@@ -549,16 +549,18 @@ $hostile = array(
 		'release_upgrade' => array('offered' => "New release '26.04'", 'checked_at' => 'yesterday')),
 	'cpus' => '4; reboot',
 	'hostname' => 'web1<script>; rm',
+	'parser_jail' => array('state' => 'refused', 'reason' => 'Landlock "ABI" <4>'),
 	'surprise' => 'key',
 );
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 40 && array_key_exists('conntrack', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 41 && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
 	&& array_key_exists('hardening', $capped) && array_key_exists('site_refresh', $capped)
 	&& array_key_exists('data_root_provider_layer', $capped) && array_key_exists('package_fixes', $capped),
 	'unknown keys are dropped and every known key is present (data_root_encryption, host_restrictions, data_root_script, data_root_stopped, data_root_provider_layer, boot_id, site_engine, hardening, site_refresh, security_pending, services_needing_restart, sites, script_version among them)', var_export(array_keys($capped), true));
+check($capped['parser_jail'] === array('state' => 'refused', 'reason' => 'Landlock ABI 4'), 'a parser jail reason keeps plain text only', var_export($capped['parser_jail'], true));
 check($capped['hostname'] === 'web1scriptrm', 'a hostname keeps only letters, digits, dots and hyphens', var_export($capped['hostname'], true));
 check(JobResultProcessor::sanitise_host_report(array())['hostname'] === null
 	&& JobResultProcessor::sanitise_host_report(array('hostname' => array('x')))['hostname'] === 'unknown'

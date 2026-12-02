@@ -5,6 +5,7 @@
  * Manages entity photo associations (upload, delete, reorder, update_caption).
  * Does not load or know about entity models — only manages eph_entity_photos rows.
  *
+ * @version 1.2.2 - the warning also covers sizes not made just then (the image decoder could not start): File::resize_for_upload()
  * @version 1.2.1 - the photo is named for its detected type (photo.jpg), never the browser's name: a picture named
  *                  x.pdf was kept public as a PDF
  * @version 1.2.0 - an upload that is not a plain image is refused: it makes a public file
@@ -118,13 +119,10 @@ switch ($action) {
 			exit;
 		}
 
-		// Generate resized versions. A photo too large to decode within
-		// image_decode_max_mb is kept as uploaded, without sizes, and the
-		// response says so.
-		$warning = null;
-		if (!$file->resize() && $file->variant_refusal() !== null) {
-			$warning = $file->variant_refusal();
-		}
+		// Generate resized versions. A photo kept without sizes (too large to
+		// decode within image_decode_max_mb, or the decoder could not run just
+		// then) is still saved, and the response says so.
+		$warning = $file->resize_for_upload();
 
 		// Get next sort order
 		$existing = new MultiEntityPhoto(

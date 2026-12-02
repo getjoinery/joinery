@@ -62,6 +62,8 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.27.0 - resize_for_upload(): make an upload's sizes and say, in words for its sender, why none were made,
+ *                a transient failure (the decoder could not start) included
  * @version 1.26.0 - $anchor_fact = 'file': a Fortress file carries a Fortress anchor seal and its own
  *   reader list (fil_fortress_readers); protection_level() checks it (specs/fortress_new_material_anchors.md)
  * @version 1.25.0 - detect_mime_file() and detect_mime_bytes() never run libmagic in this process: the commonest types
@@ -2132,6 +2134,36 @@ public static function get_by_name($name, $search_deleted = false) {
 	function variant_refusal(){
 		$blob = $this->_blob();
 		return ($blob && $blob->key) ? $blob->variant_refusal() : null;
+	}
+
+	/**
+	 * Make every size of a file just uploaded, and say what the person who sent
+	 * it needs to hear when none were made: null when the sizes were made (or
+	 * there are none to make: not a picture, an encrypted file), else one
+	 * sentence or two. A refusal that will stand (too large to decode) is
+	 * recorded on the blob and its own words say the photo was kept as
+	 * uploaded. A transient one (the site was out of memory just then, or the
+	 * image decoder could not be started) is not recorded, so the size a page
+	 * asks for is made when it is next shown (ensure_variant()): the words say
+	 * the photo was saved and that the site tries again.
+	 *
+	 * @return string|null
+	 */
+	function resize_for_upload(){
+		if ($this->resize()) {
+			return null;
+		}
+		$blob = $this->_blob();
+		$last = $blob ? $blob->last_resize_refusal() : null;
+		if ($last !== null && $last['transient']) {
+			$why = trim((string)$last['why']);
+			$words = 'The photo was saved, but its sizes could not be made just now. ' . $why;
+			if (stripos($why, 'tried again') === false) {
+				$words .= ' The site tries again each time the photo is shown.';
+			}
+			return $words;
+		}
+		return $this->variant_refusal();
 	}
 
 	/**

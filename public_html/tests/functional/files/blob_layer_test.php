@@ -418,6 +418,9 @@ try {
 	ImageDecoder::$decode_count = 0;
 	check($fr->resize() === false, 'refused: resize returns false');
 	check(ImageDecoder::$decode_count === 0, 'refused: nothing was decoded');
+	$rl = $br->last_resize_refusal();
+	check(is_array($rl) && $rl['transient'] === false && strpos($rl['why'], 'saved as uploaded') !== false,
+		'refused: the request that met it can read why, and that it will stand', json_encode($rl));
 	check($fr->variant_refusal() !== null && strpos($fr->variant_refusal(), 'saved as uploaded') !== false, 'refused: the reason is on the file, in words', (string)$fr->variant_refusal());
 	check((new FileBlob((int)$br->key, true))->is_variant_refused(), 'refused: and recorded on the blob row');
 	check(is_file(blob_original_path($br)), 'refused: the original is kept');
@@ -425,6 +428,8 @@ try {
 		'refused: a thumbnail request neither decodes nor retries');
 	ImageDecoder::set_ceiling_for_tests(null);
 	check($fr->resize() === false, 'refused: a raised ceiling alone does not retry (the record holds)');
+	check($fr->resize_for_upload() === $fr->variant_refusal(),
+		'refused: an upload\'s warning is the recorded reason, whose words say the photo was kept', (string)$fr->resize_for_upload());
 	$br->clear_variant_refusal();
 	check($fr->resize() === true && !(new FileBlob((int)$br->key, true))->is_variant_refused(), 'refused: clearing the record (what regenerate does) retries and succeeds, clearing it');
 
@@ -442,7 +447,13 @@ try {
 	$bt = $ft->_blob();
 	check($ft->resize() === false, 'killed: resize returns false');
 	check($ft->variant_refusal() === null && !(new FileBlob((int)$bt->key, true))->is_variant_refused(), 'killed: nothing is recorded on the blob');
+	$tl = $bt->last_resize_refusal();
+	check(is_array($tl) && $tl['transient'] === true, 'killed: the request that met it can still read why, marked transient', json_encode($tl));
+	$tw = (string)$ft->resize_for_upload();
+	check(strpos($tw, 'The photo was saved, but its sizes could not be made just now. ') === 0 && strpos($tw, 'tried again') !== false,
+		'killed: an upload\'s warning says the photo was saved and is tried again, though nothing is recorded (docker-prod, 2026-12-02: the photo card said nothing)', $tw);
 	ImageDecoder::set_djpeg_for_tests('');
+	check($ft->resize_for_upload() === null && $bt->last_resize_refusal() === null, 'killed: the next attempt (here, without djpeg) succeeds, and its upload warns of nothing');
 	check($ft->resize() === true, 'killed: the next attempt (here, without djpeg) succeeds');
 	ImageDecoder::set_djpeg_for_tests(null);
 
