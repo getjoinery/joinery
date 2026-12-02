@@ -8,6 +8,7 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.4 - the passphrase button asks the second factor before the phrase is typed
  * @version 1.3 - a passkey that cannot hold a key reveals #vault-phrase-fallback (the passphrase's cost and the
  *                passkeys that can); the phrase is chosen by that panel's own button, not a confirm
  * @version 1.2 - passkeys made on another domain are listed apart, as not working here, with Remove only
@@ -781,6 +782,9 @@ document.addEventListener('DOMContentLoaded', function () {
     if (phraseFallbackBtn) {
         phraseFallbackBtn.addEventListener('click', async function () {
             if (!await JoineryModal.confirmAsync('If you forget your passphrase and lose your recovery codes, everything sealed in your vault is permanently lost - nobody can recover it for you. Continue?', { confirmLabel: 'I understand' })) return;
+            // The second factor before the phrase is typed, so a step-up never
+            // throws a typed phrase away (the setup wizard does the same).
+            if (!await stepUpFirst()) return;
             var phrase = await JoineryModal.promptAsync('Set a passphrase (12+ characters):', { inputType: 'password', confirmLabel: 'Create' });
             if (!phrase) return;
             if (phrase.length < 12) { JoineryModal.alert('Use a passphrase of at least 12 characters.'); return; }
