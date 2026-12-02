@@ -8,6 +8,8 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.3 - a passkey that cannot hold a key reveals #vault-phrase-fallback (the passphrase's cost and the
+ *                passkeys that can); the phrase is chosen by that panel's own button, not a confirm
  * @version 1.2 - passkeys made on another domain are listed apart, as not working here, with Remove only
  * @version 1.1 - the passphrase prompts say a vault a passphrase opens holds nothing only the devices may open
  * @version 1.0
@@ -654,6 +656,10 @@ document.addEventListener('DOMContentLoaded', function () {
             // (specs/one_vault_experience.md § R8): offered only then.
             document.getElementById('vault-passphrase-enroll-btn').classList.toggle('d-none', !status.passphrase_allowed);
             document.getElementById('vault-passphrase-remove-btn').classList.toggle('d-none', !status.has_passphrase);
+            // Every passkey proved unable to hold a key: show what a passphrase
+            // costs and the passkeys that can, beside Set Up.
+            var fallback = document.getElementById('vault-phrase-fallback');
+            if (fallback) { fallback.classList.toggle('d-none', !(!status.set_up && status.passphrase_allowed)); }
             if (!status.set_up) {
                 notSetUp.classList.remove('d-none');
                 locked.classList.add('d-none');
@@ -754,23 +760,40 @@ document.addEventListener('DOMContentLoaded', function () {
             // home. Eligibility stays server-decided: the action
             // refuses an account with any working passkey route.
             if (e.data && e.data.prf_unsupported) {
-                if (!await JoineryModal.confirmAsync('This passkey cannot hold an encryption key - a limit of the device or security key itself, not a setting. A passkey from a newer phone, laptop or password manager is the better route. If none of your passkeys can, you can unlock with a memorized passphrase instead - weaker than a passkey: what your vault holds is then as safe from a copied database as the passphrase is hard to guess. For that reason a vault opened by a passphrase cannot hold anything only your devices may open: Fortress mail, Fortress folders and the password manager need a passkey that can hold a key. If you forget it and lose your recovery codes, the data is gone for good. Use a passphrase?', { confirmLabel: 'Use a passphrase' })) return;
-                var phrase = await JoineryModal.promptAsync('Set a passphrase (12+ characters):', { inputType: 'password', confirmLabel: 'Create' });
-                if (!phrase) return;
-                if (phrase.length < 12) { JoineryModal.alert('Use a passphrase of at least 12 characters.'); return; }
-                try {
-                    var created = await VaultKeyring.setupVault({ acknowledged: true, passphrase: phrase });
-                    if (secondFactorRedirect(created.result)) return;
-                    JoinerySealed.adopt(VaultKeyring.ROOT, created.rootSession);
-                    showCodes(created.codes);
-                } catch (e2) {
-                    JoineryModal.alert(e2.message || 'Could not set up your vault.');
+                // The server has recorded the failure: if no passkey on the
+                // account can hold a key, the status now offers the panel.
+                await refresh();
+                var panel = document.getElementById('vault-phrase-fallback');
+                if (panel && !panel.classList.contains('d-none')) {
+                    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                } else {
+                    JoineryModal.alert('This passkey cannot hold an encryption key. Try another of your passkeys, or add one that can.');
                 }
                 return;
             }
             JoineryModal.alert(e.message || 'Could not set up your vault.');
         }
     });
+
+    // Chosen only after reading #vault-phrase-fallback: the cost and the
+    // passkeys that could do better are on the page above this button.
+    var phraseFallbackBtn = document.getElementById('vault-phrase-fallback-btn');
+    if (phraseFallbackBtn) {
+        phraseFallbackBtn.addEventListener('click', async function () {
+            if (!await JoineryModal.confirmAsync('If you forget your passphrase and lose your recovery codes, everything sealed in your vault is permanently lost - nobody can recover it for you. Continue?', { confirmLabel: 'I understand' })) return;
+            var phrase = await JoineryModal.promptAsync('Set a passphrase (12+ characters):', { inputType: 'password', confirmLabel: 'Create' });
+            if (!phrase) return;
+            if (phrase.length < 12) { JoineryModal.alert('Use a passphrase of at least 12 characters.'); return; }
+            try {
+                var created = await VaultKeyring.setupVault({ acknowledged: true, passphrase: phrase });
+                if (secondFactorRedirect(created.result)) return;
+                JoinerySealed.adopt(VaultKeyring.ROOT, created.rootSession);
+                showCodes(created.codes);
+            } catch (e) {
+                JoineryModal.alert(e.message || 'Could not set up your vault.');
+            }
+        });
+    }
 
     document.getElementById('vault-unlock-btn').addEventListener('click', async function () {
         if (await JoineryVaultLock.unlock()) { await refresh(); }

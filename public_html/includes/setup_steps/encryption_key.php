@@ -5,6 +5,8 @@
  * vault_setup_options / vault_setup_verify / vault_setup_passphrase). Included by views/setup.php with $page, $viewer, $settings,
  * $next_key in scope.
  *
+ * @version 2.0 - before the phrase route: what a passphrase costs (no Fortress) and the passkeys that can hold a key
+ *                (includes/vault_passphrase_fallback_notice.php); the phrase is chosen by its own button
  * @version 1.9 - names $viewer, which views/setup.php sets
  * @version 1.8 - its scripts are assets/js/setup/encryption_key.js; the phrase minimum is data-min-chars (no inline script)
  * @version 1.7 - the shown-once panel offers the codes only
@@ -43,23 +45,21 @@ $setup_vault_phrase_return = '/setup?step=encryption_key&phrase=1';
 	</div>
 <?php } elseif ($setup_vault_blocked) { ?>
 	<div id="setup-vault-phrase-branch">
-	<div class="jy-callout jy-callout-warning">
-		<div class="jy-callout-title">This device can't hold your key</div>
-		<p>Your passkeys sign you in, but they cannot derive an encryption key — a limit of the device or security key itself, not a setting you can change. Common on iPhones before iOS 18, Windows 10, and older security keys.</p>
-		<p>If you have a newer phone, laptop or a password manager, adding a passkey there is the better route. Otherwise you can unlock with a phrase you memorise.</p>
-	</div>
+	<?php require(PathHelper::getIncludePath('includes/vault_passphrase_fallback_notice.php')); ?>
 	<div class="setup-choice jy-mt-2">
-		<a class="btn btn-primary" href="/profile/security">&larr; Add a passkey elsewhere</a>
-<?php if ($setup_vault_stepup_first) { ?>
-		<a class="btn btn-secondary" href="/profile/verify-stepup?return=<?php echo urlencode($setup_vault_phrase_return); ?>">Use a passphrase instead</a>
-<?php } else { ?>
-		<button type="button" class="btn btn-secondary" id="setup-vault-phrase-open">Use a passphrase instead</button>
-<?php } ?>
+		<a class="btn btn-primary" href="/profile/security">&larr; Add one of these passkeys</a>
 	</div>
 	<p class="jy-muted">Adding a passkey happens on your security page; the "Finish setup" reminder in the header brings you back here.</p>
+	<div class="jy-mt-2">
+<?php if ($setup_vault_stepup_first) { ?>
+		<a class="btn btn-secondary" style="white-space: normal; text-align: left;" href="/profile/verify-stepup?return=<?php echo urlencode($setup_vault_phrase_return); ?>">I don't have or don't want to use any of these. Use a passphrase instead of a passkey.</a>
+<?php } else { ?>
+		<button type="button" class="btn btn-secondary" style="white-space: normal; text-align: left;" id="setup-vault-phrase-open">I don't have or don't want to use any of these. Use a passphrase instead of a passkey.</button>
+<?php } ?>
+	</div>
 
 	<div id="setup-vault-phrase" class="d-none jy-mt-3">
-		<p class="jy-muted">A phrase you type is weaker than a passkey you tap — it can be guessed, and it can be phished. It is here because your device leaves no better option. Use something long and unique, and store it in a password manager if you have one. Minimum <?php echo $setup_vault_phrase_min; ?> characters.</p>
+		<p class="jy-muted">Use something long and unique, and store it in a password manager if you have one. Minimum <?php echo $setup_vault_phrase_min; ?> characters.</p>
 		<label class="setup-field">
 			<span>Passphrase</span>
 			<input type="password" id="setup-vault-phrase-1" autocomplete="new-password">

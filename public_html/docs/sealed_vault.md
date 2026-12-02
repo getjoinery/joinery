@@ -423,6 +423,11 @@ passkey must:
   route around it.
 - `logic/vault_setup_passphrase_logic.php` is the only action that reaches
   this path.
+- Before the phrase is chosen, the person reads what it costs (guessable,
+  no Fortress mailboxes, Fortress folders or password manager) and the passkeys
+  that can hold a key, then picks the phrase with its own button: the setup
+  wizard's encryption step and the security page both render
+  `includes/vault_passphrase_fallback_notice.php` for this.
 
 Accepted trade: no passkey opens such a vault — only the phrase or a recovery
 code, both memorized or written-down secrets. It is the best available on

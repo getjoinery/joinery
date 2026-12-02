@@ -283,6 +283,13 @@
                     <p>Seal your mail and chat content so it's readable only when you unlock it with a passkey or a recovery code.</p>
                     <p class="d-none" id="vault-needs-passkey"><strong>Add a passkey first.</strong> Your vault opens with a passkey, so set one up under Passkeys above; you can then set up your vault here.</p>
                     <button type="button" class="btn btn-primary" id="vault-setup-btn">Set Up Your Vault</button>
+                    <!-- Shown when every passkey on the account has proved it cannot
+                         hold a key: the cost of a passphrase and the passkeys that can,
+                         before the phrase is chosen by its own button. -->
+                    <div class="jy-mt-3 d-none" id="vault-phrase-fallback">
+                        <?php require(PathHelper::getIncludePath('includes/vault_passphrase_fallback_notice.php')); ?>
+                        <button type="button" class="btn btn-secondary jy-mt-2" style="white-space: normal; text-align: left;" id="vault-phrase-fallback-btn">I don't have or don't want to use any of these. Use a passphrase instead of a passkey.</button>
+                    </div>
                 </div>
 
                 <div class="d-none" id="vault-locked">
