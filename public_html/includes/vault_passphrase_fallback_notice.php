@@ -13,6 +13,7 @@
  * trying, never by this list (docs/sealed_vault.md § When a passkey cannot
  * hold the key).
  *
+ * @version 1.1 - Proton Pass can; Windows Hello since its February 2026 update
  * @version 1.0
  */
 ?>
@@ -29,10 +30,10 @@
 	<ul>
 		<li>An iPhone or iPad on iOS 18.4 or later, or a Mac on macOS 15 or later, with the passkey saved in Apple Passwords (iCloud Keychain).</li>
 		<li>An Android phone, or Chrome on any computer, with the passkey saved in Google Password Manager.</li>
-		<li>1Password, on any device.</li>
+		<li>1Password or Proton Pass.</li>
 		<li>A FIDO2 security key such as a YubiKey 5 (not through Safari on an iPhone or iPad).</li>
-		<li>Windows 11 with Windows Hello, fully updated.</li>
+		<li>Windows 11 with Windows Hello, updated since February 2026 (not passkeys saved in Microsoft Password Manager).</li>
 		<li>Your phone from this computer: when the browser asks for a passkey, choose to use a phone or tablet and scan the code. This works on a computer whose own passkeys can't, such as Linux or Windows 10.</li>
 	</ul>
-	<p class="jy-muted">These usually can't: Windows 10, iPhones before iOS 18.4, older security keys, and some password managers (Bitwarden, Dashlane, Proton Pass, KeePassXC). Use an up-to-date browser either way.</p>
+	<p class="jy-muted">These usually can't: Windows 10, iPhones before iOS 18.4, older security keys, and some password managers (Bitwarden, Dashlane, KeePassXC). Use an up-to-date browser either way.</p>
 </div>
