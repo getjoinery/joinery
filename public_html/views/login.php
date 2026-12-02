@@ -44,7 +44,7 @@
         <?php
         echo $page->render_messages('loginbox');
 
-        $formwriter = $page->getFormWriter('form1', ['action' => '/login', 'method' => 'POST']);
+        $formwriter = $page->getFormWriter('login_form', ['action' => '/login', 'method' => 'POST']);
         $formwriter->begin_form();
 
         $formwriter->textinput('email', 'Email or username:', [

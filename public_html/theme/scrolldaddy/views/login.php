@@ -26,7 +26,7 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 
 		echo $page->render_messages('loginbox');   		
 		
-		$formwriter = $page->getFormWriter('form1', ['action' => '/login', 'method' => 'POST']);
+		$formwriter = $page->getFormWriter('login_form', ['action' => '/login', 'method' => 'POST']);
 
 		echo $formwriter->begin_form();
 	?>

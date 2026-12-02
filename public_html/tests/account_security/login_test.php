@@ -65,7 +65,7 @@ function login_cleanup_ip($ip) {
 }
 
 /** The token a sign-in form on this session carries (FormWriter issues it). */
-function login_form_token($form_id = 'form1') {
+function login_form_token($form_id = 'login_form') {
 	new FormWriterV2HTML5($form_id);
 	return $_SESSION['csrf_tokens'][$form_id]['token'] ?? '';
 }
@@ -115,10 +115,20 @@ check($res->error === null && !login_is_retry($res) && $res->redirect !== null,
 // form from signing a visitor into an account of its choosing.
 foreach (array('no token' => '', 'a token this session never issued' => str_repeat('ab', 32)) as $what => $token) {
 	$res = login_call(array('email' => $email, 'password' => $password, '_csrf_token' => $token));
-	check($res->redirect === null && $res->error !== null && stripos($res->error, 'expired') !== false,
-		"the right password with $what does not sign in",
+	check($res->redirect === '/login?msgtext=form_expired' && $res->error === null,
+		"the right password with $what does not sign in: back to a fresh form, saying it was out of date",
 		'redirect: ' . var_export($res->redirect, true) . ' error: ' . var_export($res->error, true));
 }
+
+// Its form has a name of its own: a page whose form is the common 'form1'
+// (forgot password, sign up), opened in another tab, leaves it good.
+$_SESSION = array();
+$token = login_form_token();
+new FormWriterV2HTML5('form1');
+$res = harness_call_logic('logic/login_logic.php', 'login_logic', array('email' => $email, 'password' => $password, '_csrf_token' => $token), 'POST');
+check($res->error === null && $res->redirect !== null && strpos((string)$res->redirect, 'form_expired') === false,
+	'the sign-in form stays good after another page issues its form1',
+	'redirect: ' . var_export($res->redirect, true) . ' error: ' . var_export($res->error, true));
 
 $res = login_call(array('email' => $email, 'password' => $password . 'X'));
 check(login_is_retry($res), 'a wrong password is refused',

@@ -47,8 +47,14 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// A sign-in needs no cookie, so SameSite cannot stop another site's form
 		// from signing a visitor into an account it controls: the form's token
 		// must be one this session issued.
+		// One that is not (an old tab, or a page opened since that issued its
+		// form a new token) is sent back to a fresh form with a message saying
+		// so: nothing was checked, so it is not a failed sign-in.
 		if (!SessionControl::form_token_issued($input['_csrf_token'] ?? '')) {
-			return LogicResult::error('This sign-in form expired. Reload the page and sign in again.');
+			if ($ajax) {
+				throw new AuthenticationException('This sign-in form had gone out of date. Reload the page and sign in again.');
+			}
+			return LogicResult::redirect('/login?msgtext=form_expired');
 		}
 
 		if ((empty($input['email']) && empty($input['lbx_email'])) ||
@@ -258,6 +264,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		'login_to_email_verify'=>'Please log in to verify your email address.',
 		'activation_sent'=>'This site requires email activation before you can log in. An activation email has been sent to ' . ($email !== '' ? $email : 'your address') . ' — click the link inside to activate, then log in again.',
 		'too_many_attempts'=>'Too many failed login attempts. Please try again in 15 minutes.',
+		'form_expired'=>'That sign-in form had gone out of date, so nothing was checked. Please sign in again.',
 		'activate_other_user'=>'You cannot activate a user while being logged in as another user.',
 	);
 
