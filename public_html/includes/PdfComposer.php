@@ -12,8 +12,9 @@
  * line of JSON, a newline, then the parts end to end: the source PDF if there
  * is one, then each image. The JSON says how long each part is.
  *
- * The answer is one line of JSON (each page's size in points, warnings, and,
- * when a seal was asked for, the byte range of the place left for it), a
+ * The answer is one line of JSON (each finished page's size in points, the
+ * finished page each recipe page became, warnings, and, when a seal was
+ * asked for, the byte range of the place left for it), a
  * newline, then the PDF as base64: DocumentText::finish() strips control
  * bytes from every answer, and base64 on its own line spares the caller a
  * second copy of it inside a decoded JSON document. The sealing
@@ -22,9 +23,15 @@
  * Positions are points from the top-left corner of the page as displayed. A
  * text mark's y is its baseline.
  *
+ * An HTML mark that does not fit its page continues on pages the library
+ * adds straight after it, so the finished file can have more pages than the
+ * recipe. A page's HTML marks are drawn after its other marks, each starting
+ * from the recipe's own page, and the page list answered is read back from
+ * the library once everything is drawn.
+ *
  * See docs/pdf_writer.md.
  *
- * @version 1.0
+ * @version 1.1
  */
 class PdfComposer implements SandboxParserInterface {
 
@@ -36,6 +43,10 @@ class PdfComposer implements SandboxParserInterface {
 	const FONT_WIDE = 'dejavusans';
 	/** What a character neither font has is drawn as. */
 	const MISSING = '?';
+	/** The space an HTML mark keeps clear at the top of an added page and the bottom of every page, in points. */
+	const HTML_CLEAR = 36.0;
+	/** The least height an HTML mark's clear space may leave for writing, in points. */
+	const HTML_LEAST_ROOM = 72.0;
 
 	/**
 	 * Windows-1252's characters above Latin-1: what the standard fonts draw
@@ -148,23 +159,33 @@ class PdfComposer implements SandboxParserInterface {
 		if ($title !== '') $pdf->setTitle($title);
 
 		$image_ids = array();
-		$sizes = array();
+		$recipe_pages = array();
 		foreach (array_values($pages) as $index => $page) {
 			$number = $index + 1;
+			// The room this page's HTML marks may write in. A page the library
+			// adds for an HTML mark is a copy of this one, margins included, so
+			// the clear space is the page's: the largest any of its marks asks.
+			$margin = $describe ? null : self::htmlMargin($marks_by_page[$number] ?? array());
+			$extra = $margin === null ? array() : array('margin' => $margin);
 			try {
 				if (is_array($page) && isset($page['source'])) {
 					$from = (int)$page['source'];
 					if ($src === null || $from < 1 || $from > $source_pages) {
 						throw new DocumentTextException('pdf: page ' . $number . ' names source page ' . $from . ' of ' . $source_pages);
 					}
-					$pdf->addPageFromImport($src, $from);
+					// What the library's addPageFromImport() does, with margins.
+					$tpl = $pdf->importPage($src, $from);
+					$w = (float)$pdf->toUnit($tpl->getWidth());
+					$h = (float)$pdf->toUnit($tpl->getHeight());
+					$pdf->addPage(array('format' => '', 'width' => $w, 'height' => $h, 'orientation' => $w > $h ? 'L' : 'P') + $extra);
+					$pdf->useImportedPage($tpl, 0.0, 0.0, $w, $h, array('keepAspectRatio' => false));
 				} elseif (is_array($page) && is_array($page['blank'] ?? null)) {
 					$w = (float)($page['blank'][0] ?? 0);
 					$h = (float)($page['blank'][1] ?? 0);
 					if ($w < 72 || $h < 72 || $w > 14400 || $h > 14400) {
 						throw new DocumentTextException('pdf: page ' . $number . ' has an impossible size');
 					}
-					$pdf->addPage(array('format' => '', 'width' => $w, 'height' => $h, 'orientation' => $w > $h ? 'L' : 'P'));
+					$pdf->addPage(array('format' => '', 'width' => $w, 'height' => $h, 'orientation' => $w > $h ? 'L' : 'P') + $extra);
 				} else {
 					throw new DocumentTextException('pdf: page ' . $number . ' is neither a source page nor a blank one');
 				}
@@ -174,21 +195,46 @@ class PdfComposer implements SandboxParserInterface {
 				throw new DocumentTextException('pdf: page ' . $number . ' could not be added: ' . self::words($e));
 			}
 			$now = $pdf->page->getPage();
-			$sizes[] = array(round((float)$now['width'], 2), round((float)$now['height'], 2));
+			$pid = (int)$now['pid'];
+			$recipe_pages[] = $pid + 1;
 			if ($describe) continue;
+			if ($margin !== null && (float)$now['height'] - $margin['CT'] - $margin['CB'] < self::HTML_LEAST_ROOM) {
+				throw new DocumentTextException('pdf: the clear space of an html mark on page ' . $number . ' leaves no room to write');
+			}
+			// HTML last: a mark that runs over leaves the library on a page it
+			// added, and nothing else of this page's may land there.
+			$ordered = array();
 			foreach ($marks_by_page[$number] ?? array() as $mark) {
+				if (($mark['kind'] ?? '') !== 'html') $ordered[] = $mark;
+			}
+			foreach ($marks_by_page[$number] ?? array() as $mark) {
+				if (($mark['kind'] ?? '') === 'html') $ordered[] = $mark;
+			}
+			foreach ($ordered as $mark) {
 				try {
+					$pdf->page->setCurrentPage($pid);
 					self::draw($pdf, $mark, $images, $image_ids, (float)$now['height'], $replaced);
 				} catch (DocumentTextException $e) {
 					throw $e;
 				} catch (Throwable $e) {
 					throw new DocumentTextException('pdf: a mark on page ' . $number . ' could not be drawn: ' . self::words($e));
 				}
+				// Before the next mark, not after the last: a mark that never
+				// stops adding pages is stopped by the page limit.
+				if ($limit > 0 && count($pdf->page->getPages()) > $limit) {
+					throw new DocumentTextException('pdf: more than ' . $limit . ' pages', DocumentText::SKIPPED);
+				}
 			}
 		}
 
+		// The finished file's pages, as the library holds them now.
+		$sizes = array();
+		foreach ($pdf->page->getPages() as $made) {
+			$sizes[] = array(round((float)$made['width'], 2), round((float)$made['height'], 2));
+		}
 		if ($replaced) $warnings[] = 'characters_replaced';
-		$answer = array('pages' => $sizes, 'warnings' => $warnings, 'replaced' => implode('', array_keys($replaced)));
+		$answer = array('pages' => $sizes, 'recipe_pages' => $recipe_pages, 'warnings' => $warnings,
+			'replaced' => implode('', array_keys($replaced)));
 		if ($describe) {
 			return (string)json_encode($answer, JSON_UNESCAPED_UNICODE);
 		}
@@ -240,6 +286,27 @@ class PdfComposer implements SandboxParserInterface {
 			// (allowedHosts is left at its default, none).
 			fileOptions: array('allowedPaths' => array($fonts), 'markupAllowedPaths' => array()),
 		);
+	}
+
+	/**
+	 * The margins of a page that carries HTML marks, or null for a page with
+	 * none: `top` is where writing starts on a page the library adds, `bottom`
+	 * is where it stops on every page.
+	 *
+	 * @return ?array{CT:float, CB:float}
+	 */
+	private static function htmlMargin(array $marks): ?array {
+		$top = null;
+		$bottom = null;
+		foreach ($marks as $mark) {
+			if (($mark['kind'] ?? '') !== 'html') continue;
+			$t = isset($mark['top']) && is_numeric($mark['top']) ? (float)$mark['top'] : self::HTML_CLEAR;
+			$b = isset($mark['bottom']) && is_numeric($mark['bottom']) ? (float)$mark['bottom'] : self::HTML_CLEAR;
+			if ($t < 0 || $b < 0) throw new DocumentTextException('pdf: an html mark has a clear space below zero');
+			$top = $top === null ? $t : max($top, $t);
+			$bottom = $bottom === null ? $b : max($bottom, $b);
+		}
+		return $top === null ? null : array('CT' => $top, 'CB' => $bottom);
 	}
 
 	/** Draw one mark on the current page. */

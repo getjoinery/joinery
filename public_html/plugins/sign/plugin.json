@@ -1,0 +1,163 @@
+{
+    "name": "Joinery Sign",
+    "version": "0.1.0",
+    "description": "Send a PDF out to be signed. Signers need no account: each gets a private link, agrees to sign electronically, and signs on a phone or a desktop. Everyone receives the finished PDF with a certificate page and a seal that makes any later change detectable.",
+    "author": "Joinery",
+    "license": "PolyForm-Noncommercial-1.0.0",
+    "status": "experimental",
+    "receives_upgrades": true,
+    "included_in_publish": false,
+    "requires": {
+        "php": ">=8.0"
+    },
+    "tags": [
+        "signature",
+        "esign",
+        "pdf",
+        "documents"
+    ],
+    "bootstrap": "includes/bootstrap.php",
+    "fileSources": {
+        "sign_document": { "label": "Documents sent for signature", "internal": true, "default_view": false }
+    },
+    "adminMenu": [
+        {
+            "slug": "sign-admin",
+            "title": "Signatures",
+            "url": "/plugins/sign/admin/admin_sign",
+            "icon": "file-pdf",
+            "order": 18,
+            "settingActivate": "sign_active"
+        }
+    ],
+    "settingsGroups": {
+        "sign": "Joinery Sign"
+    },
+    "settings": [
+        {
+            "name": "sign_active",
+            "default": "1",
+            "group": "sign",
+            "label": "Joinery Sign enabled",
+            "type": "checkbox",
+            "helptext": "Turns sending documents for signature on. With it off the admin pages, the signers' links and every action refuse; existing requests and their documents are untouched."
+        },
+        {
+            "name": "sign_disclosure",
+            "default": "By ticking the box below you agree to use electronic records and signatures for this document, in place of paper.\n\nYou do not have to. You can choose Decline on the next step, and you can ask the sender for a paper copy.\n\nTo read and keep the document you need a device with a web browser, an email address, and a way to open and save PDF files.\n\nWhen you sign, your signature is recorded together with the time, your network address and your browser, and that record is attached to the finished document. Everyone who signs receives a copy.",
+            "group": "sign",
+            "label": "Consent text",
+            "type": "textarea",
+            "helptext": "What a signer must agree to before seeing the document. A request keeps the text as it stood when it was sent."
+        },
+        {
+            "name": "sign_default_expire_days",
+            "default": "30",
+            "group": "sign",
+            "label": "Days until a request expires",
+            "type": "number",
+            "validation": {"number": true, "min": 1, "max": 365},
+            "helptext": "The starting value for a new request; the sender can change it, up to 365."
+        },
+        {
+            "name": "sign_default_remind_days",
+            "default": "3",
+            "group": "sign",
+            "label": "Remind every (days)",
+            "type": "number",
+            "validation": {"number": true, "min": 0},
+            "helptext": "The starting value for a new request. 0 sends no reminders. A signer is reminded five times at most."
+        },
+        {
+            "name": "sign_copy_days",
+            "default": "30",
+            "group": "sign",
+            "label": "Days a signer's link can download the finished document",
+            "type": "number",
+            "validation": {"number": true, "min": 1},
+            "helptext": "After this many days from completion a signer's link opens only a note to ask the sender for a copy. The copy each party keeps is the one sent to them by email."
+        }
+    ],
+    "signals": {
+        "sign.sent": {
+            "label": "Document sent for signature",
+            "description": "An admin sent a document out to be signed.",
+            "category": "Joinery Sign",
+            "payload": {
+                "request_id": "Request id",
+                "title": "The document's title",
+                "status": "The request's status",
+                "source_user_id": "The admin who sent it"
+            }
+        },
+        "sign.signed": {
+            "label": "A signer signed",
+            "description": "One signer finished signing a document. Others may still be due.",
+            "category": "Joinery Sign",
+            "payload": {
+                "request_id": "Request id",
+                "title": "The document's title",
+                "status": "The request's status"
+            }
+        },
+        "sign.completed": {
+            "label": "Document fully signed",
+            "description": "Everyone has signed and the finished PDF has been made.",
+            "category": "Joinery Sign",
+            "payload": {
+                "request_id": "Request id",
+                "title": "The document's title",
+                "status": "The request's status",
+                "recipients": "User ids to tell: the sender"
+            },
+            "notify": {
+                "ntf_type": "system",
+                "supports_topic": false,
+                "default_email": false,
+                "title_template": "Signed by everyone: {title}",
+                "body_template": "The finished document is ready.",
+                "link_template": "/plugins/sign/admin/admin_sign_view?id={request_id}"
+            }
+        },
+        "sign.declined": {
+            "label": "A signer declined",
+            "description": "A signer declined to sign, which stops the request for everyone.",
+            "category": "Joinery Sign",
+            "payload": {
+                "request_id": "Request id",
+                "title": "The document's title",
+                "status": "The request's status",
+                "recipients": "User ids to tell: the sender"
+            },
+            "notify": {
+                "ntf_type": "system",
+                "supports_topic": false,
+                "default_email": false,
+                "title_template": "Declined: {title}",
+                "body_template": "A signer declined to sign.",
+                "link_template": "/plugins/sign/admin/admin_sign_view?id={request_id}"
+            }
+        },
+        "sign.voided": {
+            "label": "Signing request cancelled",
+            "description": "An admin cancelled a request before everyone had signed.",
+            "category": "Joinery Sign",
+            "payload": {
+                "request_id": "Request id",
+                "title": "The document's title",
+                "status": "The request's status",
+                "source_user_id": "The admin who cancelled it"
+            }
+        },
+        "sign.expired": {
+            "label": "Signing request expired",
+            "description": "A request passed its last day without everyone signing.",
+            "category": "Joinery Sign",
+            "payload": {
+                "request_id": "Request id",
+                "title": "The document's title",
+                "status": "The request's status"
+            }
+        }
+    }
+}

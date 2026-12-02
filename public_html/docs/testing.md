@@ -991,6 +991,10 @@ unique. A text column named like an email address is `email` without being
 named. `one_of` lists groups of fields a row holds exactly one of (a board
 member is a person or a group): a check that needs one of them filled empties
 the rest. `self_filled` lists required fields the model's own save() supplies.
+`append_only` (true) is for a log whose rows are written once: the tester makes
+a row, reads it back, checks that saving the loaded row and deleting it are
+both refused, and removes its row with SQL; the sections that update and delete
+rows are not run.
 Declare a fixture only when the field specs genuinely cannot express the rule.
 
 The model suites build every row through `save()`, which runs the model's own

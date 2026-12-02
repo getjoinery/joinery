@@ -14,7 +14,8 @@
  * value silently missing from the stamped copy, a character silently dropped,
  * HTML reaching a file or a URL, the sealing key reaching the subprocess, a
  * byte range from that subprocess trusted without being checked, a memory
- * fatal no caller can catch.
+ * fatal no caller can catch, an HTML mark that runs past its page answering
+ * a page list the file does not have.
  *
  * Fixtures are written by hand at run time (tests/fixtures/pdf/pdf_fixtures.php).
  *
@@ -30,7 +31,7 @@
  *
  * Run: php tests/unit/pdf_writer_test.php
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -55,6 +56,30 @@ $run = function (array $cmd, string $stdin = ''): array {
 	$out = stream_get_contents($pipes[1]);
 	$err = stream_get_contents($pipes[2]);
 	return array('exit' => proc_close($proc), 'out' => (string)$out, 'err' => (string)$err);
+};
+
+/**
+ * Each page's drawn text, in file order: a list of [text, x, y-from-the-top]
+ * per page that has any. Read from the content streams, which the library
+ * writes one per page in page order.
+ */
+$texts = function (string $pdf, array $heights): array {
+	$out = array();
+	if (!preg_match_all('/stream\r?\n(.*?)\r?\nendstream/s', $pdf, $m)) return $out;
+	foreach ($m[1] as $raw) {
+		$plain = @gzuncompress($raw);
+		if ($plain === false) $plain = $raw;
+		if (!preg_match_all('/([\d.]+) ([\d.]+) Td \((.*?)\) Tj/', $plain, $t, PREG_SET_ORDER)) continue;
+		$h = (float)($heights[count($out)] ?? 0);
+		$page = array();
+		foreach ($t as $one) $page[] = array($one[3], (float)$one[1], round($h - (float)$one[2], 2));
+		$out[] = $page;
+	}
+	return $out;
+};
+$has = function (array $page, string $text): bool {
+	foreach ($page as $one) if ($one[0] === $text) return true;
+	return false;
 };
 
 $sources = array(
@@ -148,6 +173,68 @@ check(strpos((string)$r['bytes'], '/Subtype /Image') === false && strpos((string
 	'and no picture was read into the document');
 $words = $read((string)$r['bytes']);
 check(strpos($words, 'Before') !== false && strpos($words, 'After') !== false, 'the words around them are drawn');
+
+section('An HTML mark that runs past its page');
+
+$rows = '';
+for ($i = 1; $i <= 120; $i++) $rows .= '<tr><td>Row ' . $i . '</td><td>value ' . $i . '</td></tr>';
+$long = '<h2>Certificate</h2><table border="1">' . $rows . '</table>';
+$r = PdfWriter::compose(array('pages' => array(array('blank' => array(612, 792)), array('blank' => array(792, 612))), 'marks' => array(
+	array('page' => 1, 'kind' => 'html', 'html' => $long, 'x' => 72, 'y' => 72, 'w' => 468),
+	array('page' => 1, 'kind' => 'text', 'text' => 'Listed after', 'x' => 300, 'y' => 50),
+	array('page' => 2, 'kind' => 'text', 'text' => 'On recipe page two', 'x' => 300, 'y' => 50),
+)));
+check($r['status'] === PdfWriter::OK, 'a table too long for its page composes', $r['status'] . ' ' . (string)$r['detail']);
+$letter = array('width' => 612.0, 'height' => 792.0);
+check($r['pages'] === array($letter, $letter, $letter, array('width' => 792.0, 'height' => 612.0)),
+	'the page list answered is the finished file\'s: added pages the size of the page they continue, straight after it', json_encode($r['pages']));
+check($r['recipe_pages'] === array(1, 4), 'and each recipe page is told which finished page it became', json_encode($r['recipe_pages']));
+$seen = $texts((string)$r['bytes'], array_column($r['pages'], 'height'));
+check(count($seen) === 4 && $has($seen[0], 'Row 1') && !$has($seen[0], 'Row 120') && $has($seen[2], 'Row 120'),
+	'the table runs from its page through the added ones, in order', (string)count($seen));
+check($has($seen[0], 'Listed after'), 'a mark listed after it on the same page is drawn on that page, not on an added one');
+check(count($seen) === 4 && $has($seen[3], 'On recipe page two') && count($seen[3]) === 1, 'and a later recipe page keeps its own marks');
+$clear = function (array $seen, array $touched, float $top, float $bottom, float $height): bool {
+	foreach ($touched as $n => $at) {
+		foreach ($seen[$at] as $one) {
+			if (strncmp($one[0], 'Row', 3) !== 0 && strncmp($one[0], 'value', 5) !== 0) continue;
+			if ($n > 0 && $one[2] < $top) return false;
+			if ($one[2] > $height - $bottom) return false;
+		}
+	}
+	return true;
+};
+check($clear($seen, array(0, 1, 2), 36, 36, 792), 'with nothing said, 36 points stay clear at the top of an added page and the bottom of every page');
+
+$r = PdfWriter::compose(array('pages' => array(array('blank' => array(612, 792))), 'marks' => array(
+	array('page' => 1, 'kind' => 'html', 'html' => $long, 'x' => 72, 'y' => 72, 'w' => 468, 'top' => 100, 'bottom' => 120),
+)));
+$seen = $texts((string)$r['bytes'], array_column($r['pages'], 'height'));
+check($r['status'] === PdfWriter::OK && count($r['pages']) === 3 && count($seen) === 3 && $clear($seen, array(0, 1, 2), 100, 120, 792) && !$clear($seen, array(0, 1, 2), 100, 300, 792),
+	'top and bottom set the clear space', json_encode($r['pages']));
+
+$r = PdfWriter::compose(array('pages' => array(array('blank' => array(612, 792)), array('blank' => array(612, 792))), 'marks' => array(
+	array('page' => 1, 'kind' => 'html', 'html' => $long, 'x' => 36, 'y' => 72, 'w' => 250),
+	array('page' => 1, 'kind' => 'html', 'html' => '<p>Second column</p>' . str_repeat('<p>More of it</p>', 80), 'x' => 320, 'y' => 72, 'w' => 250),
+)));
+$seen = $texts((string)$r['bytes'], array_column($r['pages'], 'height'));
+check($r['status'] === PdfWriter::OK && $r['recipe_pages'] === array(1, count($r['pages'])) && $has($seen[0], 'Row 1') && $has($seen[0], 'Second column') && $has($seen[1], 'More of it'),
+	'a second HTML mark on the page starts on that page too, and continues on the pages already added', json_encode($r['recipe_pages']));
+
+$many = array_fill(0, PdfWriter::MAX_PAGES - 1, array('blank' => array(612, 792)));
+$many[] = array('blank' => array(612, 792));
+$r = PdfWriter::compose(array('pages' => $many, 'marks' => array(
+	array('page' => PdfWriter::MAX_PAGES, 'kind' => 'html', 'html' => $long, 'x' => 72, 'y' => 72, 'w' => 468))));
+check($r['status'] === PdfWriter::TOO_LARGE && strpos((string)$r['detail'], 'pages') !== false && $r['bytes'] === null,
+	'pages an HTML mark adds count toward the page limit', $r['status'] . ' ' . (string)$r['detail']);
+unset($many);
+
+$r = PdfWriter::compose(array('pages' => array(array('blank' => array(612, 792))), 'marks' => array(
+	array('page' => 1, 'kind' => 'html', 'html' => '<p>x</p>', 'x' => 72, 'y' => 72, 'w' => 468, 'top' => 400, 'bottom' => 380))));
+check($r['status'] === PdfWriter::FAILED && strpos((string)$r['detail'], 'no room') !== false, 'clear space that leaves no room to write is refused', $r['status'] . ' ' . (string)$r['detail']);
+$r = PdfWriter::compose(array('pages' => array(array('blank' => array(612, 792))), 'marks' => array(
+	array('page' => 1, 'kind' => 'html', 'html' => '<p>x</p>', 'x' => 72, 'y' => 72, 'w' => 468, 'bottom' => -5))));
+check($r['status'] === PdfWriter::FAILED, 'and so is clear space below zero', $r['status'] . ' ' . (string)$r['detail']);
 
 section('What a recipe may not ask for');
 
@@ -332,6 +419,12 @@ if ($qpdf === null) {
 	$words = $read((string)$r['bytes']);
 	check($r['status'] === PdfWriter::OK && strpos($words, 'Plain outside words') !== false && strpos($words, 'Stamped on top') !== false,
 		'an outside page is copied and a mark drawn on it', $r['status'] . ' ' . (string)$r['detail']);
+
+	$r = PdfWriter::compose(array('source' => pdffix_simple('Plain outside words'), 'marks' => array(
+		array('page' => 1, 'kind' => 'html', 'html' => $long, 'x' => 72, 'y' => 300, 'w' => 468))));
+	$words = $read((string)$r['bytes']);
+	check($r['status'] === PdfWriter::OK && count($r['pages']) > 1 && $r['recipe_pages'] === array(1) && substr_count($words, 'Plain outside words') === 1 && strpos($words, 'Row 120') !== false,
+		'a page added to continue an HTML mark on an outside page is blank, not a second copy of that page', json_encode($r['pages']) . ' ' . substr_count($words, 'Plain outside words'));
 
 	// The typed value: the failure this guards against is silent.
 	$form = pdffix_form('Typed Value Zebra');

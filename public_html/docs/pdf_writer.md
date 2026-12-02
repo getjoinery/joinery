@@ -10,7 +10,7 @@ No feature touches a PDF library itself. Reading a PDF's text is `DocumentText` 
 PdfWriter::available(): array        // ['ok', 'reason', 'sources', 'seal']
 PdfWriter::normalize(string $pdf): array   // ['status', 'bytes', 'warnings', 'detail']
 PdfWriter::describe(string $pdf): array    // ['status', 'pages' => [['width', 'height'], ...], 'warnings', 'detail']
-PdfWriter::compose(array $recipe): array   // ['status', 'bytes', 'pages', 'warnings', 'seal', 'replaced', 'detail']
+PdfWriter::compose(array $recipe): array   // ['status', 'bytes', 'pages', 'recipe_pages', 'warnings', 'seal', 'replaced', 'detail']
 ```
 
 None of them throws. `status` is one of:
@@ -66,15 +66,18 @@ $result = PdfWriter::compose(array(
 ));
 ```
 
-- Positions are in points from the top-left corner of the page as displayed. `page` numbers the output's pages from 1. A page stored rotated comes out upright, at the size `describe()` reported.
+- Positions are in points from the top-left corner of the page as displayed. `page` numbers the recipe's pages from 1. A page stored rotated comes out upright, at the size `describe()` reported.
 - A text mark is one line; its `y` is the baseline, and a tab or line break in it is a space. `size` is in points, `color` is `#rrggbb`, and `bold` is a flag.
 - A `source` is always normalized first, so its warnings appear in the result.
 - With no `source`, `pages` is required and every page is blank.
 - `html` is the library's own HTML subset: headings, paragraphs, tables. It reads no file and no URL; an `<img>` draws nothing.
+- An HTML mark that does not fit continues on added pages of the same size, placed directly after its page; recipe pages after it move down. It starts at its `x` and `y` and keeps its `w` throughout. `top` is the space kept clear at the top of each added page and `bottom` the space kept clear at the bottom of every page it touches, 36 points each unless given. The clear space belongs to the page: where a page's HTML marks give different values, the largest is used.
+- A page's HTML marks are drawn after its other marks, in the order listed, each starting on the recipe's own page. A second one that runs over continues on the pages the first added.
+- `pages` in the answer is the finished file's pages, added ones included. `recipe_pages` holds, for each page of the recipe in order, the number of the finished page it became. A mark's `page` is always a recipe page.
 - Text is drawn in Helvetica when every character is in it and in DejaVu Sans otherwise. DejaVu Sans covers Latin, Greek and Cyrillic; it has no Chinese, Japanese or Korean. A character neither font has is drawn as `?`, with the warning above.
 - With `seal`, the result carries `'seal' => ['fingerprint' => <SHA-256 of the certificate>]`.
 
-Limits, each a constant on `PdfWriter`: a source of 15 MB (`MAX_SOURCE_BYTES`), 500 pages (`MAX_PAGES`), images of 4 MB together (`MAX_IMAGE_BYTES`), 2,000 marks (`MAX_MARKS`). The finished PDF has a ceiling of about 23 MB, which is `DocumentText::MAX_ANSWER_BYTES` once it is base64. A limit that can be told from the recipe is `too_large` before anything is opened; the page count of a source and the size of the result are found while composing.
+Limits, each a constant on `PdfWriter`: a source of 15 MB (`MAX_SOURCE_BYTES`), 500 pages (`MAX_PAGES`), images of 4 MB together (`MAX_IMAGE_BYTES`), 2,000 marks (`MAX_MARKS`). The finished PDF has a ceiling of about 23 MB, which is `DocumentText::MAX_ANSWER_BYTES` once it is base64. A limit that can be told from the recipe is `too_large` before anything is opened; the page count of a source, the pages an HTML mark adds and the size of the result are found while composing. Added pages count toward the 500.
 
 ## The seal
 
@@ -114,7 +117,7 @@ The library ships no fonts. `includes/pdf_fonts/` holds the definitions `PdfComp
 
 ## Tests
 
-- `tests/unit/pdf_writer_test.php` (safe tier): marks, fonts and replaced characters, HTML reading no file or URL, the limits, the seal verified by `openssl`, every refused byte range, the key staying out of the subprocess, the subprocess's extensions, typed form values, locked and password-protected files, an earlier signature, a rotated page, every limit at once in 128 MB, and the font folder left unchanged. Checks that start from an outside PDF are skipped where `qpdf` is absent.
+- `tests/unit/pdf_writer_test.php` (safe tier): marks, fonts and replaced characters, HTML reading no file or URL, an HTML mark that runs past its page (the finished page list, the map from recipe pages, order, the page limit, a second mark on the same page, the clear space), the limits, the seal verified by `openssl`, every refused byte range, the key staying out of the subprocess, the subprocess's extensions, typed form values, locked and password-protected files, an earlier signature, a rotated page, every limit at once in 128 MB, and the font folder left unchanged. Checks that start from an outside PDF are skipped where `qpdf` is absent.
 - `tests/functional/pdf_seal_identity_test.php` (test-db tier): the first mint, a mint and a renewal that lose a race, a value that cannot be opened, and old certificates staying known.
 - `tests/unit/document_text_test.php` covers a handler's declared folders and `runTool()` handing a program a file.
 - `tests/security/parser_surfaces_test.php` pins where the library and `qpdf` may be named.

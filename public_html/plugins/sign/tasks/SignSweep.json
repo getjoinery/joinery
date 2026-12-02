@@ -1,0 +1,13 @@
+{
+  "name": "Joinery Sign housekeeping",
+  "description": "Makes the finished PDF of every request everyone has signed, sends the finished documents, expires requests past their last day, sends reminders that are due, and removes uploads and documents no request points at.",
+  "activate_on_install": true,
+  "default_frequency": "every_run",
+  "config_fields": {
+    "finish_per_run": {
+      "type": "number",
+      "label": "Finished PDFs made per run (default 5)",
+      "required": false
+    }
+  }
+}

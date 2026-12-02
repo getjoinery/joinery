@@ -40,6 +40,7 @@ $recorded = array(
 	'plugins/mailbox/includes/ForwardConfirmation.php'        => 'confirm a forwarding address',
 	'plugins/server_manager/includes/InstanceTransfers.php'   => 'transfer emails to a buyer',
 	'plugins/server_manager/includes/JobResultProcessor.php'  => 'your site is ready',
+	'plugins/sign/includes/SignMail.php'                      => 'signature requests, reminders and finished documents',
 	'utils/email_send_test.php'                               => 'an operator\'s test send',
 );
 /** Left out: each marks its message unrecorded, or sends through an injected transport. */

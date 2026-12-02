@@ -95,6 +95,12 @@ class ModelTester {
                 if ($verbose) echo "Validating sequence synchronization...<br>\n"; flush();
                 $this->test_automated_sequence_synchronization($debug);
                 if ($verbose) echo "Read-only validation completed successfully<br>\n"; flush();
+            } elseif (property_exists($this->model_class, 'test_fixture') && !empty(($this->model_class)::$test_fixture['append_only'])) {
+                // A log that is written once and never changed: the other
+                // sections all update and delete rows, which is exactly what
+                // such a model refuses.
+                $this->test_automated_sequence_synchronization($debug);
+                $this->test_append_only($debug);
             } else {
                 // Full test mode: Run all tests including CRUD operations
                 if ($verbose) echo "Starting sequence synchronization tests...<br>\n"; flush();
@@ -328,6 +334,53 @@ class ModelTester {
         if ($debug || $verbose) echo "CRUD tests completed<br>\n";
     }
     
+    /**
+     * A model that declares $test_fixture['append_only']: a row can be made
+     * and read, and neither changed nor deleted through the model. The row
+     * this makes is removed with SQL, the way such a table is ever emptied.
+     */
+    protected function test_append_only($debug = false) {
+        $model_class = $this->model_class;
+        $model = new $model_class(null);
+        foreach ($this->generate_valid_test_data() as $field => $value) {
+            $model->set($field, $value);
+        }
+        $model->save();
+        $this->assert_true($model->key !== null, "Record should be created");
+        $key = $model->key;
+        try {
+            $model->load();
+            $this->assert_equals($key, $model->key, "Record should be loaded correctly");
+
+            $field = $this->find_updateable_field($model);
+            $value = $field ? $this->generate_different_value($field) : null;
+            if ($field && $value !== null) {
+                $refused = false;
+                $model->set($field, $value);
+                try {
+                    $model->save();
+                } catch (Exception $e) {
+                    $refused = true;
+                }
+                $this->assert_true($refused, "An append-only model should refuse to save a row it loaded");
+            }
+
+            $refused = false;
+            try {
+                $model->permanent_delete();
+            } catch (Exception $e) {
+                $refused = true;
+            }
+            $this->assert_true($refused, "An append-only model should refuse to delete a row");
+            $this->assert_true((bool)$model_class::check_if_exists($key), "The row should still be there");
+        } finally {
+            $q = DbConnector::get_instance()->get_db_link()->prepare(
+                'DELETE FROM ' . $model_class::$tablename . ' WHERE ' . $model_class::$pkey_column . ' = ?');
+            $q->execute(array($key));
+        }
+        $this->test_pass("Append-only: created, read, and refused change and deletion");
+    }
+
     /**
      * Test field validation using field specifications
      */

@@ -26,7 +26,7 @@
  *
  * See docs/pdf_writer.md.
  *
- * @version 1.0
+ * @version 1.1
  */
 class PdfWriter {
 
@@ -177,17 +177,21 @@ class PdfWriter {
 	 *                  image: `image` (a name), `w`, `h`
 	 *                  text:  `text`, `size`, `color` (#rrggbb), `bold`; y is the baseline
 	 *                  html:  `html` (headings, paragraphs, tables; no file or URL
-	 *                         is read), `w`, `size`, `color`
+	 *                         is read), `w`, `size`, `color`, `top`, `bottom`.
+	 *                         One that does not fit continues on added pages.
 	 *   title        the document's title
 	 *   seal         true to seal the result with this site's certificate
 	 *   seal_reason  the reason the seal states
 	 *
-	 * @return array{status:string, bytes:?string, pages:array, warnings:string[], seal:?array, detail:?string, replaced:string}
+	 * `pages` in the answer is the finished file's pages; `recipe_pages` is, for
+	 * each page of the recipe in order, the finished page it became (from 1).
+	 *
+	 * @return array{status:string, bytes:?string, pages:array, recipe_pages:int[], warnings:string[], seal:?array, detail:?string, replaced:string}
 	 */
 	public static function compose(array $recipe): array {
 		$answer = function (string $status, ?string $detail = null): array {
-			return array('status' => $status, 'bytes' => null, 'pages' => array(), 'warnings' => array(),
-				'seal' => null, 'detail' => $detail, 'replaced' => '');
+			return array('status' => $status, 'bytes' => null, 'pages' => array(), 'recipe_pages' => array(),
+				'warnings' => array(), 'seal' => null, 'detail' => $detail, 'replaced' => '');
 		};
 		try {
 			$library = self::libraryProblem();
@@ -263,6 +267,7 @@ class PdfWriter {
 
 			$out = $answer(self::OK);
 			$out['pages'] = $built['pages'];
+			$out['recipe_pages'] = $built['recipe_pages'];
 			$out['warnings'] = array_values(array_unique($warnings));
 			$out['replaced'] = $built['replaced'];
 			if (!$seal) {
@@ -340,12 +345,12 @@ class PdfWriter {
 	 * subprocess has it: the bundle and the answer are each tens of megabytes
 	 * at the limits, and a web worker's memory does not hold both.
 	 *
-	 * @return array{status:string, detail:?string, bytes:?string, pages:array, warnings:string[], replaced:string, range:?array}
+	 * @return array{status:string, detail:?string, bytes:?string, pages:array, recipe_pages:int[], warnings:string[], replaced:string, range:?array}
 	 */
 	private static function build(string &$bundle, int $max_answer): array {
 		$answer = function (string $status, ?string $detail = null): array {
 			return array('status' => $status, 'detail' => $detail, 'bytes' => null, 'pages' => array(),
-				'warnings' => array(), 'replaced' => '', 'range' => null);
+				'recipe_pages' => array(), 'warnings' => array(), 'replaced' => '', 'range' => null);
 		};
 		$r = DocumentText::parseWithConsuming('PdfComposer', $bundle, array(), $max_answer);
 		$bundle = '';
@@ -363,6 +368,7 @@ class PdfWriter {
 		foreach ($head['pages'] as $size) {
 			$out['pages'][] = array('width' => (float)($size[0] ?? 0), 'height' => (float)($size[1] ?? 0));
 		}
+		$out['recipe_pages'] = array_values(array_map('intval', (array)($head['recipe_pages'] ?? array())));
 		$out['warnings'] = array_values(array_filter((array)($head['warnings'] ?? array()), 'is_string'));
 		$out['replaced'] = (string)($head['replaced'] ?? '');
 		if ($brk === false) {

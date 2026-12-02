@@ -45,7 +45,9 @@ $rows = function () use ($dblink): array {
 };
 $install = new ReflectionMethod('PdfSeal', 'install');
 
-// This suite's own start: no identity, no certificates.
+// This suite's own start: no identity, no certificates. What the copy held
+// is put back at the end: other suites seal with it.
+$found = $stored();
 $store('');
 $dblink->exec('DELETE FROM psc_pdf_seal_certificates');
 
@@ -131,8 +133,9 @@ check(PdfSeal::provisionIdentity() === true && PdfSeal::identity() !== null, 'on
 $all = $rows();
 check(count($all) === 3 && $all[1]['psc_retired_time'] !== null && $all[2]['psc_retired_time'] === null, 'the one before it is retired, and all three are kept', json_encode($all));
 
-// Leave the test database as a fresh copy has it.
-$store('');
+// Leave the test database as a fresh copy has it: the identity the copy
+// carried, and no certificate rows.
+$store($found);
 $dblink->exec('DELETE FROM psc_pdf_seal_certificates');
 
 harness_finish();

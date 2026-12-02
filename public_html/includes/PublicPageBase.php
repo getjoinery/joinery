@@ -974,8 +974,13 @@ abstract class PublicPageBase {
 		echo PluginHelper::renderActivePluginStyleLinks();
 		$this->render_brand_token_overrides();
 
-		// Render tracking code (wrapped for consent if enabled)
-		echo $this->renderTrackingCode();
+		// Render tracking code (wrapped for consent if enabled). A page whose
+		// address carries a credential leaves it out ('tracking_code' => false):
+		// an analytics script reports the address it runs on, and no
+		// Referrer-Policy covers a script reading it.
+		if (($options['tracking_code'] ?? true) !== false) {
+			echo $this->renderTrackingCode();
+		}
 
 		// Render cookie consent banner (if enabled) - JS waits for DOMContentLoaded.
 		// A page may leave it out ('consent_banner' => false): the setup wizard,
@@ -1220,9 +1225,17 @@ abstract class PublicPageBase {
 			header('X-Frame-Options: SAMEORIGIN');
 		}
 
-		// Referrer-Policy only if enabled in settings (controls URL leakage)
+		// Referrer-Policy only if enabled in settings (controls URL leakage).
+		// A page that has already set one keeps it: a page whose address
+		// carries a token sends no-referrer, which this must not loosen.
 		if ($settings->get_setting('enable_referrer_policy', false, true)) {
-			header('Referrer-Policy: strict-origin-when-cross-origin');
+			$has_policy = false;
+			foreach (headers_list() as $sent_header) {
+				if (stripos($sent_header, 'Referrer-Policy:') === 0) { $has_policy = true; break; }
+			}
+			if (!$has_policy) {
+				header('Referrer-Policy: strict-origin-when-cross-origin');
+			}
 		}
 
 		// Content-Security-Policy, and with csp_strict_scripts the strict one

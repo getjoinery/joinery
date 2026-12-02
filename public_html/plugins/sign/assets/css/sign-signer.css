@@ -1,0 +1,201 @@
+/**
+ * Joinery Sign - the signer's page.
+ *
+ * Made for a phone first: one column, large buttons, the document the full
+ * width of the screen.
+ *
+ * @version 1.0.0
+ */
+.jy-sign-app {
+	max-width: 40rem;
+	margin: 0 auto;
+	padding: 1rem;
+}
+.jy-sign-app.is-document {
+	max-width: 56rem;
+	padding: 0 0 3rem;
+}
+.jy-sign-card {
+	margin: 2rem 0;
+	padding: 1.5rem;
+	border: 1px solid var(--jy-color-border, #d5d9e0);
+	border-radius: 10px;
+	background: var(--jy-color-surface, #fff);
+}
+.jy-sign-card h1 {
+	margin: 0 0 .75rem;
+	font-size: 1.5rem;
+	line-height: 1.25;
+}
+.jy-sign-muted {
+	color: var(--jy-color-text-muted, #5b6472);
+	font-size: .95rem;
+}
+.jy-sign-notice {
+	min-height: 1.25em;
+	margin: .75rem 1rem;
+	color: var(--jy-color-danger, #b3261e);
+	font-weight: 600;
+}
+.jy-sign-disclosure {
+	max-height: 45vh;
+	overflow-y: auto;
+	margin: 0 0 1rem;
+	padding: .75rem 1rem;
+	border: 1px solid var(--jy-color-border, #d5d9e0);
+	border-radius: 6px;
+	background: var(--jy-color-surface-alt, #f5f6f8);
+	white-space: pre-wrap;
+}
+.jy-sign-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5rem;
+	margin-top: 1rem;
+}
+
+/* ---- the document step ---- */
+.jy-sign-bar {
+	position: sticky;
+	top: 0;
+	z-index: 20;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5rem;
+	padding: .6rem .75rem;
+	border-bottom: 1px solid var(--jy-color-border, #d5d9e0);
+	background: var(--jy-color-surface, #fff);
+}
+.jy-sign-bar-title {
+	flex: 1 1 10rem;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.jy-sign-progress {
+	font-size: .9rem;
+	color: var(--jy-color-text-muted, #5b6472);
+}
+.jy-sign-pages {
+	padding: 10px 0;
+	background: var(--jy-color-surface-alt, #eef0f3);
+}
+.jy-sign-pages .jy-pdf-page {
+	margin: 0 auto 10px;
+	background: #fff;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, .25);
+}
+
+.jy-sign-other,
+.jy-sign-mine {
+	position: absolute;
+	box-sizing: border-box;
+	overflow: hidden;
+	line-height: 1.15;
+	font-family: Helvetica, Arial, sans-serif;
+	color: #000;
+	white-space: nowrap;
+}
+.jy-sign-other {
+	display: flex;
+	align-items: flex-end;
+	padding-bottom: .15em;
+	pointer-events: none;
+}
+.jy-sign-other img,
+.jy-sign-mine img {
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+	display: block;
+}
+.jy-sign-mine {
+	display: flex;
+	align-items: flex-end;
+	justify-content: flex-start;
+	padding: 0 0 .15em;
+	margin: 0;
+	border: 1.5px dashed #6b7280;
+	border-radius: 2px;
+	background: rgba(255, 221, 87, .28);
+	cursor: pointer;
+	text-align: left;
+}
+.jy-sign-mine.is-required {
+	border-color: #c2410c;
+	background: rgba(255, 196, 61, .38);
+}
+.jy-sign-mine.is-filled {
+	border-style: solid;
+	border-color: #15803d;
+	background: rgba(21, 128, 61, .06);
+}
+.jy-sign-mine--signature,
+.jy-sign-mine--initials,
+.jy-sign-mine--checkbox {
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+}
+.jy-sign-mine--date {
+	cursor: default;
+}
+.jy-sign-mine-hint {
+	font-family: system-ui, sans-serif;
+	font-size: max(9px, .8em);
+	font-weight: 600;
+	color: #9a3412;
+	padding: 0 .2em;
+}
+.jy-sign-mine:focus-visible,
+.jy-sign-mine.is-pointed {
+	outline: 3px solid #1a56db;
+	outline-offset: 2px;
+}
+
+/* ---- dialogs ---- */
+.jy-sign-dialog {
+	width: min(34rem, calc(100vw - 1.5rem));
+	padding: 1.25rem;
+	border: 1px solid var(--jy-color-border, #d5d9e0);
+	border-radius: 10px;
+}
+.jy-sign-dialog::backdrop {
+	background: rgba(0, 0, 0, .45);
+}
+.jy-ui.jy-sign-dialog h2 {
+	margin: 0 0 .75rem;
+	font-size: 1.2rem;
+}
+.jy-sign-dialog-foot {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: .5rem;
+	margin-top: 1rem;
+}
+.jy-sign-tabs {
+	display: flex;
+	flex-wrap: wrap;
+	gap: .4rem;
+	margin-bottom: .75rem;
+}
+.jy-sign-pad {
+	display: block;
+	width: 100%;
+	margin: .5rem 0;
+	border: 1px solid var(--jy-color-border-strong, #9aa3b2);
+	border-bottom: 2px solid #111;
+	border-radius: 4px;
+	background: #fff;
+	touch-action: none;
+}
+.jy-sign-pad.is-drawing {
+	cursor: crosshair;
+}
+.jy-sign-dialog .jy-sign-notice {
+	margin: .5rem 0 0;
+}

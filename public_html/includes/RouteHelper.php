@@ -777,6 +777,10 @@ class RouteHelper {
         $web_mime_types = [
             'css' => 'text/css',
             'js' => 'application/javascript',
+            // A module script runs only when served as JavaScript, and a
+            // browser compiles WebAssembly as it arrives only from this type.
+            'mjs' => 'application/javascript',
+            'wasm' => 'application/wasm',
             'json' => 'application/json',
             'xml' => 'text/xml',
             'html' => 'text/html',
