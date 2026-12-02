@@ -285,6 +285,20 @@ $nodes = array($holder(7, 'wd5', $v2, $now + 7 * 3600) + array('channel' => $ser
 	array('id' => 12, 'name' => 'behind', 'reported_at' => $now + 7 * 3600, 'channel' => $serial - 1, 'fixes' => array()));
 $r = PackageFixAuto::run($opts(array('now' => $now + 7 * 3600, 'state' => $r['state'])));
 check(count($issued) === 1, 'one holder and the hours are not enough while another test machine has not taken the set', $r['message']);
+// A machine silent a day that holds none of the builds (a deleted test box
+// whose node record was left: wh on dev, 2026-12-02) is out of the soak.
+$soaking = $r['state'];
+$nodes = array($holder(7, 'wd5', $v2, $now + 14 * 3600) + array('channel' => $serial),
+	array('id' => 13, 'name' => 'gone', 'reported_at' => $now - 2 * 86400, 'channel' => $serial - 1, 'fixes' => array()));
+$r = PackageFixAuto::run($opts(array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 2 && strpos($r['message'], 'gone is left out of the soak') !== false,
+	'  one silent a day that holds no build is left out, said, and the set goes to every machine', $r['message']);
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'wd5', $v2, $now + 14 * 3600) + array('channel' => $serial),
+	$holder(14, 'quiet', $v2, $now - 2 * 86400) + array('channel' => $serial));
+$r = PackageFixAuto::run($opts(array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 1, '  one that holds a build and went quiet is still waited for', $r['message']);
+$r['state'] = $soaking;
 
 // B28: a set issued again during a soak keeps the soak's start.
 $started = (int)$r['state']['soak']['started'];

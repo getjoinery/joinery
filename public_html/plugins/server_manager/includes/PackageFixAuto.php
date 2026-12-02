@@ -34,6 +34,8 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.16 - a machine with no report in a day that holds none of the soaking builds is out of the soak (SILENT_SECONDS):
+ *                a deleted test box whose node record was left (wh on dev) held OpenSSL's soak for good
  * @version 1.15 - withdrawalSuperseded() reads the channel, so a site that mirrors it decides it too (B8);
  *                madeAutomatically(): a line the release's own fixes/ACTIVE does not carry was built by the runner (B11)
  * @version 1.14 - withdrawalSuperseded(): a withdrawal a later build of the same package replaced is not shown (B8)
@@ -100,6 +102,14 @@ class PackageFixAuto {
 	const SOAK_FAILURES = array('plane:failed_units', 'plane:site_down', 'plane:agent_silent');
 	/** A machine that holds a new fix must have reported within this long for it to go wide. */
 	const FRESH_REPORT_SECONDS = 7200;
+
+	/**
+	 * A machine with no report for this long that holds none of the soaking
+	 * builds cannot test them, and is out of the soak: a test box deleted
+	 * with its node record left (wh on dev, 2026-12-02) held OpenSSL's soak
+	 * for good. One that holds a build and goes quiet is still waited for.
+	 */
+	const SILENT_SECONDS = 86400;
 	/** apt refusing the fix's source on this many runs in a row fails the soak. */
 	const REFUSED_RUNS = 2;
 	const SIGNAL_NEWS = 'package_fix.news';
@@ -542,6 +552,16 @@ class PackageFixAuto {
 		$refused_now = array();
 		foreach ($nodes as $n) {
 			$fresh = (int)($n['reported_at'] ?? 0) >= $now - self::FRESH_REPORT_SECONDS;
+			if ((int)($n['reported_at'] ?? 0) < $now - self::SILENT_SECONDS) {
+				$holds = false;
+				foreach ($n['fixes'] ?? array() as $f) {
+					if (($soak['sources'][$f['source']] ?? null) === $f['version'] && !empty($f['installed'])) { $holds = true; }
+				}
+				if (!$holds) {
+					$said[] = $n['name'] . ' is left out of the soak: no report in a day, and it holds none of the builds';
+					continue;
+				}
+			}
 			// A machine that has not taken this set yet: its rows are the old
 			// set's, so it is waited for on every soaking fix (B27).
 			if (isset($n['channel']) && is_int($n['channel']) && $n['channel'] < (int)$soak['serial']) {
