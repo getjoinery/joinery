@@ -21,6 +21,9 @@
  * fails on a bare session_start() in production code
  * (tests/security/stored_object_guards_test.php).
  *
+ * @version 1.2 - start() starts nothing during a page_probe request: a form built on the probed page raised two
+ *                "headers already sent" warnings, and one built before any output would have set a cookie
+ *                (home.demona.org, /admin/admin_settings, 2026-12-01)
  * @version 1.1 - a malformed session cookie is forgotten before the session starts
  */
 final class SessionGuard {
@@ -32,9 +35,15 @@ final class SessionGuard {
 
 	/**
 	 * Start the session with the guard installed. Takes session_start()'s
-	 * options and returns what it returns.
+	 * options and returns what it returns; false, with nothing started, during
+	 * a page_probe request.
 	 */
 	public static function start(array $options = array()): bool {
+		// A page_probe request holds its viewer in memory for the one request
+		// and has no session (PageProbe): nothing on the page may start one.
+		if (class_exists('PageProbe', false) && PageProbe::active()) {
+			return false;
+		}
 		self::install();
 		self::dropMalformedCookie();
 		return session_start($options);

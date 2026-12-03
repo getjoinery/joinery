@@ -41,6 +41,7 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.65 - a reported job's broker run, left open by the node, is aborted as the result arrives
  * @version 1.64 - setup_progress on the claim (agent 1.138.0, capped at 8 KiB here, 4 KiB sent), stored in mgn_setup_progress
  *                through setup_progress_of(), whose patterns end at \z (specs/wizard_help_from_getjoinery.md)
  * @version 1.63 - the claim accepts every unseal daemon word the incident source reads (swap_refused was refused,
@@ -1889,6 +1890,16 @@ class AgentChannelEndpoint {
 				: ($reason !== '' ? $reason : 'The primitive failed on the node.'));
 		}
 		$job->save();
+
+		// The node has reported, so it writes nothing more for this job: a broker
+		// run it left open (a backup it skipped or refused before beginning) is
+		// closed now, not left for the fleet pass to find expired hours later.
+		try {
+			NodeBroker::closeForJob($job);
+		} catch (Throwable $e) {
+			error_log('AgentChannelEndpoint: could not close the broker run of job '
+				. $job->key . ': ' . $e->getMessage());
+		}
 
 		// A refusal on trust grounds is a fact about the NODE, not about this job.
 		// Recorded here, as it arrives, because the alternative is what actually

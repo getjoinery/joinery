@@ -20,9 +20,13 @@
  *
  * The token is stored as its hash, lives as long as the job's claim budget
  * plus an hour, and names one run: it cannot open another, read anything, or
- * reach any other owner's space. An open run whose token has expired is
- * aborted by the fleet pass (abortExpired()).
+ * reach any other owner's space. A run still open when its node reports the
+ * job (a backup skipped or refused before it began) is aborted then
+ * (closeForJob()); an open run whose token has expired, its job never
+ * reported, is aborted by the fleet pass (abortExpired()).
  *
+ * @version 1.3 - closeForJob(): a run its job's node left open is aborted when the node reports the job, not five
+ *                hours later by the fleet pass as "never finished" (dev.getjoinery.com's skipped backup, 2026-12-02)
  * @version 1.2 - a finish asked again while the first is still working waits for it (ShelfBroker serialises a
  *                run's finish) and answers what it recorded
  * @version 1.1 - finish and abort are answered for a run already closed by them (a lost reply asked again):
@@ -165,6 +169,26 @@ class NodeBroker {
 		}
 		$cause = trim($cause) !== '' ? mb_substr(trim($cause), 0, 1000) : 'The node reported the run failed.';
 		return ShelfBroker::abortRun($run, $cause);
+	}
+
+	/**
+	 * The node has reported $job, so it writes nothing more for it: the run the
+	 * job took, when the node left it open, is aborted now. True when one was.
+	 * A run the node finished or aborted itself is left as it is.
+	 */
+	public static function closeForJob($job): bool {
+		$run_id = (int)$job->get('mjb_svr_shelf_run_id');
+		if ($run_id <= 0) {
+			return false;
+		}
+		$run = new ShelfRun($run_id, TRUE);
+		if (!$run->key || (string)$run->get('svr_state') !== ShelfRun::STATE_OPEN) {
+			return false;
+		}
+		ShelfBroker::abortRun($run, 'The node reported its job without finishing this run (the job '
+			. ((string)$job->get('mjb_status') === 'completed' ? 'did not run to a backup' : 'failed')
+			. '); the management node cancelled what it had signed.');
+		return true;
 	}
 
 	/** Abort every open node run whose token has expired. The number aborted. */

@@ -195,6 +195,20 @@ ini_set('error_log', $saved_log === false ? '' : $saved_log);
 GuardedPdo::$sapi = $saved_sapi;
 $_SERVER = $saved_server;
 
+section('A probe request starts no session (home.demona.org, 2026-12-01)');
+
+// A form on the probed page asks for a session for its token; the probe's
+// viewer lives in memory only, so nothing starts and no cookie is set.
+$probe_grant = new ReflectionProperty(PageProbe::class, 'grant');
+$probe_grant->setAccessible(true);
+$grant_before = $probe_grant->getValue();
+$status_before = session_status();
+$probe_grant->setValue(null, new PageProbeGrant(NULL));
+check(PageProbe::active() && SessionGuard::start() === false && session_status() === $status_before,
+	'asked for a session during a probe, the guard starts none');
+$probe_grant->setValue(null, $grant_before);
+check(!PageProbe::active(), 'the fixture grant is put back');
+
 section('A report names a place, never a message');
 
 check(PageProbe::type_name(E_WARNING) === 'warning' && PageProbe::type_name(E_USER_DEPRECATED) === 'deprecated'

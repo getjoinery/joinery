@@ -29,6 +29,9 @@
  * the changeover. Anything else gives up after ~16 hours of certificate
  * attempts and flips mgn_ssl_state='failed' for manual resolution.
  *
+ * @version 1.7 - a node under PAIRING_GRACE_SECONDS old with no agent to issue its certificate is waiting, not an
+ *                error: a new node's first minutes failed the whole provisioning task and sent a problem report
+ *                (dev.getjoinery.com, rkseal and three container sites, 2026-12-02 and 12-03)
  * @version 1.6 - chain_jobs keys on for_node_id, so a node that issues for others never sees their jobs as its own
  * @version 1.5 - observe first: a certificate the host (or node) already reports flips the node
  *                active; the chain is the on-demand and slow-lane path, with a container's
@@ -66,6 +69,15 @@ class ProvisionPendingSsl {
 	 * it does not have.
 	 */
 	const PROBE_MIN_CORE_VERSION = '0.8.304';
+
+	/** A node this new with nothing paired to issue its certificate is still being set up. */
+	const PAIRING_GRACE_SECONDS = 3600;
+
+	/** Is a node created at $create_time (UTC) still inside the time its agent, or its host's, has to pair? */
+	public static function still_pairing(string $create_time, int $now): bool {
+		$created = trim($create_time) !== '' ? strtotime($create_time . ' UTC') : false;
+		return $created !== false && ($now - $created) < self::PAIRING_GRACE_SECONDS;
+	}
 
 	/** The chain's job types, in the order the plane runs them. */
 	const JOB_PROBE_PLACE  = 'ssl_probe_place';
@@ -491,7 +503,15 @@ class ProvisionPendingSsl {
 	private function dispatch_certificate($node, string $domain, $created_by = null): array {
 		try {
 			$issuer = JobCommandBuilder::certificate_issuer_for($node);
-			$built  = JobCommandBuilder::build_provision_certificate($node, ['domain' => $domain]);
+		} catch (Exception $e) {
+			// A node just made has an agent, or a host, that has not paired yet.
+			if (self::still_pairing((string)$node->get('mgn_create_time'), time())) {
+				return self::chain_result(0, 1, '', $e->getMessage());
+			}
+			return self::chain_result(0, 0, $e->getMessage());
+		}
+		try {
+			$built = JobCommandBuilder::build_provision_certificate($node, ['domain' => $domain]);
 		} catch (Exception $e) {
 			return self::chain_result(0, 0, $e->getMessage());
 		}

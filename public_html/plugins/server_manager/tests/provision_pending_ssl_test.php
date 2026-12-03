@@ -31,6 +31,15 @@ check(ProvisionPendingSsl::routing_retry_gap(ProvisionPendingSsl::ROUTING_FAST_A
 check(ProvisionPendingSsl::routing_retry_gap(500) === ProvisionPendingSsl::ROUTING_SLOW_GAP,
 	'and it stays slow no matter how long the wait drags on');
 
+section('A new node with no agent paired yet is waiting, not failing (dev.getjoinery.com, 2026-12-03)');
+
+$t = 1796302262;
+check(ProvisionPendingSsl::still_pairing(gmdate('Y-m-d H:i:s', $t - 300), $t) === true,
+	'five minutes old: its agent has time to pair');
+check(ProvisionPendingSsl::still_pairing(gmdate('Y-m-d H:i:s', $t - ProvisionPendingSsl::PAIRING_GRACE_SECONDS - 1), $t) === false,
+	'past the hour, an unpaired node is an error a person hears about');
+check(ProvisionPendingSsl::still_pairing('', $t) === false, 'a node with no creation time gets no grace');
+
 section('The lanes are sane');
 
 check(ProvisionPendingSsl::ROUTING_FAST_GAP === 3600,

@@ -13,6 +13,9 @@
  * It also reports backup recovery problems on this management node
  * (backup_recovery_problems), which the dashboard shows.
  *
+ * @version 1.31 - a daily backup is overdue two days and RUN_GRACE_SECONDS after the last success, not two days to the
+ *                 second: one skipped night raised "Backups have stopped" for the four minutes the next night's run
+ *                 took (dev.getjoinery.com, 2026-12-03)
  * @version 1.30 - a plugin or theme that cannot have its scripts verified is not the node's whole tree: classify_script_trust()
  *   leaves it to the job that asked, and unverifiable_artifact() names it (Joinerydemo, 2026-11-18)
  * @version 1.29 - local() writes UTC when no one signed in is looking: the incident pass keeps the text, and the
@@ -859,6 +862,9 @@ class NodeMonitorHealth {
 	/** fleet_backup_health()'s 'reason' for a node that holds no proven recovery key of its own. */
 	const NO_RECOVERY_KEY = 'no_recovery_key';
 
+	/** How long the run that follows one missed night has to finish before a daily node's backups count as stopped. */
+	const RUN_GRACE_SECONDS = 10800;
+
 	public static function fleet_backup_health($node, array $policy): array {
 		require_once(PathHelper::getIncludePath('plugins/server_manager/includes/RecoveryKeyFleet.php'));
 
@@ -895,7 +901,10 @@ class NodeMonitorHealth {
 		}
 
 		$age = time() - strtotime($last . ' UTC');
-		$window = ($policy['frequency'] === 'weekly') ? (9 * 86400) : (2 * 86400);
+		// A daily node that missed one night starts its next run exactly two days
+		// after its last success, and that run needs time to finish before the
+		// node counts as stopped.
+		$window = ($policy['frequency'] === 'weekly') ? (9 * 86400) : (2 * 86400 + self::RUN_GRACE_SECONDS);
 
 		if ($outcome === 'warning') {
 			// The node kept the run but does not vouch for it: its files archive

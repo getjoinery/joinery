@@ -367,6 +367,23 @@ $h = NodeMonitorHealth::fleet_backup_health($health_node(array(
 check(!$h['is_problem'],
 	'a shelf not listed since the claimed run casts no verdict', $h['label']);
 
+section('One missed night is not a stopped node while the next run is under way (dev.getjoinery.com, 2026-12-03)');
+
+$daily = array_merge($policy, array('frequency' => 'daily'));
+$overdue = function (int $age) use ($now) {
+	return new FbsHealthNode(array(
+		'mgn_last_backup_time'    => gmdate('Y-m-d H:i:s', $now - $age),
+		'mgn_last_backup_outcome' => 'success',
+		'mgn_slug'                => 'demo',
+	));
+};
+$h = NodeMonitorHealth::fleet_backup_health($overdue(2 * 86400 + 240), $daily);
+check($h['label'] !== 'Backups have stopped' && $h['kind'] !== 'stopped',
+	'two days and four minutes after the last success, the next run may still be going', $h['label']);
+$h = NodeMonitorHealth::fleet_backup_health($overdue(2 * 86400 + NodeMonitorHealth::RUN_GRACE_SECONDS + 60), $daily);
+check($h['is_problem'] && $h['label'] === 'Backups have stopped' && $h['kind'] === 'stopped',
+	'past the time that run has to finish, backups have stopped', $h['label']);
+
 section('A failing node is reported from its run history, not just its stamp');
 
 // Newest first, as backup_runs_from_here() returns them. Two refusals, a skip

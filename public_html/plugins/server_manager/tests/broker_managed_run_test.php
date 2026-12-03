@@ -236,6 +236,17 @@ $r4->save();
 check(BrokerEndpoint::handle('begin', array('run_id' => (int)$r4->key), $slot4['token'])['status'] === 403, 'an expired token is refused');
 NodeBroker::abortExpired();
 check((new ShelfRun((int)$r4->key, TRUE))->get('svr_state') === 'aborted', 'and the pass aborts its run');
+
+// A node that reports its job without finishing the run (a backup it skipped
+// before beginning: dev.getjoinery.com, 2026-12-02) leaves nothing for the pass.
+list($slot_s, $job_s) = $open_slot($node, $space, 'backup');
+check(NodeBroker::closeForJob($job_s) === true
+	&& (new ShelfRun((int)$slot_s['run_id'], TRUE))->get('svr_state') === 'aborted',
+	'a run still open when its job is reported is aborted then');
+check(NodeBroker::closeForJob($job_s) === false, 'asked again, there is nothing to close');
+check(NodeBroker::abortExpired() === 0, 'and the pass finds no run that never finished');
+check(NodeBroker::closeForJob($job) === false && (new ShelfRun((int)$slot['run_id'], TRUE))->get('svr_state') !== 'aborted',
+	'a run its node finished is left as it is', (string)(new ShelfRun((int)$slot['run_id'], TRUE))->get('svr_state'));
 list($slot5) = $open_slot($node, $space, 'backup');
 $moved = StorageSpace::move(StorageSpace::OWNER_NODE, (int)$node->key, $b);
 harness_register_row('sps_storage_spaces', 'sps_storage_space_id', $moved->key);
