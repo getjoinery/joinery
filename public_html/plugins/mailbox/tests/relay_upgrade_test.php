@@ -39,6 +39,7 @@
  *
  * Run: php plugins/mailbox/tests/relay_upgrade_test.php
  *
+ * @version 1.4 - the Relay section's short status: Working, or only what is wrong or under way; an old test says nothing
  * @version 1.3 - the relay's run is a server rollout: the checks read RelayRolloutPayload and ServerRolloutRunner
  * @version 1.2 - every column uptimeCheckFor sets takes its value: no null into a NOT NULL column
  * @version 1.1 - how the plane watches a relay (uptimeCheckFor, ANSWERS_HEALTH)
@@ -96,6 +97,9 @@ class RelayUpgradeTest {
 
 		section('The shard version comes from its birth report');
 		$this->assertShardMarker();
+
+		section('The status: Working, or only what is wrong or under way');
+		$this->assertStatus();
 	}
 
 	// ---------------------------------------------------------------- versions
@@ -518,6 +522,66 @@ class RelayUpgradeTest {
 	 * the shard row - and a shard that has not reported in must read as unknown,
 	 * never as up to date.
 	 */
+	/**
+	 * The Relay section's status says "Working." and nothing more when nothing
+	 * is wrong, and otherwise names only what is wrong (red) or under way
+	 * (amber). An old Test Relay Health says nothing: its leak test's message
+	 * is looked for only within the probe's freshness window, and past it the
+	 * old line read, in red, as a message that never came back (seen on
+	 * jeremytunnell after a relay update, 12-03).
+	 */
+	private function assertStatus() {
+		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/relay_section.php'));
+		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailHealth.php'));
+		$key = base64_encode(str_repeat("\x07", 32));
+		$code = MailboxRelayPin::fingerprint($key);
+		$relay = new MailboxRelay(NULL);
+		$relay->set('mrl_identity_fingerprint', 'pin');
+		$relay->set('mrl_identity_public_key', $key);
+		$ok = array('checkRelayReachable' => array('label' => 'Relay reachable', 'ok' => true, 'pending' => false, 'message' => ''));
+		$up = array('running' => '3.21', 'standing' => '3.21');
+
+		$days = InboundEmailHealth::ORIGIN_PROBE_FRESH_DAYS;
+		$relay->set('mrl_last_test_time', gmdate('Y-m-d H:i:s', time() - ($days + 11) * 86400));
+		check(mailbox_relay_leak_test_state($relay)['state'] === 'none', 'a test older than the window has nothing to say');
+		$h = mailbox_relay_status_html($ok, $relay, $up, false);
+		check(strpos($h, 'Working.') !== false && strpos($h, '<li>') === false && strpos($h, 'Relay reachable') === false,
+			'all well (an old test included): "Working." and no list of what works', $h);
+		check(strpos($h, 'relay 3.21') !== false && strpos($h, substr($code, -4)) !== false,
+			'then the version and the end of the identity code', $h);
+		check(strpos($h, 'Mail last picked up never') !== false, 'and when mail was last picked up: never, for a relay never pulled', $h);
+		$relay->set('mrl_last_pull_time', gmdate('Y-m-d H:i:s', time() - 120));
+		$h = mailbox_relay_status_html($ok, $relay, $up, false);
+		check(strpos($h, 'Mail last picked up ' . gmdate('H:i', time() - 120) . ' UTC') !== false, 'today\'s pickup as a time', $h);
+		$relay->set('mrl_last_pull_time', null);
+
+		$relay->set('mrl_last_test_time', gmdate('Y-m-d H:i:s', time() - 60));
+		$waiting = mailbox_relay_leak_test_state($relay)['state'];
+		$h = mailbox_relay_status_html($ok, $relay, $up, false);
+		check(in_array($waiting, array('waiting', 'passed', 'failed'), true), 'a test a minute old is waiting or answered', $waiting);
+		if ($waiting === 'waiting') {
+			check(strpos($h, 'Checking') !== false && strpos($h, '#ffc107') !== false && strpos($h, '#dc3545') === false,
+				'a test under way is amber, never red', $h);
+		}
+		$relay->set('mrl_last_test_time', null);
+
+		$bad = $ok;
+		$bad['checkRelaySpoolDraining'] = array('label' => 'Mail pickup', 'ok' => false, 'pending' => false, 'message' => 'Not pulled since 16:02.');
+		$h = mailbox_relay_status_html($bad, $relay, $up, false);
+		check(strpos($h, 'Mail pickup') !== false && strpos($h, 'Working.') === false && strpos($h, 'Relay reachable') === false
+			&& strpos($h, '#dc3545') !== false, 'a fault: only it is named, in red', $h);
+
+		$h = mailbox_relay_status_html($bad, $relay, $up, true);
+		check(strpos($h, 'Being updated') !== false && strpos($h, 'Mail pickup') === false, 'an update under way says so, not the faults it causes', $h);
+
+		$h = mailbox_relay_status_html(null, $relay, $up, false);
+		check(strpos($h, 'Working.') === false && strpos($h, 'relay 3.21') !== false, 'a relay not in use: facts only, no status', $h);
+
+		$old = new MailboxRelay(NULL);
+		$h = mailbox_relay_status_html($ok, $old, $up, false);
+		check(strpos($h, 'Cannot be reached') !== false, 'a row with no identity pin says it cannot be reached', $h);
+	}
+
 	private function assertShardMarker() {
 		$source = ru_payload_source();
 		check(preg_match('/class RelayShardRolloutPayload.*?function complete.*?mfs_provisioned_version/s', $source) === 1,

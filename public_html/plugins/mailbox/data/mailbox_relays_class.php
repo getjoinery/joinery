@@ -35,6 +35,7 @@
  * coordinates the fleet service returned at enrollment. Either way this row
  * remains the deployment's ONE relay, so active() stays a singleton.
  *
+ * @version 1.19 - testHealth(): Test Relay Health in one place, for the button and for the end of a relay rollout
  * @version 1.18 - pickupSince(), pickupAlarmed(): a relay never pulled is measured from when its row was made, so a new relay
  *                 is not called stopped before it could first be reached
  * @version 1.17 - drainSource() serves a self-hosted relay too: the server an update by name move replaced
@@ -631,6 +632,31 @@ class MailboxRelay extends SystemBase {
 	}
 
 	/** The cached state alone ('' when never polled) — what a transition compares. */
+	/**
+	 * Test Relay Health, the whole of it: a fresh answer from the relay (its
+	 * spam scanner included) and the out-and-back origin-leak probe, whose
+	 * delivered copy the "No leaks in sent mail" check scans when it comes
+	 * back. The probe goes through the deployment's active relay, so it runs
+	 * only when this row is that relay. mrl_last_test_time is recorded only
+	 * when the probe went out, so "has not come back" means just that.
+	 *
+	 * @return array{health:array, probe:array{ok:bool,message:string}}
+	 */
+	public function testHealth(): array {
+		$health = $this->pollHealth();
+		$active = self::active();
+		if ($active === null || intval($active->key) !== intval($this->key)) {
+			return array('health' => $health, 'probe' => array('ok' => false,
+				'message' => 'This relay is not the one in use, so no test message was sent through it.'));
+		}
+		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailHealth.php'));
+		$probe = InboundEmailHealth::sendOriginProbe();
+		if ($probe['ok']) {
+			self::updateColumns(intval($this->key), array('mrl_last_test_time' => gmdate('Y-m-d H:i:s')));
+		}
+		return array('health' => $health, 'probe' => $probe);
+	}
+
 	public function lastHealthState(): string {
 		$health = $this->lastHealth();
 		return ($health === null) ? '' : (string)$health['state'];

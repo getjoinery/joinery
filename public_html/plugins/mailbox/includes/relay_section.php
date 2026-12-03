@@ -11,6 +11,12 @@
  * and actions post back to the Server tab
  * (admin_mailbox_relay_tenant_actions()).
  *
+ * @version 3.5 - a new relay's Provider list ends with 'Another provider or existing Ubuntu server', which shows the
+ *                server-you-already-have form (hidden otherwise) in place of the hostname, region and Create button
+ * @version 3.4 - one short status in place of the health list, the Last tested line and Details: 'Working.' or only what is
+ *                wrong or under way, then the last mail pickup, the last update, the version, the end of the identity code
+ *                and the relay's full report on request
+ * @version 3.3 - a Test Relay Health older than the leak probe's window says it is old, not that its message never came back
  * @version 3.2 - an update moving the mail hostname shows the publish box for it (specs/server_rollouts.md D3a)
  * @version 3.1 - a relay on a server the owner already has (specs/server_rollouts.md D4) replaces the by-hand line:
  *                the notice ticked, then the command, the code, the startup-box copy, and Confirm / Not mine for each
@@ -321,42 +327,6 @@ function mailbox_relay_summary(bool $enabled): string {
 		: 'This relay is switched off: it does not receive mail for your domains until you enable it.';
 }
 
-/**
- * The relay's health in one line: healthy, or the list of what is not. The
- * battery's checks, plus the relay's own last answer about its spam scanner
- * when spam filtering is on. Amber is a wait (converging on the next tick),
- * red a fault.
- */
-function mailbox_relay_health_html(array $battery, $relay): string {
-	$dot = function (string $color): string {
-		return '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' . $color
-			. ';margin-right:6px;vertical-align:middle;"></span>';
-	};
-	$issues = array();
-	foreach ($battery as $h) {
-		if ($h['ok'] && empty($h['pending'])) {
-			continue;
-		}
-		$issues[] = array(!empty($h['pending']) ? $dot('#ffc107') : $dot('#dc3545'), (string)$h['label'], (string)$h['message']);
-	}
-	if (Globalvars::get_instance()->get_setting('mailbox_spam_filtering_enabled')) {
-		$scanner = $relay->lastHealth();
-		if ($scanner !== null && ($scanner['state'] ?? '') !== MailboxRelay::HEALTH_OK) {
-			$issues[] = array($dot('#dc3545'), 'Spam scanning', (string)($scanner['detail'] ?? ''));
-		}
-	}
-	if (!$issues) {
-		return '<p class="mb-2">' . $dot('#28a745') . 'The relay is healthy.</p>';
-	}
-	$h = '<p class="mb-1">' . (count($issues) === 1 ? 'One thing needs attention:' : count($issues) . ' things need attention:') . '</p>'
-		. '<ul class="mb-2" style="list-style:none;padding-left:.25rem;">';
-	foreach ($issues as $i) {
-		$h .= '<li>' . $i[0] . '<strong>' . htmlspecialchars($i[1]) . '</strong>'
-			. ($i[2] !== '' ? ' — ' . htmlspecialchars($i[2]) : '') . '</li>';
-	}
-	return $h . '</ul>';
-}
-
 /** What deleting a (disabled) relay does, said before it happens. */
 function mailbox_relay_delete_message($relay): string {
 	$machine = (string)$relay->get('mrl_public_ip') ?: ((string)$relay->get('mrl_name') ?: (string)$relay->get('mrl_mx_hostname'));
@@ -403,50 +373,153 @@ function mailbox_relay_notice_html(): string {
 		. htmlspecialchars((string)$notice['message']) . '</div>';
 }
 
-/** How long a leak test message may take to come back before the line says it did not. */
+/** How long a leak test message may take to come back before the status says it did not. */
 const MAILBOX_RELAY_TEST_RETURN_MINUTES = 10;
 
 /**
- * The result of the last Test Relay Health, lasting: when it ran, what the relay
- * answered (reachable, and its spam scanner when spam filtering is on), and the
- * leak test — the message it sent out and back — as waiting, passed, failed, or
- * not back after MAILBOX_RELAY_TEST_RETURN_MINUTES. Empty when never run.
+ * Where the last Test Relay Health's leak test stands: its message went out
+ * and came back clean ('passed'), came back showing this server ('failed'),
+ * is still on its way ('waiting', with the time it went), has not come back
+ * after MAILBOX_RELAY_TEST_RETURN_MINUTES ('lost'), or there is nothing to
+ * say: never run, or older than the probe's freshness window, past which its
+ * message is no longer looked for ('none').
+ *
+ * @return array{state:string, message:string}
  */
-function mailbox_relay_last_test_html($relay): string {
+function mailbox_relay_leak_test_state($relay): array {
 	$tested = trim((string)$relay->get('mrl_last_test_time'));
 	if ($tested === '') {
-		return '';
+		return array('state' => 'none', 'message' => '');
 	}
 	$tested_ts = strtotime($tested . ' UTC');
-	$health = $relay->lastHealth();
-	$scanning = Globalvars::get_instance()->get_setting('mailbox_spam_filtering_enabled');
-	if ($health === null) {
-		$answer = 'the relay did not answer';
-	} elseif (($health['state'] ?? '') === MailboxRelay::HEALTH_OK) {
-		$answer = $scanning ? 'the relay answered and its spam scanning works' : 'the relay answered';
-	} else {
-		$answer = 'the relay: ' . rtrim((string)($health['detail'] ?? 'did not answer as expected'), '.');
-	}
-
 	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailHealth.php'));
+	if (time() - $tested_ts > InboundEmailHealth::ORIGIN_PROBE_FRESH_DAYS * 86400) {
+		return array('state' => 'none', 'message' => '');
+	}
 	$verdict = InboundEmailHealth::originProbeVerdict();
 	$back_ts = ((string)($verdict['checked_time'] ?? '') !== '') ? strtotime($verdict['checked_time'] . ' UTC') : false;
-	$ok = (($health['state'] ?? '') === MailboxRelay::HEALTH_OK);
 	if ($back_ts !== false && $back_ts >= $tested_ts - 60 && ($verdict['state'] ?? '') === 'passed') {
-		$leak = 'the leak test passed (the test message came back at ' . gmdate('H:i', $back_ts) . ' UTC with no trace of this server)';
-	} elseif ($back_ts !== false && $back_ts >= $tested_ts - 60 && ($verdict['state'] ?? '') === 'failed') {
-		$leak = 'the leak test FAILED: ' . (string)$verdict['message'];
-		$ok = false;
-	} elseif (time() - $tested_ts < MAILBOX_RELAY_TEST_RETURN_MINUTES * 60) {
-		$leak = 'the leak test is waiting for its test message to come back';
-	} else {
-		$leak = 'the leak test\'s message has not come back after ' . MAILBOX_RELAY_TEST_RETURN_MINUTES
-			. ' minutes, so sent mail may not be reaching the relay';
-		$ok = false;
+		return array('state' => 'passed', 'message' => '');
 	}
-	return '<p class="mb-2 small' . ($ok ? ' text-muted' : ' text-danger') . '">Last tested '
-		. htmlspecialchars(gmdate('M j, H:i', $tested_ts)) . ' UTC: ' . htmlspecialchars($answer) . '; '
-		. htmlspecialchars($leak) . '.</p>';
+	if ($back_ts !== false && $back_ts >= $tested_ts - 60 && ($verdict['state'] ?? '') === 'failed') {
+		return array('state' => 'failed', 'message' => 'its test message came back showing this server: ' . (string)$verdict['message']);
+	}
+	if (time() - $tested_ts < MAILBOX_RELAY_TEST_RETURN_MINUTES * 60) {
+		return array('state' => 'waiting', 'message' => 'its test message is on the way back (sent ' . gmdate('H:i', $tested_ts) . ' UTC)');
+	}
+	return array('state' => 'lost', 'message' => 'its test message, sent ' . gmdate('M j, H:i', $tested_ts) . ' UTC, has not come back, '
+		. 'so mail sent out may not be reaching the relay');
+}
+
+/**
+ * The relay's status, short: "Working." when nothing needs saying, otherwise
+ * only what is wrong (red) or still under way (amber), then one muted line of
+ * facts (when mail was last picked up, when the relay was last updated or set
+ * up, its version, the end of its identity code, the relay's full report).
+ * Status only for the active relay ($battery null otherwise): the checks
+ * resolve the active relay, so they would say nothing true about another row.
+ * While an update re-images the relay, it answers with a new identity (or not
+ * at all) until its report lands: that is the update under way, not a fault.
+ */
+function mailbox_relay_status_html(?array $battery, $relay, array $up, bool $rebuilding): string {
+	$dot = function (string $color): string {
+		return '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' . $color
+			. ';margin-right:6px;vertical-align:middle;"></span>';
+	};
+	$red = '#dc3545';
+	$amber = '#ffc107';
+	$items = array();   // array(color, label, message)
+	if (!$relay->usesRelayApi()) {
+		$items[] = array($red, 'Cannot be reached', 'this relay predates the relay API; create a new relay and delete this one');
+	} elseif ($rebuilding) {
+		$items[] = array($amber, 'Being updated', 'its status shows here again once it reports in');
+	} elseif ($battery !== null) {
+		foreach ($battery as $h) {
+			if ($h['ok'] && empty($h['pending'])) {
+				continue;
+			}
+			$items[] = array(!empty($h['pending']) ? $amber : $red, (string)$h['label'], (string)$h['message']);
+		}
+		if (Globalvars::get_instance()->get_setting('mailbox_spam_filtering_enabled')) {
+			$scanner = $relay->lastHealth();
+			if ($scanner !== null && ($scanner['state'] ?? '') !== MailboxRelay::HEALTH_OK) {
+				$items[] = array($red, 'Spam scanning', (string)($scanner['detail'] ?? ''));
+			}
+		}
+		$leak = mailbox_relay_leak_test_state($relay);
+		if ($leak['state'] === 'waiting') {
+			$items[] = array($amber, 'Checking', $leak['message']);
+		} elseif ($leak['state'] === 'failed' || $leak['state'] === 'lost') {
+			$items[] = array($red, 'Relay test', $leak['message']);
+		}
+	}
+
+	$h = '';
+	if ($battery !== null || $items) {
+		if (!$items) {
+			$h .= '<p class="mb-1">' . $dot('#28a745') . 'Working.</p>';
+		} else {
+			$h .= '<ul class="mb-1" style="list-style:none;padding-left:0;">';
+			foreach ($items as $i) {
+				$h .= '<li>' . $dot($i[0]) . '<strong>' . htmlspecialchars($i[1]) . '</strong>'
+					. ($i[2] !== '' ? ': ' . htmlspecialchars(rtrim($i[2], '.')) . '.' : '') . '</li>';
+			}
+			$h .= '</ul>';
+		}
+	}
+
+	$facts = array();
+	$when = function (string $stored): string {
+		$ts = strtotime($stored . ' UTC');
+		return gmdate('Y-m-d', $ts) === gmdate('Y-m-d') ? gmdate('H:i', $ts) . ' UTC' : gmdate('M j, H:i', $ts) . ' UTC';
+	};
+	$pulled = trim((string)$relay->get('mrl_last_pull_time'));
+	$facts[] = 'Mail last picked up ' . ($pulled !== '' ? htmlspecialchars($when($pulled)) : 'never');
+	// When the relay was last updated, or set up when it never has been: the
+	// done time of the run that gave it its identity.
+	$run_id = intval($relay->get('mrl_sro_server_rollout_id'));
+	if ($run_id > 0) {
+		try {
+			$run = new ServerRollout($run_id, TRUE);
+			$done = trim((string)$run->get('sro_done_time'));
+			if ($done !== '') {
+				$facts[] = ((string)$run->get('sro_kind') === 'upgrade' ? 'updated ' : 'set up ') . htmlspecialchars($when($done));
+			}
+		} catch (\Throwable $e) {
+			// The run row is gone: nothing to say about when.
+		}
+	}
+	$version =(string)($up['running'] ?? '') !== '' ? (string)$up['running'] : (string)($up['standing'] ?? '');
+	if ($version !== '') {
+		$facts[] = 'relay ' . htmlspecialchars($version);
+	}
+	$health = $relay->lastHealth();
+	if ($relay->usesRelayApi()) {
+		$code = MailboxRelayPin::fingerprint((string)$relay->get('mrl_identity_public_key'));
+		$facts[] = 'identity ends in <code>' . htmlspecialchars(substr($code, -4)) . '</code>';
+		if ($health !== null && is_array($health['ping'] ?? null)) {
+			// The relay's whole last answer: the one window into a machine with
+			// no shell, shown only when asked for.
+			$query = $_GET;
+			$showing = !empty($query['relay_report']);
+			if ($showing) {
+				unset($query['relay_report']);
+			} else {
+				$query['relay_report'] = '1';
+			}
+			$facts[] = '<a href="?' . htmlspecialchars(http_build_query($query)) . '#relay-section">'
+				. ($showing ? 'hide its full report' : 'its full report') . '</a>';
+		}
+	}
+	if ($facts) {
+		$h .= '<p class="mb-2 small text-muted">' . implode(' · ', $facts) . '</p>';
+	}
+	if (!empty($_GET['relay_report']) && $relay->usesRelayApi() && $health !== null && is_array($health['ping'] ?? null)) {
+		$h .= '<p class="small text-muted mb-1">What the relay reported at ' . htmlspecialchars((string)$health['checked_time'])
+			. ' UTC:</p><pre style="max-height:24rem;overflow:auto;font-size:.8rem;">'
+			. htmlspecialchars(json_encode($health['ping'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)) . '</pre>';
+	}
+	return $h;
 }
 
 /** Echo the Relay section (one box, anchored #relay-section). */
@@ -505,8 +578,7 @@ function mailbox_relay_section_render($page, array $v): void {
 
 	// --- relay rows -----------------------------------------------------------
 	// One relay per deployment: its name, address and state; one sentence on
-	// what that means; its health in a line; its update when it is behind. The
-	// technical facts and the rarer actions live behind a disclosure.
+	// what that means; its status, short; its update when it is behind.
 	if (empty($v['relays'])) {
 		if (!empty($v['mx_points_at_gone_relay'])) {
 			// The world still sends mail to a relay this deployment no longer
@@ -546,20 +618,10 @@ function mailbox_relay_section_render($page, array $v): void {
 			echo '</div>';
 			echo '<p class="mt-2 mb-2">' . htmlspecialchars(mailbox_relay_summary($enabled)) . '</p>';
 
-			// Health only for the active relay: the battery resolves the active
-			// relay internally, so it would say nothing true about another row.
-			// While an update re-images the relay, it answers with a new identity
-			// (or not at all) until its birth report lands: that is the update
-			// under way, not a fault, so the health line says so.
 			$rebuilding = !empty($v['cloud_run']) && $v['cloud_run']->isLive()
 				&& (string)$v['cloud_run']->get('sro_kind') === 'upgrade'
 				&& in_array((string)$v['cloud_run']->get('sro_status'), array('rebuilding', 'reimaging', 'booting', 'provisioning', 'switching'), true);
-			if ($rebuilding) {
-				echo '<p class="mb-2">The relay is being updated. Its health shows here again once it reports in.</p>';
-			} elseif (is_array($row['health'])) {
-				echo mailbox_relay_health_html($row['health'], $relay);
-				echo mailbox_relay_last_test_html($relay);
-			}
+			echo mailbox_relay_status_html(is_array($row['health']) ? $row['health'] : null, $relay, $up, $rebuilding);
 
 			// The update, where it can be seen: a relay behind this site's
 			// release says so and offers the way to move it.
@@ -573,48 +635,6 @@ function mailbox_relay_section_render($page, array $v): void {
 					(array)($v['cloud_accounts_by_provider'][$relay_provider] ?? array()));
 			}
 
-			echo '<details style="margin-top:.75rem;"><summary class="small">Details</summary>';
-			echo '<div style="margin-top:.5rem;">';
-			echo '<table class="table" style="max-width:560px;"><tbody>';
-			if ($relay->usesRelayApi()) {
-				echo '<tr><th style="width:45%;">Identity (as your devices show it)</th><td><code>'
-					. htmlspecialchars(MailboxRelayPin::fingerprint((string)$relay->get('mrl_identity_public_key'))) . '</code></td></tr>';
-				$failure = trim((string)$relay->get('mrl_last_health_failure'));
-				echo '<tr><th>Last ping</th><td>' . ($failure === ''
-					? '<span class="text-success">answered</span>'
-					: '<span class="text-danger">' . htmlspecialchars($failure) . '</span> — '
-						. htmlspecialchars(RelayClient::describeFailure($failure))) . '</td></tr>';
-			} else {
-				echo '<tr><th style="width:45%;">Identity pin</th><td><span class="text-danger">none — this row predates the relay API '
-					. 'and cannot be reached; create a new relay and delete it</span></td></tr>';
-			}
-			echo '<tr><th>Address-list version</th><td>v' . (int)$relay->get('mrl_map_version') . '</td></tr>';
-			echo '<tr><th>Last address-list push</th><td>' . (htmlspecialchars((string)$relay->get('mrl_last_push_time')) ?: '—') . '</td></tr>';
-			echo '<tr><th>Last mail pull</th><td>' . (htmlspecialchars((string)$relay->get('mrl_last_pull_time')) ?: '—') . '</td></tr>';
-			// Spam scanning is the one relay capability stored mail cannot confirm,
-			// so the relay's own last answer is shown here as a fact about the relay.
-			$scanner = $relay->lastHealth();
-			echo '<tr><th>Spam scanning</th><td>'
-				. ($scanner === null ? '<span class="text-muted">Not asked yet</span>'
-					: htmlspecialchars((string)$scanner['detail'])
-						. ' <span class="text-muted">(' . htmlspecialchars((string)$scanner['checked_time']) . ' UTC)</span>')
-				. '</td></tr>';
-			if ($up !== array()) {
-				echo '<tr><th>Relay version</th><td>' . htmlspecialchars((string)$up['describe']) . '</td></tr>';
-			}
-			$last_test = mailbox_relay_last_test_html($relay);
-			echo '<tr><th>Last health test</th><td>' . ($last_test !== ''
-				? strip_tags($last_test, '') : '<span class="text-muted">Not run yet</span>') . '</td></tr>';
-			echo '</tbody></table>';
-			// Health is the only window into a relay without a shell: every group
-			// the relay reported, as it reported it, behind a disclosure.
-			if ($relay->usesRelayApi() && $scanner !== null && is_array($scanner['ping'] ?? null)) {
-				echo '<details style="margin-bottom:.5rem;"><summary>Everything the relay reported at its last ping</summary>'
-					. '<pre style="max-height:24rem;overflow:auto;font-size:.8rem;">'
-					. htmlspecialchars(json_encode($scanner['ping'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES))
-					. '</pre></details>';
-			}
-			echo '</div></details>';
 			echo '</div>';
 		}
 	}
@@ -807,27 +827,39 @@ function mailbox_relay_section_render($page, array $v): void {
 			echo '<div id="relay-create-fields">';
 			echo $cform->begin_form();
 			$cform->hiddeninput('action', '', array('value' => 'relay_cloud_begin'));
-			$cform->textinput('cloud_mail_hostname', 'Mail hostname', array(
-				'placeholder' => 'mx.example.com',
-				'helptext'    => 'The DNS name your domains\' mail will be addressed to. Pick a name in a zone you control.',
-			));
 			// Which provider, and where: each provider's regions show when it is
-			// picked. The plan is the provider's smallest a relay runs on.
+			// picked. The plan is the provider's smallest a relay runs on. The
+			// last choice is a server at any other provider, or one the owner
+			// already has: it shows that form (below) in place of this one's
+			// hostname, region and button.
 			$providers = (array)($v['cloud_providers'] ?? array('linode' => 'Linode'));
+			$offer_brought = empty($v['relays']) && !$cloud_run_live;
 			$region_fields = array();
 			foreach (array_keys($providers) as $key) {
 				$region_fields[] = 'cloud_region_' . $key;
 			}
+			$cloud_only = array('cloud_mail_hostname', 'relay_create_button');
 			$rules = array();
 			foreach (array_keys($providers) as $key) {
-				$rules[$key] = array('show' => array('cloud_region_' . $key),
-					'hide' => array_values(array_diff($region_fields, array('cloud_region_' . $key))));
+				$rules[$key] = array('show' => array_merge(array('cloud_region_' . $key), $cloud_only),
+					'hide' => array_merge(array_values(array_diff($region_fields, array('cloud_region_' . $key))),
+						$offer_brought ? array('relay_brought_box') : array()));
 			}
-			$cform->dropinput('cloud_provider', 'Cloud provider', array(
+			$options = $providers;
+			if ($offer_brought) {
+				$options['other'] = 'Another provider or existing Ubuntu server';
+				$rules['other'] = array('show' => array('relay_brought_box'), 'hide' => array_merge($region_fields, $cloud_only));
+			}
+			$cform->dropinput('cloud_provider', 'Provider', array(
 				'value'   => isset($providers['linode']) ? 'linode' : (string)array_key_first($providers),
-				'options' => $providers,
+				'options' => $options,
 				'visibility_rules' => $rules,
-				'helptext' => 'Where the relay\'s server is made, in your own account there.',
+				'helptext' => 'Where the relay\'s server runs. Linode and Hetzner servers are made for you, in your own '
+					. 'account there; any other server you make yourself.',
+			));
+			$cform->textinput('cloud_mail_hostname', 'Mail hostname', array(
+				'placeholder' => 'mx.example.com',
+				'helptext'    => 'The DNS name your domains\' mail will be addressed to. Pick a name in a zone you control.',
 			));
 			foreach (array_keys($providers) as $key) {
 				$choices = ComputeDriverRegistry::regionChoices($key);
@@ -842,8 +874,12 @@ function mailbox_relay_section_render($page, array $v): void {
 			}
 			// The button opens the permission step with the hostname, provider
 			// and region in it.
+			echo '<div id="relay_create_button_container">';
 			echo '<button type="button" class="btn btn-primary" data-relay-grant="relay-create" data-copy-from="relay-create-fields">'
 				. 'Create the relay in my cloud account</button>';
+			echo '<p class="text-muted small mt-2">Creates one small server (1 GB) in your cloud account, billed to you, and '
+				. 'builds the relay on it automatically. It can be resized later at the provider if ever needed.</p>';
+			echo '</div>';
 			echo $cform->end_form();
 			echo '</div>';
 			echo mailbox_relay_grant_modal($page, 'relay-create',
@@ -854,13 +890,12 @@ function mailbox_relay_section_render($page, array $v): void {
 				array('action' => 'relay_cloud_begin'), !empty($v['cloud_oauth_configured']), 'Start',
 				array_merge(array('cloud_mail_hostname', 'cloud_provider'), $region_fields), 0, '',
 				(array)($v['cloud_accounts'] ?? array()));
-			echo '<p class="text-muted small">Creates one small server (1 GB) in your cloud account, billed to you, and '
-				. 'builds the relay on it automatically. It can be resized later at the provider if ever needed.</p>';
 		}
 
 		// A server the owner already has, at any provider (D4): one command.
+		// Hidden until 'Another provider or existing Ubuntu server' is picked.
 		if (empty($v['relays']) && !$cloud_run_live) {
-			echo '<h6 class="mt-3">Or on a server you already have</h6>';
+			echo '<div id="relay_brought_box_container" style="display:none;">';
 			echo '<p class="small">Any fresh Ubuntu 26.04 server with a public address of its own, at any provider. This '
 				. 'section then shows one command to run on it as root.</p>';
 			$notice = (new RelayRolloutPayload())->beforeCommandNotice();
@@ -870,8 +905,9 @@ function mailbox_relay_section_render($page, array $v): void {
 			$bform->textinput('brought_mail_hostname', 'Mail hostname', array('placeholder' => 'mx.example.com'));
 			echo '<p class="small"><strong>Before you go on:</strong> ' . htmlspecialchars($notice) . '</p>';
 			$bform->checkboxinput('brought_ack', 'I understand, and this server is used for nothing else', array('checked' => false));
-			$bform->submitbutton('btn_relay_brought', 'Show the command', array('class' => 'btn btn-secondary'));
+			$bform->submitbutton('btn_relay_brought', 'Show the command', array('class' => 'btn btn-primary'));
 			echo $bform->end_form();
+			echo '</div>';
 		}
 	}
 	} // get-a-relay gate (one relay per deployment)

@@ -29,6 +29,9 @@
  *            refusal, which leaves the run as it was; accepted, the payload
  *            completes and the run is done with its credentials erased;
  *            failed: the log's end is kept and the run fails
+ *   done     the payload's afterDone() runs once the run is done, not
+ *            before (a name move: after the hand-over); one that throws
+ *            leaves the run done
  *
  * Run rows are fixtures removed at teardown.
  */
@@ -165,6 +168,8 @@ class SroTestPayload implements RolloutPayload {
 	public $refuse_hand_over = '';
 	public $handovers = array();
 	public $completed = array();
+	public $after_done = array();
+	public $fail_after_done = '';
 
 	public static function key(): string { return 'sro_test'; }
 	public static function label(): string { return 'Test payload'; }
@@ -189,6 +194,10 @@ class SroTestPayload implements RolloutPayload {
 	public function beforeCommandNotice(): string { return ''; }
 	public function addressName(ServerRollout $run): string { return $this->address_name; }
 	public function acceptsBroughtServer(): bool { return true; }
+	public function afterDone(ServerRollout $run): void {
+		$this->after_done[] = array(intval($run->key), (string)$run->get('sro_status'));
+		if ($this->fail_after_done !== '') { throw new RuntimeException($this->fail_after_done); }
+	}
 	public function handOver(ServerRollout $run, array $old): string {
 		$this->handovers[] = $old;
 		if ($this->refuse_hand_over !== '') { throw new RolloutRefused($this->refuse_hand_over); }
@@ -565,7 +574,19 @@ class ServerRolloutTest {
 		check((string)$done->get('sro_status') === 'done' && (string)$done->get('sro_done_time') !== '', 'the run is done');
 		check((bool)$done->get('sro_run_token_spent') && (string)$done->get('sro_sealed_run_token') === ''
 			&& (string)$done->get('sro_sealed_token') === '', 'the token is spent and every credential erased');
+		check($this->payload->after_done === array(array($id, 'done')), 'the payload\'s afterDone ran once, with the run done',
+			json_encode($this->payload->after_done));
 		check(ServerRolloutEndpoint::processBorn($good, $token, '198.51.100.77')['status'] === 403, 'the spent token is refused');
+
+		$this->fresh();
+		$this->payload->fail_after_done = 'the check fell over';
+		list($run, $token) = $this->bootedRun();
+		$id = intval($run->key);
+		$good = json_encode(array('report' => array('run_id' => (string)$id, 'public_ip' => '198.51.100.77'),
+			'signature' => 'signed-' . $id));
+		$r = ServerRolloutEndpoint::processBorn($good, $token, '198.51.100.77');
+		check($r['status'] === 200 && (string)$this->reload($run)->get('sro_status') === 'done'
+			&& count($this->payload->after_done) === 1, 'an afterDone that throws leaves the run done', json_encode($r));
 	}
 
 	private function testFailed() {
@@ -914,6 +935,7 @@ class ServerRolloutTest {
 		$run = $this->reload($run);
 		check((string)$run->get('sro_status') === 'handing_over' && count($this->payload->completed) === 1,
 			'the feature moves to the new server at once');
+		check($this->payload->after_done === array(), 'afterDone waits for the hand-over: the run is not done yet');
 		$r->advance($run);
 		check((string)$run->get('sro_status') === 'handing_over' && strpos((string)$run->get('sro_error'), 'Point mx.rename.example') !== false
 			&& count($this->driver->deleted) === 0, 'while the payload waits, the page says for what and nothing is deleted');
@@ -924,6 +946,7 @@ class ServerRolloutTest {
 		$r->advance($run);
 		check((string)$run->get('sro_status') === 'done' && $this->driver->deleted === array('sro-old')
 			&& ($this->payload->handovers[0]['instance_id'] ?? '') === 'sro-old', 'then the old server is deleted and the run is done');
+		check($this->payload->after_done === array(array(intval($run->key), 'done')), 'and afterDone runs then, once');
 		check($run->nameMovePlan() === null, 'and nothing is offered to publish once it is done');
 	}
 

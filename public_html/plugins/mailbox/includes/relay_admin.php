@@ -13,7 +13,8 @@
  * battery, DNS rows, reconciles). The local-listener decommission machinery
  * lives in listener_admin.php; its actions and view vars are folded in here.
  *
- * @version 3.3 - admin_mailbox_relay_hide_node(): the notice names the hidden node, what hiding it left behind,
+ * @version 3.4 - Test Relay Health runs MailboxRelay::testHealth(), the same check a relay rollout runs when it finishes
+ * @version 3.3 -admin_mailbox_relay_hide_node(): the notice names the hidden node, what hiding it left behind,
  *                and a hide that failed
  * @version 3.2 - deleting a relay hides its Server Manager card too
  * @version 3.1 - a relay on a server the owner brings (specs/server_rollouts.md D4): relay_brought_begin (the notice
@@ -236,22 +237,16 @@ function admin_mailbox_relay_tenant_actions(array $input, $session, string $self
 			admin_mailbox_relay_flash($session, 'No relay is enabled to check.', 'Nothing to check');
 			return LogicResult::redirect($back);
 		}
-		$health = $relay->pollHealth();
+		$tested = $relay->testHealth();
+		$health = $tested['health'];
+		$probe = $tested['probe'];
 		$ok = ($health['state'] === MailboxRelay::HEALTH_OK);
 
 		$lines = array();
 		$lines[] = Globalvars::get_instance()->get_setting('mailbox_spam_filtering_enabled')
 			? 'Relay: ' . (string)$health['detail']
 			: ($ok ? 'Relay: it answered.' : 'Relay: ' . (string)$health['detail']);
-		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailHealth.php'));
-		$probe = InboundEmailHealth::sendOriginProbe();
-		if ($probe['ok']) {
-			// The Relay section's "Last tested" line reads the leak test's result
-			// against this time (mailbox_relay_last_test_html). Recorded only when
-			// the test message went out, so "has not come back" means just that.
-			MailboxRelay::updateColumns(intval($relay->key), array('mrl_last_test_time' => gmdate('Y-m-d H:i:s')));
-		}
-		$lines[] = 'Leak check: ' . ($probe['ok']
+		$lines[] ='Leak check: ' . ($probe['ok']
 			? 'a test message is on its way out and back; its result shows under the relay in a minute or two.'
 			: $probe['message']);
 		admin_mailbox_relay_flash($session, implode(' ', $lines), $ok ? 'Relay checked' : 'Relay needs attention');

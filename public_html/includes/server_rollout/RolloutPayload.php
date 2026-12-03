@@ -24,11 +24,17 @@
  * which throws CloudComputeException when there is none; the runner asks it
  * before the run's own account or token.
  *
+ * A payload that checks its feature once the run is done (a relay runs its
+ * health test, so the owner never sees a done run beside a stale fault) says
+ * so with a method of its own, afterDone(ServerRollout $run): void. The run
+ * is done before it is called, and stays done whatever it finds or throws.
+ *
  * A payload is registered by key in RolloutPayloadRegistry: core's in its
  * CORE list, a plugin's in its plugin.json under `rolloutPayloads`, which
  * resolves only while that plugin is active.
  *
- * @version 1.2 - a payload's own driver(): the feature that makes the server holds its credential
+ * @version 1.3 - a payload's own afterDone(): its check once the run is done
+ * @version 1.2 -a payload's own driver(): the feature that makes the server holds its credential
  * @version 1.1 - addressName(), handOver(): an update that replaces the server (specs/server_rollouts.md D3a)
  * @version 1.0
  */

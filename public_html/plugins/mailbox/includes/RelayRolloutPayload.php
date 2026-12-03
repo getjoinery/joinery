@@ -23,7 +23,8 @@
  *
  * A run's own values (sro_fields): mail_hostname, and relay_id on an update.
  *
- * @version 1.4 - a name move also waits until the name answers no IPv6 address but the new server's
+ * @version 1.5 - afterDone(): a done run tests the relay's health (the Test Relay Health check); a shard does not
+ * @version 1.4 -a name move also waits until the name answers no IPv6 address but the new server's
  * @version 1.3 - a brought server's relay row is found by its confirmed address, then its mail hostname
  * @version 1.2 - a refused completion of a replacing update puts the relay row back; the old server is the drain
  *                source after a swap too, at its new address; a shared relay is not replaced by name move; the old
@@ -175,6 +176,20 @@ class RelayRolloutPayload implements RolloutPayload {
 		}
 		$this->askReverseDns($run, $public_ip, $host);
 		self::attachManagedNode($relay, (string)($report['relay_version'] ?? ''));
+	}
+
+	/**
+	 * The run is done: Test Relay Health on the relay it made or updated, so the
+	 * Relay section shows a fresh answer and a leak test under way, not the
+	 * faults the old server or the update itself left behind. Only when that
+	 * relay is the one in use; the probe goes through it.
+	 */
+	public function afterDone(ServerRollout $run): void {
+		$relay = MailboxRelay::active();
+		if ($relay === null || intval($relay->get('mrl_sro_server_rollout_id')) !== intval($run->key)) {
+			return;
+		}
+		$relay->testHealth();
 	}
 
 	/**
@@ -542,6 +557,10 @@ class RelayRolloutPayload implements RolloutPayload {
  * names (sro_fields shard_id). Tenants arrive through fleet enrollment.
  */
 class RelayShardRolloutPayload extends RelayRolloutPayload {
+
+	/** A shard is no deployment's own relay: its tenants test their own. */
+	public function afterDone(ServerRollout $run): void {
+	}
 
 	public static function key(): string {
 		return 'relay_shard';

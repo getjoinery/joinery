@@ -30,7 +30,8 @@
  *
  * Test seam: $driver_factory.
  *
- * @version 1.8 - firstBootOptionsFor() and attachServer(): a feature that makes the server itself (a site's provision)
+ * @version 1.9 - finish() calls a payload's afterDone() once the run is done
+ * @version 1.8 -firstBootOptionsFor() and attachServer(): a feature that makes the server itself (a site's provision)
  *                hands it the run's first boot; the payload's own driver() is asked first (specs/server_rollouts.md D9);
  *                such a server, whose address the create gave, waits for its report when the provider refuses a boot poll
  * @version 1.7 - addresses are released before a server is deleted, also when a swap fails; a release that fails
@@ -747,6 +748,16 @@ class ServerRolloutRunner {
 		$run->set('sro_done_time', gmdate('Y-m-d H:i:s'));
 		$run->set('sro_error', null);
 		$run->eraseCredentials();
+		// A payload that checks its feature once the run is done says so with
+		// afterDone() (RolloutPayload). The run is done whatever the check finds.
+		$payload = $run->payload();
+		if (method_exists($payload, 'afterDone')) {
+			try {
+				$payload->afterDone($run);
+			} catch (\Throwable $e) {
+				error_log('ServerRolloutRunner: run ' . intval($run->key) . ' after-done check failed: ' . $e->getMessage());
+			}
+		}
 	}
 
 	// ------------------------------------------------- a replacing update
