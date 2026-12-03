@@ -29,6 +29,7 @@
  * or setup step it was asked from and the consent flags. Only when
  * support_chat_consent is yes. Later messages carry the route.
  *
+ * @version 1.2.1 - PUBLIC_DOCS_URL names the documentation's real address (getjoinery.com/docs answers 404)
  * @version 1.2.0 - a blank support_url asks the upgrade source
  * @version 1.1.1 - a message a poll brings is drawn in the asker's timezone, not UTC
  */
@@ -55,7 +56,7 @@ class SupportChatClient {
 	const NONCE_SECONDS = 300;
 
 	/** Where the public documentation is, for a desk that answers nothing. */
-	const PUBLIC_DOCS_URL = 'https://getjoinery.com/docs';
+	const PUBLIC_DOCS_URL = 'https://developers.getjoinery.com/documentation';
 
 	/** @var SafeHttpClient|null a stand-in for the network, for tests */
 	private static $client = null;

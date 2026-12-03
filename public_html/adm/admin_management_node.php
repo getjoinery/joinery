@@ -8,6 +8,12 @@
  * a person approves the request on the management node after comparing the
  * key fingerprint both screens show (Phase 1.5, decision A6).
  *
+ * @version 1.28 - Extra permissions: a plain summary of what log access lets the management node read, with Full details
+ *                linking to docs/management_node_log_access.md, in place of the full list
+ * @version 1.27 - What a management node is, at the top in plain words (what it does, what it cannot, what a site
+ *                gives up without one); the agent's list folds under it in place of its own box
+ * @version 1.26 - Deploy form: Provider first, ending with 'Another provider or existing Ubuntu server', which shows the
+ *                existing-server form, hidden otherwise
  * @version 1.25 - a deployed management node's sign-in names the username admin, which always works; the address
  *                works only when the node accepted it
  * @version 1.24 - the database logs name the mailbox's hourly counts and filed delivery reports
@@ -98,9 +104,43 @@ $status      = is_array($state) ? (string)($state['status'] ?? '') : '';
 $fingerprint = is_array($state) ? (string)($state['fingerprint'] ?? '') : '';
 $fpr_display = $fingerprint !== '' ? trim(chunk_split($fingerprint, 4, ' ')) : '';
 
-echo '<p class="text-muted" style="max-width:46rem;">The agent looks after this machine: it watches its health and repairs what it can. '
-   . 'It connects to nothing on its own. Connecting it to a management node lets an administrator there run backups, upgrades and checks from one dashboard. '
-   . 'No password or key is shared: the agent makes its own key, and an administrator approves it after matching the fingerprints.</p>';
+// ---- What a management node is, and the agent's part in it ---------------
+// The admin theme resets every list to list-style:none, so the lists on this page state their own bullets.
+$bullets = 'list-style:disc;padding-left:1.25rem;margin:0 0 .75rem;';
+echo '<div class="card mb-3" style="max-width:46rem;"><div class="card-body">';
+echo '<h5 class="card-title mb-2">What a management node is</h5>';
+echo '<p class="mb-2">A management node is a separate Joinery site, on a server of its own, that looks after this site and '
+   . 'any others you connect to it, from one dashboard.</p>';
+echo '<p class="mb-2">This server runs a small program called the agent. On its own, the agent keeps this site running: it '
+   . 'restarts what gets stuck and repairs what it can. Connected to a management node, it also takes jobs from it: '
+   . 'upgrades and security updates, backups kept away from this server, health reports, and copying or moving the site '
+   . 'to another server.</p>';
+echo '<p class="mb-2">The management node gives the agent jobs from a fixed list. It cannot run commands of its own choosing '
+   . 'here, and it cannot open this site\'s backups: they are locked with this site\'s own recovery key. It reads logs '
+   . 'only if you allow it below. Either side can disconnect at any time.</p>';
+echo '<p class="mb-2"><strong>Without one,</strong> this site still backs itself up and upgrades itself. What you give up: '
+   . 'a warning from outside when this site goes down, one place to watch all your sites, and moving a site to another '
+   . 'server in one step.</p>';
+echo '<details><summary class="small">Everything the agent does</summary>';
+echo '<p class="mb-1 mt-2">On its own, connected or not:</p>';
+echo '<ul style="' . $bullets . '">'
+   . '<li>Checks that the web server, database and other services answer, and restarts one that is stuck</li>'
+   . '<li>Keeps the brute-force blocker (fail2ban) running</li>'
+   . '<li>Puts back the site\'s program files when they differ from the signed release</li>'
+   . '<li>Renews a certificate near expiry, and warns when the disk is nearly full</li>'
+   . '<li>Makes sure it comes back after a crash or a reboot</li>'
+   . '</ul>';
+echo '<p class="mb-1">For a connected management node:</p>';
+echo '<ul style="' . $bullets . '">'
+   . '<li>Applies code upgrades and security updates</li>'
+   . '<li>Reports health, disk and certificates to its dashboard</li>'
+   . '<li>Copies or moves the site to another machine</li>'
+   . '</ul>';
+echo '<p class="text-muted small mb-0">When something needs a person, this admin shows a notice and the site\'s superadmins '
+   . 'get an email; a connected management node shows it as an incident instead. No password or key is shared to connect: '
+   . 'the agent makes its own key, and an administrator approves it after matching the fingerprints.</p>';
+echo '</details>';
+echo '</div></div>';
 
 if (!$agent_installed) {
 	echo '<div class="alert alert-warning" role="alert">'
@@ -302,31 +342,38 @@ if ($mn_run !== null || (!$is_managed && $request === null)) {
 				'class' => 'btn btn-sm btn-secondary'));
 		}
 	} else {
-		echo '<p class="text-muted">A management node is a Joinery site with Server Manager, on its own server, from which '
-		   . 'this site and others are backed up, upgraded and watched. It needs a domain name of its own and a server with '
-		   . 'at least 1 GB of memory.</p>';
-		echo '<h6 class="mt-3">At a cloud provider</h6>';
+		echo '<p class="text-muted">It needs a domain name of its own and a server with at least 1 GB of memory.</p>';
+		// Which provider first: each provider's regions show when it is
+		// picked. The last choice is a server at any other provider, or one
+		// the owner already has: it shows that form (below) in place of this
+		// one's fields and button.
 		$mf = $page->getFormWriter('mn_made_form');
 		echo $mf->begin_form();
 		$mf->hiddeninput('action', '', array('value' => 'mn_deploy'));
 		$mf->hiddeninput('mn_target', '', array('value' => 'made'));
-		$mf->textinput('mn_domain', 'Domain name', array('placeholder' => 'manage.example.com',
-			'helptext' => 'Point it at the server once this page shows its address.'));
-		$mf->textinput('mn_admin_email', 'Its first administrator\'s email', array('value' => $page_vars['mn_email']));
 		$providers = (array)$page_vars['mn_providers'];
 		$region_fields = array();
 		foreach (array_keys($providers) as $key) {
 			$region_fields[] = 'mn_region_' . $key;
 		}
+		$cloud_only = array('mn_domain', 'mn_admin_email', 'mn_token', 'mn_made_button');
 		$rules = array();
 		foreach (array_keys($providers) as $key) {
-			$rules[$key] = array('show' => array('mn_region_' . $key),
-				'hide' => array_values(array_diff($region_fields, array('mn_region_' . $key))));
+			$rules[$key] = array('show' => array_merge(array('mn_region_' . $key), $cloud_only),
+				'hide' => array_merge(array_values(array_diff($region_fields, array('mn_region_' . $key))), array('mn_brought_box')));
 		}
-		$mf->dropinput('mn_provider', 'Cloud provider', array(
+		$options = $providers;
+		$options['other'] = 'Another provider or existing Ubuntu server';
+		$rules['other'] = array('show' => array('mn_brought_box'), 'hide' => array_merge($region_fields, $cloud_only));
+		$mf->dropinput('mn_provider', 'Provider', array(
 			'value' => isset($providers['linode']) ? 'linode' : (string)array_key_first($providers),
-			'options' => $providers, 'visibility_rules' => $rules,
+			'options' => $options, 'visibility_rules' => $rules,
+			'helptext' => 'Where the management node\'s server runs. Linode and Hetzner servers are made for you, in your own '
+				. 'account there; any other server you make yourself.',
 		));
+		$mf->textinput('mn_domain', 'Domain name', array('placeholder' => 'manage.example.com',
+			'helptext' => 'Point it at the server once this page shows its address.'));
+		$mf->textinput('mn_admin_email', 'Its first administrator\'s email', array('value' => $page_vars['mn_email']));
 		foreach (array_keys($providers) as $key) {
 			$choices = ComputeDriverRegistry::regionChoices($key);
 			if ($choices) {
@@ -340,11 +387,17 @@ if ($mn_run !== null || (!$is_managed && $request === null)) {
 			'helptext' => 'Made for this one job, with read and write access to servers (Linode: cloud.linode.com/profile/tokens, '
 				. 'Linodes Read/Write; Hetzner: the project\'s Security, API tokens, Read & Write). Used once and not kept.',
 		));
+		echo '<div id="mn_made_button_container">';
 		$mf->submitbutton('btn_mn_made', 'Create the server and deploy', array('class' => 'btn btn-primary'));
+		echo '<p class="text-muted small mt-2">One small server (the provider\'s smallest with 1 GB), billed to your account there.</p>';
+		echo '</div>';
 		echo $mf->end_form();
-		echo '<p class="text-muted small">One small server (the provider\'s smallest with 1 GB), billed to your account there.</p>';
 
-		echo '<h6 class="mt-3">Or on a server you already have</h6>';
+		// A server the owner already has, at any provider: one command.
+		// Hidden until 'Another provider or existing Ubuntu server' is picked.
+		echo '<div id="mn_brought_box_container" style="display:none;">';
+		echo '<p class="small">Any fresh Ubuntu 26.04 server with a public address of its own, at any provider. This '
+		   . 'section then shows one command to run on it as root.</p>';
 		$bf = $page->getFormWriter('mn_brought_form');
 		echo $bf->begin_form();
 		$bf->hiddeninput('action', '', array('value' => 'mn_deploy'));
@@ -354,33 +407,12 @@ if ($mn_run !== null || (!$is_managed && $request === null)) {
 		echo '<p class="small"><strong>Before you go on:</strong> '
 		   . htmlspecialchars((new ManagementNodeRolloutPayload())->beforeCommandNotice()) . '</p>';
 		$bf->checkboxinput('mn_ack', 'I understand, and this server runs nothing else', array('checked' => false));
-		$bf->submitbutton('btn_mn_brought', 'Show the command', array('class' => 'btn btn-secondary'));
+		$bf->submitbutton('btn_mn_brought', 'Show the command', array('class' => 'btn btn-primary'));
 		echo $bf->end_form();
+		echo '</div>';
 	}
 	echo '</div></div>';
 }
-
-// ---- What the agent does (illustrative, not exhaustive) -------------------
-// The admin theme resets every list to list-style:none, so the lists on this page state their own bullets.
-$bullets = 'list-style:disc;padding-left:1.25rem;margin:0 0 .75rem;';
-echo '<div class="card mb-3" style="max-width:46rem;"><div class="card-body">';
-echo '<h5 class="card-title mb-2">What the agent does</h5>';
-echo '<p class="mb-1">On its own, connected or not:</p>';
-echo '<ul style="' . $bullets . '">'
-   . '<li>Checks that the web server, database and other services answer, and restarts one that is stuck</li>'
-   . '<li>Keeps the brute-force blocker (fail2ban) running</li>'
-   . '<li>Puts back the site\'s program files when they differ from the signed release</li>'
-   . '<li>Renews a certificate near expiry, and warns when the disk is nearly full</li>'
-   . '<li>Makes sure it comes back after a crash or a reboot</li>'
-   . '</ul>';
-echo '<p class="mb-1">For a connected management node:</p>';
-echo '<ul style="' . $bullets . '">'
-   . '<li>Applies code upgrades and security updates</li>'
-   . '<li>Reports health, disk and certificates to its dashboard</li>'
-   . '<li>Copies or moves the site to another machine</li>'
-   . '</ul>';
-echo '<p class="text-muted small mt-2 mb-0">When something needs a person, this admin shows a notice and the site\'s superadmins get an email; a connected management node shows it as an incident instead.</p>';
-echo '</div></div>';
 
 // ---- Log access -----------------------------------------------------------
 // What a connected management node may read of this site's logs. The agent
@@ -393,58 +425,22 @@ if ($log_access_switched === 'on') {
 }
 echo '<div class="card mb-3" style="max-width:46rem;"><div class="card-body">';
 echo '<h5 class="card-title mb-2">Extra permissions: logs and host configuration <span class="badge ' . ($log_access ? 'bg-success' : 'bg-secondary') . '">' . ($log_access ? 'On' : 'Off') . '</span></h5>';
-echo '<p class="mb-2">Turning this on lets a connected management node read the files below, and only these. '
-   . 'Off until you turn it on; it has no effect until this machine is connected.</p>';
-
-echo '<p class="mb-1"><strong>Site logs</strong> <span class="text-muted small">(last 200 lines, and the previous day\'s copy)</span></p>';
+echo '<p class="mb-2"><strong>This is an extra permission, beyond what the agent normally does.</strong> Without it, a '
+   . 'connected management node runs upgrades, backups and health checks, but cannot read your logs or your server\'s '
+   . 'configuration. With it, when something goes wrong (a failed upgrade, a stuck service, a mail problem), whoever runs '
+   . 'your management node can see why without signing in to your server. It lets them also read:</p>';
 echo '<ul style="' . $bullets . '">'
-   . '<li>Error log: <code>logs/error.log</code></li>'
-   . '<li>Scheduled tasks log: <code>logs/cron_scheduled_tasks.log</code></li>'
-   . '<li>AI worker log: <code>logs/joinery_ai_worker.log</code></li>'
-   . '<li>Install executor log: <code>logs/install_executor.log</code></li>'
-   . '<li>Host converger log: <code>/var/log/joinery/host_converger.' . htmlspecialchars(basename(PathHelper::getSiteRoot())) . '.log</code> (in a site container <code>/var/lib/joinery/sites/' . htmlspecialchars(basename(PathHelper::getSiteRoot())) . '/host_converger.log</code>; the journal on a host with a data root)</li>'
-   . '<li>Pull log, on a box that follows git main: <code>logs/follow_main.log</code></li>'
-   . '<li>PostgreSQL cluster log</li>'
+   . '<li>The last lines of this site\'s error and task logs, and of its server\'s services (web server, database, '
+   . 'mail, updates, the agent)</li>'
+   . '<li>A week of activity records, with the personal parts left out: logins (who and when), page errors, the kinds '
+   . 'of mail the site sent and to which domains, and how much mail arrived</li>'
+   . '<li>The server\'s configuration files for those services</li>'
    . '</ul>';
-
-echo '<p class="mb-1"><strong>Database logs</strong> <span class="text-muted small">(any rows of the last week, 200 at a time, selected columns only)</span></p>';
-echo '<ul style="' . $bullets . '">'
-   . '<li>Logins: who and when, not the address</li>'
-   . '<li>Requests: feature, action, result and timing, not the address</li>'
-   . '<li>Events</li>'
-   . '<li>Form errors: the error and the page, not what was typed</li>'
-   . '<li>Webhooks: provider, event and result, not the payload</li>'
-   . '<li>Errors: the site\'s error table</li>'
-   . '<li>Outbox: when the site sent mail, which kind (its template, such as password reset or a payment reminder) and to which domain. Never an address, a subject or a body, and never the mail members write or forward themselves.</li>'
-   . '<li>Mailbox, where the Mailbox plugin runs: how many messages each of this site\'s mail domains received in each hour and what became of them (stored, forwarded, rejected, filed as a report), as counts only; and the delivery reports from mail providers it filed (when, which provider, whether it could be read). Never who wrote, what about, or any address.</li>'
-   . '</ul>';
-
-echo '<p class="mb-1"><strong>System service logs</strong> <span class="text-muted small">(last 200 lines)</span></p>';
-echo '<ul style="' . $bullets . '">'
-   . '<li>Apache, PostgreSQL, cron, fail2ban and the Joinery agent</li>'
-   . '<li>Unattended upgrades, apt-daily, apt-daily-upgrade, logrotate, fstrim, e2scrub_all and man-db</li>'
-   . '</ul>';
-
-echo '<p class="mb-1"><strong>Host configuration files</strong> <span class="text-muted small">(first 400 lines)</span></p>';
-echo '<ul style="' . $bullets . '">'
-   . '<li>fail2ban: <code>/etc/fail2ban/jail.local</code>, <code>jail.d/joinery-sshd.local</code>, <code>jail.d/joinery-apache.local</code></li>'
-   . '<li>Apache: <code>/etc/apache2/apache2.conf</code>, <code>mods-available/mpm_event.conf</code>, <code>conf-available/joinery-remoteip.conf</code>, <code>conf-available/joinery-http2.conf</code>, this site\'s <code>sites-available</code> files</li>'
-   . '<li>PHP-FPM: <code>/etc/php/*/fpm/php.ini</code></li>'
-   . '<li>Logging: <code>/etc/systemd/journald.conf.d/size-limit.conf</code>, this site\'s <code>/etc/logrotate.d</code> file</li>'
-   . '<li>Scheduled tasks: this site\'s, the agent\'s and certbot\'s files in <code>/etc/cron.d/</code></li>'
-   . '<li>Updates: <code>/etc/apt/apt.conf.d/20auto-upgrades</code>, <code>50unattended-upgrades</code></li>'
-   . '<li>Docker: <code>/etc/docker/daemon.json</code></li>'
-   . '<li>Hardening: <code>/etc/sysctl.d/99-security.conf</code></li>'
-   . '<li>Mail: <code>/etc/postfix/main.cf</code>, <code>master.cf</code>, and the rspamd files in <code>/etc/rspamd/local.d/</code> and <code>override.d/options.inc</code></li>'
-   . '</ul>';
-
-echo '<p class="mb-1"><strong>Never read or sent</strong></p>';
-echo '<ul style="' . $bullets . '">'
-   . '<li>Member addresses, submitted form contents and webhook payloads</li>'
-   . '<li>Files holding keys or passwords, such as the mail signing keys, the certificates and <code>Globalvars_site.php</code></li>'
-   . '<li>Passwords, tokens and the personal half of email addresses are masked on this machine before anything leaves it</li>'
-   . '</ul>';
-echo '<p class="text-muted small mb-3">When this is off, every such request is refused here and the management node is told why.</p>';
+echo '<p class="mb-2">Never: member addresses, what members typed or wrote, their mail or files, or any file holding a '
+   . 'password or key. Passwords and tokens are masked on this server before anything leaves it. Your agent enforces '
+   . 'this here: while it is off, every request is refused, whatever the management node asks. '
+   . '<a href="' . htmlspecialchars(SupportChatClient::PUBLIC_DOCS_URL . '?doc=management_node_log_access')
+   . '" target="_blank" rel="noopener">Full details</a></p>';
 echo '<form method="POST" action="' . $self . '" class="d-inline">'
    . '<input type="hidden" name="action" value="' . ($log_access ? 'log_access_off' : 'log_access_on') . '">'
    . '<button type="submit" class="btn btn-sm ' . ($log_access ? 'btn-outline-secondary' : 'btn-primary') . '">'

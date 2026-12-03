@@ -62,3 +62,4 @@ Welcome to the Joinery platform documentation. Select a topic from the sidebar, 
 - [Deploy and Upgrade](deploy_and_upgrade.md) -- Deployment, upgrades, and installation
 - [Publish/Upgrade System Analysis](publish_upgrade_system_analysis.md) -- How upgrade packages are built and distributed
 - [Server Manager](/plugins/server_manager/docs/overview.md) -- Remote server management and the Go agent
+- [Management Node Log Access](management_node_log_access.md) -- What a site lets its management node read when log access is on, and what it never reads

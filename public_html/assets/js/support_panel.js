@@ -21,7 +21,7 @@
  * used in the last week, the button refreshes it once in a while from
  * support_threads.
  *
- * Vanilla JS, no framework. @version 1.2.0 - the unread mark is drawn on every .jy-support-badge (the Help menu's too); @version 1.1.0
+ * Vanilla JS, no framework. @version 1.2.1 - the documentation link's fallback names its real address; @version 1.2.0 - the unread mark is drawn on every .jy-support-badge (the Help menu's too); @version 1.1.0
  */
 (function () {
 	'use strict';
@@ -121,7 +121,7 @@
 			b.appendChild(notice((err && err.message) || 'The Help panel could not load.', 'warn'));
 		}
 		var docs = el('a', 'jy-support-link', 'Read the documentation');
-		docs.href = (state && state.docs_url) || 'https://getjoinery.com/docs';
+		docs.href = (state && state.docs_url) || 'https://developers.getjoinery.com/documentation';
 		docs.target = '_blank';
 		docs.rel = 'noopener';
 		b.appendChild(docs);
