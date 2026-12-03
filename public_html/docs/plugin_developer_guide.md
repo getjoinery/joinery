@@ -549,6 +549,17 @@ when and from where; the event log has an `unsigned_package_installed` row;
 and the plugin's `host_installer` is never run. The health panel lists every
 unsigned plugin and theme present.
 
+A plugin or theme put into the site's files by hand reaches the registry
+through **Sync with Filesystem** (`AbstractExtensionManager::sync()`), which
+no warning page stands in front of. The sync records it: a directory that
+carries no `RELEASE_MANIFEST`, on a row with no verdict yet, is marked
+`unsigned`, since nothing Joinery built is without one. It gets the same
+badge and health row and an `unsigned_package_installed` event log row
+saying `found_on_disk=yes`; when the sync has just registered it and it can
+run code, every superadmin is emailed. A directory that carries a manifest
+is left to the install paths and the verifier, and the publishing box, whose
+tree is its source, is never judged.
+
 A host that refuses unsigned packages (a multi-tenant host, whose restrictions
 file says `unsigned_packages=refuse`) has no **Install anyway**: an unsigned
 plugin or page theme cannot be installed there at all, and only signed packages
@@ -2334,7 +2345,9 @@ stylesheets to emit in order, relative to the theme directory. It is
 required: a look with no stylesheet is a page theme. `brand_tokens` is the
 same key a page theme may declare and resolves one step above the page
 theme's. `publicPageBase`, `requires_plugins`, `audience` and `cssFramework`
-are ignored on a style theme, which has no pages to need them.
+are ignored on a style theme, which has no pages to need them. `scripts`,
+a page theme's list of script files, is ignored too: a style theme runs
+nothing, and the `.js` file it would name makes the package a page theme.
 
 ```json
 {

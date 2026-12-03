@@ -24,6 +24,7 @@
  *
  * Run: php tests/run.php --only=tests/core/theme_tail_test.php
  *
+ * @version 1.2 - a page theme's declared scripts load from core's page class; a style or unregistered theme's never do
  * @version 1.1 - a theme renders as the active theme, with the page class a site running it gets; a theme's declared styles load after the kit and before the look
  * @version 1.0
  */
@@ -212,6 +213,61 @@ foreach ($theme_classes as $theme) {
 	$html = ttt_render_theme($theme);
 	check(strpos($html, '</head>') !== false && strpos($html, 'data-look=') === false, "theme $theme: no look link");
 }
+
+section('A page theme\'s declared scripts load on its pages; a style theme\'s never do');
+// A page theme with no page class of its own: theme.json names a stylesheet
+// and a script, and core's page class emits both (home.demona.org, 2026-12-02).
+const TTT_PAGE_FIXTURE = 'zzpagescripts';
+$page_dir = $theme_root . '/' . TTT_PAGE_FIXTURE;
+$rmtree($page_dir);
+@mkdir($page_dir . '/assets/css', 0755, true);
+@mkdir($page_dir . '/assets/js', 0755, true);
+file_put_contents($page_dir . '/theme.json', json_encode(array(
+	'name' => TTT_PAGE_FIXTURE, 'display_name' => 'Page scripts fixture', 'version' => '1.0.0',
+	'styles' => array('assets/css/site.css'),
+	'scripts' => array('assets/js/site.js', 'assets/js/missing.js', '../../includes/PathHelper.php', 'assets/css/site.css'),
+)));
+file_put_contents($page_dir . '/assets/css/site.css', "body { margin: 0 }\n");
+file_put_contents($page_dir . '/assets/js/site.js', "document.documentElement.setAttribute('data-fixture', '1');\n");
+check(ThemeHelper::styleThemeRefusal($page_dir) !== null, 'a theme carrying a script is a page theme');
+$stale = Theme::get_by_theme_name(TTT_PAGE_FIXTURE);
+if ($stale) { $stale->permanent_delete(); }
+$page_row = new Theme(null);
+$page_row->set('thm_name', TTT_PAGE_FIXTURE);
+$page_row->set('thm_display_name', 'Page scripts fixture');
+$page_row->set('thm_version', '1.0.0');
+$page_row->set('thm_kind', 'page');
+$page_row->set('thm_status', 'installed');
+$page_row->save();
+harness_defer(function () use ($page_dir, $rmtree) {
+	$r = Theme::get_by_theme_name(TTT_PAGE_FIXTURE);
+	if ($r) { try { $r->permanent_delete(); } catch (Throwable $e) {} }
+	$rmtree($page_dir);
+	ThemeHelper::forget(TTT_PAGE_FIXTURE);
+});
+check(ThemeHelper::getInstance(TTT_PAGE_FIXTURE)->scripts() === array('assets/js/site.js'),
+	'scripts() returns only .js files that exist inside the theme', json_encode(ThemeHelper::getInstance(TTT_PAGE_FIXTURE)->scripts()));
+
+$html = ttt_render_theme(TTT_PAGE_FIXTURE);
+$head = substr($html, 0, strpos($html, '</head>') ?: 0);
+check(preg_match('~<script src="/theme/' . TTT_PAGE_FIXTURE . '/assets/js/site\.js\?v=\d+"></script>~', $head) === 1
+	&& substr_count($html, '/theme/' . TTT_PAGE_FIXTURE . '/assets/js/') === 1,
+	'the registered page theme\'s script is in the head, once, cache-busted', (string)substr_count($html, TTT_PAGE_FIXTURE));
+check(strpos($html, 'missing.js') === false && strpos($html, 'PathHelper.php') === false,
+	'a missing file and a path outside the theme are not emitted');
+
+$page_row->set('thm_kind', 'style');
+$page_row->save();
+$html = ttt_render_theme(TTT_PAGE_FIXTURE);
+check(strpos($html, '</head>') !== false && strpos($html, '/assets/js/site.js') === false,
+	'a theme whose row reads Styling emits no script');
+$page_row->permanent_delete();
+$html = ttt_render_theme(TTT_PAGE_FIXTURE);
+check(strpos($html, '</head>') !== false && strpos($html, '/assets/js/site.js') === false,
+	'a theme that is not registered emits no script');
+
+$admin_src = (string)file_get_contents(PathHelper::getAbsolutePath('includes/PublicPageJoinerySystem.php'));
+check(strpos($admin_src, 'render_theme_scripts') === false, 'the admin page class never loads a theme\'s scripts');
 
 section('No page class emits the retired Custom CSS setting');
 $sources = array_merge(

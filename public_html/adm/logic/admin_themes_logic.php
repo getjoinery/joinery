@@ -4,6 +4,8 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_themes_logic — the Themes page.
  *
+ * @version 1.5 - Activate registers a theme that is on disk and not yet registered, where it answered
+ *                'not found in database' (home.demona.org, 2026-12-02)
  * @version 1.4 - `edited`: shipped themes whose files changed here since
  *                install, for Edited since install and Keep my changes
  *                (specs/local_edits_detected.md)
@@ -79,7 +81,9 @@ function admin_themes_logic(array $input): LogicResult {
 							}
 						}
 
-						$theme_manager->activate($theme_name);
+						// setActiveTheme(), not activate(): the list shows a theme that is
+						// on disk and not yet registered, and this registers it first.
+						$theme_manager->setActiveTheme($theme_name);
 						$message = "Theme '$theme_name' activated successfully.";
 
 						// Warn if activating a deprecated theme

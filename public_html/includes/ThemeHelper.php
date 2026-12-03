@@ -5,6 +5,7 @@ require_once(__DIR__ . '/ComponentBase.php');
  * ThemeHelper - Manages theme metadata and provides helper functions
  * Extends ComponentBase for common functionality
  *
+ * @version 1.2 - scripts(): the script files a page theme's theme.json declares
  * @version 1.1 - styleThemeRefusal(): a theme with nothing the platform can
  *                execute or render is a style theme, and the one method that
  *                decides it is shared by the installer, the sync and the test
@@ -163,6 +164,29 @@ class ThemeHelper extends ComponentBase {
         foreach ($styles as $rel) {
             $rel = ltrim((string)$rel, '/');
             if ($rel === '' || strpos($rel, '..') !== false) { continue; }
+            $full = PathHelper::getIncludePath($this->basePath . '/' . $rel);
+            if (is_string($full) && is_file($full)) {
+                $out[] = $rel;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * The scripts a page theme declares ("scripts" in theme.json), in manifest
+     * order, as paths relative to the theme directory. Only .js files that
+     * exist inside the theme are returned. Whether the theme may run them is
+     * the caller's question (PublicPageBase::render_theme_scripts()): a style
+     * theme never does.
+     */
+    public function scripts(): array {
+        $out = array();
+        $scripts = $this->manifestData['scripts'] ?? array();
+        if (!is_array($scripts)) { return $out; }
+        foreach ($scripts as $rel) {
+            $rel = ltrim((string)$rel, '/');
+            if ($rel === '' || strpos($rel, '..') !== false) { continue; }
+            if (strtolower((string)pathinfo($rel, PATHINFO_EXTENSION)) !== 'js') { continue; }
             $full = PathHelper::getIncludePath($this->basePath . '/' . $rel);
             if (is_string($full) && is_file($full)) {
                 $out[] = $rel;

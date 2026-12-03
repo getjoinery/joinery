@@ -92,7 +92,10 @@ $helptext = '';
 foreach ((array)($declared['settings'] ?? $declared) as $row) {
 	if (is_array($row) && ($row['name'] ?? '') === 'agent_log_access') { $helptext = (string)($row['helptext'] ?? ''); }
 }
-foreach (array('the Management Node page' => $page_src, 'the switch\'s helptext' => $helptext, 'the notice' => $notice_src) as $where => $text) {
+// The Management Node page links to the full list (docs/management_node_log_access.md) where it asks.
+$doc_src = (string)file_get_contents(PathHelper::getIncludePath('docs/management_node_log_access.md'));
+check(strpos($page_src, "'?doc=management_node_log_access'") !== false, 'the Management Node page links to the list of what is read');
+foreach (array('the list the Management Node page links to' => $doc_src, 'the switch\'s helptext' => $helptext, 'the notice' => $notice_src) as $where => $text) {
 	check(stripos($text, 'Mailbox plugin') !== false && stripos($text, 'never who wrote, what about, or any address') !== false,
 		$where . ' names the mailbox log and what it never sends');
 }

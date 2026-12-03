@@ -14,6 +14,9 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream(), installFromZip() and
  * installFromTarGz() refuse at the door when called under the web server.
  *
+ * @version 1.8 - sync() records 'unsigned' on a package that is on disk with no signing record and has no
+ *                verdict yet: a theme or plugin put in the tree by hand, which no install path judged
+ *                (diskVerdict(), recordDiskVerdict()); never on the publishing box, whose tree is its source
  * @version 1.7 - refreshFromUpstream() writes the trusted set a package's release leaves once the package is in
  *                place, the log keys before (specs/release_key_rotation.md R1)
  * @version 1.6 - writeManifestReceivesUpgrades() changes the one value in place, so writing back the
@@ -848,12 +851,14 @@ abstract class AbstractExtensionManager {
                 $extension->save();
 
                 $added[] = $dir;
+                $this->recordDiskVerdict($extension, $dir, true, PackageSignature::publisherBox());
             } else {
                 // Update metadata for existing extension
                 $was_updated = $this->updateExistingMetadata($existing, $dir);
                 if ($was_updated) {
                     $updated[] = $dir;
                 }
+                $this->recordDiskVerdict($existing, $dir, false, PackageSignature::publisherBox());
             }
         }
 
@@ -886,6 +891,83 @@ abstract class AbstractExtensionManager {
             'total' => count($added) + count($updated),
             'stale_marked' => $stale_marked,
         );
+    }
+
+    /**
+     * What a package directory with no verdict on its row is known to be
+     * from its files alone: 'unsigned' when it carries no signing record,
+     * since nothing Joinery built is without one; null when it carries one
+     * (the install paths and PackageSignature::verify() judge those) or on
+     * the publishing box, whose tree is the source the records are made from.
+     */
+    public static function diskVerdict(string $path, bool $publisher_box): ?string {
+        if ($publisher_box || !is_dir($path)) {
+            return null;
+        }
+        return is_file($path . '/' . PackageSignature::MANIFEST_NAME) ? null : 'unsigned';
+    }
+
+    /**
+     * Record diskVerdict() on a row no install path has judged. Every install
+     * (upload, marketplace, by name) writes its own verdict; a directory put
+     * in the tree by hand reaches the registry only through sync(), and
+     * without this it would carry no Unsigned badge and no health row.
+     * Recorded once: a row that has a verdict is left alone. The event log
+     * gets a row; the superadmins are told when the package is new to the
+     * registry and can run code (a style theme cannot).
+     *
+     * @return string|null the verdict recorded, or null when none was
+     */
+    protected function recordDiskVerdict($model, string $name, bool $is_new, bool $publisher_box): ?string {
+        $column = $this->table_prefix . '_trust';
+        if ((string)$model->get($column) !== '') {
+            return null;
+        }
+        $verdict = self::diskVerdict($this->getExtensionPath($name), $publisher_box);
+        if ($verdict === null) {
+            return null;
+        }
+        $model->set($column, $verdict);
+        $model->save();
+
+        $type = $this->extension_type;
+        $kind = (method_exists($model, 'is_style') && $model->is_style()) ? 'style' : 'page';
+        $version = (string)$model->get($this->table_prefix . '_version');
+        try {
+            $log = new EventLog(NULL);
+            $log->set('evl_event', 'unsigned_package_installed');
+            $log->set('evl_was_success', true);
+            $log->set('evl_note', "type=$type kind=$kind name=$name version=$version trust=$verdict"
+                . ' found_on_disk=yes new=' . ($is_new ? 'yes' : 'no')
+                . ' verdict=no ' . PackageSignature::MANIFEST_NAME . ' in the directory');
+            $log->save();
+        } catch (Throwable $e) {
+            error_log("Could not log the unsigned $type '$name' found on disk: " . $e->getMessage());
+        }
+        if (!$is_new || $kind === 'style') {
+            return $verdict;
+        }
+
+        $site = (string)Globalvars::get_instance()->get_setting('webDir');
+        $subject = "An unsigned $type was found on $site: $name $version";
+        $body = "A $type that Joinery did not sign was found in this site's files and registered on $site.\n\n"
+            . "$type: $name\nversion: $version\nhow: placed in the site's files, not installed through the admin pages\n"
+            . 'when: ' . gmdate('Y-m-d H:i:s') . " UTC\n\n"
+            . PackageAcknowledgement::warning('') . "\n\n"
+            . 'It is listed with an Unsigned badge on the admin ' . ($type === 'plugin' ? 'Plugins' : 'Themes')
+            . " page and does nothing until it is activated. If nobody you know put it there, delete it and change every superadmin's password.\n";
+        foreach (new MultiUser(array('permission_range' => array(10, 10), 'deleted' => FALSE)) as $admin) {
+            $to = trim((string)$admin->get('usr_email'));
+            if ($to === '' || $admin->get('usr_is_disabled')) {
+                continue;
+            }
+            try {
+                EmailSender::quickSend($to, $subject, $body);
+            } catch (Throwable $e) {
+                error_log("Could not tell $to about the unsigned $type '$name': " . $e->getMessage());
+            }
+        }
+        return $verdict;
     }
 
     /**

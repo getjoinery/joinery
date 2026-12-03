@@ -106,6 +106,49 @@ check((string)get_setting_raw('theme_template') === $previous_template, 'and the
 $row = Theme::get_by_theme_name(TLT_FIXTURE);
 check($row && !$row->get('thm_is_active'), 'and the row is not active');
 
+section('The Activate button registers a theme that is only on disk (home.demona.org, 2026-12-02)');
+$row = Theme::get_by_theme_name(TLT_FIXTURE);
+if ($row) { $row->permanent_delete(); }
+$caught = '';
+try { $manager->setActiveTheme(TLT_FIXTURE); } catch (Exception $e) { $caught = $e->getMessage(); }
+check(Theme::get_by_theme_name(TLT_FIXTURE) && strpos($caught, 'not found in database') === false
+	&& strpos($caught, ThemeManager::STYLE_THEME_ACTIVATE_REFUSAL) !== false,
+	'an unregistered theme is registered, then judged as any other', $caught);
+$logic_src = (string)file_get_contents(PathHelper::getAbsolutePath('adm/logic/admin_themes_logic.php'));
+check(strpos($logic_src, '$theme_manager->setActiveTheme($theme_name)') !== false
+	&& strpos($logic_src, '$theme_manager->activate($theme_name)') === false,
+	'and the Themes page activates through it');
+
+section('A theme put on disk by hand is recorded Unsigned by the sync');
+// No install path judged it, and it carries no signing record, so nothing
+// Joinery built: the sync says so on the row. The publishing box's tree is
+// its source, and is never judged.
+check(AbstractExtensionManager::diskVerdict($fixture_dir, false) === 'unsigned', 'no signing record in the directory: unsigned');
+check(AbstractExtensionManager::diskVerdict($fixture_dir, true) === null, 'on the publishing box: not judged');
+file_put_contents($fixture_dir . '/' . PackageSignature::MANIFEST_NAME, "fixture\n");
+check(AbstractExtensionManager::diskVerdict($fixture_dir, false) === null, 'a directory carrying a signing record is left to the verifier');
+@unlink($fixture_dir . '/' . PackageSignature::MANIFEST_NAME);
+check(AbstractExtensionManager::diskVerdict($fixture_dir . '/nothing-here', false) === null, 'a directory that is not there: not judged');
+
+$record = new ReflectionMethod(ThemeManager::class, 'recordDiskVerdict');
+$record->setAccessible(true);
+$row = Theme::get_by_theme_name(TLT_FIXTURE);
+check($row && (string)$row->get('thm_trust') === '', 'the fixture row has no verdict yet', $row ? json_encode($row->get('thm_trust')) : 'no row');
+check($record->invoke($manager, $row, TLT_FIXTURE, true, true) === null
+	&& (string)Theme::get_by_theme_name(TLT_FIXTURE)->get('thm_trust') === '', 'the publishing box records nothing');
+$log_before = (int)DbConnector::get_instance()->get_db_link()->query('SELECT COALESCE(MAX(evl_event_log_id), 0) FROM evl_event_logs')->fetchColumn();
+check($record->invoke($manager, $row, TLT_FIXTURE, true, false) === 'unsigned'
+	&& (string)Theme::get_by_theme_name(TLT_FIXTURE)->get('thm_trust') === 'unsigned', 'elsewhere the row reads unsigned');
+$logged = new MultiEventLog(array('evl_event' => 'unsigned_package_installed'));
+$found = null;
+foreach ($logged as $l) {
+	if ((int)$l->key > $log_before && strpos((string)$l->get('evl_note'), 'name=' . TLT_FIXTURE . ' ') !== false) { $found = $l; }
+}
+check($found !== null && strpos((string)$found->get('evl_note'), 'found_on_disk=yes') !== false && strpos((string)$found->get('evl_note'), 'kind=style') !== false,
+	'and the event log has the row, naming the kind', $found ? (string)$found->get('evl_note') : 'none');
+if ($found) { $found->permanent_delete(); }
+check($record->invoke($manager, Theme::get_by_theme_name(TLT_FIXTURE), TLT_FIXTURE, false, false) === null, 'a row with a verdict is not judged again');
+
 section('A look that gains pages is dropped from the slot by the sync');
 $manager->applyLook(TLT_FIXTURE);
 @mkdir($fixture_dir . '/includes', 0755);

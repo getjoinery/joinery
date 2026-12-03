@@ -122,6 +122,51 @@ If your account has a vault, a theme change asks you to unlock it first. To get 
 
 See: docs/settings.md > System-managed settings
 
+## How do I add my own CSS to every page?
+
+Make a style theme: a folder holding one small file that names your stylesheets, and the stylesheets. Joinery links them on every page, after its own styles, and an upgrade leaves the folder alone.
+
+1. On the server, make the folder `public_html/theme/my-look/assets/css/` inside your site's directory, and put your stylesheet in it, for example `my.css`.
+2. Beside `assets`, make `theme.json`:
+
+```json
+{
+  "name": "my-look",
+  "display_name": "My look",
+  "version": "1.0.0",
+  "receives_upgrades": false,
+  "styles": ["assets/css/my.css"]
+}
+```
+
+3. Go to **System > Themes** (`/admin/admin_themes`) and press **Sync with Filesystem**. The theme appears with the kind **Styling**.
+4. Choose **Apply** in its Actions. Your page theme stays as it is.
+
+The folder name and `name` must match. Do not copy the default theme to start from: a style theme is only `theme.json` plus stylesheets, fonts and images.
+
+A style theme cannot run JavaScript: a `.js` or `.php` file anywhere in the folder turns it into a page theme. CSS alone cannot tell which browser a visitor uses.
+
+## How do I add my own JavaScript to every page?
+
+That takes a page theme, because a script runs as whoever is signed in and can do anything they can. A page theme is the whole site, so start from a copy of the one you use:
+
+1. On the server, copy your active theme's folder under `public_html/theme/` to a new name, for example `my-site`.
+2. In the copy's `theme.json`, set `name` to the folder's name, set `receives_upgrades` to `false`, and list your files:
+
+```json
+"styles": ["assets/css/my.css"],
+"scripts": ["assets/js/my.js"]
+```
+
+3. Put the files at those paths inside the folder.
+4. Go to **System > Themes** (`/admin/admin_themes`), press **Sync with Filesystem**, then choose **Activate** on your theme.
+
+Each script is linked in the head of every page your theme renders. The admin pages do not load them. A theme that has its own `includes/PublicPage.php` links its scripts there, and `scripts` is not read for it.
+
+To aim a rule at the site's name in the page header, the name is the element with the class `jy-logo-text`.
+
+See: docs/plugin_developer_guide.md > Style Themes
+
 ## Can I set up email and backups during the install?
 
 Yes. Pass these to `install.sh site` in the environment:

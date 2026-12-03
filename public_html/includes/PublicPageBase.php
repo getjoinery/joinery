@@ -1115,6 +1115,35 @@ abstract class PublicPageBase {
 	}
 	protected $theme_styles_emitted = false;
 
+	/**
+	 * The page theme's own scripts, the "scripts" its theme.json declares,
+	 * each cache-busted by file mtime. For a registered page theme only: a
+	 * style theme carries nothing that runs, so a theme whose row is missing
+	 * or reads Styling emits none. Called by the core page class, so a theme
+	 * with no page class of its own needs only the declaration; the admin
+	 * pages have their own page class and never load these.
+	 */
+	protected function render_theme_scripts() {
+		if ($this->theme_scripts_emitted) { return; }
+		$this->theme_scripts_emitted = true;
+		$name = trim((string)$this->get_render_theme());
+		if ($name === '' || !preg_match('/^[A-Za-z0-9_-]+$/', $name)) { return; }
+		try {
+			$theme = ThemeHelper::getInstance($name);
+			$scripts = $theme->scripts();
+			if (!$scripts) { return; }
+			$row = Theme::get_by_theme_name($name);
+			if (!$row || $row->is_style()) { return; }
+		} catch (Exception $e) {
+			return;
+		}
+		foreach ($scripts as $rel) {
+			$url = '/theme/' . $name . '/' . $rel . '?v=' . $this->asset_mtime('theme/' . $name . '/' . $rel);
+			echo '<script src="' . htmlspecialchars($url, ENT_QUOTES) . '"></script>' . "\n";
+		}
+	}
+	protected $theme_scripts_emitted = false;
+
 	protected function render_theme_tail() {
 		if ($this->theme_tail_emitted) { return; }
 		$this->theme_tail_emitted = true;
