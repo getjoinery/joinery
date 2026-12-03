@@ -18,6 +18,7 @@
  * linked computer is a Drive sync client), or the user holds a client-custody
  * content vault (a phone reading Fortress mail).
  *
+ * @version 1.4 - with Drive off the encrypted-folders checkbox is not offered, whatever vault is left over
  * @version 1.3 - open to anyone holding a content vault, not only with Drive on
  * @version 1.2 - content vaults only: the root vault is never handed to a device
  * @version 1.1 - lists every set-up client-custody vault beside Drive's
@@ -38,12 +39,15 @@ function devices_link_logic(array $input): LogicResult {
 	// Whether to offer the encrypted-folders checkbox at all. Offering it to
 	// someone with no vault would be offering to share a key that does not
 	// exist.
+	$drive_on = (bool)Globalvars::get_instance()->get_setting('drive_active');
 	$has_vault = false;
-	try {
-		$vault = VaultClientCustody::loadVault($user_id, 'drive');
-		$has_vault = ($vault !== null);
-	} catch (Exception $e) {
-		$has_vault = false;
+	if ($drive_on) {
+		try {
+			$vault = VaultClientCustody::loadVault($user_id, 'drive');
+			$has_vault = ($vault !== null);
+		} catch (Exception $e) {
+			$has_vault = false;
+		}
 	}
 
 	// Every other content vault the user has set up can ride along, each with
@@ -66,6 +70,7 @@ function devices_link_logic(array $input): LogicResult {
 	return LogicResult::render(array(
 		'code'          => trim((string)($input['code'] ?? '')),
 		'has_vault'     => $has_vault,
+		'drive_on'      => $drive_on,
 		'client_scopes' => $client_scopes,
 	));
 }

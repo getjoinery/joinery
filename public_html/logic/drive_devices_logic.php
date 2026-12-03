@@ -38,7 +38,6 @@ function drive_devices_logic_descriptor(): array {
 	return array(
 		'description'      => 'The sync devices linked to the caller\'s account, with last check-in time and change-feed position.',
 		'requires_session' => true,
-		'requires_setting' => 'drive_active',
 		'mutates'          => false,
 		'auth'             => array('min_user_permission' => 0, 'capability' => 'read'),
 		'input'            => array(),

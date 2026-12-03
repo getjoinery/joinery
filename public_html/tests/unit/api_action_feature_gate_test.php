@@ -148,12 +148,29 @@ $drive_files = glob(PathHelper::getIncludePath('logic') . '/drive_*_logic.php');
 check(count($drive_files) >= 29,   // a floor, so a broken glob cannot pass as 'none ungated'
 	'Found the Drive logic files (' . count($drive_files) . ')');
 
+// A linked device is not only a Drive computer: a phone reading end-to-end mail
+// is linked through the same six actions on a site with Drive off. They keep
+// their drive_ names for the clients that call them and are not gated on the
+// Drive setting; the three that hand something over ask
+// DeviceLink::linking_available() instead (Drive on, or a content vault to hand).
+$device_actions = array(
+	'drive_device_link_approve' => true,
+	'drive_device_link_deny'    => true,
+	'drive_device_link_info'    => true,
+	'drive_device_rename'       => false,
+	'drive_device_revoke'       => false,
+	'drive_devices'             => false,
+);
+
 $ungated = array();
 foreach ($drive_files as $file) {
 	$src = file_get_contents($file);
 	// Only actions exposed to the API need the gate; an unexposed helper is
 	// unreachable from the face this protects.
 	if (strpos($src, '_logic_descriptor') === false) {
+		continue;
+	}
+	if (isset($device_actions[basename($file, '_logic.php')])) {
 		continue;
 	}
 	if (!preg_match("/'requires_setting'\s*=>\s*'drive_active'/", $src)) {
@@ -164,24 +181,32 @@ check(empty($ungated),
 	'Every API-exposed Drive action is gated on drive_active',
 	$ungated ? 'ungated: ' . implode(', ', $ungated) : '');
 
-section('The Drive actions that were open are closed');
+section('Device actions answer with Drive off');
 
-// Named individually: these are the actions that were callable with Drive off,
-// and a regression in any one of them is worth its own failing line.
-$was_open = array(
-	'drive_device_link_approve' => 'linked a computer and minted its credential',
-	'drive_device_link_deny'    => 'refused a pending link',
-	'drive_device_link_info'    => 'described the machine requesting a link',
-	'drive_device_rename'       => 'renamed a linked device',
-	'drive_device_revoke'       => 'unlinked a device and revoked its key',
-	'drive_devices'             => 'listed the caller linked computers',
-);
-
-foreach ($was_open as $action => $what_it_did) {
+// With Drive off and an end-to-end mail vault, a phone has to be approved,
+// listed, renamed and revoked. A Drive gate on any of these leaves a link
+// nobody can approve, or a lost phone nobody can cut off.
+foreach ($device_actions as $action => $hands_over) {
 	$path = PathHelper::getIncludePath('logic') . '/' . $action . '_logic.php';
 	$src = file_exists($path) ? file_get_contents($path) : '';
-	check($src !== '' && preg_match("/'requires_setting'\s*=>\s*'drive_active'/", $src) === 1,
-		$action . ' is gated (with Drive off it ' . $what_it_did . ')');
+	check($src !== '' && strpos($src, "'requires_setting'") === false,
+		$action . ' is not gated on a feature setting');
+	if ($hands_over) {
+		// The code, not a comment that names it: comments and whitespace are
+		// stripped before the search.
+		check($path !== '' && file_exists($path)
+			&& strpos(php_strip_whitespace($path), 'if (!DeviceLink::linking_available($user_id))') !== false,
+			$action . ' refuses when there is nothing to hand a device (linking_available)');
+	}
 }
+
+$serve = (string)file_get_contents(PathHelper::getIncludePath('serve.php'));
+check(preg_match("#'/profile/devices/link'\s*=>\s*\[\s*'view'\s*=>\s*'views/profile/devices_link'#", $serve) === 1,
+	'The approval page has its route');
+check(preg_match("#'/profile/devices/link'\s*=>\s*\[[^\]]*check_setting#", $serve) === 0,
+	'and the route is not gated on a feature setting');
+check(strpos(php_strip_whitespace(PathHelper::getIncludePath('logic/devices_link_logic.php')),
+		'if (!DeviceLink::linking_available($user_id))') !== false,
+	'The approval page refuses when there is nothing to hand a device');
 
 harness_finish();

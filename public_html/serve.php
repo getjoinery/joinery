@@ -1,6 +1,8 @@
 <?php
 // serve.php - Hybrid routing system with RouteHelper
 // Core dependencies (PathHelper, Globalvars, SessionControl) are loaded by RouteHelper after static route check
+// @version 1.18.0 — /profile/devices/link answers with Drive off: a phone reading end-to-end mail is linked there
+// too, and the page itself refuses when there is nothing to hand a device (DeviceLink::linking_available()).
 // @version 1.17.0 — /mail/forward-confirm is never cached: each link is one recipient's, and a confirmed page names
 // both addresses (static_cache false).
 // @version 1.16.0 — /drive is gated on drive_active: 404 with Drive off, not an error page.
@@ -225,7 +227,7 @@ $routes = [
         // /profile/* wildcard would not resolve to a flat view file, and the URL
         // is printed on another screen for the user to type — it has to be the
         // readable one.
-        '/profile/devices/link' => ['view' => 'views/profile/devices_link', 'check_setting' => 'drive_active'],
+        '/profile/devices/link' => ['view' => 'views/profile/devices_link'],
         '/profile/*' => ['view' => 'views/profile/{path}'],
         '/events' => ['view' => 'views/events', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
         '/event_waiting_list' => ['view' => 'views/event_waiting_list', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],

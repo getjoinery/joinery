@@ -26,6 +26,8 @@
  * on the SyncDevice row for that key — created here on the first handover,
  * reused after — and only the bound user may approve it.
  *
+ * @version 1.3 - not gated on the Drive setting, so a site with end-to-end mail and Drive off can approve a phone.
+ *   With Drive off an approval must hand over a vault other than Drive's: no link, and no credential, for less
  * @version 1.2 - bound ceremonies (a signed-in app): mint nothing, record the handover on its key's device;
  *   open to anyone holding a content vault, not only with Drive on
  * @version 1.1 - sealed_vault_keys for scopes beyond Drive; sde_vault_scopes recorded
@@ -110,6 +112,18 @@ function drive_device_link_approve_logic(array $input): LogicResult {
 		}
 		$sealed_vault_keys[$scope] = $blob;
 	}
+	// With Drive off a link exists for one reason: to hand a device a vault
+	// that is not Drive's. Nothing is linked, and no credential minted, for
+	// less than that.
+	if (!Globalvars::get_instance()->get_setting('drive_active')) {
+		if ($enable_vault) {
+			return LogicResult::error('Drive is off on this site, so there are no encrypted folders to hand a device.');
+		}
+		if (!$sealed_vault_keys) {
+			return LogicResult::error('Choose at least one vault to hand this device.');
+		}
+	}
+
 	$handed_scopes = array_keys($sealed_vault_keys);
 	if ($enable_vault && $sealed_vault_key !== '') {
 		array_unshift($handed_scopes, 'drive');
@@ -220,7 +234,6 @@ function _device_link_approve_bound(DeviceLink $link, int $user_id, string $devi
 
 function drive_device_link_approve_logic_descriptor(): array {
 	return array(
-		'requires_setting' => 'drive_active',
 		'description'      => 'Approve a pending device-link ceremony: mints the device\'s session credential (none for a ceremony a signed-in app opened, which keeps its own), creates or updates its SyncDevice identity, and (optionally) stores browser-sealed vault keys for the device to collect: the drive key in `sealed_vault_key`, any other client-custody vault in `sealed_vault_keys` ({scope: blob}). Requires a signed-in browser session and a recent step-up. Every sealed key is opaque ciphertext produced in the browser — the server cannot open it.',
 		'requires_session' => true,
 		'mutates'          => true,

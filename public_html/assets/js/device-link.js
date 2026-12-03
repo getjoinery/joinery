@@ -15,6 +15,7 @@
  * (vault_scope_{scope}); each chosen one is unlocked and sealed the same way,
  * one unlock per vault, and travels in sealed_vault_keys.
  *
+ * @version 1.7 - the linked message promises syncing only where Drive is on (driveOn)
  * @version 1.6 - a vault is sealed only to a device key the typed code was made from (keyIsTheCodes); a key that
  *   does not match hands nothing over
  * @version 1.5 - its settings are the page's #device-link-config JSON block
@@ -200,7 +201,9 @@
 			var res = await api.post('drive_device_link_approve', body);
 			alertBox(resolved && resolved.bound
 				? res.device_name + ' has its keys. Go back to the app — it picks them up in a few seconds.'
-				: res.device_name + ' is linked. It will start syncing in a few seconds — you can close this page.', 'success');
+				: res.device_name + (CFG.driveOn
+					? ' is linked. It will start syncing in a few seconds — you can close this page.'
+					: ' is linked — you can close this page.'), 'success');
 			document.querySelectorAll('#dlkAlert ~ form button, [name="code"], [name="enable_vault"], [name^="vault_scope_"]').forEach(function (el) {
 				el.disabled = true;
 			});

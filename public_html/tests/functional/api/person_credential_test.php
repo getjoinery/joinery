@@ -197,6 +197,98 @@ $r = api_request('POST', '/api/v1/action/vault_client_probe', $phone_h, array('s
 check(($r['json']['data']['held_by_this_device'] ?? null) === true, 'and it holds mail again');
 
 // ---------------------------------------------------------------------------
+section('with Drive off, a link exists only to hand over a vault that is not Drive\'s');
+
+$drive_was = Globalvars::get_instance()->get_setting('drive_active');
+harness_set_setting_mem('drive_active', '0');
+
+// A Drive vault left from when Drive was on opens nothing.
+$leftover = make_user('personcredleft');
+harness_defer(function () use ($db, $leftover) {
+	$db->prepare("DELETE FROM uev_user_encryption_vaults WHERE uev_usr_user_id = ?")->execute(array((int)$leftover->key));
+});
+vault_fixture_client_vault((int)$leftover->key, base64_encode(SealedBox::b64url_decode((new SealedBox())->generateKeypair()['public'])), 'drive');
+check(DeviceLink::linking_available((int)$leftover->key) === false, 'a member holding only a Drive vault cannot link');
+check(DeviceLink::linking_available((int)$owner->key) === true, 'a member holding a mail vault can');
+harness_set_setting_mem('drive_active', '1');
+check(DeviceLink::linking_available((int)$leftover->key) === true, 'with Drive on the Drive vault holder can (the rule reads the setting)');
+harness_set_setting_mem('drive_active', '0');
+
+// A computer that is not signed in asks to be linked (auth/device_link's row).
+$open_link = function () use ($device_pub) {
+	list($code, $nonce) = DeviceLink::issue_code($device_pub);
+	$l = new DeviceLink(NULL);
+	$l->set('dlk_code_hash', DeviceLink::hash_code($code));
+	$l->set('dlk_poll_token_hash', DeviceLink::hash_token(bin2hex(random_bytes(32))));
+	$l->set('dlk_device_name', 'Drive-off laptop');
+	$l->set('dlk_platform', 'linux');
+	$l->set('dlk_device_pubkey', $device_pub);
+	$l->set('dlk_code_nonce', $nonce);
+	$l->set('dlk_status', DeviceLink::STATUS_PENDING);
+	$l->set('dlk_expires_time', gmdate('Y-m-d H:i:s', time() + DeviceLink::TTL_SECONDS));
+	SystemBase::server_initiated_write(function () use ($l) { $l->save(); });
+	return $code;
+};
+harness_defer(function () use ($db) {
+	$db->prepare("DELETE FROM dlk_device_links WHERE dlk_device_name = ?")->execute(array('Drive-off laptop'));
+});
+$count_keys = function () use ($db, $owner) {
+	$q = $db->prepare("SELECT COUNT(*) FROM apk_api_keys WHERE apk_usr_user_id = ?");
+	$q->execute(array((int)$owner->key));
+	return (int)$q->fetchColumn();
+};
+
+$session->set_api_user((int)$owner->key);
+$code = $open_link();
+$before = $count_keys();
+$bare = drive_device_link_approve_logic(array('code' => $code));
+check($bare->error !== null && $count_keys() === $before,
+	'approving with nothing to hand over is refused and mints no credential', (string)$bare->error);
+$folders = drive_device_link_approve_logic(array('code' => $code, 'enable_vault' => true, 'sealed_vault_key' => 'drive-sealed-blob'));
+check($folders->error !== null && $count_keys() === $before,
+	'encrypted folders are not handed over while Drive is off', (string)$folders->error);
+$mail_only = drive_device_link_approve_logic(array('code' => $code, 'sealed_vault_keys' => array('mail' => 'mail-sealed-blob-3')));
+check(!$mail_only->error && ($mail_only->data['vault_scopes'] ?? null) === array('mail'),
+	'handing over the mail vault links the device', (string)$mail_only->error);
+$session->clear_api_user();
+
+// The six device actions pass the API's feature gate with Drive off: the gate
+// is what refused them before, and no logic-level call ever met it.
+if (!function_exists('api_error')) {
+	// apiv1.php's own exits; here a refusal has to be seen.
+	function api_error($message, $error_type = 'TransactionError', $status_code = 400) {
+		throw new RuntimeException($status_code . '|' . $message);
+	}
+}
+if (!class_exists('PersonCredGateProbe', false)) {
+	class PersonCredGateProbe extends ApiLogicEndpoint {
+		/** The API's own gate (assertSettingEnabled), as dispatch runs it. */
+		public static function refused(array $meta): bool {
+			try {
+				self::assertSettingEnabled($meta, 'probe');
+				return false;
+			} catch (RuntimeException $e) {
+				return true;
+			}
+		}
+	}
+}
+check(PersonCredGateProbe::refused(array('requires_setting' => 'drive_active')) === true,
+	'the gate does refuse an action that names the Drive setting (the probe is live)');
+foreach (array('drive_device_link_info', 'drive_device_link_approve', 'drive_device_link_deny',
+		'drive_devices', 'drive_device_rename', 'drive_device_revoke') as $action) {
+	require_once(PathHelper::getIncludePath('logic/' . $action . '_logic.php'));
+	$meta = call_user_func($action . '_logic_descriptor');
+	check(PersonCredGateProbe::refused($meta) === false, $action . ' is not refused by the feature gate with Drive off');
+}
+$r = api_request('POST', '/api/v1/action/drive_devices', $phone_h, array());
+// Over HTTP the site's own setting applies, not this process's, so this shows
+// the action answers an app key; the gate with Drive off is the probe above.
+check($r['status'] === 200 && isset($r['json']['data']['devices']), 'the phone lists its devices over the API', 'status ' . $r['status']);
+
+harness_set_setting_mem('drive_active', $drive_was);
+
+// ---------------------------------------------------------------------------
 section('revoking the app key unlinks the phone');
 
 $k = new ApiKey((int)$phone['api_key']->key, TRUE);

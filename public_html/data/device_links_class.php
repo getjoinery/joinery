@@ -26,6 +26,8 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * nothing, only the same user can approve or deny it, and the poll hands over
  * the sealed keys alone.
  *
+ * @version 1.3.1 - linking_available(): with Drive off, a leftover Drive vault does not open linking; only another
+ *   content vault does
  * @version 1.3.0 - a device that offers a public key gets a code made from that key (code_for_key, dlk_code_nonce),
  *   so the approving browser can tell a key changed on the row
  * @version 1.2.1 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -255,13 +257,19 @@ class DeviceLink extends SystemBase {
 	/**
 	 * Is device linking open to this user? A linked computer is a Drive sync
 	 * client, so Drive being on is enough; otherwise a device is worth linking
-	 * only when the user holds a client-custody content vault to hand it.
+	 * only when the user holds a client-custody content vault other than
+	 * Drive's to hand it.
 	 */
 	public static function linking_available(int $user_id): bool {
 		if (Globalvars::get_instance()->get_setting('drive_active')) {
 			return true;
 		}
 		foreach (VaultScopes::contentScopes() as $scope) {
+			// Drive is off here: a Drive vault left from when it was on is not a
+			// reason to link anything.
+			if ($scope === 'drive') {
+				continue;
+			}
 			try {
 				if (VaultClientCustody::loadVault($user_id, $scope)) {
 					return true;

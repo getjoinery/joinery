@@ -11,6 +11,7 @@
  *
  * No step-up: refusing access can only ever reduce it.
  *
+ * @version 1.2 - not gated on the Drive setting
  * @version 1.1 - bound ceremonies: only their own user sees or acts on them; open to anyone holding a content vault
  */
 
@@ -49,7 +50,6 @@ function drive_device_link_deny_logic(array $input): LogicResult {
 
 function drive_device_link_deny_logic_descriptor(): array {
 	return array(
-		'requires_setting' => 'drive_active',
 		'description'      => 'Refuse a pending device-link ceremony so the waiting client is told no immediately instead of timing out.',
 		'requires_session' => true,
 		'mutates'          => true,

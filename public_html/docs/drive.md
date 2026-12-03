@@ -180,7 +180,9 @@ The member Drive at `/drive` is personal file storage built on the blob layer
 above. It adds folders, a per-member quota, file versioning, sharing (member
 grants and public links), trash, a resumable upload protocol, and a change feed
 for sync clients. It is off by default: the `drive_active` setting gates the page,
-the menu entry, and every `drive_*` action.
+the menu entry, and every `drive_*` action but the six device actions
+([Device linking](#device-linking)), which also serve a phone reading end-to-end
+mail.
 
 ## Data model
 
@@ -1027,6 +1029,13 @@ surfaced on `/profile/security` alongside App Sessions. Revoking unlinks the
 device *and* revokes its session key; a device row without its credential
 revoked would be a list that lies. Bytes already downloaded stay on that
 computer — what stops is future access.
+
+**With Drive off.** Linking stays open to a member who holds a browser-held vault
+other than Drive's (`DeviceLink::linking_available()`), which is how a phone gets
+the key to end-to-end mail on a site without Drive. There an approval hands over
+at least one such vault or does nothing: it never offers encrypted folders, and
+it links no device and mints no credential for less. The three management
+actions answer whatever the setting, each for the caller's own devices.
 
 **Liveness comes for free.** When the caller of `drive_changes` maps to a
 `SyncDevice`, the handler stamps `sde_last_seen_time` (throttled to hourly, like

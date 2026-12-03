@@ -62,6 +62,7 @@
 <?php echo PageScript::json('device-link-config', [
     'code'            => $page_vars['code'] ?? '',
     'hasVault'        => (bool)($page_vars['has_vault'] ?? false),
+    'driveOn'         => (bool)($page_vars['drive_on'] ?? false),
 ]), PageScript::src('assets/js/device-link.js'); ?>
 <?php
 $page->public_footer(['track' => TRUE]);

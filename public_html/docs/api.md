@@ -966,7 +966,12 @@ inactive plugins.
 This is the API face's counterpart to `check_setting` on a `serve.php` route,
 which gates the feature's pages. An action of a gated feature declares
 `requires_setting`; the page route declares `check_setting`. Every `drive_*`
-action declares `'requires_setting' => 'drive_active'`.
+action declares `'requires_setting' => 'drive_active'`, except the six
+device actions (`drive_device_link_info`, `_approve`, `_deny`, `drive_devices`,
+`drive_device_rename`, `drive_device_revoke`): a linked device is also a phone
+reading end-to-end mail on a site with Drive off. The three link actions
+answer whenever `DeviceLink::linking_available()` has something to hand over;
+the three management actions always answer, each for the caller's own devices.
 
 **No descriptor, no endpoint.** An action with a `{action}_logic()` function
 but no `{action}_logic_descriptor()` is not exposed, and asking for it answers

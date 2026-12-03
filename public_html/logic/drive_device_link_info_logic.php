@@ -11,6 +11,7 @@
  * This is the one place a link code can be probed from, so a run of wrong codes
  * from one address shuts that address out for a while.
  *
+ * @version 1.3 - not gated on the Drive setting, so a site with end-to-end mail and Drive off can approve a phone
  * @version 1.2 - code_nonce: the browser checks the device's key against the code before sealing to it
  * @version 1.1 - bound ceremonies: only their own user sees or acts on them; open to anyone holding a content vault
  */
@@ -64,7 +65,6 @@ function drive_device_link_info_logic(array $input): LogicResult {
 
 function drive_device_link_info_logic_descriptor(): array {
 	return array(
-		'requires_setting' => 'drive_active',
 		'description'      => 'Details of a pending device-link ceremony, looked up by its code, so the approval page can show the user what is asking for access.',
 		'requires_session' => true,
 		'mutates'          => false,
