@@ -51,6 +51,7 @@
  * Lower the ceilings: php tests/security/inline_script_walk_test.php --lower
  * First ceilings only: php tests/security/inline_script_walk_test.php --baseline
  *
+ * @version 1.4 - a plugin view a route serves is walked at the route's address, not the plugin's own
  * @version 1.3 - a newly skipped page is named as not on the skipped list (it may never have been walked)
  * @version 1.2 - a nonced script counts (the strict policy names no nonce); every response is checked to name none; --baseline only records
  * @version 1.1 - a missing ceilings file fails (--baseline makes one); the skipped list is held; says when no nonce could be checked
@@ -162,17 +163,56 @@ foreach (glob("$root/views/*.php") ?: array() as $f) {
 	$name = basename($f, '.php');
 	$pages[$name === 'index' ? '/' : '/' . $name] = 'signed out';
 }
+// A plugin view a route serves answers only at that route's address
+// (spec plugin_page_addresses B2), so it is walked there; one whose address
+// carries a record ({slug}) needs a record, so it is not walked. The route's
+// plugin is its 'plugin' option, else the plugin its address names, as the
+// router reads it.
+RouteHelper::$match_only_mode = true;
+RouteHelper::$match_only_result = null;
+$_REQUEST['__route'] = '';
+include(PathHelper::getIncludePath('serve.php'));
+RouteHelper::$match_only_mode = false;
+unset($_REQUEST['__route']);
+$routed_views = array(); // "plugin:views/name" => address, or null when it needs a record
+foreach (array_merge(RouteHelper::loadPluginRoutes()['dynamic'] ?? array(), $routes['dynamic'] ?? array()) as $pattern => $route) {
+	if (!is_array($route) || empty($route['view']) || !is_string($route['view']) || strpos($route['view'], '{') !== false) {
+		continue;
+	}
+	$segments = array_values(array_filter(explode('/', trim(str_replace('*', '', $pattern), '/'))));
+	$owner = $route['plugin'] ?? (in_array($segments[0] ?? '', array('profile', 'admin'), true) ? ($segments[1] ?? null) : ($segments[0] ?? null));
+	$view = $route['view'];
+	if (preg_match('#^plugins/([^/]+)/(.+)$#', $view, $m)) {
+		$owner = $m[1];
+		$view = $m[2];
+	}
+	$key = $owner . ':' . $view;
+	if (!array_key_exists($key, $routed_views) || $routed_views[$key] === null) {
+		$routed_views[$key] = (strpbrk($pattern, '{*') === false) ? $pattern : ($routed_views[$key] ?? null);
+	}
+}
+$walk_plugin_view = function (string $plugin, string $view, string $url, string $who) use (&$pages, $routed_views) {
+	$key = "$plugin:$view";
+	if (array_key_exists($key, $routed_views)) {
+		if ($routed_views[$key] !== null) {
+			$pages[$routed_views[$key]] = $who;
+		}
+		return;
+	}
+	$pages[$url] = $who;
+};
 foreach (glob("$root/plugins/*/views", GLOB_ONLYDIR) ?: array() as $dir) {
 	$plugin = basename(dirname($dir));
 	if (!PluginHelper::isPluginActive($plugin)) {
 		continue;
 	}
 	foreach (glob("$dir/profile/*.php") ?: array() as $f) {
-		$pages["/profile/$plugin/" . basename($f, '.php')] = 'member';
+		$name = basename($f, '.php');
+		$walk_plugin_view($plugin, "views/profile/$name", "/profile/$plugin/$name", 'member');
 	}
 	foreach (glob("$dir/*.php") ?: array() as $f) {
 		$name = basename($f, '.php');
-		$pages[$name === 'index' ? "/$plugin" : "/$plugin/$name"] = 'signed out';
+		$walk_plugin_view($plugin, "views/$name", $name === 'index' ? "/$plugin" : "/$plugin/$name", 'signed out');
 	}
 }
 foreach (array_keys($pages) as $url) {

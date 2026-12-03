@@ -37,7 +37,7 @@ It covers native plugins: PHP with a `plugin.json`. A folder holding only a `man
 
 The system now supports a hybrid approach where:
 - **Plugin views can be accessed by themes** through the view resolution fallback chain
-- **Themes can override plugin views** by creating their own versions
+- **Themes can override plugin views** with their own copies, under `theme/{theme}/plugins/{plugin}/views/`
 - **Multiple fallback paths** ensure views are found even when themes don't provide them
 - **Theme-specific includes** allow custom class implementations while maintaining compatibility
 
@@ -57,12 +57,12 @@ Routes are processed in this order:
 #### View Resolution Chain
 
 When a view is requested, the system searches in this order:
-1. **Theme-specific view** - `/theme/{theme}/views/{view}.php`
+1. **Theme copy** - for a view the plugin has, `/theme/{theme}/plugins/{plugin}/views/{view}.php`; for any other view, `/theme/{theme}/views/{view}.php`
 2. **Plugin views** (if plugin specified) - `/plugins/{plugin}/views/{view}.php`
 3. **Base system views** - `/views/{view}.php`
 4. **404 error** if no view is found
 
-This allows themes to override any view while providing automatic fallback to plugin or system defaults.
+This allows themes to override any view while providing automatic fallback to plugin or system defaults. A theme's flat `views/` folder holds copies of core views only, so a theme's homepage `views/index.php` never replaces a plugin's `views/index.php`.
 
 ## Plugin Development
 
@@ -235,7 +235,9 @@ Every active plugin owns three URL prefixes automatically:
 | `/admin/{plugin}` | `plugins/{plugin}/views/admin/index.php` | `/admin/scrolldaddy` |
 | `/admin/{plugin}/*` | `plugins/{plugin}/views/admin/*.php` | `/admin/scrolldaddy/settings` |
 
-**Auto-discovery:** Create a view file and the URL works immediately — no serve.php entry needed. The router searches: theme override → plugin directory → base directory → 404.
+**Auto-discovery:** Create a view file and the URL works immediately — no serve.php entry needed. The router serves the theme's copy (`theme/{theme}/plugins/{plugin}/views/...`) or the plugin's file, and only for a file the plugin has → 404.
+
+**A view a route serves has one address.** Once a route in your `serve.php` (or core's) names a view, that view answers only at the route's address, with the route's `check_setting`, `static_cache` and other options. Its auto-discovered address is a 404.
 
 **Index convention:** When the URL has no trailing path (e.g. `/profile/scrolldaddy`), the router loads `index.php` from the corresponding views subdirectory.
 
@@ -2048,7 +2050,7 @@ foreach ($items as $item) {
 
 **View Override Pattern:**
 ```php
-// theme/my-theme/views/items/list.php - Overrides plugin view
+// theme/my-theme/plugins/items/views/items/list.php - Overrides plugin view
 <?php
 // This theme view will be used instead of plugins/items/views/items/list.php
 // But can still access plugin data models and helpers
@@ -2547,7 +2549,7 @@ index, a scratch blob — out of every browse surface at once. See
 ### File Override System
 
 **Important:** The file override system uses `PathHelper::getThemeFilePath()` which checks:
-1. Theme override: `/theme/{theme}/{subdirectory}/{filename}`
+1. Theme override: `/theme/{theme}/{subdirectory}/{filename}`, or for a file the plugin has, `/theme/{theme}/plugins/{plugin}/{subdirectory}/{filename}`
 2. Plugin version: `/plugins/{plugin}/{subdirectory}/{filename}`
 3. Base fallback: `/{subdirectory}/{filename}`
 

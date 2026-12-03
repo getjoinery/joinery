@@ -47,14 +47,21 @@ If your route isn't matching, this order tells you what might be intercepting it
 
 ## View Resolution Chain
 
-When a view is loaded (whether from a route or the fallback), the system checks for theme and plugin overrides:
+When a view is loaded (whether from a route or the fallback), the system checks for theme and plugin copies:
 
 ```
-theme/{theme}/views/foo.php     → checked first (theme override)
-plugins/{plugin}/views/foo.php  → checked second (plugin override)
+theme/{theme}/views/foo.php     → checked first (theme copy of a core view)
+plugins/{plugin}/views/foo.php  → checked second (the plugin's view)
 views/foo.php                   → base system view
 404                             → none found
 ```
+
+A file the plugin has is the plugin's. A theme's copy of it lives under the
+theme's `plugins/{plugin}/` folder, at
+`theme/{theme}/plugins/{plugin}/views/foo.php`, and is checked before the
+plugin's own. The theme's flat `views/` folder holds copies of core views
+only: a theme's homepage `theme/{theme}/views/index.php` never stands in for
+a plugin's `views/index.php`.
 
 This applies to logic files too (`logic/foo_logic.php`).
 
@@ -143,7 +150,7 @@ URL placeholders (`{slug}`, `{id}`, etc.) are extracted into a `$params` array t
 | `view` | Yes* | View file path, no `.php`. Supports `{path}`, `{file}`, `{slug}` placeholders |
 | `handler` | Yes* | Alternative to `view`: a handler file (no `.php`) that fully serves the response itself (e.g. ICS downloads) — no view/theme resolution runs |
 | `plugin` | No | Plugin name that owns this route. View/handler and auto-loaded logic resolve from the plugin's directory; the route hard-404s while the plugin is inactive. See below |
-| `check_setting` | No | Setting name — route only serves if setting is truthy |
+| `check_setting` | No | Setting name — route only serves if setting is truthy. Off, a route for one address answers 404; a wildcard route (`/profile/*`) steps aside so the view fallback can try the address |
 | `static_cache` | No | `false` — the response is never written to the static page cache and leaves no index entry (a search page, where every query string is its own page, or a link made for one recipient). A view can do the same with `StaticPageCache::skipThisRequest()` |
 | `min_permission` | No | Minimum permission level required (uses `SessionControl::check_permission()`). **See the ladder below — note `0` requires login; *omit* the key for a truly public page.** |
 | `valid_page` | No | Set `false` to exclude from page statistics (default: `true`) |
@@ -175,6 +182,10 @@ Two guarantees:
 - **The plugin gate runs before `check_setting`.** The gating setting row is seeded at plugin activation, so on a never-activated install it does not exist; checking the plugin first is what keeps that case a 404 instead of a silent fall-through.
 
 Use plugin delegation for top-level URLs a plugin owns. Plugin pages under the plugin's own namespace (`/{plugin}/...`, `/profile/{plugin}/...`, `/admin/{plugin}/...`; see [Plugin Developer Guide](plugin_developer_guide.md)) need no serve.php entry — they auto-discover.
+
+**A view a route serves has one address.** When a route (core's or a plugin's) names a plugin view, that view answers only at the route's address: `plugins/store/views/cart.php` answers at `/cart`, and `/store/cart` is a 404. Auto-discovery never serves it a second time without the route's gate and options.
+
+A handler route finds its file the way a view route does: in the plugin its `plugin` option names, or else the plugin its address names (`/office_editor/wopi/...` → `plugins/office_editor/`).
 
 #### Permission levels and the `min_permission => 0` gotcha
 

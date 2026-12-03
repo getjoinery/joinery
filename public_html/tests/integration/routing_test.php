@@ -492,6 +492,22 @@ class HttpRoutingTestRunner {
             return;
         }
 
+        // Core's route table, read without routing anything.
+        RouteHelper::$match_only_mode = true;
+        $_REQUEST['__route'] = '';
+        $_SERVER['REQUEST_METHOD'] = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+        set_error_handler(function ($no, $msg) {
+            return strpos($msg, 'Cannot modify header information') === 0;
+        }, E_WARNING);
+        try {
+            include(PathHelper::getIncludePath('serve.php'));
+        } finally {
+            restore_error_handler();
+            RouteHelper::$match_only_mode = false;
+            unset($_REQUEST['__route']);
+        }
+        $routed_views = $routes['dynamic'] ?? [];
+
         foreach ($active_plugins as $plugin_name => $plugin_info) {
             $views_dir = $doc_root . '/plugins/' . $plugin_name . '/views';
             if (!is_dir($views_dir)) {
@@ -521,7 +537,15 @@ class HttpRoutingTestRunner {
                 $view_file = $views_dir . '/' . $view_name . '.php';
                 if (!file_exists($view_file)) continue;
                 $path = '/' . $plugin_name . '/' . $view_name;
-                $result = HttpTester::testUrl($path, 200, "Plugin {$plugin_name}: {$view_name}");
+                // A view a route serves answers only at the route's address
+                // (/pricing for the store's pricing view), never here too.
+                $routed = false;
+                foreach ($routed_views as $route) {
+                    if (($route['plugin'] ?? null) === $plugin_name && ($route['view'] ?? null) === 'views/' . $view_name) {
+                        $routed = true;
+                    }
+                }
+                $result = HttpTester::testUrl($path, $routed ? 404 : 200, "Plugin {$plugin_name}: {$view_name}" . ($routed ? ' (routed elsewhere)' : ''));
                 if ($result['success']) {
                     $this->pass("Plugin {$plugin_name} view: {$path} -> {$result['actual_status']}");
                 } else {

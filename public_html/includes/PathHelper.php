@@ -276,7 +276,8 @@ class PathHelper {
      * Get the full system path to a theme file with complete override chain support
      *
      * Resolution order:
-     * 1. Theme override: /theme/{theme}/{path}
+     * 1. Theme override: /theme/{theme}/{path}, or for a file the plugin has,
+     *    /theme/{theme}/plugins/{plugin}/{path}
      * 2. Plugin context: /plugins/{plugin}/{path}
      * 3. Base fallback: /{path}
      *
@@ -367,16 +368,25 @@ class PathHelper {
         // Get the base directory - for 'system' we need full path, for 'web' we need URL path
         $base_dir = self::getBasePath(); // Always need full path for file_exists checks
 
+        // A file the plugin has is the plugin's, and a theme's copy of it
+        // lives under the theme's plugins/{plugin}/ folder. The theme's flat
+        // folders hold copies of core files only, so a theme's homepage
+        // views/index.php never stands in for a plugin's views/index.php.
+        $theme_relative_path = $relative_path;
+        if ($plugin_name && file_exists($base_dir . 'plugins/' . $plugin_name . '/' . $relative_path)) {
+            $theme_relative_path = 'plugins/' . $plugin_name . '/' . $relative_path;
+        }
+
         // 1. Try theme override first
         if ($theme_name) {
             // getActiveThemeDirectory() returns "theme/falcon" or "plugins/pluginname"
             // If it starts with "theme/" or "plugins/", use as-is, otherwise prepend "theme/"
             if (strpos($theme_name, 'theme/') === 0 || strpos($theme_name, 'plugins/') === 0) {
-                $theme_check_path = $base_dir . $theme_name . '/' . $relative_path;
-                $theme_return_path = ($path_format === 'web') ? '/' . $theme_name . '/' . $relative_path : $theme_check_path;
+                $theme_check_path = $base_dir . $theme_name . '/' . $theme_relative_path;
+                $theme_return_path = ($path_format === 'web') ? '/' . $theme_name . '/' . $theme_relative_path : $theme_check_path;
             } else {
-                $theme_check_path = $base_dir . 'theme/' . $theme_name . '/' . $relative_path;
-                $theme_return_path = ($path_format === 'web') ? '/theme/' . $theme_name . '/' . $relative_path : $theme_check_path;
+                $theme_check_path = $base_dir . 'theme/' . $theme_name . '/' . $theme_relative_path;
+                $theme_return_path = ($path_format === 'web') ? '/theme/' . $theme_name . '/' . $theme_relative_path : $theme_check_path;
             }
             if ($debug) {
                 error_log("getThemeFilePath: Checking theme path: $theme_check_path");

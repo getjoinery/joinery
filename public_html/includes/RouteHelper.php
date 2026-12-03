@@ -577,6 +577,13 @@ class RouteHelper {
         if (!empty($route['check_setting'])) {
             $settings = Globalvars::get_instance();
             if (!$settings->get_setting($route['check_setting'])) {
+                // A route for one address answers 404 with its feature off,
+                // so the page is never found again by the view fallback
+                // with no gate (spec plugin_page_addresses R1). A wildcard
+                // route falls through: other pages share its prefix.
+                if (strpos($pattern, '*') === false) {
+                    self::show404('Route gated off by setting \'' . $route['check_setting'] . '\'');
+                }
                 return false;
             }
         }
@@ -587,8 +594,9 @@ class RouteHelper {
         $route_params = self::extractRouteParams($pattern, $path);
         $params = $route_params;
 
-        // Handler form of a plugin-delegated route: resolve a handler file from the
-        // plugin directory (theme → plugins/{plugin}/ → core chain) and run it. The
+        // Handler form of a route: resolve a handler file from the route's
+        // plugin, named by 'plugin' or by the address as the view form does
+        // (theme → plugins/{plugin}/ → core chain), and run it. The
         // handler reads its named params from the rebound $params ($params['slug'],
         // $params['date']). Used by the ICS endpoints.
         if (!empty($route['handler'])) {
@@ -596,7 +604,8 @@ class RouteHelper {
             if (substr($handler_path, -4) !== '.php') {
                 $handler_path .= '.php';
             }
-            $handler_full = PathHelper::getThemeFilePath(basename($handler_path), dirname($handler_path), 'system', null, $forced_plugin, false, false);
+            $handler_plugin = $forced_plugin ?: self::extractPluginNameFromPattern($pattern);
+            $handler_full = PathHelper::getThemeFilePath(basename($handler_path), dirname($handler_path), 'system', null, $handler_plugin, false, false);
             if ($handler_full) {
                 require_once($handler_full);
                 return true;
@@ -1006,6 +1015,39 @@ class RouteHelper {
         }
 
         return $segments[0];
+    }
+
+    /**
+     * Whether an explicit dynamic route serves this plugin view, so the
+     * view fallback must not serve it at a second address. A route's view
+     * belongs to the plugin its 'plugin' option names, or else the plugin
+     * its address names, as handleDynamicRoute() resolves it. A view path
+     * built from the address ({path}, {slug}) names no one view.
+     *
+     * @param array  $dynamic_routes The merged dynamic routes
+     * @param string $plugin_name    The plugin the address names
+     * @param string $view_file      The view, relative to the plugin: 'views/cart.php'
+     */
+    private static function explicitRouteServesPluginView($dynamic_routes, $plugin_name, $view_file) {
+        $wanted = preg_replace('/\.php$/', '', $view_file);
+        foreach ($dynamic_routes as $pattern => $route) {
+            if (!is_array($route) || empty($route['view']) || !is_string($route['view'])) {
+                continue;
+            }
+            $view = preg_replace('/\.php$/', '', $route['view']);
+            if (strpos($view, '{') !== false) {
+                continue;
+            }
+            $owner = !empty($route['plugin']) ? $route['plugin'] : self::extractPluginNameFromPattern($pattern);
+            if (preg_match('#^plugins/([^/]+)/(.+)$#', $view, $m)) {
+                $owner = $m[1];
+                $view = $m[2];
+            }
+            if ($owner === $plugin_name && $view === $wanted) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1618,15 +1660,17 @@ class RouteHelper {
             $plugin_name = $plugin_ns['plugin_name'];
             $view_subdir = $plugin_ns['view_subdir'];
             $remaining   = $plugin_ns['remaining'] !== '' ? $plugin_ns['remaining'] : 'index';
-            // 1. Theme override at full URL path (e.g. theme/getjoinery/views/profile/scrolldaddy/devices.php)
-            $view_full_path = PathHelper::getThemeFilePath(basename($view_file), dirname($view_file), 'system', null, null, false, false);
-
-            // 2. Plugin directory at remaining path (e.g. plugins/scrolldaddy/views/profile/devices.php)
-            if (!$view_full_path) {
-                $plugin_rel = 'plugins/' . $plugin_name . '/views/' . ($view_subdir ? $view_subdir . '/' : '') . $remaining . '.php';
-                $plugin_abs = PathHelper::getAbsolutePath($plugin_rel);
-                if (file_exists($plugin_abs)) {
-                    $view_full_path = $plugin_abs;
+            // The plugin's page at its own address: a theme's copy of it
+            // (theme/{theme}/plugins/{plugin}/views/...) or the plugin's file.
+            // A page an explicit route serves answers only there, never here
+            // too with no gate (spec plugin_page_addresses B2); and only a page
+            // the plugin has answers here, never a theme or core file that
+            // happens to share its name.
+            $plugin_view_file = 'views/' . ($view_subdir ? $view_subdir . '/' : '') . $remaining . '.php';
+            if (!self::explicitRouteServesPluginView($routes['dynamic'] ?? [], $plugin_name, $plugin_view_file)) {
+                $found = PathHelper::getThemeFilePath(basename($plugin_view_file), dirname($plugin_view_file), 'system', null, $plugin_name, false, false);
+                if ($found && file_exists(PathHelper::getAbsolutePath('plugins/' . $plugin_name . '/' . $plugin_view_file))) {
+                    $view_full_path = $found;
                 }
             }
 
