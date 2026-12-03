@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.55 - security_pending.docker_series: a newer Docker release series than the one installed, which
+#                automatic updates never take (security_check.sh 1.9), as {installed, newest, first_seen}, or null
 # Version: 1.54 - parser_jail: one run of a harmless command through the parser jail (joinery-jail) where it is
 #                installed (a site's machine, or inside a site container, where the site's own agent runs this):
 #                ok, refused with the launcher's own reason (a kernel below the jail's Landlock floor), or none
@@ -1672,6 +1674,14 @@ emit_security_pending() {
         sep=","
     done
     printf '"packages":[%s],' "$list"
+    # A newer Docker release series than the one installed, which automatic
+    # updates never take (security_check.sh 1.9): installed|newest|first_seen.
+    IFS='|' read -r inst cand first <<< "${st[docker_series]:-}"
+    if [[ -n "$inst" && -n "$cand" ]]; then
+        printf '"docker_series":{"installed":%s,"newest":%s,"first_seen":%s},' "$(json_version "$inst")" "$(json_version "$cand")" "$(json_text "${first:-}")"
+    else
+        printf '"docker_series":null,'
+    fi
     if [[ "$(run systemctl show -p UnitFileState --value joinery-security-check.timer)" == enabled ]]; then printf '"scheduled":true}'; else printf '"scheduled":false}'; fi
 }
 

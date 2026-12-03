@@ -872,7 +872,7 @@ at_once_at=2026-10-22T13:50:30Z
 at_once_outcome=installed
 STATE
 chk "a state: one JSON object, every key in order" "$(spv "$T/sc/state" "" keys)" \
-    "installed_at,checked_at,checked_ok_at,check,check_error,lists_at,lists_error,at_once_at,at_once_outcome,at_once_refresh_at,pending,critical,packages,scheduled"
+    "installed_at,checked_at,checked_ok_at,check,check_error,lists_at,lists_error,at_once_at,at_once_outcome,at_once_refresh_at,pending,critical,packages,docker_series,scheduled"
 chk "counts are numbers; each package with its versions (an epoch, a tilde and a plus kept) and whether it is critical" \
     "$(spv "$T/sc/state" pending)/$(spv "$T/sc/state" critical)/$(spv "$T/sc/state" packages.1)" \
     '3/2/{"package":"php8.4-cli","installed":"8.4.11-1+ubuntu24.04.1+deb.sury.org+1","candidate":"1:8.4.12~rc1","critical":true,"first_seen":"2026-10-22T13:50:00Z"}'
@@ -880,6 +880,13 @@ chk "the at-once install: when, and its outcome" "$(spv "$T/sc/state" at_once_at
 chk "a hostile name is reduced to a name; a package new to the machine is installed none" \
     "$(spv "$T/sc/state" packages.2.package)|$(spv "$T/sc/state" packages.2.installed)|$(spv "$T/sc/state" packages.2.critical)" "curlb|none|false"
 chk "the timer: scheduled only when systemd says enabled" "$(spv "$T/sc/state" scheduled)/$(GATE_TIMER=enabled spv "$T/sc/state" scheduled)" "false/true"
+chk "no newer Docker series recorded: docker_series is null" "$(spv "$T/sc/state" docker_series)" "null"
+printf 'docker_series=5:29.10.1-1~ubuntu.26.04~resolute|5:29.11.0-1~ubuntu.26.04~resolute|2026-10-22T13:50:00Z\n' >> "$T/sc/state/state"
+chk "a newer Docker series (security_check 1.9): installed, newest and first seen (host_report 1.55)" "$(spv "$T/sc/state" docker_series)" \
+    '{"installed":"5:29.10.1-1~ubuntu.26.04~resolute","newest":"5:29.11.0-1~ubuntu.26.04~resolute","first_seen":"2026-10-22T13:50:00Z"}'
+sed -i 's/^docker_series=.*/docker_series=5:29.10.1";x<y>|5:29.11.0$(id)|not-a-time/' "$T/sc/state/state"
+chk "  hostile versions are kept to Debian's characters" "$(spv "$T/sc/state" docker_series.installed)|$(spv "$T/sc/state" docker_series.newest)" "5:29.10.1xy|5:29.11.0id"
+sed -i '/^docker_series=/d' "$T/sc/state/state"
 ln -s "$T/sc/state/state" "$T/sc/link" 2>/dev/null; mkdir -p "$T/sc/linked"; ln -s "$T/sc/state/state" "$T/sc/linked/state"
 chk "a state file that is a link is not read: none" "$(sp "$T/sc/linked")" '"none"'
 printf '#!/bin/bash\nprintf "NEEDRESTART-VER: 3.6\\nNEEDRESTART-KCUR: 6.8.0\\nNEEDRESTART-SVC: php8.3-fpm.service\\nNEEDRESTART-SVC: apache2.service\\n"\n' > "$T/sc/bin/needrestart"; chmod 755 "$T/sc/bin/needrestart"

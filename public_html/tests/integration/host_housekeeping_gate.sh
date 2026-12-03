@@ -30,7 +30,10 @@
 # (specs/standalone_boxes_ubuntu_2604.md B1): their origins are named in a
 # drop-in while the box carries them, no other outside repository ever is, and
 # the drop-in goes when both do. Where apt-config is installed, apt itself reads
-# the drop-in's origins onto its allowed list.
+# the drop-in's origins onto its allowed list. Docker's origin is named only on
+# a host with the engine installed from Docker's repository, after live-restore
+# is written into daemon.json (other keys kept) and the engine is pinned to its
+# installed series; a daemon.json that cannot take it drops the origin.
 #
 # Postfix's queue: where Postfix is configured and its queue was never made (a
 # container whose Postfix never started), the run creates it, so sendmail
@@ -703,7 +706,7 @@ chk "the ondrej PHP repository: its origin is named, and nothing else" "$(grep -
 chk "and the run says so" "$(printf '%s\n' "$out" | grep -c 'automatic updates include LP-PPA-ondrej-php')" "1"
 printf 'Types: deb\nURIs: https://apt.postgresql.org/pub/repos/apt\nSuites: noble-pgdg\nComponents: main\n' > "$AR/etc/apt/sources.list.d/pgdg.sources"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$AR" bash "$SCRIPT" x "$T/apt-site" 2>&1)"
-chk "and apt.postgresql.org beside it; Docker is never named" "$(grep -c '"apt.postgresql.org:${distro_codename}-pgdg";' "$AF"):$(grep -c '^    "' "$AF"):$(grep -ci docker "$AF")" "1:2:0"
+chk "and apt.postgresql.org beside it; Docker is never named" "$(grep -c '"apt.postgresql.org:${distro_codename}-pgdg";' "$AF"):$(grep -c '^    "' "$AF"):$(grep -c '"Docker:' "$AF")" "1:2:0"
 if command -v apt-config >/dev/null 2>&1; then
     # apt reads the drop-in alone: without Dir::Etc pointing away from /etc,
     # apt-config merges the box's own apt.conf.d, and a box that already carries
@@ -719,6 +722,44 @@ chk "a second converge changes nothing and says nothing" "$( [ "$(tree_sum "$AR"
 rm -f "$AR/etc/apt/sources.list.d/ondrej-ubuntu-php-noble.sources" "$AR/etc/apt/sources.list.d/pgdg.sources"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$AR" bash "$SCRIPT" x "$T/apt-site" 2>&1)"
 chk "both repositories gone: the drop-in is removed, and the run says so" "$([ -e "$AF" ] && echo kept || echo removed):$(printf '%s\n' "$out" | grep -c 'removed .*51joinery-platform-repos')" "removed:1"
+echo "=== Docker's fixes come with the night's updates: live-restore on, pinned to its series ==="
+DR="$T/apt-docker"; mkdir -p "$DR/etc/apt/apt.conf.d" "$DR/etc/apt/sources.list.d" "$DR/var/lib/dpkg" "$DR/etc/docker"
+DF="$DR/etc/apt/apt.conf.d/51joinery-platform-repos"; DP="$DR/etc/apt/preferences.d/joinery-docker-series.pref"
+printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: resolute\nComponents: stable\n' > "$DR/etc/apt/sources.list.d/docker.sources"
+printf 'Package: containerd.io\nStatus: install ok installed\nVersion: 2.4.2-4~ubuntu.26.04~resolute\n\nPackage: docker-ce\nStatus: deinstall ok config-files\nVersion: 5:29.9.1-1~ubuntu.26.04~resolute\n' > "$DR/var/lib/dpkg/status"
+printf '{\n  "data-root": "/srv/joinery/docker"\n}\n' > "$DR/etc/docker/daemon.json"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$DR" bash "$SCRIPT" x "$T/dr-site" 2>&1)"
+chk "Docker's repository with the engine not installed: no pin, no origin, daemon.json untouched" \
+    "$([ -e "$DP" ] && echo pin || echo nopin):$([ -e "$DF" ] && echo origin || echo none):$(grep -c live-restore "$DR/etc/docker/daemon.json")" "nopin:none:0"
+printf 'Package: containerd.io\nStatus: install ok installed\nVersion: 2.4.2-4~ubuntu.26.04~resolute\n\nPackage: docker-ce\nStatus: install ok installed\nVersion: 5:29.10.1-1~ubuntu.26.04~resolute\n' > "$DR/var/lib/dpkg/status"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$DR" bash "$SCRIPT" x "$T/dr-site" 2>&1)"
+chk "the engine installed: live-restore written, the data root kept" \
+    "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("live-restore"), d.get("data-root"))' "$DR/etc/docker/daemon.json")" "True /srv/joinery/docker"
+chk "the engine is pinned to its series, containerd.io is not" \
+    "$(sed -n 's/^Package: //p' "$DP")|$(sed -n 's/^Pin: //p' "$DP")|$(sed -n 's/^Pin-Priority: //p' "$DP")" "docker-ce docker-ce-cli docker-ce-rootless-extras|version 5:29.10.*|990"
+chk "and Docker's origin is named, as the only one" "$(grep -c '"Docker:${distro_codename}";' "$DF"):$(grep -c '^    "' "$DF")" "1:1"
+chk "and the run says all three" "$(printf '%s\n' "$out" | grep -cE 'live-restore to|stay within 29\.10|automatic updates include Docker')" "3"
+if command -v apt-cache >/dev/null 2>&1; then
+    # apt reads the pin: an empty status and lists, just the preferences file.
+    mkdir -p "$DR/aptstate/lists/partial" "$DR/aptcache"
+    : > "$DR/aptstate/status"
+    chk "apt parses the pin file" "$(apt-cache -o Dir::State="$DR/aptstate" -o Dir::State::status="$DR/aptstate/status" -o Dir::Cache="$DR/aptcache" -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$DR/none" -o Dir::Etc::preferences="$DP" -o Dir::Etc::preferencesparts="$DR/none" policy 2>&1 | grep -ci 'error\|E:')" "0"
+fi
+before="$(tree_sum "$DR")"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$DR" bash "$SCRIPT" x "$T/dr-site" 2>&1)"
+chk "a second converge changes nothing and says nothing of Docker" "$( [ "$(tree_sum "$DR")" = "$before" ] && echo same):$(printf '%s\n' "$out" | grep -cE 'live-restore|joinery-docker-series|include Docker')" "same:0"
+sed -i 's/5:29\.10\.1/5:29.11.0/' "$DR/var/lib/dpkg/status"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$DR" bash "$SCRIPT" x "$T/dr-site" 2>&1)"
+chk "a person moved to 29.11: the next run pins 29.11" "$(sed -n 's/^Pin: //p' "$DP")" "version 5:29.11.*"
+printf '[1, 2]\n' > "$DR/etc/docker/daemon.json"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$DR" bash "$SCRIPT" x "$T/dr-site" 2>&1)"; rc=$?
+chk "a daemon.json that is not an object: left as it was, Docker's origin dropped, the run fails" \
+    "$(cat "$DR/etc/docker/daemon.json"):$([ -e "$DF" ] && echo origin || echo none):$([ "$rc" -ne 0 ] && echo failed || echo ok)" "[1, 2]:none:failed"
+chk "and says why" "$(printf '%s\n' "$out" | grep -c 'live-restore could not be written')" "1"
+rm -f "$DR/etc/apt/sources.list.d/docker.sources"
+printf '{}\n' > "$DR/etc/docker/daemon.json"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$DR" bash "$SCRIPT" x "$T/dr-site" 2>&1)"
+chk "Docker's repository gone: the pin goes, and the run says so" "$([ -e "$DP" ] && echo kept || echo removed):$(printf '%s\n' "$out" | grep -c 'removed .*joinery-docker-series.pref')" "removed:1"
 AC="$T/apt-ctr"; mkdir -p "$AC/etc/apt/apt.conf.d" "$AC/etc/apt/sources.list.d"; touch "$AC/.dockerenv"
 printf 'deb https://apt.postgresql.org/pub/repos/apt noble-pgdg main\n' > "$AC/etc/apt/sources.list.d/pgdg.list"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$AC" bash "$SCRIPT" x "$T/apt-ctr-site" 2>&1)"

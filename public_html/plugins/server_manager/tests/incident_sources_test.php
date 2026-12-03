@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_sources_test.php
  *
+ * @version 1.14 - plane:docker_series: a warning while a host's report shows a newer Docker release series than the installed one
  * @version 1.13 - plane:parser_jail: critical when a run through the parser jail is refused, with the launcher's reason
  * @version 1.12 - plane:security_fix_pending measures a wait to the machine's last look, not the plane's clock
  * @version 1.11 - plane:backups_stopped waits two days, not a week, for a new node with no recovery key
@@ -84,7 +85,7 @@ foreach (array('plane:site_down', 'plane:backup_failed', 'plane:backups_stopped'
 	'plane:release_log', 'plane:release_log_blind', 'plane:agent_update_refused',
 	'plane:release_log_entry', 'plane:release_log_tail_blind', 'plane:mail_gateway', 'plane:site_code_unverified',
 	'plane:cloud_account_key', 'plane:kernel_warning', 'plane:kernel_settings', 'plane:site_refresh',
-	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail') as $want) {
+	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail', 'plane:docker_series') as $want) {
 	check(in_array($want, $names, true), $want . ' is registered');
 }
 
@@ -234,6 +235,34 @@ check($pj->evaluate($node) === null && JobResultProcessor::sanitise_host_report(
 	'A report from before the field: nothing');
 $again = $hj(array('state' => 'refused', 'reason' => 'joinery-jail: Landlock ABI 4'));
 check(JobResultProcessor::sanitise_host_report($again)['parser_jail'] === $again['parser_jail'], 'A stored reading reads back the same');
+
+// ---------------------------------------------------------------------------
+section('Docker has a newer release series than the host runs');
+
+$dsr = new IncidentSourceDockerSeries();
+$hd = function ($ds) {
+	return JobResultProcessor::sanitise_host_report(array('security_pending' => array('checked_at' => '2026-12-03T10:00:00Z', 'check' => 'ok',
+		'pending' => 0, 'critical' => 0, 'packages' => array(), 'docker_series' => $ds, 'scheduled' => true)));
+};
+$set(array('mgn_last_host_report' => $hd(array('installed' => '5:29.10.1-1~ubuntu.26.04~resolute', 'newest' => '5:29.11.0-1~ubuntu.26.04~resolute', 'first_seen' => '2026-12-03T09:00:00Z'))));
+$v = $dsr->evaluate($node);
+check($v !== null && $v['severity'] === 'warning' && $v['title'] === 'Docker 29.11 is out; this host runs 29.10, which automatic updates will not leave'
+	&& strpos($v['detail']['Move'], 'docker stop $ids; apt-get install docker-ce=5:29.11.0-1~ubuntu.26.04~resolute docker-ce-cli=5:29.11.0-1~ubuntu.26.04~resolute') !== false
+	&& strpos($v['detail']['Newest'], 'first seen 2026-12-03T09:00:00Z') !== false,
+	'A newer series: a warning naming both series, and the move with the sites stopped around it', json_encode($v));
+$set(array('mgn_last_host_report' => $hd(array('installed' => '5:29.10.1";$(id)', 'newest' => '5:29.11.0<b>'))));
+check($dsr->evaluate($node) === null,
+	'A version with any character Debian does not allow is not read, so none reaches the command the incident shows');
+$set(array('mgn_last_host_report' => $hd(null)));
+check($dsr->evaluate($node) === null, 'No newer series: nothing');
+$set(array('mgn_last_host_report' => $hd(array('installed' => '5:29.10.1'))));
+check($dsr->evaluate($node) === null, 'A reading missing its newest version: nothing');
+$set(array('mgn_last_host_report' => JobResultProcessor::sanitise_host_report(array())));
+check($dsr->evaluate($node) === null, 'A report with no security check: nothing');
+$again = $hd(array('installed' => '5:29.10.1', 'newest' => '5:29.11.0', 'first_seen' => '2026-12-03T09:00:00Z'));
+check(JobResultProcessor::sanitise_host_report($again)['security_pending'] === $again['security_pending'], 'A stored reading reads back the same');
+check(IncidentSourceDockerSeries::series('5:29.10.1-1~ubuntu.26.04~resolute') === '29.10' && IncidentSourceDockerSeries::series('2.4.2-4') === '2.4',
+	'A version\'s series: the first two numbers, after any epoch');
 
 // ---------------------------------------------------------------------------
 section('The nightly replacement of a host\'s site containers');

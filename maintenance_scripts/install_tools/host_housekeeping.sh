@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.58 - section 6, on a Docker host: live-restore on (read back from the daemon), the engine pinned to
+#                its installed series (preferences.d/joinery-docker-series.pref), and then Docker's origin in
+#                51joinery-platform-repos, so the night's updates take Docker, containerd and runc fixes
 # Version: 1.57 - every converge holds session.gc_maxlifetime at 7200 in each PHP-FPM php.ini (_host_files.sh
 #                1.8): Ubuntu's session cleaner read 1440 there and signed people out after half an hour idle
 # Version: 1.56 - section 6a writes /etc/needrestart/conf.d/joinery-agent.conf: an automatic update never
@@ -405,6 +408,50 @@ apache_reload() {
     else
         say "Apache is not running here yet - the configuration is read when it starts"
     fi
+}
+
+# A package's installed version from dpkg's own record (under FS_ROOT in
+# override mode), or nothing where it is not installed.
+dpkg_installed_version() {
+    awk -v want="$1" 'BEGIN { RS = ""; FS = "\n" }
+        { p = ""; st = ""; v = ""
+          for (i = 1; i <= NF; i++) {
+              if ($i ~ /^Package: /) p = substr($i, 10)
+              else if ($i ~ /^Status: /) st = substr($i, 9)
+              else if ($i ~ /^Version: /) v = substr($i, 10)
+          }
+          if (p == want && st ~ / installed$/) { print v; exit } }' "${FS_ROOT}/var/lib/dpkg/status" 2>/dev/null
+}
+
+# Docker keeps its containers running while it restarts: live-restore in
+# daemon.json (merged as JSON, _docker_daemon_json.sh), which the daemon takes
+# on a reload, and read back from the running daemon. 0 when it is on.
+docker_live_restore_on() {
+    local live
+    if [[ ! -f "${SCRIPT_DIR}/_docker_daemon_json.sh" ]]; then
+        warn "Docker's live-restore: _docker_daemon_json.sh is missing beside this script"
+        return 1
+    fi
+    # shellcheck source=_docker_daemon_json.sh
+    . "${SCRIPT_DIR}/_docker_daemon_json.sh"
+    export DOCKER_DAEMON_JSON="${FS_ROOT}/etc/docker/daemon.json"
+    if [[ "$(docker_daemon_json_get live-restore)" != "true" ]]; then
+        if ! docker_daemon_json_set live-restore true; then
+            warn "Docker's live-restore could not be written to ${DOCKER_DAEMON_JSON}"
+            return 1
+        fi
+        say "wrote live-restore to ${DOCKER_DAEMON_JSON}: Docker keeps its containers running while it restarts"
+        if [[ "${HAVE_SYSTEMD}" == 1 ]] && ! systemctl reload docker >/dev/null 2>&1; then
+            warn "Docker did not reload; live-restore applies at its next start"
+        fi
+    fi
+    [[ "${RUN_SYSTEM}" == 1 ]] || return 0
+    live="$(timeout 20 docker info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)"
+    if [[ "${live}" != "true" ]]; then
+        warn "Docker does not report live-restore on (docker info: ${live:-no answer}); its automatic updates stay off"
+        return 1
+    fi
+    return 0
 }
 
 section_mark "1. Apache: log the real client, and only when every hop is known"
@@ -1344,8 +1391,20 @@ section_mark "6. Automatic updates reach the platform's outside repositories"
 # repository, or whose PostgreSQL comes from apt.postgresql.org, would never get
 # a fix for either on its own (specs/standalone_boxes_ubuntu_2604.md B1). Their
 # origins are named in a drop-in, which unattended-upgrades adds to its own
-# list, while the box carries them. No other outside repository is named: an
-# automatic Docker engine update restarts every site on the box.
+# list, while the box carries them.
+#
+# Docker's own repository is named too, on a host whose sites run on Docker,
+# so a fix to Docker, containerd or runc (a container breakout's way out)
+# arrives with the night's updates. Only once two things hold, both made here:
+# Docker keeps its containers running while it restarts (live-restore in
+# daemon.json, read back from the running daemon; its port helpers restart, so
+# a published port pauses for a few seconds), and the engine is pinned to
+# the release series installed (29.10.x), because Docker keeps containers
+# across a restart only between versions of one series. A newer series is
+# moved to by a person; the hourly security check reports it
+# (security_check.sh) and the plane raises plane:docker_series. containerd.io,
+# which carries runc, takes every update: its restart leaves the containers to
+# their shims.
 #
 # Our own builds of Ubuntu packages, ahead of Ubuntu (specs/
 # package_fixes_ahead_of_ubuntu.md WP3), are converged here first: the fixes
@@ -1379,12 +1438,46 @@ if [[ "${IN_CONTAINER}" == 0 && -d "${APT_CONF_DIR}" ]]; then
     grep -qsE '^[^#]*apt\.postgresql\.org/pub/repos/apt' "${apt_sources[@]}" \
         && platform_origins+=('apt.postgresql.org:${distro_codename}-pgdg')
 
+    # Docker: live-restore on, the engine pinned to its series, then its origin.
+    DOCKER_SERIES_PREF="${FS_ROOT}/etc/apt/preferences.d/joinery-docker-series.pref"
+    docker_ver="$(dpkg_installed_version docker-ce)"
+    docker_series=""
+    [[ "${docker_ver}" =~ ^([0-9]+:)?([0-9]+)\.([0-9]+)\. ]] \
+        && docker_series="${BASH_REMATCH[1]}${BASH_REMATCH[2]}.${BASH_REMATCH[3]}"
+    if [[ -n "${docker_series}" ]] && grep -qsE '^[^#]*download\.docker\.com/linux/ubuntu' "${apt_sources[@]}"; then
+        docker_ok=1
+        if ! docker_live_restore_on; then
+            docker_ok=0
+            FAILED=1
+        fi
+        CANDIDATE="$(mktemp)"
+        {
+            echo '# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.'
+            echo "# Automatic updates take Docker's fixes within the series installed (${docker_series#*:}), never a"
+            echo '# new series: Docker keeps its containers running across a restart only within one.'
+            echo '# A new series is installed by a person (apt-get install docker-ce=VERSION ...); the'
+            echo '# next run pins that one.'
+            echo 'Package: docker-ce docker-ce-cli docker-ce-rootless-extras'
+            echo "Pin: version ${docker_series}.*"
+            echo 'Pin-Priority: 990'
+        } > "${CANDIDATE}"
+        if install_file "${DOCKER_SERIES_PREF}" "${CANDIDATE}"; then
+            say "wrote ${DOCKER_SERIES_PREF}: Docker's automatic updates stay within ${docker_series#*:}"
+        fi
+        rm -f "${CANDIDATE}"
+        # shellcheck disable=SC2016
+        [[ "${docker_ok}" == 1 ]] && platform_origins+=('Docker:${distro_codename}')
+    elif [[ -e "${DOCKER_SERIES_PREF}" ]]; then
+        rm -f "${DOCKER_SERIES_PREF}"
+        say "removed ${DOCKER_SERIES_PREF}: Docker is not installed from its repository here"
+    fi
+
     if [[ ${#platform_origins[@]} -gt 0 ]]; then
         CANDIDATE="$(mktemp)"
         {
             echo '// Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.'
-            echo "// Automatic updates for the outside repositories this box's PHP and PostgreSQL come"
-            echo "// from, added to the origins 50unattended-upgrades allows."
+            echo "// Automatic updates for the outside repositories this box's PHP, PostgreSQL and Docker"
+            echo "// come from, added to the origins 50unattended-upgrades allows."
             echo 'Unattended-Upgrade::Allowed-Origins {'
             printf '    "%s";\n' "${platform_origins[@]}"
             echo '};'
@@ -1395,7 +1488,7 @@ if [[ "${IN_CONTAINER}" == 0 && -d "${APT_CONF_DIR}" ]]; then
         rm -f "${CANDIDATE}"
     elif [[ -e "${PLATFORM_REPOS_CONF}" ]]; then
         rm -f "${PLATFORM_REPOS_CONF}"
-        say "removed ${PLATFORM_REPOS_CONF}: this box carries neither outside repository"
+        say "removed ${PLATFORM_REPOS_CONF}: this box carries no outside repository automatic updates take"
     fi
 fi
 

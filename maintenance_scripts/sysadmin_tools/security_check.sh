@@ -3,6 +3,10 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.9 - Docker's repository, where host housekeeping names it (origin Docker, label Docker CE in the
+#                simulation), is a fix source too; and a newer Docker release series than the one installed,
+#                which automatic updates never take (joinery-docker-series.pref), is recorded as docker_series
+#                (installed|newest|first_seen) for the plane's plane:docker_series
 # Version: 1.8 - after the check, the services an update left on replaced code that restart safely
 #                (networkd-dispatcher, unattended-upgrades: RESTART_SAFE) are restarted, never while a package
 #                run is under way; needrestart's own list leaves both to a reboot, and Fleet Security showed
@@ -47,9 +51,13 @@
 # A security fix is what this machine's own automatic-update policy takes: a
 # package from a -security pocket (Ubuntu's, or Ubuntu Pro's), or from an
 # outside repository host_housekeeping.sh named in 51joinery-platform-repos
-# (the PHP and PostgreSQL ones, and our own builds ahead of Ubuntu: origin
-# Joinery-Fixes, install_package_fixes.sh). Never a package from -updates
+# (the PHP, PostgreSQL and Docker ones, and our own builds ahead of Ubuntu:
+# origin Joinery-Fixes, install_package_fixes.sh). Never a package from -updates
 # alone: the nightly run does not take those either.
+#
+# Docker's engine is pinned to the release series installed, so a newer series
+# is never a fix waiting: it is recorded apart (docker_series), for a person to
+# move to.
 #
 # Each package waiting is recorded with its installed and candidate versions,
 # when it was first seen waiting, and marked critical when it is something a
@@ -314,7 +322,7 @@ state_save() {
     mkdir -p "$STATE_DIR" && chmod 755 "$STATE_DIR"
     tmp="$(mktemp "${STATE_DIR}/.state.XXXXXX")" || return 1
     for k in installed_at checked_at checked_ok_at check check_error lists_at lists_error pending critical packages \
-             at_once_at at_once_outcome at_once_refresh_at; do
+             at_once_at at_once_outcome at_once_refresh_at docker_series; do
         printf '%s=%s\n' "$k" "${S[$k]:-}" >> "$tmp"
     done
     chmod 644 "$tmp" && mv -f "$tmp" "$STATE"
@@ -407,6 +415,9 @@ simulate() {
             [[ "$suite" == *-security ]] && fix=1
             [[ "$platform" == *" ${origin} "* ]] && fix=1
             [ "$origin" = "$FIXES_ORIGIN" ] && fix=2
+            # Docker's repository is named by its Origin (Docker) in the
+            # policy, and shows by its Label (Docker CE) here.
+            [ "$origin" = "Docker CE" ] && [[ "$platform" == *" Docker "* ]] && fix=1
         done
         [ "$fix" -ge 1 ] || continue
         c=0
@@ -426,12 +437,47 @@ simulate() {
     return 0
 }
 
+# A newer Docker release series than the one installed (29.11 over 29.10.x):
+# automatic updates stay within the installed one, where Docker keeps its
+# containers running across the restart, so a newer one waits for a person.
+# Recorded as installed|newest|first_seen, empty where there is none; only
+# where automatic updates take Docker at all.
+docker_series() {
+    local inst newest="" v prev_newest prev_first si sn
+    S[docker_series]=""
+    [[ "$platform" == *" Docker "* ]] || return 0
+    inst="$(dpkg-query -W -f '${db:Status-Abbrev}|${Version}' docker-ce 2> /dev/null)" || return 0
+    [[ "$inst" == ii* ]] || return 0
+    inst="$(word "${inst#*|}")"
+    while read -r v; do
+        v="$(word "$v")"
+        [ -n "$v" ] || continue
+        if [ -z "$newest" ] || dpkg --compare-versions "$v" gt "$newest"; then newest="$v"; fi
+    done < <(timeout --kill-after=10 60 apt-cache madison docker-ce 2> /dev/null < /dev/null | awk -F'|' '{ gsub(/ /, "", $2); print $2 }')
+    [ -n "$newest" ] && dpkg --compare-versions "$newest" gt "$inst" || return 0
+    si="$(sed -E 's/^([0-9]+:)?([0-9]+\.[0-9]+)\..*/\2/' <<< "$inst")"
+    sn="$(sed -E 's/^([0-9]+:)?([0-9]+\.[0-9]+)\..*/\2/' <<< "$newest")"
+    [ "$si" != "$sn" ] || return 0
+    IFS='|' read -r _ prev_newest prev_first <<< "${PREV_DOCKER_SERIES:-}"
+    if [ "$prev_newest" = "$newest" ] && [ -n "$prev_first" ]; then
+        S[docker_series]="${inst}|${newest}|${prev_first}"
+    else
+        S[docker_series]="${inst}|${newest}|${S[checked_at]}"
+    fi
+}
+PREV_DOCKER_SERIES="${S[docker_series]:-}"
+
 if ! simulate; then
     state_save
     say "${S[check_error]}"; exit 1
 fi
+docker_series
 state_save
 say "check: ${S[pending]} security fixes pending (${S[critical]} critical)${S[lists_error]:+; ${S[lists_error]}}"
+if [ -n "${S[docker_series]}" ]; then
+    IFS='|' read -r ds_inst ds_new _ <<< "${S[docker_series]}"
+    say "Docker ${ds_new} is out, a newer release series than the ${ds_inst} installed: automatic updates do not move to it"
+fi
 
 # A critical fix is installed at once (Q2: PHP, Apache, OpenSSL, PostgreSQL,
 # and anything from our own builds ahead of Ubuntu; never the kernel, which

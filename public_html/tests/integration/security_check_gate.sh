@@ -11,7 +11,9 @@
 # (specs/fleet_security_patching.md WP1). security_check.sh refreshes the
 # package lists when they are old, simulates a full upgrade, and records each
 # package that the machine's own automatic-update policy would take: a
-# -security pocket, or an outside repository 51joinery-platform-repos names.
+# -security pocket, or an outside repository 51joinery-platform-repos names
+# (Docker's among them, shown by its label), and records a newer Docker release
+# series than the one installed apart.
 # This gate drives it against a stand-in apt-get and systemctl, as an
 # unprivileged user under SECURITY_CHECK_ROOT.
 
@@ -162,6 +164,44 @@ chk "  no site behind and nothing critical: nothing starts" "$(run run)|$(grep -
 rm -f "$R/etc/systemd/system/joinery-site-refresh.service" "$STUB/timer_on"; : > "$STUB/calls"
 run run > /dev/null
 chk "  and not elsewhere" "$(grep -c '^site_refresh' "$STUB/calls")" "0"
+
+echo "=== Docker: its fixes count where housekeeping names it; a newer series is recorded apart ==="
+# dpkg-query answers docker-ce from $STUB/docker_inst; apt-cache madison lists $STUB/docker_avail.
+cat > "$T/bin/dpkg-query" <<'EOF2'
+#!/bin/bash
+[ -f "$STUB/docker_inst" ] || exit 1
+printf 'ii |%s' "$(cat "$STUB/docker_inst")"
+EOF2
+cat > "$T/bin/apt-cache" <<'EOF2'
+#!/bin/bash
+[ "$1" = madison ] || exit 0
+while read -r v; do printf ' docker-ce | %s | https://download.docker.com/linux/ubuntu resolute/stable amd64 Packages\n' "$v"; done < "$STUB/docker_avail"
+EOF2
+chmod 755 "$T/bin/dpkg-query" "$T/bin/apt-cache"
+printf '%s\n' 'NOTE: This is only a simulation!' \
+    'Inst docker-ce [5:29.10.1-1~ubuntu.26.04~resolute] (5:29.10.2-1~ubuntu.26.04~resolute Docker CE:resolute [amd64])' \
+    'Inst containerd.io [2.4.2-4~ubuntu.26.04~resolute] (2.4.3-1~ubuntu.26.04~resolute Docker CE:resolute [amd64])' > "$STUB/sim"
+printf '5:29.10.1-1~ubuntu.26.04~resolute\n' > "$STUB/docker_inst"
+printf '%s\n' 5:29.11.0-1~ubuntu.26.04~resolute 5:29.10.2-1~ubuntu.26.04~resolute 5:29.10.1-1~ubuntu.26.04~resolute > "$STUB/docker_avail"
+printf '// x\nUnattended-Upgrade::Allowed-Origins {\n    "LP-PPA-ondrej-php:${distro_codename}";\n};\n' > "$R/etc/apt/apt.conf.d/51joinery-platform-repos"
+chk "Docker's repository not named: its packages are not fixes, and no series is recorded" "$(run run)|$(st pending)|$(st docker_series)" "0|0|"
+printf '// x\nUnattended-Upgrade::Allowed-Origins {\n    "Docker:${distro_codename}";\n};\n' > "$R/etc/apt/apt.conf.d/51joinery-platform-repos"
+chk "named (origin Docker, shown by its label Docker CE): the engine's patch and containerd's update are fixes, not critical" \
+    "$(run run)|$(st pending)|$(st critical)|$(pk | tr ' ' '\n' | cut -d'|' -f1 | paste -sd ' ')" "0|2|0|docker-ce containerd.io"
+DS="$(st docker_series)"
+chk "  a newer series (29.11) than the one installed is recorded: installed, newest, first seen" \
+    "$(cut -d'|' -f1-2 <<< "$DS")|$([ "$(cut -d'|' -f3 <<< "$DS")" = "$(st checked_at)" ] && echo t)" "5:29.10.1-1~ubuntu.26.04~resolute|5:29.11.0-1~ubuntu.26.04~resolute|t"
+chk "  and the run says so" "$(grep -c 'Docker 5:29.11.0-1~ubuntu.26.04~resolute is out, a newer release series' "$T/out")" "1"
+sleep 1; run run > /dev/null
+chk "  still out at the next look: it keeps the time it was first seen" "$(st docker_series)" "$DS"
+printf '%s\n' 5:29.11.1-1~ubuntu.26.04~resolute 5:29.11.0-1~ubuntu.26.04~resolute > "$STUB/docker_avail"; sleep 1; run run > /dev/null
+chk "  a newer release of it: first seen now" "$([ "$(cut -d'|' -f3 <<< "$(st docker_series)")" != "$(cut -d'|' -f3 <<< "$DS")" ] && echo new)|$(cut -d'|' -f2 <<< "$(st docker_series)")" "new|5:29.11.1-1~ubuntu.26.04~resolute"
+printf '%s\n' 5:29.10.2-1~ubuntu.26.04~resolute 5:29.10.1-1~ubuntu.26.04~resolute > "$STUB/docker_avail"
+chk "only a patch of the installed series: nothing recorded" "$(run run)|$(st docker_series)" "0|"
+printf '5:29.11.1-1~ubuntu.26.04~resolute\n' > "$STUB/docker_inst"
+printf '%s\n' 5:29.11.1-1~ubuntu.26.04~resolute 5:29.10.2-1~ubuntu.26.04~resolute > "$STUB/docker_avail"
+chk "an installed series newer than any listed: nothing recorded" "$(run run)|$(st docker_series)" "0|"
+rm -f "$STUB/docker_inst" "$R/etc/apt/apt.conf.d/51joinery-platform-repos"
 
 echo "=== services left on replaced code ==="
 printf 'NOTE: This is only a simulation!\n' > "$STUB/sim"

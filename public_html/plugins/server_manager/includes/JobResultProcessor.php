@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.167 - a host report's security_pending keeps docker_series, a newer Docker release series than the one
+ *                 installed (host_report 1.55), as {installed, newest, first_seen} or null
  * @version 1.166 - a host report's parser_jail (host_report 1.54): ok, refused with the launcher's reason, or none
  * @version 1.165 - a host report's conntrack keeps up_seconds, how long the machine has been up (host_report 1.53)
  * @version 1.164 - a host report's services_needing_restart keeps first_seen, when each service was first seen on replaced
@@ -6504,6 +6506,15 @@ HTML;
 			'pending'       => self::host_report_count($in['pending'] ?? null),
 			'critical'      => self::host_report_count($in['critical'] ?? null),
 			'packages'      => $packages,
+			// A newer Docker release series than the one installed, which
+			// automatic updates never take (host_report 1.55): null where none.
+			'docker_series' => (is_array($in['docker_series'] ?? null) && self::package_word($in['docker_series']['installed'] ?? null) !== '' && self::package_word($in['docker_series']['newest'] ?? null) !== '')
+				? array(
+					'installed'  => self::package_word($in['docker_series']['installed']),
+					'newest'     => self::package_word($in['docker_series']['newest']),
+					'first_seen' => $time($in['docker_series']['first_seen'] ?? null),
+				)
+				: null,
 			'scheduled'     => ($in['scheduled'] ?? false) === true,
 		);
 	}
