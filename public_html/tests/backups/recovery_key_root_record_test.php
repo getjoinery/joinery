@@ -4,7 +4,7 @@
  * tier: test-db
  * env: any
  * needs: [test-db]
- * covers: [public_html/includes/BackupRecoveryKey.php, public_html/includes/BackupEnvelope.php, public_html/includes/RecoveryKeySetupPanel.php, public_html/includes/management_api/stats_handler.php, maintenance_scripts/sysadmin_tools/set_recovery_key.php, public_html/plugins/server_manager/includes/JobResultProcessor.php]
+ * covers: [public_html/includes/BackupRecoveryKey.php, public_html/adm/admin_backups.php, public_html/includes/BackupEnvelope.php, public_html/includes/RecoveryKeySetupPanel.php, public_html/includes/management_api/stats_handler.php, maintenance_scripts/sysadmin_tools/set_recovery_key.php, public_html/plugins/server_manager/includes/JobResultProcessor.php]
  */
 /**
  * Backups seal to root's record of the recovery key, not to the settings row.
@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php test-db --filter=recovery_key_root_record
  *
+ * @version 1.2 - the pending-change notice every verified-key surface shows (RecoveryKeySetupPanel::pending_change_notice)
  * @version 1.1 - key_report() is the key backups seal to (B4)
  * @version 1.0
  */
@@ -90,6 +91,7 @@ try {
 	rkr_settings_key($honest);
 	check(BackupRecoveryKey::public_key() === $honest, 'no record: the proven settings key');
 	check(BackupRecoveryKey::pending_change() === false, 'and nothing is pending');
+	check(RecoveryKeySetupPanel::pending_change_notice('x') === '', 'and no notice is shown');
 
 	section('With a record, the record');
 
@@ -99,6 +101,10 @@ try {
 	check(BackupRecoveryKey::public_key() === $honest, 'a key swapped into the settings, with its proof, is not sealed to: the record is');
 	check(BackupEnvelope::recipients()[0]['pub'] === $honest, 'every backup\'s recovery recipient is the record');
 	check(BackupRecoveryKey::pending_change() === true, 'and the page says a change waits for confirmation');
+	$notice = RecoveryKeySetupPanel::pending_change_notice('newkeyfpr');
+	check(strpos($notice, 'Backups still seal to your previous key') !== false
+		&& strpos($notice, substr(hash('sha256', $honest), 0, 16)) !== false,
+		'the notice every verified-key surface shows names the record\'s key as the one backups seal to');
 	rkr_put_setting(BackupRecoveryKey::PUBLIC_KEY_SETTING, '');
 	rkr_put_setting(BackupRecoveryKey::PROOF_SETTING, '');
 	check(BackupRecoveryKey::public_key() === $honest, 'settings emptied: still the record');

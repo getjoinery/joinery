@@ -3,6 +3,7 @@
 /**
  * admin_backups — the Backups page.
  *
+ * @version 1.33 - a verified key root has not recorded yet says on its line that backups still seal to the previous key
  * @version 1.32 - the data root's advice and the encrypted servers' sealing count read the key backups seal to
  *                (root's record where there is one), not the settings key
  * @version 1.31 - a site we host is not sent to its management node's admin to verify a backup; it is told who checks
@@ -310,6 +311,7 @@ if ($recovery['is_ready']) {
 		echo ' <a href="/admin/admin_recovery_readiness#backup_recovery_key" class="ms-2 small">Verify</a>';
 		echo ' <a href="?rotate_recovery=1#recovery-key" class="ms-2 small">Rotate key&hellip;</a>';
 	}
+	echo RecoveryKeySetupPanel::pending_change_notice((string)$recovery['fingerprint']);
 } else {
 	echo htmlspecialchars(BackupRecoveryKey::outstanding_summary($recovery));
 }

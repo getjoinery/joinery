@@ -21,6 +21,8 @@
  * The unproven state remains as the fallback screen: a session that died
  * between save and proof lands there and finishes the same ceremony.
  *
+ * @version 2.9 - pending_change_notice() is public, so the Backups page's recovery key line shows it too (that page
+ *   draws no panel for a verified key)
  * @version 2.8 - a verified key root has not recorded yet says backups still seal to the previous key until
  *   the change is confirmed with it (BackupRecoveryKey::public_key() is root's record)
  * @version 2.7 - its config is the JSON block #rr-panel-config, not an inline script
@@ -248,18 +250,30 @@ class RecoveryKeySetupPanel {
 		$fw2->end_form();
 	}
 
+	/**
+	 * The warning shown while a verified key waits for root to record it: root's
+	 * record is still the previous key, and backups seal to it
+	 * (BackupRecoveryKey::public_key()) until the change is confirmed. Empty
+	 * when no change is waiting. Every surface that calls the key verified
+	 * shows it, so none reads as backups having moved to the new key.
+	 *
+	 * @param string $new_fpr Short fingerprint of the key in the site's settings.
+	 */
+	public static function pending_change_notice(string $new_fpr): string {
+		if (!BackupRecoveryKey::pending_change()) {
+			return '';
+		}
+		$record = BackupRecoveryKey::root_record();
+		return '<div class="alert alert-warning"><strong>Backups still seal to your previous key</strong> ('
+		   . htmlspecialchars(substr((string)$record['fingerprint'], 0, 16)) . '…) until you confirm the change to key '
+		   . htmlspecialchars($new_fpr) . '… with that previous key, where this page asks for it. If you no '
+		   . 'longer have the previous key, the change needs root at this machine '
+		   . '(<code>joinery-agent recovery-key accept</code>).</div>';
+	}
+
 	/** Proven — say so, with the deliberate actions in a menu. */
 	private static function renderReady(array $state): void {
-		if (BackupRecoveryKey::pending_change()) {
-			// Root's record is still the previous key, and backups seal to it
-			// (BackupRecoveryKey::public_key()) until the change is confirmed.
-			$record = BackupRecoveryKey::root_record();
-			echo '<div class="alert alert-warning"><strong>Backups still seal to your previous key</strong> ('
-			   . htmlspecialchars(substr((string)$record['fingerprint'], 0, 16)) . '…) until you confirm the change to key '
-			   . htmlspecialchars($state['fingerprint']) . '… with that previous key, where this page asks for it. If you no '
-			   . 'longer have the previous key, the change needs root at this machine '
-			   . '(<code>joinery-agent recovery-key accept</code>).</div>';
-		}
+		echo self::pending_change_notice($state['fingerprint']);
 		echo '<div class="d-flex align-items-start justify-content-between">';
 		echo '<div>';
 		echo '<p class="mb-1"><strong>Verified.</strong> Key ' . htmlspecialchars($state['fingerprint'])
