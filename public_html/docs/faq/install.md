@@ -169,6 +169,37 @@ To aim a rule at the site's name in the page header, the name is the element wit
 
 See: docs/plugin_developer_guide.md > Style Themes
 
+## I added CSS or JavaScript to my theme and the site did not change. Why?
+
+Check these in order:
+
+1. **Is the theme in use?** The top of **System > Themes** (`/admin/admin_themes`) names the page theme after **Pages:** and the style theme after **Look:**. A theme that is only listed does nothing: a page theme needs **Activate**, a style theme needs **Apply**. A folder that is not listed yet needs **Sync with Filesystem** first.
+2. **Is it the right kind?** `scripts` is read only from the active page theme. A style theme (kind **Styling**) links stylesheets and nothing else, and a `.js` file in its folder turns it into a page theme that then has to be activated.
+3. **Does `theme.json` name the file exactly?** Each entry is a path inside the theme's folder, such as `assets/js/my.js`, with no leading slash. A file that is not there, or a script whose name does not end in `.js`, is skipped without a message. A `theme.json` that is not valid JSON (a missing comma, a trailing comma) reads as empty.
+4. **Are you looking at a saved copy of the page?** Signed-out visitors get saved copies of pages. Go to `/admin/admin_static_cache` and press **Clear All Cache**, then reload. Pages viewed while signed in are never saved copies.
+5. **Is the file linked?** View the page's source and search for the file's name. If the link is there, Joinery did its part and the rule or script itself is not matching: open the browser's developer tools and check the selector against the page. The site's name in the header is the element with the class `jy-logo-text`.
+
+The admin pages never load a theme's stylesheets or scripts, so check on a public page.
+
+See: docs/plugin_developer_guide.md > Style Themes
+
+## Why does a theme or plugin show a red Unsigned badge?
+
+The badge means the package is not one Joinery built and signed. It shows in two cases:
+
+- **Someone uploaded it** with **Upload ZIP** and accepted the warning page. The **Not signed by Joinery** list on the Updates page (`/admin/admin_updates`) names who accepted it and when.
+- **It was found in the site's files.** Someone put its folder on the server by hand, and Joinery met it at **Sync with Filesystem**, at an upgrade, or at **Activate**. Nobody answered a warning for it. The badge's hover text says so, and the same list on the Updates page shows "nobody: found in the site's files" under **Approved by**.
+
+A theme you made yourself, including a copy of a Joinery theme under a new name, is in the second case, and the badge is expected. It stays for as long as the theme is there. Nothing is switched off because of it.
+
+When a found plugin or page theme is first listed, every superadmin gets an email titled "An unsigned plugin was found" or "An unsigned theme was found". If you or someone you work with put it there, no action is needed. If nobody did, treat it as a break-in: delete the folder and change every superadmin's password.
+
+A page theme found this way can be activated from the Themes page. A plugin found this way cannot be installed from the Plugins page: upload it with **Upload ZIP** on the Plugins page instead, where the warning can be answered.
+
+A theme or plugin that is not signed has full access to the site once active: all mail, every user's data and every setting.
+
+See: docs/plugin_developer_guide.md > What a package carries
+
 ## Can I set up email and backups during the install?
 
 Yes. Pass these to `install.sh site` in the environment:

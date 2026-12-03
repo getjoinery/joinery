@@ -60,9 +60,10 @@ function admin_updates_logic(array $input): LogicResult {
 }
 
 /**
- * Every plugin and theme installed with Install anyway: one that our release
+ * Every plugin and theme not shown to be Joinery's: one that our release
  * key did not sign ('unsigned'), or did sign but that is not in the public
- * log ('unlogged'), or a sandboxed plugin our key did not sign ('sandboxed').
+ * log ('unlogged'), a sandboxed plugin our key did not sign ('sandboxed'),
+ * or one found in the site's files that nobody approved ('found').
  * Who approved it and when come from the event log row the
  * installer writes (utils/install_extension.php); a style theme installs
  * without the warning, so it has no approver.

@@ -1049,7 +1049,7 @@ whose a tree is.
 - **What this site runs**, from the release's own `RELEASE_STATEMENT` at the top of the code tree (`ReleaseProvenance`): the version, the public core and agent commits (linked to `getjoinery/joinery` and `getjoinery/joinery-agent`), the public log entry, and the `utils/verify_release.php` command that checks them from another computer (below). It says whether the site installs only logged releases (`PackageSignature::nodeLog()`). The page is served by the machine it describes, so it points rather than proves.
 - **Update**: the running version, the upgrade source and the version it offers (asked live), and **Update now**, which queues an `upgrade` root request and shows its transcript. A site with a management node (`ManagementNodeStatus::is_managed()`) is told its updates come from there and gets no button; the origin publishes releases and gets none either.
 - **Install history**: the last 25 `ReleaseInstall` rows.
-- **Installed with Install anyway**: every plugin and theme whose trust is `unsigned` or `unlogged`, with who approved it and when, from the `unsigned_package_installed` event log row the installer writes. Said plainly as not logged.
+- **Not signed by Joinery**: every plugin and theme whose trust is `unsigned`, `unlogged` or `found` (in the site's files, approved by nobody), with who approved it and when, from the `unsigned_package_installed` event log row the installer writes. Said plainly as not logged.
 - **Kept out of updates**: every local copy (`receives_upgrades: false`) and the version the source ships. Allow upgrade stays on the Plugins and Themes pages.
 
 ### Verifying a release

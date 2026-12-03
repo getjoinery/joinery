@@ -175,7 +175,7 @@ if ($admin === null) {
 section('The page\'s lists');
 
 $sideloaded = admin_updates_sideloaded();
-check(is_array($sideloaded), 'Installed with Install anyway lists', count($sideloaded) . ' item(s)');
+check(is_array($sideloaded), 'Not signed by Joinery lists', count($sideloaded) . ' item(s)');
 foreach ($sideloaded as $item) {
 	check(in_array($item['trust'], array('unsigned', 'unlogged', 'sandboxed'), true), $item['type'] . ' ' . $item['name'] . ' is listed for its trust');
 }

@@ -6,9 +6,11 @@
  *
  * Served by the machine it describes, so it points rather than proves: it
  * names the public commit and the public log entry, and says how to check them
- * from somewhere else (spec release_transparency, D7). Anything installed with
- * Install anyway is listed apart, said plainly as not logged.
+ * from somewhere else (spec release_transparency, D7). Anything not signed by
+ * Joinery is listed apart, said plainly as not logged.
  *
+ * @version 1.1 - the list of packages our key did not sign is titled Not signed by Joinery: it also holds
+ *                packages found in the site's files, which nobody installed with Install anyway
  * @version 1.0
  */
 
@@ -178,14 +180,14 @@ if (count($history) === 0) {
 	$page->endtable();
 }
 
-// ---- Installed with Install anyway -----------------------------------------
+// ---- Not signed by Joinery ------------------------------------------------
 if ($sideloaded === array()) {
-	$page->begin_box(array('title' => 'Installed with Install anyway'));
-	echo '<p class="text-muted">Nothing on this site was installed with Install anyway.</p>';
+	$page->begin_box(array('title' => 'Not signed by Joinery'));
+	echo '<p class="text-muted">Every plugin and theme on this site is one Joinery built and signed.</p>';
 	$page->end_box();
 } else {
-	$page->tableheader(array('Name', 'Type', 'Version', 'Why it was refused', 'Approved by', 'When'),
-		array('title' => 'Installed with Install anyway'));
+	$page->tableheader(array('Name', 'Type', 'Version', 'What it is', 'Approved by', 'When'),
+		array('title' => 'Not signed by Joinery'));
 	foreach ($sideloaded as $item) {
 		$page->disprow(array(
 			htmlspecialchars($item['name']),

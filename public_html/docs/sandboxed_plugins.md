@@ -404,7 +404,7 @@ read the kind from the contents (`SandboxPlugins::isSandboxedDir()`):
   every superadmin emailed. Its row records `plg_trust = 'sandboxed'` and the
   event log `sandboxed_package_installed`, naming who approved it;
 - it is listed as code that is not ours: on the Updates page under
-  **Installed with Install anyway**, and in the vault health row for unsigned
+  **Not signed by Joinery**, and in the vault health row for unsigned
   plugins and themes (`VaultHealth::checkUnsignedExtensions()`);
 - it carries no fork mark: no release ships a sandboxed plugin, so a deploy
   always keeps one (`DeploymentHelper::preserveReason()`);
