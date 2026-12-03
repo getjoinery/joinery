@@ -75,6 +75,8 @@ class Plugin extends SystemBase {
 	    // warning), or 'unlogged' (signed by us but not in the public log;
 	    // the same acknowledgement and restrictions, release_transparency D6). Set by root at install from the verdict, never by a
 	    // page; NULL on a row that predates the record (specs/package_signing.md WP3).
+	    // 'found' (AbstractExtensionManager::TRUST_FOUND) is the one value a sync
+	    // writes: in the site's files, not Joinery's, acknowledged by nobody.
 	    'plg_trust' => array('type'=>'varchar(16)', 'is_nullable'=>true),
 	    // This install of the plugin (PluginInstallIdentity): made when install
 	    // finds no row or an uninstalled one, kept through upgrades and

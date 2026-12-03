@@ -14,9 +14,14 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream(), installFromZip() and
  * installFromTarGz() refuse at the door when called under the web server.
  *
- * @version 1.8 - sync() records 'unsigned' on a package that is on disk with no signing record and has no
- *                verdict yet: a theme or plugin put in the tree by hand, which no install path judged
- *                (diskVerdict(), recordDiskVerdict()); never on the publishing box, whose tree is its source
+ * @version 1.9 - a package found on disk is recorded TRUST_FOUND, never 'unsigned': 'unsigned' is the owner's
+ *                acknowledgement, which the from-disk install reads as leave to install. sync() judges only
+ *                when asked ('judge_found'), so the sync inside an install does not; a directory whose
+ *                signing record is another directory's (a renamed copy of a signed theme) is found too;
+ *                a found package that verifies as signed loses the mark
+ * @version 1.8 - sync() records a verdict on a package that is on disk and has none yet: a theme or plugin
+ *                put in the tree by hand, which no install path judged (diskVerdict(), recordDiskVerdict());
+ *                never on the publishing box, whose tree is its source
  * @version 1.7 - refreshFromUpstream() writes the trusted set a package's release leaves once the package is in
  *                place, the log keys before (specs/release_key_rotation.md R1)
  * @version 1.6 - writeManifestReceivesUpgrades() changes the one value in place, so writing back the
@@ -811,6 +816,12 @@ abstract class AbstractExtensionManager {
      *                                   whose name is NOT in this list is flagged 'stale'.
      *                                   Used by upgrade.php; the admin "Sync with
      *                                   Filesystem" button calls sync() without it.
+     *   'judge_found' => bool           Record a verdict on every package no install
+     *                                   path has judged (recordDiskVerdict()). Passed
+     *                                   where a directory can have arrived by hand: the
+     *                                   Sync buttons, an upgrade's sync, Activate. Never
+     *                                   by the sync inside an install, whose verdict is
+     *                                   root's to write once the install is done.
      *
      * @param array $options
      * @return array Result with counts: ['added' => array, 'updated' => array,
@@ -826,6 +837,7 @@ abstract class AbstractExtensionManager {
         $added = array();
         $updated = array();
         $dirs = scandir($extension_dir);
+        $judge_found = !empty($options['judge_found']);
 
         foreach ($dirs as $dir) {
             if ($dir == '.' || $dir == '..') continue;
@@ -851,14 +863,18 @@ abstract class AbstractExtensionManager {
                 $extension->save();
 
                 $added[] = $dir;
-                $this->recordDiskVerdict($extension, $dir, true, PackageSignature::publisherBox());
+                if ($judge_found) {
+                    $this->recordDiskVerdict($extension, $dir, true, PackageSignature::publisherBox());
+                }
             } else {
                 // Update metadata for existing extension
                 $was_updated = $this->updateExistingMetadata($existing, $dir);
                 if ($was_updated) {
                     $updated[] = $dir;
                 }
-                $this->recordDiskVerdict($existing, $dir, false, PackageSignature::publisherBox());
+                if ($judge_found) {
+                    $this->recordDiskVerdict($existing, $dir, false, PackageSignature::publisherBox());
+                }
             }
         }
 
@@ -894,17 +910,52 @@ abstract class AbstractExtensionManager {
     }
 
     /**
-     * What a package directory with no verdict on its row is known to be
-     * from its files alone: 'unsigned' when it carries no signing record,
-     * since nothing Joinery built is without one; null when it carries one
-     * (the install paths and PackageSignature::verify() judge those) or on
-     * the publishing box, whose tree is the source the records are made from.
+     * The trust value of a package found in the site's files that nothing
+     * shows to be Joinery's and nobody acknowledged. Listed and badged as
+     * unsigned code. Deliberately not 'unsigned': that value is the owner's
+     * answer to the warning, and the from-disk install
+     * (utils/install_extension.php) reads it as leave to install again.
      */
-    public static function diskVerdict(string $path, bool $publisher_box): ?string {
+    const TRUST_FOUND = 'found';
+
+    /**
+     * What a package directory is, judged from its files: TRUST_FOUND when
+     * it is not a package Joinery built, 'signed' when it verifies as one,
+     * null when that is not this method's to say.
+     *
+     * Found: a directory with no signing record, since nothing Joinery built
+     * is without one; and a directory whose record is not its own (a copy of
+     * a signed package under another name, which the verifier answers
+     * `unreadable`: the manifest describes some other directory) or cannot
+     * be read.
+     *
+     * Null: the publishing box, whose tree is the source the records are
+     * made from; and every other verdict on a directory that carries its own
+     * record. A file changed, added or missing in a package Joinery shipped
+     * is a local edit, which the Themes and Plugins pages already show
+     * (specs/local_edits_detected.md); a key this machine does not trust or
+     * has retired, no keys at all, and a package not shown to be in the
+     * public log are the install paths' to answer. The verifier answers
+     * "no keys" before it reads the manifest, so on a machine holding no
+     * release keys a renamed copy is not marked either; every node holds them.
+     *
+     * @param callable|null $verify fn(string $dir): PackageVerdict; PackageSignature::verify() when null
+     */
+    public static function diskVerdict(string $path, bool $publisher_box, ?callable $verify = null): ?string {
         if ($publisher_box || !is_dir($path)) {
             return null;
         }
-        return is_file($path . '/' . PackageSignature::MANIFEST_NAME) ? null : 'unsigned';
+        if (!is_file($path . '/' . PackageSignature::MANIFEST_NAME)) {
+            return self::TRUST_FOUND;
+        }
+        $verdict = $verify !== null ? $verify($path) : PackageSignature::verify($path);
+        if ($verdict->verdict === PackageSignature::SIGNED) {
+            return PackageSignature::SIGNED;
+        }
+        if (in_array($verdict->verdict, array(PackageSignature::UNSIGNED, PackageSignature::UNREADABLE), true)) {
+            return self::TRUST_FOUND;
+        }
+        return null;
     }
 
     /**
@@ -912,22 +963,32 @@ abstract class AbstractExtensionManager {
      * (upload, marketplace, by name) writes its own verdict; a directory put
      * in the tree by hand reaches the registry only through sync(), and
      * without this it would carry no Unsigned badge and no health row.
-     * Recorded once: a row that has a verdict is left alone. The event log
-     * gets a row; the superadmins are told when the package is new to the
-     * registry and can run code (a style theme cannot).
      *
-     * @return string|null the verdict recorded, or null when none was
+     * A row with no verdict that is found is marked TRUST_FOUND: the event
+     * log gets a row, and the superadmins are told when the package is new
+     * to the registry and can run code (a style theme cannot). A row marked
+     * found whose files verify again (the signed copy was put back) loses
+     * the mark. A row with any other verdict is an install's, and is left
+     * alone.
+     *
+     * @return string|null what was recorded: TRUST_FOUND, 'cleared', or null when nothing changed
      */
-    protected function recordDiskVerdict($model, string $name, bool $is_new, bool $publisher_box): ?string {
+    protected function recordDiskVerdict($model, string $name, bool $is_new, bool $publisher_box, ?callable $verify = null): ?string {
         $column = $this->table_prefix . '_trust';
-        if ((string)$model->get($column) !== '') {
+        $held = (string)$model->get($column);
+        if ($held !== '' && $held !== self::TRUST_FOUND) {
             return null;
         }
-        $verdict = self::diskVerdict($this->getExtensionPath($name), $publisher_box);
-        if ($verdict === null) {
+        $verdict = self::diskVerdict($this->getExtensionPath($name), $publisher_box, $verify);
+        if ($verdict === PackageSignature::SIGNED && $held === self::TRUST_FOUND) {
+            $model->set($column, null);
+            $model->save();
+            return 'cleared';
+        }
+        if ($verdict !== self::TRUST_FOUND || $held === self::TRUST_FOUND) {
             return null;
         }
-        $model->set($column, $verdict);
+        $model->set($column, self::TRUST_FOUND);
         $model->save();
 
         $type = $this->extension_type;
@@ -937,15 +998,14 @@ abstract class AbstractExtensionManager {
             $log = new EventLog(NULL);
             $log->set('evl_event', 'unsigned_package_installed');
             $log->set('evl_was_success', true);
-            $log->set('evl_note', "type=$type kind=$kind name=$name version=$version trust=$verdict"
-                . ' found_on_disk=yes new=' . ($is_new ? 'yes' : 'no')
-                . ' verdict=no ' . PackageSignature::MANIFEST_NAME . ' in the directory');
+            $log->set('evl_note', "type=$type kind=$kind name=$name version=$version trust=" . self::TRUST_FOUND
+                . ' found_on_disk=yes new=' . ($is_new ? 'yes' : 'no'));
             $log->save();
         } catch (Throwable $e) {
             error_log("Could not log the unsigned $type '$name' found on disk: " . $e->getMessage());
         }
         if (!$is_new || $kind === 'style') {
-            return $verdict;
+            return self::TRUST_FOUND;
         }
 
         $site = (string)Globalvars::get_instance()->get_setting('webDir');
@@ -953,9 +1013,10 @@ abstract class AbstractExtensionManager {
         $body = "A $type that Joinery did not sign was found in this site's files and registered on $site.\n\n"
             . "$type: $name\nversion: $version\nhow: placed in the site's files, not installed through the admin pages\n"
             . 'when: ' . gmdate('Y-m-d H:i:s') . " UTC\n\n"
-            . PackageAcknowledgement::warning('') . "\n\n"
+            . "A $type that is not built by Joinery has access to everything on this site once it is active, "
+            . "including all mail, every user's data and every setting, and it can change any of them.\n\n"
             . 'It is listed with an Unsigned badge on the admin ' . ($type === 'plugin' ? 'Plugins' : 'Themes')
-            . " page and does nothing until it is activated. If nobody you know put it there, delete it and change every superadmin's password.\n";
+            . " page. If nobody you know put it there, delete it and change every superadmin's password.\n";
         foreach (new MultiUser(array('permission_range' => array(10, 10), 'deleted' => FALSE)) as $admin) {
             $to = trim((string)$admin->get('usr_email'));
             if ($to === '' || $admin->get('usr_is_disabled')) {
@@ -967,7 +1028,7 @@ abstract class AbstractExtensionManager {
                 error_log("Could not tell $to about the unsigned $type '$name': " . $e->getMessage());
             }
         }
-        return $verdict;
+        return self::TRUST_FOUND;
     }
 
     /**

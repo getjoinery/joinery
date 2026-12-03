@@ -287,7 +287,7 @@ class VaultHealth {
 				// 'sandboxed' is a plugin of that kind that our key did not
 				// sign: someone else's code on the box, so listed too. No
 				// theme carries it.
-				foreach (array('unsigned', 'unlogged', 'sandboxed') as $trust) {
+				foreach (array('unsigned', 'unlogged', 'sandboxed', AbstractExtensionManager::TRUST_FOUND) as $trust) {
 					foreach (new MultiPlugin(['plg_trust' => $trust]) as $p) {
 						$unsigned['plugins'][] = (string)$p->get('plg_name');
 					}
@@ -315,7 +315,7 @@ class VaultHealth {
 			$parts[] = count($themes) . ' unsigned theme' . (count($themes) === 1 ? '' : 's') . ' (' . implode(', ', $themes) . ')';
 		}
 		return ['key' => $key, 'label' => $label, 'state' => 'unmet',
-			'reason' => 'Installed on a superadmin\'s acknowledgement of the warning, not built by Joinery: '
+			'reason' => 'Not built by Joinery (installed on a superadmin\'s acknowledgement of the warning, or found in the site\'s files): '
 				. implode('; ', $parts) . '. Each has access to everything on this site, including all mail. '
 				. 'Their host installers are never run as root. Uninstall any you did not mean to keep.'];
 	}

@@ -161,7 +161,9 @@ That takes a page theme, because a script runs as whoever is signed in and can d
 3. Put the files at those paths inside the folder.
 4. Go to **System > Themes** (`/admin/admin_themes`), press **Sync with Filesystem**, then choose **Activate** on your theme.
 
-Each script is linked in the head of every page your theme renders. The admin pages do not load them. A theme that has its own `includes/PublicPage.php` links its scripts there, and `scripts` is not read for it.
+Each script is linked in the head of every page your theme renders. The admin pages do not load them.
+
+Your theme is listed with a red **Unsigned** badge, and the health panel names it. That is expected: it is your code, not a package Joinery built. A theme that has its own `includes/PublicPage.php` links its scripts there, and `scripts` is not read for it.
 
 To aim a rule at the site's name in the page header, the name is the element with the class `jy-logo-text`.
 

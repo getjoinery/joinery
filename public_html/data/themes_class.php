@@ -70,7 +70,9 @@ class Theme extends SystemBase {    public static $prefix = 'thm';
         // by us but not in the public release log; the same acknowledgement,
         // release_transparency D6). Set by root at install
         // from the verdict; NULL on a row that predates the record
-        // (specs/package_signing.md WP3, R5).
+        // (specs/package_signing.md WP3, R5). 'found'
+        // (AbstractExtensionManager::TRUST_FOUND) is the one value a sync
+        // writes: in the site's files, not Joinery's, acknowledged by nobody.
         'thm_trust' => array('type'=>'varchar(16)', 'is_nullable'=>true),
 
         // What the theme is: 'page' (views, logic, a page class — every theme

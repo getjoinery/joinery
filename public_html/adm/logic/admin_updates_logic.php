@@ -78,14 +78,15 @@ function admin_updates_sideloaded(): array {
 				continue;   // newest first: the first row for a name is its current install
 			}
 			$approvals[$m[1] . '/' . $m[2]] = array(
-				'who'  => preg_match('/ approved_by=(.*?) ip=/', $note, $w) ? $w[1] : 'installed without the warning (a style theme)',
+				'who'  => preg_match('/ approved_by=(.*?) ip=/', $note, $w) ? $w[1]
+					: (strpos($note, ' found_on_disk=yes') !== false ? 'nobody: found in the site\'s files' : 'installed without the warning (a style theme)'),
 				'when' => $log->get_local('evl_create_time'),
 			);
 		}
 	}
 
 	$out = array();
-	foreach (array('unsigned', 'unlogged', 'sandboxed') as $trust) {
+	foreach (array('unsigned', 'unlogged', 'sandboxed', AbstractExtensionManager::TRUST_FOUND) as $trust) {
 		foreach (new MultiPlugin(array('plg_trust' => $trust)) as $plugin) {
 			if (!$plugin->plugin_directory_exists()) {
 				continue;

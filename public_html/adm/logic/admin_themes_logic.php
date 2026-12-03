@@ -209,7 +209,7 @@ function admin_themes_logic(array $input): LogicResult {
 						break;
 
 					case 'sync_filesystem':
-						$result = $theme_manager->sync();
+						$result = $theme_manager->sync(array('judge_found' => true));
 
 						$parts = [];
 						if (!empty($result['added'])) {

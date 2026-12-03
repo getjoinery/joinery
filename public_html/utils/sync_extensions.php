@@ -66,12 +66,12 @@
 		$versions_before = $plugin_versions();
 		$theme_manager = ThemeManager::getInstance();
 		$theme_result = $theme_manager->sync(
-			$theme_manifest !== null ? ['source_manifest' => $theme_manifest] : []
+			($theme_manifest !== null ? ['source_manifest' => $theme_manifest] : []) + ['judge_found' => true]
 		);
 
 		$plugin_manager = PluginManager::getInstance();
 		$plugin_result = $plugin_manager->sync(
-			$plugin_manifest !== null ? ['source_manifest' => $plugin_manifest] : []
+			($plugin_manifest !== null ? ['source_manifest' => $plugin_manifest] : []) + ['judge_found' => true]
 		);
 
 		$versions_after = $plugin_versions();

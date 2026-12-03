@@ -176,7 +176,7 @@ function admin_plugins_logic(array $input): LogicResult {
 		} elseif ($action === 'sync_filesystem') {
 			try {
 				$plugin_manager = new PluginManager();
-				$result = $plugin_manager->sync();
+				$result = $plugin_manager->sync(array('judge_found' => true));
 
 				$parts = [];
 				if (!empty($result['added'])) {

@@ -1023,7 +1023,7 @@
 			require_once(PathHelper::getIncludePath('includes/PluginManager.php'));
 
 			$theme_manager = ThemeManager::getInstance();
-			$theme_sync_result = $theme_manager->sync();
+			$theme_sync_result = $theme_manager->sync(array('judge_found' => true));
 			$theme_parts = [];
 			if (!empty($theme_sync_result['added'])) {
 				$theme_parts[] = count($theme_sync_result['added']) . " added";
@@ -1038,7 +1038,7 @@
 			}
 
 			$plugin_manager = PluginManager::getInstance();
-			$plugin_sync_result = $plugin_manager->sync();
+			$plugin_sync_result = $plugin_manager->sync(array('judge_found' => true));
 			// A plugin migration this pass ran belongs in the structured result
 			// beside the core ones; a deferred one did nothing yet.
 			foreach (($plugin_sync_result['migrations_run'] ?? []) as $pm) {

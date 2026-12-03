@@ -550,15 +550,24 @@ and the plugin's `host_installer` is never run. The health panel lists every
 unsigned plugin and theme present.
 
 A plugin or theme put into the site's files by hand reaches the registry
-through **Sync with Filesystem** (`AbstractExtensionManager::sync()`), which
-no warning page stands in front of. The sync records it: a directory that
-carries no `RELEASE_MANIFEST`, on a row with no verdict yet, is marked
-`unsigned`, since nothing Joinery built is without one. It gets the same
-badge and health row and an `unsigned_package_installed` event log row
-saying `found_on_disk=yes`; when the sync has just registered it and it can
-run code, every superadmin is emailed. A directory that carries a manifest
-is left to the install paths and the verifier, and the publishing box, whose
-tree is its source, is never judged.
+through a sync (`AbstractExtensionManager::sync()`), which no warning page
+stands in front of. A sync that can meet one — **Sync with Filesystem** on
+the Plugins and Themes pages, an upgrade's sync, **Activate** on a theme not
+yet registered — passes `judge_found`, and each row no install has judged is
+then judged from its files (`diskVerdict()`). A directory with no
+`RELEASE_MANIFEST`, or whose manifest describes another directory (a copy of
+a signed theme under a new name), is recorded `plg_trust` / `thm_trust` =
+`'found'` (`AbstractExtensionManager::TRUST_FOUND`). It shows the
+**Unsigned** badge, is listed by the health panel and the Updates page as
+found in the site's files, and has an `unsigned_package_installed` event log
+row saying `found_on_disk=yes`; when the sync has just registered it and it
+can run code, every superadmin is emailed. `'found'` is not `'unsigned'`:
+nobody answered the warning for it, so installing it by name from disk is
+refused as for any unverified package. A found package that verifies as
+signed at a later sync loses the mark. A shipped package with a file changed
+is a local edit, shown as Edited since install, and is not marked; nor is
+anything on the publishing box, whose tree is its source. The sync inside an
+install never judges: that verdict is root's to write when the install ends.
 
 A host that refuses unsigned packages (a multi-tenant host, whose restrictions
 file says `unsigned_packages=refuse`) has no **Install anyway**: an unsigned

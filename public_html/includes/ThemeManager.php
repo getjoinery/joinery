@@ -470,7 +470,7 @@ class ThemeManager extends AbstractExtensionManager {
         if (!Theme::get_by_theme_name($theme_name)) {
             $theme_path = $this->getExtensionPath($theme_name);
             if (is_dir($theme_path)) {
-                parent::sync();
+                parent::sync(array('judge_found' => true));
             }
         }
         $this->activate($theme_name);

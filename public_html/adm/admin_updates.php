@@ -192,7 +192,8 @@ if ($sideloaded === array()) {
 			htmlspecialchars(ucfirst($item['type'])),
 			htmlspecialchars($item['version']),
 			$item['trust'] === 'unlogged' ? 'Signed by Joinery, but not in the public log'
-				: ($item['trust'] === 'sandboxed' ? 'Not verified as Joinery\'s (a sandboxed plugin)' : 'Not signed by Joinery'),
+				: ($item['trust'] === 'sandboxed' ? 'Not verified as Joinery\'s (a sandboxed plugin)'
+					: ($item['trust'] === AbstractExtensionManager::TRUST_FOUND ? 'Not signed by Joinery; found in the site\'s files' : 'Not signed by Joinery')),
 			htmlspecialchars($item['approval']['who'] ?? 'not recorded'),
 			htmlspecialchars($item['approval']['when'] ?? ''),
 		));

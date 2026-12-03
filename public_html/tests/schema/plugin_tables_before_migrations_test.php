@@ -55,7 +55,7 @@ $full = $body_of('function update_database($verbose');
 $core_tables_at = strpos($full, '->runCoreTablesOnly()');
 $plugin_pass_at = strpos($full, 'PluginManager::getInstance()->syncTables()');
 $migrations_at  = strpos($full, '"-----MIGRATIONS-----<br>\n"');
-$full_sync_at   = strpos($full, '$plugin_manager->sync()');
+$full_sync_at   = strpos($full, '$plugin_manager->sync(');
 check($core_tables_at !== false && $plugin_pass_at !== false && $migrations_at !== false && $full_sync_at !== false,
 	'all four steps are present in update_database()');
 check($core_tables_at < $plugin_pass_at, 'core tables are created before the plugin table pass (plugin tables may reference core ones)');
@@ -72,7 +72,7 @@ $ahead_core = strpos($ahead, '->runCoreTablesOnly()');
 $ahead_plugins = strpos($ahead, 'PluginManager::getInstance()->syncTables()');
 check($ahead !== '' && $ahead_core !== false && $ahead_plugins !== false && $ahead_core < $ahead_plugins,
 	'it creates core tables before the plugin table pass');
-foreach (array('-----MIGRATIONS-----', '->sync()', 'runPendingMigrations', 'fixPrimaryKeys', 'manageUniqueConstraints',
+foreach (array('-----MIGRATIONS-----', '->sync(', 'runPendingMigrations', 'fixPrimaryKeys', 'manageUniqueConstraints',
                'manageIndexes', 'manageForeignKeys', 'processAdvancedColumnOperations') as $not_here) {
 	check(strpos($ahead, $not_here) === false, "it does not do {$not_here}");
 }

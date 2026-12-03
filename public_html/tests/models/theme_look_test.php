@@ -119,35 +119,99 @@ check(strpos($logic_src, '$theme_manager->setActiveTheme($theme_name)') !== fals
 	&& strpos($logic_src, '$theme_manager->activate($theme_name)') === false,
 	'and the Themes page activates through it');
 
-section('A theme put on disk by hand is recorded Unsigned by the sync');
-// No install path judged it, and it carries no signing record, so nothing
-// Joinery built: the sync says so on the row. The publishing box's tree is
-// its source, and is never judged.
-check(AbstractExtensionManager::diskVerdict($fixture_dir, false) === 'unsigned', 'no signing record in the directory: unsigned');
+section('A theme put on disk by hand is recorded as found by the sync');
+// No install path judged it and it is not a package Joinery built, so the
+// sync says so on the row, with a value of its own: 'unsigned' is the
+// owner's answer to the warning. The publishing box's tree is its source,
+// and is never judged.
+$FOUND = AbstractExtensionManager::TRUST_FOUND;
+$says = function (string $verdict) {
+	return function (string $dir) use ($verdict) { return new PackageVerdict($verdict, 'fixture'); };
+};
+check($FOUND !== 'unsigned' && $FOUND !== 'unlogged', 'found is not a value that means the owner acknowledged the warning');
+check(AbstractExtensionManager::diskVerdict($fixture_dir, false) === $FOUND, 'no signing record in the directory: found');
 check(AbstractExtensionManager::diskVerdict($fixture_dir, true) === null, 'on the publishing box: not judged');
-file_put_contents($fixture_dir . '/' . PackageSignature::MANIFEST_NAME, "fixture\n");
-check(AbstractExtensionManager::diskVerdict($fixture_dir, false) === null, 'a directory carrying a signing record is left to the verifier');
-@unlink($fixture_dir . '/' . PackageSignature::MANIFEST_NAME);
 check(AbstractExtensionManager::diskVerdict($fixture_dir . '/nothing-here', false) === null, 'a directory that is not there: not judged');
+file_put_contents($fixture_dir . '/' . PackageSignature::MANIFEST_NAME, "fixture\n");
+check(AbstractExtensionManager::diskVerdict($fixture_dir, false, $says(PackageSignature::UNREADABLE)) === $FOUND,
+	'a signing record that is another directory\'s (a renamed copy): found');
+check(AbstractExtensionManager::diskVerdict($fixture_dir, false, $says(PackageSignature::SIGNED)) === PackageSignature::SIGNED,
+	'a directory that verifies: signed');
+foreach (array(PackageSignature::TAMPERED, PackageSignature::EXTRA_FILE, PackageSignature::MISSING_FILE,
+		PackageSignature::UNKNOWN_KEY, PackageSignature::NO_KEYS, PackageSignature::UNLOGGED) as $other) {
+	check(AbstractExtensionManager::diskVerdict($fixture_dir, false, $says($other)) === null,
+		"its own record, verdict $other: a local edit or the install paths' to answer, not judged here");
+}
+// The real verifier on a copy of a shipped theme under another name, as the
+// site-wide JavaScript recipe makes one.
+$copy_dir = harness_scratch_dir('theme_look') . '/zzrenamedcopy';
+$rmtree($copy_dir);
+@mkdir($copy_dir, 0755, true);
+foreach (array('theme.json', PackageSignature::MANIFEST_NAME, PackageSignature::SIGNATURE_NAME) as $f) {
+	@copy(PathHelper::getAbsolutePath('theme/default') . '/' . $f, $copy_dir . '/' . $f);
+}
+if (is_file($copy_dir . '/' . PackageSignature::MANIFEST_NAME) && is_file($copy_dir . '/' . PackageSignature::SIGNATURE_NAME)) {
+	check(AbstractExtensionManager::diskVerdict($copy_dir, false) === $FOUND, 'the real verifier: a renamed copy of a shipped theme is found',
+		PackageSignature::verify($copy_dir)->verdict);
+}
+$rmtree($copy_dir);
+@unlink($fixture_dir . '/' . PackageSignature::MANIFEST_NAME);
 
 $record = new ReflectionMethod(ThemeManager::class, 'recordDiskVerdict');
 $record->setAccessible(true);
+$trust_of = function () { return (string)Theme::get_by_theme_name(TLT_FIXTURE)->get('thm_trust'); };
 $row = Theme::get_by_theme_name(TLT_FIXTURE);
 check($row && (string)$row->get('thm_trust') === '', 'the fixture row has no verdict yet', $row ? json_encode($row->get('thm_trust')) : 'no row');
-check($record->invoke($manager, $row, TLT_FIXTURE, true, true) === null
-	&& (string)Theme::get_by_theme_name(TLT_FIXTURE)->get('thm_trust') === '', 'the publishing box records nothing');
+check($record->invoke($manager, $row, TLT_FIXTURE, true, true) === null && $trust_of() === '', 'the publishing box records nothing');
 $log_before = (int)DbConnector::get_instance()->get_db_link()->query('SELECT COALESCE(MAX(evl_event_log_id), 0) FROM evl_event_logs')->fetchColumn();
-check($record->invoke($manager, $row, TLT_FIXTURE, true, false) === 'unsigned'
-	&& (string)Theme::get_by_theme_name(TLT_FIXTURE)->get('thm_trust') === 'unsigned', 'elsewhere the row reads unsigned');
-$logged = new MultiEventLog(array('evl_event' => 'unsigned_package_installed'));
+check($record->invoke($manager, $row, TLT_FIXTURE, true, false) === $FOUND && $trust_of() === $FOUND, 'elsewhere the row reads found');
 $found = null;
-foreach ($logged as $l) {
+foreach (new MultiEventLog(array('evl_event' => 'unsigned_package_installed')) as $l) {
 	if ((int)$l->key > $log_before && strpos((string)$l->get('evl_note'), 'name=' . TLT_FIXTURE . ' ') !== false) { $found = $l; }
 }
-check($found !== null && strpos((string)$found->get('evl_note'), 'found_on_disk=yes') !== false && strpos((string)$found->get('evl_note'), 'kind=style') !== false,
-	'and the event log has the row, naming the kind', $found ? (string)$found->get('evl_note') : 'none');
+check($found !== null && strpos((string)$found->get('evl_note'), 'found_on_disk=yes') !== false
+	&& strpos((string)$found->get('evl_note'), 'kind=style') !== false && strpos((string)$found->get('evl_note'), 'approved_by=') === false,
+	'and the event log has the row, naming the kind and no approver', $found ? (string)$found->get('evl_note') : 'none');
 if ($found) { $found->permanent_delete(); }
-check($record->invoke($manager, Theme::get_by_theme_name(TLT_FIXTURE), TLT_FIXTURE, false, false) === null, 'a row with a verdict is not judged again');
+check($record->invoke($manager, Theme::get_by_theme_name(TLT_FIXTURE), TLT_FIXTURE, false, false) === null && $trust_of() === $FOUND,
+	'a row already marked found is not marked or logged again');
+file_put_contents($fixture_dir . '/' . PackageSignature::MANIFEST_NAME, "fixture\n");
+check($record->invoke($manager, Theme::get_by_theme_name(TLT_FIXTURE), TLT_FIXTURE, false, false, $says(PackageSignature::SIGNED)) === 'cleared'
+	&& $trust_of() === '', 'a found package that verifies as signed loses the mark');
+@unlink($fixture_dir . '/' . PackageSignature::MANIFEST_NAME);
+foreach (array('unsigned', 'unlogged', 'signed') as $installed) {
+	$r = Theme::get_by_theme_name(TLT_FIXTURE);
+	$r->set('thm_trust', $installed);
+	$r->save();
+	check($record->invoke($manager, $r, TLT_FIXTURE, false, false) === null && $trust_of() === $installed,
+		"a row an install judged ($installed) is left alone");
+}
+$r = Theme::get_by_theme_name(TLT_FIXTURE);
+$r->set('thm_trust', null);
+$r->save();
+
+section('The sync inside an install never judges, and found is no leave to install');
+// Reviewed 2026-12-03: an uploaded unsigned theme is registered by a sync
+// before root writes its verdict, and the from-disk install reads
+// 'unsigned' on a row as the owner's earlier yes.
+$installer = (string)file_get_contents(PathHelper::getAbsolutePath('utils/install_extension.php'));
+check(strpos($installer, '$manager->sync();') !== false && strpos($installer, 'judge_found') === false,
+	'the installer\'s own sync does not ask for a judgement');
+check(preg_match('/in_array\(\(string\)\$existing->get\(\$trust_column\), array\(\'unsigned\', \'unlogged\'\), true\)/', $installer) === 1,
+	'the from-disk install takes only unsigned and unlogged as acknowledged');
+$ext_src = (string)file_get_contents(PathHelper::getAbsolutePath('includes/AbstractExtensionManager.php'));
+check(substr_count($ext_src, 'if ($judge_found) {') === 2 && substr_count($ext_src, '$this->recordDiskVerdict(') === 2,
+	'sync() judges only when asked');
+foreach (array('includes/ThemeManager.php' => 0, 'includes/PluginManager.php' => 0) as $file => $n) {
+	$src = (string)file_get_contents(PathHelper::getAbsolutePath($file));
+	check(preg_match('/function postInstall.*?\$this->sync\(\);/s', $src) === 1, "$file: the sync after an install does not ask either");
+}
+$asks = array('adm/logic/admin_themes_logic.php' => 1, 'adm/logic/admin_plugins_logic.php' => 1, 'utils/update_database.php' => 2,
+	'utils/sync_extensions.php' => 2, 'includes/ThemeManager.php' => 1);
+foreach ($asks as $file => $n) {
+	check(substr_count((string)file_get_contents(PathHelper::getAbsolutePath($file)), "'judge_found' => true") === $n,
+		"$file asks at each sync where a directory can have arrived by hand");
+}
 
 section('A look that gains pages is dropped from the slot by the sync');
 $manager->applyLook(TLT_FIXTURE);
