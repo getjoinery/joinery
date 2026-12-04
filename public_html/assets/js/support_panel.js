@@ -21,7 +21,13 @@
  * used in the last week, the button refreshes it once in a while from
  * support_threads.
  *
- * Vanilla JS, no framework. @version 1.2.1 - the documentation link's fallback names its real address; @version 1.2.0 - the unread mark is drawn on every .jy-support-badge (the Help menu's too); @version 1.1.0
+ * Pin keeps the panel open from page to page: it sits beside the page instead
+ * of over it (at 1000px and wider), and each admin page this browser tab loads
+ * opens it again on the same thread, with the transcript as it was, the answer
+ * still being written, and a half-typed question. What it needs for that is
+ * kept in sessionStorage (jySupportPinned). The close button unpins.
+ *
+ * Vanilla JS, no framework. @version 1.3.0 - Pin keeps the panel open from page to page; @version 1.2.1 - the documentation link's fallback names its real address; @version 1.2.0 - the unread mark is drawn on every .jy-support-badge (the Help menu's too); @version 1.1.0
  */
 (function () {
 	'use strict';
@@ -42,6 +48,11 @@
 	var current = 0;       // local thread id open now
 	var running = null;    // {threadId, messageId}
 	var buttons = [];
+	var PIN_KEY = 'jySupportPinned';
+	var PIN_HTML_MAX = 300000;
+	var pinned = false;
+	var shown = null;      // the thread on screen, as support_threads gave it
+	var draft = '';        // text to put back in the next composer drawn
 
 	// Every unread mark on the page: the buttons' own and the Help menu's.
 	function setBadge(n) {
@@ -58,6 +69,11 @@
 		var head = el('div', 'jy-support-head');
 		var title = el('div', 'jy-support-title', 'Help');
 		var sub = el('div', 'jy-support-sub', '');
+		var pin = el('button', 'jy-support-pin', 'Pin');
+		pin.type = 'button';
+		pin.title = 'Keep Help open as you move between pages';
+		pin.setAttribute('aria-pressed', 'false');
+		pin.addEventListener('click', function () { setPinned(!pinned); });
 		var close = el('button', 'jy-support-close', '×');
 		close.type = 'button';
 		close.setAttribute('aria-label', 'Close help');
@@ -66,13 +82,72 @@
 		titles.appendChild(title);
 		titles.appendChild(sub);
 		head.appendChild(titles);
-		head.appendChild(close);
+		var tools = el('div', 'jy-support-tools');
+		tools.appendChild(pin);
+		tools.appendChild(close);
+		head.appendChild(tools);
 		panel.appendChild(head);
 		panel.appendChild(el('div', 'jy-support-body'));
 		document.body.appendChild(panel);
 		document.addEventListener('keydown', function (e) {
-			if (e.key === 'Escape' && panel && !panel.hidden) hide();
+			if (e.key === 'Escape' && panel && !panel.hidden && !pinned) hide();
 		});
+		window.addEventListener('pagehide', savePin);
+	}
+
+	// -------------------------------------------------------------------- pin
+
+	function setPinned(on) {
+		pinned = on;
+		document.body.classList.toggle('jy-support-pinned', on);
+		var pin = panel.querySelector('.jy-support-pin');
+		pin.textContent = on ? 'Unpin' : 'Pin';
+		pin.setAttribute('aria-pressed', on ? 'true' : 'false');
+		savePin();
+	}
+
+	/** What the next page needs to draw the panel as it is now. */
+	function savePin() {
+		try {
+			if (!pinned) { window.sessionStorage.removeItem(PIN_KEY); return; }
+			var keep = { thread: null, html: '', running: running, draft: '' };
+			var ta = panel.querySelector('.jy-support-input');
+			if (ta) keep.draft = ta.value;
+			var t = panel.querySelector('.jy-support-transcript');
+			if (current && shown && t) {
+				var copy = t.cloneNode(true);
+				copy.querySelectorAll('.joai-chat-streaming').forEach(function (n) { n.parentNode.removeChild(n); });
+				keep.thread = shown;
+				if (copy.innerHTML.length <= PIN_HTML_MAX) keep.html = copy.innerHTML;
+			}
+			window.sessionStorage.setItem(PIN_KEY, JSON.stringify(keep));
+		} catch (e) {}
+	}
+
+	/** A page loaded with the panel pinned: open it where it was. */
+	function restore(keep, fromRoute) {
+		build();
+		route = fromRoute || '';
+		panel.hidden = false;
+		document.body.classList.add('jy-support-open');
+		setPinned(true);
+		draft = keep.draft || '';
+		var resume = keep.running || null;
+		if (keep.thread && keep.thread.thread_id) {
+			current = keep.thread.thread_id;
+			if (keep.html) threadView(keep.thread, keep.html);
+			else loading();
+		} else {
+			loading();
+		}
+		api('support_state', { route: route }).then(function (s) {
+			state = s;
+			sub('Answers from ' + s.destination);
+			setBadge(s.unread || 0);
+			if (!s.consent.answered) { consentView(); return; }
+			if (current) { openThread(current, !!keep.html, resume); return; }
+			listView();
+		}).catch(failView);
 	}
 
 	function body() { return panel.querySelector('.jy-support-body'); }
@@ -96,6 +171,7 @@
 
 	function hide() {
 		if (!panel) return;
+		if (pinned) setPinned(false);
 		panel.hidden = true;
 		document.body.classList.remove('jy-support-open');
 	}
@@ -174,6 +250,7 @@
 
 	function listView() {
 		current = 0;
+		shown = null;
 		var b = clear();
 		b.appendChild(composer(0));
 		var list = el('div', 'jy-support-list');
@@ -210,16 +287,30 @@
 
 	// ----------------------------------------------------------------- thread
 
-	function openThread(id) {
+	/**
+	 * Open a thread. `quiet` leaves what is on screen until the answer arrives
+	 * (a pinned panel drawn from what the last page kept); `resume` is an
+	 * answer {threadId, messageId} that was still being written.
+	 */
+	function openThread(id, quiet, resume) {
 		current = id;
-		loading();
+		if (!quiet) loading();
 		api('support_threads', { thread_id: id }).then(function (r) {
+			if (current !== id) return;
 			setBadge(r.unread || 0);
 			threadView(r.thread, r.html || '');
+			if (resume && resume.threadId === id && resume.messageId
+					&& !panel.querySelector('.jy-support-transcript [data-message-id="' + resume.messageId + '"]')) {
+				follow({ status: 'running', message_id: resume.messageId, state: r.thread.state });
+			}
 		}).catch(failView);
 	}
 
 	function threadView(thread, html) {
+		// The same thread drawn again keeps what was being typed.
+		var typing = panel.querySelector('.jy-support-input');
+		if (typing && typing.value && shown && shown.thread_id === thread.thread_id) draft = typing.value;
+		shown = thread;
 		var b = clear();
 		var back = el('button', 'jy-support-back', '← All questions');
 		back.type = 'button';
@@ -292,6 +383,7 @@
 		ta.rows = 3;
 		ta.maxLength = 8000;
 		ta.placeholder = threadId ? 'Ask a follow-up…' : 'Ask how to do something, or what is wrong…';
+		if (draft) { ta.value = draft; draft = ''; }
 		var send = el('button', 'jy-support-btn is-primary', 'Ask');
 		send.type = 'button';
 		box.appendChild(ta);
@@ -402,6 +494,9 @@
 				show(b.getAttribute('data-route') || window.location.pathname);
 			});
 		});
+		var keep = null;
+		try { keep = JSON.parse(window.sessionStorage.getItem(PIN_KEY) || 'null'); } catch (e) {}
+		if (keep && buttons.length) restore(keep, buttons[0].getAttribute('data-route') || window.location.pathname);
 		if (buttons.some(function (b) { return b.getAttribute('data-support-check') === '1'; })) refreshUnread();
 	}
 

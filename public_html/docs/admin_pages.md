@@ -275,6 +275,12 @@ and `SupportChatClient` sends them on from the server.
   opened: learned when the panel lists threads, by `SupportReplyCheck`
   (daily), and from the header once in a while when the panel was used in
   the last week.
+- Pin, in the panel's header, keeps the panel open from page to page: at
+  1000px and wider it sits beside the page instead of over it, and each admin
+  page the browser tab loads opens it on the same thread, with the transcript,
+  an answer still being written and a half-typed question. The panel keeps
+  what it needs for that in the tab's `sessionStorage` (`jySupportPinned`);
+  closing the panel unpins it.
 
 A conversation with a model is drawn by one renderer wherever it appears:
 `ChatTranscript` (PHP, finished turns), `assets/js/chat_transcript.js` (the
