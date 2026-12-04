@@ -188,9 +188,9 @@ section('Ubuntu catches up with a recipe');
 $cve_status['CVE-2026-129289'] = array('php8.5' => array('released', '8.5.4-0ubuntu1.6'));
 $state = $look($recipe);
 $inc = IncidentSourcePackageFixUbuntuNewer::from_state($state, $now);
-check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_WARNING && strpos($inc['title'], 'rebuild the package fix for php8.5 on Ubuntu\'s newer build') !== false,
+check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_WARNING && strpos($inc['title'], 'Ubuntu\'s newer php8.5 lacks fixes ours has: rebuild ours on it') !== false,
 	'one of two released: rebuild on Ubuntu\'s build', $inc['title'] ?? 'none');
-check(strpos($inc['detail']['Recipes'], 'Ubuntu\'s 8.5.4-0ubuntu1.6 lacks CVE-2026-115560') !== false, 'naming the build and the CVE it lacks', $inc['detail']['Recipes']);
+check(strpos($inc['detail']['What happened'], '(8.5.4-0ubuntu1.6), but it does not have 1 fix ours has (CVE-2026-115560)') !== false, 'naming the build and the CVE it lacks', $inc['detail']['What happened']);
 $cve_status['CVE-2026-115560'] = array('php8.5' => array('released', '8.5.4-0ubuntu1.6'));
 $nodes = array(
 	array('id' => 1, 'name' => 'a', 'fixes' => array(array('source' => 'php8.5', 'version' => '8.5.4-0ubuntu1.5+joinery1', 'installed' => true,
@@ -200,20 +200,56 @@ $nodes = array(
 );
 $state = $look($recipe, $nodes);
 $inc = IncidentSourcePackageFixUbuntuNewer::from_state($state, $now);
-check(strpos($inc['title'] ?? '', 'rebuild the package fix for php8.5') !== false && strpos($inc['title'], 'retire') === false,
+check(strpos($inc['title'] ?? '', 'php8.5 lacks fixes ours has: rebuild') !== false && strpos($inc['title'], 'retire') === false,
 	'both released by the tracker, but a machine read Ubuntu\'s build lacking one: rebuild, never retire (owner Q6)', $inc['title'] ?? 'none');
-check(strpos($inc['detail']['Recipes'], 'Ubuntu\'s 8.5.4-0ubuntu1.6 lacks CVE-2026-115560') !== false
-	&& strpos($inc['detail']['Recipes'], '1 machine handed back, 1 holding at ours') !== false,
-	'naming the CVE the machine found missing, and what the machines say', $inc['detail']['Recipes']);
+check(strpos($inc['detail']['What happened'], 'does not have 1 fix ours has (CVE-2026-115560)') !== false
+	&& strpos($inc['detail']['What happened'], '1 server is staying on ours for this reason; 1 switched to Ubuntu\'s') !== false,
+	'naming the CVE the machine found missing, and what the machines say', $inc['detail']['What happened']);
 $state = $look($recipe, array($nodes[0]));
 $inc = IncidentSourcePackageFixUbuntuNewer::from_state($state, $now);
-check(strpos($inc['title'] ?? '', 'retire the package fix for php8.5') !== false, 'both released and no machine holding: retire it', $inc['title'] ?? 'none');
-check(strpos($inc['detail']['Recipes'], '1 machine handed back, 0 holding at ours.') !== false, 'with what the machines say', $inc['detail']['Recipes']);
+check(($inc['title'] ?? '') === 'Ubuntu now ships our fixes for php8.5: retire our build', 'both released and no machine holding: retire it', $inc['title'] ?? 'none');
+check(strpos($inc['detail']['What happened'], '1 server has checked Ubuntu\'s package and switched to it; none is still on ours.') !== false
+	&& strpos($inc['detail']['What happened'], 'No server is exposed.') !== false && strpos($inc['detail']['What happened'], 'tracker') === false,
+	'saying what the machines did, that nothing is exposed, and nothing about the tracker when it agrees', $inc['detail']['What happened']);
+check(IncidentSourcePackageFixUbuntuNewer::from_state($state, $now, array('php8.5' => '8.5.4-0ubuntu1.5+joinery1')) === null,
+	'a build the runner made retires itself: nothing is raised for it');
+check(IncidentSourcePackageFixUbuntuNewer::from_state($state, $now, array('php8.5' => 'some-other-version')) !== null,
+	'a person\'s recipe at another version is still theirs to retire');
+// openssl 3.5.5-1ubuntu3.8, 2026-12-04: every machine read Ubuntu's build and
+// took it while the tracker still showed most of the fixes as needed.
+$cve_status['CVE-2026-115560'] = array('php8.5' => array('needed', ''));
+$open_before = $open['php8.5'];
+$open['php8.5'] = array($cve('CVE-2026-115560', 'needed', 'medium', $iso($now - $day)));
+$state = $look($recipe, array($nodes[0]));
+$r = UpstreamFixWatch::conclusions($state, $now)['recipes'][0] ?? array();
+check(($r['action'] ?? '') === 'retire' && ($r['missing'] ?? null) === array() && ($r['tracker_behind'] ?? null) === array('CVE-2026-115560'),
+	'a machine handed back and none holds, the tracker still says needed: retire, the tracker is behind', json_encode($r));
+$inc = IncidentSourcePackageFixUbuntuNewer::from_state($state, $now);
+check(strpos($inc['title'] ?? '', 'retire our build') !== false && strpos($inc['title'], 'rebuild') === false
+	&& strpos($inc['detail']['What happened'], 'has not marked 1 of them fixed yet (CVE-2026-115560)') !== false,
+	'and the notice says so, naming the CVE the tracker trails on', $inc['detail']['What happened'] ?? 'none');
+$cve_status['CVE-2026-129289'] = array('php8.5' => array('needs-triage', ''));
+$state = $look($recipe, array($nodes[0]));
+$r = UpstreamFixWatch::conclusions($state, $now)['recipes'][0] ?? array();
+check(($r['action'] ?? '') === 'retire' && ($r['newest'] ?? '') === '8.5.4-0ubuntu1.6',
+	'the tracker shows nothing released at all: the build the machine took is the newer build', json_encode($r));
+check(isset($state['verified']['php8.5 CVE-2026-115560']) && $state['verified']['php8.5 CVE-2026-115560'] === '8.5.4-0ubuntu1.6',
+	'the check keeps the CVEs a machine read in Ubuntu\'s build as verified', json_encode($state['verified'] ?? null));
+$gone = $look(array(), array(), $state);
+check(isset($gone['verified']['php8.5 CVE-2026-115560']) && UpstreamFixWatch::conclusions($gone, $now)['build'] === array(),
+	'with the recipe retired and the tracker still behind, it stays verified and is not asked for');
+$open['php8.5'] = array();
+$gone = $look(array(), array(), $gone);
+check($gone['verified'] === array(), 'once the tracker shows it fixed (gone from the open list), the record is dropped');
+$open['php8.5'] = $open_before;
+$state = $look($recipe, $nodes);
+check((UpstreamFixWatch::conclusions($state, $now)['recipes'][0]['action'] ?? '') === 'rebuild',
+	'one machine handed back but another holds: rebuild, a machine that found a fix missing is never overruled');
 $cve_status['CVE-2026-115560'] = array('php8.5' => array('needs-triage', ''));
 $cve_status['CVE-2026-129289'] = array('php8.5' => array('needs-triage', ''));
 $state = $look($recipe, array($nodes[1]));
 $inc = IncidentSourcePackageFixUbuntuNewer::from_state($state, $now);
-check(strpos($inc['title'] ?? '', 'rebuild') !== false && strpos($inc['detail']['Recipes'], 'Ubuntu\'s 8.5.4-0ubuntu1.6 lacks') !== false,
+check(strpos($inc['title'] ?? '', 'rebuild') !== false && strpos($inc['detail']['What happened'], '(8.5.4-0ubuntu1.6), but it does not have') !== false,
 	'the tracker shows nothing released, but a machine holds because Ubuntu\'s newer build lacks a CVE: rebuild', $inc['title'] ?? 'none');
 $rebuilt = array('php8.5' => array('source' => 'php8.5', 'version' => '8.5.4-0ubuntu1.6+joinery1', 'ubuntu_base' => '8.5.4-0ubuntu1.6',
 	'cves' => 'CVE-2026-115560'));

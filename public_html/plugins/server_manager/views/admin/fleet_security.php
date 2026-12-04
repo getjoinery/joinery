@@ -16,6 +16,7 @@
  * (FleetSecurityRunner). The AdvanceFleetSecurityRuns task moves a run;
  * loading this page moves it too.
  *
+ * @version 1.16 - a package fix whose servers have gone back to Ubuntu's package says so, not On every server
  * @version 1.15 - Install security updates now: with nothing waiting on any machine, it says so in place of the button
  *                 and the left-out list, and the run below is named as the last time someone pressed it
  * @version 1.14 - the answer: one line per fact; security fixes counted as installed, not 'fully up to date' (a restart
@@ -261,10 +262,28 @@ if ($pf_role !== 'none' || $pf_channel !== null) {
 	$fix_rows = array();
 	if ($pf_channel !== null) {
 		$pf_tree = PackageFixPublisher::readStamp(PathHelper::getSiteRoot() . '/' . PackageFixPublisher::SOURCE_SUBDIR);
+		// Servers that went back to Ubuntu's package for a source, and those still on ours.
+		$pf_back = array();
+		$pf_ours = array();
+		foreach (UpstreamFixWatch::node_summary() as $n) {
+			foreach ($n['fixes'] as $f) {
+				if (!empty($f['for_base'])) { continue; }
+				if ($f['handed_back'] !== null) { $pf_back[$f['source']] = ($pf_back[$f['source']] ?? 0) + 1; }
+				else { $pf_ours[$f['source']] = ($pf_ours[$f['source']] ?? 0) + 1; }
+			}
+		}
 		foreach ($pf_channel['lines'] as $source => $l) {
 			$testing = (isset($soaking[$source]) && $soaking[$source] === $l['version']) || !$pf_channel['wide'];
+			$back = (int)($pf_back[$source] ?? 0);
+			$ours = (int)($pf_ours[$source] ?? 0);
+			$where = 'On every server';
+			if ($back > 0 && $ours === 0) {
+				$where = 'Ubuntu ships these fixes now: every server has gone back to Ubuntu\'s package';
+			} elseif ($back > 0) {
+				$where = 'Ubuntu ships these fixes now: ' . $back . ' of ' . ($back + $ours) . ' servers have gone back to Ubuntu\'s package';
+			}
 			$fix_rows[] = array('source' => $source, 'cves' => preg_split('/\s+/', trim((string)$l['cves']), -1, PREG_SPLIT_NO_EMPTY),
-				'state' => $testing ? 'On the test servers' . (!empty($pf['soak']['started']) ? ' since ' . $ago((int)$pf['soak']['started']) : '') . '; every server next' : 'On every server',
+				'state' => $testing ? 'On the test servers' . (!empty($pf['soak']['started']) ? ' since ' . $ago((int)$pf['soak']['started']) : '') . '; every server next' : $where,
 				'tone' => $testing ? 'info' : 'success', 'line' => $l,
 				'made' => PackageFixAuto::madeAutomatically($pf_tree, $source, (string)$l['version']) ? 'built automatically' : 'built by a person');
 		}

@@ -14,6 +14,8 @@
  *      (PackageFixRecipeWriter, UpstreamFixFinder), else upstream's fixed
  *      release is used, and the recipe is built (PackageFixPublisher::
  *      buildRecipe(): the package's own tests must pass);
+ *   2a. an automatic build Ubuntu has caught up with (the watch says retire,
+ *      and every machine reporting it has handed it back) leaves the set;
  *   3. the set (the tree's fixes plus the automatic ones, less what is
  *      withdrawn) is issued when it changed: to the test machines first
  *      (wide=no) when it adds or changes a fix, to every machine at once when
@@ -34,6 +36,8 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.17 - an automatic build Ubuntu has caught up with is retired by the run once every machine reporting it
+ *                has handed it back (step 2a, everyMachineHandedBack()); a person's recipe is still a person's to retire
  * @version 1.16 - a machine with no report in a day that holds none of the soaking builds is out of the soak (SILENT_SECONDS):
  *                a deleted test box whose node record was left (wh on dev) held OpenSSL's soak for good
  * @version 1.15 - withdrawalSuperseded() reads the channel, so a site that mirrors it decides it too (B8);
@@ -247,6 +251,30 @@ class PackageFixAuto {
 		// 2. What the watch says to build: told once, then tried once per CVE.
 		$watch = $opts['watch_state'] ?? UpstreamFixWatch::state();
 		$c = $watch ? UpstreamFixWatch::conclusions($watch, $now) : array('build' => array());
+		// 2a. An automatic build Ubuntu has caught up with is retired, with no
+		// person in it: the watch says retire (every fix is in Ubuntu's build),
+		// each fix the tracker trails on is one the watch holds as verified (so
+		// it is not built again), and every machine that reports the build has
+		// handed it back. It leaves the set, which goes to every machine at once.
+		$auto_root_retire = (string)($opts['auto_dir'] ?? self::AUTO_DIR);
+		foreach ((array)($c['recipes'] ?? array()) as $r) {
+			$source = (string)$r['source'];
+			$line = $state['automatic'][$source] ?? null;
+			if ($r['action'] !== 'retire' || $line === null || (string)$line['version'] !== (string)$r['version']) {
+				continue;
+			}
+			$held_verified = true;
+			foreach ((array)($r['tracker_behind'] ?? array()) as $cve) {
+				if (!isset($watch['verified'][$source . ' ' . $cve])) { $held_verified = false; }
+			}
+			if (!$held_verified || !self::everyMachineHandedBack($opts['nodes'] ?? UpstreamFixWatch::node_summary(), $source, $now)) {
+				continue;
+			}
+			unset($state['automatic'][$source]);
+			self::removeTree($auto_root_retire . '/' . $source);
+			$state['retired'][$source] = array('version' => (string)$line['version'], 'ubuntu' => (string)$r['newest'], 'at' => $now);
+			$said[] = 'retired ' . $source . ' ' . $line['version'] . ': Ubuntu\'s ' . $r['newest'] . ' carries its fixes and every machine has gone back to it';
+		}
 		// A stuck CVE the watch no longer asks for (Ubuntu released it, it is no
 		// longer high, or its package is not watched) is not waiting for anyone.
 		if ($watch) {
@@ -403,6 +431,26 @@ class PackageFixAuto {
 		if (isset($state['soak']) && ($state['soak']['set'] ?? '') === $hash) {
 			$state = self::soak($state, $set, $now, $opts, $said, $dispatch, $send);
 		}
+	}
+
+	/**
+	 * Whether every machine reporting a fix of this source has handed it back
+	 * to Ubuntu's build, and at least one has. A row not handed back (a machine
+	 * still on ours, or a container host keeping it for its containers' base)
+	 * holds the retirement. A machine silent past SILENT_SECONDS is not waited
+	 * for: when it returns, the fix is gone from the set and it takes Ubuntu's.
+	 */
+	public static function everyMachineHandedBack(array $nodes, string $source, int $now): bool {
+		$rows = 0;
+		foreach ($nodes as $n) {
+			if ($now - (int)($n['reported_at'] ?? 0) > self::SILENT_SECONDS) { continue; }
+			foreach ((array)($n['fixes'] ?? array()) as $f) {
+				if (($f['source'] ?? '') !== $source) { continue; }
+				if (($f['handed_back'] ?? null) === null) { return false; }
+				$rows++;
+			}
+		}
+		return $rows > 0;
 	}
 
 	/** Try one package: find and write the recipe, then build it. */

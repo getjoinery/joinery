@@ -490,4 +490,72 @@ $r3 = PackageFixAuto::run($opts(array('now' => $now + 2 * 86400, 'state' => $r2[
 check($builds === 1 && ($r3['state']['attempts']['php8.5 CVE-2026-115560']['status'] ?? '') === 'built' && count($sent) === 2
 	&& strpos($sent[1][1]['body'], 'Done automatically') !== false, 'once the release is out, it is built and an email says so', json_encode($r3['state']['attempts']));
 
+section('Ubuntu caught up with an automatic build: retired by the run, never built again');
+// openssl 3.5.5-1ubuntu3.8, 2026-12-04: every machine handed our build back
+// while Ubuntu's tracker still showed the CVE as needed.
+$sent = array(); $issued = array(); $channel = array();
+$built = $line('8.5.4-0ubuntu1.5+joinery1');
+$built['ubuntu_base'] = '8.5.4-0ubuntu1.5';
+$back = function ($id, $at, $handed, array $extra = array()) {
+	return array('id' => $id, 'name' => 'n' . $id, 'reported_at' => $at, 'fixes' => array($extra + array('source' => 'php8.5',
+		'version' => '8.5.4-0ubuntu1.5+joinery1', 'installed' => $handed === null, 'handed_back' => $handed, 'ubuntu_lacks' => null,
+		'ahead_of_build' => null, 'for_base' => false, 'source_refused' => false)));
+};
+$caught = $watch;
+$caught['sources']['php8.5']['unfixed']['CVE-2026-115560']['status'] = 'needed';
+$caught['recipes'] = array('php8.5' => array('version' => '8.5.4-0ubuntu1.5+joinery1', 'ubuntu_base' => '8.5.4-0ubuntu1.5',
+	'cves' => array('CVE-2026-115560' => array('status' => 'needed', 'version' => ''))));
+$caught['nodes'] = array($back(1, $now, '8.5.4-0ubuntu1.6'), $back(2, $now, '8.5.4-0ubuntu1.6'));
+$rolled = array('automatic' => array('php8.5' => $built), 'wide_lines' => array('php8.5' => $built), 'wide_withdrawn' => array(),
+	'attempts' => array('php8.5 CVE-2026-115560' => array('status' => 'built', 'step' => 'build', 'reason' => '', 'at' => $now, 'inputs' => '')),
+	'notified' => array('found php8.5 CVE-2026-115560' => $now), 'withdrawn' => array());
+$channel = array('serial' => 5, 'set' => PackageFixChannel::setHash(array('php8.5' => $built), array()), 'wide' => true);
+$count_builds = 0;
+$no_build = function ($source) use (&$count_builds) { $count_builds++; throw new Exception('nothing is to be built here'); };
+
+check(PackageFixAuto::everyMachineHandedBack($caught['nodes'], 'php8.5', $now) === true, 'every machine handed back');
+check(PackageFixAuto::everyMachineHandedBack(array($back(1, $now, '8.5.4-0ubuntu1.6'), $back(2, $now, null)), 'php8.5', $now) === false,
+	'one machine still on ours: not every machine');
+check(PackageFixAuto::everyMachineHandedBack(array($back(1, $now, '8.5.4-0ubuntu1.6'), $back(2, $now, null, array('for_base' => true))), 'php8.5', $now) === false,
+	'a container host keeping it for its containers\' base holds it too');
+check(PackageFixAuto::everyMachineHandedBack(array($back(1, $now, '8.5.4-0ubuntu1.6'), $back(2, $now - 2 * 86400, null)), 'php8.5', $now) === true,
+	'a machine silent for two days is not waited for');
+check(PackageFixAuto::everyMachineHandedBack(array(), 'php8.5', $now) === false, 'no machine reporting it: nothing is retired');
+
+$nodes = $caught['nodes'];
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => $rolled, 'watch_state' => $caught, 'build' => $no_build)));
+check(isset($r['state']['automatic']['php8.5']) && $issued === array(),
+	'the watch has not recorded the fix as read in Ubuntu\'s build yet: not retired, or it would be built again', $r['message']);
+
+$caught['verified'] = array('php8.5 CVE-2026-115560' => '8.5.4-0ubuntu1.6');
+$nodes = array($back(1, $now, '8.5.4-0ubuntu1.6'), $back(2, $now, null));
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => $rolled, 'watch_state' => $caught, 'build' => $no_build)));
+check(isset($r['state']['automatic']['php8.5']) && $issued === array(), 'a machine still on ours: not retired', $r['message']);
+
+$nodes = $caught['nodes'];
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => $rolled, 'watch_state' => $caught, 'build' => $no_build)));
+check(!isset($r['state']['automatic']['php8.5']) && ($r['state']['retired']['php8.5']['ubuntu'] ?? '') === '8.5.4-0ubuntu1.6',
+	'every machine handed back and the fix is held as verified: retired', $r['message']);
+check(count($issued) === 1 && $issued[0]['wide'] === true && $issued[0]['lines'] === array() && $issued[0]['withdrawn'] === array(),
+	'the set without it goes to every machine at once, and nothing is marked withdrawn', json_encode($issued));
+check($sent === array() && $count_builds === 0, 'nobody is emailed and nothing is built');
+
+// The next hour's watch: the recipe is gone, the tracker still says needed.
+$after = $caught;
+$after['recipes'] = array();
+check(UpstreamFixWatch::conclusions($after, $now)['build'] === array() && IncidentSourceFixAheadOfUbuntu::from_state($after, $now) === null,
+	'held as verified, the CVE is not asked for again and raises nothing');
+$r2 = PackageFixAuto::run($opts(array('now' => $now + 3600, 'state' => $r['state'], 'watch_state' => $after, 'build' => $no_build)));
+check($count_builds === 0 && !isset($r2['state']['automatic']['php8.5']) && count($issued) === 1, 'the next run builds nothing and issues nothing', $r2['message']);
+unset($after['verified']);
+check(count(UpstreamFixWatch::conclusions($after, $now)['build']) === 1, 'without the verified record it would have been asked for again');
+
+// A person's recipe is a person's to retire.
+$issued = array();
+$channel = array('serial' => 5, 'set' => PackageFixChannel::setHash(array('php8.5' => $built), array()), 'wide' => true);
+$person = $rolled;
+$person['automatic'] = array();
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => $person, 'watch_state' => $caught, 'tree_lines' => array('php8.5' => $built), 'build' => $no_build)));
+check($issued === array() && !isset($r['state']['retired']['php8.5']), 'a person\'s recipe is never retired by the run', $r['message']);
+
 harness_finish();

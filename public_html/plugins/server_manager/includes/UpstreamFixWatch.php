@@ -25,6 +25,9 @@
  * A source the tracker could not be read for keeps its last answer, and says
  * since when.
  *
+ * @version 1.8 - a recipe every reporting machine handed back, none holding, is one to retire: the machines read
+ *                Ubuntu's build, and the tracker's page trails a release (conclusions(): tracker_behind); the CVEs so
+ *                read are kept as verified until the tracker shows them fixed, and are never asked for again meanwhile
  * @version 1.7 - a read missed this hour keeps the last answer; the run fails only past BLIND_SECONDS
  * @version 1.6 - a package no longer watched leaves the stored state on the next check, so its last answer
  *                is not built or raised (ImageMagick's stayed on dev after 1.5)
@@ -204,6 +207,21 @@ class UpstreamFixWatch {
 			$state['recipes'][$source] = array('version' => (string)$r['version'], 'ubuntu_base' => (string)$r['ubuntu_base'], 'cves' => $cves);
 		}
 		$state['nodes'] = $nodes;
+		// CVEs Ubuntu's build carries by a machine's own reading while the
+		// tracker still lists them unfixed: kept until the tracker catches up,
+		// so that once their recipe is retired they are not asked for again.
+		$verified = is_array($state['verified'] ?? null) ? $state['verified'] : array();
+		foreach (self::conclusions($state, $now)['recipes'] as $r) {
+			foreach ($r['tracker_behind'] as $cve) {
+				$verified[$r['source'] . ' ' . $cve] = $r['newest'];
+			}
+		}
+		foreach (array_keys($verified) as $key) {
+			list($source, $cve) = explode(' ', $key, 2) + array('', '');
+			if (!isset($state['sources'][$source]['unfixed'][$cve])) { unset($verified[$key]); }
+		}
+		ksort($verified);
+		$state['verified'] = $verified;
 		// What is raised now stays raised past the recent window, until it is
 		// released, not affected, or carried by a recipe.
 		$c = self::conclusions($state, $now);
@@ -232,6 +250,10 @@ class UpstreamFixWatch {
 			foreach (array_keys($r['cves'] ?? array()) as $cve) {
 				$covered[$source . ' ' . $cve] = true;
 			}
+		}
+		// In Ubuntu's build by a machine's reading (check()): nothing to build.
+		foreach (array_keys((array)($state['verified'] ?? array())) as $key) {
+			$covered[$key] = true;
 		}
 		$build = array();
 		$unrated = array();
@@ -268,10 +290,12 @@ class UpstreamFixWatch {
 			$lacks = array();
 			$handed = 0;
 			$holding = 0;
+			$handed_to = array();
+			$tracker_behind = array();
 			foreach ($state['nodes'] ?? array() as $n) {
 				foreach ($n['fixes'] ?? array() as $f) {
 					if ($f['source'] !== $source) { continue; }
-					if ($f['handed_back'] !== null) { $handed++; }
+					if ($f['handed_back'] !== null) { $handed++; $handed_to[$f['handed_back']] = true; }
 					if ($f['ubuntu_lacks'] !== null) {
 						$holding++;
 						$lacks[$f['ubuntu_lacks']['version']] = true;
@@ -284,10 +308,21 @@ class UpstreamFixWatch {
 					}
 				}
 			}
+			// A machine hands a fix back only after reading Ubuntu's build: its
+			// changelog names every CVE of the fix and its source carries every
+			// patch. That is the build itself speaking, and the tracker's page
+			// trails a release by hours or days (openssl 3.5.5-1ubuntu3.8,
+			// 2026-12-04: every machine handed back, the tracker still showed
+			// seven of nine as needed). So with a machine handed back and none
+			// holding, nothing is missing, whatever the tracker says.
+			if ($handed > 0 && $holding === 0 && $missing) {
+				$tracker_behind = $missing;
+				$missing = array();
+			}
 			// Only a build newer than the one the recipe is made on: a recipe
 			// rebuilt on Ubuntu's newest build is not behind it.
 			$newest = '';
-			foreach (array_merge(array_values($released), array_keys($lacks)) as $v) {
+			foreach (array_merge(array_values($released), array_keys($lacks), array_map('strval', array_keys($handed_to))) as $v) {
 				if (self::compare_versions($v, (string)$r['ubuntu_base']) <= 0) { continue; }
 				if ($newest === '' || self::compare_versions($v, $newest) > 0) { $newest = $v; }
 			}
@@ -299,6 +334,8 @@ class UpstreamFixWatch {
 				'newest'   => $newest,
 				'released' => $released,
 				'missing'  => $missing,
+				// CVEs the tracker has not marked released, in a build machines read and took.
+				'tracker_behind' => $tracker_behind,
 				'handed_back' => $handed,
 				'holding'  => $holding,
 			);
