@@ -8,6 +8,7 @@
     "status": "experimental",
     "receives_upgrades": true,
     "included_in_publish": true,
+    "audience": ["localdev.tail18e981.ts.net", "dev.getjoinery.com", "jeremytunnell.com"],
     "adminMenu": [
         {
             "slug": "persona-browser",

@@ -7,5 +7,6 @@
     "status": "experimental",
     "receives_upgrades": true,
     "included_in_publish": true,
+    "audience": ["dev.getjoinery.com"],
     "styles": ["assets/css/items.css"]
 }
