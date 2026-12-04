@@ -1,0 +1,157 @@
+# Joinery Markets
+
+A live price chart on a member's own site: candles, a watchlist, lines the member draws, and a fixed set of built-in indicators. The page is `/profile/joinery_markets`.
+
+Everything on the chart belongs to the member looking at it. Layout, watchlist and lines are saved per member, and no member can read or change another's.
+
+## What the member sees
+
+- **The bar across the top** — the symbol box, the interval buttons (1m, 5m, 15m, 30m, 1h, 4h, D, W), the extended-hours switch, the four line tools, the Indicators menu, the time-zone switch, a jump to the newest bar, the watchlist switch, and a chip naming the price source.
+- **The chart** — a price pane with candles, and one pane underneath for each indicator that wants its own. Wheel zooms, drag pans, dragging the price axis stretches it (double-click the axis to fit again), and the dividers between panes drag.
+- **The watchlist** — symbol, last price, change, percent change and the extended-hours move. Click a row to open it; drag rows to reorder.
+- **Demo data** — until a price source is connected the chart runs on made-up prices. A banner says so and the chart carries a DEMO watermark.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `views/profile/index.php` | The page: app chrome, the starting state as JSON, the scripts |
+| `assets/js/markets-math.js` | The arithmetic: the exchange clock, bar slots, every indicator's numbers. Pure functions; runs under node in the tests |
+| `assets/js/markets-indicators.js` | The indicator list: each one's name, settings, numbers and what to draw; the default layout |
+| `assets/js/markets-chart.js` | The canvas chart: panes, scales, candles, crosshair, zoom and pan |
+| `assets/js/markets-drawings.js` | Lines: the tools, selecting, moving, styling, undo |
+| `assets/js/markets-app.js` | The page shell: the only file that talks to the server |
+| `assets/css/markets.css` | Styles, scoped under `.jy-ui.jy-markets` |
+| `includes/Markets.php` | Shared rules: who is asking, what a symbol is, cleaning what the page sends |
+| `includes/MarketsAction.php` | The wrapper every action runs inside |
+| `includes/MarketSessions.php` | The exchange clock on the server |
+| `includes/sources/` | The price-source interface, the demo source and the Charles Schwab driver |
+| `includes/MarketConnections.php` | A member's brokerage sign-in: its state, a fresh token, lapsing, disconnecting |
+| `includes/oauth_consumers/MarketConnectionConsumer.php` | Receives a granted sign-in from the site's OAuth callback |
+| `includes/oauth_providers/SchwabOAuthProvider.php` | The brokerage sign-in, offered through the core OAuth registry |
+| `data/` | `MarketWorkspace`, `MarketDrawing`, `MarketConnection` |
+| `logic/` | The page logic and the API actions |
+
+The scripts are plain files loaded in order, each adding to one `JoineryMarkets` global. There is no build step and no chart library.
+
+## Data
+
+| Table | Holds |
+|---|---|
+| `mkw_market_workspaces` | One row per member: `mkw_layout` (symbol, interval, indicators and their settings, pane heights) and `mkw_watchlist`, both JSON |
+| `mkd_market_drawings` | One row per line: member, symbol, `mkd_kind`, `mkd_points`, `mkd_style`. A line shows on every interval of its symbol |
+| `mkc_market_connections` | One row per member and source: status (`active`, `reconnect_needed`, `disconnected`), when they connected, and the sealed tokens |
+
+A member deletes a line as a soft delete. Undoing that on the page saves the line again as a new row.
+
+## API actions
+
+All are `POST /api/v1/action/joinery_markets/{action}`, for a signed-in member, and are off when `joinery_markets_active` is off.
+
+| Action | Input | Answer |
+|---|---|---|
+| `markets_bars` | `symbol`, `interval` (1m, 5m, 15m, 30m, D, W), `extended`, and either `count` with optional `to`, or `from` | `bars`, `more`, `source`, `demo` |
+| `markets_quotes` | `symbols` (up to 51) | `quotes` keyed by symbol, `connection`, `demo`, `server_time` |
+| `markets_workspace_save` | `layout` and/or `watchlist` | `ok` |
+| `markets_drawings` | `symbol` | `drawings` |
+| `markets_drawing_save` | `id` to change one, or `symbol` and `kind` to add one; `points`, `style` | `drawing` |
+| `markets_drawing_delete` | `id` | `ok` |
+| `markets_connect` | none | `url`, the brokerage's sign-in address |
+| `markets_disconnect` | none | `connection`, `demo` |
+
+`markets_bars` with `count` answers the newest `count` bars ending at `to` (now when absent) and says in `more` whether older ones exist; the page pages back by asking again with `to` set just before its oldest bar. With `from` it answers every bar from that time on, which is how the page refreshes the newest few.
+
+A request the member can fix (not a symbol, a full watchlist) comes back as an error with a sentence to show. A lapsed sign-in to the price source comes back as a normal answer, `{ ok: false, reason: 'reconnect' }`. A source that is busy or down comes back as an error carrying `reason`, so the page's poll loop backs off.
+
+## Bars and time
+
+A bar is `[t, open, high, low, close, volume]`, `t` in epoch seconds UTC at the bar's open. A daily bar is stamped 09:30 New York on its trading day; a weekly bar carries its first trading day's stamp.
+
+The exchange clock is New York's: pre-market 04:00–09:30, regular 09:30–16:00, after hours 16:00–20:00, Monday to Friday. `MarketSessions.php` and `markets-math.js` carry the same daylight-saving rule, and `markets_math_test` checks they agree across a year. Exchange holidays are not modelled: a source simply has no bars for one.
+
+The chart's time axis counts bars, not minutes, so nights and weekends take no room. Positions right of the newest bar are the slots where the next bars will open.
+
+**1h and 4h are built in the browser** from 30-minute bars. Each session is cut from its own start, so regular-session hours open at 09:30, 10:30 and so on, and pre-market hours at 04:00, 05:00.
+
+## Live prices
+
+The page asks `markets_quotes` again every `joinery_markets_poll_seconds` (through `joinery-poll.js`, which pauses in a hidden tab and backs off on failure). Between answers it forms the newest bar itself from the latest price. Each time a bar closes it fetches the newest few bars again, so what stays on the chart is the source's own bar.
+
+## Indicators
+
+Each indicator is one entry in `markets-indicators.js`: its name, its settings, a `compute()` that calls `markets-math.js`, and a `plots()` that returns what the chart should draw.
+
+| Indicator | Where | Settings |
+|---|---|---|
+| Moving average | on price | length, simple or exponential, source |
+| VWAP | on price | restarts each trading day, regular open, week or month; source; up to three deviation bands |
+| Day average level | on price | days; whether today counts at the current price. Drawn as one level with a label showing how far price is from it |
+| Volume | on price, along the bottom | none |
+| ADX trend strength | own pane | direction length, smoothing, the three thresholds, direction tint |
+| MACD | own pane | fast, slow, signal lengths; source; average types |
+| RSI | own pane | length, source, an average of the RSI, the two guide lines |
+
+RSI and ADX use Wilder's smoothing. The VWAP band is the volume-weighted standard deviation of price around VWAP since the anchor. The day average is taken over daily closes whatever interval is on screen.
+
+A member who has saved nothing starts with: MA 50, VWAP with one band, 5-day and 200-day levels, volume, ADX, MACD 12/26/9, RSI 14 with a 14 simple average.
+
+### Adding an indicator
+
+Add an entry to `defs` in `markets-indicators.js`. `pane` is `'price'` or `'own'`; `params` lists the settings (the settings dialog is built from it); `compute(ctx, params)` returns the numbers; `plots(params, out)` returns a list of things to draw, from the kinds listed at the top of `markets-chart.js` (`line`, `band`, `histogram`, `level`, `background`, `zone`, `guides`, `tag`, `volume`); `values(params, out, i)` returns the legend numbers at bar `i`. Put the arithmetic in `markets-math.js` and pin it in `markets_math_test.php`.
+
+## Lines
+
+Two kinds of drawing cover four tools:
+
+| Tool | Stored as |
+|---|---|
+| Horizontal line | `hline`, points `[{p}]` |
+| Trend line | `line`, points `[{t,p},{t,p}]` |
+| Ray | `line` with `style.extend_right` |
+| Extended line | `line` with `style.extend_left` and `style.extend_right` |
+
+A line's price between and beyond its anchors is read by bar count, so it stays straight across nights and weekends. Click a line to select it, drag it or an anchor to move it, and use the bar that appears to change colour, width, dash, extension and label. Delete or Backspace removes the selected line, Ctrl+Z and Ctrl+Y undo and redo, Esc drops the tool. Every change saves when the mouse is released.
+
+## Price sources
+
+A source implements `MarketDataSource`: `bars()` and `quotes()`. `Markets::sourceFor($user_id)` picks the one a member's requests use. `SampleMarketSource` is the demo: a symbol's price at any instant is a pure function of the symbol and the time, so the same question always gets the same answer and tests can pin it.
+
+`SchwabMarketSource` is the Charles Schwab driver: `GET /marketdata/v1/pricehistory` for bars and `GET /marketdata/v1/quotes` for quotes, each with the member's access token as a bearer. It is handed a token that is already fresh and only asks and translates. Schwab's times are milliseconds; a daily candle is restamped to 09:30 New York on its trading day; outside the regular session a quote's `last` is the regular session's price and `ext_last` the latest trade. A 401 becomes `reconnect`, a 429 `slow_down`, a 400 or 404 `no_history`, anything else `unavailable`.
+
+### Adding a source
+
+Implement `MarketDataSource` in `includes/sources/`, and have `Markets::sourceFor()` return it for the members it serves. Bars are oldest first in the shape above; quotes are keyed by symbol and leave out symbols the source does not know. Throw `MarketSourceException` with one of its four reasons and nothing else.
+
+## Connecting a brokerage account
+
+The site's OAuth2 core does the sign-in ([OAuth2 Core](../../../docs/oauth2.md)); the plugin supplies a provider and a consumer.
+
+1. **An admin registers the brokerage app once.** `SchwabOAuthProvider` (in `includes/oauth_providers/`, which the core registry scans for an active plugin) puts Charles Schwab on Admin → System → OAuth Providers, with the registration steps and the callback address. The app key and secret are the settings `joinery_markets_schwab_client_id` and `joinery_markets_schwab_client_secret`, declared in the `oauth` group so that page draws them; the secret is sealed. Register the app for market data only: a token issued through it cannot place a trade.
+2. **A member presses Connect.** The button calls the `markets_connect` action, which starts the consent flow with purpose `market_connection` and answers with the brokerage's sign-in address; the page sends the browser there. Until an app is registered there is no button, and the banner says an admin has to register one.
+3. **The brokerage sends the member back** to `/oauth_callback`, which hands the token to `MarketConnectionConsumer`. It is stored on the member's row in `mkc_market_connections`, both tokens sealed, and the member lands on the chart.
+
+**Keeping the token fresh.** The access token is short-lived. `MarketConnections::accessToken()` renews it when it has run out and stores the result, under a Postgres advisory lock for the row so two tabs do not both renew. This happens only inside the API actions; opening the page reads the connection's state and saves nothing.
+
+**When the sign-in ends.** The brokerage's refresh token lasts `MarketConnections::REFRESH_DAYS` (7) and is not extended by use. When a renewal is refused (the token request answers 400 or 401), or a price request answers 401, the row becomes `reconnect_needed` and its tokens are dropped. The actions then answer `{ ok: false, reason: 'reconnect' }`; the page keeps the bars it has, stops asking for prices, and shows "Sign in to Charles Schwab again". A renewal that merely fails (a timeout, a 5xx) changes nothing and the next request tries again. The chip counts the days left from when the member connected, as an estimate.
+
+**Disconnect** erases both tokens and sets the row to `disconnected`. The member's chart returns to demo data; their layout, watchlist and lines are untouched.
+
+The three sealed values (the app secret and the two token columns) are declared under `sealed_secrets` in `plugin.json`.
+
+## Settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `joinery_markets_active` | on | The page, its menu item and its actions |
+| `joinery_markets_poll_seconds` | 3 | Seconds between price requests, 2 to 60 |
+| `joinery_markets_schwab_client_id`, `joinery_markets_schwab_client_secret` | empty | The brokerage app's key and secret, entered on the OAuth Providers page |
+
+## Tests
+
+| Suite | Tier | Pins |
+|---|---|---|
+| `markets_math` | safe (needs node) | Every indicator's numbers against longhand working, the exchange clock against the server's, bar slots, rolling up |
+| `markets_sample_source` | safe | The demo source behaves like a feed |
+| `markets_actions` | test-db | Each action, per-member isolation, the OAuth provider's discovery |
+| `markets_schwab_source` | safe | What the Schwab driver asks and how it translates canned answers; each way Schwab can say no |
+| `markets_connection` | test-db | A sign-in's life: granted, kept fresh, refused, ended, disconnected; the page view saves nothing |

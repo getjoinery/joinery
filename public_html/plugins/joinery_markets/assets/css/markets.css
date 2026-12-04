@@ -1,0 +1,307 @@
+/**
+ * Joinery Markets — the chart page.
+ *
+ * Everything is scoped under .jy-ui .jy-markets. The canvases read their
+ * colours from the --jy-markets-* properties set here, so a theme changes the
+ * chart by overriding those.
+ *
+ * @version 1.1.0
+ */
+
+.jy-ui .jy-markets,
+.jy-ui.jy-markets {
+	--jy-markets-bg: #ffffff;
+	--jy-markets-grid: #eef0f3;
+	--jy-markets-axis: #d5d9df;
+	--jy-markets-text: #4a5261;
+	--jy-markets-up: #26a69a;
+	--jy-markets-down: #ef5350;
+	--jy-markets-cross: #8a93a3;
+	--jy-markets-pre: rgba(255, 170, 40, 0.09);
+	--jy-markets-post: rgba(64, 128, 255, 0.08);
+	--jy-markets-font: 12px system-ui, -apple-system, "Segoe UI", sans-serif;
+
+	flex: 1 1 0;
+	min-height: max(600px, calc(100vh - 240px));
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 13px;
+	color: var(--jy-markets-text);
+	position: relative;
+}
+
+/* ---- top bar ---- */
+.jy-ui.jy-markets .jy-markets-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.jy-ui.jy-markets .jy-markets-spacer { flex: 1; }
+.jy-ui.jy-markets .jy-markets-group { display: inline-flex; }
+.jy-ui.jy-markets .jy-markets-group .jy-markets-btn { border-radius: 0; margin-left: -1px; }
+.jy-ui.jy-markets .jy-markets-group .jy-markets-btn:first-child { border-radius: 5px 0 0 5px; margin-left: 0; }
+.jy-ui.jy-markets .jy-markets-group .jy-markets-btn:last-child { border-radius: 0 5px 5px 0; }
+
+.jy-ui.jy-markets .jy-markets-btn {
+	font: inherit;
+	line-height: 1;
+	padding: 7px 10px;
+	min-height: 30px;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 5px;
+	background: #fff;
+	color: inherit;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.jy-ui.jy-markets .jy-markets-btn:hover:not(:disabled) { background: #f3f5f8; }
+.jy-ui.jy-markets .jy-markets-btn.is-on { background: #1f2937; border-color: #1f2937; color: #fff; position: relative; }
+.jy-ui.jy-markets .jy-markets-btn:disabled { opacity: 0.45; cursor: default; }
+.jy-ui.jy-markets .jy-markets-btn:focus-visible,
+.jy-ui.jy-markets .jy-markets-legend-btn:focus-visible,
+.jy-ui.jy-markets .jy-markets-menuitem:focus-visible { outline: 2px solid #2962ff; outline-offset: 1px; }
+
+.jy-ui.jy-markets .jy-markets-symbol {
+	font: inherit;
+	font-weight: 600;
+	width: 7.5em;
+	padding: 6px 8px;
+	min-height: 30px;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 5px;
+	text-transform: uppercase;
+}
+
+.jy-ui.jy-markets .jy-markets-chip {
+	padding: 4px 9px;
+	border-radius: 999px;
+	background: #e8f5ee;
+	color: #1c6b41;
+	font-size: 12px;
+	white-space: nowrap;
+}
+.jy-ui.jy-markets .jy-markets-chip.is-demo { background: #fff1d6; color: #8a5a00; }
+
+.jy-ui.jy-markets .jy-markets-banner {
+	padding: 6px 10px;
+	border-radius: 5px;
+	background: #fff8e6;
+	border: 1px solid #f1d58a;
+	color: #6b4a00;
+}
+.jy-ui.jy-markets .jy-markets-notice {
+	position: absolute;
+	top: 44px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 30;
+	padding: 8px 14px;
+	border-radius: 6px;
+	background: #7a1f1f;
+	color: #fff;
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+}
+.jy-ui.jy-markets [hidden] { display: none !important; }
+
+/* ---- indicators menu ---- */
+.jy-ui.jy-markets .jy-markets-menuwrap { position: relative; }
+.jy-ui.jy-markets .jy-markets-menu {
+	position: absolute;
+	top: calc(100% + 4px);
+	left: 0;
+	z-index: 25;
+	min-width: 220px;
+	padding: 4px;
+	background: #fff;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 6px;
+	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.14);
+	display: flex;
+	flex-direction: column;
+}
+.jy-ui.jy-markets .jy-markets-menuitem {
+	font: inherit;
+	text-align: left;
+	padding: 8px 10px;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	color: inherit;
+	cursor: pointer;
+}
+.jy-ui.jy-markets .jy-markets-menuitem:hover:not(:disabled) { background: #f3f5f8; }
+.jy-ui.jy-markets .jy-markets-menuitem:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- chart and watchlist side by side ---- */
+.jy-ui.jy-markets .jy-markets-body { flex: 1 1 0; min-height: 0; display: flex; gap: 8px; }
+.jy-ui.jy-markets .jy-markets-chartbox {
+	flex: 1 1 0;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 5px;
+	overflow: hidden;
+	background: var(--jy-markets-bg);
+	user-select: none;
+}
+.jy-ui.jy-markets .jy-markets-pane { position: relative; flex: 1 1 0; min-height: 40px; overflow: hidden; }
+.jy-ui.jy-markets .jy-markets-pane canvas { position: absolute; inset: 0; display: block; }
+.jy-ui.jy-markets .jy-markets-timeaxis { flex: 0 0 26px; display: block; }
+.jy-ui.jy-markets .jy-markets-divider {
+	flex: 0 0 5px;
+	margin: -2px 0;
+	z-index: 5;
+	cursor: row-resize;
+	background: transparent;
+}
+.jy-ui.jy-markets .jy-markets-divider:hover { background: rgba(41, 98, 255, 0.35); }
+
+/* ---- legends ---- */
+.jy-ui.jy-markets .jy-markets-legend {
+	position: absolute;
+	top: 4px;
+	left: 8px;
+	z-index: 4;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 1px;
+	pointer-events: none;
+	font-size: 12px;
+}
+.jy-ui.jy-markets .jy-markets-legend-row {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 1px 4px;
+	border-radius: 3px;
+	background: rgba(255, 255, 255, 0.78);
+	pointer-events: auto;
+}
+.jy-ui.jy-markets .jy-markets-legend-title { font-size: 13px; }
+.jy-ui.jy-markets .jy-markets-legend-title .jy-markets-legend-name { font-weight: 600; color: #1f2937; }
+.jy-ui.jy-markets .jy-markets-legend-row.is-hidden .jy-markets-legend-name,
+.jy-ui.jy-markets .jy-markets-legend-row.is-hidden .jy-markets-legend-values { opacity: 0.45; }
+.jy-ui.jy-markets .jy-markets-legend-values { display: inline-flex; gap: 8px; font-variant-numeric: tabular-nums; }
+.jy-ui.jy-markets .jy-markets-legend-tools { display: inline-flex; gap: 2px; visibility: hidden; }
+.jy-ui.jy-markets .jy-markets-legend-row:hover .jy-markets-legend-tools,
+.jy-ui.jy-markets .jy-markets-legend-row:focus-within .jy-markets-legend-tools { visibility: visible; }
+.jy-ui.jy-markets .jy-markets-legend-btn {
+	font: inherit;
+	font-size: 12px;
+	line-height: 1;
+	width: 22px;
+	height: 22px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 4px;
+	background: none;
+	color: inherit;
+	cursor: pointer;
+}
+.jy-ui.jy-markets .jy-markets-legend-btn:hover { background: #e9edf2; border-color: var(--jy-markets-axis); }
+
+/* ---- line style popover ---- */
+.jy-ui.jy-markets .jy-markets-popover {
+	position: absolute;
+	top: 6px;
+	left: 50%;
+	transform: translateX(-50%);
+	z-index: 6;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	max-width: 90%;
+	padding: 6px 8px;
+	background: #fff;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 6px;
+	box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+	font-size: 12px;
+}
+.jy-ui.jy-markets .jy-markets-popover select,
+.jy-ui.jy-markets .jy-markets-popover input[type="text"] {
+	font: inherit;
+	padding: 3px 6px;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 4px;
+	background: #fff;
+}
+.jy-ui.jy-markets .jy-markets-popover input[type="text"] { width: 9em; }
+.jy-ui.jy-markets .jy-markets-popover label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.jy-ui.jy-markets .jy-markets-swatches { display: inline-flex; gap: 3px; }
+.jy-ui.jy-markets .jy-markets-swatch { width: 18px; height: 18px; padding: 0; border: 2px solid #fff; border-radius: 50%; cursor: pointer; box-shadow: 0 0 0 1px var(--jy-markets-axis); }
+.jy-ui.jy-markets .jy-markets-swatch.is-on { box-shadow: 0 0 0 2px #1f2937; }
+.jy-ui.jy-markets .jy-markets-popover-delete {
+	font: inherit;
+	padding: 3px 8px;
+	border: 1px solid #e3b4b4;
+	border-radius: 4px;
+	background: #fff;
+	color: #a12626;
+	cursor: pointer;
+}
+
+/* ---- watchlist ---- */
+.jy-ui.jy-markets .jy-markets-watch {
+	flex: 0 0 300px;
+	min-height: 0;
+	overflow-y: auto;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 5px;
+	background: #fff;
+}
+.jy-ui.jy-markets .jy-markets-watch-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px; }
+.jy-ui.jy-markets .jy-markets-watch-head input {
+	font: inherit;
+	width: 8.5em;
+	padding: 4px 6px;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 4px;
+	text-transform: uppercase;
+}
+.jy-ui.jy-markets .jy-markets-watch-head input::placeholder,
+.jy-ui.jy-markets .jy-markets-symbol::placeholder { text-transform: none; }
+.jy-ui.jy-markets .jy-markets-watch-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.jy-ui.jy-markets .jy-markets-watch-table th,
+.jy-ui.jy-markets .jy-markets-watch-table td { padding: 5px 6px; text-align: right; border-top: 1px solid var(--jy-markets-grid); white-space: nowrap; }
+.jy-ui.jy-markets .jy-markets-watch-table th { font-weight: 500; color: #7a8394; border-top: 0; }
+.jy-ui.jy-markets .jy-markets-watch-table th:first-child,
+.jy-ui.jy-markets .jy-markets-watch-table td:first-child { text-align: left; }
+.jy-ui.jy-markets .jy-markets-watch-table tbody tr { cursor: pointer; }
+.jy-ui.jy-markets .jy-markets-watch-table tbody tr:hover { background: #f5f7fa; }
+.jy-ui.jy-markets .jy-markets-watch-table tbody tr.is-on { background: #e9f0ff; }
+.jy-ui.jy-markets .jy-markets-watch-sym { font-weight: 600; color: #1f2937; }
+.jy-ui.jy-markets .is-up { color: #15803d; }
+.jy-ui.jy-markets .is-down { color: #c53030; }
+
+/* ---- indicator settings dialog ---- */
+.jy-ui.jy-markets .jy-markets-dialog {
+	width: min(360px, 92vw);
+	padding: 16px;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 8px;
+	color: var(--jy-markets-text);
+}
+.jy-ui.jy-markets .jy-markets-dialog::backdrop { background: rgba(15, 23, 42, 0.35); }
+.jy-ui.jy-markets .jy-markets-dialog h2 { margin: 0 0 12px; font-size: 16px; color: #1f2937; }
+.jy-ui.jy-markets .jy-markets-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.jy-ui.jy-markets .jy-markets-field.is-check { justify-content: flex-start; }
+.jy-ui.jy-markets .jy-markets-field input[type="number"],
+.jy-ui.jy-markets .jy-markets-field select {
+	font: inherit;
+	width: 10.5em;
+	padding: 5px 6px;
+	border: 1px solid var(--jy-markets-axis);
+	border-radius: 4px;
+	background: #fff;
+}
+.jy-ui.jy-markets .jy-markets-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
+
+@media (max-width: 900px) {
+	.jy-ui.jy-markets .jy-markets-body { flex-direction: column; }
+	/* Stacked, the chart keeps a usable height and the page scrolls instead. */
+	.jy-ui.jy-markets .jy-markets-chartbox { flex: 0 0 auto; height: 560px; }
+	.jy-ui.jy-markets .jy-markets-watch { flex: 0 0 auto; max-height: 220px; }
+	.jy-ui.jy-markets .jy-markets-tool { font-size: 0; }
+	.jy-ui.jy-markets .jy-markets-tool::first-letter { font-size: 13px; }
+}

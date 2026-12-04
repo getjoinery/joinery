@@ -1,0 +1,92 @@
+{
+    "name": "Joinery Markets",
+    "version": "0.2.0",
+    "description": "A live price chart on your own site: candles, a watchlist, lines you draw, and built-in indicators (moving averages, VWAP, day-average levels, ADX, MACD, RSI). Shows demo prices until a member connects a brokerage account.",
+    "author": "Joinery",
+    "license": "PolyForm-Noncommercial-1.0.0",
+    "status": "experimental",
+    "receives_upgrades": true,
+    "included_in_publish": false,
+    "requires": {
+        "php": ">=8.0"
+    },
+    "tags": [
+        "charts",
+        "markets",
+        "stocks"
+    ],
+    "styles": [
+        "assets/css/markets.css"
+    ],
+    "profileMenu": [
+        {
+            "slug": "joinery-markets",
+            "title": "Markets",
+            "url": "/profile/joinery_markets",
+            "icon": "chart-line",
+            "visibility": "in",
+            "order": 58,
+            "settingActivate": "joinery_markets_active"
+        }
+    ],
+    "settingsGroups": {
+        "joinery_markets": "Joinery Markets"
+    },
+    "settings": [
+        {
+            "name": "joinery_markets_active",
+            "default": "1",
+            "group": "joinery_markets",
+            "label": "Markets enabled",
+            "type": "checkbox",
+            "helptext": "Turns the chart on. With it off the page says so and every action refuses; saved layouts, watchlists and drawings are untouched."
+        },
+        {
+            "name": "joinery_markets_poll_seconds",
+            "default": "3",
+            "group": "joinery_markets",
+            "label": "Live price refresh (seconds)",
+            "type": "number",
+            "validation": {
+                "number": true,
+                "min": 2,
+                "max": 60
+            },
+            "helptext": "How often an open chart asks for new prices. Lower feels more live and uses more of each member's hourly request allowance and of the price source's own limit: 3 seconds is about 1,300 requests an hour for one open tab."
+        },
+        {
+            "name": "joinery_markets_schwab_client_id",
+            "default": "",
+            "group": "oauth",
+            "label": "Charles Schwab app key",
+            "type": "text"
+        },
+        {
+            "name": "joinery_markets_schwab_client_secret",
+            "default": "",
+            "secret": true,
+            "group": "oauth",
+            "label": "Charles Schwab app secret"
+        }
+    ],
+    "sealed_secrets": [
+        {
+            "label": "Charles Schwab app secret",
+            "feature": "Markets brokerage connection",
+            "kind": "operator",
+            "locator": "joinery_markets_schwab_client_secret"
+        },
+        {
+            "label": "Brokerage access token",
+            "feature": "Markets brokerage connection",
+            "kind": "operator",
+            "locator": "mkc_market_connections.mkc_access_token"
+        },
+        {
+            "label": "Brokerage refresh token",
+            "feature": "Markets brokerage connection",
+            "kind": "operator",
+            "locator": "mkc_market_connections.mkc_refresh_token"
+        }
+    ]
+}

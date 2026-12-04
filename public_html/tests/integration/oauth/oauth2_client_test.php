@@ -13,6 +13,9 @@
  *
  * Run: php tests/integration/oauth/oauth2_client_test.php
  *
+ * @version 1.2 - where the app credentials travel (form fields, or a Basic
+ *                header for a provider that declares it); the HTTP status a
+ *                failed token request's exception carries
  * @version 1.1
  */
 
@@ -24,10 +27,14 @@ require_once(PathHelper::getIncludePath('includes/oauth/OAuth2Token.php'));
 require_once(PathHelper::getIncludePath('includes/oauth/OAuth2Exception.php'));
 require_once(PathHelper::getIncludePath('includes/oauth/OAuth2ProviderRegistry.php'));
 require_once(__DIR__ . '/fixtures/TestOAuthProvider.php');
+require_once(__DIR__ . '/fixtures/TestBasicAuthOAuthProvider.php');
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 
 class OAuth2ClientTest {
@@ -39,6 +46,13 @@ class OAuth2ClientTest {
     private function clientWith(array $responses): OAuth2Client {
         $mock = new MockHandler($responses);
         $stack = HandlerStack::create($mock);
+        return new OAuth2Client(new Client(['handler' => $stack]));
+    }
+
+    /** The same, also recording each request sent into $history. */
+    private function recordingClientWith(array $responses, array &$history): OAuth2Client {
+        $stack = HandlerStack::create(new MockHandler($responses));
+        $stack->push(Middleware::history($history));
         return new OAuth2Client(new Client(['handler' => $stack]));
     }
 
@@ -95,6 +109,49 @@ class OAuth2ClientTest {
         try { $client->exchangeCode($provider, 'bad', 'http://localhost/oauth_callback'); }
         catch (OAuth2Exception $e) { $threw = true; }
         $this->ok($threw, 'non-2xx token response throws OAuth2Exception');
+
+        // The exception says what the provider answered, as a number a caller
+        // can act on: a refusal is not a bad moment.
+        $this->ok($threw && $e->getCode() === 400, 'a refused token request carries its HTTP status as the code');
+        $client = $this->clientWith([$this->jsonResponse(503, ['error' => 'temporarily_unavailable'])]);
+        $code = null;
+        try { $client->refresh($provider, 'rt'); }
+        catch (OAuth2Exception $e) { $code = $e->getCode(); }
+        $this->ok($code === 503, 'a server error carries 503');
+        $client = $this->clientWith([new ConnectException('no route', new Request('POST', 'http://localhost/token'))]);
+        $code = null;
+        try { $client->refresh($provider, 'rt'); }
+        catch (OAuth2Exception $e) { $code = $e->getCode(); }
+        $this->ok($code === 0, 'a request nothing answered carries 0');
+
+        // App credentials travel as form fields by default...
+        $history = [];
+        $client = $this->recordingClientWith([$this->jsonResponse(200, ['access_token' => 'at-3'])], $history);
+        $client->refresh($provider, 'rt');
+        parse_str((string)$history[0]['request']->getBody(), $sent);
+        $this->ok(($sent['client_id'] ?? '') === 'test-client-id' && ($sent['client_secret'] ?? '') === 'test-client-secret',
+            'default: client id and secret are form fields');
+        $this->ok(!$history[0]['request']->hasHeader('Authorization'), 'default: no Authorization header');
+
+        // ...and as a Basic header for a provider that declares it.
+        $basic = TestBasicAuthOAuthProvider::class;
+        $history = [];
+        $client = $this->recordingClientWith([
+            $this->jsonResponse(200, ['access_token' => 'at-4']),
+            $this->jsonResponse(200, ['access_token' => 'at-5']),
+        ], $history);
+        $client->refresh($basic, 'rt');
+        $client->exchangeCode($basic, 'the-code', 'http://localhost/oauth_callback');
+        foreach ($history as $i => $sent_request) {
+            parse_str((string)$sent_request['request']->getBody(), $sent);
+            $what = $i === 0 ? 'refresh' : 'code exchange';
+            $this->ok($sent_request['request']->getHeaderLine('Authorization') === 'Basic ' . base64_encode('test-client-id:test-client-secret'),
+                'declared: ' . $what . ' carries the credentials as a Basic header');
+            $this->ok(!isset($sent['client_id']) && !isset($sent['client_secret']),
+                'declared: ' . $what . ' carries no credential form fields');
+        }
+        $this->ok(($sent['grant_type'] ?? '') === 'authorization_code' && ($sent['code'] ?? '') === 'the-code',
+            'declared: the grant fields are still in the form');
 
         // A 200 with no access_token also throws.
         $client = $this->clientWith([$this->jsonResponse(200, ['nope' => 1])]);

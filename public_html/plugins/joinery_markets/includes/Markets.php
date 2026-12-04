@@ -1,0 +1,224 @@
+<?php
+/**
+ * Markets — the plugin's shared rules: who may use it, what a symbol looks
+ * like, which price source answers for a member, and the checks on what a
+ * member saves.
+ *
+ * @version 1.1.0
+ */
+
+/** A refusal with a message the member can read. */
+class MarketsRefusal extends Exception {}
+
+class Markets {
+
+	const SYMBOL_PATTERN = '/^[A-Za-z0-9.$\/^:_-]{1,32}$/';
+	const MAX_LAYOUT_BYTES = 65536;
+	const MAX_WATCHLIST = 50;
+	const MAX_DRAWINGS_PER_SYMBOL = 500;
+	const MAX_BARS = 5000;
+	const DEFAULT_BARS = 1500;
+
+	/**
+	 * The signed-in member's id.
+	 *
+	 * @throws MarketsRefusal when nobody is signed in or the feature is off
+	 */
+	public static function requireMember(): int {
+		$user_id = (int)SessionControl::get_instance()->get_user_id();
+		if (!$user_id) {
+			throw new MarketsRefusal('Sign in required.');
+		}
+		if (!Globalvars::get_instance()->get_setting('joinery_markets_active', true, true)) {
+			throw new MarketsRefusal('Markets is turned off on this site.');
+		}
+		return $user_id;
+	}
+
+	/** Seconds between live price requests, never under 2. Matches plugin.json's default. */
+	public static function pollSeconds(): int {
+		$value = (int)Globalvars::get_instance()->get_setting('joinery_markets_poll_seconds', true, true);
+		return max(2, $value ?: 3);
+	}
+
+	/** What the page's script needs to know about this site. */
+	public static function clientSettings(): array {
+		return array(
+			'poll_seconds'  => self::pollSeconds(),
+			'max_watchlist' => self::MAX_WATCHLIST,
+			'max_bars'      => self::MAX_BARS,
+		);
+	}
+
+	/**
+	 * A symbol as typed, upper-cased.
+	 *
+	 * @throws MarketsRefusal when it is not a symbol
+	 */
+	public static function symbol($value): string {
+		$symbol = strtoupper(trim((string)$value));
+		if (!preg_match(self::SYMBOL_PATTERN, $symbol)) {
+			throw new MarketsRefusal('That is not a symbol.');
+		}
+		return $symbol;
+	}
+
+	/** @throws MarketsRefusal */
+	public static function interval($value): string {
+		$interval = (string)$value;
+		if (!in_array($interval, MarketSessions::INTERVALS, true)) {
+			throw new MarketsRefusal('Unknown interval.');
+		}
+		return $interval;
+	}
+
+	/**
+	 * The price source that answers for a member: their connected account's,
+	 * or demo data when they have none.
+	 *
+	 * @throws MarketSourceException with reason 'reconnect' when their sign-in has lapsed
+	 */
+	public static function sourceFor(int $user_id): MarketDataSource {
+		$row = MarketConnections::usable($user_id);
+		if ($row === null) {
+			return new SampleMarketSource();
+		}
+		return new SchwabMarketSource(MarketConnections::accessToken($row));
+	}
+
+	/** Is this source's data made up? */
+	public static function isDemo(MarketDataSource $source): bool {
+		return $source::key() === SampleMarketSource::key();
+	}
+
+	/** What the page shows about the member's connection. */
+	public static function connectionState(int $user_id): array {
+		return MarketConnections::state($user_id);
+	}
+
+	/**
+	 * How far back to ask a source for, to be sure of $count bars ending at $to.
+	 * Generous on purpose: nights, weekends and holidays hold no bars, and the
+	 * answer is trimmed to the newest $count.
+	 */
+	public static function reachFor(string $interval, int $count, int $to, bool $extended): int {
+		if ($interval === 'W') {
+			return $to - ($count + 2) * 7 * 86400;
+		}
+		if ($interval === 'D') {
+			return $to - (int)ceil(($count + 5) * 7 / 5 + 10) * 86400;
+		}
+		$seconds = MarketSessions::INTERVAL_SECONDS[$interval];
+		$session = $extended
+			? MarketSessions::POST_CLOSE - MarketSessions::PRE_OPEN
+			: MarketSessions::CLOSE - MarketSessions::OPEN;
+		$per_day = max(1, intdiv($session, $seconds));
+		$days = (int)ceil($count / $per_day) + 1;
+		return $to - (int)ceil($days * 7 / 5 + 4) * 86400;
+	}
+
+	// ------------------------------------------------------------------
+	// What a member saves
+	// ------------------------------------------------------------------
+
+	/** @throws MarketsRefusal */
+	public static function cleanLayout($layout): array {
+		if (!is_array($layout)) {
+			throw new MarketsRefusal('The layout is not readable.');
+		}
+		if (strlen((string)json_encode($layout)) > self::MAX_LAYOUT_BYTES) {
+			throw new MarketsRefusal('The layout is too large to save.');
+		}
+		return $layout;
+	}
+
+	/** An ordered list of distinct symbols. @throws MarketsRefusal */
+	public static function cleanWatchlist($list): array {
+		if (!is_array($list)) {
+			throw new MarketsRefusal('The watchlist is not readable.');
+		}
+		$out = array();
+		foreach ($list as $value) {
+			$symbol = self::symbol($value);
+			$out[$symbol] = $symbol;
+		}
+		if (count($out) > self::MAX_WATCHLIST) {
+			throw new MarketsRefusal('A watchlist holds at most ' . self::MAX_WATCHLIST . ' symbols.');
+		}
+		return array_values($out);
+	}
+
+	/**
+	 * A drawing's anchors: one price for a horizontal line, two time-and-price
+	 * points for a line.
+	 *
+	 * @throws MarketsRefusal
+	 */
+	public static function cleanPoints(string $kind, $points): array {
+		$need = $kind === 'hline' ? 1 : 2;
+		if (!is_array($points) || count($points) !== $need) {
+			throw new MarketsRefusal('That drawing is not complete.');
+		}
+		$out = array();
+		foreach (array_values($points) as $point) {
+			if (!is_array($point) || !isset($point['p']) || !is_numeric($point['p'])) {
+				throw new MarketsRefusal('That drawing is not complete.');
+			}
+			$clean = array('p' => (float)$point['p']);
+			if ($kind === 'line') {
+				if (!isset($point['t']) || !is_numeric($point['t']) || (int)$point['t'] <= 0) {
+					throw new MarketsRefusal('That drawing is not complete.');
+				}
+				$clean = array('t' => (int)$point['t'], 'p' => (float)$point['p']);
+			}
+			$out[] = $clean;
+		}
+		return $out;
+	}
+
+	/** A drawing's style, reduced to the keys and values the page understands. */
+	public static function cleanStyle($style): array {
+		$style = is_array($style) ? $style : array();
+		$out = array();
+		if (isset($style['color']) && preg_match('/^#[0-9a-fA-F]{3,8}$/', (string)$style['color'])) {
+			$out['color'] = (string)$style['color'];
+		}
+		if (isset($style['width']) && is_numeric($style['width'])) {
+			$out['width'] = max(1, min(6, (int)$style['width']));
+		}
+		if (isset($style['dash']) && in_array($style['dash'], array('solid', 'dash', 'dot'), true)) {
+			$out['dash'] = $style['dash'];
+		}
+		foreach (array('extend_left', 'extend_right') as $flag) {
+			if (isset($style[$flag])) {
+				$out[$flag] = filter_var($style[$flag], FILTER_VALIDATE_BOOLEAN);
+			}
+		}
+		if (isset($style['text']) && is_string($style['text']) && $style['text'] !== '') {
+			$out['text'] = mb_substr($style['text'], 0, 80);
+		}
+		return $out;
+	}
+
+	/** A member's own drawing, or a refusal that reads the same as "no such drawing". @throws MarketsRefusal */
+	public static function drawingFor($id, int $user_id): MarketDrawing {
+		$rows = new MultiMarketDrawing(array('mkd_market_drawing_id' => (int)$id, 'mkd_usr_user_id' => $user_id, 'deleted' => FALSE));
+		foreach ($rows as $row) {
+			return $row;
+		}
+		throw new MarketsRefusal('Drawing not found.');
+	}
+
+	/** A member's drawings on a symbol, oldest first. */
+	public static function drawingsFor(int $user_id, string $symbol): array {
+		$rows = new MultiMarketDrawing(
+			array('mkd_usr_user_id' => $user_id, 'mkd_symbol' => $symbol, 'deleted' => FALSE),
+			array('mkd_market_drawing_id' => 'ASC')
+		);
+		$out = array();
+		foreach ($rows as $row) {
+			$out[] = $row->payload();
+		}
+		return $out;
+	}
+}

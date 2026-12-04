@@ -13,7 +13,10 @@
  * OAuth2ProviderRegistry returns) because OAuth2Provider is an all-static
  * interface; static methods are called on it directly.
  *
- * @version 1.1
+ * @version 1.2
+ * @changelog 1.2 - a provider implementing OAuth2TokenBasicAuth has its app
+ *   credentials sent as an HTTP Basic header; a failed token request's
+ *   OAuth2Exception carries the HTTP status as its code (0 with no response)
  * @changelog 1.1 - fetchIdentity(): a bearer GET against the provider-declared
  *   profile endpoint, so a consumer learns who signed in instead of asking
  */
@@ -167,17 +170,31 @@ class OAuth2Client {
      * credentials. Never includes credentials or tokens in thrown messages.
      */
     private function tokenRequest(string $providerClass, array $params): OAuth2Token {
-        $params['client_id'] = $providerClass::getClientId();
-        $params['client_secret'] = $providerClass::getClientSecret();
+        $options = [
+            'headers'     => ['Accept' => 'application/json'],
+            'http_errors' => true,
+        ];
+        // Where the app credentials travel is the provider's to say: form
+        // fields by default, an HTTP Basic header for one that declares it.
+        if (is_subclass_of($providerClass, 'OAuth2TokenBasicAuth')) {
+            $options['auth'] = [$providerClass::getClientId(), $providerClass::getClientSecret()];
+        } else {
+            $params['client_id'] = $providerClass::getClientId();
+            $params['client_secret'] = $providerClass::getClientSecret();
+        }
+        $options['form_params'] = $params;
 
         try {
-            $response = $this->http->request('POST', $providerClass::getTokenEndpoint(), [
-                'form_params' => $params,
-                'headers'     => ['Accept' => 'application/json'],
-                'http_errors' => true,
-            ]);
+            $response = $this->http->request('POST', $providerClass::getTokenEndpoint(), $options);
         } catch (RequestException $e) {
-            throw new OAuth2Exception('OAuth2 token request failed: ' . self::describeError($e));
+            // The status is the exception's code, so a caller can tell a
+            // provider's refusal (400/401) from a bad moment (5xx, or 0 when
+            // nothing answered) without reading the message.
+            $failed = $e->getResponse();
+            throw new OAuth2Exception(
+                'OAuth2 token request failed: ' . self::describeError($e),
+                $failed !== null ? $failed->getStatusCode() : 0
+            );
         } catch (Throwable $e) {
             throw new OAuth2Exception('OAuth2 token request failed: ' . $e->getMessage());
         }

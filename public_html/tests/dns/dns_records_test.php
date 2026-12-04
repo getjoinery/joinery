@@ -15,6 +15,7 @@
  * that resolves to the wrong address, and a credential that outlives its
  * publish. None of them needs a live provider to test.
  *
+ * @version 1.8 - a provider shipped by an active plugin declares its fields in that plugin's manifest
  * @version 1.7 - a press with the vault locked waits behind an in-place Unlock
  * @version 1.6 - a press box renders one confirmed action, no ticks, and the keys it covers
  * @version 1.5 - SRV is part of the vocabulary now (Joinery Direct's capability record)
@@ -414,6 +415,13 @@ $declared_names = array();
 foreach ($declared['settings'] ?? array() as $row) {
 	$declared_names[$row['name']] = true;
 }
+// A provider an active plugin ships declares its fields in that plugin's manifest.
+foreach (PluginHelper::getActivePlugins() as $plugin_name => $plugin) {
+	$manifest = json_decode((string)@file_get_contents(PathHelper::getIncludePath('plugins/' . $plugin_name . '/plugin.json')), true);
+	foreach ($manifest['settings'] ?? array() as $row) {
+		$declared_names[$row['name']] = true;
+	}
+}
 
 $providers = OAuth2ProviderRegistry::all();
 check(count($providers) > 0, 'the OAuth provider registry discovers providers');
@@ -425,7 +433,7 @@ foreach ($providers as $key => $provider_class) {
 	$has_secret = false;
 	foreach ($fields as $setting => $spec) {
 		check(isset($declared_names[$setting]),
-			$key . ': ' . $setting . ' is declared in settings.json');
+			$key . ': ' . $setting . ' is declared in settings.json or its plugin\'s plugin.json');
 		check(trim((string)($spec['label'] ?? '')) !== '',
 			$key . ': ' . $setting . ' has a label to render');
 		if (!empty($spec['secret'])) { $has_secret = true; }

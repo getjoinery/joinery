@@ -1,0 +1,57 @@
+<?php
+/**
+ * MarketDrawing — one line a member drew on a symbol's chart.
+ *
+ * A drawing belongs to a member and a symbol and shows on every interval.
+ *
+ *   mkd_kind    hline   one anchor, a price          points: [{p}]
+ *               line    two anchors, time and price  points: [{t, p}, {t, p}]
+ *   mkd_style   { color, width, dash, extend_left, extend_right, text }
+ *
+ * A time is epoch seconds UTC. A member deletes their own drawing as a soft
+ * delete (mkd_delete_time); the page's undo puts one back by saving it again
+ * as a new row.
+ *
+ * @version 1.1.0
+ */
+
+class MarketDrawing extends SystemBase {
+
+	const KINDS = array('hline', 'line');
+
+	public static $prefix = 'mkd';
+	public static $tablename = 'mkd_market_drawings';
+	public static $access_class = 'personal';
+	public static $pkey_column = 'mkd_market_drawing_id';
+
+	public static $field_specifications = array(
+		'mkd_market_drawing_id' => array('type' => 'int8', 'is_nullable' => false, 'serial' => true),
+		'mkd_usr_user_id' => array('type' => 'int8', 'is_nullable' => false, 'required' => true, 'index' => true),
+		'mkd_symbol'      => array('type' => 'varchar(32)', 'is_nullable' => false, 'required' => true, 'index' => true),
+		'mkd_kind'        => array('type' => 'varchar(16)', 'is_nullable' => false, 'required' => true),
+		'mkd_points'      => array('type' => 'jsonb', 'is_nullable' => false),
+		'mkd_style'       => array('type' => 'jsonb', 'is_nullable' => true),
+		'mkd_create_time' => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
+		'mkd_update_time' => array('type' => 'timestamp(6)', 'stamp_on_save' => true),
+		'mkd_delete_time' => array('type' => 'timestamp(6)', 'is_nullable' => true),
+	);
+
+	protected static $foreign_key_actions = array(
+		'mkd_usr_user_id' => array('action' => 'cascade'),
+	);
+
+	/** The drawing as the page holds it. */
+	public function payload(): array {
+		return array(
+			'id'     => (int)$this->key,
+			'symbol' => (string)$this->get('mkd_symbol'),
+			'kind'   => (string)$this->get('mkd_kind'),
+			'points' => $this->get_json_decoded('mkd_points') ?: array(),
+			'style'  => $this->get_json_decoded('mkd_style') ?: new stdClass(),
+		);
+	}
+}
+
+class MultiMarketDrawing extends SystemMultiBase {
+	protected static $model_class = 'MarketDrawing';
+}

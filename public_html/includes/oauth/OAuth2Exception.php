@@ -8,6 +8,12 @@
  * crashing a batch job. The message is safe to log — it never contains a
  * client secret, access token, or refresh token.
  *
+ * A failed token request carries the provider's HTTP status as getCode(), and
+ * 0 when nothing answered: 400 or 401 on a refresh means the provider refused
+ * the refresh token (the person must sign in again), anything else is a bad
+ * moment worth retrying.
+ *
+ * @version 1.1 - a failed token request's code is the HTTP status
  * @version 1.0
  */
 class OAuth2Exception extends Exception {

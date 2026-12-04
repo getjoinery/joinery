@@ -17,8 +17,9 @@ that needs OAuth is a new **consumer**; a new identity provider is a new
 | Class | Role |
 |-------|------|
 | `OAuth2Client` | The grant engine (on Guzzle): `beginConsent`, `exchangeCode`, `refresh`, `ensureFresh`. Provider- and feature-agnostic. |
-| `OAuth2Provider` (interface) | A provider's static identity: endpoints + which settings hold its credentials. Implementations live in `includes/oauth/providers/`. |
-| `OAuth2ProviderRegistry` | Discovers providers by interface. `get($key)`, `all()`, `configured()`. |
+| `OAuth2Provider` (interface) | A provider's static identity: endpoints + which settings hold its credentials. Implementations live in core `includes/oauth/providers/` and active-plugin `includes/oauth_providers/`. |
+| `OAuth2ProviderRegistry` | Discovers providers by interface across both places. `get($key)`, `all()`, `configured()`. |
+| `OAuth2TokenBasicAuth` (interface) | A marker a provider adds when its token endpoint takes the app credentials as an HTTP Basic header. |
 | `OAuth2Token` | Immutable token value object: access/refresh tokens, absolute UTC expiry, scope. `isExpired()`, `withRefreshedAccess()`. |
 | `OAuth2State` | Session-stored, single-use CSRF + dispatch carrier. The `state` param is an opaque random nonce; all flow data lives server-side in `$_SESSION['oauth_flows']`. |
 | `OAuth2Consumer` (interface) | How a feature receives its token: a purpose key + `onTokenGranted()`. Discovered across core `includes/oauth/consumers/` and active-plugin `includes/oauth_consumers/`. |
@@ -83,6 +84,31 @@ needed. See [A provider declares its own fields](#a-provider-declares-its-own-fi
 Use `DeclaresNoOAuthIdentity` too, unless the provider can say **who** signed in —
 see below.
 
+### A provider a plugin ships
+
+A provider whose service belongs to one plugin's feature lives in that plugin's
+`includes/oauth_providers/`. It is discovered while the plugin is active, so it
+is listed on the OAuth Providers page only on a site that runs the plugin.
+
+A plugin's settings carry the plugin's name, so such a provider overrides
+`configFields()` to name its own two settings (`{plugin}_{key}_client_id`,
+`{plugin}_{key}_client_secret`) and declares both in `plugin.json` in the
+`oauth` group, each with a label, the secret one with `"secret": true`. The
+OAuth Providers page draws a declared setting through its group, and its saver
+seals the secret. The secret also needs a `sealed_secrets` entry in the same
+`plugin.json`, or the save is refused.
+
+### Where the app credentials travel
+
+`OAuth2Client` posts the client id and secret to the token endpoint as form
+fields. A provider whose token endpoint takes them as an `Authorization: Basic`
+header also implements the empty `OAuth2TokenBasicAuth` interface; the client
+then sends the header and leaves the two fields out of the form.
+
+```php
+class MyOAuthProvider implements OAuth2Provider, OAuth2TokenBasicAuth { … }
+```
+
 ## Identity: who signed in
 
 A consumer that connects a *person's* account needs to know which account it got.
@@ -141,6 +167,19 @@ Keep a token fresh before use:
 ```php
 $token = $client->ensureFresh(OAuth2ProviderRegistry::get('google'), $token);
 // persist $token if it changed
+```
+
+A failed token request throws `OAuth2Exception` whose `getCode()` is the
+provider's HTTP status, or `0` when nothing answered. On a refresh, `400` or
+`401` means the provider refused the refresh token and the person has to sign
+in again; any other code is worth retrying.
+
+```php
+try {
+    $token = $client->ensureFresh($providerClass, $token);
+} catch (OAuth2Exception $e) {
+    $sign_in_again = in_array($e->getCode(), [400, 401], true);
+}
 ```
 
 ### First consumer: Inbound IMAP
