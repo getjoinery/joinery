@@ -13,11 +13,11 @@ logic/notifications_logic.php  → auto-loaded by the view (optional)
 
 Both files participate in the theme override chain, so themes can override them by placing their own versions in `theme/{theme}/views/` or `theme/{theme}/logic/`.
 
-This "view directory fallback" is the primary way simple pages are added. Most existing pages (`/login`, `/cart`, `/products`, `/pricing`, `/booking`, etc.) work this way with no serve.php entry.
+This "view directory fallback" is the primary way simple pages are added. Most existing pages (`/login`, `/booking`, `/notifications`, etc.) work this way with no route entry.
 
-## When You DO Need a serve.php Route
+## When You DO Need a Route
 
-The view fallback handles simple pages. You need an explicit route in `serve.php` when:
+Core's route table is `includes/core_routes.php`, which returns it; `serve.php`, the front controller, reads it on every request. The view fallback handles simple pages. You need an explicit route in the table when:
 
 | Scenario | Example | Why fallback isn't enough |
 |----------|---------|--------------------------|
@@ -35,10 +35,11 @@ The view fallback handles simple pages. You need an explicit route in `serve.php
 Requests are processed in this order — first match wins:
 
 ```
+0. Area words       → A plugin area's word becomes its internal address (see Plugin areas and words)
 1. Static routes     → Assets (CSS, JS, images) served with cache headers
 2. Plugin routes     → Plugin-registered routes (checked before main routes)
 3. Custom routes     → PHP closures for complex logic
-4. Dynamic routes    → View routes defined in serve.php
+4. Dynamic routes    → View routes from core's table and the plugins'
 5. View fallback     → Automatic: /foo → views/foo.php (theme-aware)
 6. 404               → No match found
 ```
@@ -79,7 +80,7 @@ A template's name starts with `page_`. `Page::prepare()` refuses a template that
 
 ## Route Configuration Reference
 
-Routes are defined in `serve.php` in three categories:
+Core's routes are defined in `includes/core_routes.php` in three categories:
 
 ### Static Routes
 
@@ -181,13 +182,29 @@ Two guarantees:
 - **Inactive plugin → hard 404.** A plugin-delegated route is exclusively owned by its plugin. When the plugin is inactive or absent, the URL 404s outright — it never falls through to a theme or base view of the same name.
 - **The plugin gate runs before `check_setting`.** The gating setting row is seeded at plugin activation, so on a never-activated install it does not exist; checking the plugin first is what keeps that case a 404 instead of a silent fall-through.
 
-Use plugin delegation for top-level URLs a plugin owns. Plugin pages under the plugin's own namespace (`/{plugin}/...`, `/profile/{plugin}/...`, `/admin/{plugin}/...`; see [Plugin Developer Guide](plugin_developer_guide.md)) need no serve.php entry — they auto-discover.
+Use plugin delegation for top-level URLs a plugin owns. Plugin pages under the plugin's own namespace (`/{plugin}/...`, `/profile/{plugin}/...`, `/admin/{plugin}/...`; see [Plugin Developer Guide](plugin_developer_guide.md)) need no route entry — they auto-discover.
 
 **A view a route serves has one address.** When a route (core's or a plugin's) names a plugin view, that view answers only at the route's address: `plugins/store/views/cart.php` answers at `/cart`, and `/store/cart` is a 404. Auto-discovery never serves it a second time without the route's gate and options.
 
 A plugin's own `serve.php` routes are held to its namespace: `dynamic` and `custom` routes outside `/{plugin}`, `/profile/{plugin}` and `/admin/{plugin}` are dropped with a logged warning, and `static` routes are never served (core's static routes are matched before plugin routes join the table).
 
 A handler route finds its file the way a view route does: in the plugin its `plugin` option names, or else the plugin its address names (`/office_editor/wopi/...` → `plugins/office_editor/`).
+
+#### Plugin areas and words
+
+A plugin can divide its pages into **areas**, each answering at a **word** the site owner chooses: the store's `cart` area at `/cart/...`, its member `account` area at `/profile/billing/...`. The plugin declares its areas in `plugin.json` and suggests a word for each (see [Plugin Developer Guide](plugin_developer_guide.md#areas-and-words)); the Plugins page shows where each answers and lets the owner change it (**Addresses**).
+
+- **Internal address.** Every area page has `/{plugin}/{area}/{rest}` (profile scope: `/profile/{plugin}/{area}/{rest}`), and the plugin's `serve.php` declares an explicit route there. Auto-discovery never finds an area page by its word.
+- **Public address.** Before any route is matched, after the page cache is read, the router looks at the first segment (or the one after `/profile/`):
+  1. a **retired word** (one the owner renamed away from) forwards to the area's current address, query string kept;
+  2. the **internal address** of an area that has a word forwards to `/{word}/{rest}`;
+  3. an **active word** becomes the internal address, and matching goes on from there.
+  A forward is a 301 for GET and HEAD and a 308 for any other method, so a form or webhook posting to an old address keeps its method and body. It carries `Cache-Control: no-store`, because the owner can later give the word to another plugin. The rest of the path is percent-encoded again, segment by segment.
+
+  Only the path matching reads changes. The page cache, the URL redirect table and `REQUEST_URI` see the address as requested, so a cached page and a redirect row are both keyed by the public address. A retired word's forward runs before the URL redirect table, so it wins over a row for the same path. `RouteHelper::getAreaRewrite()` names the rewrite; in match-only mode a forward is the result type `area_redirect`.
+- **One holder per word.** A word belongs to one area of one plugin, or to core, never both. `AddressSpace::holder($scope, $segment)` is the only thing that decides: core holds every first segment of its route table, its views (`views/{word}.php`, `views/{word}/`), every top-level entry of `public_html`, the reserved plugin names and the words core keeps (`search`, `help`, `account`, `members`, `support`, `status`, `feed`, `tag`, `about`, `contact`, `terms`, `privacy`); every installed plugin's name is held; and so is every word a row holds, active or retired. Profile scope is its own space: core's `/profile/{word}` routes and `views/profile/{word}.php`.
+- **Words are stored** in `paw_plugin_area_words` (`PluginAreaWord`). With the table missing (an upgrade between its file swap and its schema step), every area answers at its internal address and nothing throws.
+- **A word core later answers** stays the site's: core's new page is not reachable there. Sync, the upgrade (before the swap) and the top of the Plugins page name each such word so the owner can rename it.
 
 #### Permission levels and the `min_permission => 0` gotcha
 
@@ -238,11 +255,11 @@ A handler that returns `true` and writes nothing is answered with a 500 and a `R
 views/notifications.php          → /notifications
 logic/notifications_logic.php    → auto-loaded (optional)
 ```
-No serve.php change needed.
+No route needed.
 
 ### Slug-based content page
 ```php
-// In serve.php dynamic routes:
+// In includes/core_routes.php, dynamic routes:
 '/product/{slug}' => [
     'view' => 'views/product',
     'check_setting' => 'products_active'

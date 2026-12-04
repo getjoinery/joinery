@@ -20,6 +20,7 @@
  * run in a child (fixtures/route_in_child.php) with settings changed in its
  * memory only.
  *
+ * @version 1.1 - core's route table is one return of literals and closures (review F11)
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -172,5 +173,70 @@ check($copies_wrong === array(), "each per-plugin theme copy is the one found fo
 
 $core_flat = PathHelper::getThemeFilePath('index.php', 'views', 'system', 'phillyzouk-html5', null, false, false);
 check($core_flat === "$root/theme/phillyzouk-html5/views/index.php", "a core view still takes the theme's flat copy", (string)$core_flat);
+
+// ── Core's route table ─────────────────────────────────────────────────────
+section("Core's route table is one return of literals and closures");
+// The upgrade preflight includes the incoming release's copy in the running
+// release's process (AddressSpace::coreWords()): anything run at the top level
+// could name what only the new release has.
+$tokens = PhpToken::tokenize((string)file_get_contents("$root/includes/core_routes.php"));
+$depth = 0;
+$top_statements = 0;
+$first = null;
+$top_calls = array();
+foreach ($tokens as $i => $t) {
+	if ($t->isIgnorable() || $t->id === T_OPEN_TAG) {
+		continue;
+	}
+	if ($first === null) {
+		$first = $t->id;
+	}
+	if (in_array($t->text, array('(', '[', '{'), true) || $t->id === T_CURLY_OPEN || $t->id === T_DOLLAR_OPEN_CURLY_BRACES) {
+		$depth++;
+	} elseif (in_array($t->text, array(')', ']', '}'), true)) {
+		$depth--;
+	} elseif ($t->text === ';' && $depth === 0) {
+		$top_statements++;
+	}
+}
+// Outside closure bodies: no call, no new, no static access, no constant but true/false/null.
+$in_function = 0;
+$fdepth = array();
+$depth = 0;
+foreach ($tokens as $i => $t) {
+	if ($t->isIgnorable()) {
+		continue;
+	}
+	if ($t->id === T_FUNCTION || $t->id === T_FN) {
+		$in_function++;
+		$fdepth[] = null;
+		continue;
+	}
+	if ($t->text === '{') {
+		$depth++;
+		if (!empty($fdepth) && end($fdepth) === null) {
+			$fdepth[count($fdepth) - 1] = $depth;
+		}
+		continue;
+	}
+	if ($t->text === '}') {
+		if (!empty($fdepth) && end($fdepth) === $depth) {
+			array_pop($fdepth);
+			$in_function--;
+		}
+		$depth--;
+		continue;
+	}
+	if ($in_function > 0) {
+		continue;
+	}
+	if ($t->id === T_NEW || $t->id === T_DOUBLE_COLON
+			|| ($t->id === T_STRING && !in_array(strtolower($t->text), array('true', 'false', 'null'), true))) {
+		$top_calls[] = "line {$t->line}: {$t->text}";
+	}
+}
+check($first === T_RETURN && $top_statements === 1, 'the file is a single return statement',
+	'first token ' . ($first === null ? 'none' : token_name($first)) . ", $top_statements top-level statements");
+check($top_calls === array(), 'and runs nothing outside its closures', implode("\n", $top_calls));
 
 harness_finish();

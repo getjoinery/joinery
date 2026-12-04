@@ -29,6 +29,7 @@
  * peak memory, and each PHP warning or error raised as its type and file:line
  * only — never the message text, which can carry a row's value.
  *
+ * @version 1.5 - a menu row stored as an {area:PLUGIN.LABEL} link is probed at the area's word
  * @version 1.4 - a warning silenced with @ is not recorded
  * @version 1.3 - node_pages() lists every admin page of an active plugin, so a plugin's tabs can be probed
  * @version 1.2 - the step-up page lives at /profile/verify-stepup
@@ -263,7 +264,7 @@ class PageProbe {
 		$pages = ['/' => true];
 		foreach (new MultiAdminMenu(array()) as $m) {
 			if ((int)$m->get('amu_disable') === 1) { continue; }
-			$p = trim((string)$m->get('amu_defaultpage'));
+			$p = trim((string)PluginAreas::resolveLink($m->get('amu_defaultpage')));
 			if ($p === '' || strpos($p, '?') !== false || strpos($p, '#') !== false) { continue; }
 			if ($p[0] !== '/') { $p = '/admin/' . $p; }
 			$pages[$p] = true;

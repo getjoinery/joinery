@@ -27,7 +27,7 @@ check($source !== false && $source !== '', 'RouteHelper.php is readable');
 // display_404_page() elsewhere in routing (URL shortener, strict .php policy)
 // stays allowed.
 $start = strpos($source, '6. View directory fallback');
-$end = strpos($source, '8. Final fallback', (int)$start);
+$end = strpos($source, '. Final fallback - 404', (int)$start);
 check($start !== false && $end !== false && $end > $start,
 	'the fallback render block is locatable by its step markers');
 $block = substr($source, (int)$start, (int)$end - (int)$start);

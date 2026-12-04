@@ -1,0 +1,379 @@
+<?php
+/** @joinery-test
+ * name: plugin_area_words
+ * tier: db
+ * env: dev-only
+ * needs: []
+ */
+/**
+ * Plugin areas and the words they answer at (specs/plugin_page_addresses.md §2):
+ *   - an area gets its suggested word at activation, and one whose word is
+ *     taken answers at its fallback address while activation succeeds;
+ *   - the router rewrites a word to the area's internal address, forwards the
+ *     internal address and a retired word (query string kept), in match-only
+ *     mode without exiting;
+ *   - PluginHelper::url(), areaPath(), a model's $url_area and stored
+ *     {area:...} links follow the word, and url() is null with the plugin off
+ *     and throws on an undeclared area or page;
+ *   - rename, give and free; every change clears the page cache, and a rename
+ *     moves the SEO rows under the old address;
+ *   - the gatekeeper: core pages and routes, reserved words, plugin names and
+ *     rows hold words; install refuses a name a word holds (R11); a word core
+ *     later answers stays the site's and is reported;
+ *   - profile scope is its own space of words;
+ *   - with the words table missing, everything answers at fallback addresses;
+ *   - deactivation keeps the words, uninstall deletes them.
+ *
+ * Two fixture plugins are written under plugins/ for the run (routing finds
+ * plugins there only) and installed on the test database.
+ *
+ * @version 1.1 - review fixes: encoded and 308 forwards, folders hold names, the losing area's SEO rows, relabelled and malformed areas, cache cleared at uninstall
+ * @version 1.0
+ */
+
+if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
+
+require_once(__DIR__ . '/../lib/harness.php');
+harness_boot();
+harness_test_mode();
+
+$manager = PluginManager::getInstance();
+$db = DbConnector::get_instance()->get_db_link();
+$root = rtrim(PathHelper::getIncludePath(''), '/');
+$A = 'zzareaone';
+$B = 'zzareatwo';
+
+$rm_tree = function (string $dir) {
+	if (!is_dir($dir)) { return; }
+	foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+			RecursiveIteratorIterator::CHILD_FIRST) as $p) {
+		$p->isDir() ? @rmdir($p->getPathname()) : @unlink($p->getPathname());
+	}
+	@rmdir($dir);
+};
+$clean = function () use ($rm_tree, $db, $root, $A, $B) {
+	$rm_tree("$root/plugins/zzareathree");
+	foreach (array($A, $B) as $name) {
+		$rm_tree("$root/plugins/$name");
+		foreach (array('pil_plugin_install_ledger' => 'pil_plugin', 'plm_plugin_migrations' => 'plm_plugin_name',
+				'paw_plugin_area_words' => 'paw_plugin', 'plg_plugins' => 'plg_name') as $table => $col) {
+			$db->prepare("DELETE FROM $table WHERE $col = ?")->execute(array($name));
+		}
+	}
+	$db->prepare("DELETE FROM spm_seo_page_metadata WHERE spm_path LIKE '/zz%'")->execute();
+	PluginAreas::forget();
+	PluginHelper::forgetActiveSet();
+};
+// The tree's modes (755/644).
+$write = function (string $path, string $content) {
+	@mkdir(dirname($path), 0755, true);
+	@chmod(dirname($path), 0755);
+	file_put_contents($path, $content);
+	@chmod($path, 0644);
+};
+$fixture = function (string $name, array $areas, array $routes, array $views) use ($write, $root) {
+	$dir = "$root/plugins/$name";
+	$write("$dir/plugin.json", json_encode(array(
+		'name' => "Area words fixture $name", 'version' => '1.0.0', 'description' => 'Harness fixture; safe to delete',
+		'author' => 'Joinery', 'license' => 'PolyForm-Noncommercial-1.0.0', 'status' => 'experimental',
+		'areas' => $areas,
+	), JSON_PRETTY_PRINT));
+	$write("$dir/LICENSE.md", (string)file_get_contents("$root/plugins/joinery_blog/LICENSE.md"));
+	$write("$dir/serve.php", "<?php\n\$routes = " . var_export(array('dynamic' => $routes), true) . ";\n");
+	foreach ($views as $view) {
+		$write("$dir/$view.php", "<?php echo 'fixture $name $view';\n");
+	}
+};
+
+/** What routing would do with a path, without doing it. */
+function paw_match(string $path, array $get = array()): ?array {
+	RouteHelper::$match_only_mode = true;
+	RouteHelper::$match_only_result = null;
+	$saved_get = $_GET;
+	$_GET = $get;
+	$_REQUEST['__route'] = ltrim($path, '/');
+	$_SERVER['REQUEST_METHOD'] = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+	set_error_handler(function ($no, $msg) {
+		return strpos($msg, 'Cannot modify header information') === 0;
+	}, E_WARNING);
+	try {
+		include(PathHelper::getIncludePath('serve.php'));
+	} finally {
+		restore_error_handler();
+		$_GET = $saved_get;
+	}
+	RouteHelper::$match_only_mode = false;
+	unset($_REQUEST['__route']);
+	$m = RouteHelper::$match_only_result;
+	if (is_array($m) && isset($m['config']) && $m['config'] instanceof Closure) {
+		$m['config'] = 'closure';
+	}
+	return $m;
+}
+function paw_location(?array $m): string {
+	return ($m['type'] ?? '') === 'area_redirect' ? (string)$m['config']['location'] : '(no redirect: ' . json_encode($m) . ')';
+}
+function paw_pattern(?array $m): string {
+	return !empty($m['matched']) && in_array($m['type'] ?? '', array('dynamic', 'custom'), true) ? (string)$m['pattern'] : '(no route: ' . json_encode($m) . ')';
+}
+
+$clean();
+harness_defer($clean);
+
+$fixture($A, array(
+	'shelf' => array('suggest' => 'zzshelf', 'pages' => array('home' => '', 'item' => 'item')),
+	'taken' => array('suggest' => 'login'),
+	'mine'  => array('suggest' => 'zzmine', 'scope' => 'profile', 'pages' => array('home' => '')),
+), array(
+	"/$A/shelf" => array('view' => 'views/shelf'),
+	"/$A/shelf/item" => array('view' => 'views/item'),
+	"/$A/taken" => array('view' => 'views/taken'),
+	"/profile/$A/mine" => array('view' => 'views/profile/mine'),
+), array('views/shelf', 'views/item', 'views/taken', 'views/profile/mine'));
+$fixture($B, array(
+	'other' => array('suggest' => 'zzshelf'),
+	'spare' => array('suggest' => 'zzspare', 'pages' => array('home' => '')),
+), array(
+	"/$B/other" => array('view' => 'views/other'),
+	"/$B/spare" => array('view' => 'views/spare'),
+), array('views/other', 'views/spare'));
+
+// ── Manifest checks ─────────────────────────────────────────────────────────
+section('Install checks the areas in plugin.json');
+check(PluginAreas::manifestErrors('x', array()) === array(), 'no areas is fine');
+check(PluginAreas::manifestErrors('x', array('areas' => array('ok' => array('suggest' => 'fine', 'pages' => array('a' => 'b/c'))))) === array(),
+	'a well-formed area passes');
+$errors = PluginAreas::manifestErrors('x', array('areas' => array(
+	'Bad Label' => array('suggest' => 'y'),
+	'scope' => array('suggest' => 'z', 'scope' => 'admin'),
+	'self' => array('suggest' => 'x'),
+	'nosuggest' => array(),
+	'pages' => array('suggest' => 'p', 'pages' => array('k' => '/leading')),
+)));
+check(count($errors) === 5, 'a bad label, scope, own-name word, missing word and leading-slash page are each refused', implode("\n", $errors));
+check(PluginAreas::manifestErrors('x', array('areas' => array('a', 'b'))) !== array(), 'a list in place of an object is refused');
+check(count(PluginAreas::manifestErrors('x', array('areas' => array('one' => array('suggest' => 'w'), 'two' => array('suggest' => 'w'))))) === 1,
+	'two areas suggesting one word in one scope are refused');
+
+// ── Activation gives words ──────────────────────────────────────────────────
+section('Activation gives each area its suggested word where it is free');
+$manager->install($A, false);
+$manager->activate($A);
+check(PluginHelper::isPluginActive($A), "$A is on");
+check(PluginAreas::activeWord($A, 'shelf') === 'zzshelf', 'shelf took zzshelf');
+check(PluginAreas::activeWord($A, 'taken') === null, "taken did not get 'login', which core holds");
+check(PluginAreas::basePath($A, 'taken') === "/$A/taken", 'and answers at its fallback address', PluginAreas::basePath($A, 'taken'));
+$status = PluginAreas::status($A);
+check(strpos((string)$status['taken']['reason'], 'core') !== false, 'the Plugins page is told why', (string)$status['taken']['reason']);
+check(PluginAreas::activeWord($A, 'mine') === 'zzmine' && PluginAreas::basePath($A, 'mine') === '/profile/zzmine',
+	'a profile area takes its word after /profile/', PluginAreas::basePath($A, 'mine'));
+
+// ── Routing ─────────────────────────────────────────────────────────────────
+section('The router answers a word at the area\'s internal address');
+check(paw_pattern(paw_match('/zzshelf')) === "/$A/shelf", '/zzshelf is the plugin\'s /zzareaone/shelf route', paw_pattern(paw_match('/zzshelf')));
+check(RouteHelper::getAreaRewrite() === array('from' => '/zzshelf', 'to' => "/$A/shelf"), 'and the rewrite is reported', json_encode(RouteHelper::getAreaRewrite()));
+check(paw_pattern(paw_match('/zzshelf/item')) === "/$A/shelf/item", '/zzshelf/item is /zzareaone/shelf/item');
+check(paw_pattern(paw_match('/profile/zzmine')) === "/profile/$A/mine", '/profile/zzmine is /profile/zzareaone/mine');
+check(paw_location(paw_match("/$A/shelf/item", array('x' => '1'))) === '/zzshelf/item?x=1',
+	'the internal address forwards to the word, query string kept', paw_location(paw_match("/$A/shelf/item", array('x' => '1'))));
+check(paw_location(paw_match("/profile/$A/mine")) === '/profile/zzmine', 'in profile scope too');
+check((PluginAreas::route("/$A/shelf/a?b#c d")['redirect'] ?? '') === '/zzshelf/a%3Fb%23c%20d',
+	'a forward encodes the path again, so ? and # stay in the path', json_encode(PluginAreas::route("/$A/shelf/a?b#c d")));
+$m = paw_match("/$A/shelf/item");
+check(($m['config']['status'] ?? 0) === 301, 'a GET is forwarded with 301', json_encode($m));
+$saved_method = $_SERVER['REQUEST_METHOD'];
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$m = paw_match("/$A/shelf/item");
+$_SERVER['REQUEST_METHOD'] = $saved_method;
+check(($m['config']['status'] ?? 0) === 308, 'a POST is forwarded with 308, keeping its method and body', json_encode($m));
+check(paw_pattern(paw_match("/$A/taken")) === "/$A/taken", 'an area with no word answers at its internal address');
+check(($m = paw_match('/zzmine')) === null || ($m['type'] ?? '') !== 'area_redirect' && strpos(json_encode($m), $A) === false,
+	'a profile word is not a public word', json_encode($m));
+
+// ── Links ───────────────────────────────────────────────────────────────────
+section('Links follow the word');
+check(PluginHelper::url($A, 'shelf', 'item') === '/zzshelf/item', 'url() gives the page under the word');
+check(PluginHelper::url($A, 'shelf', 'home', array('q' => 'a b')) === '/zzshelf?q=a+b', 'with a query string');
+check(strpos((string)PluginHelper::url($A, 'shelf', 'item', array(), true), 'http') === 0, 'and absolute');
+check(PluginHelper::getInstance($A)->areaPath('taken', 'x/y') === "/$A/taken/x/y", 'areaPath() under a fallback');
+$threw = function (callable $f): bool { try { $f(); } catch (InvalidArgumentException $e) { return true; } return false; };
+check($threw(function () use ($A) { PluginHelper::url($A, 'nope', 'home'); }), 'url() throws on an undeclared area');
+check($threw(function () use ($A) { PluginHelper::url($A, 'shelf', 'nope'); }), 'and on an undeclared page');
+check(PluginAreas::expandToken($A, '{area:shelf}/item') === "{area:$A.shelf}/item", 'a manifest link is stored naming its plugin');
+check(PluginAreas::resolveLink("{area:$A.shelf}/item") === '/zzshelf/item', 'a stored link resolves to the word');
+check(PluginAreas::resolveLink('/plain') === '/plain', 'a plain link is left alone');
+check(PluginAreas::resolveLink('{area:zznotaplugin.shelf}') === null, 'a link to a plugin that is not on hides');
+
+class PawFixtureRecord extends SystemBase {
+	public static $prefix = 'pfr';
+	public static $tablename = 'pfr_paw_fixture_records';
+	public static $pkey_column = 'pfr_paw_fixture_record_id';
+	public static $access_class = 'config';
+	public static $url_area = array('zzareaone', 'shelf', 'item');
+	public static $field_specifications = array(
+		'pfr_paw_fixture_record_id' => array('type' => 'int8', 'serial' => true, 'is_nullable' => false),
+		'pfr_link' => array('type' => 'varchar(64)'),
+	);
+}
+$record = new PawFixtureRecord(null);
+$record->set('pfr_link', 'blue-mug');
+check($record->get_url() === '/zzshelf/item/blue-mug', 'a model\'s $url_area address follows the word', (string)$record->get_url());
+
+// ── The gatekeeper ──────────────────────────────────────────────────────────
+section('Who holds a word');
+check((AddressSpace::holder('public', 'login')['kind'] ?? '') === 'core', 'a core page holds its name');
+check((AddressSpace::holder('public', 'admin')['kind'] ?? '') === 'core', 'a core route holds its first segment');
+check((AddressSpace::holder('public', 'search')['kind'] ?? '') === 'core', 'a reserved word is core\'s');
+check((AddressSpace::holder('public', 'serve.php')['kind'] ?? '') === 'core', 'a top-level file is core\'s');
+check((AddressSpace::holder('profile', 'security')['kind'] ?? '') === 'core' || is_file("$root/views/profile/security.php") === false,
+	'a core profile page holds its name in profile scope');
+check((AddressSpace::holder('public', $A)['kind'] ?? '') === 'plugin', 'a plugin\'s name');
+check((AddressSpace::holder('public', 'zzshelf')['kind'] ?? '') === 'word', 'a word a row holds');
+check(AddressSpace::holder('profile', 'zzshelf') === null, 'a public word is free in profile scope');
+check(AddressSpace::holder('public', 'zzfreeword') === null, 'a free word');
+@mkdir("$root/plugins/zzareathree", 0755);
+check((AddressSpace::holder('public', 'zzareathree')['kind'] ?? '') === 'plugin', 'a plugin folder on disk that is not installed holds its name');
+@rmdir("$root/plugins/zzareathree");
+
+// ── A second plugin ─────────────────────────────────────────────────────────
+section('A second plugin whose word is taken falls back; activation succeeds');
+$manager->install($B, false);
+$manager->activate($B);
+check(PluginHelper::isPluginActive($B), "$B is on");
+check(PluginAreas::activeWord($B, 'other') === null && PluginAreas::basePath($B, 'other') === "/$B/other",
+	"other did not take zzshelf, which $A holds");
+check(PluginAreas::activeWord($B, 'spare') === 'zzspare', 'spare took zzspare');
+check(PluginAreas::nameRefusal('zzspare') !== null, 'install refuses a plugin named after a word (R11)');
+check(PluginAreas::nameRefusal('zzunheld') === null, 'and allows a name no word holds');
+
+// ── Rename ──────────────────────────────────────────────────────────────────
+section('Rename: the new word answers, the old one forwards, links follow');
+StaticPageCache::createCache('/zzshelf/item', array(), '<html><body>cached zzshelf item page with enough words to be kept</body></html>');
+check(StaticPageCache::checkCache('/zzshelf/item', array()) !== false, 'a page is cached at the old word (precondition)');
+$seo = new SeoPageMetadata(null);
+$seo->set('spm_path', '/zzshelf/item');
+$seo->set('spm_title', 'Fixture SEO title');
+$seo->save();
+check($threw(function () use ($A) { PluginAreas::rename($A, 'shelf', 'login'); }), 'a word core holds cannot be taken');
+check($threw(function () use ($A) { PluginAreas::rename($A, 'shelf', 'zzspare'); }), 'nor one another area holds');
+check($threw(function () use ($A) { PluginAreas::rename($A, 'shelf', 'Bad Word'); }), 'nor a malformed one');
+PluginAreas::rename($A, 'shelf', 'zzshelf2');
+check(PluginAreas::activeWord($A, 'shelf') === 'zzshelf2', 'shelf answers at zzshelf2');
+check(paw_pattern(paw_match('/zzshelf2/item')) === "/$A/shelf/item", '/zzshelf2/item reaches the page');
+check(paw_location(paw_match('/zzshelf/item', array('x' => '1'))) === '/zzshelf2/item?x=1', 'the old word forwards, query kept',
+	paw_location(paw_match('/zzshelf/item', array('x' => '1'))));
+check(PluginHelper::url($A, 'shelf', 'item') === '/zzshelf2/item', 'url() follows');
+check($record->get_url() === '/zzshelf2/item/blue-mug', 'get_url() follows');
+check(PluginAreas::resolveLink("{area:$A.shelf}/item") === '/zzshelf2/item', 'a stored link follows with nothing rewritten');
+check(StaticPageCache::checkCache('/zzshelf/item', array()) === false, 'the page cache was cleared');
+check(count(new MultiSeoPageMetadata(array('path' => '/zzshelf2/item'))) === 1
+	&& count(new MultiSeoPageMetadata(array('path' => '/zzshelf/item'))) === 0, 'the SEO row moved to the new address');
+check((AddressSpace::holder('public', 'zzshelf')['status'] ?? '') === 'retired', 'the old word is held, retired');
+check(PluginAreas::status($A)['shelf']['retired'] === array('zzshelf'), 'and listed on the Plugins page');
+
+// ── Give ────────────────────────────────────────────────────────────────────
+section('Give a word to another area: the old holder falls back');
+PluginAreas::give('public', 'zzshelf2', $B, 'other');
+check(PluginAreas::activeWord($B, 'other') === 'zzshelf2', "$B other answers at zzshelf2");
+check(PluginAreas::activeWord($A, 'shelf') === null && PluginAreas::basePath($A, 'shelf') === "/$A/shelf",
+	"$A shelf falls back to its internal address");
+check(paw_pattern(paw_match('/zzshelf2')) === "/$B/other", '/zzshelf2 now reaches the other plugin');
+check(count(new MultiSeoPageMetadata(array('path' => "/$A/shelf/item"))) === 1
+	&& count(new MultiSeoPageMetadata(array('path' => '/zzshelf2/item'))) === 0,
+	'the losing area\'s SEO row followed its page to the fallback address');
+check(paw_location(paw_match('/zzshelf/item')) === "/$A/shelf/item", "$A's retired word forwards to its fallback",
+	paw_location(paw_match('/zzshelf/item')));
+check($threw(function () use ($A) { PluginAreas::give('public', 'zzfreeword', $A, 'shelf'); }), 'a free word is renamed to, not given');
+check($threw(function () use ($A) { PluginAreas::give('public', 'login', $A, 'shelf'); }), 'core\'s word cannot be given');
+
+// ── Free ────────────────────────────────────────────────────────────────────
+section('Free a retired word: its forwarding stops');
+PluginAreas::free('public', 'zzshelf');
+check(AddressSpace::holder('public', 'zzshelf') === null, 'zzshelf is free');
+check(($m = paw_match('/zzshelf/item')) === null || ($m['type'] ?? '') !== 'area_redirect', '/zzshelf/item no longer forwards', json_encode($m));
+check($threw(function () { PluginAreas::free('public', 'zzshelf2'); }), 'an active word cannot be freed');
+
+// ── Sync ────────────────────────────────────────────────────────────────────
+section('Sync: a fallback area tries its word again, and says why it cannot');
+check(PluginAreas::assign($A) !== array(), 'shelf still cannot have zzshelf2; the reason is reported');
+PluginAreas::rename($A, 'shelf', 'zzshelf');
+check(PluginAreas::activeWord($A, 'shelf') === 'zzshelf', 'renamed back to zzshelf');
+
+section('A word core later answers stays the site\'s and is reported (§2.8)');
+$later = harness_scratch_dir('plugin_area_words_core');
+@mkdir("$later/includes", 0770, true);
+@mkdir("$later/views", 0770, true);
+file_put_contents("$later/includes/core_routes.php", "<?php return ['dynamic' => ['/zzspare/x' => ['view' => 'views/x']]];");
+$clashes = PluginAreas::coreClashes($later);
+check(count($clashes) === 1 && strpos($clashes[0], '/zzspare') !== false, 'the clash is named', implode("\n", $clashes));
+check(PluginAreas::activeWord($B, 'spare') === 'zzspare', 'and the area keeps its word');
+check(PluginAreas::coreClashes() === array(), 'the running core clashes with nothing', implode("\n", PluginAreas::coreClashes()));
+
+// ── Missing table ───────────────────────────────────────────────────────────
+section('With the words table missing, areas answer at fallback addresses (R9)');
+$db->beginTransaction();
+try {
+	$db->exec('ALTER TABLE paw_plugin_area_words RENAME TO paw_plugin_area_words_hidden');
+	PluginAreas::forget();
+	check(PluginAreas::rows() === array(), 'no words, and nothing throws');
+	check(PluginHelper::url($B, 'spare', 'home') === "/$B/spare", 'links use the fallback address');
+	check(PluginAreas::route('/zzspare') === null, 'and the word is not rewritten');
+	check(PluginAreas::assign($B) === array(), 'assign() does nothing');
+} finally {
+	$db->rollBack();
+	PluginAreas::forget();
+}
+check(PluginAreas::activeWord($B, 'spare') === 'zzspare', 'the table is back');
+
+// ── A manifest an upgrade changed ───────────────────────────────────────────
+section('An upgraded manifest: a relabelled area takes its word back, a malformed area is left out');
+$fixture($A, array(
+	'rack'  => array('suggest' => 'zzshelf', 'pages' => array('home' => '', 'item' => 'item')),
+	'taken' => array('suggest' => 'login'),
+	'mine'  => array('suggest' => 'zzmine', 'scope' => 'profile', 'pages' => array('home' => '')),
+	'bad'   => array('suggest' => 'Shop/x', 'scope' => 'member'),
+), array("/$A/rack" => array('view' => 'views/shelf')), array('views/shelf'));
+// PluginHelper keeps each manifest for the process: read the new one.
+$instances = new ReflectionProperty('PluginHelper', 'instances');
+$instances->setValue(null, array());
+check(!isset(PluginAreas::declared($A)['bad']) && isset(PluginAreas::declared($A)['rack']), 'the malformed area is left out of what the plugin declares');
+// A malformed entry for an area that holds a word: it keeps the word.
+$bad_word = new PluginAreaWord(null);
+$bad_word->set('paw_scope', 'public');
+$bad_word->set('paw_word', 'zzbadword');
+$bad_word->set('paw_plugin', $A);
+$bad_word->set('paw_area', 'bad');
+$bad_word->set('paw_status', 'active');
+$bad_word->save();
+PluginAreas::forget();
+$notes = array();
+$error = '';
+try {
+	$notes = PluginAreas::assign($A);
+	PluginAreas::status($A);
+} catch (Throwable $e) {
+	$error = $e->getMessage();
+}
+check($error === '', 'sync and the Plugins page do not throw over it', $error);
+check(PluginAreas::activeWord($A, 'rack') === 'zzshelf', 'the relabelled area took the word its old label held', implode("\n", $notes));
+check(PluginAreas::activeWord($A, 'shelf') === null && count(array_filter(PluginAreas::rows(), function ($r) use ($A) { return $r['plugin'] === $A && $r['area'] === 'shelf'; })) === 0,
+	'no word is left held for the old label');
+check(count(array_filter(PluginAreas::rows(), function ($r) use ($A) { return $r['plugin'] === $A && $r['area'] === 'bad'; })) === 1,
+	'an area left out for a malformed entry keeps its word');
+
+// ── Deactivate, uninstall ───────────────────────────────────────────────────
+section('Deactivation keeps the words; uninstall deletes them');
+$manager->deactivate($B);
+check(PluginHelper::url($B, 'spare', 'home') === null, 'url() is null with the plugin off');
+check(PluginAreas::activeWord($B, 'spare') === 'zzspare', 'the word is kept');
+$m = paw_match('/zzspare');
+check(empty($m['matched']) || ($m['type'] ?? '') === 'view_fallback' && strpos(json_encode($m), $B) === false,
+	'its pages do not answer', json_encode($m));
+StaticPageCache::createCache('/zzspare', array(), '<html><body>cached zzspare page with enough words to be kept</body></html>');
+check(StaticPageCache::checkCache('/zzspare', array()) !== false, 'a page is cached at its word (precondition)');
+$manager->uninstall($B);
+check(StaticPageCache::checkCache('/zzspare', array()) === false, 'uninstall cleared the page cache');
+check(PluginAreas::activeWord($B, 'spare') === null && AddressSpace::holder('public', 'zzspare') === null,
+	'uninstall freed its words');
+
+harness_finish();

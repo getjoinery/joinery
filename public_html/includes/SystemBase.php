@@ -682,7 +682,25 @@ abstract class SystemBase {
 		return $tmp;
 	}
 
+	/**
+	 * The record's public address. A core model names its first segment in
+	 * $url_namespace ('page' gives /page/{link}). A plugin model names its
+	 * area in $url_area, [plugin, area, sub-path before the link], so the
+	 * address follows the word the site gave the area
+	 * (specs/plugin_page_addresses.md §2.7); false while the plugin is off.
+	 *
+	 * @param string $format 'short' for the path, 'full' for a URL with the site's address
+	 * @return string|false
+	 */
 	function get_url($format='short') {
+		if (isset(static::$url_area)) {
+			list($plugin, $area, $sub) = array_pad((array)static::$url_area, 3, '');
+			if (!PluginHelper::isPluginActive($plugin)) {
+				return false;
+			}
+			$path = PluginAreas::areaPath($plugin, $area, trim((string)$sub, '/') . '/' . $this->get(static::$prefix .'_link'));
+			return $format == 'full' ? LibraryFunctions::get_absolute_url($path) : $path;
+		}
 		if(!isset(static::$url_namespace)){
 			error_log('URL namespace is not set in object '.get_called_class().'. get_url() returning false.');
 			return false;
@@ -4299,7 +4317,7 @@ abstract class SystemBase {
 		// check let through models that legitimately have no public URL
 		// (Component, Plugin, etc.) and triggered get_url()'s "namespace
 		// not set" error_log on every save.
-		if (class_exists('StaticPageCache') && isset(static::$url_namespace)) {
+		if (class_exists('StaticPageCache') && (isset(static::$url_namespace) || isset(static::$url_area))) {
 			$url = $this->get_url();
 			if ($url) {
 				require_once(PathHelper::getIncludePath('includes/StaticPageCache.php'));

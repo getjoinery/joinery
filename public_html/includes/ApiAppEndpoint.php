@@ -15,6 +15,7 @@
  * user_dropdown location) — the same accessor every web theme renders — so a
  * new plugin profileMenu entry appears in shipped apps with no release.
  *
+ * @version 1.2.0 - a menu row stored as an {area:PLUGIN.LABEL} link is sent at the area's word, and skipped while its plugin is off
  * @version 1.1.0
  */
 
@@ -78,7 +79,11 @@ class ApiAppEndpoint {
 
 			// Same URL rule the web menus apply: rooted paths pass through,
 			// bare page names are admin pages.
-			$defaultpage = (string)$item->get('amu_defaultpage');
+			// An area link resolves to the area's word; skipped while its plugin is off.
+			$defaultpage = PluginAreas::resolveLink($item->get('amu_defaultpage'));
+			if ($defaultpage === null) {
+				continue;
+			}
 			$url = ($defaultpage !== '' && $defaultpage[0] === '/')
 				? $defaultpage : '/admin/' . $defaultpage;
 

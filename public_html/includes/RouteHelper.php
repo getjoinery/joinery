@@ -14,6 +14,9 @@ class RouteHelper {
 
     private static $current_plugin = null;
 
+    /** The area word this request was rewritten from (getAreaRewrite()); null when none. */
+    private static $area_rewrite = null;
+
     /**
      * Whether a path is in the member area — the signed-in app surfaces
      * (/profile, /drive, /notifications, and everything beneath them,
@@ -964,6 +967,14 @@ class RouteHelper {
     }
     
     /**
+     * The area word this request's path was rewritten from, or null:
+     * ['from' => public path, 'to' => internal path] (PluginAreas::route()).
+     */
+    public static function getAreaRewrite() {
+        return self::$area_rewrite;
+    }
+
+    /**
      * Get the currently active plugin based on route
      */
     public static function getCurrentPlugin() {
@@ -1386,6 +1397,47 @@ class RouteHelper {
         // A handler that streams a file leaves every buffer (File::leave_output_buffers);
         // below this level the cache buffer is gone and there is nothing to cache.
         $cache_buffer_level = ob_get_level();
+
+        // Plugin area words (specs/plugin_page_addresses.md §2.6): a retired
+        // word and an area's internal address forward to its public address;
+        // an active word becomes the internal address the plugin's routes
+        // declare. Only the path route matching reads is rewritten: the page
+        // cache, the URL redirect table and REQUEST_URI keep the public one.
+        self::$area_rewrite = null;
+        $area_route = PluginAreas::route($full_path);
+        if ($area_route !== null && isset($area_route['redirect'])) {
+            $query = $_GET;
+            unset($query['__route']);
+            $location = $area_route['redirect'] . (!empty($query) ? '?' . http_build_query($query) : '');
+            // 301 for a read; 308 for anything else, so a form or webhook
+            // posting to an old word keeps its method and body. Never kept by
+            // the browser (no-store): the owner can give the word away later,
+            // and a remembered forward would then lead to another plugin.
+            $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+            $status = in_array($method, ['GET', 'HEAD'], true) ? 301 : 308;
+            if (self::$match_only_mode) {
+                self::$match_only_result = [
+                    'matched' => true,
+                    'type' => 'area_redirect',
+                    'pattern' => null,
+                    'config' => ['location' => $location, 'status' => $status],
+                    'source' => 'plugin_areas',
+                    'params' => $params
+                ];
+                return;
+            }
+            if ($cache_buffer_started) {
+                ob_end_clean();
+            }
+            header('Cache-Control: no-store');
+            header('Location: ' . $location, true, $status);
+            exit();
+        }
+        if ($area_route !== null && isset($area_route['rewrite'])) {
+            self::$area_rewrite = ['from' => $full_path, 'to' => $area_route['rewrite']];
+            $full_path = $area_route['rewrite'];
+            $params = explode('/', $full_path);
+        }
 
         // Detect current plugin based on route (now that PathHelper is available).
         // An inactive plugin owns no route: its serve.php is not run and its

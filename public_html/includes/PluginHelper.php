@@ -5,6 +5,7 @@ require_once(__DIR__ . '/ComponentBase.php');
  * PluginHelper - Manages plugin metadata and provides helper functions
  * Extends ComponentBase for common functionality
  *
+ * @version 1.7.0 - url() and areaPath(): links to a plugin area's pages, built from the word the site gave the area (PluginAreas)
  * @version 1.6.0 - isPluginName() and activePluginRows(): a plg_plugins row whose name is not a folder name is never active and never becomes a path (unseal_daemon.md C3)
  * @version 1.5.0 - validate() refuses a menu entry's 'permission': who sees an entry is who may open its page
  * @version 1.4.0 - getAvailablePlugins() skips a sandboxed plugin's folder (SandboxPlugins): it has no
@@ -147,6 +148,36 @@ class PluginHelper extends ComponentBase {
         self::$active_set = null;
     }
     
+    /**
+     * The public address of a page a plugin area lists in its "pages"
+     * (plugin.json "areas"), built from the word the site gave the area, or
+     * null while the plugin is not active so the caller shows no link. Only
+     * the plugin itself and plugins that list it in requires_plugins name it;
+     * core and themes never do (specs/plugin_page_addresses.md §2.7).
+     *
+     * @param string $plugin   The plugin
+     * @param string $area     The area's label
+     * @param string $page     A key of the area's "pages"
+     * @param array  $query    Query string values
+     * @param bool   $absolute A full URL with the site's address
+     * @return string|null
+     * @throws InvalidArgumentException for an area or page key the plugin does not declare
+     */
+    public static function url(string $plugin, string $area, string $page, array $query = [], bool $absolute = false): ?string {
+        return PluginAreas::url($plugin, $area, $page, $query, $absolute);
+    }
+
+    /**
+     * The public address of a path under one of this plugin's areas, for the
+     * plugin's own code: the area's word (or its fallback /{plugin}/{area})
+     * plus $rest.
+     *
+     * @throws InvalidArgumentException for an area the plugin does not declare
+     */
+    public function areaPath(string $area, string $rest = ''): string {
+        return PluginAreas::areaPath($this->name, $area, $rest);
+    }
+
     /**
      * Validate plugin structure and requirements
      */

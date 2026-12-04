@@ -117,6 +117,8 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
   "publicPaths": [{"path": "/support_desk/ask", "setting": "support_desk_widget_enabled"}]
   ```
 
+  A page in one of the plugin's areas is written with its area, not its word, since the owner may rename the word: `"publicPaths": ["{area:cart}"]` is listed at the area's current address, and not at all while the plugin is off ([Plugin Developer Guide](plugin_developer_guide.md#areas-and-words)).
+
 - **Entities** — every type registered with `SeoPageMetadata::register_entity_class($type, $class, $multi, $file, $namespace, $admin_edit_url, $og_type)`; core registers its own; a plugin registers its types from its bootstrap (`plugin.json` `"bootstrap"`), which `entity_classes()` loads first, so they are known on the command line as well as in a web request. An entity's records are the rows a visitor may see, by the same rule its page applies before showing one, at `/{namespace}/{slug}`. The model states that rule in a static `seo_public_records()` returning `[['id' => …, 'link' => …, 'modify_time' => …], …]`, each `link` the path under the namespace. Most are one call to `SeoPageMetadata::public_link_records($class, $public_where, $settings)`: the live rows with a `{prefix}_link`, narrowed by a condition on the row's own columns, and none at all while any of the named feature switches is off:
 
   ```php

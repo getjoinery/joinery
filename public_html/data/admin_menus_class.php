@@ -133,7 +133,14 @@ class MultiAdminMenu extends SystemMultiBase {
 				}
 			}			
 			
-			if(!empty($entry->amu_defaultpage) && $entry->amu_defaultpage[0] === '/'){
+			if(!empty($entry->amu_defaultpage) && $entry->amu_defaultpage[0] === '{'){
+				// An area link: hidden while its plugin is off.
+				$defaultpage_link = PluginAreas::resolveLink($entry->amu_defaultpage);
+				if ($defaultpage_link === null) {
+					continue;
+				}
+			}
+			elseif(!empty($entry->amu_defaultpage) && $entry->amu_defaultpage[0] === '/'){
 				$defaultpage_link = $entry->amu_defaultpage;
 			}
 			else{
@@ -182,7 +189,7 @@ class MultiAdminMenu extends SystemMultiBase {
 		$opens = array();
 		$children = array();
 		foreach ($entries as $e) {
-			$page = trim((string)$e->amu_defaultpage);
+			$page = trim((string)PluginAreas::resolveLink($e->amu_defaultpage));
 			$opens[$e->amu_admin_menu_id] = $page === '' ? null
 				: AdminPageAccess::levelForMenuUrl($page) <= $permission;
 			if ($e->amu_parent_menu_id) {

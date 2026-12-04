@@ -34,6 +34,7 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.44 - before the swap, names each plugin area word the new release's core also answers (PluginAreas::coreClashes)
 	 * @version 1.43 - every step heading carries the step clock (t+N.Ns since the run began), and a self-update
 	 *                re-run carries its parent's start (JOINERY_UPGRADE_STARTED), so duration_seconds counts the
 	 *                whole upgrade rather than the time since the restart; a carried start more than a day old
@@ -1854,6 +1855,20 @@
 				: nl2br(htmlspecialchars(implode("\n", $schema_ahead['changes']))) . '<br>');
 		}
 		$GLOBALS['APPLY_RESULT']['schema_changes'] = array_slice($schema_ahead['changes'], 0, 300);
+
+		// ============================================
+		// WORDS THE NEW CORE ALSO ANSWERS
+		// ============================================
+		// A word this site gave a plugin area that the incoming release's core
+		// also answers stays the site's (specs/plugin_page_addresses.md §2.8):
+		// the upgrade goes ahead and names each one, so the owner can rename it.
+		if (class_exists('PluginAreas') && method_exists('PluginAreas', 'coreClashes')) {
+			$word_clashes = PluginAreas::coreClashes($stage_directory);
+			if (!empty($word_clashes)) {
+				out_alert('warning', 'Plugin area words the new release also answers',
+					nl2br(htmlspecialchars(implode("\n", $word_clashes))));
+			}
+		}
 
 		// ============================================
 		// PACKAGE FIXES THIS SITE SERVES

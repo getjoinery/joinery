@@ -200,7 +200,7 @@ foreach ($device_actions as $action => $hands_over) {
 	}
 }
 
-$serve = (string)file_get_contents(PathHelper::getIncludePath('serve.php'));
+$serve = (string)file_get_contents(PathHelper::getIncludePath('includes/core_routes.php'));
 check(preg_match("#'/profile/devices/link'\s*=>\s*\[\s*'view'\s*=>\s*'views/profile/devices_link'#", $serve) === 1,
 	'The approval page has its route');
 check(preg_match("#'/profile/devices/link'\s*=>\s*\[[^\]]*check_setting#", $serve) === 0,

@@ -22,9 +22,9 @@ iPhone and iPad Safari only allow push for a site added to the Home Screen and o
 | Drivers | `includes/PushDriver.php` | One transport per kind: `register()` checks what a client sent, `send()` delivers a batch, `retired()` hears a destination go. `carriesText()` says whether readable text may travel through it. |
 | Browser driver | `includes/WebPushDriver.php` | Sends straight to the browser maker's push service with the site's own key pair (VAPID, RFC 8292), encrypted to the browser (RFC 8291), using PHP's own OpenSSL functions. |
 | Sender | `includes/PushSender.php` | Who gets what, the content rule, sending, and the one cleanup path. |
-| Service worker | `/service-worker.js` (served from the site root by a static route in `serve.php`) | Shows the notification and opens its link on click, focusing a tab already on the site. |
+| Service worker | `/service-worker.js` (served from the site root by a static route in core's route table, `includes/core_routes.php`) | Shows the notification and opens its link on click, focusing a tab already on the site. |
 | Page script | `assets/js/joinery-push.js`, rendered by `PushPanel::html()` | The box above. |
-| Web app manifest | `/manifest.webmanifest` (`views/manifest.php`, routed in `serve.php`), linked from every page by `PublicPageBase::global_includes_top()` | Names the site and opens it standalone at `/` when launched from a Home Screen. |
+| Web app manifest | `/manifest.webmanifest` (`views/manifest.php`, routed in `includes/core_routes.php`), linked from every page by `PublicPageBase::global_includes_top()` | Names the site and opens it standalone at `/` when launched from a Home Screen. |
 
 Nothing sends for a kind with no driver; core ships the `web` driver. A phone driver registers itself with `PushSender::register_driver()`.
 

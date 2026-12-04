@@ -485,7 +485,7 @@ try {
 	$manifest = json_decode((string)ob_get_clean(), true);
 	check(is_array($manifest) && ($manifest['display'] ?? '') === 'standalone' && ($manifest['start_url'] ?? '') === '/'
 		&& ($manifest['name'] ?? '') !== '', 'the manifest names the site and opens standalone at /', json_encode($manifest));
-	check(strpos((string)file_get_contents(PathHelper::getIncludePath('serve.php')), "'/manifest.webmanifest' => ['view' => 'views/manifest'") !== false
+	check(strpos((string)file_get_contents(PathHelper::getIncludePath('includes/core_routes.php')), "'/manifest.webmanifest' => ['view' => 'views/manifest'") !== false
 		&& strpos((string)file_get_contents(PathHelper::getIncludePath('includes/PublicPageBase.php')), '<link rel="manifest" href="/manifest.webmanifest">') !== false,
 		'it is routed, and every page links it');
 } catch (\Throwable $e) {

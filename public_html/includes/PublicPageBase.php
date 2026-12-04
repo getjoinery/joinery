@@ -395,9 +395,14 @@ abstract class PublicPageBase {
 		}
 		$items = array();
 		foreach ($rows as $row) {
+			// An area link resolves to the area's word; hidden while its plugin is off.
+			$link = PluginAreas::resolveLink($row->get('amu_defaultpage'));
+			if ($link === null) {
+				continue;
+			}
 			$items[] = array(
 				'label' => $row->get('amu_menudisplay'),
-				'link'  => $row->get('amu_defaultpage'),
+				'link'  => $link,
 				'icon'  => $row->get('amu_icon'),
 				'slug'  => $row->get('amu_slug'),
 			);
@@ -521,9 +526,14 @@ abstract class PublicPageBase {
 			$rows = MultiAdminMenu::get_user_dropdown_items($is_logged_in, $user_permission);
 			$nav_items = array();
 			foreach ($rows as $row) {
+				// An area link resolves to the area's word; hidden while its plugin is off.
+				$link = PluginAreas::resolveLink($row->get('amu_defaultpage'));
+				if ($link === null) {
+					continue;
+				}
 				$nav_items[] = [
 					'label'  => $row->get('amu_menudisplay'),
-					'link'   => $row->get('amu_defaultpage'),
+					'link'   => $link,
 					'icon'   => $row->get('amu_icon'),
 					'slug'   => $row->get('amu_slug'),
 					'parent' => $row->get('amu_parent_menu_id'),

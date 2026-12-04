@@ -35,7 +35,7 @@ serve.php's gate, never a bucket URL.
 
 ## Validation and serving
 
-The `/uploads/*` route in `serve.php` checks `expires`/`sig` query
+The `/uploads/*` route in core's route table (`includes/core_routes.php`) checks `expires`/`sig` query
 parameters before the ownership gate:
 
 - Valid and unexpired (constant-time compare) → the file is served with no

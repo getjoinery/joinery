@@ -539,6 +539,11 @@ class SeoPageMetadata extends SystemBase {
 			foreach ((array)$plugin->get('publicPaths', array()) as $entry) {
 				$path = self::public_path_entry($entry);
 				if ($path === false) continue;
+				// "{area:LABEL}/rest": the area's current word (specs/plugin_page_addresses.md §2.7).
+				if (is_string($path)) {
+					$path = PluginAreas::resolveLink(PluginAreas::expandToken((string)$name, $path));
+					if ($path === null) continue;
+				}
 				if (!self::is_declarable_path($path)) {
 					error_log("SeoPageMetadata: plugin '{$name}' declares publicPaths entry that is not a same-site path; ignored.");
 					continue;

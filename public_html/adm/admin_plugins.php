@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.18 - a plugin with areas shows where each answers, and links to Addresses (admin_plugin_addresses); a word core now answers too is warned of at the top
 // @version 1.17 - a sandboxed plugin whose rows can block a delete links to them (Rows that block deletes)
 // @version 1.16 - a sandboxed plugin's public pages count among the pages its view draws
 // @version 1.15 - an uninstalled plugin whose files are back on disk after its removal finished offers Install; a
@@ -100,6 +101,18 @@ $page->begin_box(array('altlinks' => $altlinks));
 
 <div class="row">
     <div class="col-12">
+
+        <?php
+        // A word this site gave a plugin area that core now answers too: the
+        // site keeps it, and core's page is not reachable there (§2.8).
+        $word_clashes = PluginAreas::coreClashes();
+        if (!empty($word_clashes)): ?>
+            <div class="alert alert-warning" role="alert">
+                <?php foreach ($word_clashes as $clash): ?>
+                    <div><?php echo htmlspecialchars($clash); ?></div>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
 
         <?php if ($system_health && ($system_health['overall_status'] === 'needs_repair' || $system_health['overall_status'] === 'error')): ?>
             <div class="alert alert-danger" role="alert">
@@ -422,6 +435,21 @@ $page->begin_box(array('altlinks' => $altlinks));
                         $status_cell .= '<pre class="plugin-host-setup-log">' . htmlspecialchars($record['tail']) . '</pre>';
                     }
                     $status_cell .= '</div>';
+                }
+
+                // Addresses: where each of the plugin's areas answers, and the
+                // page that changes the words (specs/plugin_page_addresses.md §2.5).
+                if ($plugin['plugin'] && !$plugin['plugin']->is_uninstalled() && $plugin['directory_exists']) {
+                    $area_status = PluginAreas::status((string)$plugin['name']);
+                    if (!empty($area_status)) {
+                        $parts = array();
+                        foreach ($area_status as $label => $area) {
+                            $parts[] = htmlspecialchars($label) . ' <code>' . htmlspecialchars($area['address']) . '</code>'
+                                . ($area['word'] === null ? ' <span class="text-muted">(fallback)</span>' : '');
+                        }
+                        $status_cell .= '<div class="plugin-addresses"><small>Addresses: ' . implode(', ', $parts)
+                            . ' &middot; <a href="/admin/admin_plugin_addresses?plugin=' . rawurlencode((string)$plugin['name']) . '">Change</a></small></div>';
+                    }
                 }
 
                 // Provisioning setup indicator — resolved asynchronously by

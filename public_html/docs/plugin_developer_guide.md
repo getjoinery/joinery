@@ -216,6 +216,8 @@ Plugin directory names appear directly in user-facing URLs (`/{pluginname}/*`, `
 - **Must be distinctive** — avoid generic names like `events`, `billing`, `users`
 - **Use the product or brand name** — e.g. `scrolldaddy`, `mailbox`
 - **Short, lowercase, underscores for multi-word** — e.g. `dns_filtering` not `DnsFiltering`
+- **One global space of names** — a third party's plugin names start with its own vendor prefix (`acme_reviews`); new Joinery plugins start `joinery_` (`joinery_ai`, `joinery_blog`)
+- **Must not equal a word a plugin area holds** — install and activation refuse a name that is any area's word, active or retired, since the word would swallow the plugin's pages ([Areas and words](#areas-and-words))
 - **Must not match a reserved system segment** — the following names are rejected at activation:
   `profile`, `admin`, `login`, `ajax`, `api`, `assets`, `theme`, `plugins`, `views`, `uploads`, `utils`, `tests`, `docs`, `specs`, `migrations`, `data`, `includes`, `logic`, `adm`
 - **Must not take a core page's address** — a plugin named like a core page (`views/{name}.php` or `views/profile/{name}.php`) is rejected at activation when it would answer that page's address: it has a `serve.php`, or `views/index.php` beside `views/{name}.php`, or `views/profile/index.php` beside `views/profile/{name}.php`. A plugin that shares the name and answers neither address activates. Sync reports an active plugin that starts to clash as a warning.
@@ -265,6 +267,53 @@ $routes = [
 ];
 ```
 `dynamic` and `custom` routes outside the namespace are dropped with a logged warning. A plugin's `static` routes are never served (core's static routes are matched before plugin routes join the table) and are dropped with a logged warning; a plugin's files are served from `/plugins/{plugin}/assets/`.
+
+### Areas and words
+
+A plugin can divide its pages into **areas**, each answering at a public **word** the site owner controls, so the store's cart can live at `/cart` on one site and `/basket` on another. Declare them in `plugin.json`:
+
+```json
+"areas": {
+    "cart":    { "suggest": "cart",
+                 "pages": { "cart": "", "checkout": "checkout", "confirm": "confirm" } },
+    "account": { "suggest": "billing", "scope": "profile",
+                 "pages": { "home": "", "orders": "orders" } }
+}
+```
+
+- **`suggest`** is the word the area asks for. At activation and every sync, an area with no word takes its suggestion if it is free; if core, a plugin's name or another area holds it, the area answers at its internal address and activation still succeeds. The Plugins page says why.
+- **`scope`** is `public` (default; `/{word}/...`) or `profile` (`/profile/{word}/...`). Each scope is its own space of words.
+- **`pages`** lists the pages other code may link to: key => sub-path under the word (`""` is the area itself). A page not listed cannot be linked from outside the plugin's own code.
+- Labels, words and page keys hold lowercase letters, digits, `_` and `-`. A word may not be the plugin's own name. Install refuses a malformed `areas`.
+- Areas are optional. A plugin with none answers at `/{plugin}/...` as above. Sandboxed plugins have no areas.
+
+**Routes.** Each area page is declared in your `serve.php` at its **internal address**, `/{plugin}/{area}/{rest}` (or `/profile/{plugin}/{area}/{rest}`):
+
+```php
+$routes = [
+    'dynamic' => [
+        '/store/cart'          => ['view' => 'views/cart', 'static_cache' => false],
+        '/store/cart/checkout' => ['view' => 'views/checkout', 'static_cache' => false],
+    ],
+];
+```
+
+The router turns `/cart/checkout` into `/store/cart/checkout` before matching, and forwards `/store/cart/checkout` to `/cart/checkout`, so every page has one public address ([Routing](routing.md#plugin-areas-and-words)). An area page needs an explicit route: auto-discovery never finds it by its word.
+
+**Name pages.** A page directly under the plugin's name, `/{plugin}/{page}`, belongs to no area and never moves. Use one for an address a long-lived email must reach (`/mailbox/forward-confirm`). An address held outside the site (another site, a payment provider, an app-store file, a printed code) is a core route handed to the plugin, never a name page, so renaming or splitting the plugin cannot break it.
+
+**Links.** Never write a plugin page's address as text: the owner may rename the word.
+
+| You have | Use |
+|----------|-----|
+| A page an area lists | `PluginHelper::url('store', 'cart', 'checkout', $query = [], $absolute = false)` — null while the plugin is off (show no link); throws on an undeclared area or page |
+| Any path under your own area | `PluginHelper::getInstance('store')->areaPath('cart', 'clear')` |
+| A record's own page | `public static $url_area = ['store', 'products', ''];` on the model: `get_url()` gives `/{word}/{sub-path}/{link}`, false while the plugin is off |
+| A menu entry or `publicPaths` entry | `"{area:cart}/checkout"` — stored as `{area:store.cart}/checkout` and resolved when shown; hidden while the plugin is off |
+
+Only the plugin itself, and plugins that list it in `requires_plugins`, call `url()` with its name. Core and themes never name a plugin: where they need a link to a plugin's page, they ask a registry the plugin fills (the header cart link is `plugins/store/includes/header_menu_cart_provider.php`).
+
+**The owner's controls.** The Plugins page lists each plugin's areas and links to **Addresses** (`/admin/admin_plugin_addresses?plugin=NAME`): rename an area's word (the old word is kept, retired, and forwards visitors until freed), take a word another area holds (that area falls back to its internal address), and free a retired word. Every change clears the page cache, and a rename moves the SEO rows under the old address to the new one. Deactivating a plugin keeps its words; uninstalling deletes them. An area a plugin stops declaring (dropped or relabelled) loses its word at the next sync, so a relabelled area takes it back; an area whose declaration breaks the manifest rules is ignored and logged.
 
 ### Required Plugin Structure
 

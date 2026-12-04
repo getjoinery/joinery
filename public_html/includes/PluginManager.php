@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.33 - areas (specs/plugin_page_addresses.md §2): install checks them and refuses a name a word holds; activation and sync give areas their words; sync reports words core now answers; uninstall deletes the words
  * @version 1.32 - activation refuses a plugin named like a core page only when the plugin also answers that page's address; sync warns when an active one starts to
  * @version 1.31 - uninstall retires the Fortress anchor seals of a sealed table before dropping it
  * @version 1.30 - migrations run behind DbConnector::savepoint_begin()/release()/rollback()
@@ -751,6 +752,12 @@ class PluginManager extends AbstractExtensionManager {
                 . '(composer install in the plugin folder) and remove requires.composer';
         }
 
+        // Areas (specs/plugin_page_addresses.md §2.2): labels, words and pages well formed.
+        foreach (PluginAreas::manifestErrors((string)$plugin_name, $manifest) as $error) {
+            $results['valid'] = false;
+            $results['errors'][] = $error;
+        }
+
         // Maturity status is honest labeling only and gates nothing, but an
         // unknown value is a manifest error, not a silently ignored string.
         if (isset($manifest['status'])
@@ -1042,6 +1049,12 @@ class PluginManager extends AbstractExtensionManager {
         if (in_array($name, self::RESERVED_NAMES, true)) {
             throw new Exception("Plugin name '$name' is reserved and conflicts with system URLs. Choose a distinctive plugin name.");
         }
+        // A plugin named like a word a plugin area holds would have its pages
+        // swallowed by that word (specs/plugin_page_addresses.md §2.4, R11).
+        $word_refusal = PluginAreas::nameRefusal((string)$name);
+        if ($word_refusal !== null) {
+            throw new Exception($word_refusal);
+        }
         // 'sbx' begins every name the sandboxed tier derives (its settings,
         // tables and classes), so no native plugin may start with it.
         if (!SandboxPlugins::isSandboxed($name) && preg_match('~^sbx(_|$)~', $name)) {
@@ -1219,6 +1232,12 @@ class PluginManager extends AbstractExtensionManager {
         }
 
         $this->resumePluginTasks($name);
+
+        // Each area without a word takes its suggested word where it is free;
+        // one that is taken answers at its fallback address. Never fails.
+        foreach (PluginAreas::assign($name) as $note) {
+            error_log("Plugin activation ('$name'): $note");
+        }
 
         // Sync declarative menus (admin sidebar + user dropdown) from plugin.json
         $this->syncMenus($name);
@@ -1454,6 +1473,10 @@ class PluginManager extends AbstractExtensionManager {
                 if (!$validation['valid']) {
                     throw new Exception("Plugin validation failed: " . implode('; ', $validation['errors']));
                 }
+                $word_refusal = PluginAreas::nameRefusal((string)$name);
+                if ($word_refusal !== null) {
+                    throw new Exception($word_refusal);
+                }
 
                 // Create plugin tables
                 require_once(PathHelper::getIncludePath('includes/DatabaseUpdater.php'));
@@ -1597,6 +1620,10 @@ class PluginManager extends AbstractExtensionManager {
         // Step 0: Delete the app credentials of the purposes it declares. First,
         // so a refusal leaves everything else in place for a retry.
         $this->deleteAppCredentials($manifest);
+
+        // Its area words, retired ones included: the words are free again
+        // (specs/plugin_page_addresses.md §2.4).
+        PluginAreas::deleteForPlugin((string)$name);
 
         // A sandboxed plugin has no plugin.json or PHP: its settings, menu,
         // tables and the rest of what it owns are SandboxPluginManager's to
@@ -1933,6 +1960,20 @@ class PluginManager extends AbstractExtensionManager {
         // The active-plugin set is fresh here and nothing has been written yet, so a
         // collision aborts the whole sync with no partial state.
         $this->validateFlatNamespaceCollisions();
+
+        // Areas: each active plugin's areas without a word try their suggested
+        // word again (an earlier holder may have let go of it), and a word core
+        // now answers too is reported; the site keeps its word (§2.4, §2.8).
+        foreach (array_keys(PluginHelper::getActivePlugins()) as $active_name) {
+            foreach (PluginAreas::assign((string)$active_name) as $note) {
+                error_log("PluginManager sync: {$note}");
+                $result['area_notes'][] = $note;
+            }
+        }
+        foreach (PluginAreas::coreClashes() as $clash) {
+            error_log("PluginManager sync: {$clash}");
+            $result['warnings'][] = $clash;
+        }
 
         // A core page clash refuses activation, but an upgrade can give an
         // active plugin a serve.php or index.php later: report it here.
@@ -2572,7 +2613,9 @@ class PluginManager extends AbstractExtensionManager {
             $q->execute([$entry['slug']]);
             $existing_id = $q->fetchColumn();
 
-            $url = $entry['url'] ?? '';
+            // A plugin's {area:LABEL} link is stored naming the plugin,
+            // {area:PLUGIN.LABEL}, and resolved when shown (PluginAreas::resolveLink()).
+            $url = $source_name === 'core' ? ($entry['url'] ?? '') : PluginAreas::expandToken($source_name, (string)($entry['url'] ?? ''));
             $icon = $entry['icon'];
             $setting_activate = $entry['settingActivate'];
             $disabled = (!empty($entry['disabled'])) ? 1 : 0;

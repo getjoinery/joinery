@@ -666,7 +666,7 @@ emitted: the "never `url()`" rule, enforced at the model.
 
 ### /uploads/* serving
 
-`serve.php`'s `/uploads/*` route resolves the `File` and dispatches:
+The `/uploads/*` route (`includes/core_routes.php`) resolves the `File` and dispatches:
 
 - **Cloud row** (always a private file) — `is_viewable($session)` first (fail
   ⇒ 404, never 403, so existence isn't confirmed); then the bytes are pulled
@@ -782,7 +782,7 @@ Every bucket is **private**. Save refuses one that is not.
 | `tasks/CloudOffloadRun.php` | The one offload task for the whole platform. Calls `CloudStorageLifecycle::runOffloadTick()`, which drives every store by mode (offload/drain/idle) and gives the daily file-store check its slice; self-deactivates when nothing is offloading or draining and no offloaded file remains. |
 | `adm/admin_cloud_storage.php` | Admin UI: the store, Switch to another bucket, Older file stores with Move files. Save = check + store + activate; the check's steps shown inline on a fail. |
 | `adm/logic/admin_cloud_storage_logic.php` | Thin caller over `CloudStorageLifecycle`; save_store/Enable/Pause/Disable-and-Pull/Remove/Move files/Stop/Delete/Retry handlers; `bring_back_objects` starts this site's own Bring them back. |
-| `serve.php` | `/uploads/*` route: resolves the file's blob, gate-streams cloud bytes from the store the blob records through PHP after `is_viewable()` (never a redirect to the bucket); resolves the local path through the blob (so a dedup secondary finds the shared bytes). |
+| `includes/core_routes.php` | `/uploads/*` route: resolves the file's blob, gate-streams cloud bytes from the store the blob records through PHP after `is_viewable()` (never a redirect to the bucket); resolves the local path through the blob (so a dedup secondary finds the shared bytes). |
 | `includes/UploadHandler.php` | `get_unique_filename()` consults active `fil_name` rows and `fbb_stored_name` so a landing name never collides with a live file or an offloaded blob object. |
 | `utils/process_scheduled_tasks.php` | Per-task advisory locking (prereq for the offload tick — prevents tick-overlap races). |
 
