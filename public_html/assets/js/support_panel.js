@@ -27,7 +27,15 @@
  * still being written, and a half-typed question. What it needs for that is
  * kept in sessionStorage (jySupportPinned). The close button unpins.
  *
- * Vanilla JS, no framework. @version 1.3.0 - Pin keeps the panel open from page to page; @version 1.2.1 - the documentation link's fallback names its real address; @version 1.2.0 - the unread mark is drawn on every .jy-support-badge (the Help menu's too); @version 1.1.0
+ * Pop out opens the panel in its own browser window (/admin/admin_help_window,
+ * which carries [data-support-window]); there the panel fills the window and
+ * stays while the main window moves between pages. It starts where the panel
+ * was: a window opened by script begins with a copy of its opener's
+ * sessionStorage, so the same jySupportPinned record hands the thread over,
+ * and the window keeps it current for its own reloads. A question asked there
+ * is asked from the page the main window is on at that moment.
+ *
+ * Vanilla JS, no framework. @version 1.4.0 - Pop out opens the panel in its own window; @version 1.3.0 - Pin keeps the panel open from page to page; @version 1.2.1 - the documentation link's fallback names its real address; @version 1.2.0 - the unread mark is drawn on every .jy-support-badge (the Help menu's too); @version 1.1.0
  */
 (function () {
 	'use strict';
@@ -51,6 +59,7 @@
 	var PIN_KEY = 'jySupportPinned';
 	var PIN_HTML_MAX = 300000;
 	var pinned = false;
+	var windowMode = false; // this page is the popped-out Help window
 	var shown = null;      // the thread on screen, as support_threads gave it
 	var draft = '';        // text to put back in the next composer drawn
 
@@ -74,6 +83,10 @@
 		pin.title = 'Keep Help open as you move between pages';
 		pin.setAttribute('aria-pressed', 'false');
 		pin.addEventListener('click', function () { setPinned(!pinned); });
+		var popout = el('button', 'jy-support-pin jy-support-popout', 'Pop out');
+		popout.type = 'button';
+		popout.title = 'Open Help in its own window';
+		popout.addEventListener('click', popOut);
 		var close = el('button', 'jy-support-close', '×');
 		close.type = 'button';
 		close.setAttribute('aria-label', 'Close help');
@@ -84,13 +97,14 @@
 		head.appendChild(titles);
 		var tools = el('div', 'jy-support-tools');
 		tools.appendChild(pin);
+		tools.appendChild(popout);
 		tools.appendChild(close);
 		head.appendChild(tools);
 		panel.appendChild(head);
 		panel.appendChild(el('div', 'jy-support-body'));
 		document.body.appendChild(panel);
 		document.addEventListener('keydown', function (e) {
-			if (e.key === 'Escape' && panel && !panel.hidden && !pinned) hide();
+			if (e.key === 'Escape' && panel && !panel.hidden && !pinned && !windowMode) hide();
 		});
 		window.addEventListener('pagehide', savePin);
 	}
@@ -106,10 +120,13 @@
 		savePin();
 	}
 
-	/** What the next page needs to draw the panel as it is now. */
-	function savePin() {
+	/**
+	 * What the next page needs to draw the panel as it is now: kept while
+	 * pinned, in the Help window, and (`handOver`) for a window about to open.
+	 */
+	function savePin(handOver) {
 		try {
-			if (!pinned) { window.sessionStorage.removeItem(PIN_KEY); return; }
+			if (!pinned && !windowMode && handOver !== true) { window.sessionStorage.removeItem(PIN_KEY); return; }
 			var keep = { thread: null, html: '', running: running, draft: '' };
 			var ta = panel.querySelector('.jy-support-input');
 			if (ta) keep.draft = ta.value;
@@ -124,13 +141,38 @@
 		} catch (e) {}
 	}
 
-	/** A page loaded with the panel pinned: open it where it was. */
+	/** Move the panel into its own window, on the thread it shows now. */
+	function popOut() {
+		savePin(true);
+		var w = null;
+		try {
+			w = window.open('/admin/admin_help_window?from=' + encodeURIComponent(route), 'jySupportWindow', 'popup,width=440,height=760');
+		} catch (e) {}
+		if (!w) {
+			savePin();
+			inlineError(new Error('Your browser blocked the Help window. Allow pop-ups for this site and try again.'));
+			return;
+		}
+		hide();
+	}
+
+	/** The page a question from the Help window is asked from: where the main window is now. */
+	function liveRoute() {
+		if (windowMode) {
+			try {
+				if (window.opener && !window.opener.closed && window.opener.location.pathname) route = window.opener.location.pathname;
+			} catch (e) {}
+		}
+		return route;
+	}
+
+	/** A page loaded with the panel pinned, or the Help window: open it where it was. */
 	function restore(keep, fromRoute) {
 		build();
 		route = fromRoute || '';
 		panel.hidden = false;
 		document.body.classList.add('jy-support-open');
-		setPinned(true);
+		if (!windowMode) setPinned(true);
 		draft = keep.draft || '';
 		var resume = keep.running || null;
 		if (keep.thread && keep.thread.thread_id) {
@@ -171,7 +213,14 @@
 
 	function hide() {
 		if (!panel) return;
+		if (windowMode) {
+			window.close();
+			// A Help window the visitor opened by hand cannot close itself.
+			setTimeout(function () { window.location.href = '/admin'; }, 300);
+			return;
+		}
 		if (pinned) setPinned(false);
+		else savePin();
 		panel.hidden = true;
 		document.body.classList.remove('jy-support-open');
 	}
@@ -334,6 +383,8 @@
 			}).catch(function (err) { person.disabled = false; inlineError(err); });
 		});
 		var bug = el('a', 'jy-support-btn', 'Report this as a bug');
+		liveRoute();
+		if (windowMode) { bug.target = '_blank'; bug.rel = 'noopener'; }
 		bug.href = '/report_problem?from=' + encodeURIComponent(route.indexOf('setup:') === 0 ? '/setup' : (route || '/admin'))
 			+ '&msg=' + encodeURIComponent('From support thread #' + thread.remote_id + ' at ' + thread.desk
 				+ ' ("' + (thread.title || '') + '")');
@@ -371,7 +422,7 @@
 	function inlineError(err) {
 		var b = body();
 		var n = notice((err && err.message) || 'That did not go through.', 'warn');
-		b.insertBefore(n, b.querySelector('.jy-support-composer'));
+		b.insertBefore(n, b.querySelector('.jy-support-composer') || b.firstChild);
 		setTimeout(function () { if (n.parentNode) n.parentNode.removeChild(n); }, 12000);
 	}
 
@@ -402,7 +453,7 @@
 
 	function ask(threadId, text, ta, send) {
 		send.disabled = true;
-		api('support_send', { thread_id: threadId, message: text, route: route }).then(function (r) {
+		api('support_send', { thread_id: threadId, message: text, route: liveRoute() }).then(function (r) {
 			ta.value = '';
 			if (!threadId) {
 				// A new thread: open it, and stream the answer there.
@@ -496,6 +547,15 @@
 		});
 		var keep = null;
 		try { keep = JSON.parse(window.sessionStorage.getItem(PIN_KEY) || 'null'); } catch (e) {}
+		if (document.querySelector('[data-support-window]')) {
+			windowMode = true;
+			document.body.classList.add('jy-support-window');
+			var from = '';
+			try { from = new URLSearchParams(window.location.search).get('from') || ''; } catch (e) {}
+			restore(keep || {}, from);
+			liveRoute();
+			return;
+		}
 		if (keep && buttons.length) restore(keep, buttons[0].getAttribute('data-route') || window.location.pathname);
 		if (buttons.some(function (b) { return b.getAttribute('data-support-check') === '1'; })) refreshUnread();
 	}

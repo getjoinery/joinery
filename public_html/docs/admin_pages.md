@@ -281,6 +281,11 @@ and `SupportChatClient` sends them on from the server.
   an answer still being written and a half-typed question. The panel keeps
   what it needs for that in the tab's `sessionStorage` (`jySupportPinned`);
   closing the panel unpins it.
+- Pop out, beside Pin, opens the panel in a browser window of its own
+  (`/admin/admin_help_window`, `adm/admin_help_window.php`), on the thread the
+  panel was showing. The window stays while the main window moves between
+  pages, and a question asked there is asked from the page the main window is
+  on. The button is hidden at 600px and narrower.
 
 A conversation with a model is drawn by one renderer wherever it appears:
 `ChatTranscript` (PHP, finished turns), `assets/js/chat_transcript.js` (the

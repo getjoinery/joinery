@@ -67,6 +67,7 @@
 .jy-support-read { color: #777; }
 @media (max-width: 600px) {
     .jy-support-panel { width: 100vw; }
+    .jy-support-popout { display: none; }
 }
 /* Pinned: the panel sits beside the page instead of over it. */
 @media (min-width: 1000px) {
@@ -77,3 +78,6 @@
 @media (min-width: 900px) {
     body.jy-support-open .joinery-cc-banner { right: 440px; }
 }
+/* The Help window (/admin/admin_help_window): the panel is the whole window. */
+body.jy-support-window .jy-support-panel { width: 100vw; border-left: 0; box-shadow: none; z-index: 10000; }
+body.jy-support-window .jy-support-pin { display: none; }
