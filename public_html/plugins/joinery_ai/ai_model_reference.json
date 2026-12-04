@@ -21,6 +21,13 @@
             "defaults": {"temperature": 0.7, "top_p": 0.95}
         },
         {
+            "match": "qwen4*35b-a3b*",
+            "tier": "capable",
+            "basis": "measured",
+            "evidence": "2026-12-04 Unsloth UD-Q3_K_XL on a 32 GB M1 Max, against qwen3.6:35b-a3b on the same prompts: email_security_corpus 41 msgs 21/21 phish at score >=7 (qwen3.6 19/21), 0/20 ham at >=3; MarkAdvertisements 85 posts 49/56 ads, 0/29 false flags (qwen3.6 53/56, 2/29); 6/6 tool-call checks (qwen3.6 4/6); about 3x faster per email. Larger quants (IQ4_XS to Q5_K_M) scored no better.",
+            "defaults": {"temperature": 1.0, "top_p": 0.95}
+        },
+        {
             "match": "qwen3.8:27b*",
             "tier": "capable",
             "basis": "research",
