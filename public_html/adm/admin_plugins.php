@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.19 - areas show why one is not at its word; no Addresses link
 // @version 1.18 - a plugin with areas shows where each answers, and links to Addresses (admin_plugin_addresses); a word core now answers too is warned of at the top
 // @version 1.17 - a sandboxed plugin whose rows can block a delete links to them (Rows that block deletes)
 // @version 1.16 - a sandboxed plugin's public pages count among the pages its view draws
@@ -103,8 +104,8 @@ $page->begin_box(array('altlinks' => $altlinks));
     <div class="col-12">
 
         <?php
-        // A word this site gave a plugin area that core now answers too: the
-        // site keeps it, and core's page is not reachable there (§2.8).
+        // A word a plugin area holds that core now answers too: the area
+        // keeps it, and core's page is not reachable there (§2.8).
         $word_clashes = PluginAreas::coreClashes();
         if (!empty($word_clashes)): ?>
             <div class="alert alert-warning" role="alert">
@@ -437,18 +438,17 @@ $page->begin_box(array('altlinks' => $altlinks));
                     $status_cell .= '</div>';
                 }
 
-                // Addresses: where each of the plugin's areas answers, and the
-                // page that changes the words (specs/plugin_page_addresses.md §2.5).
+                // Addresses: where each of the plugin's areas answers, and why
+                // when it is not at its manifest word (specs/plugin_page_addresses.md §2).
                 if ($plugin['plugin'] && !$plugin['plugin']->is_uninstalled() && $plugin['directory_exists']) {
                     $area_status = PluginAreas::status((string)$plugin['name']);
                     if (!empty($area_status)) {
                         $parts = array();
                         foreach ($area_status as $label => $area) {
                             $parts[] = htmlspecialchars($label) . ' <code>' . htmlspecialchars($area['address']) . '</code>'
-                                . ($area['word'] === null ? ' <span class="text-muted">(fallback)</span>' : '');
+                                . ($area['reason'] !== null ? ' <span class="text-muted">(' . htmlspecialchars($area['reason']) . ')</span>' : '');
                         }
-                        $status_cell .= '<div class="plugin-addresses"><small>Addresses: ' . implode(', ', $parts)
-                            . ' &middot; <a href="/admin/admin_plugin_addresses?plugin=' . rawurlencode((string)$plugin['name']) . '">Change</a></small></div>';
+                        $status_cell .= '<div class="plugin-addresses"><small>Addresses: ' . implode(', ', $parts) . '</small></div>';
                     }
                 }
 

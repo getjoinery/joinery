@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.34 - sync follows each area's manifest word and fallback
  * @version 1.33 - areas (specs/plugin_page_addresses.md §2): install checks them and refuses a name a word holds; activation and sync give areas their words; sync reports words core now answers; uninstall deletes the words
  * @version 1.32 - activation refuses a plugin named like a core page only when the plugin also answers that page's address; sync warns when an active one starts to
  * @version 1.31 - uninstall retires the Fortress anchor seals of a sealed table before dropping it
@@ -1961,9 +1962,10 @@ class PluginManager extends AbstractExtensionManager {
         // collision aborts the whole sync with no partial state.
         $this->validateFlatNamespaceCollisions();
 
-        // Areas: each active plugin's areas without a word try their suggested
-        // word again (an earlier holder may have let go of it), and a word core
-        // now answers too is reported; the site keeps its word (§2.4, §2.8).
+        // Areas: each active plugin's areas follow their manifest (a word it no
+        // longer names is let go; an area without a word tries its word, then
+        // its fallback), and a word core now answers too is reported; the area
+        // keeps it (§2.4, §2.8).
         foreach (array_keys(PluginHelper::getActivePlugins()) as $active_name) {
             foreach (PluginAreas::assign((string)$active_name) as $note) {
                 error_log("PluginManager sync: {$note}");

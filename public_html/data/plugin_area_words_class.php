@@ -3,15 +3,16 @@
  * PluginAreaWord and MultiPluginAreaWord — which public word each plugin
  * area answers at (specs/plugin_page_addresses.md §2.4).
  *
- * One row per word: the scope it lives in (public: /{word}/...; profile:
- * /profile/{word}/...), the word, and the plugin area holding it. An active
- * row is the area's public address; a retired row is a word the area used to
- * have, which forwards to its current address until the owner frees it. A
- * scope and word together are held once.
+ * One row per area that has a word: the scope it lives in (public:
+ * /{word}/...; profile: /profile/{word}/...), the word (the area's manifest
+ * "word" or "fallback"), and the plugin area holding it. A scope and word
+ * together are held once. The row keeps the word with the area that got it
+ * first, so a plugin activated later cannot take it.
  *
- * Written only through PluginAreas, which asks AddressSpace::holder() before
- * a word is taken.
+ * Written only through PluginAreas::assign(), which asks
+ * AddressSpace::holder() before a word is taken.
  *
+ * @version 1.1 - no status column: a row is the word an area got
  * @version 1.0
  */
 
@@ -28,8 +29,6 @@ class PluginAreaWord extends SystemBase {
 		'paw_word'        => array('type' => 'varchar(64)', 'is_nullable' => false, 'required' => true),
 		'paw_plugin'      => array('type' => 'varchar(128)', 'is_nullable' => false, 'required' => true, 'index' => true),
 		'paw_area'        => array('type' => 'varchar(64)', 'is_nullable' => false, 'required' => true),
-		// 'active' or 'retired'
-		'paw_status'      => array('type' => 'varchar(16)', 'is_nullable' => false, 'required' => true),
 		'paw_create_time' => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
 	);
 }

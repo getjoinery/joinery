@@ -1398,10 +1398,9 @@ class RouteHelper {
         // below this level the cache buffer is gone and there is nothing to cache.
         $cache_buffer_level = ob_get_level();
 
-        // Plugin area words (specs/plugin_page_addresses.md §2.6): a retired
-        // word and an area's internal address forward to its public address;
-        // an active word becomes the internal address the plugin's routes
-        // declare. Only the path route matching reads is rewritten: the page
+        // Plugin area words (specs/plugin_page_addresses.md §2.6): an area's
+        // internal address forwards to its word; the word becomes the
+        // internal address the plugin's routes declare. Only the path route matching reads is rewritten: the page
         // cache, the URL redirect table and REQUEST_URI keep the public one.
         self::$area_rewrite = null;
         $area_route = PluginAreas::route($full_path);
@@ -1410,9 +1409,9 @@ class RouteHelper {
             unset($query['__route']);
             $location = $area_route['redirect'] . (!empty($query) ? '?' . http_build_query($query) : '');
             // 301 for a read; 308 for anything else, so a form or webhook
-            // posting to an old word keeps its method and body. Never kept by
-            // the browser (no-store): the owner can give the word away later,
-            // and a remembered forward would then lead to another plugin.
+            // posting to the internal address keeps its method and body. Never
+            // kept by the browser (no-store): a plugin update can change the
+            // area's word, and a remembered forward would then lead nowhere.
             $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
             $status = in_array($method, ['GET', 'HEAD'], true) ? 301 : 308;
             if (self::$match_only_mode) {

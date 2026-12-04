@@ -34,6 +34,7 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.45 - plugin area word clash comment: the area keeps its word
 	 * @version 1.44 - before the swap, names each plugin area word the new release's core also answers (PluginAreas::coreClashes)
 	 * @version 1.43 - every step heading carries the step clock (t+N.Ns since the run began), and a self-update
 	 *                re-run carries its parent's start (JOINERY_UPGRADE_STARTED), so duration_seconds counts the
@@ -1859,9 +1860,9 @@
 		// ============================================
 		// WORDS THE NEW CORE ALSO ANSWERS
 		// ============================================
-		// A word this site gave a plugin area that the incoming release's core
-		// also answers stays the site's (specs/plugin_page_addresses.md §2.8):
-		// the upgrade goes ahead and names each one, so the owner can rename it.
+		// A word a plugin area holds that the incoming release's core also
+		// answers stays the area's (specs/plugin_page_addresses.md §2.8): the
+		// upgrade goes ahead and names each one.
 		if (class_exists('PluginAreas') && method_exists('PluginAreas', 'coreClashes')) {
 			$word_clashes = PluginAreas::coreClashes($stage_directory);
 			if (!empty($word_clashes)) {

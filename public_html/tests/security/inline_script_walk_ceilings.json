@@ -27,7 +27,6 @@
         "/admin/admin_page_permanent_delete",
         "/admin/admin_phone_edit",
         "/admin/admin_phone_verify",
-        "/admin/admin_plugin_addresses",
         "/admin/admin_post",
         "/admin/admin_post_permanent_delete",
         "/admin/admin_question",

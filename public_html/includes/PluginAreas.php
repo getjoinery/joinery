@@ -6,21 +6,25 @@
  * A plugin divides its pages into areas, declared in plugin.json:
  *
  *     "areas": {
- *         "cart":    { "suggest": "cart", "pages": { "cart": "", "checkout": "checkout" } },
- *         "account": { "suggest": "billing", "scope": "profile" }
+ *         "cart":    { "word": "cart", "fallback": "basket", "pages": { "cart": "", "checkout": "checkout" } },
+ *         "account": { "word": "billing", "scope": "profile" }
  *     }
  *
  * Each area answers at its internal address /{plugin}/{area}/... (profile
  * scope: /profile/{plugin}/{area}/...), which the plugin's serve.php routes
- * declare, and at a public word the site owner controls: /{word}/... (or
- * /profile/{word}/...). The router turns a word into the internal address
+ * declare, and at a public word: /{word}/... (or /profile/{word}/...). The
+ * word comes from the manifest alone: the area takes its "word" when that is
+ * free, else its "fallback" when that is, else it answers at its internal
+ * address. Nobody changes a word on a site. The router turns a word into the internal address
  * (route()); links are built from the area, never written as text (url(),
  * areaPath(), a model's $url_area, and the {area:PLUGIN.LABEL} token stored in
  * menu rows and publicPaths).
  *
- * Words live in paw_plugin_area_words (PluginAreaWord). Whether a word is free
- * is AddressSpace::holder()'s answer alone.
+ * Which area got which word lives in paw_plugin_area_words (PluginAreaWord),
+ * so an area keeps the word it got: a plugin activated later never takes it.
+ * Whether a word is free is AddressSpace::holder()'s answer alone.
  *
+ * @version 1.2 - words come from the manifest only: word, then fallback, then the internal address; no renames, retired words or Addresses page
  * @version 1.1 - review fixes: areas checked on every read, words of areas gone from the manifest freed at sync (a malformed area keeps its words), the losing area's SEO rows move, encoded forwards, cache cleared by assign and uninstall, token plugin part takes any plugin name
  * @version 1.0
  */
@@ -42,7 +46,7 @@ class PluginAreas {
 	// ── Reading ────────────────────────────────────────────────────────────
 
 	/**
-	 * Every word row: ['id', 'scope', 'word', 'plugin', 'area', 'status'].
+	 * Every word row: ['id', 'scope', 'word', 'plugin', 'area'].
 	 * A database with no words table yet (an upgrade between its file swap
 	 * and its schema step) has no words, and nothing throws: every area then
 	 * answers at its fallback address (§2.4, R9).
@@ -56,12 +60,11 @@ class PluginAreas {
 			$dblink = DbConnector::get_instance()->get_db_link();
 			$exists = $dblink->query("SELECT to_regclass('paw_plugin_area_words') IS NOT NULL")->fetchColumn();
 			if ($exists) {
-				$q = $dblink->query('SELECT paw_plugin_area_word_id, paw_scope, paw_word, paw_plugin, paw_area, paw_status
+				$q = $dblink->query('SELECT paw_plugin_area_word_id, paw_scope, paw_word, paw_plugin, paw_area
 					FROM paw_plugin_area_words ORDER BY paw_plugin_area_word_id');
 				foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $r) {
 					$rows[] = array('id' => (int)$r['paw_plugin_area_word_id'], 'scope' => $r['paw_scope'],
-						'word' => $r['paw_word'], 'plugin' => $r['paw_plugin'], 'area' => $r['paw_area'],
-						'status' => $r['paw_status']);
+						'word' => $r['paw_word'], 'plugin' => $r['paw_plugin'], 'area' => $r['paw_area']);
 				}
 			}
 		} catch (PDOException $e) {
@@ -77,7 +80,7 @@ class PluginAreas {
 	}
 
 	/**
-	 * A plugin's declared areas, label => ['scope', 'suggest', 'pages'].
+	 * A plugin's declared areas, label => ['scope', 'word', 'fallback' (or null), 'pages'].
 	 * A plugin with none, a sandboxed one, or one whose manifest cannot be
 	 * read has none. An area that breaks the manifest rules is left out (and
 	 * logged): a manifest an upgrade delivered is not checked again until the
@@ -101,18 +104,24 @@ class PluginAreas {
 		}
 		$areas = $manifest['areas'];
 		if (!is_array($areas) || ($areas !== array() && array_values($areas) === $areas)) {
-			return array('plugin.json "areas" must be an object of area label => { "suggest": word }');
+			return array('plugin.json "areas" must be an object of area label => { "word": word }');
 		}
 		$errors = array();
-		$suggested = array();
+		$named = array();
 		foreach ($areas as $label => $area) {
 			$errors = array_merge($errors, self::areaErrors($plugin, (string)$label, $area));
-			if (is_array($area) && is_string($area['suggest'] ?? null)) {
-				$key = ($area['scope'] ?? 'public') . ':' . $area['suggest'];
-				if (isset($suggested[$key])) {
-					$errors[] = "areas '{$suggested[$key]}' and '$label' suggest the same word '{$area['suggest']}'";
+			if (!is_array($area)) {
+				continue;
+			}
+			foreach (array('word', 'fallback') as $key) {
+				if (!is_string($area[$key] ?? null)) {
+					continue;
 				}
-				$suggested[$key] = (string)$label;
+				$where = ($area['scope'] ?? 'public') . ':' . $area[$key];
+				if (isset($named[$where]) && $named[$where] !== (string)$label) {
+					$errors[] = "areas '{$named[$where]}' and '$label' both name the word '{$area[$key]}'";
+				}
+				$named[$where] = (string)$label;
 			}
 		}
 		return $errors;
@@ -132,11 +141,19 @@ class PluginAreas {
 		if (!in_array($scope, AddressSpace::SCOPES, true)) {
 			$errors[] = "area '$label': scope must be public or profile";
 		}
-		$suggest = $area['suggest'] ?? null;
-		if (!is_string($suggest) || !preg_match(self::LABEL_PATTERN, $suggest)) {
-			$errors[] = "area '$label': suggest must be a word of lowercase letters, digits, _ and -";
-		} elseif ($suggest === $plugin) {
-			$errors[] = "area '$label': a word may not be the plugin's own name";
+		foreach (array('word' => true, 'fallback' => false) as $key => $required) {
+			if (!$required && !array_key_exists($key, $area)) {
+				continue;
+			}
+			$word = $area[$key] ?? null;
+			if (!is_string($word) || !preg_match(self::LABEL_PATTERN, $word)) {
+				$errors[] = "area '$label': $key must be a word of lowercase letters, digits, _ and -";
+			} elseif ($word === $plugin) {
+				$errors[] = "area '$label': $key may not be the plugin's own name";
+			}
+		}
+		if (isset($area['word'], $area['fallback']) && $area['word'] === $area['fallback']) {
+			$errors[] = "area '$label': fallback must differ from word";
 		}
 		if (array_key_exists('pages', $area)) {
 			$pages = $area['pages'];
@@ -185,18 +202,19 @@ class PluginAreas {
 				continue;
 			}
 			$out[$label] = array(
-				'scope'   => (string)($area['scope'] ?? 'public'),
-				'suggest' => (string)$area['suggest'],
-				'pages'   => is_array($area['pages'] ?? null) ? $area['pages'] : array(),
+				'scope'    => (string)($area['scope'] ?? 'public'),
+				'word'     => (string)$area['word'],
+				'fallback' => isset($area['fallback']) ? (string)$area['fallback'] : null,
+				'pages'    => is_array($area['pages'] ?? null) ? $area['pages'] : array(),
 			);
 		}
 		return $out;
 	}
 
-	/** The active word of an area, or null while it answers at its fallback address. */
+	/** The word an area answers at, or null while it answers at its internal address. */
 	public static function activeWord(string $plugin, string $area): ?string {
 		foreach (self::rows() as $row) {
-			if ($row['plugin'] === $plugin && $row['area'] === $area && $row['status'] === 'active') {
+			if ($row['plugin'] === $plugin && $row['area'] === $area) {
 				return $row['word'];
 			}
 		}
@@ -205,7 +223,7 @@ class PluginAreas {
 
 	/**
 	 * The public address of an area: /{word} (profile: /profile/{word}), or
-	 * while it has no word its fallback /{plugin}/{area} (/profile/{plugin}/{area}).
+	 * while it has no word its internal address /{plugin}/{area} (/profile/{plugin}/{area}).
 	 *
 	 * @throws InvalidArgumentException for an area the plugin does not declare
 	 */
@@ -296,7 +314,6 @@ class PluginAreas {
 
 	/**
 	 * What the router does with a request path before it matches a route:
-	 *   - a retired word: ['redirect' => the area's current address + rest];
 	 *   - the internal address of an area that has a word: ['redirect' => /{word}/rest];
 	 *   - an active word: ['rewrite' => the internal address];
 	 *   - anything else: null.
@@ -324,28 +341,22 @@ class PluginAreas {
 		}
 		$first = $segments[0];
 		$rest = count($segments) > 1 ? '/' . implode('/', array_slice($segments, 1)) : '';
-		// A forward is a new URL: the decoded path is encoded again, segment
-		// by segment, so a %3F or %23 in it stays part of the path.
-		$encoded = function (array $parts): string {
-			return count($parts) ? '/' . implode('/', array_map('rawurlencode', $parts)) : '';
-		};
 
 		foreach ($rows as $row) {
-			if ($row['scope'] !== $scope || $row['word'] !== $first) {
-				continue;
+			if ($row['scope'] === $scope && $row['word'] === $first) {
+				return array('rewrite' => $prefix . '/' . $row['plugin'] . '/' . $row['area'] . $rest);
 			}
-			if ($row['status'] === 'retired') {
-				return array('redirect' => self::baseFor($scope, $row['plugin'], $row['area']) . $encoded(array_slice($segments, 1)));
-			}
-			return array('rewrite' => $prefix . '/' . $row['plugin'] . '/' . $row['area'] . $rest);
 		}
 
-		// The internal address of an area that has a word: one public address per page.
+		// The internal address of an area that has a word: one public address
+		// per page. A forward is a new URL: the decoded path is encoded again,
+		// segment by segment, so a %3F or %23 in it stays part of the path.
 		if (isset($segments[1])) {
 			foreach ($rows as $row) {
-				if ($row['scope'] === $scope && $row['status'] === 'active'
-						&& $row['plugin'] === $first && $row['area'] === $segments[1]) {
-					return array('redirect' => $prefix . '/' . $row['word'] . $encoded(array_slice($segments, 2)));
+				if ($row['scope'] === $scope && $row['plugin'] === $first && $row['area'] === $segments[1]) {
+					$under = array_slice($segments, 2);
+					return array('redirect' => $prefix . '/' . $row['word']
+						. (count($under) ? '/' . implode('/', array_map('rawurlencode', $under)) : ''));
 				}
 			}
 		}
@@ -355,12 +366,13 @@ class PluginAreas {
 	// ── Assigning words ────────────────────────────────────────────────────
 
 	/**
-	 * Give each declared area that has no word its suggested word, where the
-	 * gatekeeper says it is free. Run at activation and at every sync. Never
-	 * fails over a word: an area whose suggestion is taken answers at its
-	 * fallback address.
+	 * Give each declared area that has no word the first of its "word" and
+	 * "fallback" the gatekeeper says is free; with neither free it answers at
+	 * its internal address. Run at activation and at every sync. An area keeps
+	 * the word it got while its manifest still names it, so links to it stay
+	 * good; a word the manifest no longer names for that area is let go first.
 	 *
-	 * @return string[] one line per area left at its fallback, saying why
+	 * @return string[] one line per area not at its word, saying why
 	 */
 	public static function assign(string $plugin): array {
 		$notes = array();
@@ -368,42 +380,59 @@ class PluginAreas {
 			return $notes;
 		}
 		$declared = self::readDeclared($plugin);
-		if ($declared === null) {
+		$labels = self::rawLabels($plugin);
+		if ($declared === null || $labels === null) {
 			return $notes;
 		}
-		$changed = false;
-		// A word held for an area the plugin no longer declares (dropped or
-		// relabelled) reaches nothing and nobody could release it: it goes, so
-		// a relabelled area can take it below.
-		// Only a label gone from the manifest counts: an area left out because
-		// its entry is malformed keeps its words (the owner's renames) until
-		// the entry is fixed.
-		$labels = self::rawLabels($plugin);
+		// Let go of a word the manifest no longer gives that area: the area
+		// was dropped or relabelled, or its word and fallback changed. An area
+		// left out because its entry is malformed keeps its word until the
+		// entry is fixed.
+		$moved = array();
 		foreach (self::rows() as $row) {
-			if ($row['plugin'] === $plugin && $labels !== null && !in_array($row['area'], $labels, true)) {
-				$orphan = self::findRow($row['scope'], $row['word']);
-				if ($orphan !== null) {
-					$orphan->permanent_delete();
-					$changed = true;
+			if ($row['plugin'] !== $plugin) {
+				continue;
+			}
+			$area = $declared[$row['area']] ?? null;
+			$gone = !in_array($row['area'], $labels, true);
+			$renamed = $area !== null && ($area['scope'] !== $row['scope']
+				|| !in_array($row['word'], array($area['word'], $area['fallback']), true));
+			if ($gone || $renamed) {
+				$old = self::findRow($row['scope'], $row['word']);
+				if ($old !== null) {
+					$old->permanent_delete();
+				}
+				$moved[$row['area']] = ($row['scope'] === 'profile' ? '/profile/' : '/') . $row['word'];
+				if ($gone) {
 					$notes[] = "$plugin no longer has an area '{$row['area']}': its word '{$row['word']}' is free";
 				}
 			}
 		}
 		self::forget();
+		$changed = !empty($moved);
 		foreach ($declared as $label => $area) {
-			if (self::activeWord($plugin, $label) !== null || $area['suggest'] === '') {
+			if (self::activeWord($plugin, $label) !== null) {
 				continue;
 			}
-			$holder = AddressSpace::holder($area['scope'], $area['suggest']);
-			if ($holder === null) {
-				self::insert($area['scope'], $area['suggest'], $plugin, $label, 'active');
-				$changed = true;
-			} elseif ($holder['kind'] === 'word' && $holder['plugin'] === $plugin && $holder['area'] === $label) {
-				self::setRow($area['scope'], $area['suggest'], $plugin, $label, 'active');
-				$changed = true;
-			} else {
+			$why = array();
+			foreach (array($area['word'], $area['fallback']) as $word) {
+				if ($word === null) {
+					continue;
+				}
+				$holder = AddressSpace::holder($area['scope'], $word);
+				if ($holder === null) {
+					self::insert($area['scope'], $word, $plugin, $label);
+					$changed = true;
+					break;
+				}
+				$why[] = "'$word' is taken: {$holder['reason']}";
+			}
+			if (!empty($why)) {
 				$notes[] = "$plugin area '$label' answers at " . self::baseFor($area['scope'], $plugin, $label)
-					. " because '{$area['suggest']}' is taken: {$holder['reason']}";
+					. ' because ' . implode('; ', $why);
+			}
+			if (isset($moved[$label])) {
+				self::moveSeo($moved[$label], self::baseFor($area['scope'], $plugin, $label));
 			}
 		}
 		// A cached page is answered before the word step: it must not outlive the change.
@@ -413,108 +442,7 @@ class PluginAreas {
 		return $notes;
 	}
 
-	/**
-	 * Rename an area's word. The old word is kept as retired and forwards to
-	 * the new one. Clears the page cache and moves the SEO rows under the old
-	 * address to the new one.
-	 *
-	 * @throws InvalidArgumentException when the word is not well formed or not free
-	 */
-	public static function rename(string $plugin, string $area, string $word): void {
-		$declared = self::declared($plugin);
-		if (!isset($declared[$area])) {
-			throw new InvalidArgumentException("Plugin '$plugin' declares no area '$area'");
-		}
-		self::assertWord($word, $plugin);
-		$scope = $declared[$area]['scope'];
-		$current = self::activeWord($plugin, $area);
-		if ($current === $word) {
-			return;
-		}
-		$holder = AddressSpace::holder($scope, $word);
-		$own_retired = $holder !== null && $holder['kind'] === 'word' && $holder['plugin'] === $plugin && $holder['area'] === $area;
-		if ($holder !== null && !$own_retired) {
-			throw new InvalidArgumentException("'$word' is taken: {$holder['reason']}");
-		}
-		$old_base = self::baseFor($scope, $plugin, $area);
-		DbConnector::transaction(function () use ($scope, $word, $plugin, $area, $current, $own_retired) {
-			if ($current !== null) {
-				self::setRow($scope, $current, $plugin, $area, 'retired');
-			}
-			if ($own_retired) {
-				self::setRow($scope, $word, $plugin, $area, 'active');
-			} else {
-				self::insert($scope, $word, $plugin, $area, 'active');
-			}
-		});
-		self::afterChange($old_base, self::baseFor($scope, $plugin, $area));
-	}
-
-	/**
-	 * Give a word another area holds (active or retired) to this area. The
-	 * area that held it falls back to its internal address; this area's own
-	 * word, if it had one, is kept as retired and forwards here.
-	 *
-	 * @throws InvalidArgumentException when the word is free (rename instead) or held by core or a plugin name
-	 */
-	public static function give(string $scope, string $word, string $plugin, string $area): void {
-		$declared = self::declared($plugin);
-		if (!isset($declared[$area])) {
-			throw new InvalidArgumentException("Plugin '$plugin' declares no area '$area'");
-		}
-		if ($declared[$area]['scope'] !== $scope) {
-			throw new InvalidArgumentException("Plugin '$plugin' area '$area' is in the {$declared[$area]['scope']} scope, not $scope");
-		}
-		self::assertWord($word, $plugin);
-		$holder = AddressSpace::holder($scope, $word);
-		if ($holder === null) {
-			throw new InvalidArgumentException("'$word' is free: rename the area to it instead");
-		}
-		if ($holder['kind'] !== 'word') {
-			throw new InvalidArgumentException("'$word' cannot be given: {$holder['reason']}");
-		}
-		if ($holder['plugin'] === $plugin && $holder['area'] === $area) {
-			self::rename($plugin, $area, $word);
-			return;
-		}
-		$current = self::activeWord($plugin, $area);
-		$old_base = self::baseFor($scope, $plugin, $area);
-		// The area losing an active word keeps its pages' SEO text: its rows
-		// under the word move to its fallback before this area's move in.
-		$loser = $holder['status'] === 'active' ? array($holder['plugin'], $holder['area'], self::baseFor($scope, $holder['plugin'], $holder['area'])) : null;
-		DbConnector::transaction(function () use ($scope, $word, $plugin, $area, $current) {
-			if ($current !== null) {
-				self::setRow($scope, $current, $plugin, $area, 'retired');
-			}
-			$row = self::findRow($scope, $word);
-			$row->set('paw_plugin', $plugin);
-			$row->set('paw_area', $area);
-			$row->set('paw_status', 'active');
-			$row->save();
-			self::forget();
-		});
-		if ($loser !== null) {
-			self::afterChange($loser[2], self::baseFor($scope, $loser[0], $loser[1]));
-		}
-		self::afterChange($old_base, self::baseFor($scope, $plugin, $area));
-	}
-
-	/**
-	 * Free a retired word: its forwarding stops and anyone may take it.
-	 *
-	 * @throws InvalidArgumentException when the word is not a retired word
-	 */
-	public static function free(string $scope, string $word): void {
-		$row = self::findRow($scope, $word);
-		if ($row === null || $row->get('paw_status') !== 'retired') {
-			throw new InvalidArgumentException("'$word' is not a retired word");
-		}
-		$row->permanent_delete();
-		self::forget();
-		StaticPageCache::clearAll();
-	}
-
-	/** Delete every word of a plugin, retired ones included (uninstall). */
+	/** Delete every word of a plugin (uninstall). */
 	public static function deleteForPlugin(string $plugin): void {
 		if (!self::tableExists()) {
 			return;
@@ -530,37 +458,31 @@ class PluginAreas {
 		}
 	}
 
-	// ── What the owner sees ────────────────────────────────────────────────
+	// ── What the Plugins page shows ────────────────────────────────────────
 
 	/**
 	 * A plugin's areas as the Plugins page shows them: label =>
-	 * ['scope', 'suggest', 'word' (or null), 'address', 'retired' => [words],
-	 * 'reason' (why it is at its fallback, or null)].
+	 * ['scope', 'word' (the one it answers at, or null), 'address',
+	 * 'reason' (why it is not at its manifest word, or null)].
 	 */
 	public static function status(string $plugin): array {
 		$out = array();
 		foreach (self::declared($plugin) as $label => $area) {
 			$word = self::activeWord($plugin, $label);
-			$retired = array();
-			foreach (self::rows() as $row) {
-				if ($row['plugin'] === $plugin && $row['area'] === $label && $row['status'] === 'retired') {
-					$retired[] = $row['word'];
-				}
-			}
 			$reason = null;
-			if ($word === null && $area['suggest'] !== '') {
-				$holder = AddressSpace::holder($area['scope'], $area['suggest']);
-				$reason = $holder !== null ? "'{$area['suggest']}' is taken: {$holder['reason']}" : null;
+			if ($word !== $area['word']) {
+				$holder = AddressSpace::holder($area['scope'], $area['word']);
+				$reason = $holder !== null ? "'{$area['word']}' is taken: {$holder['reason']}" : null;
 			}
-			$out[$label] = array('scope' => $area['scope'], 'suggest' => $area['suggest'], 'word' => $word,
-				'address' => self::baseFor($area['scope'], $plugin, $label), 'retired' => $retired, 'reason' => $reason);
+			$out[$label] = array('scope' => $area['scope'], 'word' => $word,
+				'address' => self::baseFor($area['scope'], $plugin, $label), 'reason' => $reason);
 		}
 		return $out;
 	}
 
 	/**
-	 * Words a site gave an area that core now answers too (§2.8): the site
-	 * keeps its word, and the owner is told so they can rename.
+	 * Words an area holds that core now answers too (§2.8): the area keeps
+	 * its word, so core's page is not reachable there, and this says so.
 	 *
 	 * @param string|null $root A public_html tree to read core from (the incoming release in the upgrade preflight)
 	 * @return string[]
@@ -571,8 +493,8 @@ class PluginAreas {
 			$core = AddressSpace::coreHolds($row['scope'], $row['word'], $root);
 			if ($core !== null) {
 				$where = ($row['scope'] === 'profile' ? '/profile/' : '/') . $row['word'];
-				$out[] = "$where is the {$row['plugin']} area '{$row['area']}'" . ($row['status'] === 'retired' ? ' (retired)' : '')
-					. ", and core now answers it too ($core). The site keeps its word, so core's page is not reachable there: rename the area on the Plugins page.";
+				$out[] = "$where is the {$row['plugin']} area '{$row['area']}', and core now answers it too ($core). "
+					. "The area keeps its word, so core's page is not reachable there.";
 			}
 		}
 		return $out;
@@ -582,8 +504,8 @@ class PluginAreas {
 	public static function nameRefusal(string $name): ?string {
 		foreach (self::rows() as $row) {
 			if ($row['word'] === $name) {
-				return "Plugin name '$name' is " . ($row['status'] === 'active' ? 'the word of' : 'a retired word of')
-					. " the {$row['plugin']} area '{$row['area']}', so its pages would answer there. Choose a distinctive plugin name, or free the word on the Plugins page.";
+				return "Plugin name '$name' is the word of the {$row['plugin']} area '{$row['area']}', so its pages "
+					. "would answer there. Choose a distinctive plugin name.";
 			}
 		}
 		return null;
@@ -595,21 +517,12 @@ class PluginAreas {
 		$prefix = $scope === 'profile' ? '/profile' : '';
 		$word = null;
 		foreach (self::rows() as $row) {
-			if ($row['scope'] === $scope && $row['plugin'] === $plugin && $row['area'] === $area && $row['status'] === 'active') {
+			if ($row['scope'] === $scope && $row['plugin'] === $plugin && $row['area'] === $area) {
 				$word = $row['word'];
 				break;
 			}
 		}
 		return $word !== null ? $prefix . '/' . $word : $prefix . '/' . $plugin . '/' . $area;
-	}
-
-	private static function assertWord(string $word, string $plugin): void {
-		if (!preg_match(self::LABEL_PATTERN, $word)) {
-			throw new InvalidArgumentException("'$word' may hold only lowercase letters, digits, _ and -");
-		}
-		if ($word === $plugin) {
-			throw new InvalidArgumentException("A word may not be the plugin's own name");
-		}
 	}
 
 	private static function tableExists(): bool {
@@ -628,34 +541,18 @@ class PluginAreas {
 		return null;
 	}
 
-	private static function insert(string $scope, string $word, string $plugin, string $area, string $status): void {
+	private static function insert(string $scope, string $word, string $plugin, string $area): void {
 		$row = new PluginAreaWord(null);
 		$row->set('paw_scope', $scope);
 		$row->set('paw_word', $word);
 		$row->set('paw_plugin', $plugin);
 		$row->set('paw_area', $area);
-		$row->set('paw_status', $status);
 		$row->save();
 		self::forget();
 	}
 
-	private static function setRow(string $scope, string $word, string $plugin, string $area, string $status): void {
-		$row = self::findRow($scope, $word);
-		if ($row === null || $row->get('paw_plugin') !== $plugin || $row->get('paw_area') !== $area) {
-			throw new RuntimeException("PluginAreas: no row for '$word' held by $plugin area '$area'");
-		}
-		$row->set('paw_status', $status);
-		$row->save();
-		self::forget();
-	}
-
-	/**
-	 * After a word changes: the page cache is cleared (cached pages are served
-	 * before routing, so a copy at an old word would keep answering), and the
-	 * SEO rows under the old address move to the new one (§2.5).
-	 */
-	private static function afterChange(string $old_base, string $new_base): void {
-		StaticPageCache::clearAll();
+	/** After an area's address changes, the SEO rows under the old one move to the new one. */
+	private static function moveSeo(string $old_base, string $new_base): void {
 		if ($old_base === $new_base) {
 			return;
 		}

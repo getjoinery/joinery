@@ -5,13 +5,14 @@
  *
  * Every first segment of a public address, and every segment after
  * /profile/, belongs to at most one holder: core, a plugin's name, or a
- * plugin area's word (active or retired). Install, activation, sync, a word
+ * plugin area's word. Install, activation, sync, a word
  * change on the Plugins page and the upgrade preflight all ask holder(), and
  * nothing else decides, so no two holders ever answer one address.
  *
  * Core's segments are read from its files, never by running the router.
  * Theme views do not count.
  *
+ * @version 1.2 - no retired words
  * @version 1.1 - plugin folders on disk hold their names
  * @version 1.0
  */
@@ -35,23 +36,22 @@ class AddressSpace {
 	 * @param string $scope   'public' (/{segment}/...) or 'profile' (/profile/{segment}/...)
 	 * @param string $segment The segment
 	 * @return array|null ['kind' => 'core'|'plugin'|'word', 'plugin' => ?string,
-	 *                     'area' => ?string, 'status' => ?string, 'reason' => string]
+	 *                     'area' => ?string, 'reason' => string]
 	 */
 	public static function holder(string $scope, string $segment): ?array {
 		self::assertScope($scope);
 		$core = self::coreHolds($scope, $segment);
 		if ($core !== null) {
-			return array('kind' => 'core', 'plugin' => null, 'area' => null, 'status' => null, 'reason' => $core);
+			return array('kind' => 'core', 'plugin' => null, 'area' => null, 'reason' => $core);
 		}
 		if (in_array($segment, self::pluginNames(), true)) {
-			return array('kind' => 'plugin', 'plugin' => $segment, 'area' => null, 'status' => null,
+			return array('kind' => 'plugin', 'plugin' => $segment, 'area' => null,
 				'reason' => "it is the name of the plugin '$segment'");
 		}
 		foreach (PluginAreas::rows() as $row) {
 			if ($row['scope'] === $scope && $row['word'] === $segment) {
-				$what = $row['status'] === 'active' ? 'the word of' : 'a retired word of';
 				return array('kind' => 'word', 'plugin' => $row['plugin'], 'area' => $row['area'],
-					'status' => $row['status'], 'reason' => "it is $what the {$row['plugin']} area '{$row['area']}'");
+					'reason' => "it is the word of the {$row['plugin']} area '{$row['area']}'");
 			}
 		}
 		return null;
