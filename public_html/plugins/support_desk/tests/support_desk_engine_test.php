@@ -384,6 +384,37 @@ $thread->load();
 check((int)$thread->get('sth_input_tokens') === 760 && (int)$thread->get('sth_output_tokens') === 90, 'the thread totals the turn');
 
 // ---------------------------------------------------------------------------
+section('A turn stops looking things up and answers');
+
+$budget_ctx = new SupportTurnContext($thread, (int)$assistant->key, SDE_RELEASE, true);
+$search_tool = new SupportSearchDocsTool();
+$read_tool = new SupportReadDocSectionTool();
+$searched = array();
+for ($n = 1; $n <= SupportTurnContext::SEARCH_BUDGET + 1; $n++) {
+	$entry = array('name' => 'search_docs', 'input' => array('query' => 'restore backup'), 'started_time' => 'search ' . $n, 'completed_time' => null);
+	$budget_ctx->beginToolCall($entry);
+	$searched[$n] = $search_tool->execute(array('query' => 'restore backup'), $budget_ctx);
+	$entry['completed_time'] = 'done ' . $n;
+	$budget_ctx->finishToolCall($entry);
+}
+check(is_string($searched[SupportTurnContext::SEARCH_BUDGET]) && strpos($searched[SupportTurnContext::SEARCH_BUDGET], 'docs/backups.md') !== false,
+	'the last search inside the budget still searches');
+$over = $searched[SupportTurnContext::SEARCH_BUDGET + 1];
+check(is_string($over) && strpos($over, 'may not search again') !== false && strpos($over, 'Write your answer now') !== false,
+	'a search past the budget is told to answer instead', is_string($over) ? $over : json_encode($over));
+$read_after = $read_tool->execute(array('path' => 'docs/backups.md', 'heading' => 'Restore'), $budget_ctx);
+check(is_string($read_after) && strpos($read_after, 'How to restore') !== false, 'a section can still be read after the searches are spent');
+$started_prop = new ReflectionProperty('SupportTurnContext', 'started');
+$started_prop->setAccessible(true);
+$late_ctx = new SupportTurnContext($thread, (int)$assistant->key, SDE_RELEASE, true);
+$started_prop->setValue($late_ctx, microtime(true) - SupportTurnContext::LOOKUP_SECONDS - 1);
+$late_search = $search_tool->execute(array('query' => 'restore backup'), $late_ctx);
+$late_read = $read_tool->execute(array('path' => 'docs/backups.md', 'heading' => 'Restore'), $late_ctx);
+check(is_string($late_search) && strpos($late_search, 'no time left') !== false && is_string($late_read) && strpos($late_read, 'no time left') !== false,
+	'late in a turn neither tool looks anything up');
+check(SupportTurnContext::LOOKUP_SECONDS < SupportTurnContext::PER_TURN_SECONDS, 'lookups end before the turn does');
+
+// ---------------------------------------------------------------------------
 section('Follow-up, poll, escalate');
 
 // What a running turn wrote must survive a question that overlaps it, and the

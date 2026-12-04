@@ -22,6 +22,7 @@
  * The whole docs are deliberately not loaded: retrieval keeps a turn at cents.
  * Every model call in a turn sends the prefix again, so it stays short.
  *
+ * @version 0.5.0 - the rules cap a turn at three searches and say what to answer when the documentation is silent
  * @version 0.4.0 - the prefix carries the release's menus; the rules forbid an address from anywhere else
  * @version 0.3.1 - the tool rules point mail questions at the mailbox log's two tables
  * @version 0.3.0 - the prefix carries a one-line-a-document map and the FAQ questions only; search returns its best match in full
@@ -36,7 +37,8 @@ class SupportPrompt {
 		. "- Stay on Joinery: installing, running and fixing it, and the person's own site. Decline anything else in one sentence (general coding, writing, other products, questions about the world) and say what you can help with.\n"
 		. "- Search before you answer anything about how Joinery works: search_docs with the words the documentation would use. "
 		. "It returns its best match in full; read another section with read_doc_section only when you rely on it. "
-		. "Search again with other words before you say the documentation is silent.\n"
+		. "Search again with other words before you say the documentation is silent, three searches a turn at most. "
+		. "When it is silent, say so, name the page in the page list below where the thing is done, and offer a person.\n"
 		. "- Cite what you drew on as the path and heading, e.g. docs/backups.md > Restore.\n"
 		. "- The FAQ questions below are answered outright in the index; when one fits, read its answer with read_doc_section "
 		. "(its path, and the question as the heading), prefer it, and cite it like a document.\n"

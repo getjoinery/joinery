@@ -19,6 +19,7 @@
  * aim_activity. The tool trace accumulates here and is saved on the assistant
  * row when the turn finishes.
  *
+ * @version 0.2.0 - a turn searches three times at most and looks nothing up in its second half (lookupsSpent)
  * @version 0.1.1 - the wait on the model is shown as Writing an answer, never by the model's name
  * @version 0.1.0
  */
@@ -26,6 +27,12 @@ class SupportTurnContext implements ToolContext {
 
 	/** Per-turn wall clock. A node read can wait a minute, and a turn may make a few. */
 	const PER_TURN_SECONDS = 420;
+
+	/** Searches of the documentation one turn may make before it must answer. */
+	const SEARCH_BUDGET = 3;
+
+	/** Seconds into a turn after which it looks nothing more up in the documentation: what is left of the wall clock is for writing the answer. */
+	const LOOKUP_SECONDS = 210;
 
 	/** @var SupportThread */
 	private $thread;
@@ -197,5 +204,33 @@ class SupportTurnContext implements ToolContext {
 
 	public function toolCalls(): array {
 		return $this->tool_calls;
+	}
+
+	/**
+	 * What a documentation tool answers when this turn may look nothing more
+	 * up, or null while it may. A turn that keeps searching for what the
+	 * documentation does not hold ends at the wall clock with no answer at
+	 * all; this turns it to writing one while there is time. $searching is
+	 * true for search_docs, which is also counted.
+	 */
+	public function lookupsSpent(bool $searching): ?string {
+		$close = ' Write your answer now from what you have. If the documentation does not cover the question, say so, '
+			. 'name the page in the page list where the person should look, and offer to hand the thread to a person.';
+		if (microtime(true) - $this->started > self::LOOKUP_SECONDS) {
+			return 'This turn has no time left to look anything else up.' . $close;
+		}
+		if (!$searching) {
+			return null;
+		}
+		$done = 0;
+		foreach ($this->tool_calls as $tc) {
+			if (($tc['name'] ?? '') === 'search_docs' && !empty($tc['completed_time'])) {
+				$done++;
+			}
+		}
+		if ($done >= self::SEARCH_BUDGET) {
+			return 'You have searched the documentation ' . $done . ' times this turn and may not search again.' . $close;
+		}
+		return null;
 	}
 }

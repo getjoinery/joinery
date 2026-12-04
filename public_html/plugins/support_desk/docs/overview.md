@@ -55,6 +55,15 @@ set; the thread's own nonce wraps everything from another machine. The model
 is `support_desk_model`, asked to reason at medium (`SupportTurn::THINKING_LEVEL`)
 whatever Joinery AI's chat default is.
 
+A turn ends at `SupportTurnContext::PER_TURN_SECONDS` with no answer when the
+model has not written one, so the documentation tools turn it to writing while
+there is time: `search_docs` answers a turn's fourth search
+(`SEARCH_BUDGET` is three), and both `search_docs` and `read_doc_section`
+answer any call after `LOOKUP_SECONDS`, with an instruction to write the answer
+from what the turn has, or to say the documentation does not cover the
+question, name the page to look on and offer a person
+(`SupportTurnContext::lookupsSpent()`).
+
 The system prompt has three layers (`SupportPrompt`):
 
 1. The fixed prefix: the voice (`support_desk_system_prompt`, or the shipped

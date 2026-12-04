@@ -13,6 +13,7 @@
  * Text that came from another machine (a node's notes, its error messages)
  * reaches the model inside the thread's envelope.
  *
+ * @version 0.5.0 - search_docs and read_doc_section stop when the turn's lookups are spent (SupportTurnContext::lookupsSpent)
  * @version 0.4.0 - search_docs returns its best match in full
  * @version 0.3.0 - SupportMailboxStatusTool, the spam-learning tool widened to one mail domain
  * @version 0.2.0 - SupportRelayStatusTool
@@ -25,7 +26,8 @@ class SupportSearchDocsTool implements RecipeToolInterface {
 	public static function description(): string {
 		return 'Search the documentation and FAQ of the release the person runs, and this node\'s public pages. '
 			. 'Every word must match; when nothing does, any word may. Returns up to 8 sections, best first: path, heading chain and an excerpt, and the best one in full. '
-			. 'Search with the words the docs would use; search again with other words before concluding the docs are silent.';
+			. 'Search with the words the docs would use; search again with other words before concluding the docs are silent. '
+			. 'A turn may search ' . SupportTurnContext::SEARCH_BUDGET . ' times.';
 	}
 
 	public static function inputSchema(): array {
@@ -38,6 +40,10 @@ class SupportSearchDocsTool implements RecipeToolInterface {
 		$sctx = SupportTools::context($ctx);
 		if ($sctx === null) {
 			return SupportTools::notHere();
+		}
+		$spent = $sctx->lookupsSpent(true);
+		if ($spent !== null) {
+			return $spent;
 		}
 		$query = trim((string)($input['query'] ?? ''));
 		if (!FullTextSearch::isSearchable($query)) {
@@ -93,6 +99,10 @@ class SupportReadDocSectionTool implements RecipeToolInterface {
 		$sctx = SupportTools::context($ctx);
 		if ($sctx === null) {
 			return SupportTools::notHere();
+		}
+		$spent = $sctx->lookupsSpent(false);
+		if ($spent !== null) {
+			return $spent;
 		}
 		$path = trim((string)($input['path'] ?? ''));
 		$heading = trim((string)($input['heading'] ?? ''));
