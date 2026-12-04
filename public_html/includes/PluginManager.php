@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.32 - activation refuses a plugin named like a core page only when the plugin also answers that page's address; sync warns when an active one starts to
  * @version 1.31 - uninstall retires the Fortress anchor seals of a sealed table before dropping it
  * @version 1.30 - migrations run behind DbConnector::savepoint_begin()/release()/rollback()
  * @version 1.29 - a sandboxed plugin's action descriptors are stored with its row at install (spec sandboxed_plugin_api_actions)
@@ -997,6 +998,36 @@ class PluginManager extends AbstractExtensionManager {
      * @param PDO $dblink Database connection
      * @throws Exception to roll back the transaction
      */
+    /**
+     * Whether plugin $name would take a core page's address. A plugin answers
+     * /{name} through its views/index.php or a serve.php route, and
+     * /profile/{name} through its views/profile/index.php or a serve.php
+     * route, and the router reaches the plugin before core there. Sharing a
+     * core view's name is harmless while the plugin answers neither.
+     *
+     * @param string $name Plugin name
+     * @param string|null $plugin_dir The plugin's folder; plugins/{name} when null
+     * @return string|null the reason it clashes, or null
+     */
+    public static function coreViewClash($name, $plugin_dir = null) {
+        $plugin_dir = $plugin_dir ?? PathHelper::getAbsolutePath('plugins/' . $name);
+        $has_serve  = file_exists($plugin_dir . '/serve.php');
+        $checks = [
+            'views/' . $name . '.php'         => 'views/index.php',
+            'views/profile/' . $name . '.php' => 'views/profile/index.php',
+        ];
+        foreach ($checks as $core_view => $plugin_index) {
+            if (!file_exists(PathHelper::getAbsolutePath($core_view))) {
+                continue;
+            }
+            if ($has_serve || file_exists($plugin_dir . '/' . $plugin_index)) {
+                $answers = $has_serve ? 'serve.php' : $plugin_index;
+                return "Plugin name '$name' conflicts with the system page $core_view: the plugin's $answers would answer its address. Choose a distinctive plugin name.";
+            }
+        }
+        return null;
+    }
+
     protected function onActivate($name, $model, $dblink) {
         // What this activation applies, and nothing from an earlier one.
         $this->activation_migrations = array();
@@ -1016,14 +1047,10 @@ class PluginManager extends AbstractExtensionManager {
         if (!SandboxPlugins::isSandboxed($name) && preg_match('~^sbx(_|$)~', $name)) {
             throw new Exception("Plugin name '$name' is reserved: names starting 'sbx' belong to sandboxed plugins' data.");
         }
-        // Also reject names that clash with existing base view filenames
-        // (e.g. if views/profile/billing.php exists, plugin 'billing' is blocked).
-        $base_views      = PathHelper::getAbsolutePath('views');
-        $profile_views   = PathHelper::getAbsolutePath('views/profile');
-        foreach ([$base_views, $profile_views] as $dir) {
-            if (file_exists($dir . '/' . $name . '.php')) {
-                throw new Exception("Plugin name '$name' conflicts with a system view. Choose a distinctive plugin name.");
-            }
+        // A plugin that would take a core page's address is refused.
+        $view_clash = self::coreViewClash($name);
+        if ($view_clash !== null) {
+            throw new Exception($view_clash);
         }
 
         // A sandboxed plugin has no PHP, composer packages or plugin.json:
@@ -1906,6 +1933,16 @@ class PluginManager extends AbstractExtensionManager {
         // The active-plugin set is fresh here and nothing has been written yet, so a
         // collision aborts the whole sync with no partial state.
         $this->validateFlatNamespaceCollisions();
+
+        // A core page clash refuses activation, but an upgrade can give an
+        // active plugin a serve.php or index.php later: report it here.
+        foreach (array_keys(PluginHelper::getActivePlugins()) as $active_name) {
+            $view_clash = self::coreViewClash($active_name);
+            if ($view_clash !== null) {
+                error_log("PluginManager sync: {$view_clash}");
+                $result['warnings'][] = $view_clash;
+            }
+        }
 
         // File origin tags across the active plugins: reported, not fatal — the
         // catalog keeps the first owner, and the operator must see the clash.

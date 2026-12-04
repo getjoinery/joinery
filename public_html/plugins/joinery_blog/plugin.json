@@ -1,0 +1,14 @@
+{
+    "name": "Joinery Blog",
+    "version": "0.1.0",
+    "description": "Posts, tags, comments and the RSS feed. This version holds nothing yet: the blog is still part of core.",
+    "author": "Joinery",
+    "license": "PolyForm-Noncommercial-1.0.0",
+    "status": "stable",
+    "requires_entitlement": false,
+    "receives_upgrades": true,
+    "included_in_publish": true,
+    "requires": {
+        "php": ">=8.0"
+    }
+}

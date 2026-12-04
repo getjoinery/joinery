@@ -1745,12 +1745,7 @@ class RouteHelper {
             exit();
         }
         
-        // 7. Allow plugins to add custom routes (backward compatibility)
-        if (function_exists('handlePluginRoutes')) {
-            handlePluginRoutes($params);
-        }
-
-        // 8. Final fallback - 404
+        // 7. Final fallback - 404
         if (self::$match_only_mode) {
             self::$match_only_result = [
                 'matched' => false,
@@ -1806,41 +1801,9 @@ class RouteHelper {
                     // Clean up any output
                     ob_end_clean();
                     
-                    // Merge plugin routes (with namespace enforcement for dynamic routes)
                     if (is_array($routes)) {
-                        foreach ($routes as $type => $type_routes) {
-                            if (!isset($all_plugin_routes[$type]) || !is_array($type_routes)) {
-                                continue;
-                            }
-
-                            if ($type === 'dynamic') {
-                                // Enforce namespace: each route pattern must start with
-                                // /{pluginName}, /profile/{pluginName}, or /admin/{pluginName}
-                                $valid_prefixes = [
-                                    '/' . $pluginName,
-                                    '/profile/' . $pluginName,
-                                    '/admin/' . $pluginName,
-                                ];
-                                $filtered = [];
-                                foreach ($type_routes as $pattern => $config) {
-                                    $in_namespace = false;
-                                    foreach ($valid_prefixes as $prefix) {
-                                        if ($pattern === $prefix || strpos($pattern, $prefix . '/') === 0) {
-                                            $in_namespace = true;
-                                            break;
-                                        }
-                                    }
-                                    if ($in_namespace) {
-                                        $filtered[$pattern] = $config;
-                                    } else {
-                                        error_log("RouteHelper: Plugin '$pluginName' route '$pattern' is outside its namespace. Use one of: /" . $pluginName . "/*, /profile/" . $pluginName . "/*, /admin/" . $pluginName . "/*. Route ignored.");
-                                    }
-                                }
-                                $all_plugin_routes[$type] = array_merge($all_plugin_routes[$type], $filtered);
-                            } else {
-                                // Static and custom routes merged without namespace enforcement
-                                $all_plugin_routes[$type] = array_merge($all_plugin_routes[$type], $type_routes);
-                            }
+                        foreach (self::filterPluginRoutes($pluginName, $routes) as $type => $kept) {
+                            $all_plugin_routes[$type] = array_merge($all_plugin_routes[$type], $kept);
                         }
                     } else {
                         error_log("RouteHelper: Plugin '{$pluginName}' serve.php did not define routes array");
@@ -1854,6 +1817,52 @@ class RouteHelper {
         }
         
         return $all_plugin_routes;
+    }
+
+    /**
+     * The routes a plugin's serve.php may have. Dynamic and custom routes are
+     * held to the plugin's own name (/{plugin}, /profile/{plugin},
+     * /admin/{plugin}); one outside it is logged and dropped. Static routes
+     * are never served, since core's static routes are matched before plugin
+     * routes are merged: they are logged and dropped.
+     *
+     * @param string $pluginName
+     * @param array $routes The plugin's $routes, by type
+     * @return array ['static' => [], 'dynamic' => [...], 'custom' => [...]]
+     */
+    public static function filterPluginRoutes($pluginName, array $routes) {
+        $kept = ['static' => [], 'dynamic' => [], 'custom' => []];
+        $valid_prefixes = [
+            '/' . $pluginName,
+            '/profile/' . $pluginName,
+            '/admin/' . $pluginName,
+        ];
+        foreach ($routes as $type => $type_routes) {
+            if (!isset($kept[$type]) || !is_array($type_routes)) {
+                continue;
+            }
+            if ($type === 'static') {
+                foreach (array_keys($type_routes) as $pattern) {
+                    error_log("RouteHelper: Plugin '$pluginName' static route '$pattern' ignored: a plugin's static routes are never served. Put its files under /plugins/$pluginName/assets/.");
+                }
+                continue;
+            }
+            foreach ($type_routes as $pattern => $config) {
+                $in_namespace = false;
+                foreach ($valid_prefixes as $prefix) {
+                    if ($pattern === $prefix || strpos($pattern, $prefix . '/') === 0) {
+                        $in_namespace = true;
+                        break;
+                    }
+                }
+                if ($in_namespace) {
+                    $kept[$type][$pattern] = $config;
+                } else {
+                    error_log("RouteHelper: Plugin '$pluginName' $type route '$pattern' is outside its namespace. Use one of: /" . $pluginName . "/*, /profile/" . $pluginName . "/*, /admin/" . $pluginName . "/*. Route ignored.");
+                }
+            }
+        }
+        return $kept;
     }
 
 }

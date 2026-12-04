@@ -185,6 +185,8 @@ Use plugin delegation for top-level URLs a plugin owns. Plugin pages under the p
 
 **A view a route serves has one address.** When a route (core's or a plugin's) names a plugin view, that view answers only at the route's address: `plugins/store/views/cart.php` answers at `/cart`, and `/store/cart` is a 404. Auto-discovery never serves it a second time without the route's gate and options.
 
+A plugin's own `serve.php` routes are held to its namespace: `dynamic` and `custom` routes outside `/{plugin}`, `/profile/{plugin}` and `/admin/{plugin}` are dropped with a logged warning, and `static` routes are never served (core's static routes are matched before plugin routes join the table).
+
 A handler route finds its file the way a view route does: in the plugin its `plugin` option names, or else the plugin its address names (`/office_editor/wopi/...` → `plugins/office_editor/`).
 
 #### Permission levels and the `min_permission => 0` gotcha

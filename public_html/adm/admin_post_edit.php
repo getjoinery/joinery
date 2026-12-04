@@ -154,7 +154,7 @@
 
 	if(!$post->get('pst_link') || Access::permits(10, $session)){
 		$formwriter->textinput('pst_link', 'Link (only letters, numbers, and dashes)', [
-			'prepend' => $settings->get_setting('webDir').'/blog/'
+			'prepend' => $settings->get_setting('webDir').'/'.Post::$url_namespace.'/'
 		]);
 	}
 

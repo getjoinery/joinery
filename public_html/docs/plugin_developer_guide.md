@@ -218,7 +218,7 @@ Plugin directory names appear directly in user-facing URLs (`/{pluginname}/*`, `
 - **Short, lowercase, underscores for multi-word** — e.g. `dns_filtering` not `DnsFiltering`
 - **Must not match a reserved system segment** — the following names are rejected at activation:
   `profile`, `admin`, `login`, `ajax`, `api`, `assets`, `theme`, `plugins`, `views`, `uploads`, `utils`, `tests`, `docs`, `specs`, `migrations`, `data`, `includes`, `logic`, `adm`
-- **Must not clash with existing base view filenames** — if `views/profile/billing.php` exists, a plugin named `billing` is rejected
+- **Must not take a core page's address** — a plugin named like a core page (`views/{name}.php` or `views/profile/{name}.php`) is rejected at activation when it would answer that page's address: it has a `serve.php`, or `views/index.php` beside `views/{name}.php`, or `views/profile/index.php` beside `views/profile/{name}.php`. A plugin that shares the name and answers neither address activates. Sync reports an active plugin that starts to clash as a warning.
 
 A plugin name that passes activation will own its URL namespace for the lifetime of the install. Choose something that won't conflict with other plugins or future system pages.
 
@@ -264,7 +264,7 @@ $routes = [
     ],
 ];
 ```
-Routes outside the namespace are dropped with a logged warning.
+`dynamic` and `custom` routes outside the namespace are dropped with a logged warning. A plugin's `static` routes are never served (core's static routes are matched before plugin routes join the table) and are dropped with a logged warning; a plugin's files are served from `/plugins/{plugin}/assets/`.
 
 ### Required Plugin Structure
 
