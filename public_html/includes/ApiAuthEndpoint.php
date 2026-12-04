@@ -22,6 +22,8 @@
  * class owns only the transport concerns — method checks, request parsing,
  * request logging, and response shaping (user_summary).
  *
+ * @version 1.12.0 - a device_link may name an app purpose with a link page (AppAccess::linkPage); its approval is that
+ *   page's, and the poll hands over the purpose's app password instead of a session key
  * @version 1.11.0 - a device_link opened with a public key gets a code made from that key (DeviceLink::issue_code)
  * @version 1.10.0 - device_pubkey is a 1216-byte X-Wing key (specs/post_quantum_sealing.md R3)
  * @version 1.9.0
@@ -227,6 +229,21 @@ class ApiAuthEndpoint {
 		$device_name = trim((string)($params['device_name'] ?? ''));
 		$platform    = strtolower(trim((string)($params['platform'] ?? '')));
 		$pubkey      = trim((string)($params['device_pubkey'] ?? ''));
+		$purpose     = trim((string)($params['purpose'] ?? ''));
+
+		// A ceremony for an app purpose is approved on that purpose's own page
+		// and ends in an app credential of it; a purpose with no link page is
+		// not linked from a program at all. It carries no vault, so no key.
+		$link_page = null;
+		if ($purpose !== '') {
+			$link_page = AppAccess::linkPage($purpose);
+			if ($link_page === null) {
+				api_error('This site does not link programs for "' . $purpose . '"', 'ActionError', 400);
+			}
+			if ($pubkey !== '') {
+				api_error('device_pubkey is not taken with a purpose: no vault is handed to an app credential', 'ActionError', 400);
+			}
+		}
 
 		if ($device_name === '') {
 			api_error('A device name is required', 'ActionError', 400);
@@ -256,6 +273,9 @@ class ApiAuthEndpoint {
 			$link->set('dlk_device_pubkey', $pubkey);
 			$link->set('dlk_code_nonce', $code_nonce);
 		}
+		if ($purpose !== '') {
+			$link->set('dlk_purpose', $purpose);
+		}
 		$link->set('dlk_request_ip', substr((string)($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45));
 		$link->set('dlk_status', DeviceLink::STATUS_PENDING);
 		$link->set('dlk_expires_time', gmdate('Y-m-d H:i:s', time() + DeviceLink::TTL_SECONDS));
@@ -270,7 +290,7 @@ class ApiAuthEndpoint {
 		api_success(array(
 			'link_code'    => $display_code,
 			'poll_token'   => $poll_token,
-			'verify_url'   => LibraryFunctions::get_absolute_url('/profile/devices/link?code=' . urlencode($display_code)),
+			'verify_url'   => LibraryFunctions::get_absolute_url(($link_page ?? '/profile/devices/link') . '?code=' . urlencode($display_code)),
 			'expires_time' => $link->get('dlk_expires_time'),
 			'poll_after'   => 3,
 		), 'Device link opened');
@@ -361,6 +381,23 @@ class ApiAuthEndpoint {
 		$api_key = new ApiKey((int)$link->get('dlk_apk_api_key_id'), true);
 		if (!$api_key->key) {
 			api_error('This device link is no longer valid', 'AuthenticationError', 404);
+		}
+
+		// A purpose's ceremony minted an app password: the program sends it as
+		// the app-access header (X-Joinery-App-Secret) and reaches only that
+		// purpose's actions. Nothing else rides along.
+		if ($link->purpose() !== null) {
+			$link->scrub_secrets();
+			RequestLogger::log('api_auth', 'auth/device_link/claim', true, [
+				'user_id' => (int)$link->get('dlk_usr_user_id'),
+				'status_code' => 200,
+			]);
+			api_success(array(
+				'status'        => DeviceLink::STATUS_APPROVED,
+				'purpose'       => $link->purpose(),
+				'app_password'  => $secret,
+				'credential_id' => (int)$api_key->key,
+			), 'Device linked');
 		}
 
 		$payload = array(

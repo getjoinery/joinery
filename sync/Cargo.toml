@@ -14,6 +14,7 @@ members = [
     "jd-shell",
     "jd-sim",
     "jd-soak",
+    "jla",
 ]
 
 [workspace.package]

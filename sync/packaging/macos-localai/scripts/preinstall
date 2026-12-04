@@ -1,0 +1,8 @@
+#!/bin/bash
+# Stop a running copy before its files are replaced (an upgrade).
+LABEL="com.getjoinery.localai"
+for uid in $(ps -axo uid=,comm= | awk '/joinery-local-ai$/ {print $1}' | sort -u); do
+	launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true
+done
+pkill -x joinery-local-ai 2>/dev/null || true
+exit 0

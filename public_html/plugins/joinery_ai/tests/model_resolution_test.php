@@ -171,7 +171,7 @@ foreach ($endpoints as $key => $endpoint) {
 	if (!in_array((string)($endpoint['trust'] ?? ''), AiModelRequirement::TRUST_CLASSES, true)) {
 		$bad[] = "$key: trust '" . (string)($endpoint['trust'] ?? '') . "' is not a trust class";
 	}
-	if (!in_array((string)($endpoint['dialect'] ?? ''), ['openai', 'anthropic'], true)) {
+	if (!in_array((string)($endpoint['dialect'] ?? ''), ['openai', 'anthropic', 'paired'], true)) {
 		$bad[] = "$key: dialect '" . (string)($endpoint['dialect'] ?? '') . "' has no provider";
 	}
 	foreach ((array)($endpoint['models'] ?? []) as $m) {

@@ -30,6 +30,7 @@ class AiCatalogException extends Exception {}
  *
  * See specs/joinery_ai_model_capability_resolution.md §1, §3a, §3b.
  *
+ * @version 1.3 - models_source paired_hosts and probe paired: paired computers report their models and facts
  * @version 1.2 - a declared model may state its own trust, never above its endpoint's (Venice's
  *   anonymized models are cloud on a trusted endpoint), and its own wire_id (the name the provider
  *   takes, when the catalog id must differ to stay unique)
@@ -83,6 +84,8 @@ class AiEndpointRegistry {
 
     /** @var array|null per-request memo of the assembled catalog */
     private static $catalog_cache = null;
+    /** What paired computers serve this request (pairedServed()). */
+    private static $paired_cache = null;
 
     // ================= file access =================
 
@@ -163,6 +166,7 @@ class AiEndpointRegistry {
         self::$live_ctx_cache = [];
         self::$probe_down = false;
         self::$catalog_cache = null;
+        self::$paired_cache = null;
     }
 
     // ================= availability =================
@@ -357,6 +361,16 @@ class AiEndpointRegistry {
                 $id = trim((string)($m['id'] ?? ''));
                 if ($id === '') continue;
                 $out[$id] = self::normalizeDeclared($m, $e);
+            }
+            return $out;
+        }
+
+        // Paired computers (Joinery Local AI) report what they serve; the ids
+        // are whatever ready hosts listed within the stale window.
+        if ((string)($e['models_source'] ?? '') === 'paired_hosts') {
+            $out = [];
+            foreach (array_keys(self::pairedServed()) as $id) {
+                $out[(string)$id] = self::gradeHostModel((string)$id, $e);
             }
             return $out;
         }
@@ -571,6 +585,9 @@ class AiEndpointRegistry {
      */
     private static function probeFacts(string $endpoint_key, string $model): ?array {
         $e = self::endpoint($endpoint_key);
+        if ($e !== null && (string)($e['probe'] ?? '') === 'paired') {
+            return self::pairedFacts($model);
+        }
         if ($e === null || (string)($e['probe'] ?? '') !== 'ollama') return null;
 
         if (self::$probe_down) return null;
@@ -616,6 +633,34 @@ class AiEndpointRegistry {
         }
     }
 
+    /**
+     * What ready paired computers serve, as AiHost::servedModels() returns it,
+     * read once per request. Empty when the plugin's host table is not there
+     * (a catalog test with substitute files, or before the schema is synced).
+     */
+    private static function pairedServed(): array {
+        if (self::$paired_cache !== null) return self::$paired_cache;
+        try {
+            return self::$paired_cache = class_exists('AiHost') ? AiHost::servedModels() : [];
+        } catch (Throwable $ex) {
+            return self::$paired_cache = [];
+        }
+    }
+
+    /** A paired computer's report of one model, in probeFacts()' shape. */
+    private static function pairedFacts(string $model): ?array {
+        $m = self::pairedServed()[$model]['facts'] ?? null;
+        if (!is_array($m)) return null;
+        $thinking = (string)($m['thinking'] ?? 'none');
+        $facts = [
+            'tools'       => !empty($m['tools']),
+            'thinking'    => in_array($thinking, ['none', 'optional', 'always'], true) ? $thinking : 'none',
+            'attachments' => ['vision' => !empty($m['vision']), 'document' => false],
+        ];
+        if ((int)($m['context'] ?? 0) > 0) $facts['context'] = (int)$m['context'];
+        return $facts;
+    }
+
     /** The declared context length out of an /api/show payload, whatever the
      *  architecture calls it (llama.context_length, qwen3.context_length, …). */
     private static function contextFromShow(array $data): ?int {
@@ -638,6 +683,10 @@ class AiEndpointRegistry {
      */
     public static function liveContextWindow(string $endpoint_key, string $model): ?int {
         $e = self::endpoint($endpoint_key);
+        if ($e !== null && (string)($e['probe'] ?? '') === 'paired') {
+            $w = (int)(self::pairedServed()[$model]['facts']['loaded_context'] ?? 0);
+            return $w > 0 ? $w : null;
+        }
         if ($e === null || (string)($e['probe'] ?? '') !== 'ollama') return null;
 
         // Same discipline as probeFacts(): a sleeping host costs one timeout per

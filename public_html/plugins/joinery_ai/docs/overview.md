@@ -925,6 +925,65 @@ requirement **closed**, naming the host's silence rather than guessing a number.
 `tests/tools/score_email_corpus.php` is the instrument that turns a `research`
 entry into a `measured` one.
 
+### Your own computer (paired Macs)
+
+A site can run its AI on a Mac its admin owns without anyone typing an
+address, a model name or a key. The admin installs the **Joinery Local AI** app
+on a Mac with Apple silicon; the app pairs with the site, downloads a model
+sized for that Mac, runs its own Ollama, and answers the site's requests. The
+site cannot reach the Mac, so the Mac asks for work.
+
+**Pairing.** The app opens a device-link ceremony for the app purpose
+`ai_host` (declared in `plugin.json` `appAccess`, with `linkPage`
+`/admin/joinery_ai/computers`; switched by `joinery_ai_paired_hosts_enabled`).
+The admin approves the code on **Joinery AI > Your Computers**
+(`views/admin/computers.php`, `assets/js/computers.js`) after a step-up:
+`ai_host_link_approve` mints an `ai_host` app password for the admin and records
+the computer as an `AiHost` (`aih_ai_hosts`). The credential acts as that admin
+and reaches only the computer actions below, which also require
+`config:write`. Removing the computer (`ai_host_remove`, or the app's own
+`ai_host_unlink`) revokes the credential. `ai_host_link_info` and
+`ai_host_link_deny` show and refuse a code.
+
+**Checking in.** Every two seconds the app calls `ai_host_poll` with a report:
+its chip, memory, free disk, power, versions, state (`preparing`, `ready`,
+`problem`) and, once ready, the models it serves with their facts (tools,
+thinking, vision, context, the window it is loaded with). The answer carries its
+profile from `ai_host_profiles.json` (`AiHostProfiles`): the model to run for its
+memory, where it comes from (an Ollama tag, or Hugging Face files pinned by
+revision and SHA-256, which the app streams into Ollama's blob store), and the
+Ollama settings every paired Mac uses (`OLLAMA_NO_CLOUD` among them). A Mac
+below every profile is told so and shown as needing attention. The first time a
+Mac is ready, its model becomes `joinery_ai_default_model` when that names
+nothing the site can reach.
+
+**The `paired` endpoint.** `ai_endpoints.json` declares it after `local`
+(`dialect: paired`, `probe: paired`, `models_source: paired_hosts`, trust
+`local`). Its models are what ready Macs reported within
+`joinery_ai_paired_host_stale_minutes` (default 10) while their credential is
+live (`AiHost::servedModels()`); their facts come from those reports instead of
+`/api/show`. A model id the `local` endpoint also serves goes to `local`.
+
+**Relaying a request.** `PairedHostProvider` builds the request exactly as for a
+local Ollama, refuses at once when no Mac serving the model checked in within a
+minute ("not reachable", a network error, so failover may move on), and queues it
+as an `AiHostJob` (`aij_ai_host_jobs`). Chat turns are marked interactive and go
+ahead of background work (`PairedHostProvider::asInteractive()` in `ChatTurn`).
+An idle ready Mac takes the next job with its poll; the request text is cleared
+from the row as it is taken. The Mac sends Ollama's streamed answer back in whole
+lines (`ai_host_stream`) and reports the end (`ai_host_finish`, with a reason when
+it failed). The provider reads what is new four times a second and feeds it to
+`SseChatAssembler`, the same stream reader `OpenAiCompatibleProvider` uses, so the
+answer is assembled identically. When the reader stops (a cancel, a timeout) the
+job is cancelled and its row deleted; the Mac's next `ai_host_stream` answer says
+so and it closes the Ollama request. A finished job's row is deleted by the
+reader; the retention sweep (`AiHostJob::purgeStale`) removes any a dead worker
+left after six hours.
+
+Every call counts against the admin's app-credential request limit
+(`ApiAuth::APP_REQUEST_LIMIT`); a Mac polling every two seconds uses under a tenth
+of it.
+
 ### What a recipe states
 
 | Column | Meaning |

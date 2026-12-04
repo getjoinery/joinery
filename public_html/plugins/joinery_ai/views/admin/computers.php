@@ -1,0 +1,126 @@
+<?php
+/** @joinery-admin class=config */
+/**
+ * Joinery AI - Your Computers
+ * URL: /admin/joinery_ai/computers
+ *
+ * Computers paired with this site to run its AI work (the Joinery Local AI
+ * app on a Mac). Each row says what the computer is, what it serves, and when
+ * it last checked in; Remove revokes its credential.
+ *
+ * The app sends the admin here with ?code= to approve a pairing; the approval
+ * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
+ * joinery_ai/ai_host_link_approve).
+ *
+ * @version 1.0.1 - a name typed before the confirmation step is kept (?name=)
+ * @version 1.0.0
+ */
+require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_remove_logic.php'));
+
+$session = SessionControl::get_instance();
+$settings = Globalvars::get_instance();
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'remove') {
+	$result = ai_host_remove_logic(array('host_id' => (int)($_POST['host_id'] ?? 0)));
+	$session->save_message($result->error
+		? new DisplayMessage($result->error, 'Not removed', NULL, DisplayMessage::MESSAGE_ERROR)
+		: new DisplayMessage('It can no longer reach this site.', 'Computer removed', NULL, DisplayMessage::MESSAGE_ANNOUNCEMENT));
+	header('Location: /admin/joinery_ai/computers');
+	exit;
+}
+
+$enabled = (string)$settings->get_setting('joinery_ai_paired_hosts_enabled') === '1';
+$code = substr(preg_replace('/[^A-Za-z0-9\-]/', '', (string)($_GET['code'] ?? '')), 0, 16);
+$stale_minutes = (int)$settings->get_setting('joinery_ai_paired_host_stale_minutes') ?: 10;
+
+$page = new AdminPage();
+$page->admin_header(array(
+	'menu-id'        => 'joinery-ai-computers',
+	'page_title'     => 'Your Computers',
+	'readable_title' => 'Your Computers',
+	'breadcrumbs'    => array('Joinery AI' => '/admin/joinery_ai', 'Your Computers' => ''),
+	'session'        => $session,
+));
+
+echo '<p>A computer of your own can run this site\'s AI. Install <strong>Joinery Local AI</strong> on a Mac with Apple silicon and 16 GB of memory or more, '
+	. 'and it downloads a model sized for that Mac, pairs with this site and keeps itself running. '
+	. 'Requests reach it through this site, and nothing goes to an AI company.</p>';
+
+if (!$enabled) {
+	echo '<div class="jy-alert jy-alert-info">Paired computers are switched off on this site. Turn on '
+		. '<em>Allow Macs running Joinery Local AI</em> in <a href="/admin/admin_settings_plugins?plugin=joinery_ai">Joinery AI settings</a>.</div>';
+}
+
+if ($enabled && $code !== '') {
+	echo '<div class="jy-card jy-mb-3"><div class="jy-card-body">';
+	echo '<h3>Pair a computer</h3>';
+	echo '<div id="aihAlert" class="jy-alert" role="status" hidden></div>';
+	echo '<dl id="aihDetails" hidden><dt>Computer</dt><dd id="aihName"></dd><dt>Asked from</dt><dd id="aihIp"></dd></dl>';
+	$formwriter = $page->getFormWriter('aih_pair', array('action' => '/admin/joinery_ai/computers'));
+	$formwriter->begin_form();
+	$formwriter->textinput('code', 'Code the app shows', array('required' => true, 'value' => $code,
+		'helptext' => 'Check that it matches the code in the Joinery Local AI window.'));
+	$formwriter->textinput('name', 'Name for this computer', array('maxlength' => 64,
+		'value' => mb_substr(trim((string)($_GET['name'] ?? '')), 0, 64),
+		'helptext' => 'Shown in this list. Leave it empty to keep the name the computer gave.'));
+	$formwriter->submitbutton('btn_pair', 'Pair this computer');
+	echo ' <button type="button" id="aihDeny" class="btn btn-secondary">Not mine, refuse</button>';
+	$formwriter->end_form();
+	echo '</div></div>';
+}
+
+$hosts = new MultiAiHost(array('deleted' => false), array('aih_create_time' => 'ASC'));
+$page->tableheader(array('Computer', 'State', 'Model', 'Last checked in', 'Actions'),
+	array('title' => 'Paired computers (' . count($hosts) . ')'));
+
+foreach ($hosts as $host) {
+	$age = $host->secondsSincePoll();
+	$live = $host->credentialLive();
+	$fresh = $age !== null && $age <= $stale_minutes * 60;
+
+	$hw = array_filter(array((string)$host->get('aih_chip'),
+		$host->get('aih_memory_gb') ? (int)$host->get('aih_memory_gb') . ' GB' : ''));
+	$cell = '<strong>' . htmlspecialchars((string)$host->get('aih_name')) . '</strong>';
+	if ($hw) $cell .= '<br><small class="text-muted">' . htmlspecialchars(implode(', ', $hw)) . '</small>';
+	$row = array($cell);
+
+	if (!$live) {
+		$state = 'Removed elsewhere (its credential was revoked)';
+	} elseif ($age === null) {
+		$state = 'Paired, waiting for it to check in';
+	} elseif (!$fresh) {
+		$state = 'Not checking in (asleep, off or offline)';
+	} else {
+		$state = array(AiHost::STATE_READY => 'Ready', AiHost::STATE_PREPARING => 'Getting ready',
+			AiHost::STATE_PROBLEM => 'Needs attention')[(string)$host->get('aih_state')] ?? 'Getting ready';
+	}
+	$state = htmlspecialchars($state);
+	$detail = (string)$host->get('aih_state_detail');
+	if ($live && $fresh && $detail !== '') $state .= '<br><small>' . htmlspecialchars($detail) . '</small>';
+	if ($live && $fresh && $host->get('aih_on_ac') === false) {
+		$state .= '<br><small class="text-muted">On battery: it may sleep.</small>';
+	}
+	$row[] = $state;
+
+	$models = array_column($host->models(), 'id');
+	$row[] = $models ? htmlspecialchars(implode(', ', $models)) : '<em class="text-muted">none yet</em>';
+	$row[] = $age === null ? 'never' : htmlspecialchars($host->get_local('aih_last_poll_time', 'M j, Y g:i A'));
+	$row[] = AdminPage::action_button('Remove', '/admin/joinery_ai/computers', array(
+		'hidden'        => array('action' => 'remove', 'host_id' => (int)$host->key),
+		'confirm'       => 'Remove ' . $host->get('aih_name') . '? It stops running AI for this site at once; pairing it again needs a new code.',
+		'confirm_label' => 'Remove',
+		'confirm_style' => 'danger',
+		'class'         => 'btn btn-soft-danger btn-sm',
+	));
+	$page->disprow($row);
+}
+if (!count($hosts)) {
+	echo '<tr><td colspan="5" class="text-center text-muted py-4">No computers paired yet. '
+		. 'Install Joinery Local AI on a Mac and choose <em>Pair with a site</em>.</td></tr>';
+}
+$page->endtable();
+
+echo PageScript::json('ai-computers-config', array('code' => $code)),
+	PageScript::src('plugins/joinery_ai/assets/js/computers.js');
+$page->admin_footer();

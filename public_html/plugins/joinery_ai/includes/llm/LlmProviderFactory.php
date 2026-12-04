@@ -5,6 +5,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/Anthrop
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/OpenAiCompatibleProvider.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/FireworksProvider.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/TrustedRouterProvider.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/PairedHostProvider.php'));
 
 /**
  * Builds the transport for one endpoint.
@@ -50,6 +51,14 @@ class LlmProviderFactory {
 
         if ((string)($endpoint['dialect'] ?? 'openai') === 'anthropic') {
             return new AnthropicProvider($api_key, $base_url);
+        }
+
+        // A paired computer cannot be called; its requests are relayed through
+        // the database for it to take (PairedHostProvider).
+        if ((string)($endpoint['dialect'] ?? 'openai') === 'paired') {
+            $first = (string)(array_key_first(AiEndpointRegistry::modelsFor($endpoint_key)) ?? '');
+            return new PairedHostProvider($first,
+                (int)$settings->get_setting('joinery_ai_local_timeout_seconds') ?: 300);
         }
 
         // Every OpenAI-dialect endpoint rides the same wire translation.

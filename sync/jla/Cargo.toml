@@ -1,0 +1,27 @@
+[package]
+name = "jla"
+description = "Joinery Local AI: runs a site's AI on a Mac the admin owns. Pairs with the site, runs its own Ollama, downloads the model the site names for this Mac, and answers the site's requests (specs/joinery_ai_mac_host_installer.md)."
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Every dependency is already in the workspace's tree (jd-daemon, jd-shell);
+# nothing here is new to build or audit.
+[dependencies]
+jd-platform = { path = "../jd-platform" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+ring = "0.17"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = "0.19"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSObjCRuntime", "NSRunLoop", "NSString"] }
+
+[[bin]]
+name = "joinery-local-ai"
+path = "src/main.rs"

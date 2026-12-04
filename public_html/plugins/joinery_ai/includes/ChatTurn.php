@@ -5,6 +5,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ChatRunner.
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ChatAsync.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ChatSeal.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProviderException.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/PairedHostProvider.php'));
 require_once(PathHelper::getIncludePath('includes/SealedEgressGuard.php'));
 
 /**
@@ -37,9 +38,12 @@ class ChatTurn {
             return;
         }
         try {
-            $turn = ChatRunner::runTurn($conversation, $uid, (int)$assistant_msg->key,
-                ChatAsync::streamSink($assistant_msg, '', $sealed,
-                    (int)$conversation->get('aic_owner_user_id')), $stamper);
+            // A person is waiting: a paired computer takes this before background work.
+            $turn = PairedHostProvider::asInteractive(function () use ($conversation, $uid, $assistant_msg, $sealed, $stamper) {
+                return ChatRunner::runTurn($conversation, $uid, (int)$assistant_msg->key,
+                    ChatAsync::streamSink($assistant_msg, '', $sealed,
+                        (int)$conversation->get('aic_owner_user_id')), $stamper);
+            });
         } catch (LlmProviderException $e) {
             ChatAsync::log('[chat] provider error (' . LlmProviderException::classify($e)
                 . ') on message #' . (int)$assistant_msg->key . ': ' . $e->getMessage());

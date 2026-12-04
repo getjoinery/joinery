@@ -2,6 +2,7 @@
 require_once(PathHelper::getComposerAutoloadPath());
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProviderInterface.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProviderException.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/SseChatAssembler.php'));
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ClientException;     // 4xx
@@ -28,6 +29,7 @@ use GuzzleHttp\Exception\ConnectException;    // network / connection refused
  * vendor-specific seams — id(), systemThinkingSuffix(), applyReasoning(),
  * applyProviderFields(), unreachableMessage().
  *
+ * @version 1.2 - the streamed answer is read by SseChatAssembler, shared with PairedHostProvider
  * @version 1.1 - applyProviderFields(): a subclass adds its own fields to every request
  */
 class OpenAiCompatibleProvider implements LlmProviderInterface {
@@ -186,11 +188,7 @@ class OpenAiCompatibleProvider implements LlmProviderInterface {
      */
     private function consumeStream($body, callable $onTextDelta, int $firstTokenTimeout = 0,
             ?callable $shouldAbort = null): array {
-        $text = '';
-        $tool_calls = [];   // index => ['id'=>,'name'=>,'args'=>'']
-        $finish = 'stop';
-        $usage = ['prompt_tokens' => 0, 'completion_tokens' => 0, 'cached_tokens' => 0];
-        $think = ['in' => false, 'carry' => '']; // <think> filter state
+        $assembler = new SseChatAssembler($onTextDelta);
         $aborted = false;
         $last_abort_check = 0.0;
 
@@ -207,7 +205,6 @@ class OpenAiCompatibleProvider implements LlmProviderInterface {
         $started = false;
         stream_set_timeout($res, max(1, $firstTokenTimeout > 0 ? $firstTokenTimeout : (int)$this->read_timeout));
 
-        $buffer = '';
         try {
             while (!feof($res)) {
                 // Cooperative mid-generation cancel: poll the abort predicate at
@@ -235,130 +232,17 @@ class OpenAiCompatibleProvider implements LlmProviderInterface {
                     $started = true;
                     stream_set_timeout($res, max(1, (int)$this->read_timeout));
                 }
-                $buffer .= $data;
-                while (($pos = strpos($buffer, "\n")) !== false) {
-                    $line = rtrim(substr($buffer, 0, $pos), "\r");
-                    $buffer = substr($buffer, $pos + 1);
-                    if (strncmp($line, 'data:', 5) !== 0) continue; // skip blanks / comments
-                    $payload = ltrim(substr($line, 5));
-                    if ($payload === '' || $payload === '[DONE]') continue;
-
-                    $chunk = json_decode($payload, true);
-                    if (!is_array($chunk)) continue;
-
-                    $choice = $chunk['choices'][0] ?? null;
-                    if (is_array($choice)) {
-                        $delta = $choice['delta'] ?? [];
-                        if (isset($delta['content']) && is_string($delta['content']) && $delta['content'] !== '') {
-                            $clean = $this->thinkPush($think, $delta['content']);
-                            if ($clean !== '') { $text .= $clean; $onTextDelta($clean); }
-                        }
-                        foreach (($delta['tool_calls'] ?? []) as $tc) {
-                            $idx = (int)($tc['index'] ?? 0);
-                            if (!isset($tool_calls[$idx])) $tool_calls[$idx] = ['id' => '', 'name' => '', 'args' => ''];
-                            if (isset($tc['id'])) $tool_calls[$idx]['id'] = (string)$tc['id'];
-                            $fn = $tc['function'] ?? [];
-                            if (isset($fn['name']))      $tool_calls[$idx]['name'] .= (string)$fn['name'];
-                            if (isset($fn['arguments'])) $tool_calls[$idx]['args'] .= (string)$fn['arguments'];
-                        }
-                        if (!empty($choice['finish_reason'])) $finish = (string)$choice['finish_reason'];
-                    }
-                    if (isset($chunk['usage']) && is_array($chunk['usage'])) {
-                        $usage['prompt_tokens']     = (int)($chunk['usage']['prompt_tokens'] ?? $usage['prompt_tokens']);
-                        $usage['completion_tokens'] = (int)($chunk['usage']['completion_tokens'] ?? $usage['completion_tokens']);
-                        // Standard OpenAI cached-prompt count (Fireworks sends it; Ollama
-                        // doesn't). prompt_tokens already includes these.
-                        $usage['cached_tokens'] = (int)($chunk['usage']['prompt_tokens_details']['cached_tokens'] ?? $usage['cached_tokens']);
-                    }
-                }
+                $assembler->feed($data);
             }
         } finally {
             if (is_resource($res)) fclose($res);
         }
-        $tail = $this->thinkFlush($think);
-        if ($tail !== '') { $text .= $tail; $onTextDelta($tail); }
-
-        // Assemble canonical content: a text block (if any) then tool_use blocks.
-        $content = [];
-        $text = trim($text);
-        if ($text !== '') $content[] = ['type' => 'text', 'text' => $text];
-
-        ksort($tool_calls);
-        foreach ($tool_calls as $tc) {
-            $input = json_decode($tc['args'] === '' ? '{}' : $tc['args'], true);
-            if (!is_array($input)) $input = [];
-            $content[] = ['type' => 'tool_use', 'id' => $tc['id'], 'name' => $tc['name'], 'input' => $input];
-        }
-
-        return [
-            'stop_reason' => $aborted ? 'aborted' : $this->mapStopReason($finish, $content),
-            'content'     => $content,
-            // Usage in the interface's one shape: cached tokens outside
-            // input_tokens. An OpenAI-style host counts them inside prompt_tokens.
-            'usage'       => [
-                'input_tokens'                => max(0, $usage['prompt_tokens'] - $usage['cached_tokens']),
-                'output_tokens'               => $usage['completion_tokens'],
-                'cache_creation_input_tokens' => 0,
-                'cache_read_input_tokens'     => $usage['cached_tokens'],
-            ],
-        ];
-    }
-
-    /**
-     * Streaming <think> filter. Feeds $piece through a state machine and returns
-     * only the answer text outside <think>…</think>, holding back any partial
-     * tag that straddles a chunk boundary in $state['carry'].
-     */
-    private function thinkPush(array &$state, string $piece): string {
-        $state['carry'] .= $piece;
-        $out = '';
-        while (true) {
-            if (!$state['in']) {
-                $p = strpos($state['carry'], '<think>');
-                if ($p !== false) {
-                    $out .= substr($state['carry'], 0, $p);
-                    $state['carry'] = substr($state['carry'], $p + 7);
-                    $state['in'] = true;
-                    continue;
-                }
-                $keep = $this->partialTagSuffix($state['carry'], '<think>');
-                $emit = strlen($state['carry']) - $keep;
-                $out .= substr($state['carry'], 0, $emit);
-                $state['carry'] = substr($state['carry'], $emit);
-                break;
-            }
-            $p = strpos($state['carry'], '</think>');
-            if ($p !== false) {
-                $state['carry'] = substr($state['carry'], $p + 8);
-                $state['in'] = false;
-                continue;
-            }
-            $keep = $this->partialTagSuffix($state['carry'], '</think>');
-            $state['carry'] = substr($state['carry'], strlen($state['carry']) - $keep);
-            break;
-        }
-        return $out;
-    }
-
-    /** Flush the filter at stream end: any leftover outside a think block is answer text. */
-    private function thinkFlush(array &$state): string {
-        $out = $state['in'] ? '' : $state['carry'];
-        $state['carry'] = '';
-        return $out;
-    }
-
-    /** Longest k (1..len-1) where the suffix of $s equals the prefix of $tag. */
-    private function partialTagSuffix(string $s, string $tag): int {
-        $max = min(strlen($s), strlen($tag) - 1);
-        for ($k = $max; $k > 0; $k--) {
-            if (substr($s, -$k) === substr($tag, 0, $k)) return $k;
-        }
-        return 0;
+        return $assembler->finish($aborted);
     }
 
     // --- canonical -> OpenAI -----------------------------------------------
 
-    private function toOpenAiRequest(array $params): array {
+    protected function toOpenAiRequest(array $params): array {
         $messages = [];
 
         // System: array of text blocks (cache_control ignored) -> one system
@@ -593,19 +477,6 @@ class OpenAiCompatibleProvider implements LlmProviderInterface {
 
     // --- OpenAI -> canonical -----------------------------------------------
 
-    /**
-     * Map OpenAI finish_reason to a canonical stop_reason. "length" maps to
-     * end_turn so the runner treats whatever partial text exists as the answer.
-     * If the model emitted tool calls we always report tool_use regardless of
-     * finish_reason, since some servers report "stop" alongside tool_calls.
-     */
-    private function mapStopReason(string $finish, array $content): string {
-        foreach ($content as $b) {
-            if (($b['type'] ?? '') === 'tool_use') return 'tool_use';
-        }
-        if ($finish === 'tool_calls') return 'tool_use';
-        return 'end_turn'; // stop, length, or anything else
-    }
 
     private function extractError(string $body): ?string {
         if ($body === '') return null;

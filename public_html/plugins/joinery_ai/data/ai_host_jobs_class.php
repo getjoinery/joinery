@@ -1,0 +1,234 @@
+<?php
+/**
+ * AiHostJob — one model request relayed to a paired computer (aij_ai_host_jobs).
+ *
+ * The site cannot reach a paired computer (AiHost), so a request waits here
+ * until the computer asks for work:
+ *
+ *   1. PairedHostProvider writes the request (enqueue) and starts reading.
+ *   2. The computer's poll takes it (claimFor): the row is marked running and
+ *      the request text is cleared from it in the same statement, so the
+ *      prompt sits in the database only until a computer has it.
+ *   3. The computer sends the model's streamed answer back in whole lines
+ *      (append), and the provider reads what is new (readFrom) a few times a
+ *      second, feeding the same stream reader a direct call uses.
+ *   4. The computer reports the end (finish); the provider reads the rest and
+ *      deletes the row (release).
+ *
+ * A cancel (the person stopped the chat turn) marks the row; the computer
+ * learns it from its next append and closes the model's request.
+ *
+ * The hot path runs several times a second per job, so it is prepared SQL on
+ * this one table rather than model saves. Nothing here is shown to a person.
+ * The sweep removes what a dead worker left behind (purgeStale).
+ *
+ * @version 1.0.0
+ */
+require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
+
+class AiHostJob extends SystemBase {
+	public static $prefix = 'aij';
+	public static $tablename = 'aij_ai_host_jobs';
+	public static $access_class = 'config';
+	public static $pkey_column = 'aij_ai_host_job_id';
+
+	const STATUS_WAITING   = 'waiting';
+	const STATUS_RUNNING   = 'running';
+	const STATUS_DONE      = 'done';
+	const STATUS_FAILED    = 'failed';
+	const STATUS_CANCELLED = 'cancelled';
+
+	const PRIORITY_INTERACTIVE = 'interactive';
+	const PRIORITY_BACKGROUND  = 'background';
+
+	/** Hours after which a row nobody released is removed, whatever its state. */
+	const STALE_HOURS = 6;
+
+	/** The most one append may carry. A model streams small pieces; this only bounds a broken client. */
+	const MAX_APPEND_BYTES = 262144;
+
+	public static $retention_policy = array(
+		'label'          => 'Relayed AI requests left behind',
+		'purge_method'   => 'purgeStale',
+		'window_setting' => null,
+	);
+
+	protected static $foreign_key_actions = array(
+		'aij_aih_ai_host_id' => array('action' => 'null'),
+	);
+
+	public static $field_specifications = array(
+		'aij_ai_host_job_id'   => array('type' => 'int8', 'is_nullable' => false, 'serial' => true, 'is_primary_key' => true),
+		'aij_model'            => array('type' => 'varchar(255)', 'is_nullable' => false, 'required' => true, 'index' => true),
+		'aij_priority'         => array('type' => 'varchar(12)', 'is_nullable' => false, 'default' => 'background'),
+		// The OpenAI-format request body, until a computer takes it.
+		'aij_request'          => array('type' => 'text', 'is_nullable' => true),
+		'aij_aih_ai_host_id'   => array('type' => 'int8', 'is_nullable' => true, 'index' => true),
+		'aij_status'           => array('type' => 'varchar(12)', 'is_nullable' => false, 'default' => 'waiting', 'index' => true),
+		// The model's streamed answer as received, whole lines only.
+		'aij_stream'           => array('type' => 'text', 'is_nullable' => false, 'default' => ''),
+		'aij_error'            => array('type' => 'varchar(500)', 'is_nullable' => true),
+		'aij_create_time'      => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
+		'aij_claim_time'       => array('type' => 'timestamp(6)', 'is_nullable' => true),
+		'aij_finish_time'      => array('type' => 'timestamp(6)', 'is_nullable' => true),
+	);
+
+	private static function db(): PDO {
+		return DbConnector::get_instance()->get_db_link();
+	}
+
+	/** Queue a request for whichever computer serving $model asks first. Returns the job id. */
+	public static function enqueue(string $model, string $request_json, string $priority = self::PRIORITY_BACKGROUND): int {
+		if ($priority !== self::PRIORITY_INTERACTIVE) {
+			$priority = self::PRIORITY_BACKGROUND;
+		}
+		$q = self::db()->prepare("INSERT INTO aij_ai_host_jobs (aij_model, aij_priority, aij_request, aij_status)
+			VALUES (?, ?, ?, 'waiting') RETURNING aij_ai_host_job_id");
+		$q->execute(array($model, $priority, $request_json));
+		return (int)$q->fetchColumn();
+	}
+
+	/**
+	 * Hand the oldest waiting job for one of $models to $host_id, chat before
+	 * background work, and clear its request from the row as it goes. A host
+	 * already running a job gets nothing: one model, one job at a time.
+	 *
+	 * @param string[] $models
+	 * @return array{id:int,model:string,request:array}|null
+	 */
+	public static function claimFor(int $host_id, array $models): ?array {
+		$models = array_values(array_filter(array_map('strval', $models), 'strlen'));
+		if (!$models) {
+			return null;
+		}
+		$db = self::db();
+		$busy = $db->prepare("SELECT 1 FROM aij_ai_host_jobs WHERE aij_aih_ai_host_id = ? AND aij_status = 'running' LIMIT 1");
+		$busy->execute(array($host_id));
+		if ($busy->fetchColumn()) {
+			return null;
+		}
+		$in = implode(',', array_fill(0, count($models), '?'));
+		// Inside a caller's transaction the row lock lasts until its commit; on
+		// its own the claim is one short transaction.
+		$own = !$db->inTransaction();
+		if ($own) $db->beginTransaction();
+		try {
+			$pick = $db->prepare("SELECT aij_ai_host_job_id, aij_model, aij_request FROM aij_ai_host_jobs
+				 WHERE aij_status = 'waiting' AND aij_model IN ($in)
+				 ORDER BY (aij_priority = 'interactive') DESC, aij_ai_host_job_id
+				 LIMIT 1 FOR UPDATE SKIP LOCKED");
+			$pick->execute($models);
+			$row = $pick->fetch(PDO::FETCH_NUM);
+			if (!$row) {
+				if ($own) $db->commit();
+				return null;
+			}
+			$take = $db->prepare("UPDATE aij_ai_host_jobs
+				SET aij_status = 'running', aij_aih_ai_host_id = ?, aij_claim_time = now(), aij_request = NULL
+				WHERE aij_ai_host_job_id = ?");
+			$take->execute(array($host_id, (int)$row[0]));
+			if ($own) $db->commit();
+		} catch (Throwable $e) {
+			if ($own) $db->rollBack();
+			throw $e;
+		}
+		$request = json_decode((string)$row[2], true);
+		return array('id' => (int)$row[0], 'model' => (string)$row[1], 'request' => is_array($request) ? $request : array());
+	}
+
+	/**
+	 * Add streamed lines to a running job of $host_id. Returns the job's status
+	 * after the append ('running' when it was added; 'cancelled' tells the
+	 * computer to stop), or null when the job is not this host's.
+	 */
+	public static function append(int $job_id, int $host_id, string $lines): ?string {
+		$db = self::db();
+		$q = $db->prepare("UPDATE aij_ai_host_jobs SET aij_stream = aij_stream || ?
+			WHERE aij_ai_host_job_id = ? AND aij_aih_ai_host_id = ? AND aij_status = 'running'
+			RETURNING aij_status");
+		$q->execute(array($lines, $job_id, $host_id));
+		$status = $q->fetchColumn();
+		if ($status !== false) {
+			return (string)$status;
+		}
+		return self::statusFor($job_id, $host_id);
+	}
+
+	/** A job's status as its host sees it, or null when it is not that host's. */
+	public static function statusFor(int $job_id, int $host_id): ?string {
+		$q = self::db()->prepare("SELECT aij_status FROM aij_ai_host_jobs WHERE aij_ai_host_job_id = ? AND aij_aih_ai_host_id = ?");
+		$q->execute(array($job_id, $host_id));
+		$status = $q->fetchColumn();
+		return $status === false ? null : (string)$status;
+	}
+
+	/** The host reports the end. Only a running job of its own moves; returns whether it did. */
+	public static function finish(int $job_id, int $host_id, bool $ok, string $error = ''): bool {
+		$q = self::db()->prepare("UPDATE aij_ai_host_jobs SET aij_status = ?, aij_error = ?, aij_finish_time = now()
+			WHERE aij_ai_host_job_id = ? AND aij_aih_ai_host_id = ? AND aij_status = 'running'");
+		$q->execute(array($ok ? self::STATUS_DONE : self::STATUS_FAILED,
+			$ok ? null : mb_substr($error !== '' ? $error : 'The computer did not say why.', 0, 500),
+			$job_id, $host_id));
+		return $q->rowCount() > 0;
+	}
+
+	/**
+	 * What the reading side sees: the status, the error, and the stream from
+	 * character $offset on, with the new offset. Null when the row is gone.
+	 *
+	 * @return array{status:string,error:?string,host_id:?int,text:string,offset:int}|null
+	 */
+	public static function readFrom(int $job_id, int $offset): ?array {
+		$q = self::db()->prepare("SELECT aij_status, aij_error, aij_aih_ai_host_id, char_length(aij_stream), substr(aij_stream, ?)
+			FROM aij_ai_host_jobs WHERE aij_ai_host_job_id = ?");
+		$q->execute(array($offset + 1, $job_id));
+		$row = $q->fetch(PDO::FETCH_NUM);
+		if (!$row) {
+			return null;
+		}
+		return array(
+			'status'  => (string)$row[0],
+			'error'   => $row[1] === null ? null : (string)$row[1],
+			'host_id' => $row[2] === null ? null : (int)$row[2],
+			'text'    => (string)$row[4],
+			'offset'  => (int)$row[3],
+		);
+	}
+
+	/** The reading side gives up or the person stopped: a waiting or running job is cancelled. */
+	public static function cancel(int $job_id): void {
+		$q = self::db()->prepare("UPDATE aij_ai_host_jobs SET aij_status = 'cancelled', aij_request = NULL, aij_finish_time = now()
+			WHERE aij_ai_host_job_id = ? AND aij_status IN ('waiting', 'running')");
+		$q->execute(array($job_id));
+	}
+
+	/** The reading side is finished with a job: the row, and the answer in it, go. */
+	public static function release(int $job_id): void {
+		$q = self::db()->prepare("DELETE FROM aij_ai_host_jobs WHERE aij_ai_host_job_id = ?");
+		$q->execute(array($job_id));
+	}
+
+	/** A removed computer's running jobs fail, so nothing waits on it. */
+	public static function failWaitingFor(int $host_id, string $error): void {
+		$q = self::db()->prepare("UPDATE aij_ai_host_jobs SET aij_status = 'failed', aij_error = ?, aij_finish_time = now()
+			WHERE aij_aih_ai_host_id = ? AND aij_status = 'running'");
+		$q->execute(array(mb_substr($error, 0, 500), $host_id));
+	}
+
+	/** Remove what a worker that died never released. */
+	public static function purgeStale($window = 0): array {
+		$q = self::db()->prepare("DELETE FROM aij_ai_host_jobs WHERE aij_create_time < now() - (INTERVAL '1 hour' * ?)");
+		$q->execute(array(self::STALE_HOURS));
+		$removed = $q->rowCount();
+		return array(
+			'removed' => $removed,
+			'message' => $removed === 0 ? 'no relayed AI requests left behind' : $removed . ' relayed AI request(s) left behind',
+		);
+	}
+}
+
+/** Filters on the model's own columns only; the built-in query does them. */
+class MultiAiHostJob extends SystemMultiBase {
+	protected static $model_class = 'AiHostJob';
+}
+?>

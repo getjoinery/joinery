@@ -997,6 +997,19 @@ user approves in the browser they are already signed into.
    credential exactly once — with `sealed_vault_key` and `sealed_vault_keys`
    when it was given vaults; the row is scrubbed immediately after.
 
+**A ceremony for an app purpose.** A program that runs for one declared app
+purpose (the Joinery Local AI app, purpose `ai_host`) passes `purpose` to
+`auth/device_link`. The purpose must declare a `linkPage`
+(`AppAccess::linkPage()`), and no public key is taken: nothing sealed is
+handed to an app credential. The ceremony row records it (`dlk_purpose`) and
+`verify_url` names the purpose's page instead of `/profile/devices/link`. A code
+is found only by a lookup for its own purpose
+(`DeviceLink::load_open_by_code($code, $purpose)`), so the Drive page cannot see
+a purpose's ceremony nor that page a Drive one. The purpose's approval mints an
+app password of the purpose (`ApiKey::CreateAppPassword()`) and no
+`SyncDevice`; the poll hands it over once as `app_password` with `purpose` and
+`credential_id`.
+
 **Data model.** `SyncDevice` (`sde_sync_devices`) is the device identity, paired
 1:1 with the session key it authenticates with, holding the device public key,
 last check-in, and last acknowledged cursor. `DeviceLink` (`dlk_device_links`)

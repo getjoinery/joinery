@@ -1,0 +1,41 @@
+{
+    "_comment": "Which model a paired computer (Joinery Local AI) runs, by its memory. Read by the computer through joinery_ai/ai_host_poll, so a change here reaches every paired Mac with a publish and no app release. A profile lists only what was measured on such a machine; a larger machine takes the largest profile it fits until a bigger model is measured on one. A Hugging Face model is pinned by revision and each file's SHA-256 (the digest Ollama stores the file under), so a changed file is refused. See specs/joinery_ai_mac_host_installer.md.",
+    "ollama_env": {
+        "OLLAMA_CONTEXT_LENGTH": "24576",
+        "OLLAMA_KV_CACHE_TYPE": "q8_0",
+        "OLLAMA_FLASH_ATTENTION": "1",
+        "OLLAMA_MAX_LOADED_MODELS": "1",
+        "OLLAMA_KEEP_ALIVE": "1h",
+        "OLLAMA_NO_CLOUD": "true"
+    },
+    "profiles": [
+        {
+            "key": "qwen35-9b",
+            "min_memory_gb": 16,
+            "model": "qwen3.5:9b-nvfp4",
+            "source": {"kind": "ollama", "tag": "qwen3.5:9b-nvfp4"},
+            "download_bytes": 8900000000,
+            "evidence": "email_security_corpus 2026-08-20, 100 msgs: 96% recall / 4% FP at score >=7 (ai_model_reference.json)"
+        },
+        {
+            "key": "qwen4-35b-q3kxl",
+            "min_memory_gb": 32,
+            "model": "qwen4-35b-a3b-ud-q3kxl",
+            "source": {
+                "kind": "huggingface",
+                "repo": "unsloth/Qwen4-35B-A3B-GGUF",
+                "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+                "files": [
+                    {"path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf", "size": 19360743520, "sha256": "3ecae346a732f093669d01389afa4f2c3a2cf5cc0642a4fc58e4cc2733050967"},
+                    {"path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf", "size": 11520258240, "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"},
+                    {"path": "mmproj-F16.gguf", "size": 899283200, "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"}
+                ],
+                "renderer": "qwen4",
+                "parser": "qwen4",
+                "parameters": {"temperature": 1, "top_k": 20, "top_p": 0.95, "min_p": 0, "draft_num_predict": 1}
+            },
+            "download_bytes": 31780285000,
+            "evidence": "2026-12-04 comparison on a 32 GB M1 Max against qwen3.6:35b-a3b (ai_model_reference.json qwen4*35b-a3b*)"
+        }
+    ]
+}

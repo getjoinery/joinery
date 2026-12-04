@@ -1,0 +1,119 @@
+<?php
+/**
+ * joinery_ai/ai_host_poll — a paired computer checks in: it reports what it
+ * is and what it serves, gets its profile (the model to run and how), and,
+ * when it is ready and idle, takes the next waiting job.
+ *
+ * Called every couple of seconds. The report replaces what the site would
+ * otherwise learn by asking Ollama itself (`/api/show`), which it cannot
+ * reach. A model is offered to the site only once the computer says it is
+ * ready and lists it. The first time it is ready, it becomes the default for
+ * new chats if the default names nothing this site can reach.
+ *
+ * @version 1.0.0
+ */
+
+function ai_host_poll_logic(array $input): LogicResult {
+	$host = AiHostAction::callingHost();
+	if (!$host) {
+		return AiHostAction::unpaired();
+	}
+
+	$report = is_array($input['report'] ?? null) ? $input['report'] : array();
+	$text = function ($key, $max) use ($report) {
+		$v = isset($report[$key]) && is_scalar($report[$key]) ? trim((string)$report[$key]) : '';
+		return $v === '' ? null : mb_substr($v, 0, $max);
+	};
+	$int = function ($key, $min, $max) use ($report) {
+		if (!isset($report[$key]) || !is_numeric($report[$key])) return null;
+		return max($min, min($max, (int)$report[$key]));
+	};
+
+	$was_ready = (string)$host->get('aih_state') === AiHost::STATE_READY;
+	$memory_gb = $int('memory_gb', 0, 65536);
+	foreach (array(
+		'aih_app_version'    => $text('app_version', 32),
+		'aih_ollama_version' => $text('ollama_version', 32),
+		'aih_chip'           => $text('chip', 64),
+		'aih_platform'       => $text('platform', 16),
+		'aih_state_detail'   => $text('state_detail', 255),
+	) as $col => $value) {
+		$host->set($col, $value);
+	}
+	if ($memory_gb !== null) $host->set('aih_memory_gb', $memory_gb);
+	$host->set('aih_free_disk_gb', $int('free_disk_gb', 0, 1048576));
+	$host->set('aih_on_ac', isset($report['on_ac']) ? (bool)$report['on_ac'] : null);
+
+	$state = (string)($report['state'] ?? '');
+	if (!in_array($state, array(AiHost::STATE_PREPARING, AiHost::STATE_READY, AiHost::STATE_PROBLEM), true)) {
+		$state = AiHost::STATE_PREPARING;
+	}
+
+	// The profile follows the memory the computer reports.
+	$profile = AiHostProfiles::forMemory((int)($memory_gb ?? $host->get('aih_memory_gb') ?? 0));
+	$host->set('aih_profile', $profile ? mb_substr((string)($profile['key'] ?? ''), 0, 32) : null);
+	if ($profile === null) {
+		$state = AiHost::STATE_PROBLEM;
+		$host->set('aih_state_detail', 'This computer has less memory than any model this site offers needs ('
+			. (int)AiHostProfiles::minimumMemoryGb() . ' GB).');
+	}
+
+	$models = array();
+	foreach (array_slice(is_array($report['models'] ?? null) ? $report['models'] : array(), 0, 16) as $m) {
+		if (!is_array($m)) continue;
+		$id = trim((string)($m['id'] ?? ''));
+		if ($id === '' || mb_strlen($id) > 255) continue;
+		$thinking = (string)($m['thinking'] ?? 'none');
+		$models[] = array(
+			'id'             => $id,
+			'tools'          => !empty($m['tools']),
+			'thinking'       => in_array($thinking, array('none', 'optional', 'always'), true) ? $thinking : 'none',
+			'vision'         => !empty($m['vision']),
+			'context'        => isset($m['context']) && (int)$m['context'] > 0 ? (int)$m['context'] : null,
+			'loaded_context' => isset($m['loaded_context']) && (int)$m['loaded_context'] > 0 ? (int)$m['loaded_context'] : null,
+		);
+	}
+	// Ready means serving something.
+	if ($state === AiHost::STATE_READY && !$models) {
+		$state = AiHost::STATE_PREPARING;
+	}
+	$host->set('aih_models', $models);
+	$host->set('aih_state', $state);
+	$host->set('aih_last_poll_time', gmdate('Y-m-d H:i:s'));
+	$host->save();
+
+	// The first time a computer is ready, new chats start on it when the
+	// site's default names nothing it can reach.
+	if ($state === AiHost::STATE_READY && !$was_ready) {
+		$default = (string)Globalvars::get_instance()->get_setting('joinery_ai_default_model');
+		AiEndpointRegistry::clearCache();
+		if ($default === '' || AiEndpointRegistry::model($default) === null) {
+			Setting::put('joinery_ai_default_model', $models[0]['id']);
+		}
+	}
+
+	$job = null;
+	if ($state === AiHost::STATE_READY && !empty($input['want_job'])) {
+		$job = AiHostJob::claimFor((int)$host->key, array_column($models, 'id'));
+	}
+
+	return LogicResult::render(array(
+		'host_id'    => (int)$host->key,
+		'name'       => (string)$host->get('aih_name'),
+		'profile'    => $profile,
+		'ollama_env' => AiHostProfiles::ollamaEnv(),
+		'job'        => $job,
+		'poll_after' => 2,
+	));
+}
+
+function ai_host_poll_logic_descriptor(): array {
+	return AiHostAction::descriptor(
+		'A paired computer checks in: reports its state and models, gets its profile, and takes a waiting job when idle',
+		array(
+			'report'   => array('type' => 'object', 'required' => true, 'label' => 'What the computer is and serves'),
+			'want_job' => array('type' => 'bool', 'required' => false, 'label' => 'Idle and able to take a job'),
+		)
+	);
+}
+?>

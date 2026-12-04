@@ -14,6 +14,18 @@
             "_models_note": "Whatever ids the host serves, comma-separated, exactly as today. Each is graded from ai_model_reference.json by its tag, and its mechanical facts come from the probe - no per-install binding."
         },
         {
+            "key": "paired",
+            "label": "Your own computer",
+            "dialect": "paired",
+            "api_key_setting": null,
+            "enabled_setting": "joinery_ai_paired_hosts_enabled",
+            "trust": "local",
+            "trust_note": "Inference runs on a computer you paired with this site (Joinery Local AI). The request passes through this site's database to reach it and is deleted once answered; it goes nowhere else.",
+            "probe": "paired",
+            "models_source": "paired_hosts",
+            "_models_note": "Whatever ready paired computers report serving. After local, so an id both serve goes to the local endpoint."
+        },
+        {
             "key": "fireworks",
             "label": "Fireworks",
             "dialect": "openai",

@@ -7,6 +7,8 @@
  * actually reach for.
  * Included by views/setup.php with $page, $settings, $next_key and $is_green in scope.
  *
+ * @version 1.10
+ * @changelog 1.10 - a third choice: a Mac of mine, paired through Joinery Local AI
  * @version 1.9
  * @changelog 1.9 - follows the settings regroup: model, own_machine and cloud boxes
  * @version 1.8
@@ -40,6 +42,9 @@ $setup_ai_has_venice = (string)$settings->get_setting('joinery_ai_venice_api_key
 $setup_ai_provider = $setup_ai_has_anthropic ? 'anthropic' : ($setup_ai_has_venice ? 'venice' : 'fireworks');
 $setup_ai_choice = ($setup_ai_local_model === '' && ($setup_ai_has_anthropic || $setup_ai_has_fireworks || $setup_ai_has_venice))
 	? 'cloud' : 'local';
+if ($setup_ai_local_model === '' && class_exists('MultiAiHost') && count(new MultiAiHost(array('deleted' => false))) > 0) {
+	$setup_ai_choice = 'mac';
+}
 
 // Where a model cannot run on this server (a site we host, or one with under
 // 4 GB of memory) and nothing is set up yet, neither choice is picked: an
@@ -48,7 +53,7 @@ $setup_ai_choice = ($setup_ai_local_model === '' && ($setup_ai_has_anthropic || 
 $setup_ai_mem_kb = (preg_match('/^MemTotal:\s+(\d+)/m', (string)@file_get_contents('/proc/meminfo'), $setup_ai_m)) ? (int)$setup_ai_m[1] : 0;
 $setup_ai_small = HostedPlanNotice::hostedHere() || ($setup_ai_mem_kb > 0 && $setup_ai_mem_kb < 4 * 1024 * 1024);
 $setup_ai_nothing_set = $setup_ai_local_model === '' && !$setup_ai_has_anthropic && !$setup_ai_has_fireworks && !$setup_ai_has_venice;
-if ($setup_ai_small && $setup_ai_nothing_set) {
+if ($setup_ai_small && $setup_ai_nothing_set && $setup_ai_choice !== 'mac') {
 	$setup_ai_choice = '';
 }
 ?>
@@ -107,18 +112,21 @@ $setup_ai_form->hiddeninput('step_key', '', array('value' => 'ai_provider'));
 echo $setup_ai_form->radioinput('ai_choice', '', array(
 	'options' => array(
 		'local' => 'My own machine',
+		'mac'   => 'A Mac of mine (we set it up)',
 		'cloud' => 'Cloud provider',
 	),
 	'descriptions' => array(
 		'local' => $setup_ai_small
 			? 'An OpenAI-compatible server you run on another machine (Ollama, LM Studio, …). This server is too small to run a model itself.'
 			: 'An OpenAI-compatible server you run (Ollama, LM Studio, …)',
+		'mac'   => 'Install Joinery Local AI on a Mac with Apple silicon and 16 GB of memory or more. It downloads a model sized for that Mac and pairs with this site: no addresses or keys to type.',
 		'cloud' => 'Bring an API key',
 	),
 	'value' => $setup_ai_choice,
 	'visibility_rules' => array(
-		'local' => array('show' => array('setup-ai-local'), 'hide' => array('setup-ai-cloud')),
-		'cloud' => array('show' => array('setup-ai-cloud'), 'hide' => array('setup-ai-local')),
+		'local' => array('show' => array('setup-ai-local'), 'hide' => array('setup-ai-cloud', 'setup-ai-mac')),
+		'mac'   => array('show' => array('setup-ai-mac'), 'hide' => array('setup-ai-local', 'setup-ai-cloud')),
+		'cloud' => array('show' => array('setup-ai-cloud'), 'hide' => array('setup-ai-local', 'setup-ai-mac')),
 	),
 ));
 ?>
@@ -132,6 +140,12 @@ SettingsFieldRenderer::renderGroup($setup_ai_form, 'own_machine', array(
 	),
 ));
 ?>
+		</div>
+
+		<div id="setup-ai-mac" style="margin-left:24px;<?php echo $setup_ai_choice === 'mac' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>
+			<p>Install Joinery Local AI on the Mac and choose <em>Pair with a site</em>. It opens
+			<a href="/admin/joinery_ai/computers">Your Computers</a> on this site with a code to approve;
+			the Mac then downloads its model and appears there as ready. You can finish this setup and pair the Mac later.</p>
 		</div>
 
 		<div id="setup-ai-cloud" style="margin-left:24px;<?php echo $setup_ai_choice === 'cloud' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>

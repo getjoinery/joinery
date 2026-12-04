@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The installer's checks run before anything is written: an Intel Mac, or one
+     with less memory than the smallest model the site offers, is told why and
+     nothing is installed. -->
+<installer-gui-script minSpecVersion="2">
+    <title>Joinery Local AI</title>
+    <options customize="never" require-scripts="true" hostArchitectures="arm64"/>
+    <domains enable_localSystem="true"/>
+    <installation-check script="joinery_check()"/>
+    <script><![CDATA[
+function joinery_check() {
+    if (system.sysctl('hw.optional.arm64') != 1) {
+        my.result.type = 'Fatal';
+        my.result.title = 'This Mac cannot run Joinery Local AI';
+        my.result.message = 'Joinery Local AI needs a Mac with Apple silicon (M1 or later).';
+        return false;
+    }
+    var gb = system.sysctl('hw.memsize') / 1073741824;
+    if (gb < @MIN_MEMORY_GB@) {
+        my.result.type = 'Fatal';
+        my.result.title = 'This Mac does not have enough memory';
+        my.result.message = 'Joinery Local AI needs @MIN_MEMORY_GB@ GB of memory or more to run a useful model. This Mac has ' + Math.round(gb) + ' GB.';
+        return false;
+    }
+    return true;
+}
+    ]]></script>
+    <choices-outline>
+        <line choice="default"/>
+    </choices-outline>
+    <choice id="default" title="Joinery Local AI">
+        <pkg-ref id="@BUNDLE_ID@"/>
+    </choice>
+    <pkg-ref id="@BUNDLE_ID@" version="@VERSION_NUMERIC@" onConclusion="none">component.pkg</pkg-ref>
+</installer-gui-script>

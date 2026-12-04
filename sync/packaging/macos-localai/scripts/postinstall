@@ -1,0 +1,75 @@
+#!/bin/bash
+# After the app is in /Applications:
+#
+# 1. The graphics memory limit. macOS lets the GPU wire about two thirds of
+#    memory by default; a model sized for this Mac needs more. A boot-time
+#    service sets iogpu.wired_limit_mb to the memory less 4 GB, and it is set
+#    now too. Removing the app removes the service and puts the default back.
+# 2. The app starts at login for whoever signs in (a LaunchAgent), and now for
+#    the person installing it.
+set -u
+LABEL="com.getjoinery.localai"
+GPU_LABEL="com.getjoinery.localai.gpu-limit"
+APP="/Applications/Joinery Local AI.app"
+EXE="$APP/Contents/MacOS/joinery-local-ai"
+
+# What was there before, once: the uninstaller puts it back, so a limit someone
+# set by hand survives installing and removing the app.
+STATE_DIR="/Library/Application Support/Joinery Local AI"
+mkdir -p "$STATE_DIR"
+if [ ! -f "$STATE_DIR/previous-gpu-limit" ]; then
+	sysctl -n iogpu.wired_limit_mb >"$STATE_DIR/previous-gpu-limit" 2>/dev/null || echo 0 >"$STATE_DIR/previous-gpu-limit"
+fi
+previous=$(cat "$STATE_DIR/previous-gpu-limit" 2>/dev/null || echo 0)
+
+mem_mb=$(( $(sysctl -n hw.memsize) / 1048576 ))
+limit_mb=$(( mem_mb - 4096 ))
+# A higher limit already set (by hand, say) is left alone.
+if [ "$previous" -ge "$limit_mb" ] 2>/dev/null; then
+	limit_mb=0
+fi
+if [ "$limit_mb" -gt 8192 ]; then
+	cat >"/Library/LaunchDaemons/$GPU_LABEL.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>$GPU_LABEL</string>
+	<key>ProgramArguments</key>
+	<array><string>/usr/sbin/sysctl</string><string>iogpu.wired_limit_mb=$limit_mb</string></array>
+	<key>RunAtLoad</key><true/>
+</dict>
+</plist>
+PLIST
+	chown root:wheel "/Library/LaunchDaemons/$GPU_LABEL.plist"
+	chmod 644 "/Library/LaunchDaemons/$GPU_LABEL.plist"
+	launchctl bootout "system/$GPU_LABEL" 2>/dev/null || true
+	launchctl bootstrap system "/Library/LaunchDaemons/$GPU_LABEL.plist" 2>/dev/null || true
+	/usr/sbin/sysctl "iogpu.wired_limit_mb=$limit_mb" >/dev/null 2>&1 || true
+fi
+
+cat >"/Library/LaunchAgents/$LABEL.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>$LABEL</string>
+	<key>ProgramArguments</key>
+	<array><string>$EXE</string></array>
+	<key>RunAtLoad</key><true/>
+	<key>KeepAlive</key>
+	<dict><key>SuccessfulExit</key><false/></dict>
+	<key>LimitLoadToSessionType</key><string>Aqua</string>
+	<key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>
+PLIST
+chown root:wheel "/Library/LaunchAgents/$LABEL.plist"
+chmod 644 "/Library/LaunchAgents/$LABEL.plist"
+
+console_uid=$(stat -f %u /dev/console)
+if [ "$console_uid" -gt 0 ]; then
+	launchctl bootout "gui/$console_uid/$LABEL" 2>/dev/null || true
+	launchctl bootstrap "gui/$console_uid" "/Library/LaunchAgents/$LABEL.plist" 2>/dev/null || true
+fi
+exit 0

@@ -1,0 +1,313 @@
+<?php
+/** @joinery-test
+ * name: joinery_ai_paired_host_relay
+ * tier: db
+ * env: dev-only
+ * needs: []
+ * timeout: 180
+ */
+/**
+ * A computer paired with the site runs its AI (specs/joinery_ai_mac_host_installer.md).
+ * A pretend Mac speaks the real API over HTTP; the site side runs in process.
+ *
+ *  - pairing: a device-link ceremony opened for `ai_host` is approved on the
+ *    AI page, ends in an `ai_host` app credential and an AiHost row, and no
+ *    SyncDevice; the Drive page cannot see its code; a purpose with no link
+ *    page is refused; a typed app password for `ai_host` is refused
+ *  - the credential reaches the computer actions and nothing else
+ *  - a ready check-in puts its model in the catalog under `paired`, trust local
+ *  - a request is relayed: the Mac takes it (the prompt leaves the row as it
+ *    does), streams the answer back, and the provider assembles it exactly as
+ *    a direct stream; the row is gone afterwards
+ *  - a failure on the Mac reaches the caller; a stop reaches the Mac
+ *  - removing the computer revokes the credential and the model leaves the catalog
+ */
+require_once(__DIR__ . '/../../../tests/functional/api/api_test_harness.php');
+api_test_boot($argv);
+
+require_once(PathHelper::getIncludePath('includes/PluginHelper.php'));
+if (!PluginHelper::isPluginActive('joinery_ai')) { harness_skip('joinery_ai plugin inactive'); harness_finish(); }
+if (!function_exists('pcntl_fork')) { harness_skip('pcntl is not available to run the pretend Mac'); harness_finish(); }
+if ((string)Globalvars::get_instance()->get_setting('joinery_ai_paired_hosts_enabled') !== '1') {
+	harness_skip('paired computers are switched off on this site'); harness_finish();
+}
+
+require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
+require_once(PathHelper::getIncludePath('logic/drive_device_link_info_logic.php'));
+require_once(PathHelper::getIncludePath('logic/app_password_create_logic.php'));
+foreach (array('ai_host_link_approve', 'ai_host_link_info', 'ai_host_remove') as $f) {
+	require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/' . $f . '_logic.php'));
+}
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProviderFactory.php'));
+
+$db = DbConnector::get_instance()->get_db_link();
+$session = SessionControl::get_instance();
+$MODEL = 'relaytest-' . substr(bin2hex(random_bytes(3)), 0, 6) . ':1b';
+
+// The first ready computer may set the default chat model; put it back.
+$default_before = (string)Globalvars::get_instance()->get_setting('joinery_ai_default_model');
+harness_defer(function () use ($default_before) {
+	if ((string)Globalvars::get_instance()->get_setting('joinery_ai_default_model') !== $default_before) {
+		Setting::put('joinery_ai_default_model', $default_before);
+	}
+});
+
+$admin = make_user('aihostadmin', 8);
+$uid = (int)$admin->key;
+
+// ===========================================================================
+section('Pairing');
+// ===========================================================================
+
+$r = api_request('POST', '/api/v1/auth/device_link', array(), array('device_name' => 'Pretend Mac', 'platform' => 'macos', 'purpose' => 'mail'));
+check($r['status'] === 400, 'a purpose with no link page is refused', substr($r['raw'], 0, 200));
+$r = api_request('POST', '/api/v1/auth/device_link', array(), array('device_name' => 'Pretend Mac', 'platform' => 'macos',
+	'purpose' => 'ai_host', 'device_pubkey' => base64_encode(random_bytes(1216))));
+check($r['status'] === 400, 'an ai_host ceremony takes no device key', substr($r['raw'], 0, 200));
+
+$r = api_request('POST', '/api/v1/auth/device_link', array(), array('device_name' => 'Pretend Mac', 'platform' => 'macos', 'purpose' => 'ai_host'));
+$begin = $r['json']['data'] ?? array();
+check($r['status'] === 200 && !empty($begin['link_code']) && !empty($begin['poll_token']), 'the app gets a code', substr($r['raw'], 0, 300));
+check(strpos((string)($begin['verify_url'] ?? ''), '/admin/joinery_ai/computers?code=') !== false,
+	'and is sent to the AI page to approve it', (string)($begin['verify_url'] ?? ''));
+
+$session->set_api_user($uid);
+$drive_view = drive_device_link_info_logic(array('code' => $begin['link_code']));
+check($drive_view->error !== null, 'the Drive page cannot see an ai_host code');
+$info = ai_host_link_info_logic(array('code' => $begin['link_code']));
+check(!$info->error && ($info->data['name'] ?? '') === 'Pretend Mac', 'the AI page sees what is asking', (string)$info->error);
+$typed = app_password_create_logic(array('purpose' => 'ai_host', 'device_name' => 'Typed'));
+check($typed->error !== null, 'an ai_host password cannot be made by typing it');
+
+$devices_before = (int)$db->query("SELECT COUNT(*) FROM sde_sync_devices WHERE sde_usr_user_id = $uid")->fetchColumn();
+$approved = ai_host_link_approve_logic(array('code' => $begin['link_code'], 'name' => 'Studio'));
+$session->clear_api_user();
+check(!$approved->error && !empty($approved->data['host_id']), 'the admin approves it', (string)$approved->error);
+$host_id = (int)($approved->data['host_id'] ?? 0);
+harness_defer(function () use ($host_id) {
+	// Removing the admin's credential (registered below) takes the row with it.
+	foreach (new MultiAiHost(array('ai_host_id' => $host_id)) as $h) {
+		$h->permanent_delete();
+	}
+});
+check((int)$db->query("SELECT COUNT(*) FROM sde_sync_devices WHERE sde_usr_user_id = $uid")->fetchColumn() === $devices_before,
+	'no Drive device row is made');
+
+$r = api_request('POST', '/api/v1/auth/device_link/' . $begin['poll_token'], array(), array());
+$collected = $r['json']['data'] ?? array();
+check($r['status'] === 200 && ($collected['status'] ?? '') === 'approved' && ($collected['purpose'] ?? '') === 'ai_host'
+	&& strpos((string)($collected['app_password'] ?? ''), 'jm-') === 0, 'the app collects an ai_host app password', substr($r['raw'], 0, 120));
+$password = (string)($collected['app_password'] ?? '');
+$key = new ApiKey((int)($collected['credential_id'] ?? 0), TRUE);
+harness_register_model('ApiKey', (int)$key->key);
+check($key->key && $key->purpose() === 'ai_host' && (int)$key->get('apk_usr_user_id') === $uid, 'the credential is the admin\'s, purpose ai_host');
+$r = api_request('POST', '/api/v1/auth/device_link/' . $begin['poll_token'], array(), array());
+check(empty($r['json']['data']['app_password']), 'and only once');
+
+$H = array('X-Joinery-App-Secret: ' . $password);
+
+// ===========================================================================
+section('The credential reaches the computer actions and nothing else');
+// ===========================================================================
+
+$r = api_request('POST', '/api/v1/action/joinery_ai/test_connection', $H, array());
+check($r['status'] >= 400 && $r['status'] < 500, 'another action refuses it', $r['status'] . ' ' . substr($r['raw'], 0, 160));
+$r = api_request('GET', '/api/v1/User/' . $uid, $H);
+check($r['status'] >= 400 && $r['status'] < 500, 'the model API refuses it', (string)$r['status']);
+
+$report = array('app_version' => '0.1.0', 'ollama_version' => '0.40.21', 'chip' => 'Apple M1 Max', 'memory_gb' => 32,
+	'free_disk_gb' => 500, 'on_ac' => true, 'platform' => 'macos', 'state' => 'preparing', 'state_detail' => 'Downloading 12 of 31 GB');
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $report));
+$poll = $r['json']['data'] ?? array();
+check($r['status'] === 200 && ($poll['host_id'] ?? 0) === $host_id, 'a check-in is answered for its own computer', substr($r['raw'], 0, 200));
+check(($poll['profile']['model'] ?? '') === 'qwen4-35b-a3b-ud-q3kxl' && ($poll['profile']['source']['kind'] ?? '') === 'huggingface',
+	'a 32 GB Mac is handed the 35B profile from Hugging Face', json_encode($poll['profile'] ?? null));
+check(($poll['ollama_env']['OLLAMA_NO_CLOUD'] ?? '') === 'true', 'with Ollama\'s cloud switched off');
+AiEndpointRegistry::clearCache();
+check(AiEndpointRegistry::model($MODEL) === null, 'nothing is offered while it is getting ready');
+
+$small = $report; $small['memory_gb'] = 8;
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $small));
+check($r['status'] === 200 && array_key_exists('profile', $r['json']['data'] ?? array()) && $r['json']['data']['profile'] === null, 'an 8 GB Mac is handed no profile', substr($r['raw'], 0, 200));
+check((string)(new AiHost($host_id, TRUE))->get('aih_state') === AiHost::STATE_PROBLEM, 'and is shown as needing attention');
+
+$ready = $report;
+$ready['state'] = 'ready';
+$ready['state_detail'] = '';
+$ready['models'] = array(array('id' => $MODEL, 'tools' => true, 'thinking' => 'optional', 'vision' => false, 'context' => 262144, 'loaded_context' => 24576));
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $ready));
+check($r['status'] === 200 && array_key_exists('job', $r['json']['data'] ?? array()) && $r['json']['data']['job'] === null, 'a ready check-in with nothing waiting takes nothing', substr($r['raw'], 0, 200));
+
+// ===========================================================================
+section('Its model is in the catalog');
+// ===========================================================================
+
+AiEndpointRegistry::clearCache();
+$entry = AiEndpointRegistry::model($MODEL);
+check($entry !== null && $entry['endpoint'] === 'paired' && $entry['trust'] === 'local', 'served by the paired endpoint, trust local', json_encode($entry));
+check($entry && $entry['tools'] === true && $entry['thinking'] === 'optional' && $entry['context'] === 262144,
+	'with the facts the computer reported');
+check(AiEndpointRegistry::liveContextWindow('paired', $MODEL) === 24576, 'and the window it is loaded with');
+
+// ===========================================================================
+section('The prompt leaves the row when a computer takes it');
+// ===========================================================================
+
+$probe_job = AiHostJob::enqueue($MODEL, '{"model":"x","messages":[{"role":"user","content":"secret words"}]}');
+$claimed = AiHostJob::claimFor($host_id, array($MODEL));
+check($claimed && $claimed['id'] === $probe_job && ($claimed['request']['messages'][0]['content'] ?? '') === 'secret words',
+	'the computer gets the request');
+check($db->query("SELECT aij_request IS NULL AND aij_status = 'running' FROM aij_ai_host_jobs WHERE aij_ai_host_job_id = $probe_job")->fetchColumn(),
+	'and the row no longer holds it');
+check(AiHostJob::claimFor($host_id, array($MODEL)) === null, 'a busy computer takes nothing more');
+AiHostJob::release($probe_job);
+
+/**
+ * The pretend Mac, in a child process: check in until a job arrives, then
+ * play $script. Exit 0 when it went as the script expects. It speaks HTTP
+ * only; the parent's database connection is never touched here.
+ */
+$mac = function (string $mode) use ($H, $ready) {
+	$pid = pcntl_fork();
+	if ($pid !== 0) return $pid;
+	$ok = false;
+	try {
+		$job = null;
+		$deadline = microtime(true) + 20;
+		while (!$job && microtime(true) < $deadline) {
+			$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $ready, 'want_job' => true));
+			$job = $r['json']['data']['job'] ?? null;
+			if (!$job) usleep(200000);
+		}
+		if ($job) {
+			$id = (int)$job['id'];
+			$chunk = function ($content) {
+				return 'data: ' . json_encode(array('choices' => array(array('index' => 0, 'delta' => array('content' => $content))))) . "\n\n";
+			};
+			if ($mode === 'answer') {
+				$last = end($job['request']['messages']);
+				$sent = ($last['content'] ?? '') === 'Say hello' && ($job['request']['stream'] ?? false) === true;
+				$a = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H,
+					array('job_id' => $id, 'lines' => $chunk('<think>pondering</think>Hello ') . $chunk('from ')));
+				$b = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H,
+					array('job_id' => $id, 'lines' => $chunk('the Mac')
+						. 'data: ' . json_encode(array('choices' => array(array('index' => 0, 'delta' => new stdClass(), 'finish_reason' => 'stop')),
+							'usage' => array('prompt_tokens' => 11, 'completion_tokens' => 5))) . "\n\ndata: [DONE]\n\n"));
+				$f = api_request('POST', '/api/v1/action/joinery_ai/ai_host_finish', $H, array('job_id' => $id, 'ok' => true));
+				$ok = $sent && ($a['json']['data']['status'] ?? '') === 'running' && ($b['json']['data']['status'] ?? '') === 'running'
+					&& !empty($f['json']['data']['finished']);
+			} elseif ($mode === 'fail') {
+				$f = api_request('POST', '/api/v1/action/joinery_ai/ai_host_finish', $H, array('job_id' => $id, 'ok' => false, 'error' => 'the model ran out of memory'));
+				$ok = !empty($f['json']['data']['finished']);
+			} elseif ($mode === 'stop') {
+				// Keep streaming until the site says stop.
+				for ($i = 0; $i < 100 && !$ok; $i++) {
+					$a = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H, array('job_id' => $id, 'lines' => $chunk('word ')));
+					$status = $a['json']['data']['status'] ?? 'unknown';
+					$ok = $status !== 'running';
+					usleep(200000);
+				}
+			}
+		}
+	} catch (Throwable $e) {
+		$ok = false;
+	}
+	// Leave without running the parent's shutdown work (its deferred cleanup,
+	// its database connection).
+	posix_kill(getmypid(), $ok ? SIGUSR1 : SIGUSR2);
+	exit(0);
+};
+$mac_went_right = function ($pid) {
+	pcntl_waitpid($pid, $status);
+	return pcntl_wifsignaled($status) && pcntl_wtermsig($status) === SIGUSR1;
+};
+
+// ===========================================================================
+section('A request is relayed and answered');
+// ===========================================================================
+
+$provider = LlmProviderFactory::forEndpoint('paired');
+check($provider instanceof PairedHostProvider && $provider->reachabilityProbe() === null, 'the paired provider finds the computer up');
+$pid = $mac('answer');
+$deltas = array();
+$res = null; $err = '';
+try {
+	$res = $provider->createMessageStreamed(array('model' => $MODEL, 'max_tokens' => 64,
+		'messages' => array(array('role' => 'user', 'content' => 'Say hello'))),
+		function ($d) use (&$deltas) { $deltas[] = $d; });
+} catch (Throwable $e) { $err = $e->getMessage(); }
+check($mac_went_right($pid), 'the Mac took the request, saw the prompt, and its answer was accepted');
+check($res !== null && ($res['content'][0]['text'] ?? '') === 'Hello from the Mac' && $res['stop_reason'] === 'end_turn',
+	'the answer comes back assembled, thinking removed', $err . json_encode($res));
+check(implode('', $deltas) === 'Hello from the Mac', 'and streamed as it arrived', json_encode($deltas));
+check(($res['usage']['input_tokens'] ?? 0) === 11 && ($res['usage']['output_tokens'] ?? 0) === 5, 'with its token counts');
+check((int)$db->query("SELECT COUNT(*) FROM aij_ai_host_jobs WHERE aij_model = " . $db->quote($MODEL))->fetchColumn() === 0,
+	'and nothing of it is left in the database');
+
+// ===========================================================================
+section('A failure on the Mac reaches the caller');
+// ===========================================================================
+
+$pid = $mac('fail');
+$err = '';
+try {
+	$provider->createMessage(array('model' => $MODEL, 'messages' => array(array('role' => 'user', 'content' => 'x'))));
+} catch (LlmProviderException $e) { $err = $e->getMessage(); }
+$mac_went_right($pid);
+check(strpos($err, 'the model ran out of memory') !== false, 'the Mac\'s reason is the error', $err);
+
+// ===========================================================================
+section('A stop reaches the Mac');
+// ===========================================================================
+
+$pid = $mac('stop');
+$n = 0;
+$res = null;
+try {
+	$res = $provider->createMessageStreamed(array('model' => $MODEL, 'messages' => array(array('role' => 'user', 'content' => 'x'))),
+		function ($d) {}, function () use (&$n) { return ++$n > 6; });
+} catch (Throwable $e) { $err = $e->getMessage(); }
+check($res !== null && $res['stop_reason'] === 'aborted', 'the caller stops', json_encode($res));
+check($mac_went_right($pid), 'and the Mac is told to stop');
+
+// ===========================================================================
+section('A computer that stops checking in leaves the catalog');
+// ===========================================================================
+
+$minutes = (int)Globalvars::get_instance()->get_setting('joinery_ai_paired_host_stale_minutes') ?: 10;
+$db->prepare("UPDATE aih_ai_hosts SET aih_last_poll_time = now() - (INTERVAL '1 minute' * ?) WHERE aih_ai_host_id = ?")
+	->execute(array($minutes + 1, $host_id));
+AiEndpointRegistry::clearCache();
+check(AiEndpointRegistry::model($MODEL) === null, 'past the stale window its model is no longer offered');
+$db->prepare("UPDATE aih_ai_hosts SET aih_last_poll_time = now() - INTERVAL '5 minutes' WHERE aih_ai_host_id = ?")->execute(array($host_id));
+AiEndpointRegistry::clearCache();
+$err = '';
+try {
+	$provider->createMessage(array('model' => $MODEL, 'messages' => array(array('role' => 'user', 'content' => 'x'))));
+} catch (LlmProviderException $e) { $err = $e->getMessage(); }
+check(AiEndpointRegistry::model($MODEL) !== null && strpos($err, 'last checked in 5 minutes ago') !== false
+	&& LlmProviderException::classify($e) === 'api_network_error',
+	'within it the model is offered, but a request is refused at once, saying when it was last heard from', $err);
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $ready));
+AiEndpointRegistry::clearCache();
+check($r['status'] === 200 && AiEndpointRegistry::model($MODEL) !== null && $provider->reachabilityProbe() === null, 'a check-in brings it back');
+
+// ===========================================================================
+section('Removing the computer');
+// ===========================================================================
+
+$session->set_api_user($uid);
+$removed = ai_host_remove_logic(array('host_id' => $host_id));
+$session->clear_api_user();
+check(!$removed->error, 'the admin removes it', (string)$removed->error);
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $ready));
+check($r['status'] >= 400 && $r['status'] < 500, 'its credential no longer works', (string)$r['status']);
+AiEndpointRegistry::clearCache();
+check(AiEndpointRegistry::model($MODEL) === null, 'its model leaves the catalog');
+$err = '';
+try {
+	(new PairedHostProvider($MODEL))->createMessage(array('model' => $MODEL, 'messages' => array(array('role' => 'user', 'content' => 'x'))));
+} catch (LlmProviderException $e) { $err = LlmProviderException::classify($e); }
+check($err === 'api_network_error', 'a request for it is a network error, so failover may move on', $err);
+
+harness_finish();

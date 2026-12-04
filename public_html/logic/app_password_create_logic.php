@@ -15,6 +15,7 @@
  *
  * specs/mail_apps_plugin.md § Core: app access.
  *
+ * @version 1.1.0 - a purpose a program links itself (AppAccess::linkPage) is refused here
  * @version 1.0.0
  */
 
@@ -30,6 +31,11 @@ function app_password_create_logic(array $input): LogicResult {
 
 	if (!AppAccess::isAvailable($purpose)) {
 		return LogicResult::error('That kind of app access is not available on this site.');
+	}
+	// A purpose a program links itself (a device-link ceremony on its own
+	// page, AppAccess::linkPage) is minted only there, never typed in.
+	if (AppAccess::linkPage($purpose) !== null) {
+		return LogicResult::error(AppAccess::label($purpose) . ' are paired from the program itself, not with a typed password.');
 	}
 	if ($device_name === '') {
 		return LogicResult::error('Name the device this password is for, such as "Laptop".');

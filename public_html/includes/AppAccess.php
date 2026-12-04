@@ -22,6 +22,11 @@
  *                  credential of it is minted, every one is refused, and none
  *                  borrows a window — the site's switch for the feature is
  *                  the switch for its credentials.
+ *   linkPage       a site path ("/admin/joinery_ai/computers") where a
+ *                  device-link ceremony opened for this purpose is approved.
+ *                  A purpose that names one can be linked from a program
+ *                  (POST /api/v1/auth/device_link with `purpose`); one that
+ *                  does not is minted only by a person on a page (mail apps).
  *
  * Everything that governs an app credential — which actions accept it, whether
  * it borrows the unlock, where it is listed, revocation — is keyed to the
@@ -33,6 +38,7 @@
  * ApiAuth refuses every credential of an undeclared purpose — so turning the
  * plugin off is what turns its credentials off, with no sweep to run.
  *
+ * @version 1.2.0 - linkPage: a purpose a program links through a device-link ceremony
  * @version 1.1.0 - requiresSetting: a purpose is available only while its switch is on
  * @version 1.0.0
  */
@@ -82,6 +88,7 @@ class AppAccess {
 										? trim((string)$declaration['label']) : $name,
 					'borrowsUnlock'   => !empty($declaration['borrowsUnlock']),
 					'requiresSetting' => trim((string)($declaration['requiresSetting'] ?? '')),
+					'linkPage'        => self::sitePath($declaration['linkPage'] ?? ''),
 					'plugin'          => (string)$plugin,
 				);
 			}
@@ -131,6 +138,24 @@ class AppAccess {
 			return (string)$purpose;
 		}
 		return self::purposes()[$purpose]['label'];
+	}
+
+	/**
+	 * Where a device-link ceremony for $purpose is approved, or null when the
+	 * purpose is not linked from a program (or is not available).
+	 */
+	public static function linkPage(?string $purpose): ?string {
+		if (!self::isAvailable($purpose)) {
+			return null;
+		}
+		$page = self::purposes()[$purpose]['linkPage'];
+		return $page === '' ? null : $page;
+	}
+
+	/** A declared link page kept only when it is a path on this site ("/x/y"), never another host. */
+	private static function sitePath($value): string {
+		$value = trim((string)$value);
+		return preg_match('#^/[A-Za-z0-9_\-/]*$#', $value) && strpos($value, '//') === false ? $value : '';
 	}
 
 	/** The purposes whose credentials borrow the unlock. @return string[] */

@@ -26,6 +26,14 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * nothing, only the same user can approve or deny it, and the poll hands over
  * the sealed keys alone.
  *
+ * A ceremony may carry a **purpose** (dlk_purpose): an app purpose that names a
+ * link page (AppAccess::linkPage()), such as joinery_ai's `ai_host`. Approval
+ * then mints an app credential of that purpose on that page, never a session
+ * key, and hands no vault. Every lookup by code names the purpose it serves, so
+ * the Drive approval page cannot approve a purpose's ceremony nor the other way
+ * round. Empty is the Drive sync client, as before purposes existed.
+ *
+ * @version 1.4.0 - dlk_purpose: a ceremony for an app purpose; load_open_by_code() matches the purpose
  * @version 1.3.1 - linking_available(): with Drive off, a leftover Drive vault does not open linking; only another
  *   content vault does
  * @version 1.3.0 - a device that offers a public key gets a code made from that key (code_for_key, dlk_code_nonce),
@@ -110,6 +118,9 @@ class DeviceLink extends SystemBase {
 		// Opened by a signed-in app (device_key_enroll) and bound to its key at
 		// begin: approval mints no credential, only the bound user may act on it.
 		'dlk_bound'              => array('type' => 'bool', 'is_nullable' => false, 'default' => 'false'),
+		// The app purpose this ceremony links (AppAccess), or null for the Drive
+		// sync client. Set at begin, never changed.
+		'dlk_purpose'            => array('type' => 'varchar(32)', 'is_nullable' => true),
 		'dlk_expires_time'       => array('type' => 'timestamp(6)', 'is_nullable' => false, 'required' => true),
 		'dlk_create_time'        => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
 	);
@@ -185,9 +196,23 @@ class DeviceLink extends SystemBase {
 		return hash('sha256', 'device-link-token:' . (string)$token);
 	}
 
-	/** Load an open ceremony by its raw link code, or null. */
-	public static function load_open_by_code($raw_code) {
-		return self::load_open_by_column('dlk_code_hash', self::hash_code($raw_code));
+	/**
+	 * Load an open ceremony by its raw link code, or null. Only a ceremony for
+	 * $purpose is found: null (the default) is the Drive sync client's, so a
+	 * page approving one kind never sees another kind's ceremony.
+	 */
+	public static function load_open_by_code($raw_code, ?string $purpose = null) {
+		$link = self::load_open_by_column('dlk_code_hash', self::hash_code($raw_code));
+		if ($link === null || $link->purpose() !== $purpose) {
+			return null;
+		}
+		return $link;
+	}
+
+	/** The app purpose this ceremony links, or null for the Drive sync client. */
+	public function purpose(): ?string {
+		$p = $this->get('dlk_purpose');
+		return ($p === null || $p === '') ? null : (string)$p;
 	}
 
 	/** Load a ceremony by its raw poll token, or null. Any status; may be expired. */
