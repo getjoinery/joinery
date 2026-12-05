@@ -20,6 +20,9 @@
  *   - --extensions lists extension names only; a system package is not one
  *   - a package name that is not a plain apt name is dropped, not emitted
  *
+ * @version 1.4 - a plugin's package or extension is emitted only when host_apps.json approves it for that
+ *   plugin, the kept copy of a replaced plugin is not read, and without host_apps.json no plugin name is
+ *   emitted (specs/no_plugin_root.md B1)
  * @version 1.3 - software on RefusedDependencies' list (ImageMagick) is dropped with its reason, and a tree
  *   without the list resolves nothing
  * @version 1.2 - a name ending in a dash is dropped (reviewer1 B2)
@@ -58,6 +61,31 @@ $dir = harness_scratch_dir('list_dependencies');
 copy($resolver, $dir . '/utils/list_dependencies.php');
 @mkdir($dir . '/includes', 0777, true);
 copy(dirname(dirname($resolver)) . '/includes/RefusedDependencies.php', $dir . '/includes/RefusedDependencies.php');
+copy(dirname(dirname($resolver)) . '/includes/ApprovedDependencies.php', $dir . '/includes/ApprovedDependencies.php');
+// What the scratch plugins may ask for (host_apps.json; specs/no_plugin_root.md B1).
+// magickplug is approved for its ImageMagick names too: the refused list wins anyway.
+$approved = array(
+	'packages' => array(
+		'jq' => array('for' => array('goodplug')),
+		'tree' => array('for' => array('magickplug')),
+		'imagemagick' => array('for' => array('magickplug')),
+		'cowsay' => array('for' => array('someoneelse')),
+	),
+	'extensions' => array(
+		'intl' => array('for' => array('badplug')),
+		'bcmath' => array('for' => array('magickplug')),
+		'imagick' => array('for' => array('magickplug')),
+	),
+);
+file_put_contents($dir . '/host_apps.json', json_encode($approved));
+// A name approved for another plugin, one approved for nobody, and the kept copy
+// of a replaced plugin, which asks for the same approved name as goodplug.
+@mkdir($dir . '/plugins/askplug', 0777, true);
+file_put_contents($dir . '/plugins/askplug/plugin.json', json_encode(array('requires' => array(
+	'packages' => array('cowsay', 'netcat-traditional'), 'extensions' => array('pear')))));
+@mkdir($dir . '/plugins/goodplug.replaced.20261205010101', 0777, true);
+file_put_contents($dir . '/plugins/goodplug.replaced.20261205010101/plugin.json', json_encode(array('requires' => array(
+	'packages' => array('sl')))));
 @mkdir($dir . '/plugins/magickplug', 0777, true);
 // A plugin that asks for software the platform does not run (specs/imagemagick_package_removal.md WP1).
 file_put_contents($dir . '/plugins/magickplug/plugin.json', json_encode(array('requires' => array(
@@ -84,6 +112,17 @@ check(count(preg_grep('/\||-o|\s/', array_map(function ($l) { return substr_coun
 check(count(preg_grep('/^-|\|-/', $scratch)) === 0, 'no emitted package name begins with a dash');
 check(count(preg_grep('/-$|-\|/', $scratch)) === 0, 'and none ends in one: NAME- is a remove to apt-get (reviewer1 B2)', implode(', ', $scratch));
 
+section('a plugin gets only what host_apps.json approves for it (B1)');
+check(count(preg_grep('/^(cowsay|netcat-traditional|sl)\|/', $scratch)) === 0,
+	'a package approved for another plugin, one approved for nobody, and one asked for by a replaced copy are not emitted', implode(', ', $scratch));
+check(count(preg_grep('/-pear\|/', $scratch)) === 0, 'an extension approved for nobody is not emitted');
+exec('php ' . escapeshellarg($dir . '/utils/list_dependencies.php') . ' --apt 2>&1 >/dev/null', $said_b1, $rc_b1);
+$said_b1 = implode("\n", $said_b1);
+check(strpos($said_b1, "askplug: not installed: system package 'cowsay' is approved only for someoneelse") !== false
+	&& strpos($said_b1, "askplug: not installed: system package 'netcat-traditional' is not on the approved list") !== false,
+	'each dropped name is said, with the plugin and the reason', substr($said_b1, 0, 400));
+check(strpos($said_b1, 'replaced') === false && strpos($said_b1, "'sl'") === false, 'the replaced copy is not read at all');
+
 section('software the platform does not run is refused, whoever declares it');
 check(count(preg_grep('/magick/i', $scratch)) === 0, 'no ImageMagick or GraphicsMagick extension or package is emitted', implode(', ', preg_grep('/magick/i', $scratch)));
 check(in_array($php . '-bcmath|php-bcmath', $scratch, true) && in_array('tree|tree', $scratch, true), 'what the same plugin declared beside them still is');
@@ -93,6 +132,10 @@ check(strpos($said, 'refused extension imagick') !== false && strpos($said, 'ref
 	'and each refusal is said, with the reason', substr($said, 0, 300));
 exec('php ' . escapeshellarg($dir . '/utils/list_dependencies.php') . ' 2>/dev/null', $bare, $rc5);
 check(!in_array('imagick', $bare, true) && in_array('bcmath', $bare, true), 'the plain extension list refuses it too');
+@unlink($dir . '/host_apps.json');
+exec('php ' . escapeshellarg($dir . '/utils/list_dependencies.php') . ' --apt 2>/dev/null', $nolist, $rc_nl);
+check($rc_nl === 0 && in_array('zip|zip', $nolist, true) && !in_array('jq|jq', $nolist, true) && !in_array($php . '-intl|php-intl', $nolist, true),
+	'without host_apps.json no plugin name is emitted, and core\'s own still are', implode(', ', $nolist));
 @unlink($dir . '/includes/RefusedDependencies.php');
 exec('php ' . escapeshellarg($dir . '/utils/list_dependencies.php') . ' --apt 2>/dev/null', $none, $rc6);
 check($rc6 === 1 && count($none) === 0, 'a tree without the refused list resolves nothing, so the installer installs nothing', 'rc ' . $rc6);
@@ -103,6 +146,20 @@ check(RefusedDependencies::extension('IMAGICK') !== null && RefusedDependencies:
 check(RefusedDependencies::package('php8.5-imagick') !== null && RefusedDependencies::package('imagemagick-7-common') !== null
 	&& RefusedDependencies::package('libjpeg-turbo-progs') === null && RefusedDependencies::package('imagemagickx') === null,
 	'the package pattern takes ImageMagick\'s names and nothing that merely starts like one');
+$pm_src = (string)file_get_contents(PathHelper::getIncludePath('includes/PluginManager.php'));
+check(strpos($pm_src, 'ApprovedDependencies::extension(') !== false && strpos($pm_src, 'ApprovedDependencies::package(') !== false,
+	'includes/PluginManager.php checks names against host_apps.json at activation');
+// An extension PHP already has loaded (pdo, json, curl) installs nothing, so it
+// needs no approval: the check sits inside the not-loaded branch.
+$loaded_at = strpos($pm_src, 'if (!extension_loaded($ext)) {');
+$ext_check_at = strpos($pm_src, 'ApprovedDependencies::extension(');
+check($loaded_at !== false && $ext_check_at > $loaded_at && $ext_check_at - $loaded_at < 800,
+	'an unapproved extension is refused only when it is not loaded');
+check((bool)preg_match('/ApprovedDependencies::package\([^;]*;\s*if \(\$unapproved !== null\) \{\s*\$results\[\'warnings\'\]\[\]/', $pm_src),
+	'an unapproved package is a warning, not a refusal: the platform installs neither');
+check(ApprovedDependencies::package('server_manager', 'sshpass') === null && ApprovedDependencies::package('mailbox', 'sshpass') !== null
+	&& ApprovedDependencies::extension('vault', 'sodium') === null && ApprovedDependencies::package('server_manager', 'jq') !== null,
+	'the real host_apps.json approves sshpass for server_manager and sodium for vault, and nothing else for them');
 foreach (array('includes/PluginManager.php', 'includes/ComponentBase.php') as $gate) {
 	$src = (string)file_get_contents(PathHelper::getIncludePath($gate));
 	check(strpos($src, 'RefusedDependencies::extension(') !== false && strpos($src, 'RefusedDependencies::package(') !== false,

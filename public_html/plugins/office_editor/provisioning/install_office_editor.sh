@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # install_office_editor.sh - host installer for the office_editor plugin.
+# Version: 0.1.6 - the package signing key is checked against a pinned fingerprint, downloaded or already
+#                in place, and a different one is refused (specs/no_plugin_root.md B2)
 # Version: 0.1.5 - paste works again: the clipboard's GET ends its query with
 #                &MimeType=text/html,text/plain;charset=utf-8, whose two '/' the
 #                0.1.4 allow list refused (403). That exact ending is admitted;
@@ -126,12 +128,35 @@ fi
 KEYRING="/usr/share/keyrings/collaboraonline-release-keyring.gpg"
 SOURCES="/etc/apt/sources.list.d/collaboraonline.sources"
 REPO_URL="https://www.collaboraoffice.com/repos/CollaboraOnline/CODE-deb"
+# The one key root trusts for the editor's packages. A keyring holding any
+# other key, or more than this one, is refused, downloaded or already in place:
+# root installs whatever a trusted key signed. Collabora publishes no
+# fingerprint we could read; this is the key collaboraoffice.com served on
+# 2026-11-24 and again on 2026-12-05, byte-identical (specs/no_plugin_root.md B2).
+# A new key from Collabora is a change here, made on purpose.
+KEY_FPR="7EB1530818B7683284483B7BD8915E456E7C440E"
+keyring_is_pinned() {  # FILE
+    command -v gpg >/dev/null 2>&1 || return 1
+    local home got
+    home="$(mktemp -d)"
+    got="$(GNUPGHOME="${home}" gpg --batch --no-default-keyring --with-colons --show-keys "$1" 2>/dev/null \
+        | awk -F: '$1=="pub"{want=1; n++; next} want && $1=="fpr"{print $10; want=0} END{if (n!=1) print "COUNT"}')"
+    rm -rf "${home}"
+    [[ "${got}" == "${KEY_FPR}" ]]
+}
+command -v gpg >/dev/null 2>&1 || refuse "This server has no gpg to check the editor's package signing key with"
 if [[ ! -s "${KEYRING}" ]]; then
     curl -fsSL --max-time 60 https://collaboraoffice.com/downloads/gpg/collaboraonline-release-keyring.gpg -o "${KEYRING}.new" \
         || refuse "The editor's package signing key could not be downloaded; try again later"
+    if ! keyring_is_pinned "${KEYRING}.new"; then
+        rm -f "${KEYRING}.new"
+        refuse "The editor's package signing key that was downloaded is not the one this release trusts"
+    fi
     mv "${KEYRING}.new" "${KEYRING}"
     chmod 644 "${KEYRING}"
 fi
+keyring_is_pinned "${KEYRING}" \
+    || refuse "The editor's package signing key on this server (${KEYRING}) is not the one this release trusts"
 WANT_SOURCES="Types: deb
 URIs: ${REPO_URL}
 Suites: ./

@@ -2,6 +2,8 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.39 - mailbox_mail_hostname is used only when it is a host name: it comes from the database,
+#                which the web user writes, and goes into main.cf as root (specs/no_plugin_root.md B4)
 # Version: 2.38 - main.cf is written only where a setting differs (postconf_set): Postfix will not read main.cf
 #                until two seconds after it changes, so every read after an unchanged write waited ~2 s (~9 s a run)
 # Version: 2.37 - the chroot copies Postfix makes of system files are owned by root (resolv.conf came over as
@@ -799,12 +801,22 @@ section_mark "5. rspamd: the one program that checks mail"
 # disagree every message reads "unverified". Read the setting from the DB (the
 # Setup tab writes it); with none set, whatever myhostname already is stands.
 AUTHSERV_ID="$(db_psql -c "SELECT stg_value FROM stg_settings WHERE stg_name = 'mailbox_mail_hostname'" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"
+# The database is the web user's to write, and this name goes into main.cf as
+# root. A value that is not a host name is not used, and not replaced either:
+# the operator fixes it on the Server tab, which refuses to save one.
+HOSTNAME_REFUSED=0
+AUTHSERV_ID="${AUTHSERV_ID,,}"
+if [[ -n "${AUTHSERV_ID}" ]] && ! [[ "${AUTHSERV_ID}" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]; then
+    echo "WARNING: mailbox_mail_hostname is not a host name - not used; set it on the Mailbox Server tab." >&2
+    AUTHSERV_ID=""
+    HOSTNAME_REFUSED=1
+fi
 # Never set, it takes the site's own domain, as a new site's does
 # (_site_init.sh): an MX record then has a name to point at, and the
 # certificate the site already has covers the mail server's connections. A
 # site fronted by a relay is left alone (the relay is its mail identity), and
 # so is an address that is not a domain.
-if [[ -z "${AUTHSERV_ID}" ]]; then
+if [[ -z "${AUTHSERV_ID}" && "${HOSTNAME_REFUSED}" == "0" ]]; then
     SITE_DOMAIN="$(read_site_setting webDir | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
     SITE_DOMAIN="${SITE_DOMAIN%%/*}"
     RECEIVE_MODE="$(db_psql -c "SELECT stg_value FROM stg_settings WHERE stg_name = 'mailbox_receive_mode'" 2>/dev/null | head -1 | tr -d '[:space:]' || true)"

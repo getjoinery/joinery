@@ -1,0 +1,15 @@
+{
+    "_comment": "What a plugin may ask root to install on a machine, and which plugin may ask. A plugin's requires.packages and requires.extensions are installed as root at every root moment (utils/list_dependencies.php); a name not listed here for that plugin is dropped there and refused at activation (includes/ApprovedDependencies.php). Core's own needs are not listed: they are in composer.json. Adding an entry is adding a dependency, and needs the owner's approval for that one entry (CLAUDE.md, Dependency Rules). See specs/no_plugin_root.md.",
+    "packages": {
+        "sshpass": {
+            "for": ["server_manager"],
+            "why": "The live-tier agent proofs sign in to throwaway test servers by password (includes/AgentLiveProofRun.php)."
+        }
+    },
+    "extensions": {
+        "sodium": {
+            "for": ["vault"],
+            "why": "Sealed-vault cryptography. Built into PHP on Ubuntu, so nothing is installed for it."
+        }
+    }
+}

@@ -13,6 +13,9 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.35 - activation refuses a required extension that is not loaded and that host_apps.json does not
+ *                approve for the plugin, and warns on an unapproved requires.packages name: the platform installs
+ *                neither (ApprovedDependencies; specs/no_plugin_root.md B1)
  * @version 1.34 - sync follows each area's manifest word and fallback
  * @version 1.33 - areas (specs/plugin_page_addresses.md §2): install checks them and refuses a name a word holds; activation and sync give areas their words; sync reports words core now answers; uninstall deletes the words
  * @version 1.32 - activation refuses a plugin named like a core page only when the plugin also answers that page's address; sync warns when an active one starts to
@@ -822,6 +825,16 @@ class PluginManager extends AbstractExtensionManager {
                     continue;
                 }
                 if (!extension_loaded($ext)) {
+                    // Root installs only what host_apps.json approves for this
+                    // plugin, so a missing extension that is not approved never
+                    // arrives (specs/no_plugin_root.md B1). One already loaded
+                    // needs nothing installed, approved or not.
+                    $unapproved = is_string($ext) ? ApprovedDependencies::extension((string)$plugin_name, $ext) : null;
+                    if ($unapproved !== null) {
+                        $results['valid'] = false;
+                        $results['errors'][] = "Required PHP extension not loaded, and the platform will not install it: " . $unapproved;
+                        continue;
+                    }
                     $results['valid'] = false;
                     $results['errors'][] = "Required PHP extension not loaded: " . $ext;
                 }
@@ -834,6 +847,14 @@ class PluginManager extends AbstractExtensionManager {
             if ($refused !== null) {
                 $results['valid'] = false;
                 $results['errors'][] = "System package '{$pkg}' cannot be required: " . $refused;
+                continue;
+            }
+            // Not approved: the platform will not install it. The plugin may
+            // still run where an operator installed it by hand, and its code
+            // must handle its absence anyway (docs/plugin_developer_guide.md 2b).
+            $unapproved = is_string($pkg) ? ApprovedDependencies::package((string)$plugin_name, $pkg) : null;
+            if ($unapproved !== null) {
+                $results['warnings'][] = "System package '{$pkg}' will not be installed by the platform: " . $unapproved;
             }
         }
 

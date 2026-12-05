@@ -13,6 +13,7 @@
  * hostname / public IP, and the one-click fixes a check row carries
  * (setup_fix_actions.php). Each redirects so the next render reads fresh state.
  *
+ * @version 1.3 - a mail hostname that is not a host name is refused, not saved (specs/no_plugin_root.md B4)
  * @version 1.2 - the publish box for an update that moves the relay's mail hostname to a new server
  * @version 1.1 - saving a new mail hostname runs the mail setup again (B11), so the mail server takes the name
  * @version 1.0
@@ -59,6 +60,15 @@ function admin_mailbox_server_logic(array $input): LogicResult {
 	if (isset($posted['mail_hostname']) || isset($posted['public_ip'])) {
 		$old_hostname = strtolower(trim((string)$settings->get_setting('mailbox_mail_hostname')));
 		$new_hostname = strtolower(trim($posted['mail_hostname'] ?? ''));
+		// Root hands this name to Postfix as its own (install_email.sh), so it
+		// is a host name or nothing: the same shape the mail setup checks.
+		if ($new_hostname !== '' && !preg_match('/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/D', $new_hostname)) {
+			$session->save_message(new DisplayMessage(
+				'The mail hostname must be a host name such as mail.example.com. Nothing was saved.', 'Not saved', '~/plugins/mailbox/admin/~',
+				DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE
+			));
+			return LogicResult::redirect($base . '#mail-identity');
+		}
 		mailbox_setup_write_setting('mailbox_mail_hostname', $new_hostname);
 		mailbox_setup_write_setting('mailbox_public_ip', trim($posted['public_ip'] ?? ''));
 		// The mail server takes its name from this setting when its setup

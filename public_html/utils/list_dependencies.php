@@ -7,13 +7,15 @@
  * upgrade.php). Sources of truth:
  *
  *   - PHP extensions: root composer.json `ext-*` requires (core) plus every
- *     bundled plugin's plugin.json `requires.extensions`.
+ *     bundled plugin's plugin.json `requires.extensions` that host_apps.json
+ *     approves for that plugin.
 
  * A plugin's PHP libraries are not listed here: a plugin ships them in its
  * own vendor/ (specs/plugin_own_vendor.md).
  *   - System packages beyond extensions: root composer.json
- *     `extra.joinery-system-packages` plus every plugin's `requires.packages`;
- *     emitted by --apt only, as "name|name".
+ *     `extra.joinery-system-packages` plus every plugin's `requires.packages`
+ *     that host_apps.json approves for that plugin; emitted by --apt only,
+ *     as "name|name".
  *
  * DELIBERATELY ZERO-BOOTSTRAP: this script runs at Docker image build time,
  * where there is no database, no site config, and no framework. It parses
@@ -31,6 +33,9 @@
  * Exit codes: 0 success, 1 usage/parse error, 2 --active-only without a
  * reachable database.
  *
+ * @version 1.7 - a plugin's package or extension is emitted only when host_apps.json approves it for that
+ *                plugin (ApprovedDependencies), and only a directory named as a plugin is read, so the kept
+ *                copy of a replaced plugin is not (specs/no_plugin_root.md B1)
  * @version 1.6 - an extension or package on RefusedDependencies' list (ImageMagick) is dropped, with the reason on stderr;
  *                --refused lists those extension names
  * @version 1.5 - no --composer or --orphans: plugins ship their libraries in their own vendor/ (specs/plugin_own_vendor.md)
@@ -58,6 +63,13 @@ if (!is_file($public_html . '/includes/RefusedDependencies.php')) {
 	exit(1);
 }
 require_once($public_html . '/includes/RefusedDependencies.php');
+// Which plugin may ask for which package or extension (host_apps.json). The
+// class fails closed on its own: no readable list, no plugin name approved.
+if (!is_file($public_html . '/includes/ApprovedDependencies.php')) {
+	fwrite(STDERR, "list_dependencies: includes/ApprovedDependencies.php is missing; nothing resolved\n");
+	exit(1);
+}
+require_once($public_html . '/includes/ApprovedDependencies.php');
 
 $args = array_slice($argv ?? ($_SERVER['argv'] ?? array()), 1);
 $mode = 'extensions';
@@ -100,6 +112,12 @@ function ld_read_json($path) {
 function ld_plugin_manifests($public_html) {
 	$manifests = array();
 	foreach (glob($public_html . '/plugins/*/plugin.json') as $path) {
+		// Only a directory named as a plugin is one. The kept copy of a
+		// replaced plugin (<name>.replaced.<time>, install_extension.php) is
+		// not, and is not read.
+		if (!preg_match('/^[a-z][a-z0-9_]{1,49}$/', basename(dirname($path)))) {
+			continue;
+		}
 		$data = ld_read_json($path);
 		if (is_array($data)) {
 			$manifests[basename(dirname($path))] = $data;
@@ -145,8 +163,15 @@ function ld_extensions($public_html, $manifests) {
 			}
 		}
 	}
-	foreach ($manifests as $manifest) {
+	foreach ($manifests as $plugin => $manifest) {
 		foreach (($manifest['requires']['extensions'] ?? array()) as $ext) {
+			// A name on the refused list is left for that filter below, which
+			// says the more specific reason.
+			$why = RefusedDependencies::extension($ext) === null ? ApprovedDependencies::extension((string)$plugin, $ext) : null;
+			if ($why !== null) {
+				fwrite(STDERR, "list_dependencies: {$plugin}: not installed: {$why}\n");
+				continue;
+			}
 			$extensions[] = strtolower(trim($ext));
 		}
 	}
@@ -211,8 +236,13 @@ function ld_system_packages($public_html, $manifests) {
 			$packages[] = strtolower(trim((string)$pkg));
 		}
 	}
-	foreach ($manifests as $manifest) {
+	foreach ($manifests as $plugin => $manifest) {
 		foreach (($manifest['requires']['packages'] ?? array()) as $pkg) {
+			$why = RefusedDependencies::package($pkg) === null ? ApprovedDependencies::package((string)$plugin, $pkg) : null;
+			if ($why !== null) {
+				fwrite(STDERR, "list_dependencies: {$plugin}: not installed: {$why}\n");
+				continue;
+			}
 			$packages[] = strtolower(trim((string)$pkg));
 		}
 	}
