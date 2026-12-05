@@ -5,13 +5,14 @@
  * URL: /admin/joinery_ai/computers
  *
  * Computers paired with this site to run its AI work (the Joinery Local AI
- * app on a Mac). Each row says what the computer is, what it serves, and when
+ * app on a Mac or a Windows PC). Each row says what the computer is, what it serves, and when
  * it last checked in; Remove revokes its credential.
  *
  * The app sends the admin here with ?code= to approve a pairing; the approval
  * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * @version 1.0.3 - a Windows PC beside a Mac: the requirements for both, the graphics card in its row
  * @version 1.0.2 - the download button (AiHostProfiles::downloadHtml)
  * @version 1.0.1 - a name typed before the confirmation step is kept (?name=)
  * @version 1.0.0
@@ -44,14 +45,15 @@ $page->admin_header(array(
 	'session'        => $session,
 ));
 
-echo '<p>A computer of your own can run this site\'s AI. Install <strong>Joinery Local AI</strong> on a Mac with Apple silicon and 16 GB of memory or more, '
-	. 'and it downloads a model sized for that Mac, pairs with this site and keeps itself running. '
+echo '<p>A computer of your own can run this site\'s AI. Install <strong>Joinery Local AI</strong> on '
+	. htmlspecialchars(implode(', or ', array_filter(array(AiHostProfiles::requirement('macos'), AiHostProfiles::requirement('windows')))))
+	. ', and it downloads a model sized for that computer, pairs with this site and keeps itself running. '
 	. 'Requests reach it through this site, and nothing goes to an AI company.</p>';
 echo AiHostProfiles::downloadHtml();
 
 if (!$enabled) {
 	echo '<div class="jy-alert jy-alert-info">Paired computers are switched off on this site. Turn on '
-		. '<em>Allow Macs running Joinery Local AI</em> in <a href="/admin/admin_settings_plugins?plugin=joinery_ai">Joinery AI settings</a>.</div>';
+		. '<em>Allow computers running Joinery Local AI</em> in <a href="/admin/admin_settings_plugins?plugin=joinery_ai">Joinery AI settings</a>.</div>';
 }
 
 if ($enabled && $code !== '') {
@@ -81,8 +83,11 @@ foreach ($hosts as $host) {
 	$live = $host->credentialLive();
 	$fresh = $age !== null && $age <= $stale_minutes * 60;
 
+	$gpu = trim((string)$host->get('aih_gpu'));
+	if ($gpu === '' && $host->get('aih_gpu_memory_gb')) $gpu = 'graphics card';
 	$hw = array_filter(array((string)$host->get('aih_chip'),
-		$host->get('aih_memory_gb') ? (int)$host->get('aih_memory_gb') . ' GB' : ''));
+		$host->get('aih_memory_gb') ? (int)$host->get('aih_memory_gb') . ' GB' : '',
+		$gpu !== '' ? $gpu . ($host->get('aih_gpu_memory_gb') ? ' (' . (int)$host->get('aih_gpu_memory_gb') . ' GB)' : '') : ''));
 	$cell = '<strong>' . htmlspecialchars((string)$host->get('aih_name')) . '</strong>';
 	if ($hw) $cell .= '<br><small class="text-muted">' . htmlspecialchars(implode(', ', $hw)) . '</small>';
 	$row = array($cell);
@@ -119,7 +124,7 @@ foreach ($hosts as $host) {
 }
 if (!count($hosts)) {
 	echo '<tr><td colspan="5" class="text-center text-muted py-4">No computers paired yet. '
-		. 'Install Joinery Local AI on a Mac and choose <em>Pair with a site</em>.</td></tr>';
+		. 'Install Joinery Local AI on a computer and choose <em>Pair with a site</em>.</td></tr>';
 }
 $page->endtable();
 

@@ -7,6 +7,7 @@
  * actually reach for.
  * Included by views/setup.php with $page, $settings, $next_key and $is_green in scope.
  *
+ * @version 1.12 - a Mac or a Windows PC (a download button for each)
  * @version 1.11 - the download button for Joinery Local AI
  * @version 1.10
  * @changelog 1.10 - a third choice: a Mac of mine, paired through Joinery Local AI
@@ -113,14 +114,15 @@ $setup_ai_form->hiddeninput('step_key', '', array('value' => 'ai_provider'));
 echo $setup_ai_form->radioinput('ai_choice', '', array(
 	'options' => array(
 		'local' => 'My own machine',
-		'mac'   => 'A Mac of mine (we set it up)',
+		'mac'   => 'A computer of mine (we set it up)',
 		'cloud' => 'Cloud provider',
 	),
 	'descriptions' => array(
 		'local' => $setup_ai_small
 			? 'An OpenAI-compatible server you run on another machine (Ollama, LM Studio, …). This server is too small to run a model itself.'
 			: 'An OpenAI-compatible server you run (Ollama, LM Studio, …)',
-		'mac'   => 'Install Joinery Local AI on a Mac with Apple silicon and 16 GB of memory or more. It downloads a model sized for that Mac and pairs with this site: no addresses or keys to type.',
+		'mac'   => 'Install Joinery Local AI on ' . implode(', or ', array_filter(array(AiHostProfiles::requirement('macos'), AiHostProfiles::requirement('windows'))))
+			. '. It downloads a model sized for that computer and pairs with this site: no addresses or keys to type.',
 		'cloud' => 'Bring an API key',
 	),
 	'value' => $setup_ai_choice,
@@ -145,9 +147,9 @@ SettingsFieldRenderer::renderGroup($setup_ai_form, 'own_machine', array(
 
 		<div id="setup-ai-mac" style="margin-left:24px;<?php echo $setup_ai_choice === 'mac' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>
 			<?php echo AiHostProfiles::downloadHtml(); ?>
-			<p>Install Joinery Local AI on the Mac and choose <em>Pair with a site</em>. It opens
+			<p>Install Joinery Local AI on the computer and choose <em>Pair with a site</em>. It opens
 			<a href="/admin/joinery_ai/computers">Your Computers</a> on this site with a code to approve;
-			the Mac then downloads its model and appears there as ready. You can finish this setup and pair the Mac later.</p>
+			the computer then downloads its model and appears there as ready. You can finish this setup and pair it later.</p>
 		</div>
 
 		<div id="setup-ai-cloud" style="margin-left:24px;<?php echo $setup_ai_choice === 'cloud' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>

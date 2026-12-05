@@ -6,11 +6,20 @@
 //! models in the app's own folder. Its settings come from the site's profile
 //! file (`ollama_env`); the address and the folder are the app's and are never
 //! taken from there.
+//!
+//! On a Mac it gets a cleared environment with five names passed through. On
+//! Windows it keeps the PC's environment (the NVIDIA libraries are found
+//! through it) less any `OLLAMA_` setting the person made for their own
+//! Ollama; it opens no console window, and it runs inside a job object that
+//! ends it and everything it started (`llama-server.exe`, which holds the
+//! graphics card's memory) when the app stops it or the app itself ends, even
+//! by a crash.
 
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -45,8 +54,58 @@ pub struct Ollama {
     exe: Option<PathBuf>,
     models_dir: PathBuf,
     log: Option<PathBuf>,
-    child: Mutex<Option<(Child, Vec<(String, String)>)>>,
+    child: Mutex<Option<Running>>,
     agent: ureq::Agent,
+}
+
+struct Running {
+    child: Child,
+    env: Vec<(String, String)>,
+    /// Ends the child and what it started when dropped (Windows).
+    _tree: Tree,
+}
+
+impl Running {
+    fn end(self) {
+        let Running { mut child, _tree: tree, .. } = self;
+        let _ = child.kill();
+        // Ending the job ends what Ollama started, too (Windows).
+        #[allow(clippy::drop_non_drop, dropping_copy_types)]
+        drop(tree);
+        let _ = child.wait();
+    }
+}
+
+#[cfg(windows)]
+type Tree = Option<job::Job>;
+#[cfg(not(windows))]
+type Tree = ();
+
+/// The names on a Mac that pass through to Ollama from the app's environment.
+const MAC_PASS: [&str; 5] = ["HOME", "PATH", "TMPDIR", "USER", "LANG"];
+
+/// Ollama's environment, less the address and models folder (always the
+/// app's, set after). `keep_all` (Windows) keeps every inherited name except
+/// `OLLAMA_` ones; otherwise only `MAC_PASS`. Then the profile's `OLLAMA_`
+/// settings, never its address, folder or allowed origins.
+pub fn child_env(inherited: Vec<(OsString, OsString)>, profile: &[(String, String)], keep_all: bool) -> Vec<(OsString, OsString)> {
+    let mut out: Vec<(OsString, OsString)> = inherited
+        .into_iter()
+        .filter(|(k, _)| {
+            let name = k.to_string_lossy().to_ascii_uppercase();
+            if keep_all {
+                !name.starts_with("OLLAMA_")
+            } else {
+                MAC_PASS.contains(&k.to_string_lossy().as_ref())
+            }
+        })
+        .collect();
+    for (k, v) in profile {
+        if k.starts_with("OLLAMA_") && k != "OLLAMA_HOST" && k != "OLLAMA_MODELS" && k != "OLLAMA_ORIGINS" {
+            out.push((k.into(), v.into()));
+        }
+    }
+    out
 }
 
 impl Ollama {
@@ -86,31 +145,24 @@ impl Ollama {
         };
         let mut guard = self.child.lock().unwrap();
         let alive_same = match guard.as_mut() {
-            Some((child, running_env)) => child.try_wait().ok().flatten().is_none() && running_env.as_slice() == env,
+            Some(r) => r.child.try_wait().ok().flatten().is_none() && r.env.as_slice() == env,
             None => false,
         };
         if alive_same {
             drop(guard);
             return self.wait_up(Duration::from_secs(5));
         }
-        if let Some((mut old, _)) = guard.take() {
-            let _ = old.kill();
-            let _ = old.wait();
+        if let Some(old) = guard.take() {
+            old.end();
+        }
+        if !exe.exists() {
+            return Err(OllamaError(format!("Ollama is missing ({})", exe.display())));
         }
         std::fs::create_dir_all(&self.models_dir).map_err(err("making the models folder"))?;
-        let mut cmd = Command::new(exe);
+        let mut cmd = crate::host::command(exe);
         cmd.arg("serve");
         cmd.env_clear();
-        for key in ["HOME", "PATH", "TMPDIR", "USER", "LANG"] {
-            if let Ok(v) = std::env::var(key) {
-                cmd.env(key, v);
-            }
-        }
-        for (k, v) in env {
-            if k.starts_with("OLLAMA_") && k != "OLLAMA_HOST" && k != "OLLAMA_MODELS" && k != "OLLAMA_ORIGINS" {
-                cmd.env(k, v);
-            }
-        }
+        cmd.envs(child_env(std::env::vars_os().collect(), env, cfg!(windows)));
         cmd.env("OLLAMA_HOST", format!("127.0.0.1:{PORT}"));
         cmd.env("OLLAMA_MODELS", &self.models_dir);
         cmd.stdin(Stdio::null());
@@ -125,16 +177,29 @@ impl Ollama {
             }
         }
         let child = cmd.spawn().map_err(err("starting Ollama"))?;
-        *guard = Some((child, env.to_vec()));
+        #[cfg(windows)]
+        let tree: Tree = job::Job::holding(&child);
+        #[cfg(not(windows))]
+        let tree: Tree = ();
+        *guard = Some(Running { child, env: env.to_vec(), _tree: tree });
         drop(guard);
         self.wait_up(Duration::from_secs(60))
     }
 
     pub fn stop(&self) {
-        if let Some((mut child, _)) = self.child.lock().unwrap().take() {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(r) = self.child.lock().unwrap().take() {
+            r.end();
         }
+    }
+
+    /// The program this app runs, when it runs one.
+    pub fn exe(&self) -> Option<&PathBuf> {
+        self.exe.as_ref()
+    }
+
+    /// What a job needs to send a chat from another thread.
+    pub fn chat_client(&self) -> ChatClient {
+        ChatClient { base: self.base.clone(), agent: self.agent.clone() }
     }
 
     fn wait_up(&self, limit: Duration) -> OllamaResult<()> {
@@ -259,6 +324,21 @@ impl Ollama {
 
     /// Send a chat request as the site wrote it and return the streamed answer.
     pub fn chat_stream(&self, request: &Value) -> OllamaResult<Box<dyn Read + Send>> {
+        self.chat_client().chat_stream(request)
+    }
+}
+
+/// Sends chats to the app's Ollama; cheap to clone and owned by a job's
+/// reading thread, so the job's loop goes on while Ollama reads the prompt.
+#[derive(Clone)]
+pub struct ChatClient {
+    base: String,
+    agent: ureq::Agent,
+}
+
+impl ChatClient {
+    /// Send a chat request as the site wrote it and return the streamed answer.
+    pub fn chat_stream(&self, request: &Value) -> OllamaResult<Box<dyn Read + Send>> {
         let r = self
             .agent
             .post(&format!("{}/v1/chat/completions", self.base))
@@ -282,10 +362,100 @@ impl Drop for Ollama {
     }
 }
 
+#[cfg(windows)]
+mod job {
+    //! A job object set to end everything in it when its last handle closes.
+    //! The child is put in it right after it starts; what the child starts
+    //! later joins it by inheritance.
+
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    pub struct Job(HANDLE);
+
+    // SAFETY: a job handle is a kernel handle usable from any thread.
+    unsafe impl Send for Job {}
+
+    impl Job {
+        /// A job holding `child`; None when Windows refuses one (the child
+        /// then runs unguarded, as it would on a Mac).
+        pub fn holding(child: &Child) -> Option<Job> {
+            // SAFETY: null attributes and name ask for an unnamed job with
+            // default security; the handle is checked before use.
+            let h = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if h.is_null() {
+                return None;
+            }
+            let job = Job(h);
+            // SAFETY: plain data, filled in before the call reads it.
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = unsafe {
+                SetInformationJobObject(
+                    job.0,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            // SAFETY: the child's process handle is live for this call.
+            if unsafe { AssignProcessToJobObject(job.0, child.as_raw_handle() as HANDLE) } == 0 {
+                return None;
+            }
+            Some(job)
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: our own handle, closed once. Closing the last handle
+            // ends every process in the job.
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
 pub fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
         s.chars().take(max).collect::<String>() + "…"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(v: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        v.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+    }
+
+    fn names(v: &[(OsString, OsString)]) -> Vec<String> {
+        v.iter().map(|(k, val)| format!("{}={}", k.to_string_lossy(), val.to_string_lossy())).collect()
+    }
+
+    #[test]
+    fn on_windows_ollama_keeps_the_environment_less_the_persons_ollama_settings() {
+        let inherited = pairs(&[("SystemRoot", "C:\\Windows"), ("PATH", "C:\\x"), ("CUDA_PATH", "C:\\cuda"), ("OLLAMA_KEEP_ALIVE", "-1"), ("ollama_host", "0.0.0.0")]);
+        let profile = vec![("OLLAMA_KEEP_ALIVE".to_string(), "1h".to_string()), ("OLLAMA_HOST".to_string(), "0.0.0.0:1".to_string()), ("NOT_OLLAMA".to_string(), "x".to_string())];
+        let out = names(&child_env(inherited, &profile, true));
+        assert_eq!(out, ["SystemRoot=C:\\Windows", "PATH=C:\\x", "CUDA_PATH=C:\\cuda", "OLLAMA_KEEP_ALIVE=1h"]);
+    }
+
+    #[test]
+    fn on_a_mac_ollama_gets_five_names_and_the_profiles_settings() {
+        let inherited = pairs(&[("HOME", "/Users/a"), ("PATH", "/usr/bin"), ("SECRET", "x"), ("OLLAMA_DEBUG", "1")]);
+        let profile = vec![("OLLAMA_FLASH_ATTENTION".to_string(), "1".to_string()), ("OLLAMA_MODELS".to_string(), "/tmp".to_string())];
+        let out = names(&child_env(inherited, &profile, false));
+        assert_eq!(out, ["HOME=/Users/a", "PATH=/usr/bin", "OLLAMA_FLASH_ATTENTION=1"]);
     }
 }

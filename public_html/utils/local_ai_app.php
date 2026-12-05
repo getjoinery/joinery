@@ -1,9 +1,10 @@
 <?php
 /**
- * Download address for the Joinery Local AI installer (the Mac app that runs a
- * site's AI on the owner's own Mac; plugins/joinery_ai/docs/overview.md).
+ * Download address for the Joinery Local AI installers (the app that runs a
+ * site's AI on the owner's own Mac or Windows PC; plugins/joinery_ai/docs/overview.md).
  *
- * The installer this site's code names is plugins/joinery_ai/local_ai_app.json.
+ * The installers this site's code names are plugins/joinery_ai/local_ai_app.json
+ * (Mac) and plugins/joinery_ai/local_ai_app_windows.json (Windows).
  * A site that publishes releases serves it from its own static_files/local_ai/
  * (LocalAiAppPublisher); any other site sends the visitor to the site it
  * receives its upgrades from (upgrade_source), which does the same, so the
@@ -11,27 +12,31 @@
  * upstream to send anyone to and says the installer is not available.
  *
  * ?file= asks for one installer by name (what a downstream site's own code
- * names); without it, this site's own. A file not here is asked for upstream
- * by the same name; only where the chain ends (the origin, no upstream, or
- * LocalAiAppPublisher::MAX_HOPS forwards) is this site's own installer offered
- * instead. Every installer published stays in static_files/local_ai/, so a
+ * names); without it, this site's own Mac installer. A file not here is asked
+ * for upstream by the same name; only where the chain ends (the origin, no
+ * upstream, or LocalAiAppPublisher::MAX_HOPS forwards) is this site's own
+ * installer for the same platform offered instead. Every installer published stays in static_files/local_ai/, so a
  * site on an older release still gets the one its page describes.
  *
+ * @version 1.1 - a Windows installer beside the Mac's (one pin file each)
  * @version 1.0
  */
 
 // PathHelper, Globalvars, SessionControl are pre-loaded via serve.php
 
 $static_dir = PathHelper::getSiteRoot() . '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/';
-$pin = LocalAiAppPublisher::readPin(rtrim(PathHelper::getBasePath(), '/') . '/plugins/joinery_ai/local_ai_app.json');
-
 $wanted = isset($_GET['file']) ? trim((string)$_GET['file']) : '';
-if ($wanted !== '' && !preg_match(LocalAiAppPublisher::PKG_PATTERN, $wanted)) {
+if ($wanted !== '' && !preg_match(LocalAiAppPublisher::INSTALLER_PATTERN, $wanted)) {
 	http_response_code(400);
 	header('Content-Type: text/plain');
 	echo 'Not an installer name';
 	exit;
 }
+
+// This site's own installer for the platform asked for (the Mac's when no file is named).
+$platform = $wanted !== '' ? LocalAiAppPublisher::platformOf($wanted) : 'macos';
+$pin = LocalAiAppPublisher::readPin(rtrim(PathHelper::getBasePath(), '/') . '/'
+	. preg_replace('#^public_html/#', '', LocalAiAppPublisher::PIN_FILES[$platform]));
 
 $ask = $wanted !== '' ? $wanted : ($pin['file'] ?? '');
 if ($ask !== '' && is_file($static_dir . $ask)) {

@@ -1,5 +1,5 @@
 {
-    "_comment": "Which model a paired computer (Joinery Local AI) runs, by its memory. Read by the computer through joinery_ai/ai_host_poll, so a change here reaches every paired Mac with a publish and no app release. A profile lists only what was measured on such a machine; a larger machine takes the largest profile it fits until a bigger model is measured on one. A Hugging Face model is pinned by revision and each file's SHA-256 (the digest Ollama stores the file under), so a changed file is refused. See specs/joinery_ai_mac_host_installer.md.",
+    "_comment": "Which model a paired computer (Joinery Local AI) runs, by its memory. Read by the computer through joinery_ai/ai_host_poll, so a change here reaches every paired computer with a publish and no app release. A profile lists only what was measured on such a machine; a larger machine takes the largest profile it fits until a bigger model is measured on one. A Hugging Face model is pinned by revision and each file's SHA-256 (the digest Ollama stores the file under), so a changed file is refused. A profile is offered to a Windows PC only when it has a windows block: min_total_gb is the graphics card's memory and main memory together (what one lacks the other can make up, since Ollama keeps what fits on the card and the rest in main memory), min_memory_gb the main memory Windows and the model's remainder need, min_gpu_memory_gb the card's own memory, and gpu the card's maker as its name shows it. The windows numbers are sensible defaults, each at least 75% likely to run, not measurements: the one setup measured is an NVIDIA T1000 (8 GB) with 64 GB of main memory, at about 30 seconds an email (2026-12-05). Every other platform uses the top-level min_memory_gb. A file with skip_if_gpu_memory_gb_at_most is left out on a computer whose graphics card has that much memory or less: the image-reading part, which on an 8 GB card takes room the model needs (T1000 test 2026-12-05: 7.9 of 8 GB used with it). See specs/joinery_ai_mac_host_installer.md.",
     "ollama_env": {
         "OLLAMA_CONTEXT_LENGTH": "24576",
         "OLLAMA_KV_CACHE_TYPE": "q8_0",
@@ -20,6 +20,7 @@
         {
             "key": "qwen4-35b-q3kxl",
             "min_memory_gb": 32,
+            "windows": {"min_total_gb": 48, "min_memory_gb": 16, "min_gpu_memory_gb": 6, "gpu": "nvidia"},
             "model": "qwen4-35b-a3b-ud-q3kxl",
             "source": {
                 "kind": "huggingface",
@@ -28,7 +29,7 @@
                 "files": [
                     {"path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf", "size": 19360743520, "sha256": "3ecae346a732f093669d01389afa4f2c3a2cf5cc0642a4fc58e4cc2733050967"},
                     {"path": "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf", "size": 11520258240, "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"},
-                    {"path": "mmproj-F16.gguf", "size": 899283200, "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"}
+                    {"path": "mmproj-F16.gguf", "size": 899283200, "sha256": "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6", "skip_if_gpu_memory_gb_at_most": 8}
                 ],
                 "renderer": "qwen4",
                 "parser": "qwen4",

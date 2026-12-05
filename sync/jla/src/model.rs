@@ -7,6 +7,10 @@
 //! A file is moved into place only once its size and SHA-256 match the pin;
 //! one that does not is deleted and refused. Then `/api/create` builds the model
 //! from those blobs with the profile's renderer, parser and parameters.
+//! A file marked `skip_if_gpu_memory_gb_at_most` is left out on a computer
+//! whose graphics card has that much memory or less (the image-reading part,
+//! which would take card memory the model needs); the model then reports no
+//! vision and the site sends it no images.
 
 use crate::ollama::{Ollama, OllamaError, OllamaResult};
 use ring::digest::{Context, SHA256};
@@ -32,8 +36,9 @@ impl Progress {
     }
 }
 
-/// Make the profile's model ready in `ollama`. `progress` hears how far it got.
-pub fn prepare(ollama: &Ollama, profile: &Value, mut progress: impl FnMut(Progress)) -> OllamaResult<()> {
+/// Make the profile's model ready in `ollama`. `gpu_memory_gb` is the
+/// graphics card's memory (None on a Mac). `progress` hears how far it got.
+pub fn prepare(ollama: &Ollama, profile: &Value, gpu_memory_gb: Option<u64>, mut progress: impl FnMut(Progress)) -> OllamaResult<()> {
     let model = profile["model"].as_str().ok_or_else(|| OllamaError("the profile names no model".into()))?;
     if ollama.show(model).is_some() {
         return Ok(());
@@ -47,7 +52,7 @@ pub fn prepare(ollama: &Ollama, profile: &Value, mut progress: impl FnMut(Progre
                 progress(Progress { done, total, detail: format!("Downloading {}", gb_of(done, total)) })
             })
         }
-        Some("huggingface") => prepare_hf(ollama, model, source, &mut progress),
+        Some("huggingface") => prepare_hf(ollama, model, source, gpu_memory_gb, &mut progress),
         other => Err(OllamaError(format!("the site named a model source this app does not know: {}", other.unwrap_or("none")))),
     }
 }
@@ -58,10 +63,16 @@ struct Pin {
     sha256: String,
 }
 
-fn pins(source: &Value) -> OllamaResult<Vec<Pin>> {
+/// The files to download: every pinned file, less one this card is too small for.
+fn pins(source: &Value, gpu_memory_gb: Option<u64>) -> OllamaResult<Vec<Pin>> {
     let files = source["files"].as_array().ok_or_else(|| OllamaError("the profile lists no files".into()))?;
     let mut out = Vec::new();
     for f in files {
+        if let (Some(at_most), Some(gpu)) = (f["skip_if_gpu_memory_gb_at_most"].as_u64(), gpu_memory_gb) {
+            if gpu <= at_most {
+                continue;
+            }
+        }
         let path = f["path"].as_str().unwrap_or_default().to_string();
         let sha256 = f["sha256"].as_str().unwrap_or_default().to_ascii_lowercase();
         let size = f["size"].as_u64().unwrap_or(0);
@@ -73,13 +84,13 @@ fn pins(source: &Value) -> OllamaResult<Vec<Pin>> {
     Ok(out)
 }
 
-fn prepare_hf(ollama: &Ollama, model: &str, source: &Value, progress: &mut impl FnMut(Progress)) -> OllamaResult<()> {
+fn prepare_hf(ollama: &Ollama, model: &str, source: &Value, gpu_memory_gb: Option<u64>, progress: &mut impl FnMut(Progress)) -> OllamaResult<()> {
     let repo = source["repo"].as_str().unwrap_or_default();
     let revision = source["revision"].as_str().unwrap_or_default();
     if repo.is_empty() || revision.len() != 40 {
         return Err(OllamaError("the profile's Hugging Face source is not pinned to a revision".into()));
     }
-    let pins = pins(source)?;
+    let pins = pins(source, gpu_memory_gb)?;
     let total: u64 = pins.iter().map(|p| p.size).sum();
     let blobs = ollama.models_dir().join("blobs");
     fs::create_dir_all(&blobs).map_err(|e| OllamaError(format!("making the model folder: {e}")))?;
@@ -123,9 +134,16 @@ fn partial_path(blobs: &Path, sha: &str) -> PathBuf {
 }
 
 /// Download one pinned file into the blob folder, resuming a partial one.
-fn download_blob(url: &str, blobs: &Path, pin: &Pin, mut progress: impl FnMut(u64)) -> OllamaResult<()> {
+fn download_blob(url: &str, blobs: &Path, pin: &Pin, progress: impl FnMut(u64)) -> OllamaResult<()> {
     let partial = partial_path(blobs, &pin.sha256);
     let target = blobs.join(format!("sha256-{}", pin.sha256));
+    download_pinned(url, &partial, &target, pin.size, &pin.sha256, &pin.path, progress)
+}
+
+/// Download `url` to `target` through `partial`, resuming what `partial`
+/// already holds. The file is renamed to `target` only once its size and
+/// SHA-256 match; one that does not is deleted and refused.
+pub(crate) fn download_pinned(url: &str, partial: &Path, target: &Path, size: u64, sha256: &str, what: &str, mut progress: impl FnMut(u64)) -> OllamaResult<()> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(20))
         .timeout_read(Duration::from_secs(120))
@@ -136,13 +154,13 @@ fn download_blob(url: &str, blobs: &Path, pin: &Pin, mut progress: impl FnMut(u6
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let have = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
-        if have > pin.size {
-            let _ = fs::remove_file(&partial);
+        let have = fs::metadata(partial).map(|m| m.len()).unwrap_or(0);
+        if have > size {
+            let _ = fs::remove_file(partial);
             continue;
         }
-        if have < pin.size {
-            match fetch_range(&agent, url, &partial, have, pin.size, &mut progress) {
+        if have < size {
+            match fetch_range(&agent, url, partial, have, size, &mut progress) {
                 Ok(()) => {}
                 Err(e) if attempts < 6 => {
                     std::thread::sleep(Duration::from_secs(5 * attempts));
@@ -153,25 +171,22 @@ fn download_blob(url: &str, blobs: &Path, pin: &Pin, mut progress: impl FnMut(u6
             }
         }
         // Whole: check it against the pin before Ollama may see it.
-        let digest = sha256_file(&partial)?;
-        if digest != pin.sha256 {
-            let _ = fs::remove_file(&partial);
+        let digest = sha256_file(partial)?;
+        if digest != sha256 {
+            let _ = fs::remove_file(partial);
             if attempts < 3 {
                 continue;
             }
-            return Err(OllamaError(format!(
-                "{} did not match its pinned checksum and was deleted; the download is refused",
-                pin.path
-            )));
+            return Err(OllamaError(format!("{what} did not match its pinned checksum and was deleted; the download is refused")));
         }
-        fs::rename(&partial, &target).map_err(|e| OllamaError(format!("putting {} in place: {e}", pin.path)))?;
+        fs::rename(partial, target).map_err(|e| OllamaError(format!("putting {what} in place: {e}")))?;
         return Ok(());
     }
 }
 
 fn fetch_range(agent: &ureq::Agent, url: &str, partial: &Path, from: u64, size: u64, progress: &mut impl FnMut(u64)) -> OllamaResult<()> {
-    // Hugging Face answers a file with a redirect to its CDN; the range goes to
-    // where it lands.
+    // Hugging Face and GitHub answer a file with a redirect to their CDN; the
+    // range goes to where it lands.
     let mut location = url.to_string();
     let mut resp = None;
     for _ in 0..6 {
@@ -239,14 +254,14 @@ pub(crate) fn sha256_file(path: &Path) -> OllamaResult<String> {
     Ok(ctx.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn ensure_disk(dir: &Path, needed: u64) -> OllamaResult<()> {
+pub(crate) fn ensure_disk(dir: &Path, needed: u64) -> OllamaResult<()> {
     if needed == 0 {
         return Ok(());
     }
     if let Some(free) = crate::host::free_bytes(dir) {
         if free < needed + DISK_MARGIN_BYTES {
             return Err(OllamaError(format!(
-                "Not enough free disk space: the model needs {} GB more and {} GB is free.",
+                "Not enough free disk space: {} GB more is needed and {} GB is free.",
                 (needed + DISK_MARGIN_BYTES).div_ceil(1_000_000_000),
                 free / 1_000_000_000
             )));
@@ -260,22 +275,35 @@ fn gb_of(done: u64, total: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
     fn a_pin_must_be_complete() {
         let src = serde_json::json!({"files": [{"path": "a.gguf", "size": 3, "sha256": "zz"}]});
-        assert!(pins(&src).is_err());
+        assert!(pins(&src, None).is_err());
         let src = serde_json::json!({"files": [{"path": "../a.gguf", "size": 3, "sha256": "a".repeat(64)}]});
-        assert!(pins(&src).is_err());
+        assert!(pins(&src, None).is_err());
         let src = serde_json::json!({"files": [{"path": "d/a.gguf", "size": 3, "sha256": "A".repeat(64)}]});
-        assert_eq!(pins(&src).unwrap()[0].sha256, "a".repeat(64));
+        assert_eq!(pins(&src, None).unwrap()[0].sha256, "a".repeat(64));
+    }
+
+    #[test]
+    fn a_small_card_leaves_out_the_file_marked_for_it() {
+        let src = serde_json::json!({"files": [
+            {"path": "model.gguf", "size": 3, "sha256": "a".repeat(64)},
+            {"path": "mmproj.gguf", "size": 3, "sha256": "b".repeat(64), "skip_if_gpu_memory_gb_at_most": 8}
+        ]});
+        let names = |g| pins(&src, g).unwrap().into_iter().map(|p| p.path).collect::<Vec<_>>();
+        assert_eq!(names(Some(8)), ["model.gguf"]);
+        assert_eq!(names(Some(4)), ["model.gguf"]);
+        assert_eq!(names(Some(12)), ["model.gguf", "mmproj.gguf"]);
+        assert_eq!(names(None), ["model.gguf", "mmproj.gguf"], "a Mac has no separate card and keeps it");
     }
 
     /// A file server on loopback that honours Range, cuts the first answer
     /// off halfway, and redirects /redirect to /file as the Hugging Face CDN does.
-    fn serve(body: Vec<u8>) -> String {
+    pub(crate) fn serve(body: Vec<u8>) -> String {
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -314,7 +342,7 @@ mod tests {
         format!("http://{addr}/redirect")
     }
 
-    fn sha_of(b: &[u8]) -> String {
+    pub(crate) fn sha_of(b: &[u8]) -> String {
         ring::digest::digest(&SHA256, b).as_ref().iter().map(|x| format!("{x:02x}")).collect()
     }
 

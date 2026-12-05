@@ -1,0 +1,188 @@
+; Joinery Local AI for Windows: a per-user installer. Built by build.ps1,
+; which passes VERSION, VERSION_NUMERIC, BINDIR and OUTFILE
+; (specs/joinery_local_ai_windows.md W12).
+;
+; Per-user throughout, so installing needs no administrator: the program goes
+; to %LOCALAPPDATA%\Programs\Joinery Local AI; the Start menu entry, the logon
+; entry (HKCU Run, value JoineryLocalAI) and the Apps & Features entry all live
+; under the current user. The installer is small: the app downloads its pinned
+; Ollama and the model itself once the site names a model for this PC, into
+; %LOCALAPPDATA%\Joinery Local AI.
+;
+; Uninstalling stops the app (Ollama ends with it: it runs in the app's job
+; object), leaves the paired site (`--unpair`, which also deletes the
+; credential from Credential Manager), and deletes the program, every entry,
+; and %LOCALAPPDATA%\Joinery Local AI: Ollama and the model, about 32 GB.
+
+Unicode true
+ManifestDPIAware true
+RequestExecutionLevel user
+SetCompressor /SOLID lzma
+; A file that cannot be written stops the installer rather than being skipped.
+AllowSkipFiles off
+
+!include MUI2.nsh
+!include LogicLib.nsh
+!include x64.nsh
+!include FileFunc.nsh
+
+!define APP_NAME "Joinery Local AI"
+!define PUBLISHER "Joinery"
+!define APP_EXE "joinery-local-ai.exe"
+!define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\JoineryLocalAI"
+!define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define RUN_VALUE "JoineryLocalAI"
+
+Name "${APP_NAME}"
+OutFile "${OUTFILE}"
+InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
+BrandingText "${APP_NAME} ${VERSION}"
+
+VIProductVersion "${VERSION_NUMERIC}.0"
+VIAddVersionKey "ProductName" "${APP_NAME}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "CompanyName" "${PUBLISHER}"
+VIAddVersionKey "FileDescription" "${APP_NAME} ${VERSION} (x64) setup"
+VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
+
+!ifdef SIGN_COMMAND
+  ; The uninstaller is written while the installer is compiled, so it is
+  ; signed here, from inside makensis; build.ps1 signs the installer itself.
+  !uninstfinalize '"${SIGN_COMMAND}" "%1"' = 0
+!endif
+
+!define MUI_ABORTWARNING
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
+!define MUI_FINISHPAGE_RUN_TEXT "Start ${APP_NAME}"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+
+Function .onInit
+  ; An NVIDIA card is never in a Windows on ARM PC, so the app has nothing to
+  ; run there. /TESTONARM lets the development VM (Windows on ARM, running
+  ; x64 programs through emulation) install it.
+  ${If} ${IsNativeARM64}
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/TESTONARM" $1
+    ${If} ${Errors}
+      MessageBox MB_ICONSTOP "${APP_NAME} needs a PC with an x64 processor and an NVIDIA graphics card. This PC has an ARM processor." /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Wait until $R9 can be opened for writing: until the copy running from this
+; file has exited. Up to 30 seconds; sets $R8 to "ok" or "busy".
+!macro WAIT_UNTIL_FREE_FUNC un
+Function ${un}WaitUntilFree
+  StrCpy $R7 0
+  ${Do}
+    ${IfNot} ${FileExists} "$R9"
+      StrCpy $R8 "ok"
+      Return
+    ${EndIf}
+    ClearErrors
+    FileOpen $R6 "$R9" a
+    ${IfNot} ${Errors}
+      FileClose $R6
+      StrCpy $R8 "ok"
+      Return
+    ${EndIf}
+    IntOp $R7 $R7 + 1
+    ${If} $R7 >= 60
+      StrCpy $R8 "busy"
+      Return
+    ${EndIf}
+    Sleep 500
+  ${Loop}
+FunctionEnd
+!macroend
+!insertmacro WAIT_UNTIL_FREE_FUNC ""
+!insertmacro WAIT_UNTIL_FREE_FUNC "un."
+
+; Was the app running (its file in use)? Sets $WasRunning to "1" or "0".
+Var WasRunning
+
+; Stop this user's running copy. The app holds no state a stop can damage:
+; a model download resumes, and a job in progress is failed by the site and
+; can be retried. Ending the app ends Ollama with it (the job object).
+!macro StopRunning un
+  StrCpy $WasRunning "0"
+  ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+    ClearErrors
+    FileOpen $R6 "$INSTDIR\${APP_EXE}" a
+    ${If} ${Errors}
+      StrCpy $WasRunning "1"
+    ${Else}
+      FileClose $R6
+    ${EndIf}
+  ${EndIf}
+  ; Only this user's copy. Read at run time: `$%USERNAME%` would be the name
+  ; of whoever compiled the installer.
+  ExpandEnvStrings $1 "%USERNAME%"
+  nsExec::Exec 'taskkill /F /IM "${APP_EXE}" /FI "USERNAME eq $1"'
+  Pop $0
+  StrCpy $R9 "$INSTDIR\${APP_EXE}"
+  Call ${un}WaitUntilFree
+  ${If} $R8 != "ok"
+    MessageBox MB_ICONSTOP "${APP_NAME} is still running and could not be stopped. Quit it from its icon's menu and run this again." /SD IDOK
+    Abort
+  ${EndIf}
+!macroend
+
+Section "Install"
+  !insertmacro StopRunning ""
+
+  SetOutPath "$INSTDIR"
+  File "${BINDIR}\${APP_EXE}"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${APP_EXE}" "" "$INSTDIR\${APP_EXE}" 0 SW_SHOWNORMAL "" "${APP_NAME}"
+  WriteRegStr HKCU "${RUN_KEY}" "${RUN_VALUE}" '"$INSTDIR\${APP_EXE}"'
+
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "${PUBLISHER}"
+  WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\${APP_EXE}"
+  WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINST_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
+  SectionGetSize 0 $0
+  WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" $0
+
+  ; A silent upgrade starts again what it stopped; an interactive one offers
+  ; "Start Joinery Local AI" on its finish page.
+  ${If} ${Silent}
+  ${AndIf} $WasRunning == "1"
+    Exec '"$INSTDIR\${APP_EXE}"'
+  ${EndIf}
+SectionEnd
+
+Section "Uninstall"
+  !insertmacro StopRunning "un."
+
+  ; Leave the site and delete the credential. With the app stopped, this is
+  ; the only copy running, so it is not turned away as a second one.
+  ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
+    nsExec::Exec '"$INSTDIR\${APP_EXE}" --unpair'
+    Pop $0
+  ${EndIf}
+
+  DeleteRegValue HKCU "${RUN_KEY}" "${RUN_VALUE}"
+  Delete "$SMPROGRAMS\${APP_NAME}.lnk"
+  Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  ; Ollama, the model, the settings and the logs.
+  RMDir /r "$LOCALAPPDATA\${APP_NAME}"
+
+  DeleteRegKey HKCU "${UNINST_KEY}"
+SectionEnd

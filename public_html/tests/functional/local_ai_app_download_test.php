@@ -13,6 +13,7 @@
  * same name, with a hop count, and the chain stops at MAX_HOPS. A stand-in
  * file in static_files/local_ai/ plays a served installer.
  *
+ * @version 1.1 - a Windows installer name
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -25,10 +26,13 @@ $get = function ($query) {
 $dir = PathHelper::getSiteRoot() . '/' . LocalAiAppPublisher::STATIC_SUBDIR;
 $here = 'JoineryLocalAI-0.0.1-alpha.' . getmypid() . '-macos-arm64.pkg';
 $elsewhere = 'JoineryLocalAI-0.0.2-alpha.' . getmypid() . '-macos-arm64.pkg';
+$here_win = 'JoineryLocalAI-0.0.1-alpha.' . getmypid() . '-windows-x64-setup.exe';
 $made_dir = !is_dir($dir) && @mkdir($dir, 0775, true);
 file_put_contents($dir . '/' . $here, 'stand-in');
-harness_defer(function () use ($dir, $here, $made_dir) {
+file_put_contents($dir . '/' . $here_win, 'stand-in');
+harness_defer(function () use ($dir, $here, $here_win, $made_dir) {
 	@unlink($dir . '/' . $here);
+	@unlink($dir . '/' . $here_win);
 	if ($made_dir) @rmdir($dir);
 });
 
@@ -40,6 +44,12 @@ section('An installer this site serves');
 $r = $get('?file=' . rawurlencode($here));
 check($r['status'] === 302 && $r['redirect_url'] !== '' && substr($r['redirect_url'], -strlen('/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $here)) === '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $here,
 	'is served by the name asked', $r['redirect_url']);
+
+$r = $get('?file=' . rawurlencode($here_win));
+check($r['status'] === 302 && substr($r['redirect_url'], -strlen('/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $here_win)) === '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $here_win,
+	'a Windows installer is served by the name asked', $r['status'] . ' ' . $r['redirect_url']);
+$r = $get('?file=' . rawurlencode('JoineryLocalAI-0.0.1-windows-arm64-setup.exe'));
+check($r['status'] === 400, 'a Windows name outside the pattern is refused', (string)$r['status']);
 
 section('An installer this site does not serve');
 $source = rtrim((string)Globalvars::get_instance()->get_setting('upgrade_source'), '/');

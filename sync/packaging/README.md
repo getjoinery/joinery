@@ -198,6 +198,30 @@ Each build makes different bytes, so the `.pkg` copied and the
 same variables as the Drive client (`MACOS_SIGN_IDENTITY`,
 `MACOS_INSTALLER_IDENTITY`, `MACOS_NOTARY_PROFILE`).
 
+## Joinery Local AI (Windows)
+
+`windows-localai/build.ps1` builds the same app for a Windows PC with an NVIDIA
+graphics card, and its installer, `JoineryLocalAI-<v>-windows-x64-setup.exe`
+(about 1 MB), x64 only. The installer carries only the app: the app downloads
+Ollama's Windows build itself (1.7 GB, pinned by version, size and SHA-256 in
+`sync/jla/src/ollama_dist.rs`) once the site names a model for the PC. The
+installer is per-user (NSIS, no administrator), starts the app at logon
+(`HKCU\...\Run`, value `JoineryLocalAI`), and its uninstaller leaves the site
+and deletes the app, `%LOCALAPPDATA%\Joinery Local AI` (Ollama and the model)
+and every entry. On Windows on ARM it refuses to install; `/TESTONARM` lets a
+development VM install it anyway.
+
+It builds natively on Windows, on an ARM64 PC too, with Visual Studio's x64
+tools (see Windows above for the toolchain):
+
+```
+powershell -ExecutionPolicy Bypass -File sync\packaging\windows-localai\build.ps1
+```
+
+Beside the installer it writes `local_ai_app_windows.json`. A release is the
+Mac's three steps with that file and the `.exe`; both pin files are checked by
+the publish. Signing uses `WINDOWS_SIGN_CERT_SHA1` as for Drive.
+
 ## Icons
 
 `icons/` holds the SVG sources, and the only copy of the art:

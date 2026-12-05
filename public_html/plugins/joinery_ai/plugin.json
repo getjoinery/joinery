@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.28.0",
+    "version": "0.28.1",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -439,18 +439,18 @@
             "name": "joinery_ai_paired_hosts_enabled",
             "default": "1",
             "group": "own_machine",
-            "label": "Allow Macs running Joinery Local AI",
+            "label": "Allow computers running Joinery Local AI",
             "type": "checkbox",
-            "helptext": "A Mac with the Joinery Local AI app asks this site for AI work and answers it. Pair one under Joinery AI, Your Computers. Turning this off refuses every paired Mac at once; turning it back on lets them in again."
+            "helptext": "A Mac or Windows PC with the Joinery Local AI app asks this site for AI work and answers it. Pair one under Joinery AI, Your Computers. Turning this off refuses every paired computer at once; turning it back on lets them in again."
         },
         {
             "name": "joinery_ai_paired_host_stale_minutes",
             "default": "10",
             "group": "advanced",
-            "label": "Paired Mac: minutes without a check-in before its models are left out",
+            "label": "Paired computer: minutes without a check-in before its models are left out",
             "type": "number",
             "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
-            "helptext": "A paired Mac checks in every few seconds while it is awake. After this long without one (asleep, switched off, offline) its models are no longer offered, and work goes wherever it would without them."
+            "helptext": "A paired computer checks in every few seconds while it is awake. After this long without one (asleep, switched off, offline) its models are no longer offered, and work goes wherever it would without them."
         },
         {
             "name": "joinery_ai_local_timeout_seconds",
@@ -468,7 +468,7 @@
             "label": "Own machine: seconds to wait for the first word",
             "type": "number",
             "validation": {"number": true, "min": 1, "messages": {"min": "Must be 1 or more."}},
-            "helptext": "How long to wait for the model to start responding before failing the turn. Bounds a cold model load or an overloaded host so a stalled request fails fast."
+            "helptext": "How long to wait for the model to start responding before failing the turn. Bounds a cold model load or an overloaded host so a stalled request fails fast. For a paired computer this counts from when it was last heard from: one still working on the request (loading its model, reading a long prompt) asks the site every few seconds and may take longer, up to the seconds to wait between words in all."
         },
         {
             "name": "joinery_ai_fireworks_base_url",

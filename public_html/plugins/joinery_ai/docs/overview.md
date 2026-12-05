@@ -925,26 +925,39 @@ requirement **closed**, naming the host's silence rather than guessing a number.
 `tests/tools/score_email_corpus.php` is the instrument that turns a `research`
 entry into a `measured` one.
 
-### Your own computer (paired Macs)
+### Your own computer (paired Macs and PCs)
 
-A site can run its AI on a Mac its admin owns without anyone typing an
+A site can run its AI on a computer its admin owns without anyone typing an
 address, a model name or a key. The admin installs the **Joinery Local AI** app
-on a Mac with Apple silicon; the app pairs with the site, downloads a model
-sized for that Mac, runs its own Ollama, and answers the site's requests. The
-site cannot reach the Mac, so the Mac asks for work.
+on a Mac with Apple silicon or a Windows PC with an NVIDIA graphics card; the
+app pairs with the site, downloads a model sized for that computer, runs its own
+Ollama, and answers the site's requests. The site cannot reach the computer, so
+the computer asks for work.
 
-**Getting the app.** Your Computers and the setup wizard's *A Mac of mine*
-choice show a download button (`AiHostProfiles::downloadHtml()`) for the
-installer `local_ai_app.json` names: its file, version, size and SHA-256, written
-by the Mac build (`sync/packaging/macos-localai/build.sh`). The button goes to
-`/utils/local_ai_app`, which sends the browser to the file in this site's
-`static_files/local_ai/` when it is there and otherwise to the same address on
-the site it takes upgrades from (`upgrade_source`), ending at the origin. The
-publishing site serves the file: `LocalAiAppPublisher` refuses a publish whose
-`local_ai_app.json` names a `.pkg` missing from its `static_files/local_ai/`, and
-a republishing site (getjoinery.com) fetches it from upstream and keeps it only
-when the SHA-256 matches. An installer built without a Developer ID says so
-(`"signed": false`) and the page tells the admin how to open it.
+**Getting the app.** Your Computers and the setup wizard's *A computer of mine*
+choice show a download button per platform (`AiHostProfiles::downloadHtml()`),
+each with the line saying what that platform needs (`AiHostProfiles::requirement()`).
+Each installer is named by its own pin file, written by that platform's build:
+`local_ai_app.json` for the Mac `.pkg` (`sync/packaging/macos-localai/build.sh`)
+and `local_ai_app_windows.json` for the Windows setup `.exe`
+(`sync/packaging/windows-localai/build.ps1`), each with its file, version, size
+and SHA-256 (`AiHostProfiles::installers()`). A platform with no pin file gets
+no button. The Windows button also says what was measured (an NVIDIA T1000 with
+8 GB and 64 GB of main memory, about 30 seconds an email) and that other setups
+were not. A button goes to `/utils/local_ai_app?file=`, which sends the browser
+to the file in this site's `static_files/local_ai/` when it is there and
+otherwise to the same address on the site it takes upgrades from
+(`upgrade_source`), ending at the origin, where this site's own installer for
+the same platform is offered. The name asked for must match
+`LocalAiAppPublisher::INSTALLER_PATTERN` (`JoineryLocalAI-x.y.z[-pre.N]-macos-arm64.pkg`
+or `JoineryLocalAI-x.y.z[-pre.N]-windows-x64-setup.exe`). The publishing site
+serves the files: `LocalAiAppPublisher` checks every pin file that exists and
+refuses a publish when one names an installer missing from its
+`static_files/local_ai/`, and a republishing site (getjoinery.com) fetches each
+from upstream and keeps it only when the SHA-256 matches. An installer built
+unsigned says so (`"signed": false`) and the page tells the admin how to open
+it: on a Mac, *Open Anyway* in Privacy & Security; on Windows, *More info*, then
+*Run anyway*.
 
 **Pairing.** The app opens a device-link ceremony for the app purpose
 `ai_host` (declared in `plugin.json` `appAccess`, with `linkPage`
@@ -959,42 +972,77 @@ and reaches only the computer actions below, which also require
 `ai_host_link_deny` show and refuse a code.
 
 **Checking in.** Every two seconds the app calls `ai_host_poll` with a report:
-its chip, memory, free disk, power, versions, state (`preparing`, `ready`,
+its platform (`macos`, `windows`), chip, memory, graphics card and the card's own
+memory (`gpu`, `gpu_memory_gb`, a PC's; kept as `aih_gpu`, `aih_gpu_memory_gb`
+and shown in its row on Your Computers), free disk, power, versions, state (`preparing`, `ready`,
 `problem`) and, once ready, the models it serves with their facts (tools,
 thinking, vision, context, the window it is loaded with). The answer carries its
-profile from `ai_host_profiles.json` (`AiHostProfiles`): the model to run for its
-memory, where it comes from (an Ollama tag, or Hugging Face files pinned by
-revision and SHA-256, which the app streams into Ollama's blob store), and the
-Ollama settings every paired Mac uses (`OLLAMA_NO_CLOUD` among them). A Mac
-below every profile is told so and shown as needing attention. The first time a
-Mac is ready, its model becomes `joinery_ai_default_model` when that names
-nothing the site can reach.
+profile from `ai_host_profiles.json` (`AiHostProfiles::forComputer()`): the model
+to run for that computer, where it comes from (an Ollama tag, or Hugging Face files pinned by
+revision and SHA-256, which the app streams into Ollama's blob store; a file
+marked `skip_if_gpu_memory_gb_at_most` is left out on a computer whose graphics
+card has that much memory or less, so the 35B model's image-reading part is not
+loaded on an 8 GB card and that model reports no vision there), and the
+Ollama settings every paired computer uses (`OLLAMA_NO_CLOUD` among them).
+
+A Mac, or any platform but Windows, takes the largest profile whose top-level
+`min_memory_gb` it meets. A Windows PC is matched on a profile's `windows` block
+instead, and a profile without one is never offered to a PC:
+
+```json
+"windows": {"min_total_gb": 48, "min_memory_gb": 16, "min_gpu_memory_gb": 6, "gpu": "nvidia"}
+```
+
+`min_total_gb` is the card's memory and main memory together (Ollama keeps what
+fits on the card and the rest in main memory, so what one lacks the other can
+make up), `min_memory_gb` the main memory Windows needs beside the model,
+`min_gpu_memory_gb` the card's own memory, and `gpu` the maker its name must
+contain. A PC with no graphics card is below every profile. These numbers are
+sensible defaults, each at least 75% likely to run, not measurements; the
+file's `_comment` says which setup was measured. A computer below every profile
+is shown as needing attention, and both its row and the poll's answer
+(`shortfall`) carry the sentence `AiHostProfiles::shortfall()` writes for what
+it lacks ("This PC needs 48 GB of graphics and main memory together (it has
+40)."), which the app shows. The first time a computer is ready, its model
+becomes `joinery_ai_default_model` when that names nothing the site can reach.
 
 **The `paired` endpoint.** `ai_endpoints.json` declares it after `local`
 (`dialect: paired`, `probe: paired`, `models_source: paired_hosts`, trust
-`local`). Its models are what ready Macs reported within
+`local`). Its models are what ready computers reported within
 `joinery_ai_paired_host_stale_minutes` (default 10) while their credential is
 live (`AiHost::servedModels()`); their facts come from those reports instead of
 `/api/show`. A model id the `local` endpoint also serves goes to `local`.
 
 **Relaying a request.** `PairedHostProvider` builds the request exactly as for a
-local Ollama, refuses at once when no Mac serving the model checked in within a
+local Ollama, refuses at once when no computer serving the model checked in within a
 minute ("not reachable", a network error, so failover may move on), and queues it
 as an `AiHostJob` (`aij_ai_host_jobs`). Chat turns are marked interactive and go
 ahead of background work (`PairedHostProvider::asInteractive()` in `ChatTurn`).
-An idle ready Mac takes the next job with its poll; the request text is cleared
-from the row as it is taken. The Mac sends Ollama's streamed answer back in whole
+An idle ready computer takes the next job with its poll; the request text is cleared
+from the row as it is taken. The computer sends Ollama's streamed answer back in whole
 lines (`ai_host_stream`) and reports the end (`ai_host_finish`, with a reason when
 it failed). The provider reads what is new four times a second and feeds it to
 `SseChatAssembler`, the same stream reader `OpenAiCompatibleProvider` uses, so the
 answer is assembled identically. When the reader stops (a cancel, a timeout) the
-job is cancelled and its row deleted; the Mac's next `ai_host_stream` answer says
+job is cancelled and its row deleted; the computer's next `ai_host_stream` answer says
 so and it closes the Ollama request. A finished job's row is deleted by the
 reader; the retention sweep (`AiHostJob::purgeStale`) removes any a dead worker
 left after six hours.
 
+**The first word.** Before the first word of an answer, a computer may be
+loading its model or reading a long prompt for minutes. While it waits it asks
+`ai_host_stream` every two seconds whether to go on, and each ask marks it heard
+(`AiHostAction::touch`). So the reader fails a job before its first word only
+when the computer has not been heard from for
+`joinery_ai_local_first_token_timeout_seconds` (it stopped, crashed or went
+offline; reported as "not reachable"), reading the host's `aih_last_poll_time`
+at most once a second (`AiHost::lastPollAge()`), or when the first word has not
+come within `joinery_ai_local_timeout_seconds` of the job being queued
+(`api_no_response`). Once words flow, a gap longer than
+`joinery_ai_local_timeout_seconds` fails it as a timeout.
+
 Every call counts against the admin's app-credential request limit
-(`ApiAuth::APP_REQUEST_LIMIT`); a Mac polling every two seconds uses under a tenth
+(`ApiAuth::APP_REQUEST_LIMIT`); a computer polling every two seconds uses under a tenth
 of it.
 
 ### What a recipe states

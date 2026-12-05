@@ -3,7 +3,9 @@
 //! keychain, through jd-platform's secret store, under its own service name).
 //!
 //! Where: `~/Library/Application Support/Joinery Local AI` on a Mac,
-//! `~/.local/share/joinery-local-ai` elsewhere, or `JLA_HOME` when set (tests).
+//! `%LOCALAPPDATA%\Joinery Local AI` on Windows (Local, not Roaming: the model
+//! and Ollama belong to this machine), `~/.local/share/joinery-local-ai`
+//! elsewhere, or `JLA_HOME` when set (tests).
 
 use jd_platform::secret::{Secret, SecretStore};
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,10 @@ impl Store {
             return PathBuf::from(d);
         }
         let home = jd_platform::dirs::home_dir();
+        if cfg!(windows) {
+            let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
+            return local.join("Joinery Local AI");
+        }
         if cfg!(target_os = "macos") {
             home.join("Library/Application Support/Joinery Local AI")
         } else {

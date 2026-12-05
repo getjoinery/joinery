@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * timeout: 180
+ * timeout: 300
  */
 /**
  * A computer paired with the site runs its AI (specs/joinery_ai_mac_host_installer.md).
@@ -20,6 +20,8 @@
  *    does), streams the answer back, and the provider assembles it exactly as
  *    a direct stream; the row is gone afterwards
  *  - a failure on the Mac reaches the caller; a stop reaches the Mac
+ *  - before the first word, a computer still heard from is left to work past
+ *    the first-word limit; one not heard fails; the overall ceiling holds
  *  - removing the computer revokes the credential and the model leaves the catalog
  */
 require_once(__DIR__ . '/../../../tests/functional/api/api_test_harness.php');
@@ -130,6 +132,21 @@ $small = $report; $small['memory_gb'] = 8;
 $r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $small));
 check($r['status'] === 200 && array_key_exists('profile', $r['json']['data'] ?? array()) && $r['json']['data']['profile'] === null, 'an 8 GB Mac is handed no profile', substr($r['raw'], 0, 200));
 check((string)(new AiHost($host_id, TRUE))->get('aih_state') === AiHost::STATE_PROBLEM, 'and is shown as needing attention');
+check(($r['json']['data']['shortfall'] ?? '') === 'This Mac needs 16 GB of memory or more (it has 8).'
+	&& (string)(new AiHost($host_id, TRUE))->get('aih_state_detail') === 'This Mac needs 16 GB of memory or more (it has 8).',
+	'and told what it lacks, in the answer and on its row', json_encode($r['json']['data']['shortfall'] ?? null));
+
+$pc = $report; $pc['platform'] = 'windows'; $pc['chip'] = 'Intel i9-13900T'; $pc['memory_gb'] = 64; $pc['gpu'] = 'NVIDIA T1000 8GB'; $pc['gpu_memory_gb'] = 8;
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $pc));
+$row = new AiHost($host_id, TRUE);
+check(($r['json']['data']['profile']['model'] ?? '') === 'qwen4-35b-a3b-ud-q3kxl' && array_key_exists('shortfall', $r['json']['data'] ?? array()) && $r['json']['data']['shortfall'] === null
+	&& (string)$row->get('aih_gpu') === 'NVIDIA T1000 8GB' && (int)$row->get('aih_gpu_memory_gb') === 8,
+	'a PC with an 8 GB NVIDIA card and 64 GB is handed the 35B, its card recorded', substr($r['raw'], 0, 200));
+$pc['memory_gb'] = 32;
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $pc));
+check(array_key_exists('profile', $r['json']['data'] ?? array()) && $r['json']['data']['profile'] === null
+	&& ($r['json']['data']['shortfall'] ?? '') === 'This PC needs 48 GB of graphics and main memory together (it has 40).',
+	'one with 32 GB is handed none and told why', json_encode($r['json']['data']['shortfall'] ?? null));
 
 $ready = $report;
 $ready['state'] = 'ready';
@@ -199,6 +216,29 @@ $mac = function (string $mode) use ($H, $ready) {
 			} elseif ($mode === 'fail') {
 				$f = api_request('POST', '/api/v1/action/joinery_ai/ai_host_finish', $H, array('job_id' => $id, 'ok' => false, 'error' => 'the model ran out of memory'));
 				$ok = !empty($f['json']['data']['finished']);
+			} elseif ($mode === 'slow') {
+				// Working before its first word (a model loading): ask every
+				// 2 s whether to go on, past the first-word limit, then answer.
+				$until = microtime(true) + 14;
+				$going = true;
+				while ($going && microtime(true) < $until) {
+					$a = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H, array('job_id' => $id, 'lines' => ''));
+					$going = ($a['json']['data']['status'] ?? '') === 'running';
+					usleep(2000000);
+				}
+				$b = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H, array('job_id' => $id, 'lines' => $chunk('late hello') . "data: [DONE]\n\n"));
+				$f = api_request('POST', '/api/v1/action/joinery_ai/ai_host_finish', $H, array('job_id' => $id, 'ok' => true));
+				$ok = $going && ($b['json']['data']['status'] ?? '') === 'running' && !empty($f['json']['data']['finished']);
+			} elseif ($mode === 'silent') {
+				// Takes the job, then is never heard from again (crashed).
+				$ok = true;
+			} elseif ($mode === 'forever') {
+				// Keeps asking, never sends a word, until the site says stop.
+				for ($i = 0; $i < 30 && !$ok; $i++) {
+					$a = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H, array('job_id' => $id, 'lines' => ''));
+					$ok = ($a['json']['data']['status'] ?? 'unknown') !== 'running';
+					usleep(2000000);
+				}
 			} elseif ($mode === 'stop') {
 				// Keep streaming until the site says stop.
 				for ($i = 0; $i < 100 && !$ok; $i++) {
@@ -269,6 +309,42 @@ try {
 } catch (Throwable $e) { $err = $e->getMessage(); }
 check($res !== null && $res['stop_reason'] === 'aborted', 'the caller stops', json_encode($res));
 check($mac_went_right($pid), 'and the Mac is told to stop');
+
+// ===========================================================================
+section('Waiting for the first word counts from when the computer was last heard');
+// ===========================================================================
+
+// A first-word limit of 9 s (the app asks every 2 s; a check-in is recorded at
+// most every 5 s) and a 20 s ceiling, so the test runs in under a minute.
+class PairedHostProviderShortLimits extends PairedHostProvider {
+	protected function firstTokenTimeoutSeconds(): int { return 9; }
+}
+$short = new PairedHostProviderShortLimits($MODEL, 20);
+$ask = function () use ($short, $MODEL) {
+	$t = microtime(true); $res = null; $err = '';
+	try {
+		$res = $short->createMessage(array('model' => $MODEL, 'messages' => array(array('role' => 'user', 'content' => 'x'))));
+	} catch (LlmProviderException $e) { $err = $e->getMessage(); }
+	return array($res, $err, microtime(true) - $t);
+};
+
+$pid = $mac('slow');
+list($res, $err, $took) = $ask();
+check($mac_went_right($pid), 'a computer heard every 2 s while it loads is left to work');
+check($res !== null && ($res['content'][0]['text'] ?? '') === 'late hello' && $took > 12,
+	'and its answer arrives after the first-word limit has passed', $err . ' ' . round($took, 1) . ' s ' . json_encode($res));
+
+$pid = $mac('silent');
+list($res, $err, $took) = $ask();
+$mac_went_right($pid);
+check($res === null && strpos($err, 'not heard from') !== false && $took < 18,
+	'a computer not heard from fails after the first-word limit', $err . ' ' . round($took, 1) . ' s');
+
+$pid = $mac('forever');
+list($res, $err, $took) = $ask();
+check($res === null && strpos($err, 'did not start responding') !== false && $took >= 20 && $took < 30,
+	'one heard but never starting fails at the ceiling', $err . ' ' . round($took, 1) . ' s');
+check($mac_went_right($pid), 'and is told to stop');
 
 // ===========================================================================
 section('A computer that stops checking in leaves the catalog');

@@ -1,15 +1,22 @@
 //! `joinery-local-ai`: the Joinery Local AI app.
 //!
-//! On a Mac it is a menu-bar item (no Dock icon) showing what the app is doing,
-//! with Pair with a site…, Open Your Computers, and Leave this site. Elsewhere,
-//! or with `--headless`, it runs in the foreground and prints each change.
+//! On a Mac it is a menu-bar item (no Dock icon), on Windows a notification
+//! area icon, showing what the app is doing, with Pair with a site…, Open
+//! Your Computers, and Leave this site. Elsewhere, or with `--headless`, it
+//! runs in the foreground and prints each change.
 //!
 //!   joinery-local-ai                   run
 //!   joinery-local-ai --pair SITE       run, pairing with SITE first
 //!   joinery-local-ai --unpair          leave the paired site and exit
+//!   joinery-local-ai --version         print the version and exit
 //!
 //! `JLA_OLLAMA_URL` points it at an Ollama something else runs (development);
-//! otherwise it runs the Ollama inside its bundle (`JLA_OLLAMA` overrides).
+//! otherwise it runs its own: the one inside the app bundle on a Mac, the
+//! pinned copy it downloads on Windows (`JLA_OLLAMA` overrides either).
+
+// A tray program: no console window of its own on Windows. `--headless` output
+// is read through a pipe.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 use jla::agent::{Agent, Command, State, Status};
 use jla::ollama::Ollama;
@@ -20,6 +27,10 @@ use std::time::Duration;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("{}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let dir = Store::default_dir();
     let store = match Store::open(&dir) {
         Ok(s) => s,
@@ -42,6 +53,12 @@ fn main() {
         std::process::exit(1);
     }
 
+    if args.iter().any(|a| a == "--unpair") {
+        jla::agent::leave(&store);
+        println!("Left the site.");
+        return;
+    }
+
     let ollama = match std::env::var("JLA_OLLAMA_URL") {
         Ok(url) => Ollama::external(&url, store.models_dir()),
         Err(_) => match jla::bundled_ollama() {
@@ -53,12 +70,7 @@ fn main() {
         },
     };
 
-    let mut agent = Agent::new(store, ollama);
-    if args.iter().any(|a| a == "--unpair") {
-        agent.unpair();
-        println!("Left the site.");
-        return;
-    }
+    let agent = Agent::new(store, ollama);
     let status = agent.status_handle();
     let (tx, rx) = mpsc::channel();
     if let Some(i) = args.iter().position(|a| a == "--pair") {
@@ -98,11 +110,11 @@ fn main() {
         });
     }
 
-    let headless = args.iter().any(|a| a == "--headless") || !cfg!(target_os = "macos");
-    if headless {
+    let has_tray = cfg!(any(target_os = "macos", target_os = "windows"));
+    if args.iter().any(|a| a == "--headless") || !has_tray {
         run_headless(status, worker);
     } else {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         menu::run(status, tx);
     }
 }
@@ -138,17 +150,22 @@ pub fn describe(s: &Status) -> String {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod menu {
+    //! The tray menu, the same on both systems; `os` is what differs: the
+    //! event pump, the icon, the dialogs and removing the app.
+
     use super::{describe, Command, State, Status};
-    use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
-    use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{TrayIcon, TrayIconBuilder};
+    use tray_icon::TrayIcon;
+
+    #[cfg(target_os = "macos")]
+    use mac as os;
+    #[cfg(target_os = "windows")]
+    use win as os;
 
     struct Drawn {
         line: String,
@@ -156,11 +173,7 @@ mod menu {
     }
 
     pub fn run(status: Arc<Mutex<Status>>, commands: Sender<Command>) {
-        let Some(mtm) = MainThreadMarker::new() else { return };
-        let app = NSApplication::sharedApplication(mtm);
-        app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-        app.finishLaunching();
-
+        let Some(app) = os::start() else { return };
         let mut icon: Option<TrayIcon> = None;
         let mut drawn: Option<Drawn> = None;
         loop {
@@ -174,7 +187,7 @@ mod menu {
                 let Some((_, id)) = d.ids.iter().find(|(native, _)| *native == event.id.0) else { continue };
                 match *id {
                     "pair" => {
-                        if let Some(site) = ask_site(snapshot.site.as_deref()) {
+                        if let Some(site) = os::ask_site(snapshot.site.as_deref()) {
                             let _ = commands.send(Command::Pair(site));
                         }
                     }
@@ -189,15 +202,16 @@ mod menu {
                         }
                     }
                     "unpair" => {
-                        if confirm("Leave this site? It will stop sending AI work to this Mac. The downloaded model stays until you remove the app.") {
+                        let q = format!("Leave this site? It will stop sending AI work to this {}. The downloaded model stays until you remove the app.", os::COMPUTER);
+                        if os::confirm(&q, "Leave") {
                             let _ = commands.send(Command::Unpair);
                         }
                     }
                     "remove" => {
-                        if confirm_with("Remove Joinery Local AI from this Mac? It leaves the site, and the app and its downloaded model are deleted. macOS asks for an administrator password.", "Remove") {
+                        if os::confirm(os::REMOVE_QUESTION, "Remove") {
                             let _ = commands.send(Command::Unpair);
                             std::thread::sleep(Duration::from_secs(2));
-                            if remove_app() {
+                            if os::remove_app() {
                                 std::process::exit(0);
                             }
                         }
@@ -210,7 +224,7 @@ mod menu {
                     _ => {}
                 }
             }
-            pump(&app, Duration::from_millis(500));
+            os::pump(&app, Duration::from_millis(500));
         }
     }
 
@@ -224,7 +238,9 @@ mod menu {
             }
             let _ = menu.append(&item);
         };
-        add(&line, "", false);
+        // The whole line is in the tooltip and app.log; the menu keeps to one
+        // readable width.
+        add(&jla::ollama::truncate(&line, 90), "", false);
         if let Some(site) = &s.site {
             add(&format!("Site: {site}"), "", false);
         }
@@ -243,88 +259,236 @@ mod menu {
             }
         }
         let _ = menu.append(&PredefinedMenuItem::separator());
-        add("Remove from this Mac…", "remove", true);
+        add(&format!("Remove from this {}…", os::COMPUTER), "remove", true);
         add("Quit Joinery Local AI", "quit", true);
-
-        let glyph = match &s.state {
-            State::Ready => "◉",
-            State::Working => "◉•",
-            State::Preparing { percent, .. } => {
-                let _ = percent;
-                "◌"
-            }
-            State::Problem(_) => "◉!",
-            _ => "○",
-        };
-        match icon {
-            Some(i) => {
-                let _ = i.set_menu(Some(Box::new(menu)));
-                let _ = i.set_title(Some(glyph));
-                let _ = i.set_tooltip(Some(&line));
-            }
-            None => {
-                *icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_title(glyph).with_tooltip(&line).build().ok();
-            }
-        }
+        os::show(icon, menu, &s.state, &line);
         Drawn { line, ids }
     }
 
-    fn pump(app: &NSApplication, timeout: Duration) {
-        let until = NSDate::dateWithTimeIntervalSinceNow(timeout.as_secs_f64());
-        // SAFETY: an immutable string constant AppKit exports for this argument.
-        let mode = unsafe { NSDefaultRunLoopMode };
-        while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true) {
-            app.sendEvent(&event);
-            if until.timeIntervalSinceNow() <= 0.0 {
-                break;
+    #[cfg(target_os = "macos")]
+    mod mac {
+        use super::State;
+        use objc2::rc::Retained;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEventMask};
+        use objc2_foundation::{NSDate, NSDefaultRunLoopMode};
+        use std::time::Duration;
+        use tray_icon::menu::Menu;
+        use tray_icon::{TrayIcon, TrayIconBuilder};
+
+        pub const COMPUTER: &str = "Mac";
+        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this Mac? It leaves the site, and the app and its downloaded model are deleted. macOS asks for an administrator password.";
+
+        pub fn start() -> Option<Retained<NSApplication>> {
+            let mtm = MainThreadMarker::new()?;
+            let app = NSApplication::sharedApplication(mtm);
+            app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+            app.finishLaunching();
+            Some(app)
+        }
+
+        /// A text glyph in the menu bar.
+        pub fn show(icon: &mut Option<TrayIcon>, menu: Menu, state: &State, line: &str) {
+            let glyph = match state {
+                State::Ready => "◉",
+                State::Working => "◉•",
+                State::Preparing { .. } => "◌",
+                State::Problem(_) => "◉!",
+                _ => "○",
+            };
+            match icon {
+                Some(i) => {
+                    let _ = i.set_menu(Some(Box::new(menu)));
+                    let _ = i.set_title(Some(glyph));
+                    let _ = i.set_tooltip(Some(line));
+                }
+                None => {
+                    *icon = TrayIconBuilder::new().with_menu(Box::new(menu)).with_title(glyph).with_tooltip(line).build().ok();
+                }
             }
         }
-    }
 
-    /// The system's own dialog, through osascript: no window code in the app.
-    fn ask_site(current: Option<&str>) -> Option<String> {
-        let default = current.unwrap_or("https://");
-        let script = format!(
-            "text returned of (display dialog \"The address of your Joinery site:\" default answer \"{}\" with title \"Joinery Local AI\" buttons {{\"Cancel\", \"Pair\"}} default button \"Pair\")",
-            default.replace('\\', "").replace('"', "")
-        );
-        let out = std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).output().ok()?;
-        if !out.status.success() {
-            return None;
+        pub fn pump(app: &NSApplication, timeout: Duration) {
+            let until = NSDate::dateWithTimeIntervalSinceNow(timeout.as_secs_f64());
+            // SAFETY: an immutable string constant AppKit exports for this argument.
+            let mode = unsafe { NSDefaultRunLoopMode };
+            while let Some(event) = app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true) {
+                app.sendEvent(&event);
+                if until.timeIntervalSinceNow() <= 0.0 {
+                    break;
+                }
+            }
         }
-        let site = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (!site.is_empty() && site != "https://").then_some(site)
-    }
 
-    fn confirm(question: &str) -> bool {
-        confirm_with(question, "Leave")
-    }
-
-    fn confirm_with(question: &str, button: &str) -> bool {
-        let script = format!(
-            "button returned of (display dialog \"{}\" with title \"Joinery Local AI\" buttons {{\"Cancel\", \"{}\"}} default button \"Cancel\")",
-            question.replace('"', "'"),
-            button
-        );
-        std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &script])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim() == button)
-            .unwrap_or(false)
-    }
-
-    /// Run the bundled uninstaller through the system's administrator prompt.
-    fn remove_app() -> bool {
-        let Ok(exe) = std::env::current_exe() else { return false };
-        let Some(script) = exe.parent().and_then(|m| m.parent()).map(|c| c.join("Resources/uninstall.sh")) else { return false };
-        let user = std::env::var("USER").unwrap_or_default();
-        if !script.exists() || user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
-            return false;
+        /// The system's own dialog, through osascript: no window code in the app.
+        pub fn ask_site(current: Option<&str>) -> Option<String> {
+            let default = current.unwrap_or("https://");
+            let script = format!(
+                "text returned of (display dialog \"The address of your Joinery site:\" default answer \"{}\" with title \"Joinery Local AI\" buttons {{\"Cancel\", \"Pair\"}} default button \"Pair\")",
+                default.replace('\\', "").replace('"', "")
+            );
+            let out = std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+            let site = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (!site.is_empty() && site != "https://").then_some(site)
         }
-        let path = script.to_string_lossy().replace('\'', "");
-        let osa = format!(
-            "do shell script \"/bin/bash '{path}' --user {user}\" with administrator privileges with prompt \"Joinery Local AI wants to remove itself.\""
-        );
-        std::process::Command::new("/usr/bin/osascript").args(["-e", &osa]).status().map(|s| s.success()).unwrap_or(false)
+
+        pub fn confirm(question: &str, button: &str) -> bool {
+            let script = format!(
+                "button returned of (display dialog \"{}\" with title \"Joinery Local AI\" buttons {{\"Cancel\", \"{}\"}} default button \"Cancel\")",
+                question.replace('"', "'"),
+                button
+            );
+            std::process::Command::new("/usr/bin/osascript")
+                .args(["-e", &script])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == button)
+                .unwrap_or(false)
+        }
+
+        /// Run the bundled uninstaller through the system's administrator prompt.
+        pub fn remove_app() -> bool {
+            let Ok(exe) = std::env::current_exe() else { return false };
+            let Some(script) = exe.parent().and_then(|m| m.parent()).map(|c| c.join("Resources/uninstall.sh")) else { return false };
+            let user = std::env::var("USER").unwrap_or_default();
+            if !script.exists() || user.is_empty() || !user.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.') {
+                return false;
+            }
+            let path = script.to_string_lossy().replace('\'', "");
+            let osa = format!(
+                "do shell script \"/bin/bash '{path}' --user {user}\" with administrator privileges with prompt \"Joinery Local AI wants to remove itself.\""
+            );
+            std::process::Command::new("/usr/bin/osascript").args(["-e", &osa]).status().map(|s| s.success()).unwrap_or(false)
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    mod win {
+        use super::State;
+        use std::time::{Duration, Instant};
+        use tray_icon::menu::Menu;
+        use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjects, PeekMessageW, TranslateMessage, IDYES, MB_DEFBUTTON2,
+            MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MSG, PM_REMOVE, QS_ALLINPUT,
+        };
+
+        pub const COMPUTER: &str = "PC";
+        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this PC? It leaves the site, and the app, its Ollama and its downloaded model are deleted.";
+
+        pub fn start() -> Option<()> {
+            Some(())
+        }
+
+        /// A filled circle in the state's colour; the notification area shows
+        /// only images.
+        pub fn show(icon: &mut Option<TrayIcon>, menu: Menu, state: &State, line: &str) {
+            let colour = match state {
+                State::Ready | State::Working => (40, 170, 70),
+                State::Preparing { .. } => (230, 160, 0),
+                State::Problem(_) => (210, 50, 50),
+                _ => (140, 140, 140),
+            };
+            let image = circle(colour);
+            match icon {
+                Some(i) => {
+                    let _ = i.set_menu(Some(Box::new(menu)));
+                    let _ = i.set_icon(image);
+                    let _ = i.set_tooltip(Some(tooltip(line)));
+                }
+                None => {
+                    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip(tooltip(line)).with_menu_on_left_click(true);
+                    if let Some(img) = image {
+                        b = b.with_icon(img);
+                    }
+                    *icon = b.build().ok();
+                }
+            }
+        }
+
+        /// The notification area shows about 64 characters of a tooltip
+        /// (seen on Windows 11); a longer one ends with "…" rather than mid-word.
+        fn tooltip(line: &str) -> String {
+            jla::ollama::truncate(line, 62)
+        }
+
+        /// 32×32 RGBA, the edge softened over one pixel.
+        pub(crate) fn circle((r, g, b): (u8, u8, u8)) -> Option<Icon> {
+            const N: u32 = 32;
+            let mut px = Vec::with_capacity((N * N * 4) as usize);
+            let c = (N as f32 - 1.0) / 2.0;
+            let radius = N as f32 / 2.0 - 2.0;
+            for y in 0..N {
+                for x in 0..N {
+                    let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
+                    let a = (radius + 0.5 - d).clamp(0.0, 1.0);
+                    px.extend_from_slice(&[r, g, b, (a * 255.0) as u8]);
+                }
+            }
+            Icon::from_rgba(px, N, N).ok()
+        }
+
+        pub fn pump(_: &(), timeout: Duration) {
+            let deadline = Instant::now() + timeout;
+            loop {
+                // SAFETY: MSG is plain data, and every call gets a pointer to
+                // this one live, writable value.
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+                    unsafe {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return;
+                }
+                // SAFETY: no handles, so the null array is never read.
+                unsafe { MsgWaitForMultipleObjects(0, std::ptr::null(), 0, left.as_millis() as u32, QS_ALLINPUT) };
+            }
+        }
+
+        /// Windows' own input box, through PowerShell started with no console.
+        /// The current address reaches it through the environment, never
+        /// through the script's text.
+        pub fn ask_site(current: Option<&str>) -> Option<String> {
+            let script = "Add-Type -AssemblyName Microsoft.VisualBasic; \
+                [Console]::OutputEncoding = [Text.Encoding]::UTF8; \
+                [Microsoft.VisualBasic.Interaction]::InputBox('The address of your Joinery site:', 'Joinery Local AI', $env:JLA_ASK_DEFAULT)";
+            let out = jla::host::command("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+                .env("JLA_ASK_DEFAULT", current.unwrap_or("https://"))
+                .stdin(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            let site = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (!site.is_empty() && site != "https://").then_some(site)
+        }
+
+        fn wide(s: &str) -> Vec<u16> {
+            s.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        /// A Yes/No box; No is the default. `_button` names the Mac's button.
+        pub fn confirm(question: &str, _button: &str) -> bool {
+            let text = wide(question);
+            let title = wide("Joinery Local AI");
+            // SAFETY: both strings are NUL-terminated and live for the call.
+            let answer = unsafe {
+                MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST)
+            };
+            answer == IDYES
+        }
+
+        /// Start the installer's uninstaller beside the program; it stops this
+        /// app, leaves the site and deletes everything (the app exits first).
+        pub fn remove_app() -> bool {
+            let Ok(exe) = std::env::current_exe() else { return false };
+            let Some(uninstaller) = exe.parent().map(|d| d.join("uninstall.exe")) else { return false };
+            uninstaller.exists() && jla::host::command(&uninstaller).spawn().is_ok()
+        }
     }
 }

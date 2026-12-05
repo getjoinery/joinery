@@ -1,12 +1,15 @@
 <?php
 /**
  * AiHostProfiles — reads ai_host_profiles.json: which model a paired computer
- * runs for its memory, and the Ollama settings every paired computer uses.
+ * runs for its memory (and, on a Windows PC, its graphics card), and the
+ * Ollama settings every paired computer uses.
  *
- * A profile lists only what was measured. A computer takes the profile with
- * the highest min_memory_gb it meets; one below every profile gets none and
- * is told why.
+ * A computer takes the largest profile it meets; one below every profile gets
+ * none and is told what it lacks (shortfall()). A Mac, or any platform but
+ * Windows, is matched on min_memory_gb; a Windows PC on the profile's
+ * `windows` block, and a profile without one is never offered to a PC.
  *
+ * @version 1.2.0 - forComputer() and shortfall() (Windows PCs by card and memory); installers() per platform
  * @version 1.1.0 - installer() and downloadHtml(): the Joinery Local AI installer this code names (local_ai_app.json)
  * @version 1.0.0
  */
@@ -39,21 +42,106 @@ class AiHostProfiles {
 		return $profiles;
 	}
 
-	/** The profile for a computer with $memory_gb of memory, or null when it is below every profile. */
-	public static function forMemory(int $memory_gb): ?array {
+	/**
+	 * The profile for a computer, or null when it is below every profile it
+	 * could take. A Windows PC is matched against each profile's `windows`
+	 * block (graphics card and main memory); a profile without one is never
+	 * offered to a PC. Every other platform is matched on its memory against
+	 * the top-level min_memory_gb.
+	 */
+	public static function forComputer(string $platform, int $memory_gb, ?int $gpu_memory_gb, ?string $gpu): ?array {
 		$chosen = null;
 		foreach (self::all() as $p) {
-			if ($memory_gb >= (int)($p['min_memory_gb'] ?? PHP_INT_MAX)) {
+			if (self::isWindows($platform)) {
+				$w = $p['windows'] ?? null;
+				if (is_array($w) && !self::windowsLacks($w, $memory_gb, $gpu_memory_gb, $gpu)) {
+					$chosen = $p;
+				}
+			} elseif ($memory_gb >= (int)($p['min_memory_gb'] ?? PHP_INT_MAX)) {
 				$chosen = $p;
 			}
 		}
 		return $chosen;
 	}
 
-	/** The smallest memory any profile takes, for the refusal message. */
-	public static function minimumMemoryGb(): ?int {
+	/**
+	 * What this computer lacks for the smallest profile it could take, as a
+	 * whole sentence for the person ("This PC needs an NVIDIA graphics card
+	 * with 6 GB or more."), or null when a profile fits.
+	 */
+	public static function shortfall(string $platform, int $memory_gb, ?int $gpu_memory_gb, ?string $gpu): ?string {
+		if (self::forComputer($platform, $memory_gb, $gpu_memory_gb, $gpu) !== null) {
+			return null;
+		}
+		if (self::isWindows($platform)) {
+			$w = self::smallestWindows();
+			if ($w === null) {
+				return 'No model this site offers runs on a Windows PC yet.';
+			}
+			return 'This PC needs ' . implode(', and ', self::windowsLacks($w, $memory_gb, $gpu_memory_gb, $gpu)) . '.';
+		}
 		$all = self::all();
-		return $all ? (int)($all[0]['min_memory_gb'] ?? 0) : null;
+		if (!$all) {
+			return 'This site offers no model for a computer of its own yet.';
+		}
+		return (strtolower($platform) === 'macos' ? 'This Mac' : 'This computer') . ' needs '
+			. (int)($all[0]['min_memory_gb'] ?? 0) . ' GB of memory or more (it has ' . $memory_gb . ').';
+	}
+
+	/** The smallest profile's windows block, or null when no profile has one. */
+	public static function smallestWindows(): ?array {
+		$best = null;
+		foreach (self::all() as $p) {
+			$w = $p['windows'] ?? null;
+			if (is_array($w) && ($best === null || (int)($w['min_total_gb'] ?? 0) < (int)($best['min_total_gb'] ?? 0))) {
+				$best = $w;
+			}
+		}
+		return $best;
+	}
+
+	private static function isWindows(string $platform): bool {
+		return strtolower(trim($platform)) === 'windows';
+	}
+
+	/**
+	 * What a PC lacks for one windows block, one phrase each (empty when it
+	 * meets it). A PC with no graphics card, or one not of the maker the
+	 * block names, lacks the card.
+	 *
+	 * @return string[]
+	 */
+	private static function windowsLacks(array $w, int $memory_gb, ?int $gpu_memory_gb, ?string $gpu): array {
+		$lacks = array();
+		$card = (int)($gpu_memory_gb ?? 0);
+		$maker = strtolower(trim((string)($w['gpu'] ?? '')));
+		$min_card = (int)($w['min_gpu_memory_gb'] ?? 0);
+		$maker_ok = $maker === '' || ($gpu !== null && stripos($gpu, $maker) !== false);
+		if ($card <= 0 || !$maker_ok || $card < $min_card) {
+			$lacks[] = ($maker === 'nvidia' ? 'an NVIDIA graphics card' : ($maker === '' ? 'a graphics card' : 'a ' . $maker . ' graphics card'))
+				. ' with ' . $min_card . ' GB or more' . ($card > 0 && $maker_ok ? ' (its card has ' . $card . ' GB)' : '');
+		}
+		$min_mem = (int)($w['min_memory_gb'] ?? 0);
+		if ($memory_gb < $min_mem) {
+			$lacks[] = $min_mem . ' GB of main memory or more (it has ' . $memory_gb . ')';
+		}
+		$min_total = (int)($w['min_total_gb'] ?? 0);
+		if ($memory_gb + max(0, $card) < $min_total) {
+			$lacks[] = $min_total . ' GB of graphics and main memory together (it has ' . ($memory_gb + max(0, $card)) . ')';
+		}
+		return $lacks;
+	}
+
+	/** What a computer needs for the smallest profile on $platform, as a phrase ("a Mac with ..."), or null when none runs there. */
+	public static function requirement(string $platform): ?string {
+		if (self::isWindows($platform)) {
+			$w = self::smallestWindows();
+			if ($w === null) return null;
+			return 'a Windows PC with an NVIDIA graphics card with ' . (int)($w['min_gpu_memory_gb'] ?? 0) . ' GB or more, at least '
+				. (int)($w['min_memory_gb'] ?? 0) . ' GB of main memory, and ' . (int)($w['min_total_gb'] ?? 0) . ' GB of the two together';
+		}
+		$all = self::all();
+		return $all ? 'a Mac with Apple silicon and ' . (int)($all[0]['min_memory_gb'] ?? 0) . ' GB of memory or more' : null;
 	}
 
 	/** Environment every paired computer starts its Ollama with. @return array<string,string> */
@@ -67,37 +155,66 @@ class AiHostProfiles {
 		return $env;
 	}
 
+	/** Pin file per platform, written by that platform's build, beside this plugin's plugin.json. */
+	const INSTALLER_PINS = array(
+		'macos'   => array('pin' => 'local_ai_app.json', 'pattern' => '/^JoineryLocalAI-\d+\.\d+\.\d+(-[a-z]+\.\d+)?-macos-arm64\.pkg$/'),
+		'windows' => array('pin' => 'local_ai_app_windows.json', 'pattern' => '/^JoineryLocalAI-\d+\.\d+\.\d+(-[a-z]+\.\d+)?-windows-x64-setup\.exe$/'),
+	);
+
 	/**
-	 * The Joinery Local AI installer this site's code names
-	 * (local_ai_app.json, written by the Mac build), or null when none is
-	 * named yet. The file is served through /utils/local_ai_app.
+	 * The Joinery Local AI installers this site's code names, by platform
+	 * (macos from local_ai_app.json, windows from local_ai_app_windows.json).
+	 * A platform whose pin file is absent or not whole is left out. The files
+	 * are served through /utils/local_ai_app.
 	 *
-	 * @return array{version:string, file:string, size:int, sha256:string, signed:bool}|null
+	 * @return array<string, array{version:string, file:string, size:int, sha256:string, signed:bool}>
 	 */
-	public static function installer(): ?array {
-		$v = json_decode((string)@file_get_contents(__DIR__ . '/../local_ai_app.json'), true);
-		if (!is_array($v) || !preg_match('/^JoineryLocalAI-\d+\.\d+\.\d+(-[a-z]+\.\d+)?-macos-arm64\.pkg$/', (string)($v['file'] ?? ''))
-			|| !preg_match('/^[0-9a-f]{64}$/', (string)($v['sha256'] ?? '')) || (int)($v['size'] ?? 0) <= 0) {
-			return null;
+	public static function installers(): array {
+		$out = array();
+		foreach (self::INSTALLER_PINS as $platform => $def) {
+			$path = __DIR__ . '/../' . $def['pin'];
+			$v = is_file($path) ? json_decode((string)file_get_contents($path), true) : null;
+			if (!is_array($v) || !preg_match($def['pattern'], (string)($v['file'] ?? ''))
+				|| !preg_match('/^[0-9a-f]{64}$/', (string)($v['sha256'] ?? '')) || (int)($v['size'] ?? 0) <= 0) {
+				continue;
+			}
+			$out[$platform] = array('version' => (string)($v['version'] ?? ''), 'file' => (string)$v['file'], 'size' => (int)$v['size'],
+				'sha256' => (string)$v['sha256'], 'signed' => !empty($v['signed']));
 		}
-		return array('version' => (string)($v['version'] ?? ''), 'file' => (string)$v['file'], 'size' => (int)$v['size'],
-			'sha256' => (string)$v['sha256'], 'signed' => !empty($v['signed']));
+		return $out;
 	}
 
-	/** The download button and what to expect, or a line saying it is not out yet. */
+	/** A download button per platform with what it needs and what to expect, or a line saying none is out yet. */
 	public static function downloadHtml(): string {
-		$pin = self::installer();
+		$pins = self::installers();
 		// The download address is core's; a plugin that arrived before its core
 		// update would otherwise offer a button that leads to a 404.
-		if ($pin === null || !is_file(PathHelper::getBasePath() . 'utils/local_ai_app.php')) {
+		if (!$pins || !is_file(PathHelper::getBasePath() . 'utils/local_ai_app.php')) {
 			return '<p class="jy-muted">The Joinery Local AI installer is not published yet.</p>';
 		}
-		$html = '<p><a class="btn btn-primary" href="/utils/local_ai_app?file=' . rawurlencode($pin['file']) . '">'
-			. 'Download Joinery Local AI' . ($pin['version'] !== '' ? ' ' . htmlspecialchars($pin['version']) : '') . '</a> '
-			. '<span class="jy-muted">' . (int)round($pin['size'] / 1048576) . ' MB</span></p>';
-		if (!$pin['signed']) {
-			$html .= '<p class="jy-muted">Open the downloaded file. The first time, macOS says it cannot check it: open '
-				. '<em>System Settings &gt; Privacy &amp; Security</em>, choose <em>Open Anyway</em> beside its name, and run it again.</p>';
+		$labels = array('macos' => 'Mac', 'windows' => 'Windows');
+		$html = '';
+		foreach ($pins as $platform => $pin) {
+			$html .= '<p><a class="btn btn-primary" href="/utils/local_ai_app?file=' . rawurlencode($pin['file']) . '">'
+				. 'Download for ' . $labels[$platform] . ($pin['version'] !== '' ? ' ' . htmlspecialchars($pin['version']) : '') . '</a> '
+				. '<span class="jy-muted">' . max(1, (int)round($pin['size'] / 1048576)) . ' MB</span>';
+			$need = self::requirement($platform);
+			if ($need !== null) {
+				$html .= '<br><small class="jy-muted">For ' . htmlspecialchars($need) . '.</small>';
+			}
+			$html .= '</p>';
+			if ($platform === 'windows') {
+				$html .= '<p class="jy-muted">Measured on an NVIDIA T1000 (8 GB) with 64 GB: about 30 seconds an email. '
+					. 'Other setups have not been measured; a smaller card is slower. The PC downloads Ollama and the model '
+					. '(about 33 GB) after it is paired.</p>';
+				if (!$pin['signed']) {
+					$html .= '<p class="jy-muted">Run the downloaded file. The first time, Windows says <em>Windows protected your PC</em>: '
+						. 'choose <em>More info</em>, then <em>Run anyway</em>.</p>';
+				}
+			} elseif (!$pin['signed']) {
+				$html .= '<p class="jy-muted">Open the downloaded file. The first time, macOS says it cannot check it: open '
+					. '<em>System Settings &gt; Privacy &amp; Security</em>, choose <em>Open Anyway</em> beside its name, and run it again.</p>';
+			}
 		}
 		return $html;
 	}

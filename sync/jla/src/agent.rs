@@ -4,15 +4,18 @@
 //! and sends `Command`s; nothing else is shared.
 //!
 //! Every two seconds it checks in with the site (`ai_host_poll`) with a report
-//! of what this Mac is and serves. The answer names the profile: which model to
-//! run and the Ollama settings. The app starts its Ollama with those settings,
+//! of what this computer is and serves. The answer names the profile: which
+//! model to run and the Ollama settings, or the sentence saying what this
+//! computer lacks. On Windows the app then downloads its Ollama the first
+//! time (`ollama_dist`). It starts its Ollama with those settings,
 //! downloads the model on a second thread (the check-ins go on, reporting the
 //! progress), and once the model is there reports it ready and asks for jobs.
 //! A job is done on this thread; check-ins pause while it runs, and the
-//! job's own stream calls tell the site the Mac is there.
+//! job's own stream calls tell the site the computer is there.
 
 use crate::model::{self, Progress};
 use crate::ollama::Ollama;
+use crate::ollama_dist;
 use crate::relay::{self, Outcome};
 use crate::site::{LinkPoll, Site, SiteError};
 use crate::store::Store;
@@ -66,6 +69,12 @@ pub struct Agent {
     pairing: Option<(crate::site::LinkStart, Instant)>,
     env: Vec<(String, String)>,
     profile_model: Option<String>,
+    /// Downloading this app's Ollama (Windows).
+    dist: Arc<Mutex<Prep>>,
+    /// The old copies are removed once the pinned one runs.
+    old_ollamas_removed: bool,
+    /// The graphics card, read once: (name, memory in GB).
+    gpu: (Option<String>, Option<u64>),
 }
 
 const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -89,6 +98,9 @@ impl Agent {
             pairing: None,
             env: Vec::new(),
             profile_model: None,
+            dist: Arc::new(Mutex::new(Prep::Idle)),
+            old_ollamas_removed: false,
+            gpu: (host::gpu_name(), host::gpu_memory_gb()),
         }
     }
 
@@ -189,11 +201,7 @@ impl Agent {
 
     pub fn unpair(&mut self) {
         self.pairing = None;
-        if let Some(site) = &self.site {
-            if site.has_secret() {
-                let _ = site.action("ai_host_unlink", &json!({}));
-            }
-        }
+        leave(&self.store);
         self.forget();
         self.set_state(State::NotPaired);
     }
@@ -218,7 +226,7 @@ impl Agent {
             Ok(d) => d,
             Err(SiteError::Unpaired(_)) => {
                 self.forget();
-                self.set_state(State::Problem("This Mac was removed from the site. Pair again to use it.".into()));
+                self.set_state(State::Problem("This computer was removed from the site. Pair again to use it.".into()));
                 return Duration::from_secs(1);
             }
             Err(e) => {
@@ -232,13 +240,29 @@ impl Agent {
 
         let profile = data["profile"].clone();
         if !profile.is_object() {
-            self.set_state(State::Problem("This Mac has less memory than any model this site offers needs.".into()));
+            let why = data["shortfall"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("This computer is below what any model this site offers needs.");
+            self.set_state(State::Problem(why.to_string()));
             return Duration::from_secs(60);
+        }
+        if let Some(shown) = self.ollama_download() {
+            self.set_state(shown);
+            return POLL_EVERY;
         }
         self.env = env_of(&data["ollama_env"]);
         if let Err(e) = self.ollama.ensure_running(&self.env) {
             self.set_state(State::Problem(format!("Ollama would not start: {e}")));
             return Duration::from_secs(15);
+        }
+        if !self.old_ollamas_removed {
+            self.old_ollamas_removed = true;
+            if let Some(folder) = self.ollama.exe().and_then(|e| e.parent()) {
+                if ollama_dist::for_this_platform().is_some() {
+                    ollama_dist::remove_others(self.store.dir(), folder);
+                }
+            }
         }
         let model = profile["model"].as_str().unwrap_or_default().to_string();
         self.profile_model = Some(model.clone());
@@ -260,7 +284,7 @@ impl Agent {
             let outcome = relay::run_job(self.site.as_ref().unwrap(), &self.ollama, &data["job"]);
             if outcome == Outcome::Unpaired {
                 self.forget();
-                self.set_state(State::Problem("This Mac was removed from the site. Pair again to use it.".into()));
+                self.set_state(State::Problem("This computer was removed from the site. Pair again to use it.".into()));
                 return Duration::from_secs(1);
             }
             self.set_state(State::Ready);
@@ -268,6 +292,40 @@ impl Agent {
         }
         self.set_state(State::Ready);
         POLL_EVERY
+    }
+
+    /// While this app's Ollama is not there yet: download it (on its own
+    /// thread) and say how far it got. None once it is there, or when the
+    /// app runs no Ollama of its own.
+    fn ollama_download(&self) -> Option<State> {
+        let exe = self.ollama.exe()?;
+        if exe.exists() {
+            return None;
+        }
+        let Some(dist) = ollama_dist::for_this_platform() else {
+            return Some(State::Problem("Joinery Local AI's Ollama is missing from the app. Reinstall the app.".into()));
+        };
+        let current = self.dist.lock().unwrap().clone();
+        match current {
+            Prep::Running(p) => return Some(State::Preparing { percent: p.percent(), detail: p.detail }),
+            Prep::Failed(why, at) if at.elapsed() < RETRY_PREP_AFTER => return Some(State::Problem(why)),
+            Prep::Done(_) => return None,
+            _ => {}
+        }
+        *self.dist.lock().unwrap() = Prep::Running(Progress { done: 0, total: 0, detail: "Downloading Ollama".into() });
+        let state = self.dist.clone();
+        let dir = self.store.dir().to_path_buf();
+        std::thread::spawn(move || {
+            let progress_to = state.clone();
+            let result = ollama_dist::ensure(&dir, dist, |p| {
+                *progress_to.lock().unwrap() = Prep::Running(p);
+            });
+            *state.lock().unwrap() = match result {
+                Ok(_) => Prep::Done(dist.version.to_string()),
+                Err(e) => Prep::Failed(e.0, Instant::now()),
+            };
+        });
+        Some(State::Preparing { percent: 0, detail: "Downloading Ollama".into() })
     }
 
     fn start_prep(&self, profile: Value, current: &Prep) {
@@ -285,9 +343,10 @@ impl Agent {
         *self.prep.lock().unwrap() = Prep::Running(Progress { done: 0, total: 0, detail: "Checking the model".into() });
         let prep = self.prep.clone();
         let ollama = self.ollama.clone();
+        let gpu_memory_gb = self.gpu.1;
         std::thread::spawn(move || {
             let progress_to = prep.clone();
-            let result = model::prepare(&ollama, &profile, |p| {
+            let result = model::prepare(&ollama, &profile, gpu_memory_gb, |p| {
                 *progress_to.lock().unwrap() = Prep::Running(p);
             });
             *prep.lock().unwrap() = match result {
@@ -322,6 +381,8 @@ impl Agent {
             "ollama_version": self.ollama.version(),
             "chip": host::chip(),
             "memory_gb": host::memory_gb(),
+            "gpu": self.gpu.0,
+            "gpu_memory_gb": self.gpu.1,
             "free_disk_gb": host::free_bytes(self.ollama.models_dir()).map(|b| b / 1_000_000_000),
             "on_ac": host::on_ac(),
             "platform": host::platform(),
@@ -330,6 +391,16 @@ impl Agent {
             "models": models,
         })
     }
+}
+
+/// Leave the paired site: revoke the credential there (best effort; the
+/// site may be unreachable) and forget it here. Needs no Ollama, so the
+/// uninstaller can run it on a PC where Ollama was never downloaded.
+pub fn leave(store: &Store) {
+    if let (Some(base), Some(secret)) = (store.site(), store.secret()) {
+        let _ = Site::new(&base, Some(secret)).action("ai_host_unlink", &json!({}));
+    }
+    let _ = store.set_secret(None);
 }
 
 fn env_of(v: &Value) -> Vec<(String, String)> {

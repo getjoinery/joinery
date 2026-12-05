@@ -1,9 +1,9 @@
 <?php
 /**
  * AiHost — a computer paired with this site that runs AI work for it
- * (aih_ai_hosts). Today that is a Mac running the Joinery Local AI app.
+ * (aih_ai_hosts): a Mac or a Windows PC running the Joinery Local AI app.
  *
- * The Mac cannot be reached from the site, so it asks: every couple of seconds
+ * The computer cannot be reached from the site, so it asks: every couple of seconds
  * it calls joinery_ai/ai_host_poll with its app credential (purpose `ai_host`,
  * AppAccess), reports what it serves, and takes any waiting job (AiHostJob).
  * This row is what the site knows about it: who paired it, the hardware, the
@@ -17,6 +17,7 @@
  * (AiEndpointRegistry, models_source paired_hosts) while it is ready and has
  * asked within joinery_ai_paired_host_stale_minutes.
  *
+ * @version 1.1.0 - aih_gpu, aih_gpu_memory_gb (a PC's graphics card); lastPollAge()
  * @version 1.0.0
  */
 require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
@@ -53,6 +54,9 @@ class AiHost extends SystemBase {
 		'aih_platform'        => array('type' => 'varchar(16)', 'is_nullable' => true),
 		'aih_chip'            => array('type' => 'varchar(64)', 'is_nullable' => true),
 		'aih_memory_gb'       => array('type' => 'int4', 'is_nullable' => true),
+		// The graphics card as the computer names it, and its own memory (a PC; a Mac reports neither).
+		'aih_gpu'             => array('type' => 'varchar(64)', 'is_nullable' => true),
+		'aih_gpu_memory_gb'   => array('type' => 'int4', 'is_nullable' => true),
 		'aih_app_version'     => array('type' => 'varchar(32)', 'is_nullable' => true),
 		'aih_ollama_version'  => array('type' => 'varchar(32)', 'is_nullable' => true),
 		// The ai_host_profiles.json profile it was handed.
@@ -96,6 +100,19 @@ class AiHost extends SystemBase {
 			return null;
 		}
 		return max(0, time() - strtotime($t . ' UTC'));
+	}
+
+	/**
+	 * Seconds since host $host_id was last heard from (a check-in, or a job's
+	 * append or finish, AiHostAction::touch), read fresh from the database,
+	 * or null when it never was or is gone.
+	 */
+	public static function lastPollAge(int $host_id): ?float {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT EXTRACT(EPOCH FROM (now() - aih_last_poll_time)) FROM aih_ai_hosts WHERE aih_ai_host_id = ? AND aih_last_poll_time IS NOT NULL");
+		$q->execute(array($host_id));
+		$v = $q->fetchColumn();
+		return $v === false || $v === null ? null : max(0.0, (float)$v);
 	}
 
 	/** Is its credential still live? A credential revoked elsewhere leaves nothing to act as it. */

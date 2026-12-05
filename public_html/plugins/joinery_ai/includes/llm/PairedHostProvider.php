@@ -13,19 +13,31 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/OpenAiC
  * person as it arrives and the final answer is assembled identically.
  *
  * Errors read the way the local endpoint's do, so failover and the messages a
- * person sees treat a sleeping Mac like a sleeping Ollama: a computer that
+ * person sees treat a sleeping computer like a sleeping Ollama: a computer that
  * does not take the job is "not reachable" (a network error, failover may move
  * on), one that goes quiet mid-answer is a timeout.
+ *
+ * Waiting for the first word counts from when the computer was last heard
+ * from, not from when the job started: while it waits for its model (a cold
+ * load, a long prompt) its app asks every couple of seconds whether to go on,
+ * and each ask marks it heard. The read fails before the first word only when
+ * the computer has not been heard for joinery_ai_local_first_token_timeout_seconds
+ * (it stopped, crashed or went offline), or when the first word has not come
+ * within joinery_ai_local_timeout_seconds in all.
  *
  * Chat turns go ahead of background work on the computer: ChatTurn runs its
  * turn inside asInteractive().
  *
+ * @version 1.1.0 - the first-word wait counts from when the computer was last heard from
  * @version 1.0.0
  */
 class PairedHostProvider extends OpenAiCompatibleProvider {
 
 	/** Seconds between reads of the relayed answer. */
 	const READ_INTERVAL_SECONDS = 0.25;
+
+	/** Seconds between reads of the computer's last-heard time while waiting for the first word. */
+	const HEARD_CHECK_SECONDS = 1.0;
 
 	/** How long a waiting request may sit before no computer counts as "not reachable". */
 	const CLAIM_WAIT_SECONDS = 30;
@@ -93,6 +105,7 @@ class PairedHostProvider extends OpenAiCompatibleProvider {
 		$queued = microtime(true);
 		$last_progress = $queued;
 		$last_abort_check = 0.0;
+		$last_heard_check = 0.0;
 		$aborted = false;
 		$finished = false;
 		$first_token = $this->firstTokenTimeoutSeconds();
@@ -133,11 +146,24 @@ class PairedHostProvider extends OpenAiCompatibleProvider {
 						}
 						break;
 					default: // running
-						$quiet = microtime(true) - $last_progress;
-						if (!$assembler->started() && $first_token > 0 && $quiet > $first_token) {
-							throw new LlmProviderException($this->firstTokenTimeoutMessage(), 0);
-						}
-						if ($quiet > $this->inactivity_seconds) {
+						if (!$assembler->started()) {
+							// Before the first word: a computer still asking whether
+							// to go on is working (loading the model, reading a long
+							// prompt). Fail only when it has gone quiet for the
+							// first-word limit, or when the whole wait passes the
+							// per-call ceiling.
+							if ($r['host_id'] !== null && $first_token > 0 && $now - $last_heard_check >= self::HEARD_CHECK_SECONDS) {
+								$last_heard_check = $now;
+								$age = AiHost::lastPollAge((int)$r['host_id']);
+								if ($age === null || $age > $first_token) {
+									throw new LlmProviderException('Your own computer is not reachable: it took the request, then was not heard from for '
+										. ($age === null ? 'a while' : (int)$age . ' seconds') . ' before its first word (first-token timeout).', 0);
+								}
+							}
+							if ($now - $queued > $this->inactivity_seconds) {
+								throw new LlmProviderException($this->firstTokenTimeoutMessage(), 0);
+							}
+						} elseif ($now - $last_progress > $this->inactivity_seconds) {
 							throw new LlmProviderException('Your own computer stopped responding mid-answer (connection timeout).', 0);
 						}
 				}

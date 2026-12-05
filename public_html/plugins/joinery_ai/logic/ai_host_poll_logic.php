@@ -10,6 +10,7 @@
  * ready and lists it. The first time it is ready, it becomes the default for
  * new chats if the default names nothing this site can reach.
  *
+ * @version 1.1.0 - reads the graphics card (gpu, gpu_memory_gb); the profile by forComputer(); a computer below every profile is told what it lacks (shortfall)
  * @version 1.0.0
  */
 
@@ -35,12 +36,14 @@ function ai_host_poll_logic(array $input): LogicResult {
 		'aih_app_version'    => $text('app_version', 32),
 		'aih_ollama_version' => $text('ollama_version', 32),
 		'aih_chip'           => $text('chip', 64),
+		'aih_gpu'            => $text('gpu', 64),
 		'aih_platform'       => $text('platform', 16),
 		'aih_state_detail'   => $text('state_detail', 255),
 	) as $col => $value) {
 		$host->set($col, $value);
 	}
 	if ($memory_gb !== null) $host->set('aih_memory_gb', $memory_gb);
+	$host->set('aih_gpu_memory_gb', $int('gpu_memory_gb', 0, 1024));
 	$host->set('aih_free_disk_gb', $int('free_disk_gb', 0, 1048576));
 	$host->set('aih_on_ac', isset($report['on_ac']) ? (bool)$report['on_ac'] : null);
 
@@ -49,13 +52,16 @@ function ai_host_poll_logic(array $input): LogicResult {
 		$state = AiHost::STATE_PREPARING;
 	}
 
-	// The profile follows the memory the computer reports.
-	$profile = AiHostProfiles::forMemory((int)($memory_gb ?? $host->get('aih_memory_gb') ?? 0));
+	// The profile follows the memory (and on a PC the graphics card) the computer reports.
+	$computer = array((string)$host->get('aih_platform'), (int)($memory_gb ?? $host->get('aih_memory_gb') ?? 0),
+		$host->get('aih_gpu_memory_gb') === null ? null : (int)$host->get('aih_gpu_memory_gb'),
+		$host->get('aih_gpu') === null ? null : (string)$host->get('aih_gpu'));
+	$profile = AiHostProfiles::forComputer(...$computer);
+	$shortfall = $profile === null ? AiHostProfiles::shortfall(...$computer) : null;
 	$host->set('aih_profile', $profile ? mb_substr((string)($profile['key'] ?? ''), 0, 32) : null);
 	if ($profile === null) {
 		$state = AiHost::STATE_PROBLEM;
-		$host->set('aih_state_detail', 'This computer has less memory than any model this site offers needs ('
-			. (int)AiHostProfiles::minimumMemoryGb() . ' GB).');
+		$host->set('aih_state_detail', mb_substr((string)$shortfall, 0, 255));
 	}
 
 	$models = array();
@@ -101,6 +107,7 @@ function ai_host_poll_logic(array $input): LogicResult {
 		'host_id'    => (int)$host->key,
 		'name'       => (string)$host->get('aih_name'),
 		'profile'    => $profile,
+		'shortfall'  => $shortfall,
 		'ollama_env' => AiHostProfiles::ollamaEnv(),
 		'job'        => $job,
 		'poll_after' => 2,

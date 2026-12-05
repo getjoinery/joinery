@@ -13,6 +13,7 @@
  * upstream and keeps it only when the SHA-256 matches. A small stand-in file
  * plays the .pkg.
  *
+ * @version 1.1 - a Windows pin file beside the Mac's
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -39,7 +40,7 @@ check($r['status'] === LocalAiAppPublisher::STATUS_ABSENT, 'no pin: absent', $r[
 section('A named installer that is nowhere refuses the publish');
 $pin($name, hash('sha256', $bytes));
 $r = LocalAiAppPublisher::publish($site, null, $opts);
-check($r['status'] === LocalAiAppPublisher::STATUS_FAILED && strpos($r['message'], 'Copy the .pkg') !== false,
+check($r['status'] === LocalAiAppPublisher::STATUS_FAILED && strpos($r['message'], 'Copy the installer') !== false,
 	'failed, saying where to put it', $r['message']);
 
 section('A different file under that name is refused');
@@ -74,19 +75,50 @@ check($r['status'] === LocalAiAppPublisher::STATUS_FETCHED && trim((string)@file
 	&& file_get_contents($down . '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $name) === $bytes,
 	'the right one is fetched from upstream\'s static_files/local_ai and served', $r['message'] . ' ' . $asked);
 
+section('A Windows pin is checked beside the Mac\'s');
+$wname = 'JoineryLocalAI-0.2.0-windows-x64-setup.exe';
+$wbytes = 'stand-in setup ' . microtime(true);
+$wpin_path = $site . '/' . LocalAiAppPublisher::PIN_FILE_WINDOWS;
+file_put_contents($wpin_path, json_encode(array('version' => '0.2.0', 'file' => $wname, 'size' => 100, 'sha256' => hash('sha256', $wbytes), 'signed' => false)));
+$pin($name, hash('sha256', $bytes));
+$r = LocalAiAppPublisher::publish($site, null, $opts);
+check($r['status'] === LocalAiAppPublisher::STATUS_FAILED && strpos($r['message'], $wname) !== false && strpos($r['message'], $name . ' already served') !== false,
+	'the Mac installer served but the Windows one not: refused, naming it', $r['message']);
+file_put_contents($site . '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $wname, $wbytes);
+$r = LocalAiAppPublisher::publish($site, null, $opts);
+check($r['status'] === LocalAiAppPublisher::STATUS_SKIPPED && $r['files'] === array($name, $wname), 'both served: accepted', $r['message']);
+unlink($site . '/' . LocalAiAppPublisher::PIN_FILE);
+$r = LocalAiAppPublisher::publish($site, null, $opts);
+check($r['status'] === LocalAiAppPublisher::STATUS_SKIPPED && $r['files'] === array($wname), 'a Windows pin alone is checked too', $r['message']);
+file_put_contents($wpin_path, json_encode(array('version' => '0.2.0', 'file' => 'JoineryLocalAI-0.2.0-windows-arm64-setup.exe', 'size' => 100, 'sha256' => hash('sha256', $wbytes))));
+$r = LocalAiAppPublisher::publish($site, null, $opts);
+check($r['status'] === LocalAiAppPublisher::STATUS_FAILED, 'a Windows name outside the pattern is not a pin', $r['message']);
+unlink($wpin_path);
+check(preg_match(LocalAiAppPublisher::INSTALLER_PATTERN, 'JoineryLocalAI-1.2.3-pre.4-windows-x64-setup.exe') === 1
+	&& preg_match(LocalAiAppPublisher::INSTALLER_PATTERN, 'JoineryLocalAI-1.2.3-macos-arm64.pkg') === 1
+	&& !preg_match(LocalAiAppPublisher::INSTALLER_PATTERN, 'JoineryLocalAI-1.2.3-windows-x64-setup.exe.bat')
+	&& LocalAiAppPublisher::platformOf($wname) === 'windows' && LocalAiAppPublisher::platformOf($name) === 'macos',
+	'the installer pattern takes both platforms\' names, and tells them apart');
+
 section('The publish and the download address use it');
 $src = (string)file_get_contents(PathHelper::getBasePath() . 'plugins/server_manager/includes/publish_upgrade.php');
 check(strpos($src, 'LocalAiAppPublisher::publish($full_site_dir') !== false && strpos($src, 'LocalAiAppPublisher::STATUS_FAILED') !== false,
 	'publish_upgrade.php runs it and refuses on failure');
 $dl = (string)file_get_contents(PathHelper::getBasePath() . 'utils/local_ai_app.php');
-check(strpos($dl, 'LocalAiAppPublisher::PKG_PATTERN') !== false && strpos($dl, 'is_root()') !== false,
+check(strpos($dl, 'LocalAiAppPublisher::INSTALLER_PATTERN') !== false && strpos($dl, 'is_root()') !== false,
 	'utils/local_ai_app.php checks the name and stops chaining at the root');
 $real = PathHelper::getBasePath() . 'plugins/joinery_ai/local_ai_app.json';
 check(!file_exists($real) || LocalAiAppPublisher::readPin($real) !== null, 'the committed local_ai_app.json, if any, is whole');
 $core = file_exists($real) ? LocalAiAppPublisher::readPin($real) : null;
-$plugin = AiHostProfiles::installer();
+$plugin = AiHostProfiles::installers()['macos'] ?? null;
 check(($core === null && $plugin === null) || ($core !== null && $plugin !== null && $core['file'] === $plugin['file'] && $core['sha256'] === $plugin['sha256']),
 	'the plugin reads the same installer core serves');
+$real_w = PathHelper::getBasePath() . 'plugins/joinery_ai/local_ai_app_windows.json';
+check(!file_exists($real_w) || LocalAiAppPublisher::readPin($real_w) !== null, 'the committed local_ai_app_windows.json, if any, is whole');
+$core_w = file_exists($real_w) ? LocalAiAppPublisher::readPin($real_w) : null;
+$plugin_w = AiHostProfiles::installers()['windows'] ?? null;
+check(($core_w === null && $plugin_w === null) || ($core_w !== null && $plugin_w !== null && $core_w['file'] === $plugin_w['file'] && $core_w['sha256'] === $plugin_w['sha256']),
+	'the plugin reads the same Windows installer core serves');
 check(strpos((string)file_get_contents(PathHelper::getBasePath() . 'plugins/joinery_ai/includes/AiHostProfiles.php'), 'LocalAiAppPublisher') === false,
 	'the plugin does not need the core class (a plugin update can arrive before core)');
 
