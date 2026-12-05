@@ -26,25 +26,6 @@ require_once(PathHelper::getThemeFilePath('product_logic.php', 'logic', 'system'
 	
 	echo PublicPage::BeginPage('Add to Cart');
 	
-	if (!$page_vars['display_empty_form']) {
-		echo '<p>Is everything correct?</p>';
-		$settings = Globalvars::get_instance();
-		$formwriter = $page->getFormWriter('product_form', ['action' => '/product', 'method' => 'POST']);
-		echo $formwriter->begin_form();
-
-		$formwriter->hiddeninput('product_id', '', ['value' => $product_id]);
-		$formwriter->hiddeninput('product_key', '', ['value' => $form_key]);
-
-		foreach($page_vars['display_data'] as $key => $value) {
-		}
-
-		echo $formwriter->submitbutton('btn_submit', 'Next Step', ['class' => 'btn btn-primary']);
-		echo $formwriter->end_form();
-		echo PublicPage::EndPage();
-		$page->public_footer($foptions=array('track'=>TRUE));
-
-	} 
-
 	?>
 	<!--==============================
 Career Area
@@ -82,6 +63,12 @@ Career Area
 			?></h3>
 							<?php
 						
+					// A refused add comes back here with the reason (product_logic).
+				if (!empty($page_vars['form_error'])) {
+					echo '<div class="alert alert-danger" role="alert">' . implode('<br>', array_map(function ($line) {
+						return htmlspecialchars(trim($line), ENT_QUOTES, 'UTF-8');
+					}, preg_split('#<br\s*/?>#i', (string)$page_vars['form_error']))) . '</div>';
+				}
 					//AN OWNER OF AN OWN-ONCE PRODUCT GETS A NOTICE, NOT A BUY BUTTON
 				if(!empty($page_vars['already_owned'])){
 					echo '<p><strong>You already own this.</strong> It is listed with your '
