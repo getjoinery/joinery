@@ -42,6 +42,7 @@
  *
  * Run: php plugins/store/tests/ownership_test.php
  *
+ * @version 1.1.1 - the store's addresses come from StoreAddress (its area words, or the internal address on the test database)
  * @version 1.1.0
  */
 
@@ -451,7 +452,7 @@ $recorded->save();
 
 $charge_result = harness_call_logic('plugins/store/logic/cart_charge_logic.php', 'cart_charge_logic',
 	array(), 'POST');
-check($charge_result->redirect === '/checkout', 'checkout refuses an owned item',
+check($charge_result->redirect === StoreAddress::get('cart', 'checkout'), 'checkout refuses an owned item',
 	(string)$charge_result->redirect);
 
 $paid_for_tagged = new MultiOrderItem(array('product_id' => $tagged->key, 'user_id' => $giftee->key,
@@ -481,7 +482,7 @@ $gift_cart->persist();
 
 $gift_result = harness_call_logic('plugins/store/logic/cart_charge_logic.php', 'cart_charge_logic',
 	array(), 'POST');
-check($gift_result->redirect === '/checkout',
+check($gift_result->redirect === StoreAddress::get('cart', 'checkout'),
 	'a gift to someone who already owns it is refused at charge time',
 	(string)$gift_result->redirect);
 
@@ -498,7 +499,7 @@ $star_cart->billing_user = array(
 $star_cart->persist();
 $star_result = harness_call_logic('plugins/store/logic/cart_charge_logic.php', 'cart_charge_logic',
 	array(), 'POST');
-check($star_result->redirect === '/checkout',
+check($star_result->redirect === StoreAddress::get('cart', 'checkout'),
 	'an all-access owner is refused a specific tagged product at charge time',
 	(string)$star_result->redirect);
 

@@ -4,6 +4,7 @@
  *
  * Generates .ics files for single event downloads and multi-event calendar feeds.
  *
+ * @version 1.5 - generateVevent() takes the event's page address from its caller: core names no plugin's pages
  * @version 1.4 - buildVevent() writes all-day dates, a zone's wall clock (TZID), RRULE, EXDATE,
  *                RECURRENCE-ID, TRANSP and TENTATIVE; vtimezone() writes the VTIMEZONE a TZID needs.
  * @version 1.3 - foldLines() never folds inside a UTF-8 character; the vCard writer folds with it too.
@@ -22,9 +23,11 @@ class IcsHelper {
 	 *
 	 * @param Event|stdClass $event Event object or virtual instance
 	 * @param string|null $instance_date Date string for recurring instances (YYYY-MM-DD)
+	 * @param string|null $url The event's page, absolute; the plugin that owns
+	 *                         the event builds it. Null: a model's own get_url().
 	 * @return string VEVENT block or empty string if event has no start time
 	 */
-	public static function generateVevent($event, $instance_date = null) {
+	public static function generateVevent($event, $instance_date = null, ?string $url = null) {
 		$start_time = self::getField($event, 'evt_start_time');
 		if (!$start_time) {
 			return '';
@@ -52,7 +55,7 @@ class IcsHelper {
 			'summary'     => self::getField($event, 'evt_name'),
 			'description' => $description,
 			'location'    => self::getLocationString($event),
-			'url'         => self::getEventUrl($event, $instance_date),
+			'url'         => $url ?? self::getEventUrl($event),
 			// 1 (active) and 2 (completed) are CONFIRMED, 3 (canceled) is CANCELLED
 			'status'      => self::getField($event, 'evt_status') == 3 ? 'CANCELLED' : 'CONFIRMED',
 		]);
@@ -421,34 +424,16 @@ class IcsHelper {
 	}
 
 	/**
-	 * Build the absolute URL for an event page.
+	 * A model's own public address, absolute; '' when it has none.
 	 *
-	 * @param Event|stdClass $event
-	 * @param string|null $instance_date Date for recurring instances
+	 * @param SystemBase|stdClass $event
 	 * @return string Absolute URL
 	 */
-	private static function getEventUrl($event, $instance_date = null) {
-		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-
+	private static function getEventUrl($event) {
 		if ($event instanceof SystemBase) {
 			$path = $event->get_url();
-			if ($instance_date) {
-				$path .= '/' . $instance_date;
-			}
-			return LibraryFunctions::get_absolute_url($path);
+			return $path ? LibraryFunctions::get_absolute_url($path) : '';
 		}
-
-		// Virtual stdClass instance
-		$link = isset($event->evt_link) ? $event->evt_link : null;
-		if ($link) {
-			$path = '/event/' . $link;
-			$date = $instance_date ?: (isset($event->instance_date) ? $event->instance_date : null);
-			if ($date) {
-				$path .= '/' . $date;
-			}
-			return LibraryFunctions::get_absolute_url($path);
-		}
-
 		return '';
 	}
 

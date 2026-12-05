@@ -28,6 +28,7 @@ class BasicProductRequirementException extends SystemBaseException {}
  * this site does not register, and an ownership tag on a product with a subscription version. Every
  * writer that calls it keeps those rules: the admin form, the REST create and update, content packs.
  *
+ * @version 1.14 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.13 - get_readable_price() shows a user-priced version's range ('$5 to $500'), not the stored
  *                price the buyer never pays; a product with several versions spans their ranges
  * @version 1.12 - a user-priced version's minimum and maximum: validate_form() and get_price() refuse an
@@ -82,7 +83,9 @@ class Product extends SystemBase {
 		'pro_after_purchase_message', 'pro_fulfillment_provider', 'pro_fulfillment_ref',
 		'pro_max_cart_count', 'pro_is_active'];
 
-	public static $url_namespace = 'product';  //SUBDIRECTORY WHERE ITEMS ARE LOCATED EXAMPLE: DOMAIN.COM/URL_NAMESPACE/THIS_ITEM
+	// A product answers under the store's products area: /products/{link} at
+	// the area's word (specs/plugin_page_addresses.md §2.7).
+	public static $url_area = array('store', 'products', '');
 
 	// The meanings own-once can have on the admin product edit page. The
 	// stored value is always pro_ownership_tag; these name what a given tag

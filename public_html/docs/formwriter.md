@@ -100,6 +100,11 @@ $formwriter = new FormWriterV2HTML5('my_form', [
 ]);
 ```
 
+`'label_position' => 'left'` puts each text field's and dropdown's label beside
+it instead of above (`'above'` is the default; any other value throws).
+Checkboxes keep their own layout, and on narrow screens labels sit above their
+fields.
+
 ### Auto-Filling Values
 
 FormWriter supports automatic value population:
@@ -303,10 +308,10 @@ $formwriter->textinput('totp_code', 'Code from your app', [
 ]);
 
 // With prepend text (Bootstrap)
-$formwriter->textinput('loc_link', 'Link', [
-    'prepend' => $settings->get_setting('webDir').'/location/'
+$formwriter->textinput('pag_link', 'Link', [
+    'prepend' => $settings->get_setting('webDir').'/page/'
 ]);
-// Shows as: [/location/][user types here]
+// Shows as: [/page/][user types here]
 ```
 
 ### Password Inputs
@@ -1800,10 +1805,10 @@ Bootstrap theme supports prepending text to input fields:
 
 ```php
 // Show URL prefix before the input field
-$formwriter->textinput('loc_link', 'Link', [
-    'prepend' => $settings->get_setting('webDir').'/location/'
+$formwriter->textinput('pag_link', 'Link', [
+    'prepend' => $settings->get_setting('webDir').'/page/'
 ]);
-// Shows as: [/location/][user types here]
+// Shows as: [/page/][user types here]
 
 // Currency prefix
 $formwriter->textinput('price', 'Price', [

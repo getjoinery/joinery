@@ -6,8 +6,8 @@
  * needs: []
  */
 /**
- * Public mailing-list signup (/list/{slug} through list_logic, /lists through
- * lists_logic): typing an address proves nothing about owning it.
+ * Public mailing-list signup (/lists/{slug} through list_logic, /lists through
+ * lists_logic, the lists area): typing an address proves nothing about owning it.
  *
  *   - A visitor typing the email of an existing account does not subscribe
  *     it, and is given the same answer as for any address (B8).
@@ -146,5 +146,20 @@ $res = mls_list_post($list, array('usr_email' => ''));
 mls_signin(null);
 check($res->error === null && $list->is_user_in_list($member->key),
 	'list: the signed-in owner of a verified address is subscribed at once', var_export($res->error, true));
+
+section('Addresses: the lists area');
+
+// A list's page follows the word the site gave the lists area, and a list may
+// not take a fixed page's word as its link.
+$lists_base = PluginAreas::areaPath('email_lists', 'lists');
+$addr_list = new MailingList(NULL);
+$addr_list->set('mlt_link', 'some-list');
+check($addr_list->get_url() === $lists_base . '/some-list', 'A list\'s page is /{lists word}/{link}', (string)$addr_list->get_url());
+check(PluginHelper::url('email_lists', 'lists', 'confirm', array('t' => 'x')) === $lists_base . '/confirm?t=x',
+	'The confirmation link is /{lists word}/confirm?t=');
+$addr_list->set('mlt_link', 'confirm');
+$refused = false;
+try { $addr_list->prepare(); } catch (DisplayableMailingListException $e) { $refused = true; }
+check($refused, 'A list cannot take the link confirm');
 
 harness_finish();

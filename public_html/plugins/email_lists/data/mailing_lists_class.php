@@ -16,6 +16,11 @@ class MailingListException extends SystemBaseException {}
 class DisplayableMailingListException extends MailingListException implements DisplayableErrorMessage {}
 class DisplayablePermanentMailingListException extends MailingListException implements DisplayablePermanentErrorMessage {}
 
+/**
+ * MailingList — a list people subscribe to, at /lists/{link}.
+ *
+ * @version 1.1 - $url_area (the lists area) in place of /list/; RESERVED_SLUGS refused in prepare() when the link is set
+ */
 class MailingList extends SystemBase {	public static $prefix = 'mlt';
 	public static $tablename = 'mlt_mailing_lists';
 	public static $access_class = 'content';
@@ -26,7 +31,15 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 	public static $api_readable = true;
 	public static $api_writable = true;
 	public static $api_public_read = true;
-	public static $url_namespace = 'list';  //SUBDIRECTORY WHERE ITEMS ARE LOCATED EXAMPLE: DOMAIN.COM/URL_NAMESPACE/THIS_ITEM
+	// A list's page is /lists/{link}, at the word the site gave the lists area
+	// (SystemBase::get_url(), specs/plugin_page_addresses.md §2.7).
+	public static $url_area = array('email_lists', 'lists', '');
+
+	/**
+	 * Links a list may not take: the lists area's fixed pages, which sit beside
+	 * the lists at /lists/{link} (specs/plugin_page_addresses.md §3).
+	 */
+	const RESERVED_SLUGS = array('confirm');
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;
@@ -83,10 +96,24 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 	);
 
 	/**
+	 * Refuse a link that is one of the lists area's fixed pages, when the
+	 * link is set: a row stored before the rule keeps saving until its owner
+	 * renames it.
+	 */
+	function prepare() {
+		$link = strtolower(trim((string)$this->get('mlt_link')));
+		if ((!$this->key || in_array('mlt_link', $this->changed_columns(), true))
+				&& in_array($link, self::RESERVED_SLUGS, true)) {
+			throw new DisplayableMailingListException("The link '$link' is taken by a page of its own; choose another.");
+		}
+	}
+
+	/**
 	 * The people a campaign to this list goes to: confirmed subscribers whose
 	 * account still has the address that confirmed (spec email_lists_plugin
 	 * §10, consent follows the address).
 	 */
+
 	function get_subscribed_users($return='object'){
 		$searches = array();
 		$searches['deleted'] = false;

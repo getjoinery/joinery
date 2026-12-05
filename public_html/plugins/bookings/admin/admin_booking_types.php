@@ -38,7 +38,7 @@ foreach ($types as $type) {
 		if ($h->key) { $host = htmlspecialchars($h->display_name()); }
 	}
 	$status = $type->is_active() ? 'Active' : 'Inactive';
-	$slug = $type->get('bty_slug') ? '/book/' . htmlspecialchars($type->get('bty_slug')) : '—';
+	$slug = $type->get('bty_slug') ? htmlspecialchars((string)$type->page_url()) : '—';
 
 	$rowvalues = array();
 	$rowvalues[] = '<a href="/plugins/bookings/admin/admin_booking_type_edit?bty_booking_type_id=' . $type->key . '">' . htmlspecialchars($type->get('bty_name')) . '</a>';

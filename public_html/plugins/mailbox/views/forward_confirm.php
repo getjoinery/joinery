@@ -1,9 +1,10 @@
 <?php
 /**
- * Forwarding confirmation (/mail/forward-confirm?t=...): the person at a
+ * Forwarding confirmation (/mailbox/forward-confirm?t=...): the person at a
  * forwarding destination agrees to receive forwards, or ignores the request.
  * See logic/forward_confirm_logic.php.
  *
+ * @version 1.1 - posts to ForwardConfirmation::PAGE_PATH
  * @version 1.0
  */
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
@@ -35,7 +36,7 @@ echo PublicPage::BeginPage('Confirm forwarding', array());
 	<p>Someone has asked for mail sent to <strong><?php echo htmlspecialchars($source); ?></strong> to be forwarded to <strong><?php echo htmlspecialchars($destination); ?></strong>.</p>
 	<p>Nothing is forwarded unless you confirm. If you did not expect this, close this page.</p>
 	<?php
-	$form = $page->getFormWriter('forward_confirm_form', array('action' => '/mail/forward-confirm'));
+	$form = $page->getFormWriter('forward_confirm_form', array('action' => ForwardConfirmation::PAGE_PATH));
 	$form->begin_form();
 	$form->hiddeninput('t', '', array('value' => $token));
 	$form->hiddeninput('confirm_forwarding', '', array('value' => '1'));

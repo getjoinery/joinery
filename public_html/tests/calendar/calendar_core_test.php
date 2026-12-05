@@ -30,7 +30,7 @@ $item = new CalendarItem([
     'end_utc'   => '2026-07-01 15:00:00',
     'type'      => CalendarItem::TYPE_EVENT,
     'title'     => 'Dentist',
-    'url'       => '/event/dentist',
+    'url'       => '/events/dentist',
     'source'    => 'events',
     'source_key'=> 'events:evt-9',
 ]);

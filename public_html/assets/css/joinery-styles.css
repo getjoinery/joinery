@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════
-   Joinery Default UI Kit  ·  custom.css  ·  v2.17.1
+   Joinery Default UI Kit  ·  custom.css  ·  v2.17.3
    Pure Slate design. Themeable values live in --jy-* tokens on
    :root so branded themes can override them without understanding
    internals. Component rules are scoped under .jy-ui to prevent
@@ -567,6 +567,9 @@ body.jy-default blockquote {
   .jy-header-icons .jy-user-name { display: none; }
   .jy-user-dropdown-toggle { padding: var(--jy-space-2); }
   .jy-header-icons .jy-header-admin-link { padding-left: var(--jy-space-1); padding-right: var(--jy-space-1); }
+  /* The setup pill keeps its count and drops its words: with them the
+     header's icons run off a phone's edge. */
+  .jy-setup-pill-words { display: none; }
   /* A phone has no room for a footer under an app surface; the page ends
      where its content does. Every other page keeps its footer. */
   body.jy-default:has(.page-content--app) .jy-site-footer { display: none; }
@@ -940,6 +943,16 @@ body.jy-default .jy-app-bar h1 { font-size: var(--jy-text-xl); font-weight: 600;
 
 /* ─── Forms (FormWriterV2HTML5 class names) ───────────────────── */
 .jy-ui .form-group { margin-bottom: var(--jy-space-4); }
+/* FormWriter label_position = left: each text field and dropdown is one row,
+ * label right-aligned beside it. Checkboxes keep their own layout. Labels go
+ * back above their fields on narrow screens. */
+.jy-ui form.jy-labels-left .form-group:has(> .form-control) { display: grid; grid-template-columns: 8.5rem 1fr; column-gap: var(--jy-space-4); align-items: center; text-align: left; }
+.jy-ui form.jy-labels-left .form-group:has(> .form-control) > .form-label { margin: 0; text-align: right; }
+.jy-ui form.jy-labels-left .form-group:has(> .form-control) > :not(.form-label):not(.form-control) { grid-column: 2; }
+@media (max-width: 480px) {
+  .jy-ui form.jy-labels-left .form-group:has(> .form-control) { display: block; }
+  .jy-ui form.jy-labels-left .form-group:has(> .form-control) > .form-label { text-align: inherit; margin-bottom: var(--jy-space-1); }
+}
 
 .jy-ui .form-label {
   display: block;
@@ -1866,28 +1879,28 @@ dialog.jy-ui::backdrop { background: rgba(0, 0, 0, 0.45); }
 .jy-ui .jy-gallery-thumb.is-active { opacity: 1; border-color: var(--jy-color-primary); }
 
 /* ─── List signup ───────────────────────────────────────────── */
-.jy-ui .jy-listsignup { padding: var(--jy-space-5) 0; background: var(--jy-ls-bg, transparent); color: var(--jy-ls-text, inherit); }
+.jy-ui.jy-listsignup { padding: var(--jy-space-8) 0; background: var(--jy-ls-bg, transparent); color: var(--jy-ls-text, inherit); }
 .jy-ui .jy-listsignup-inner { max-width: 600px; margin: 0 auto; padding: 0 var(--jy-space-4); text-align: var(--jy-ls-align, center); }
-.jy-ui .jy-listsignup h2 { margin: 0 0 var(--jy-space-2); }
+.jy-ui.jy-listsignup h2 { margin: 0 0 var(--jy-space-2); }
 .jy-ui .jy-listsignup-sub { margin: 0 0 var(--jy-space-4); opacity: 0.85; }
 .jy-ui .jy-listsignup-submit { margin-top: var(--jy-space-4); }
 .jy-ui.jy-listsignup-error { border: 2px dashed var(--jy-color-danger); background: var(--jy-color-danger-bg); padding: var(--jy-space-4) var(--jy-space-5); margin: var(--jy-space-4) 0; border-radius: var(--jy-radius-md); font-size: 0.9rem; }
 .jy-ui.jy-listsignup-error strong { color: var(--jy-color-danger); }
 .jy-ui.jy-listsignup-error ul { margin: var(--jy-space-2) 0 0; padding-left: var(--jy-space-5); color: var(--jy-color-text-muted); }
 /* Compact mode (single-row email + submit) */
-.jy-ui .jy-listsignup .lsu-compact .form-group,
-.jy-ui .jy-listsignup .lsu-compact .mb-3 { margin-bottom: 0 !important; }
-.jy-ui .jy-listsignup .lsu-compact-row { display: flex; gap: var(--jy-space-2); justify-content: var(--jy-ls-align, center); flex-wrap: wrap; align-items: center; }
-.jy-ui .jy-listsignup .lsu-compact-row .lsu-email-wrap { flex: 1; max-width: 300px; min-width: 200px; }
-.jy-ui .jy-listsignup .lsu-antispam { text-align: center; margin-top: var(--jy-space-2); }
-.jy-ui .jy-listsignup .lsu-antispam .form-group,
-.jy-ui .jy-listsignup .lsu-antispam .mb-3 { margin: 0 !important; display: inline-block; }
-.jy-ui .jy-listsignup .lsu-antispam input[type="text"] { width: 140px !important; padding: 0.25rem 0.5rem; font-size: 0.85em; }
-.jy-ui .jy-listsignup .lsu-list-name { margin: 0; opacity: 0.85; font-size: 0.95em; }
-.jy-ui .jy-listsignup .lsu-compact .lsu-checkbox-list { text-align: left; display: inline-block; margin-bottom: var(--jy-space-2); }
-.jy-ui .jy-listsignup .lsu-compact .lsu-checkbox-list .form-group,
-.jy-ui .jy-listsignup .lsu-compact .lsu-checkbox-list .mb-3,
-.jy-ui .jy-listsignup .lsu-compact .lsu-checkbox-list .form-check { margin-bottom: var(--jy-space-1) !important; }
+.jy-ui.jy-listsignup .lsu-compact .form-group,
+.jy-ui.jy-listsignup .lsu-compact .mb-3 { margin-bottom: 0 !important; }
+.jy-ui.jy-listsignup .lsu-compact-row { display: flex; gap: var(--jy-space-2); justify-content: var(--jy-ls-align, center); flex-wrap: wrap; align-items: center; }
+.jy-ui.jy-listsignup .lsu-compact-row .lsu-email-wrap { flex: 1; max-width: 300px; min-width: 200px; }
+.jy-ui.jy-listsignup .lsu-antispam { text-align: center; margin-top: var(--jy-space-2); }
+.jy-ui.jy-listsignup .lsu-antispam .form-group,
+.jy-ui.jy-listsignup .lsu-antispam .mb-3 { margin: 0 !important; display: inline-block; }
+.jy-ui.jy-listsignup .lsu-antispam input[type="text"] { width: 140px !important; padding: 0.25rem 0.5rem; font-size: 0.85em; }
+.jy-ui.jy-listsignup .lsu-list-name { margin: 0; opacity: 0.85; font-size: 0.95em; }
+.jy-ui.jy-listsignup .lsu-compact .lsu-checkbox-list { text-align: left; display: inline-block; margin-bottom: var(--jy-space-2); }
+.jy-ui.jy-listsignup .lsu-compact .lsu-checkbox-list .form-group,
+.jy-ui.jy-listsignup .lsu-compact .lsu-checkbox-list .mb-3,
+.jy-ui.jy-listsignup .lsu-compact .lsu-checkbox-list .form-check { margin-bottom: var(--jy-space-1) !important; }
 
 /* ─── Slot picker (booking time picker) ─────────────────────── */
 .jy-ui .joinery-slotpicker { --sp-accent: var(--jy-color-primary); font-family: inherit; }
@@ -2658,8 +2671,8 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-ui .checkout-section:focus-within .section-header { outline: 2px solid var(--jy-color-primary); outline-offset: -2px; }
 
 /* accordion section shell + state-driven header/badge/body */
-.jy-ui .checkout-section { background: #fff; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); margin-bottom: 1rem; overflow: hidden; border: none; padding: 0; }
-.jy-ui .checkout-section .section-header { padding: 1rem 1.5rem; display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
+.jy-ui .checkout-section { background: #fff; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.1); margin-bottom: 1rem; overflow: hidden; border: none; padding: 0; min-width: 0; }
+.jy-ui .checkout-section .section-header { padding: 1rem 1.5rem; display: flex; justify-content: space-between; align-items: center; cursor: pointer; gap: 0.75rem; }
 .jy-ui .checkout-section[data-state="active"]    .section-header { background: var(--jy-color-primary); color: #fff; cursor: pointer; }
 .jy-ui .checkout-section[data-state="completed"] .section-header { background: var(--jy-color-surface); border-bottom: 1px solid var(--jy-color-border); cursor: pointer; }
 .jy-ui .checkout-section[data-state="pending"]   .section-header { background: #f5f5f5; color: #aaa; cursor: default; }
@@ -2669,8 +2682,8 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-ui .checkout-section[data-state="completed"] .section-badge { background: #198754; color: #fff; }
 .jy-ui .checkout-section[data-state="pending"]   .section-badge { background: #ddd; color: #999; }
 .jy-ui .jy-checkout-sectitle { font-size: 1.0625rem; }
-.jy-ui .section-summary { display: flex; align-items: center; gap: 1rem; }
-.jy-ui .jy-checkout-sumtext { font-size: 0.875rem; color: var(--jy-color-text-muted); }
+.jy-ui .section-summary { display: flex; align-items: center; gap: 1rem; min-width: 0; }
+.jy-ui .jy-checkout-sumtext { font-size: 0.875rem; color: var(--jy-color-text-muted); min-width: 0; overflow-wrap: anywhere; }
 .jy-ui .jy-checkout-sumedit { font-size: 0.8125rem; color: var(--jy-color-primary); font-weight: 600; }
 .jy-ui .checkout-section .section-body { padding: 1.5rem; display: none; }
 .jy-ui .checkout-section[data-state="active"] .section-body { display: block; }

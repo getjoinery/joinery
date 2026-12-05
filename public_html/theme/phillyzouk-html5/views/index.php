@@ -99,7 +99,7 @@ echo ComponentRenderer::render(null, 'list_signup', [
                             $evt_start = $is_virtual ? $event->evt_start_time : $event->get('evt_start_time');
                             $evt_tz = $is_virtual ? ($event->evt_timezone ?: 'America/New_York') : ($event->get('evt_timezone') ?: 'America/New_York');
                             $evt_short = $is_virtual ? $event->evt_short_description : $event->get('evt_short_description');
-                            $evt_url = $is_virtual ? '/event/' . $event->evt_link : $event->get_url();
+                            $evt_url = Event::page_url($event);
                             $evt_pic = $is_virtual ? ($event->_picture_link ?: null) : $event->get_picture_link();
                             ?>
                             <div class="col-lg-6 col-md-6">

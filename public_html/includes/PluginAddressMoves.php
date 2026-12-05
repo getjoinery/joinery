@@ -1,0 +1,371 @@
+<?php
+/**
+ * PluginAddressMoves — the one-time rewrite of a site's stored links when the
+ * store, event_manager, email_lists, bookings and mailbox pages moved into
+ * their plugins' areas (specs/plugin_page_addresses.md §8.1 "Site data", R10).
+ *
+ * It runs at the end of a plugin sync, after the areas have their words, so
+ * every new address is built from the word this site's area actually got
+ * (PluginAreas::areaPath()), never assumed. It runs once per site: a done
+ * stamp in the managed setting plugin_address_moves_done stops it repeating.
+ * update_database's final sync runs it too, so a site updated from the admin
+ * utilities gets it as an upgrade does.
+ *
+ * What it rewrites:
+ *   - a column whose whole value is one link (LINK_COLUMNS: menu rows,
+ *     notifications, redirects, external and download links, ...);
+ *   - links (href, form action) to an old address, relative, on the site's
+ *     own address or on an email template's *web_dir*,
+ *     in the rich text people write (pages, posts, products, events, event
+ *     sessions, locations, lists, videos, forum categories, email templates,
+ *     unsent emails); plain text that mentions an address is left alone;
+ *   - a page component's setting whose whole value is an old address;
+ *   - links in stored email templates that became variables their senders
+ *     fill (the footers' *event_withdraw_url*, the subscription emails'
+ *     *billing_url* and *subscriptions_url*).
+ * Then it takes the pages' SEO rows in at their new addresses and clears
+ * the page cache, so a cached copy of an old address stops answering.
+ *
+ * This file names the old addresses and the plugins they moved to because it
+ * is the record of that move, as a migration is; nothing else in core may
+ * (the address checks in tests/unit/plugin_address_literals_test.php allow
+ * this file by name).
+ *
+ * @version 1.1.1 - review: links only in attributes, an unquoted link stays unquoted, a template link becomes a variable only where it is supplied
+ * @version 1.1.0 - review: every column holding one link, form actions and unquoted links, *web_dir* links, template links by pattern, empty JSON objects kept, SEO inventory synced
+ * @version 1.0.0
+ */
+class PluginAddressMoves {
+
+	/** The managed setting that records this site has had the rewrite. */
+	const SETTING = 'plugin_address_moves_done';
+
+	/** Bumped only if a later release has to run a corrected rewrite again. */
+	const STAMP = '1';
+
+	/**
+	 * Every old address and where it went: [old, plugin, area, sub-path].
+	 * An old address ending in / is a prefix: what follows it is appended
+	 * under the new address. Any other old address matches itself, or itself
+	 * followed by /, ? or #, and keeps what follows.
+	 * A null area is a name page: the sub-path is the whole new address.
+	 */
+	const MOVES = array(
+		array('/product/',                       'store', 'products', ''),
+		array('/products',                       'store', 'products', ''),
+		array('/cart',                           'store', 'cart', ''),
+		array('/checkout',                       'store', 'cart', 'checkout'),
+		array('/cart_charge',                    'store', 'cart', 'charge'),
+		array('/cart_confirm',                   'store', 'cart', 'confirm'),
+		array('/cart_clear',                     'store', 'cart', 'clear'),
+		array('/profile/billing',                'store', 'account', ''),
+		array('/profile/orders',                 'store', 'account', 'orders'),
+		array('/profile/subscriptions',          'store', 'account', 'subscriptions'),
+		array('/profile/orders_recurring_action', 'store', 'account', 'orders_recurring_action'),
+		array('/event/',                         'event_manager', 'events', ''),
+		array('/events',                         'event_manager', 'events', ''),
+		array('/location/',                      'event_manager', 'events', 'location'),
+		array('/event_waiting_list',             'event_manager', 'events', 'waiting_list'),
+		array('/profile/events',                 'event_manager', 'my_events', ''),
+		array('/profile/event_sessions',         'event_manager', 'my_events', 'sessions'),
+		array('/profile/event_sessions_course',  'event_manager', 'my_events', 'sessions_course'),
+		array('/profile/event_withdraw',         'event_manager', 'my_events', 'withdraw'),
+		array('/list/',                          'email_lists', 'lists', ''),
+		array('/lists',                          'email_lists', 'lists', ''),
+		array('/email_lists/confirm',            'email_lists', 'lists', 'confirm'),
+		array('/book/',                          'bookings', 'book', ''),
+		array('/booking/manage',                 'bookings', 'book', 'manage'),
+		array('/mail/forward-confirm',           'mailbox', null, '/mailbox/forward-confirm'),
+	);
+
+	/** table => [primary key, rich-text columns, extra condition] */
+	const RICH_TEXT = array(
+		'pac_page_contents'    => array('pac_page_content_id', array('pac_body'), ''),
+		'pst_posts'            => array('pst_post_id', array('pst_body', 'pst_short_description'), ''),
+		'pro_products'         => array('pro_product_id', array('pro_description', 'pro_short_description'), ''),
+		'evt_events'           => array('evt_event_id', array('evt_description', 'evt_short_description'), ''),
+		'evs_event_sessions'   => array('evs_event_session_id', array('evs_content'), ''),
+		'loc_locations'        => array('loc_location_id', array('loc_description', 'loc_short_description'), ''),
+		'mlt_mailing_lists'    => array('mlt_mailing_list_id', array('mlt_description'), ''),
+		'vid_videos'           => array('vid_video_id', array('vid_description'), ''),
+		'fcg_forum_categories' => array('fcg_forum_category_id', array('fcg_description'), ''),
+		'emt_email_templates'  => array('emt_email_template_id', array('emt_body'), ''),
+		// A sent email is a record of what went out; only drafts and scheduled ones change.
+		'eml_emails'           => array('eml_email_id', array('eml_message_html'), 'eml_sent_time IS NULL'),
+	);
+
+	/**
+	 * Links in stored email templates that became variables the sender fills
+	 * from the area: variable => [pattern on the whole href value, the
+	 * templates it applies to]. Null templates: those EmailTemplateVars
+	 * supplies the variable to (the store's subscription emails). A template
+	 * nothing supplies the variable to keeps its link, rewritten to the
+	 * area's word by rewriteLink(), so it never ships an empty variable.
+	 */
+	const TEMPLATE_LINKS = array(
+		'*event_withdraw_url*' => array('#\*web_dir\*/profile/event_withdraw([?\#][^"\']*)?$#',
+			array('default_footer', 'event_bulk_footer', 'mailing_list_footer')),
+		'*subscriptions_url*'  => array('#\*web_dir\*/profile/subscriptions/?$#', null),
+		'*billing_url*'        => array('#\*web_dir\*/profile/billing/?$#', null),
+	);
+
+	/**
+	 * Columns whose whole value is one link: table => [primary key, columns].
+	 * Found by scanning every text column named *_link, *_url, *_path on
+	 * localdev and dev; a link to another site is left alone.
+	 */
+	const LINK_COLUMNS = array(
+		'pmu_public_menus'       => array('pmu_public_menu_id', array('pmu_link')),
+		'ntf_notifications'      => array('ntf_notification_id', array('ntf_link')),
+		'url_urls'               => array('url_url_id', array('url_redirect_url')),
+		'evt_events'             => array('evt_event_id', array('evt_external_register_link')),
+		'pro_products'           => array('pro_product_id', array('pro_digital_link')),
+		'bkn_bookings'           => array('bkn_booking_id', array('bkn_cancel_link', 'bkn_reschedule_link')),
+		'cal_entries'            => array('cal_entry_id', array('cal_link')),
+		'itm_items'              => array('itm_item_id', array('itm_link')),
+		'prq_product_requirements' => array('prq_product_requirement_id', array('prq_link')),
+		'pfi_persona_feed_items' => array('pfi_persona_feed_item_id', array('pfi_link', 'pfi_author_link')),
+	);
+
+	/** [old, new base, is prefix] for this site, longest old first; built by plan(). */
+	private static $plan = null;
+
+	/** The site's own host, for absolute links. */
+	private static $host = null;
+
+	/**
+	 * Run the rewrite unless this site has had it.
+	 *
+	 * @return array|null what changed (table.column => rows), or null when it had already run
+	 */
+	public static function runOnce(): ?array {
+		$settings = Globalvars::get_instance();
+		if ((string)$settings->get_setting(self::SETTING, true, true) === self::STAMP) {
+			return null;
+		}
+		$changed = self::run();
+		Setting::put(self::SETTING, self::STAMP);
+		return $changed;
+	}
+
+	/**
+	 * Rewrite every stored link to an old address, whatever the stamp says.
+	 *
+	 * @return array table.column => rows changed
+	 */
+	public static function run(): array {
+		self::$plan = null;
+		self::$host = null;
+		$dblink = DbConnector::get_instance()->get_db_link();
+		$changed = array();
+
+		foreach (self::LINK_COLUMNS as $table => list($pkey, $columns)) {
+			foreach ($columns as $column) {
+				if (!self::columnExists($dblink, $table, $column) || !self::columnExists($dblink, $table, $pkey)) {
+					continue;
+				}
+				$rows = $dblink->query("SELECT $pkey, $column FROM $table WHERE $column IS NOT NULL AND $column <> ''")->fetchAll(PDO::FETCH_NUM);
+				$update = $dblink->prepare("UPDATE $table SET $column = ? WHERE $pkey = ?");
+				foreach ($rows as list($id, $link)) {
+					$new = self::rewriteLink((string)$link);
+					if ($new !== null) {
+						$update->execute(array($new, $id));
+						$changed["$table.$column"] = ($changed["$table.$column"] ?? 0) + 1;
+					}
+				}
+			}
+		}
+
+		foreach (self::RICH_TEXT as $table => list($pkey, $columns, $condition)) {
+			foreach ($columns as $column) {
+				if (!self::columnExists($dblink, $table, $column)) {
+					continue;
+				}
+				$where = "($column ILIKE '%href%' OR $column ILIKE '%action%')" . ($condition !== '' ? " AND $condition" : '');
+				$name_column = $table === 'emt_email_templates' ? 'emt_name' : "''";
+				$rows = $dblink->query("SELECT $pkey, $column, $name_column FROM $table WHERE $where")->fetchAll(PDO::FETCH_NUM);
+				$update = $dblink->prepare("UPDATE $table SET $column = ? WHERE $pkey = ?");
+				foreach ($rows as list($id, $text, $template)) {
+					$new = self::rewriteHtml((string)$text, $table === 'emt_email_templates' ? self::templateVariables((string)$template) : array());
+					if ($new !== (string)$text) {
+						$update->execute(array($new, $id));
+						$changed["$table.$column"] = ($changed["$table.$column"] ?? 0) + 1;
+					}
+				}
+			}
+		}
+
+		if (self::columnExists($dblink, 'pac_page_contents', 'pac_config')) {
+			$rows = $dblink->query("SELECT pac_page_content_id, pac_config FROM pac_page_contents WHERE pac_config IS NOT NULL")->fetchAll(PDO::FETCH_NUM);
+			$update = $dblink->prepare('UPDATE pac_page_contents SET pac_config = ? WHERE pac_page_content_id = ?');
+			foreach ($rows as list($id, $json)) {
+				// Objects stay objects: an empty {} must not come back [].
+				$config = json_decode((string)$json);
+				if (!is_object($config) && !is_array($config)) {
+					continue;
+				}
+				$moved = false;
+				$config = self::rewriteValues($config, $moved);
+				if ($moved) {
+					$update->execute(array(json_encode($config, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), $id));
+					$changed['pac_page_contents.pac_config'] = ($changed['pac_page_contents.pac_config'] ?? 0) + 1;
+				}
+			}
+		}
+
+		// SEO rows are keyed by address: take in the pages at their new ones.
+		if (class_exists('SeoPageMetadata') && method_exists('SeoPageMetadata', 'sync_inventory')) {
+			SeoPageMetadata::sync_inventory();
+		}
+		StaticPageCache::clearAll();
+		return $changed;
+	}
+
+	/**
+	 * The link patterns that become variables in one stored template:
+	 * pattern => variable, for each variable that template will be sent with.
+	 */
+	public static function templateVariables(string $template): array {
+		$out = array();
+		foreach (self::TEMPLATE_LINKS as $variable => list($pattern, $templates)) {
+			$supplied = $templates === null
+				? (string)(EmailTemplateVars::merge($template, array())[trim($variable, '*')] ?? '') !== ''
+				: in_array($template, $templates, true);
+			if ($supplied) {
+				$out[$pattern] = $variable;
+			}
+		}
+		return $out;
+	}
+
+	/** A decoded JSON value with each string that is a link to an old address rewritten. */
+	private static function rewriteValues($value, bool &$moved) {
+		if (is_string($value)) {
+			$new = self::rewriteLink($value);
+			if ($new !== null) {
+				$moved = true;
+				return $new;
+			}
+			return $value;
+		}
+		if (is_array($value)) {
+			foreach ($value as $k => $v) {
+				$value[$k] = self::rewriteValues($v, $moved);
+			}
+		} elseif (is_object($value)) {
+			foreach (get_object_vars($value) as $k => $v) {
+				$value->$k = self::rewriteValues($v, $moved);
+			}
+		}
+		return $value;
+	}
+
+	/**
+	 * The new address for a link to an old one, or null when the link is not
+	 * to an old address (or its new address is the same). A link on the
+	 * site's own address stays absolute; a query string or fragment is kept.
+	 */
+	public static function rewriteLink(string $link): ?string {
+		$prefix = '';
+		$path = $link;
+		// An email template's *web_dir* is the site's own address.
+		if (strpos($link, '*web_dir*/') === 0) {
+			$prefix = '*web_dir*';
+			$path = substr($link, strlen('*web_dir*'));
+		} elseif (preg_match('#^(https?://([^/?\#]+))(/.*)?$#i', $link, $m)) {
+			if (strcasecmp($m[2], self::host()) !== 0 || !isset($m[3])) {
+				return null;
+			}
+			$prefix = $m[1];
+			$path = $m[3];
+		}
+		if ($path === '' || $path[0] !== '/') {
+			return null;
+		}
+		foreach (self::plan() as list($old, $base, $is_prefix)) {
+			if ($is_prefix) {
+				if (strncmp($path, $old, strlen($old)) !== 0 || strlen($path) === strlen($old)) {
+					continue;
+				}
+				$new = $base . '/' . substr($path, strlen($old));
+			} else {
+				if ($path !== $old && !(strncmp($path, $old, strlen($old)) === 0 && strpos('/?#', $path[strlen($old)]) !== false)) {
+					continue;
+				}
+				$new = $base . substr($path, strlen($old));
+			}
+			return $new === $path ? null : $prefix . $new;
+		}
+		return null;
+	}
+
+	/**
+	 * Rich text with each link (href or form action, quoted or not) to an old
+	 * address rewritten; everything else untouched. $variables first turns a
+	 * link matching a pattern into a template variable (TEMPLATE_LINKS).
+	 */
+	public static function rewriteHtml(string $html, array $variables = array()): string {
+		// An attribute follows whitespace inside a tag: "?action=/x" in a query
+		// string or in text is not one.
+		return preg_replace_callback('/(?<=\s)((?:href|action)\s*=\s*)(?:(["\'])([^"\']*)\2|([^\s"\'>]+))/i', function ($m) use ($variables) {
+			$quote = ($m[2] ?? '') !== '' ? $m[2] : '';
+			$raw = $quote !== '' ? $m[3] : ($m[4] ?? '');
+			$link = html_entity_decode($raw, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+			foreach ($variables as $pattern => $variable) {
+				if (preg_match($pattern, $link)) {
+					return $m[1] . $quote . $variable . $quote;
+				}
+			}
+			$new = self::rewriteLink($link);
+			if ($new === null) {
+				return $m[0];
+			}
+			// An unquoted link stays unquoted: the new address has no space or quote.
+			return $m[1] . $quote . htmlspecialchars($new, ENT_QUOTES | ENT_HTML5, 'UTF-8', false) . $quote;
+		}, $html);
+	}
+
+	/**
+	 * This site's moves: [old, new base, is prefix], longest old address
+	 * first. A move whose plugin is not installed here, or no longer declares
+	 * the area, is left out: links to it stay as they are.
+	 */
+	private static function plan(): array {
+		if (self::$plan !== null) {
+			return self::$plan;
+		}
+		$plan = array();
+		foreach (self::MOVES as list($old, $plugin, $area, $sub)) {
+			if ($area === null) {
+				$base = $sub;
+			} else {
+				try {
+					$base = PluginAreas::areaPath($plugin, $area, $sub);
+				} catch (InvalidArgumentException $e) {
+					continue;
+				}
+			}
+			$is_prefix = substr($old, -1) === '/';
+			$plan[] = array($old, $base, $is_prefix);
+		}
+		usort($plan, function ($a, $b) {
+			return strlen($b[0]) - strlen($a[0]);
+		});
+		return self::$plan = $plan;
+	}
+
+	private static function host(): string {
+		if (self::$host === null) {
+			$web_dir = (string)Globalvars::get_instance()->get_setting('webDir');
+			self::$host = rtrim(preg_replace('#^https?://#i', '', $web_dir), '/');
+			self::$host = explode('/', self::$host)[0];
+		}
+		return self::$host;
+	}
+
+	private static function columnExists(PDO $dblink, string $table, string $column): bool {
+		$q = $dblink->prepare('SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?');
+		$q->execute(array($table, $column));
+		return (bool)$q->fetchColumn();
+	}
+}

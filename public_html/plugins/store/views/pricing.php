@@ -88,7 +88,7 @@ $page->public_header([
             <p class="jy-pricing-help-text">Not sure which plan is right for you? Our team is here to help you find the perfect solution for your needs.</p>
             <div class="jy-pricing-help-actions">
                 <a href="/contact" class="btn btn-primary">Contact Us</a>
-                <a href="/products" class="btn btn-outline">View All Products</a>
+                <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-outline">View All Products</a>
             </div>
         </div>
 

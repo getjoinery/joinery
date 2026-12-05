@@ -2,6 +2,7 @@
 /**
  * BookingType — a bookable appointment kind: duration, windows, notice, buffers.
  *
+ * @version 1.2 - RESERVED_SLUGS ('manage' is the book area's fixed page), refused when the slug is set; page_url() builds /book/{slug}
  * @version 1.1 - prefix bty, table bty_booking_types: bkt is BackupTarget's alone
  *   (specs/implemented/shared_prefixes_first_three.md)
  */
@@ -9,6 +10,7 @@ require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 
 class BookingTypeException extends SystemBaseException {}
+class DisplayableBookingTypeException extends BookingTypeException implements DisplayableErrorMessage {}
 
 class BookingType extends SystemBase {
 
@@ -19,6 +21,12 @@ class BookingType extends SystemBase {
 
 	const BOOKING_STATUS_INACTIVE = 0;
 	const BOOKING_STATUS_ACTIVE = 1;
+
+	/**
+	 * Slugs a booking page may not take: the book area's fixed pages, which
+	 * sit beside the slugs at /book/{slug} (specs/plugin_page_addresses.md §3).
+	 */
+	const RESERVED_SLUGS = array('manage');
 
 	public static $field_specifications = array(
 	    'bty_booking_type_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
@@ -75,6 +83,32 @@ class BookingType extends SystemBase {
 		$results = new MultiBookingType(array('slug' => $slug, 'deleted' => false));
 		$results->load();
 		return count($results) ? $results->get(0) : false;
+	}
+
+	/**
+	 * Refuse a slug that is one of the book area's fixed pages, when the slug
+	 * is set: a row stored before the rule keeps saving until its owner
+	 * renames it.
+	 */
+	function prepare() {
+		$slug = strtolower(trim((string)$this->get('bty_slug')));
+		if ((!$this->key || in_array('bty_slug', $this->changed_columns(), true))
+				&& in_array($slug, self::RESERVED_SLUGS, true)) {
+			throw new DisplayableBookingTypeException("The URL slug '$slug' is taken by a page of its own; choose another.");
+		}
+	}
+
+	/**
+	 * The public booking page: /book/{slug} at the word the site gave the book
+	 * area. Null with no slug.
+	 */
+	function page_url(bool $absolute = false): ?string {
+		$slug = (string)$this->get('bty_slug');
+		if ($slug === '') {
+			return null;
+		}
+		$path = PluginAreas::areaPath('bookings', 'book', rawurlencode($slug));
+		return $absolute ? LibraryFunctions::get_absolute_url($path) : $path;
 	}
 
 	function is_active() {

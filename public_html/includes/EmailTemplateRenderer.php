@@ -19,6 +19,7 @@ class EmailTemplateError extends Exception {}
  * fill_template() has the site fill them with this same class, so every
  * getter answers as it would on the site.
  *
+ * @version 1.3 - fill_template() merges the variables a plugin supplies to the template (EmailTemplateVars)
  * @version 1.2 - the unused aliases (getEmailHtml, getEmailText, getEmailSubject, is_sendable) and reset() are gone
  * @version 1.1 - filled on the site when EmailSender::$remote is set (specs/sandboxed_plugin_email.md)
  */
@@ -207,6 +208,10 @@ class EmailTemplateRenderer {
             $this->email_has_content = (bool)$filled['has_content'];
             return $filled['set_values'];
         }
+        // Variables a plugin supplies to every send of this template
+        // (EmailTemplateVars). Here, on the site, never inside a fence: a
+        // sandboxed plugin's fill is the branch above, merged by the site.
+        $values = EmailTemplateVars::merge((string)$this->template_name, is_array($values) ? $values : array());
         // Override tracking values if provided
         if (isset($values['utm_source'])) {
             $this->utm_source = $values['utm_source'];

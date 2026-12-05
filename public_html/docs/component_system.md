@@ -572,7 +572,7 @@ function newsletter_signup_logic($config) {
 }
 ```
 
-Key pattern: the logic function returns data — it does **not** handle form submission. The newsletter form posts to the existing `/list/{slug}` or `/lists` endpoints, reusing all existing subscription logic.
+Key pattern: the logic function returns data — it does **not** handle form submission. The newsletter form posts to the email_lists plugin's own pages (a list's page, or the lists page, at the lists area's word), reusing all existing subscription logic.
 
 ### Error Handling
 

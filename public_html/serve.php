@@ -1,6 +1,7 @@
 <?php
 // serve.php - Hybrid routing system with RouteHelper
 // Core dependencies (PathHelper, Globalvars, SessionControl) are loaded by RouteHelper after static route check
+// @version 1.19.1 — route examples name core pages only.
 // @version 1.19.0 — the route table lives in includes/core_routes.php, which returns it.
 // @version 1.18.0 — /profile/devices/link answers with Drive off: a phone reading end-to-end mail is linked there
 // too, and the page itself refuses when there is nothing to hand a device (DeviceLink::linking_available()).
@@ -57,7 +58,7 @@ require_once(__DIR__ . '/includes/RouteHelper.php');
  * '/ajax/*' => ['view' => 'ajax/{file}']       // Plugin override automatic
  * '/utils/*' => ['view' => 'utils/{file}']     // Plugin override automatic
  * '/page/{slug}' => ['view' => 'views/page', 'check_setting' => 'page_contents_active']  // {slug} captured into $params['slug']
- * '/event/{slug}/{date}' => ['view' => 'views/event']  // Multiple URL placeholders
+ * '/profile/calendar/entry/{parent_id}/occurrence/{occurrence_date}' => ['view' => 'views/profile/calendar']  // Multiple URL placeholders
  *
  * NOTE: All routes set $is_valid_page = true by default
  * Use ['valid_page' => false] to override for non-tracked pages

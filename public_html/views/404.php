@@ -67,8 +67,9 @@ $page->public_header([
                     <div class="grid-2 jy-e404-links-grid">
                         <ul class="jy-e404-list">
                             <li class="jy-e404-li"><a href="/blog">&#8250; Blog</a></li>
-                            <li class="jy-e404-li"><a href="/products">&#8250; Products</a></li>
-                            <li class="jy-e404-li"><a href="/pricing">&#8250; Pricing</a></li>
+                            <?php foreach (SiteLinkRegistry::links('suggested_page') as $suggested): ?>
+                            <li class="jy-e404-li"><a href="<?php echo htmlspecialchars($suggested['url'], ENT_QUOTES, 'UTF-8'); ?>">&#8250; <?php echo htmlspecialchars($suggested['label'], ENT_QUOTES, 'UTF-8'); ?></a></li>
+                            <?php endforeach; ?>
                         </ul>
                         <ul class="jy-e404-list">
                             <li class="jy-e404-li"><a href="/login">&#8250; Login</a></li>

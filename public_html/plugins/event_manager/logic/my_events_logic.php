@@ -6,6 +6,7 @@
  * active / expired / canceled / completed, default all), offset (10/page).
  * Shares events_profile_logic.php's query path and status derivation.
  *
+ * @version 1.0.2 - the session link from Event::sessions_page_url()
  * @version 1.0.1
  */
 
@@ -53,9 +54,7 @@ function my_events_logic(array $input): LogicResult {
 		if ($status_filter != 'all' && $status_filter != $status) continue;
 
 		$next_session = $event->get_next_session();
-		$session_url = $event->get('evt_session_display_type') == 2
-			? '/profile/event_sessions_course?evt_event_id=' . $event->key
-			: '/profile/event_sessions?evt_event_id=' . $event->key;
+		$session_url = $event->sessions_page_url();
 
 		$all_events[] = array(
 			'registrant_id'     => (int)$event_registrant->key,

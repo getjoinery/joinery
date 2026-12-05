@@ -1,8 +1,10 @@
 <?php
 /**
- * Public booking page (/book/{slug}). Renders the slot picker and the invitee
+ * Public booking page (/book/{slug}, the book area). Renders the slot picker and the invitee
  * form; on success shows a confirmation. The booking type and host come from the
  * plugin's book_logic.
+ *
+ * @version 1.1 - links from the book area (BookingType::page_url(), Booking::manage_url())
  */
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getIncludePath('includes/ComponentRenderer.php'));
@@ -27,7 +29,7 @@ echo PublicPage::BeginPage($title, array());
 	$cb = $confirmed_booking;
 	$ctz = SessionControl::get_instance()->get_timezone();
 	$when = LibraryFunctions::convert_time($cb->get('bkn_start_time'), 'UTC', $ctz, 'l, M j, Y g:i A T');
-	$manage = '/booking/manage?token=' . htmlspecialchars($cb->get('bkn_action_token'));
+	$manage = htmlspecialchars($cb->manage_url(), ENT_QUOTES, 'UTF-8');
 	?>
 	<h1>You're booked!</h1>
 	<p><strong><?php echo htmlspecialchars($type->get('bty_name')); ?></strong><br><?php echo htmlspecialchars($when); ?></p>
@@ -47,7 +49,7 @@ echo PublicPage::BeginPage($title, array());
 	<?php endif; ?>
 
 	<?php
-	$formwriter = $page->getFormWriter('bookform', ['action' => '/book/' . $type->get('bty_slug')]);
+	$formwriter = $page->getFormWriter('bookform', ['action' => $type->page_url()]);
 	$formwriter->begin_form();
 	$formwriter->hiddeninput('book_submit', '', ['value' => '1']);
 	// The invitee's time zone, for storage (display already follows the picker's).

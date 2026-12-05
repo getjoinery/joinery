@@ -105,11 +105,14 @@ $result = EmailListSubscriptions::request(null, $v, array($a->key), EmailListSub
 check($result['pending'] === array((int)$a->key) && $result['sent'], 'it is pending and its confirmation email went', json_encode($result));
 check(User::GetByEmail($v) === false || User::GetByEmail($v) === null, 'no account is made for the address');
 check(count($pending_rows($v)) === 1, 'one pending row');
+$vrows = $pending_rows($v);
+check($vrows && $vrows[0]['mlp_first_name'] === 'Doi' && $vrows[0]['mlp_last_name'] === 'Visitor', 'the typed names wait with it');
 
 section('Opening the link confirms nothing; the button does');
 $token = $known_token($v);
 $res = harness_call_logic('plugins/email_lists/logic/confirm_logic.php', 'confirm_logic', array('t' => $token), 'GET');
 check(($res->data['state'] ?? '') === 'confirm' && count($pending_rows($v)) === 1 && !User::GetByEmail($v), 'a GET shows the button and changes nothing');
+check(($res->data['names'] ?? null) === array('first_name' => 'Doi', 'last_name' => 'Visitor'), 'and shows the names the new account will take', json_encode($res->data['names'] ?? null));
 $_SERVER['REMOTE_ADDR'] = '192.0.2.78';
 $res = harness_call_logic('plugins/email_lists/logic/confirm_logic.php', 'confirm_logic', array('t' => $token), 'POST');
 $_SERVER['REMOTE_ADDR'] = '192.0.2.77';
@@ -120,6 +123,7 @@ if ($vu) {
 	check($reg && $reg->get('mlr_confirm_source') === MailingListRegistrant::SOURCE_LINK && $reg->get('mlr_confirm_time')
 		&& (string)$reg->get('mlr_confirm_ip') === '192.0.2.78' && $reg->get('mlr_confirm_email') === $v, 'with the time, IP, source and address');
 	check((bool)(new User($vu->key, TRUE))->get('usr_email_is_verified'), 'and the address is verified');
+	check((new User($vu->key, TRUE))->get('usr_first_name') === 'Doi' && (new User($vu->key, TRUE))->get('usr_last_name') === 'Visitor', 'the new account carries the typed names');
 	check($a->is_consented($vu->key) && count($pending_rows($v)) === 0, 'the person is in the audience and the request is gone');
 	$res = harness_call_logic('plugins/email_lists/logic/confirm_logic.php', 'confirm_logic', array('t' => $token), 'GET');
 	check(($res->data['state'] ?? '') === 'invalid', 'the link does not work twice');

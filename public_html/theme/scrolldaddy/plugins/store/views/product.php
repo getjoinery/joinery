@@ -89,7 +89,7 @@ Career Area
 				}
 					//DO NOT DISPLAY THE PRODUCT IF IT IS SOLD OUT 
 				else if(!$product->is_sold_out()){
-					$product_url = '/product/' . $product->get('pro_link');
+					$product_url = $product->get_url();
 					$formwriter = $page->getFormWriter('product_form', ['action' => $product_url, 'method' => 'POST']);
 					echo $formwriter->begin_form();
 					$formwriter->hiddeninput('product_id', '', ['value' => $product_id]);

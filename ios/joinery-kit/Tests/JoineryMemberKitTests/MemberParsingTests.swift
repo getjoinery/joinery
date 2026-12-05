@@ -121,7 +121,7 @@ final class MemberParsingTests: XCTestCase {
         let reg = try XCTUnwrap(page.registrations.first)
         XCTAssertEqual(reg.eventName, "Fixture Capture Event FIXE55676")
         XCTAssertEqual(reg.status, "active")
-        XCTAssertEqual(reg.webURL, "/profile/event_sessions?evt_event_id=104")
+        XCTAssertEqual(reg.webURL, "/profile/events/sessions?evt_event_id=104")
     }
 
     // MARK: conversation_list

@@ -13,7 +13,7 @@ $receipts = $cart->last_receipt;
 // A payment taken but not made into an order (cart_charge) is shown in place
 // of any receipt: the buyer has paid and is asked to contact the site, and
 // nothing here offers the cart for payment again.
-$not_completed = $session->get_messages('/cart_confirm', DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, ShoppingCart::PAYMENT_NOT_COMPLETED);
+$not_completed = $session->get_messages(StoreAddress::get('cart', 'confirm'), DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, ShoppingCart::PAYMENT_NOT_COMPLETED);
 $session->mark_shown($not_completed);
 
 $page = new PublicPage();
@@ -176,7 +176,7 @@ $page->public_header([
                 <?php endif; ?>
 
                 <div class="jy-cc-actions-row">
-                    <a href="/cart" class="btn btn-primary">Return to Cart</a>
+                    <a href="<?php echo htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Return to Cart</a>
                     <a href="/" class="btn btn-outline">Back to Home</a>
                 </div>
             </div>

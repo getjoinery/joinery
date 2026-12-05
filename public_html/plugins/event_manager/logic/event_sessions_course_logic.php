@@ -37,7 +37,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$page_vars['event'] = $event;
 	if($event->get('evt_session_display_type') != 2){
 		//REDIRECT
-		return LogicResult::redirect('/profile/event_sessions?evt_event_id='. $event->key);
+		return LogicResult::redirect($event->sessions_page_url());
 	}
 
 	if ($event && $session->get_user_id() && $event->can_read($session)) {

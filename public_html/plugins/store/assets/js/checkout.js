@@ -7,12 +7,19 @@
  *   data-co-continue="key"    checks a section and moves on;
  *   data-co-apply-coupon / data-co-remove-coupon="code";
  *   data-co-action="login | complete | apply-coupon | close-login | login-submit".
+ * The page's addresses ride on its wrapper, the store's area words decide them:
+ *   data-co-checkout-url, data-co-charge-url.
  *
+ * @version 1.2 - the checkout and charge addresses come from the page
  * @version 1.1 - its messages and the sign-in box show by the hidden property: each starts [hidden], which
  *   beats a style.display, so none of them ever appeared
  * @version 1.0
  */
 (function() {
+    var wrap = document.querySelector('[data-co-checkout-url]');
+    var checkoutUrl = wrap ? wrap.getAttribute('data-co-checkout-url') : '';
+    var chargeUrl = wrap ? wrap.getAttribute('data-co-charge-url') : '';
+
     function openSection(sectionKey) {
         var sections = document.querySelectorAll('.checkout-section');
         sections.forEach(function(el) {
@@ -77,9 +84,9 @@
     function submitBilling(andComplete) {
         var form = document.createElement('form');
         form.method = 'POST';
-        // A free order completes at /cart_charge as a POST; the billing step
-        // alone goes back to /checkout.
-        form.action = andComplete ? '/cart_charge' : '/checkout';
+        // A free order completes at the charge page as a POST; the billing
+        // step alone goes back to the checkout page.
+        form.action = andComplete ? chargeUrl : checkoutUrl;
 
         var email = document.getElementById('contact_email') ? document.getElementById('contact_email').value.trim() : '';
         var firstName = document.getElementById('billing_first_name') ? document.getElementById('billing_first_name').value.trim() : '';
@@ -206,7 +213,7 @@
             return;
         }
 
-        // Submit as a real form POST to /login with redirect back to /cart
+        // Submit as a real form POST to /login with redirect back to the checkout
         var form = document.createElement('form');
         form.method = 'POST';
         form.action = '/login';
@@ -214,7 +221,7 @@
         var fields = {
             'email': email,
             'password': password,
-            'redirect': '/checkout'
+            'redirect': checkoutUrl
         };
         for (var key in fields) {
             var input = document.createElement('input');

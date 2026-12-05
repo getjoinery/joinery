@@ -14,7 +14,11 @@ require_once(PathHelper::getIncludePath('plugins/bookings/data/booking_emails_cl
  * bke_booking_emails keyed by booking + kind + offset + booking start time, so
  * re-runs send nothing and a rescheduled booking (new start time) earns a fresh
  * set of reminders. Suppressed for canceled / no-show bookings and types with
- * native emails turned off.
+ * native emails turned off. Links are built from the book area's word
+ * (Booking::manage_url(), BookingType::page_url()), absolute through
+ * get_absolute_url, which knows the site's address outside a request.
+ *
+ * @version 1.1 - links from the book area (/book/manage, /book/{slug})
  */
 class BookingEmailsTask implements ScheduledTaskInterface {
 
@@ -92,7 +96,7 @@ class BookingEmailsTask implements ScheduledTaskInterface {
 		if (!$client->key || !$client->get('usr_email')) { return false; }
 		$tz = $booking->get('bkn_invitee_timezone') ?: ($client->get('usr_timezone') ?: 'UTC');
 		$when = LibraryFunctions::convert_time($booking->get('bkn_start_time'), 'UTC', $tz, 'l, M j, Y g:i A T');
-		$manage = $this->baseUrl() . '/booking/manage?token=' . $booking->get('bkn_action_token');
+		$manage = $booking->manage_url(true);
 		$body = '<p>Reminder: your booking is coming up.</p>'
 			. '<p><strong>' . htmlspecialchars($type->get('bty_name')) . '</strong><br>' . htmlspecialchars($when) . '</p>'
 			. '<p><a href="' . htmlspecialchars($manage) . '">Manage this booking</a></p>';
@@ -107,7 +111,7 @@ class BookingEmailsTask implements ScheduledTaskInterface {
 		if (!$client->key || !$client->get('usr_email')) { return false; }
 		$body = '<p>Thanks for meeting!</p><p>We hope your <strong>' . htmlspecialchars($type->get('bty_name')) . '</strong> went well.</p>';
 		if ($type->get('bty_slug')) {
-			$body .= '<p><a href="' . htmlspecialchars($this->baseUrl() . '/book/' . $type->get('bty_slug')) . '">Book again</a></p>';
+			$body .= '<p><a href="' . htmlspecialchars((string)$type->page_url(true)) . '">Book again</a></p>';
 		}
 		try {
 			(new EmailSender())->send(EmailMessage::create($client->get('usr_email'), 'Following up: ' . $type->get('bty_name'), $body));
@@ -115,12 +119,4 @@ class BookingEmailsTask implements ScheduledTaskInterface {
 		} catch (Exception $e) { error_log('booking followup failed: ' . $e->getMessage()); return false; }
 	}
 
-	private function baseUrl() {
-		// get_absolute_url is the one place that knows how to build a link
-		// outside a request: webDir for the host, protocol_mode (or the
-		// observed scheme) for the protocol. Both are set on every deployment,
-		// which is what this needs — a scheduled task has no HTTP_HOST to fall
-		// back on, so a wrong answer here mails a dead link to a customer.
-		return rtrim(LibraryFunctions::get_absolute_url(''), '/');
-	}
 }

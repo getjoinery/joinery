@@ -176,7 +176,8 @@ foreach (array('plugins', 'theme', 'views', 'adm') as $dir) {
 	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . $dir, FilesystemIterator::SKIP_DOTS));
 	foreach ($it as $file) {
 		if ($file->getExtension() !== 'php' || strpos($file->getPathname(), '/tests/') !== false) { continue; }
-		if (preg_match('#href=["\'][^"\']*/profile/orders_recurring_action#', (string)file_get_contents($file->getPathname()))) {
+		// The cancel page is named by its address or by its page key.
+		if (preg_match('#href=["\']?[^>]{0,200}(/profile/orders_recurring_action|recurring_action)#', (string)file_get_contents($file->getPathname()))) {
 			$links[] = substr($file->getPathname(), strlen($root));
 		}
 	}

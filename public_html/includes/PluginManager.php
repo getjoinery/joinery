@@ -16,6 +16,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * @version 1.35 - activation refuses a required extension that is not loaded and that host_apps.json does not
  *                approve for the plugin, and warns on an unapproved requires.packages name: the platform installs
  *                neither (ApprovedDependencies; specs/no_plugin_root.md B1)
+ * @version 1.35 - sync ends with the once-per-site rewrite of links to moved plugin pages
  * @version 1.34 - sync follows each area's manifest word and fallback
  * @version 1.33 - areas (specs/plugin_page_addresses.md §2): install checks them and refuses a name a word holds; activation and sync give areas their words; sync reports words core now answers; uninstall deletes the words
  * @version 1.32 - activation refuses a plugin named like a core page only when the plugin also answers that page's address; sync warns when an active one starts to
@@ -2216,6 +2217,18 @@ class PluginManager extends AbstractExtensionManager {
             } catch (Throwable $e) {
                 $result['warnings'][] = "$plugin_name: install ledger - " . $e->getMessage();
             }
+        }
+
+        // Once per site, after the areas have their words: stored links to the
+        // addresses that moved into plugin areas follow them (PluginAddressMoves).
+        try {
+            $moved = PluginAddressMoves::runOnce();
+            if (!empty($moved)) {
+                $result['address_moves'] = $moved;
+            }
+        } catch (Throwable $e) {
+            $result['warnings'][] = 'Stored links to moved plugin pages were not rewritten; the next sync tries again - ' . $e->getMessage();
+            error_log('PluginManager sync: PluginAddressMoves: ' . $e->getMessage());
         }
 
         return $result;

@@ -70,7 +70,7 @@ $page->public_header([
                                 <div class="muted text-sm">Expires <?php echo $payment_method['exp_month']; ?>/<?php echo $payment_method['exp_year']; ?></div>
                             </div>
                         </div>
-                        <form method="POST" action="/profile/billing">
+                        <form method="POST" action="<?php echo htmlspecialchars(StoreAddress::get('account', 'billing'), ENT_QUOTES, 'UTF-8'); ?>">
                             <input type="hidden" name="action" value="update_payment_method">
                             <button type="submit" class="btn btn-outline btn-sm">Update Payment Method</button>
                         </form>
@@ -78,7 +78,7 @@ $page->public_header([
                     <?php else: ?>
                     <div class="jy-billing-row">
                         <span class="muted">No payment method on file.</span>
-                        <form method="POST" action="/profile/billing">
+                        <form method="POST" action="<?php echo htmlspecialchars(StoreAddress::get('account', 'billing'), ENT_QUOTES, 'UTF-8'); ?>">
                             <input type="hidden" name="action" value="update_payment_method">
                             <button type="submit" class="btn btn-primary btn-sm">Add Payment Method</button>
                         </form>
@@ -164,7 +164,7 @@ $page->public_header([
                             <span class="jy-billing-savings"><?php echo $savings_text; ?></span>
                             <?php endif; ?>
                         </div>
-                        <form method="POST" action="/profile/billing" data-jy-confirm="Switch <?php echo htmlspecialchars($product_name, ENT_QUOTES, 'UTF-8'); ?> to <?php echo htmlspecialchars($alt->get('prv_version_name'), ENT_QUOTES, 'UTF-8'); ?> billing? Your subscription will be updated and prorated.">
+                        <form method="POST" action="<?php echo htmlspecialchars(StoreAddress::get('account', 'billing'), ENT_QUOTES, 'UTF-8'); ?>" data-jy-confirm="Switch <?php echo htmlspecialchars($product_name, ENT_QUOTES, 'UTF-8'); ?> to <?php echo htmlspecialchars($alt->get('prv_version_name'), ENT_QUOTES, 'UTF-8'); ?> billing? Your subscription will be updated and prorated.">
                             <input type="hidden" name="action" value="change_billing_cycle">
                             <input type="hidden" name="odi_order_item_id" value="<?php echo (int)$item->key; ?>">
                             <input type="hidden" name="new_version_id" value="<?php echo (int)$alt->key; ?>">
@@ -234,7 +234,7 @@ $page->public_header([
                 <div class="jy-billing-empty-icon">&#128179;</div>
                 <h4 class="jy-mb-2">No billing information</h4>
                 <p class="muted jy-mb-5">You don't have any active subscriptions or past purchases.</p>
-                <a href="/products" class="btn btn-primary">Browse Products</a>
+                <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Browse Products</a>
             </div>
             <?php endif; ?>
 

@@ -90,6 +90,35 @@ Before diving in, a quick reference for the four common things plugins need to r
 
 If you find yourself writing SQL to INSERT menu rows, or CREATE TABLE statements in a migration, stop — you're on the wrong path. Those pieces come from the data class and `plugin.json` respectively.
 
+### Moving data: use what the platform has
+
+A plugin is PHP, pages and browser script. It never needs a server program of its own to move data, and it cannot install or run one. Before designing a WebSocket server, a message queue or a signed-token scheme, find the row below that matches what is talking to what.
+
+| Who talks to whom | Use | Where |
+|---|---|---|
+| Your page and this site | An API action, called with `joineryApi.post('{plugin}/{action}', {...})`. The visitor's session is the credential; a signed-out visitor is admitted by `allow_guest`. | [Exposing API Actions](#exposing-api-actions), [API § Browser sessions](api.md#browser-sessions-page-javascript) |
+| Your page, kept current ("near real time") | The same API action, asked again on a timer by `joineryPoll.create()` (`assets/js/joinery-poll.js`): one to three seconds while something is happening, slower when idle. | below |
+| Two visitors' browsers, live (voice, video, a shared cursor, a game) | The browser's own WebRTC. The site only passes the few setup messages between them, through two API actions and the poll above. | below |
+| A person here and a person on another Joinery site | Joinery Direct, a `directKinds` entry in `plugin.json`. Signed, consent-gated, addressed to a person. | [Joinery Direct](joinery_direct.md#serving-a-kind-the-plugin-surface) |
+| This site telling an outside service that something happened | A signal; the operator points a webhook at it. | [Plugin Signals & Subscribers](#plugin-signals--subscribers-declarative), [Webhooks](webhooks.md) |
+| This site calling an outside service | An ordinary HTTPS request from your logic or a scheduled task. The service is a dependency and needs the owner's approval. | [Scheduled Tasks](scheduled_tasks.md) |
+| Email arriving for a feature of your plugin | `inboundHandlers` in `plugin.json`. | [Mailbox: email handlers](../plugins/mailbox/docs/overview.md#email-handlers-and-personal-addresses) |
+| Work that takes longer than a request | A scheduled task. | [Scheduled Tasks](scheduled_tasks.md) |
+
+**Keeping a page current.** Give the page one "what changed since X" action and poll it. The poll helper never overlaps requests, backs off when the server struggles, and pauses while the tab is hidden (`pauseWhenHidden: false` keeps it going). A held connection (a WebSocket, server-sent events, a long poll) ties up one PHP worker per open tab, and a site has few. The messenger is the worked example: `plugins/messenger/logic/messenger_poll_logic.php` and `plugins/messenger/assets/js/messenger.js`.
+
+Mind the request budget when you choose a rhythm ([API § Rate Limiting](api.md#rate-limiting)). A signed-in member has 5,000 requests an hour across all their pages. Signed-out visitors share 1,000 an hour per address. One request a second is 3,600 an hour, so poll fast only while something is in progress. A page a guest keeps open and polling can give guests a budget of its own: declare `guest_rate_limit` in the action's descriptor, naming two settings your plugin declares ([API § Rate Limiting](api.md#rate-limiting)).
+
+**Two browsers, live.** Browsers carry voice, video and data straight to each other; the site carries none of it. What they need from a server is small:
+
+1. **A way to pass setup messages.** Each browser posts its offer, answer and candidate addresses to the site, and fetches the ones waiting for it. That is one table and one polling API action that carries the browser's queued messages out and brings the waiting ones back. The exchange is a few kilobytes at the start of a session. It does not need a WebSocket. The Joinery Calls plugin is a working example (`plugins/joinery_calls/docs/overview.md`).
+2. **A STUN server**, which tells a browser its own public address. Any public one works. It is an outside service, so it is a dependency and needs the owner's approval.
+3. **Optionally a TURN server**, which carries the media for the callers whose networks block a direct path. It is a program with public ports (coturn) that the operator installs. A plugin stores its address and shared secret in settings and hands each browser a short-lived credential made with `hash_hmac()`.
+
+Page script is a file in your plugin's `assets/js/` (the site's policy refuses inline script and scripts from other hosts). The site's policy lets a page's script connect only to the site itself, which the pattern above never leaves.
+
+**What a plugin cannot do.** It cannot run a background program, open a port, add a web-server proxy rule, or have root install software for it beyond what `host_apps.json` approves ([Declaring Dependencies](#declaring-dependencies)). A design that needs one of these is not a plugin design; raise it with the platform's maintainers before building around it.
+
 ### Bootstrap (Declarative)
 
 A plugin whose hooks must be **registered at runtime** — an upload purpose
@@ -308,11 +337,35 @@ The router turns `/cart/checkout` into `/store/cart/checkout` before matching, a
 | You have | Use |
 |----------|-----|
 | A page an area lists | `PluginHelper::url('store', 'cart', 'checkout', $query = [], $absolute = false)` — null while the plugin is off (show no link); throws on an undeclared area or page |
+| A page your own area lists, as a plain string (a redirect, a form action) | `PluginAreas::pagePath('store', 'cart', 'checkout', $query = [], $absolute = false)` — never null; for your own code only |
 | Any path under your own area | `PluginHelper::getInstance('store')->areaPath('cart', 'clear')` |
 | A record's own page | `public static $url_area = ['store', 'products', ''];` on the model: `get_url()` gives `/{word}/{sub-path}/{link}`, false while the plugin is off |
 | A menu entry or `publicPaths` entry | `"{area:cart}/checkout"` — stored as `{area:store.cart}/checkout` and resolved when shown; hidden while the plugin is off |
 
-Only the plugin itself, and plugins that list it in `requires_plugins`, call `url()` with its name. Core and themes never name a plugin: where they need a link to a plugin's page, they ask a registry the plugin fills (the header cart link is `plugins/store/includes/header_menu_cart_provider.php`).
+Only the plugin itself, and plugins that list it in `depends`, call `url()` with its name. Core and themes never name a plugin: where they need a link to a plugin's page, they ask a registry the plugin fills. The header cart link is one (`plugins/store/includes/header_menu_cart_provider.php`); `SiteLinkRegistry` is the general one, by role:
+
+```php
+// In the plugin's serve.php: a link core's 404 page suggests.
+SiteLinkRegistry::offer('suggested_page', 'products', function () {
+    return array('label' => 'Products', 'url' => PluginHelper::url('store', 'products', 'products'));
+});
+
+// Core or a theme: every link offered for a role, or the first one.
+foreach (SiteLinkRegistry::links('suggested_page') as $link) { ... }
+$signup = SiteLinkRegistry::link('newsletter_signup');   // null: show no form
+```
+
+The roles are `suggested_page` (the 404 page's suggestions) and `newsletter_signup` (where a theme's newsletter form posts). An offer returns `['label' => ..., 'url' => ...]`, or null for "not now".
+
+Email templates name an area page through a variable the sender fills from the area (`*subscriptions_url*`, `*billing_url*`), never `*web_dir*/...` The plugin supplies the variable once, for every sender of the template, from its `includes/bootstrap.php`:
+
+```php
+EmailTemplateVars::provide(array('subscription_cancelled', 'subscription_expired'), array('SubscriptionEmails', 'link_vars'));
+```
+
+`EmailTemplateRenderer::fill_template()` merges these into every send of the named templates; a value the sender passes for the same name wins.
+
+`tests/unit/plugin_address_literals_test.php` holds all of this: it fails on a plugin page's address written as text anywhere code, JSON or a template can hold a link, and on a `url()` call from core, a theme, or a plugin that does not depend on the one it names.
 
 **Lifecycle.** Deactivating a plugin keeps its words; uninstalling deletes them. Every change of a word clears the page cache.
 

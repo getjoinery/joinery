@@ -30,7 +30,7 @@ Admin CRUD: `/plugins/bookings/admin/admin_booking_types` (list) and `admin_book
 
 ## Invitee self-service
 
-`/booking/manage?token={bkn_action_token}` — cancel (with reason) or reschedule (a `slot_picker` for the same type; the same booking row moves to the new slot, re-checked race-safely; the old time frees automatically). No login — the token is the credential. Enforces `bty_cancel_notice_minutes` and shows the policy text.
+`/book/manage?token={bkn_action_token}` (the `book` area, whose public booking pages are `/book/{slug}`; a booking page's slug may not be `manage`) — cancel (with reason) or reschedule (a `slot_picker` for the same type; the same booking row moves to the new slot, re-checked race-safely; the old time frees automatically). No login — the token is the credential. Enforces `bty_cancel_notice_minutes` and shows the policy text.
 
 ## Host & admin operations
 

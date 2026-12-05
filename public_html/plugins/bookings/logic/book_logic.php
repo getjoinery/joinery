@@ -189,7 +189,7 @@ function book_logic(array $input): LogicResult {
 			'/profile/calendar', $client->key
 		);
 
-		return LogicResult::redirect('/book/' . $slug . '?confirmed=' . $booking->get('bkn_action_token'));
+		return LogicResult::redirect($type->page_url() . '?' . http_build_query(array('confirmed' => $booking->get('bkn_action_token'))));
 	}
 
 	return LogicResult::render($page_vars);
@@ -226,8 +226,7 @@ function booking_save_survey_answers($survey_id, $user_id, $input) {
 function booking_send_confirmation($booking, $type, $host, $client, $settings) {
 	if (!$type->get('bty_send_native_emails')) { return; }
 
-	$base = rtrim(LibraryFunctions::get_absolute_url(''), '/');
-	$manage_url = $base . '/booking/manage?token=' . $booking->get('bkn_action_token');
+	$manage_url = $booking->manage_url(true);
 
 	$client_tz = $client->get('usr_timezone') ?: 'UTC';
 	$host_tz   = $host->get('usr_timezone') ?: 'UTC';

@@ -24,14 +24,14 @@ $page->public_header(array(
             $selected_type = $_REQUEST['type'] ?? 'future';
             foreach($page_vars['tab_menus'] as $id => $name){
                 $active_class = ($id == $selected_type) ? ' active' : '';
-                echo '<a href="/events?type='.$id.'" class="filter-tab'.$active_class.'">'.htmlspecialchars($name).'</a>';
+                echo '<a href="'.htmlspecialchars($page_vars['tab_urls'][$id], ENT_QUOTES, 'UTF-8').'" class="filter-tab'.$active_class.'">'.htmlspecialchars($name).'</a>';
             }
             ?>
         </div>
 
         <!-- Subscribe to Calendar -->
         <div class="text-center mb-5">
-            <a href="/events/calendar.ics" class="text-muted small">
+            <a href="<?php echo htmlspecialchars($page_vars['calendar_url'], ENT_QUOTES, 'UTF-8'); ?>" class="text-muted small">
                 <i class="bx bx-calendar-plus"></i> Subscribe to Calendar
             </a>
         </div>
@@ -59,7 +59,7 @@ $page->public_header(array(
                     $evt_tz = $is_virtual ? ($event->evt_timezone ?: 'America/New_York') : ($event->get('evt_timezone') ?: 'America/New_York');
 
                     if ($is_virtual) {
-                        $event_url = '/event/' . $evt_link . '/' . $event->instance_date;
+                        $event_url = Event::page_url($event);
                         $pic = null;
                         if ($event->evt_fil_file_id) {
                             $pic_file = new File($event->evt_fil_file_id, TRUE);

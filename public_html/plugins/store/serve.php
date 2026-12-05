@@ -5,10 +5,13 @@
  * Core loads this on every request for the active store plugin (inside an
  * output buffer that is discarded — only the static registrations persist).
  * It is where the store wires itself into the platform's extension points and
- * runs its per-request marketing-coupon capture. Top-level store URLs are
- * declared in core serve.php with the `plugin => 'store'` option, not here —
- * plugins cannot own top-level dynamic routes.
+ * runs its per-request marketing-coupon capture, and it routes the store's
+ * pages at their areas' internal addresses (plugin.json "areas"); visitors
+ * reach them at the words the site gave the areas (/products, /cart,
+ * /profile/billing). /pricing and /profile/change-tier are still core
+ * entries (specs/plugin_page_addresses.md §11 step 4).
  *
+ * @version 1.2.0 - the store's pages route here, at its areas; it offers the 404 page its products and pricing pages
  * @version 1.1.0 - the SEO entity registers from includes/bootstrap.php
  * @version 1.0.0
  */
@@ -44,8 +47,46 @@ require_once(PathHelper::getIncludePath('plugins/store/includes/admin_user_panel
 AdminUserPanelRegistry::register(new OrdersPanel());
 AdminUserPanelRegistry::register(new SubscriptionsPanel());
 
+// ---- Suggested pages: what the 404 page offers instead ----
+// /pricing is the store's page until it becomes core's
+// (specs/plugin_page_addresses.md §6).
+SiteLinkRegistry::offer('suggested_page', 'store_products', function () {
+	if (!Globalvars::get_instance()->get_setting('products_list_items_active')) {
+		return null;
+	}
+	return array('label' => 'Products', 'url' => PluginHelper::url('store', 'products', 'products'));
+});
+SiteLinkRegistry::offer('suggested_page', 'store_pricing', function () {
+	if (!Globalvars::get_instance()->get_setting('subscriptions_active')) {
+		return null;
+	}
+	return array('label' => 'Pricing', 'url' => '/pricing');
+});
+
 // ---- Marketing-coupon capture (?coupon=CODE) ----
 // Owned by the store now — moved out of SessionControl / RouteHelper.
 if (isset($_GET['coupon'])) {
 	ShoppingCart::capture_marketing_coupon(SessionControl::get_instance());
 }
+
+// ---- Pages: the products, cart and account areas ----
+// Cart pages are one visitor's, so none is cached.
+$routes = array(
+	'dynamic' => array(
+		'/store/products'        => array('view' => 'views/products', 'check_setting' => 'products_list_items_active'),
+		'/store/products/{slug}' => array('view' => 'views/product',  'check_setting' => 'products_active'),
+
+		'/store/cart'          => array('view' => 'views/cart',         'check_setting' => 'products_active', 'static_cache' => false),
+		'/store/cart/checkout' => array('view' => 'views/checkout',     'check_setting' => 'products_active', 'static_cache' => false),
+		// Stripe's success_url and the card form land on charge, which
+		// redirects to confirm; clear empties the cart.
+		'/store/cart/charge'   => array('view' => 'views/cart_charge',  'check_setting' => 'products_active', 'static_cache' => false),
+		'/store/cart/confirm'  => array('view' => 'views/cart_confirm', 'check_setting' => 'products_active', 'static_cache' => false),
+		'/store/cart/clear'    => array('view' => 'views/cart_clear',   'check_setting' => 'products_active', 'static_cache' => false),
+
+		'/profile/store/account'                         => array('view' => 'views/profile/billing',                 'check_setting' => 'subscriptions_active'),
+		'/profile/store/account/orders'                  => array('view' => 'views/profile/orders',                  'check_setting' => 'products_active'),
+		'/profile/store/account/subscriptions'           => array('view' => 'views/profile/subscriptions',           'check_setting' => 'subscriptions_active'),
+		'/profile/store/account/orders_recurring_action' => array('view' => 'views/profile/orders_recurring_action', 'check_setting' => 'subscriptions_active'),
+	),
+);

@@ -442,7 +442,8 @@ class Example extends SystemBase
     // OPTIONAL: URL namespace for generating SEO-friendly URLs
     // Used by get_url() method to create URLs like: /example/my-record-link
     // Requires a corresponding {prefix}_link field (e.g., 'exm_link') in field_specifications
-    // Examples: 'product', 'event', 'page', 'post' - maps to /product/item-slug URLs
+    // Examples: 'page', 'post', 'video' - maps to /page/item-slug URLs. A plugin
+    // model names its area instead: public static $url_area = ['store', 'products', ''];
     public static $url_namespace = 'example';
     
     /**

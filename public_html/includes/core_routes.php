@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.1.0 — plugin pages leave: store, event_manager, email_lists, bookings and mailbox route their own (§11 step 3).
  * @version 1.0.1 — literals-and-closures note.
  * @version 1.0.0 — the table moved here from serve.php (specs/plugin_page_addresses.md §2.4).
  */
@@ -47,39 +48,16 @@ return [
         '/drive'                 => ['view' => 'views/drive', 'check_setting' => 'drive_active'],
         // A Drive folder as a zip, streamed as it is built (includes/DriveZip.php).
         '/drive/zip/{folder_id}' => ['handler' => 'includes/drive_zip_route', 'check_setting' => 'drive_active', 'valid_page' => false],
-        // event_manager: ICS handler routes — MUST precede '/event/{slug}' (which
-        // would otherwise capture the '.ics' URLs with the suffix in {slug}).
-        '/event/{slug}/{date}.ics' => ['handler' => 'includes/ics_event_route',    'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/event/{slug}.ics'        => ['handler' => 'includes/ics_event_route',    'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/events/calendar.ics'     => ['handler' => 'includes/ics_calendar_route', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/event/{slug}/{date}' => ['view' => 'views/event', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/event/{slug}'        => ['view' => 'views/event', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/location/{slug}'     => ['view' => 'views/location', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/product/{slug}'      => ['view' => 'views/product', 'plugin' => 'store', 'check_setting' => 'products_active'],
-        '/list/{slug}'         => ['view' => 'views/list', 'plugin' => 'email_lists'],
-        '/lists'               => ['view' => 'views/lists', 'plugin' => 'email_lists'],
-        // One person's confirmation link: never cached, and it names the lists.
-        '/email_lists/confirm' => ['view' => 'views/confirm', 'plugin' => 'email_lists', 'static_cache' => false],
         '/video/{slug}'        => ['view' => 'views/video', 'check_setting' => 'videos_active'],
-        '/book/{slug}'         => ['view' => 'plugins/bookings/views/book', 'check_setting' => 'bookings_active'],
-        '/booking/manage'      => ['view' => 'plugins/bookings/views/booking_manage', 'check_setting' => 'bookings_active'],
-        // One recipient's link: a confirmed page names both addresses.
-        '/mail/forward-confirm' => ['view' => 'views/forward_confirm', 'plugin' => 'mailbox', 'static_cache' => false],
         // mail_apps: Thunderbird autoconfig, at the two places a mail program
         // looks for it (the plugin answers only for mail domains this site hosts).
         '/mail/config-v1.1.xml'                         => ['view' => 'views/autoconfig', 'plugin' => 'mail_apps'],
         '/.well-known/autoconfig/mail/config-v1.1.xml' => ['view' => 'views/autoconfig', 'plugin' => 'mail_apps'],
 
-        // ---- store: view routes (files live in plugins/store/views) ----
-        '/products'    => ['view' => 'views/products',    'plugin' => 'store', 'check_setting' => 'products_list_items_active'],
-        '/cart'        => ['view' => 'views/cart',        'plugin' => 'store', 'check_setting' => 'products_active'],
-        '/checkout'    => ['view' => 'views/checkout',    'plugin' => 'store', 'check_setting' => 'products_active'],
+
+        // The store's tier offers page; core's page from §11 step 4
+        // (specs/plugin_page_addresses.md §6).
         '/pricing'     => ['view' => 'views/pricing',     'plugin' => 'store', 'check_setting' => 'subscriptions_active'],
-        // Purchase-flow endpoints — Stripe success_url / card-form POST land on
-        // /cart_charge, which redirects to /cart_confirm; /cart_clear empties the cart.
-        '/cart_charge'  => ['view' => 'views/cart_charge',  'plugin' => 'store', 'check_setting' => 'products_active'],
-        '/cart_confirm' => ['view' => 'views/cart_confirm', 'plugin' => 'store', 'check_setting' => 'products_active'],
-        '/cart_clear'   => ['view' => 'views/cart_clear',   'plugin' => 'store', 'check_setting' => 'products_active'],
 
         // Joinery-run services — a self-hosted site's owner approves the link
         // between their site and their account here; the site's key travels
@@ -124,30 +102,19 @@ return [
         // Recurring calendar occurrence edit — must precede the wildcard.
         '/profile/calendar/entry/{parent_id}/occurrence/{occurrence_date}' => ['view' => 'views/profile/calendar'],
         '/profile/calendar/entry/{entry_id}' => ['view' => 'views/profile/calendar'],
-        // ---- store: profile view routes (BEFORE the /profile/* wildcard) ----
-        '/profile/orders'                  => ['view' => 'views/profile/orders',                  'plugin' => 'store', 'check_setting' => 'products_active'],
-        '/profile/billing'                 => ['view' => 'views/profile/billing',                 'plugin' => 'store', 'check_setting' => 'subscriptions_active'],
-        '/profile/subscriptions'           => ['view' => 'views/profile/subscriptions',           'plugin' => 'store', 'check_setting' => 'subscriptions_active'],
+        // The store's plan change; it moves under the store's billing area in
+        // §11 step 4, with /pricing (BEFORE the /profile/* wildcard).
         '/profile/change-tier'             => ['view' => 'views/profile/change-tier',             'plugin' => 'store', 'check_setting' => 'subscriptions_active'],
-        '/profile/orders_recurring_action' => ['view' => 'views/profile/orders_recurring_action', 'plugin' => 'store', 'check_setting' => 'subscriptions_active'],
-        // event_manager: profile view routes (BEFORE the /profile/* wildcard)
-        '/profile/events'                => ['view' => 'views/profile/events',                'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/profile/event_sessions'        => ['view' => 'views/profile/event_sessions',        'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/profile/event_sessions_course' => ['view' => 'views/profile/event_sessions_course', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/profile/event_withdraw'        => ['view' => 'views/profile/event_withdraw',        'plugin' => 'event_manager', 'check_setting' => 'events_active'],
         // Device-link approval. Explicit because the path has a segment the
         // /profile/* wildcard would not resolve to a flat view file, and the URL
         // is printed on another screen for the user to type — it has to be the
         // readable one.
         '/profile/devices/link' => ['view' => 'views/profile/devices_link'],
         '/profile/*' => ['view' => 'views/profile/{path}'],
-        '/events' => ['view' => 'views/events', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
-        '/event_waiting_list' => ['view' => 'views/event_waiting_list', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
         
-        // NOTE: Simple routes like '/login', '/register', '/logout', '/products', '/pricing', 
-        // '/lists', '/booking', '/cart', '/survey', '/password-reset-1', '/password-reset-2', 
-        // '/password-set', '/site-directory', '/rss20_feed' are now UNNECESSARY - handled by view directory fallback.
-        // They will automatically resolve to views/login.php, views/products.php, etc.
+        // A page with no placeholder, gate or option needs no route: '/login',
+        // '/survey', '/password-set' and the like resolve to views/{name}.php.
+        // A plugin's pages are routed by the plugin, at its areas' words.
     ],
     
     // Routes with custom handling (complex logic preserved)

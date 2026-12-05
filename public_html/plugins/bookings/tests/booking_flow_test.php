@@ -886,4 +886,22 @@ harness_defer(function () use ($BK_TYPE_IDS, $BK_HOST_IDS, $RUN) {
 	}
 });
 
+section('Addresses: the book area');
+
+// Links follow the word the site gave the book area (plugin.json "areas"),
+// and a booking page may not take a fixed page's word as its slug.
+$book_base = PluginAreas::areaPath('bookings', 'book');
+check($type_s->page_url() === $book_base . '/' . $type_s->get('bty_slug'),
+	'A booking page is /{book word}/{slug}', (string)$type_s->page_url());
+$probe = new Booking(NULL);
+$probe->set('bkn_action_token', 'abc123');
+check($probe->manage_url() === PluginHelper::url('bookings', 'book', 'manage') . '?token=abc123'
+	&& strpos($probe->manage_url(), $book_base . '/manage?') === 0,
+	'The manage link is /{book word}/manage?token=', $probe->manage_url());
+$reserved = new BookingType(NULL);
+$reserved->set('bty_slug', 'Manage');
+$refused = false;
+try { $reserved->prepare(); } catch (DisplayableBookingTypeException $e) { $refused = true; }
+check($refused, 'A booking page cannot take the slug manage');
+
 harness_finish();

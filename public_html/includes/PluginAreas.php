@@ -24,6 +24,7 @@
  * so an area keeps the word it got: a plugin activated later never takes it.
  * Whether a word is free is AddressSpace::holder()'s answer alone.
  *
+ * @version 1.3 - pagePath(): a listed page's address for the plugin's own code, never null
  * @version 1.2 - words come from the manifest only: word, then fallback, then the internal address; no renames, retired words or Addresses page
  * @version 1.1 - review fixes: areas checked on every read, words of areas gone from the manifest freed at sync (a malformed area keeps its words), the losing area's SEO rows move, encoded forwards, cache cleared by assign and uninstall, token plugin part takes any plugin name
  * @version 1.0
@@ -255,6 +256,18 @@ class PluginAreas {
 		if (!PluginHelper::isPluginActive($plugin)) {
 			return null;
 		}
+		return self::pagePath($plugin, $area, $page, $query, $absolute);
+	}
+
+	/**
+	 * The public address of a page an area lists in its "pages", whether or
+	 * not the plugin is active: for the plugin's own code, which runs only
+	 * while it is, and needs a plain string (a redirect, a form action).
+	 * Others call url(), which is null while the plugin is off.
+	 *
+	 * @throws InvalidArgumentException for an undeclared area or page key
+	 */
+	public static function pagePath(string $plugin, string $area, string $page, array $query = array(), bool $absolute = false): string {
 		$declared = self::declared($plugin);
 		if (!isset($declared[$area])) {
 			throw new InvalidArgumentException("Plugin '$plugin' declares no area '$area'");

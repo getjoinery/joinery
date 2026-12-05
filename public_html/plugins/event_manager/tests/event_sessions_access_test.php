@@ -8,8 +8,8 @@
 /**
  * An event's session materials go to its registrants only.
  *
- * Both pages that show them (/profile/event_sessions, and the course layout at
- * /profile/event_sessions_course) are also API actions, so the logic itself
+ * Both pages that show them (/profile/events/sessions, and the course layout at
+ * /profile/events/sessions_course) are also API actions, so the logic itself
  * must hold the materials back: a member who is not registered, or whose
  * registration has expired, gets the reason (error_message) and nothing else.
  * A registrant gets the sessions.

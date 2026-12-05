@@ -238,7 +238,7 @@ $g_trial->load();
 harness_register_row('htr_hosted_trials', 'htr_hosted_trial_id', $g_trial->key);
 $sent = array();
 HostingBuyerNotices::tell($g_site);
-check(hbn_templates($sent) === array('hosting_grace_payment') && strpos($sent[0]['vars']['billing_url'], '/profile/billing') !== false,
+check(hbn_templates($sent) === array('hosting_grace_payment') && strpos($sent[0]['vars']['billing_url'], StoreAddress::get('account', 'billing')) !== false,
 	'with where to update the card', json_encode(hbn_templates($sent)));
 
 section('Your Sites says the plan in one sentence');

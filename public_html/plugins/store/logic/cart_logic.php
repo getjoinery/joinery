@@ -35,13 +35,13 @@ function cart_logic(array $input): LogicResult {
 		// With what the line brought with it: a site's domain year and its
 		// licence are not left behind to be paid for alone.
 		$cart->remove_item_with_companions(intval($_POST['r']));
-		return LogicResult::redirect('/cart');
+		return LogicResult::redirect(StoreAddress::get('cart', 'cart'));
 	}
 
 	// Handle coupon removal
 	if ($cart_is_post && isset($_POST['rc'])) {
 		$cart->remove_coupon((string)$_POST['rc']);
-		return LogicResult::redirect('/cart');
+		return LogicResult::redirect(StoreAddress::get('cart', 'cart'));
 	}
 
 	$currency_code = $settings->get_setting('site_currency');
@@ -58,7 +58,7 @@ function cart_logic(array $input): LogicResult {
 
 		if (isset($_GET['clear_coupon_code'])) {
 			$cart->remove_coupon($_GET['clear_coupon_code']);
-			return LogicResult::redirect('/cart');
+			return LogicResult::redirect(StoreAddress::get('cart', 'cart'));
 		} else if (isset($_GET['coupon_code']) && $_GET['coupon_code']) {
 			$result = $cart->add_coupon($_GET['coupon_code']);
 			if ($result != 1) {
@@ -69,6 +69,8 @@ function cart_logic(array $input): LogicResult {
 
 	$page_vars['cart'] = $cart;
 	$page_vars['purchase_path_headings'] = $cart->purchase_path_headings();
+	// The store's page addresses, for theme copies of this view, which name no store page.
+	$page_vars['store_urls'] = StoreAddress::all();
 	return LogicResult::render($page_vars);
 }
 

@@ -176,7 +176,7 @@ $formwriter->textinput('pro_max_cart_count', 'Max Number that can be added to ca
 $formwriter->textinput('pro_expires', 'Purchase expires after (days, 0 for never)');
 
 if(!$product->get('pro_link') || Access::permits(10, $session)){
-	$formwriter->textinput('pro_link', 'Link (optional): '.$settings->get_setting('webDir').'/product/', [
+	$formwriter->textinput('pro_link', 'Link (optional): '.$settings->get_setting('webDir').StoreAddress::get('products', 'products').'/', [
 		'validation' => ['required' => false, 'maxlength' => 255]
 	]);
 }

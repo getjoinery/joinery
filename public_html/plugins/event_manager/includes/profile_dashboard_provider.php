@@ -13,6 +13,8 @@
  * next_session_time,expires_time,web_url}], upcoming_event_count, and
  * pending_surveys[{survey_id,event_id,event_name}] — so the app contract is
  * unchanged.
+ *
+ * @version 1.1 - links built from the my_events area (PluginHelper::url())
  */
 
 /**
@@ -66,9 +68,7 @@ function event_manager_dashboard_upcoming_events($user) {
 		}
 
 		$next_session = $event->get_next_session();
-		$web_url = $event->get('evt_session_display_type') == 2
-			? '/profile/event_sessions_course?evt_event_id=' . $event->key
-			: '/profile/event_sessions?evt_event_id=' . $event->key;
+		$web_url = $event->sessions_page_url();
 
 		// Web display: "Next session: ..." (or the event's own time string).
 		$tz = $event->get('evt_timezone');
@@ -112,10 +112,11 @@ function event_manager_dashboard_upcoming_events($user) {
 	});
 	$items = array_map(function ($entry) { return $entry['item']; }, $active);
 
-	$stat = new ProfileDashboardStat('upcoming_event_count', 'Upcoming Events', $active_count, '/profile/events');
+	$my_events = PluginHelper::url('event_manager', 'my_events', 'events');
+	$stat = new ProfileDashboardStat('upcoming_event_count', 'Upcoming Events', $active_count, $my_events);
 	// Matches the pre-extraction web profile: the Upcoming Events card always
 	// shows, with this message when the member has none.
-	return new ProfileDashboardSection('upcoming_events', 'Upcoming Events', '/profile/events', $stat, $items, 'No upcoming events.');
+	return new ProfileDashboardSection('upcoming_events', 'Upcoming Events', $my_events, $stat, $items, 'No upcoming events.');
 }
 
 /** Surveys the user still owes for events they registered for. */

@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.2 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.1 - a refused form (a requirement, the amount, the cart) shows the product page again with the
  *   reason above the form and the buyer's answers kept, not an error page
  */
@@ -217,7 +218,7 @@ function product_logic(array $input): LogicResult {
 		}
 
 		$settings = Globalvars::get_instance();
-		$dest = $settings->get_setting('cart_intermediate_page') ? '/cart' : '/checkout';
+		$dest = $settings->get_setting('cart_intermediate_page') ? StoreAddress::get('cart', 'cart') : StoreAddress::get('cart', 'checkout');
 		return LogicResult::redirect($dest);
 	}
 

@@ -134,7 +134,7 @@ class MemberParsingTest {
         val reg = page.registrations.first()
         assertEquals("Fixture Capture Event FIXE55676", reg.eventName)
         assertEquals("active", reg.status)
-        assertEquals("/profile/event_sessions?evt_event_id=104", reg.webUrl)
+        assertEquals("/profile/events/sessions?evt_event_id=104", reg.webUrl)
     }
 
     // MARK: conversation_list

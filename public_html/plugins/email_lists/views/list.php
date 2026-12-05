@@ -1,6 +1,6 @@
 <?php
 /**
- * /list/{slug} — the landing page for one mailing list.
+ * /lists/{slug} (the lists area) — the landing page for one mailing list.
  *
  * Sharing this URL is how someone is invited onto a single list, so the page is
  * a straight sign-up: no box to tick before the button does anything. A signed-in
@@ -9,7 +9,8 @@
  * Markup is the .jy-ui kit and every field comes from FormWriter, so the page
  * carries a theme's own look without knowing which theme is active.
  *
- * @version 2.0.0
+ * @version 2.0.2 - comment: the page is the lists area's
+ * @version 2.0.1
  */
 
     require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -87,10 +88,6 @@
                         'validation' => ['messages' => ['required' => 'Please enter your email address.']],
                     ]);
 
-                    $formwriter->dropinput('usr_timezone', 'Your Timezone', [
-                        'options' => Address::get_timezone_drop_array(),
-                        'value' => $settings->get_setting('default_timezone'),
-                    ]);
 
                     $formwriter->checkboxinput('privacy', 'I consent to the privacy policy.', [
                         'required' => true,

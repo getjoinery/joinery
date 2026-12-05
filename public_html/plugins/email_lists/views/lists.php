@@ -1,11 +1,12 @@
 <?php
 /**
- * /lists — every public mailing list, with one form to subscribe to any of them.
+ * The lists area's page (/lists) — every public mailing list, with one form to subscribe to any of them.
  *
  * Markup is the .jy-ui kit and every field comes from FormWriter, so the page
  * carries a theme's own look without knowing which theme is active.
  *
- * @version 2.0.0
+ * @version 2.0.2 - the form posts to the lists area's page, not a written address
+ * @version 2.0.1
  */
 
     require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -49,7 +50,7 @@
 
             <div class="jy-panel">
                 <?php
-                $formwriter = $page->getFormWriter('form1', ['action' => '/lists']);
+                $formwriter = $page->getFormWriter('form1', ['action' => PluginHelper::url('email_lists', 'lists', 'lists')]);
                 $formwriter->antispam_question_validate([]);
                 $formwriter->begin_form();
 
@@ -81,10 +82,6 @@
                         'validation' => ['messages' => ['required' => 'Please enter your email address.']],
                     ]);
 
-                    $formwriter->dropinput('usr_timezone', 'Your Timezone', [
-                        'options' => Address::get_timezone_drop_array(),
-                        'value' => $settings->get_setting('default_timezone'),
-                    ]);
 
                     $formwriter->checkboxinput('privacy', 'I consent to the privacy policy.', [
                         'required' => true,

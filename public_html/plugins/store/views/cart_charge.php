@@ -6,5 +6,5 @@
 	$page_vars = process_logic(cart_charge_logic(array_merge($_GET, $_POST, $params ?? [])));
 	
 	//NOW REDIRECT TO CONFIRMATION PAGE
-	LibraryFunctions::Redirect('/cart_confirm'); 
+	LibraryFunctions::Redirect(StoreAddress::get('cart', 'confirm')); 
 ?>

@@ -46,7 +46,7 @@ $page->public_header($page_options);
             <nav aria-label="breadcrumb">
                 <ol class="breadcrumb">
                     <li class="breadcrumb-item"><a href="/">Home</a></li>
-                    <li class="breadcrumb-item"><a href="/events">Events</a></li>
+                    <li class="breadcrumb-item"><a href="<?php echo htmlspecialchars(PluginHelper::url('event_manager', 'events', 'events'), ENT_QUOTES, 'UTF-8'); ?>">Events</a></li>
                     <li class="breadcrumb-item active" aria-current="page">Event Single</li>
                 </ol>
             </nav>
@@ -219,12 +219,8 @@ $page->public_header($page_options);
                         if (!$is_virtual_event) {
                             $calendar_links = $event->get_add_to_calendar_links();
                         }
-                        $evt_link = $evt_get('evt_link');
-                        $ics_url  = '/event/' . $evt_link;
-                        if ($is_virtual_event && isset($event->instance_date)) {
-                            $ics_url .= '/' . $event->instance_date;
-                        }
-                        $ics_url .= '.ics';
+                        // An occurrence's feed carries its date (Event::page_url()).
+                        $ics_url  = Event::page_url($event) . '.ics';
                     ?>
                     <div class="widget bg-white rounded-4 shadow-sm p-4 mb-4">
                         <h4 class="mb-3">Add to Calendar</h4>
@@ -310,7 +306,7 @@ $page->public_header($page_options);
                                         </div>
                                         <div class="accordion-content">
                                             <?php echo preg_replace('#<a.*?>(.*?)</a>#i', '\1', $event_session->get('evs_content')); ?>
-                                            <p class="jy-event-sesslink-p"><a href="/profile/event_sessions?evt_event_id=<?php echo $event->key; ?>" class="jy-event-sesslink">View videos and materials</a></p>
+                                            <p class="jy-event-sesslink-p"><a href="<?php echo htmlspecialchars(PluginHelper::url('event_manager', 'my_events', 'sessions', array('evt_event_id' => $event->key)), ENT_QUOTES, 'UTF-8'); ?>" class="jy-event-sesslink">View videos and materials</a></p>
                                         </div>
                                         <?php
                                     }

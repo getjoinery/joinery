@@ -32,6 +32,7 @@
  * lines go and the move's card tells the whole story, with "Stop managing this
  * site" once the customer wants us gone.
  *
+ * @version 1.29 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.28 - the claim step carries no instant flag: every account is approved at once; a server it added carries
  *                backups_state, the state of the row the scheduler's rule reads (specs/wizard_help_from_getjoinery.md Q1, Q6)
  * @version 1.27 - the move card says inbound mail stops only for a site that received through our relay (relay_inbound)
@@ -825,8 +826,13 @@ function profile_sites_links(CustomerCloudProvision $provision): array {
 	$links = array();
 	$item = $provision->local_order_item();
 	if ($item !== null && $item->get('odi_is_subscription')) {
-		$links['Subscription'] = '/profile/subscriptions';
-		$links['Billing and card'] = '/profile/billing';
+		// The store's pages, shown while the store is on to answer them.
+		foreach (array('Subscription' => 'subscriptions', 'Billing and card' => 'billing') as $label => $page) {
+			$url = PluginHelper::url('store', 'account', $page);
+			if ($url !== null) {
+				$links[$label] = $url;
+			}
+		}
 	}
 	if ((string)$provision->get('cvp_domain_source') === 'register') {
 		$links['Domain'] = '/profile/server_manager/domain';

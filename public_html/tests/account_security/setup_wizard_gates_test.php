@@ -6,6 +6,7 @@
  * needs: []
  */
 /**
+ * @version 1.3 - the cart's purchase pages are named from the store's cart area
  * @version 1.2 - the interrupted page is remembered only when the browser opens it as a document (or, over plain http,
  *               asks for text/html), never the favicon beside it
  * @version 1.1 - puts the site's setup_progress_report back: its saves record it with this suite's own steps
@@ -228,10 +229,15 @@ check(SetupSteps::interruptExempt('/sw_quiet_tree/a') && SetupSteps::interruptEx
 check(!SetupSteps::interruptExempt('/sw_quiet_tree') && !SetupSteps::interruptExempt('/sw_quiet_tree_other'), 'and neither the page above it nor a neighbour');
 check(SetupSteps::isPageView('GET') && SetupSteps::isPageView('head'), 'a page being opened is a page view');
 check(!SetupSteps::isPageView('POST') && !SetupSteps::isPageView('PUT'), 'a form being sent is not: the wizard never swallows it');
-foreach (array('/cart', '/checkout', '/profile/server_manager/configure', '/profile/server_manager', '/profile/server_manager/connect_cloud', '/services/authorize') as $buy_path) {
-	if (PluginHelper::isPluginActive('store') && PluginHelper::isPluginActive('server_manager')) {
-		check(SetupSteps::interruptExempt($buy_path), "the purchase page $buy_path is quiet");
-	}
+if (PluginHelper::isPluginActive('store') && PluginHelper::isPluginActive('server_manager')) {
+	// The cart's pages answer at the words the store's cart area got here.
+	$buy_paths = array(PluginHelper::url('store', 'cart', 'cart'), PluginHelper::url('store', 'cart', 'checkout'),
+		'/profile/server_manager/configure', '/profile/server_manager', '/profile/server_manager/connect_cloud', '/services/authorize');
+} else {
+	$buy_paths = array();
+}
+foreach ($buy_paths as $buy_path) {
+	check(SetupSteps::interruptExempt($buy_path), "the purchase page $buy_path is quiet");
 }
 
 harness_finish();

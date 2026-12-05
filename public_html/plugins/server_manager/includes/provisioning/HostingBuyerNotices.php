@@ -34,6 +34,7 @@
  * date, so a second grace period is a new key. A notice that fails for good
  * is tried again on the next pass.
  *
+ * @version 1.7 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.6 - each notice is a send-once email on the outbox; cvp_buyer_notices and told() are gone (specs/email_outbox.md)
  * @version 1.5 - dns_reminder: a built site still waiting for its DNS records a day, then a week, after they were listed (walkthrough Q41)
  * @version 1.4 - tell_refused(): a held order that was refused, with what was refunded
@@ -335,8 +336,9 @@ class HostingBuyerNotices {
 			'buyer_name'     => (string)($provision->get('cvp_buyer_name') ?: 'there'),
 			'domain'         => (string)$provision->get('cvp_domain'),
 			'sites_url'      => LibraryFunctions::get_absolute_url('/profile/server_manager'),
-			'billing_url'    => LibraryFunctions::get_absolute_url('/profile/billing'),
-			'subscriptions_url' => LibraryFunctions::get_absolute_url('/profile/subscriptions'),
+			// The store bills a hosted site; its pages answer at its area words.
+			'billing_url'    => (string)PluginHelper::url('store', 'account', 'billing', array(), true),
+			'subscriptions_url' => (string)PluginHelper::url('store', 'account', 'subscriptions', array(), true),
 			'support_email'  => SmHosting::support_email(),
 		);
 	}

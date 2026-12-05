@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php --filter=event_waiting_list_guest
  *
+ * @version 1.1 - the page's address is /events/waiting_list
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -44,7 +45,7 @@ $member = make_user('WlMember' . bin2hex(random_bytes(3)), 0);
 
 $previous_method = $_SERVER['REQUEST_METHOD'] ?? null;
 $_SERVER['REQUEST_METHOD'] = 'POST';
-$_SERVER['REQUEST_URI'] = '/event_waiting_list';
+$_SERVER['REQUEST_URI'] = '/events/waiting_list';
 Access::$sapi = 'fpm-fcgi';
 $session = SessionControl::get_instance();
 $session->set_api_user(0, null, 0);

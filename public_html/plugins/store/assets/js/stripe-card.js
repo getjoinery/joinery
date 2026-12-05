@@ -1,14 +1,15 @@
 /*
  * The card form (StripeHelper::output_stripe_regular_form). Stripe.js turns
  * the card into a PaymentMethod in the browser and the form posts only its
- * id to /cart_charge; no card data reaches this server. The form carries the
+ * id to the charge page (the form's action); no card data reaches this server. The form carries the
  * public key (data-stripe-key) and, when a checkout is waiting on the buyer's
  * bank, the payment's client secret (data-pending-secret): the bank's
  * confirmation runs as the page loads and the checkout carries on at
- * /cart_charge whatever the bank answered.
+ * the charge page whatever the bank answered.
  *
  * Loaded after https://js.stripe.com/v3/.
  *
+ * @version 1.2 - comments name the charge page, not its address
  * @version 1.1 - Pay is drawn disabled and enabled here, so it cannot post before the card field exists
  * @version 1.0
  */
@@ -65,7 +66,7 @@
 		});
 
 		// A checkout waiting on the buyer's bank: Stripe shows the bank's
-		// confirmation, then the checkout carries on at /cart_charge.
+		// confirmation, then the checkout carries on at the charge page.
 		if (pendingSecret) {
 			submitButton.disabled = true;
 			displayError.textContent = 'Confirming the payment with your bank...';

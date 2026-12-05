@@ -2,6 +2,7 @@
 /**
  * Events profile logic — full event history with status filtering and pagination.
  *
+ * @version 1.1 - the event link from Event::sessions_page_url()
  * @version 1.0
  */
 
@@ -76,11 +77,7 @@ function events_profile_logic(array $input): LogicResult {
 		}
 
 		// Event link
-		if ($event->get('evt_session_display_type') == 2) {
-			$tevent['event_link'] = '/profile/event_sessions_course?evt_event_id=' . $event->key;
-		} else {
-			$tevent['event_link'] = '/profile/event_sessions?evt_event_id=' . $event->key;
-		}
+		$tevent['event_link'] = $event->sessions_page_url();
 
 		// Determine status
 		if ($event_registrant->get('evr_expires_time') && $event_registrant->get('evr_expires_time') < $now_utc) {

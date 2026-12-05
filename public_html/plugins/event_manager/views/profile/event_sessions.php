@@ -66,7 +66,7 @@
 
                 <?php if(!$page_vars['event']->get('evt_end_time') || $page_vars['event']->get('evt_end_time') > date('Y-m-d H:i:s')): ?>
                 <div class="jy-mb-5">
-                    <a href="/profile/event_withdraw?evr_event_registrant_id=<?php echo $page_vars['event_registrant']->key; ?>" class="btn btn-outline btn-sm">Withdraw from Course</a>
+                    <a href="<?php echo htmlspecialchars(PluginHelper::url('event_manager', 'my_events', 'withdraw', array('evr_event_registrant_id' => $page_vars['event_registrant']->key)), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-outline btn-sm">Withdraw from Course</a>
                 </div>
                 <?php endif; ?>
 

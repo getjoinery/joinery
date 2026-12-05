@@ -6,6 +6,7 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.5 - no store paths: the store's cart routes carry static_cache => false
  * @version 2.4 - a query whose names or values lose characters to the file name carries a hash of the real query,
  *                so ?id=1-2 and ?id=12 are two pages, not one
  * @version 2.3 - invalidatePath() inside a sandboxed plugin's fence asks the site (joinery_fence_page_refresh());
@@ -333,11 +334,10 @@ class StaticPageCache {
     /**
      * Whether a request path is categorically excluded from the page cache
      * (dynamic/personalized pages). Each pattern excludes the bare path AND
-     * everything under it: the store pages are served at the bare path
-     * ('/checkout', '/cart'), and their content is session state — one
-     * guest's render must never be cached for the next. Enforced on both the
-     * store side (shouldCache) and the serve side (checkCache), so an entry
-     * cached before a path joined this list can never be served.
+     * everything under it. Enforced on both the store side (shouldCache) and
+     * the serve side (checkCache), so an entry cached before a path joined
+     * this list can never be served. A plugin's page that is one visitor's
+     * own (a cart) says so on its route instead ('static_cache' => false).
      */
     public static function isExcludedPath($request_path) {
         $excluded_patterns = [
@@ -372,10 +372,6 @@ class StaticPageCache {
             '/test',
             '/account',
             '/profile',
-            '/checkout',
-            '/cart',
-            '/cart_confirm',
-            '/cart_charge',
             // File bytes, not pages. A signed upload URL carries its own
             // signature and expiry, so every request for the same file is a
             // different URL: nothing can ever hit, and each miss stores another

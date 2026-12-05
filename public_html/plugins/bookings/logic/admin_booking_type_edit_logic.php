@@ -104,7 +104,7 @@ function admin_booking_type_edit_logic_descriptor(): array {
 		'input' => array(
 			'edit_primary_key_value' => array('type' => 'int', 'required' => false, 'label' => 'Booking Type ID (omit to create)'),
 			'bty_name' => array('type' => 'string', 'required' => true, 'label' => 'Name'),
-			'bty_slug' => array('type' => 'string', 'required' => true, 'label' => 'URL slug', 'help' => 'Public booking URL: /book/{slug}'),
+			'bty_slug' => array('type' => 'string', 'required' => true, 'label' => 'URL slug', 'help' => 'The public booking page answers at ' . PluginAreas::areaPath('bookings', 'book', '{slug}') . '; \'' . implode('\', \'', BookingType::RESERVED_SLUGS) . '\' is taken'),
 			'bty_description_plain' => array('type' => 'text', 'required' => false, 'label' => 'Description'),
 			'bty_status' => array('type' => 'select', 'required' => false, 'label' => 'Status', 'options' => array('1' => 'Active', '0' => 'Inactive')),
 			'bty_duration_minutes' => array('type' => 'int', 'required' => true, 'label' => 'Duration (minutes)'),

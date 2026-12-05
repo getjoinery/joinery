@@ -12,6 +12,7 @@ class BookingException extends SystemBaseException {}
  * reschedule) is authorized by the random `bkn_action_token`, not a login.
  * External-provider bookings carry their provider id in `bkn_external_uri`.
  *
+ * @version 1.3 - manage_url(): the invitee's manage page, /book/manage, at the book area's word
  * @version 1.2 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.1 - the type key is bkn_bty_booking_type_id (BookingType is bty), which
  *   the convention resolves on its own — no source_class override
@@ -84,6 +85,17 @@ class Booking extends SystemBase {
 	}
 
 	/** Resolve a booking by its invitee action token. */
+	/**
+	 * The invitee's manage page for this booking (/book/manage?token=...), at
+	 * the word the site gave the book area.
+	 *
+	 * @param array $extra More query values (canceled, rescheduled)
+	 */
+	function manage_url(bool $absolute = false, array $extra = array()): string {
+		return (string)PluginHelper::url('bookings', 'book', 'manage',
+			array('token' => $this->get('bkn_action_token')) + $extra, $absolute);
+	}
+
 	static function GetByToken($token) {
 		if (!$token) { return false; }
 		$results = new MultiBooking(array('action_token' => $token, 'deleted' => false));

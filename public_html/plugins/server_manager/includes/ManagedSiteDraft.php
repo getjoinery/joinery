@@ -21,6 +21,7 @@
  * registration phase, which already refuses to buy from anything but a paid
  * row.
  *
+ * @version 1.22 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.21 - a Managed site is built with its own mail server and receives at its own domain, as a site on its buyer's Linode does
  * @version 1.20 - the sign-in email must be at a domain that receives mail today, the rule the new site's account applies
  * @version 1.19 - a second site of a plan is not offered payment while another is in the cart (other_site_in_cart);
@@ -928,9 +929,11 @@ class ManagedSiteDraft {
 		// refused there with an error page. Said here instead, with the way on.
 		$waiting = self::other_site_in_cart($row, $product);
 		if ($waiting !== '') {
+			$cart_url = (string)PluginHelper::url('store', 'cart', 'cart');
 			return '<p class="sms-note">Another site, <strong>' . htmlspecialchars($waiting, ENT_QUOTES, 'UTF-8')
 				. '</strong>, is already in your cart, and sites are paid for one at a time. '
-				. '<a href="/cart">Finish that payment</a> (or remove it from the cart), then come back: this setup is saved on '
+				. ($cart_url !== '' ? '<a href="' . htmlspecialchars($cart_url, ENT_QUOTES, 'UTF-8') . '">Finish that payment</a>' : 'Finish that payment')
+				. ' (or remove it from the cart), then come back: this setup is saved on '
 				. '<a href="' . self::SITES_URL . '">your sites page</a>.</p>';
 		}
 		return '<form method="post" action="' . htmlspecialchars($product->get_url()) . '" class="sms-pay">'

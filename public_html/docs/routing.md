@@ -25,7 +25,7 @@ Core's route table is `includes/core_routes.php`, which returns it; `serve.php`,
 | **Feature-flag gating** | `'check_setting' => 'events_active'` | Page should 404 when feature is disabled |
 | **Permission gating** | `'min_permission' => 10` | Page requires login/role check before rendering |
 | **Wildcard routes** | `/admin/*` → `adm/{path}` | Maps a URL prefix to a different directory |
-| **Non-standard view path** | `/list/{slug}` → `views/list` | View file doesn't match the URL |
+| **Non-standard view path** | `/profile/devices/link` → `views/profile/devices_link` | View file doesn't match the URL |
 | **Custom logic** | Homepage with logged-in redirect | Requires a closure with complex branching |
 
 **Rule of thumb:** If the URL path matches the view filename (minus `.php`), you don't need a route.
@@ -62,7 +62,10 @@ theme's `plugins/{plugin}/` folder, at
 `theme/{theme}/plugins/{plugin}/views/foo.php`, and is checked before the
 plugin's own. The theme's flat `views/` folder holds copies of core views
 only: a theme's homepage `theme/{theme}/views/index.php` never stands in for
-a plugin's `views/index.php`.
+a plugin's `views/index.php`, and a flat theme file that shares a plugin
+view's name (`theme/{theme}/views/cart.php`) is never a page of its own:
+the view fallback does not serve it at `/cart`, whether or not the plugin is
+on.
 
 This applies to logic files too (`logic/foo_logic.php`).
 
@@ -170,21 +173,23 @@ page; below the level, a 401. A page without a header needs 10. See
 
 #### Plugin-delegated routes
 
-A core-declared route can be owned by a plugin: the URL stays a first-class core URL (`/cart`, `/event/{slug}`), but its view (or handler) and auto-loaded logic resolve from the plugin's directory.
+Core hands one of its own addresses to a plugin with the `plugin` option when the address is fixed outside the site: something another site, a mail program, a payment provider or a printed code holds. The view (or handler) and auto-loaded logic resolve from the plugin's directory.
 
 ```php
-'/cart'             => ['view' => 'views/cart', 'plugin' => 'store', 'check_setting' => 'products_active'],
-'/event/{slug}.ics' => ['handler' => 'includes/ics_event_route', 'plugin' => 'event_manager', 'check_setting' => 'events_active'],
+'/services/authorize'   => ['view' => 'views/services/authorize', 'plugin' => 'server_manager'],
+'/mail/config-v1.1.xml' => ['view' => 'views/autoconfig', 'plugin' => 'mail_apps'],
 ```
+
+The table also hands `/pricing` and `/profile/change-tier` to the store. Every other plugin page is routed by its plugin, at its areas ([Plugin areas and words](#plugin-areas-and-words)).
 
 Two guarantees:
 
 - **Inactive plugin → hard 404.** A plugin-delegated route is exclusively owned by its plugin. When the plugin is inactive or absent, the URL 404s outright — it never falls through to a theme or base view of the same name.
 - **The plugin gate runs before `check_setting`.** The gating setting row is seeded at plugin activation, so on a never-activated install it does not exist; checking the plugin first is what keeps that case a 404 instead of a silent fall-through.
 
-Use plugin delegation for top-level URLs a plugin owns. Plugin pages under the plugin's own namespace (`/{plugin}/...`, `/profile/{plugin}/...`, `/admin/{plugin}/...`; see [Plugin Developer Guide](plugin_developer_guide.md)) need no route entry — they auto-discover.
+Never hand a plugin page to a plugin from core: the plugin routes it in its own `serve.php`, at an area. Plugin pages under the plugin's own namespace (`/{plugin}/...`, `/profile/{plugin}/...`, `/admin/{plugin}/...`; see [Plugin Developer Guide](plugin_developer_guide.md)) need no route entry — they auto-discover.
 
-**A view a route serves has one address.** When a route (core's or a plugin's) names a plugin view, that view answers only at the route's address: `plugins/store/views/cart.php` answers at `/cart`, and `/store/cart` is a 404. Auto-discovery never serves it a second time without the route's gate and options.
+**A view a route serves has one address.** When a route (core's or a plugin's) names a plugin view, that view answers only at the route's address: `plugins/forum/views/topic.php` answers at `/forum/t/{id}`, and `/forum/topic` is a 404. Auto-discovery never serves it a second time without the route's gate and options.
 
 A plugin's own `serve.php` routes are held to its namespace: `dynamic` and `custom` routes outside `/{plugin}`, `/profile/{plugin}` and `/admin/{plugin}` are dropped with a logged warning, and `static` routes are never served (core's static routes are matched before plugin routes join the table).
 
@@ -259,12 +264,12 @@ No route needed.
 ### Slug-based content page
 ```php
 // In includes/core_routes.php, dynamic routes:
-'/product/{slug}' => [
-    'view' => 'views/product',
-    'check_setting' => 'products_active'
+'/video/{slug}' => [
+    'view' => 'views/video',
+    'check_setting' => 'videos_active'
 ],
 ```
-The view at `views/product.php` calls `product_logic(array_merge($_GET, $_POST, $params ?? []))`, and the logic file loads the Product by `$input['slug']`.
+The view at `views/video.php` calls `video_logic(array_merge($_GET, $_POST, $params ?? []))`, and the logic file loads the Video by `$input['slug']`. A plugin's slug pages are routed the same way in its own `serve.php`, at an area's internal address (`/store/products/{slug}`).
 
 ### Admin page
 Admin files live in `/adm/`, not `/admin/`. The wildcard route handles mapping:

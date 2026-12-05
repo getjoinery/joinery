@@ -1,7 +1,27 @@
 {
     "name": "Event Manager",
-    "version": "1.1.38",
+    "version": "1.2.0",
     "bootstrap": "includes/bootstrap.php",
+    "areas": {
+        "events": {
+            "word": "events",
+            "pages": {
+                "events": "",
+                "calendar": "calendar.ics",
+                "waiting_list": "waiting_list"
+            }
+        },
+        "my_events": {
+            "word": "events",
+            "scope": "profile",
+            "pages": {
+                "events": "",
+                "sessions": "sessions",
+                "sessions_course": "sessions_course",
+                "withdraw": "withdraw"
+            }
+        }
+    },
     "description": "Events toolkit: events, locations, event sessions and waiting lists, with store integration for ticketed events and event surveys at checkout",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -57,7 +77,7 @@
         {
             "slug": "event-manager-events",
             "title": "Events",
-            "url": "/profile/events",
+            "url": "{area:my_events}",
             "order": 80,
             "icon": "calendar",
             "nativeScreen": "events",

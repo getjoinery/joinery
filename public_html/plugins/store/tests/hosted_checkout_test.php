@@ -183,7 +183,7 @@ check($result->redirect === 'https://checkout.stripe.test/' . $sid, 'the button 
 check($row && $row->get('gpr_state') === 'open' && $row->started_in_this_session(), 'and records the payment, for this browser session');
 
 list($result, $messages) = hco_request('POST', array(), array('start_hosted_checkout' => '1', 'cart_cs' => 'stale'));
-check($result->redirect === '/checkout' && strpos($messages, 'cart changed') !== false, 'a cart changed since the page was shown is shown again', $messages);
+check($result->redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'cart changed') !== false, 'a cart changed since the page was shown is shown again', $messages);
 
 // ===========================================================================
 section('The return, in the browser that paid');
@@ -196,7 +196,7 @@ check($row->get('gpr_state') === 'completed' && (int)$row->get('gpr_ord_order_id
 check(count(ShoppingCart::current()->items) === 0 && !empty(ShoppingCart::current()->last_receipt), 'the cart is emptied and holds the receipt');
 check(!empty($_SESSION['usr_user_id']), 'the new buyer is signed in, in the browser that paid');
 list($result, $messages) = hco_request('GET', array('session_id' => $sid), array());
-check($result->redirect === '/cart_confirm' && hco_lines(hco_order($sid)) === 1, 'following the return again shows the receipt, no second order');
+check($result->redirect === StoreAddress::get('cart', 'confirm') && hco_lines(hco_order($sid)) === 1, 'following the return again shows the receipt, no second order');
 
 // ===========================================================================
 section('B147: the return in another browser session');
@@ -228,7 +228,7 @@ check($ran === null && $order && (int)$order->get('ord_status') === Order::STATU
 hco_session('hcosessC' . $run_id);
 check(count(ShoppingCart::current()->items) === 1, 'the buyer\'s cart is not touched by the webhook');
 list($result, $messages) = hco_request('GET', array('session_id' => $sid), array());
-check($result->redirect === '/cart_confirm' && hco_lines(hco_order($sid)) === 1, 'the buyer\'s later return shows the receipt, no second order');
+check($result->redirect === StoreAddress::get('cart', 'confirm') && hco_lines(hco_order($sid)) === 1, 'the buyer\'s later return shows the receipt, no second order');
 check(count(ShoppingCart::current()->items) === 0 && !empty(ShoppingCart::current()->last_receipt), 'and empties the cart of what was paid for');
 check((int)($_SESSION['usr_user_id'] ?? 0) === (int)hco_order($sid)->get('ord_usr_user_id'),
 	'and signs the guest into the account the checkout made for them (R1)');
@@ -243,19 +243,19 @@ $taken->set('usr_email', $email);
 $taken->save();
 list($result, $messages) = hco_request('GET', array('session_id' => $sid), array());
 $order = hco_order($sid);
-check($result->redirect === '/cart_confirm', 'a payment that cannot be completed lands where no second payment is offered', $messages);
+check($result->redirect === StoreAddress::get('cart', 'confirm'), 'a payment that cannot be completed lands where no second payment is offered', $messages);
 check($order && (int)$order->get('ord_status') === Order::STATUS_ERROR && strpos((string)$order->get('ord_error'), 'Paid but not completed') === 0,
 	'its order is kept, in error, with the reason', $order ? (string)$order->get('ord_error') : 'no order');
 check(GatewayPaymentRecord::GetByRef((string)$sid)->get('gpr_state') === 'refused', 'and its record is marked refused');
 $error_before = (string)$order->get('ord_error');
 list($result, $messages) = hco_request('GET', array('session_id' => $sid), array());
 $order->load();
-check($result->redirect === '/cart_confirm' && strpos($messages, 'belongs to an account') !== false
+check($result->redirect === StoreAddress::get('cart', 'confirm') && strpos($messages, 'belongs to an account') !== false
 	&& (string)$order->get('ord_error') === $error_before && hco_lines($order) === 0,
 	'a reload shows the same reason, and changes nothing (R2)', $messages);
 
 list($result, $messages) = hco_request('GET', array('session_id' => 'cs_test_unknown_' . $run_id), array());
-check($result->redirect === '/cart_confirm', 'a paid session with no record lands on the confirmation page too');
+check($result->redirect === StoreAddress::get('cart', 'confirm'), 'a paid session with no record lands on the confirmation page too');
 
 // ===========================================================================
 section('PayPal: the button records through its action');
@@ -289,7 +289,7 @@ _cart_charge_gateway('PaypalHelper', $paypal);
 list($result, $messages) = hco_request('GET', array('id' => $paypal_id), array());
 $pp_order = null;
 foreach (new MultiOrder(array('ord_paypal_order_id' => $paypal_id)) as $o) { $pp_order = $o; harness_register_row('ord_orders', 'ord_order_id', $o->key); }
-check($result->redirect === '/cart_confirm' && $pp_order && (int)$pp_order->get('ord_status') === Order::STATUS_ERROR
+check($result->redirect === StoreAddress::get('cart', 'confirm') && $pp_order && (int)$pp_order->get('ord_status') === Order::STATUS_ERROR
 	&& strpos((string)$pp_order->get('ord_error'), 'amount paid') !== false,
 	'a PayPal payment of the wrong amount is kept as an order in error, not lost (R3)', $pp_order ? (string)$pp_order->get('ord_error') : $messages);
 harness_set_setting_mem('use_paypal_checkout', '0');

@@ -37,11 +37,13 @@ $session = $page_vars['session'];
         </div>
 
         <nav class="tabs" aria-label="Status filter">
-            <a class="tab<?php echo $status_filter == 'all' ? ' active' : ''; ?>" href="/profile/events">All</a>
-            <a class="tab<?php echo $status_filter == 'active' ? ' active' : ''; ?>" href="/profile/events?status=active">Active</a>
-            <a class="tab<?php echo $status_filter == 'completed' ? ' active' : ''; ?>" href="/profile/events?status=completed">Completed</a>
-            <a class="tab<?php echo $status_filter == 'expired' ? ' active' : ''; ?>" href="/profile/events?status=expired">Expired</a>
-            <a class="tab<?php echo $status_filter == 'canceled' ? ' active' : ''; ?>" href="/profile/events?status=canceled">Canceled</a>
+            <?php
+            $status_tabs = array('all' => 'All', 'active' => 'Active', 'completed' => 'Completed', 'expired' => 'Expired', 'canceled' => 'Canceled');
+            foreach ($status_tabs as $tab_status => $tab_label):
+                $tab_url = PluginHelper::url('event_manager', 'my_events', 'events', $tab_status === 'all' ? array() : array('status' => $tab_status));
+            ?>
+            <a class="tab<?php echo $status_filter == $tab_status ? ' active' : ''; ?>" href="<?php echo htmlspecialchars($tab_url, ENT_QUOTES, 'UTF-8'); ?>"><?php echo $tab_label; ?></a>
+            <?php endforeach; ?>
         </nav>
 
         <div class="card">

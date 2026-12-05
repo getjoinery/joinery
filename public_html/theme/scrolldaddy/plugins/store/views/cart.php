@@ -28,7 +28,7 @@ Contact Area
 <div class="space">
         <div class="container">
 <?php // Removing a line or a coupon is a POST: one empty form, and each Remove is a button that sends through it (no nested forms). ?>
-<form id="jy-cart-act" method="post" action="/cart"></form>
+<form id="jy-cart-act" method="post" action="<?php echo htmlspecialchars($page_vars['store_urls']['cart'], ENT_QUOTES, 'UTF-8'); ?>"></form>
 
             <div class="row gy-4 flex-row-reverse">
                 <div class="col-lg-6 col-xl-7">
@@ -99,7 +99,7 @@ Contact Area
 						if(Access::permits(CouponCode::access_level('read'), $session) && TestMode::active()){
 							echo '<div style="border: 3px solid blue; padding: 10px; margin: 10px;">Test mode:';
 							foreach($page_vars['all_coupons'] as $coupon){
-								$formwriter = $page->getFormWriter('form_test_coupon', ['action' => '/cart', 'method' => 'GET']);
+								$formwriter = $page->getFormWriter('form_test_coupon', ['action' => $page_vars['store_urls']['cart'], 'method' => 'GET']);
 								$formwriter->begin_form();
 								echo $formwriter->hiddeninput('coupon_code', $coupon->get('ccd_code'));
 								echo $formwriter->submitbutton('btn_submit', 'Add '.$coupon->get('ccd_code'), ['class' => 'btn btn-secondary']);
@@ -109,7 +109,7 @@ Contact Area
 						}
 
 
-						$formwriter = $page->getFormWriter('form_coupon', ['action' => '/cart', 'method' => 'GET']);
+						$formwriter = $page->getFormWriter('form_coupon', ['action' => $page_vars['store_urls']['cart'], 'method' => 'GET']);
 						$formwriter->begin_form();
 						echo '<div style="display: flex; align-items: center;">';
 						echo $formwriter->textinput('coupon_code', 'Coupon Code', ['maxlength' => 255]);
@@ -146,17 +146,17 @@ Contact Area
 						<?php
 					if($require_login){
 							echo '<div class="alert alert-warning" role="alert">
-							  The email ('.strip_tags($cart->billing_user['billing_email']).') you entered already exists in our system.  <a href="/login">Log in</a> to continue checkout or <form method="post" action="/cart_clear" class="jy-inline-form"><button type="submit" class="jy-link-button">clear the cart</button></form>.
+							  The email ('.strip_tags($cart->billing_user['billing_email']).') you entered already exists in our system.  <a href="/login">Log in</a> to continue checkout or <form method="post" action="'.htmlspecialchars($page_vars['store_urls']['clear'], ENT_QUOTES, 'UTF-8').'" class="jy-inline-form"><button type="submit" class="jy-link-button">clear the cart</button></form>.
 							</div>';
 					}
 					else{							
 						if($cart->is_billing_user_complete()){
 							echo '<p>'.$cart->billing_user['billing_first_name'] . ' ' . $cart->billing_user['billing_last_name'] . ' ('. $cart->billing_user['billing_email'].')</p>';
-							echo '<a href="/cart?newbilling=1" class="btn btn-secondary">Change billing user</a>';
+							echo '<a href="' . htmlspecialchars($page_vars['store_urls']['cart'] . '?newbilling=1', ENT_QUOTES, 'UTF-8') . '" class="btn btn-secondary">Change billing user</a>';
 							echo '<br><br>';
 						}
 						else{
-							$formwriter = $page->getFormWriter('form2', ['action' => '/cart']);
+							$formwriter = $page->getFormWriter('form2', ['action' => $page_vars['store_urls']['cart']]);
 							$formwriter->begin_form();
 							echo '<div id="new_billing">';
 							echo $formwriter->textinput('billing_first_name', 'First Name', ['value' => htmlspecialchars($cart->billing_user['billing_first_name'], ENT_QUOTES, 'UTF-8'), 'maxlength' => 255, 'required' => true]);

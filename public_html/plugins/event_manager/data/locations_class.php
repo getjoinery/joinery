@@ -25,7 +25,8 @@ class Location extends SystemBase {	public static $prefix = 'loc';
 	public static $ai_owner_field     = false; // ownerless catalog — members read all rows
 	public static $ai_description     = 'Venues where events take place.';
 	public static $ai_excluded_fields = [];
-	public static $url_namespace = 'location';  //SUBDIRECTORY WHERE ITEMS ARE LOCATED EXAMPLE: DOMAIN.COM/URL_NAMESPACE/THIS_ITEM
+	// A location's page is /{events word}/location/{loc_link} (plugin.json "areas").
+	public static $url_area = array('event_manager', 'events', 'location');
 
 	protected static $foreign_key_actions = [
 		'loc_fil_file_id' => ['action' => 'null'],

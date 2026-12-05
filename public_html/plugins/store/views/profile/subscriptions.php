@@ -1,4 +1,5 @@
 <?php
+	// @version 1.8 - store page addresses come from the store's area words (StoreAddress), never written here
 	// @version 1.7 - a subscription's state is said in words (OrderItem::subscription_state_words), not the provider's code
 	// @version 1.6 - the cancel and undo questions name both buttons (Cancel subscription / Keep it)
 	// @version 1.5 - Undo cancel for a cancel waiting for the period end; the cancel question adds the provider's own
@@ -77,7 +78,7 @@
                             $action = '';
                             if ($subscription->can_resume()) {
                                 // Taken back before the end of the paid period: billing carries on.
-                                $action = '<form method="post" action="/profile/orders_recurring_action" class="jy-inline"'
+                                $action = '<form method="post" action="' . htmlspecialchars(StoreAddress::get('account', 'recurring_action'), ENT_QUOTES, 'UTF-8') . '" class="jy-inline"'
                                     . ' data-jy-confirm="' . htmlspecialchars('Undo the cancel? The subscription carries on and renews as before.', ENT_QUOTES) . '"'
                                     . ' data-jy-confirm-label="Keep my subscription" data-jy-confirm-style="primary" data-jy-cancel-label="Leave it cancelled">'
                                     . '<input type="hidden" name="order_item_id" value="' . (int)$subscription->key . '">'
@@ -104,7 +105,7 @@
                                 if ($notice !== '') {
                                     $confirm .= ' ' . $notice;
                                 }
-                                $action = '<form method="post" action="/profile/orders_recurring_action" class="jy-inline"'
+                                $action = '<form method="post" action="' . htmlspecialchars(StoreAddress::get('account', 'recurring_action'), ENT_QUOTES, 'UTF-8') . '" class="jy-inline"'
                                     . ' data-jy-confirm="' . htmlspecialchars($confirm, ENT_QUOTES) . '"'
                                     . ' data-jy-confirm-label="Cancel subscription" data-jy-cancel-label="Keep it">'
                                     . '<input type="hidden" name="order_item_id" value="' . (int)$subscription->key . '">'
@@ -134,15 +135,19 @@
                         <?php endforeach; ?>
                     <?php endif; ?>
 
-                    <?php if(!isset($active) || !$active): ?>
+                    <?php
+                    // A member with no subscription is offered the recurring
+                    // donation, on a site that sells one.
+                    $start_product = (!isset($active) || !$active) ? Product::get_by_link('recurring-donation') : null;
+                    if ($start_product && $start_product->get('pro_is_active') && ($start_url = $start_product->get_url())): ?>
                     <div class="jy-mt-5">
-                        <a href="/product/recurring-donation" class="btn btn-primary">Start a New Subscription</a>
+                        <a href="<?php echo htmlspecialchars($start_url, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Start a New Subscription</a>
                     </div>
                     <?php endif; ?>
 
                     <div class="jy-subs-links">
                         <a href="/profile/change-tier" class="text-sm">Change Subscription Plan</a>
-                        <a href="/profile/billing" class="text-sm">Manage Payment Method</a>
+                        <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'billing'), ENT_QUOTES, 'UTF-8'); ?>" class="text-sm">Manage Payment Method</a>
                     </div>
                 </div>
             </div>

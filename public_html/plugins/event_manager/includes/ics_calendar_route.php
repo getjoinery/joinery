@@ -1,11 +1,14 @@
 <?php
 /**
- * ICS route handler: public calendar feed (/events/calendar.ics).
+ * ICS route handler: public calendar feed (/events/calendar.ics, the
+ * events area's calendar page; routed in the plugin's serve.php).
  *
- * Resolved from event_manager by the core route's `plugin` option. Plugin-active
- * and events_active gating already ran in RouteHelper::handleDynamicRoute.
- * Emits upcoming non-recurring public events plus recurring instances expanded
- * over the next six months.
+ * Plugin-active and events_active gating already ran in
+ * RouteHelper::handleDynamicRoute. Emits upcoming non-recurring public events
+ * plus recurring instances expanded over the next six months, each with its
+ * page address (Event::page_url()).
+ *
+ * @version 1.1.0 - routed by the plugin; each entry's address from Event::page_url()
  */
 require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
 require_once(PathHelper::getIncludePath('plugins/event_manager/data/locations_class.php'));
@@ -24,7 +27,7 @@ $events = new MultiEvent([
 $events->load();
 
 foreach ($events as $evt) {
-	$vevent = IcsHelper::generateVevent($evt);
+	$vevent = IcsHelper::generateVevent($evt, null, Event::page_url($evt, null, true));
 	if ($vevent) {
 		$vevents[] = $vevent;
 	}
@@ -50,7 +53,7 @@ foreach ($parents as $parent) {
 		} elseif (isset($instance->instance_date)) {
 			$inst_date = $instance->instance_date;
 		}
-		$vevent = IcsHelper::generateVevent($instance, $inst_date);
+		$vevent = IcsHelper::generateVevent($instance, $inst_date, Event::page_url($instance, $inst_date, true));
 		if ($vevent) {
 			$vevents[] = $vevent;
 		}

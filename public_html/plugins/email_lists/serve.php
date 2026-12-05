@@ -5,10 +5,11 @@
  * Core loads this on every request while the plugin is active (inside an
  * output buffer that is discarded; only the static registrations persist).
  * It wires mailing lists and campaigns into the platform's extension points.
- * The top-level list URLs (/list/{slug}, /lists) are declared in core
- * serve.php with `plugin => 'email_lists'`; plugins cannot own top-level
- * dynamic routes.
+ * It routes the list pages at the lists area's internal address
+ * (plugin.json "areas"); visitors reach them at the area's word (/lists).
  *
+ * @version 1.2.0 - the list pages route here, at the lists area; it offers the
+ *   newsletter_signup link (SiteLinkRegistry) - the list pages route here, at the lists area
  * @version 1.1.0 - the SEO entity registers from includes/bootstrap.php
  * @version 1.0.0
  */
@@ -41,3 +42,23 @@ AdminUserPanelRegistry::register(new MailingListsUserPanel());
 AdminEntityPanelRegistry::register('group', new CampaignsToAudiencePanel('group', 'Campaigns to this group'));
 AdminEntityPanelRegistry::register('event', new CampaignsToAudiencePanel('event', 'Campaigns to registrants'));
 AdminEntityPanelRegistry::register('event', new CampaignsToAudiencePanel('event_waiting_list', 'Campaigns to the waiting list'));
+
+// ---- Where a theme's newsletter form posts: the lists page ----
+SiteLinkRegistry::offer('newsletter_signup', 'email_lists', function () {
+	if (!Globalvars::get_instance()->get_setting('mailing_lists_active')) {
+		return null;
+	}
+	return array('label' => 'Newsletter', 'url' => PluginHelper::url('email_lists', 'lists', 'lists'));
+});
+
+// ---- Pages: the lists area ----
+// confirm comes before {slug}; a list slug may not be 'confirm'
+// (MailingList::RESERVED_SLUGS). One person's confirmation link names their
+// lists, so it is never cached.
+$routes = array(
+	'dynamic' => array(
+		'/email_lists/lists/confirm' => array('view' => 'views/confirm', 'static_cache' => false),
+		'/email_lists/lists/{slug}'  => array('view' => 'views/list'),
+		'/email_lists/lists'         => array('view' => 'views/lists'),
+	),
+);

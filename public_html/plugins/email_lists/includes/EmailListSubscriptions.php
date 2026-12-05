@@ -20,6 +20,8 @@
  * limit the request is kept without its email (the list page shows it, with
  * a Resend; asking again mails it), and the held count goes up.
  *
+ * @version 2.2 - the confirmation link is the lists area's confirm page (/lists/confirm)
+ * @version 2.1 - a visitor's typed names ride on the pending rows and name the account confirming creates
  * @version 2.0 - double opt-in: request(), confirm(), resend(); set_lists() asks through request()
  * @version 1.0 - set_lists() from User::add_user_to_mailing_lists()
  */
@@ -53,7 +55,7 @@ class EmailListSubscriptions {
 	 * Ask for $list_ids for a person: an account ($user), or an address typed
 	 * by a visitor ($email with no account yet).
 	 *
-	 * @param array $opts first_name, last_name (a visitor's), by_user_id (an admin's), ip, visitor_id
+	 * @param array $opts first_name, last_name, nickname (a visitor's), by_user_id (an admin's), ip, visitor_id
 	 * @return array{confirmed:int[], pending:int[], already:int[], sent:bool, held:bool}
 	 */
 	public static function request(?User $user, string $email, array $list_ids, string $source, array $opts = array()): array {
@@ -136,10 +138,14 @@ class EmailListSubscriptions {
 		$ip = (string)($opts['ip'] ?? self::client_ip());
 		$token = bin2hex(random_bytes(32));
 		$visitor_id = (string)($opts['visitor_id'] ?? (session_id() !== '' ? SessionControl::get_instance()->get_uniqid() : ''));
-		SystemBase::rule_checked_write(function () use ($new, $carry, $email, $user, $source, $token, $ip, $visitor_id, $send) {
+		$typed = self::typed_names($opts);
+		SystemBase::rule_checked_write(function () use ($new, $carry, $email, $user, $source, $token, $ip, $visitor_id, $send, $typed) {
 			foreach ($new as $list) {
 				$row = new MailingListPending(NULL);
 				$row->set('mlp_email', $email);
+				foreach ($typed as $column => $value) {
+					$row->set($column, $value);
+				}
 				$row->set('mlp_usr_user_id', $user ? $user->key : null);
 				$row->set('mlp_mlt_mailing_list_id', $list->key);
 				$row->set('mlp_token_hash', hash('sha256', $token));
@@ -150,6 +156,9 @@ class EmailListSubscriptions {
 			}
 			if ($send) {
 				foreach ($carry as $row) {
+					foreach ($typed as $column => $value) {
+						$row->set($column, $value);
+					}
 					$row->set('mlp_token_hash', hash('sha256', $token));
 					$row->save();
 				}
@@ -234,8 +243,9 @@ class EmailListSubscriptions {
 		}
 		$created = false;
 		if (!$user) {
-			// Named from the address only: nothing a visitor typed becomes the account's.
-			$user = self::account_for($email, array());
+			// Named with what the visitor typed, which the confirm page showed
+			// the inbox's owner before the click; from the address when nothing was.
+			$user = self::account_for($email, self::pending_names($rows));
 			if (!$user) {
 				return null;
 			}
@@ -311,7 +321,7 @@ class EmailListSubscriptions {
 			return 'That account is closed.';
 		}
 		if (!$user || !$user->key) {
-			$user = self::account_for($email, array());
+			$user = self::account_for($email, self::pending_names(array($row)));
 		}
 		if (!$user) {
 			return 'No account could be made for ' . $email . '.';
@@ -523,7 +533,7 @@ class EmailListSubscriptions {
 			$names[] = htmlspecialchars((string)$list->get('mlt_name'), ENT_QUOTES, 'UTF-8');
 		}
 		$site = htmlspecialchars((string)Globalvars::get_instance()->get_setting('site_name', true, true), ENT_QUOTES, 'UTF-8');
-		$link = LibraryFunctions::get_absolute_url('/email_lists/confirm?t=' . $token);
+		$link = (string)PluginHelper::url('email_lists', 'lists', 'confirm', array('t' => $token), true);
 		$body = '<p>Hello ' . htmlspecialchars($email, ENT_QUOTES, 'UTF-8') . ',</p>'
 			. '<p>Someone asked for this address to get email from ' . ($site !== '' ? $site : 'us') . ': <strong>' . implode(', ', $names) . '</strong>.</p>'
 			. '<p>To start getting it, open this link and press Confirm:</p>'
@@ -542,6 +552,41 @@ class EmailListSubscriptions {
 		}
 	}
 
+	/**
+	 * The names a visitor typed, as pending-row columns: only those given,
+	 * tags stripped, cut to what the account's columns hold.
+	 */
+	private static function typed_names(array $opts): array {
+		$out = array();
+		foreach (array('first_name' => 'mlp_first_name', 'last_name' => 'mlp_last_name', 'nickname' => 'mlp_nickname') as $key => $column) {
+			$value = trim(strip_tags((string)($opts[$key] ?? '')));
+			if ($value !== '') {
+				$out[$column] = mb_substr($value, 0, 32);
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The names a request's rows carry, as account_for() options (first_name,
+	 * last_name, nickname); empty when the visitor typed none.
+	 *
+	 * @param MailingListPending[] $rows
+	 */
+	public static function pending_names(array $rows): array {
+		foreach ($rows as $row) {
+			$names = array_filter(array(
+				'first_name' => (string)$row->get('mlp_first_name'),
+				'last_name' => (string)$row->get('mlp_last_name'),
+				'nickname' => (string)$row->get('mlp_nickname'),
+			), 'strlen');
+			if ($names) {
+				return $names;
+			}
+		}
+		return array();
+	}
+
 	/** The account for an address, created for it when there is none. */
 	private static function account_for(string $email, array $opts): ?User {
 		$found = User::GetByEmail($email);
@@ -555,6 +600,9 @@ class EmailListSubscriptions {
 			'usr_email' => $email,
 			'send_emails' => false,
 		);
+		if (trim((string)($opts['nickname'] ?? '')) !== '') {
+			$data['usr_nickname'] = trim((string)$opts['nickname']);
+		}
 		// No one is signed in to own the new account: the confirmation link, or
 		// an admin's decision, admitted it.
 		return SystemBase::rule_checked_write(function () use ($data) {

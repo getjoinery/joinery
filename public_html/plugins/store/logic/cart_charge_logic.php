@@ -7,7 +7,7 @@
 function _checkout_error($message) {
 	$session = SessionControl::get_instance();
 	$session->save_message(new DisplayMessage($message, 'Payment Error', null, DisplayMessage::MESSAGE_ERROR));
-	return LogicResult::redirect('/checkout');
+	return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 }
 
 /**
@@ -28,9 +28,9 @@ function _cart_charge_paid_not_completed(string $log_detail, ?string $buyer_mess
 	$support_email = Globalvars::get_instance()->get_setting('defaultemail');
 	$contact = 'Please contact us' . ($support_email ? ' at ' . $support_email : '') . ' so we can complete your order.';
 	$message = ($buyer_message ?? 'Your payment was received, but we could not complete your order.') . ' ' . $contact;
-	SessionControl::get_instance()->save_message(new DisplayMessage($message, 'Payment received', '/cart_confirm',
+	SessionControl::get_instance()->save_message(new DisplayMessage($message, 'Payment received', StoreAddress::get('cart', 'confirm'),
 		DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, ShoppingCart::PAYMENT_NOT_COMPLETED));
-	return LogicResult::redirect('/cart_confirm');
+	return LogicResult::redirect(StoreAddress::get('cart', 'confirm'));
 }
 
 /**
@@ -87,13 +87,13 @@ function _cart_charge_alert_operator(string $subject, string $body) {
 function _cart_charge_show_completed(string $ref): LogicResult {
 	$row = GatewayPaymentRecord::GetByRef($ref);
 	if (!$row) {
-		return LogicResult::redirect('/cart_confirm');
+		return LogicResult::redirect(StoreAddress::get('cart', 'confirm'));
 	}
 	$data = $row->data();
 	$receipts = (array)($data['receipts'] ?? array());
 	if (!$row->started_in_this_session()) {
 		_cart_charge_show_receipt_only($receipts);
-		return LogicResult::redirect('/cart_confirm');
+		return LogicResult::redirect(StoreAddress::get('cart', 'confirm'));
 	}
 	_cart_charge_settle_live_cart($data, $receipts);
 
@@ -108,7 +108,7 @@ function _cart_charge_show_completed(string $ref): LogicResult {
 			$session->store_session_variables($buyer);
 		}
 	}
-	return LogicResult::redirect('/cart_confirm');
+	return LogicResult::redirect(StoreAddress::get('cart', 'confirm'));
 }
 
 /**
@@ -621,7 +621,7 @@ function cart_charge_logic(array $input): LogicResult{
 		return SystemBase::server_initiated_write($run);
 	}
 	if ($page_view) {
-		return LogicResult::redirect('/checkout');
+		return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 	}
 	return SystemBase::rule_checked_write($run);
 }
@@ -735,7 +735,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		if(!$existing_order->key || $existing_order->is_fulfilled()){
 			_cart_charge_card_pending(null);
 			// Completed already (the webhook got here first): its receipt is shown.
-			return $card_lock_ref !== '' ? _cart_charge_show_completed($card_lock_ref) : LogicResult::redirect('/cart_confirm');
+			return $card_lock_ref !== '' ? _cart_charge_show_completed($card_lock_ref) : LogicResult::redirect(StoreAddress::get('cart', 'confirm'));
 		}
 	}
 	if($card_background){
@@ -745,7 +745,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$card_resume = $return['card'];
 		$existing_order = new Order((int)$card_resume['order_id'], TRUE);
 		if(!$existing_order->key || $existing_order->is_fulfilled()){
-			return LogicResult::redirect('/cart_confirm');
+			return LogicResult::redirect(StoreAddress::get('cart', 'confirm'));
 		}
 		$cart = $return['cart'];
 	}
@@ -786,7 +786,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	// with the billing details. Only a cart with nothing to pay completes so.
 	if($return === null && !empty($_POST['complete_order'])){
 		if($charge_total > 0){
-			return LogicResult::redirect('/checkout');
+			return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 		}
 		if(!empty($_POST['billing_email'])){
 			$cart->determine_billing_user($_POST, false);
@@ -813,7 +813,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	
 	
 	if(!$cart->items){
-		return LogicResult::redirect('/cart_confirm');		
+		return LogicResult::redirect(StoreAddress::get('cart', 'confirm'));		
 	}
 	
 	//DEBUG
@@ -1207,7 +1207,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 					'cart_hash' => $cart->get_hash(),
 					'state'     => $card_state,
 				)));
-				return LogicResult::redirect('/checkout');
+				return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 			};
 
 			// 1. The one-time lines, authorized. Their names, not a

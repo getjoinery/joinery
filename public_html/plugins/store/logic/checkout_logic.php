@@ -22,7 +22,7 @@ function checkout_logic(array $input): LogicResult{
 
 	// Set return URL so login redirects back to checkout
 	if (!$session->get_user_id()) {
-		$session->set_return('/checkout');
+		$session->set_return(StoreAddress::get('cart', 'checkout'));
 	}
 
 	$cart = ShoppingCart::current();
@@ -45,13 +45,13 @@ function checkout_logic(array $input): LogicResult{
 	if ($cart_is_post && isset($_POST['r']) && is_numeric($_POST['r'])) {
 		// With the lines it brought with it, as on the cart page.
 		$cart->remove_item_with_companions(intval($_POST['r']));
-		return LogicResult::redirect('/checkout');
+		return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 	}
 
 	// Handle coupon removal
 	if ($cart_is_post && isset($_POST['rc'])) {
 		$cart->remove_coupon((string)$_POST['rc']);
-		return LogicResult::redirect('/checkout');
+		return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 	}
 
 	$currency_code = $settings->get_setting('site_currency');
@@ -69,7 +69,7 @@ function checkout_logic(array $input): LogicResult{
 
 		if (isset($_GET['clear_coupon_code'])) {
 			$cart->remove_coupon($_GET['clear_coupon_code']);
-			return LogicResult::redirect('/checkout');
+			return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 		}
 		else if (isset($_GET['coupon_code']) && $_GET['coupon_code']) {
 			$result = $cart->add_coupon($_GET['coupon_code']);
@@ -95,7 +95,7 @@ function checkout_logic(array $input): LogicResult{
 			'billing_email' => $user->get('usr_email')
 		);
 		$cart->persist();
-		return LogicResult::redirect('/checkout');
+		return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 	}
 	else if (isset($_GET['newbilling']) && $_GET['newbilling'] == 1) {
 		$cart->billing_user = NULL;
@@ -108,7 +108,7 @@ function checkout_logic(array $input): LogicResult{
 		// A free order's billing form posts straight to /cart_charge, which
 		// completes it; this is the billing step alone.
 		$cart->determine_billing_user($_POST, false);
-		return LogicResult::redirect('/checkout');
+		return LogicResult::redirect(StoreAddress::get('cart', 'checkout'));
 	}
 	else {
 		$cart->determine_billing_user($_POST, false);
@@ -250,6 +250,8 @@ function checkout_logic(array $input): LogicResult{
 	$page_vars['cart'] = $cart;
 
 	$page_vars['purchase_path_headings'] = $cart->purchase_path_headings();
+	// The store's page addresses, for theme copies of this view, which name no store page.
+	$page_vars['store_urls'] = StoreAddress::all();
 	return LogicResult::render($page_vars);
 }
 

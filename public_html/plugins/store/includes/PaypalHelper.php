@@ -41,8 +41,8 @@ class PaypalHelper{
 			$this->currency = $site_currency;
 		}
 
-		$this->return_url = LibraryFunctions::get_absolute_url('/cart_charge');
-		$this->cancel_url = LibraryFunctions::get_absolute_url('/checkout');
+		$this->return_url = LibraryFunctions::get_absolute_url(StoreAddress::get('cart', 'charge'));
+		$this->cancel_url = LibraryFunctions::get_absolute_url(StoreAddress::get('cart', 'checkout'));
 
 	}
 	

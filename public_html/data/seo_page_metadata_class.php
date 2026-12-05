@@ -48,6 +48,9 @@ class SeoPageMetadata extends SystemBase {
 	/**
 	 * Register a public entity type. Idempotent (last-wins by type).
 	 *
+	 * @param string $namespace      the first segment the pages sit under ('page' for /page/{link}), or for a
+	 *                               plugin area {area:PLUGIN.LABEL} (optionally /sub after it), which follows the
+	 *                               word the site gave the area
 	 * @param string $admin_edit_url id-append prefix, e.g. '/admin/admin_post_edit?pst_post_id='
 	 * @param string $og_type        Open Graph type for the entity's pages
 	 */
@@ -67,6 +70,21 @@ class SeoPageMetadata extends SystemBase {
 	 * first, so a type a plugin registers there is known everywhere — on the
 	 * command line (update_database) as well as in a web request.
 	 */
+	/**
+	 * The address an entity type's pages sit under: '/' . namespace, or for a
+	 * plugin area token ({area:PLUGIN.LABEL}, optionally followed by /sub) the
+	 * area's current address, so the pages follow the word the site gave the
+	 * area. Null while the token's plugin is off.
+	 */
+	private static function namespace_path(array $info): ?string {
+		$namespace = (string)$info['namespace'];
+		if (strpos($namespace, '{area:') === 0) {
+			$path = PluginAreas::resolveLink($namespace);
+			return $path === null ? null : rtrim($path, '/');
+		}
+		return '/' . trim($namespace, '/');
+	}
+
 	public static function entity_classes(): array {
 		if (class_exists('PluginBootstraps')) {
 			PluginBootstraps::load();
@@ -189,7 +207,9 @@ class SeoPageMetadata extends SystemBase {
 
 	public static function is_entity_path($canonical) {
 		foreach (self::entity_classes() as $info) {
-			$ns = '/' . $info['namespace'] . '/';
+			$base = self::namespace_path($info);
+			if ($base === null) continue;
+			$ns = $base . '/';
 			if (strpos($canonical, $ns) === 0) {
 				return true;
 			}
@@ -565,6 +585,10 @@ class SeoPageMetadata extends SystemBase {
 		if (!class_exists($class) || !class_exists($multi_class)) {
 			return $records;
 		}
+		$base = self::namespace_path($info);
+		if ($base === null) {
+			return $records;
+		}
 
 		// Each entity lists the rows a visitor may see, by the same rule its
 		// page applies before showing one: a model with that rule supplies
@@ -578,7 +602,7 @@ class SeoPageMetadata extends SystemBase {
 				$link = trim((string)($row['link'] ?? ''), '/');
 				if ($link === '') continue;
 				$records[] = array(
-					'path'        => self::canonicalize_path('/' . $info['namespace'] . '/' . $link),
+					'path'        => self::canonicalize_path($base . '/' . $link),
 					'entity_type' => $type_key,
 					'entity_id'   => (int)$row['id'],
 					'modify_time' => $row['modify_time'] ?? null,

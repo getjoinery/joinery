@@ -124,7 +124,8 @@ class PublicPage extends PublicPageBase {
     $user_items    = $menu_data['user_menu']['items'] ?? [];
     $display_name  = $menu_data['user_menu']['display_name'] ?: 'Account';
     $cart_count    = (int)($menu_data['cart']['count'] ?? 0);
-    $cart_link     = $menu_data['cart']['link'] ?? '/cart';
+    // The cart's plugin supplies its link; none means no cart link.
+    $cart_link     = (string)($menu_data['cart']['link'] ?? '');
 
     // Avatar initials from the display name.
     $initials = '';
@@ -178,7 +179,7 @@ class PublicPage extends PublicPageBase {
                     <div class="nav-user-icons">
                         <?php $this->render_notification_icon($menu_data); ?>
                         <?php $this->render_message_icon($menu_data); ?>
-                        <?php if ($cart_count > 0): ?>
+                        <?php if ($cart_count > 0 && $cart_link !== ''): ?>
                         <a href="<?php echo htmlspecialchars($cart_link, ENT_QUOTES, 'UTF-8'); ?>" class="header-cart-link" title="Cart" aria-label="Cart">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
                             <span class="cart-count"><?php echo $cart_count; ?></span>

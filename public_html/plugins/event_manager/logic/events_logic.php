@@ -78,6 +78,13 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$tab_menus['past'] = 'Past '.$page_vars['events_label'];
 
 	$page_vars['tab_menus'] = $tab_menus;
+	// The page's own links, built here so a theme's copy of the view names
+	// no plugin address: tab id => address, and the calendar feed.
+	$page_vars['tab_urls'] = array();
+	foreach (array_keys($tab_menus) as $tab_id) {
+		$page_vars['tab_urls'][$tab_id] = PluginHelper::url('event_manager', 'events', 'events', array('type' => $tab_id));
+	}
+	$page_vars['calendar_url'] = PluginHelper::url('event_manager', 'events', 'calendar');
 	return LogicResult::render($page_vars);
 }
 ?>

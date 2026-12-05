@@ -64,7 +64,7 @@
 
                 <?php if($page_vars['event']->get('evt_end_time') > date('Y-m-d H:i:s')): ?>
                 <div class="jy-mb-5">
-                    <a href="/profile/event_withdraw?evr_event_registrant_id=<?php echo $page_vars['event_registrant']->key; ?>" class="btn btn-outline btn-sm">Withdraw from Course</a>
+                    <a href="<?php echo htmlspecialchars(PluginHelper::url('event_manager', 'my_events', 'withdraw', array('evr_event_registrant_id' => $page_vars['event_registrant']->key)), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-outline btn-sm">Withdraw from Course</a>
                 </div>
                 <?php endif; ?>
 
@@ -122,7 +122,7 @@
                         if($exists):
                         ?>
                         <div class="jy-esc-next">
-                            <a href="/profile/event_sessions_course?session_number=<?php echo $next_session; ?>&event_id=<?php echo $page_vars['event']->key; ?>" class="btn btn-primary">Next Session &rarr;</a>
+                            <a href="<?php echo htmlspecialchars(PluginHelper::url('event_manager', 'my_events', 'sessions_course', array('session_number' => $next_session, 'event_id' => $page_vars['event']->key)), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Next Session &rarr;</a>
                         </div>
                         <?php endif; ?>
                     </div>
@@ -140,7 +140,7 @@
                     <div class="card-body">
                         <?php foreach($page_vars['event_sessions'] as $aevent_session): ?>
                         <div class="jy-mb-2">
-                            <a href="/profile/event_sessions_course?session_number=<?php echo $aevent_session->get('evs_session_number'); ?>&event_id=<?php echo $page_vars['event']->key; ?>"
+                            <a href="<?php echo htmlspecialchars(PluginHelper::url('event_manager', 'my_events', 'sessions_course', array('session_number' => $aevent_session->get('evs_session_number'), 'event_id' => $page_vars['event']->key)), ENT_QUOTES, 'UTF-8'); ?>"
                                class="text-sm jy-esc-navlink<?php echo $aevent_session->get('evs_session_number') == $page_vars['session_number'] ? ' is-active' : ''; ?>">
                                 Session <?php echo $aevent_session->get('evs_session_number'); ?> &mdash; <?php echo htmlspecialchars($aevent_session->get('evs_title')); ?>
                             </a>

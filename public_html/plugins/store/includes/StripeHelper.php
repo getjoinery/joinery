@@ -511,7 +511,7 @@ class StripeHelper {
 		$output = '
 				<div id="nojavascript" style="border: 3px solid red; padding: 10px; margin: 10px;">Our payment form requires javascript to be turned on.  Please set your browser to allow javascript, turn off ad blockers, or try another browser.</div>
 				<script src="https://js.stripe.com/v3/"></script>
-				<form action="/cart_charge" method="post" id="payment-form"'
+				<form action="' . htmlspecialchars(StoreAddress::get('cart', 'charge'), ENT_QUOTES, 'UTF-8') . '" method="post" id="payment-form"'
 				. ' data-stripe-key="' . htmlspecialchars((string)$this->get_stripe_public_key(), ENT_QUOTES) . '"'
 				. ' data-pending-secret="' . htmlspecialchars($client_secret, ENT_QUOTES) . '">
 				  <div>
@@ -523,7 +523,7 @@ class StripeHelper {
 					<div id="card-errors" role="alert"></div>
 				  </div>
 				<br />'. '<button type="submit" id="payment-submit" class="btn btn-primary '.$button_class.'" disabled>'.htmlspecialchars($label, ENT_QUOTES, 'UTF-8').'</button></form>
-				<form action="/cart_charge" method="post" id="card-confirm-form">
+				<form action="' . htmlspecialchars(StoreAddress::get('cart', 'charge'), ENT_QUOTES, 'UTF-8') . '" method="post" id="card-confirm-form">
 				  <input type="hidden" name="card_payment_confirm" value="1">
 				</form>'
 				. PageScript::src('plugins/store/assets/js/stripe-card.js');
@@ -540,7 +540,7 @@ class StripeHelper {
 	 * (the checkout names the amount).
 	 */
 	public function output_stripe_checkout_form($cart_hash, $label = 'Pay with Stripe'){
-		$formwriter = new FormWriterV2HTML5('form_hosted_checkout', ['action' => '/cart_charge', 'method' => 'post']);
+		$formwriter = new FormWriterV2HTML5('form_hosted_checkout', ['action' => StoreAddress::get('cart', 'charge'), 'method' => 'post']);
 		ob_start();
 		$formwriter->begin_form();
 		$formwriter->hiddeninput('start_hosted_checkout', '', ['value' => 1]);
@@ -596,7 +596,7 @@ class StripeHelper {
 					);
 				}	
 				else {
-					throw new SystemDisplayablePermanentError("This product (".$product->get('pro_name').") is not a subscription.");
+					throw new SystemDisplayablePermanentError("This product (".$cart_item['name'].") is not a subscription.");
 				}	
 				
 				// Note: trial_period_days cannot be set in price_data[recurring] for Checkout sessions
@@ -662,8 +662,8 @@ class StripeHelper {
 		$create_list = array(
 			'billing_address_collection' => 'auto',
 			'payment_method_types' => ['card'],
-			'success_url' => LibraryFunctions::get_absolute_url('/cart_charge?session_id={CHECKOUT_SESSION_ID}'),
-			'cancel_url' => LibraryFunctions::get_absolute_url('/checkout'),
+			'success_url' => StoreAddress::get('cart', 'charge', array(), true) . '?session_id={CHECKOUT_SESSION_ID}',
+			'cancel_url' => LibraryFunctions::get_absolute_url(StoreAddress::get('cart', 'checkout')),
 			
 		);
 		

@@ -287,7 +287,7 @@ ccf_cart(array($one_time_id), 'ot');
 $w = ccf_watermark();
 $stripe = new CcfStripe();
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect !== '/checkout', 'a one-time cart completes', $messages);
+check($redirect !== StoreAddress::get('cart', 'checkout'), 'a one-time cart completes', $messages);
 check($stripe->log() === 'paymentMethods.attach,customers.update,paymentIntents.create,paymentIntents.capture',
 	'the card is saved, the payment authorized, then captured', $stripe->log());
 check(($stripe->last_create['intent']['capture_method'] ?? '') === 'manual' && empty($stripe->last_create['intent']['setup_future_usage']),
@@ -300,7 +300,7 @@ ccf_cart(array($monthly_id, $one_time_id), 'mx');
 $w = ccf_watermark();
 $stripe = new CcfStripe();
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect !== '/checkout', 'a subscription plus a one-time line completes', $messages);
+check($redirect !== StoreAddress::get('cart', 'checkout'), 'a subscription plus a one-time line completes', $messages);
 check(strpos($stripe->log(), 'paymentIntents.create,subscriptions.create,paymentIntents.capture') !== false,
 	'authorized, subscribed, then captured last', $stripe->log());
 check(($stripe->last_create['intent']['setup_future_usage'] ?? '') === 'off_session'
@@ -319,7 +319,7 @@ ccf_cart(array($monthly_id), 'so');
 $w = ccf_watermark();
 $stripe = new CcfStripe();
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect !== '/checkout' && ccf_status($order) === Order::STATUS_PAID, 'a subscription alone completes and is paid', $messages);
+check($redirect !== StoreAddress::get('cart', 'checkout') && ccf_status($order) === Order::STATUS_PAID, 'a subscription alone completes and is paid', $messages);
 check($stripe->client->paymentIntents->calls('create') === 0 && empty($stripe->last_create['subscription']['off_session']),
 	'with no separate payment, and on-session');
 
@@ -327,7 +327,7 @@ ccf_cart(array($one_time_id), 'tk');
 $w = ccf_watermark();
 $stripe = new CcfStripe();
 list($redirect, $order, $messages) = ccf_charge($stripe, $w, array('stripeToken' => 'tok_visa', 'password' => ''));
-check($redirect !== '/checkout' && $stripe->client->paymentMethods->calls('create') === 1,
+check($redirect !== StoreAddress::get('cart', 'checkout') && $stripe->client->paymentMethods->calls('create') === 1,
 	'a token from a page loaded before the change is made into a payment method', $messages);
 
 // ===========================================================================
@@ -339,7 +339,7 @@ $stripe = new CcfStripe();
 $stripe->intent_status = 'requires_action';
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
 $pending = $_SESSION[StripeHelper::CARD_PENDING_KEY] ?? null;
-check($redirect === '/checkout' && ($pending['client_secret'] ?? '') === 'pi_ccf_secret',
+check($redirect === StoreAddress::get('cart', 'checkout') && ($pending['client_secret'] ?? '') === 'pi_ccf_secret',
 	'when the bank asks, the buyer goes back to checkout with the confirmation to run', json_encode($pending));
 check($stripe->client->subscriptions->calls('create') === 0 && $stripe->client->paymentIntents->calls('capture') === 0,
 	'nothing further is made or taken yet');
@@ -350,7 +350,7 @@ check(strpos($form, 'data-pending-secret="pi_ccf_secret"') !== false && strpos($
 
 $stripe->intent_status_later = 'requires_capture';
 list($redirect, $order2, $messages) = ccf_confirm($stripe, $w);
-check($redirect !== '/checkout' && $order2 && (int)$order2->key === (int)$order->key, 'once the bank confirms, the same order carries on', $messages);
+check($redirect !== StoreAddress::get('cart', 'checkout') && $order2 && (int)$order2->key === (int)$order->key, 'once the bank confirms, the same order carries on', $messages);
 check(ccf_status($order2) === Order::STATUS_PAID && count(ccf_items($order2)) === 2, 'and completes, paid, with both lines');
 check($stripe->client->subscriptions->calls('create') === 1 && $stripe->client->paymentIntents->calls('capture') === 1,
 	'the subscription is made and the payment captured once');
@@ -363,7 +363,7 @@ $stripe->intent_status = 'requires_action';
 ccf_charge($stripe, $w);
 $stripe->intent_status_later = 'requires_payment_method';
 list($redirect, $order, $messages) = ccf_confirm($stripe, $w);
-check($redirect === '/checkout' && strpos($messages, 'Your bank did not confirm the payment.') !== false
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'Your bank did not confirm the payment.') !== false
 	&& strpos($messages, 'payment_method_data') === false,
 	'a bank that says no is a refusal in the buyer\'s words, not Stripe\'s developer text (B154)', $messages);
 check($stripe->client->paymentIntents->calls('cancel') === 1 && ccf_status($order) === Order::STATUS_ERROR,
@@ -377,7 +377,7 @@ $stripe->intent_status = 'requires_action';
 ccf_charge($stripe, $w);
 $stripe->intent_status_later = 'requires_action';
 list($redirect, $order, $messages) = ccf_confirm($stripe, $w);
-check($redirect === '/checkout' && strpos($messages, 'did not confirm') !== false && ccf_status($order) === Order::STATUS_ERROR,
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'did not confirm') !== false && ccf_status($order) === Order::STATUS_ERROR,
 	'a confirmation that comes back unanswered is refused, not asked again', $messages);
 
 ccf_cart(array($monthly_id), 'ds2');
@@ -385,11 +385,11 @@ $w = ccf_watermark();
 $stripe = new CcfStripe();
 $stripe->subscription = array('incomplete', 0, 'requires_action', null);
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect === '/checkout' && ($_SESSION[StripeHelper::CARD_PENDING_KEY]['client_secret'] ?? '') === 'pi_sub_secret',
+check($redirect === StoreAddress::get('cart', 'checkout') && ($_SESSION[StripeHelper::CARD_PENDING_KEY]['client_secret'] ?? '') === 'pi_sub_secret',
 	'a subscription\'s first payment the bank asks about goes back to checkout too');
 $stripe->subscription_later = array('active', 1299, 'succeeded', null);
 list($redirect, $order, $messages) = ccf_confirm($stripe, $w);
-check($redirect !== '/checkout' && ccf_status($order) === Order::STATUS_PAID && $stripe->client->subscriptions->calls('create') === 1,
+check($redirect !== StoreAddress::get('cart', 'checkout') && ccf_status($order) === Order::STATUS_PAID && $stripe->client->subscriptions->calls('create') === 1,
 	'and completes with the same subscription once confirmed', $messages);
 
 // The buyer confirms with their bank and the browser never posts back: Stripe
@@ -430,7 +430,7 @@ check(cart_charge_complete_card_from_webhook($awaiting) === 'no open card checko
 // Back at the cart before anything is posted: the paid line leaves it and the confirmation is shown.
 $_SESSION[StripeHelper::CARD_PENDING_KEY] = $buyers_session[StripeHelper::CARD_PENDING_KEY];
 $back = cart_charge_settle_completed_card();
-check($back !== null && $back->redirect === '/cart_confirm' && count(ShoppingCart::current()->items) === 0
+check($back !== null && $back->redirect === StoreAddress::get('cart', 'confirm') && count(ShoppingCart::current()->items) === 0
 	&& empty($_SESSION[StripeHelper::CARD_PENDING_KEY]),
 	'the buyer back at the cart finds it settled and is shown the confirmation');
 check(cart_charge_settle_completed_card() === null, 'and there is nothing to settle twice');
@@ -438,7 +438,7 @@ GatewayPaymentRecord::$session_id_stand_in = null;
 $_SESSION[StripeHelper::CARD_PENDING_KEY] = $buyers_session[StripeHelper::CARD_PENDING_KEY];
 $orders_before = ccf_watermark();
 list($redirect, $late_order, $messages) = ccf_confirm($stripe, $w);
-check($redirect === '/cart_confirm' && ccf_watermark() === $orders_before && count(ccf_items($order)) === 1
+check($redirect === StoreAddress::get('cart', 'confirm') && ccf_watermark() === $orders_before && count(ccf_items($order)) === 1
 	&& $stripe->client->subscriptions->calls('create') === 1,
 	'the buyer coming back afterwards is shown the confirmation, with nothing made twice', (string)$redirect . ' ' . $messages);
 
@@ -464,7 +464,7 @@ ccf_charge($stripe, $w);
 ccf_add($monthly_id, $email);   // another tab adds to the cart while the bank is asking
 $stripe->intent_status_later = 'requires_capture';
 list($redirect, $order, $messages) = ccf_confirm($stripe, $w);
-check($redirect === '/checkout' && strpos($messages, 'cart changed') !== false && $stripe->client->paymentIntents->calls('cancel') === 1
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'cart changed') !== false && $stripe->client->paymentIntents->calls('cancel') === 1
 	&& $stripe->client->paymentIntents->calls('capture') === 0,
 	'a cart changed meanwhile is refused and the authorization released', $messages);
 
@@ -476,7 +476,7 @@ $w = ccf_watermark();
 $stripe = new CcfStripe();
 $stripe->client->paymentMethods->answers['attach'] = function () { throw ccf_card_error('Your card was declined.'); };
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect === '/checkout' && strpos($messages, 'Your card was declined.') !== false, 'a card refused when saved gives the bank\'s reason (B150)', $messages);
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'Your card was declined.') !== false, 'a card refused when saved gives the bank\'s reason (B150)', $messages);
 check(ccf_status($order) === Order::STATUS_ERROR && $stripe->client->paymentIntents->calls('create') === 0, 'records it, and charges nothing');
 
 ccf_cart(array($one_time_id), 'ou');
@@ -492,7 +492,7 @@ $w = ccf_watermark();
 $stripe = new CcfStripe();
 $stripe->subscription = array('incomplete', 0, 'requires_payment_method', 'Your card has insufficient funds.');
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect === '/checkout' && strpos($messages, 'insufficient funds') !== false, 'a declined subscription is refused with why (B126)', $messages);
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'insufficient funds') !== false, 'a declined subscription is refused with why (B126)', $messages);
 check($stripe->client->paymentIntents->calls('capture') === 0 && $stripe->client->paymentIntents->calls('cancel') === 1
 	&& $stripe->client->subscriptions->calls('cancel') === 1, 'the one-time authorization is released and the subscription cancelled', $stripe->log());
 check($stripe->client->refunds->calls('create') === 0 && strpos($messages, 'Nothing was charged.') !== false, 'nothing was charged, and the buyer is told so');
@@ -503,7 +503,7 @@ $w = ccf_watermark();
 $stripe = new CcfStripe();
 $stripe->capture_error = 'Your card was declined.';
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect === '/checkout' && $stripe->client->subscriptions->calls('cancel') === 1 && $stripe->client->refunds->calls('create') === 1,
+check($redirect === StoreAddress::get('cart', 'checkout') && $stripe->client->subscriptions->calls('cancel') === 1 && $stripe->client->refunds->calls('create') === 1,
 	'a capture refused after the subscription was made cancels it and refunds its first payment (B128)', $stripe->log());
 check(strpos($messages, '12.99 USD was taken and has been refunded') !== false, 'and tells the buyer (R4)', $messages);
 check(ccf_status($order) === Order::STATUS_ERROR && count(ccf_items($order)) === 0, 'the order records it, with no line');
@@ -514,7 +514,7 @@ $stripe = new CcfStripe();
 $stripe->capture_error = 'Your card was declined.';
 $stripe->client->subscriptions->answers['cancel'] = function () { throw new \Stripe\Exception\ApiConnectionException('Stripe unreachable'); };
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect === '/checkout' && $order && strpos((string)$order->get('ord_error'), 'NOT UNDONE') !== false,
+check($redirect === StoreAddress::get('cart', 'checkout') && $order && strpos((string)$order->get('ord_error'), 'NOT UNDONE') !== false,
 	'a take-back that fails says what is left for the operator', $order ? (string)$order->get('ord_error') : '');
 
 ccf_cart(array($monthly_id), 'pe');
@@ -522,14 +522,14 @@ $w = ccf_watermark();
 $stripe = new CcfStripe();
 $stripe->price_error = 'Stripe price creation failed.  Message: no such product';
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect === '/checkout' && ccf_status($order) === Order::STATUS_ERROR && strpos((string)$order->get('ord_error'), 'Stripe price creation failed') !== false,
+check($redirect === StoreAddress::get('cart', 'checkout') && ccf_status($order) === Order::STATUS_ERROR && strpos((string)$order->get('ord_error'), 'Stripe price creation failed') !== false,
 	'a price that cannot be found refuses the checkout and records why (R9)', $messages);
 
 ccf_cart(array($monthly_id, $monthly2_id), 'two');
 $w = ccf_watermark();
 $stripe = new CcfStripe();
 list($redirect, $order, $messages) = ccf_charge($stripe, $w);
-check($redirect === '/checkout' && strpos($messages, 'one subscription at a time') !== false && $stripe->log() === '',
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'one subscription at a time') !== false && $stripe->log() === '',
 	'two subscriptions in one card checkout are refused before Stripe is asked', $messages);
 harness_set_setting_mem('checkout_type', 'stripe_regular');
 check(ShoppingCart::current()->card_checkout_refusal() !== null, 'and the checkout page says so before offering the card form');

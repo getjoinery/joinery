@@ -6,6 +6,7 @@
  * was connected, and per service the state, the paid-through date and the
  * figure against the allowance. Disconnect (a POST) cuts a site off.
  *
+ * @version 1.5 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.4 - buttons and colours follow the theme: the page sits in the jy-ui kit, buttons are btn btn-primary / btn-secondary, colours are theme tokens
  * @version 1.3 - not found where this site does not sell hosting (SmHosting)
  * @version 1.3 - a row paid for that the site has not switched on says so, not 'Not yet entitled'
@@ -90,8 +91,9 @@ echo '<div class="jy-ui">';
 			<?php endforeach; ?>
 		</dl>
 		<?php if ($site['card'] === 'renewing'): ?>
+		<?php $subscriptions_url = PluginHelper::url('store', 'account', 'subscriptions'); ?>
 		<p class="sms-note">Paid by a subscription that renews on its own. To stop it, cancel it on
-			<a href="/profile/subscriptions">your subscriptions</a>; the services run to the end of the period paid for.</p>
+			<?php if ($subscriptions_url !== null): ?><a href="<?php echo htmlspecialchars($subscriptions_url, ENT_QUOTES, 'UTF-8'); ?>">your subscriptions</a><?php else: ?>your subscriptions<?php endif; ?>; the services run to the end of the period paid for.</p>
 		<?php elseif ($site['card'] === 'buy' || $site['card'] === 'keep'): ?>
 		<div class="sms-actions">
 			<?php foreach ($offers as $offer): ?>

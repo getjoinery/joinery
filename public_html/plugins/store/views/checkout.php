@@ -29,15 +29,15 @@
 </div>
 <?php endif; ?>
 
-<section class="jy-checkout-wrap">
+<section class="jy-checkout-wrap" data-co-checkout-url="<?php echo htmlspecialchars(StoreAddress::get('cart', 'checkout'), ENT_QUOTES, 'UTF-8'); ?>" data-co-charge-url="<?php echo htmlspecialchars(StoreAddress::get('cart', 'charge'), ENT_QUOTES, 'UTF-8'); ?>">
 <?php // Removing a line or a coupon is a POST: one empty form, and each Remove is a button that sends through it (no nested forms). ?>
-<form id="jy-cart-act" method="post" action="/checkout"></form>
+<form id="jy-cart-act" method="post" action="<?php echo htmlspecialchars(StoreAddress::get('cart', 'checkout'), ENT_QUOTES, 'UTF-8'); ?>"></form>
 
     <div class="jy-container">
 
     <?php
     // Display session messages (payment errors, etc.)
-    $checkout_messages = $session->get_messages('/checkout');
+    $checkout_messages = $session->get_messages(StoreAddress::get('cart', 'checkout'));
     $session->mark_shown($checkout_messages);
     if (!empty($checkout_messages)):
         foreach ($checkout_messages as $msg):
@@ -71,7 +71,7 @@
             <div class="jy-checkout-empty-icon">&#128722;</div>
             <h2 class="jy-checkout-empty-h">Your cart is empty</h2>
             <p class="jy-checkout-empty-p">Add some items to get started.</p>
-            <a href="/products" class="btn btn-primary">Browse Products</a>
+            <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Browse Products</a>
         </div>
     <?php else:
         // CHECKOUT_START conversion event — fires once per cart cycle when the visitor
@@ -196,7 +196,7 @@
                                     <div class="jy-checkout-username"><?php echo htmlspecialchars($display_name, ENT_QUOTES, 'UTF-8'); ?></div>
                                     <div class="jy-checkout-useremail"><?php echo htmlspecialchars($user->get('usr_email'), ENT_QUOTES, 'UTF-8'); ?></div>
                                 </div>
-                                <a href="/logout?redirect=/cart" class="jy-checkout-notyou">Not you?</a>
+                                <a href="<?php echo htmlspecialchars('/logout?redirect=' . rawurlencode(StoreAddress::get('cart', 'cart')), ENT_QUOTES, 'UTF-8'); ?>" class="jy-checkout-notyou">Not you?</a>
                             </div>
                             <input type="hidden" id="contact_email" value="<?php echo htmlspecialchars($user->get('usr_email'), ENT_QUOTES, 'UTF-8'); ?>">
                             <input type="hidden" id="billing_first_name" value="<?php echo htmlspecialchars($user->get('usr_first_name'), ENT_QUOTES, 'UTF-8'); ?>">
@@ -275,7 +275,7 @@
                         <div class="alert alert-warning">
                             <?php if ($session->is_logged_in()): ?>
                             The email <strong><?php echo htmlspecialchars($cart->billing_user['billing_email'], ENT_QUOTES, 'UTF-8'); ?></strong> belongs to another account.
-                            <a href="/checkout?use_current_user=1">Bill your own account</a>, or log in to that account to check out with it.
+                            <a href="<?php echo htmlspecialchars(StoreAddress::get('cart', 'checkout', array('use_current_user' => 1)), ENT_QUOTES, 'UTF-8'); ?>">Bill your own account</a>, or log in to that account to check out with it.
                             <?php else: ?>
                             The email <strong><?php echo htmlspecialchars($cart->billing_user['billing_email'], ENT_QUOTES, 'UTF-8'); ?></strong> already exists in our system.
                             <a href="/login">Log in</a> to continue checkout.
@@ -284,7 +284,7 @@
                         <?php elseif (!empty($page_vars['payment_refusal'])): ?>
                         <div class="alert alert-warning">
                             <?php echo htmlspecialchars($page_vars['payment_refusal'], ENT_QUOTES, 'UTF-8'); ?>
-                            <a href="/cart">Go to your cart</a>
+                            <a href="<?php echo htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8'); ?>">Go to your cart</a>
                         </div>
                         <?php else: ?>
 
@@ -474,7 +474,7 @@
                     </div>
 
                     <div class="jy-checkout-addmore">
-                        <a href="/products" class="jy-checkout-link-muted">+ Add another item</a>
+                        <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="jy-checkout-link-muted">+ Add another item</a>
                     </div>
                 </div>
             </div><!-- /order summary -->

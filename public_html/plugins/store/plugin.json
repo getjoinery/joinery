@@ -1,7 +1,37 @@
 {
     "name": "Store",
-    "version": "1.6.60",
+    "version": "1.7.0",
     "bootstrap": "includes/bootstrap.php",
+    "areas": {
+        "products": {
+            "word": "products",
+            "fallback": "shop",
+            "pages": {
+                "products": ""
+            }
+        },
+        "cart": {
+            "word": "cart",
+            "fallback": "basket",
+            "pages": {
+                "cart": "",
+                "checkout": "checkout",
+                "charge": "charge",
+                "confirm": "confirm",
+                "clear": "clear"
+            }
+        },
+        "account": {
+            "word": "billing",
+            "scope": "profile",
+            "pages": {
+                "billing": "",
+                "orders": "orders",
+                "subscriptions": "subscriptions",
+                "recurring_action": "orders_recurring_action"
+            }
+        }
+    },
     "description": "Sell products: cart, checkout, orders, coupons, Stripe/PayPal, Apple/Google mobile billing, recurring subscriptions, billing portal, and product requirements",
     "author": "Joinery",
     "license": "Joinery-Commercial",
@@ -85,7 +115,7 @@
         {
             "slug": "store-billing",
             "title": "Billing",
-            "url": "/profile/billing",
+            "url": "{area:account}",
             "order": 80,
             "icon": "credit-card",
             "settingActivate": "products_active"
@@ -93,7 +123,7 @@
         {
             "slug": "store-settings-orders",
             "title": "Orders",
-            "url": "/profile/orders",
+            "url": "{area:account}/orders",
             "order": 82,
             "icon": "shopping-bag",
             "settingActivate": "products_active"
@@ -101,7 +131,7 @@
         {
             "slug": "store-settings-subs",
             "title": "Subscriptions",
-            "url": "/profile/subscriptions",
+            "url": "{area:account}/subscriptions",
             "order": 84,
             "icon": "refresh",
             "settingActivate": "subscriptions_active"

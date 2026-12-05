@@ -1,0 +1,74 @@
+<?php
+/**
+ * SiteLinkRegistry — links plugins offer to core and themes, by role
+ * (specs/plugin_page_addresses.md §2.7 W2b, §5).
+ *
+ * Core and themes never name a plugin's page. Where they show a link to one
+ * (the 404 page's suggestions, a theme's newsletter form), they ask this
+ * registry for a role, and whatever plugin fills that role supplies the link,
+ * built from its own area words. With no plugin offering a role, the caller
+ * shows nothing.
+ *
+ * A plugin offers in its serve.php, which runs on every request while it is
+ * active:
+ *
+ *     SiteLinkRegistry::offer('suggested_page', 'products', function () {
+ *         return array('label' => 'Products', 'url' => PluginHelper::url('store', 'products', 'products'));
+ *     });
+ *
+ * The callable runs when the link is asked for and returns
+ * ['label' => string, 'url' => string] or null for "not now" (a setting off,
+ * a url() of null).
+ *
+ * Roles:
+ *   - suggested_page:    pages the 404 page suggests (any number).
+ *   - newsletter_signup: where a newsletter signup form posts (the first one
+ *                        offered); 'url' is the form's action.
+ *
+ * @version 1.0.0
+ */
+class SiteLinkRegistry {
+
+	/** role => key => callable */
+	private static $offers = array();
+
+	/**
+	 * Offer a link for a role. A second offer under the same role and key
+	 * replaces the first.
+	 *
+	 * @param string   $role A role named in this class's header
+	 * @param string   $key  The offer's name within the role, for replacing it
+	 * @param callable $link Returns ['label' => string, 'url' => string], or null
+	 */
+	public static function offer(string $role, string $key, callable $link): void {
+		self::$offers[$role][$key] = $link;
+	}
+
+	/**
+	 * Every link offered for a role, in the order offered; offers that return
+	 * nothing, or no url, are left out.
+	 *
+	 * @return array list of ['label' => string, 'url' => string]
+	 */
+	public static function links(string $role): array {
+		$out = array();
+		foreach (self::$offers[$role] ?? array() as $key => $link) {
+			$got = $link();
+			if (is_array($got) && isset($got['url']) && (string)$got['url'] !== '') {
+				$out[] = array('label' => (string)($got['label'] ?? ''), 'url' => (string)$got['url']);
+			}
+		}
+		return $out;
+	}
+
+	/** The first link offered for a role, or null when none is. */
+	public static function link(string $role): ?array {
+		$links = self::links($role);
+		return $links[0] ?? null;
+	}
+
+	/** Forget every offer (tests). */
+	public static function forget(): void {
+		self::$offers = array();
+	}
+}

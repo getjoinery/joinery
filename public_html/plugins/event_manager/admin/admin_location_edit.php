@@ -110,7 +110,7 @@
 		// Left blank, the link is made from the name on save, so the model's
 		// required column is not required of the person.
 		$formwriter->textinput('loc_link', 'Link (optional)', [
-			'prepend' => $settings->get_setting('webDir').'/location/',
+			'prepend' => $settings->get_setting('webDir') . PluginAreas::areaPath('event_manager', 'events', 'location') . '/',
 			'validation' => ['required' => false],
 		]);
 	}

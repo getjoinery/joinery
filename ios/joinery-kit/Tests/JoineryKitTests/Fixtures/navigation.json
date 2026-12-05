@@ -115,7 +115,7 @@
                 "order": 90,
                 "destination": {
                     "type": "web",
-                    "url": "\/profile\/event_sessions"
+                    "url": "\/profile\/events\/sessions"
                 }
             }
         ]

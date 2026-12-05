@@ -223,7 +223,7 @@ section('A one-time cart');
 // ===========================================================================
 $w = ccl_cart(array($domain_id), 'ot');
 list($redirect, $order, $messages) = ccl_pay($w, 'pm_card_visa');
-check($redirect !== '/checkout' && ccl_status($order) === Order::STATUS_PAID, 'completes and is paid', $messages);
+check($redirect !== StoreAddress::get('cart', 'checkout') && ccl_status($order) === Order::STATUS_PAID, 'completes and is paid', $messages);
 $pi = $order ? $client->paymentIntents->retrieve((string)$order->get('ord_stripe_payment_intent_id')) : null;
 check($pi && $pi->capture_method === 'manual' && $pi->status === 'succeeded' && (int)$pi->amount_received === 2000,
 	'Stripe shows the 20.00 authorized and then captured', $pi ? $pi->status . ' ' . $pi->amount_received : 'no payment');
@@ -234,7 +234,7 @@ section('A subscription plus a one-time line, then refunds');
 // ===========================================================================
 $w = ccl_cart(array($hosting_id, $domain_id), 'mx');
 list($redirect, $order, $messages) = ccl_pay($w, 'pm_card_visa');
-check($redirect !== '/checkout' && ccl_status($order) === Order::STATUS_PAID && count(ccl_items($order)) === 2,
+check($redirect !== StoreAddress::get('cart', 'checkout') && ccl_status($order) === Order::STATUS_PAID && count(ccl_items($order)) === 2,
 	'completes, paid, with both lines', $messages);
 $hosting_line = null; $domain_line = null;
 foreach (ccl_items($order) as $item) {
@@ -270,7 +270,7 @@ section('A subscription alone');
 // ===========================================================================
 $w = ccl_cart(array($hosting_id), 'so');
 list($redirect, $order, $messages) = ccl_pay($w, 'pm_card_visa');
-check($redirect !== '/checkout' && ccl_status($order) === Order::STATUS_PAID, 'completes and is paid', $messages);
+check($redirect !== StoreAddress::get('cart', 'checkout') && ccl_status($order) === Order::STATUS_PAID, 'completes and is paid', $messages);
 list($intents, $subs) = $order ? ccl_at_stripe($order) : array(array(), array());
 check(count($subs) === 1 && $subs[0]->status === 'active', 'one live subscription at Stripe');
 
@@ -279,7 +279,7 @@ section('Declines leave nothing charged or live');
 // ===========================================================================
 $w = ccl_cart(array($domain_id), 'dc');
 list($redirect, $order, $messages) = ccl_pay($w, 'pm_card_chargeDeclined');
-check($redirect === '/checkout' && stripos($messages, 'declined') !== false && ccl_status($order) === Order::STATUS_ERROR,
+check($redirect === StoreAddress::get('cart', 'checkout') && stripos($messages, 'declined') !== false && ccl_status($order) === Order::STATUS_ERROR,
 	'a declined card goes back to checkout with the reason, the order in error', $messages);
 list($intents, $subs) = $order ? ccl_at_stripe($order) : array(array(), array());
 $taken = 0; foreach ($intents as $p) { $taken += (int)$p->amount_received; }
@@ -287,7 +287,7 @@ check($taken === 0, 'nothing taken', (string)$taken);
 
 $w = ccl_cart(array($hosting_id, $domain_id), 'cf');
 list($redirect, $order, $messages) = ccl_pay($w, 'pm_card_chargeCustomerFail');
-check($redirect === '/checkout' && ccl_status($order) === Order::STATUS_ERROR, 'a card that saves but is declined on the amount is refused', $messages);
+check($redirect === StoreAddress::get('cart', 'checkout') && ccl_status($order) === Order::STATUS_ERROR, 'a card that saves but is declined on the amount is refused', $messages);
 list($intents, $subs) = $order ? ccl_at_stripe($order) : array(array(), array());
 $taken = 0; foreach ($intents as $p) { $taken += (int)$p->amount_received; }
 $live = 0; foreach ($subs as $s) { if (in_array($s->status, array('active', 'trialing', 'past_due'), true)) $live++; }
@@ -295,7 +295,7 @@ check($taken === 0 && $live === 0, 'nothing taken, no live subscription', "taken
 
 $w = ccl_cart(array($hosting_id), 'nf');
 list($redirect, $order, $messages) = ccl_pay($w, 'pm_card_chargeDeclinedInsufficientFunds');
-check($redirect === '/checkout' && stripos($messages, 'insufficient') !== false && ccl_status($order) === Order::STATUS_ERROR,
+check($redirect === StoreAddress::get('cart', 'checkout') && stripos($messages, 'insufficient') !== false && ccl_status($order) === Order::STATUS_ERROR,
 	'insufficient funds on a subscription is refused with why', $messages);
 list($intents, $subs) = $order ? ccl_at_stripe($order) : array(array(), array());
 $live = 0; foreach ($subs as $s) { if (!in_array($s->status, array('canceled', 'incomplete_expired'), true)) $live++; }
@@ -307,7 +307,7 @@ section('3-D Secure');
 $w = ccl_cart(array($hosting_id, $domain_id), 'ds');
 list($redirect, $order, $messages) = ccl_pay($w, 'pm_card_authenticationRequired');
 $pending = $_SESSION[StripeHelper::CARD_PENDING_KEY] ?? null;
-check($redirect === '/checkout' && !empty($pending['client_secret']) && ccl_status($order) === Order::STATUS_UNPAID,
+check($redirect === StoreAddress::get('cart', 'checkout') && !empty($pending['client_secret']) && ccl_status($order) === Order::STATUS_UNPAID,
 	'a card whose bank always asks stops the checkout, waiting for the bank', $messages);
 $pi = !empty($pending['state']['intent']) ? $client->paymentIntents->retrieve($pending['state']['intent']) : null;
 check($pi && $pi->status === 'requires_action' && (int)$pi->amount_received === 0, 'Stripe holds the payment waiting for the bank, nothing taken',
@@ -315,7 +315,7 @@ check($pi && $pi->status === 'requires_action' && (int)$pi->amount_received === 
 check(empty($pending['state']['subscriptions']), 'no subscription is made before the bank answers');
 
 list($redirect, $order, $messages) = ccl_charge($w, array('card_payment_confirm' => '1'));
-check($redirect === '/checkout' && stripos($messages, 'did not confirm') !== false && ccl_status($order) === Order::STATUS_ERROR,
+check($redirect === StoreAddress::get('cart', 'checkout') && stripos($messages, 'did not confirm') !== false && ccl_status($order) === Order::STATUS_ERROR,
 	'coming back without the bank\'s answer is refused', $messages);
 $pi = $pi ? $client->paymentIntents->retrieve($pi->id) : null;
 check($pi && $pi->status === 'canceled', 'and the waiting payment is released at Stripe', $pi ? $pi->status : '');
@@ -325,7 +325,7 @@ section('One subscription per card checkout');
 // ===========================================================================
 $w = ccl_cart(array($hosting_id, $extra_id), 'two');
 list($redirect, $order, $messages) = ccl_pay($w, 'pm_card_visa');
-check($redirect === '/checkout' && strpos($messages, 'one subscription at a time') !== false, 'two subscriptions are refused', $messages);
+check($redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'one subscription at a time') !== false, 'two subscriptions are refused', $messages);
 
 ShoppingCart::current()->clear_cart();
 unset($_SESSION[StripeHelper::CARD_PENDING_KEY]);

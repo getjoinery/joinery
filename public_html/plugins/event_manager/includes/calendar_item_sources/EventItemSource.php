@@ -8,6 +8,8 @@ require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_regist
  * plus events they are actively registered for. Recurring events expand through
  * Event::get_instances_for_range() so unmaterialized (virtual) occurrences show
  * up too. Every event commitment blocks availability.
+ *
+ * @version 1.1 - item links from Event::page_url(), at the events area's word
  */
 class EventItemSource implements CalendarItemSource {
 
@@ -122,7 +124,7 @@ class EventItemSource implements CalendarItemSource {
                 if (!$this->overlaps($i_start, $i_end, $start_utc, $end_utc)) {
                     continue;
                 }
-                $url = $i_link ? ('/event/' . $i_link . ($i_date ? '/' . $i_date : '')) : null;
+                $url = $i_link ? Event::page_url($instance, $i_date) : null;
                 $key = 'events:evt-' . $event->key . '-' . ($i_date ?: $i_start);
                 $out[] = $this->makeItem($key, $i_start, $i_end, $i_name, $url, $visibility);
             }
@@ -134,8 +136,7 @@ class EventItemSource implements CalendarItemSource {
         if (!$this->overlaps($i_start, $i_end, $start_utc, $end_utc)) {
             return $out;
         }
-        $link = $event->get('evt_link');
-        $url  = $link ? ('/event/' . $link) : null;
+        $url  = Event::page_url($event);
         $key  = 'events:evt-' . $event->key;
         $out[] = $this->makeItem($key, $i_start, $i_end, $event->get('evt_name'), $url, $visibility);
 

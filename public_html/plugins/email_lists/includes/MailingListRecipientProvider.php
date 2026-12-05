@@ -3,8 +3,10 @@
  * MailingListRecipientProvider — core recipient-group provider for mailing lists.
  *
  * Targets a bulk email at the people who signed up for one mailing list. This
- * is the send side of /lists and /list/{slug}: what a visitor subscribes to
+ * is the send side of the lists area's pages (/lists, /lists/{slug}): what a visitor subscribes to
  * there is what an admin picks here. Registered by core.
+ *
+ * @version 1.1 - comment: the lists area's pages
  */
 require_once(PathHelper::getIncludePath('includes/RecipientGroupProviderRegistry.php'));
 

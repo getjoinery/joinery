@@ -22,6 +22,8 @@
  * (EmailSender::sendTemplateOnce(), specs/email_outbox.md), about the
  * subscription's oldest line: receipt:<invoice id>, renewal:<period end>.
  *
+ * @version 1.5 - link_vars(): billing_url and subscriptions_url, supplied to every subscription email
+ * @version 1.4 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.3 - the receipt and the reminder are send-once on the outbox, about the subscription's anchor line; claim()
  *   and release() and $mailer are gone; period_key(); $stripe_quote stands in for Stripe's next amount in tests
  * @version 1.2 - told_by_store(): a failed-payment email leaves out the lines whose product tells its buyer itself
@@ -484,8 +486,21 @@ class SubscriptionEmails {
 		return (string)((new ProductVersion($version_id, TRUE))->is_subscription() ?: '');
 	}
 
+	/**
+	 * The links every subscription email names, as template variables: the
+	 * member's billing page (billing_url) and subscriptions page
+	 * (subscriptions_url), built from the store's account area so they follow
+	 * the word the site gave it. The store's bootstrap supplies them to every
+	 * send of a subscription template (EmailTemplateVars).
+	 */
+	public static function link_vars(): array {
+		return array(
+			'billing_url'       => StoreAddress::get('account', 'billing', array(), true),
+			'subscriptions_url' => StoreAddress::get('account', 'subscriptions', array(), true),
+		);
+	}
+
 	private static function send(string $template, User $user, array $vars): bool {
-		$vars['billing_url'] = LibraryFunctions::get_absolute_url('/profile/billing');
 		try {
 			return EmailSender::sendTemplate($template, (string)$user->get('usr_email'), $vars) !== false;
 		} catch (Throwable $e) {
@@ -500,7 +515,6 @@ class SubscriptionEmails {
 	 * already taken, or why it could not be sent.
 	 */
 	private static function send_once(string $template, User $user, array $vars, OrderItem $anchor, string $key, string $taken): string {
-		$vars['billing_url'] = LibraryFunctions::get_absolute_url('/profile/billing');
 		if (trim((string)$user->get('usr_email')) === '') {
 			return 'the account has no email address';
 		}

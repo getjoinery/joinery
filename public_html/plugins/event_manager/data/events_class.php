@@ -63,7 +63,15 @@ class Event extends SystemBase {	public static $prefix = 'evt';
 	public static $ai_owner_field     = false; // ownerless catalog — members read all rows
 	public static $ai_description     = 'Events on the platform (workshops, meetups, classes, etc.). Recurring or one-off.';
 	public static $ai_excluded_fields = ['evt_private_info'];
-	public static $url_namespace = 'event';  //SUBDIRECTORY WHERE ITEMS ARE LOCATED EXAMPLE: DOMAIN.COM/URL_NAMESPACE/THIS_ITEM
+	// An event's page is /{events word}/{evt_link} (plugin.json "areas").
+	public static $url_area = array('event_manager', 'events', '');
+
+	/**
+	 * Slugs an event may not have: the events area's fixed pages sit beside
+	 * /events/{slug}, and the calendar feed is /events/calendar.ics, which
+	 * /events/{slug}.ics would also match.
+	 */
+	const RESERVED_SLUGS = array('location', 'waiting_list', 'calendar');
 
 	protected static $foreign_key_actions = [
 		'evt_usr_user_id_leader' => ['action' => 'set_value', 'value' => User::USER_DELETED],
@@ -247,7 +255,7 @@ function get_leader() {
 			$calendar_links['yahoo'] = $link->yahoo();
 			$calendar_links['outlook'] = $link->webOutlook();
 			// Use downloadable .ics endpoint instead of Spatie data URI
-			$calendar_links['ics'] = '/event/' . $this->get('evt_link') . '.ics';
+			$calendar_links['ics'] = PluginAreas::areaPath('event_manager', 'events', $this->get('evt_link') . '.ics');
 		}
 
 		return $calendar_links;
@@ -534,7 +542,25 @@ function get_leader() {
 		return TRUE;
 	}	
 
+	/**
+	 * A slug for this event, as SystemBase::create_url() makes one, never a
+	 * reserved one: 'calendar' becomes 'calendar1', as a taken slug does.
+	 */
+	function create_url($input_url) {
+		$slug = parent::create_url($input_url);
+		if (in_array($slug, self::RESERVED_SLUGS, true)) {
+			$slug = parent::create_url($slug . '1');
+		}
+		return $slug;
+	}
+
 	function prepare() {
+		// Refused when the link is set; a row stored before the rule keeps
+		// saving until its owner renames it.
+		if ((!$this->key || in_array('evt_link', $this->changed_columns(), true))
+			&& in_array((string)$this->get('evt_link'), self::RESERVED_SLUGS, true)) {
+			throw new SystemDisplayableErrorNoLog("An event's link may not be '" . $this->get('evt_link') . "': the events pages use it. Choose another link.");
+		}
 		// Both local times are in the event's own timezone, so they compare directly.
 		$start = (string)$this->get('evt_start_time_local');
 		$end = (string)$this->get('evt_end_time_local');
@@ -745,6 +771,45 @@ function get_leader() {
 	public function compute_occurrence_dates($from_date, $count) {
 		$rule = $this->recurrence_rule();
 		return ($rule === null || $count <= 0) ? [] : $rule->nextDates($from_date, $count);
+	}
+
+	/**
+	 * The page of an event, or of one occurrence of a recurring one:
+	 * /{events word}/{link}, plus /{date} when a date is given. Takes an Event
+	 * or a virtual instance (create_virtual_instance(), which carries its
+	 * parent's link and its own instance_date).
+	 *
+	 * @param Event|stdClass $event
+	 * @param string|null    $date     The occurrence (Y-m-d); a virtual instance's own when null
+	 * @param bool           $absolute A full URL with the site's address
+	 * @return string|null null when the event has no link
+	 */
+	public static function page_url($event, ?string $date = null, bool $absolute = false): ?string {
+		if ($event instanceof SystemBase) {
+			$link = (string)$event->get('evt_link');
+		} else {
+			$link = (string)($event->evt_link ?? '');
+			$date = $date ?: ($event->instance_date ?? null);
+		}
+		if ($link === '') {
+			return null;
+		}
+		$path = PluginAreas::areaPath('event_manager', 'events', $link . ($date ? '/' . $date : ''));
+		return $absolute ? LibraryFunctions::get_absolute_url($path) : $path;
+	}
+
+	/**
+	 * The member's page for this event's sessions: the course page for an
+	 * event shown as a course (evt_session_display_type 2), else the sessions
+	 * page, both in the my_events area.
+	 *
+	 * @param bool $absolute A full URL with the site's address
+	 * @return string|null null while event_manager is off
+	 */
+	public function sessions_page_url(bool $absolute = false): ?string {
+		return PluginHelper::url('event_manager', 'my_events',
+			$this->get('evt_session_display_type') == 2 ? 'sessions_course' : 'sessions',
+			array('evt_event_id' => $this->key), $absolute);
 	}
 
 	/**

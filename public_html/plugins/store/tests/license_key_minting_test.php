@@ -23,6 +23,7 @@
  *
  * Run: php plugins/store/tests/license_key_minting_test.php
  *
+ * @version 2.0.1 - the store's addresses come from StoreAddress (its area words, or the internal address on the test database)
  * @version 2.0.0
  */
 
@@ -143,7 +144,7 @@ section('Profile display');
 $_SESSION['loggedin'] = 1;
 $_SESSION['usr_user_id'] = $buyer->key;
 $_SESSION['permission'] = 0;
-$_SERVER['REQUEST_URI'] = '/profile/orders';
+$_SERVER['REQUEST_URI'] = StoreAddress::get('account', 'orders');
 
 $result = harness_call_logic('plugins/store/logic/orders_profile_logic.php', 'orders_profile_logic',
 	array(), 'GET');

@@ -51,6 +51,13 @@
                 "help": "Show first/last name fields for non-logged-in users. If unchecked, only email is shown."
             },
             {
+                "name": "require_name_fields",
+                "label": "Require Names",
+                "type": "checkboxinput",
+                "default": true,
+                "help": "When name fields show, the visitor must fill in first and last name. Untick to make them optional."
+            },
+            {
                 "name": "compact_mode",
                 "label": "Compact Layout",
                 "type": "checkboxinput",

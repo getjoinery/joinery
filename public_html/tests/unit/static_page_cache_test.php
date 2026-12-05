@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: [public_html/utils/upgrade.php, public_html/serve.php]
+ * covers: [public_html/utils/upgrade.php, public_html/serve.php, public_html/plugins/mailbox/serve.php, public_html/plugins/email_lists/serve.php]
  */
 /**
  * What the page cache must refuse to remember.
@@ -280,20 +280,34 @@ check(!glob($race_dir . '/*.tmp'), 'and leave no temporary behind');
 array_map('unlink', glob($race_dir . '/*') ?: array());
 @rmdir($race_dir);
 
-section('a forwarding confirmation is never cached');
+section('one person\'s confirmation pages are never cached');
 
-// Its token is ?t=, which the signed-link rule does not see, and a confirmed
-// page carries no form: the route itself says so, or each link's page, naming
-// both addresses, would be saved under its own key.
-RouteHelper::$match_only_mode = true;
-RouteHelper::$match_only_result = null;
-$_REQUEST['__route'] = 'mail/forward-confirm';
-include(PathHelper::getIncludePath('serve.php'));
-$fc_match = RouteHelper::$match_only_result;
-RouteHelper::$match_only_mode = false;
-unset($_REQUEST['__route']);
-check(is_array($fc_match) && !empty($fc_match['matched']) && is_array($fc_match['config'] ?? null)
-	&& ($fc_match['config']['static_cache'] ?? null) === false,
-	'/mail/forward-confirm is a route that is never cached', json_encode($fc_match));
+// A forwarding confirmation's token is ?t=, which the signed-link rule does
+// not see, and a confirmed page carries no form: the route itself says so, or
+// each link's page, naming both addresses, would be saved under its own key.
+// It is mailbox's name page; its route file declares routes and nothing else.
+$fc_routes = (function () {
+	$routes = array();
+	include(PathHelper::getIncludePath('plugins/mailbox/serve.php'));
+	return $routes;
+})();
+check(($fc_routes['dynamic']['/mailbox/forward-confirm']['static_cache'] ?? null) === false,
+	'/mailbox/forward-confirm is a route that is never cached', json_encode($fc_routes));
+
+// A list confirmation names the person's lists the same way. Matched as a
+// visitor asks for it, through the lists area's word.
+if (PluginHelper::isPluginActive('email_lists')) {
+	$lc_path = PluginHelper::url('email_lists', 'lists', 'confirm');
+	RouteHelper::$match_only_mode = true;
+	RouteHelper::$match_only_result = null;
+	$_REQUEST['__route'] = ltrim($lc_path, '/');
+	include(PathHelper::getIncludePath('serve.php'));
+	$lc_match = RouteHelper::$match_only_result;
+	RouteHelper::$match_only_mode = false;
+	unset($_REQUEST['__route']);
+	check(is_array($lc_match) && !empty($lc_match['matched']) && is_array($lc_match['config'] ?? null)
+		&& ($lc_match['config']['static_cache'] ?? null) === false,
+		"$lc_path (the list confirmation) is a route that is never cached", json_encode($lc_match));
+}
 
 harness_finish();

@@ -1,7 +1,9 @@
 <?php
 /**
- * Invitee booking management (/booking/manage?token=...). Cancel or reschedule,
- * token-gated, no login. Renders the slot_picker for reschedule.
+ * Invitee booking management (/book/manage?token=..., the book area). Cancel or
+ * reschedule, token-gated, no login. Renders the slot_picker for reschedule.
+ *
+ * @version 1.1 - links from the book area (BookingType::page_url(), Booking::manage_url())
  */
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getIncludePath('includes/ComponentRenderer.php'));
@@ -30,7 +32,7 @@ $tz = (!empty($booking) && $booking->get('bkn_invitee_timezone')) ? $booking->ge
 
 	<?php if (!empty($canceled) || (int)$booking->get('bkn_status') === Booking::BOOKING_STATUS_CANCELED): ?>
 		<div class="jy-bookmgr-notice">This booking is canceled.
-			<?php if ($type->get('bty_slug')): ?> <a href="/book/<?php echo htmlspecialchars($type->get('bty_slug')); ?>">Book a new time</a>.<?php endif; ?>
+			<?php if ($type->get('bty_slug')): ?> <a href="<?php echo htmlspecialchars((string)$type->page_url(), ENT_QUOTES, 'UTF-8'); ?>">Book a new time</a>.<?php endif; ?>
 		</div>
 	<?php elseif (!empty($rescheduled)): ?>
 		<div class="jy-bookmgr-notice-ok">Your booking was rescheduled to <?php echo htmlspecialchars($when); ?>.</div>
@@ -49,7 +51,7 @@ $tz = (!empty($booking) && $booking->get('bkn_invitee_timezone')) ? $booking->ge
 		<?php else: ?>
 			<h2>Reschedule</h2>
 			<?php
-			$rf = $page->getFormWriter('rescheduleform', ['action' => '/booking/manage?token=' . urlencode($booking->get('bkn_action_token'))]);
+			$rf = $page->getFormWriter('rescheduleform', ['action' => $booking->manage_url()]);
 			$rf->begin_form();
 			$rf->hiddeninput('reschedule_booking', '', ['value' => '1']);
 			$rf->hiddeninput('token', '', ['value' => $booking->get('bkn_action_token')]);
@@ -63,7 +65,7 @@ $tz = (!empty($booking) && $booking->get('bkn_invitee_timezone')) ? $booking->ge
 
 			<h2 class="jy-bookmgr-h2">Cancel</h2>
 			<?php
-			$cf = $page->getFormWriter('cancelform', ['action' => '/booking/manage?token=' . urlencode($booking->get('bkn_action_token'))]);
+			$cf = $page->getFormWriter('cancelform', ['action' => $booking->manage_url()]);
 			$cf->begin_form();
 			$cf->hiddeninput('cancel_booking', '', ['value' => '1']);
 			$cf->hiddeninput('token', '', ['value' => $booking->get('bkn_action_token')]);

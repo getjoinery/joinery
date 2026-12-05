@@ -7,6 +7,7 @@
  * with. The Connect card renders only for a bring-your-own-cloud site that is
  * still waiting for its account link; a hosted buyer connects nothing.
  *
+ * @version 2.35 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 2.34 - the claim step says management starts at once for every account; a server you run says whether its
  *                backups are included, being set up, waiting for payment, suspended or not included (specs/wizard_help_from_getjoinery.md Q1, Q6)
  * @version 2.33 - the move card says inbound mail stops only for a site that received through our relay
@@ -158,8 +159,8 @@ echo $page->render_messages();
 			<?php if ($site['status'] === 'draft'): ?>
 				<a href="<?php echo htmlspecialchars($configure_url . '?cvp_customer_cloud_provision_id=' . (int)$site['id']); ?>"
 					class="btn btn-primary">Continue</a>
-			<?php elseif ($site['in_cart']): ?>
-				<a href="/cart" class="btn btn-primary">Finish payment</a>
+			<?php elseif ($site['in_cart'] && ($cart_url = PluginHelper::url('store', 'cart', 'cart')) !== null): ?>
+				<a href="<?php echo htmlspecialchars($cart_url, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Finish payment</a>
 			<?php elseif ($site['payment_form'] !== ''): ?>
 				<?php echo $site['payment_form']; ?>
 			<?php else: ?>

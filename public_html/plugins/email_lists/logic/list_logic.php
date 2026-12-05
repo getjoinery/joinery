@@ -44,7 +44,7 @@ function list_logic(array $input): LogicResult {
 			
 			$captcha_success = $formwriter->captcha_check($_POST);
 			if (!$captcha_success) {
-				$errormsg = 'Sorry, '.strip_tags($_POST['usr_first_name']).' '.strip_tags($_POST['usr_last_name']).', you must click the CAPTCHA to submit the form.';
+				$errormsg = 'Please complete the CAPTCHA to submit the form.';
 				return LogicResult::error($errormsg);
 			}	
 		}
@@ -74,7 +74,7 @@ function list_logic(array $input): LogicResult {
 				if (!filter_var($address, FILTER_VALIDATE_EMAIL)) {
 					return LogicResult::error('Please enter a valid email address.');
 				}
-				EmailListSubscriptions::request(null, $address, array((int)$mailing_list->key), EmailListSubscriptions::FROM_FORM);
+				EmailListSubscriptions::request(null, $address, array((int)$mailing_list->key), EmailListSubscriptions::FROM_FORM, array('first_name' => (string)($_POST['usr_first_name'] ?? ''), 'last_name' => (string)($_POST['usr_last_name'] ?? ''), 'nickname' => (string)($_POST['usr_nickname'] ?? '')));
 				$messages[] = ['message_type' => 'success', 'message_title' => 'Check your email',
 					'message' => 'If ' . htmlspecialchars($address) . ' can join ' . htmlspecialchars($mailing_list->get('mlt_name'))
 						. ', a link to confirm is on its way there. Nothing is sent to it until it is confirmed.'];

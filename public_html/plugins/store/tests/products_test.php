@@ -35,6 +35,7 @@
  *
  * Run: php plugins/store/tests/products_test.php
  *
+ * @version 1.1.1 - the store's addresses come from StoreAddress (its area words, or the internal address on the test database)
  * @version 1.1.0 - a cart of one subscription marks its order paid
  * @version 1.0.0
  */
@@ -476,7 +477,7 @@ if ($checkout_type !== 'stripe_regular') {
 	// stashes a display message and redirects back to /checkout, while success
 	// renders the receipt page. So the discriminator is the bounce to /checkout;
 	// asserting only on ->error would pass on a declined card.
-	check($charge_redirect !== '/checkout', 'the charge does not bounce back to checkout',
+	check($charge_redirect !== StoreAddress::get('cart', 'checkout'), 'the charge does not bounce back to checkout',
 		'redirect = ' . var_export($charge_redirect, true));
 
 	// Locate the order by id watermark, never by wall-clock proximity.
@@ -573,7 +574,7 @@ if ($checkout_type !== 'stripe_regular') {
 	$charge_error = null;
 	try {
 		$result = cart_charge_logic($post);
-		if ($result->redirect === '/checkout') $charge_error = 'bounced to /checkout: ' . implode(' | ', array_map(function ($m) { return is_object($m) ? (string)($m->message_text ?? $m->message ?? json_encode((array)$m)) : (string)$m; }, (array)($_SESSION['saved_messages'] ?? array())));
+		if ($result->redirect === StoreAddress::get('cart', 'checkout')) $charge_error = 'bounced to /checkout: ' . implode(' | ', array_map(function ($m) { return is_object($m) ? (string)($m->message_text ?? $m->message ?? json_encode((array)$m)) : (string)$m; }, (array)($_SESSION['saved_messages'] ?? array())));
 	} catch (Exception $e) {
 		$charge_error = $e->getMessage();
 	} finally {

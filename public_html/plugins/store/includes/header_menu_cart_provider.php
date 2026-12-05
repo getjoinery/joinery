@@ -25,7 +25,7 @@ function store_header_menu_cart_provider($session) {
 		'item_count'  => $item_count,
 		'total_items' => $item_count,
 		'subtotal'    => null,
-		'link'        => '/cart',
+		'link'        => StoreAddress::get('cart', 'cart'),
 		'has_items'   => ($item_count > 0),
 	);
 }

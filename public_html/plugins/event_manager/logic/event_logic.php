@@ -76,7 +76,7 @@ function event_logic(array $input): LogicResult {
 		// Bare parent URL — redirect to next upcoming instance
 		$next_dates = $event->compute_occurrence_dates(date('Y-m-d'), 1);
 		if (!empty($next_dates)) {
-			return LogicResult::redirect('/event/' . $event->get('evt_link') . '/' . $next_dates[0]);
+			return LogicResult::redirect(Event::page_url($event, $next_dates[0]));
 		}
 		// No upcoming instances — 404
 		require_once(LibraryFunctions::display_404_page());
@@ -113,7 +113,7 @@ function event_logic(array $input): LogicResult {
 		if($register_url){
 			$register_urls[] = array('label' => 'Make a payment', 'link' => $register_url);
 		}
-		$register_urls[] = array('label' => 'View Course', 'link' => '/profile/event_sessions_course?event_id='.$event->key);
+		$register_urls[] = array('label' => 'View Course', 'link' => $event->sessions_page_url());
 	}
 	else{
 		if($event->get('evt_status') == Event::STATUS_COMPLETED){
@@ -129,7 +129,7 @@ function event_logic(array $input): LogicResult {
 				}
 				else{
 					$registration_message = 'Registration is full, but you may add yourself to the waiting list.';
-					$register_urls[] = array('label' => 'Join Waiting List', 'link' => '/event_waiting_list?event_id='.$event->key);	
+					$register_urls[] = array('label' => 'Join Waiting List', 'link' => PluginHelper::url('event_manager', 'events', 'waiting_list', array('event_id' => $event->key)));	
 				}
 			}
 			else if($event->get('evt_max_signups') && $numregistrants >= $event->get('evt_max_signups')){
@@ -145,7 +145,7 @@ function event_logic(array $input): LogicResult {
 				}
 				else{
 					$registration_message = 'Registration is not open yet, but you may add yourself to the waiting list.';
-					$register_urls[] = array('label' => 'Join Waiting List', 'link' => '/event_waiting_list?event_id='.$event->key);
+					$register_urls[] = array('label' => 'Join Waiting List', 'link' => PluginHelper::url('event_manager', 'events', 'waiting_list', array('event_id' => $event->key)));
 				}
 		}
 		else{
@@ -153,12 +153,7 @@ function event_logic(array $input): LogicResult {
 		}
 	
 		if($numregistrants){
-			if($event->get('evt_session_display_type') == Event::DISPLAY_SEPARATE){
-				$if_registered_message .= 'If you are registered, you can access the course link, info, videos, and materials <a href="/profile/event_sessions_course?event_id='.$event->key.'">in the my profile section of the website</a>.';
-			}
-			else{
-				$if_registered_message .= 'If you are registered, you can access the course link, info, videos, and materials <a href="/profile/event_sessions?evt_event_id='. $event->key .'">in the my profile section of the website</a>.';							
-			}
+			$if_registered_message .= 'If you are registered, you can access the course link, info, videos, and materials <a href="' . htmlspecialchars((string)$event->sessions_page_url(), ENT_QUOTES, 'UTF-8') . '">in the my profile section of the website</a>.';
 		}
 	}
 

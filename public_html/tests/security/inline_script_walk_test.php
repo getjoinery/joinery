@@ -51,6 +51,7 @@
  * Lower the ceilings: php tests/security/inline_script_walk_test.php --lower
  * First ceilings only: php tests/security/inline_script_walk_test.php --baseline
  *
+ * @version 1.5 - an area page is walked at its public address, the word its internal address forwards to
  * @version 1.4 - a plugin view a route serves is walked at the route's address, not the plugin's own
  * @version 1.3 - a newly skipped page is named as not on the skipped list (it may never have been walked)
  * @version 1.2 - a nonced script counts (the strict policy names no nonce); every response is checked to name none; --baseline only records
@@ -187,8 +188,11 @@ foreach (array_merge(RouteHelper::loadPluginRoutes()['dynamic'] ?? array(), $rou
 		$view = $m[2];
 	}
 	$key = $owner . ':' . $view;
+	// An area page's route is its internal address, which forwards to the
+	// area's word: walk it where a visitor opens it.
+	$address = (strpbrk($pattern, '{*') === false) ? (PluginAreas::route($pattern)['redirect'] ?? $pattern) : null;
 	if (!array_key_exists($key, $routed_views) || $routed_views[$key] === null) {
-		$routed_views[$key] = (strpbrk($pattern, '{*') === false) ? $pattern : ($routed_views[$key] ?? null);
+		$routed_views[$key] = $address ?? ($routed_views[$key] ?? null);
 	}
 }
 $walk_plugin_view = function (string $plugin, string $view, string $url, string $who) use (&$pages, $routed_views) {

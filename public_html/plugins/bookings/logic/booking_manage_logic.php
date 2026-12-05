@@ -63,7 +63,7 @@ function booking_manage_logic(array $input): LogicResult {
 		SystemBase::rule_checked_write(function () use ($booking) { $booking->save(); });
 
 		booking_notify_cancellation($booking, $type, $host, $client, $settings, 'invitee');
-		return LogicResult::redirect('/booking/manage?token=' . $token . '&canceled=1');
+		return LogicResult::redirect($booking->manage_url(false, array('canceled' => 1)));
 	}
 
 	if (!$already_done && isset($_POST['reschedule_booking'])) {
@@ -118,7 +118,7 @@ function booking_manage_logic(array $input): LogicResult {
 		booking_send_confirmation($booking, $type, $host, $client, $settings);
 		Notification::create_notification($host->key, 'booking', 'Booking rescheduled',
 			$client->display_name() . ' rescheduled ' . $type->get('bty_name') . '.', '/profile/calendar', $client->key);
-		return LogicResult::redirect('/booking/manage?token=' . $token . '&rescheduled=1');
+		return LogicResult::redirect($booking->manage_url(false, array('rescheduled' => 1)));
 	}
 
 	$page_vars['canceled'] = !empty($input['canceled']);
@@ -129,8 +129,7 @@ function booking_manage_logic(array $input): LogicResult {
 
 /** Notify the other party when a booking is canceled, with a rebook link for invitees. */
 function booking_notify_cancellation($booking, $type, $host, $client, $settings, $by) {
-	$base = rtrim(LibraryFunctions::get_absolute_url(''), '/');
-	$rebook = $base . '/book/' . $type->get('bty_slug');
+	$rebook = (string)$type->page_url(true);
 
 	// Tell the host when the invitee cancels; tell the invitee when the host/admin cancels.
 	if ($by === 'invitee' && $host->get('usr_email')) {

@@ -42,10 +42,11 @@ $page->public_header([
                 <ul class="grid-filter grid-filter-links position-relative">
                     <?php
                     foreach ($page_vars['tab_menus'] as $id => $name) {
+                        $tab_url = htmlspecialchars($page_vars['tab_urls'][$id], ENT_QUOTES, 'UTF-8');
                         if ($id == ($_REQUEST['type'] ?? '')) {
-                            echo '<li class="activeFilter"><a href="/events?type=' . $id . '">' . $name . '</a></li>';
+                            echo '<li class="activeFilter"><a href="' . $tab_url . '">' . $name . '</a></li>';
                         } else {
-                            echo '<li><a href="/events?type=' . $id . '">' . $name . '</a></li>';
+                            echo '<li><a href="' . $tab_url . '">' . $name . '</a></li>';
                         }
                     }
                     ?>
@@ -53,7 +54,7 @@ $page->public_header([
             </div>
 
             <div class="jy-events-ics-row">
-                <a href="/events/calendar.ics" class="jy-events-ics-link">&#128197; Subscribe to Calendar</a>
+                <a href="<?php echo htmlspecialchars($page_vars['calendar_url'], ENT_QUOTES, 'UTF-8'); ?>" class="jy-events-ics-link">&#128197; Subscribe to Calendar</a>
             </div>
 
             <!-- Mobile Dropdown for Categories -->
@@ -62,7 +63,7 @@ $page->public_header([
                     <?php
                     foreach ($page_vars['tab_menus'] as $id => $name) {
                         $selected = ($id == ($_REQUEST['type'] ?? '')) ? 'selected' : '';
-                        echo '<option value="/events?type=' . $id . '" ' . $selected . '>' . $name . '</option>';
+                        echo '<option value="' . htmlspecialchars($page_vars['tab_urls'][$id], ENT_QUOTES, 'UTF-8') . '" ' . $selected . '>' . $name . '</option>';
                     }
                     ?>
                 </select>
@@ -83,7 +84,7 @@ $page->public_header([
                     $evt_leader_id  = $is_virtual ? $event->evt_usr_user_id_leader : $event->get('evt_usr_user_id_leader');
 
                     if ($is_virtual) {
-                        $event_url = '/event/' . $evt_link . '/' . $event->instance_date;
+                        $event_url = Event::page_url($event);
                         $pic = null;
                         if ($event->evt_fil_file_id) {
                             $pic_file = new File($event->evt_fil_file_id, TRUE);

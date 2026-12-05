@@ -2,11 +2,13 @@
 /**
  * ICS route handler: single public event download.
  *
- * Serves /event/{slug}.ics and /event/{slug}/{date}.ics. Resolved from
- * event_manager by the core route's `plugin` option; reads the named route
- * params ($params['slug'], optional $params['date']). Plugin-active and
+ * Serves /events/{slug}.ics and /events/{slug}/{date}.ics (the events
+ * area, routed in the plugin's serve.php); reads the named route params
+ * ($params['slug'], optional $params['date']). Plugin-active and
  * events_active gating already ran in RouteHelper::handleDynamicRoute, so this
  * file just resolves the event and emits the calendar.
+ *
+ * @version 1.1.0 - routed by the plugin; the entry's address from Event::page_url()
  */
 require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
 require_once(PathHelper::getIncludePath('plugins/event_manager/data/locations_class.php'));
@@ -71,7 +73,7 @@ if ($event->is_recurring_parent()) {
 	}
 }
 
-$vevent = IcsHelper::generateVevent($target_event, $instance_date);
+$vevent = IcsHelper::generateVevent($target_event, $instance_date, Event::page_url($target_event, $instance_date, true));
 $ics = IcsHelper::wrapInVcalendar($vevent);
 $filename = $slug . ($instance_date ? '-' . $instance_date : '') . '.ics';
 IcsHelper::outputIcs($ics, $filename, false);

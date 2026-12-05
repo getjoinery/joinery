@@ -21,7 +21,7 @@
 <div class="jy-container jy-cart-wrap">
 
 <?php // Removing a line or a coupon is a POST: one empty form, and each Remove is a button that sends through it (no nested forms). ?>
-<form id="jy-cart-act" method="post" action="/cart"></form>
+<form id="jy-cart-act" method="post" action="<?php echo htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8'); ?>"></form>
 <?php foreach ($page_vars['purchase_path_headings'] as $heading) { echo $heading; } ?>
 <h1 class="jy-cart-title">Your Cart</h1>
 
@@ -30,7 +30,7 @@
         <div class="jy-cart-empty-icon">&#128722;</div>
         <h2 class="jy-cart-empty-title">Your cart is empty</h2>
         <p class="jy-cart-empty-text">Add some items to get started.</p>
-        <a href="/products" class="btn btn-primary">Browse Products</a>
+        <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Browse Products</a>
     </div>
 <?php else: ?>
 
@@ -165,7 +165,7 @@ foreach ($cart->items as $cart_item) {
     <div class="jy-cart-test-coupons">
         Test coupons:
         <?php foreach ($page_vars['all_coupons'] as $coupon): ?>
-        <a href="/cart?coupon_code=<?php echo urlencode($coupon->get('ccd_code')); ?>"
+        <a href="<?php echo htmlspecialchars(StoreAddress::get('cart', 'cart', array('coupon_code' => $coupon->get('ccd_code'))), ENT_QUOTES, 'UTF-8'); ?>"
            class="jy-cart-test-coupon-link">
             <?php echo htmlspecialchars($coupon->get('ccd_code'), ENT_QUOTES, 'UTF-8'); ?>
         </a>
@@ -173,7 +173,7 @@ foreach ($cart->items as $cart_item) {
     </div>
     <?php endif; ?>
 
-    <form method="GET" action="/cart" class="jy-cart-coupon-form">
+    <form method="GET" action="<?php echo htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8'); ?>" class="jy-cart-coupon-form">
         <input type="text" name="coupon_code" placeholder="Enter coupon code"
                class="jy-cart-coupon-input">
         <button type="submit" class="btn btn-outline jy-nowrap">Apply</button>
@@ -196,12 +196,12 @@ foreach ($cart->items as $cart_item) {
         </dd>
     </dl>
 
-    <a href="/checkout" class="btn btn-primary jy-cart-checkout-btn">
+    <a href="<?php echo htmlspecialchars(StoreAddress::get('cart', 'checkout'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary jy-cart-checkout-btn">
         Proceed to Checkout &rarr;
     </a>
 
     <div class="jy-cart-addmore">
-        <a href="/products" class="jy-cart-addmore-link">+ Add another item</a>
+        <a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>" class="jy-cart-addmore-link">+ Add another item</a>
     </div>
 </div>
 

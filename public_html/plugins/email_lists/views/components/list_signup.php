@@ -2,8 +2,8 @@
 /**
  * List Signup Component
  *
- * Renders a mailing list signup form that posts to the existing /list/{slug} or
- * /lists endpoints. Renders inside the `.jy-ui` kit; styling lives in the
+ * Renders a mailing list signup form that posts to one list's page or the
+ * lists page (the lists area, form_action from list_signup_logic()). Renders inside the `.jy-ui` kit; styling lives in the
  * `.jy-listsignup` section in joinery-styles.css. Background and text colour arrive
  * as --jy-ls-* custom properties (server-computed). Forms use FormWriter.
  *
@@ -14,7 +14,8 @@
  *   $component_type_record - Component object (the type definition)
  *   $component_slug - The component's slug
  *
- * @version 1.5.0
+ * @version 1.7.1 - comment: posts to the lists area's pages
+ * @version 1.7.0 - names optional (require_name_fields); labels beside fields; no timezone
  */
 
 // Show configuration errors to admins, render nothing for regular visitors
@@ -38,6 +39,7 @@ $subheading = $component_config['subheading'] ?? '';
 $list_mode = $component_config['list_mode'] ?? 'default';
 $button_text = $component_config['button_text'] ?? 'Subscribe';
 $show_name_fields = $component_config['show_name_fields'] ?? true;
+$require_name_fields = $component_config['require_name_fields'] ?? true;
 $compact_mode = $component_config['compact_mode'] ?? false;
 $background_type = $component_config['background_type'] ?? 'none';
 $background_color = $component_config['background_color'] ?? '#f8f9fa';
@@ -80,6 +82,9 @@ $form_options = [
 ];
 if ($compact_mode) {
 	$form_options['class'] = 'lsu-compact';
+}
+else {
+	$form_options['label_position'] = 'left';
 }
 $formwriter = new FormWriterV2HTML5($form_id, $form_options);
 
@@ -182,17 +187,18 @@ $settings = Globalvars::get_instance();
 			<?php if (!$is_logged_in): ?>
 				<?php if ($show_name_fields): ?>
 					<?php
-					$formwriter->textinput('usr_first_name', 'First Name', [
-						'maxlength' => 32,
-						'required' => true,
-						'minlength' => 1,
-						'validation' => ['messages' => ['required' => 'Please enter your first name.']],
-					]);
-
-					$formwriter->textinput('usr_last_name', 'Last Name', [
-						'maxlength' => 32,
-						'required' => true,
-					]);
+					$first_name_options = ['maxlength' => 32];
+					$last_name_options = ['maxlength' => 32];
+					if ($require_name_fields) {
+						$first_name_options += [
+							'required' => true,
+							'minlength' => 1,
+							'validation' => ['messages' => ['required' => 'Please enter your first name.']],
+						];
+						$last_name_options['required'] = true;
+					}
+					$formwriter->textinput('usr_first_name', 'First Name', $first_name_options);
+					$formwriter->textinput('usr_last_name', 'Last Name', $last_name_options);
 
 					$nickname_display = $settings->get_setting('nickname_display_as');
 					if ($nickname_display) {
@@ -208,13 +214,6 @@ $settings = Globalvars::get_instance();
 					'maxlength' => 64,
 					'required' => true,
 					'type' => 'email',
-				]);
-
-				$optionvals = Address::get_timezone_drop_array();
-				$default_timezone = $settings->get_setting('default_timezone');
-				$formwriter->dropinput('usr_timezone', 'Your timezone', [
-					'options' => $optionvals,
-					'value' => $default_timezone,
 				]);
 
 				$formwriter->checkboxinput('privacy', 'I consent to the privacy policy.', [

@@ -11,7 +11,7 @@ try {
 }
 
 // Test URL (can be changed via parameter)
-$test_url = $_GET['url'] ?? '/events';
+$test_url = $_GET['url'] ?? '/';
 $iterations = (int)($_GET['iterations'] ?? 5);
 
 // Build full URL
@@ -176,7 +176,7 @@ $cache->invalidateUrl($path . (isset($parsed['query']) ? '?' . $parsed['query'] 
     <div style="margin-top: 20px; padding: 10px; background: #e3f2fd; border-radius: 5px;">
         <strong>Try another URL:</strong><br>
         <form method="get" style="margin-top: 10px;">
-            <input type="text" name="url" placeholder="/events" style="width: 300px; padding: 5px;">
+            <input type="text" name="url" placeholder="/page/about" style="width: 300px; padding: 5px;">
             <input type="number" name="iterations" value="5" min="1" max="20" style="width: 60px; padding: 5px;">
             <button type="submit" style="padding: 5px 10px;">Test</button>
         </form>

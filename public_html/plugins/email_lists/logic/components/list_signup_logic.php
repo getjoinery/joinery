@@ -7,6 +7,7 @@
  *
  * @param array $config Component configuration
  * @return array Data for the template
+ * @version 1.3.0 - form_action from the lists area, not a written address
  * @version 1.2.0
  */
 function list_signup_logic($config) {
@@ -19,7 +20,7 @@ function list_signup_logic($config) {
 		'is_active' => false,
 		'session' => null,
 		'user_subscribed_list' => [],
-		'form_action' => '/lists',
+		'form_action' => PluginHelper::url('email_lists', 'lists', 'lists'),
 		'list_options' => [],
 		'config_errors' => [],
 	];
@@ -47,7 +48,7 @@ function list_signup_logic($config) {
 		} else {
 			$data['mailing_lists'] = $lists;
 			$data['list_options'] = $lists->get_dropdown_array();
-			$data['form_action'] = '/lists';
+			$data['form_action'] = PluginHelper::url('email_lists', 'lists', 'lists');
 		}
 	} else {
 		$list_id = null;

@@ -5,6 +5,8 @@
  * themes style the markup but do not own the list
  * (docs/plugin_developer_guide.md § Plugin Menus).
  *
+ * @version 1.2.7 - the cart links read the link the cart's plugin supplies ($menu_data['cart']['link'])
+ * @version 1.2.6 -the newsletter form and link come from the newsletter_signup link a plugin offers (SiteLinkRegistry)
  * @version 1.2.5 - the footer newsletter form and link show only with the email_lists plugin active
  * @version 1.2.4 - links scrolldaddy-kit.css, ScrollDaddy's look for the shared .jy-ui pages
  * @version 1.2.3 - its stylesheet and joinery-validate.js carry their file times, so a change reaches visitors past a cache at once
@@ -172,9 +174,12 @@ Career Area
 		$menu_data = $this->get_menu_data();
 		$user_menu_items = $menu_data['user_menu']['items'];
 
+		// The cart link comes from the plugin that supplies the cart (the
+		// header menu provider), never written here.
 		$numitems = $menu_data['cart']['count'] ?? 0;
-		if($numitems){
-			$cart_menu = array('Cart' => '/cart');
+		$cart_link = (string)($menu_data['cart']['link'] ?? '');
+		if($numitems && $cart_link !== ''){
+			$cart_menu = array('Cart' => $cart_link);
 
 		}
 		else{
@@ -301,8 +306,8 @@ Career Area
 			foreach($user_menu_items as $item){
 				echo '<li><a href="' . htmlspecialchars($item['link']) . '">' . htmlspecialchars($item['label']) . '</a></li>';
 			}
-			if(!empty($menu_data['cart']['count'])){
-				echo '<li><a href="/cart">Cart</a></li>';
+			if(!empty($menu_data['cart']['count']) && $cart_link !== ''){
+				echo '<li><a href="' . htmlspecialchars($cart_link) . '">Cart</a></li>';
 			}
 		
 			foreach ($menus as $menu){
@@ -406,8 +411,8 @@ Career Area
 									//echo '<a href="/register" class="th-btn">Sign up</a>';
 									echo '<a href="/login" class="th-btn">Log in</a>';
 								}
-								if(!empty($menu_data['cart']['count'])){
-									echo '<a href="/cart" class="icon-btn"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-0.125em"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg></a>';
+								if(!empty($menu_data['cart']['count']) && $cart_link !== ''){
+									echo '<a href="' . htmlspecialchars($cart_link) . '" class="icon-btn"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-0.125em"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg></a>';
 								}
 								?>
                                 
@@ -454,8 +459,10 @@ Career Area
 	   <footer class="footer-wrapper footer-layout1">
         <div class="container">
 			<?php
-			// The newsletter form posts to the email_lists plugin's /lists page.
-			if(!$session->get_user_id() && class_exists('MailingList') && $settings->get_setting('emails_active')){
+			// The newsletter form posts where a plugin's newsletter_signup link
+			// points (email_lists offers its lists page); none offered, no form.
+			$newsletter = SiteLinkRegistry::link('newsletter_signup');
+			if(!$session->get_user_id() && $newsletter && $settings->get_setting('emails_active')){
 			?>
             <div class="footer-top">
                 <div class="row gx-0 align-items-center">
@@ -467,7 +474,7 @@ Career Area
                     </div>
                     <div class="col-xl-6">
                         <div class="footer-newsletter">
-                            <form class="newsletter-form style2" method="GET" action="/lists">
+                            <form class="newsletter-form style2" method="GET" action="<?php echo htmlspecialchars($newsletter['url'], ENT_QUOTES, 'UTF-8'); ?>">
                                 <div class="form-group">
                                     <svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-0.125em"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>
                                     <input class="form-control" name="email" type="email" placeholder="Email Address" required="">
@@ -514,7 +521,7 @@ Career Area
                                     <li><a href="https://scrolldaddy.app/page/privacy">Privacy Policy</a></li>
 									<li><a href="https://scrolldaddy.app/page/terms">Terms of Service</a></li>
                                     <li><a href="https://scrolldaddy.app/page/faq">FAQ</a></li>
-                                    <?php if (class_exists('MailingList')): ?><li><a href="https://scrolldaddy.app/lists">Newsletter</a></li><?php endif; ?>
+                                    <?php $newsletter_link = SiteLinkRegistry::link('newsletter_signup'); if ($newsletter_link): ?><li><a href="<?php echo htmlspecialchars($newsletter_link['url'], ENT_QUOTES, 'UTF-8'); ?>">Newsletter</a></li><?php endif; ?>
                                 </ul>
                             </div>
                         </div>

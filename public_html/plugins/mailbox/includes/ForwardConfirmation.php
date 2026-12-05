@@ -17,6 +17,7 @@
  * waits on a send. Each request is throttled per destination, and a
  * destination is never asked again unless an operator presses Resend.
  *
+ * @version 1.2 - the page is the name page /mailbox/forward-confirm (PAGE_PATH)
  * @version 1.1 - the queued request goes on the outbox through EmailSender::queue(), about its destination
  * @version 1.0
  */
@@ -24,6 +25,13 @@
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_forward_destinations_class.php'));
 
 class ForwardConfirmation {
+
+	/**
+	 * The page a confirmation link opens: a name page under the plugin's name,
+	 * which no area word changes, so a link mailed long ago still opens it
+	 * (specs/plugin_page_addresses.md §2.3, §7). serve.php routes it.
+	 */
+	const PAGE_PATH = '/mailbox/forward-confirm';
 
 	const OUTCOME_SENT      = 'sent';
 	const OUTCOME_CONFIRMED = 'confirmed';
@@ -144,7 +152,7 @@ class ForwardConfirmation {
 
 	/** The page a confirmation link opens. */
 	static function confirmUrl(string $token): string {
-		return LibraryFunctions::get_absolute_url('/mail/forward-confirm?t=' . rawurlencode($token));
+		return LibraryFunctions::get_absolute_url(self::PAGE_PATH . '?t=' . rawurlencode($token));
 	}
 
 	/** Mark the destination a token names as confirmed. Returns the row, or null for an unknown token. */

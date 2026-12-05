@@ -4,7 +4,7 @@
  * address's owner to confirm it (spec email_lists_plugin §10).
  *
  * One row per list asked for. The rows of one request share a token, mailed
- * to the address as a link to /email_lists/confirm; only its sha256 is stored.
+ * to the address as a link to the lists area's confirm page; only its sha256 is stored.
  * Subscribers (MailingListRegistrant) hold only confirmed people, so nothing
  * that decides who gets mail ever reads this table.
  *
@@ -15,6 +15,7 @@
  * confirming creates. They never reach an account that already exists, nor
  * the confirmation email.
  *
+ * @version 1.3 - comment: the confirm page is the lists area's
  * @version 1.2 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.1 - mlp_nickname
  * @version 1.0

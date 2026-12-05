@@ -1134,7 +1134,7 @@ nothing twice.
 **A destination must confirm.** Nothing is forwarded to an address until the
 person at it agrees. A new destination — a mailbox's, the catch-all address, or
 a filter's "Forward to" — receives one message naming the address whose mail
-would be forwarded, with a link to `/mail/forward-confirm`, a page that confirms
+would be forwarded, with a link to `/mailbox/forward-confirm` (a name page, so no area word moves it), a page that confirms
 only when its button is pressed (a mail scanner following the link confirms
 nothing). The mailbox and domain editors send it on save, list each
 destination's state under the form, and offer Resend (at most once an hour); a

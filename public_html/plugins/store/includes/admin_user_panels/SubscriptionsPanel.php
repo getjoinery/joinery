@@ -8,6 +8,7 @@
  * Registered from the store's serve.php, so it appears on /admin/admin_user only
  * when the store plugin is active.
  *
+ * @version 1.2 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.1 - cancel is a POST button with a confirm, and an app-store subscription shows where its
  *                buyer cancels it; the cancel was a link, which any page an admin visited could follow
  */
@@ -91,7 +92,7 @@ class SubscriptionsPanel implements AdminUserPanel {
 								<?php if ($blocker !== null): ?>
 									<?php echo htmlspecialchars($blocker); ?>
 								<?php else: ?>
-									<?php echo AdminPage::action_button('cancel', '/profile/orders_recurring_action', array(
+									<?php echo AdminPage::action_button('cancel', StoreAddress::get('account', 'recurring_action'), array(
 										'hidden'  => array('order_item_id' => (int)$subscription->key, '_csrf_token' => (string)$cancel_token),
 										'confirm' => 'Cancel order ' . $subscription->get('odi_ord_order_id') . '\'s subscription for ' . $user->display_name() . '? '
 											. ($subscription->get_payment_source() === 'paypal' ? 'PayPal ends it now.' : 'It stays active until the end of the paid period.'),

@@ -10,6 +10,7 @@
  * Every question about the site lives here. Adding one later is a column on
  * the provision row and a field on this form — never a change to the store.
  *
+ * @version 1.20 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.19 - the own-Linode review names the server and what Linode charges for it (walkthrough 65)
  * @version 1.18 - the bare purchase layout: the logo and the step strip, no menus (walkthrough Q21)
  * @version 1.17 - the sign-in email has one name on the form and the review (walkthrough 13, 23)
@@ -112,8 +113,8 @@ echo $steps_html;
 		<?php if ($own_linode): ?>
 		<p>After payment, you'll connect your Linode account and we'll build your site there.</p>
 		<?php endif; ?>
-		<?php if ($in_cart): ?>
-			<a href="/cart" class="btn btn-primary">Finish payment</a>
+		<?php if ($in_cart && ($cart_url = PluginHelper::url('store', 'cart', 'cart')) !== null): ?>
+			<a href="<?php echo htmlspecialchars($cart_url, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">Finish payment</a>
 			<span class="sms-note">Already in your cart.</span>
 		<?php else: ?>
 			<?php echo $payment_form; ?>

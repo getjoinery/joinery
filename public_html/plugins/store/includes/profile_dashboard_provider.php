@@ -41,11 +41,11 @@ function store_dashboard_recent_orders($user) {
 				SessionControl::get_instance()->get_timezone(), 'M j, Y'),
 			$symbol . number_format((float)$order->get('ord_total_cost'), 2, '.', ','),
 			null,
-			'/profile/orders'
+			StoreAddress::get('account', 'orders')
 		);
 	}
 
-	return new ProfileDashboardSection('recent_orders', 'Recent Orders', '/profile/orders', null, $items);
+	return new ProfileDashboardSection('recent_orders', 'Recent Orders', StoreAddress::get('account', 'orders'), null, $items);
 }
 
 /** Active + recent subscriptions (gate: products_active && subscriptions_active). */
@@ -89,14 +89,14 @@ function store_dashboard_subscriptions($user) {
 			$status === 'ending' ? 'Active until ' . $sub->get_local('odi_subscription_cancelled_time') : ucfirst($status),
 			$symbol . number_format((float)$sub->get('odi_price'), 2, '.', ','),
 			$status === 'cancelled' ? 'Cancelled' : ($status === 'ending' ? 'Cancelled' : null),
-			'/profile/subscriptions'
+			StoreAddress::get('account', 'subscriptions')
 		);
 	}
 
 	// Running subscriptions, including one cancelled to end at a period end still to come.
 	$active_subs = new MultiOrderItem(array('user_id' => $user->key, 'is_current_subscription' => true));
 	$stat = new ProfileDashboardStat('active_subscription_count', 'Active subscriptions',
-		$active_subs->count_all(), '/profile/subscriptions');
+		$active_subs->count_all(), StoreAddress::get('account', 'subscriptions'));
 
-	return new ProfileDashboardSection('subscriptions', 'Subscriptions', '/profile/subscriptions', $stat, $items);
+	return new ProfileDashboardSection('subscriptions', 'Subscriptions', StoreAddress::get('account', 'subscriptions'), $stat, $items);
 }

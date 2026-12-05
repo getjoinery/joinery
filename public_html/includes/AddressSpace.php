@@ -5,13 +5,14 @@
  *
  * Every first segment of a public address, and every segment after
  * /profile/, belongs to at most one holder: core, a plugin's name, or a
- * plugin area's word. Install, activation, sync, a word
- * change on the Plugins page and the upgrade preflight all ask holder(), and
- * nothing else decides, so no two holders ever answer one address.
+ * plugin area's word. Install, activation, sync and the upgrade preflight
+ * all ask holder(), and nothing else decides, so no two holders ever answer
+ * one address.
  *
  * Core's segments are read from its files, never by running the router.
  * Theme views do not count.
  *
+ * @version 1.3 - header names only the callers that exist
  * @version 1.2 - no retired words
  * @version 1.1 - plugin folders on disk hold their names
  * @version 1.0

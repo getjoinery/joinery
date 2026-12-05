@@ -1,7 +1,16 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "1.1.5",
+    "version": "1.2.0",
     "bootstrap": "includes/bootstrap.php",
+    "areas": {
+        "lists": {
+            "word": "lists",
+            "pages": {
+                "lists": "",
+                "confirm": "confirm"
+            }
+        }
+    },
     "description": "Mailing lists, newsletter signup forms and email campaigns, with MailChimp sync. Campaigns send through the site's own email provider.",
     "author": "Joinery",
     "license": "Joinery-Commercial",
@@ -19,7 +28,7 @@
         "campaigns"
     ],
     "publicPaths": [
-        "/lists"
+        "{area:lists}"
     ],
     "adminMenu": [
         {

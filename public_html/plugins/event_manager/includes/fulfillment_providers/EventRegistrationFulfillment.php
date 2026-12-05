@@ -11,6 +11,7 @@
  *
  * Registered from event_manager's serve.php.
  *
+ * @version 1.2 - the notification links the event's own address (get_url())
  * @version 1.1 - checkAvailability() takes the line's form data (interface change); unused here
  */
 require_once(PathHelper::getIncludePath('plugins/store/includes/FulfillmentRegistry.php'));
@@ -197,7 +198,7 @@ class EventRegistrationFulfillment implements FulfillmentProvider {
                 'event',
                 "You're registered for " . $event->get('evt_name'),
                 null,
-                '/event/' . $event->get('evt_link'),
+                $event->get_url(),
                 null
             );
         } catch (\Throwable $e) { /* notification system not available */ }

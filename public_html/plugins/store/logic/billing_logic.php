@@ -9,6 +9,7 @@
  * one of the buyer's own active ones. The card is one per Stripe customer,
  * shown once.
  *
+ * @version 1.3 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.2 - each subscription carries what its line was bought for (a site's name); the history
  *                lists one-time purchases beside the subscription invoices
  * @version 1.1 - one section per active subscription; change_billing_cycle names its subscription
@@ -83,7 +84,7 @@ function billing_logic(array $input): LogicResult {
     $session = SessionControl::get_instance();
 
     if (!$session->is_logged_in()) {
-        $session->set_return('/profile/billing');
+        $session->set_return(StoreAddress::get('account', 'billing'));
         return LogicResult::redirect('/login');
     }
 
@@ -252,7 +253,7 @@ function billing_logic(array $input): LogicResult {
                     if (!$stripe_customer_id) {
                         throw new Exception('No Stripe account found.');
                     }
-                    $return_url = LibraryFunctions::get_absolute_url('/profile/billing?payment_updated=1');
+                    $return_url = StoreAddress::get('account', 'billing', array('payment_updated' => 1), true);
                     $portal_session = $stripe_helper->create_billing_portal_session($stripe_customer_id, $return_url);
                     return LogicResult::redirect($portal_session->url);
 
@@ -310,7 +311,7 @@ function billing_logic(array $input): LogicResult {
                         null,
                         DisplayMessage::MESSAGE_ANNOUNCEMENT
                     ));
-                    return LogicResult::redirect('/profile/billing');
+                    return LogicResult::redirect(StoreAddress::get('account', 'billing'));
             }
         } catch (Exception $e) {
             error_log("Billing page error: " . $e->getMessage());

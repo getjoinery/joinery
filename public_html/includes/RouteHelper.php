@@ -836,7 +836,7 @@ class RouteHelper {
     /**
      * Extract parameters from route pattern and actual request path
      * 
-     * Converts route patterns like '/page/{slug}', '/plugins/{plugin}/assets/*' or '/product/{id}' 
+     * Converts route patterns like '/page/{slug}', '/plugins/{plugin}/assets/*' or '/video/{slug}' 
      * into regex patterns and extracts the parameter values from the actual request path. 
      * Handles both semantic placeholders (single segments) and wildcards (multi-segment).
      * For example:
@@ -1733,8 +1733,16 @@ class RouteHelper {
                 }
             }
         } else {
-            // No plugin namespace match — existing behavior: theme → base
+            // No plugin namespace match: theme, then core. A theme's copy of a
+            // plugin's view is never a page of its own (spec
+            // plugin_page_addresses R7): only core's views answer here, so a
+            // flat theme copy of e.g. the store's cart cannot answer at /cart
+            // with no gate, whether or not the plugin is on.
             $view_full_path = PathHelper::getThemeFilePath(basename($view_file), dirname($view_file), 'system', null, null, false, false);
+            if ($view_full_path && !file_exists(PathHelper::getAbsolutePath($view_file))
+                    && glob(PathHelper::getAbsolutePath('plugins') . '/*/' . $view_file)) {
+                $view_full_path = null;
+            }
         }
 
         // A sandboxed plugin's page anyone can open, at its own address

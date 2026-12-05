@@ -45,7 +45,7 @@
             <nav aria-label="breadcrumb">
                 <ol class="breadcrumb">
                     <li class="breadcrumb-item"><a href="/">Home</a></li>
-                    <li class="breadcrumb-item"><a href="/products">Products</a></li>
+                    <li class="breadcrumb-item"><a href="<?php echo htmlspecialchars(StoreAddress::get('products', 'products'), ENT_QUOTES, 'UTF-8'); ?>">Products</a></li>
                     <li class="breadcrumb-item active"><?php echo htmlspecialchars($product->get('pro_name'), ENT_QUOTES, 'UTF-8'); ?></li>
                 </ol>
             </nav>
@@ -97,7 +97,7 @@
             <div class="jy-product-right">
                 <?php if ($edit_item_index !== null): ?>
                 <div class="alert alert-info jy-product-alert">
-                    Editing item in your cart. <a href="/cart">Cancel and return to checkout</a>
+                    Editing item in your cart. <a href="<?php echo htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8'); ?>">Cancel and return to checkout</a>
                 </div>
                 <?php endif; ?>
 
@@ -137,7 +137,7 @@
 
                 <div class="jy-product-backwrap">
                     <?php $products_list_on = $settings->get_setting('products_list_items_active') || $settings->get_setting('products_list_events_active'); ?>
-                    <a href="<?= $products_list_on ? '/products' : '/' ?>" class="jy-product-back">&#8592; <?= $products_list_on ? 'Back to Products' : 'Back to Home' ?></a>
+                    <a href="<?= $products_list_on ? StoreAddress::get('products', 'products') : '/' ?>" class="jy-product-back">&#8592; <?= $products_list_on ? 'Back to Products' : 'Back to Home' ?></a>
                 </div>
             </div>
 

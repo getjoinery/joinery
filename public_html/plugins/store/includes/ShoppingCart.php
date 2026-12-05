@@ -297,7 +297,7 @@ class ShoppingCart {
 		// DO NOT ALLOW THE CART TO HOLD RECURRING AND NON RECURRING AT THE SAME time
 		if(!$this->can_add_to_cart($product_version)){
 			throw new ShoppingCartException(
-					'Sorry, the cart may contain only one subscription, and it cannot be mixed with other items.  Remove the other items or the subscription or check out with those first. <a href="/cart">Return to the cart</a>');
+					'Sorry, the cart may contain only one subscription, and it cannot be mixed with other items.  Remove the other items or the subscription or check out with those first. <a href="' . htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8') . '">Return to the cart</a>');
 		}
 
 		// Ensure Stripe price ID exists if Stripe is enabled. A free one-time
@@ -352,7 +352,7 @@ class ShoppingCart {
 			
 			if($num_subscriptions >= $max_subscriptions){
 				throw new ShoppingCartException(
-					'Sorry, you can not have more than ' . $max_subscriptions . ' subscriptions.  Go back to the <a href="/cart">shopping cart</a> and remove a subscription to add another.');				
+					'Sorry, you can not have more than ' . $max_subscriptions . ' subscriptions.  Go back to the <a href="' . htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8') . '">shopping cart</a> and remove a subscription to add another.');				
 			}
 		}
 
@@ -370,7 +370,7 @@ class ShoppingCart {
 			if ($current_count >= $product->get('pro_max_cart_count')) {
 				throw new ShoppingCartException(
 					'Sorry, you can not add this item to your cart more than ' . $product->get('pro_max_cart_count') 
-					. (($product->get('pro_max_cart_count') == 1) ? ' time' : ' times') . '.  <a href="/cart">
+					. (($product->get('pro_max_cart_count') == 1) ? ' time' : ' times') . '.  <a href="' . htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8') . '">
 					View your current shopping cart</a> for more details.');
 			}
 		}
@@ -411,7 +411,7 @@ class ShoppingCart {
 				if ($item_tag === $ownership_tag) {
 					throw new ShoppingCartException(
 						'"' . htmlspecialchars($product->get('pro_name')) . '" can only be owned once, and it is already in your cart. '
-						. '<a href="/cart">View your shopping cart</a>.');
+						. '<a href="' . htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8') . '">View your shopping cart</a>.');
 				}
 				//A bundle covers every tag: buying one beside a product it
 				//covers would sell the same ownership twice in one order.
@@ -419,7 +419,7 @@ class ShoppingCart {
 					throw new ShoppingCartException(
 						'"' . htmlspecialchars($product->get('pro_name')) . '" and "' . htmlspecialchars($item_product->get('pro_name'))
 						. '" cannot be bought together — one is a bundle that already covers the other. '
-						. '<a href="/cart">View your shopping cart</a>.');
+						. '<a href="' . htmlspecialchars(StoreAddress::get('cart', 'cart'), ENT_QUOTES, 'UTF-8') . '">View your shopping cart</a>.');
 				}
 			}
 

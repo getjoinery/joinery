@@ -14,12 +14,17 @@
  *   - R2: a handler route finds its file in the plugin its address names;
  *   - B4: a theme's copy of a plugin view lives under the theme's
  *     plugins/{plugin}/ folder, and a theme's flat views/ copy of a file
- *     never stands in for a plugin's file of the same name.
+ *     never stands in for a plugin's file of the same name;
+ *   - step 3: core's route table names no plugin page; each moved page
+ *     answers through its plugin at its area, 404 with its feature off;
+ *     the old addresses answer nowhere; a theme copy is never a page of its
+ *     own (R7); stored links are rewritten to the word the site got (R10).
  *
  * Read-only. Routing that ends in a 404 exits the process, so those requests
  * run in a child (fixtures/route_in_child.php) with settings changed in its
  * memory only.
  *
+ * @version 1.2 - step 3: the moved pages answer at their areas, old addresses nowhere, R7, the stored-link rewrite (R10)
  * @version 1.1 - core's route table is one return of literals and closures (review F11)
  * @version 1.0
  */
@@ -238,5 +243,162 @@ foreach ($tokens as $i => $t) {
 check($first === T_RETURN && $top_statements === 1, 'the file is a single return statement',
 	'first token ' . ($first === null ? 'none' : token_name($first)) . ", $top_statements top-level statements");
 check($top_calls === array(), 'and runs nothing outside its closures', implode("\n", $top_calls));
+
+// ── Step 3: the moves ───────────────────────────────────────────────────────
+section("Core's route table names no plugin page");
+// Left in core on purpose: /pricing and /profile/change-tier until step 4
+// (§6), and addresses held outside the site, handed to a plugin (§7).
+$core_kept = array('/pricing', '/profile/change-tier', '/mail/config-v1.1.xml',
+	'/.well-known/autoconfig/mail/config-v1.1.xml', '/services/authorize');
+$named = array();
+foreach (array('static', 'dynamic', 'custom') as $type) {
+	foreach ((array)($GLOBALS['ppa_core_routes'][$type] ?? array()) as $pattern => $route) {
+		if (!is_array($route) || in_array($pattern, $core_kept, true)) {
+			continue;
+		}
+		if (isset($route['plugin']) || strpos((string)($route['view'] ?? ''), 'plugins/') === 0) {
+			$named[] = $pattern;
+		}
+	}
+}
+check($named === array(), 'no core route hands a page to a plugin, beyond the ones kept on purpose', implode("\n", $named));
+
+section('Each moved page answers through its plugin, at its area');
+// plugin => [area, page, a sub-path for a slug page or null, the gate]
+$moved_pages = array(
+	array('store', 'products', 'products', null, 'products_list_items_active'),
+	array('store', 'cart', 'cart', null, 'products_active'),
+	array('store', 'cart', 'checkout', null, 'products_active'),
+	array('store', 'cart', 'charge', null, 'products_active'),
+	array('store', 'cart', 'confirm', null, 'products_active'),
+	array('store', 'cart', 'clear', null, 'products_active'),
+	array('store', 'account', 'orders', null, 'products_active'),
+	array('store', 'account', 'subscriptions', null, 'subscriptions_active'),
+	array('store', 'products', null, 'any-product', 'products_active'),
+	array('event_manager', 'events', 'events', null, 'events_active'),
+	array('event_manager', 'events', 'waiting_list', null, 'events_active'),
+	array('event_manager', 'events', null, 'location/any-place', 'events_active'),
+	array('event_manager', 'events', null, 'any-event', 'events_active'),
+	array('event_manager', 'events', null, 'any-event/2030-01-01', 'events_active'),
+	array('event_manager', 'my_events', 'withdraw', null, 'events_active'),
+	array('email_lists', 'lists', 'lists', null, null),
+	array('email_lists', 'lists', 'confirm', null, null),
+	array('email_lists', 'lists', null, 'any-list', null),
+	array('bookings', 'book', 'manage', null, 'bookings_active'),
+	array('bookings', 'book', null, 'any-page', 'bookings_active'),
+);
+$answered = 0;
+foreach ($moved_pages as list($plugin, $area, $page, $sub, $gate)) {
+	if (!PluginHelper::isPluginActive($plugin)) {
+		continue;
+	}
+	$address = $page !== null ? PluginHelper::url($plugin, $area, $page) : PluginAreas::areaPath($plugin, $area, $sub);
+	$internal = (PluginAreas::declared($plugin)[$area]['scope'] === 'profile' ? '/profile' : '') . "/$plugin/$area";
+	$m = ppa_match($address);
+	$ok = !empty($m['matched']) && ($m['type'] ?? '') === 'dynamic' && strpos((string)$m['pattern'], $internal) === 0
+		&& ($gate === null || ($m['config']['check_setting'] ?? '') === $gate);
+	check($ok, "$address answers through $plugin's route under $internal" . ($gate ? ", gated by $gate" : ''), json_encode($m));
+	$answered++;
+}
+check($answered > 0, "$answered moved pages checked");
+if (PluginHelper::isPluginActive('mailbox')) {
+	$m = ppa_match('/mailbox/forward-confirm');
+	check(!empty($m['matched']) && ($m['pattern'] ?? '') === '/mailbox/forward-confirm' && ($m['config']['static_cache'] ?? null) === false,
+		'/mailbox/forward-confirm is the mailbox name page, never cached', json_encode($m));
+}
+
+section('A moved page answers 404 with its feature off (R1)');
+foreach (array(array('store', 'cart', 'cart', 'products_active'), array('event_manager', 'events', 'events', 'events_active'),
+		array('bookings', 'book', 'manage', 'bookings_active')) as list($plugin, $area, $page, $gate)) {
+	if (!PluginHelper::isPluginActive($plugin)) {
+		continue;
+	}
+	$address = PluginHelper::url($plugin, $area, $page);
+	list($status) = ppa_child($child, array('route', $address, "$gate=0"));
+	check($status === 404, "$address with $gate off answers 404", "status $status");
+}
+
+section("Today's old addresses answer nowhere");
+foreach (array('/product/any-product', '/checkout', '/cart_charge', '/cart_confirm', '/cart_clear', '/event/any-event',
+		'/event/any-event.ics', '/location/any-place', '/event_waiting_list', '/list/any-list', '/email_lists/confirm',
+		'/booking/manage', '/mail/forward-confirm') as $old) {
+	$m = ppa_match($old);
+	check(empty($m['matched']), "$old matches no route or view", json_encode($m));
+}
+
+section("A theme's copy of a plugin view is never a page of its own (R7)");
+// The router refuses a flat theme copy of a plugin's view at a bare address;
+// and no theme ships one: its copies live under theme/{theme}/plugins/{plugin}/.
+$flat = array();
+foreach (glob("$root/theme/*/views/*.php") ?: array() as $file) {
+	$name = basename($file);
+	if (!is_file("$root/views/$name") && glob("$root/plugins/*/views/$name")) {
+		$flat[] = substr($file, strlen($root) + 1);
+	}
+}
+check($flat === array(), 'no theme has a flat views/ copy of a plugin view', implode("\n", $flat));
+check(strpos((string)file_get_contents("$root/includes/RouteHelper.php"), "glob(PathHelper::getAbsolutePath('plugins') . '/*/' . \$view_file)") !== false,
+	'the view fallback refuses a theme file a plugin has a view of');
+
+section('Every sender of a subscription email gets its links');
+if (PluginHelper::isPluginActive('store')) {
+	foreach (array('subscription_cancelled', 'subscription_downgraded', 'subscription_expired',
+			'subscription_payment_failed', 'subscription_reactivated', 'subscription_upgraded',
+			'subscription_renewal_receipt', 'subscription_renewal_reminder') as $template) {
+		$file = is_file("$root/email_templates/$template.html") ? "$root/email_templates/$template.html" : "$root/plugins/store/email_templates/$template.html";
+		$body = (string)file_get_contents($file);
+		$vars = EmailTemplateVars::merge($template, array());
+		$needed = array();
+		preg_match_all('/\*(billing_url|subscriptions_url)\*/', $body, $mm);
+		$missing = array_diff(array_unique($mm[1]), array_keys(array_filter($vars)));
+		check(!empty($mm[1]) && $missing === array(), "$template names its links as variables, and the store supplies them to every sender",
+			implode(', ', $missing));
+	}
+	check(EmailTemplateVars::merge('subscription_cancelled', array('subscriptions_url' => 'mine'))['subscriptions_url'] === 'mine',
+		"a sender's own value wins");
+} else {
+	harness_skip('the store is not on here');
+}
+
+section('Stored links are rewritten to the word the site got (R10)');
+// In memory only: the words table as a site where the cart area is at its
+// fallback and the events area has no word at all.
+$rows_prop = new ReflectionProperty('PluginAreas', 'rows');
+$plan_prop = new ReflectionProperty('PluginAddressMoves', 'plan');
+$saved_rows = $rows_prop->getValue();
+if (PluginAreas::declared('store') && PluginAreas::declared('event_manager')) {
+	$rows_prop->setValue(null, array(
+		array('id' => 1, 'scope' => 'public', 'word' => 'basket', 'plugin' => 'store', 'area' => 'cart'),
+		array('id' => 2, 'scope' => 'profile', 'word' => 'billing', 'plugin' => 'store', 'area' => 'account'),
+	));
+	$plan_prop->setValue(null, null);
+	check(PluginAddressMoves::rewriteLink('/checkout?x=1') === '/basket/checkout?x=1', 'an old cart address goes to the fallback word the cart got');
+	check(PluginAddressMoves::rewriteLink('/cart') === '/basket', 'and the cart itself');
+	check(PluginAddressMoves::rewriteLink('/event/some-event') === '/event_manager/events/some-event', 'an area with no word gets its internal address');
+	check(PluginAddressMoves::rewriteLink('/profile/orders') === '/profile/billing/orders', 'a profile page goes under its profile word');
+	check(PluginAddressMoves::rewriteHtml('<a href="/cart_confirm">x</a> /cart_confirm') === '<a href="/basket/confirm">x</a> /cart_confirm',
+		'only a link is rewritten, never text that mentions the address');
+	check(PluginAddressMoves::rewriteLink('https://elsewhere.example/event/x') === null, "another site's link is left alone");
+	check(PluginAddressMoves::rewriteHtml('<form action="/checkout"><a href=/cart_confirm>x</a></form>') === '<form action="/basket/checkout"><a href=/basket/confirm>x</a></form>',
+		'a form action and an unquoted link are rewritten too, the unquoted one left unquoted');
+	check(PluginAddressMoves::rewriteHtml('see ?action=/checkout now <img src="/x?action=/checkout">') === 'see ?action=/checkout now <img src="/x?action=/checkout">',
+		'action= or href= inside a query string or text is not a link');
+	check(PluginAddressMoves::rewriteLink('*web_dir*/cart_clear') === '*web_dir*/basket/clear', "an email template's *web_dir* link is the site's own");
+	check(PluginAddressMoves::rewriteHtml('<a href="*web_dir*/profile/event_withdraw?evr_event_registrant_id=*evr_event_registrant_id*">Leave</a>',
+		PluginAddressMoves::templateVariables('event_bulk_footer')) === '<a href="*event_withdraw_url*">Leave</a>', 'a reworded withdraw link in a footer still becomes its variable');
+	check(PluginAddressMoves::rewriteHtml('<a href="*web_dir*/profile/billing">Pay</a>', PluginAddressMoves::templateVariables('subscription_renewal_receipt'))
+		=== '<a href="*billing_url*">Pay</a>', 'a subscription email\'s billing link becomes the variable the store supplies');
+	check(PluginAddressMoves::rewriteHtml('<a href="*web_dir*/profile/billing">Pay</a>', PluginAddressMoves::templateVariables('a_site_template'))
+		=== '<a href="*web_dir*/profile/billing">Pay</a>', 'a template nothing supplies the variable to keeps its link at the area\'s word');
+	$moved_flag = false;
+	$walk = new ReflectionMethod('PluginAddressMoves', 'rewriteValues');
+	$walked = $walk->invokeArgs(null, array(json_decode('{"a":{},"link":"/checkout"}'), &$moved_flag));
+	check(json_encode($walked, JSON_UNESCAPED_SLASHES) === '{"a":{},"link":"/basket/checkout"}' && $moved_flag,
+		'a component setting keeps its empty objects when a link in it is rewritten');
+	$rows_prop->setValue(null, $saved_rows);
+	$plan_prop->setValue(null, null);
+} else {
+	harness_skip('the store and event_manager are not installed here');
+}
 
 harness_finish();

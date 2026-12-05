@@ -32,7 +32,7 @@ Do not create components for:
 
 ### Newsletter Components - Use Built-in Component
 
-Newsletter/subscription sections are common in themes. **Do not create custom newsletter components** — use the built-in `newsletter_signup` component instead. It renders a functional signup form that posts to existing `/list/{slug}` or `/lists` endpoints, handling all subscription logic including user registration, email validation, and anti-spam protection.
+Newsletter/subscription sections are common in themes. **Do not create custom newsletter components** — use the built-in `newsletter_signup` component instead. It renders a functional signup form that posts to the email_lists plugin's list pages, handling all subscription logic including user registration, email validation, and anti-spam protection.
 
 When extracting a newsletter section from a theme, replace it with a `newsletter_signup` component render call:
 

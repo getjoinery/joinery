@@ -6,6 +6,7 @@
  * builds an HTML email, and queues it to a mailing list as an email_lists
  * campaign (CampaignSender::queue_to_list).
  *
+ * @version 1.9 - links built from the events area: an occurrence links to its date
  * @version 1.8 - queued through the email_lists plugin, which the task requires
  * @version 1.7
  */
@@ -135,7 +136,6 @@ class WeeklyEventsDigest implements ScheduledTaskInterface, ScheduledTaskDryRunn
 		}
 
 		// Build HTML for each event
-		$site_url = LibraryFunctions::get_absolute_url('');
 		$event_blocks = array();
 
 		foreach ($upcoming_events as $event) {
@@ -143,11 +143,8 @@ class WeeklyEventsDigest implements ScheduledTaskInterface, ScheduledTaskDryRunn
 
 			$name = htmlspecialchars($is_virtual ? $event->evt_name : $event->get('evt_name'));
 
-			if ($is_virtual) {
-				$event_url = $site_url . '/event/' . ($event->evt_link ?: $event->parent_event_id);
-			} else {
-				$event_url = $event->get_url('full');
-			}
+			// An occurrence of a recurring event links to its own date.
+			$event_url = (string)Event::page_url($event, null, true);
 
 			// Format date/time in site timezone
 			if ($is_virtual) {
@@ -206,7 +203,7 @@ class WeeklyEventsDigest implements ScheduledTaskInterface, ScheduledTaskDryRunn
 		$html .= '<p style="margin-bottom: 20px;">Here are the upcoming events for the next 7 days:</p>';
 		$html .= implode('', $event_blocks);
 		$html .= '<div style="text-align: center; margin-top: 24px;">';
-		$html .= '<a href="' . htmlspecialchars($site_url) . '/events" style="display: inline-block; padding: 12px 24px; background-color: #2563eb; color: #ffffff; text-decoration: none; border-radius: 4px; font-weight: bold;">View All Events</a>';
+		$html .= '<a href="' . htmlspecialchars((string)PluginHelper::url('event_manager', 'events', 'events', array(), true)) . '" style="display: inline-block; padding: 12px 24px; background-color: #2563eb; color: #ffffff; text-decoration: none; border-radius: 4px; font-weight: bold;">View All Events</a>';
 		$html .= '</div>';
 
 		return array('status' => 'success', 'message' => '', 'html' => $html, 'event_count' => $event_count);

@@ -31,7 +31,7 @@
                     <?php echo $page_vars['display_message']; ?>
                 </div>
                 <div class="text-center mt-4">
-                    <a href="/events" class="btn btn-primary">View All Events</a>
+                    <a href="<?php echo htmlspecialchars(PluginHelper::url('event_manager', 'events', 'events'), ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-primary">View All Events</a>
                 </div>
             <?php else: ?>
 
@@ -39,7 +39,7 @@
                     <div class="card-body p-4">
                         <?php
                         $settings = Globalvars::get_instance();
-                        $formwriter = $page->getFormWriter('form1', ['action' => '/event_waiting_list']);
+                        $formwriter = $page->getFormWriter('form1', ['action' => PluginHelper::url('event_manager', 'events', 'waiting_list')]);
                         $formwriter->antispam_question_validate([]);
                         $formwriter->begin_form();
                         $formwriter->hiddeninput('event_id', $event->key);

@@ -1613,13 +1613,13 @@ The following pages already have implementations in the core system and will use
 - Password recovery (`/recover-password`)
 - Coming soon page
 - Privacy policy, Terms & conditions, etc.
-- **Shopping cart pages** (`/cart`, `/checkout`) - Uses reference cart page designs by default
+- **Shopping cart pages** (the store's cart area: `/cart`, `/cart/checkout`) - Uses reference cart page designs by default
 
 **Why?** These utility pages use a different routing pattern in `/serve.php` that doesn't look for theme-specific view files. They render using the core views with your theme's CSS and header/footer, which is usually sufficient.
 
 ### Cart Pages (Default Behavior)
 
-By default, shopping cart pages (`/cart`, `/checkout`) will use the reference cart page implementations in the core system. These pages are styled with your theme's CSS framework and use your theme's header/footer.
+By default, shopping cart pages (`/cart`, `/cart/checkout`) will use the reference cart page implementations in the core system. These pages are styled with your theme's CSS framework and use your theme's header/footer.
 
 **When to create custom cart versions:** Only create `theme/[themename]/views/` versions of cart pages if:
 - You need a completely different cart layout or checkout flow
@@ -2014,12 +2014,9 @@ $evt_start_time = $is_virtual ? $event->evt_start_time : $event->get('evt_start_
 $evt_link = $is_virtual ? $event->evt_link : $event->get('evt_link');
 $evt_tz = $is_virtual ? ($event->evt_timezone ?: 'America/New_York') : ($event->get('evt_timezone') ?: 'America/New_York');
 
-// Virtual instances have instance_date for URL construction
-if ($is_virtual) {
-    $event_url = '/event/' . $evt_link . '/' . $event->instance_date;
-} else {
-    $event_url = $event->get_url();
-}
+// The event's page, or a virtual instance's own date under it, at the
+// word the site gave the events area
+$event_url = Event::page_url($event);
 ```
 
 #### 10. Comment System CSS

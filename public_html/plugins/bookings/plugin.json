@@ -1,7 +1,15 @@
 {
     "name": "Bookings Management",
-    "version": "1.3.9",
+    "version": "1.4.0",
     "depends": { "store": ">=1.0.0" },
+    "areas": {
+        "book": {
+            "word": "book",
+            "pages": {
+                "manage": "manage"
+            }
+        }
+    },
     "description": "Booking and booking type management system",
     "author": "System Developer",
     "license": "PolyForm-Noncommercial-1.0.0",

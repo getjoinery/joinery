@@ -188,7 +188,7 @@ public static function GetBySessionNumber($event_id, $session_number){
 				return $calendar_links;
 			}
 			$settings = Globalvars::get_instance();
-			$cal_link = LibraryFunctions::get_absolute_url('/profile/event_sessions?evt_event_id='.$this->get('evs_evt_event_id'));
+			$cal_link = (string)PluginHelper::url('event_manager', 'my_events', 'sessions', array('evt_event_id' => $this->get('evs_evt_event_id')), true);
 			$link = Link::create($this->get('evs_title'), $start_time_obj, $end_time_obj)
 				->description($this->get('evs_title'))
 				->address($cal_link);

@@ -8,7 +8,7 @@ The plugin is a **commercial extension** (`license: Joinery-Commercial`, `requir
 
 **Owns:** `pro_products` (+ versions, groups, details), `ord_orders` / `odi_order_items`, coupon codes, product requirements, `stc_stripe_customers`, Stripe invoices.
 
-**Core URLs (plugin-delegated in serve.php):** `/products`, `/product/{slug}`, `/pricing`, `/cart`, `/checkout`, `/cart_charge`, `/cart_confirm`, `/cart_clear`, and the `/profile/orders`, `/profile/billing`, `/profile/subscriptions` pages. Admin pages live at `/plugins/store/admin/*`.
+**Pages:** three areas (plugin.json `areas`), routed in the store's `serve.php` at their internal addresses and answering at the words the site gave them: `products` (`/products`, `/products/{slug}`; fallback `shop`), `cart` (`/cart`, `/cart/checkout`, `/cart/charge`, `/cart/confirm`, `/cart/clear`; fallback `basket`) and the member's `account` (`/profile/billing`, `/profile/billing/orders`, `/profile/billing/subscriptions`, `/profile/billing/orders_recurring_action`). The store's own code builds these with `StoreAddress::get(area, page)`; other plugins with `PluginHelper::url('store', ...)`. `/pricing` and `/profile/change-tier` are core routes handed to the store. The addresses below are the words a site gets when they are free. Admin pages live at `/plugins/store/admin/*`.
 
 **Webhooks:** `/ajax/stripe_webhook` and `/ajax/paypal_subscription_webhook` (URLs registered with the payment providers; files live in `plugins/store/ajax/`). The Stripe endpoint handles `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.paid`, `invoice.payment_succeeded`, `invoice.payment_failed`, `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed`; subscribe it to those nine in Stripe (a site on card fields, `checkout_type` `stripe_regular`, may leave out `checkout.session.completed`), on an API version older than 2025-03-31 (2020-08-27 works). Payment Settings' Run All Validations reads each mode's endpoints with that mode's key and says whether this site's URL has one, enabled, with those events and an API version the webhook can read (`StripeHelper::webhook_endpoint_report()`); a restricted key needs Webhook Endpoints: Read for it. Stripe never shows a signing secret again, so only a delivered event proves the saved secret matches. A live site that takes superadmin test purchases has two endpoints at the same URL, one made in the live dashboard and one in test mode, and holds both signing secrets (`stripe_endpoint_secret`, `store_stripe_endpoint_secret_test`); an event verifies against either, and a test-mode event (`livemode` false) is handled on the test side with the test keys (`TestMode::on_test_side()`). `invoice.paid` covers an invoice marked paid by hand in Stripe's dashboard, which sends no `invoice.payment_succeeded`. `charge.refunded` records a refund of an order's own charge made anywhere, Stripe's dashboard included, on its order; without it, the order page folds the refund in when an admin opens it. `customer.subscription.updated` to `incomplete_expired` ends the line as `.deleted` does, and only one of the two sends `subscription.cancelled`.
 
@@ -51,13 +51,13 @@ A guest's checkout makes a new account from the billing email. Paying as an
 account that already exists needs that account's sign-in: the checkout page
 asks for it before it offers payment, and `cart_charge` refuses a charge to an
 existing account other than the one signed in. A free order completes when the
-billing form posts to `/cart_charge`; a GET there persists something only when
+billing form posts to `/cart/charge`; a GET there persists something only when
 it is a payment gateway's verified return.
 
 ### The card form (`stripe_regular`)
 
 The card is entered on the checkout page itself. Stripe.js turns it into a
-PaymentMethod in the browser and the form posts only its id to `/cart_charge`
+PaymentMethod in the browser and the form posts only its id to `/cart/charge`
 (`StripeHelper::output_stripe_regular_form()`); a posted token is made into a
 PaymentMethod (`StripeHelper::payment_method_from_token()`). The charge then
 runs one sequence in `cart_charge_logic`:
@@ -76,9 +76,9 @@ runs one sequence in `cart_charge_logic`:
 
 Where the buyer's bank asks them to confirm a payment (3-D Secure), what was
 made is kept in the session (`StripeHelper::CARD_PENDING_KEY`, for an hour)
-and the buyer is sent back to `/checkout`, where the card form runs the bank's
+and the buyer is sent back to `/cart/checkout`, where the card form runs the bank's
 confirmation as the page loads and posts `card_payment_confirm` back to
-`/cart_charge`. The checkout carries on with the same order, reading the
+`/cart/charge`. The checkout carries on with the same order, reading the
 outcome from Stripe, provided the cart is the one it paid for. A buyer who
 never confirms is charged nothing: an authorization never captured lapses,
 and an incomplete subscription expires.
@@ -113,7 +113,7 @@ checkout page view writes none and makes nothing at a gateway; a record is
 written by the buyer's own POST:
 
 - **Stripe Checkout:** the Pay button posts `start_hosted_checkout` to
-  `/cart_charge`, which checks the cart as the page did
+  `/cart/charge`, which checks the cart as the page did
   (`ShoppingCart::payment_start_refusal()`; a cart changed since the page was
   shown is shown again), makes the session, records it, and sends the buyer to
   Stripe's page.
@@ -121,7 +121,7 @@ written by the buyer's own POST:
   `store/checkout_record_paypal`, which makes the same checks, records the cart
   and answers the `custom_id` (and, for a subscription, the plan).
 
-The return (`/cart_charge?session_id=`, or PayPal's `?id=` / `?subscription=`):
+The return (`/cart/charge?session_id=`, or PayPal's `?id=` / `?subscription=`):
 
 1. verifies the payment with the gateway before writing anything (paid, and
    its Stripe `client_reference_id` the recorded signed-in user);
@@ -155,7 +155,7 @@ an ownership conflict) keeps its order in error with the reason and the cart,
 marks its record refused, and emails the operator; the refund is theirs to
 decide; a PayPal payment whose amount or plan is not the record's is kept the
 same way. A payment that matches no record is emailed to the operator. The
-buyer lands on `/cart_confirm`, which shows that the payment was received and
+buyer lands on `/cart/confirm`, which shows that the payment was received and
 offers no second payment; a reload shows the same and emails nobody again.
 
 The PayPal buttons send the cart hash the page was shown with, and the record

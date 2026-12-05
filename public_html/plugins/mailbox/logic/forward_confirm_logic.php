@@ -1,11 +1,12 @@
 <?php
 /**
- * The page a forwarding confirmation link opens (/mail/forward-confirm?t=...).
+ * The page a forwarding confirmation link opens (/mailbox/forward-confirm?t=..., ForwardConfirmation::PAGE_PATH).
  * No login: the random token in the link is the credential, and it reaches
  * only the person at the destination. Confirming takes a press of the button
  * (a POST), so a mail scanner that follows the link confirms nothing
  * (specs/relay_receive_only_forwarding.md, rule 4).
  *
+ * @version 1.0.1 - comment: the page's address
  * @version 1.0
  */
 function forward_confirm_logic(array $input): LogicResult {
