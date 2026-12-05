@@ -20,6 +20,7 @@
  *
  * Uses only the browser's own RTCPeerConnection and getUserMedia.
  *
+ * @version 1.0.1 - the poll backs off at most 15 seconds after failures
  * @version 1.0
  */
 (function () {
@@ -213,6 +214,10 @@
 		loop = window.joineryPoll.create({
 			action: 'joinery_calls/call_poll',
 			pauseWhenHidden: false,
+			// After a failed poll (a deploy, a network blip) look again within
+			// 15 seconds: someone joining then would otherwise wait up to a
+			// minute for their handshake.
+			maxBackoffMs: 15000,
 			interval: function () { return handshaking() ? FAST_MS : SLOW_MS; },
 			body: function () {
 				if (finished) { return null; }

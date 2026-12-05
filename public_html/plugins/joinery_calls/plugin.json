@@ -1,6 +1,6 @@
 {
     "name": "Joinery Calls",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "Voice and video calls in the browser. A member starts a call and sends the link; whoever opens it joins, with no account and nothing to install. Audio and video go straight between the browsers.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

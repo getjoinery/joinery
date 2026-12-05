@@ -17,7 +17,8 @@
  *       body:     function () { return { conversation_id: id }; },
  *       interval: function () { return 3000; },  // ms; re-read every tick
  *       onData:   function (data) { ... },
- *       onError:  function (err)  { ... }        // optional
+ *       onError:  function (err)  { ... },       // optional
+ *       maxBackoffMs: 15000                      // optional; default 60000
  *   });
  *   loop.start();
  *   loop.poke();    // run one now and restart the clock
@@ -25,9 +26,10 @@
  *
  * A tick never overlaps its predecessor: the next timer is armed only after the
  * previous request settles. Consecutive failures back the cadence off (doubling
- * up to a minute) so a server having a bad minute is not hammered by every open
+ * up to a minute, or maxBackoffMs) so a server having a bad minute is not hammered by every open
  * tab, and one success restores the normal rhythm.
  *
+ * @version 1.0.2 - maxBackoffMs caps the back-off after failures (a call cannot wait a minute to resume)
  * @version 1.0.1 - pauseWhenHidden: false is honoured when the tab is hidden; the timer was cleared regardless
  * @version 1.0.0
  */
@@ -49,7 +51,7 @@
 			v = parseInt(v, 10);
 			if (!v || v < 250) { v = 3000; }
 			if (failures > 0) {
-				v = Math.min(v * Math.pow(2, failures), MAX_BACKOFF_MS);
+				v = Math.min(v * Math.pow(2, failures), Math.max(v, parseInt(opts.maxBackoffMs, 10) || MAX_BACKOFF_MS));
 			}
 			return v;
 		}
