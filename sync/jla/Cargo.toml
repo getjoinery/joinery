@@ -3,7 +3,9 @@ name = "jla"
 description = "Joinery Local AI: runs a site's AI on a Mac the admin owns. Pairs with the site, runs its own Ollama, downloads the model the site names for this Mac, and answers the site's requests (specs/joinery_ai_mac_host_installer.md)."
 edition.workspace = true
 rust-version.workspace = true
-version.workspace = true
+# Its own version, apart from the Drive client's workspace version: what the
+# installer, its file name and the site's list of computers show.
+version = "0.1.0"
 license.workspace = true
 publish.workspace = true
 

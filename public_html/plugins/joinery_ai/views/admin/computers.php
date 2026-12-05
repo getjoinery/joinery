@@ -12,6 +12,7 @@
  * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * @version 1.0.2 - the download button (AiHostProfiles::downloadHtml)
  * @version 1.0.1 - a name typed before the confirmation step is kept (?name=)
  * @version 1.0.0
  */
@@ -46,6 +47,7 @@ $page->admin_header(array(
 echo '<p>A computer of your own can run this site\'s AI. Install <strong>Joinery Local AI</strong> on a Mac with Apple silicon and 16 GB of memory or more, '
 	. 'and it downloads a model sized for that Mac, pairs with this site and keeps itself running. '
 	. 'Requests reach it through this site, and nothing goes to an AI company.</p>';
+echo AiHostProfiles::downloadHtml();
 
 if (!$enabled) {
 	echo '<div class="jy-alert jy-alert-info">Paired computers are switched off on this site. Turn on '

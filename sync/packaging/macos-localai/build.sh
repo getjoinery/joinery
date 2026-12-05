@@ -26,8 +26,14 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JD_SYNC_DIR="$(cd "$HERE/../.." && pwd)"
 export PATH="$HOME/.cargo/bin:$PATH"
-# shellcheck source=../version.sh
-source "$HERE/../version.sh"
+# The app's own version (sync/jla/Cargo.toml), not the Drive client's workspace version.
+JD_VERSION="$(cargo metadata --no-deps --format-version 1 --manifest-path "$JD_SYNC_DIR/Cargo.toml" |
+	python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "jla"))')"
+if ! [[ "$JD_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+	echo "error: jla version '$JD_VERSION' is not MAJOR.MINOR.PATCH[-alpha|beta|rc.N]" >&2
+	exit 1
+fi
+JD_VERSION_NUMERIC="${JD_VERSION%%-*}"
 
 APP_NAME="Joinery Local AI"
 BUNDLE_ID="com.getjoinery.localai"
@@ -128,4 +134,24 @@ if [ -n "${MACOS_NOTARY_PROFILE:-}" ]; then
 fi
 
 (cd "$OUT" && shasum -a 256 "$(basename "$PKG")" >SHA256SUMS)
+
+# What sites link to: committed as public_html/plugins/joinery_ai/local_ai_app.json.
+# The .pkg goes into the publishing site's static_files/local_ai/ (LocalAiAppPublisher);
+# the next publish checks it is there before it ships the pin.
+pkg_sha="$(shasum -a 256 "$PKG" | cut -d' ' -f1)"
+pkg_size="$(stat -f %z "$PKG")"
+cat >"$OUT/local_ai_app.json" <<JSON
+{
+  "version": "$JD_VERSION",
+  "file": "$(basename "$PKG")",
+  "size": $pkg_size,
+  "sha256": "$pkg_sha",
+  "ollama_version": "$OLLAMA_VERSION",
+  "min_macos": "$MIN_MACOS",
+  "min_memory_gb": $MIN_MEMORY_GB,
+  "signed": $([ -n "${MACOS_INSTALLER_IDENTITY:-}" ] && echo true || echo false)
+}
+JSON
 echo "built: $PKG"
+echo "then: copy $OUT/local_ai_app.json to public_html/plugins/joinery_ai/ and commit it;"
+echo "      copy $(basename "$PKG") into static_files/local_ai/ on the publishing site; publish."

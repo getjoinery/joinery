@@ -7,6 +7,7 @@
  * the highest min_memory_gb it meets; one below every profile gets none and
  * is told why.
  *
+ * @version 1.1.0 - installer() and downloadHtml(): the Joinery Local AI installer this code names (local_ai_app.json)
  * @version 1.0.0
  */
 class AiHostProfiles {
@@ -64,6 +65,41 @@ class AiHostProfiles {
 			}
 		}
 		return $env;
+	}
+
+	/**
+	 * The Joinery Local AI installer this site's code names
+	 * (local_ai_app.json, written by the Mac build), or null when none is
+	 * named yet. The file is served through /utils/local_ai_app.
+	 *
+	 * @return array{version:string, file:string, size:int, sha256:string, signed:bool}|null
+	 */
+	public static function installer(): ?array {
+		$v = json_decode((string)@file_get_contents(__DIR__ . '/../local_ai_app.json'), true);
+		if (!is_array($v) || !preg_match('/^JoineryLocalAI-\d+\.\d+\.\d+(-[a-z]+\.\d+)?-macos-arm64\.pkg$/', (string)($v['file'] ?? ''))
+			|| !preg_match('/^[0-9a-f]{64}$/', (string)($v['sha256'] ?? '')) || (int)($v['size'] ?? 0) <= 0) {
+			return null;
+		}
+		return array('version' => (string)($v['version'] ?? ''), 'file' => (string)$v['file'], 'size' => (int)$v['size'],
+			'sha256' => (string)$v['sha256'], 'signed' => !empty($v['signed']));
+	}
+
+	/** The download button and what to expect, or a line saying it is not out yet. */
+	public static function downloadHtml(): string {
+		$pin = self::installer();
+		// The download address is core's; a plugin that arrived before its core
+		// update would otherwise offer a button that leads to a 404.
+		if ($pin === null || !is_file(PathHelper::getBasePath() . 'utils/local_ai_app.php')) {
+			return '<p class="jy-muted">The Joinery Local AI installer is not published yet.</p>';
+		}
+		$html = '<p><a class="btn btn-primary" href="/utils/local_ai_app?file=' . rawurlencode($pin['file']) . '">'
+			. 'Download Joinery Local AI' . ($pin['version'] !== '' ? ' ' . htmlspecialchars($pin['version']) : '') . '</a> '
+			. '<span class="jy-muted">' . (int)round($pin['size'] / 1048576) . ' MB</span></p>';
+		if (!$pin['signed']) {
+			$html .= '<p class="jy-muted">Open the downloaded file. The first time, macOS says it cannot check it: open '
+				. '<em>System Settings &gt; Privacy &amp; Security</em>, choose <em>Open Anyway</em> beside its name, and run it again.</p>';
+		}
+		return $html;
 	}
 
 	/** Stand in for the shipped file; null goes back to it. */

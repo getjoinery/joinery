@@ -7,6 +7,7 @@
  * actually reach for.
  * Included by views/setup.php with $page, $settings, $next_key and $is_green in scope.
  *
+ * @version 1.11 - the download button for Joinery Local AI
  * @version 1.10
  * @changelog 1.10 - a third choice: a Mac of mine, paired through Joinery Local AI
  * @version 1.9
@@ -143,6 +144,7 @@ SettingsFieldRenderer::renderGroup($setup_ai_form, 'own_machine', array(
 		</div>
 
 		<div id="setup-ai-mac" style="margin-left:24px;<?php echo $setup_ai_choice === 'mac' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>
+			<?php echo AiHostProfiles::downloadHtml(); ?>
 			<p>Install Joinery Local AI on the Mac and choose <em>Pair with a site</em>. It opens
 			<a href="/admin/joinery_ai/computers">Your Computers</a> on this site with a code to approve;
 			the Mac then downloads its model and appears there as ready. You can finish this setup and pair the Mac later.</p>

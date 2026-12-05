@@ -169,6 +169,35 @@ binaries, the menu entry, the icons and an `INSTALL.txt`.
 **Signing.** The packages are unsigned; an apt or dnf repository signs its
 metadata, which is where Linux package managers check.
 
+## Joinery Local AI (macOS)
+
+`macos-localai/build.sh` builds the Mac app that runs a site's AI
+(`sync/jla`, plugins/joinery_ai/docs/overview.md) and its installer,
+`JoineryLocalAI-<v>-macos-arm64.pkg`, Apple silicon only. The app has its own
+version, `version` in `sync/jla/Cargo.toml`, apart from the workspace version
+above. The app carries Ollama's standalone build, pinned by version and SHA-256
+in the script. The installer refuses an Intel Mac and one below the smallest
+profile's memory, sets the graphics memory limit at boot and starts the app at
+login; `uninstall.sh` (also inside the app) undoes all of it.
+
+```
+rsync -az --exclude target/ sync/ macmini:<dir>/
+ssh macmini 'cd <dir> && bash packaging/macos-localai/build.sh'
+```
+
+Beside the `.pkg` it writes `local_ai_app.json`: the file name, version, size
+and SHA-256 sites link to. A release of the installer is:
+
+1. Copy `local_ai_app.json` to `public_html/plugins/joinery_ai/` and commit it.
+2. Copy the `.pkg` into `static_files/local_ai/` on the publishing site.
+3. Publish. The publish refuses when the `.pkg` the committed file names is not
+   there with that SHA-256 (`LocalAiAppPublisher`).
+
+Each build makes different bytes, so the `.pkg` copied and the
+`local_ai_app.json` committed must come from the same build. Signing uses the
+same variables as the Drive client (`MACOS_SIGN_IDENTITY`,
+`MACOS_INSTALLER_IDENTITY`, `MACOS_NOTARY_PROFILE`).
+
 ## Icons
 
 `icons/` holds the SVG sources, and the only copy of the art:

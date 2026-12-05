@@ -933,6 +933,19 @@ on a Mac with Apple silicon; the app pairs with the site, downloads a model
 sized for that Mac, runs its own Ollama, and answers the site's requests. The
 site cannot reach the Mac, so the Mac asks for work.
 
+**Getting the app.** Your Computers and the setup wizard's *A Mac of mine*
+choice show a download button (`AiHostProfiles::downloadHtml()`) for the
+installer `local_ai_app.json` names: its file, version, size and SHA-256, written
+by the Mac build (`sync/packaging/macos-localai/build.sh`). The button goes to
+`/utils/local_ai_app`, which sends the browser to the file in this site's
+`static_files/local_ai/` when it is there and otherwise to the same address on
+the site it takes upgrades from (`upgrade_source`), ending at the origin. The
+publishing site serves the file: `LocalAiAppPublisher` refuses a publish whose
+`local_ai_app.json` names a `.pkg` missing from its `static_files/local_ai/`, and
+a republishing site (getjoinery.com) fetches it from upstream and keeps it only
+when the SHA-256 matches. An installer built without a Developer ID says so
+(`"signed": false`) and the page tells the admin how to open it.
+
 **Pairing.** The app opens a device-link ceremony for the app purpose
 `ai_host` (declared in `plugin.json` `appAccess`, with `linkPage`
 `/admin/joinery_ai/computers`; switched by `joinery_ai_paired_hosts_enabled`).

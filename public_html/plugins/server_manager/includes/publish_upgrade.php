@@ -772,6 +772,19 @@
 			exit(1);
 		}
 
+		// The Joinery Local AI installer (LocalAiAppPublisher): built on a Mac,
+		// named by plugins/joinery_ai/local_ai_app.json, served from
+		// static_files/local_ai/. A tree naming an installer that is not served
+		// would give every site a download button that leads nowhere.
+		$local_ai = LocalAiAppPublisher::publish($full_site_dir, 'publish_output', array('republish' => $republish));
+		if ($local_ai['status'] === LocalAiAppPublisher::STATUS_FAILED) {
+			publish_output("\nRefusing to publish {$version} — the Joinery Local AI installer the tree names is not served.");
+			publish_output($republish
+				? "Check that upstream serves it under static_files/local_ai/, then publish again. No release was published."
+				: "Copy the .pkg the Mac build made into {$full_site_dir}/" . LocalAiAppPublisher::STATIC_SUBDIR . "/, then publish again. No release was published.");
+			exit(1);
+		}
+
 		// Package fixes ahead of Ubuntu (specs/package_fixes_ahead_of_ubuntu.md
 		// WP2): each active recipe under fixes/ whose files changed is built in
 		// the owner-made 26.04 build root, published under static_files/fixes/,

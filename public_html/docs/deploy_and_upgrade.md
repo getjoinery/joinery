@@ -486,6 +486,20 @@ A site that republishes what it received does not build: it fetches the archive 
 
 Tests: `tests/integration/site_engine_gate.sh` (the host installer and `converge`, run against a fixture root) and `tests/unit/site_engine_publisher_test.php` (build when owed, publish, the republishing site's fetch).
 
+### The Joinery Local AI installer
+
+The Mac app that runs a site's AI (plugins/joinery_ai/docs/overview.md) ships as
+a `.pkg` built on a Mac, never by the publish. `plugins/joinery_ai/local_ai_app.json`
+names it (file, size, SHA-256), and the publishing site serves the file from
+`static_files/local_ai/`, where the person who built it copies it
+(sync/packaging/README.md § Joinery Local AI). The publish refuses while the
+named file is missing or differs (`LocalAiAppPublisher`), since every site's
+download button would lead nowhere. A republishing site fetches it from its
+upstream and keeps it only when the SHA-256 matches. Sites link to it through
+`/utils/local_ai_app`, which serves a local copy or sends the browser upstream.
+Every installer published stays in `static_files/local_ai/`: a site on an
+older release asks for the installer its own code names, so do not tidy old ones away.
+
 ### Package fixes ahead of Ubuntu
 
 When upstream fixes a serious hole in a package the nodes run (PHP, PostgreSQL, Apache, Postfix, OpenSSL, any Ubuntu source package) and Ubuntu has not shipped the fix on 26.04, we build Ubuntu's own source with upstream's patch added, and every machine takes our build until Ubuntu's own build carries the same fixes (`specs/package_fixes_ahead_of_ubuntu.md`, `specs/package_fixes_automatic.md`). The whole path runs on its own: the fix is found, built, tested, given to the test machines, and then to every machine, and a person is told only when it stops. The kernel is not done this way: its fix needs a reboot.

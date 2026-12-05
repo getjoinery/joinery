@@ -1,0 +1,10 @@
+{
+  "version": "0.1.0",
+  "file": "JoineryLocalAI-0.1.0-macos-arm64.pkg",
+  "size": 193696616,
+  "sha256": "deee993a8de8eb2ec47a4f77b38acea41bed8f3cec10a70fbc9766f4b2c83f55",
+  "ollama_version": "0.40.21",
+  "min_macos": "13.0",
+  "min_memory_gb": 16,
+  "signed": false
+}
