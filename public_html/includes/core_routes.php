@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.2.0 — /pricing is core's page (TierOfferRegistry); /profile/change-tier is the store's (§11 step 4).
  * @version 1.1.0 — plugin pages leave: store, event_manager, email_lists, bookings and mailbox route their own (§11 step 3).
  * @version 1.0.1 — literals-and-closures note.
  * @version 1.0.0 — the table moved here from serve.php (specs/plugin_page_addresses.md §2.4).
@@ -55,9 +56,9 @@ return [
         '/.well-known/autoconfig/mail/config-v1.1.xml' => ['view' => 'views/autoconfig', 'plugin' => 'mail_apps'],
 
 
-        // The store's tier offers page; core's page from §11 step 4
-        // (specs/plugin_page_addresses.md §6).
-        '/pricing'     => ['view' => 'views/pricing',     'plugin' => 'store', 'check_setting' => 'subscriptions_active'],
+        // The plans page: core's, with each tier's offers from the plugin
+        // that sells tiers (TierOfferRegistry); 404 while none does.
+        '/pricing'     => ['view' => 'views/pricing', 'check_setting' => 'pricing_page'],
 
         // Joinery-run services — a self-hosted site's owner approves the link
         // between their site and their account here; the site's key travels
@@ -102,9 +103,6 @@ return [
         // Recurring calendar occurrence edit — must precede the wildcard.
         '/profile/calendar/entry/{parent_id}/occurrence/{occurrence_date}' => ['view' => 'views/profile/calendar'],
         '/profile/calendar/entry/{entry_id}' => ['view' => 'views/profile/calendar'],
-        // The store's plan change; it moves under the store's billing area in
-        // §11 step 4, with /pricing (BEFORE the /profile/* wildcard).
-        '/profile/change-tier'             => ['view' => 'views/profile/change-tier',             'plugin' => 'store', 'check_setting' => 'subscriptions_active'],
         // Device-link approval. Explicit because the path has a segment the
         // /profile/* wildcard would not resolve to a flat view file, and the URL
         // is printed on another screen for the user to type — it has to be the

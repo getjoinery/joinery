@@ -25,10 +25,13 @@ final class WebviewUITests: XCTestCase {
 
         app.buttons["subscriptions_change_plan"].firstMatch.tap()
 
-        // The change-tier page renders in the bridged webview, no login page.
+        // The page the site names for changing plan renders in the bridged
+        // webview, no login page: the plans page while the site shows it,
+        // else the change-tier page.
         let webView = app.webViews.firstMatch
-        app.expect(webView.staticTexts["Choose Your Membership Level"], timeout: 30,
-                   "change-tier page heading in webview")
+        let heading = webView.staticTexts.matching(NSPredicate(
+            format: "label IN %@", ["Our Pricing Plans", "Plans", "Choose Your Membership Level"])).firstMatch
+        app.expect(heading, timeout: 30, "plans or change-tier page heading in webview")
     }
 
     func testNotificationsLoadFromProfileDashboard() {

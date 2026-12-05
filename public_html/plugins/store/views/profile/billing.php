@@ -242,7 +242,7 @@ $page->public_header([
             <div class="jy-billing-nav">
                 <a href="/profile" class="muted">&larr; Back to Profile</a>
                 <?php if ($page_vars['has_tier_subscription']): ?>
-                <a href="/profile/change-tier">Manage Subscription Plan</a>
+                <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'change_tier'), ENT_QUOTES, 'UTF-8'); ?>">Manage Subscription Plan</a>
                 <?php endif; ?>
             </div>
 

@@ -5,7 +5,7 @@
  * SubscriptionTier (core) owns tier gating: who is in which tier, feature
  * resolution, and the group membership that enforces access. TierBilling owns
  * the money side: granting a tier when its product is purchased, revoking it
- * when a subscription lapses, and computing upgrade offers. It reaches into the
+ * when a subscription lapses, and the tier offers core's plans page shows. It reaches into the
  * core tier primitives (GetUserTier, addUser, removeUserFromAllTiers) only
  * through those public methods — the only place grant/revoke crosses the
  * gating/billing boundary.
@@ -14,6 +14,7 @@
  * Stripe/PayPal/App Store/Play webhooks, and the mobile claim actions) are all
  * store-side.
  *
+ * @version 1.3.0 - tierOffers(): the offers core's plans page lists (TierOfferRegistry); getUpgradeOptions() is gone; a subscriber is one change-tier acts on (cancelled at period end included)
  * @version 1.2.0 - every reading of 'the user's subscription' here is a tier subscription (grants_tier);
  *                a hosting or service subscription ending never revokes the tier (hosting_paid_launch B10)
  * @version 1.1.0
@@ -202,50 +203,82 @@ class TierBilling {
     }
 
     /**
-     * The tiers above the user's current level that can be bought, each with the
-     * products that grant them.
+     * The offers for one tier on core's plans page (TierOfferRegistry): each
+     * active product granting the tier, at its highest-priority public
+     * version for the period. A visitor, or a member with no tier
+     * subscription, buys; a subscriber (one cancelled at period end
+     * included, still entitled) sees their tier as current and switches to
+     * any other on the change-tier page.
+     *
+     * @param string   $period  'month' or 'year'
+     * @param int|null $user_id the viewer, or null for a visitor
      */
-    public static function getUpgradeOptions($user_id) {
-        $current_tier = SubscriptionTier::GetUserTier($user_id);
-        $current_level = $current_tier ? $current_tier->get('sbt_tier_level') : 0;
-
-        $all_tiers = MultiSubscriptionTier::GetAllActive();
-        $upgrade_options = [];
-
-        foreach ($all_tiers as $tier) {
-            if ($tier->get('sbt_tier_level') > $current_level) {
-                // Find products that grant this tier using models. These are the
-                // option keys MultiProduct::getMultiResults() recognizes — raw
-                // column names (pro_is_active/pro_delete_time) are ignored, which
-                // would silently offer inactive/deleted products as upgrades.
-                $products_with_tier = new MultiProduct([
-                    'pro_sbt_subscription_tier_id' => $tier->key,
-                    'is_active' => true,
-                    'deleted' => false
-                ]);
-
-                if ($products_with_tier->count_all() > 0) {
-                    $products_with_tier->load();
-                    $products = [];
-
-                    foreach ($products_with_tier as $product) {
-                        $products[] = [
-                            'pro_product_id' => $product->key,
-                            'pro_name' => $product->get('pro_name'),
-                            'pro_url' => $product->get_url()
-                        ];
-                    }
-
-                    if (count($products) > 0) {
-                        $upgrade_options[] = [
-                            'tier' => $tier,
-                            'products' => $products
-                        ];
-                    }
-                }
+    public static function tierOffers(SubscriptionTier $tier, string $period, ?int $user_id): array {
+        static $subscribed = array();
+        $current_tier_id = null;
+        if ($user_id) {
+            if (!array_key_exists($user_id, $subscribed)) {
+                $subscribed[$user_id] = self::holdsCurrentTierSubscription($user_id);
+            }
+            if ($subscribed[$user_id]) {
+                $current = SubscriptionTier::GetUserTier($user_id);
+                $current_tier_id = $current ? (int)$current->key : 0;
             }
         }
 
-        return $upgrade_options;
+        $offers = array();
+        $products = new MultiProduct(array(
+            'pro_sbt_subscription_tier_id' => $tier->key,
+            'is_active' => true,
+            'deleted' => false,
+        ));
+        foreach ($products as $product) {
+            $versions = new MultiProductVersion(array(
+                'product_id' => $product->key,
+                'prv_display_priority' => '> 0',
+                'is_active' => true,
+            ), array('prv_display_priority' => 'DESC'));
+            $version = null;
+            foreach ($versions as $candidate) {
+                if ($candidate->get('prv_price_type') == $period) {
+                    $version = $candidate;
+                    break;
+                }
+            }
+            if (!$version) {
+                continue;
+            }
+            if ($current_tier_id === null) {
+                $action = 'buy';
+                $url = $product->get_url() . '?product_version_id=' . $version->key;
+            } else {
+                $action = ((int)$tier->key === $current_tier_id) ? 'current' : 'switch';
+                $url = StoreAddress::get('account', 'change_tier', array('period' => $period));
+            }
+            $offers[] = array(
+                'name'          => (string)$product->get('pro_name'),
+                'summary'       => (string)$product->get('pro_short_description'),
+                'description'   => (string)$product->get('pro_description'),
+                'price'         => (string)$product->get_readable_price($version->key),
+                'period_suffix' => (string)$version->price_period_suffix(),
+                'url'           => $url,
+                'action'        => $action,
+            );
+        }
+        return $offers;
+    }
+
+    /**
+     * Whether the member holds a tier subscription the change-tier page acts
+     * on: the lines it reads (paid, a cancel at period end still counting,
+     * its product granting a tier). Read only: no billing provider is asked
+     * here, so a line past its period end still counts, and change-tier
+     * settles it when the member gets there.
+     */
+    private static function holdsCurrentTierSubscription(int $user_id): bool {
+        $lines = new MultiOrderItem(
+            array('user_id' => $user_id, 'is_current_subscription' => true, 'grants_tier' => true)
+        );
+        return $lines->count() > 0;
     }
 }

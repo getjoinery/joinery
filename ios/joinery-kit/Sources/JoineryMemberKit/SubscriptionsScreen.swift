@@ -96,15 +96,17 @@ public struct SubscriptionsScreen: View {
                     .accessibilityIdentifier("subscriptions_manage_play_store")
                 default:
                     if let web {
-                        NavigationLink {
-                            WebScreen(title: "Change Plan", target: "/profile/change-tier", client: client, web: web)
-                        } label: {
-                            Text("Change Plan")
-                        }
-                        .accessibilityIdentifier("subscriptions_change_plan")
-                        if payload.paymentSource == "stripe" {
+                        if let changePlanURL = payload.changePlanURL {
                             NavigationLink {
-                                WebScreen(title: "Billing", target: "/profile/billing", client: client, web: web)
+                                WebScreen(title: "Change Plan", target: changePlanURL, client: client, web: web)
+                            } label: {
+                                Text("Change Plan")
+                            }
+                            .accessibilityIdentifier("subscriptions_change_plan")
+                        }
+                        if payload.paymentSource == "stripe", let billingURL = payload.billingURL {
+                            NavigationLink {
+                                WebScreen(title: "Billing", target: billingURL, client: client, web: web)
                             } label: {
                                 Text("Manage Billing")
                             }

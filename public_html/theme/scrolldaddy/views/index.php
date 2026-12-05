@@ -5,13 +5,17 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 
 	require_once(PathHelper::getIncludePath('data/page_contents_class.php'));
 
-	require_once(PathHelper::getIncludePath('plugins/store/logic/pricing_logic.php'));
-
-	$page_vars = process_logic(pricing_logic(array_merge($_GET, $_POST)));
-	$page_choice = $page_vars['page_choice'];
-	$tier_display_data = $page_vars['tier_display_data'];
-	
 	$session = SessionControl::get_instance();
+
+	// The plans section: what the plans' seller offers (TierOfferRegistry),
+	// whether or not /pricing is shown; no section when nothing is on offer.
+	$period = (($_GET['page'] ?? '') === 'year') ? 'year' : 'month';
+	$plans = TierOfferRegistry::plans($period, $session->get_user_id() ? (int)$session->get_user_id() : null);
+	// The monthly/yearly switch opens /pricing, so it shows only while that
+	// page is shown; Get Started goes there, else to the plans below, else
+	// to sign up.
+	$plans_url = TierOfferRegistry::plansUrl();
+	$get_started_url = $plans_url ?? ($plans ? '#plans' : '/register');
 
 	$page = new PublicPage();
 	$page->public_header(array(
@@ -34,7 +38,7 @@ Hero Area
                         <h1 class="hero-title">Save your sanity online</h1>
                         <p class="hero-text">Block social media, gambling, porn, news, and more before it gets to you.</p>
                         <div class="btn-group">
-                            <a href="/pricing" class="th-btn">Get Started</a>
+                            <a href="<?php echo htmlspecialchars($get_started_url, ENT_QUOTES, 'UTF-8'); ?>" class="th-btn">Get Started</a>
 							<!--
                             <div class="call-btn">
                                 <a href="https://www.youtube.com/watch?v=_sI_Ps7JSEk" class="play-btn popup-video">
@@ -253,10 +257,11 @@ Process Area
 	
 	
 	
+<?php if ($plans) { ?>
 <!--==============================
 Price Area  
 ==============================-->
-    <section class="space">
+    <section class="space" id="plans">
         <div class="container">
             <div class="title-area text-center">
                 <!--<span class="sub-title">
@@ -264,6 +269,7 @@ Price Area
                 </span>-->
                 <h2 class="sec-title">Plans</h2>
                 <!--<p>Choose a plan that suits your business needs</p>-->
+<?php if ($plans_url) { ?>
                 <div class="pricing-tabs">
                     <div class="switch-area">
                         <label class="toggler toggler--is-active ms-0" id="filt-monthly">Monthly</label>
@@ -271,13 +277,7 @@ Price Area
 						<div class="toggle">
 							<?php
 
-							if(!$page_choice || $page_choice == 'month'){
-								echo '<input type="checkbox" id="switcher" class="check">';
-							}
-							else{
-								
-								echo '<input type="checkbox" id="switcher" class="check" checked>';
-							}
+							echo '<input type="checkbox" id="switcher" class="check"' . ($period === 'year' ? ' checked' : '') . '>';
                             ?>
                             <b class="b switch"></b>
 							
@@ -296,42 +296,27 @@ Price Area
                         Save 17%
                     </div>
                 </div>
+<?php } ?>
             </div>
             <div id="monthly" class="wrapper-full">
                 <div class="row justify-content-center">
-					<?php foreach ($tier_display_data as $item){
-						$tier = $item['tier'];
-						$product = $item['product'];
-						$version = $item['version'];
-					?>
+					<?php foreach ($plans as $plan) { ?>
                     <div class="col-xl-4 col-md-6">
-                        <div class="price-box th-ani ">
+                        <div class="price-box th-ani<?php echo $plan['action'] === 'current' ? ' active' : ''; ?>">
                             <div class="price-title-wrap">
-                                <h3 class="box-title"><?php echo $product->get('pro_name'); ?></h3>
-                                <!--<p class="subtitle"><?php echo $tier->get('sbt_display_name'); ?></p>-->
+                                <h3 class="box-title"><?php echo htmlspecialchars($plan['name'], ENT_QUOTES, 'UTF-8'); ?></h3>
                             </div>
-                            <!--<p class="box-text">Perfect plan to get started</p>-->
-							<?php echo $product->get('pro_short_description'); ?>
-                            <h4 class="box-price">
-								<?php
-								echo $product->get_readable_price($version->key);
-								?>
-							<span class="duration">/<?php echo $version->get('prv_price_type'); ?></span></h4>
-
+							<?php echo $plan['summary']; ?>
+                            <h4 class="box-price"><?php echo $plan['price']; ?><span class="duration"><?php echo htmlspecialchars($plan['period_suffix'], ENT_QUOTES, 'UTF-8'); ?></span></h4>
                             <div class="box-content">
-								<!--<p class="box-text2">A free plan grants you access to some cool features of Spend.</p>-->
                                 <div class="available-list">
-									<?php echo $product->get('pro_description'); ?>
-                                    <!--<ul>
-                                        <li>Limited Access Library</li>
-                                        <li>Commercia License</li>
-                                        <li>Hotline Support 24/7</li>
-                                        <li class="unavailable">100+ HTML UI Elements</li>
-                                        <li class="unavailable">WooCommerce Builder</li>
-                                        <li class="unavailable">Updates for 1 Year</li>
-                                    </ul>-->
+									<?php echo $plan['description']; ?>
                                 </div>
-                                <a href="<?php echo $product->get_url(). '?product_version_id='.$version->key; ?>" class="th-btn btn-fw style-radius">Get Started</a>
+								<?php if ($plan['action'] === 'current') { ?>
+                                <span class="th-btn btn-fw style-radius" aria-disabled="true">Your current plan</span>
+								<?php } else { ?>
+                                <a href="<?php echo htmlspecialchars($plan['url'], ENT_QUOTES, 'UTF-8'); ?>" class="th-btn btn-fw style-radius"><?php echo $plan['action'] === 'switch' ? 'Switch to this plan' : 'Get Started'; ?></a>
+								<?php } ?>
                             </div>
                         </div>
                     </div>
@@ -342,6 +327,7 @@ Price Area
 
         </div>
     </section>
+<?php } ?>
 	
 <?php
 

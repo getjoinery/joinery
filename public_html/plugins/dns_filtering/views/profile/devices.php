@@ -247,7 +247,7 @@ else{
 							<div class="job-content">
 								<div class="job-post_date">
 									<h3 class="box-title">Upgrade for more devices</h3>
-									<a class="th-btn style5" href="/profile/change-tier">Upgrade</a>
+									<a class="th-btn style5" href="<?php echo htmlspecialchars(TierOfferRegistry::plansUrl() ?? (string)PluginHelper::url('store', 'account', 'change_tier'), ENT_QUOTES, 'UTF-8'); ?>">Upgrade</a>
 								</div>
 							</div>
 

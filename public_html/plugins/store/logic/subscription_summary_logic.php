@@ -5,9 +5,11 @@
  * POST /api/v1/action/subscription_summary (session key). Returns active
  * and cancelled subscriptions, the current tier, and a payment_source
  * marker (stripe / paypal / app_store / play_store / none) so the client
- * knows which management affordances to show. Shares
+ * knows which management affordances to show, and change_plan_url and
+ * billing_url, the pages it opens for them. Shares
  * subscriptions_logic.php's query path.
  *
+ * @version 1.3.0 - change_plan_url and billing_url: the pages the apps open, never written in them
  * @version 1.2.0 - can_cancel reads OrderItem::subscription_cancel_blocker(), the cancel's own rule
  */
 
@@ -88,6 +90,10 @@ function subscription_summary_logic(array $input): LogicResult {
 			'name'         => $current_tier->get('sbt_display_name') ?: $current_tier->get('sbt_name'),
 		) : null,
 		'payment_source' => $overall_payment_source,
+		// Where the apps send a member to change plan or manage billing: the
+		// plans page while it is shown, else the change-tier page itself.
+		'change_plan_url' => TierOfferRegistry::plansUrl() ?? StoreAddress::get('account', 'change_tier'),
+		'billing_url'     => StoreAddress::get('account', 'billing'),
 	));
 }
 

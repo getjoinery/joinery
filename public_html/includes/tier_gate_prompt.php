@@ -5,6 +5,8 @@
  * Renders a paywall prompt when content is restricted by subscription tier.
  * Call render_tier_gate_prompt($access) where $access is the array returned
  * by SystemBase::authenticate_tier().
+ *
+ * @version 1.1.0 - the upgrade link is tier_upgrade_url, else the plans page (TierOfferRegistry), else the contact line (tier_gate_upgrade_url()); it names no plugin
  */
 
 function render_tier_gate_prompt($access, $options = []) {
@@ -55,48 +57,13 @@ function render_tier_gate_prompt($access, $options = []) {
 				}
 				?>
 			</p>
-			<?php
-			$tier_upgrade_url = Globalvars::get_instance()->get_setting('tier_upgrade_url');
-			// When no explicit upgrade URL is configured, offer the products that
-			// grant a higher tier directly (the store seam). If none exist, degrade
-			// to the contact message. Once the store is a plugin, an absent
-			// TierBilling naturally leaves only the contact fallback.
-			$upgrade_products = [];
-			// Only reach into the store's billing helper when the store plugin is
-			// actually active — its tables (pro_products) exist only then. With the
-			// store inactive this leaves the contact-us fallback (or tier_upgrade_url).
-			if (empty($tier_upgrade_url) && PluginHelper::isPluginActive('store')) {
-				$tier_billing_path = PathHelper::getIncludePath('plugins/store/includes/TierBilling.php');
-				if (file_exists($tier_billing_path)) {
-					require_once($tier_billing_path);
-				}
-			}
-			if (empty($tier_upgrade_url) && class_exists('TierBilling')) {
-				$upgrade_user_id = SessionControl::get_instance()->get_user_id();
-				if ($upgrade_user_id) {
-					foreach (TierBilling::getUpgradeOptions($upgrade_user_id) as $option) {
-						foreach ($option['products'] as $product) {
-							$upgrade_products[] = $product;
-						}
-					}
-				}
-			}
-			?>
-			<?php if (!empty($tier_upgrade_url)): ?>
+			<?php $tier_upgrade_url = tier_gate_upgrade_url((string)Globalvars::get_instance()->get_setting('tier_upgrade_url')); ?>
+			<?php if ($tier_upgrade_url !== ''): ?>
 			<div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
 				<a href="<?php echo htmlspecialchars($tier_upgrade_url); ?>"
 				   style="display: inline-block; padding: 0.625rem 1.5rem; background: var(--color-primary, #0d6efd); color: #fff; text-decoration: none; border-radius: 6px; font-weight: 600;">
 					Upgrade your subscription
 				</a>
-			</div>
-			<?php elseif (!empty($upgrade_products)): ?>
-			<div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
-				<?php foreach ($upgrade_products as $product): ?>
-				<a href="<?php echo htmlspecialchars($product['pro_url']); ?>"
-				   style="display: inline-block; padding: 0.625rem 1.5rem; background: var(--color-primary, #0d6efd); color: #fff; text-decoration: none; border-radius: 6px; font-weight: 600;">
-					<?php echo htmlspecialchars($product['pro_name']); ?>
-				</a>
-				<?php endforeach; ?>
 			</div>
 			<?php else: ?>
 			<p style="color: #6c757d; font-size: 0.875rem;">Contact us to learn about upgrading your subscription.</p>
@@ -105,6 +72,19 @@ function render_tier_gate_prompt($access, $options = []) {
 		<?php endif; ?>
 	</div>
 	<?php
+}
+
+/**
+ * Where the prompt's "upgrade" link goes: the admin's own address
+ * (tier_upgrade_url) when set, else the plans page while it is shown; ''
+ * for neither, and the prompt shows the contact line.
+ */
+function tier_gate_upgrade_url(string $configured): string {
+	$configured = trim($configured);
+	if ($configured !== '') {
+		return $configured;
+	}
+	return (string)TierOfferRegistry::plansUrl();
 }
 
 /**

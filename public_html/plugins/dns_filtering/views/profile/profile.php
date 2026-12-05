@@ -105,7 +105,7 @@ Team Area
                                     </div>
                                 </div>
                             </div>
-                            <a href="/profile/change-tier" class="th-btn">Change Tier</a>
+                            <a href="<?php echo htmlspecialchars($page_vars['change_plan_url'], ENT_QUOTES, 'UTF-8'); ?>" class="th-btn">Change Tier</a>
                         </div>
                     </div>
 					                    <div class="col-xl-5">

@@ -2178,3 +2178,16 @@
 	$migration['migration_sql'] = "UPDATE stg_settings SET stg_value = '' WHERE stg_name = 'agent_log_access_notice_seen' AND stg_value <> '' AND EXISTS (SELECT 1 FROM stg_settings s WHERE s.stg_name = 'agent_log_access' AND lower(trim(s.stg_value)) IN ('1', 'true', 'yes', 'on'))";
 	$migrations[] = $migration;
 
+	// The upgrade prompt finds the plans page itself (TierOfferRegistry), and
+	// links it only while the page is shown. The store's activation used to
+	// write '/pricing' here, which would keep linking it with the page off;
+	// '/profile/change-tier' is an address that no longer answers, and the
+	// plans page offers the same switch. Idempotent: an admin's own address
+	// is left alone.
+	$migration = array();
+	$migration['database_version'] = '252';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE stg_settings SET stg_value = '' WHERE stg_name = 'tier_upgrade_url' AND trim(stg_value) IN ('/pricing', '/profile/change-tier')";
+	$migrations[] = $migration;
+

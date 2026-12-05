@@ -180,7 +180,7 @@ Core hands one of its own addresses to a plugin with the `plugin` option when th
 '/mail/config-v1.1.xml' => ['view' => 'views/autoconfig', 'plugin' => 'mail_apps'],
 ```
 
-The table also hands `/pricing` and `/profile/change-tier` to the store. Every other plugin page is routed by its plugin, at its areas ([Plugin areas and words](#plugin-areas-and-words)).
+`/pricing` is core's own page; the plugin that sells tiers supplies its offers (see [Subscription Tiers](subscription_tiers.md)). Every plugin page is routed by its plugin, at its areas ([Plugin areas and words](#plugin-areas-and-words)).
 
 Two guarantees:
 

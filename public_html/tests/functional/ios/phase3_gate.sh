@@ -19,7 +19,7 @@
 #   4. Native member screens (JoineryMemberKit): profile dashboard, orders,
 #      subscriptions, events, security — each with a no-webview assertion
 #   5. Webview: the deliberately-web surfaces load through the bridge from
-#      their native entry points (change-tier, notifications)
+#      their native entry points (change plan, notifications)
 #   6. Conversations: seeded peer + 1:1 thread, native read + reply, the
 #      reply row verified in msg_messages
 #   7. Mailbox: grant + seeded message (the local sink stores it), read + reply in-app,
@@ -38,6 +38,7 @@
 # {repo root}/ios/ (synced to the mini build area ~/dev/joinery-ios before
 # building).
 #
+# Version: 1.4.1 (Change Plan opens the plans page or the change-tier page, whichever the site names)
 # Version: 1.4.0 (this site, not dev.getjoinery.com; its own simulator; mail through the local sink)
 
 set -u
@@ -217,7 +218,7 @@ run_suite "Native: security screen" "JoineryMemberUITests/SecurityUITests"
 
 # ---- 5. webview (deliberately-web surfaces via native entry points) -------------
 
-run_suite "Webview: change-tier from native subscriptions" \
+run_suite "Webview: change plan from native subscriptions" \
     "JoineryMemberUITests/WebviewUITests/testChangePlanLoadsFromNativeSubscriptions"
 run_suite "Webview: notifications from native dashboard" \
     "JoineryMemberUITests/WebviewUITests/testNotificationsLoadFromProfileDashboard"

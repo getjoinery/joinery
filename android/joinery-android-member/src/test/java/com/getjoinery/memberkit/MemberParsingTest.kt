@@ -107,6 +107,8 @@ class MemberParsingTest {
         assertTrue(payload.cancelledSubscriptions.isEmpty())
         assertNull(payload.currentTier)
         assertEquals("none", payload.paymentSource)
+        assertEquals("/pricing", payload.changePlanUrl)
+        assertEquals("/profile/billing", payload.billingUrl)
     }
 
     @Test

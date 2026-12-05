@@ -19,7 +19,7 @@
 #   1. Native member screens render with NO webview present (dashboard, orders,
 #      subscriptions, events, conversations, security)
 #   2. Deliberately-web surfaces load through the bridge from their native
-#      entry points (change-tier from subscriptions, notifications from the
+#      entry points (change plan from subscriptions, notifications from the
 #      dashboard)
 #   3. A build without the member module lands every flipped entry on its web
 #      fallback (disable_member_module intent extra)
@@ -40,6 +40,7 @@
 # NOTE: do not run the emulator while the mini's Ollama is serving a
 # generation — they starve each other (16GB box).
 #
+# Version: 1.1.1 (Change Plan opens the page the site names)
 # Version: 1.1.0 (this site, not dev.getjoinery.com; the shared emulator boot; mail through the local sink)
 
 set -u

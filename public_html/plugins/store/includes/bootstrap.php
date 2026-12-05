@@ -12,6 +12,7 @@
  * and the subscription and billing pages, so someone who came to cancel or
  * change a card does that first.
  *
+ * @version 1.4.0 - offers each tier's plans to core's plans page (TierOfferRegistry)
  * @version 1.3.0 - the subscription emails' billing and subscriptions links are supplied to every sender (EmailTemplateVars)
  * @version 1.2.1 - store page addresses come from the store's area words (StoreAddress), never written here; the product SEO entity names its area token
  * @version 1.2.0 - the subscription and billing pages are quiet for the setup wizard
@@ -25,6 +26,12 @@ SeoPageMetadata::register_entity_class(
 	'plugins/store/data/products_class.php', '{area:store.products}',
 	'/plugins/store/admin/admin_product_edit?pro_product_id=', 'product'
 );
+
+// ---- The plans page (core's /pricing): each tier's offers, while the store sells them ----
+$store_settings = Globalvars::get_instance();
+if ($store_settings->get_setting('products_active') && $store_settings->get_setting('subscriptions_active')) {
+	TierOfferRegistry::register(array('TierBilling', 'tierOffers'), array('ShoppingCart', 'pending_coupon_flash'));
+}
 
 // ---- Subscription emails: the billing and subscriptions links, for every sender ----
 EmailTemplateVars::provide(array('subscription_cancelled', 'subscription_downgraded', 'subscription_expired',

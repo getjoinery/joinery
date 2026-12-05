@@ -557,7 +557,19 @@
       "group": "tier_gating",
       "label": "Where the upgrade prompt links to",
       "type": "text",
-      "helptext": "Optional. A path, e.g. /pricing."
+      "helptext": "Optional. Empty sends the prompt to the plans page while it is shown."
+    },
+    {
+      "name": "pricing_page",
+      "default": "1",
+      "group": "tier_gating",
+      "label": "Show the plans page (/pricing)",
+      "type": "select",
+      "options": {
+        "1": "Yes",
+        "0": "No"
+      },
+      "helptext": "Lists each subscription tier with what is on offer for it. Shown only while a plugin sells tiers (the store, with subscriptions on)."
     },
     {
       "name": "urls_active",

@@ -1,4 +1,5 @@
 <?php
+	// @version 1.9 - the change-tier link is the account area's page
 	// @version 1.8 - store page addresses come from the store's area words (StoreAddress), never written here
 	// @version 1.7 - a subscription's state is said in words (OrderItem::subscription_state_words), not the provider's code
 	// @version 1.6 - the cancel and undo questions name both buttons (Cancel subscription / Keep it)
@@ -146,7 +147,7 @@
                     <?php endif; ?>
 
                     <div class="jy-subs-links">
-                        <a href="/profile/change-tier" class="text-sm">Change Subscription Plan</a>
+                        <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'change_tier'), ENT_QUOTES, 'UTF-8'); ?>" class="text-sm">Change Subscription Plan</a>
                         <a href="<?php echo htmlspecialchars(StoreAddress::get('account', 'billing'), ENT_QUOTES, 'UTF-8'); ?>" class="text-sm">Manage Payment Method</a>
                     </div>
                 </div>

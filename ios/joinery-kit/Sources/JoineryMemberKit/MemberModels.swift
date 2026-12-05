@@ -231,6 +231,10 @@ public struct SubscriptionSummaryPayload: Equatable, Sendable {
     public let currentTier: CurrentTier?
     /// stripe | paypal | none — which management affordances to show.
     public let paymentSource: String
+    /// The page for changing plan, as the site names it; nil hides the row.
+    public let changePlanURL: String?
+    /// The billing page, as the site names it; nil hides the row.
+    public let billingURL: String?
 
     public init?(data: JSONValue?) {
         guard let data else { return nil }
@@ -238,6 +242,13 @@ public struct SubscriptionSummaryPayload: Equatable, Sendable {
         cancelledSubscriptions = (data["cancelled_subscriptions"]?.arrayValue ?? []).compactMap(SubscriptionRow.init(json:))
         currentTier = CurrentTier(json: data["current_tier"])
         paymentSource = data["payment_source"]?.stringValue ?? "none"
+        changePlanURL = Self.nonEmpty(data["change_plan_url"]?.stringValue)
+        billingURL = Self.nonEmpty(data["billing_url"]?.stringValue)
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
     }
 }
 

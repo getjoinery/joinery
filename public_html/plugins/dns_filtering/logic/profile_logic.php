@@ -39,6 +39,10 @@ function profile_logic(array $input): LogicResult{
 	$tier = SubscriptionTier::GetUserTier($user->key);
 	$page_vars['tier'] = $tier;
 
+	// Changing plan starts on the plans page while it is shown, else on the
+	// store's change-tier page.
+	$page_vars['change_plan_url'] = TierOfferRegistry::plansUrl() ?? (string)PluginHelper::url('store', 'account', 'change_tier');
+
 	$page_vars['tab_menus'] = array(
 		'My Profile' => '/profile',
 		'Devices' => '/profile/dns_filtering/devices',
@@ -47,7 +51,7 @@ function profile_logic(array $input): LogicResult{
 		'Edit Address' => '/profile/address_edit',
 		'Edit Phone Number' => '/profile/phone_numbers_edit',
 		'Change Contact Preferences' => '/profile/contact_preferences',
-		'Change Tier' => '/profile/change-tier',
+		'Change Tier' => $page_vars['change_plan_url'],
 	);
 
 	//ORDERS

@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.7.0",
+    "version": "1.8.0",
     "bootstrap": "includes/bootstrap.php",
     "areas": {
         "products": {
@@ -28,7 +28,8 @@
                 "billing": "",
                 "orders": "orders",
                 "subscriptions": "subscriptions",
-                "recurring_action": "orders_recurring_action"
+                "recurring_action": "orders_recurring_action",
+                "change_tier": "change-tier"
             }
         }
     },
@@ -265,18 +266,6 @@
                 "0": "No"
             },
             "helptext": "Requires PayPal to be on."
-        },
-        {
-            "name": "pricing_page",
-            "default": "1",
-            "legacy_core": true,
-            "group": "storefront",
-            "label": "Show the pricing page",
-            "type": "select",
-            "options": {
-                "1": "Yes",
-                "0": "No"
-            }
         },
         {
             "name": "max_subscriptions_per_user",

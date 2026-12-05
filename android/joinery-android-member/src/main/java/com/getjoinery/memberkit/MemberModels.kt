@@ -268,6 +268,10 @@ data class SubscriptionSummaryPayload(
     val currentTier: CurrentTier?,
     /** stripe | paypal | none — which management affordances to show. */
     val paymentSource: String,
+    /** The page for changing plan, as the site names it; null hides the row. */
+    val changePlanUrl: String? = null,
+    /** The billing page, as the site names it; null hides the row. */
+    val billingUrl: String? = null,
 ) {
     companion object {
         fun from(data: JsonValue?): SubscriptionSummaryPayload? {
@@ -279,6 +283,8 @@ data class SubscriptionSummaryPayload(
                     .mapNotNull { SubscriptionRow.from(it) },
                 currentTier = CurrentTier.from(data["current_tier"]),
                 paymentSource = data["payment_source"]?.stringValue ?: "none",
+                changePlanUrl = data["change_plan_url"]?.stringValue?.takeIf { it.isNotEmpty() },
+                billingUrl = data["billing_url"]?.stringValue?.takeIf { it.isNotEmpty() },
             )
         }
     }

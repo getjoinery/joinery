@@ -18,12 +18,15 @@
  *   - step 3: core's route table names no plugin page; each moved page
  *     answers through its plugin at its area, 404 with its feature off;
  *     the old addresses answer nowhere; a theme copy is never a page of its
- *     own (R7); stored links are rewritten to the word the site got (R10).
+ *     own (R7); stored links are rewritten to the word the site got (R10);
+ *   - step 4: /pricing is core's page, 404 with pricing_page off or no
+ *     plugin selling tiers; the offers registry; the upgrade prompt's link.
  *
  * Read-only. Routing that ends in a 404 exits the process, so those requests
  * run in a child (fixtures/route_in_child.php) with settings changed in its
  * memory only.
  *
+ * @version 1.3 - step 4 (+ review F1: no core or theme file loads a missing plugin file): core's plans page, the offers registry, the upgrade prompt; change-tier at the store's account area
  * @version 1.2 - step 3: the moved pages answer at their areas, old addresses nowhere, R7, the stored-link rewrite (R10)
  * @version 1.1 - core's route table is one return of literals and closures (review F11)
  * @version 1.0
@@ -246,10 +249,9 @@ check($top_calls === array(), 'and runs nothing outside its closures', implode("
 
 // ── Step 3: the moves ───────────────────────────────────────────────────────
 section("Core's route table names no plugin page");
-// Left in core on purpose: /pricing and /profile/change-tier until step 4
-// (§6), and addresses held outside the site, handed to a plugin (§7).
-$core_kept = array('/pricing', '/profile/change-tier', '/mail/config-v1.1.xml',
-	'/.well-known/autoconfig/mail/config-v1.1.xml', '/services/authorize');
+// Left in core on purpose: addresses held outside the site, handed to a
+// plugin (§7).
+$core_kept = array('/mail/config-v1.1.xml', '/.well-known/autoconfig/mail/config-v1.1.xml', '/services/authorize');
 $named = array();
 foreach (array('static', 'dynamic', 'custom') as $type) {
 	foreach ((array)($GLOBALS['ppa_core_routes'][$type] ?? array()) as $pattern => $route) {
@@ -274,6 +276,7 @@ $moved_pages = array(
 	array('store', 'cart', 'clear', null, 'products_active'),
 	array('store', 'account', 'orders', null, 'products_active'),
 	array('store', 'account', 'subscriptions', null, 'subscriptions_active'),
+	array('store', 'account', 'change_tier', null, 'subscriptions_active'),
 	array('store', 'products', null, 'any-product', 'products_active'),
 	array('event_manager', 'events', 'events', null, 'events_active'),
 	array('event_manager', 'events', 'waiting_list', null, 'events_active'),
@@ -326,6 +329,79 @@ foreach (array('/product/any-product', '/checkout', '/cart_charge', '/cart_confi
 	check(empty($m['matched']), "$old matches no route or view", json_encode($m));
 }
 
+// The old change-tier address falls to the /profile/* wildcard, which finds
+// no view there.
+list($status) = ppa_child($child, array('route', '/profile/change-tier'));
+check($status === 404, '/profile/change-tier answers 404', "status $status");
+
+// ── Step 4: the plans page is core's ──────────────────────────────────────
+/** Change a setting in this process's memory only. */
+function ppa_setting(string $name, $value): void {
+	$gv = Globalvars::get_instance();
+	$gv->get_setting($name);
+	$ref = new ReflectionProperty('Globalvars', 'settings');
+	$arr = (array)$ref->getValue($gv);
+	$arr[$name] = $value;
+	$ref->setValue($gv, $arr);
+}
+
+section('/pricing is core\'s page, gated on pricing_page (§6)');
+$pricing_route = $GLOBALS['ppa_core_routes']['dynamic']['/pricing'] ?? null;
+check(is_array($pricing_route) && ($pricing_route['view'] ?? '') === 'views/pricing' && !isset($pricing_route['plugin'])
+	&& ($pricing_route['check_setting'] ?? '') === 'pricing_page', 'the route is core\'s view, gated on pricing_page', json_encode($pricing_route));
+check(is_file("$root/views/pricing.php") && is_file("$root/logic/pricing_logic.php")
+	&& !is_file("$root/plugins/store/views/pricing.php") && !is_file("$root/plugins/store/logic/pricing_logic.php"),
+	'the page and its logic are core\'s files, and the store has none');
+list($status) = ppa_child($child, array('route', '/pricing', 'pricing_page=0'));
+check($status === 404, '/pricing with pricing_page off answers 404', "status $status");
+list($status) = ppa_child($child, array('route', '/pricing', 'pricing_page=1', 'subscriptions_active=0'));
+check($status === 404, '/pricing with no plugin selling tiers answers 404', "status $status");
+if (PluginHelper::isPluginActive('store')) {
+	list($status, $out) = ppa_child($child, array('route', '/pricing', 'pricing_page=1', 'products_active=1', 'subscriptions_active=1'));
+	check($status === 200 && $out !== '', '/pricing answers while the store sells tiers', "status $status");
+}
+
+section('The offers registry: one provider, buy / switch / current');
+// Bootstraps load once per process; load them first, so the store's
+// registration cannot land after the forget() below.
+PluginBootstraps::load();
+TierOfferRegistry::forget();
+$fake_tier = new SubscriptionTier(null);
+$fake_tier->set('sbt_name', 'fake');
+check(TierOfferRegistry::offers($fake_tier, 'month', null) === array(), 'no provider: no offers');
+$seen = array();
+TierOfferRegistry::register(function (SubscriptionTier $tier, string $period, ?int $user_id) use (&$seen) {
+	$seen[] = array($period, $user_id);
+	return array(array('name' => 'P', 'summary' => '', 'description' => '', 'price' => '$1', 'period_suffix' => '/' . $period,
+		'url' => '/x', 'action' => $user_id ? 'switch' : 'buy'));
+}, function () { return '<b>hi</b>'; });
+ppa_setting('pricing_page', '1');
+check(TierOfferRegistry::isLive() && TierOfferRegistry::plansUrl() === '/pricing', 'live with a provider and pricing_page on');
+$offers = TierOfferRegistry::offers($fake_tier, 'weekly-nonsense', 7);
+check($seen === array(array('month', 7)) && $offers[0]['action'] === 'switch', 'the period is month or year; the viewer reaches the provider', json_encode($seen));
+check(TierOfferRegistry::notice() === '<b>hi</b>', 'the provider\'s notice comes through');
+ppa_setting('pricing_page', '0');
+check(!TierOfferRegistry::isLive() && TierOfferRegistry::plansUrl() === null, 'not live with pricing_page off');
+
+section('The upgrade prompt links the admin\'s address, else the plans page, else the contact line');
+require_once(PathHelper::getIncludePath('includes/tier_gate_prompt.php'));
+ppa_setting('pricing_page', '1');
+check(tier_gate_upgrade_url('') === '/pricing', 'no address set, plans page live: /pricing');
+check(tier_gate_upgrade_url(' /my-offer ') === '/my-offer', 'an admin\'s address wins');
+ppa_setting('pricing_page', '0');
+check(tier_gate_upgrade_url('') === '', 'plans page not shown: no link (the contact line)');
+TierOfferRegistry::forget();
+ppa_setting('pricing_page', '1');
+check(tier_gate_upgrade_url('') === '', 'no provider: no link (the contact line)');
+// The rendered prompt uses that address, or the contact line without one.
+ppa_setting('tier_upgrade_url', '/my-offer');
+ob_start();
+render_tier_gate_prompt(array('reason' => 'tier_too_low', 'required_tier' => null, 'user_level' => 0));
+$html = (string)ob_get_clean();
+check(strpos($html, 'href="/my-offer"') !== false && strpos($html, 'Contact us') === false, 'the prompt links the address it is given');
+$tier_gate_src = (string)file_get_contents("$root/includes/tier_gate_prompt.php");
+check(stripos($tier_gate_src, 'store') === false && strpos($tier_gate_src, 'TierBilling') === false, 'the prompt names no plugin');
+
 section("A theme's copy of a plugin view is never a page of its own (R7)");
 // The router refuses a flat theme copy of a plugin's view at a bare address;
 // and no theme ships one: its copies live under theme/{theme}/plugins/{plugin}/.
@@ -337,6 +413,25 @@ foreach (glob("$root/theme/*/views/*.php") ?: array() as $file) {
 	}
 }
 check($flat === array(), 'no theme has a flat views/ copy of a plugin view', implode("\n", $flat));
+// A plugin file core or a theme loads by path must exist: a page moved or
+// deleted in a plugin otherwise fatals every page that still loads it.
+$dangling = array();
+$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS));
+foreach ($it as $file) {
+	$rel = substr($file->getPathname(), strlen($root) + 1);
+	if (substr($rel, -4) !== '.php' || preg_match('#^(plugins|tests|vendor|specs|docs|node_modules)/#', $rel)) {
+		continue;
+	}
+	$src = (string)file_get_contents($file->getPathname());
+	if (preg_match_all("#(?:require|include)(?:_once)?\\s*\\(?\\s*PathHelper::getIncludePath\\('(plugins/[^']+\\.php)'\\)#", $src, $mm)) {
+		foreach ($mm[1] as $target) {
+			if (!is_file("$root/$target")) {
+				$dangling[] = "$rel loads $target";
+			}
+		}
+	}
+}
+check($dangling === array(), 'no core or theme file loads a plugin file that does not exist', implode("\n", $dangling));
 check(strpos((string)file_get_contents("$root/includes/RouteHelper.php"), "glob(PathHelper::getAbsolutePath('plugins') . '/*/' . \$view_file)") !== false,
 	'the view fallback refuses a theme file a plugin has a view of');
 
@@ -379,6 +474,22 @@ if (PluginAreas::declared('store') && PluginAreas::declared('event_manager')) {
 	check(PluginAddressMoves::rewriteHtml('<a href="/cart_confirm">x</a> /cart_confirm') === '<a href="/basket/confirm">x</a> /cart_confirm',
 		'only a link is rewritten, never text that mentions the address');
 	check(PluginAddressMoves::rewriteLink('https://elsewhere.example/event/x') === null, "another site's link is left alone");
+	// A site that holds stamp 1 runs only the moves that arrived after it (review F4).
+	$after = new ReflectionProperty('PluginAddressMoves', 'after');
+	$plan = new ReflectionProperty('PluginAddressMoves', 'plan');
+	$after->setValue(null, 1);
+	$plan->setValue(null, null);
+	check(PluginAddressMoves::rewriteLink('/profile/orders') === null && PluginAddressMoves::rewriteLink('/profile/billing') === null
+		&& PluginAddressMoves::rewriteLink('/profile/change-tier?period=year') === PluginHelper::url('store', 'account', 'change_tier') . '?period=year'
+		&& PluginAddressMoves::templateVariables('default_footer') === array(),
+		'after stamp 1, only /profile/change-tier moves', (string)PluginAddressMoves::rewriteLink('/profile/change-tier'));
+	$after->setValue(null, 0);
+	$plan->setValue(null, null);
+	$max = 0;
+	foreach (PluginAddressMoves::MOVES as $move) {
+		$max = max($max, (int)$move[4]);
+	}
+	check((string)$max === PluginAddressMoves::STAMP, 'STAMP is the newest stamp a move carries');
 	check(PluginAddressMoves::rewriteHtml('<form action="/checkout"><a href=/cart_confirm>x</a></form>') === '<form action="/basket/checkout"><a href=/basket/confirm>x</a></form>',
 		'a form action and an unquoted link are rewritten too, the unquoted one left unquoted');
 	check(PluginAddressMoves::rewriteHtml('see ?action=/checkout now <img src="/x?action=/checkout">') === 'see ?action=/checkout now <img src="/x?action=/checkout">',

@@ -3,16 +3,17 @@
  * Store plugin activation hook.
  *
  * Runs once, after the plugin's tables are created and its declared settings
- * are seeded (PluginManager::onActivate). Three jobs the declarative
- * seeders can't do:
+ * are seeded (PluginManager::onActivate). Jobs the declarative seeders
+ * can't do:
  *
  *   1. Migrate the Stripe customer identity off the users table into the
  *      store-owned stc_stripe_customers table, then drop the old columns.
  *      This lives here (not a core migration) because the target table does
  *      not exist until the store plugin's tables are created at activation.
  *   2. Seed the two purchase-receipt email templates the checkout flow needs.
- *   3. Point the core tier upgrade CTA at /pricing (only if unset).
+ *   3. Claim the store's unattributed scheduled-task rows.
  *
+ * @version 1.1.0 - no longer writes tier_upgrade_url: the upgrade prompt finds the plans page itself
  * All steps are idempotent and self-guarded so re-activation is safe.
  */
 function store_activate() {
@@ -160,16 +161,7 @@ HTML;
 		$q->execute(array($row[0], $row[1], $row[2], $row[0]));
 	}
 
-	// ---- 3. Tier upgrade URL: point at /pricing if the admin hasn't set it -
-	// Core declares tier_upgrade_url with an empty default (the gate prompt
-	// reads it whether or not the store is installed); the store upgrades the
-	// value to /pricing, without clobbering an admin-chosen URL.
-	$dblink->exec(
-		"UPDATE stg_settings SET stg_value = '/pricing'
-		 WHERE stg_name = 'tier_upgrade_url' AND (stg_value IS NULL OR stg_value = '')"
-	);
-
-	// ---- 4. Re-attribute unclaimed scheduled-task rows ----------------------
+	// ---- 3. Re-attribute unclaimed scheduled-task rows ----------------------
 	// Claim any store task row left unattributed (sct_plugin_name NULL) so
 	// deactivate/uninstall suspends it. Idempotent. The named classes are rows a
 	// site may still carry from earlier releases; they retire on their own once

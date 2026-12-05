@@ -143,12 +143,15 @@ private fun SubscriptionList(
                 StoreManageRow("Manage in App Store", "member_subscriptions_manage_app_store", APP_STORE_MANAGE_URL)
             }
             else -> if (web != null) {
-                item {
-                    WebRow("Change Plan", "member_subscriptions_change_plan") { onOpenWeb("Change Plan", "/profile/change-tier") }
-                }
-                if (payload.paymentSource == "stripe") {
+                payload.changePlanUrl?.let { url ->
                     item {
-                        WebRow("Manage Billing", "member_subscriptions_billing") { onOpenWeb("Billing", "/profile/billing") }
+                        WebRow("Change Plan", "member_subscriptions_change_plan") { onOpenWeb("Change Plan", url) }
+                    }
+                }
+                val billingUrl = payload.billingUrl
+                if (payload.paymentSource == "stripe" && billingUrl != null) {
+                    item {
+                        WebRow("Manage Billing", "member_subscriptions_billing") { onOpenWeb("Billing", billingUrl) }
                     }
                 }
             }

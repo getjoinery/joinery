@@ -98,6 +98,8 @@ final class MemberParsingTests: XCTestCase {
         XCTAssertTrue(payload.cancelledSubscriptions.isEmpty)
         XCTAssertNil(payload.currentTier)
         XCTAssertEqual(payload.paymentSource, "none")
+        XCTAssertEqual(payload.changePlanURL, "/pricing")
+        XCTAssertEqual(payload.billingURL, "/profile/billing")
     }
 
     func testSubscriptionRowParsesCancelAffordance() throws {

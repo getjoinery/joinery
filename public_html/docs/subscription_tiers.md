@@ -204,8 +204,12 @@ apps is the billing kits' job — see [Mobile Billing](mobile_billing.md).
 - `/adm/admin_subscription_tier_members.php` - View members
 
 **Billing (store plugin):**
-- `plugins/store/includes/TierBilling.php` - Purchase-driven tier grants, upgrade options, renewal/expiry
-- `plugins/store/views/profile/change-tier.php` + `plugins/store/logic/change_tier_logic.php` - Self-serve plan change UI
+- `plugins/store/includes/TierBilling.php` - Purchase-driven tier grants, the plans page's offers (`tierOffers()`), renewal/expiry
+- `plugins/store/views/profile/change-tier.php` + `plugins/store/logic/change_tier_logic.php` - Self-serve plan change, at the store's account area (`/profile/billing/change-tier`)
+
+**Plans page (core):**
+- `views/pricing.php` + `logic/pricing_logic.php` - `/pricing`, every active tier with what is on offer for it
+- `includes/TierOfferRegistry.php` - where the plugin that sells tiers supplies those offers
 
 **Feature Definitions:**
 - `/includes/core_tier_features.json` - Core features
@@ -215,13 +219,30 @@ apps is the billing kits' job — see [Mobile Billing](mobile_billing.md).
 
 Tiers themselves are **core**: the model, tier levels, group membership (`grp_category = 'subscription_tier'`), feature flags, and content gating all work with no store present. What *sells* tiers is the **store plugin**: purchase-driven tier assignment, upgrades, renewals, and expiry live behind `TierBilling` in `plugins/store/includes/`.
 
-Where a gate prompt sends a user to upgrade is controlled by the core `tier_upgrade_url` setting:
+### The plans page and the offers registry
 
-- **Set** — the prompt links there (point it at any external or custom purchase flow).
-- **Empty (default), store active** — the prompt offers the store's tier-granting products via `TierBilling::getUpgradeOptions()`.
-- **Empty, store inactive** — the prompt falls back to a contact-us message.
+`/pricing` is core's page. It lists every active tier, and for each one asks the registered offers provider what is on offer. Core never names the plugin that sells tiers: the store registers from its bootstrap, and only while `products_active` and `subscriptions_active` are on.
 
-Core code never calls `TierBilling` without a store-active guard; everything core needs from billing flows through that setting and the gate prompt component.
+```php
+TierOfferRegistry::register(
+    function (SubscriptionTier $tier, string $period, ?int $user_id): array { /* offers */ },
+    function (): ?string { /* optional notice above the plans, HTML */ }
+);
+```
+
+Each offer is an array: `name`, `summary` (HTML), `description` (HTML), `price` (formatted, no period), `period_suffix` (e.g. `/month`), `url` and `action`. `$period` is `month` or `year` (the page's `?page=year`). The `action` depends on who is looking: a visitor, or a member with no tier subscription, gets `buy`, with `url` naming the chosen price (the product page with `?product_version_id=`). A subscriber (a paid tier subscription, one cancelled at period end included) gets `current` for their own tier and `switch` for the others, whose `url` is the store's change-tier page with `?period=`; the member chooses the new tier there.
+
+The page answers only while the core `pricing_page` setting is on and a provider is registered; otherwise it is 404. `TierOfferRegistry::plansUrl()` returns `/pricing` while the page is shown and null otherwise, for any code that wants to link it. `TierOfferRegistry::plans($period, $user_id)` returns every active tier's offers, each with `tier` and `tier_name` added, whether or not the page is shown: for another page that lists plans (scrolldaddy's home page does). A theme replaces the page with its own `views/pricing.php`, reading the same page variables (`period`, `plans`, `notice`).
+
+### Where the upgrade prompt links
+
+The gate prompt's "upgrade" link is, in order:
+
+1. the core `tier_upgrade_url` setting, when set (point it at any external or custom purchase flow);
+2. otherwise the plans page, while it is shown;
+3. otherwise a contact-us message.
+
+Core code never names the store; everything core needs from billing flows through the registry, that setting and the gate prompt component.
 
 ### Database Structure
 
@@ -268,14 +289,10 @@ if ($tier) {
 }
 ```
 
-**Get available upgrades:**
+**Get what is on offer for a tier:**
 ```php
-$upgrades = SubscriptionTier::getUpgradeOptions($user_id);
-
-foreach ($upgrades as $option) {
-    $tier = $option['tier'];
-    $products = $option['products'];
-    // Display upgrade cards
+foreach (TierOfferRegistry::plans('month', $user_id) as $plan) {
+    // $plan['tier_name'], $plan['name'], $plan['price'], $plan['url'], $plan['action'] ...
 }
 ```
 

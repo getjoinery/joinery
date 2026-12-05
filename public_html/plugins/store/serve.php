@@ -8,9 +8,10 @@
  * runs its per-request marketing-coupon capture, and it routes the store's
  * pages at their areas' internal addresses (plugin.json "areas"); visitors
  * reach them at the words the site gave the areas (/products, /cart,
- * /profile/billing). /pricing and /profile/change-tier are still core
- * entries (specs/plugin_page_addresses.md §11 step 4).
+ * /profile/billing). The plans page, /pricing, is core's; the store
+ * supplies its offers (includes/bootstrap.php, TierOfferRegistry).
  *
+ * @version 1.3.0 - the change-tier page routes in the account area; the 404 page's pricing link is core's
  * @version 1.2.0 - the store's pages route here, at its areas; it offers the 404 page its products and pricing pages
  * @version 1.1.0 - the SEO entity registers from includes/bootstrap.php
  * @version 1.0.0
@@ -48,19 +49,11 @@ AdminUserPanelRegistry::register(new OrdersPanel());
 AdminUserPanelRegistry::register(new SubscriptionsPanel());
 
 // ---- Suggested pages: what the 404 page offers instead ----
-// /pricing is the store's page until it becomes core's
-// (specs/plugin_page_addresses.md §6).
 SiteLinkRegistry::offer('suggested_page', 'store_products', function () {
 	if (!Globalvars::get_instance()->get_setting('products_list_items_active')) {
 		return null;
 	}
 	return array('label' => 'Products', 'url' => PluginHelper::url('store', 'products', 'products'));
-});
-SiteLinkRegistry::offer('suggested_page', 'store_pricing', function () {
-	if (!Globalvars::get_instance()->get_setting('subscriptions_active')) {
-		return null;
-	}
-	return array('label' => 'Pricing', 'url' => '/pricing');
 });
 
 // ---- Marketing-coupon capture (?coupon=CODE) ----
@@ -88,5 +81,6 @@ $routes = array(
 		'/profile/store/account/orders'                  => array('view' => 'views/profile/orders',                  'check_setting' => 'products_active'),
 		'/profile/store/account/subscriptions'           => array('view' => 'views/profile/subscriptions',           'check_setting' => 'subscriptions_active'),
 		'/profile/store/account/orders_recurring_action' => array('view' => 'views/profile/orders_recurring_action', 'check_setting' => 'subscriptions_active'),
+		'/profile/store/account/change-tier'             => array('view' => 'views/profile/change-tier',             'check_setting' => 'subscriptions_active'),
 	),
 );

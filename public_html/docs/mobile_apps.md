@@ -1034,9 +1034,10 @@ passes the pop lambda for a pushed screen and null at a navigation root, and
 - **Subscriptions** (`SubscriptionsScreen` + `SubscriptionStore`, registry
   name `subscriptions`) — active and cancelled subscriptions, current tier,
   and Cancel (a confirmation dialog into `orders_recurring_action`, which
-  cancels at period end unconditionally once called). Change Plan opens
-  `/profile/change-tier` and Manage Billing opens `/profile/billing` through
-  `ctx.web` — deliberately web (Google Play IAP rules for digital
+  cancels at period end unconditionally once called). Change Plan and
+  Manage Billing open the pages the summary names (`change_plan_url`: the
+  plans page while the site shows it, else the store's change-tier page;
+  `billing_url`) through `ctx.web` — deliberately web (Google Play IAP rules for digital
   subscriptions mirror Apple's; native purchase UI belongs to
   `specs/mobile_app_billing.md`). The billing row shows only when
   `payment_source` is `stripe`.
@@ -1267,7 +1268,7 @@ Stable `testTag` values: `billing_list`, `billing_current_tier`,
   (reply verified in `msg_messages`); mailbox read + reply and the folder
   picker filing a dedicated seeded thread (verified in
   `ilm_inbound_label_members`); the deliberately-web surfaces loading through
-  the bridge from their native entry points (change-tier from subscriptions,
+  the bridge from their native entry points (change plan from subscriptions,
   notifications from the dashboard); Revoke All from the native security
   screen signing the app out (`app_bridge_key_check_seconds=0`, last); and a
   module-less build landing every flipped entry on its web fallback. The

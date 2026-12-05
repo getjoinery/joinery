@@ -31,6 +31,8 @@
  * (the address checks in tests/unit/plugin_address_literals_test.php allow
  * this file by name).
  *
+ * @version 1.3.0 - review F4: each move carries the stamp it arrived in, and a site runs only the moves newer than its stamp
+ * @version 1.2.0 - /profile/change-tier moves to the store's account area; stamp 2
  * @version 1.1.1 - review: links only in attributes, an unquoted link stays unquoted, a template link becomes a variable only where it is supplied
  * @version 1.1.0 - review: every column holding one link, form actions and unquoted links, *web_dir* links, template links by pattern, empty JSON objects kept, SEO inventory synced
  * @version 1.0.0
@@ -40,42 +42,45 @@ class PluginAddressMoves {
 	/** The managed setting that records this site has had the rewrite. */
 	const SETTING = 'plugin_address_moves_done';
 
-	/** Bumped only if a later release has to run a corrected rewrite again. */
-	const STAMP = '1';
+	/** The newest stamp a move carries: a site holding it has had every move. */
+	const STAMP = '2';
 
 	/**
-	 * Every old address and where it went: [old, plugin, area, sub-path].
+	 * Every old address and where it went: [old, plugin, area, sub-path,
+	 * the stamp it arrived in]. A site runs only the rows newer than the
+	 * stamp it holds, so a row is applied to a site's links once.
 	 * An old address ending in / is a prefix: what follows it is appended
 	 * under the new address. Any other old address matches itself, or itself
 	 * followed by /, ? or #, and keeps what follows.
 	 * A null area is a name page: the sub-path is the whole new address.
 	 */
 	const MOVES = array(
-		array('/product/',                       'store', 'products', ''),
-		array('/products',                       'store', 'products', ''),
-		array('/cart',                           'store', 'cart', ''),
-		array('/checkout',                       'store', 'cart', 'checkout'),
-		array('/cart_charge',                    'store', 'cart', 'charge'),
-		array('/cart_confirm',                   'store', 'cart', 'confirm'),
-		array('/cart_clear',                     'store', 'cart', 'clear'),
-		array('/profile/billing',                'store', 'account', ''),
-		array('/profile/orders',                 'store', 'account', 'orders'),
-		array('/profile/subscriptions',          'store', 'account', 'subscriptions'),
-		array('/profile/orders_recurring_action', 'store', 'account', 'orders_recurring_action'),
-		array('/event/',                         'event_manager', 'events', ''),
-		array('/events',                         'event_manager', 'events', ''),
-		array('/location/',                      'event_manager', 'events', 'location'),
-		array('/event_waiting_list',             'event_manager', 'events', 'waiting_list'),
-		array('/profile/events',                 'event_manager', 'my_events', ''),
-		array('/profile/event_sessions',         'event_manager', 'my_events', 'sessions'),
-		array('/profile/event_sessions_course',  'event_manager', 'my_events', 'sessions_course'),
-		array('/profile/event_withdraw',         'event_manager', 'my_events', 'withdraw'),
-		array('/list/',                          'email_lists', 'lists', ''),
-		array('/lists',                          'email_lists', 'lists', ''),
-		array('/email_lists/confirm',            'email_lists', 'lists', 'confirm'),
-		array('/book/',                          'bookings', 'book', ''),
-		array('/booking/manage',                 'bookings', 'book', 'manage'),
-		array('/mail/forward-confirm',           'mailbox', null, '/mailbox/forward-confirm'),
+		array('/product/',                       'store', 'products', '', 1),
+		array('/products',                       'store', 'products', '', 1),
+		array('/cart',                           'store', 'cart', '', 1),
+		array('/checkout',                       'store', 'cart', 'checkout', 1),
+		array('/cart_charge',                    'store', 'cart', 'charge', 1),
+		array('/cart_confirm',                   'store', 'cart', 'confirm', 1),
+		array('/cart_clear',                     'store', 'cart', 'clear', 1),
+		array('/profile/billing',                'store', 'account', '', 1),
+		array('/profile/orders',                 'store', 'account', 'orders', 1),
+		array('/profile/subscriptions',          'store', 'account', 'subscriptions', 1),
+		array('/profile/orders_recurring_action', 'store', 'account', 'orders_recurring_action', 1),
+		array('/profile/change-tier',            'store', 'account', 'change-tier', 2),
+		array('/event/',                         'event_manager', 'events', '', 1),
+		array('/events',                         'event_manager', 'events', '', 1),
+		array('/location/',                      'event_manager', 'events', 'location', 1),
+		array('/event_waiting_list',             'event_manager', 'events', 'waiting_list', 1),
+		array('/profile/events',                 'event_manager', 'my_events', '', 1),
+		array('/profile/event_sessions',         'event_manager', 'my_events', 'sessions', 1),
+		array('/profile/event_sessions_course',  'event_manager', 'my_events', 'sessions_course', 1),
+		array('/profile/event_withdraw',         'event_manager', 'my_events', 'withdraw', 1),
+		array('/list/',                          'email_lists', 'lists', '', 1),
+		array('/lists',                          'email_lists', 'lists', '', 1),
+		array('/email_lists/confirm',            'email_lists', 'lists', 'confirm', 1),
+		array('/book/',                          'bookings', 'book', '', 1),
+		array('/booking/manage',                 'bookings', 'book', 'manage', 1),
+		array('/mail/forward-confirm',           'mailbox', null, '/mailbox/forward-confirm', 1),
 	);
 
 	/** table => [primary key, rich-text columns, extra condition] */
@@ -130,6 +135,9 @@ class PluginAddressMoves {
 	/** [old, new base, is prefix] for this site, longest old first; built by plan(). */
 	private static $plan = null;
 
+	/** The stamp this run starts after: rows (and template links) at or below it are left out. */
+	private static $after = 0;
+
 	/** The site's own host, for absolute links. */
 	private static $host = null;
 
@@ -140,22 +148,34 @@ class PluginAddressMoves {
 	 */
 	public static function runOnce(): ?array {
 		$settings = Globalvars::get_instance();
-		if ((string)$settings->get_setting(self::SETTING, true, true) === self::STAMP) {
+		$held = (int)$settings->get_setting(self::SETTING, true, true);
+		if ($held >= (int)self::STAMP) {
 			return null;
 		}
-		$changed = self::run();
+		$changed = self::run($held);
 		Setting::put(self::SETTING, self::STAMP);
 		return $changed;
 	}
 
 	/**
-	 * Rewrite every stored link to an old address, whatever the stamp says.
+	 * Rewrite every stored link to an old address of a move newer than
+	 * $after (0: every move), whatever the stamp says.
 	 *
 	 * @return array table.column => rows changed
 	 */
-	public static function run(): array {
+	public static function run(int $after = 0): array {
+		self::$after = $after;
 		self::$plan = null;
 		self::$host = null;
+		try {
+			return self::rewriteAll();
+		} finally {
+			self::$after = 0;
+			self::$plan = null;
+		}
+	}
+
+	private static function rewriteAll(): array {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$changed = array();
 
@@ -227,6 +247,10 @@ class PluginAddressMoves {
 	 */
 	public static function templateVariables(string $template): array {
 		$out = array();
+		// Every template link arrived with stamp 1.
+		if (self::$after >= 1) {
+			return $out;
+		}
 		foreach (self::TEMPLATE_LINKS as $variable => list($pattern, $templates)) {
 			$supplied = $templates === null
 				? (string)(EmailTemplateVars::merge($template, array())[trim($variable, '*')] ?? '') !== ''
@@ -335,7 +359,10 @@ class PluginAddressMoves {
 			return self::$plan;
 		}
 		$plan = array();
-		foreach (self::MOVES as list($old, $plugin, $area, $sub)) {
+		foreach (self::MOVES as list($old, $plugin, $area, $sub, $stamp)) {
+			if ($stamp <= self::$after) {
+				continue;
+			}
 			if ($area === null) {
 				$base = $sub;
 			} else {

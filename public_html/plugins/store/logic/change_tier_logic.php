@@ -19,7 +19,7 @@ function change_tier_logic(array $input): LogicResult {
 
     // Check if user is logged in
     if (!$session->is_logged_in()) {
-        return LogicResult::redirect('/login?return=' . urlencode('/profile/change-tier'));
+        return LogicResult::redirect('/login?return=' . urlencode(StoreAddress::get('account', 'change_tier')));
     }
 
     if (!$settings->get_setting('products_active') || !$settings->get_setting('subscriptions_active')) {

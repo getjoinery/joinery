@@ -70,6 +70,9 @@ $page->public_header([
                             <?php foreach (SiteLinkRegistry::links('suggested_page') as $suggested): ?>
                             <li class="jy-e404-li"><a href="<?php echo htmlspecialchars($suggested['url'], ENT_QUOTES, 'UTF-8'); ?>">&#8250; <?php echo htmlspecialchars($suggested['label'], ENT_QUOTES, 'UTF-8'); ?></a></li>
                             <?php endforeach; ?>
+                            <?php if (TierOfferRegistry::plansUrl()): ?>
+                            <li class="jy-e404-li"><a href="/pricing">&#8250; Pricing</a></li>
+                            <?php endif; ?>
                         </ul>
                         <ul class="jy-e404-list">
                             <li class="jy-e404-li"><a href="/login">&#8250; Login</a></li>
