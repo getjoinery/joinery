@@ -22,7 +22,7 @@
  *
  * Run: php tests/run.php test-db --filter=markets_connection
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -75,8 +75,18 @@ $in = function (int $seconds): string { return gmdate('Y-m-d H:i:s', time() + $s
 // =====================================================================
 section('Before the site has a brokerage app');
 
-harness_set_setting_mem(SchwabOAuthProvider::SETTING_CLIENT_ID, '');
-harness_set_setting_mem(SchwabOAuthProvider::SETTING_CLIENT_SECRET, '');
+// A blank held in memory falls through to the stored row, and the test database
+// copies the site's settings, so a site with an app registered would answer
+// for it. The stored rows are blanked here, on the test database only, and put
+// back when the test ends.
+foreach (array(SchwabOAuthProvider::SETTING_CLIENT_ID, SchwabOAuthProvider::SETTING_CLIENT_SECRET) as $name) {
+	$kept = get_setting_raw($name);
+	if ($kept !== null) {
+		set_setting_raw($name, '');
+		harness_defer(function () use ($name, $kept) { set_setting_raw($name, $kept); });
+	}
+	harness_set_setting_mem($name, '');
+}
 $state = MarketConnections::state($ann);
 check($state['status'] === 'none' && $state['available'] === false, 'A member has no connection and is told connecting is not possible yet', json_encode($state));
 check(Markets::sourceFor($ann) instanceof SampleMarketSource, 'Their prices are demo data');
