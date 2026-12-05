@@ -1,0 +1,138 @@
+{
+    "name": "Joinery Calls",
+    "version": "0.1.0",
+    "description": "Voice and video calls in the browser. A member starts a call and sends the link; whoever opens it joins, with no account and nothing to install. Audio and video go straight between the browsers.",
+    "author": "Joinery",
+    "license": "PolyForm-Noncommercial-1.0.0",
+    "status": "beta",
+    "requires_entitlement": false,
+    "receives_upgrades": true,
+    "included_in_publish": true,
+    "requires": {
+        "php": ">=8.0"
+    },
+    "tags": [
+        "calls",
+        "video",
+        "voice",
+        "webrtc"
+    ],
+    "styles": [
+        "assets/css/joinery-calls.css"
+    ],
+    "areas": {
+        "call": {
+            "word": "call",
+            "fallback": "meet",
+            "pages": {
+                "call": ""
+            }
+        }
+    },
+    "profileMenu": [
+        {
+            "slug": "joinery-calls",
+            "title": "Calls",
+            "url": "{area:call}",
+            "icon": "phone",
+            "visibility": "in",
+            "order": 54,
+            "settingActivate": "joinery_calls_active"
+        }
+    ],
+    "settingsGroups": {
+        "joinery_calls": "Calls",
+        "joinery_calls_network": "Connecting (STUN and TURN)",
+        "joinery_calls_limits": "Limits"
+    },
+    "settings": [
+        {
+            "name": "joinery_calls_active",
+            "default": "1",
+            "group": "joinery_calls",
+            "label": "Calls enabled",
+            "type": "checkbox",
+            "helptext": "Turns the call page and its actions on. With it off, open calls carry on between the browsers already in them, but nobody can join or start one."
+        },
+        {
+            "name": "joinery_calls_start_min_permission",
+            "default": "0",
+            "group": "joinery_calls",
+            "label": "Who may start a call",
+            "type": "select",
+            "options": {
+                "0": "Any signed-in member",
+                "5": "Assistants and above",
+                "8": "Admins and above"
+            },
+            "helptext": "Anyone holding a call's link can join it, signed in or not. This only limits who can start one."
+        },
+        {
+            "name": "joinery_calls_stun_urls",
+            "default": "stun:stun.l.google.com:19302",
+            "group": "joinery_calls_network",
+            "label": "STUN servers, one per line",
+            "type": "textarea",
+            "validation": {
+                "pattern": "/^\\s*(stun:(\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?[ \\t]*(\\r?\\n\\s*|$))*$/",
+                "messages": {"pattern": "Each line must be stun: followed by a host name and an optional port, such as stun:stun.example.com:3478."}
+            },
+            "helptext": "A STUN server tells each browser its own public address, so callers behind home routers can find each other. The default is Google's public one: Google sees each caller's address when the call starts, and nothing of the call. Change it to your own, or empty the box to use none (then most calls between different networks will not connect)."
+        },
+        {
+            "name": "joinery_calls_turn_urls",
+            "default": "",
+            "group": "joinery_calls_network",
+            "label": "Your TURN relay, one address per line",
+            "type": "textarea",
+            "validation": {
+                "pattern": "/^\\s*(turns?:(\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9.-]+)(:[0-9]{1,5})?(\\?transport=(udp|tcp))?[ \\t]*(\\r?\\n\\s*|$))*$/",
+                "messages": {"pattern": "Each line must be turn: or turns: followed by a host name, an optional port and an optional ?transport=udp or ?transport=tcp."}
+            },
+            "helptext": "Optional. A TURN relay (coturn) carries a call when two browsers cannot reach each other directly, as on strict office and mobile networks. The site does not install one: install coturn yourself with use-auth-secret, open its ports, and set it up with denied-peer-ip for every private address range and no-loopback-peers (without these, anyone holding a call link can use the relay to reach your internal network), and with user-quota, total-quota and max-bps (every caller gets a credential that carries any traffic for two hours)."
+        },
+        {
+            "name": "joinery_calls_turn_secret",
+            "default": "",
+            "group": "joinery_calls_network",
+            "label": "TURN shared secret",
+            "type": "password",
+            "secret": true,
+            "helptext": "The static-auth-secret from your coturn configuration. Each caller gets a two-hour credential made from it; the secret itself never reaches a browser."
+        },
+        {
+            "name": "joinery_calls_max_people",
+            "default": "4",
+            "group": "joinery_calls_limits",
+            "label": "Most people in one call",
+            "type": "text",
+            "validation": {"number": true, "min": 2, "max": 6},
+            "helptext": "Every browser sends its video to every other one, so each person added costs everyone another outgoing stream. 2 to 6."
+        },
+        {
+            "name": "joinery_calls_idle_hours",
+            "default": "24",
+            "group": "joinery_calls_limits",
+            "label": "A call link stops working after this many idle hours",
+            "type": "text",
+            "validation": {"number": true, "min": 1, "max": 720}
+        },
+        {
+            "name": "joinery_calls_guest_rate_limit_requests",
+            "default": "6000",
+            "group": "joinery_calls_limits",
+            "label": "Requests per address for guests in calls",
+            "type": "text",
+            "validation": {"number": true, "min": 100},
+            "helptext": "A browser in a call checks in every few seconds, about 900 times an hour. Guests in calls have this budget of their own, per address, so a household of guests is not cut off from the rest of the site."
+        },
+        {
+            "name": "joinery_calls_guest_rate_limit_window",
+            "default": "3600",
+            "group": "joinery_calls_limits",
+            "label": "Guest request window (seconds)",
+            "type": "text",
+            "validation": {"number": true, "min": 60}
+        }
+    ]
+}

@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.48 - a guest action request is metered after its action resolves (ApiLogicEndpoint::meterGuest), so an action may give guests their own budget
  * @version 2.47 - /api/v1/rollout/*: the calls a server being rolled out makes, authenticated by its run token
  *                (ServerRolloutEndpoint, specs/server_rollouts.md D2); a relay is born through it, so the
  *                /api/v1/relay/* birth channel is gone
@@ -753,6 +754,10 @@ if ($api_user !== null && ($api_entry === null || $api_entry->is_app_credential(
 	if (!$person_state['allowed']) {
 		api_rate_limited($person_state, $person_who, $person_limit, $person_window);
 	}
+} elseif ($sandbox_plugin === null && $api_user === null && $api_entry === null && $action_route) {
+	// A guest's action request is metered once its action is known
+	// (ApiLogicEndpoint::meterGuest()): an action may declare a guest budget
+	// of its own, which its requests are counted and written under instead.
 } elseif ($sandbox_plugin === null && ($api_entry === null || $api_entry->is_app_credential() || $key_shaped)) {
 	// No user, or any other key on an action request (which skipped the
 	// address check above).

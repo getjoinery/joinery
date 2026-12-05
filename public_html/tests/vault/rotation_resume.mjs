@@ -12,6 +12,7 @@
  *
  * Exit 0 = pass. Run by rotation_resume_gate.sh.
  *
+ * @version 1.2 - the keyring stand-in has tryProve(), which the rotation calls since joinery-sealed.js required the vault proof
  * @version 1.1 - a planted pending key is refused before any row moves
  * @version 1.0
  */
@@ -87,6 +88,9 @@ const win = {
 		showRecoveryCodes: async () => {},
 		sessionFrom: (scope, bytes, pub) => fakeSession(scope, pub),
 		adFor: () => 'ad',
+		// No vault proof made, as when this browser cannot answer the challenge:
+		// this test is about resuming a rotation, not the proof (vault-keyring.js 1.14).
+		tryProve: async () => null,
 	},
 	VaultCrypto: {
 		generateVaultKeypair: async () => ({ secretKeyBytes: new Uint8Array(32).fill(9), publicKeyB64: NEW_KEY }),

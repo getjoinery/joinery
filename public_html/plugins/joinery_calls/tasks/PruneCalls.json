@@ -1,0 +1,6 @@
+{
+    "name": "Prune ended calls",
+    "description": "Once an hour: deletes calls that ended or sat idle past the limit, with their participants, and handshake messages nobody fetched in five minutes.",
+    "activate_on_install": true,
+    "default_frequency": "hourly"
+}

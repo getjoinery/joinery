@@ -6,8 +6,9 @@
  * php-fpm worker per open tab, and the worker pools on a deployment are small.
  * The loop below is that pattern in one place — chained timeouts (never
  * setInterval, which stacks requests when one runs long), a pause while the tab
- * is hidden with an immediate catch-up on return, and a poke() for "I just did
- * something, look now".
+ * is hidden with an immediate catch-up on return (pauseWhenHidden: false keeps
+ * a loop running in a hidden tab), and a poke() for "I just did something, look
+ * now".
  *
  * Usage:
  *
@@ -27,6 +28,7 @@
  * up to a minute) so a server having a bad minute is not hammered by every open
  * tab, and one success restores the normal rhythm.
  *
+ * @version 1.0.1 - pauseWhenHidden: false is honoured when the tab is hidden; the timer was cleared regardless
  * @version 1.0.0
  */
 (function () {
@@ -111,6 +113,9 @@
 
 		function onVisibility() {
 			if (!running) { return; }
+			// A loop told to keep going while hidden takes no notice of the
+			// tab leaving or returning: its timer was never stopped.
+			if (opts.pauseWhenHidden === false) { return; }
 			if (document.hidden) {
 				clearTimer();
 			} else {

@@ -413,6 +413,7 @@ $rule_permitted = array(
 	'plugins/sign/data/sign_requests_class.php' => 'a request\'s permanent delete removes its two stored documents, after the request\'s own permanent-delete rule admitted the caller',
 	'plugins/sign/includes/SignAction.php' => 'a signer with no account opens, consents, signs, declines or downloads: the link\'s token was looked up and checked first (SignSigning::resolve)',
 	'plugins/mailbox/logic/mail_import_undo_logic.php' => 'reversing an import after loadRun checked the caller holds the mailbox',
+	'plugins/joinery_calls/includes/Calls.php' => 'a call\'s rooms, participants and handshake messages, after the link\'s code, the tab\'s token or the room\'s starter was checked; a guest has no identity for the model check to read',
 	'plugins/messenger/logic/messenger_action_logic.php' => 'opening a conversation; a member\'s reaction toggle; the sender\'s delete-for-everyone',
 	'plugins/messenger/logic/messenger_group_logic.php' => 'creating a group; a group admin\'s picture',
 	'plugins/messenger/logic/messenger_send_logic.php' => 'opening a 1:1 after requireMember and the recipient check; the sender\'s federated delivery state',

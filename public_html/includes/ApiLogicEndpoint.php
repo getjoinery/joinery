@@ -37,7 +37,9 @@
  * unavailable) releases its Idempotency-Key claim, so the retry the key
  * exists for runs it.
  *
- * @version 1.9.0
+ * @version 1.10.0
+ * @changelog 1.10.0 - a guest's action request is metered here, once its descriptor is known; an action's
+ *   'guest_rate_limit' gives guests a budget of their own, counted and written under 'action:{plugin}'
  * @changelog 1.9.0 - sandboxed plugins' actions: resolved from their stored descriptors, listed in the
  *   catalog, run in the fence; a call that never ran releases its Idempotency-Key (spec sandboxed_plugin_api_actions)
  * @changelog 1.8.7 - a 429 refusal that names retry_after_seconds sends it as Retry-After (mail_access_hardening WP2)
@@ -102,6 +104,13 @@ class ApiLogicEndpoint {
 
 	/** Per-request cache of actionCatalog(). */
 	private static $catalog_cache = null;
+
+	/**
+	 * The feature this request's action rows are written under: 'api', or
+	 * the guest budget's own bucket (meterGuest()). A budget is a count of
+	 * rows by feature, so every row an action writes uses this.
+	 */
+	private static $log_feature = 'api';
 
 	/**
 	 * Every action this site exposes: core logic files and each active
@@ -263,7 +272,7 @@ class ApiLogicEndpoint {
 	 *
 	 * @param array $url_segments ['api','v1','action','{name}'] or
 	 *                            ['api','v1','action','{plugin}','{action}']
-	 * @return array [$action_label, $meta, $logic_function]
+	 * @return array [$action_label, $meta, $logic_function, $sandboxed_plugin (null for any other)]
 	 */
 	protected static function resolveAction($url_segments) {
 		if (strtolower($_SERVER['REQUEST_METHOD']) !== 'post') {
@@ -280,7 +289,7 @@ class ApiLogicEndpoint {
 				api_error('Unknown action: ' . $action_label, 'ActionError', 404);
 			}
 			self::assertSettingEnabled($meta, $action_label);
-			return array($action_label, $meta, SandboxActions::callable($sandboxed_plugin, $action_name));
+			return array($action_label, $meta, SandboxActions::callable($sandboxed_plugin, $action_name), $sandboxed_plugin);
 		}
 
 		// Check for opt-in: the logic file must define a metadata companion,
@@ -306,7 +315,7 @@ class ApiLogicEndpoint {
 
 		self::assertSettingEnabled($meta, $action_label);
 
-		return array($action_label, $meta, $logic_function);
+		return array($action_label, $meta, $logic_function, null);
 	}
 
 	/**
@@ -385,10 +394,74 @@ class ApiLogicEndpoint {
 	}
 
 	/**
+	 * The budget a guest's requests to this action are counted against:
+	 * the action's own when its descriptor declares one, else the general
+	 * address budget. Returns [feature, limit, window].
+	 *
+	 * A plugin action may declare
+	 *   'guest_rate_limit' => ['requests_setting' => '…', 'window_setting' => '…']
+	 * naming two settings its own plugin.json declares. Core names the bucket,
+	 * 'action:{plugin}': a descriptor that could name it could name another
+	 * feature's (api_auth counts failed sign-ins). Ignored for a core action,
+	 * a sandboxed plugin's, and a setting the plugin does not declare.
+	 */
+	public static function guestBudget(string $action_label, array $meta, bool $sandboxed): array {
+		$settings = Globalvars::get_instance();
+		$general = array('api',
+			(int)($settings->get_setting('api_rate_limit_requests') ?: 1000),
+			(int)($settings->get_setting('api_rate_limit_window') ?: 3600));
+
+		$declared = $meta['guest_rate_limit'] ?? null;
+		$slash = strpos($action_label, '/');
+		if ($sandboxed || !is_array($declared) || $slash === false) {
+			return $general;
+		}
+		$plugin = substr($action_label, 0, $slash);
+		$names = array();
+		foreach (PluginHelper::getInstance($plugin)->getDeclaredSettings() as $entry) {
+			if (isset($entry['name'])) {
+				$names[(string)$entry['name']] = true;
+			}
+		}
+		$requests_setting = (string)($declared['requests_setting'] ?? '');
+		$window_setting = (string)($declared['window_setting'] ?? '');
+		if (!isset($names[$requests_setting]) || !isset($names[$window_setting])) {
+			return $general;
+		}
+		$limit = (int)$settings->get_setting($requests_setting);
+		$window = (int)$settings->get_setting($window_setting);
+		if ($limit <= 0 || $window <= 0) {
+			return $general;
+		}
+		return array('action:' . $plugin, $limit, $window);
+	}
+
+	/**
+	 * Count a guest's action request against its budget (guestBudget()), and
+	 * write the request's rows under that budget's feature, the action's
+	 * refusals included, so the count sees them. Exits 429 when the budget
+	 * is spent; that answer writes no row, as with the general limit.
+	 */
+	protected static function meterGuest(string $action_label, array $meta, bool $sandboxed): void {
+		list($feature, $limit, $window) = self::guestBudget($action_label, $meta, $sandboxed);
+		self::$log_feature = $feature;
+		$state = RequestLogger::address_rate_limit_state($feature, $limit, $window);
+		if (!$state['allowed']) {
+			api_rate_limited($state, 'This address', $limit, $window);
+		}
+	}
+
+	/**
 	 * Post-authentication dispatch for sessioned actions. Always exits.
 	 */
 	public static function dispatchActionAuthenticated($url_segments, $api_entry, $api_user) {
-		list($action_label, $meta, $logic_function) = self::resolveAction($url_segments);
+		list($action_label, $meta, $logic_function, $sandboxed_plugin) = self::resolveAction($url_segments);
+
+		// A guest (no user, no key) is metered by address here, where the
+		// action is known; apiv1.php leaves it to this.
+		if ($api_user === null && $api_entry === null) {
+			self::meterGuest($action_label, $meta, $sandboxed_plugin !== null);
+		}
 
 		// Authorization: actions are POST (mutating), so they require the write
 		// capability by default — equivalent to the historical apk_permission < 2
@@ -444,7 +517,7 @@ class ApiLogicEndpoint {
 		$content_length = intval($_SERVER['CONTENT_LENGTH'] ?? 0);
 		if ($content_length > 0 && empty($_POST) && empty($_FILES) && $raw_input === '') {
 			$refusal = RequestBody::missing_body_refusal($content_length);
-			RequestLogger::log('api', 'action ' . $action_label, false, [
+			RequestLogger::log(self::$log_feature, 'action ' . $action_label, false, [
 				'user_id' => $user_id,
 				'status_code' => $refusal['status'],
 				'error_type' => $refusal['error_type'],
@@ -476,7 +549,7 @@ class ApiLogicEndpoint {
 				$coerced = DescriptorValidator::coerce(['input' => $meta['input']],
 					array_merge($get_params, $post_params));
 			} catch (InvalidArgumentException $e) {
-				RequestLogger::log('api', 'action ' . $action_label, false, [
+				RequestLogger::log(self::$log_feature, 'action ' . $action_label, false, [
 					'user_id' => $user_id,
 					'status_code' => 422,
 					'error_type' => 'ValidationError',
@@ -524,7 +597,7 @@ class ApiLogicEndpoint {
 		try {
 			$result = call_user_func($logic_function, array_merge($get_params, $post_params));
 		} catch (Exception $e) {
-			RequestLogger::log('api', 'action ' . $action_label, false, [
+			RequestLogger::log(self::$log_feature, 'action ' . $action_label, false, [
 				'user_id' => $user_id,
 				'status_code' => 422,
 				'error_type' => 'ActionError',
@@ -551,7 +624,7 @@ class ApiLogicEndpoint {
 		$response_ms = RequestLogger::elapsed_ms();
 
 		if ($translated['status_code'] >= 400) {
-			RequestLogger::log('api', 'action ' . $action_label, false, [
+			RequestLogger::log(self::$log_feature, 'action ' . $action_label, false, [
 				'user_id' => $user_id,
 				'status_code' => $translated['status_code'],
 				'error_type' => $translated['response']['errortype'] ?? 'ActionError',
@@ -559,7 +632,7 @@ class ApiLogicEndpoint {
 				'note' => $translated['response']['error'] ?? ''
 			]);
 		} else {
-			RequestLogger::log('api', 'action ' . $action_label, true, [
+			RequestLogger::log(self::$log_feature, 'action ' . $action_label, true, [
 				'user_id' => $user_id,
 				'status_code' => $translated['status_code'],
 				'response_ms' => $response_ms
@@ -699,7 +772,7 @@ class ApiLogicEndpoint {
 	 */
 	protected static function idempotencyResolveExisting($row, $action_label, $user_id, $body_hash) {
 		if ($row->get('aik_action') !== $action_label || $row->get('aik_body_hash') !== $body_hash) {
-			RequestLogger::log('api', 'action ' . $action_label, false, [
+			RequestLogger::log(self::$log_feature, 'action ' . $action_label, false, [
 				'user_id' => $user_id,
 				'status_code' => 409,
 				'error_type' => 'ActionError',
@@ -721,7 +794,7 @@ class ApiLogicEndpoint {
 		if ($stored_status === null || $stored_status === '') {
 			$stale_cutoff = LibraryFunctions::time_shift(gmdate('Y-m-d H:i:s'), '-5 minutes', 'Y-m-d H:i:s');
 			if ($row->get('aik_create_time') > $stale_cutoff) {
-				RequestLogger::log('api', 'action ' . $action_label, false, [
+				RequestLogger::log(self::$log_feature, 'action ' . $action_label, false, [
 					'user_id' => $user_id,
 					'status_code' => 409,
 					'error_type' => 'ActionError',
@@ -741,7 +814,7 @@ class ApiLogicEndpoint {
 		$stored_status = (int) $stored_status;
 		$stored_body = self::idempotencyReplayBody($row);
 		if ($stored_body === null) {
-			RequestLogger::log('api', 'action ' . $action_label, false, [
+			RequestLogger::log(self::$log_feature, 'action ' . $action_label, false, [
 				'user_id' => $user_id,
 				'status_code' => 409,
 				'error_type' => 'ActionError',
@@ -754,7 +827,7 @@ class ApiLogicEndpoint {
 				. 'Idempotency-Key to run it again.', 'ActionError', 409);
 		}
 
-		RequestLogger::log('api', 'action ' . $action_label, $stored_status < 400, [
+		RequestLogger::log(self::$log_feature, 'action ' . $action_label, $stored_status < 400, [
 			'user_id' => $user_id,
 			'status_code' => $stored_status,
 			'note' => 'idempotent replay'

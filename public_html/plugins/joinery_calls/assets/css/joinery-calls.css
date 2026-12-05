@@ -1,0 +1,26 @@
+/**
+ * Joinery Calls — the call page (/call).
+ *
+ * @version 1.0
+ */
+.jcall { max-width: 72rem; margin: 0 auto; }
+.jcall-note { color: var(--jy-color-text-muted); font-size: var(--jy-text-sm); }
+.jcall-error { color: var(--jy-color-danger, #b00020); }
+
+.jcall-open { list-style: none; padding: 0; margin: 0 0 var(--jy-space-3); }
+.jcall-open li { display: flex; align-items: center; gap: var(--jy-space-2); padding: var(--jy-space-2) 0; border-bottom: 1px solid var(--jy-color-border); }
+
+.jcall-preview video { width: 100%; max-width: 28rem; aspect-ratio: 4 / 3; background: #111; border-radius: var(--jy-radius-md, 8px); object-fit: cover; transform: scaleX(-1); }
+.jcall-lobby input[type="text"] { width: 100%; max-width: 20rem; }
+
+.jcall-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: var(--jy-space-2); }
+.jcall-tile { position: relative; margin: 0; background: #111; border-radius: var(--jy-radius-md, 8px); overflow: hidden; aspect-ratio: 4 / 3; }
+.jcall-tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.jcall-tile.is-me video { transform: scaleX(-1); }
+.jcall-tile figcaption { position: absolute; left: var(--jy-space-2); bottom: var(--jy-space-2); padding: 0 var(--jy-space-2); background: rgba(0, 0, 0, 0.6); color: #fff; border-radius: var(--jy-radius-full); font-size: var(--jy-text-sm); }
+.jcall-tile-state { position: absolute; left: var(--jy-space-2); right: var(--jy-space-2); top: var(--jy-space-2); color: #fff; font-size: var(--jy-text-xs); text-shadow: 0 1px 2px #000; }
+.jcall-tile.is-away { opacity: 0.6; }
+
+.jcall-status { margin: var(--jy-space-2) 0; color: var(--jy-color-text-muted); font-size: var(--jy-text-sm); }
+.jcall-controls { display: flex; flex-wrap: wrap; gap: var(--jy-space-2); }
+.jcall-devices { margin-top: var(--jy-space-3); }

@@ -863,6 +863,7 @@ Who is counted depends on the credential:
 | Requests on an app credential | User, all their app credentials together | 20,000 (`ApiAuth::APP_REQUEST_LIMIT`), or the browser limit when higher | Per hour | `api_session_rate_limit_requests` / `_window` |
 | Failed app sign-ins (`app_access_auth`) | Source network (IPv4 address, IPv6 /64); and username | 60; 600 | Per 15 minutes | — |
 | Agent channel, device link, Drive upload | IP address | own buckets | Per hour | `api_agent_*`, `api_device_link_*`, `api_upload_*` |
+| Guest requests to a plugin action that declares `guest_rate_limit` | IP address | the plugin's settings | the plugin's settings | named in the descriptor |
 
 A person's browser, their devices and their app credentials are three separate budgets, each counted on the requests made with that kind of credential. A desktop's first sync of a large folder (about two requests a file) or a mail program's first download of a mailbox slows itself when it reaches its budget and leaves the person's website working. The budget is per kind, never per key: linking another device or adding another app password buys no more requests.
 
@@ -871,6 +872,17 @@ An app password is 256 random bits, so the app sign-in limits bound load, not gu
 The general, failed-auth, agent, device-link and upload limits count each address separately, IPv6 included: servers in one data center share an IPv6 /64, and counting them as one caller would let one busy server use up the others' allowance. The limits that guard an account on the website (sign-in, second factor, password reset, sign-up and the like) count by network instead: an IPv4 address, or an IPv6 /64 (see [Account Security § Sign-in limits](account_security.md#sign-in-limits)), as the app sign-in limit does.
 
 A request shaped like the browser-session credential (no key headers, a session cookie, an `X-Joinery-Csrf` header) is metered **after** it authenticates, against its user — a person's own pages, the mail reader, the vault presence beacon and its background work are one caller, and several people behind one address are several. The anonymous browser principal, having no user, is metered by address. A request on a session key — a person's own device: a linked desktop, a phone app — is metered the same way on every route, after its key authenticates, against that person's device budget; an action request on a machine key is metered by address once its key authenticates. A key request is both key headers; a public key alone is not one, and a request that authenticates with no user (the anonymous browser principal, a guest) is metered by address whatever headers it came with. A key header switches no limiter off before authentication: a sessionless action, which runs before any key is checked, meters a keyed request by address, and every other route meters keyed and keyless traffic by address before authentication.
+
+**A plugin action's own guest budget.** A page a guest keeps open and that polls (a call, say, at one request every few seconds) would spend the address's general budget in under an hour and lock the guest out of the rest of the site. A plugin action may give guests a budget of its own in its descriptor, beside `auth`:
+
+```php
+'guest_rate_limit' => [
+    'requests_setting' => 'joinery_calls_guest_rate_limit_requests',
+    'window_setting'   => 'joinery_calls_guest_rate_limit_window',
+],
+```
+
+Both names must be settings the same plugin declares in its `plugin.json`; otherwise the key is ignored and guests stay on the general budget. Core names the bucket, `action:{plugin}`, and a guest's requests to every action of that plugin that declares a budget are counted and written under it, the action's own refusals included. A signed-in member's requests to the same action stay on their own browser budget. The key does nothing for a core action or a sandboxed plugin's.
 
 An address's count leaves out the traffic metered per person (browser sessions, session keys, app credentials), on every route the general limit guards: it counts machine keys, keyless and guest requests, and every request that failed or presented no credential. A household's own devices never fill their address's budget, and each person's own budgets bound them instead.
 

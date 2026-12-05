@@ -7,10 +7,11 @@ its founding payload; any plugin can put its own payload on it. This document is
 platform-level guide to the channel and the developer surface for putting a new
 payload on it.
 
-The channel is off until an operator turns it on (`joinery_direct_enabled`). While
-it is off the endpoint answers a plain not-found and nothing is published, so a
-deployment that has not enabled it is indistinguishable from one that never heard
-of the channel.
+The channel is on by default (`joinery_direct_enabled`). A domain takes part once
+its capability records are published in DNS (see **Discovery**); until then other
+instances cannot verify it and senders use the ordinary path. With the setting
+off the endpoint answers a plain not-found and nothing is published, so such a
+deployment is indistinguishable from one that never heard of the channel.
 
 ## The channel in one pass
 
