@@ -40,6 +40,7 @@
 # NOTE: do not run the emulator while the mini's Ollama is serving a
 # generation — they starve each other (16GB box).
 #
+# Version: 1.1.2 (on exit, removes the label its folder leg made)
 # Version: 1.1.1 (Change Plan opens the page the site names)
 # Version: 1.1.0 (this site, not dev.getjoinery.com; the shared emulator boot; mail through the local sink)
 
@@ -139,7 +140,8 @@ cleanup() {
     mail_sink_off
     $SETTING_CTL set app_bridge_key_check_seconds "$BRIDGE_CHECK_BEFORE"
     ssh macmini "source ~/.android-env; adb shell rm -f $DEVICE_CREDS" 2>/dev/null
-    echo "restored: mail settings, app_bridge_key_check_seconds=$BRIDGE_CHECK_BEFORE, device creds removed"
+    DROPPED=$(php "$PUBLIC_HTML/tests/functional/ios/phase3_fixtures.php" drop_labels "$TEST_EMAIL" 2>&1)
+    echo "restored: mail settings, app_bridge_key_check_seconds=$BRIDGE_CHECK_BEFORE, device creds removed, folder-leg labels $DROPPED"
 }
 
 BRIDGE_CHECK_BEFORE=$($SETTING_CTL get app_bridge_key_check_seconds)

@@ -43,7 +43,6 @@ final class NavigationShellUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchJoinery()
         app.signIn(email: TestEnv.email, password: TestEnv.password)
-        app.openMore()
-        app.expect(app.buttons["more_\(slug)"], timeout: 15, "server-added menu entry (no rebuild)")
+        _ = app.moreRow("more_\(slug)", "server-added menu entry (no rebuild)")
     }
 }

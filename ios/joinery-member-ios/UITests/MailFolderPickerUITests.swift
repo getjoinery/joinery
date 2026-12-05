@@ -39,9 +39,17 @@ final class MailFolderPickerUITests: XCTestCase {
 
         // The identifier sits on the sheet's List, which surfaces as a
         // collection view, not an other-element.
-        app.expect(app.collectionViews["mail_folder_sheet"].firstMatch, timeout: 10, "folder picker sheet")
+        let sheetList = app.collectionViews["mail_folder_sheet"].firstMatch
+        app.expect(sheetList, timeout: 10, "folder picker sheet")
+        // The create row ends the list, which is lazy: with many folders it
+        // does not exist until scrolled to.
         let newField = app.textFields["mail_folder_new"].firstMatch
-        app.expect(newField, timeout: 10, "new folder/label name field")
+        var scrolls = 0
+        while !newField.waitForExistence(timeout: scrolls == 0 ? 5 : 1) && scrolls < 8 {
+            sheetList.swipeUp()
+            scrolls += 1
+        }
+        app.expect(newField, timeout: 5, "new folder/label name field")
         newField.tap()
         newField.typeText(folderName)
         app.buttons["mail_folder_create"].firstMatch.tap()

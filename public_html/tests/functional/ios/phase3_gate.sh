@@ -38,6 +38,7 @@
 # {repo root}/ios/ (synced to the mini build area ~/dev/joinery-ios before
 # building).
 #
+# Version: 1.4.2 (on exit, removes the label its folder leg made)
 # Version: 1.4.1 (Change Plan opens the plans page or the change-tier page, whichever the site names)
 # Version: 1.4.0 (this site, not dev.getjoinery.com; its own simulator; mail through the local sink)
 
@@ -144,9 +145,10 @@ cleanup() {
     mail_sink_off
     remove_link_probe
     php "$PUBLIC_HTML/tests/functional/ios/menu_probe.php" remove
+    DROPPED=$(php "$PUBLIC_HTML/tests/functional/ios/phase3_fixtures.php" drop_labels "$TEST_EMAIL" 2>&1)
     $SETTING_CTL set app_bridge_key_check_seconds "$BRIDGE_CHECK_BEFORE"
     mini_sim_off "$SIM_NAME"
-    echo "restored: mail settings, link probe removed, menu probe removed, app_bridge_key_check_seconds=$BRIDGE_CHECK_BEFORE"
+    echo "restored: mail settings, link probe removed, menu probe removed, folder-leg labels $DROPPED, app_bridge_key_check_seconds=$BRIDGE_CHECK_BEFORE"
 }
 
 # ---- server state ----------------------------------------------------------

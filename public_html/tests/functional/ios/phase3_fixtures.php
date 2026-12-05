@@ -6,6 +6,12 @@
  *
  * Usage:
  *   php phase3_fixtures.php ensure <user_email> <sender_local_part>
+ *   php phase3_fixtures.php drop_labels <user_email>
+ *
+ * drop_labels deletes the labels the folder-picker legs create in the user's
+ * mailbox (Phase3Folder<stamp>, AndroidFolder<stamp>), so a run leaves the
+ * mailbox as it found it. Both gates call it on exit; it also clears what an
+ * earlier, killed run left. Prints "dropped=<n>".
  *
  * The user's own mailbox alias is derived from the local part of
  * <user_email> (a store-mode alias on the live inbound domain, created by
@@ -21,6 +27,7 @@
  *
  * Prints "grant=<id> sender_alias=<id> base_label=<id>" on success.
  *
+ * @version 1.2.0 - drop_labels: the gates remove the labels their folder legs made
  * @version 1.1.0
  */
 
@@ -33,12 +40,13 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mail
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_labels_class.php'));
 
 $cmd = $argv[1] ?? '';
-if ($cmd !== 'ensure' || !isset($argv[2], $argv[3])) {
-	fwrite(STDERR, "usage: php phase3_fixtures.php ensure <user_email> <sender_local_part>\n");
+if (!(($cmd === 'ensure' && isset($argv[2], $argv[3])) || ($cmd === 'drop_labels' && isset($argv[2])))) {
+	fwrite(STDERR, "usage: php phase3_fixtures.php ensure <user_email> <sender_local_part>\n"
+		. "       php phase3_fixtures.php drop_labels <user_email>\n");
 	exit(1);
 }
 $user_email = $argv[2];
-$sender_local = $argv[3];
+$sender_local = $argv[3] ?? '';
 
 $user = User::GetByEmail($user_email);
 if (!$user || !$user->key) {
@@ -69,6 +77,20 @@ $mailbox_alias_id = find_alias_id($dblink, $domain_id, $mailbox_local);
 if (!$mailbox_alias_id) {
 	fwrite(STDERR, "no alias '$mailbox_local' on domain $domain_name (Phase 2 setup creates it)\n");
 	exit(1);
+}
+
+if ($cmd === 'drop_labels') {
+	// The folder legs' labels only: named <Phase3|Android>Folder<stamp>.
+	$dropped = 0;
+	$labels = new MultiInboundEmailLabel(array('ilb_iea_inbound_email_alias_id' => (int)$mailbox_alias_id));
+	foreach ($labels as $label) {
+		if (preg_match('/^(Phase3|Android)Folder\d+$/', (string)$label->get('ilb_label_name'))) {
+			$label->permanent_delete();
+			$dropped++;
+		}
+	}
+	echo "dropped=$dropped\n";
+	exit(0);
 }
 
 // 1. Mailbox grant (user ↔ their alias), if missing.
