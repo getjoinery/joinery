@@ -40,7 +40,9 @@ Settings, under **Connecting (STUN and TURN)**:
 
 Only lines of the shape `stun:host[:port]` (or `turn:`/`turns:host[:port][?transport=udp|tcp]`) are accepted on save and handed out.
 
-The plugin does not install coturn. A hand install needs `denied-peer-ip` for every private address range and `no-loopback-peers` (without them a call link opens the relay onto the operator's internal network), and `user-quota`, `total-quota` and `max-bps`.
+The plugin does not install coturn. A hand install needs `denied-peer-ip` for every private address range and `no-loopback-peers` (without them a call link opens the relay onto the operator's internal network), and `user-quota`, `total-quota` and `max-bps`. Do not deny the relay's own public address: two callers relayed through the same server reach each other at that address.
+
+A call already going through the relay outlasts its credential: coturn renews an allocation made with it after the two hours are up (checked with coturn 4.6.1), and only a new allocation needs a fresh one, which joining always hands out.
 
 Without a relay, some calls between strict networks do not connect; the page says "Could not connect directly". When a connection runs through the relay, the page says so.
 
