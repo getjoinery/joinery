@@ -7,6 +7,9 @@
  *   GET {BASE}/pricehistory   one symbol's bars
  *   GET {BASE}/quotes         current prices for a list of symbols
  *
+ * An index's quote after the close no longer carries its previous close; that
+ * one figure is read from the daily bars and kept for the day (previousClose).
+ *
  * This class only asks and translates: it is handed a token that is already
  * fresh (MarketConnections::accessToken) and turns Schwab's answers into the
  * plugin's own bar and quote shapes. What Schwab answers with is described in
@@ -18,7 +21,7 @@
  *   400, 404       no_history   Schwab does not chart this symbol
  *   anything else  unavailable
  *
- * @version 1.0.0
+ * @version 1.2.0
  */
 
 use GuzzleHttp\Client;
@@ -128,18 +131,36 @@ class SchwabMarketSource implements MarketDataSource {
 		//     "quote":     { "lastPrice", "closePrice", "netChange", "netPercentChange", "totalVolume", "quoteTime" <ms>, "tradeTime" <ms> },
 		//     "regular":   { "regularMarketLastPrice", "regularMarketNetChange", "regularMarketPercentChange" },
 		//     "reference": { "description" } },
+		//   "/ESZ26": { "assetMainType": "FUTURE", ..., "reference": { "product": "/ES", ... } },
 		//   "errors": { "invalidSymbols": [ ... ] } }
+		//
+		// A future is asked for by its root (/ES) and answered under its front
+		// contract (/ESZ26), whose reference names the root it was asked for.
+		$by_product = array();
+		foreach ($data as $key => $row) {
+			$product = is_array($row) ? ($row['reference']['product'] ?? null) : null;
+			if (is_string($product) && !isset($by_product[$product])) {
+				$by_product[$product] = $key;
+			}
+		}
 		$out = array();
 		foreach ($symbols as $symbol) {
-			$row = $data[$symbol] ?? null;
+			$row = $data[$symbol] ?? (isset($by_product[$symbol]) ? $data[$by_product[$symbol]] : null);
 			if (!is_array($row) || !is_array($row['quote'] ?? null)) {
 				continue;
 			}
 			$q = $row['quote'];
 			$regular = is_array($row['regular'] ?? null) ? $row['regular'] : array();
 			$latest = self::number($q['lastPrice'] ?? ($q['mark'] ?? null));
-			$prev_close = self::number($q['closePrice'] ?? null);
 			$regular_last = self::number($regular['regularMarketLastPrice'] ?? null);
+			$regular_change = self::number($regular['regularMarketNetChange'] ?? null);
+
+			// After the close Schwab moves closePrice to that day's own close, so
+			// it is the previous close only until then. The regular block keeps
+			// the day's change all along, and the previous close is read from it.
+			$prev_close = ($regular_last !== null && $regular_change !== null)
+				? $regular_last - $regular_change
+				: self::number($q['closePrice'] ?? null);
 
 			// Outside the regular session Schwab's main price keeps moving while
 			// its regular-session price stands still. The plugin's quote keeps
@@ -153,8 +174,19 @@ class SchwabMarketSource implements MarketDataSource {
 			if ($last === null) {
 				continue;
 			}
-			$change = ($prev_close !== null) ? $last - $prev_close : self::number($q['netChange'] ?? null);
 			$time_ms = $q['tradeTime'] ?? ($q['quoteTime'] ?? null);
+
+			// An index has no regular block, and after the close its closePrice
+			// is that day's own close: the quote no longer says what the day
+			// started from. The previous close is read from the daily bars then.
+			if (!$regular && !$in_regular && $prev_close !== null && abs($last - $prev_close) < 1e-9) {
+				$from_bars = $this->previousClose($symbol, $time_ms ? (int)floor($time_ms / 1000) : $now, $now);
+				if ($from_bars !== null) {
+					$prev_close = $from_bars;
+				}
+			}
+			$change = ($prev_close !== null) ? $last - $prev_close : self::number($q['netChange'] ?? null);
+			$prev_close = $prev_close !== null ? round($prev_close, 4) : null;
 			$out[$symbol] = array(
 				'last'           => round($last, 4),
 				'prev_close'     => $prev_close,
@@ -172,6 +204,41 @@ class SchwabMarketSource implements MarketDataSource {
 	}
 
 	// ------------------------------------------------------------------
+
+	/** How long a previous close read from the daily bars is kept. */
+	const PREVIOUS_CLOSE_TTL = 86400;
+
+	/**
+	 * The close of the trading day before the one $traded falls in, from the
+	 * daily bars, or null when they do not say. A day's previous close never
+	 * changes, so the answer is kept for that symbol and day: the watchlist
+	 * asks every few seconds and Schwab allows about 120 calls a minute.
+	 */
+	private function previousClose(string $symbol, int $traded, int $now): ?float {
+		$day = MarketSessions::dayStart($traded);
+		$key = 'joinery_markets:prev_close:schwab:' . $symbol . ':' . $day;
+		$kept = ApcuStore::fetch($key, $hit);
+		if ($hit && is_numeric($kept)) {
+			return (float)$kept;
+		}
+		try {
+			$bars = $this->bars($symbol, 'D', $now - 20 * 86400, $now, false);
+		} catch (MarketSourceException $e) {
+			return null;
+		}
+		// The last bar that opened before the trade's day is the day before it,
+		// whether or not the trade's own day has a bar yet.
+		$close = null;
+		foreach ($bars as $bar) {
+			if (MarketSessions::dayStart($bar[0]) < $day) {
+				$close = (float)$bar[4];
+			}
+		}
+		if ($close !== null) {
+			ApcuStore::store($key, $close, self::PREVIOUS_CLOSE_TTL);
+		}
+		return $close;
+	}
 
 	private static function number($value): ?float {
 		return is_numeric($value) ? (float)$value : null;

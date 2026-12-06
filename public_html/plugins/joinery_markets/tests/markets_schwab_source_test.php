@@ -22,7 +22,7 @@
  *
  * Run:  php plugins/joinery_markets/tests/markets_schwab_source_test.php
  *
- * @version 1.0
+ * @version 1.2
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -148,6 +148,51 @@ $source = schwab_source(array(schwab_json($quote_body)), $asked, $evening);
 $late = $source->quotes(array('SPY'))['SPY'] ?? array();
 check(($late['last'] ?? 0) === 600.0 && ($late['change'] ?? 0) === 5.0, 'After the close the main price is the regular session\'s close', json_encode($late));
 check(($late['ext_last'] ?? 0) === 601.5 && abs(($late['ext_change_pct'] ?? 0) - 0.25) < 0.001, 'and the latest trade is the extended-hours price, with its move since the close', json_encode($late));
+
+// Recorded from Schwab on a Saturday: closePrice has moved to Friday's own
+// close, and a future asked for by its root comes back under its contract.
+$rolled_body = array(
+	'SPY' => array('assetMainType' => 'EQUITY', 'symbol' => 'SPY',
+		'quote' => array('lastPrice' => 723.2894, 'closePrice' => 728.08, 'netChange' => -4.7906, 'totalVolume' => 54081271),
+		'regular' => array('regularMarketLastPrice' => 728.08, 'regularMarketNetChange' => -11.1, 'regularMarketPercentChange' => -1.50166401)),
+	'/ESZ26' => array('assetMainType' => 'FUTURE', 'symbol' => '/ESZ26',
+		'quote' => array('lastPrice' => 7300.25, 'closePrice' => 7415.5, 'netChange' => -115.25),
+		'reference' => array('description' => 'E-mini S&P 500 Index Futures,Dec-2026,ETH', 'product' => '/ES')),
+);
+$asked = array();
+$source = schwab_source(array(schwab_json($rolled_body)), $asked, $evening);
+$rolled = $source->quotes(array('SPY', '/ES'));
+$q = $rolled['SPY'] ?? array();
+check(($q['last'] ?? 0) === 728.08 && ($q['prev_close'] ?? 0) === 739.18 && abs(($q['change'] ?? 0) + 11.1) < 1e-9 && abs(($q['change_pct'] ?? 0) + 1.5017) < 0.001, 'Once Schwab has moved its close to the day\'s own, the day\'s change still shows', json_encode($q));
+$es = $rolled['/ES'] ?? array();
+check(($es['last'] ?? 0) === 7300.25 && abs(($es['change'] ?? 0) + 115.25) < 1e-9 && ($es['kind'] ?? '') === 'future', 'A future asked for by its root is found under its contract', json_encode($rolled));
+
+// Recorded the same Saturday: an index's quote after the close has close = last
+// and no regular block, so the previous close comes from the daily bars.
+$vix_quote = array('$VIX' => array('assetMainType' => 'INDEX', 'symbol' => '$VIX',
+	'quote' => array('lastPrice' => 21.67, 'closePrice' => 21.67, 'netChange' => 0, 'tradeTime' => ($open + 6 * 3600 + 2700) * 1000)));
+$daily = function (int $y, int $m, int $d, float $close) {
+	return array('open' => $close, 'high' => $close, 'low' => $close, 'close' => $close, 'volume' => 0, 'datetime' => gmmktime(6, 0, 0, $m, $d, $y) * 1000);
+};
+foreach (array(
+	'with the trade\'s own day in the bars' => array($daily(2026, 12, 1, 19.5), $daily(2026, 12, 2, 20.0), $daily(2026, 12, 3, 21.67)),
+	'and before that day has a bar'         => array($daily(2026, 12, 1, 19.5), $daily(2026, 12, 2, 20.0)),
+) as $label => $candles) {
+	$asked = array();
+	$source = schwab_source(array(schwab_json($vix_quote), schwab_json(array('symbol' => '$VIX', 'candles' => $candles))), $asked, $evening);
+	$vix = $source->quotes(array('$VIX'))['$VIX'] ?? array();
+	parse_str(isset($asked[1]) ? $asked[1]['request']->getUri()->getQuery() : '', $query);
+	check(($vix['prev_close'] ?? 0) === 20.0 && abs(($vix['change'] ?? 0) - 1.67) < 1e-9 && ($query['frequencyType'] ?? '') === 'daily',
+		'After the close an index\'s change is from the day before, read from its daily bars, ' . $label, json_encode($vix));
+}
+$asked = array();
+$source = schwab_source(array(schwab_json($vix_quote), schwab_json(array(), 500)), $asked, $evening);
+$vix = $source->quotes(array('$VIX'))['$VIX'] ?? array();
+check(($vix['last'] ?? 0) === 21.67 && ($vix['change'] ?? null) === 0.0, 'When the daily bars cannot be had, the quote still comes, with the change Schwab gave', json_encode($vix));
+$asked = array();
+$source = schwab_source(array(schwab_json($quote_body)), $asked, $open + 3600);
+$source->quotes(array('$VIX'));
+check(count($asked) === 1, 'In the regular session an index\'s quote asks nothing more');
 
 $asked = array();
 $source = schwab_source(array(), $asked);
