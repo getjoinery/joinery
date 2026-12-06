@@ -1,16 +1,18 @@
 <?php
 /**
- * Updates page logic — what this site runs, where it came from, and, on a site
- * no management node looks after, the button that updates it.
+ * Updates page logic — what this site runs, where it came from, and the button
+ * that updates it.
  *
  * The release facts come from the release's own statement in the code tree
  * (ReleaseProvenance) and the install history from what the upgrade records
  * (ReleaseInstall). Updating is a request: the code tree belongs to root, so
  * this page asks (RootRequest kind 'upgrade') and the host converger runs
  * utils/upgrade.php as root; the page then shows that run's transcript.
- * A managed site is updated by its management node, and the origin publishes
- * releases instead of installing them, so neither is offered the button.
+ * A managed site is normally updated by its management node, but may update
+ * itself here too. The origin publishes releases instead of installing them,
+ * so it is not offered the button.
  *
+ * @version 1.3 - a managed site may update itself; only the origin is refused
  * @version 1.2 - Installed with Install anyway lists a sandboxed plugin our key did not sign, with its approver
  * @version 1.1 - the offered version is ReleaseProvenance::offered(), shared with the node Updates tab
  * @version 1.0
@@ -26,7 +28,7 @@ function admin_updates_logic(array $input): LogicResult {
 	// one from any site with this admin's session cookie attached.
 	if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($input['action'] ?? '') === 'queue_upgrade') {
 		Access::demand(10, $session);   // root runs the upgrade
-		if ($managed || $origin) {
+		if ($origin) {
 			return LogicResult::redirect('/admin/admin_updates');
 		}
 		try {

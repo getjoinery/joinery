@@ -2,13 +2,14 @@
 /** @joinery-admin class=config */
 /**
  * Updates — what release this site runs, where it came from, what it has
- * installed, and, on a site no management node looks after, updating it.
+ * installed, and updating it.
  *
  * Served by the machine it describes, so it points rather than proves: it
  * names the public commit and the public log entry, and says how to check them
  * from somewhere else (spec release_transparency, D7). Anything not signed by
  * Joinery is listed apart, said plainly as not logged.
  *
+ * @version 1.2 - a managed site gets Update now too, under a line naming its management node
  * @version 1.1 - the list of packages our key did not sign is titled Not signed by Joinery: it also holds
  *                packages found in the site's files, which nobody installed with Install anyway
  * @version 1.0
@@ -93,10 +94,11 @@ $page->end_box();
 $page->begin_box(array('title' => 'Update'));
 if ($origin) {
 	echo '<p>Releases are published from this site, so it has nothing to update from.</p>';
-} elseif ($managed) {
-	echo '<p>This site is looked after by a management node, <code>' . htmlspecialchars($manager_url)
-		. '</code>, and updates are applied from there.</p>';
 } else {
+	if ($managed) {
+		echo '<p>This site is looked after by a management node, <code>' . htmlspecialchars($manager_url)
+			. '</code>, which normally applies its updates. It can also update itself here.</p>';
+	}
 	echo '<table style="margin-bottom:1rem;border-collapse:collapse;">';
 	foreach (array(
 		'Running here'    => $version !== '' ? $version : 'unknown',
