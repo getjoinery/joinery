@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.30.280",
+  "version": "1.30.282",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -98,6 +98,12 @@
           "title": "Jobs",
           "url": "/admin/server_manager/jobs",
           "order": 7
+        },
+        {
+          "slug": "server-manager-handover",
+          "title": "Handover",
+          "url": "/admin/server_manager/handover",
+          "order": 8
         },
         {
           "slug": "server-manager-domains",
@@ -907,6 +913,12 @@
       "feature": "Hosted tier",
       "kind": "ephemeral",
       "locator": "itx_instance_transfers.itx_token_sealed"
+    },
+    {
+      "label": "Management handover key pair (the code's on the giver, the node's API pair on the receiver)",
+      "feature": "Management handover",
+      "kind": "ephemeral",
+      "locator": "nho_node_handovers.nho_code_sealed"
     },
     {
       "label": "Managed site draft's domain registrant contact",

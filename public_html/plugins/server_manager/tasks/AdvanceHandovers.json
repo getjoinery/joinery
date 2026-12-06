@@ -1,0 +1,7 @@
+{
+  "name": "Advance Management Handovers",
+  "description": "Moves each machine being handed to or from another management node one step along: sends it, asks it to move, vouches for its new key, approves the vouched join, and lets go of it here once it has left. Cheap when no handover is under way (one indexed query).",
+  "activate_on_install": true,
+  "default_frequency": "every_run",
+  "config_fields": {}
+}
