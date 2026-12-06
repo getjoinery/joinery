@@ -490,6 +490,10 @@ class AiEndpointRegistry {
             'trust'       => (string)($e['trust'] ?? 'cloud'),
             'tier'        => $ref['tier'] ?? self::tierFromLadder($id),
             'thinking'    => (string)$pick('thinking'),
+            // The levels the model is worth running at, when the reference
+            // entry names them: a higher level asked for runs at the highest
+            // named (AiModelResolver::effortFor()).
+            'effort_levels' => self::effortLevels($ref['effort_levels'] ?? null),
             'tools'       => (bool)$pick('tools'),
             'context'     => $pick('context') === null ? null : (int)$pick('context'),
             'attachments' => [

@@ -1,5 +1,5 @@
 {
-    "_comment": "Advisory capability gradings for models an operator serves on their own hardware. NEVER routable - ai_endpoints.json is the only file that says where a request may be sent. This file answers one question about a local model: which capability rung is it on. Named entries win; the ladder is the fallback, matched against the parameter count parsed out of the model tag. See specs/joinery_ai_model_capability_resolution.md.",
+    "_comment": "Advisory capability gradings for models an operator serves on their own hardware. NEVER routable - ai_endpoints.json is the only file that says where a request may be sent. This file answers one question about a local model: which capability rung is it on, and (effort_levels) the highest thinking level worth running it at. Named entries win; the ladder is the fallback, matched against the parameter count parsed out of the model tag. See specs/joinery_ai_model_capability_resolution.md.",
     "ladder": [
         {"max_params_b": 4, "tier": "basic"},
         {"max_params_b": 32, "tier": "capable"},
@@ -10,7 +10,8 @@
             "match": "qwen3.5:9b*",
             "tier": "capable",
             "basis": "measured",
-            "evidence": "email_security_corpus 2026-08-20, 100 msgs: 96% recall / 4% FP at score >=7; mean phish 8.9 vs ham 0.3, hard negatives 1.1",
+            "evidence": "email_security_corpus 2026-08-20, 100 msgs: 96% recall / 4% FP at score >=7; mean phish 8.9 vs ham 0.3, hard negatives 1.1. 2026-12-06 on an M1 Max, 41 emails: thinking off 9.6 s an email, 19/21 phish at >=7, 1/20 ham; thinking on (low) 105 s, 21/21. One email: low 2,985 thinking tokens, medium 4,878, high 5,110.",
+            "effort_levels": ["low"],
             "defaults": {"temperature": 0.7, "top_p": 0.95}
         },
         {
