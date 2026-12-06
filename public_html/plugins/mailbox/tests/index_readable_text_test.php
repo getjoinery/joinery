@@ -83,7 +83,7 @@ $msg->set('iem_iea_inbound_email_alias_id', $alias_id);
 $msg->set('iem_direction', 'inbound');
 $msg->set('iem_sender', 'sender@example.com');
 $msg->set('iem_recipient', 'idxrt@example.com');
-$msg->set('iem_subject', 'idxrtsubjectword');
+$msg->set('iem_subject', "idxrtsubjectword what I'm idxrtdash-word");
 $msg->set('iem_body_plain', '');
 $msg->set('iem_body_html', $html);
 $msg->set('iem_message_id_header', 'idxrt-' . bin2hex(random_bytes(8)) . '@example.com');
@@ -103,6 +103,14 @@ check($hits('idxrtsubjectword') === array($mid), 'subject is searchable', json_e
 check($hits('idxrtbodyword') === array($mid), 'body text inside a table cell is searchable', json_encode($hits('idxrtbodyword')));
 check($hits('idxrtsecondcell') === array($mid), 'a second cell is searchable too');
 check($hits('idxrtlinkword') === array($mid), 'link text is searchable');
+
+section('Punctuated words search as the index split them');
+// The index stores i'm as the words i and m; a query must ask for them the same
+// way, or the table (no word positions) refuses the whole query as a phrase.
+check($hits("what i'm idxrtsubjectword") === array($mid), 'a word with an apostrophe is found', json_encode($hits("what i'm idxrtsubjectword")));
+check($hits('"what i\'m idxrtsubjectword"') === array($mid), 'the same words typed inside quotes are found');
+check($hits('idxrtdash-word') === array($mid), 'a hyphenated word is found');
+check($hits('idxrtsubjectword (*') === array($mid), 'query operators in the input stay literal');
 
 section('Markup is NOT indexed');
 check($hits('idxrtcssword') === array(), 'a CSS selector does not match');

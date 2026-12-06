@@ -1,5 +1,7 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.17 - a search that finds nothing says "No mail matches this search." under the all-mail scope note,
+ *   which reads as a result ("Results from all mail ...") rather than a search still running
  * @version 3.16 - a PDF attachment's eye opens its pages, drawn in the tab by pdf.js, with Show text for its words;
  *                 the same on every level, Fortress included
  * @version 3.15 - a message with two or more attachments offers Download all: one zip built in the tab, on every level
@@ -1425,7 +1427,7 @@
 				// and sent included) — say so, or a hit outside the Inbox looks
 				// like it leaked in from nowhere.
 				listEl.insertBefore(el('li', 'mbx-search-scope-note',
-					'Searching all mail, including archived and sent.'), listEl.firstChild);
+					'Results from all mail, including archived and sent.'), listEl.firstChild);
 			}
 			if (deviceSearch && reset) {
 				listEl.insertBefore(deviceSearchNote(deviceSearch), listEl.firstChild);
@@ -1442,8 +1444,11 @@
 					+ ' to go) — results may be incomplete.'));
 				listEl.insertBefore(irow, listEl.firstChild);
 			}
-			if (!listEl.children.length) {
-				listEl.appendChild(emptyRow(state.trashView ? 'Trash is empty.'
+			// The scope note describes results; on its own it is no answer, so a
+			// search that found nothing still says so beneath it.
+			if (!listEl.querySelector(':scope > :not(.mbx-search-scope-note)')) {
+				listEl.appendChild(emptyRow(searching ? 'No mail matches this search.'
+					: state.trashView ? 'Trash is empty.'
 					: state.sentView ? 'No sent mail.' : 'No conversations.'));
 			}
 			// The retention line sits above whatever the list holds, empty included —

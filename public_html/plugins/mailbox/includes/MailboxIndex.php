@@ -97,6 +97,8 @@
  * a working copy or restored blob of another format fails to open and is
  * rebuilt — the disposable-cache contract, so a shape change never needs a
  * migration, just one rebuild per owner on their next unlocked visit.
+ * @version 1.17 - search splits the query where the index tokenizer does: a word with an
+ *   apostrophe or hyphen ("i'm") was a phrase the detail=none table refused; a refusal is logged
  * @version 1.16 - restoreFromBlob() lets a VaultLockedException through: a window that ended mid-open
  *   (the unseal daemon) reads as locked, not as a blob to rebuild over
  * @version 1.15 - the fold lock is a PostgreSQL advisory lock, not a world-writable /dev/shm file
@@ -287,7 +289,11 @@ class MailboxIndex {
 		$stmt->bindValue(':q', $this->sanitizeFtsQuery($query), SQLITE3_TEXT);
 		$result = $stmt->execute();
 		if ($result === false) {
-			return array(); // malformed FTS5 query syntax after sanitizing — no match, not an error
+			// sanitizeFtsQuery() emits only single quoted words, so a refusal here
+			// is a bug in it — say so rather than read as "no mail matched".
+			error_log('MailboxIndex: search query refused (user ' . $user_id . '): ' . $db->lastErrorMsg());
+			$db->close();
+			return array();
 		}
 		$ids = array();
 		while ($row = $result->fetchArray(SQLITE3_ASSOC)) {
@@ -1042,19 +1048,19 @@ class MailboxIndex {
 	}
 
 	/**
-	 * FTS5's MATCH syntax treats *, ", (, ) etc. as query operators; a raw
-	 * user search string containing an unbalanced one throws
-	 * "fts5: syntax error". Quoting each token as an FTS5 string literal
-	 * (doubling embedded quotes) makes the whole query literal-substring
-	 * matching, tolerating arbitrary user input the way websearch_to_tsquery
-	 * did for the retired Postgres search.
+	 * The query as single words ANDed, split exactly where the index's own
+	 * tokenizer (unicode61: letters, digits and private-use characters are word
+	 * characters, everything else separates) splits stored text. Each word is
+	 * quoted as an FTS5 string so query operators (*, ", (, ), AND, NEAR) in
+	 * user input stay literal. A quoted piece must never hold two index words:
+	 * "i'm" is the words i and m, and a quoted multi-word piece is a phrase,
+	 * which a detail=none table refuses — and with it the whole query.
 	 */
 	private function sanitizeFtsQuery(string $query): string {
-		$tokens = preg_split('/\s+/u', trim($query));
+		$tokens = preg_split('/[^\p{L}\p{N}\p{Co}]+/u', $query, -1, PREG_SPLIT_NO_EMPTY);
 		$quoted = array();
-		foreach ($tokens as $t) {
-			if ($t === '') { continue; }
-			$quoted[] = '"' . str_replace('"', '""', $t) . '"';
+		foreach ($tokens ?: array() as $t) {
+			$quoted[] = '"' . $t . '"';
 		}
 		return count($quoted) ? implode(' ', $quoted) : '""';
 	}
