@@ -30,6 +30,8 @@ Every link to a blog page is built from the area, never written as `/blog`, sinc
 | The listing | `PluginAreas::pagePath('joinery_blog', 'blog', 'blog')` |
 | The feed | `PluginAreas::pagePath('joinery_blog', 'blog', 'rss20_feed')` |
 
+A site that has posts and `blog_active` on, but not the plugin, has it installed (from its upgrade source when the files are missing) and switched on by the same one-time step after its next sync (`PluginAddressMoves::ADOPT`). A site that switched the blog off is left alone.
+
 Posts and the feed once answered at `/post/{slug}` and `/rss20_feed`. When the plugin is active, `PluginAddressMoves` writes a 301 row in `url_urls` from each of those to its address under the blog word, once, for the posts there were then, and switches `urls_active` on. A row an admin already made for one of those addresses is left alone.
 
 ## How it plugs into core

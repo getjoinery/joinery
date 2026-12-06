@@ -24,6 +24,9 @@
  *   - links in stored email templates that became variables their senders
  *     fill (the footers' *event_withdraw_url*, the subscription emails'
  *     *billing_url* and *subscriptions_url*).
+ * Before any of that, a site that uses a feature which moved out of core
+ * into a plugin (ADOPT: it has the feature's rows and its switch is on) has
+ * that plugin installed and switched on, so its pages and links follow.
  * Then it forwards the old addresses FORWARDS names (URL redirect rows,
  * 301), takes the pages' SEO rows in at their new addresses and clears the
  * page cache, so a cached copy of an old address stops answering.
@@ -33,6 +36,7 @@
  * (the address checks in tests/unit/plugin_address_literals_test.php allow
  * this file by name).
  *
+ * @version 1.5.0 - a site that uses a feature that moved into a plugin has the plugin switched on first (ADOPT); the blog's moves run again at stamp 4
  * @version 1.4.0 - the blog's post and feed addresses move to its area and are forwarded; stamp 3
  * @version 1.3.0 - review F4: each move carries the stamp it arrived in, and a site runs only the moves newer than its stamp
  * @version 1.2.0 - /profile/change-tier moves to the store's account area; stamp 2
@@ -46,7 +50,19 @@ class PluginAddressMoves {
 	const SETTING = 'plugin_address_moves_done';
 
 	/** The newest stamp a move carries: a site holding it has had every move. */
-	const STAMP = '3';
+	const STAMP = '4';
+
+	/**
+	 * Features that moved out of core into a plugin: plugin => [a table
+	 * holding the feature's rows, the setting that switches it on, the stamp
+	 * it arrived in]. A site with a row there and the setting on, that holds
+	 * an older stamp, has the plugin installed (fetched from its upgrade
+	 * source when the files are not here) and activated before the rewrite.
+	 * Blog sites upgraded to 0.8.723 without the plugin lost their blog pages.
+	 */
+	const ADOPT = array(
+		'joinery_blog' => array('pst_posts', 'blog_active', 4),
+	);
 
 	/**
 	 * Every old address and where it went: [old, plugin, area, sub-path,
@@ -84,8 +100,8 @@ class PluginAddressMoves {
 		array('/book/',                          'bookings', 'book', '', 1),
 		array('/booking/manage',                 'bookings', 'book', 'manage', 1),
 		array('/mail/forward-confirm',           'mailbox', null, '/mailbox/forward-confirm', 1),
-		array('/post/',                          'joinery_blog', 'blog', 'post', 3),
-		array('/rss20_feed',                     'joinery_blog', 'blog', 'rss20_feed', 3),
+		array('/post/',                          'joinery_blog', 'blog', 'post', 4),
+		array('/rss20_feed',                     'joinery_blog', 'blog', 'rss20_feed', 4),
 	);
 
 	/**
@@ -99,8 +115,8 @@ class PluginAddressMoves {
 	 * included, is left alone. Records made later are born at the new address.
 	 */
 	const FORWARDS = array(
-		array('/post/',      'pst_posts', 'pst_link', 'joinery_blog', 'blog', 'post', 3),
-		array('/rss20_feed', null,        null,       'joinery_blog', 'blog', 'rss20_feed', 3),
+		array('/post/',      'pst_posts', 'pst_link', 'joinery_blog', 'blog', 'post', 4),
+		array('/rss20_feed', null,        null,       'joinery_blog', 'blog', 'rss20_feed', 4),
 	);
 
 	/** table => [primary key, rich-text columns, extra condition] */
@@ -172,9 +188,56 @@ class PluginAddressMoves {
 		if ($held >= (int)self::STAMP) {
 			return null;
 		}
+		// A plugin that cannot be switched on throws, so the stamp stays and
+		// the next sync tries again.
+		$adopted = self::adoptAll($held);
 		$changed = self::run($held);
+		if (!empty($adopted)) {
+			$changed['plugins.activated'] = implode(',', $adopted);
+		}
 		Setting::put(self::SETTING, self::STAMP);
 		return $changed;
+	}
+
+	/**
+	 * Install and activate each ADOPT plugin newer than $after that this site
+	 * uses and does not have on.
+	 *
+	 * @return array the plugins switched on
+	 */
+	public static function adoptAll(int $after): array {
+		$dblink = DbConnector::get_instance()->get_db_link();
+		$globals = Globalvars::get_instance();
+		$adopted = array();
+		foreach (self::ADOPT as $plugin => list($table, $setting, $stamp)) {
+			if ($stamp <= $after || PluginHelper::isPluginActive($plugin)) {
+				continue;
+			}
+			$exists = $dblink->prepare('SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?');
+			$exists->execute(array($table));
+			if (!$exists->fetchColumn() || !$dblink->query("SELECT 1 FROM $table LIMIT 1")->fetchColumn()) {
+				continue;
+			}
+			if (!$globals->get_setting($setting, true, true)) {
+				continue;
+			}
+			$manager = PluginManager::getInstance();
+			$row = Plugin::get_by_plugin_name($plugin);
+			if (!$row || $row->is_uninstalled()) {
+				$manager->install($plugin);
+			} elseif (!is_dir(PathHelper::getIncludePath('plugins/' . $plugin))) {
+				$manager->refreshFromUpstream($plugin);
+			}
+			$manager->activate($plugin);
+			PluginHelper::forgetActiveSet();
+			PluginAreas::forget();
+			if (!PluginHelper::isPluginActive($plugin)) {
+				throw new RuntimeException("$plugin is used here ($table has rows, $setting is on) and could not be switched on");
+			}
+			error_log("PluginAddressMoves: switched on $plugin, which this site uses ($table has rows)");
+			$adopted[] = $plugin;
+		}
+		return $adopted;
 	}
 
 	/**

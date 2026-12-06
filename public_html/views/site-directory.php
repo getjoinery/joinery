@@ -4,17 +4,10 @@
     require_once(PathHelper::getIncludePath('data/users_class.php'));
     require_once(PathHelper::getIncludePath('data/pages_class.php'));
     require_once(PathHelper::getIncludePath('data/videos_class.php'));
-    // Event/location classes are only needed for the events_active sections
-    // below; load them behind the plugin-active check so this core view keeps
-    // working when the event_manager plugin is absent. $events_available gates
-    // the Events/Locations sections on both the setting and class availability.
-    $events_available = false;
-    if (Globalvars::get_instance()->get_setting('events_active')
-        && PluginHelper::isPluginActive('event_manager')) {
-        require_once(PathHelper::getThemeFilePath('events_class.php', 'data', 'system', null, 'event_manager', false));
-        require_once(PathHelper::getThemeFilePath('locations_class.php', 'data', 'system', null, 'event_manager', false));
-        $events_available = class_exists('MultiEvent');
-    }
+    // The Events and Locations sections are the event_manager plugin's: its
+    // classes resolve only while it is active, and its events_active setting
+    // exists only where it is installed, so the class is asked first.
+    $events_available = class_exists('MultiEvent') && Globalvars::get_instance()->get_setting('events_active');
 
     $paged = new PublicPage();
     $paged->public_header([
