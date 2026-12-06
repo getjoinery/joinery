@@ -1,6 +1,6 @@
 {
     "name": "Joinery Blog",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "bootstrap": "includes/bootstrap.php",
     "areas": {
         "blog": {
