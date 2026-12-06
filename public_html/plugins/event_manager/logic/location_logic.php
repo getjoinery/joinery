@@ -3,8 +3,6 @@ function location_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 
-	require_once(PathHelper::getIncludePath('data/page_contents_class.php'));
-	require_once(PathHelper::getIncludePath('data/pages_class.php'));
 	require_once(PathHelper::getIncludePath('plugins/event_manager/data/locations_class.php'));
 
 	$session = SessionControl::get_instance();
@@ -14,9 +12,6 @@ function location_logic(array $input): LogicResult {
 
 	$settings = Globalvars::get_instance();
 	$page_vars['settings'] = $settings;
-	if(!$settings->get_setting('page_contents_active')){
-		return LogicResult::error('This feature is turned off');
-	}
 
 	$location = null;
 	if (!empty($input['slug'])) {

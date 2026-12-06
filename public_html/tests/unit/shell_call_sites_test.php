@@ -77,7 +77,6 @@ $read = array(
 	'plugins/support_desk/includes/SupportDocIndex.php'             => 1,
 	'utils/create_install_sql.php'                                  => 2,
 	'utils/install_extension.php'                                   => 1,
-	'utils/legacy_content_cleanup.php'                              => 1,
 	'utils/root_request.php'                                        => 5,
 	// +3 read 2026-11-22 (email_provider_sdk_removal WP8): upgrade_reload_web_php()'s two calls,
 	// whose $prefix is '' or the run's 'sudo -n ', and the prune script's run.

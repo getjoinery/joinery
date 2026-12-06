@@ -36,6 +36,8 @@
  * (the address checks in tests/unit/plugin_address_literals_test.php allow
  * this file by name).
  *
+ * @version 1.6.1 - a row is installed when it has an install id, not an install time (the sync stamps one on every row)
+ * @version 1.6.0 - pages moved into joinery_pages (ADOPT, stamp 5); each ADOPT entry names its area word, and absentPluginWord() lets the homepage tell a moved plugin's page that is not here
  * @version 1.5.2 - a row the sync registered but never installed is installed before activation (review B2)
  * @version 1.5.1 - an ADOPT plugin whose files are here is installed from them, never fetched again
  * @version 1.5.0 - a site that uses a feature that moved into a plugin has the plugin switched on first (ADOPT); the blog's moves run again at stamp 4
@@ -52,19 +54,42 @@ class PluginAddressMoves {
 	const SETTING = 'plugin_address_moves_done';
 
 	/** The newest stamp a move carries: a site holding it has had every move. */
-	const STAMP = '4';
+	const STAMP = '5';
 
 	/**
 	 * Features that moved out of core into a plugin: plugin => [a table
 	 * holding the feature's rows, the setting that switches it on, the stamp
-	 * it arrived in]. A site with a row there and the setting on, that holds
+	 * it arrived in, the word its public area answers at]. A site with a row there and the setting on, that holds
 	 * an older stamp, has the plugin installed (fetched from its upgrade
 	 * source when the files are not here) and activated before the rewrite.
 	 * Blog sites upgraded to 0.8.723 without the plugin lost their blog pages.
 	 */
 	const ADOPT = array(
-		'joinery_blog' => array('pst_posts', 'blog_active', 4),
+		'joinery_blog'  => array('pst_posts', 'blog_active', 4, 'blog'),
+		'joinery_pages' => array('pag_pages', 'page_contents_active', 5, 'page'),
 	);
+
+	/**
+	 * The plugin that moved out of core whose area word is $segment, when
+	 * that plugin's files are not on this site; null otherwise. The homepage
+	 * asks: an address under such a word answers nothing here, so it shows
+	 * the welcome page instead of forwarding to a 404. Every other address
+	 * (a theme's own page, a redirect row) is left to the router.
+	 *
+	 * @param string|null $plugins_dir the plugins directory to look in; the site's own when null
+	 */
+	public static function absentPluginWord(string $segment, ?string $plugins_dir = null): ?string {
+		if ($segment === '') {
+			return null;
+		}
+		$plugins_dir = rtrim($plugins_dir ?? PathHelper::getIncludePath('plugins'), '/');
+		foreach (self::ADOPT as $plugin => $rule) {
+			if (($rule[3] ?? null) === $segment && !is_dir($plugins_dir . '/' . $plugin)) {
+				return $plugin;
+			}
+		}
+		return null;
+	}
 
 	/**
 	 * Every old address and where it went: [old, plugin, area, sub-path,
@@ -228,11 +253,14 @@ class PluginAddressMoves {
 			// cannot write the plugins directory, so it fetches only where
 			// they are missing (a sync run by hand as root). The row the sync
 			// made for the files on disk was never installed, so it is
-			// installed here too: its install id and time are set.
+			// installed here too: its install id and time are set. The sync
+			// stamps an install time on every row whose manifest it reads, so
+			// "installed" is told by the install id, which only install()
+			// gives.
 			$manager = PluginManager::getInstance();
 			$present = is_dir(PathHelper::getIncludePath('plugins/' . $plugin));
 			$row = Plugin::get_by_plugin_name($plugin);
-			if (!$row || $row->is_uninstalled() || !$row->get('plg_installed_time')) {
+			if (!$row || $row->is_uninstalled() || PluginInstallIdentity::idOf($plugin) === null) {
 				$manager->install($plugin, !$present);
 			} elseif (!$present) {
 				$manager->refreshFromUpstream($plugin);

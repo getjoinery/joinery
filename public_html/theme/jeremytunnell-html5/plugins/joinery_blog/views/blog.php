@@ -48,7 +48,7 @@
 				</h2>
 				<div class="post-meta">
 					<span>By</span>
-					<a href="/page/about"><?php echo htmlspecialchars($author->display_name()); ?></a>
+					<?php $about_page = class_exists('Page') ? Page::get_by_link('about') : null; $about_url = $about_page ? $about_page->get_url() : null; ?><?php if ($about_url) { ?><a href="<?php echo htmlspecialchars($about_url); ?>"><?php echo htmlspecialchars($author->display_name()); ?></a><?php } else { ?><?php echo htmlspecialchars($author->display_name()); ?><?php } ?>
 					<span class="sep">/</span>
 					<span>on <?php echo LibraryFunctions::convert_time($post->get('pst_published_time'), 'UTC', 'America/New_York'); ?></span>
 				</div>

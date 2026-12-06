@@ -21,7 +21,7 @@ Core's route table is `includes/core_routes.php`, which returns it; `serve.php`,
 
 | Scenario | Example | Why fallback isn't enough |
 |----------|---------|--------------------------|
-| **URL placeholders** | `/page/{slug}` | URL captures a variable into `$params` for the view/logic |
+| **URL placeholders** | `/video/{slug}` | URL captures a variable into `$params` for the view/logic |
 | **Feature-flag gating** | `'check_setting' => 'events_active'` | Page should 404 when feature is disabled |
 | **Permission gating** | `'min_permission' => 10` | Page requires login/role check before rendering |
 | **Wildcard routes** | `/admin/*` → `adm/{path}` | Maps a URL prefix to a different directory |
@@ -71,13 +71,13 @@ This applies to logic files too (`logic/foo_logic.php`).
 
 ## Dynamic content pages: `pag_template`
 
-Most Pages render through `views/page.php` (and its themed overrides), which reads `pag_title`, `pag_body`, and `pag_component_layout` and produces markup. For Pages whose content depends on runtime state (e.g. a "thanks for signing up" page that formats the new user's name), set `pag_template` on the Page row:
+Pages belong to the Joinery Pages plugin ([overview](../plugins/joinery_pages/docs/overview.md)). Most render through the plugin's `views/page.php` (and a theme's copy at `theme/{theme}/plugins/joinery_pages/views/page.php`), which reads `pag_title` and `pag_component_layout` and produces markup. For Pages whose content depends on runtime state (e.g. a "thanks for signing up" page that formats the new user's name), set `pag_template` on the Page row:
 
 ```
 pag_template = 'page_register_thanks'
 ```
 
-`views/page.php` then delegates to `theme/{theme}/views/page_register_thanks.php`. That template is a normal view with `$page` available and no framework magic — write whatever PHP you need inline.
+The page view then delegates to `theme/{theme}/views/page_register_thanks.php`. That template is a normal view with `$page` available and no framework magic — write whatever PHP you need inline.
 
 A template's name starts with `page_`. `Page::prepare()` refuses a template that is not a `page_...` view in the theme, a plugin or the core views.
 
@@ -133,9 +133,9 @@ View-based routes, with optional URL placeholders captured into `$params`.
     '/robots.txt' => ['view' => 'views/robots'],
 
     // Slug-based content route — {slug} captured into $params['slug']
-    '/page/{slug}' => [
-        'view' => 'views/page',
-        'check_setting' => 'page_contents_active'
+    '/video/{slug}' => [
+        'view' => 'views/video',
+        'check_setting' => 'videos_active'
     ],
 
     // Wildcard — maps URL prefix to directory
@@ -252,7 +252,7 @@ A handler that returns `true` and writes nothing is answered with a 500 and a `R
 ## Common Patterns
 
 ### The site root
-`/` is a custom route driven by two settings. `alternate_homepage` (factory `/welcome`) is where a visitor who is not signed in lands; `alternate_loggedin_homepage` (factory `/profile`) is where a member lands, and falls back to the public one when blank. A value of `/welcome` renders the welcome page at the root: `views/index.php` through the theme chain, so the built-in front door (the site's name, a line saying it is private, a Sign in button, and a register link only where `register_active` is on) or the active theme's own homepage. A plugin's page (the blog's listing at `/blog`, say) or `/page/{slug}` renders that content at the root; a plugin page that is switched off (its plugin inactive, or its route's `check_setting` off) renders the welcome page instead. Any other path is a 302 to it. The homepage choices the settings page offers beyond the core ones come from plugins, as `SiteLinkRegistry` links in the `homepage` role. Both blank renders `views/index.php` too. A signed-in member who reaches `/login` is sent to the signed-in homepage.
+`/` is a custom route driven by two settings. `alternate_homepage` (factory `/welcome`) is where a visitor who is not signed in lands; `alternate_loggedin_homepage` (factory `/profile`) is where a member lands, and falls back to the public one when blank. A value of `/welcome` renders the welcome page at the root: `views/index.php` through the theme chain, so the built-in front door (the site's name, a line saying it is private, a Sign in button, and a register link only where `register_active` is on) or the active theme's own homepage. A plugin's page (the blog's listing at `/blog`, or a page at `/page/{slug}`, say) renders that content at the root; a plugin page that is switched off (its plugin inactive, or its route's `check_setting` off) renders the welcome page instead, and so does an address under the word of a plugin that moved out of core and is not on this site (`PluginAddressMoves::absentPluginWord()`). Any other path is a 302 to it. The homepage choices the settings page offers beyond the core ones come from plugins, as `SiteLinkRegistry` links in the `homepage` role. Both blank renders `views/index.php` too. A signed-in member who reaches `/login` is sent to the signed-in homepage.
 
 ### Simple public page
 ```

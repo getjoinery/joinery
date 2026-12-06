@@ -133,7 +133,7 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
   | page | published | `page_contents_active` |
   | video | open to any visitor: no permission level, group, access gate or tier | `videos_active` |
   | event | public (an unlisted event is not advertised) | `events_active` |
-  | location | published | `events_active`, `page_contents_active` |
+  | location | published | `events_active` |
   | product | active | `products_active` |
   | mailing_list | active and public (an unlisted list is not advertised) | `mailing_lists_active` |
   | forum_topic, forum_category | live, approved topics in public categories (`/forum/t/{id}/{slug}`) | |

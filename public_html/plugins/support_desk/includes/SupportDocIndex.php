@@ -35,6 +35,7 @@
  * The documents are this platform's own, read from its own archives; nothing
  * here reads a path a request named.
  *
+ * @version 0.4.2 - indexMarketing() indexes nothing without Joinery Pages
  * @version 0.4.1 - atomically() uses DbConnector::savepoint()
  * @version 0.4.0 - a release's index carries its menus: every page and its address (menuText, menuFor)
  * @version 0.3.0 - the map is one line a document; the prefix lists FAQ questions, not answers; a search hit carries its body
@@ -566,6 +567,10 @@ class SupportDocIndex {
 
 	/** This node's published public pages, as `current` rows. Returns how many. */
 	public static function indexMarketing(): int {
+		// Pages belong to Joinery Pages; without it this node has none to index.
+		if (!class_exists('Page')) {
+			return 0;
+		}
 		$db = DbConnector::get_instance()->get_db_link();
 		$pages = array();
 		try {

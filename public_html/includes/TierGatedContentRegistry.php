@@ -4,7 +4,7 @@
  *
  * The subscription-tier admin shows, per tier, how many pieces of each content
  * type are gated to require at least that tier. Which content types exist is not
- * fixed: core ships pages/files/videos, the store adds products,
+ * fixed: core ships files/videos, the store adds products,
  * event_manager adds events and the blog adds posts. Each provider declares one row — a human label plus
  * the table and the two columns the summary counts against — and the summary
  * iterates the registry instead of a hard-coded table map.
@@ -12,6 +12,7 @@
  * Fail soft: a content type whose plugin is inactive simply isn't registered and
  * drops out of the summary; nothing errors on a missing table.
  *
+ * @version 1.0.2 - pages register from the Joinery Pages plugin
  * @version 1.0.1 - posts register from the Joinery Blog plugin
  * @version 1.0.0
  */
@@ -43,7 +44,6 @@ class TierGatedContentRegistry {
 
     /** Register the core-owned gated content types. */
     public static function registerCoreDefaults(): void {
-        self::register('Pages', 'pag_pages', 'pag_tier_min_level', 'pag_delete_time');
         self::register('Files', 'fil_files', 'fil_tier_min_level', 'fil_delete_time');
         self::register('Videos', 'vid_videos', 'vid_tier_min_level', 'vid_delete_time');
         // Events register from event_manager's serve.php; Products from the store's;

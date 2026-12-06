@@ -33,10 +33,10 @@ class Location extends SystemBase {	public static $prefix = 'loc';
 	];
 
 	/**
-	 * The locations the sitemap and SEO inventory list: published and not deleted, while events (the route) and page contents (location_logic) are both switched on.
+	 * The locations the sitemap and SEO inventory list: published and not deleted, while events are switched on (the route's setting).
 	 */
 	public static function seo_public_records(): array {
-		return SeoPageMetadata::public_link_records('Location', 'loc_is_published = TRUE', array('events_active', 'page_contents_active'));
+		return SeoPageMetadata::public_link_records('Location', 'loc_is_published = TRUE', array('events_active'));
 	}
 
 		/**

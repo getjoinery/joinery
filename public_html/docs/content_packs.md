@@ -119,6 +119,8 @@ API's field floor (`is_unwritable_field()`) applies as well.
 | `PageContent` | `pac_location_name` | `pac_title`, `pac_com_component_id`, `pac_config` |
 | `Component` | `com_type_key` | none: found, never written |
 
+`Product` and `ProductVersion` are the store's, `Page` and `PageContent` Joinery Pages'. A pack that names a model whose plugin is not active is refused: the model is not one a pack may name on that site.
+
 The models hold the editors' rules: a page link and a block slug in the form the editors save
 (lower-case letters, digits, single dashes), a template that is a `page_...` view on the site, and a
 block type that is live and active. Each is judged only on a value the save changes.

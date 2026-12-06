@@ -2,6 +2,8 @@
 
 The Page Component System enables composing pages from reusable, configurable content blocks. Components combine a template, optional logic function, and admin-configurable settings.
 
+Component types and `ComponentRenderer` are core: themes and plugins draw a type anywhere with `render(null, 'type_key', $config)`. Component instances (saved blocks, `PageContent`) and the pages that place them belong to the Joinery Pages plugin ([overview](../plugins/joinery_pages/docs/overview.md)); without it, `render('slug')` finds nothing.
+
 ---
 
 ## Table of Contents
@@ -117,7 +119,7 @@ echo ComponentRenderer::render_component($component, ['heading' => 'Override']);
 
 ### Render a Page's Components
 
-Pages store an ordered array of `pac_page_content_id` values in `Page::pag_component_layout`. `Page::get_filled_content()` reads that array, loads the referenced `PageContent` rows in one query, and renders them in order via `render_component()`. If the layout is empty, the page renders `pag_body` directly.
+Pages store an ordered array of `pac_page_content_id` values in `Page::pag_component_layout`. `Page::get_filled_content()` reads that array, loads the referenced `PageContent` rows in one query, and renders them in order via `render_component()`. If the layout is empty, the page has no content.
 
 ```php
 // In a view:
@@ -289,8 +291,6 @@ Component instances are configured uses of component types. Stored in `pac_page_
 ### Loading Components
 
 ```php
-require_once(PathHelper::getIncludePath('data/page_contents_class.php'));
-
 // By slug
 $component = PageContent::get_by_slug('homepage-hero');
 
@@ -307,8 +307,6 @@ if ($component->is_component()) {
 ### Querying Components
 
 ```php
-require_once(PathHelper::getIncludePath('data/page_contents_class.php'));
-
 // All components (not legacy content)
 $components = new MultiPageContent(
     ['components_only' => true, 'deleted' => false]
@@ -316,7 +314,6 @@ $components = new MultiPageContent(
 $components->load();
 
 // Components attached to a specific page — load via the Page record
-require_once(PathHelper::getIncludePath('data/pages_class.php'));
 $page = new Page($page_id, TRUE);
 $rendered = $page->get_filled_content();   // renders layout components in order
 $layout_ids = $page->get_component_layout(); // returns array of pac_page_content_id values
@@ -881,7 +878,7 @@ the same editor, on saved rows and on rows added after load. See
 
 ### Component Instances (Admin)
 
-**URL:** `/admin/admin_components`
+**URL:** `/plugins/joinery_pages/admin/admin_components`
 
 - List all component instances
 - Add, edit, delete instances
@@ -890,7 +887,7 @@ the same editor, on saved rows and on rows added after load. See
 
 ### Components on Page Edit
 
-**URL:** `/admin/admin_page?pag_page_id=X`
+**URL:** `/plugins/joinery_pages/admin/admin_page?pag_page_id=X`
 
 The page edit view includes a Components card showing:
 - Components attached to this page (sourced from `pag_component_layout`)
@@ -899,14 +896,14 @@ The page edit view includes a Components card showing:
 
 ### Component Instance Edit
 
-**URL:** `/admin/admin_component_edit?pac_page_content_id=X`
+**URL:** `/plugins/joinery_pages/admin/admin_component_edit?pac_page_content_id=X`
 
 Dynamic form based on component type:
 1. Select component type (triggers page reload to show fields)
 2. Configure component-specific fields from schema
 3. Save returns to appropriate list (page or components)
 
-Page membership and display order are managed from the page edit surface (`/admin/admin_page`), not from the component edit form.
+Page membership and display order are managed from the page edit surface (`/plugins/joinery_pages/admin/admin_page`), not from the component edit form.
 
 ---
 

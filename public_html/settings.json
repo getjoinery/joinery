@@ -19,7 +19,7 @@
     "files": "File hosting",
     "drive": "Drive",
     "videos": "Video",
-    "cms": "Pages and homepage",
+    "cms": "Homepage",
     "urls": "URL rewriting",
     "messaging": "Messaging",
     "two_factor": "Two-factor authentication",
@@ -405,17 +405,6 @@
       "label": "Microsoft tenant",
       "type": "text",
       "helptext": "common accepts any Microsoft account. Name a directory id to restrict sign-in to one tenant."
-    },
-    {
-      "name": "page_contents_active",
-      "default": "1",
-      "group": "cms",
-      "label": "CMS module active",
-      "type": "select",
-      "options": {
-        "1": "Yes",
-        "0": "No"
-      }
     },
     {
       "name": "passkeys_enabled",

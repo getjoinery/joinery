@@ -74,14 +74,6 @@
             "parent": "users"
         },
         {
-            "slug": "pages",
-            "title": "Pages",
-            "url": "",
-            "order": 8,
-            "icon": "file-alt",
-            "settingActivate": "page_contents_active"
-        },
-        {
             "slug": "email-outbox",
             "title": "Outbox",
             "url": "admin_outbox",
@@ -256,27 +248,11 @@
             "parent": "system"
         },
         {
-            "slug": "pages-list",
-            "title": "Pages list",
-            "url": "admin_pages",
-            "order": 1,
-            "settingActivate": "page_contents_active",
-            "parent": "pages"
-        },
-        {
-            "slug": "page-components",
-            "title": "Page Components",
-            "url": "admin_components",
-            "order": 2,
-            "settingActivate": "page_contents_active",
-            "parent": "pages"
-        },
-        {
             "slug": "seo-pages",
             "title": "SEO Pages",
             "url": "admin_seo_pages",
-            "order": 3,
-            "parent": "pages"
+            "order": 15,
+            "parent": "system"
         },
         {
             "slug": "system-components",

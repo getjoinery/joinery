@@ -12,7 +12,6 @@ $page = new AdminPage();
 $page->admin_header(array(
 	'menu-id'     => 'seo-pages',
 	'breadcrumbs' => array(
-		'Pages'     => '/admin/admin_pages',
 		'SEO Pages' => '/admin/admin_seo_pages',
 		($spm->key ? 'Edit' : 'New') . ' SEO Row' => '',
 	),

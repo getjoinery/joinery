@@ -57,7 +57,7 @@ require_once(__DIR__ . '/includes/RouteHelper.php');
  * '/profile/*' => ['view' => 'views/profile/{path}']
  * '/ajax/*' => ['view' => 'ajax/{file}']       // Plugin override automatic
  * '/utils/*' => ['view' => 'utils/{file}']     // Plugin override automatic
- * '/page/{slug}' => ['view' => 'views/page', 'check_setting' => 'page_contents_active']  // {slug} captured into $params['slug']
+ * '/video/{slug}' => ['view' => 'views/video', 'check_setting' => 'videos_active']  // {slug} captured into $params['slug']
  * '/profile/calendar/entry/{parent_id}/occurrence/{occurrence_date}' => ['view' => 'views/profile/calendar']  // Multiple URL placeholders
  *
  * NOTE: All routes set $is_valid_page = true by default

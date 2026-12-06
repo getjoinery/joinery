@@ -32,9 +32,8 @@ $categories = Component::get_categories();
 
 $page = new AdminPage();
 $page->admin_header(array(
-	'menu-id' => 'pages',
+	'menu-id' => 'system-components',
 	'breadcrumbs' => array(
-		'Pages' => '/admin/admin_pages',
 		'Component Types' => '/admin/admin_component_types',
 		'View' => '',
 	),

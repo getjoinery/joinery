@@ -17,8 +17,9 @@
  *     });
  *
  * The callable runs when the link is asked for and returns
- * ['label' => string, 'url' => string] or null for "not now" (a setting off,
- * a url() of null).
+ * ['label' => string, 'url' => string], a list of them (one offer standing
+ * for many pages, such as every published page), or null for "not now" (a
+ * setting off, a url() of null).
  *
  * Roles:
  *   - suggested_page:    pages the 404 page suggests (any number).
@@ -26,7 +27,9 @@
  *                        offered); 'url' is the form's action.
  *   - homepage:          pages an admin may choose as the site's homepage
  *                        (any number); the homepage renders the page there.
+ *   - menu_link:         pages the menu editor offers to link (any number).
  *
+ * @version 1.2.0 - an offer may return a list of links; the menu_link role
  * @version 1.1.0 - the homepage role
  * @version 1.0.0
  */
@@ -57,8 +60,13 @@ class SiteLinkRegistry {
 		$out = array();
 		foreach (self::$offers[$role] ?? array() as $key => $link) {
 			$got = $link();
-			if (is_array($got) && isset($got['url']) && (string)$got['url'] !== '') {
-				$out[] = array('label' => (string)($got['label'] ?? ''), 'url' => (string)$got['url']);
+			if (!is_array($got)) {
+				continue;
+			}
+			foreach (array_is_list($got) ? $got : array($got) as $one) {
+				if (is_array($one) && isset($one['url']) && (string)$one['url'] !== '') {
+					$out[] = array('label' => (string)($one['label'] ?? ''), 'url' => (string)$one['url']);
+				}
 			}
 		}
 		return $out;

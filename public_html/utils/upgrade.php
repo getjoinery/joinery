@@ -34,6 +34,7 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.48 - the running tree's ADOPT list is read only where the class exists (a pre-swap file names only classes every site has)
 	 * @version 1.47 - a plugin a site uses but lacks (PluginAddressMoves::ADOPT, read from the staged release) is downloaded with the rest, as root
 	 * @version 1.46 - the database update and the theme and plugin sync run as the web user when this run is root
 	 *                (DeploymentHelper::asWebUser): both load plugin code. A run that cannot switch accounts
@@ -1702,7 +1703,7 @@
 				. ' ' . escapeshellarg($adopt_file) . ' 2>/dev/null');
 			$adopt_map = is_string($adopt_json) ? (json_decode($adopt_json, true) ?: array()) : array();
 		}
-		if (!$adopt_map && defined('PluginAddressMoves::ADOPT')) {
+		if (!$adopt_map && class_exists('PluginAddressMoves') && defined('PluginAddressMoves::ADOPT')) {
 			$adopt_map = PluginAddressMoves::ADOPT;
 		}
 		if ($adopt_map) {

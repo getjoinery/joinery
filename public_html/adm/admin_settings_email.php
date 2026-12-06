@@ -13,7 +13,6 @@
 
 	require_once(PathHelper::getIncludePath('data/settings_class.php'));
 	require_once(PathHelper::getIncludePath('data/email_templates_class.php'));
-	require_once(PathHelper::getIncludePath('data/pages_class.php'));
 
 	require_once(PathHelper::getIncludePath('adm/logic/admin_settings_email_logic.php'));
 

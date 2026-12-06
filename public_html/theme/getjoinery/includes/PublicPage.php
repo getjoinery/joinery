@@ -235,17 +235,30 @@ class PublicPage extends PublicPageBase {
         // header deliberately leaves out, so the top of the site tells one
         // story. It is this theme's markup rather than site data: the header
         // nav is editable in the admin, the footer is a design decision.
-        $footer_links = [
-            '/page/apps'                  => 'Apps',
-            '/page/install'               => 'Install',
-            '/page/pricing'               => 'Pricing',
-            '/page/leave-gmail'           => 'Leave Gmail',
-            '/page/nextcloud-alternative' => 'Nextcloud Alternative',
-            '/page/families'              => 'For Families',
-            '/page/small-business'        => 'For Small Businesses',
-            '/page/why'                   => 'Why Joinery',
-            '/page/about'                 => 'About',
-        ];
+        // Each link is the page's own address, shown while that page is
+        // published (and pages are on: without Joinery Pages there are none).
+        $footer_links = [];
+        if (class_exists('MultiPage')) {
+            $page_urls = [];
+            foreach (new MultiPage(['deleted' => false, 'published' => true, 'has_link' => true]) as $footer_page) {
+                $page_urls[$footer_page->get('pag_link')] = $footer_page->get_url();
+            }
+            foreach ([
+                'apps'                  => 'Apps',
+                'install'               => 'Install',
+                'pricing'               => 'Pricing',
+                'leave-gmail'           => 'Leave Gmail',
+                'nextcloud-alternative' => 'Nextcloud Alternative',
+                'families'              => 'For Families',
+                'small-business'        => 'For Small Businesses',
+                'why'                   => 'Why Joinery',
+                'about'                 => 'About',
+            ] as $slug => $label) {
+                if (isset($page_urls[$slug])) {
+                    $footer_links[$page_urls[$slug]] = $label;
+                }
+            }
+        }
     ?>
 
 <?php if ($this->show_site_chrome() && $this->_bare === ''): ?>

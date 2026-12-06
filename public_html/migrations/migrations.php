@@ -2202,3 +2202,24 @@
 	$migration['migration_file'] = NULL;
 	$migration['migration_sql'] = "DELETE FROM stg_settings WHERE stg_name IN ('use_blog_as_homepage', 'anti_spam_answer_comments')";
 	$migrations[] = $migration;
+
+	// SEO Pages sits under System: the Pages menu belongs to the Joinery Pages
+	// plugin and is gone on a site without it. Core menu rows are seeded
+	// without overwriting, so the existing row is moved here. Idempotent: only
+	// a row still under Pages moves.
+	$migration = array();
+	$migration['database_version'] = '254';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE amu_admin_menus SET amu_parent_menu_id = (SELECT amu_admin_menu_id FROM amu_admin_menus WHERE amu_slug = 'system' LIMIT 1), amu_order = 15 WHERE amu_slug = 'seo-pages' AND amu_parent_menu_id IN (SELECT amu_admin_menu_id FROM amu_admin_menus WHERE amu_slug = 'pages') AND EXISTS (SELECT 1 FROM amu_admin_menus WHERE amu_slug = 'system')";
+	$migrations[] = $migration;
+
+	// A plugin the address-moves step switched on before it installed a row
+	// the sync had registered (joinery_blog) has no install id. The backfill
+	// gives every installed plugin without one its id and ledger. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '255';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'plugin_install_ids_after_adopt.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;

@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.0 — pages leave for the Joinery Pages plugin; a homepage naming a moved plugin that is not here is the welcome page (pages_plugin spec §4).
  * @version 1.3.0 — the blog leaves for the Joinery Blog plugin; the homepage renders any active plugin's page (blog_plugin spec §3).
  * @version 1.2.0 — /pricing is core's page (TierOfferRegistry); /profile/change-tier is the store's (§11 step 4).
  * @version 1.1.0 — plugin pages leave: store, event_manager, email_lists, bookings and mailbox route their own (§11 step 3).
@@ -40,8 +41,6 @@ return [
     
     // Dynamic routes (unified content + simple routes)
     'dynamic' => [
-        // Slug-based content routes
-        '/page/{slug}'         => ['view' => 'views/page', 'check_setting' => 'page_contents_active'],
         // Drive public share links (anonymous-safe; the link is the grant).
         '/s/{token}'           => ['view' => 'views/share', 'check_setting' => 'drive_active'],
         // Drive itself: with Drive off the page is not there (404), as every
@@ -191,8 +190,10 @@ return [
         //   - a plugin's page  -> render it here (an address one of an active
         //                         plugin's routes answers, such as /blog); while
         //                         that plugin or the page's setting is off, the
-        //                         welcome page
-        //   - "/page/{slug}"   -> render that page's contents here
+        //                         welcome page; a page of a plugin that moved
+        //                         out of core and is not on this site
+        //                         (PluginAddressMoves::absentPluginWord), the
+        //                         welcome page too
         //   - "/welcome"       -> the welcome page (views/index.php, or the theme's own) here
         //   - any other URL    -> 302 redirect to it (so the front controller routes it normally)
         // Factory defaults are /welcome and /profile: a visitor sees a plain
@@ -219,18 +220,10 @@ return [
                 } else if($plugin_page !== null && $plugin_page['off']){
                     // The plugin, or the page's setting, is off: the welcome
                     // page, not a forward to a 404.
-                } else if($first_segment === 'page'){
-                    if($session->is_logged_in() || $settings->get_setting('page_contents_active')){
-                        require_once(PathHelper::getIncludePath('data/pages_class.php'));
-                        // views/page.php resolves the page itself, from the slug
-                        // in $params — the same way the /page/{slug} route feeds
-                        // it. Without this the homepage lookup runs with no slug
-                        // and the alternate homepage 404s.
-                        $params['slug'] = $page_pieces[2] ?? '';
-                        $page = Page::get_by_link($params['slug'], true);
-                        $template_file = $template_directory.'/views/page.php';
-                        $base_file = PathHelper::getIncludePath('views/page.php');
-                    }
+                } else if($plugin_page === null && PluginAddressMoves::absentPluginWord($first_segment) !== null){
+                    // A page of a plugin that moved out of core and is not
+                    // on this site (/page/about with no Joinery Pages): the
+                    // welcome page, not a forward to a 404.
                 } else if($alternate_page === '/welcome'){
                     // The welcome page renders here: the fallback below.
                 } else if($alternate_page !== '/' && $alternate_page[0] === '/'){

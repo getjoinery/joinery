@@ -12,6 +12,7 @@
  *
  * Only the enforced policy counts: a report-only one blocks nothing.
  *
+ * @version 1.1 - a saved block's text for problems() is PageContent::script_check_html() (Joinery Pages)
  * @version 1.0
  */
 class ContentScriptCheck {
@@ -100,24 +101,6 @@ class ContentScriptCheck {
 			}
 		}
 		return array_values(array_unique($out));
-	}
-
-	/**
-	 * Every string in a component's stored body and config, joined, for
-	 * problems(). The config is JSON whose text fields may hold HTML.
-	 */
-	public static function component_html(PageContent $content): string {
-		$parts = array((string)$content->get('pac_body'));
-		$config = $content->get('pac_config');
-		if (is_string($config)) {
-			$config = json_decode($config, true);
-		}
-		if (is_array($config)) {
-			array_walk_recursive($config, function ($v) use (&$parts) {
-				if (is_string($v) && strpos($v, '<') !== false) $parts[] = $v;
-			});
-		}
-		return implode("\n", $parts);
 	}
 
 	/** scheme://host[:port] of an absolute or protocol-relative URL; null for one on this site. */

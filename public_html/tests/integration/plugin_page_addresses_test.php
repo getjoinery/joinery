@@ -489,7 +489,10 @@ if (PluginAreas::declared('store') && PluginAreas::declared('event_manager')) {
 	foreach (PluginAddressMoves::MOVES as $move) {
 		$max = max($max, (int)$move[4]);
 	}
-	check((string)$max === PluginAddressMoves::STAMP, 'STAMP is the newest stamp a move carries');
+	foreach (PluginAddressMoves::ADOPT as $adopt) {
+		$max = max($max, (int)$adopt[2]);
+	}
+	check((string)$max === PluginAddressMoves::STAMP, 'STAMP is the newest stamp a move or an adoption carries');
 	check(PluginAddressMoves::rewriteHtml('<form action="/checkout"><a href=/cart_confirm>x</a></form>') === '<form action="/basket/checkout"><a href=/basket/confirm>x</a></form>',
 		'a form action and an unquoted link are rewritten too, the unquoted one left unquoted');
 	check(PluginAddressMoves::rewriteHtml('see ?action=/checkout now <img src="/x?action=/checkout">') === 'see ?action=/checkout now <img src="/x?action=/checkout">',

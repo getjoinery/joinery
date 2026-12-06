@@ -729,7 +729,9 @@ class HttpRoutingTestRunner {
         
         // Test real page URLs from database
         try {
-            require_once(PathHelper::getIncludePath('data/pages_class.php'));
+            if (!class_exists('MultiPage')) {
+                throw new Exception('Joinery Pages is not active');
+            }
             // Only a page an anonymous visitor may open answers 200: published,
             // not deleted, and not behind a tier. A draft another session made
             // (hunt9-page, 2026-10-30) answers 404, correctly.
@@ -748,7 +750,7 @@ class HttpRoutingTestRunner {
                 }
             }
         } catch (Exception $e) {
-            // Pages model might not exist
+            // Joinery Pages might not be active
         }
         
         // Test real product URLs from database. Product pages are store-plugin

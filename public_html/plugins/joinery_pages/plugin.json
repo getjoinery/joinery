@@ -1,0 +1,63 @@
+{
+    "name": "Joinery Pages",
+    "version": "1.0.0",
+    "bootstrap": "includes/bootstrap.php",
+    "areas": {
+        "page": {
+            "word": "page"
+        }
+    },
+    "description": "Pages an admin writes, built from blocks, with A/B tests, at /page/{slug}.",
+    "author": "Joinery",
+    "license": "PolyForm-Noncommercial-1.0.0",
+    "status": "stable",
+    "requires_entitlement": false,
+    "receives_upgrades": true,
+    "included_in_publish": true,
+    "requires": {
+        "php": ">=8.0"
+    },
+    "adminMenu": [
+        {
+            "slug": "pages",
+            "title": "Pages",
+            "url": "/plugins/joinery_pages/admin/admin_pages",
+            "order": 8,
+            "icon": "file-alt",
+            "settingActivate": "page_contents_active"
+        },
+        {
+            "slug": "pages-list",
+            "title": "Pages list",
+            "url": "/plugins/joinery_pages/admin/admin_pages",
+            "parent": "pages",
+            "order": 1,
+            "settingActivate": "page_contents_active"
+        },
+        {
+            "slug": "page-components",
+            "title": "Page Components",
+            "url": "/plugins/joinery_pages/admin/admin_components",
+            "parent": "pages",
+            "order": 2,
+            "settingActivate": "page_contents_active"
+        }
+    ],
+    "settingsGroups": {
+        "pages": "Pages"
+    },
+    "settings": [
+        {
+            "name": "page_contents_active",
+            "default": "1",
+            "legacy_core": true,
+            "group": "pages",
+            "label": "Pages active",
+            "type": "select",
+            "options": {
+                "1": "Yes",
+                "0": "No"
+            }
+        }
+    ]
+}

@@ -17,7 +17,7 @@
  *    create, read, update, list with a filter, a sort and a limit, count,
  *    count_all, trash; a missing id loads no key; the methods it writes, and
  *    its collection yields its class; a class extending it saves to it;
- *  - a core model (Page) and a native plugin's (Location) it was approved to
+ *  - a core model (Survey) and a native plugin's (Location) it was approved to
  *    read load by id; one it was not approved for throws, saying so;
  *  - a collection with no limit is read a page at a time;
  *  - a filter takes a list of values (any of them), as natively: ids or
@@ -102,7 +102,7 @@ function on_ui(array $input) {
 	$o['default_live'] = sbx_try(function () { return count(new MultiSbxLiveNotes(array('text' => 'alpha'))); });
 	$o['undelete'] = sbx_try(function () use ($n2) { return $n2->undelete(); });
 	$o['permanent'] = sbx_try(function () use ($n2) { return $n2->permanent_delete(); });
-	$o['page'] = (new Page((int)$v['page'], TRUE))->get('pag_title');
+	$o['survey'] = (new Survey((int)$v['survey'], TRUE))->get('svy_name');
 	$o['location'] = (new Location((int)$v['location'], TRUE))->get('loc_name');
 	$o['user'] = sbx_try(function () use ($v) { return (new User((int)$v['user'], TRUE))->key; });
 	$o['unlimited'] = count(new MultiNote(array()));
@@ -140,7 +140,7 @@ PHP;
 }
 
 $manifest = array(
-	'permissions' => array('records' => array('Page' => array('read'), 'Location' => array('read'))),
+	'permissions' => array('records' => array('Survey' => array('read'), 'Location' => array('read'))),
 	'limits' => array('memory_mb' => 32, 'timeout_ms' => 10000),
 );
 
@@ -164,7 +164,7 @@ function sbx_fm_checks(array $result, string $label, string $name, array $values
 		$label . ': a collection with no query of its own sends its default options as filters', json_encode(array($o['all_after_trash'] ?? null, $o['default_live'] ?? null)));
 	check(strpos((string)($o['undelete']['message'] ?? ''), 'admin') !== false && strpos((string)($o['permanent']['message'] ?? ''), 'never removes') !== false,
 		$label . ': restoring or removing a row is refused', json_encode(array($o['undelete'] ?? null, $o['permanent'] ?? null)));
-	check(($o['page'] ?? null) === $values['page_title'], $label . ': a core model it may read (Page) loads by id', json_encode($o['page'] ?? null));
+	check(($o['survey'] ?? null) === $values['survey_name'], $label . ': a core model it may read (Survey) loads by id', json_encode($o['survey'] ?? null));
 	check(($o['location'] ?? null) === $values['location_name'], $label . ': a native plugin\'s model it may read (Location) loads by id', json_encode($o['location'] ?? null));
 	check(($o['user']['threw'] ?? '') === 'SandboxPipeException' && strpos((string)($o['user']['message'] ?? ''), 'not approved') !== false,
 		$label . ': a model it was not approved for is refused, saying so', json_encode($o['user'] ?? null));
@@ -188,10 +188,10 @@ function sbx_fm_checks(array $result, string $label, string $name, array $values
 
 try {
 	check(SystemBase::$remote_store === null, 'On the site the model layer goes to the database (no remote store)');
-	$clash = SandboxPluginManager::modelCollisions('hts_clash', array('Page' => array('file' => 'pages_class.php')));
-	check(strpos(implode(' ', $clash), 'taken by the site') !== false, 'A model named like a core class (Page) is refused at install', json_encode($clash));
+	$clash = SandboxPluginManager::modelCollisions('hts_clash', array('Survey' => array('file' => 'surveys_class.php')));
+	check(strpos(implode(' ', $clash), 'taken by the site') !== false, 'A model named like a core class (Survey) is refused at install', json_encode($clash));
 	$described = SandboxConsent::describe(SandboxConsent::grantsOf(SandboxManifest::fromArray(array('name' => 'hts_desc', 'title' => 'x', 'version' => '1.0.0',
-		'platform' => 1, 'id' => '0123456789abcdef0123456789abcdef', 'permissions' => array('records' => array('Location' => array('read'), 'Page' => array('read')))), 'hts_desc')));
+		'platform' => 1, 'id' => '0123456789abcdef0123456789abcdef', 'permissions' => array('records' => array('Location' => array('read'), 'Survey' => array('read')))), 'hts_desc')));
 	check(isset($described['Read this program code']) && count($described['Read this program code']) === 1,
 		'Approving a native plugin\'s model names that plugin\'s code too, and core\'s none', json_encode($described['Read this program code'] ?? null));
 	if (!class_exists('Location')) {
@@ -200,20 +200,19 @@ try {
 	}
 	$admin = make_user('SbxModelsAdmin', 10);
 	$other = make_user('SbxModelsOther', 0);
-	$page = new Page(NULL);
-	$page->set('pag_title', 'Sandbox fence page ' . bin2hex(random_bytes(3)));
-	$page->set('pag_link', 'sbx-fence-' . bin2hex(random_bytes(4)));
-	$page->save();
-	$page->load();
-	harness_register_model('Page', (int)$page->key);
+	$survey = new Survey(NULL);
+	$survey->set('svy_name', 'Sandbox fence survey ' . bin2hex(random_bytes(3)));
+	$survey->save();
+	$survey->load();
+	harness_register_model('Survey', (int)$survey->key);
 	$location = new Location(NULL);
 	$location->set('loc_name', 'Sandbox fence hall ' . bin2hex(random_bytes(3)));
 	$location->set('loc_link', 'sbx-fence-hall-' . bin2hex(random_bytes(4)));
 	$location->save();
 	$location->load();
 	harness_register_model('Location', (int)$location->key);
-	$values = array('page' => (int)$page->key, 'location' => (int)$location->key, 'user' => (int)$other->key,
-		'page_title' => $page->get('pag_title'), 'location_name' => $location->get('loc_name'));
+	$values = array('survey' => (int)$survey->key, 'location' => (int)$location->key, 'user' => (int)$other->key,
+		'survey_name' => $survey->get('svy_name'), 'location_name' => $location->get('loc_name'));
 
 	$run = function (string $name, string $label, bool $fenced) use ($manifest, $admin, $values) {
 		// The site never includes the plugin's model file.
@@ -230,7 +229,7 @@ try {
 			};
 		}
 		$started = microtime(true);
-		$result = SandboxHost::ui($name, 'go', array('page' => $values['page'], 'location' => $values['location'], 'user' => $values['user']), $admin);
+		$result = SandboxHost::ui($name, 'go', array('survey' => $values['survey'], 'location' => $values['location'], 'user' => $values['user']), $admin);
 		$ms = (int)round((microtime(true) - $started) * 1000);
 		SandboxRunner::$command_override = null;
 		sbx_fm_checks($result, $label, $name, $values);

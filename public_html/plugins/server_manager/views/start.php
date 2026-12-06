@@ -7,6 +7,7 @@
  * start_logic hands them to the platform's own sign-in and sign-up handlers
  * and every success lands on the configure page (step 2).
  *
+ * @version 1.7 - the advanced install link shows only while that page exists (Joinery Pages)
  * @version 1.6 - the advanced install line says a business needs a licence and links both (hosting_after_purchase Li3)
  * @version 1.5 - one small line to the advanced install at the bottom (specs/own_linode_we_install.md W7)
  * @version 1.4 - the passkey button's script is assets/js/passkey-pages.js (no inline script)
@@ -112,8 +113,14 @@ $page->public_header(array(
 
 		</div>
 		<?php // The advanced install is here for whoever looks for it, and promoted nowhere (own_linode_we_install W7). ?>
-		<p class="sms-start-advanced">Prefer to install it yourself on a server of your own? See the
-			<a href="/page/advanced-install">advanced install</a>.<?php
+		<p class="sms-start-advanced"><?php
+			// The advanced install is a page this site writes (Joinery Pages);
+			// a site without it, or without that page, offers no link.
+			$sms_advanced = class_exists('Page') ? Page::get_by_link('advanced-install') : false;
+			if ($sms_advanced && $sms_advanced->get('pag_published_time') && $sms_advanced->get_url()) {
+				echo 'Prefer to install it yourself on a server of your own? See the <a href="'
+					. htmlspecialchars($sms_advanced->get_url()) . '">advanced install</a>.';
+			}
 			$sms_licences = BusinessLicense::offers();
 			if ($sms_licences) {
 				$sms_links = array();

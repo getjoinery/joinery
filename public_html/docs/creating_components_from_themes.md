@@ -344,7 +344,7 @@ If the component preview shows "Template file not found" but the file exists, th
 
 ### Step 6: Create a Component Instance
 
-1. Go to `/admin/admin_components` or a specific page's edit view
+1. Go to `/plugins/joinery_pages/admin/admin_components` (Joinery Pages) or a specific page's edit view
 2. Click **Add Component**
 3. Select "Simple Hero" as the type
 4. Fill in the configuration fields

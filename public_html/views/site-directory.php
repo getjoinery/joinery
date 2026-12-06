@@ -2,7 +2,6 @@
     require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
     require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
     require_once(PathHelper::getIncludePath('data/users_class.php'));
-    require_once(PathHelper::getIncludePath('data/pages_class.php'));
     require_once(PathHelper::getIncludePath('data/videos_class.php'));
     // The Events and Locations sections are the event_manager plugin's: its
     // classes resolve only while it is active, and its events_active setting
@@ -26,7 +25,7 @@
     <div class="row g-4">
         <?php
         $settings = Globalvars::get_instance();
-        if ($settings->get_setting('page_contents_active')):
+        if (class_exists('MultiPage') && $settings->get_setting('page_contents_active')):
         ?>
         <div class="col-lg-6">
             <div class="card shadow-sm rounded-4 h-100">
@@ -41,7 +40,7 @@
                     <ul class="list-unstyled mb-0">
                         <?php foreach ($pages as $page): ?>
                         <li class="py-2 border-bottom">
-                            <a href="/page/<?php echo $page->get_url(); ?>">
+                            <a href="<?php echo htmlspecialchars($page->get_url()); ?>">
                                 &rsaquo; <?php echo htmlspecialchars($page->get('pag_title')); ?>
                             </a>
                         </li>

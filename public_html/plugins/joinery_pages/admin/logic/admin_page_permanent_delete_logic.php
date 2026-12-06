@@ -1,0 +1,72 @@
+<?php
+
+/**
+ * Logic for admin_page_permanent_delete
+ * Handles permanent deletion of pages with smart component cascade:
+ * components used only by this page are permanently deleted;
+ * components shared with other active pages are left intact.
+ */
+function admin_page_permanent_delete_logic(array $input): LogicResult {
+	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
+	require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
+
+	$session = SessionControl::get_instance();
+
+	$page_vars = array();
+
+	// Handle POST - process deletion
+	if (!empty($input['confirm'])) {
+		$pag_page_id = LibraryFunctions::fetch_variable('pag_page_id', NULL, 1, 'You must provide a page to delete.', $input);
+
+		$page = new Page($pag_page_id, TRUE);
+		$page->assert_found();
+		$page->assert_can_write($session);
+
+		// Smart cascade: delete components not used by any other active page
+		$layout = $page->get_component_layout();
+		foreach ($layout as $pac_id) {
+			$component = new PageContent((int)$pac_id, TRUE);
+			if (!$component->key) continue;
+			$contexts = $component->get_test_contexts($pag_page_id);
+			if (empty($contexts)) {
+				$component->permanent_delete();
+			}
+		}
+
+		$page->permanent_delete();
+
+		return LogicResult::redirect('/plugins/joinery_pages/admin/admin_pages');
+	}
+
+	// Handle GET - display confirmation
+	$pag_page_id = LibraryFunctions::fetch_variable('pag_page_id', NULL, 1, 'You must provide a page to delete.', $input);
+
+	$page = new Page($pag_page_id, TRUE);
+	$page->assert_found();
+
+	$session->set_return('/plugins/joinery_pages/admin/admin_pages');
+
+	// Categorize components: will_delete (exclusive) vs will_keep (shared)
+	$layout = $page->get_component_layout();
+	$will_delete = [];
+	$will_keep = [];
+
+	foreach ($layout as $pac_id) {
+		$component = new PageContent((int)$pac_id, TRUE);
+		if (!$component->key) continue;
+		$contexts = $component->get_test_contexts($pag_page_id);
+		if (empty($contexts)) {
+			$will_delete[] = $component;
+		} else {
+			$will_keep[] = ['component' => $component, 'pages' => $contexts];
+		}
+	}
+
+	$page_vars['page'] = $page;
+	$page_vars['pag_page_id'] = $pag_page_id;
+	$page_vars['will_delete'] = $will_delete;
+	$page_vars['will_keep'] = $will_keep;
+	$page_vars['session'] = $session;
+
+	return LogicResult::render($page_vars);
+}

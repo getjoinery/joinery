@@ -36,10 +36,10 @@ class SeoPageMetadata extends SystemBase {
 
 	// Which entity types have public, indexable pages (used by the sitemap,
 	// public-path enumeration, and the admin SEO pages) is contributed by the
-	// active plugins: core registers page/video, store
+	// active plugins: core registers video, store
 	// registers product, event_manager event/location, email_lists
 	// mailing_list, the forum its topics and categories, joinery_blog
-	// post, each from its plugin bootstrap. Each
+	// post, joinery_pages page, each from its plugin bootstrap. Each
 	// registration carries the model class + Multi class, the file that defines
 	// them, the URL namespace, the admin edit-URL prefix (id appended), and the
 	// Open Graph type.
@@ -48,10 +48,10 @@ class SeoPageMetadata extends SystemBase {
 	/**
 	 * Register a public entity type. Idempotent (last-wins by type).
 	 *
-	 * @param string $namespace      the first segment the pages sit under ('page' for /page/{link}), or for a
+	 * @param string $namespace      the first segment the pages sit under ('video' for /video/{link}), or for a
 	 *                               plugin area {area:PLUGIN.LABEL} (optionally /sub after it), which follows the
 	 *                               word the site gave the area
-	 * @param string $admin_edit_url id-append prefix, e.g. '/admin/admin_page_edit?pag_page_id='
+	 * @param string $admin_edit_url id-append prefix, e.g. '/admin/admin_video_edit?vid_video_id='
 	 * @param string $og_type        Open Graph type for the entity's pages
 	 */
 	public static function register_entity_class(string $type, string $class, string $multi, string $file, string $namespace, string $admin_edit_url, string $og_type = 'website'): void {
@@ -94,10 +94,10 @@ class SeoPageMetadata extends SystemBase {
 
 	/** Register the core-owned public entity types. */
 	public static function register_core_entity_classes(): void {
-		self::register_entity_class('page',         'Page',        'MultiPage',        'data/pages_class.php',         'page', '/admin/admin_page_edit?pag_page_id=', 'website');
 		self::register_entity_class('video',        'Video',       'MultiVideo',       'data/videos_class.php',        'video', '/admin/admin_video_edit?vid_video_id=', 'article');
 		// event + location are registered from event_manager's serve.php;
-		// product from the store's serve.php; mailing_list from email_lists'.
+		// product from the store's serve.php; mailing_list from email_lists';
+		// page from joinery_pages' bootstrap.
 	}
 
 	private static $per_request_lookup_cache = array();

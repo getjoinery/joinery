@@ -9,6 +9,7 @@
  * types, the store registers `product`, event_manager registers `event`/`location`.
  * Unregistered types are simply not synced (the photo row is still created).
  *
+ * @version 1.0.2 - page registers from the Joinery Pages plugin
  * @version 1.0.1 - post registers from the Joinery Blog plugin
  * @version 1.0.0
  */
@@ -40,9 +41,9 @@ class EntityPhotoRegistry {
     /** Register the core-owned entity types. */
     public static function registerCoreDefaults(): void {
         self::register('user', 'User', 'data/users_class.php');
-        self::register('page', 'Page', 'data/pages_class.php');
         // event + location register from event_manager's serve.php; product
-        // from the store's; mailing_list from email_lists'; post from joinery_blog's.
+        // from the store's; mailing_list from email_lists'; post from joinery_blog's; page from
+        // joinery_pages'.
     }
 
     /** Clear the registry (tests only). */

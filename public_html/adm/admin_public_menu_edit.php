@@ -6,8 +6,6 @@
 	require_once(PathHelper::getIncludePath('/includes/LibraryFunctions.php'));
 
 	require_once(PathHelper::getIncludePath('/data/public_menus_class.php'));
-	require_once(PathHelper::getIncludePath('/data/pages_class.php'));
-	require_once(PathHelper::getIncludePath('/data/page_contents_class.php'));
 
 	$session = SessionControl::get_instance();
 
@@ -76,16 +74,13 @@
 		'validation' => ['required' => true]
 	]);
 
-	$search_criteria = array('deleted' => false);
-	$pages = new MultiPage(
-		$search_criteria,
-		NULL,
-		NULL,
-		NULL);
-	$numrecords = $pages->count_all();
-	if($numrecords){
-		$pages->load();
-		$optionvals = array('' => '-- None --') + $pages->get_dropdown_array_link();
+	// Pages the active plugins offer for linking (Joinery Pages: its pages).
+	$link_choices = array();
+	foreach (SiteLinkRegistry::links('menu_link') as $link) {
+		$link_choices[$link['url']] = $link['label'];
+	}
+	if ($link_choices) {
+		$optionvals = array('' => '-- None --') + $link_choices;
 		$formwriter->dropinput("pmu_link_choose", "Link existing page", [
 			'options' => $optionvals,
 			'visibility_rules' => [

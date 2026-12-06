@@ -33,7 +33,7 @@ Before any row is inserted, `save_visitor_event()` short-circuits on `SessionCon
 
 **Historical note:** The filter was silently reporting every real bot as *not a bot* for a long time due to a reversed `strpos()` — so bot traffic was being counted in `vse_visitor_events`. When the filter was fixed, page-view totals typically drop by 20–40% on small sites as bot traffic stops being recorded. If you compare pre- and post-fix analytics numbers, expect that discontinuity.
 
-The same filter gates A/B test counters — see [`ab_testing.md`](ab_testing.md).
+The same filter gates A/B test counters — see [A/B Testing](../plugins/joinery_pages/docs/ab_testing.md).
 
 ### Recording events
 

@@ -429,7 +429,7 @@ $page->begin_box(array('altlinks' => $altlinks));
 
                 $formwriter->begin_form();
                 $formwriter->textinput('diagnose_url', 'URL to diagnose', [
-                    'placeholder' => '/page/about or https://example.com/page',
+                    'placeholder' => '/about or https://example.com/about',
                     'validation' => ['required' => true]
                 ]);
                 $formwriter->hiddeninput('action', '', ['value' => 'diagnose_url']);
@@ -606,7 +606,7 @@ $page->begin_box(array('altlinks' => $altlinks));
 
                 $formwriter->begin_form();
                 $formwriter->textinput('url', 'URL to invalidate', [
-                    'placeholder' => '/page/about?param=value',
+                    'placeholder' => '/about?param=value',
                     'validation' => ['required' => true]
                 ]);
                 $formwriter->hiddeninput('action', '', ['value' => 'invalidate_url']);
@@ -622,7 +622,7 @@ $page->begin_box(array('altlinks' => $altlinks));
 
                 $formwriter->begin_form();
                 $formwriter->textinput('url', 'URL to exclude', [
-                    'placeholder' => '/page/dynamic',
+                    'placeholder' => '/dynamic',
                     'validation' => ['required' => true]
                 ]);
                 $formwriter->hiddeninput('action', '', ['value' => 'mark_nostatic']);

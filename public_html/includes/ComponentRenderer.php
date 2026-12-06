@@ -20,6 +20,7 @@
  *   echo ComponentRenderer::render_component($component_instance);
  *
  * @see /specs/page_component_system.md
+ * @version 1.8.0 - saved blocks and A/B tests belong to Joinery Pages: slug mode finds nothing without it
  * @version 1.7.0 - a plugin component's logic function is found in its plugin's logic/components/
  * @version 1.6.1 - a component type's template path and logic function are bounded at the sink (unseal_daemon.md C3)
  * @version 1.6.0
@@ -65,10 +66,9 @@ class ComponentRenderer {
 		// --- Resolve component instance and/or type ---
 
 		if (!empty($slug)) {
-			// Slug mode: load instance from database
-			require_once(PathHelper::getIncludePath('data/page_contents_class.php'));
-
-			$component_instance = PageContent::get_by_slug($slug);
+			// Slug mode: load instance from database. Saved blocks belong to
+			// Joinery Pages; without it there are none to find.
+			$component_instance = class_exists('PageContent') ? PageContent::get_by_slug($slug) : null;
 
 			if (!$component_instance) {
 				return self::debug_output("Component not found", $debug_label);
@@ -127,8 +127,9 @@ class ComponentRenderer {
 
 		// A/B variant application — no-op unless PageContent has an active test.
 		// Runs before fields are read so variant body overrides flow into rendering.
-		require_once(PathHelper::getIncludePath('data/ab_tests_class.php'));
-		AbTest::apply_variant($component_instance);
+		if (class_exists('AbTest')) {
+			AbTest::apply_variant($component_instance);
+		}
 
 		$component_type = $component_instance->get_component_type();
 		if (!$component_type) {
@@ -425,8 +426,9 @@ class ComponentRenderer {
 	 * @return bool True if component exists, is a component type, and is not deleted
 	 */
 	public static function exists($slug) {
-		require_once(PathHelper::getIncludePath('data/page_contents_class.php'));
-
+		if (!class_exists('PageContent')) {
+			return false;
+		}
 		$component_instance = PageContent::get_by_slug($slug);
 		if (!$component_instance) {
 			return false;

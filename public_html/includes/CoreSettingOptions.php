@@ -11,6 +11,7 @@
  * returns an empty array rather than throwing when the thing it reads is
  * absent — a settings page has to render even on a half-configured install.
  *
+ * @version 1.3 - published pages come from SiteLinkRegistry's homepage role too (Joinery Pages)
  * @version 1.2 - homepage candidates from plugins come from SiteLinkRegistry's homepage role
  * @version 1.1 - the mailing-list option sources moved to the email_lists plugin (EmailListOptions)
  * @version 1.0
@@ -131,21 +132,14 @@ class CoreSettingOptions {
 		return Address::get_timezone_drop_array();
 	}
 
-	/** Published pages, plus the pages active plugins offer, as homepage candidates. */
+	/** The welcome and sign-in pages, plus the pages active plugins offer, as homepage candidates. */
 	public static function homepageTargets(): array {
-		require_once(PathHelper::getIncludePath('data/pages_class.php'));
-
-		$pages = new MultiPage(array('deleted' => false, 'published' => true), NULL, NULL, NULL);
-		$pages->load();
-
 		// The welcome page leads: it is the factory homepage, and a select
 		// whose stored value is not among its options renders unselected and
 		// saves as blank the next time the settings page is submitted.
 		$options = array('/welcome' => 'Welcome page', '/login' => 'Sign-in page');
-		foreach ($pages->get_dropdown_array_link() as $url => $label) {
-			$options[$url] = 'Page - ' . $label;
-		}
-		// Pages the active plugins offer as a homepage (the blog's listing).
+		// Pages the active plugins offer as a homepage (the blog's listing,
+		// each published page).
 		foreach (SiteLinkRegistry::links('homepage') as $link) {
 			$options[$link['url']] = $link['label'];
 		}

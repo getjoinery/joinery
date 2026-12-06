@@ -23,7 +23,7 @@
 				<h1 class="page-title"><?php echo htmlspecialchars($post->get('pst_title')); ?></h1>
 				<div class="post-meta">
 					<span>By</span>
-					<a href="/page/about">Jeremy Tunnell</a>
+					<?php $about_page = class_exists('Page') ? Page::get_by_link('about') : null; $about_url = $about_page ? $about_page->get_url() : null; ?><?php if ($about_url) { ?><a href="<?php echo htmlspecialchars($about_url); ?>">Jeremy Tunnell</a><?php } else { ?>Jeremy Tunnell<?php } ?>
 					<span class="sep">/</span>
 					<span>on <?php echo LibraryFunctions::convert_time($post->get('pst_published_time'), 'UTC', 'America/New_York'); ?></span>
 				</div>

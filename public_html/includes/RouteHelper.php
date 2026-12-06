@@ -533,7 +533,7 @@ class RouteHelper {
      * This unified method handles all dynamic content routes:
      * 1. Simple view routes ('/login' => ['view' => 'views/login'])
      * 2. System routes with placeholders ('/admin/*' => ['view' => 'adm/{path}'])
-     * 3. Slug-based content routes ('/page/{slug}' => ['view' => 'views/page'])
+     * 3. Slug-based content routes ('/video/{slug}' => ['view' => 'views/video'])
      *
      * @param array $route Route configuration
      * @param array $params URL parameters
@@ -836,11 +836,11 @@ class RouteHelper {
     /**
      * Extract parameters from route pattern and actual request path
      * 
-     * Converts route patterns like '/page/{slug}', '/plugins/{plugin}/assets/*' or '/video/{slug}' 
+     * Converts route patterns like '/plugins/{plugin}/assets/*' or '/video/{slug}' 
      * into regex patterns and extracts the parameter values from the actual request path. 
      * Handles both semantic placeholders (single segments) and wildcards (multi-segment).
      * For example:
-     * - pattern '/page/{slug}' with path '/page/about-us' returns ['slug' => 'about-us']
+     * - pattern '/video/{slug}' with path '/video/intro' returns ['slug' => 'intro']
      * - pattern '/plugins/{plugin}/assets/*' with path '/plugins/controld/assets/css/style.css' 
      *   returns ['plugin' => 'controld', 'path' => 'css/style.css']
      * Essential for content routes and static routes that need URL parameters.
@@ -905,11 +905,11 @@ class RouteHelper {
      * Centralizes the pattern conversion logic used by both matchesPattern() and extractRouteParams().
      * 
      * Examples:
-     * - '/page/{slug}' becomes '#^/page/([^/]+)$#' (unnamed) or '#^/page/(?P<slug>[^/]+)$#' (named)
+     * - '/video/{slug}' becomes '#^/video/([^/]+)$#' (unnamed) or '#^/video/(?P<slug>[^/]+)$#' (named)
      * - '/admin/*' becomes '#^/admin/(.*)$#'
      * - '/user/{id}/posts/{postId}' works with ANY placeholder names
      * 
-     * @param string $pattern Route pattern (e.g., '/page/{slug}', '/admin/*')
+     * @param string $pattern Route pattern (e.g., '/video/{slug}', '/admin/*')
      * @param bool $named_groups Whether to use named capture groups (for parameter extraction)
      * @return string Regex pattern ready for preg_match
      */
@@ -941,7 +941,7 @@ class RouteHelper {
      * This method handles pattern matching with semantic placeholders:
      * 1. Exact matches: '/admin' matches '/admin' 
      * 2. Semantic placeholders: '/plugins/{plugin}/assets/*' - {plugin} = single segment, * = multi-segment
-     * 3. Parameter patterns: '/page/{slug}' matches '/page/about-us'
+     * 3. Parameter patterns: '/video/{slug}' matches '/video/intro'
      * 4. Wildcard patterns: '/admin/*' matches '/admin/settings/users' (multi-segment)
      * Core pattern matching logic used by matchRoute().
      * 

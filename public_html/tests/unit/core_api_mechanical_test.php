@@ -205,24 +205,24 @@ $page = new AdminPage();
 $reflect = new ReflectionMethod('PublicPageBase', 'renderActionEntry');
 
 $button = $reflect->invoke($page, 'Soft Delete', array(
-	'post'   => '/admin/admin_page',
-	'hidden' => array('action' => 'delete', 'pag_page_id' => 7),
+	'post'   => '/admin/admin_video',
+	'hidden' => array('action' => 'delete', 'vid_video_id' => 7),
 ), 'dropdown-item');
 
-check(strpos($button, '<form method="POST" action="/admin/admin_page"') !== false,
+check(strpos($button, '<form method="POST" action="/admin/admin_video"') !== false,
 	'an action entry renders as a POST form');
 check(strpos($button, 'name="action" value="delete"') !== false
-	&& strpos($button, 'name="pag_page_id" value="7"') !== false,
+	&& strpos($button, 'name="vid_video_id" value="7"') !== false,
 	'carrying its parameters as hidden fields');
 check(strpos($button, '<button type="submit"') !== false && strpos($button, '<a href') === false,
 	'and as a button, never a link');
 
-$plain = $reflect->invoke($page, 'Edit', '/admin/admin_page_edit?pag_page_id=7', 'dropdown-item');
-check(strpos($plain, '<a href="/admin/admin_page_edit?pag_page_id=7"') !== false,
+$plain = $reflect->invoke($page, 'Edit', '/admin/admin_video_edit?vid_video_id=7', 'dropdown-item');
+check(strpos($plain, '<a href="/admin/admin_video_edit?vid_video_id=7"') !== false,
 	'a plain string entry is still a link — going somewhere is a GET');
 
 $confirmed = $reflect->invoke($page, 'Permanent Delete', array(
-	'post'    => '/admin/admin_page',
+	'post'    => '/admin/admin_video',
 	'hidden'  => array('action' => 'permanent_delete'),
 	'confirm' => 'Delete permanently?',
 ), 'dropdown-item');
