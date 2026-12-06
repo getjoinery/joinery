@@ -1160,4 +1160,31 @@ return [
 			error_log('sm_041: ' . intval($n) . ' waiting SSH install job(s) closed.');
 		},
 	],
+	[
+		// A node only watched from outside (no agent) was given a backup
+		// folder that nothing can ever write to. Each such folder stops taking
+		// backups, and one that holds none is closed.
+		'id' => 'sm_042_close_watched_only_backup_folders',
+		'version' => '1.30.287',
+		'up' => function($dbconnector) {
+			$drained = 0;
+			$closed = 0;
+			foreach (new MultiManagedNode(array('mgn_skip_joinery_checks' => true, 'deleted' => false)) as $node) {
+				if (!$node->is_watched_only()) {
+					continue;
+				}
+				foreach (StorageSpace::of_owner(StorageSpace::OWNER_NODE, (int)$node->key) as $space) {
+					if ($space->is_active()) {
+						$space->drain();
+						$drained++;
+					}
+					if ($space->is_draining() && $space->is_empty()) {
+						$space->retire();
+						$closed++;
+					}
+				}
+			}
+			error_log('sm_042: ' . $drained . ' backup folder(s) of watched-only nodes stopped, ' . $closed . ' empty one(s) closed.');
+		},
+	],
 ];

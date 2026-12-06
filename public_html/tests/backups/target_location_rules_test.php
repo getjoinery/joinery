@@ -25,6 +25,7 @@
  *
  * Run: php tests/backups/target_location_rules_test.php
  *
+ * @version 1.2 - a node only watched from outside is given no folder until an agent joins it
  * @version 1.1 - nodes back up through storage spaces; target names are unique
  */
 
@@ -174,6 +175,21 @@ if (class_exists('ManagedNode')) {
 		'a new node is given its own folder on the target Where new backups go names');
 	$again = $node->open_default_backup_space();
 	check($again && (int)$again->key === (int)$space->key, 'a node that already has a space keeps it');
+	$watched = new ManagedNode(NULL);
+	$watched->set('mgn_name', 'HarnessTest Watched ' . $suffix);
+	$watched->set('mgn_slug', 'harnesstest-watched-' . $suffix);
+	$watched->set('mgn_host', '192.0.2.13');
+	$watched->set('mgn_skip_joinery_checks', true);
+	$watched->save();
+	harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $watched->key);
+	check($watched->is_watched_only() && $watched->open_default_backup_space() === null,
+		'a node only watched from outside is given no folder: nothing could back it up');
+	$watched->set('mgn_agent_public_key', base64_encode(random_bytes(32)));
+	$watched->save();
+	$joined = $watched->open_default_backup_space();
+	if ($joined) { harness_register_row('sps_storage_spaces', 'sps_storage_space_id', $joined->key); }
+	check(!$watched->is_watched_only() && $joined && (int)$joined->get('sps_bkt_backup_target_id') === (int)$def->key,
+		'  and once an agent joins it, it is given one');
 	$db->prepare("UPDATE bkt_backup_targets SET bkt_enabled = false WHERE bkt_backup_target_id = ?")->execute(array((int)$def->key));
 	$late = new ManagedNode(NULL);
 	$late->set('mgn_name', 'HarnessTest Late ' . $suffix);

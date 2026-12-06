@@ -23,6 +23,8 @@
  *
  * Both sides are driven by advance(), from the AdvanceHandovers task.
  *
+ * @version 1.4 - a node only watched from outside sends only folders that hold backups: an empty one
+ *                is not carried, so it is neither refused for want of a target nor opened there
  * @version 1.3 - issue_code asks Access whether the owner is an administrator
  * @version 1.2 - Advance Management Handovers refuses a join filed for an arrival that already ended (refuse_stray_joins)
  * @version 1.1 - a row only watched from outside is never the management node's own machine, even at its address
@@ -218,8 +220,9 @@ class ManagementHandover {
 	/** The node's storage spaces that still hold or take backups, as the receiver matches them. */
 	private static function spaces_of(ManagedNode $node): array {
 		$out = array();
+		$watched = $node->is_watched_only();
 		foreach (StorageSpace::of_owner(StorageSpace::OWNER_NODE, (int)$node->key) as $space) {
-			if ($space->is_retired()) {
+			if ($space->is_retired() || ($watched && $space->is_empty())) {
 				continue;
 			}
 			$target = $space->target();

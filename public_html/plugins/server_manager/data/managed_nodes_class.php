@@ -2,6 +2,8 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.87 - is_watched_only(): a node only watched from outside is given no backup storage space;
+ *                one is opened when an agent joins it
  * @version 1.86 - adopt_reported_site_domain(): the first address a joined node reports turns its uptime
  *                monitoring on, so a joined site that stops answering opens an incident
  * @version 1.85 - site_domain_refusal() shared by the empty-address fill and the node page's Update the address;
@@ -803,12 +805,25 @@ class ManagedNode extends SystemBase {
 		if (!$this->key) {
 			throw new Exception('A node is given its backup storage once it is saved.');
 		}
+		// Nothing can ever back up a machine that has no agent; it is given
+		// its folder when an agent joins it (AgentChannelEndpoint::approveJoin).
+		if ($this->is_watched_only()) {
+			return null;
+		}
 		try {
 			return StorageSpace::open_default(StorageSpace::OWNER_NODE, (int)$this->key);
 		} catch (StorageSpaceException $e) {
 			error_log('ManagedNode: no backup storage space for node ' . $this->get('mgn_slug') . ': ' . $e->getMessage());
 			return null;
 		}
+	}
+
+	/**
+	 * Watched only from outside: no agent, and the Joinery checks are off, so
+	 * the management node only sees whether it answers (a relay, a DNS server).
+	 */
+	public function is_watched_only(): bool {
+		return trim((string)$this->get('mgn_agent_public_key')) === '' && (bool)$this->get('mgn_skip_joinery_checks');
 	}
 
 	/** The node's active storage space: where its new backups go, or null (its own disk only). */
@@ -1401,7 +1416,7 @@ class ManagedNode extends SystemBase {
 			if (trim((string)$this->get('mgn_container_name')) !== '' && trim((string)$this->get('mgn_host')) !== '') {
 				ManagedHost::place_node($this);
 			}
-			if (!StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$this->key)) {
+			if (!$this->is_watched_only() && !StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$this->key)) {
 				foreach (StorageSpace::of_owner(StorageSpace::OWNER_NODE, (int)$this->key) as $space) {
 					if ($space->is_draining()) {
 						$space->set('sps_state', StorageSpace::STATE_ACTIVE);
