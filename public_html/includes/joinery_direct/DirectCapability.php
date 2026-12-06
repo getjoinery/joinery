@@ -26,7 +26,9 @@
  * so it is not the SSRF surface SafeHttpClient addresses — the concern here is
  * the VOLUME of attacker-driven lookups.
  *
- * @version 1.4
+ * @version 1.5
+ * @changelog 1.5 - the cache write is a declared content-free write: a request that opened sealed
+ *   mail still caches what DNS said instead of being refused by the hot-turn rule
  * @changelog 1.4 - the cache row is the server's own write (server_initiated_write): a page view that
  *   looks a domain up may record what DNS just said
  * @changelog 1.3 - the peer lookup cap is 240 a minute, not 60: a multi-tenant host's sites share
@@ -280,8 +282,12 @@ class DirectCapability {
 			$row->set('jdc_expires_time', $expires);
 			$row->set('jdc_update_time', gmdate('Y-m-d H:i:s'));
 			// Reconciliation: what DNS just said, kept for the next lookup, on
-			// whatever request asked, page views included.
-			\SystemBase::server_initiated_write(function () use ($row) { $row->save(); });
+			// whatever request asked, page views included. Every value is public
+			// DNS for the domain, so the write is content-free even on a request
+			// that opened sealed mail (the reader looks up a sender's domain).
+			\SystemBase::server_initiated_write(function () use ($row) {
+				\SealedEgressGuard::contentFree('direct_capability', function () use ($row) { $row->save(); });
+			});
 		} catch (\Throwable $e) {
 			// A cache that cannot be written must not take down the delivery it was
 			// only meant to speed up.

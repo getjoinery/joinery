@@ -27,6 +27,8 @@
  * anchor does may break the request it runs in: a store it cannot open or
  * write is logged under [fortress-anchor] and the request goes on.
  *
+ * @version 1.13 - "not yet sealed" and "not yet marked as draining" are logged once a day per row
+ *   per node, not on every request that reads the row
  * @version 1.12 - PROOF_UNREAD: a proof the site had no session to look up, a site fault (reviewer2 WP2 B1)
  * @version 1.11 - PROOF_MISSING, PROOF_FAILED: a weakening change without the vault's proof (FortressProof)
  * @version 1.10 - forgetMark(): a released savepoint's mark is let go (reviewer2 R12)
@@ -451,7 +453,7 @@ class FortressAnchor {
 	 * Record a failed check and say whether the caller must refuse. Every
 	 * failure is a security event: the error log line under [fortress-anchor],
 	 * the vault audit log, and the site's error reporting. A row the migration
-	 * has not reached is logged apart and never counts as a failure.
+	 * has not reached is logged apart, once a day per row, and never counts as a failure.
 	 *
 	 * @return bool true when the caller must refuse (only once ENFORCE is on)
 	 */
@@ -470,7 +472,11 @@ class FortressAnchor {
 			return $refuse;
 		}
 		if ($outcome === self::NOT_YET_SEALED) {
-			error_log('[fortress-anchor] not yet sealed: ' . $fact . ' ' . $row_id);
+			// Expected until the migration reaches the row, and asked on every
+			// request that reads it: the fleet read needs which rows, once a day.
+			if (self::firstTodayOnNode('not_yet_sealed.' . $fact . '.' . $row_id)) {
+				error_log('[fortress-anchor] not yet sealed: ' . $fact . ' ' . $row_id);
+			}
 			return false;
 		}
 		error_log('[fortress-anchor] ' . $outcome . ': ' . $fact . ' ' . $row_id
@@ -598,7 +604,9 @@ class FortressAnchor {
 		if (!$migrated) {
 			if (!isset(self::$reported['unmarked:' . $fact . ':' . $row_id])) {
 				self::$reported['unmarked:' . $fact . ':' . $row_id] = true;
-				error_log('[fortress-anchor] not yet marked as draining: ' . $fact . ' ' . $row_id);
+				if (self::firstTodayOnNode('unmarked_drain.' . $fact . '.' . $row_id)) {
+					error_log('[fortress-anchor] not yet marked as draining: ' . $fact . ' ' . $row_id);
+				}
 			}
 			return !self::ENFORCE;
 		}

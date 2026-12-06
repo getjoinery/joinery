@@ -78,6 +78,7 @@
  * egressGated() (hot OR a caller-declared durable restriction), while the
  * write-guard keeps asking isHot() alone.
  *
+ * @version 1.11 - direct_capability: DirectCapability's DNS cache row is a declared content-free write
  * @version 1.10 - email_outbox: the outbox row of a content-free send is a declared content-free write
  * @version 1.9 - mail_read_audit: MailboxReadAudit's foreign-read rows are a declared content-free write (mail_access_hardening WP1)
  * @version 1.8 - the X25519 frames (v1.seal., v1.edgeseal.) are not sealed blobs
@@ -149,8 +150,13 @@ class SealedEgressGuard {
 	 *                 EGRESS_CONTENT_FREE, and its outcome (QueuedEmail): the
 	 *                 recipients, subject, template and status, never its
 	 *                 body or stored message (specs/email_outbox.md §3.5).
+	 *   direct_capability — DirectCapability's cache of what public DNS says
+	 *                 about a domain's Joinery Direct service (host, port,
+	 *                 published keys, expiry): a page that opened sealed mail
+	 *                 looks up its sender's domain and is hot when it caches.
 	 */
-	const CONTENT_FREE_WRITE_SITES = array('vault_audit', 'vault_keys', 'mail_read_audit', 'email_outbox');
+	const CONTENT_FREE_WRITE_SITES = array('vault_audit', 'vault_keys', 'mail_read_audit', 'email_outbox',
+		'direct_capability');
 
 	/** @var bool has this process opened sealed content? */
 	private static $hot = false;

@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --filter=fortress_anchor
  *
+ * @version 1.2 - a row not yet sealed is logged once a day per row
  * @version 1.1 - replacements resolve by transaction id (reviewer2 L1-L3), one store per database (L6)
  * @version 1.0
  */
@@ -127,6 +128,22 @@ check(FortressAnchor::check('vault', 3, 1, $vault, '') === FortressAnchor::NOT_Y
 	'before the migration finishes, an empty seal is "not yet sealed", not a failure');
 check(FortressAnchor::check('mailbox', 11, 1, fa_mailbox(), 'fa1.' . str_repeat('A', 43)) === FortressAnchor::MISMATCH,
 	'a made-up seal fails');
+
+// A row not yet sealed is read on every request; its line is for the fleet
+// read, which needs the row once a day, not once per request.
+$log_file = $scratch . '/not_yet_sealed.log';
+$prior_log = ini_set('error_log', $log_file);
+foreach (array(1, 2, 3) as $ignored) {
+	FortressAnchor::newRequest();
+	FortressAnchor::failed('vault', 3, FortressAnchor::NOT_YET_SEALED);
+}
+FortressAnchor::newRequest();
+FortressAnchor::failed('vault', 4, FortressAnchor::NOT_YET_SEALED);
+ini_set('error_log', $prior_log === false ? '' : $prior_log);
+$logged = (string)@file_get_contents($log_file);
+check(substr_count($logged, 'not yet sealed: vault 3') === 1,
+	'a row not yet sealed is logged once a day, not on every request', $logged);
+check(substr_count($logged, 'not yet sealed: vault 4') === 1, 'another row still gets its own line');
 
 $real_key = FortressAnchor::key();
 FortressAnchor::useKeyForTest(random_bytes(32));

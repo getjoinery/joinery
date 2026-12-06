@@ -36,6 +36,7 @@
  *
  * Run: php tests/run.php db --filter=sealed_egress_guard
  *
+ * @version 1.6 - DirectCapability's DNS cache is a declared content-free writer
  * @version 1.5 - MailboxReadAudit is a declared content-free writer (mail_access_hardening WP1)
  * @version 1.4 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.3 - v2 (X-Wing) seal and edge-seal prefixes count as sealed
@@ -396,6 +397,22 @@ try {
 		});
 	}) === null, 'a declared site writes its metadata while hot');
 	check($write(seg_long('after')) !== null, 'and the rule is back the moment it returns');
+
+	// The mail reader looks up a sealed message's sender domain; what DNS says
+	// about it is public and is cached on that same hot request.
+	SealedEgressGuard::reset();
+	SealedEgressGuard::noteScopeOpened($owner_id);
+	SealedEgressGuard::markHot('mail:9:iem_sender');
+	$cap_domain = 'seg-' . bin2hex(random_bytes(4)) . '.invalid';
+	$cap_store = new ReflectionMethod('DirectCapability', 'store');
+	$cap_store->invoke(null, $cap_domain, array('host' => 'direct.' . $cap_domain, 'port' => 443,
+		'keys' => array('k1' => base64_encode(random_bytes(32)), 'k2' => base64_encode(random_bytes(32)))));
+	$cap_row = DirectCapabilityCache::forDomain($cap_domain);
+	if ($cap_row !== null) {
+		harness_register_row('jdc_direct_capability_cache', 'jdc_direct_capability_cache_id', (int)$cap_row->key);
+	}
+	check($cap_row !== null && strlen((string)$cap_row->get('jdc_keys')) > SealedEgressGuard::THRESHOLD,
+		'a hot request still caches a domain\'s published Direct keys');
 	$undeclared = null;
 	try {
 		SealedEgressGuard::contentFree('anything_else', function () {});
@@ -433,8 +450,9 @@ try {
 		implode(', ', $callers['consentToValues(']));
 	sort($callers['contentFree(']);
 	check($callers['contentFree('] === array('data/queued_emails_class.php', 'includes/VaultAudit.php', 'includes/VaultCeremonies.php',
-			'includes/VaultPreviousKeys.php', 'plugins/mailbox/includes/MailboxReadAudit.php'),
-		'and only the vault audit, the vault row\'s own key writes, the mail read audit and a content-free email\'s outbox row declare a content-free write',
+			'includes/VaultPreviousKeys.php', 'includes/joinery_direct/DirectCapability.php',
+			'plugins/mailbox/includes/MailboxReadAudit.php'),
+		'and only the vault audit, the vault row\'s own key writes, the mail read audit, a content-free email\'s outbox row and the Direct DNS cache declare a content-free write',
 		implode(', ', $callers['contentFree(']));
 
 	// =====================================================================
