@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.169 - the source is read from the output as stored, the agent's JSON with its slashes escaped
+ *                (1.168 never found it, so a rollout still halted)
  * @version 1.168 - a same-version apply from another site than this plane says to point the site's upgrade source here;
  *                the job stays completed (result source_elsewhere), a setting to change, not a failed upgrade
  * @version 1.167 - a host report's security_pending keeps docker_series, a newer Docker release series than the one
@@ -1722,9 +1724,13 @@ class JobResultProcessor {
 			?: LibraryFunctions::get_joinery_version();
 	}
 
-	/** The site an upgrade run downloaded its core archive from (https://host), or '' when its output does not say. */
+	/**
+	 * The site an upgrade run downloaded its core archive from (https://host),
+	 * or '' when its output does not say. The job's output is kept as the
+	 * agent's JSON, where every / is written \/, so those are read as /.
+	 */
 	private static function upgrade_source_seen(string $output): string {
-		if (preg_match('#Downloading core archive: (https?://[^/\s]+)#', $output, $m)) {
+		if (preg_match('#Downloading core archive: (https?://[^/\s"]+)#', str_replace('\\/', '/', $output), $m)) {
 			return $m[1];
 		}
 		return '';

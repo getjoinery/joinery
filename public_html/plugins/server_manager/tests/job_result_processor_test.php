@@ -344,6 +344,11 @@ check(strpos($v['reason'], 'upgrades from https://getjoinery.com') !== false
 	'a same-version run from another site names that source and says to point the site here', $v['reason']);
 check(($v['source_elsewhere'] ?? '') === 'https://getjoinery.com',
 	'it names the source, so the job stays completed and a rollout skips the node');
+// As the job keeps it: the agent's JSON, every / written \/ (job 274291).
+$v = jrp_call('behind_verdict', array('completed', '', json_encode(array('api_version' => '1.0', 'data' => array('output' => $same_from_old))),
+	'0.8.726', '0.8.728', 'https://dev.getjoinery.com'));
+check(($v['source_elsewhere'] ?? '') === 'https://getjoinery.com' && strpos($v['reason'], 'upgrades from https://getjoinery.com') !== false,
+	'the source is read from the output as stored, JSON with escaped slashes', $v['reason']);
 $v = jrp_call('behind_verdict', array('completed', '', $same_from_old, '0.8.726', '0.8.727', 'https://getjoinery.com'));
 check(strpos($v['reason'], '0.8.727 is not published') !== false,
 	'a same-version run from this plane itself still says the release is not published', $v['reason']);
