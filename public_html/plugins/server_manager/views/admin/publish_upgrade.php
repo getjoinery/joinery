@@ -16,6 +16,8 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.27 - a site managed elsewhere links to that management node's Server Manager, and is told a rollout
+ *                there republishes it
  * @version 1.26 - an edited publisher no longer sends the operator to a shell when this node's agent runs
  *                the signed copy of it (agent 1.143.0, signed_copy.go)
  * @version 1.25 - a site whose agent answers to another management node is told to publish from there, even
@@ -277,10 +279,11 @@ function publish_self_pairing_advice() {
 	$own_url = rtrim((string)LibraryFunctions::get_absolute_url(), '/');
 	$manager = ManagedNode::managed_by();
 	if ($manager !== null) {
+		$dashboard = htmlspecialchars(rtrim($manager, '/') . '/admin/server_manager', ENT_QUOTES);
 		return 'This site is managed by ' . htmlspecialchars($manager) . ', and a release is built by a '
-			. 'site\'s own agent at the request of the management node that manages it. Publish this site '
-			. 'from that management node: open this site\'s node detail page there, Updates tab, '
-			. 'Publish Release on This Node.';
+			. 'site\'s own agent at the request of the management node that manages it. A rollout there '
+			. 'republishes this site after upgrading it. To publish by hand: open <a href="' . $dashboard . '">'
+			. 'its Server Manager</a>, this site\'s node, Updates tab, Publish Release on This Node.';
 	}
 	return 'This management node has no record of itself, and a publish runs as a job of this '
 		. 'machine\'s own agent. Connect this site to itself: on the Management Node page '

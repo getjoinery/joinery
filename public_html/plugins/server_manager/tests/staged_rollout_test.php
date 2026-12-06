@@ -596,4 +596,79 @@ check((string)$nr->get('srl_status') === StagedRollout::STATUS_HALTED && $step_o
 	'it ends halted with the node left skipped', json_encode($nr->steps()));
 
 
+section('A node that hands out releases is republished after its apply');
+// getjoinery.com is a management node of this one that every new install
+// takes its releases from: an apply alone left it offering the old release.
+$mk_pub = function ($suffix) use ($mk) {
+	$n = $mk($suffix, 'apply_update,check_status,publish_upgrade');
+	$n->set('mgn_agent_server_manager', 'active');
+	$n->set('mgn_site_url', 'https://harness-srl-' . $suffix . '.invalid');
+	$n->save();
+	$n->load();
+	return $n;
+};
+$prior = StagedRollout::running();
+if ($prior) { StagedRolloutRunner::stop($prior, null); }
+$pub = $mk_pub('pub');
+$rp = StagedRolloutRunner::start(array($pub->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $rp->key);
+$pjob = new ManagementJob($rp->steps()[0]['job_id'], TRUE);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $pjob->key);
+$then = StagedRolloutRunner::job_params($pjob)['then_publish'] ?? null;
+check(is_array($then) && ($then['target'] ?? '') === $release && trim((string)($then['release_notes'] ?? '')) !== ''
+	&& empty($then['deploy_all']),
+	'its apply carries the publish to follow, of this release, with notes and no deploy of its own', json_encode($then));
+$finish($pjob, 'completed', srl_apply(array('version_after' => $release)));
+StagedRolloutRunner::advance($rp); $rp->load();
+$pjob->load();
+$after = ApplyAndPublish::followUp($pjob);
+check(($after['outcome'] ?? '') === 'started' && !empty($after['publish_job_id']),
+	'a good apply starts the republish at once', json_encode($after));
+if (!empty($after['publish_job_id'])) {
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $after['publish_job_id']);
+}
+check($rp->steps()[0]['verdict'] === 'running' && $rp->is_running()
+	&& strpos((string)$rp->steps()[0]['reason'], 'republishing') !== false,
+	'the step waits on the republish, and says so', json_encode($rp->steps()[0]));
+$pubjob = new ManagementJob((int)($after['publish_job_id'] ?? 0), TRUE);
+$pubjob->set('mjb_status', 'completed');
+$pubjob->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
+$pubjob->save();
+StagedRolloutRunner::advance($rp); $rp->load();
+check($rp->steps()[0]['verdict'] === 'passed', 'a completed republish passes the step', json_encode($rp->steps()[0]));
+
+// A republish that fails halts the rollout by name: it is not left quietly behind.
+$pub2 = $mk_pub('pubfail');
+$rf = StagedRolloutRunner::start(array($pub2->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $rf->key);
+$fjob = new ManagementJob($rf->steps()[0]['job_id'], TRUE);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $fjob->key);
+$finish($fjob, 'completed', srl_apply(array('version_after' => $release)));
+StagedRolloutRunner::advance($rf); $rf->load();
+$fjob->load();
+$fafter = ApplyAndPublish::followUp($fjob);
+if (!empty($fafter['publish_job_id'])) {
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $fafter['publish_job_id']);
+	$fp = new ManagementJob((int)$fafter['publish_job_id'], TRUE);
+	$fp->set('mjb_status', 'failed');
+	$fp->set('mjb_error_message', 'harness: the publisher refused');
+	$fp->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
+	$fp->save();
+}
+StagedRolloutRunner::advance($rf); $rf->load();
+check((string)$rf->get('srl_status') === StagedRollout::STATUS_HALTED
+	&& strpos((string)$rf->get('srl_halt_reason'), 'republishing the release there failed') !== false
+	&& strpos((string)$rf->get('srl_halt_reason'), 'the publisher refused') !== false,
+	'a failed republish halts the rollout, naming the node and the publisher\'s reason', (string)$rf->get('srl_halt_reason'));
+
+// A plain site gets no publish.
+$plain = $mk('plain');
+$rq = StagedRolloutRunner::start(array($plain->key), null);
+harness_register_row('srl_staged_rollouts', 'srl_staged_rollout_id', $rq->key);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $rq->steps()[0]['job_id']);
+check(!isset(StagedRolloutRunner::job_params(new ManagementJob($rq->steps()[0]['job_id'], TRUE))['then_publish']),
+	'a plain site\'s apply carries no publish');
+StagedRolloutRunner::stop($rq, null);
+
+
 harness_finish();
