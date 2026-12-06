@@ -148,16 +148,16 @@ check($marker($stage, 'plugins', 'forkplug') === 'live-fork', 'a forked plugin k
 check($marker($stage, 'plugins', 'plainplug') === 'incoming', 'a plain plugin is the incoming copy');
 check(!file_exists("$stage/theme/README"), 'a plain file under theme/ is not carried');
 
-section('Allow upgrade: a live true lets the next deploy replace the fork');
+section('Updates turned on: a live true lets the next deploy replace the fork');
 
-// The operator pressed Allow upgrade: set_receives_upgrades wrote true into
+// The operator turned Updates from Joinery on: set_receives_upgrades wrote true into
 // the live manifest. Same trees, next deploy.
 $manifest = json_decode((string)file_get_contents("$live/theme/forked/theme.json"), true);
 $manifest['receives_upgrades'] = true;
 file_put_contents("$live/theme/forked/theme.json", json_encode($manifest));
 $put($stage, 'theme', 'forked', array('receives_upgrades' => true, 'version' => '1.4.0'), 'incoming');
 $result = DeploymentHelper::copyPreservedToStaging($live, $stage, false);
-check($marker($stage, 'theme', 'forked') === 'incoming', 'after Allow upgrade the incoming copy stands');
+check($marker($stage, 'theme', 'forked') === 'incoming', 'after updates are turned on the incoming copy stands');
 
 $rmtree($work);
 harness_finish();

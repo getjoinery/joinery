@@ -64,7 +64,7 @@ See: docs/deploy_and_upgrade.md > Directory Structure
 
 ## Will an upgrade overwrite a plugin or theme I changed?
 
-Not if it is marked as a local copy. A plugin or theme with `receives_upgrades` set to `false` is kept as it is across every upgrade. Uploaded extensions get this setting automatically. **Allow upgrade** on the Plugins and Themes pages lets the next upgrade replace the copy.
+Not if it is marked as a local copy. A plugin or theme with `receives_upgrades` set to `false` is kept as it is across every upgrade. Uploaded extensions get this setting automatically. Turning **Updates from Joinery** on, on the Plugins and Themes pages, lets the next upgrade replace the copy.
 
 The Updates page lists every local copy under **Kept out of updates**, with the version the upgrade source ships.
 

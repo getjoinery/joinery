@@ -10,6 +10,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
  * @version 1.7 - `installer_status`: each active plugin's last host installer run, and ?installer_request=
  *                shows a Run setup again request's panel (plugin_installer_from_the_browser.md)
  * @version 1.6 - Sync counts only the plugin migrations that applied; a failed or deferred one is named in the list, not counted
+ * @version 1.6 - ?download=NAME sends the installed copy as a ZIP; an upload from a plugin's own row must hold that plugin
  * @version 1.5 - a sandboxed plugin waiting on approval: activate says so, with a link to approve it; never looked up as a fork
  * @version 1.4 - `edited`: shipped plugins whose files changed here since
  *                install, for Edited since install and Keep my changes
@@ -78,7 +79,16 @@ function admin_plugins_logic(array $input): LogicResult {
 	// An action, or the one GET that is not one: the warning for a refused
 	// upload. A bare ?show_upload=1 used to fall through to "Invalid plugin
 	// name" because any input at all was treated as an action.
-	if ($action !== '' || isset($input['unsigned'])) {
+	// Download is a read, so it is a link: the installed copy as a ZIP.
+	if ($action === '' && isset($input['download'])) {
+		Access::demand(10, $session);
+		try {
+			PluginManager::getInstance()->sendZip((string)$input['download']);
+		} catch (Exception $e) {
+			$message = 'Download failed: ' . htmlspecialchars($e->getMessage());
+			$message_type = 'danger';
+		}
+	} elseif ($action !== '' || isset($input['unsigned'])) {
 		// Every action here installs, activates, repairs or removes code.
 		Access::demand(10, $session);
 
@@ -92,7 +102,7 @@ function admin_plugins_logic(array $input): LogicResult {
 			// comes back as the warning below.
 			try {
 				if (isset($_FILES['plugin_zip']) && $_FILES['plugin_zip']['error'] === UPLOAD_ERR_OK) {
-					$outcome = PackageInstallPage::upload('plugin', $_FILES['plugin_zip']['tmp_name'], (int)$session->get_user_id());
+					$outcome = PackageInstallPage::upload('plugin', $_FILES['plugin_zip']['tmp_name'], (int)$session->get_user_id(), (string)($input['expect_name'] ?? ''));
 					if ($outcome['outcome'] === 'pending_replace') {
 						// Already installed: nothing is queued until the
 						// operator says Replace on the panel below.
@@ -314,7 +324,7 @@ function admin_plugins_logic(array $input): LogicResult {
 							(int)$session->get_user_id());
 						$message = $upgradable
 							? 'The next deploy will replace your copy of "' . htmlspecialchars($plugin_name) . '" with the version Joinery ships.'
-							: 'Plugin "' . htmlspecialchars($plugin_name) . '" is a local fork: deploys leave it alone until Allow upgrade is pressed.';
+							: 'Plugin "' . htmlspecialchars($plugin_name) . '" is a local fork: deploys leave it alone until Updates from Joinery is turned on.';
 						$message_type = 'success';
 					}
 

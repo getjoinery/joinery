@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php --only=tests/security/package_signature_test.php
  *
+ * @version 1.7 - carriesTrustedListing() and isShipped(): whose package an installed one is
  * @version 1.6 - a plugin's own vendor/ is signed whole, a vendor .gitignore and .git left out, and git ignores
  *   none of it (specs/plugin_own_vendor.md WP1)
  * @version 1.3 - the fork mark written false then true leaves a package unedited; an unreadable file is not
@@ -364,8 +365,8 @@ file_put_contents($plugin . '/includes/Fixture.php', "<?php // changed\n");
 check(PackageSignature::editedSinceInstall($plugin, $stranger_keys) === null, 'nor is one signed by a key this machine does not trust');
 
 // The fork mark is written into the signed manifest. Writing back the value
-// it shipped with gives back the signed bytes, so Disable upgrade then Allow
-// upgrade on an untouched package leaves it untouched (reviewer2 F1). The
+// it shipped with gives back the signed bytes, so updates off then
+// updates on, on an untouched package leaves it untouched (reviewer2 F1). The
 // fixture's manifest is laid out the way json_encode would NOT write it.
 list($site, $plugin) = $signed_plugin('edit_fork_mark', array_merge($files, array(
 	'plugin.json' => "{\n  \"name\": \"fixture\",\n  \"version\": \"1.0.0\",\n  \"description\": \"a/b\",\n  \"receives_upgrades\": true\n}\n",
@@ -378,10 +379,10 @@ $writer->dir = $plugin;
 $writer->writeManifestReceivesUpgrades('fixture', false);
 $m = json_decode((string)file_get_contents($plugin . '/plugin.json'), true);
 check(($m['receives_upgrades'] ?? null) === false && ($m['description'] ?? null) === 'a/b',
-	'Disable upgrade writes false and keeps every other member', json_encode($m));
+	'Updates off writes false and keeps every other member', json_encode($m));
 $writer->writeManifestReceivesUpgrades('fixture', true);
 check(PackageSignature::editedSinceInstall($plugin, $keys_file) === null,
-	'then Allow upgrade restores the signed bytes: not edited', (string)file_get_contents($plugin . '/plugin.json'));
+	'then updates on restores the signed bytes: not edited', (string)file_get_contents($plugin . '/plugin.json'));
 
 // A file this process cannot read is no evidence of an edit (a deploy midway
 // through putting permissions back). Root reads anything, so only as non-root.
@@ -398,6 +399,39 @@ list($site, $plugin) = $signed_plugin('edit_cached', $files);
 check(PackageSignature::editedSinceInstall($plugin, $keys_file) === null, 'the first answer is read from the files');
 file_put_contents($plugin . '/includes/Fixture.php', "<?php // later\n");
 check(PackageSignature::editedSinceInstall($plugin, $keys_file) === null, 'and the same request gets the same answer');
+
+section('Whose package it is: a listing a trusted key signed, edited since or not');
+
+list($site, $plugin) = $signed_plugin('ours_untouched', $files);
+check(PackageSignature::carriesTrustedListing($plugin, $keys_file), 'an untouched package carries our listing');
+
+list($site, $plugin) = $signed_plugin('ours_edited', $files);
+file_put_contents($plugin . '/includes/Fixture.php', "<?php class Fixture { /* mine */ }\n");
+check(PackageSignature::carriesTrustedListing($plugin, $keys_file), 'so does one whose files were changed here since');
+
+list($site, $plugin) = $signed_plugin('ours_no_listing', $files);
+unlink($plugin . '/' . PackageSignature::MANIFEST_NAME);
+check(!PackageSignature::carriesTrustedListing($plugin, $keys_file), 'a package with no listing does not');
+
+list($site, $plugin) = $signed_plugin('ours_stranger', $files);
+check(!PackageSignature::carriesTrustedListing($plugin, $stranger_keys), 'nor does one signed by a key this machine does not trust');
+
+// isShipped(): the listing answers first; without one the source's catalog
+// does, and where that is unknown the answer is yes.
+if (!MarketplaceClient::is_root()) {
+	$published = null;
+	try { $published = MarketplaceClient::published_names('plugins'); } catch (Throwable $e) {}
+	list($site, $plugin) = $signed_plugin('shipped_unlisted', $files);
+	unlink($plugin . '/' . PackageSignature::MANIFEST_NAME);
+	$writer->dir = $plugin;
+	$unlisted = 'no_such_plugin_in_any_catalog';
+	check($writer->isShipped($unlisted) === ($published === null),
+		'a package with no listing that the catalog does not name is not shipped (shipped only where the catalog is unknown)',
+		$published === null ? 'catalog unknown' : 'catalog known');
+	if (is_array($published) && $published !== array()) {
+		check($writer->isShipped($published[0]) === true, 'a package with no listing that the catalog names is shipped', $published[0]);
+	}
+}
 
 section('A plugin\'s own vendor/ is signed whole (specs/plugin_own_vendor.md WP1)');
 

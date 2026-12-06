@@ -37,6 +37,7 @@
  * the URL, which carries only a request id or a staged directory name that
  * is checked against staging.
  *
+ * @version 1.7 - upload() takes the name the upload was started for and refuses a ZIP that holds another
  * @version 1.6 - the publishing box refuses an unsigned package as a restricted host does: its sentence, no button
  *                (specs/shell_command_audit_wp2_results.md D6)
  * @version 1.5 - the replace panel reads a sandboxed plugin's manifest.json, never calls one a fork, and
@@ -75,12 +76,18 @@ class PackageInstallPage {
 	 *         outcome 'queued' carries request_id; 'pending_replace' carries staged_dir
 	 * @throws Exception when the archive is not one we will stage, or names a system extension
 	 */
-	public static function upload(string $type, string $tmp_file, int $user_id): array {
+	public static function upload(string $type, string $tmp_file, int $user_id, string $expect_name = ''): array {
 		self::sweepStaging();
 		$manager = $type === 'theme' ? new ThemeManager() : new PluginManager();
 		$staged = $manager->stage($tmp_file);
 		$name = (string)$staged['name'];
 		$staged_dir = self::stagedRelative($staged['dir']);
+
+		// Uploaded from one package's own row: anything else is the wrong file.
+		if ($expect_name !== '' && $name !== $expect_name) {
+			self::discard($type, $staged_dir);
+			throw new Exception("That ZIP holds '$name', not '$expect_name'. Nothing was changed.");
+		}
 
 		if (is_dir(self::livePath($type, $name))) {
 			if ($manager->isSystemExtension($name)) {
@@ -527,7 +534,7 @@ class PackageInstallPage {
 		}
 		if ($pending['becomes_fork']) {
 			$notes .= '<p class="jy-replace-panel__note">After this, ' . $e($name) . ' is a local fork: deploys leave it alone, '
-				. 'so it gets no updates from Joinery, including security fixes, until Allow upgrade is pressed.</p>';
+				. 'so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.</p>';
 		}
 
 		$hidden = array(

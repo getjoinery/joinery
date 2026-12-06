@@ -698,6 +698,8 @@ settle on close, so Esc and Cancel resolve too instead of hanging.
 
 `AdminPage::action_button()` and an `altlinks` entry's `confirm` write the confirm attributes for you, and so does FormWriter's `submitbutton` with `'confirm' => '...'`.
 
+A setting of one row that is either on or off is drawn as a switch: `AdminPage::action_button('Updates from Joinery', $url, array('hidden' => ..., 'switch' => $is_on))`. The button shows the current state and pressing it posts the action that flips it, asking first where `confirm` is given.
+
 A page that does need its own code writes the two halves with `PageScript`:
 
 ```php

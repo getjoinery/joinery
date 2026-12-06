@@ -602,6 +602,13 @@ What this rules out in practice:
   proves nothing about who asked; the signature and the acknowledgement are what
   root trusts. The shell form, `php utils/install_extension.php plugin --staged=<dir>
   [--replace] [--acknowledged]`, is the same code for a self-hoster with a shell.
+  **Download**, in each row's Actions on the Plugins and Themes pages, sends the
+  installed copy as `<name>-<version>.zip`: one folder named after the package,
+  holding every file a package ships and its signed listing where it has one
+  (`AbstractExtensionManager::exportZip()`). The upload box takes that ZIP back,
+  so a copy can be taken out, changed and put back from the browser.
+  **Replace with upload…** beside it opens the upload box for that one package:
+  a ZIP that holds a different package is refused there.
   An upload whose name is already installed is held in staging and the page
   shows the replace panel: both copies' version, author and file count, and
   Replace or Discard. Replace queues the request with `replace: true`; the
@@ -2263,12 +2270,15 @@ missing, but should be declared explicitly:
   deploy carries the live copy over the incoming one, whatever the incoming
   manifest says (`DeploymentHelper::preserveReason()`). Every uploaded
   package is written `false` when it is installed, and the Plugins and Themes
-  pages' Disable upgrade / Allow upgrade pair writes it through the
+  pages' **Updates from Joinery** switch writes it through the
   `set_receives_upgrades` root request. A fork shows a **Local fork** badge
   that says the cost: no updates from Joinery, including security fixes,
-  until Allow upgrade is pressed, and how far behind the shipped version it
+  until Updates from Joinery is turned on, and how far behind the shipped version it
   is when the catalog is known. A marketplace install of a fork's name is
-  refused with the same way out. A shipped package whose files were changed on
+  refused with the same way out. The switch and the badge show only for a
+  package the upgrade source publishes (`AbstractExtensionManager::isShipped()`:
+  it carries a listing a trusted key signed, or the source's catalog names it);
+  a third party's upload has no version a deploy would put in place. A shipped package whose files were changed on
   the site itself is not a fork: it shows an **Edited since install** badge
   naming the first file that differs from its signed listing, offers **Keep
   my changes** (which writes `false`), and is replaced by the next deploy

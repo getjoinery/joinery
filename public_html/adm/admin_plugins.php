@@ -1,5 +1,7 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.21 - a plugin the upgrade source does not publish has no Updates switch and no Local fork badge
+// @version 1.20 - Download and Replace with upload in each row's Actions; updates from Joinery are an on/off switch in the row
 // @version 1.19 - areas show why one is not at its word; no Addresses link
 // @version 1.18 - a plugin with areas shows where each answers, and links to Addresses (admin_plugin_addresses); a word core now answers too is warned of at the top
 // @version 1.17 - a sandboxed plugin whose rows can block a delete links to them (Rows that block deletes)
@@ -78,7 +80,7 @@ $fork_versions = $page_vars['fork_versions'] ?? null;
 // plugin changed here since install (specs/local_edits_detected.md).
 $edited = $page_vars['edited'] ?? array();
 $edited_help = 'Changed on this site since Joinery shipped it (first difference: %s). The next deploy replaces it with the shipped version unless Keep my changes is pressed.';
-$fork_help = 'Uploaded here. Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Allow upgrade is pressed.';
+$fork_help = 'Uploaded here. Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
 
 // Build Options dropdown links
 $altlinks = array();
@@ -153,13 +155,23 @@ $page->begin_box(array('altlinks' => $altlinks));
         <?php endif; ?>
 
         <?php if (isset($_GET['show_upload'])): ?>
+        <?php
+        // Opened from a plugin's own row: the upload is for that plugin only.
+        $replace_name = (string)($_GET['replace'] ?? '');
+        if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/', $replace_name) || !is_dir(PathHelper::getAbsolutePath('plugins/' . $replace_name))) {
+            $replace_name = '';
+        }
+        ?>
         <!-- Upload Plugin Form -->
         <div class="card mb-4">
             <div class="card-header">
-                <h5 class="mb-0">Upload New Plugin</h5>
+                <h5 class="mb-0"><?php echo $replace_name !== '' ? 'Replace ' . htmlspecialchars($replace_name) : 'Upload New Plugin'; ?></h5>
             </div>
             <div class="card-body">
-                <form method="post" enctype="multipart/form-data" class="row g-3">
+                <form method="post" action="/admin/admin_plugins" enctype="multipart/form-data" class="row g-3">
+                    <?php if ($replace_name !== ''): ?>
+                    <input type="hidden" name="expect_name" value="<?php echo htmlspecialchars($replace_name); ?>">
+                    <?php endif; ?>
                     <div class="col-md-8">
                         <input type="file" name="plugin_zip" class="form-control" accept=".zip" required>
                         <div class="form-text">
@@ -171,7 +183,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                     </div>
                     <div class="col-md-4">
                         <button type="submit" name="action" value="upload" class="btn btn-primary">
-                            <i class="fas fa-upload"></i> Upload Plugin
+                            <i class="fas fa-upload"></i> <?php echo $replace_name !== '' ? 'Upload replacement' : 'Upload Plugin'; ?>
                         </button>
                     </div>
                 </form>
@@ -296,8 +308,13 @@ $page->begin_box(array('altlinks' => $altlinks));
                 // A local fork: the live manifest says receives_upgrades=false,
                 // so deploys leave it alone. The badge says the cost, and how
                 // far behind the shipped version it is when that is known.
+                // Only a package the upgrade source publishes has a version a
+                // deploy would put in place; anything else is nobody's fork and
+                // has no updates to switch.
+                $is_shipped = $plugin['plugin'] && !$is_sandboxed && $plugin['directory_exists']
+                    && PluginManager::getInstance()->isShipped($plugin['name']);
                 if ($plugin['plugin'] && !$is_sandboxed) {
-                    if (!$plugin['plugin']->receives_upgrades()) {
+                    if (!$plugin['plugin']->receives_upgrades() && ($is_shipped || !$plugin['directory_exists'])) {
                         $status_cell .= ' <span class="badge bg-warning" title="' . htmlspecialchars($fork_help) . '">Local fork</span>';
                         $shipped = is_array($fork_versions) ? (string)($fork_versions[$plugin['name']] ?? '') : '';
                         if ($shipped !== '' && $shipped !== (string)$plugin['version']) {
@@ -308,6 +325,21 @@ $page->begin_box(array('altlinks' => $altlinks));
                     // replaces it unless the operator keeps the changes.
                     if (isset($edited[$plugin['name']])) {
                         $status_cell .= ' <span class="badge bg-warning" title="' . htmlspecialchars(sprintf($edited_help, $edited[$plugin['name']])) . '">Edited since install</span>';
+                    }
+                    // Whether deploys replace it, as a switch: on is the shipped
+                    // copy kept current, off is a local fork. Turning it on ends
+                    // a fork and the next deploy replaces the files, so it asks.
+                    if ($is_shipped && $plugin['plugin']->get('plg_status') !== Plugin::STATUS_UNINSTALLED) {
+                        $updates_on = (bool)$plugin['plugin']->receives_upgrades();
+                        $switch_opts = array(
+                            'hidden' => array('action' => $updates_on ? 'mark_preserved' : 'mark_upgradable', 'plugin_name' => (string)$plugin['name']),
+                            'switch' => $updates_on,
+                        );
+                        if (!$updates_on) {
+                            $switch_opts['confirm'] = 'The next deploy will replace your copy of ' . $plugin['name'] . ' with the version Joinery ships. Your copy is not kept.';
+                            $switch_opts['confirm_label'] = 'Turn on updates';
+                        }
+                        $status_cell .= '<div>' . AdminPage::action_button('Updates from Joinery', '/admin/admin_plugins', $switch_opts) . '</div>';
                     }
                     // Installed on the owner's acknowledgement of the warning:
                     // not built by Joinery, its host installer never runs, and
@@ -534,20 +566,14 @@ $page->begin_box(array('altlinks' => $altlinks));
                         }
                     }
 
-                    // The fork mark, for any plugin with a row. Allow upgrade
-                    // ends a fork, and the next deploy replaces the files, so
-                    // it asks first; Disable upgrade starts one and asks nothing.
+                    // An edited plugin is offered the fork mark as what it means
+                    // for it; the row's Updates switch is the same mark.
                     if ($plugin['plugin'] && $plugin_status !== Plugin::STATUS_UNINSTALLED && !$is_sandboxed) {
                         if (isset($edited[$plugin['name']])) {
-                            // The same mark as Disable upgrade, offered as what
+                            // The same mark as turning the Updates switch off, offered as what
                             // it means for an edited plugin, with its cost.
-                            $keep_warning = "Deploys will leave $raw_name alone, so it gets no updates from Joinery, including security fixes, until Allow upgrade is pressed.";
+                            $keep_warning = "Deploys will leave $raw_name alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.";
                             $actions['Keep my changes'] = $act('Keep my changes', 'mark_preserved', $keep_warning);
-                        } elseif ($plugin['plugin']->receives_upgrades()) {
-                            $actions['Disable upgrade'] = $act('Disable upgrade', 'mark_preserved');
-                        } else {
-                            $allow_warning = "The next deploy will replace your copy of $raw_name with the version Joinery ships. Your copy is not kept.";
-                            $actions['Allow upgrade'] = $act('Allow upgrade', 'mark_upgradable', $allow_warning);
                         }
                     }
 
@@ -556,6 +582,16 @@ $page->begin_box(array('altlinks' => $altlinks));
                     if ($is_sandboxed && $plugin['plugin'] && $plugin_status !== Plugin::STATUS_UNINSTALLED
                             && SandboxBlockingRows::links($plugin['name'])) {
                         $actions['Rows that block deletes'] = $go('Rows that block deletes', SandboxBlockingRows::url($plugin['name']));
+                    }
+
+                    // The installed copy as a ZIP, for any plugin whose files are staying.
+                    if (!($plugin_status === Plugin::STATUS_UNINSTALLED && !$files_back)) {
+                        $actions['Download'] = $go('Download', '/admin/admin_plugins?download=' . rawurlencode($raw_name));
+                        // The way back in, beside the way out. A system plugin is
+                        // replaced by every deploy, so it has none.
+                        if (!PluginManager::getInstance()->isSystemExtension($raw_name)) {
+                            $actions['Replace with upload'] = $go('Replace with upload…', '/admin/admin_plugins?show_upload=1&replace=' . rawurlencode($raw_name));
+                        }
                     }
 
                     if ($plugin_status === Plugin::STATUS_UNINSTALLED && !$files_back) {

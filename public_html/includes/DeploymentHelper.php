@@ -1473,8 +1473,8 @@ class DeploymentHelper {
      *   1. not in staging — the archive does not carry this name (installed
      *      here by upload, or no longer published), so nothing replaces it;
      *   2. local fork — the LIVE manifest says receives_upgrades: false. That
-     *      is the operator's word, written by an upload or by Disable upgrade,
-     *      and the archive cannot override it. What ends it is Allow upgrade,
+     *      is the operator's word, written by an upload or by turning Updates from Joinery off,
+     *      and the archive cannot override it. What ends it is turning it back on,
      *      which writes true; the next deploy then replaces the directory.
      *      (A live false that could never be flipped by a publish was once
      *      treated as a deadlock to avoid; under the fork model it is the

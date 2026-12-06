@@ -1919,7 +1919,9 @@ abstract class PublicPageBase {
 	 * and its style, e.g. 'danger' or 'primary'), and requires, or model and
 	 * verb (action_refusal(): below them the button is drawn disabled).
 	 * disabled draws it disabled for a page script to enable once it may be
-	 * pressed; the handler still decides.
+	 * pressed; the handler still decides. switch (true or false) draws the
+	 * button as an on/off switch in that state, with the label beside it:
+	 * pressing it posts the action that flips it.
 	 *
 	 * @return string HTML
 	 */
@@ -1956,8 +1958,15 @@ abstract class PublicPageBase {
 		}
 		$btn_class = ($extra_class !== '') ? ltrim($extra_class) : 'btn btn-soft-default btn-sm';
 		$btn_type  = $confirm_msg ? 'button' : 'submit';
-		$html .= '<button type="' . $btn_type . '" class="' . htmlspecialchars($btn_class) . '"' . $btn_confirm
-			. (!empty($options['disabled']) ? ' disabled' : '') . '>' . htmlspecialchars($label) . '</button>';
+		$btn_switch = '';
+		$btn_inner  = htmlspecialchars($label);
+		if (array_key_exists('switch', $options)) {
+			$btn_class  = 'jy-switch-button' . $extra_class;
+			$btn_switch = ' role="switch" aria-checked="' . ($options['switch'] ? 'true' : 'false') . '"';
+			$btn_inner  = '<span class="jy-switch-track" aria-hidden="true"></span><span class="jy-switch-label">' . $btn_inner . '</span>';
+		}
+		$html .= '<button type="' . $btn_type . '" class="' . htmlspecialchars($btn_class) . '"' . $btn_switch . $btn_confirm
+			. (!empty($options['disabled']) ? ' disabled' : '') . '>' . $btn_inner . '</button>';
 		$html .= '</form>';
 
 		return $html;
@@ -2450,9 +2459,9 @@ abstract class PublicPageBase {
 	 * renders as a submit button in its own POST form:
 	 *
 	 *   $options['altlinks']['Soft Delete'] = array(
-	 *       'post'    => '/admin/admin_page',
-	 *       'hidden'  => array('action' => 'delete', 'pag_page_id' => $page->key),
-	 *       'confirm' => 'Delete this page?',       // optional
+	 *       'post'    => '/admin/admin_video',
+	 *       'hidden'  => array('action' => 'delete', 'vid_video_id' => $video->key),
+	 *       'confirm' => 'Delete this video?',      // optional
 	 *   );
 	 *
 	 * The distinction is not decoration. A link is a GET, and a browser makes a

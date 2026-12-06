@@ -14,6 +14,8 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream(), installFromZip() and
  * installFromTarGz() refuse at the door when called under the web server.
  *
+ * @version 1.11 - isShipped(): whether the upgrade source publishes an installed package
+ * @version 1.10 - exportZip() and sendZip(): the installed copy as a ZIP the upload box takes back
  * @version 1.9 - a package found on disk is recorded TRUST_FOUND, never 'unsigned': 'unsigned' is the owner's
  *                acknowledgement, which the from-disk install reads as leave to install. sync() judges only
  *                when asked ('judge_found'), so the sync inside an install does not; a directory whose
@@ -1076,6 +1078,88 @@ abstract class AbstractExtensionManager {
     }
 
     /**
+     * The installed copy as a ZIP the upload box takes back: one top-level
+     * folder named after the extension, holding every file a package ships
+     * (PackageSignature::excluded() decides) plus the signed listing where
+     * there is one, so an unchanged copy still verifies as signed elsewhere.
+     *
+     * @param string $name Extension directory name
+     * @return string Path of a temporary .zip; the caller removes it
+     * @throws Exception when there is nothing to pack
+     */
+    public function exportZip($name) {
+        if (!extension_loaded('zip')) {
+            throw new Exception("PHP zip extension is required but not installed");
+        }
+        $name = (string)$name;
+        if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/', $name)) {
+            throw new Exception("Invalid {$this->extension_type} name");
+        }
+        $dir = $this->getExtensionPath($name);
+        if (!is_dir($dir) || is_link($dir)) {
+            throw new Exception("The files of {$this->extension_type} '$name' are not on this site");
+        }
+
+        $tmp = tempnam(sys_get_temp_dir(), 'jyexport_');
+        if ($tmp === false) {
+            throw new Exception('Could not create a temporary file for the download');
+        }
+        $zip = new ZipArchive();
+        if ($zip->open($tmp, ZipArchive::OVERWRITE) !== TRUE) {
+            @unlink($tmp);
+            throw new Exception('Could not start the ZIP file');
+        }
+        $signed_pair = array(PackageSignature::MANIFEST_NAME, PackageSignature::SIGNATURE_NAME);
+        $prefix = 'public_html/' . $this->extension_dir . '/' . $name . '/';
+        $count = 0;
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)
+        );
+        foreach ($iterator as $file) {
+            // A link is never packed, and the iterator does not descend into a
+            // linked folder: either could name a file outside this one.
+            if ($file->isLink() || !$file->isFile()) {
+                continue;
+            }
+            $rel = str_replace('\\', '/', substr($file->getPathname(), strlen($dir) + 1));
+            $top_level_pair = in_array($rel, $signed_pair, true);
+            if (!$top_level_pair && PackageSignature::excluded($prefix . $rel)) {
+                continue;
+            }
+            $zip->addFile($file->getPathname(), $name . '/' . $rel);
+            $count++;
+        }
+        if ($count === 0 || !$zip->close()) {
+            @unlink($tmp);
+            throw new Exception("Could not pack {$this->extension_type} '$name'");
+        }
+        return $tmp;
+    }
+
+    /**
+     * Send exportZip() to the browser as <name>-<version>.zip and stop.
+     *
+     * @param string $name Extension directory name
+     * @throws Exception when there is nothing to pack (nothing has been sent)
+     */
+    public function sendZip($name) {
+        $tmp = $this->exportZip($name);
+        $manifest = $this->liveManifest($name);
+        $version = is_array($manifest) ? preg_replace('/[^0-9A-Za-z._-]/', '', (string)($manifest['version'] ?? '')) : '';
+        $filename = $name . ($version !== '' ? '-' . $version : '') . '.zip';
+
+        while (ob_get_level() > 0) { ob_end_clean(); }
+        header('Content-Type: application/zip');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        header('Content-Length: ' . filesize($tmp));
+        header('Cache-Control: no-store');
+        header('X-Content-Type-Options: nosniff');
+        readfile($tmp);
+        @unlink($tmp);
+        exit;
+    }
+
+    /**
      * The live manifest, decoded, or null when there is none or it is not JSON.
      *
      * @param string $name Extension directory name
@@ -1094,7 +1178,7 @@ abstract class AbstractExtensionManager {
      * Whether the installed copy is a local fork: its live manifest says
      * receives_upgrades: false. That is the one mark the deploy reads
      * (DeploymentHelper::copyPreservedToStaging), the one an upload writes,
-     * and the one the pages' Disable upgrade / Allow upgrade pair toggles.
+     * and the one the pages' Updates from Joinery switch flips.
      * The row mirrors it (the sync copies the manifest's value onto the
      * row), so the manifest is asked, not the row.
      *
@@ -1122,6 +1206,36 @@ abstract class AbstractExtensionManager {
     }
 
     /**
+     * Whether the upgrade source publishes this installed package, so a deploy
+     * has a version of it to put in place. A third party's upload, or a
+     * package written on the site, is not: nothing replaces it, whatever its
+     * receives_upgrades says.
+     *
+     * Answered from the package itself where it carries a listing a trusted
+     * key signed, and otherwise from the day-old copy of the source's catalog.
+     * Where neither says, the answer is yes: unknown is not a reason to take
+     * a control away. The root node is the source of everything in its tree.
+     *
+     * @param string $name Extension directory name
+     * @return bool
+     */
+    public function isShipped($name) {
+        if (MarketplaceClient::is_root()) {
+            return true;
+        }
+        if (PackageSignature::carriesTrustedListing($this->getExtensionPath($name))) {
+            return true;
+        }
+        try {
+            $published = MarketplaceClient::published_names($this->extension_type . 's');
+        } catch (Throwable $e) {
+            error_log('isShipped: catalog lookup failed: ' . $e->getMessage());
+            return true;
+        }
+        return $published === null || in_array((string)$name, $published, true);
+    }
+
+    /**
      * The sentence for a caller that would put another copy over a local
      * fork, with the one way past it.
      *
@@ -1132,7 +1246,7 @@ abstract class AbstractExtensionManager {
         $page = $this->extension_type === 'theme' ? 'Themes' : 'Plugins';
         return "Cannot replace {$this->extension_type} '$name': it is a local fork "
             . "(its manifest says receives_upgrades: false, so deploys leave it alone). "
-            . "To take the shipped version instead, press Allow upgrade on the $page page first.";
+            . "To take the shipped version instead, turn on Updates from Joinery on the $page page first.";
     }
 
     /**

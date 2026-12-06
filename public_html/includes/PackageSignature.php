@@ -37,6 +37,7 @@
  * The rule lives in core because the reader runs on nodes where the publisher
  * plugin is not active.
  *
+ * @version 1.12 - carriesTrustedListing(): whether a key this machine trusts signed the package's listing, edited since or not
  * @version 1.11 - excluded(): under public_html/plugins/<name>/vendor/ only .git folders and .gitignore files
  *                 are left out, so a library's cache/, logs/ or uploads/ folder is signed (specs/plugin_own_vendor.md WP1)
  * @version 1.10 - verifyTree() judges a sandboxed plugin as it does any plugin: unsigned, it is a failure;
@@ -752,7 +753,7 @@ class PackageSignature {
 	public static function editedSinceInstall(string $dir, ?string $keys_file = null): ?PackageVerdict {
 		$cache_key = rtrim($dir, '/') . "\0" . (string)$keys_file;
 		if (!array_key_exists($cache_key, self::$edit_cache)) {
-			$verdict = self::verify($dir, $keys_file);
+			$verdict = self::installedVerdict($dir, $keys_file);
 			$edited = in_array($verdict->verdict, self::EDIT_VERDICTS, true);
 			// A file this process cannot read (a deploy midway through
 			// putting permissions back) is `tampered` to verify(), which is
@@ -764,6 +765,33 @@ class PackageSignature {
 			self::$edit_cache[$cache_key] = $edited ? $verdict : null;
 		}
 		return self::$edit_cache[$cache_key];
+	}
+
+	/** verify()'s answer for an installed directory this request, by directory. */
+	private static $installed_cache = array();
+
+	private static function installedVerdict(string $dir, ?string $keys_file): PackageVerdict {
+		$cache_key = rtrim($dir, '/') . "\0" . (string)$keys_file;
+		if (!isset(self::$installed_cache[$cache_key])) {
+			self::$installed_cache[$cache_key] = self::verify($dir, $keys_file);
+		}
+		return self::$installed_cache[$cache_key];
+	}
+
+	/**
+	 * Did a key this machine trusts sign this installed package's listing?
+	 *
+	 * True for a package exactly as shipped, and for one whose files were
+	 * changed here since: the listing is still ours, so the package is one
+	 * we publish. False for a package with no listing, or one a stranger
+	 * signed. Shares editedSinceInstall()'s one walk per directory per request.
+	 *
+	 * @param string      $dir       A live plugin or theme directory
+	 * @param string|null $keys_file The key file; the node's own when null
+	 */
+	public static function carriesTrustedListing(string $dir, ?string $keys_file = null): bool {
+		$verdict = self::installedVerdict($dir, $keys_file)->verdict;
+		return $verdict === self::SIGNED || $verdict === self::UNLOGGED || in_array($verdict, self::EDIT_VERDICTS, true);
 	}
 
 	/** The code directories of a site root, and the package directories inside them. */

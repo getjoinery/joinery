@@ -3,6 +3,8 @@
 // @version 1.6 - a full-width bar above the list leads to the Marketplace (AdminPage::marketplace_bar)
 // @version 1.5 - each action is a single-button POST form (no javascript: links, no inline script)
 // @version 1.4 - the Edited since install badge naming the first changed file, and Keep my changes in place of Disable upgrade for an edited theme (specs/local_edits_detected.md)
+// @version 1.5 - a theme the upgrade source does not publish has no Updates switch and no Local fork badge
+// @version 1.4 - Download and Replace with upload in each row's Actions; updates from Joinery are an on/off switch in the row
 // @version 1.3 - the replace panel for an upload of an installed name; the Local fork badge with the shipped version; Allow upgrade asks first (specs/package_replace_on_upload.md WP2, WP3)
 // @version 1.2 - the Kind column, the two slot lines, Apply and Remove for a style theme; the Unsigned badge on page themes only (specs/style_themes.md WP4)
 // @version 1.1 - the Unsigned badge, the warning block and the request panel's hand-off (specs/package_signing.md WP6)
@@ -44,7 +46,7 @@ $fork_versions = $page_vars['fork_versions'] ?? null;
 // theme changed here since install (specs/local_edits_detected.md).
 $edited = $page_vars['edited'] ?? array();
 $edited_help = 'Changed on this site since Joinery shipped it (first difference: %s). The next deploy replaces it with the shipped version';
-$fork_help = 'Uploaded here. Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Allow upgrade is pressed.';
+$fork_help = 'Uploaded here. Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
 
 $page = new AdminPage();
 
@@ -92,13 +94,23 @@ $page->begin_box(array('altlinks' => $altlinks));
             <?php endif; ?>
             
             <?php if (isset($_GET['show_upload'])): ?>
+            <?php
+            // Opened from a theme's own row: the upload is for that theme only.
+            $replace_name = (string)($_GET['replace'] ?? '');
+            if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/', $replace_name) || !is_dir(PathHelper::getAbsolutePath('theme/' . $replace_name))) {
+                $replace_name = '';
+            }
+            ?>
             <!-- Upload Theme Form -->
             <div class="card mb-4">
                 <div class="card-header">
-                    <h3>Upload New Theme</h3>
+                    <h3><?php echo $replace_name !== '' ? 'Replace ' . htmlspecialchars($replace_name) : 'Upload New Theme'; ?></h3>
                 </div>
                 <div class="card-body">
-                    <form method="post" enctype="multipart/form-data" class="row g-3">
+                    <form method="post" action="/admin/admin_themes" enctype="multipart/form-data" class="row g-3">
+                        <?php if ($replace_name !== ''): ?>
+                        <input type="hidden" name="expect_name" value="<?php echo htmlspecialchars($replace_name); ?>">
+                        <?php endif; ?>
                         <div class="col-md-8">
                             <input type="file" name="theme_zip" class="form-control" accept=".zip" required>
                             <div class="form-text">
@@ -107,7 +119,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                         </div>
                         <div class="col-md-4">
                             <button type="submit" name="action" value="upload" class="btn btn-primary">
-                                Upload Theme
+                                <?php echo $replace_name !== '' ? 'Upload replacement' : 'Upload Theme'; ?>
                             </button>
                         </div>
                     </form>
@@ -197,7 +209,11 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 // A local fork: the live manifest says receives_upgrades=false,
                                 // so deploys leave it alone. The badge says the cost, and how far
                                 // behind the shipped version it is when that is known.
-                                if (!$receives_upgrades) {
+                                // Only a theme the upgrade source publishes has a version a
+                                // deploy would put in place; anything else is nobody's fork
+                                // and has no updates to switch.
+                                $is_shipped = $theme && !$is_system && $files_exist && ThemeManager::getInstance()->isShipped($theme_name);
+                                if (!$receives_upgrades && ($is_shipped || !$files_exist)) {
                                     $badges[] = '<span class="badge bg-warning" title="' . htmlspecialchars($fork_help) . '">Local fork</span>';
                                     $shipped = is_array($fork_versions) ? (string)($fork_versions[$theme_name] ?? '') : '';
                                     if ($shipped !== '' && $shipped !== (string)$version) {
@@ -257,6 +273,21 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 echo '<td>' . htmlspecialchars($version) . '</td>';
                                 echo '<td>' . htmlspecialchars($author) . '</td>';
                                 echo '<td>' . $status_badge . '</td>';
+                                // Whether deploys replace it, as a switch: on is the shipped
+                                // copy kept current, off is a local fork. A system theme is
+                                // pulled fresh by every deploy, so it has none. Turning it on
+                                // ends a fork and the next deploy replaces the files, so it asks.
+                                if ($is_shipped) {
+                                    $switch_opts = array(
+                                        'hidden' => array('action' => $receives_upgrades ? 'mark_preserved' : 'mark_upgradable', 'theme_name' => $theme_name),
+                                        'switch' => $receives_upgrades,
+                                    );
+                                    if (!$receives_upgrades) {
+                                        $switch_opts['confirm'] = 'The next deploy will replace your copy of ' . $theme_name . ' with the version Joinery ships. Your copy is not kept.';
+                                        $switch_opts['confirm_label'] = 'Turn on updates';
+                                    }
+                                    $type_badge .= '<div>' . AdminPage::action_button('Updates from Joinery', '/admin/admin_themes', $switch_opts) . '</div>';
+                                }
                                 echo '<td>' . $type_badge . '</td>';
                                 echo '<td>';
 
@@ -293,21 +324,25 @@ $page->begin_box(array('altlinks' => $altlinks));
                                     // files, so it asks first.
                                     if (!$is_system) {
                                         if (isset($edited[$theme_name])) {
-                                            // The same mark as Disable upgrade, offered as
+                                            // The same mark as turning the Updates switch off, offered as
                                             // what it means for an edited theme, with its cost.
                                             $actions['Keep my changes'] = $act('Keep my changes', 'mark_preserved', 'Deploys will leave ' . $theme_name
-                                                . ' alone, so it gets no updates from Joinery, including security fixes, until Allow upgrade is pressed.', 'Keep my changes');
-                                        } elseif ($receives_upgrades) {
-                                            $actions['Disable upgrade'] = $act('Disable upgrade', 'mark_preserved');
-                                        } else {
-                                            $actions['Allow upgrade'] = $act('Allow upgrade', 'mark_upgradable', 'The next deploy will replace your copy of ' . $theme_name
-                                                . ' with the version Joinery ships. Your copy is not kept.', 'Allow upgrade');
+                                                . ' alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.', 'Keep my changes');
                                         }
                                     }
 
                                     // Add delete option for non-system themes with missing files or inactive themes
                                     if (!$is_system && (!$files_exist || (!$is_active && !$is_look))) {
                                         $actions['Permanently Delete'] = $act('Permanently Delete', 'delete', 'Delete theme "' . $display_name . '"?', 'Delete');
+                                    }
+                                }
+
+                                // The installed copy as a ZIP: a read, so a link.
+                                if ($files_exist) {
+                                    $actions['Download'] = '<a href="/admin/admin_themes?download=' . rawurlencode($theme_name) . '" class="dropdown-item">Download</a>';
+                                    // The way back in, beside the way out.
+                                    if (!$is_system) {
+                                        $actions['Replace with upload'] = '<a href="/admin/admin_themes?show_upload=1&amp;replace=' . rawurlencode($theme_name) . '" class="dropdown-item">Replace with upload…</a>';
                                     }
                                 }
 

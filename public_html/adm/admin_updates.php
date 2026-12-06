@@ -218,7 +218,7 @@ if ($forks !== array()) {
 	}
 	$page->endtable();
 	echo '<p class="text-muted" style="margin-top:.5rem;">Local copies: updates leave them alone, so they get no fixes from Joinery, '
-		. 'including security fixes. Allow upgrade on the <a href="/admin/admin_plugins">Plugins</a> or '
+		. 'including security fixes. Turning Updates from Joinery on, on the <a href="/admin/admin_plugins">Plugins</a> or '
 		. '<a href="/admin/admin_themes">Themes</a> page hands one back to updates.</p>';
 }
 

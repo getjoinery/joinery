@@ -65,7 +65,7 @@
  * mark the deploy reads (DeploymentHelper::copyPreservedToStaging) and the
  * sync copies onto the row, so an uploaded plugin or theme — a stranger's, or
  * the operator's own edit of one Joinery ships — survives every deploy until
- * Allow upgrade is pressed. The by-name form writes no mark: the catalog's
+ * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
  * @version 1.18 - a plugin is refused while an earlier one of its name waits for its files to be removed, and a
@@ -374,7 +374,7 @@ function install_extension_register(string $type, string $name, $manager): void 
 /**
  * The fork mark: receives_upgrades: false in the live manifest of a package
  * the operator uploaded. From here on the deploy preserves the directory
- * whatever the incoming archive says, until Allow upgrade writes true again.
+ * whatever the incoming archive says, until the Updates from Joinery switch writes true again.
  * Written by root, before the database half, so the register step's read of
  * the manifest already sees it and the row never disagrees with the file.
  */
@@ -384,7 +384,7 @@ function install_extension_mark_fork(string $type, string $name, $manager, strin
 		exit(1);
 	}
 	install_extension_own($target);
-	echo "local fork: receives_upgrades=false written to the $type's manifest; deploys leave $name alone until Allow upgrade\n";
+	echo "local fork: receives_upgrades=false written to the $type's manifest; deploys leave $name alone until Updates from Joinery is turned on\n";
 }
 
 /**

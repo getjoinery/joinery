@@ -87,8 +87,8 @@ check(strpos($managers, "throw new Exception(\$this->localForkRefusal(\$extensio
 $plugins = new PluginManager();
 $themes = new ThemeManager();
 $sentence = $plugins->localForkRefusal('x');
-check(strpos($sentence, 'Allow upgrade') !== false && strpos($sentence, 'Plugins page') !== false,
-	'the refusal names Allow upgrade and the page it is on', $sentence);
+check(strpos($sentence, 'Updates from Joinery') !== false && strpos($sentence, 'Plugins page') !== false,
+	'the refusal names the Updates from Joinery switch and the page it is on', $sentence);
 check(strpos($themes->localForkRefusal('x'), 'Themes page') !== false, 'for a theme, the Themes page');
 
 section('The managers read the mark from the live manifest');

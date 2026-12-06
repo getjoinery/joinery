@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_themes_logic — the Themes page.
  *
+ * @version 1.6 - ?download=NAME sends the installed copy as a ZIP; an upload from a theme's own row must hold that theme
  * @version 1.5 - Activate registers a theme that is on disk and not yet registered, where it answered
  *                'not found in database' (home.demona.org, 2026-12-02)
  * @version 1.4 - `edited`: shipped themes whose files changed here since
@@ -41,7 +42,15 @@ function admin_themes_logic(array $input): LogicResult {
 
 	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
 	$action = LibraryFunctions::isFormSubmission() ? ($input['action'] ?? null) : null;
-	if (isset($input['unsigned'])) {
+	if (!$action && isset($input['download'])) {
+		// Download is a read, so it is a link: the installed copy as a ZIP.
+		Access::demand(10, $session);
+		try {
+			$theme_manager->sendZip((string)$input['download']);
+		} catch (Exception $e) {
+			$error = 'Download failed: ' . $e->getMessage();
+		}
+	} elseif (isset($input['unsigned'])) {
 		// Root refused an upload as not ours: show the warning for it.
 		Access::demand(10, $session);
 		$why = '';
@@ -119,7 +128,7 @@ function admin_themes_logic(array $input): LogicResult {
 								(int)$session->get_user_id());
 							$message = $upgradable
 								? "The next deploy will replace your copy of '$theme_name' with the version Joinery ships."
-								: "Theme '$theme_name' is a local fork: deploys leave it alone until Allow upgrade is pressed.";
+								: "Theme '$theme_name' is a local fork: deploys leave it alone until Updates from Joinery is turned on.";
 						}
 						break;
 
@@ -132,7 +141,7 @@ function admin_themes_logic(array $input): LogicResult {
 						// An installed name is not queued: the replace panel
 						// asks first.
 						if (isset($_FILES['theme_zip']) && $_FILES['theme_zip']['error'] === UPLOAD_ERR_OK) {
-							$outcome = PackageInstallPage::upload('theme', $_FILES['theme_zip']['tmp_name'], (int)$session->get_user_id());
+							$outcome = PackageInstallPage::upload('theme', $_FILES['theme_zip']['tmp_name'], (int)$session->get_user_id(), (string)($input['expect_name'] ?? ''));
 							if ($outcome['outcome'] === 'pending_replace') {
 								$why = '';
 								$replace_panel = PackageInstallPage::pending('theme', $outcome['staged_dir'], $why);

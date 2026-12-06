@@ -311,7 +311,7 @@ switch ($kind) {
 		exit(0);
 
 	case 'set_receives_upgrades':
-		// The Themes and Plugins pages' Disable upgrade / Allow upgrade pair.
+		// The Themes and Plugins pages' Updates from Joinery switch.
 		// The flag lives in the on-disk manifest because that is where the
 		// upgrade reads it (DeploymentHelper::copyPreservedToStaging), which
 		// makes setting it a tree write. false is the fork mark: the deploy

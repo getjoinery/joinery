@@ -30,6 +30,7 @@
  * Psalm is not part of the platform. It is found at $JOINERY_PSALM, or under
  * ~/tools/psalm (composer require --dev vimeo/psalm there).
  *
+ * @version 1.1 - a Psalm run that does not finish is run once more after its cache is cleared
  * @version 1.0
  */
 
@@ -174,10 +175,27 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 	@unlink($report);
 	$cmd = 'nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml')
 		. ' --threads=2 --no-progress --monochrome --output-format=json --report=' . escapeshellarg($report) . ' 2>&1';
+	// Psalm's cache of a class file can fall behind the file (an edit that
+	// moves a closure, seen as 'Expecting ...:closure to have storage'), and
+	// Psalm then dies on a tree it checks cleanly from nothing. So a run that
+	// does not finish is run once more after the cache is cleared; only a
+	// second failure is the suite's.
+	$issues = null;
+	$rc = 0;
 	$output = array();
-	exec($cmd, $output, $rc);
-	// Psalm exits 2 when it found issues, which at errorLevel 1 is always.
-	$issues = is_file($report) ? json_decode((string)file_get_contents($report), true) : null;
+	foreach (array(false, true) as $retry) {
+		if ($retry) {
+			exec('nice ' . escapeshellarg($bin) . ' -c ' . escapeshellarg($work . '/psalm.xml') . ' --clear-cache 2>&1');
+			@unlink($report);
+		}
+		$output = array();
+		exec($cmd, $output, $rc);
+		// Psalm exits 2 when it found issues, which at errorLevel 1 is always.
+		$issues = is_file($report) ? json_decode((string)file_get_contents($report), true) : null;
+		if (is_array($issues) && ($rc === 0 || $rc === 2)) {
+			break;
+		}
+	}
 	if (!is_array($issues) || ($rc !== 0 && $rc !== 2)) {
 		$said = array_values(array_filter($output, function ($l) { return $l !== '' && $l[0] !== '['; }));
 		throw new RuntimeException('Psalm did not finish (exit ' . $rc . '): ' . mb_substr(implode(' ', array_slice($said, 0, 4)), 0, 600));
