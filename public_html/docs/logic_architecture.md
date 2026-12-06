@@ -530,22 +530,25 @@ Instead of completely replacing core logic, themes can create focused logic file
 ```php
 // /theme/phillyzouk/logic/index_logic.php
 // (this theme declares "requires_plugins": ["event_manager"] in theme.json,
-//  so the plugin's classes are guaranteed present)
+//  so that plugin's classes are guaranteed present; the blog it only uses
+//  when the Joinery Blog plugin is on)
 <?php
 
 function index_logic(array $input): LogicResult {
-    require_once(PathHelper::getIncludePath('data/posts_class.php'));
-    require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
 
     $page_vars = array();
 
-    // Recent blog posts (4 for the homepage). A collection runs its query the
-    // first time the view iterates it, so there is nothing to load here.
-    $page_vars['recent_posts'] = new MultiPost(
-        array('published' => TRUE, 'deleted' => false),
-        array('pst_published_time' => 'DESC'),
-        4, 0
-    );
+    // Recent blog posts (4 for the homepage), while the blog plugin is on. A
+    // collection runs its query the first time the view iterates it, so there
+    // is nothing to load here.
+    $page_vars['recent_posts'] = array();
+    if (class_exists('MultiPost')) {
+        $page_vars['recent_posts'] = new MultiPost(
+            array('published' => TRUE, 'deleted' => false),
+            array('pst_published_time' => 'DESC'),
+            4, 0
+        );
+    }
 
     // Upcoming events (6 for the sidebar)
     $page_vars['upcoming_events'] = new MultiEvent(

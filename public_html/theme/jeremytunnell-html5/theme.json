@@ -1,7 +1,10 @@
 {
     "name": "jeremytunnell-html5",
     "display_name": "Jeremy Tunnell HTML5",
-    "version": "1.0.11",
+    "version": "1.0.12",
+    "requires_plugins": [
+        "joinery_blog"
+    ],
     "status": "stable",
     "audience": [
         "jeremytunnell.com"

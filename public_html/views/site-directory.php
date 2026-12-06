@@ -3,7 +3,6 @@
     require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
     require_once(PathHelper::getIncludePath('data/users_class.php'));
     require_once(PathHelper::getIncludePath('data/pages_class.php'));
-    require_once(PathHelper::getIncludePath('data/posts_class.php'));
     require_once(PathHelper::getIncludePath('data/videos_class.php'));
     // Event/location classes are only needed for the events_active sections
     // below; load them behind the plugin-active check so this core view keeps
@@ -123,7 +122,7 @@
         </div>
         <?php endif; ?>
 
-        <?php if ($settings->get_setting('blog_active')): ?>
+        <?php if (class_exists('MultiPost') && $settings->get_setting('blog_active')): ?>
         <div class="col-lg-6">
             <div class="card shadow-sm rounded-4 h-100">
                 <div class="card-header bg-warning text-dark">

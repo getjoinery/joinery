@@ -2114,7 +2114,7 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 }
 .jy-ui .jy-row-center { display: flex; gap: var(--jy-space-4); align-items: center; }
 
-/* ─── Blog post (views/post.php) ─── */
+/* ─── Blog post (Joinery Blog's views/post.php) ─── */
 .jy-ui .jy-post-wrap { padding: 2rem 1rem; }
 .jy-ui .jy-radius-4 { border-radius: 4px; }
 
@@ -2556,7 +2556,7 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-ui .jy-home-cta-text { color: rgba(255,255,255,.8); margin-bottom: 2rem; }
 .jy-ui .jy-home-cta-btn { background: #fff; color: var(--jy-color-text); font-size: 1.0625rem; padding: .75rem 2.5rem; }
 
-/* ─── Blog listing (views/blog.php) ─────────────────────────────── */
+/* ─── Blog listing (Joinery Blog's views/blog.php) ─────────────────────────────── */
 .jy-ui .jy-blog-noresult { background: #fff; border-radius: 8px; padding: 3rem; text-align: center; box-shadow: 0 1px 4px rgba(0,0,0,.1); margin-bottom: 2rem; }
 .jy-ui .jy-blog-noresult-h { margin-bottom: 1rem; }
 .jy-ui .jy-blog-entry { display: flex; gap: 1.5rem; padding-bottom: 2.5rem; margin-bottom: 2.5rem; border-bottom: 1px solid var(--jy-color-border); }

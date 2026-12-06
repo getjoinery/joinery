@@ -35,7 +35,11 @@ require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
 $db = DbConnector::get_instance()->get_db_link();
-$signals = array('post.published', 'account.updated', 'message.received', 'file.uploaded');
+// post.published is the Joinery Blog plugin's: declared and sent only while it is on.
+$blog_on = class_exists('Post');
+$signals = $blog_on
+	? array('post.published', 'account.updated', 'message.received', 'file.uploaded')
+	: array('account.updated', 'message.received', 'file.uploaded');
 
 $receiver = new SignalReceiver(NULL);
 $receiver->set('sgr_kind', SignalReceiver::KIND_SANDBOX);
@@ -67,6 +71,9 @@ try {
 	}
 
 	section('post.published');
+	if (!$blog_on) {
+		harness_skip('post.published', 'the Joinery Blog plugin is off here');
+	} else {
 	$author = make_user('SigAuthor', 5);
 	$m = $mark();
 	$post = new Post(NULL);
@@ -90,6 +97,7 @@ try {
 	$post->set('pst_published_time', 'NOW()');
 	$post->save();
 	check(count($queued('post.published', $m)) === 1, 'Taken down and published again, it is published again');
+	}
 
 	section('account.updated');
 	$member = make_user('SigMember', 0);

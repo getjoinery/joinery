@@ -355,7 +355,7 @@ foreach (SiteLinkRegistry::links('suggested_page') as $link) { ... }
 $signup = SiteLinkRegistry::link('newsletter_signup');   // null: show no form
 ```
 
-The roles are `suggested_page` (the 404 page's suggestions) and `newsletter_signup` (where a theme's newsletter form posts). An offer returns `['label' => ..., 'url' => ...]`, or null for "not now".
+The roles are `suggested_page` (the 404 page's suggestions), `newsletter_signup` (where a theme's newsletter form posts) and `homepage` (a page the settings page offers as the site's homepage; the homepage then renders that page at `/`, or the welcome page while the plugin or its route's `check_setting` is off). An offer returns `['label' => ..., 'url' => ...]`, or null for "not now".
 
 Email templates name an area page through a variable the sender fills from the area (`*subscriptions_url*`, `*billing_url*`), never `*web_dir*/...` The plugin supplies the variable once, for every sender of the template, from its `includes/bootstrap.php`:
 

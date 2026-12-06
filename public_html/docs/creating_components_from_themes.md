@@ -612,7 +612,10 @@ Create `/logic/components/recent_posts_logic.php`:
  * Recent Posts Logic Function
  */
 function recent_posts_logic($config) {
-    require_once(PathHelper::getIncludePath('data/posts_class.php'));
+    // Posts are the Joinery Blog plugin's; with it off there are none to show.
+    if (!class_exists('MultiPost')) {
+        return ['posts' => []];
+    }
 
     $limit = intval($config['post_count'] ?? 3);
 

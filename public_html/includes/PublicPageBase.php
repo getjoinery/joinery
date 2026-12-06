@@ -2450,9 +2450,9 @@ abstract class PublicPageBase {
 	 * renders as a submit button in its own POST form:
 	 *
 	 *   $options['altlinks']['Soft Delete'] = array(
-	 *       'post'    => '/admin/admin_post',
-	 *       'hidden'  => array('action' => 'delete', 'pst_post_id' => $post->key),
-	 *       'confirm' => 'Delete this post?',       // optional
+	 *       'post'    => '/admin/admin_page',
+	 *       'hidden'  => array('action' => 'delete', 'pag_page_id' => $page->key),
+	 *       'confirm' => 'Delete this page?',       // optional
 	 *   );
 	 *
 	 * The distinction is not decoration. A link is a GET, and a browser makes a

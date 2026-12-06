@@ -3,7 +3,6 @@
 
 $routes = [
     'dynamic' => [
-        '/blog/tag/{tag}' => ['view' => 'views/blog'],
     ],
 
     'custom' => [],

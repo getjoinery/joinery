@@ -152,7 +152,7 @@ echo ComponentRenderer::render(null, 'list_signup', [
                     <h2>Latest Posts</h2>
                 </div>
                 <?php
-                if ($page_vars['recent_posts']->count() > 0) {
+                if (count($page_vars['recent_posts']) > 0) {
                     $count = 0;
                     foreach ($page_vars['recent_posts'] as $post) {
                         if ($count >= 4) break;

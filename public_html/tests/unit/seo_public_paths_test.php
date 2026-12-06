@@ -88,13 +88,13 @@ foreach ($types as $type => $info) {
 	require_once(PathHelper::getIncludePath($info['file']));
 	check(method_exists($info['class'], 'seo_public_records'), "$type states which rows a visitor may see (seo_public_records)");
 }
-foreach (array('event_manager' => array('event', 'location'), 'store' => array('product'), 'email_lists' => array('mailing_list')) as $plugin => $plugin_types) {
+foreach (array('event_manager' => array('event', 'location'), 'store' => array('product'), 'email_lists' => array('mailing_list'), 'joinery_blog' => array('post')) as $plugin => $plugin_types) {
 	if (!PluginHelper::isPluginActive($plugin)) continue;
 	foreach ($plugin_types as $type) {
 		check(isset($types[$type]), "$type is registered from $plugin's bootstrap, so a command-line sweep lists it");
 	}
 }
-check(SeoPageMetadata::public_link_records('Post', '', array('no_such_setting_' . getmypid())) === array(),
+check(SeoPageMetadata::public_link_records('Page', '', array('no_such_setting_' . getmypid())) === array(),
 	'a type whose feature switch is off lists nothing');
 
 harness_finish();

@@ -1828,6 +1828,65 @@ class RouteHelper {
      * 
      * @return array Combined routes from all active plugins
      */
+    /**
+     * The plugin page an address names, for serving it somewhere else (the
+     * homepage set to a plugin's page). The address is taken through the
+     * area words first, so /blog finds the blog area's route.
+     *
+     * Returns null when no installed plugin owns the address; otherwise
+     * ['plugin' => name, 'route' => the matched dynamic route, ready for
+     * handleDynamicRoute(), or null, 'off' => whether the page is switched
+     * off]. 'off' is true while the plugin is off or the matched route's
+     * check_setting is; the route is then null. Both are null and false when
+     * none of the plugin's dynamic routes matches (a page the view fallback
+     * serves).
+     */
+    public static function pluginPageAt(string $address): ?array {
+        $path = (string)parse_url($address, PHP_URL_PATH);
+        if ($path === '' || $path[0] !== '/') {
+            return null;
+        }
+        if (!class_exists('PluginAreas')) {
+            require_once(PathHelper::getIncludePath('includes/PluginAreas.php'));
+        }
+        $area_route = PluginAreas::route($path);
+        if ($area_route !== null && isset($area_route['rewrite'])) {
+            $path = $area_route['rewrite'];
+        }
+        $plugin = self::extractPluginNameFromPattern($path);
+        if ($plugin === null || !PluginHelper::isPluginName($plugin)
+            || !is_dir(PathHelper::getIncludePath('plugins/' . $plugin))) {
+            return null;
+        }
+        $found = ['plugin' => $plugin, 'route' => null, 'off' => false];
+        if (!PluginHelper::isPluginActive($plugin)) {
+            $found['off'] = true;
+            return $found;
+        }
+        $serve_file = PathHelper::getIncludePath('plugins/' . $plugin . '/serve.php');
+        if (!file_exists($serve_file)) {
+            return $found;
+        }
+        ob_start();
+        $routes = [];
+        include $serve_file;
+        ob_end_clean();
+        $kept = is_array($routes) ? self::filterPluginRoutes($plugin, $routes) : ['dynamic' => []];
+        foreach ($kept['dynamic'] as $pattern => $config) {
+            if (!is_array($config) || !self::matchesPattern($pattern, $path)) {
+                continue;
+            }
+            if (!empty($config['check_setting'])
+                && !Globalvars::get_instance()->get_setting($config['check_setting'])) {
+                $found['off'] = true;
+                return $found;
+            }
+            $found['route'] = array_merge($config, ['pattern' => $pattern, 'path' => $path]);
+            return $found;
+        }
+        return $found;
+    }
+
     public static function loadPluginRoutes() {
         $all_plugin_routes = ['static' => [], 'dynamic' => [], 'custom' => []];
         

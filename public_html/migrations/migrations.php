@@ -2191,3 +2191,14 @@
 	$migration['migration_sql'] = "UPDATE stg_settings SET stg_value = '' WHERE stg_name = 'tier_upgrade_url' AND trim(stg_value) IN ('/pricing', '/profile/change-tier')";
 	$migrations[] = $migration;
 
+
+	// Two blog settings nothing reads: the homepage override is
+	// alternate_homepage, and comment spam control is use_captcha_comments.
+	// The blog's live settings moved to the Joinery Blog plugin, which keeps
+	// their stored values. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '253';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "DELETE FROM stg_settings WHERE stg_name IN ('use_blog_as_homepage', 'anti_spam_answer_comments')";
+	$migrations[] = $migration;

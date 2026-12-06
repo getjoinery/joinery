@@ -2,7 +2,8 @@
 /**
  * PluginAddressMoves — the one-time rewrite of a site's stored links when the
  * store, event_manager, email_lists, bookings and mailbox pages moved into
- * their plugins' areas (specs/plugin_page_addresses.md §8.1 "Site data", R10).
+ * their plugins' areas (specs/plugin_page_addresses.md §8.1 "Site data", R10),
+ * and the blog's into Joinery Blog's (specs/blog_plugin.md §10).
  *
  * It runs at the end of a plugin sync, after the areas have their words, so
  * every new address is built from the word this site's area actually got
@@ -23,14 +24,16 @@
  *   - links in stored email templates that became variables their senders
  *     fill (the footers' *event_withdraw_url*, the subscription emails'
  *     *billing_url* and *subscriptions_url*).
- * Then it takes the pages' SEO rows in at their new addresses and clears
- * the page cache, so a cached copy of an old address stops answering.
+ * Then it forwards the old addresses FORWARDS names (URL redirect rows,
+ * 301), takes the pages' SEO rows in at their new addresses and clears the
+ * page cache, so a cached copy of an old address stops answering.
  *
  * This file names the old addresses and the plugins they moved to because it
  * is the record of that move, as a migration is; nothing else in core may
  * (the address checks in tests/unit/plugin_address_literals_test.php allow
  * this file by name).
  *
+ * @version 1.4.0 - the blog's post and feed addresses move to its area and are forwarded; stamp 3
  * @version 1.3.0 - review F4: each move carries the stamp it arrived in, and a site runs only the moves newer than its stamp
  * @version 1.2.0 - /profile/change-tier moves to the store's account area; stamp 2
  * @version 1.1.1 - review: links only in attributes, an unquoted link stays unquoted, a template link becomes a variable only where it is supplied
@@ -43,7 +46,7 @@ class PluginAddressMoves {
 	const SETTING = 'plugin_address_moves_done';
 
 	/** The newest stamp a move carries: a site holding it has had every move. */
-	const STAMP = '2';
+	const STAMP = '3';
 
 	/**
 	 * Every old address and where it went: [old, plugin, area, sub-path,
@@ -81,6 +84,23 @@ class PluginAddressMoves {
 		array('/book/',                          'bookings', 'book', '', 1),
 		array('/booking/manage',                 'bookings', 'book', 'manage', 1),
 		array('/mail/forward-confirm',           'mailbox', null, '/mailbox/forward-confirm', 1),
+		array('/post/',                          'joinery_blog', 'blog', 'post', 3),
+		array('/rss20_feed',                     'joinery_blog', 'blog', 'rss20_feed', 3),
+	);
+
+	/**
+	 * Old addresses that stay answering, by a URL redirect row (301) to the
+	 * new one, while the plugin is active: [old address, table, link column,
+	 * plugin, area, sub-path, the stamp it arrived in]. With a table, one row
+	 * per record: the old address followed by the record's link, to the
+	 * sub-path followed by it. Without, one row for the address itself.
+	 * Every record gets one, published or not, deleted or not: a link to it
+	 * may already be out. An address that already has a row, an admin's own
+	 * included, is left alone. Records made later are born at the new address.
+	 */
+	const FORWARDS = array(
+		array('/post/',      'pst_posts', 'pst_link', 'joinery_blog', 'blog', 'post', 3),
+		array('/rss20_feed', null,        null,       'joinery_blog', 'blog', 'rss20_feed', 3),
 	);
 
 	/** table => [primary key, rich-text columns, extra condition] */
@@ -233,12 +253,71 @@ class PluginAddressMoves {
 			}
 		}
 
+		$forwarded = self::forwardAll($dblink);
+		if ($forwarded > 0) {
+			$changed['url_urls.forwards'] = $forwarded;
+		}
+
 		// SEO rows are keyed by address: take in the pages at their new ones.
 		if (class_exists('SeoPageMetadata') && method_exists('SeoPageMetadata', 'sync_inventory')) {
 			SeoPageMetadata::sync_inventory();
 		}
 		StaticPageCache::clearAll();
 		return $changed;
+	}
+
+	/**
+	 * Write the FORWARDS rows newer than this run's stamp, for each plugin
+	 * that is active. The redirect table answers only while urls_active is
+	 * on, so writing a row turns it on.
+	 *
+	 * @return int rows written
+	 */
+	private static function forwardAll(PDO $dblink): int {
+		if (!self::columnExists($dblink, 'url_urls', 'url_incoming')) {
+			return 0;
+		}
+		// The table holds an incoming address without its leading slash, as
+		// the router asks it (RouteHelper::checkUrlRedirects()); a row written
+		// either way counts as one already there.
+		$exists = $dblink->prepare('SELECT 1 FROM url_urls WHERE url_incoming IN (?, ?) LIMIT 1');
+		$insert = $dblink->prepare('INSERT INTO url_urls (url_incoming, url_redirect_url, url_type) VALUES (?, ?, 301)');
+		$written = 0;
+		foreach (self::FORWARDS as list($old, $table, $column, $plugin, $area, $sub, $stamp)) {
+			if ($stamp <= self::$after || !PluginHelper::isPluginActive($plugin)) {
+				continue;
+			}
+			try {
+				$base = PluginAreas::areaPath($plugin, $area, $sub);
+			} catch (InvalidArgumentException $e) {
+				continue;
+			}
+			$pairs = array();
+			if ($table === null) {
+				$pairs[] = array($old, $base);
+			} elseif (self::columnExists($dblink, $table, $column)) {
+				$links = $dblink->query("SELECT DISTINCT $column FROM $table WHERE $column IS NOT NULL AND $column <> ''")->fetchAll(PDO::FETCH_COLUMN);
+				foreach ($links as $link) {
+					$pairs[] = array($old . $link, $base . '/' . $link);
+				}
+			}
+			foreach ($pairs as list($from, $to)) {
+				if ($from === $to || strlen($from) > 255 || strlen($to) > 255) {
+					continue;
+				}
+				$incoming = ltrim($from, '/');
+				$exists->execute(array($incoming, '/' . $incoming));
+				if ($exists->fetchColumn()) {
+					continue;
+				}
+				$insert->execute(array($incoming, $to));
+				$written++;
+			}
+		}
+		if ($written > 0 && !Globalvars::get_instance()->get_setting('urls_active')) {
+			Setting::put('urls_active', '1');
+		}
+		return $written;
 	}
 
 	/**

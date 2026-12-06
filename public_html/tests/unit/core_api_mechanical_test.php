@@ -205,24 +205,24 @@ $page = new AdminPage();
 $reflect = new ReflectionMethod('PublicPageBase', 'renderActionEntry');
 
 $button = $reflect->invoke($page, 'Soft Delete', array(
-	'post'   => '/admin/admin_post',
-	'hidden' => array('action' => 'delete', 'pst_post_id' => 7),
+	'post'   => '/admin/admin_page',
+	'hidden' => array('action' => 'delete', 'pag_page_id' => 7),
 ), 'dropdown-item');
 
-check(strpos($button, '<form method="POST" action="/admin/admin_post"') !== false,
+check(strpos($button, '<form method="POST" action="/admin/admin_page"') !== false,
 	'an action entry renders as a POST form');
 check(strpos($button, 'name="action" value="delete"') !== false
-	&& strpos($button, 'name="pst_post_id" value="7"') !== false,
+	&& strpos($button, 'name="pag_page_id" value="7"') !== false,
 	'carrying its parameters as hidden fields');
 check(strpos($button, '<button type="submit"') !== false && strpos($button, '<a href') === false,
 	'and as a button, never a link');
 
-$plain = $reflect->invoke($page, 'Edit', '/admin/admin_post_edit?pst_post_id=7', 'dropdown-item');
-check(strpos($plain, '<a href="/admin/admin_post_edit?pst_post_id=7"') !== false,
+$plain = $reflect->invoke($page, 'Edit', '/admin/admin_page_edit?pag_page_id=7', 'dropdown-item');
+check(strpos($plain, '<a href="/admin/admin_page_edit?pag_page_id=7"') !== false,
 	'a plain string entry is still a link — going somewhere is a GET');
 
 $confirmed = $reflect->invoke($page, 'Permanent Delete', array(
-	'post'    => '/admin/admin_post',
+	'post'    => '/admin/admin_page',
 	'hidden'  => array('action' => 'permanent_delete'),
 	'confirm' => 'Delete permanently?',
 ), 'dropdown-item');
@@ -369,7 +369,7 @@ $rule_permitted = array(
 	'plugins/email_lists/admin/admin_email_recipients_modify.php' => 'a recipient group is removed as part of its email, once the email\'s write rule passed',
 	'adm/admin_tier_edit.php' => 'a user\'s tier changed by staff at money\'s write level: the membership and its change record',
 	'plugins/email_lists/admin/logic/admin_email_logic.php' => 'a recipient group is removed as part of its email, once the email\'s write rule passed',
-	'data/comments_class.php' => 'visitor blog comment, admitted by the comments settings, honeypot, anti-spam and CAPTCHA',
+	'plugins/joinery_blog/data/comments_class.php' => 'visitor blog comment, admitted by the comments settings, honeypot, anti-spam and CAPTCHA',
 	'data/file_uploads_class.php' => 'discarding the uploader\'s own scratch upload row',
 	'includes/PushSender.php' => 'a push endpoint is re-pointed to whoever registers it from that browser now',
 	'logic/conversation_send_logic.php' => 'a signed-in member opening a 1:1 conversation',

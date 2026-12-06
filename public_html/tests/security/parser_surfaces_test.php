@@ -163,7 +163,7 @@ foreach (array('plugins/mailbox/includes/DeliverabilityReportParser.php', 'plugi
 $staff_bodies = array(
 	'adm/logic/admin_seo_page_edit_logic.php', 'plugins/email_lists/views/list.php', 'plugins/event_manager/views/event.php',
 	'plugins/event_manager/views/location.php', 'plugins/store/views/product.php', 'theme/getjoinery/views/page_marketing.php',
-	'theme/xandyliberato-html5/views/page.php', 'views/page.php', 'views/post.php', 'views/video.php',
+	'theme/xandyliberato-html5/views/page.php', 'views/page.php', 'plugins/joinery_blog/views/post.php', 'views/video.php',
 );
 $passes_body = array();
 foreach ($dirs as $dir) {

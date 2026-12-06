@@ -1,0 +1,55 @@
+# Joinery Blog
+
+Blog posts, tags, visitor comments and an RSS feed. Off until an admin activates the plugin and turns on `blog_active`.
+
+## Never press Uninstall
+
+The plugin owns the `pst_posts` and `cmt_comments` tables. Uninstall drops a plugin's tables and deletes its settings, so it deletes every post and comment on the site. To take the blog away, deactivate the plugin (or turn off `blog_active`): everything is kept, and activating it again brings the blog back as it was.
+
+## What it owns
+
+| Piece | Where |
+|---|---|
+| Models | `data/`: `Post` (`pst_`), `Comment` (`cmt_`) |
+| Public pages | the `blog` area (plugin.json `areas`), routed in the plugin's `serve.php` and answering at the area's word: the listing at `/blog`, a tag's posts at `/blog/tag/{tag}`, a post at `/blog/post/{slug}` and the feed at `/blog/rss20_feed`. The post page is held to `blog_active` |
+| Views and logic | `views/blog.php`, `views/post.php`, `views/rss20_feed.php`; `logic/blog_logic.php`, `logic/post_logic.php` |
+| Post admin | `/plugins/joinery_blog/admin/admin_posts` and the pages it links to (`admin_post`, `admin_post_edit`, `admin_post_permanent_delete`) |
+| Comment admin | `/plugins/joinery_blog/admin/admin_comments` (`admin_comment`, `admin_comment_edit`) |
+| Admin menu | Blog, with Posts and Comments under it, shown while `blog_active` is on |
+| Settings | the plugin's settings tab, group Blog: `blog_active`, `comments_active`, `comments_unregistered_users`, `show_comments`, `use_captcha_comments`, `default_comment_status`, `blog_footer_text` (all `legacy_core`, keeping their names and stored values) |
+| Signals | `post.published` (a post first gets a publish time, or is published again after being taken down), `comment.posted` |
+
+## Addresses
+
+Every link to a blog page is built from the area, never written as `/blog`, since an admin may give the area another word:
+
+| Link | Call |
+|---|---|
+| A post | `$post->get_url()` (`Post::$url_area`) |
+| A tag's listing | `Post::tagUrl($tag)` |
+| The listing | `PluginAreas::pagePath('joinery_blog', 'blog', 'blog')` |
+| The feed | `PluginAreas::pagePath('joinery_blog', 'blog', 'rss20_feed')` |
+
+Posts and the feed once answered at `/post/{slug}` and `/rss20_feed`. When the plugin is active, `PluginAddressMoves` writes a 301 row in `url_urls` from each of those to its address under the blog word, once, for the posts there were then, and switches `urls_active` on. A row an admin already made for one of those addresses is left alone.
+
+## How it plugs into core
+
+| Core page or moment | Extension point | Registered in |
+|---|---|---|
+| Homepage choice | `SiteLinkRegistry` (`homepage`): "Blog homepage" | `serve.php` |
+| 404 page suggestions | `SiteLinkRegistry` (`suggested_page`) | `serve.php` |
+| Tier-gated content | `TierGatedContentRegistry` (`Posts`) | `serve.php` |
+| Photos | `EntityPhotoRegistry` (`post`) | `serve.php` |
+| SEO and the sitemap | `SeoPageMetadata::register_entity_class('post', ...)` | `includes/bootstrap.php`, so the type is known on the command line too |
+| Site directory | lists the blog while `MultiPost` exists and `blog_active` is on | core `views/site-directory.php` |
+
+Each offer is null while `blog_active` is off. A homepage set to the blog renders the listing at `/`; with the plugin off or `blog_active` off, `/` is the welcome page.
+
+## Themes
+
+A theme with its own blog pages keeps them at `theme/{theme}/plugins/joinery_blog/views/blog.php` and `post.php`, loads the logic with `PathHelper::getThemeFilePath('blog_logic.php', 'logic', 'system', null, 'joinery_blog', false)`, and declares `"requires_plugins": ["joinery_blog"]` in `theme.json`. See [Theme Integration Instructions](../../../docs/theme_integration_instructions.md#integrating-blog-and-post-pages).
+
+## Tests
+
+- `tests/blog_wiring_test.php`: core has none of the blog; with the plugin on, the four addresses route to its views, posts and tags link under the word, the registries and menu rows are there, and the listing is offered as a homepage; with it off, nothing answers and the homepage is the welcome page.
+- `tests/blog_forwarding_test.php`: the forwarding rows for old post and feed addresses, written once, leaving an admin's row alone.

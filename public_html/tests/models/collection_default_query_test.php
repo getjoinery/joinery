@@ -28,6 +28,12 @@
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
+// The fixtures are blog posts (the Joinery Blog plugin's model).
+if (!class_exists('Post')) {
+	harness_skip('collection default queries', 'the Joinery Blog plugin is off here');
+	harness_finish();
+}
+
 /** No query of its own. */
 class MultiCdqPost extends SystemMultiBase {
 	protected static $model_class = 'Post';

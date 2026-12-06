@@ -11,6 +11,7 @@
  * returns an empty array rather than throwing when the thing it reads is
  * absent — a settings page has to render even on a half-configured install.
  *
+ * @version 1.2 - homepage candidates from plugins come from SiteLinkRegistry's homepage role
  * @version 1.1 - the mailing-list option sources moved to the email_lists plugin (EmailListOptions)
  * @version 1.0
  */
@@ -130,7 +131,7 @@ class CoreSettingOptions {
 		return Address::get_timezone_drop_array();
 	}
 
-	/** Published pages, plus the blog index, as homepage candidates. */
+	/** Published pages, plus the pages active plugins offer, as homepage candidates. */
 	public static function homepageTargets(): array {
 		require_once(PathHelper::getIncludePath('data/pages_class.php'));
 
@@ -144,7 +145,10 @@ class CoreSettingOptions {
 		foreach ($pages->get_dropdown_array_link() as $url => $label) {
 			$options[$url] = 'Page - ' . $label;
 		}
-		$options['/blog'] = 'Blog homepage';
+		// Pages the active plugins offer as a homepage (the blog's listing).
+		foreach (SiteLinkRegistry::links('homepage') as $link) {
+			$options[$link['url']] = $link['label'];
+		}
 		return $options;
 	}
 

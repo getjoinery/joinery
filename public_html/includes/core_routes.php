@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.3.0 — the blog leaves for the Joinery Blog plugin; the homepage renders any active plugin's page (blog_plugin spec §3).
  * @version 1.2.0 — /pricing is core's page (TierOfferRegistry); /profile/change-tier is the store's (§11 step 4).
  * @version 1.1.0 — plugin pages leave: store, event_manager, email_lists, bookings and mailbox route their own (§11 step 3).
  * @version 1.0.1 — literals-and-closures note.
@@ -40,7 +41,6 @@ return [
     // Dynamic routes (unified content + simple routes)
     'dynamic' => [
         // Slug-based content routes
-        '/post/{slug}'         => ['view' => 'views/post', 'check_setting' => 'blog_active'],
         '/page/{slug}'         => ['view' => 'views/page', 'check_setting' => 'page_contents_active'],
         // Drive public share links (anonymous-safe; the link is the grant).
         '/s/{token}'           => ['view' => 'views/share', 'check_setting' => 'drive_active'],
@@ -188,7 +188,10 @@ return [
         
         // Homepage with alternate-homepage routing
         // The alternate_loggedin_homepage / alternate_homepage settings can hold:
-        //   - "/blog"          -> render blog view here
+        //   - a plugin's page  -> render it here (an address one of an active
+        //                         plugin's routes answers, such as /blog); while
+        //                         that plugin or the page's setting is off, the
+        //                         welcome page
         //   - "/page/{slug}"   -> render that page's contents here
         //   - "/welcome"       -> the welcome page (views/index.php, or the theme's own) here
         //   - any other URL    -> 302 redirect to it (so the front controller routes it normally)
@@ -210,9 +213,12 @@ return [
             if($alternate_page !== ''){
                 $page_pieces = explode('/', $alternate_page);
                 $first_segment = $page_pieces[1] ?? '';
-                if($first_segment === 'blog'){
-                    $template_file = $template_directory.'/views/blog.php';
-                    $base_file = PathHelper::getIncludePath('views/blog.php');
+                $plugin_page = RouteHelper::pluginPageAt($alternate_page);
+                if($plugin_page !== null && $plugin_page['route'] !== null){
+                    return RouteHelper::handleDynamicRoute($plugin_page['route'], $params, $template_directory);
+                } else if($plugin_page !== null && $plugin_page['off']){
+                    // The plugin, or the page's setting, is off: the welcome
+                    // page, not a forward to a 404.
                 } else if($first_segment === 'page'){
                     if($session->is_logged_in() || $settings->get_setting('page_contents_active')){
                         require_once(PathHelper::getIncludePath('data/pages_class.php'));
@@ -433,16 +439,6 @@ return [
             }
             return false;
         },
-        
-        
-        // Blog with tag support
-        '/blog/*' => function($params, $settings, $session, $template_directory) {
-            if(!$settings->get_setting('blog_active')) return false;
 
-            $is_valid_page = true; // Already in scope from earlier
-            // $params already in scope
-            require_once(PathHelper::getThemeFilePath('blog.php', 'views'));
-            return true;
-        },
     ],
 ];

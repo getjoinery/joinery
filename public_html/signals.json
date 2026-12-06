@@ -56,29 +56,6 @@
             "link_template": "/admin/admin_content_reports"
         }
     },
-    "comment.posted": {
-        "label": "New comment posted",
-        "description": "A new comment was posted on a blog post.",
-        "personal_data": "The commenter's name and the start of the comment.",
-        "category": "Content",
-        "payload": {
-            "comment_id": "Comment id",
-            "post_id": "Blog post id",
-            "post_title": "Blog post title",
-            "post_url": "Blog post URL",
-            "comment_excerpt": "Comment body excerpt (truncated at the call site)",
-            "author_name": "Comment author display name",
-            "source_user_id": "Acting user id (the commenter)"
-        },
-        "notify": {
-            "ntf_type": "comment",
-            "supports_topic": true,
-            "default_email": true,
-            "title_template": "New comment by {author_name}",
-            "body_template": "On \"{post_title}\": {comment_excerpt}",
-            "link_template": "{post_url}"
-        }
-    },
     "secret.unreadable": {
         "label": "Sealed secret unreadable",
         "description": "A stored secret (a credential, token, or signing key) cannot be decrypted with this install's key — most often because the database was moved to a machine without the matching secret_box_key, or the key was rotated. Raised once when a secret goes dead, not on every reconcile.",
@@ -137,19 +114,6 @@
             "title_template": "This server has sent {sent} this month",
             "body_template": "{detail}",
             "link_template": "/admin/admin_settings"
-        }
-    },
-    "post.published": {
-        "label": "Blog post published",
-        "description": "A blog post was published: saved with a publish time for the first time, or published again after being taken down.",
-        "personal_data": "Who wrote the post.",
-        "category": "Content",
-        "payload": {
-            "post_id": "Blog post id",
-            "post_title": "Blog post title",
-            "post_url": "Blog post URL",
-            "author_user_id": "Author user id",
-            "source_user_id": "Acting user id (who published it), when a person did"
         }
     },
     "account.updated": {

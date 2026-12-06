@@ -82,22 +82,6 @@
             "settingActivate": "page_contents_active"
         },
         {
-            "slug": "blog",
-            "title": "Blog",
-            "url": "admin_posts",
-            "order": 9,
-            "icon": "copy",
-            "settingActivate": "blog_active"
-        },
-        {
-            "slug": "blog-posts",
-            "title": "Blog Posts",
-            "url": "admin_posts",
-            "order": 1,
-            "settingActivate": "blog_active",
-            "parent": "blog"
-        },
-        {
             "slug": "email-outbox",
             "title": "Outbox",
             "url": "admin_outbox",
@@ -132,14 +116,6 @@
             "order": 20,
             "icon": "link",
             "settingActivate": "urls_active"
-        },
-        {
-            "slug": "comments",
-            "title": "Comments",
-            "url": "admin_comments",
-            "order": 10,
-            "settingActivate": "blog_active",
-            "parent": "blog"
         },
         {
             "slug": "surveys-parent",

@@ -1275,6 +1275,8 @@ When integrating settings into a new theme:
 
 If the source template includes blog listing and single post pages, integrate them into the theme.
 
+The blog belongs to the Joinery Blog plugin. A theme's own blog pages live at `theme/[themename]/plugins/joinery_blog/views/`, where they take the place of the plugin's views, and a theme that has them declares `"requires_plugins": ["joinery_blog"]` in its `theme.json`.
+
 ### Step 1: Identify Blog Pages in Source Template
 
 Look for these HTML files in the source template:
@@ -1302,16 +1304,16 @@ Example question to ask:
 >
 > Which layout would you like to use for the blog listing page?"
 
-### Step 2: Review Core Blog Files
+### Step 2: Review the Plugin's Blog Views
 
-Joinery provides two core blog view files as references:
+The Joinery Blog plugin provides two blog views as references:
 
-**`/views/blog.php`** - Blog listing page structure:
+**`plugins/joinery_blog/views/blog.php`** - Blog listing page structure:
 ```php
 <?php
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
-require_once(PathHelper::getThemeFilePath('blog_logic.php', 'logic'));
+require_once(PathHelper::getThemeFilePath('blog_logic.php', 'logic', 'system', null, 'joinery_blog', false));
 
 $page_vars = blog_logic($_GET, $_POST);
 if ($page_vars->redirect) {
@@ -1332,12 +1334,12 @@ $page->public_footer();
 ?>
 ```
 
-**`/views/post.php`** - Single post page structure:
+**`plugins/joinery_blog/views/post.php`** - Single post page structure:
 ```php
 <?php
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
-require_once(PathHelper::getThemeFilePath('post_logic.php', 'logic'));
+require_once(PathHelper::getThemeFilePath('post_logic.php', 'logic', 'system', null, 'joinery_blog', false));
 
 $page_vars = post_logic($_GET, $_POST, $post);
 if ($page_vars->redirect) {
@@ -1361,9 +1363,9 @@ $page->public_footer();
 
 ### Step 3: Create Theme Blog Listing Page
 
-Create `theme/[themename]/views/blog.php`:
+Create `theme/[themename]/plugins/joinery_blog/views/blog.php`:
 
-1. **Start with core structure from `/views/blog.php`**
+1. **Start with the structure of `plugins/joinery_blog/views/blog.php`**
 2. **Extract HTML from source template** (e.g., `full-width-blog.html`)
 3. **Replace static blog items with PHP loop**
 
@@ -1371,7 +1373,7 @@ Create `theme/[themename]/views/blog.php`:
 <?php
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
-require_once(PathHelper::getThemeFilePath('blog_logic.php', 'logic'));
+require_once(PathHelper::getThemeFilePath('blog_logic.php', 'logic', 'system', null, 'joinery_blog', false));
 
 $page_vars = blog_logic($_GET, $_POST);
 if ($page_vars->redirect) {
@@ -1440,9 +1442,9 @@ $page->public_footer();
 
 ### Step 4: Create Theme Single Post Page
 
-Create `theme/[themename]/views/post.php`:
+Create `theme/[themename]/plugins/joinery_blog/views/post.php`:
 
-1. **Start with core structure from `/views/post.php`**
+1. **Start with the structure of `plugins/joinery_blog/views/post.php`**
 2. **Extract HTML from source template** (e.g., `post-style-one.html`)
 3. **Replace static content with dynamic post data**
 
@@ -1450,7 +1452,7 @@ Create `theme/[themename]/views/post.php`:
 <?php
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
-require_once(PathHelper::getThemeFilePath('post_logic.php', 'logic'));
+require_once(PathHelper::getThemeFilePath('post_logic.php', 'logic', 'system', null, 'joinery_blog', false));
 
 $page_vars = post_logic($_GET, $_POST, $post);
 if ($page_vars->redirect) {
@@ -1531,7 +1533,8 @@ $post->get('pst_title')          // Post title
 $post->get('pst_body')           // Post content (HTML)
 $post->get('pst_published_time') // Published timestamp
 $post->get('pst_usr_user_id')    // Author user ID
-$post->get_url()                 // Post URL (/post/slug)
+$post->get_url()                 // Post URL (/blog/post/slug, under the blog's word)
+Post::tagUrl($tag)               // A tag's listing (/blog/tag/name)
 
 // Author data
 $author = new User($post->get('pst_usr_user_id'), TRUE);
@@ -1548,10 +1551,11 @@ When adding blog pages to a theme:
 
 - [ ] Check if source template has blog listing page(s)
 - [ ] Check if source template has single post page(s)
-- [ ] Read core `/views/blog.php` for structure reference
-- [ ] Read core `/views/post.php` for structure reference
-- [ ] Create `theme/[themename]/views/blog.php` with theme HTML
-- [ ] Create `theme/[themename]/views/post.php` with theme HTML
+- [ ] Read `plugins/joinery_blog/views/blog.php` for structure reference
+- [ ] Read `plugins/joinery_blog/views/post.php` for structure reference
+- [ ] Create `theme/[themename]/plugins/joinery_blog/views/blog.php` with theme HTML
+- [ ] Create `theme/[themename]/plugins/joinery_blog/views/post.php` with theme HTML
+- [ ] Add `"requires_plugins": ["joinery_blog"]` to `theme.json`
 - [ ] **CRITICAL: Set file permissions to 644** (`chmod 644 theme/[themename]/views/*.php`)
 - [ ] Replace static blog items with `foreach ($page_vars['posts'] as $post)` loop
 - [ ] Replace static post content with `$post->get()` methods
@@ -1594,11 +1598,7 @@ echo htmlspecialchars($author->display_name());
 
 ### Note on Blog Routes
 
-Blog and post pages are already configured in `/serve.php`:
-```php
-'/blog/*' => function(...) // Handles /blog and /blog/tag/[tagname]
-'/post/{slug}' => ['model' => 'Post', ...] // Handles /post/[slug]
-```
+The blog's addresses are the plugin's own (`plugins/joinery_blog/serve.php`): the listing, `/blog/tag/[tagname]`, `/blog/post/[slug]` and `/blog/rss20_feed`, under whatever word the blog area was given (`blog` unless an admin changed it). Link to them with `$post->get_url()`, `Post::tagUrl()` and `PluginAreas::pagePath('joinery_blog', 'blog', 'blog')`, never a written `/blog`.
 
 No routing changes needed - just create the view files.
 
@@ -1700,9 +1700,6 @@ class FormWriter extends FormWriterV2HTML5 {
 <?php
 $routes = [
     'dynamic' => [
-        '/blog' => ['view' => 'views/blog'],
-        '/blog/tag/{tag}' => ['view' => 'views/blog'],
-        '/post/{slug}' => ['model' => 'Post', 'model_file' => 'data/posts_class'],
         '/events' => ['view' => 'views/events'],
     ],
     'custom' => [],

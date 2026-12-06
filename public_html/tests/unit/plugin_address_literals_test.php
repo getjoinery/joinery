@@ -30,6 +30,7 @@
  *      plugin.json "areas";
  *   3. no literal of an address that moved into an area in §11 step 3.
  *
+ * @version 1.1.0 - a theme's copy of a plugin's page counts as the plugin's
  * @version 1.0.0
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -107,9 +108,13 @@ $text_of = function (string $rel, string $path): string {
 	return $text;
 };
 
-/** The plugin a file belongs to, or null for core and themes. */
+/**
+ * The plugin a file belongs to, or null for core and themes. A theme's copy
+ * of a plugin's page (theme/{theme}/plugins/{plugin}/) is that plugin's: it
+ * is served only by the plugin's own route, in the plugin's place.
+ */
 $owner_of = function (string $rel): ?string {
-	return preg_match('#^plugins/([^/]+)/#', $rel, $m) ? $m[1] : null;
+	return preg_match('#^(?:theme/[^/]+/)?plugins/([^/]+)/#', $rel, $m) ? $m[1] : null;
 };
 
 // ── 1. Who builds links to a plugin's pages ─────────────────────────────

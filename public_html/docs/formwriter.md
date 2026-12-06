@@ -1714,11 +1714,11 @@ In an `altlinks` list, describe the action instead of linking to it:
 
 ```php
 // Somewhere to go — a plain string, rendered as a link
-$options['altlinks']['Edit'] = '/admin/admin_post_edit?pst_post_id=' . $post->key;
+$options['altlinks']['Edit'] = '/plugins/joinery_blog/admin/admin_post_edit?pst_post_id=' . $post->key;
 
 // Something to do — an array, rendered as a submit button in its own form
 $options['altlinks']['Soft Delete'] = array(
-    'post'    => '/admin/admin_post',
+    'post'    => '/plugins/joinery_blog/admin/admin_post',
     'hidden'  => array('action' => 'delete', 'pst_post_id' => $post->key),
     'confirm' => 'Delete this post?',      // optional
 );
@@ -1741,7 +1741,7 @@ The handler needs nothing special — it is an ordinary POST:
 if ($input['action'] == 'delete') {
     $post->assert_can_write($session);
     $post->soft_delete();
-    return LogicResult::redirect('/admin/admin_posts');
+    return LogicResult::redirect('/plugins/joinery_blog/admin/admin_posts');
 }
 ```
 

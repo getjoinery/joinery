@@ -13,7 +13,6 @@
     "general": "General settings",
     "tracking": "Visitor tracking",
     "notifications": "Notification recipients",
-    "blog": "Blog",
     "surveys": "Surveys",
     "spam": "Spam",
     "social": "Social links",
@@ -270,45 +269,6 @@
       "rows": 6
     },
     {
-      "name": "blog_active",
-      "default": "1",
-      "group": "blog",
-      "label": "Blog module active",
-      "type": "select",
-      "options": {
-        "1": "Yes",
-        "0": "No"
-      }
-    },
-    {
-      "name": "comments_active",
-      "default": "1",
-      "group": "blog",
-      "label": "Allow comments",
-      "type": "select",
-      "options": {
-        "1": "Yes",
-        "0": "No"
-      },
-      "show_when": {
-        "blog_active": "1"
-      }
-    },
-    {
-      "name": "comments_unregistered_users",
-      "default": "0",
-      "group": "blog",
-      "label": "Allow comments from signed-out visitors",
-      "type": "select",
-      "options": {
-        "1": "Yes",
-        "0": "No"
-      },
-      "show_when": {
-        "blog_active": "1"
-      }
-    },
-    {
       "name": "dns_install_credential",
       "default": "",
       "group": "dns",
@@ -493,20 +453,6 @@
       "helptext": "The bar shown to signed-in admins on public pages."
     },
     {
-      "name": "show_comments",
-      "default": "1",
-      "group": "blog",
-      "label": "Show comments",
-      "type": "select",
-      "options": {
-        "1": "Yes",
-        "0": "No"
-      },
-      "show_when": {
-        "blog_active": "1"
-      }
-    },
-    {
       "name": "show_errors",
       "default": "0",
       "group": "diagnostics",
@@ -580,20 +526,6 @@
       "options": {
         "1": "Yes",
         "0": "No"
-      }
-    },
-    {
-      "name": "use_captcha_comments",
-      "default": "1",
-      "group": "blog",
-      "label": "Use captcha on comments",
-      "type": "select",
-      "options": {
-        "1": "Yes",
-        "0": "No"
-      },
-      "show_when": {
-        "blog_active": "1"
       }
     },
     {
@@ -776,12 +708,6 @@
       "label": "Name shown in the authenticator app",
       "type": "text",
       "helptext": "Optional. Falls back to the site name."
-    },
-    {
-      "name": "use_blog_as_homepage",
-      "default": "0",
-      "managed": true,
-      "helptext": "DEAD. No reader. The homepage override is alternate_homepage. Declared so the surviving row is not an orphan. Safe to purge."
     },
     {
       "name": "use_captcha",
@@ -1131,12 +1057,6 @@
       "helptext": "Leave blank for none."
     },
     {
-      "name": "anti_spam_answer_comments",
-      "default": "",
-      "managed": true,
-      "helptext": "DEAD. No reader. Comment spam control is use_captcha_comments. Declared so the surviving row is not an orphan. Safe to purge."
-    },
-    {
       "name": "cloud_storage_public_base_url",
       "default": "",
       "managed": true,
@@ -1203,20 +1123,6 @@
         "ccpa": "CCPA (opt-out)"
       },
       "helptext": "Auto picks by visitor location. GDPR asks before setting cookies; CCPA offers an opt-out."
-    },
-    {
-      "name": "default_comment_status",
-      "default": "approved",
-      "group": "blog",
-      "label": "Default comment status",
-      "type": "select",
-      "options": {
-        "approved": "Approved",
-        "unapproved": "Unapproved"
-      },
-      "show_when": {
-        "blog_active": "1"
-      }
     },
     {
       "name": "default_email_template",
@@ -1437,17 +1343,6 @@
       "label": "Allowed CORS origins",
       "type": "text",
       "helptext": "Comma separated, e.g. https://example.com,https://app.example.com. Blank disables CORS."
-    },
-    {
-      "name": "blog_footer_text",
-      "default": "",
-      "group": "blog",
-      "label": "Blog footer text",
-      "type": "textarea",
-      "rows": 10,
-      "show_when": {
-        "blog_active": "1"
-      }
     },
     {
       "name": "blog_subdirectory",

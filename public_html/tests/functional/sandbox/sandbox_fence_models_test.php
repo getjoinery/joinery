@@ -188,8 +188,8 @@ function sbx_fm_checks(array $result, string $label, string $name, array $values
 
 try {
 	check(SystemBase::$remote_store === null, 'On the site the model layer goes to the database (no remote store)');
-	$clash = SandboxPluginManager::modelCollisions('hts_clash', array('Post' => array('file' => 'posts_class.php')));
-	check(strpos(implode(' ', $clash), 'taken by the site') !== false, 'A model named like a core class (Post) is refused at install', json_encode($clash));
+	$clash = SandboxPluginManager::modelCollisions('hts_clash', array('Page' => array('file' => 'pages_class.php')));
+	check(strpos(implode(' ', $clash), 'taken by the site') !== false, 'A model named like a core class (Page) is refused at install', json_encode($clash));
 	$described = SandboxConsent::describe(SandboxConsent::grantsOf(SandboxManifest::fromArray(array('name' => 'hts_desc', 'title' => 'x', 'version' => '1.0.0',
 		'platform' => 1, 'id' => '0123456789abcdef0123456789abcdef', 'permissions' => array('records' => array('Location' => array('read'), 'Page' => array('read')))), 'hts_desc')));
 	check(isset($described['Read this program code']) && count($described['Read this program code']) === 1,

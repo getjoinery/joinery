@@ -159,5 +159,5 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
 
 ## What views currently populate
 
-- Entity views (`views/post.php`, `event.php`, `product.php`, `page.php`, `location.php`, `video.php`, `list.php`) — pass entity content fields as `$options`. Theme variants of these views likewise.
+- Entity views (the blog plugin's `post.php`, `event.php`, `product.php`, `page.php`, `location.php`, `video.php`, `list.php`) — pass entity content fields as `$options`. Theme variants of these views likewise.
 - Marketing / static views — pass only structural options (`is_valid_page`, `showheader`). All SEO copy lives in `spm_seo_page_metadata` rows or is inferred from the path.

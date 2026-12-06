@@ -21,7 +21,7 @@ Core's route table is `includes/core_routes.php`, which returns it; `serve.php`,
 
 | Scenario | Example | Why fallback isn't enough |
 |----------|---------|--------------------------|
-| **URL placeholders** | `/post/{slug}` | URL captures a variable into `$params` for the view/logic |
+| **URL placeholders** | `/page/{slug}` | URL captures a variable into `$params` for the view/logic |
 | **Feature-flag gating** | `'check_setting' => 'events_active'` | Page should 404 when feature is disabled |
 | **Permission gating** | `'min_permission' => 10` | Page requires login/role check before rendering |
 | **Wildcard routes** | `/admin/*` → `adm/{path}` | Maps a URL prefix to a different directory |
@@ -133,9 +133,9 @@ View-based routes, with optional URL placeholders captured into `$params`.
     '/robots.txt' => ['view' => 'views/robots'],
 
     // Slug-based content route — {slug} captured into $params['slug']
-    '/post/{slug}' => [
-        'view' => 'views/post',
-        'check_setting' => 'blog_active'
+    '/page/{slug}' => [
+        'view' => 'views/page',
+        'check_setting' => 'page_contents_active'
     ],
 
     // Wildcard — maps URL prefix to directory
@@ -252,7 +252,7 @@ A handler that returns `true` and writes nothing is answered with a 500 and a `R
 ## Common Patterns
 
 ### The site root
-`/` is a custom route driven by two settings. `alternate_homepage` (factory `/welcome`) is where a visitor who is not signed in lands; `alternate_loggedin_homepage` (factory `/profile`) is where a member lands, and falls back to the public one when blank. A value of `/welcome` renders the welcome page at the root: `views/index.php` through the theme chain, so the built-in front door (the site's name, a line saying it is private, a Sign in button, and a register link only where `register_active` is on) or the active theme's own homepage. `/blog` or `/page/{slug}` renders that content at the root; any other path is a 302 to it. Both blank renders `views/index.php` too. A signed-in member who reaches `/login` is sent to the signed-in homepage.
+`/` is a custom route driven by two settings. `alternate_homepage` (factory `/welcome`) is where a visitor who is not signed in lands; `alternate_loggedin_homepage` (factory `/profile`) is where a member lands, and falls back to the public one when blank. A value of `/welcome` renders the welcome page at the root: `views/index.php` through the theme chain, so the built-in front door (the site's name, a line saying it is private, a Sign in button, and a register link only where `register_active` is on) or the active theme's own homepage. A plugin's page (the blog's listing at `/blog`, say) or `/page/{slug}` renders that content at the root; a plugin page that is switched off (its plugin inactive, or its route's `check_setting` off) renders the welcome page instead. Any other path is a 302 to it. The homepage choices the settings page offers beyond the core ones come from plugins, as `SiteLinkRegistry` links in the `homepage` role. Both blank renders `views/index.php` too. A signed-in member who reaches `/login` is sent to the signed-in homepage.
 
 ### Simple public page
 ```

@@ -177,7 +177,7 @@ try {
 	check(!$threw, 'Its own request passes its own model\'s levels');
 	$threw = false;
 	try {
-		(new Post(NULL))->authenticate_write($identity);
+		(new Page(NULL))->authenticate_write($identity);
 	} catch (SystemAuthenticationError $e) {
 		$threw = true;
 	}

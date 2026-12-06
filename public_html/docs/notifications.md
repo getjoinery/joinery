@@ -32,7 +32,8 @@ Two steps.
 
 Add a `notify` block to the signal's entry in `signals.json` (plugins use the
 `signals` key in `plugin.json`, same shape). The signal's identity and `payload`
-schema are declared in the same entry — see [Signal Bus](signals.md):
+schema are declared in the same entry — see [Signal Bus](signals.md). The Joinery Blog
+plugin's `plugin.json` declares this one:
 
 ```json
 "comment.posted": {

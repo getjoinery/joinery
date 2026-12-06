@@ -54,7 +54,6 @@ api_test_boot($argv);
 
 // Model fixtures driven over CRUD.
 require_once(PathHelper::getIncludePath('data/users_addrs_class.php'));  // Bucket B, owner usa_usr_user_id
-require_once(PathHelper::getIncludePath('data/posts_class.php'));    // Bucket A, $api_public_read
 require_once(PathHelper::getIncludePath('data/settings_class.php')); // Bucket C, unexposed
 
 // AI surface (PHP-level parity checks). ModelRegistry pulls in ModelSchemaBuilder.
@@ -174,18 +173,19 @@ try {
 	$hb = key_headers($kb['api_key']->get('apk_public_key'), $kb['secret_key']);
 	$hs = key_headers($ks['api_key']->get('apk_public_key'), $ks['secret_key']);
 
-	// Fixtures: A owns two addresses, B owns one; B owns a public post.
+	// Fixtures: A owns two addresses, B owns one; B owns a public page.
 	$addr_a1 = make_address($user_a->key, 'Atown1');
 	$addr_a2 = make_address($user_a->key, 'Atown2');
 	$addr_b1 = make_address($user_b->key, 'Btown1');
 
-	$post_b = new Post(NULL);
-	$post_b->set('pst_usr_user_id', $user_b->key);
-	$post_b->set('pst_title', 'Public Post ' . $suffix);
-	$post_b->set('pst_body', 'body');
-	$post_b->save();
-	$post_b->load();
-	harness_register_row(Post::$tablename, Post::$pkey_column, $post_b->key);
+	// Page: Bucket A, $api_public_read.
+	$page_b = new Page(NULL);
+	$page_b->set('pag_usr_user_id', $user_b->key);
+	$page_b->set('pag_title', 'Public Page ' . $suffix);
+	$page_b->set('pag_link', 'crud-public-page-' . $suffix);
+	$page_b->save();
+	$page_b->load();
+	harness_register_row(Page::$tablename, Page::$pkey_column, $page_b->key);
 
 	// ------------------------------------------------------------------
 	section('Layer 1 — resource exposure');
@@ -261,9 +261,9 @@ try {
 
 	// ------------------------------------------------------------------
 	section('Public-read override ($api_public_read)');
-	$r = api_request('GET', '/api/v1/Post/' . $post_b->key, $ha);
-	check($r['status'] === 200, 'A reads another user\'s public Post → 200', $r['raw']);
-	check(($r['json']['data']['pst_usr_user_id'] ?? null) == $user_b->key, 'public Post is B\'s row');
+	$r = api_request('GET', '/api/v1/Page/' . $page_b->key, $ha);
+	check($r['status'] === 200, 'A reads another user\'s public Page → 200', $r['raw']);
+	check(($r['json']['data']['pag_usr_user_id'] ?? null) == $user_b->key, 'public Page is B\'s row');
 
 	// ------------------------------------------------------------------
 	section('Collection scoping — count must not leak (run before ownership mutations)');

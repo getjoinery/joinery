@@ -128,7 +128,7 @@
 	//echo $formwriter->textinput('Tags (optional, separate with comma)', 'tags', NULL, 100, $tags, '', 255, '');
 
 	if(!$item->get('itm_link') || Access::permits(10)){
-		$formwriter->textinput('itm_link', 'Link (only letters, numbers, and dashes) '.$settings->get_setting('webDir').'/blog/', [
+		$formwriter->textinput('itm_link', 'Link (only letters, numbers, and dashes)', [
 			'value' => $item->get('itm_link'),
 			'maxlength' => 255
 		]);

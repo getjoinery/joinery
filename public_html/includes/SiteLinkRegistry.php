@@ -24,7 +24,10 @@
  *   - suggested_page:    pages the 404 page suggests (any number).
  *   - newsletter_signup: where a newsletter signup form posts (the first one
  *                        offered); 'url' is the form's action.
+ *   - homepage:          pages an admin may choose as the site's homepage
+ *                        (any number); the homepage renders the page there.
  *
+ * @version 1.1.0 - the homepage role
  * @version 1.0.0
  */
 class SiteLinkRegistry {

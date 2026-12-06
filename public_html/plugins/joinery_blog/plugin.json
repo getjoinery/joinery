@@ -1,7 +1,17 @@
 {
     "name": "Joinery Blog",
-    "version": "0.1.0",
-    "description": "Posts, tags, comments and the RSS feed. This version holds nothing yet: the blog is still part of core.",
+    "version": "1.0.0",
+    "bootstrap": "includes/bootstrap.php",
+    "areas": {
+        "blog": {
+            "word": "blog",
+            "pages": {
+                "blog": "",
+                "rss20_feed": "rss20_feed"
+            }
+        }
+    },
+    "description": "Posts, tags, comments and the RSS feed, at /blog.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
@@ -10,5 +20,176 @@
     "included_in_publish": true,
     "requires": {
         "php": ">=8.0"
+    },
+    "publicPaths": [
+        "{area:joinery_blog.blog}"
+    ],
+    "adminMenu": [
+        {
+            "slug": "blog",
+            "title": "Blog",
+            "url": "/plugins/joinery_blog/admin/admin_posts",
+            "order": 9,
+            "icon": "copy",
+            "settingActivate": "blog_active"
+        },
+        {
+            "slug": "blog-posts",
+            "title": "Blog Posts",
+            "url": "/plugins/joinery_blog/admin/admin_posts",
+            "parent": "blog",
+            "order": 1,
+            "settingActivate": "blog_active"
+        },
+        {
+            "slug": "comments",
+            "title": "Comments",
+            "url": "/plugins/joinery_blog/admin/admin_comments",
+            "parent": "blog",
+            "order": 10,
+            "settingActivate": "blog_active"
+        }
+    ],
+    "settingsGroups": {
+        "blog": "Blog"
+    },
+    "settings": [
+        {
+            "name": "blog_active",
+            "default": "1",
+            "legacy_core": true,
+            "group": "blog",
+            "label": "Blog module active",
+            "type": "select",
+            "options": {
+                "1": "Yes",
+                "0": "No"
+            }
+        },
+        {
+            "name": "comments_active",
+            "default": "1",
+            "legacy_core": true,
+            "group": "blog",
+            "label": "Allow comments",
+            "type": "select",
+            "options": {
+                "1": "Yes",
+                "0": "No"
+            },
+            "show_when": {
+                "blog_active": "1"
+            }
+        },
+        {
+            "name": "comments_unregistered_users",
+            "default": "0",
+            "legacy_core": true,
+            "group": "blog",
+            "label": "Allow comments from signed-out visitors",
+            "type": "select",
+            "options": {
+                "1": "Yes",
+                "0": "No"
+            },
+            "show_when": {
+                "blog_active": "1"
+            }
+        },
+        {
+            "name": "show_comments",
+            "default": "1",
+            "legacy_core": true,
+            "group": "blog",
+            "label": "Show comments",
+            "type": "select",
+            "options": {
+                "1": "Yes",
+                "0": "No"
+            },
+            "show_when": {
+                "blog_active": "1"
+            }
+        },
+        {
+            "name": "use_captcha_comments",
+            "default": "1",
+            "legacy_core": true,
+            "group": "blog",
+            "label": "Use captcha on comments",
+            "type": "select",
+            "options": {
+                "1": "Yes",
+                "0": "No"
+            },
+            "show_when": {
+                "blog_active": "1"
+            }
+        },
+        {
+            "name": "default_comment_status",
+            "default": "approved",
+            "legacy_core": true,
+            "group": "blog",
+            "label": "Default comment status",
+            "type": "select",
+            "options": {
+                "approved": "Approved",
+                "unapproved": "Unapproved"
+            },
+            "show_when": {
+                "blog_active": "1"
+            }
+        },
+        {
+            "name": "blog_footer_text",
+            "default": "",
+            "legacy_core": true,
+            "group": "blog",
+            "label": "Blog footer text",
+            "type": "textarea",
+            "rows": 10,
+            "show_when": {
+                "blog_active": "1"
+            }
+        }
+    ],
+    "signals": {
+        "post.published": {
+            "label": "Blog post published",
+            "description": "A blog post was published: saved with a publish time for the first time, or published again after being taken down.",
+            "personal_data": "Who wrote the post.",
+            "category": "Content",
+            "payload": {
+                "post_id": "Blog post id",
+                "post_title": "Blog post title",
+                "post_url": "Blog post URL",
+                "author_user_id": "Author user id",
+                "source_user_id": "Acting user id (who published it), when a person did"
+            }
+        },
+        "comment.posted": {
+            "label": "New comment posted",
+            "description": "A new comment was posted on a blog post.",
+            "personal_data": "The commenter's name and the start of the comment.",
+            "category": "Content",
+            "payload": {
+                "comment_id": "Comment id",
+                "post_id": "Blog post id",
+                "post_title": "Blog post title",
+                "post_url": "Blog post URL",
+                "comment_excerpt": "Comment body excerpt (truncated at the call site)",
+                "author_name": "Comment author display name",
+                "source_user_id": "Acting user id (the commenter)"
+            },
+            "notify": {
+                "ntf_type": "comment",
+                "supports_topic": true,
+                "default_email": true,
+                "title_template": "New comment by {author_name}",
+                "body_template": "On \"{post_title}\": {comment_excerpt}",
+                "link_template": "{post_url}"
+            }
+        }
     }
 }
