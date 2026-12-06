@@ -5,6 +5,7 @@
  * env: any
  * needs: []
  * timeout: 30
+ * covers: [public_html/plugins/mailbox/provisioning/install_email.sh, public_html/plugins/mailbox/logic/admin_mailbox_server_logic.php]
  */
 
 /**

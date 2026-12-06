@@ -5,6 +5,10 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.20 - asWebUser(): a command that loads plugin code runs as the web user when this process is root,
+ *                and is refused where the switch cannot be made; schemaAhead() runs its update_database
+ *                through it, opening the staging directory to the web user's group for that one run
+ *                (specs/no_plugin_root.md G8)
  * @version 1.19 - validatePHPSyntax() compiles the whole tree in one opcache child process and re-checks
  *                with php -l only the files that refused, as the deploy-tier syntax sweep does: seconds for a
  *                release, where a php -l process per file took over a minute.
@@ -598,6 +602,47 @@ class DeploymentHelper {
     /** What a staged tree is lent from its site for schemaAhead(): its settings and its packages. */
     const SCHEMA_AHEAD_LENT = array('config', 'vendor');
 
+    /** The account every site's PHP pool runs as. */
+    const WEB_USER = 'www-data';
+
+    /**
+     * A command that loads plugin code, as the web user.
+     *
+     * A plugin's data classes, migrations and hooks are the plugin's own code,
+     * and a root process that loads them has handed root to whoever wrote
+     * them, signed or not. A process that is not root is returned its command
+     * unchanged: it is already not root. A root process gets the command run
+     * as WEB_USER from $cwd, a directory that account can stand in.
+     *
+     * Where the switch cannot be made the command is refused, never run as
+     * root: that would be the rule quietly not applying.
+     *
+     * $command is one program and its arguments, each already shell-escaped,
+     * with no redirection; the caller appends its own.
+     *
+     * Returns ['command' => string, 'refused' => why, or '' when it may run].
+     */
+    public static function asWebUser($command, $cwd) {
+        $is_root = function_exists('posix_geteuid') ? (posix_geteuid() === 0) : (trim((string)shell_exec('id -u')) === '0');
+        if (!$is_root) {
+            return array('command' => $command, 'refused' => '');
+        }
+        $why = ', so this step was not run: it loads plugin code, which root does not run';
+        if (!function_exists('posix_getpwnam') || posix_getpwnam(self::WEB_USER) === false) {
+            return array('command' => '', 'refused' => "there is no '" . self::WEB_USER . "' account to run it as" . $why);
+        }
+        $in = 'cd ' . escapeshellarg((string)$cwd) . ' && ';
+        if (is_executable('/usr/sbin/runuser')) {
+            return array('command' => $in . '/usr/sbin/runuser -u ' . self::WEB_USER . ' -- ' . $command, 'refused' => '');
+        }
+        foreach (array('/usr/bin/su', '/bin/su') as $su) {
+            if (is_executable($su)) {
+                return array('command' => $in . $su . ' -s /bin/sh ' . self::WEB_USER . ' -c ' . escapeshellarg($command), 'refused' => '');
+            }
+        }
+        return array('command' => '', 'refused' => 'neither runuser nor su is here to run it as ' . self::WEB_USER . $why);
+    }
+
     /**
      * Add the staged release's missing tables and columns while the old code
      * still serves: the staged tree's own update_database.php --schema-ahead,
@@ -611,6 +656,10 @@ class DeploymentHelper {
      * load). The staged tree's own cache/ and logs/ do not exist and are not
      * lent: nothing it builds (its class map names staged paths) can reach the
      * live site.
+     *
+     * The run loads every plugin data class, so it goes through asWebUser().
+     * Root's staging directory is closed to the web user; for this one run its
+     * group is the web user's, read and enter only, and it is put back after.
      *
      * Returns ['ran' => bool, 'ok' => bool, 'changes' => [schema change lines],
      * 'output' => [transcript lines], 'reason' => why it did not run or failed].
@@ -675,11 +724,33 @@ class DeploymentHelper {
             }
             $lent[] = $link;
         }
+        $as_web = self::asWebUser('/usr/bin/php ' . escapeshellarg($script) . ' --schema-ahead', $stage_location . '/public_html');
+        if ($as_web['refused'] !== '') {
+            $give_back();
+            $result['reason'] = $as_web['refused'];
+            return $result;
+        }
+        // Only a root run switched accounts, and only then is the staging
+        // directory one the web user cannot enter.
+        $opened = null;
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            $stat = @stat($stage_location);
+            $web = posix_getpwnam(self::WEB_USER);
+            if ($stat !== false && is_array($web)) {
+                $opened = array('gid' => $stat['gid'], 'mode' => $stat['mode'] & 07777);
+                @chgrp($stage_location, (int)$web['gid']);
+                @chmod($stage_location, ($opened['mode'] | 0050) & ~0020);
+            }
+        }
         $output = array();
         $exit = 0;
         try {
-            exec('/usr/bin/php ' . escapeshellarg($script) . ' --schema-ahead 2>&1', $output, $exit);
+            exec($as_web['command'] . ' 2>&1', $output, $exit);
         } finally {
+            if ($opened !== null) {
+                @chmod($stage_location, $opened['mode']);
+                @chgrp($stage_location, $opened['gid']);
+            }
             $give_back();
         }
         $result['ran'] = true;

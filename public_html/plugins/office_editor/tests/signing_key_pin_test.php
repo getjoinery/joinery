@@ -5,6 +5,7 @@
  * env: any
  * needs: []
  * timeout: 30
+ * covers: [public_html/plugins/office_editor/provisioning/install_office_editor.sh]
  */
 
 /**

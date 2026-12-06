@@ -34,6 +34,9 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.46 - the database update and the theme and plugin sync run as the web user when this run is root
+	 *                (DeploymentHelper::asWebUser): both load plugin code. A run that cannot switch accounts
+	 *                fails that step and says why, never runs it as root (specs/no_plugin_root.md G8)
 	 * @version 1.45 - plugin area word clash comment: the area keeps its word
 	 * @version 1.44 - before the swap, names each plugin area word the new release's core also answers (PluginAreas::coreClashes)
 	 * @version 1.43 - every step heading carries the step clock (t+N.Ns since the run began), and a self-update
@@ -2344,11 +2347,18 @@
 			// mode is class-loading debug output (about 250 KB a run), which pushed the
 			// rest of this transcript past the agent's output cap. Its changes, warnings
 			// and errors print either way.
-			$update_cmd = '/usr/bin/php ' . escapeshellarg($update_db_script) . ' --upgrade';
+			// As the web user: it loads every plugin's data classes, migrations
+			// and sync hook, which root never runs.
+			$update_cmd = DeploymentHelper::asWebUser('/usr/bin/php ' . escapeshellarg($update_db_script) . ' --upgrade', $live_directory);
 
 			$update_output = [];
 			$update_return = 0;
-			exec($update_cmd . ' 2>&1', $update_output, $update_return);
+			if ($update_cmd['refused'] !== '') {
+				$update_output[] = 'The database update could not run: ' . $update_cmd['refused'] . '.';
+				$update_return = 1;
+			} else {
+				exec($update_cmd['command'] . ' 2>&1', $update_output, $update_return);
+			}
 
 			// Display the subprocess output
 			$update_output_str = implode("\n", $update_output);
@@ -2430,9 +2440,16 @@
 				$sync_cmd = '/usr/bin/php ' . escapeshellarg($sync_script)
 					. ' --themes=' . escapeshellarg(implode(',', array_column($source_published_themes, 'name')))
 					. ' --plugins=' . escapeshellarg(implode(',', array_column($source_published_plugins, 'name')));
+				// As the web user, for the same reason as the database update.
+				$sync_cmd = DeploymentHelper::asWebUser($sync_cmd, $live_directory);
 				$sync_output = [];
 				$sync_return = 0;
-				exec($sync_cmd . ' 2>&1', $sync_output, $sync_return);
+				if ($sync_cmd['refused'] !== '') {
+					$sync_output[] = 'The sync could not run: ' . $sync_cmd['refused'] . '.';
+					$sync_return = 1;
+				} else {
+					exec($sync_cmd['command'] . ' 2>&1', $sync_output, $sync_return);
+				}
 
 				$sync_result = null;
 				foreach ($sync_output as $line) {

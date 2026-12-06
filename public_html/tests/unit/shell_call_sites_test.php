@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.5 - DeploymentHelper::schemaAhead()'s command comes from asWebUser() (specs/no_plugin_root.md G8)
  * @version 1.4 - InstallJobExecutor and RunInstallJobs are gone (a server installs itself from its first boot)
  * @version 1.3 - DocumentText::runTool() read; ImageDecoder starts no process itself any more
  * @version 1.2 - ComposerValidator's two prune calls and upgrade.php's three (specs/email_provider_sdk_removal.md WP8)
@@ -44,7 +45,9 @@ $read = array(
 	// WP8; every path escapeshellarg'd, owner and group integers), and installIfNeeded()'s install.
 	// The reconcile's two calls left with plugin_own_vendor WP4.
 	'includes/ComposerValidator.php'                                => 3,
-	'includes/DeploymentHelper.php'                                 => 9,
+	// 10 read 2026-12-06: schemaAhead() runs the command asWebUser() built (specs/no_plugin_root.md G8):
+	// php and the script path, escapeshellarg'd, behind a fixed cd and runuser or su prefix.
+	'includes/DeploymentHelper.php'                                 => 10,
 	// 2 read 2026-11-24: run()'s proc_open and runTool()'s (specs/image_decode_in_the_jail.md). Both
 	// take an argv array, so no shell reads the command; runTool()'s unfenced form names /bin/sh
 	// with a fixed script whose only inserted value is an integer, the program and its arguments
