@@ -22,6 +22,8 @@
  * site's selection policy), under joinery_ai's monthly token ceiling. Without
  * joinery_ai active, available() is false and the form offers no button.
  *
+ * @version 1.5 - another node's publish drafts too ($node_id): the notes of the releases after the newest one
+ *                that node serves through the version it runs, read from this site or its upgrade source
  * @version 1.4 - the Auto-notes button's script is assets/js/release-notes-draft.js
  * @version 1.3 - the last release's core commit is followed through the commit map, so a rewritten public history
  *                still drafts from the right commits (specs_private_repo D5)
@@ -55,23 +57,27 @@ class ReleaseNotesDrafter {
 	 * when the form will apply it before publishing. Empty when no draft can
 	 * be written here.
 	 */
-	public static function buttonHtml(string $textarea, string $through = ''): string {
+	public static function buttonHtml(string $textarea, string $through = '', $node = null): string {
 		if (!self::available()) {
 			return '';
 		}
-		$may_mint = DeploymentHelper::mayMintReleaseVersion();
+		$node_id = ($node !== null && !$node->is_self()) ? (int)$node->key : 0;
+		$may_mint = $node_id === 0 && DeploymentHelper::mayMintReleaseVersion();
 		if ($may_mint) {
 			$through = '';
 		}
 		$from = $may_mint
 			? 'the commits since the last release'
-			: ($through !== ''
+			: ($node_id !== 0
+				? 'the release notes of the releases after the newest one ' . $node->get('mgn_name') . ' serves'
+					. ($through !== '' ? ', through ' . $through . ', the version Apply and publish brings in' : ', through the version it runs')
+				: ($through !== ''
 				? 'the release notes of the upstream releases through ' . $through . ', the version Apply and publish brings in'
-				: 'the release notes of the upstream releases this one carries');
+				: 'the release notes of the upstream releases this one carries'));
 		ob_start();
 		?>
 		<div class="mb-3">
-			<button type="button" class="btn btn-sm btn-outline-secondary" id="auto_notes_btn" data-target="<?php echo htmlspecialchars($textarea, ENT_QUOTES); ?>" data-through="<?php echo htmlspecialchars((string)$through, ENT_QUOTES); ?>">Auto-notes</button>
+			<button type="button" class="btn btn-sm btn-outline-secondary" id="auto_notes_btn" data-target="<?php echo htmlspecialchars($textarea, ENT_QUOTES); ?>" data-through="<?php echo htmlspecialchars((string)$through, ENT_QUOTES); ?>" data-node="<?php echo $node_id ?: ''; ?>">Auto-notes</button>
 			<small class="text-muted" id="auto_notes_status">Drafts short notes for a general audience from <?php echo htmlspecialchars($from); ?>. Replaces what is in the box.</small>
 		</div>
 		<?php echo PageScript::src('plugins/server_manager/assets/js/release-notes-draft.js'); ?>
@@ -85,13 +91,18 @@ class ReleaseNotesDrafter {
 	 * canonical response; and an array shaped as commitsMaterial() returns.
 	 * $through: on a republishing site, the version the draft runs to when it
 	 * is newer than the one running (empty: the running one).
+	 * $node_id: another node's publish, drafted from what that node carries
+	 * (nodeMaterial); 0 is this site's own.
 	 *
 	 * @return array{notes:string, source:string, model:string}
 	 * @throws ReleaseNotesDrafterException when there is nothing to summarize or the model fails
 	 */
-	public static function draft($provider = null, ?array $material = null, string $through = ''): array {
+	public static function draft($provider = null, ?array $material = null, string $through = '', int $node_id = 0): array {
 		if ($provider === null && !self::available()) {
 			throw new ReleaseNotesDrafterException('Auto-notes needs the Joinery AI plugin, which is not active here.');
+		}
+		if ($material === null && $node_id > 0) {
+			$material = self::nodeMaterial($node_id, $through);
 		}
 		$material = $material ?? (DeploymentHelper::mayMintReleaseVersion() ? self::commitsMaterial() : self::upstreamMaterial($through));
 
@@ -226,6 +237,39 @@ class ReleaseNotesDrafter {
 		if ($source === '') {
 			throw new ReleaseNotesDrafterException('No upgrade source is set for this site, so there are no upstream notes to read.');
 		}
+		return self::releaseNotesMaterial($source, $after, $target);
+	}
+
+	/**
+	 * Another node republishing what it received: the notes of the releases
+	 * after the newest one it serves, through the version it runs (or
+	 * $through, when Apply and publish brings in a newer one). Those releases
+	 * came from this site when it published them, otherwise from where this
+	 * site takes its own.
+	 */
+	private static function nodeMaterial(int $node_id, string $through = ''): array {
+		$node = new ManagedNode($node_id, TRUE);
+		$running = trim((string)$node->get('mgn_joinery_version'));
+		if (!preg_match('/^\d+\.\d+\.\d+$/', $running)) {
+			throw new ReleaseNotesDrafterException($node->get('mgn_name') . ' has not reported which version it runs.');
+		}
+		if ($through !== '' && (!preg_match('/^\d+\.\d+\.\d+$/', $through) || version_compare($through, $running, '<'))) {
+			throw new ReleaseNotesDrafterException('Notes can be drafted through ' . $running . ' or a newer version, not ' . $through . '.');
+		}
+		$target = $through !== '' ? $through : $running;
+		$served = ReleaseProvenance::offered((string)$node->get('mgn_site_url'));
+		$after = ($served['version'] !== '' && version_compare($served['version'], $target, '<')) ? $served['version'] : '';
+		$source = ApplyAndPublish::publishedHere($target)
+			? rtrim((string)LibraryFunctions::get_absolute_url(), '/')
+			: rtrim(trim((string)Globalvars::get_instance()->get_setting('upgrade_source')), '/');
+		if ($source === '') {
+			throw new ReleaseNotesDrafterException('This site did not publish ' . $target . ' and has no upgrade source to read its notes from.');
+		}
+		return self::releaseNotesMaterial($source, $after, $target);
+	}
+
+	/** The notes $source serves for the releases after $after ('' for none) through $target. */
+	private static function releaseNotesMaterial(string $source, string $after, string $target): array {
 		$curl = curl_init();
 		curl_setopt_array($curl, array(
 			CURLOPT_URL => $source . '/utils/upgrade?' . http_build_query(array(

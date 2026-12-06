@@ -16,6 +16,9 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.25 - a site whose agent answers to another management node is told to publish from there, even
+ *                when it keeps an old record of itself (found live: getjoinery after the handover to dev was told
+ *                to publish from a shell)
  * @version 1.24 - a release that changes agent words publishes like any other: no list of unproven words, no
  *                Publish these without a live run box, and Publish and roll out is offered for it
  * @version 1.23 - the Staged rollout page is merged in: the rollout under way and Stop, the hand-ordered rollout
@@ -369,7 +372,13 @@ $cannot_publish = '';
 // Set when the one way to publish is a shell command: the page then still drafts the notes and builds that command.
 $shell_publish = false;
 $shell_publish_command = 'sudo /usr/bin/php ' . PathHelper::getRootDir() . '/plugins/server_manager/includes/publish_upgrade.php';
-if (!$self_node) {
+// A site whose agent answers to another management node publishes from
+// there. Its own record of itself, if one is left from before it moved,
+// has no agent and must not be read as an agent that predates the primitive.
+$manager = ManagedNode::managed_by();
+$managed_elsewhere = $manager !== null
+	&& strtolower((string)parse_url($manager, PHP_URL_HOST)) !== strtolower((string)parse_url((string)LibraryFunctions::get_absolute_url(), PHP_URL_HOST));
+if (!$self_node || $managed_elsewhere) {
 	$cannot_publish = publish_self_pairing_advice();
 } elseif (!JobCommandBuilder::has_primitive($self_node, 'publish_upgrade')) {
 	$shell_publish = true;

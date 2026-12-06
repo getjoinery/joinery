@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.16 - Publish Release on another node says the newest release that node serves, asked live, and
+ *                offers Auto-notes drafted from the releases after it
  * @version 1.15 - a node with no site says which host report script it last ran (host_report 1.51), the one script
  *                 version its report carries
  * @version 1.14 - on a management node that serves no releases, a node is compared with what this site's upgrade
@@ -206,6 +208,16 @@
 				. implode('</li><li>', array_map('htmlspecialchars', $publish_blocked)) . '</li></ul>Reload this page afterwards.</div>';
 			$page->end_box();
 		} else {
+		if (!$node->is_self()) {
+			// What the node serves now, asked live as a site upgrading from it
+			// would: the number a publish here moves it on from.
+			$served = ReleaseProvenance::offered((string)$node->get('mgn_site_url'));
+			echo '<p>' . htmlspecialchars($node_name) . ' runs <strong>' . htmlspecialchars($running !== '' ? $running : 'an unknown version') . '</strong>; '
+				. ($served['version'] !== ''
+					? 'the newest release published there is <strong>' . htmlspecialchars($served['version']) . '</strong>.'
+					: 'what it publishes could not be read (' . htmlspecialchars($served['error']) . ').')
+				. '</p>';
+		}
 		echo '<p class="text-muted">Builds and signs release archives from the tree this node runs, as a job of '
 			. 'its own agent. The version defaults to what the node is running, which is what a site that received '
 			. 'its code republishes; the node refuses a number it may not mint.</p>';
@@ -221,11 +233,8 @@
 		}
 		$pub_form->textarea('release_notes', 'Release notes', ['required' => true, 'rows' => 3,
 			'placeholder' => 'What this release carries...']);
-		// A draft describes this site's own release, so only its own node gets
-		// one; ahead of Apply and publish it covers the version that brings in.
-		if ($node->is_self()) {
-			echo ReleaseNotesDrafter::buttonHtml('#publish_on_node_form textarea[name="release_notes"]', $apply_target);
-		}
+		// Ahead of Apply and publish the draft covers the version that brings in.
+		echo ReleaseNotesDrafter::buttonHtml('#publish_on_node_form textarea[name="release_notes"]', $apply_target, $node);
 		// Only the management node that serves the fleet's release can roll it out.
 		if ($node->is_self()) {
 			$pub_form->checkboxinput('deploy_all', 'Deploy to all managed nodes', [
