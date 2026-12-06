@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.32 - The check that the database loaded asks only for theme_template: blog_active is the Joinery Blog
+#                plugin's setting, seeded when that plugin is on, so a fresh database has none
 # VERSION: 3.31 - A required theme that did not install is recorded as themes=failed: (which, why, the re-run), from
 #                the bundle tool, which fetches it; a run whose only failure was a theme no longer records plugins=failed
 # VERSION: 3.30 - A bundle that did not install is recorded as plugins=failed: in install_services.txt (which plugins,
@@ -505,7 +507,7 @@ if [ "$SKIP_DB_VALIDATION" = false ] && [ "$DB_EXISTS" = false ]; then
     fi
 
     # Check for critical settings (these are always present in fresh installs)
-    CRITICAL_SETTINGS="blog_active theme_template"
+    CRITICAL_SETTINGS="theme_template"
     for setting in $CRITICAL_SETTINGS; do
         SETTING_EXISTS=$(psql -U postgres -d "$SITENAME" -tAc \
             "SELECT COUNT(*) FROM stg_settings WHERE stg_name = '$setting';" 2>/dev/null)

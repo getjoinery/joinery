@@ -11,6 +11,7 @@
  *
  * ManagementHandover drives both; this is the record.
  *
+ * @version 1.1 - the open filter writes each condition as one quoted string
  * @version 1.0
  */
 
@@ -189,7 +190,9 @@ class MultiNodeHandover extends SystemMultiBase {
 			$filters['nho_apk_api_key_id'] = array((int)$this->options['api_key_id'], PDO::PARAM_INT);
 		}
 		if (isset($this->options['open'])) {
-			$filters['nho_state'] = SqlCondition::bind($this->options['open'] ? 'IN (?)' : 'NOT IN (?)', NodeHandover::OPEN_STATES);
+			$filters['nho_state'] = $this->options['open']
+				? SqlCondition::bind('IN (?)', NodeHandover::OPEN_STATES)
+				: SqlCondition::bind('NOT IN (?)', NodeHandover::OPEN_STATES);
 		}
 		return $this->_get_resultsv2('nho_node_handovers', $filters, $this->order_by, $only_count, $debug);
 	}

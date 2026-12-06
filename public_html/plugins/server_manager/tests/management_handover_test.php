@@ -31,6 +31,8 @@
  *
  * Run: php plugins/server_manager/tests/management_handover_test.php
  *
+ * @version 1.4 - a join filed for an arrival that already ended is refused
+ * @version 1.3 - the own machine goes last; a watched row at its address is not it
  * @version 1.2
  */
 
@@ -513,5 +515,75 @@ ManagementHandover::cancel_out($o5);
 check((string)$reload($o5)->get('nho_state') === NodeHandover::STATE_CANCELLED
 	&& count(array_filter($calls, function ($c) { return $c[0] === 'handover_withdraw'; })) === $before + 1,
 	'the giver can cancel after vouching; the receiver is told');
+
+section('The management node\'s own machine goes last; a row watching its address is not it');
+
+$own_url = rtrim((string)LibraryFunctions::get_absolute_url(), '/');
+$waits_for = new ReflectionMethod('ManagementHandover', 'waits_for');
+$waits_for->setAccessible(true);
+$self_watch = $make_node('harnessho-self-watch-' . $sfx, array('mgn_skip_joinery_checks' => true, 'mgn_uptime_enabled' => true,
+	'mgn_site_url' => $own_url));
+$self_agent = $agent_node('harnessho-self-agent-' . $sfx);
+$self_agent->set('mgn_site_url', $own_url);
+$self_agent->save();
+$self_agent = new ManagedNode((int)$self_agent->key, TRUE);
+$other = $agent_node('harnessho-other-' . $sfx);
+ManagementHandover::start($peer_code, array((int)$other->key), (int)$admin->key);
+$register_handovers();
+$row_watch = new NodeHandover(NULL);
+$row_agent = new NodeHandover(NULL);
+check($waits_for->invoke(null, $row_watch, $self_watch) === '',
+	'a row only watching this management node\'s address is not held back as its own machine');
+check(strpos((string)$waits_for->invoke(null, $row_agent, $self_agent), 'goes last') !== false,
+	'the machine whose agent is this management node waits while another machine is leaving');
+$o_other = NodeHandover::open_for((int)$other->key, NodeHandover::OUT);
+if ($o_other) {
+	ManagementHandover::cancel_out($o_other);
+}
+
+section('The check names each kind of machine');
+
+$left = $make_node('harnessho-left-' . $sfx, array('mgn_agent_left_time' => gmdate('Y-m-d H:i:s'), 'mgn_agent_left_to' => $peer_url));
+$fresh = $agent_node('harnessho-fresh-' . $sfx);
+check(ManagementHandover::kind_label($fresh) === 'Agent' && ManagementHandover::kind_label($outsider) === 'Watched from outside'
+	&& ManagementHandover::kind_label($bare) === 'No agent' && ManagementHandover::kind_label($left) === 'Agent (moved away)',
+	'an agent, a watched row, a row with neither and a machine whose agent left are each named as such',
+	ManagementHandover::kind_label($left) . ' / ' . ManagementHandover::kind_label($bare));
+
+section('A join filed for an arrival that already ended is refused');
+
+$ended_in = function (string $slug, string $state) {
+	$r = new NodeHandover(NULL);
+	$r->set('nho_direction', NodeHandover::IN);
+	$r->set('nho_slug', $slug);
+	$r->set('nho_state', $state);
+	$r->set('nho_create_time', gmdate('Y-m-d H:i:s', time() - 600));
+	$r->set('nho_done_time', gmdate('Y-m-d H:i:s', time() - 60));
+	$r->save();
+	harness_register_row('nho_node_handovers', 'nho_node_handover_id', $r->key);
+	return $r;
+};
+$stray_slug = 'harnessho-stray-' . $sfx;
+$ended_in($stray_slug, NodeHandover::STATE_CANCELLED);
+$stray = $join($stray_slug, substr(hash('sha256', 'stray' . $sfx), 0, 16));
+$bystander = $join('harnessho-bystander-' . $sfx, substr(hash('sha256', 'by' . $sfx), 0, 16));
+ManagementHandover::refuse_stray_joins();
+check((string)(new AgentJoinRequest((int)$stray->key, TRUE))->get('ajr_status') === AgentJoinRequest::STATUS_REJECTED,
+	'a pending join under a cancelled arrival\'s name, filed since it was received, is refused');
+check((string)(new AgentJoinRequest((int)$bystander->key, TRUE))->get('ajr_status') === AgentJoinRequest::STATUS_PENDING,
+	'a join under another name is left alone');
+
+$failed_slug = 'harnessho-stray-failed-' . $sfx;
+$ended_in($failed_slug, NodeHandover::STATE_FAILED);
+$open_again = new NodeHandover(NULL);
+$open_again->set('nho_direction', NodeHandover::IN);
+$open_again->set('nho_slug', $failed_slug);
+$open_again->set('nho_state', NodeHandover::STATE_RECEIVED);
+$open_again->save();
+harness_register_row('nho_node_handovers', 'nho_node_handover_id', $open_again->key);
+$wanted = $join($failed_slug, substr(hash('sha256', 'again' . $sfx), 0, 16));
+ManagementHandover::refuse_stray_joins();
+check((string)(new AgentJoinRequest((int)$wanted->key, TRUE))->get('ajr_status') === AgentJoinRequest::STATUS_PENDING,
+	'while another arrival of that name is open, its join is left for that arrival');
 
 harness_finish();

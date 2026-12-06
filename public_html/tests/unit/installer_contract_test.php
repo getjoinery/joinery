@@ -931,6 +931,26 @@ check(strpos($install_sql_src, 'America/New_York') !== false,
     'platform timezone and a user\'s display timezone are separate; only the first changed');
 
 
+section('The settings a fresh database is checked for are core settings');
+
+// _site_init.sh fails the install when a CRITICAL_SETTINGS name is missing from
+// a fresh stg_settings, which is seeded from core settings.json alone. A name a
+// plugin declares (blog_active, once the blog became a plugin) fails every
+// fresh install.
+$core_setting_names = array();
+$core_settings_json = json_decode((string)file_get_contents(PathHelper::getIncludePath('settings.json')), true);
+foreach ((array)($core_settings_json['settings'] ?? array()) as $declaration) {
+	if (is_array($declaration) && isset($declaration['name'])) {
+		$core_setting_names[(string)$declaration['name']] = true;
+	}
+}
+$critical = preg_match('/^\s*CRITICAL_SETTINGS="([^"]*)"/m', $site_init_src, $cm) ? preg_split('/\s+/', trim($cm[1]), -1, PREG_SPLIT_NO_EMPTY) : array();
+check($critical !== array(), '_site_init.sh names the settings a fresh database must hold');
+foreach ($critical as $name) {
+	check(isset($core_setting_names[$name]), "critical setting '$name' is declared in core settings.json",
+		'a plugin\'s setting is not seeded on a fresh site, so the install would fail');
+}
+
 section('A fresh site installs the product, not the bare platform');
 
 $bundles_path = PathHelper::getIncludePath('install_bundles.json');

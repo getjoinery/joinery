@@ -12,6 +12,7 @@
  *
  * Superadmin only (floor 10), from the signed-in page only.
  *
+ * @version 1.1 - the check names a machine whose agent left, and one with no agent, as such
  * @version 1.0
  */
 
@@ -44,7 +45,7 @@ function handover_operator_logic(array $input): LogicResult {
 						'node_id'  => (int)$node->key,
 						'name'     => (string)$node->get('mgn_name'),
 						'slug'     => (string)$node->get('mgn_slug'),
-						'kind'     => ManagementHandover::has_agent($node) ? 'Agent' : 'Watched from outside',
+						'kind'     => ManagementHandover::kind_label($node),
 						'refusals' => $r['refusals'],
 						'warnings' => $r['warnings'],
 						'plan'     => $r['plan'],

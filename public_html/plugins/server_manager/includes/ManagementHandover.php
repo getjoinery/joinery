@@ -23,6 +23,9 @@
  *
  * Both sides are driven by advance(), from the AdvanceHandovers task.
  *
+ * @version 1.3 - issue_code asks Access whether the owner is an administrator
+ * @version 1.2 - Advance Management Handovers refuses a join filed for an arrival that already ended (refuse_stray_joins)
+ * @version 1.1 - a row only watched from outside is never the management node's own machine, even at its address
  * @version 1.0
  */
 
@@ -58,7 +61,7 @@ class ManagementHandover {
 	 * to give the giver's admin; it is shown once.
 	 */
 	public static function issue_code(User $owner): string {
-		if (!$owner->key || (int)$owner->get('usr_permission') < 10) {
+		if (!$owner->key || !Access::allows(10, (int)$owner->get('usr_permission'))) {
 			throw new ManagementHandoverException('A handover code belongs to an administrator (permission 10).');
 		}
 		$secret = 'secret_' . bin2hex(random_bytes(24));
@@ -139,6 +142,17 @@ class ManagementHandover {
 	/** Is this node a machine with an agent (as opposed to a row that is only watched from outside)? */
 	public static function has_agent(ManagedNode $node): bool {
 		return trim((string)$node->get('mgn_agent_public_key')) !== '';
+	}
+
+	/** What kind of machine the node is, as the check lists it. */
+	public static function kind_label(ManagedNode $node): string {
+		if ($node->agent_moved_away() !== null) {
+			return 'Agent (moved away)';
+		}
+		if (self::has_agent($node)) {
+			return 'Agent';
+		}
+		return $node->get('mgn_skip_joinery_checks') ? 'Watched from outside' : 'No agent';
 	}
 
 	/** Why this node cannot be handed over from here, each in a sentence; empty when it can. */
@@ -338,8 +352,15 @@ class ManagementHandover {
 
 	// ══ The giver: moving each node along ════════════════════════════════════
 
-	/** Is this node the giver's own machine (the management node itself)? */
+	/**
+	 * Is this node the giver's own machine (the management node itself)? Only a
+	 * machine with an agent: a row watching this management node's address from
+	 * outside shares its site address and is not it.
+	 */
 	private static function is_own_node(ManagedNode $node): bool {
+		if (!self::has_agent($node)) {
+			return false;
+		}
 		$own = strtolower((string)parse_url(self::own_url(), PHP_URL_HOST));
 		$site = strtolower((string)parse_url((string)$node->get('mgn_site_url'), PHP_URL_HOST));
 		return $own !== '' && $site === $own;
@@ -441,7 +462,7 @@ class ManagementHandover {
 						self::ask_receiver($row, 'handover_withdraw', '');
 						self::finish($row, NodeHandover::STATE_FAILED, 'The move job ' . $status . ': '
 							. trim((string)$job->get('mjb_error_message')) . ' The machine stays here and the receiver was told. '
-							. 'If the machine filed its join there anyway, refuse it on the receiver; then start again.');
+							. 'Start again when ready.');
 						return;
 					}
 					if ($status !== 'completed') {
@@ -1183,7 +1204,38 @@ class ManagementHandover {
 				self::advance_in($row);
 			}
 		}
+		self::refuse_stray_joins();
 		return $n;
+	}
+
+	/**
+	 * Refuse the join a machine filed for an arrival that already ended here.
+	 * The giver can ask a machine to move just before it hears that the arrival
+	 * was cancelled, or after its code was withdrawn, and an agent renews an
+	 * unanswered join for ever. Only a pending join under the arrival's name,
+	 * filed since the arrival was received, while no other arrival of that name
+	 * is open; a later handover of the machine reopens it (vouch). Returns how
+	 * many were refused.
+	 */
+	public static function refuse_stray_joins(): int {
+		$refused = 0;
+		$recent = time() - self::STALE_DAYS * 86400;
+		foreach (array(NodeHandover::STATE_CANCELLED, NodeHandover::STATE_FAILED) as $state) {
+			foreach (new MultiNodeHandover(array('direction' => NodeHandover::IN, 'state' => $state)) as $row) {
+				$ended = strtotime((string)($row->get('nho_done_time') ?: $row->get('nho_update_time')) . ' UTC');
+				$slug = (string)$row->get('nho_slug');
+				if ($ended === false || $ended < $recent || self::open_in($slug)) {
+					continue;
+				}
+				foreach (new MultiAgentJoinRequest(array('status' => AgentJoinRequest::STATUS_PENDING, 'ajr_claimed_name' => $slug,
+						'created_after' => (string)$row->get('nho_create_time'), 'deleted' => false)) as $request) {
+					$request->set('ajr_status', AgentJoinRequest::STATUS_REJECTED);
+					$request->save();
+					$refused++;
+				}
+			}
+		}
+		return $refused;
 	}
 
 	private static function say(NodeHandover $row, string $message, bool $touch = true): void {
