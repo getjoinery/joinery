@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.107 - follow_plane_upgrade_source: Take releases from here on the Updates tab
  * @version 1.106 - switching a node's Joinery checks on gives it its backup folder where it has none
  * @version 1.105 - Retry Install re-images the server with a new first boot (ProvisionCustomerCloud::retry_install); no install job
  * @version 1.104 - log_table_tail passes older_than_hours (specs/agent_words_outbox_email_window.md WP1)
@@ -289,6 +290,7 @@ class NodeDetailActions {
 		'apply_update'             => 'updates',
 		'apply_update_all_on_host' => 'updates',
 		'publish_upgrade'          => 'updates',
+		'follow_plane_upgrade_source' => 'updates',
 		'retry_install'            => 'overview',
 		'provision_ssl'            => 'overview',
 		'run_plugin_installers'    => 'overview',
@@ -1248,6 +1250,17 @@ class NodeDetailActions {
 			case 'run_plugin_installers': {
 				$built = JobCommandBuilder::build_run_plugin_installers($node);
 				$job = ManagementJob::createFromBuild($node->key, 'run_plugin_installers', $built, [], $uid);
+				return self::jobUrl($job);
+			}
+
+			case 'follow_plane_upgrade_source': {
+				try {
+					$built = JobCommandBuilder::build_follow_plane_upgrade_source($node);
+				} catch (Exception $e) {
+					self::fail($session, $page_regex, $e->getMessage());
+					return $base_url . '&tab=updates';
+				}
+				$job = ManagementJob::createFromBuild($node->key, 'follow_plane_upgrade_source', $built, null, $uid);
 				return self::jobUrl($job);
 			}
 

@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.183 - build_follow_plane_upgrade_source: a site takes its releases from this plane (agent 1.143.0)
  * @version 1.182 - build_install_node, build_retire_install_password and keep_root_login_flag are gone: a server
  *                 installs itself from its first boot (SiteRolloutPayload, specs/server_rollouts.md D9); disable_root_login
  *                 is refused only for a site in a container
@@ -4545,6 +4546,25 @@ class JobCommandBuilder {
 	 */
 	public static function build_restart_agent_primitive($node) {
 		return ['primitive' => 'restart_agent', 'params' => []];
+	}
+
+	/**
+	 * Point a site's upgrade source at the management node its agent is
+	 * enrolled with (agent 1.143.0). A NAME and nothing else: the agent reads
+	 * the address from its own enrollment, so this plane cannot name another,
+	 * and writes it only if that address serves releases.
+	 */
+	public static function build_follow_plane_upgrade_source($node) {
+		if (!self::has_primitive($node, 'follow_plane_upgrade_source')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot be asked to take its releases from here: "
+				. AgentVocabulary::needs_newer_agent_text($node, ['follow_plane_upgrade_source']));
+		}
+		return self::build_follow_plane_upgrade_source_primitive($node);
+	}
+
+	public static function build_follow_plane_upgrade_source_primitive($node) {
+		return ['primitive' => 'follow_plane_upgrade_source', 'params' => []];
 	}
 
 

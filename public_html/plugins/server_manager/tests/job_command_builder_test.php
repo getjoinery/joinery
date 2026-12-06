@@ -3302,4 +3302,26 @@ section('site_converger: a machine reads whether one of its site containers\' co
 	check($threw, 'an agent that does not name the word is not sent it');
 }
 
+section('follow_plane_upgrade_source: a site takes its releases from this plane, and the plane names nothing');
+{
+	$fp_old = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x0c", 32)),
+		'mgn_agent_version'    => '1.142.0',
+		'mgn_agent_primitives' => 'check_status,apply_update',
+	));
+	$fp_new = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x0d", 32)),
+		'mgn_agent_version'    => '1.143.0',
+		'mgn_agent_primitives' => 'check_status,apply_update,follow_plane_upgrade_source',
+	));
+	check(JobCommandBuilder::build_follow_plane_upgrade_source($fp_new)
+		=== array('primitive' => 'follow_plane_upgrade_source', 'params' => array()),
+		'the word goes with no parameters: the agent reads the address from its own enrollment');
+	$msg = '';
+	try { JobCommandBuilder::build_follow_plane_upgrade_source($fp_old); } catch (Exception $e) { $msg = $e->getMessage(); }
+	check($msg !== '', 'an agent that does not report the word is refused on the plane', $msg);
+	check(SmActionLevels::level('node_detail', 'follow_plane_upgrade_source') === 8,
+		'Take releases from here is level 8, as apply_update');
+}
+
 harness_finish();

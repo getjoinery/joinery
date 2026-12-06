@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.17 - Take releases from here: a site still pointed at another upgrade source is moved to this
+ *                management node by its agent (follow_plane_upgrade_source, agent 1.143.0)
  * @version 1.16 - Publish Release on another node says the newest release that node serves, asked live, and
  *                offers Auto-notes drafted from the releases after it
  * @version 1.15 - a node with no site says which host report script it last ran (host_report 1.51), the one script
@@ -139,6 +141,25 @@
 			<button type="button" class="btn btn-sm btn-outline-primary" data-jy-confirm="<?php echo htmlspecialchars('Apply update to ' . $node->get('mgn_name') . '?', ENT_QUOTES); ?>" data-jy-submit="apply_update_form">Apply Update</button>
 		</form>
 	</div>
+<?php
+	// A site takes releases from its own upgrade source. One still pointed
+	// elsewhere (a fleet that moved management nodes) reinstalls that source's
+	// release on every apply; its agent can point it here instead, without the
+	// site's settings page and whatever release the site runs.
+	if (!$node->is_self() && DeploymentHelper::servedVersion() !== ''
+			&& JobCommandBuilder::has_primitive($node, 'follow_plane_upgrade_source')):
+?>
+	<div class="mt-3">
+		<form method="post" class="svm-inline-form" id="follow_plane_source_form">
+			<input type="hidden" name="action" value="follow_plane_upgrade_source">
+			<?php echo SmAdminCsrf::field(); ?>
+			<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="<?php echo htmlspecialchars('Set the upgrade source of ' . $node->get('mgn_name') . ' to this management node?', ENT_QUOTES); ?>" data-jy-submit="follow_plane_source_form">Take releases from here</button>
+		</form>
+		<p class="text-muted small mt-2 mb-0">Sets this site's upgrade source to this management node, through its agent: for a site whose
+			apply keeps reinstalling the release it already runs because its source is another node. The agent writes this
+			node's own address and nothing else, and only if this node serves releases.</p>
+	</div>
+<?php endif; ?>
 <?php
 	// Sites that share this machine: the same placement record, or the same
 	// address (the action refuses the latter until they are grouped). One site

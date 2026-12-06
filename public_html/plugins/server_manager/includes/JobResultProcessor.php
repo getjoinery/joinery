@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.170 - follow_plane_upgrade_source (agent 1.143.0) is listed, and a same-version apply from another
+ *                source points at Take releases from here on the node's Updates tab
  * @version 1.169 - the source is read from the output as stored, the agent's JSON with its slashes escaped
  *                (1.168 never found it, so a rollout still halted)
  * @version 1.168 - a same-version apply from another site than this plane says to point the site's upgrade source here;
@@ -1776,8 +1778,9 @@ class JobResultProcessor {
 					&& strtolower((string)parse_url($source, PHP_URL_HOST)) !== strtolower((string)parse_url($plane, PHP_URL_HOST))) {
 				return [
 					'reason' => 'The node upgrades from ' . $source . ', which offered ' . $version . ', the version it already '
-						. 'runs, so it reinstalled that. ' . $target . ' is published here, on ' . $plane . ': set the site\'s '
-						. 'upgrade source to ' . $plane . ' on its settings page, then apply again.',
+						. 'runs, so it reinstalled that. ' . $target . ' is published here, on ' . $plane . ': press Take releases '
+						. 'from here on the node\'s Updates tab (or set the site\'s upgrade source to ' . $plane . ' on its '
+						. 'settings page), then apply again.',
 					'node_outcome'    => '',
 					'rewrite_message' => true,
 					'source_elsewhere' => $source,
@@ -7416,6 +7419,15 @@ HTML;
 				// the housekeeping run that just completed.
 			}
 		}
+	}
+
+	/**
+	 * follow_plane_upgrade_source: thin, like restart_agent. The node's answer
+	 * (previous, upgrade_source, changed, offered) is the job's result, and a
+	 * refusal is the job's status; the next apply_update is what it changes.
+	 */
+	private static function process_follow_plane_upgrade_source($job) {
+		// Deliberately empty: the backstop in process() records the status.
 	}
 
 	/**

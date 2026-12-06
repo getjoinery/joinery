@@ -16,6 +16,8 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.26 - an edited publisher no longer sends the operator to a shell when this node's agent runs
+ *                the signed copy of it (agent 1.143.0, signed_copy.go)
  * @version 1.25 - a site whose agent answers to another management node is told to publish from there, even
  *                when it keeps an old record of itself (found live: getjoinery after the handover to dev was told
  *                to publish from a shell)
@@ -389,7 +391,7 @@ if (!$self_node || $managed_elsewhere) {
 		. htmlspecialchars(PathHelper::getRootDir()) . '/plugins/server_manager/includes/publish_upgrade.php '
 		. '\'release notes\' — and the agent updates itself to the release that carries it, about a '
 		. 'minute after the publish finishes.';
-} elseif (($publisher_state = publisher_matches_signed_release()) !== '') {
+} elseif (!publisher_signed_copy_runs($self_node) && ($publisher_state = publisher_matches_signed_release()) !== '') {
 	$cannot_publish = $publisher_state;
 	$shell_publish = true;
 } elseif (($uncommitted = AgentDistPublisher::uncommittedAdvice()['lines'])) {
@@ -397,6 +399,16 @@ if (!$self_node || $managed_elsewhere) {
 	// that can only refuse after the tests have run.
 	$cannot_publish = 'A release is built from committed work, so there is nothing to publish until these are committed and pushed:<ul class="mb-0"><li>'
 		. implode('</li><li>', array_map('htmlspecialchars', $uncommitted)) . '</li></ul>Reload this page afterwards.';
+}
+
+/**
+ * Whether this node's agent runs the signed copy of an edited publisher
+ * (agent 1.143.0): then an edit to publish_upgrade.php publishes from the
+ * button like any other, and takes effect from the release after.
+ */
+function publisher_signed_copy_runs($self_node) {
+	$v = AgentVocabulary::version($self_node);
+	return $v !== '' && version_compare($v, '1.143.0', '>=');
 }
 
 /**
