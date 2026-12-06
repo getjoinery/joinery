@@ -87,9 +87,18 @@ $page->public_header([
 
                     <!-- Pagination -->
                     <?php if ($page_vars['pager']->is_valid_page('-1') || $page_vars['pager']->is_valid_page('+1')): ?>
-                    <div class="jy-blog-pagination">
-                        <?php echo $page->renderPagination($page_vars['pager']); ?>
-                    </div>
+                    <?php $pager = $page_vars['pager']; ?>
+                    <nav class="jy-blog-pagination" aria-label="Blog pages">
+                        <ul class="pagination">
+                            <?php if ($pager->is_valid_page('-1')): ?>
+                            <li><a href="<?php echo htmlspecialchars($pager->get_url('-1')); ?>">&#8249; Newer posts</a></li>
+                            <?php endif; ?>
+                            <li><span class="current">Page <?php echo (int)$pager->current_page(); ?> of <?php echo (int)$pager->total_pages(); ?></span></li>
+                            <?php if ($pager->is_valid_page('+1')): ?>
+                            <li><a href="<?php echo htmlspecialchars($pager->get_url('+1')); ?>">Older posts &#8250;</a></li>
+                            <?php endif; ?>
+                        </ul>
+                    </nav>
                     <?php endif; ?>
 
                 </main>
