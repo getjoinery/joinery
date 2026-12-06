@@ -17,6 +17,10 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.6.0 - at most WAIT_SLOTS web requests wait on a node at once: a waiting ask holds a PHP
+ *                  worker, and the agent's answer needs one too, so asks in parallel could take every
+ *                  worker and stall the management node until each timed out. ask() answers 'busy'
+ *                  before queueing; waitFor() on a job already queued looks once and says 'waiting'
  * @version 1.5.0 - log_table_tail takes older_than_hours (specs/agent_words_outbox_email_window.md WP1)
  * @version 1.4.0 - mail_log_summary, hours passed through (specs/mailbox_diagnosis_words.md WP4)
  * @version 1.3.0 - quiet_check (specs/automatic_reboot_when_quiet.md)
@@ -39,6 +43,14 @@ class ObserveWordAsk {
 
 	/** Seconds between looks at the job while waiting. */
 	const POLL_SECONDS = 1.5;
+
+	/**
+	 * How many web requests may wait on a node's answer at once. A waiting
+	 * request keeps its PHP worker, and the agent's claim that carries the
+	 * answer needs a free worker too; a small management node runs five, so
+	 * waits past this share would starve the very answers they wait for.
+	 */
+	const WAIT_SLOTS = 2;
 
 	/** Whether the plane's agent machinery is here at all. */
 	public static function available(): bool {
@@ -138,9 +150,48 @@ class ObserveWordAsk {
 	public static function ask($node, string $word, array $in, string $requested_by, $created_by,
 			int $ceiling, ?callable $abort = null): array {
 		$built = self::build($node, $word, $in);
+		// Taken before the job is queued, so a busy answer leaves nothing on
+		// the node's list and the caller simply asks again.
+		$slot = self::takeWaitSlot();
+		if ($slot === null) {
+			return array('job' => null, 'status' => 'busy');
+		}
 		$job = ManagementJob::createFromBuild((int)$node->key, $word, $built,
 			array('requested_by' => $requested_by), $created_by);
-		return self::waitFor($job, $ceiling, $abort);
+		return self::waitFor($job, $ceiling, $abort, $slot);
+	}
+
+	/**
+	 * One of the WAIT_SLOTS places to wait in, held until released or until
+	 * the request ends; null when every one is taken. A command-line run holds
+	 * no web worker, so it always gets one (true); $web says which this is.
+	 *
+	 * @return resource|true|null
+	 */
+	public static function takeWaitSlot(?bool $web = null) {
+		if (!($web ?? PHP_SAPI !== 'cli')) {
+			return true;
+		}
+		$base = sys_get_temp_dir() . '/joinery_observe_wait_' . md5((string)PathHelper::getSiteRoot()) . '_';
+		for ($i = 0; $i < self::WAIT_SLOTS; $i++) {
+			$handle = @fopen($base . $i . '.lock', 'c');
+			if ($handle === false) {
+				continue;
+			}
+			if (flock($handle, LOCK_EX | LOCK_NB)) {
+				return $handle;
+			}
+			fclose($handle);
+		}
+		return null;
+	}
+
+	/** @param resource|true|null $slot */
+	public static function releaseWaitSlot($slot): void {
+		if (is_resource($slot)) {
+			flock($slot, LOCK_UN);
+			fclose($slot);
+		}
 	}
 
 	/**
@@ -148,22 +199,32 @@ class ObserveWordAsk {
 	 * For a caller that queued its own job (mail_test_send, an operate word
 	 * with its own action).
 	 */
-	public static function waitFor($job, int $ceiling, ?callable $abort = null): array {
+	public static function waitFor($job, int $ceiling, ?callable $abort = null, $slot = null): array {
+		$slot = $slot ?? self::takeWaitSlot();
+		if ($slot === null) {
+			// Every place to wait is taken: look once, and a job still running
+			// finishes on the node's list.
+			$ceiling = 0;
+		}
 		$job_id = (int)$job->key;
 		$deadline = microtime(true) + $ceiling;
-		while (true) {
-			$job = new ManagementJob($job_id, TRUE);
-			$status = (string)$job->get('mjb_status');
-			if ($status === 'completed' || $status === 'failed') {
-				return array('job' => $job, 'status' => $status);
+		try {
+			while (true) {
+				$job = new ManagementJob($job_id, TRUE);
+				$status = (string)$job->get('mjb_status');
+				if ($status === 'completed' || $status === 'failed') {
+					return array('job' => $job, 'status' => $status);
+				}
+				if (microtime(true) >= $deadline) {
+					return array('job' => $job, 'status' => 'waiting');
+				}
+				if ($abort && $abort()) {
+					return array('job' => $job, 'status' => 'aborted');
+				}
+				usleep((int)(self::POLL_SECONDS * 1000000));
 			}
-			if (microtime(true) >= $deadline) {
-				return array('job' => $job, 'status' => 'waiting');
-			}
-			if ($abort && $abort()) {
-				return array('job' => $job, 'status' => 'aborted');
-			}
-			usleep((int)(self::POLL_SECONDS * 1000000));
+		} finally {
+			self::releaseWaitSlot($slot);
 		}
 	}
 }

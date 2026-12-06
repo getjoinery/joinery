@@ -20,7 +20,10 @@
  *     and refuses an unknown slug, a word off the list, and a word the node
  *     does not report, before anything is queued.
  *   - SupportNodeTools narrows the same list and offers only what it holds.
+ *   - Only WAIT_SLOTS web requests wait on a node at once; past that ask()
+ *     answers 'busy' and queues nothing, and a command-line run is never held.
  *
+ * @version 1.1 - the places to wait
  * @version 1.0
  */
 
@@ -139,5 +142,20 @@ check(strpos($leak, '192.0.2.41') === false && strpos($leak, (string)$node->get(
 	&& strpos($leak, '/var/www/html/owa') === false,
 	'  and never its address, key or paths', '');
 check(owa_jobs($node) === $before, '  listing queues no job');
+
+section('Only a few web requests wait on a node at once');
+$held = array();
+for ($i = 0; $i < ObserveWordAsk::WAIT_SLOTS; $i++) {
+	$held[] = ObserveWordAsk::takeWaitSlot(true);
+}
+check(count(array_filter($held, 'is_resource')) === ObserveWordAsk::WAIT_SLOTS, 'each of the places to wait can be taken');
+$extra = ObserveWordAsk::takeWaitSlot(true);
+check($extra === null, '  and one more is refused while they are held');
+check(ObserveWordAsk::takeWaitSlot(false) === true, '  a command-line run is never held back');
+ObserveWordAsk::releaseWaitSlot(array_pop($held));
+$again = ObserveWordAsk::takeWaitSlot(true);
+check(is_resource($again), '  a released place is free again');
+ObserveWordAsk::releaseWaitSlot($again);
+foreach ($held as $h) { ObserveWordAsk::releaseWaitSlot($h); }
 
 harness_finish();

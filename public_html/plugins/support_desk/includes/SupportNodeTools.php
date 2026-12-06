@@ -27,6 +27,7 @@
  * is off, in the node's words, and the node refuses them anyway); the
  * thread's live-read consent; and the per-thread daily allowance.
  *
+ * @version 0.4.3 - a read refused because the management node is busy says so, and nothing was queued
  * @version 0.4.2 - the log_table_tail description names the mailbox log's two tables
  * @version 0.4.1 - the log_table_tail description names the error table and the outbox, and a week of rows
  * @version 0.4.0 - mailbox_status (spam_learning_status widened to one mail domain)
@@ -186,6 +187,9 @@ class SupportNodeTools {
 			// The plane's refusal, in the node's words (the log switch, a value
 			// outside the closed set): the model repeats it.
 			return array('content' => 'Refused: ' . $e->getMessage(), 'is_error' => true);
+		}
+		if ($asked['status'] === 'busy') {
+			return array('content' => 'The management node is already waiting on other answers from sites. Try this read again in a moment.', 'is_error' => true);
 		}
 		$job = $asked['job'];
 		$job_id = (int)$job->key;

@@ -22,6 +22,7 @@
  * one's slug, name, host, whether it is on, its Joinery and agent versions, its
  * last poll, and the words it offers. No address, no credential, no job.
  *
+ * @version 1.2.0 - answers 429 busy (Retry-After 5) when the management node already waits on ObserveWordAsk::WAIT_SLOTS answers
  * @version 1.1.0 - with neither node nor word, the list of nodes and the words each offers: a session
  *                  had no way to learn the slugs on a management node it can ask
  * @version 1.0.0
@@ -79,6 +80,11 @@ function ask_node_logic(array $input): LogicResult {
 		return LogicResult::error('Refused: ' . $e->getMessage());
 	}
 
+	if ($asked['status'] === 'busy') {
+		return LogicResult::error('This management node is already waiting on ' . ObserveWordAsk::WAIT_SLOTS
+			. ' answers from nodes. Ask again in a few seconds.',
+			array('http_status' => 429, 'reason' => 'busy', 'retry_after_seconds' => 5));
+	}
 	$job = $asked['job'];
 	$out = array(
 		'node'          => $slug,
