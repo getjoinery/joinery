@@ -23,6 +23,8 @@
  * was considered and rejected: it could lose a legitimate contact's sealed mail,
  * where a request-level refusal loses nothing.
  *
+ * @version 1.3.2 - gateFor() runs the gate as its own hot-turn unit: reading a sealed contact
+ *   book no longer leaves the ingest after it hot (a long attachment name was refused)
  * @version 1.3.1 - comment wording: the sealed tier is Private; relay-fronted is a topology
  * @version 1.3
  * @changelog 1.3 - capRefusal() also bounds the held bytes per SENDING domain
@@ -338,8 +340,21 @@ class DirectSpoolService {
 	 * false into ingest — mail files the message, chat discards it) rather than
 	 * inventing a third outcome. A recipient that stopped resolving since accept
 	 * declines the same way.
+	 *
+	 * The gate is its own unit for the hot-turn rule (SealedEgressGuard::isolate):
+	 * at unlock it reads the recipient's sealed contact book, and what leaves it
+	 * is one yes or no. Without the boundary that read would leave the ingest
+	 * that follows hot, and the ingest writes delivery metadata that never came
+	 * from the book — an attachment's name, which the sender's manifest carried
+	 * in the clear — and the guard would refuse a long attachment name.
 	 */
 	public static function gateFor(DirectSpool $spool): bool {
+		return (bool)SealedEgressGuard::isolate(function () use ($spool) {
+			return self::runGate($spool);
+		});
+	}
+
+	private static function runGate(DirectSpool $spool): bool {
 		$kind = (string)$spool->get('jdp_kind');
 		$resolved = DirectRecipients::resolve((string)$spool->get('jdp_recipient'));
 		if ($resolved === null || !$resolved['exists'] || !DirectKinds::recipientAcceptable($kind, $resolved)) {

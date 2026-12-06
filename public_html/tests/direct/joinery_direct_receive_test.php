@@ -26,6 +26,7 @@
  * framework rather than about mail — which is exactly the claim: the discipline
  * is framework-enforced for every kind, not a convention mail happens to follow.
  *
+ * @version 1.1 - the deferred gate is its own hot-turn unit: reading sealed contacts leaves the drain cold
  * @version 1.0
  */
 
@@ -55,8 +56,14 @@ class DirectTestHandler implements DirectKindHandler {
 	public static $gate_calls = 0;
 	public static $gate_answer = true;
 
+	public static $gate_reads_sealed = false;
+
 	public function gate(DirectEnvelope $envelope): bool {
 		self::$gate_calls++;
+		if (self::$gate_reads_sealed) {
+			// What the contact gate does at unlock: open a sealed contact book.
+			SealedEgressGuard::markHot('contact:test:display_name');
+		}
 		return self::$gate_answer;
 	}
 
@@ -533,6 +540,20 @@ if ($sealed_row !== null) {
 		'and only then does the plaintext exist');
 	check(DirectTestHandler::$ingested[0]['alias_id'] === 1 && DirectTestHandler::$ingested[0]['domain_id'] === 1,
 		'and the recipient identity survived the spool round-trip — the deferred delivery files into its mailbox');
+}
+
+// The gate at unlock reads the sealed contact book; only its yes or no may
+// leave it. The ingest after it writes delivery metadata (an attachment's
+// name, carried in the clear by the manifest), which a hot process may not.
+if ($sealed_row !== null) {
+	SealedEgressGuard::reset();
+	DirectTestHandler::$gate_reads_sealed = true;
+	$gate_answer = DirectSpoolService::gateFor($sealed_row);
+	DirectTestHandler::$gate_reads_sealed = false;
+	check($gate_answer === true, 'a gate that opened sealed contacts still gives its answer');
+	check(!SealedEgressGuard::isHot(), 'and leaves the drain cold for the ingest that follows',
+		json_encode(SealedEgressGuard::sources()));
+	SealedEgressGuard::reset();
 }
 
 // A deferred DECLINE is a local disposition, never a drop and never a signal
