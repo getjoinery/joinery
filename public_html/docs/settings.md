@@ -582,7 +582,11 @@ Behaviour worth knowing:
 - **A validation failure writes nothing at all**, rather than writing the valid
   half and leaving the admin to guess.
 - **The vault gate blocks the change, not the save.** Everything else on the page
-  still saves, and the admin is told what was held back.
+  still saves, and the admin is told what was held back. The settings page draws
+  a vault-gated field marked Protected, and locked, saying where to unlock, while
+  the acting admin holds a vault with no open unlock window
+  (`SettingsWriter::heldForUnlock()`, the rule the writer applies). An admin with
+  no vault is not held.
 
 ### Enforcement and shadow mode
 

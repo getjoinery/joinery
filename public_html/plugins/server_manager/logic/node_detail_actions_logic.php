@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.106 - switching a node's Joinery checks on gives it its backup folder where it has none
  * @version 1.105 - Retry Install re-images the server with a new first boot (ProvisionCustomerCloud::retry_install); no install job
  * @version 1.104 - log_table_tail passes older_than_hours (specs/agent_words_outbox_email_window.md WP1)
  * @version 1.103 - use_reported_site_domain: the site address follows the domain the site's agent reports (Update the address)
@@ -1730,6 +1731,7 @@ class NodeDetailActions {
 
 	/** Apply the editable connection-settings fields from the overview form. */
 	private static function save_node($node): void {
+		$checks_were_off = (bool)$node->get('mgn_skip_joinery_checks');
 		$editable_fields = [
 			'mgn_name', 'mgn_slug', 'mgn_host', 'mgn_ssh_user', 'mgn_ssh_key_path',
 			'mgn_ssh_port', 'mgn_container_name', 'mgn_container_user', 'mgn_web_root',
@@ -1774,6 +1776,12 @@ class NodeDetailActions {
 		$node->prepare();
 		$node->save();
 		$node->load();
+		// A node with the checks off was given no backup folder; with them on
+		// it can be backed up, unless it is one we do not back up at all.
+		if ($checks_were_off && !$node->get('mgn_skip_joinery_checks') && $node->get('mgn_web_root')
+				&& !$node->backup_space() && !FleetBackupPolicy::not_included($node)) {
+			$node->open_default_backup_space();
+		}
 	}
 
 	/**

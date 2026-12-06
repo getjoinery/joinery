@@ -2,6 +2,8 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.88 - the folder rule reads the Joinery checks: a node with them off can never back up
+ *                (FleetBackupPolicy::is_eligible), agent or not, so it is given no folder; switching them on gives one
  * @version 1.87 - is_watched_only(): a node only watched from outside is given no backup storage space;
  *                one is opened when an agent joins it
  * @version 1.86 - adopt_reported_site_domain(): the first address a joined node reports turns its uptime
@@ -805,9 +807,10 @@ class ManagedNode extends SystemBase {
 		if (!$this->key) {
 			throw new Exception('A node is given its backup storage once it is saved.');
 		}
-		// Nothing can ever back up a machine that has no agent; it is given
-		// its folder when an agent joins it (AgentChannelEndpoint::approveJoin).
-		if ($this->is_watched_only()) {
+		// A node with the Joinery checks off is never backed up
+		// (FleetBackupPolicy::is_eligible), agent or not. It is given its
+		// folder when the checks are switched on (node page, save_node).
+		if ($this->get('mgn_skip_joinery_checks')) {
 			return null;
 		}
 		try {
@@ -1416,7 +1419,7 @@ class ManagedNode extends SystemBase {
 			if (trim((string)$this->get('mgn_container_name')) !== '' && trim((string)$this->get('mgn_host')) !== '') {
 				ManagedHost::place_node($this);
 			}
-			if (!$this->is_watched_only() && !StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$this->key)) {
+			if (!$this->get('mgn_skip_joinery_checks') && !StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$this->key)) {
 				foreach (StorageSpace::of_owner(StorageSpace::OWNER_NODE, (int)$this->key) as $space) {
 					if ($space->is_draining()) {
 						$space->set('sps_state', StorageSpace::STATE_ACTIVE);

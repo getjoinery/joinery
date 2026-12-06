@@ -25,6 +25,7 @@
  *
  * Run: php tests/backups/target_location_rules_test.php
  *
+ * @version 1.3 - the rule reads the Joinery checks: off, no folder even with an agent; on, one
  * @version 1.2 - a node only watched from outside is given no folder until an agent joins it
  * @version 1.1 - nodes back up through storage spaces; target names are unique
  */
@@ -186,10 +187,14 @@ if (class_exists('ManagedNode')) {
 		'a node only watched from outside is given no folder: nothing could back it up');
 	$watched->set('mgn_agent_public_key', base64_encode(random_bytes(32)));
 	$watched->save();
+	check($watched->open_default_backup_space() === null,
+		'  nor once an agent joins it while its Joinery checks are off: it is never backed up');
+	$watched->set('mgn_skip_joinery_checks', false);
+	$watched->save();
 	$joined = $watched->open_default_backup_space();
 	if ($joined) { harness_register_row('sps_storage_spaces', 'sps_storage_space_id', $joined->key); }
-	check(!$watched->is_watched_only() && $joined && (int)$joined->get('sps_bkt_backup_target_id') === (int)$def->key,
-		'  and once an agent joins it, it is given one');
+	check($joined && (int)$joined->get('sps_bkt_backup_target_id') === (int)$def->key,
+		'  and with the checks on it is given one');
 	$db->prepare("UPDATE bkt_backup_targets SET bkt_enabled = false WHERE bkt_backup_target_id = ?")->execute(array((int)$def->key));
 	$late = new ManagedNode(NULL);
 	$late->set('mgn_name', 'HarnessTest Late ' . $suffix);

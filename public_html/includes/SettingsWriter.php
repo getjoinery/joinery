@@ -38,6 +38,8 @@
  * settings writes is a circularity nobody wants to debug at 2am. Rollback is
  * reverting the constant.
  *
+ * @version 1.8 - heldForUnlock(): whether a change to a name waits on the acting user's vault, the one rule the
+ *   writer and the settings page both read; the page draws such a field locked
  * @version 1.7 - a refused or vault-blocked setting is named by its label
  * @version 1.6 - a user setting saves only an existing user's id, or nothing
  * @version 1.5 - a credential (a `secret` setting) changes only at SECRET_WRITE_PERMISSION; a web save
@@ -273,14 +275,12 @@ class SettingsWriter {
 		// ── 4. Write ─────────────────────────────────────────────────────────
 		$session    = SessionControl::get_instance();
 		$acting_uid = (int)$session->get_user_id();
-		$acting_has_vault  = ($acting_uid > 0) && (UserEncryptionVault::loadForUser($acting_uid) !== null);
-		$vault_window_open = $acting_has_vault && VaultUnlock::isOpen($acting_uid);
 
 		foreach ($changes as $name => $value) {
 			// Every entry here is a genuine change, which is exactly what the
 			// vault gate covers — re-submitting the same value must not demand
 			// an unlock.
-			if ($acting_has_vault && !$vault_window_open && self::isVaultGated($name)) {
+			if (self::heldForUnlock($name)) {
 				$result['vault_blocked'][] = $name;
 				continue;
 			}
@@ -408,6 +408,22 @@ class SettingsWriter {
 		}
 	}
 
+	/**
+	 * Would a change to this setting, saved now, wait for the acting user to
+	 * unlock their vault? True for a vault-gated name when the user has a
+	 * vault and no open unlock window. A user with no vault is not held.
+	 */
+	public static function heldForUnlock(string $name): bool {
+		if (!self::isVaultGated($name)) {
+			return false;
+		}
+		$uid = (int)SessionControl::get_instance()->get_user_id();
+		if ($uid <= 0 || UserEncryptionVault::loadForUser($uid) === null) {
+			return false;
+		}
+		return !VaultUnlock::isOpen($uid);
+	}
+
 	// ── internals ────────────────────────────────────────────────────────────
 
 	/** What an admin sees a setting called: its declared label, else its name. */
@@ -421,7 +437,7 @@ class SettingsWriter {
 	 * plugin lists it in vaultGatedSettings. Both are read until the manifest
 	 * flag is the only source.
 	 */
-	private static function isVaultGated(string $name): bool {
+	public static function isVaultGated(string $name): bool {
 		return SettingsDeclarations::isVaultGated($name) || VaultGatedSettings::isGated($name);
 	}
 

@@ -32,6 +32,7 @@
  *
  * Run: php tests/integration/plugin_settings_tab_test.php
  *
+ * @version 1.1 - F: a gated field is drawn locked and says so while the vault is locked; an ungated one is not
  * @version 1.0
  */
 
@@ -420,6 +421,22 @@ if (!$vault_uid) {
 		'a gated change is refused without an open unlock window');
 	check($value_of($ungated) === $ungated_probe,
 		'the rest of the section still saves', 'was ' . var_export($ungated_before, true));
+
+	// The page says so where the field is, rather than letting a change be
+	// typed and held back with the notice far up the page.
+	check(SettingsWriter::heldForUnlock($gated) && !SettingsWriter::heldForUnlock($ungated),
+		'a change to the gated setting waits on the unlock, the ungated one does not');
+	$vault_form = new FormWriterV2HTML5('pst_vault_form');
+	ob_start();
+	SettingsFieldRenderer::renderSource($vault_form, 'mailbox');
+	$drawn = ob_get_clean();
+	$tag_of = function (string $name) use ($drawn): string {
+		return preg_match('/<input[^>]*name="' . preg_quote($name, '/') . '"[^>]*>/', $drawn, $m) ? $m[0] : '';
+	};
+	check(strpos($tag_of($gated), 'disabled') !== false && strpos($drawn, 'Protected: unlock your vault') !== false,
+		'the gated field is drawn locked, saying where to unlock it', substr($tag_of($gated), 0, 200));
+	check($tag_of($ungated) !== '' && strpos($tag_of($ungated), 'disabled') === false,
+		'an ungated field beside it is drawn as usual', substr($tag_of($ungated), 0, 200));
 }
 
 harness_finish();

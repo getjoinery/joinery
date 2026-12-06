@@ -12,6 +12,8 @@
  * reasoning about the deployment, which is the page's job. What it may not do
  * is invent a field the manifest does not declare.
  *
+ * @version 1.14 - a vault-gated field says it is protected, and is drawn locked while the acting user's
+ *   vault is locked, saying where to unlock it (SettingsWriter::heldForUnlock); a locked checkbox posts no hidden 0
  * @version 1.13 - a group named in settingsCollapsedGroups renders inside a closed <details>
  * @version 1.12 - type radio: choices with a sentence under each (option_descriptions)
  * @version 1.11 - a select whose stored value is none of its choices is drawn at its declared default, not its first choice
@@ -345,6 +347,18 @@ class SettingsFieldRenderer {
 			$field['helptext'] = trim(($field['helptext'] ?? '') . ' ' . $extra['helptext_append']);
 			unset($extra['helptext_append']);
 		}
+		// A protected setting changes only with the vault unlocked. Drawn
+		// locked while it is, so a change is not typed only to be held back on
+		// save with the notice far up the page.
+		if (SettingsWriter::isVaultGated($name)) {
+			if (SettingsWriter::heldForUnlock($name)) {
+				$field['disabled'] = true;
+				$note = 'Protected: unlock your vault (Profile > Security, /profile/security) to change this, then reload this page.';
+			} else {
+				$note = 'Protected: an admin who holds a vault changes this only while it is unlocked.';
+			}
+			$field['helptext'] = trim(($field['helptext'] ?? '') . ' ' . $note);
+		}
 		$skip_options  = (array)($extra['skip_options'] ?? array());
 		$option_labels = (array)($extra['option_labels'] ?? array());
 		unset($extra['skip_options'], $extra['option_labels']);
@@ -363,7 +377,10 @@ class SettingsFieldRenderer {
 				// never save. A hidden 0 of the same name, written first, means
 				// the box always submits: PHP keeps the later value, which is
 				// the 1 the checkbox posts when it is ticked.
-				$form->hiddeninput($name, array('value' => '0', 'id' => $name . '_unchecked'));
+				// A box drawn locked posts nothing, and must not post the 0 either.
+				if (empty($field['disabled'])) {
+					$form->hiddeninput($name, array('value' => '0', 'id' => $name . '_unchecked'));
+				}
 				$field['checked'] = ((string)$value === '1');
 				$form->checkboxinput($name, $label, $field);
 				return;

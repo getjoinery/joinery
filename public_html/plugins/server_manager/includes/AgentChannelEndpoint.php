@@ -41,8 +41,8 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
- * @version 1.66 - approveJoin gives a node that has no backup storage space its folder on the default
- *                target: a row that was only watched from outside had none
+ * @version 1.67 - approveJoin opens no backup folder: a node is given one where it is made, or when its
+ *                Joinery checks are switched on (1.66 opened one for every joining node without one)
  * @version 1.65 - a reported job's broker run, left open by the node, is aborted as the result arrives
  * @version 1.64 - setup_progress on the claim (agent 1.138.0, capped at 8 KiB here, 4 KiB sent), stored in mgn_setup_progress
  *                through setup_progress_of(), whose patterns end at \z (specs/wizard_help_from_getjoinery.md)
@@ -1091,11 +1091,6 @@ class AgentChannelEndpoint {
 		// backup refuses. A web root already on the record stays.
 		ManagedNode::adopt_reported_web_root($node, $request->get('ajr_web_root'), 'join');
 		$node->save();
-		// A row that was only watched from outside was given no backup folder;
-		// with an agent it has something to back up.
-		if (!$node->backup_space()) {
-			$node->open_default_backup_space();
-		}
 		// An agent inside a container makes its node a container site, placed on
 		// its Docker host's record (a join names the container only this way).
 		ManagedNode::adopt_reported_container($node, $request->get('ajr_container'));
