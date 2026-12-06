@@ -29,6 +29,11 @@
  * Safe to re-run: a plugin that is already installed is left alone, and one
  * that is installed but inactive is activated.
  *
+ * Root fetches and unpacks; it does not install or activate. Those steps run
+ * the plugin's own code (its data classes, migrations and activate file), so
+ * a root run hands each one to a child of this script running as the web user
+ * (--switch-on=NAME, which is not for an operator to pass).
+ *
  * It also fetches the themes a site cannot run without when they are not on
  * disk: the active theme (theme_template) and joinery-system, which the admin
  * pages use. install.sh downloads them before this runs; one that did not
@@ -44,6 +49,9 @@
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 1.7 - a root run hands each plugin's install and activation to a child running as the web user
+ *                (--switch-on=NAME): that step runs the plugin's own code, which root does not run
+ *                (specs/no_plugin_root.md B5)
  * @version 1.6 - fetches a required theme that is not on disk (the active theme and joinery-system), verified, and
  *                reports one that does not arrive; a run with every required theme in place settles themes=failed
  * @version 1.5 - a run that installs the whole bundle rewrites an install's plugins=failed record (InstallReport::settle),
@@ -238,7 +246,7 @@ function ib_usage() {
  * refused: ignored, a mistyped --dry-run would run for real.
  */
 function ib_opts(array $argv) {
-    $known = ['bundle' => true, 'plugins' => true, 'list' => false, 'dry-run' => false, 'help' => false];
+    $known = ['bundle' => true, 'plugins' => true, 'list' => false, 'dry-run' => false, 'help' => false, 'switch-on' => true];
     $opts = [];
     for ($i = 1; $i < count($argv); $i++) {
         $arg = $argv[$i];
@@ -285,7 +293,75 @@ function ib_load_bundles() {
     return $bundles;
 }
 
+/**
+ * Install (when it has no row) and activate one plugin that is on disk.
+ *
+ * Both steps run the plugin's own code, so root never does them here: a root
+ * run starts this script again as the web user for that one plugin and reads
+ * its verdict. Any other caller does them in this process.
+ *
+ * Installing starts by fetching the plugin's files again, verified against
+ * this machine's release keys (PluginManager::refreshFromUpstream). That
+ * writes the code tree and runs none of the plugin, so on a root run it stays
+ * root's, done here before the child starts; the child is told the files are
+ * in place ($refresh false).
+ *
+ * @param string $name    The plugin's directory name
+ * @param bool   $install Whether it has no row yet and needs installing first
+ * @param bool   $refresh Whether installing fetches the verified files first
+ * @throws Exception with the reason when a step fails
+ */
+function ib_switch_on($name, $install, $refresh = true) {
+    $is_root = function_exists('posix_geteuid') && posix_geteuid() === 0;
+    if (!$is_root) {
+        $manager = new PluginManager();
+        if ($install) {
+            $manager->install($name, $refresh);
+        }
+        $manager->activate($name);
+        return;
+    }
+    if ($install && $refresh && !SandboxPlugins::isSandboxed($name)) {
+        (new PluginManager())->refreshFromUpstream($name);
+    }
+    $as_web = DeploymentHelper::asWebUser(
+        '/usr/bin/php ' . escapeshellarg(__FILE__) . ' ' . escapeshellarg('--switch-on=' . $name),
+        PathHelper::getIncludePath(''));
+    if ($as_web['refused'] !== '') {
+        throw new Exception($as_web['refused']);
+    }
+    $said = array();
+    $rc = 0;
+    exec($as_web['command'] . ' 2>&1', $said, $rc);
+    if ($rc !== 0) {
+        $why = trim(implode(' ', array_filter(array_map('trim', $said), 'strlen')));
+        throw new Exception($why !== '' ? mb_substr($why, 0, 600) : 'the step run as the web user stopped with exit ' . $rc);
+    }
+}
+
 $opts = ib_opts($argv);
+
+// The child a root run starts for one plugin (ib_switch_on). Never root's.
+if (isset($opts['switch-on'])) {
+    $name = (string)$opts['switch-on'];
+    if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+        fwrite(STDERR, "--switch-on runs a plugin's own code and is not run as root.\n");
+        exit(2);
+    }
+    if (!preg_match('/^[a-zA-Z][a-zA-Z0-9_-]{1,63}$/', $name) || !is_dir(PathHelper::getIncludePath('plugins/' . $name))) {
+        fwrite(STDERR, "there is no plugin named '{$name}' on disk\n");
+        exit(2);
+    }
+    try {
+        $existing = Plugin::get_by_plugin_name($name);
+        ib_switch_on($name, !$existing, false);
+        exit(0);
+    } catch (Throwable $e) {
+        fwrite(STDERR, $e->getMessage() . "\n");
+        exit(1);
+    }
+}
+
 $bundles = ib_load_bundles();
 
 if (isset($opts['list'])) {
@@ -373,7 +449,6 @@ $fetch_planned = $fetch['planned'];
 // Install and activate
 // ---------------------------------------------------------------------------
 
-$manager = new PluginManager();
 $failed = [];
 
 foreach ($wanted as $name) {
@@ -401,8 +476,7 @@ foreach ($wanted as $name) {
         $existing = Plugin::get_by_plugin_name($name);
 
         if (!$existing) {
-            $manager->install($name);
-            $manager->activate($name);
+            ib_switch_on($name, true);
             fwrite(STDOUT, "  {$name}: installed and activated\n");
             continue;
         }
@@ -418,7 +492,7 @@ foreach ($wanted as $name) {
         if ($existing->is_active()) {
             fwrite(STDOUT, "  {$name}: already active\n");
         } else if ($status === 'inactive') {
-            $manager->activate($name);
+            ib_switch_on($name, false);
             fwrite(STDOUT, "  {$name}: activated\n");
         } else {
             fwrite(STDOUT, "  {$name}: left alone (status '{$status}') — review it at /admin/admin_plugins\n");

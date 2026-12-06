@@ -1193,8 +1193,8 @@ check(preg_match('/export JOINERY_MAIL_API_KEY="\$MAIL_API_KEY"/', $handoff_src)
     && strpos($handoff_code, 'install_backup_target.php') === false,
     'the handoff exports the key and the bucket for the installer and runs no tool itself');
 check(strpos($site_init_src, 'utils/install_mail_provider.php') !== false
-    && preg_match('/MAIL_OUT=\$\(php "\$MAIL_TOOL" 2>&1\)/', $site_init_src) === 1,
-    '_site_init.sh sets up email with the key in the environment, not an argument');
+    && preg_match('/MAIL_OUT=\$\(web_user_run JOINERY_MAIL_API_KEY JOINERY_MAIL_PROVIDER JOINERY_MAIL_FROM JOINERY_ADMIN_EMAIL \\\\\n\s*-- php "\$MAIL_TOOL" 2>&1\)/', $site_init_src) === 1,
+    '_site_init.sh sets up email as the web user, with the key in its environment, not an argument');
 check(strpos($site_init_src, 'utils/install_backup_target.php') !== false
     && preg_match('/BACKUP_OUT=\$\(php "\$BACKUP_TOOL" 2>&1\)/', $site_init_src) === 1,
     'and points backups at the bucket the same way');
@@ -2760,19 +2760,22 @@ check(preg_match('/https:\/\/\* \]\] && \[ "\$NO_SSL" = true \]; then\n(.*\n){1,
 section('The page cache is owned by the process that writes it');
 
 // cache/ is a named volume, so nothing done at image build time can reach it;
-// and the container start command runs update_database as root AFTER its
-// ownership sweep, so root created cache/static_pages first and www-data could
-// never write it. StaticPageCache then logged "caching disabled" on every
-// request, for the life of the install. The mkdir+chown must come after the
-// last root-run PHP step in the start command.
+// and a root-run step that writes there after the ownership sweep leaves
+// cache/static_pages root's, so www-data can never write it and StaticPageCache
+// logs "caching disabled" on every request, for the life of the install.
+// update_database runs as www-data (specs/no_plugin_root.md B5), so it cannot
+// take the directory for root; the directory is made and handed over before it.
 $mkdir_pos = strpos($df_code, 'mkdir -p "/var/www/html/${SITENAME}/cache/static_pages"');
 $updatedb_pos = strpos($df_code, 'update_database.php');
-$chown_cache_pos = strpos($df_code, 'chown -R www-data:www-data "/var/www/html/${SITENAME}/cache"');
+$chown_cache = 'chown -R www-data:www-data "/var/www/html/${SITENAME}/cache"';
+$chown_cache_pos = strpos($df_code, $chown_cache);
 check($mkdir_pos !== false, 'the container start command creates cache/static_pages');
 check($chown_cache_pos !== false, 'and gives the cache tree to www-data');
-check($updatedb_pos !== false && $mkdir_pos !== false && $mkdir_pos > $updatedb_pos
-    && $chown_cache_pos > $updatedb_pos,
-    'both happen after the root-run PHP steps that used to steal the directory first');
+check($updatedb_pos !== false
+    && preg_match('/runuser -u www-data -- env -i \S[^\n]* php "\/var\/www\/html\/\$\{SITENAME\}\/public_html\/utils\/update_database\.php"/', $df_code) === 1,
+    'update_database runs as www-data, so it cannot take the directory for root');
+check($updatedb_pos !== false && $mkdir_pos !== false && $mkdir_pos < $updatedb_pos && $chown_cache_pos < $updatedb_pos,
+    'the directory is made and handed over before update_database needs to write it');
 
 // The directory the code reads is {site root}/cache/static_pages —
 // public_html/cache was a different directory that nothing reads, created by

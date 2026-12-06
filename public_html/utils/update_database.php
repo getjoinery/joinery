@@ -1440,13 +1440,17 @@
 		try {
 			require_once(PathHelper::getIncludePath('data/agent_files_class.php'));
 
-			// From a web request the code tree is not writable, so this is
-			// queued for the root actor rather than attempted here
-			// (specs/read_only_tree.md). A CLI run — the deploy, the converger
-			// — is already root and writes them directly.
-			if (php_sapi_name() !== 'cli') {
+			// The code tree is root's alone (specs/read_only_tree.md), so only
+			// a root run writes the files itself. Every other run queues them
+			// for the root actor: a web request, and a deploy or a container
+			// start, which run this script as the web user because it loads
+			// plugin code (specs/no_plugin_root.md B3, B5).
+			$agent_is_root = function_exists('posix_geteuid') && posix_geteuid() === 0;
+			if (!$agent_is_root && count(new MultiAgentFile(array('deleted' => false, 'written' => true))) === 0) {
+				echo "  No agent file has been written to disk; nothing to regenerate.<br>\n";
+			} elseif (!$agent_is_root) {
 				$agent_queued_id = RootRequest::submit('write_agent_files', array(),
-					(int)(SessionControl::get_instance()->get_user_id()));
+					php_sapi_name() === 'cli' ? 0 : (int)(SessionControl::get_instance()->get_user_id()));
 				echo "  Agent files queued for the root actor (request " . htmlspecialchars($agent_queued_id) . ").<br>\n";
 				if (RootRequest::actorState() !== 'present') {
 					echo '  ⚠ ' . htmlspecialchars(RootRequest::actorWarning()) . "<br>\n";

@@ -17,6 +17,12 @@
 #                 password either (_set_site_config_password.php is gone): site_db_role.sh connects with this
 #                 run's PGPASSWORD and rewrites the pair, so a stale password there is never used (3.18's B65)
 # VERSION: 3.26 - JOINERY_ADMIN_FIRST_NAME / _LAST_NAME / _TIMEZONE name the admin account for its owner
+# VERSION: 3.27 - A bare-metal install's first update_database runs as www-data, never as root: it loads
+#                 the bundle's plugin code. The site's folders are given to the web user before it, and
+#                 the run gets a clean environment: the install's carries its keys and passwords.
+#                 The email setup tool runs the same way (it loads the active plugins' DNS drivers), with
+#                 its four inputs handed over on standard input; the plugin bundle tool is root's for the
+#                 fetch and hands each plugin's install and activation to the web user itself.
 # VERSION: 3.26 - JOINERY_SERVICES_URL (install.sh site --services-url) writes services_url: where the site buys email
 #                 and backup storage; JOINERY_MAIL_HOSTNAME (--mail-hostname) writes mailbox_mail_hostname
 # VERSION: 3.25 - JOINERY_NO_MANAGER_BACKUPS=1 (install.sh site --no-manager-backups) writes manager_backups = none
@@ -834,6 +840,35 @@ else
 fi
 
 # =============================================================================
+# RUNNING PLUGIN CODE: AS THE WEB USER, NEVER AS ROOT
+# =============================================================================
+#
+# web_user_run [VAR...] -- COMMAND...: COMMAND as www-data, from public_html,
+# in a clean environment that carries only the named variables. Root's own
+# carries this install's keys and passwords, which are not the web user's to
+# read; the named ones are handed over on standard input, so no value is on a
+# command line. COMMAND itself gets no standard input.
+#
+# web_user_folders: the site's folders are handed to the web user
+# (fix_permissions.sh) before something runs as it; the PERMISSIONS step at the
+# end runs it again once everything else is in place.
+web_user_run() {
+    local vars=() v
+    while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do vars+=("$1"); shift; done
+    shift
+    { for v in "${vars[@]}"; do printf '%s\0' "${!v:-}"; done; } | \
+        (cd "$SITE_ROOT/public_html" && runuser -u www-data -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8 /bin/bash -c '
+            n="$1"; shift; names=("${@:1:$n}"); shift "$n"
+            for name in "${names[@]}"; do IFS= read -r -d "" value; export "$name=$value"; done
+            exec "$@" < /dev/null' _ "${#vars[@]}" "${vars[@]}" "$@")
+}
+web_user_folders() {
+    if [ -f "${SCRIPT_DIR}/fix_permissions.sh" ]; then
+        "${SCRIPT_DIR}/fix_permissions.sh" "$SITENAME" --production >/dev/null 2>&1 || true
+    fi
+}
+
+# =============================================================================
 # DEFAULT PLUGIN BUNDLE
 # =============================================================================
 #
@@ -861,6 +896,9 @@ if [ "$DB_EXISTS" = false ] && [ "$BUNDLE_NAME" != "none" ]; then
             . "$SCRIPT_DIR/_host_files.sh"
             host_files_write_release_verify_keys "$SITE_ROOT"
         fi
+        # The tool is root's for the fetch (it unpacks into the tree) and hands each
+        # plugin's install and activation to the web user, which needs its folders.
+        web_user_folders
         log "Installing the '$BUNDLE_NAME' plugin bundle..."
         # Non-fatal. A site with no plugins is a working site; the operator can
         # install them from /admin/admin_plugins. Losing the whole install over
@@ -903,13 +941,17 @@ fi
 # site runs it here, once, rather than at its first upgrade. After the bundle,
 # so the registry covers the plugins it installed. Non-fatal: every upgrade
 # runs it again.
+#
+# As the web user, never as root: it loads the code of every plugin the bundle
+# installed (web_user_run above).
 if [ "$DOCKER_MODE" = false ]; then
     log "Running update_database..."
-    if php "$SITE_ROOT/public_html/utils/update_database.php" --upgrade >/dev/null 2>&1; then
+    web_user_folders
+    if web_user_run -- php "$SITE_ROOT/public_html/utils/update_database.php" --upgrade >/dev/null 2>&1; then
         log "Database updated: sealed-secret registry, key canary and signing key in place"
     else
         log_error "Warning: update_database did not finish cleanly. Run"
-        log_error "  php $SITE_ROOT/public_html/utils/update_database.php"
+        log_error "  sudo -u www-data php $SITE_ROOT/public_html/utils/update_database.php"
         log_error "before storing any secret on this site."
     fi
 fi
@@ -966,8 +1008,10 @@ if [ "$DB_EXISTS" = false ]; then
         if [ ! -f "$MAIL_TOOL" ]; then
             MAIL_OUTCOME="failed: install_mail_provider.php is not in this release"
         else
-            # The key is already in this environment; the tool reads it there.
-            MAIL_OUT=$(php "$MAIL_TOOL" 2>&1) && MAIL_RC=0 || MAIL_RC=$?
+            # As the web user: the tool loads the active plugins' DNS drivers. It
+            # reads its inputs from its environment, which gets these four alone.
+            MAIL_OUT=$(web_user_run JOINERY_MAIL_API_KEY JOINERY_MAIL_PROVIDER JOINERY_MAIL_FROM JOINERY_ADMIN_EMAIL \
+                -- php "$MAIL_TOOL" 2>&1) && MAIL_RC=0 || MAIL_RC=$?
             printf '%s\n' "$MAIL_OUT"
             if [ "$MAIL_RC" -eq 0 ]; then
                 MAIL_FROM=$(printf '%s\n' "$MAIL_OUT" | sed -n 's/^from=//p' | head -1)

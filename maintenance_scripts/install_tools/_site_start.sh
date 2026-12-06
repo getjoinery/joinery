@@ -2,6 +2,10 @@
 #
 # _site_start.sh - a site container's start command (specs/site_container_engine.md D6).
 #
+# Version: 1.4 - update_database runs as www-data, never as root: it loads every active plugin's code.
+#               The cache directory is made the web user's before it instead of after. The run gets a
+#               clean environment (root's carries the database superuser's password on some containers),
+#               and a run that does not finish says so in the container's log.
 # Version: 1.3 - root signs in to PostgreSQL by peer (specs/postgres_superuser_peer_auth.md): no
 #               POSTGRES_PASSWORD is needed, and the first-boot trust dance that gave the role one is gone.
 #               Right after PostgreSQL starts, _pg_admin.sh (scripts volume) puts the peer line in place,
@@ -97,10 +101,13 @@ set +H && \
     find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type f -name '*.sh' -exec chmod 755 {} + && \
     find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type f -not -name '*.sh' -exec chmod 644 {} + && \
     bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_install_declared_dependencies.sh" "/var/www/html/${SITENAME}/public_html" || true && \
-    php "/var/www/html/${SITENAME}/public_html/utils/update_database.php" 2>/dev/null || true && \
+    { mkdir -p "/var/www/html/${SITENAME}/cache/static_pages" && \
+        chown -R www-data:www-data "/var/www/html/${SITENAME}/cache" || \
+        echo "WARNING: ${SITENAME}'s cache directory could not be made the web user's"; } && \
+    { (cd "/var/www/html/${SITENAME}/public_html" && \
+        runuser -u www-data -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8 php "/var/www/html/${SITENAME}/public_html/utils/update_database.php" 2>/dev/null) || \
+        echo "WARNING: update_database did not finish as www-data (exit $?); ${SITENAME} starts on its database as it is"; } && \
     bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_reconcile_upgradable_assets.sh" || true && \
-    mkdir -p "/var/www/html/${SITENAME}/cache/static_pages" && \
-    chown -R www-data:www-data "/var/www/html/${SITENAME}/cache" && \
     echo "* * * * * www-data php /var/www/html/${SITENAME}/public_html/utils/process_scheduled_tasks.php >> /var/www/html/${SITENAME}/logs/cron_scheduled_tasks.log 2>&1" > "/etc/cron.d/joinery-${SITENAME}" && \
     chmod 644 "/etc/cron.d/joinery-${SITENAME}" && \
     echo "" >> "/etc/cron.d/joinery-${SITENAME}" && \

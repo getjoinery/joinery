@@ -51,6 +51,7 @@
  *
  *   php utils/install_extension.php plugin|theme --staged=<dir> [--replace] [--acknowledged]
  *   php utils/install_extension.php plugin|theme <name> --register   (the database half alone)
+ *   php utils/install_extension.php plugin|theme <name> --files-only (the verified files alone, by name)
  *
  * --replace sets an installed copy of the same name aside (kept beside it as
  * <name>.replaced.<UTC time>, the newest one only) and puts the verified
@@ -68,6 +69,7 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.19 - --files-only: the by-name form stops once the verified files are in place (the start-time reconcile)
  * @version 1.18 - a plugin is refused while an earlier one of its name waits for its files to be removed, and a
  *                 sandboxed package whose manifest id differs from the installed one's (PluginInstallIdentity)
  * @version 1.17 - on the publishing box a sandboxed plugin from disk is refused while they are off and recorded
@@ -137,6 +139,7 @@ $staged = '';
 $replace = false;
 $acknowledged = false;
 $register_only = false;
+$files_only = false;
 $approved_by = 0;
 $approved_ip = '';
 $approved_at = 0;
@@ -149,6 +152,8 @@ foreach (array_slice($argv, 2) as $arg) {
 		$acknowledged = true;
 	} elseif ($arg === '--register') {
 		$register_only = true;
+	} elseif ($arg === '--files-only') {
+		$files_only = true;
 	} elseif (strpos($arg, '--approved-by=') === 0) {
 		$approved_by = (int)substr($arg, strlen('--approved-by='));
 	} elseif (strpos($arg, '--approved-ip=') === 0) {
@@ -160,8 +165,9 @@ foreach (array_slice($argv, 2) as $arg) {
 	}
 }
 
-if (!in_array($type, array('plugin', 'theme'), true) || ($name === '' && $staged === '')) {
-	fwrite(STDERR, "Usage: install_extension.php plugin|theme <name> [--register]\n"
+if (!in_array($type, array('plugin', 'theme'), true) || ($name === '' && $staged === '')
+		|| ($files_only && ($staged !== '' || $register_only))) {
+	fwrite(STDERR, "Usage: install_extension.php plugin|theme <name> [--register|--files-only]\n"
 		. "       install_extension.php plugin|theme --staged=<dir> [--replace] [--acknowledged]\n");
 	exit(2);
 }
@@ -974,6 +980,16 @@ try {
 				}
 			}
 		}
+	}
+
+	// ---- files only ---------------------------------------------------------
+	// The verified files are in place and that is all that was asked: a
+	// package whose row came with a copied database and whose folder did not
+	// (_reconcile_upgradable_assets.sh). Its database half is the next
+	// update_database's, which runs as the web user.
+	if ($files_only) {
+		echo "files in place for $type: $name\n";
+		exit(0);
 	}
 
 	// ---- the database half -------------------------------------------------

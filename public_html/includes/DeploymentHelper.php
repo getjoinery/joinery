@@ -5,6 +5,7 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.21 - asWebUser() starts the command with a clean environment (WEB_USER_ENV): root's is not the web user's to read
  * @version 1.20 - asWebUser(): a command that loads plugin code runs as the web user when this process is root,
  *                and is refused where the switch cannot be made; schemaAhead() runs its update_database
  *                through it, opening the staging directory to the web user's group for that one run
@@ -606,6 +607,13 @@ class DeploymentHelper {
     const WEB_USER = 'www-data';
 
     /**
+     * What a command run as the web user starts with: nothing of root's
+     * environment, which can carry keys and passwords the web user has no
+     * business reading. The install scripts spell the same line.
+     */
+    const WEB_USER_ENV = '/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8';
+
+    /**
      * A command that loads plugin code, as the web user.
      *
      * A plugin's data classes, migrations and hooks are the plugin's own code,
@@ -633,11 +641,11 @@ class DeploymentHelper {
         }
         $in = 'cd ' . escapeshellarg((string)$cwd) . ' && ';
         if (is_executable('/usr/sbin/runuser')) {
-            return array('command' => $in . '/usr/sbin/runuser -u ' . self::WEB_USER . ' -- ' . $command, 'refused' => '');
+            return array('command' => $in . '/usr/sbin/runuser -u ' . self::WEB_USER . ' -- ' . self::WEB_USER_ENV . ' ' . $command, 'refused' => '');
         }
         foreach (array('/usr/bin/su', '/bin/su') as $su) {
             if (is_executable($su)) {
-                return array('command' => $in . $su . ' -s /bin/sh ' . self::WEB_USER . ' -c ' . escapeshellarg($command), 'refused' => '');
+                return array('command' => $in . $su . ' -s /bin/sh ' . self::WEB_USER . ' -c ' . escapeshellarg(self::WEB_USER_ENV . ' ' . $command), 'refused' => '');
             }
         }
         return array('command' => '', 'refused' => 'neither runuser nor su is here to run it as ' . self::WEB_USER . $why);

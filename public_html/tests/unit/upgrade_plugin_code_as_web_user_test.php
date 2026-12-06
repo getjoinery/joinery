@@ -5,6 +5,7 @@
  * env: any
  * needs: []
  * timeout: 30
+ * covers: [maintenance_scripts/sysadmin_tools/install_bundle.php, maintenance_scripts/install_tools/_reconcile_upgradable_assets.sh, public_html/utils/install_extension.php, maintenance_scripts/install_tools/_site_start.sh, maintenance_scripts/install_tools/_site_init.sh, maintenance_scripts/install_tools/build_dev_from_source.sh]
  */
 
 /**
@@ -23,6 +24,9 @@
  * What root actually runs the steps as is a live check: it needs root and a
  * second account.
  *
+ * @version 1.2 - a clean environment at every switch; the plugin bundle, the email setup tool and the
+ *                start-time reconcile (reviewer2 F1-F6)
+ * @version 1.1 - the install scripts: every run of update_database.php switches to www-data (B5)
  * @version 1.0
  */
 
@@ -75,5 +79,86 @@ ck('a refused sync fails the step',
 ck('upgrade.php names update_database.php and sync_extensions.php as scripts to run exactly once each',
 	substr_count($upgrade, "\$live_directory . '/utils/update_database.php'") === 1
 	&& substr_count($upgrade, "\$live_directory . '/utils/sync_extensions.php'") === 1);
+
+section('The install scripts run the database update as the web user too (B5)');
+// Every line of an install script that runs update_database.php, comments
+// and messages aside, switches to www-data first, with a clean environment.
+// This reads install_tools/*.sh for update_database.php only: the other
+// root-run tools that load plugin code are their own checks below.
+$tools = dirname($root) . '/maintenance_scripts/install_tools';
+$clean_env = 'env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8';
+$ran = 0;
+$bare = array();
+foreach (glob($tools . '/*.sh') ?: array() as $script) {
+	$source = (string)file_get_contents($script);
+	$sets_switch = strpos($source, 'AS_WEB_USER=(runuser -u www-data -- ' . $clean_env . ')') !== false;
+	// _site_init.sh's web_user_run: counted only where the script defines it
+	// with the switch and the clean environment.
+	$has_runner = preg_match('/\nweb_user_run\(\) \{.*?runuser -u www-data -- ' . preg_quote($clean_env, '/') . ' \/bin\/bash -c/s', $source) === 1;
+	foreach (explode("\n", $source) as $n => $line) {
+		$trimmed = ltrim($line);
+		if ($trimmed === '' || $trimmed[0] === '#' || strpos($line, 'update_database.php') === false) {
+			continue;
+		}
+		// Only a line that hands the script to php runs it; a message naming
+		// the command, or a test that the file exists, does not.
+		if (preg_match('/(^|[\s;&|(])(\/usr\/bin\/)?php\s+"?[^\s"]*update_database\.php/', $line) !== 1
+				|| preg_match('/^\s*(echo|log|log_error|print_\w+)\s/', $line) === 1) {
+			continue;
+		}
+		$ran++;
+		$inline = strpos($line, 'runuser -u www-data -- ' . $clean_env . ' ') !== false;
+		$by_array = $sets_switch && strpos($line, '"${AS_WEB_USER[@]}"') !== false;
+		$by_runner = $has_runner && preg_match('/(^|[\s(])web_user_run( [A-Z_]+)* -- php /', $line) === 1;
+		if (!$inline && !$by_array && !$by_runner) {
+			$bare[] = basename($script) . ':' . ($n + 1);
+		}
+	}
+}
+check($ran >= 4, 'the install scripts run update_database.php in at least four places', (string)$ran);
+check($bare === array(), 'and none runs it without switching to www-data with a clean environment', implode(', ', $bare));
+$dev_build = (string)file_get_contents($tools . '/build_dev_from_source.sh');
+ck('build_dev_from_source.sh switches whenever it is root',
+	preg_match('/if \[ "\$EUID" -eq 0 \]; then\s*AS_WEB_USER=\(runuser -u www-data -- env -i /', $dev_build) === 1);
+ck('asWebUser() starts its command with the same clean environment',
+	strpos($helper, "const WEB_USER_ENV = '/usr/bin/" . $clean_env . "';") !== false
+	&& substr_count($helper, 'self::WEB_USER_ENV . \' \' . $command') === 2);
+
+section('The other install steps that load plugin code');
+$site_init = (string)file_get_contents($tools . '/_site_init.sh');
+$bundle = (string)file_get_contents(dirname($root) . '/maintenance_scripts/sysadmin_tools/install_bundle.php');
+$reconcile = (string)file_get_contents($tools . '/_reconcile_upgradable_assets.sh');
+$installer = (string)file_get_contents($root . '/utils/install_extension.php');
+
+// The plugin bundle: root fetches; installing and activating are the plugin's
+// own code and go to a child running as the web user.
+ck('install_bundle.php installs and activates in one place only, ib_switch_on()',
+	substr_count($bundle, '->install($name') === 1 && substr_count($bundle, '->activate($name)') === 1
+	&& preg_match('/function ib_switch_on\(.*?if \(!\$is_root\) \{\s*\$manager = new PluginManager\(\);.*?\$manager->activate\(\$name\);\s*return;\s*\}.*?\$as_web = DeploymentHelper::asWebUser\(/s', $bundle) === 1);
+ck('the verified re-fetch of the files stays root\'s, and the child is told they are in place',
+	strpos($bundle, '(new PluginManager())->refreshFromUpstream($name);') !== false
+	&& strpos($bundle, 'ib_switch_on($name, !$existing, false);') !== false);
+ck('a refused switch fails that plugin; it never falls back to root',
+	preg_match('/if \(\$as_web\[\'refused\'\] !== \'\'\) \{\s*throw new Exception\(\$as_web\[\'refused\'\]\);/', $bundle) === 1);
+ck('the child that does the step refuses to be root',
+	preg_match('/if \(isset\(\$opts\[\'switch-on\'\]\)\) \{.*?posix_geteuid\(\) === 0\) \{[^}]*exit\(2\);/s', $bundle) === 1);
+
+// The email setup tool loads the active plugins' DNS drivers.
+ck('_site_init.sh runs install_mail_provider.php through web_user_run, with its four inputs alone',
+	preg_match('/web_user_run JOINERY_MAIL_API_KEY JOINERY_MAIL_PROVIDER JOINERY_MAIL_FROM JOINERY_ADMIN_EMAIL \\\\\n\s*-- php "\$MAIL_TOOL"/', $site_init) === 1
+	&& preg_match('/\(php "\$MAIL_TOOL"/', $site_init) === 0);
+ck('web_user_run hands variables over on standard input, never on a command line',
+	strpos($site_init, 'printf \'%s\\0\' "${!v:-}"') !== false && strpos($site_init, 'IFS= read -r -d "" value; export "$name=$value"') !== false);
+
+// The start-time reconcile puts nothing in the tree unverified, and runs no
+// database half as root.
+ck('_reconcile_upgradable_assets.sh unpacks no archive itself',
+	preg_match('/^[^#\n]*\b(tar|unzip)\b/m', $reconcile) === 0 && preg_match('/^[^#\n]*\bcurl\b/m', $reconcile) === 0);
+ck('it fetches through install_extension.php --files-only',
+	strpos($reconcile, 'php "${PUBLIC_HTML}/utils/install_extension.php" "${type_label}" "${name}" --files-only') !== false);
+ck('--files-only stops before the database half, after the verified files are in place',
+	($files_only_pos = strpos($installer, "if (\$files_only) {\n\t\techo \"files in place")) !== false
+	&& $files_only_pos < strpos($installer, '// ---- the database half')
+	&& $files_only_pos > strpos($installer, '$refreshed = $manager->refreshFromUpstream($name);'));
 
 harness_finish();

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#version 3.17 - update_database runs as www-data when the script is root: it loads plugin code
 #version 3.16 - After the database copy, site_db_role.sh gives the target site its own database role and
 #               hands the copy to it (mail_access_hardening WP4)
 #version 3.15 - The permissions-fix banner and the cache-move hints describe what fix_permissions.sh
@@ -1117,10 +1118,17 @@ if [[ ! -f /var/www/html/$TARGET_SITE/public_html/utils/update_database.php ]]; 
     exit 1
 fi
 
+# As the web user when this script is root: update_database loads the code of
+# every active plugin, and root does not run plugin code. With a clean
+# environment: root's is not the web user's to read.
+AS_WEB_USER=()
+if [ "$EUID" -eq 0 ]; then
+    AS_WEB_USER=(runuser -u www-data -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8)
+fi
 if [ "$VERBOSE" = true ]; then
-    /usr/bin/php /var/www/html/$TARGET_SITE/public_html/utils/update_database.php --upgrade --verbose
+    (cd "/var/www/html/$TARGET_SITE/public_html" && "${AS_WEB_USER[@]}" /usr/bin/php /var/www/html/$TARGET_SITE/public_html/utils/update_database.php --upgrade --verbose)
 else
-    /usr/bin/php /var/www/html/$TARGET_SITE/public_html/utils/update_database.php --upgrade
+    (cd "/var/www/html/$TARGET_SITE/public_html" && "${AS_WEB_USER[@]}" /usr/bin/php /var/www/html/$TARGET_SITE/public_html/utils/update_database.php --upgrade)
 fi
 returnvalue=$?
 

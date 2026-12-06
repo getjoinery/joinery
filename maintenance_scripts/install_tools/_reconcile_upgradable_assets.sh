@@ -25,6 +25,10 @@
 #
 # Always exits 0 — a failed sync is non-fatal; Apache starts regardless.
 #
+# Every package is fetched and verified by utils/install_extension.php
+# (--files-only): only one signed by a release key this machine trusts is put
+# in the tree.
+#
 # Requires env var: SITENAME (set in Dockerfile.template).
 #
 # root signs in as postgres by peer. The peer line is put in place first
@@ -52,12 +56,11 @@ fi
 echo "[sync] Syncing upgradable assets from ${UPGRADE_SOURCE}..."
 
 # Download upgradable items registered in the local DB that are missing from disk.
-# Args: TYPE_LABEL (plugin|theme)  TARGET_DIR  SQL_QUERY  URL_TYPE_SUFFIX
+# Args: TYPE_LABEL (plugin|theme)  TARGET_DIR  SQL_QUERY
 sync_items() {
     local type_label="$1"
     local target_dir="$2"
     local sql_query="$3"
-    local url_suffix="$4"
 
     local names
     names=$(psql -U postgres -d "${SITENAME}" -t -A \
@@ -75,25 +78,27 @@ sync_items() {
             continue  # already present
         fi
 
-        echo "[sync] Downloading missing ${type_label}: ${name}"
-        if curl -sfL --max-time 120 \
-            "${UPGRADE_SOURCE}/utils/publish_theme?download=${name}${url_suffix}" \
-            | tar xz -C "${target_dir}" 2>/dev/null \
+        # Nothing goes into the tree unverified: the name and the upgrade
+        # source both come from the site's database, which the web user
+        # writes. install_extension.php fetches the package, checks it against
+        # this machine's release keys and refuses anything else; --files-only
+        # leaves its database half to update_database, which is not root's.
+        echo "[sync] Fetching missing ${type_label}: ${name}"
+        if php "${PUBLIC_HTML}/utils/install_extension.php" "${type_label}" "${name}" --files-only 2>&1 \
+                | sed 's/^/[sync]   /' \
             && [ -d "${target_dir}/${name}" ]; then
             echo "[sync] Installed ${name}"
         else
-            echo "[sync] Failed to install ${name}"
+            echo "[sync] Did not install ${name}"
         fi
     done <<< "$names"
 }
 
 sync_items "plugin" "${PUBLIC_HTML}/plugins" \
-    "SELECT plg_name FROM plg_plugins WHERE plg_receives_upgrades = true" \
-    "&type=plugin"
+    "SELECT plg_name FROM plg_plugins WHERE plg_receives_upgrades = true"
 
 sync_items "theme"  "${PUBLIC_HTML}/theme" \
-    "SELECT thm_name FROM thm_themes WHERE thm_receives_upgrades = true" \
-    ""
+    "SELECT thm_name FROM thm_themes WHERE thm_receives_upgrades = true"
 
 echo "[sync] Upgradable asset sync complete"
 exit 0
