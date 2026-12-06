@@ -59,6 +59,26 @@ function srl_job($status, $apply, $error = '') {
 }
 
 // ---------------------------------------------------------------------------
+section('A node set to upgrade from another site is skipped');
+
+// Job 274189: joinerydemo still upgraded from getjoinery.com after its move to
+// dev, was offered the version it runs, and reinstalled it. A setting to
+// change, not a failed upgrade: the step is skipped and the rollout goes on.
+$elsewhere_msg = 'The node upgrades from https://getjoinery.com, which offered 0.8.726, the version it already runs';
+$elsewhere = new SrlJob(array('mjb_status' => 'completed', 'mjb_error_message' => $elsewhere_msg,
+	'mjb_result' => json_encode(array('probed' => true, 'source_elsewhere' => 'https://getjoinery.com',
+		'apply' => srl_apply(array('version_after' => '0.8.726'))))));
+check(StagedRolloutRunner::skip_reason($elsewhere) === $elsewhere_msg,
+	'an apply from another source is skipped with the reason the job recorded');
+check(StagedRolloutRunner::skip_reason(srl_job('completed', srl_apply())) === null,
+	'an ordinary apply is not skipped');
+check(StagedRolloutRunner::skip_reason(srl_job('failed', srl_apply(), 'php: out of memory')) === null,
+	'a failed apply is judged by the gate, never skipped');
+check(strpos(file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/StagedRolloutRunner.php')),
+	'in_array($steps[$i][\'verdict\'], array(\'passed\', \'skipped\'), true)') !== false,
+	'a stage counts a skipped node as done, so the next stage still starts');
+
+// ---------------------------------------------------------------------------
 section('The gate between nodes');
 
 check(StagedRolloutRunner::gate(srl_job('completed', srl_apply()), '0.8.411') === null,

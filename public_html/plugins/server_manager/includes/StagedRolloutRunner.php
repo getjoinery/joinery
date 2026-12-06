@@ -30,6 +30,8 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.12 - a node set to upgrade from another site than this plane (JobResultProcessor source_elsewhere) is
+ *                skipped with the reason, not failed: the rollout carries on and its stage counts it done
  * @version 1.11 - a rollout halts before its next node once this plane serves a newer release than the one it was
  *                started for: an apply takes whatever is served, so it would send out a release nobody chose to
  *                deploy everywhere (0.8.663's rollout gave xandy 0.8.664)
@@ -540,7 +542,7 @@ class StagedRolloutRunner {
 		$all_passed = true;
 		foreach ($in_stage as $i) {
 			$open = $open || self::under_way($steps[$i]);
-			$all_passed = $all_passed && $steps[$i]['verdict'] === 'passed';
+			$all_passed = $all_passed && in_array($steps[$i]['verdict'], array('passed', 'skipped'), true);
 		}
 		if (self::halting($rollout)) {
 			if (!$open) {
@@ -698,6 +700,14 @@ class StagedRolloutRunner {
 		}
 		JobResultProcessor::process_if_due($job);
 		$job->load();
+		$skip = self::skip_reason($job);
+		if ($skip !== null) {
+			$steps[$pos]['verdict'] = 'skipped';
+			$steps[$pos]['reason'] = mb_substr($skip, 0, 500);
+			$rollout->set_steps($steps);
+			$rollout->save();
+			return;
+		}
 		$why = self::gate($job, (string)$rollout->get('srl_release'));
 		if ($why !== null) {
 			self::fail_step($rollout, $steps, $pos, $why);
@@ -946,6 +956,25 @@ class StagedRolloutRunner {
 			}
 		}
 		return 'it cannot take an upgrade yet (' . ($failing ? implode('; ', $failing) : 'a check failed') . '); nothing has been changed on it';
+	}
+
+	/**
+	 * Why a node's apply is skipped rather than judged: the node is set to
+	 * upgrade from another site than this management node, so it was offered
+	 * the version it runs. That is the site's setting to change, not a failed
+	 * upgrade, and the rollout carries on past it. Null for any other apply.
+	 */
+	public static function skip_reason($job): ?string {
+		if ((string)$job->get('mjb_status') !== 'completed') {
+			return null;
+		}
+		$result = json_decode((string)$job->get('mjb_result'), true);
+		$source = is_array($result) ? trim((string)($result['source_elsewhere'] ?? '')) : '';
+		if ($source === '') {
+			return null;
+		}
+		$why = trim((string)$job->get('mjb_error_message'));
+		return $why !== '' ? $why : 'it upgrades from ' . $source . ', not from this management node';
 	}
 
 	/**

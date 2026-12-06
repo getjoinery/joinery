@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.168 - a same-version apply from another site than this plane says to point the site's upgrade source here;
+ *                the job stays completed (result source_elsewhere), a setting to change, not a failed upgrade
  * @version 1.167 - a host report's security_pending keeps docker_series, a newer Docker release series than the one
  *                 installed (host_report 1.55), as {installed, newest, first_seen} or null
  * @version 1.166 - a host report's parser_jail (host_report 1.54): ok, refused with the launcher's reason, or none
@@ -1691,11 +1693,18 @@ class JobResultProcessor {
 		if ($is_behind) {
 			$node_said = (string)$job->get('mjb_agent_outcome');
 			$verdict = self::behind_verdict($node_said, (string)$job->get('mjb_error_message'),
-				(string)$job->get('mjb_output'), $version, $target);
+				(string)$job->get('mjb_output'), $version, $target, (string)LibraryFunctions::get_absolute_url());
 			$result['reason'] = $verdict['reason'];
 			if ($verdict['node_outcome'] !== '') { $result['node_outcome'] = $verdict['node_outcome']; }
 			if ($verdict['rewrite_message']) { $job->set('mjb_error_message', $verdict['reason']); }
-			$job->set('mjb_status', 'failed');
+			if (!empty($verdict['source_elsewhere'])) {
+				// Nothing failed on the node: it is set to upgrade from another
+				// site than this one, a setting to change, not an upgrade gone
+				// wrong. The job stays completed and a rollout skips the node.
+				$result['source_elsewhere'] = $verdict['source_elsewhere'];
+			} else {
+				$job->set('mjb_status', 'failed');
+			}
 		}
 
 		self::record_apply_update_result($job, $result);
@@ -1713,6 +1722,14 @@ class JobResultProcessor {
 			?: LibraryFunctions::get_joinery_version();
 	}
 
+	/** The site an upgrade run downloaded its core archive from (https://host), or '' when its output does not say. */
+	private static function upgrade_source_seen(string $output): string {
+		if (preg_match('#Downloading core archive: (https?://[^/\s]+)#', $output, $m)) {
+			return $m[1];
+		}
+		return '';
+	}
+
 	/**
 	 * Why is the node still behind, in one sentence for the job record?
 	 *
@@ -1725,7 +1742,7 @@ class JobResultProcessor {
 	 * left exactly as the node wrote it.
 	 */
 	private static function behind_verdict(string $node_outcome, string $node_message,
-		string $output, string $version, string $target): array {
+		string $output, string $version, string $target, string $plane_url = ''): array {
 		// A lost job is the plane not knowing, never a node that finished: its
 		// own message (what is unknown, and what to do) stands.
 		if ($node_outcome === 'refused' || $node_outcome === 'failed' || $node_outcome === ManagementJob::OUTCOME_LOST) {
@@ -1743,8 +1760,23 @@ class JobResultProcessor {
 
 		// The node's source offered the version it already runs: it reinstalled
 		// that, and nothing failed on the node. The release asked for is not
-		// published where the node upgrades from.
+		// published where the node upgrades from. Where that is another site
+		// than this management node, which published it, the site is pointed
+		// at the wrong source: publishing again here would change nothing.
 		if (strpos($output, 'SAME VERSION') !== false) {
+			$source = self::upgrade_source_seen($output);
+			$plane = rtrim($plane_url, '/');
+			if ($source !== '' && $plane !== ''
+					&& strtolower((string)parse_url($source, PHP_URL_HOST)) !== strtolower((string)parse_url($plane, PHP_URL_HOST))) {
+				return [
+					'reason' => 'The node upgrades from ' . $source . ', which offered ' . $version . ', the version it already '
+						. 'runs, so it reinstalled that. ' . $target . ' is published here, on ' . $plane . ': set the site\'s '
+						. 'upgrade source to ' . $plane . ' on its settings page, then apply again.',
+					'node_outcome'    => '',
+					'rewrite_message' => true,
+					'source_elsewhere' => $source,
+				];
+			}
 			return [
 				'reason' => 'The node\'s upgrade source offered ' . $version . ', the version it already runs, so it '
 					. 'reinstalled that. ' . $target . ' is not published there yet: publish it, then apply again.',
