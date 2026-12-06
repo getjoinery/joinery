@@ -30,6 +30,7 @@
  *
  * Run: php plugins/server_manager/tests/storage_spaces_test.php
  *
+ * @version 1.3 - an owner has one active space: opening one active on another target drains the other
  * @version 1.2 - a verified chain in a space that cannot be listed still sets the floor
  * @version 1.1 - prunes delete on the second pass a day apart; a customer's old space is released by a verified
  *                run (specs/storage_targets.md F1, F3)
@@ -456,5 +457,23 @@ $node2->soft_delete();
 check(StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$node2->key) === null, 'its active space drains');
 check(!in_array($node2->get('mgn_name'), StorageSpace::holdings_of((int)$a->key)['active'], true),
 	'and no target names it as backing up there');
+
+section('An owner has one active space, on any target');
+$node6 = $make_node('Six');
+$slug6 = (string)$node6->get('mgn_slug');
+$n6a = $track(StorageSpace::open($a, StorageSpace::OWNER_NODE, (int)$node6->key, $slug6));
+$n6b = $track(StorageSpace::open($b, StorageSpace::OWNER_NODE, (int)$node6->key, $slug6));
+$n6a = new StorageSpace($n6a->key, TRUE);
+check($n6a->base() === $n6b->base(), 'the same folder name on two targets', $n6a->base() . ' ' . $n6b->base());
+check($n6b->is_active() && $n6a->is_draining() && $n6a->get('sps_draining_time') !== null,
+	'opening it active on the second target drains the first', $n6a->get('sps_state'));
+check((int)StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$node6->key)->key === (int)$n6b->key,
+	'and the new one takes the backups');
+$n6a2 = StorageSpace::open($a, StorageSpace::OWNER_NODE, (int)$node6->key, $slug6);
+$n6b = new StorageSpace($n6b->key, TRUE);
+check((int)$n6a2->key === (int)$n6a->key && $n6a2->is_active() && $n6b->is_draining(),
+	'given back the first, the second drains', $n6b->get('sps_state'));
+StorageSpace::open($b, StorageSpace::OWNER_NODE, (int)$node6->key, $slug6, StorageSpace::STATE_DRAINING);
+check((new StorageSpace($n6a->key, TRUE))->is_active(), 'opening one draining leaves the active one alone');
 
 harness_finish();

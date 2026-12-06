@@ -1187,4 +1187,31 @@ return [
 			error_log('sm_042: ' . $drained . ' backup folder(s) of watched-only nodes stopped, ' . $closed . ' empty one(s) closed.');
 		},
 	],
+	[
+		// An owner given a folder of the same name on a second target kept
+		// both active. The newest takes its backups; every older active one
+		// starts draining, so it is listed, restored and pruned as one.
+		'id' => 'sm_043_drain_second_active_backup_folder',
+		'version' => '1.30.291',
+		'up' => function($dbconnector) {
+			$drained = 0;
+			foreach (array(StorageSpace::OWNER_NODE, StorageSpace::OWNER_TENANT) as $kind) {
+				$seen = array();
+				foreach (new MultiStorageSpace(array('state' => StorageSpace::STATE_ACTIVE),
+						array('sps_storage_space_id' => 'DESC')) as $space) {
+					if ($space->owner_kind() !== $kind) {
+						continue;
+					}
+					$owner = $space->owner_id();
+					if (isset($seen[$owner])) {
+						$space->drain();
+						$drained++;
+					} else {
+						$seen[$owner] = true;
+					}
+				}
+			}
+			error_log('sm_043: ' . $drained . ' second active backup folder(s) set draining.');
+		},
+	],
 ];

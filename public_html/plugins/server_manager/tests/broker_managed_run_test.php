@@ -31,6 +31,7 @@
  *
  * Run: php plugins/server_manager/tests/broker_managed_run_test.php
  *
+ * @version 1.4 - an owner has one active space: the node is moved back to B before the last broker section
  * @version 1.3 - fixture files live in the run's scratch directory, removed however the run ends
  * @version 1.2 - a locking space (F8): links sign the lock, the node's writes and the ledger file land locked
  * @version 1.1 - the review's pins: a lost finish reply at the engine, a manifest or envelope already in the
@@ -415,6 +416,10 @@ $d = S3Signer::delete($creds, 'bkl', '/' . $lbase . $lchain . '/data-0000.tar.gz
 check((int)$d['status'] === S3Signer::LOCKED, 'and the management node\'s own key cannot delete what was written', (string)$d['status']);
 
 section('A job handed out again replaces the run it opened');
+// The spaces opened above each took the node's backups in turn; give them back to B's.
+$moved = StorageSpace::move(StorageSpace::OWNER_NODE, (int)$node->key, $b);
+check($moved->is_active() && StorageSpace::active_for(StorageSpace::OWNER_NODE, (int)$node->key)->key === $moved->key,
+	'moving the node back to B gives it its space there again, the only active one');
 list($slot10, $job10) = $open_slot($node, $moved, 'backup');
 $resolve->invoke(null, array('credentials_b64' => '__SM_BROKER_' . (int)$moved->key . '_backup__'), $job10);
 check((new ShelfRun((int)$slot10['run_id'], TRUE))->get('svr_state') === 'aborted'

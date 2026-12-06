@@ -9,7 +9,8 @@
  * backup on this management node reaches its bytes through the space that
  * holds them, never through "the target in use now".
  *
- *   active    takes the owner's new backups. An owner has at most one.
+ *   active    takes the owner's new backups. An owner has at most one, on any
+ *             target: opening one drains whatever else of the owner's is active.
  *   draining  the owner moved elsewhere; read, restored and pruned only, kept
  *             whole until the owner's new space holds a complete chain.
  *   retired   a draining space with nothing left in it.
@@ -22,6 +23,8 @@
  * Exactly one owner column is set: a Managed node, or a customer of backup
  * storage (a service tenant).
  *
+ * @version 1.5 - open() keeps an owner to one active space: opening one active drains the owner's
+ *                others on every target, so no caller has to (one folder name on two targets is two spaces)
  * @version 1.4 - is_empty() does not count the run ledger files kept in a space (specs/storage_targets.md F4)
  * @version 1.3 - its owners and its target remove it through its own permanent_delete(), not a flat delete
  * @version 1.2 - sps_surplus: what retention found surplus in the space and since when, so a point is
@@ -431,7 +434,9 @@ class StorageSpace extends SystemBase {
 	/**
 	 * Open a space for an owner on a target, in the given state. An owner
 	 * coming back to a folder it once had on this target gets that space
-	 * back rather than a second record of the same folder.
+	 * back rather than a second record of the same folder. Opened active, it
+	 * is the owner's one active space: any other the owner has active, on
+	 * this target or another, starts draining.
 	 */
 	public static function open(BackupTarget $target, string $kind, int $owner_id, string $folder,
 			string $state = self::STATE_ACTIVE): StorageSpace {
@@ -467,7 +472,23 @@ class StorageSpace extends SystemBase {
 		$space->set('sps_state', $state);
 		$space->set('sps_draining_time', $state === self::STATE_DRAINING ? gmdate('Y-m-d H:i:s') : null);
 		$space->set('sps_retired_time', null);
-		$space->save();
+		$db = DbConnector::get_instance()->get_db_link();
+		$own = !$db->inTransaction();
+		if ($own) { $db->beginTransaction(); }
+		try {
+			if ($state === self::STATE_ACTIVE) {
+				foreach (new MultiStorageSpace(array($column => $owner_id, 'state' => self::STATE_ACTIVE)) as $other) {
+					if ((int)$other->key !== (int)$space->key) {
+						$other->drain();
+					}
+				}
+			}
+			$space->save();
+			if ($own) { $db->commit(); }
+		} catch (\Throwable $e) {
+			if ($own && $db->inTransaction()) { $db->rollBack(); }
+			throw $e;
+		}
 		return $space;
 	}
 
@@ -487,20 +508,7 @@ class StorageSpace extends SystemBase {
 			return $current;
 		}
 		$folder = $current ? $current->folder() : self::folder_of($kind, $owner_id);
-		$db = DbConnector::get_instance()->get_db_link();
-		$own = !$db->inTransaction();
-		if ($own) { $db->beginTransaction(); }
-		try {
-			if ($current) {
-				$current->drain();
-			}
-			$space = self::open($to, $kind, $owner_id, $folder, self::STATE_ACTIVE);
-			if ($own) { $db->commit(); }
-		} catch (\Throwable $e) {
-			if ($own && $db->inTransaction()) { $db->rollBack(); }
-			throw $e;
-		}
-		return $space;
+		return self::open($to, $kind, $owner_id, $folder, self::STATE_ACTIVE);
 	}
 
 	/**

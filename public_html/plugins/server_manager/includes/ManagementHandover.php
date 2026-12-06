@@ -23,6 +23,7 @@
  *
  * Both sides are driven by advance(), from the AdvanceHandovers task.
  *
+ * @version 1.5 - place_spaces leaves draining an older active folder to StorageSpace::open
  * @version 1.4 - a node only watched from outside sends only folders that hold backups: an empty one
  *                is not carried, so it is neither refused for want of a target nor opened there
  * @version 1.3 - issue_code asks Access whether the owner is an administrator
@@ -935,13 +936,6 @@ class ManagementHandover {
 				continue;
 			}
 			$active = ($space['state'] ?? '') === StorageSpace::STATE_ACTIVE;
-			if ($active) {
-				foreach (StorageSpace::of_owner(StorageSpace::OWNER_NODE, (int)$node->key) as $s) {
-					if ($s->is_active() && $s->base() !== StorageSpace::base_for($target, (string)$space['folder'])) {
-						$s->drain();
-					}
-				}
-			}
 			StorageSpace::open($target, StorageSpace::OWNER_NODE, (int)$node->key, (string)$space['folder'],
 				$active ? StorageSpace::STATE_ACTIVE : StorageSpace::STATE_DRAINING);
 		}
