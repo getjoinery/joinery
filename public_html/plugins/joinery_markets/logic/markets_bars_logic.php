@@ -16,6 +16,7 @@
  * Answers { bars: [[t, o, h, l, c, v], ...], source, demo, more }. `more` says
  * whether older bars may exist beyond the ones returned.
  *
+ * @version 1.1.0 - 1-minute bars read kept days (MarketSavedBars)
  * @version 1.0.0
  */
 
@@ -34,6 +35,15 @@ function markets_bars_logic(array $input): LogicResult {
 			$more = false;
 			if (count($bars) > Markets::MAX_BARS) {
 				$bars = array_slice($bars, -Markets::MAX_BARS);
+			}
+		} elseif ($interval === MarketSavedBars::INTERVAL && $source::minuteReachDays() !== null) {
+			// 1-minute bars reach back past the source through the days kept
+			// for this member (MarketsSaveBars).
+			$saved = MarketSavedBars::bars($user_id, $source, $symbol, Markets::reachFor($interval, $count, $to, $extended), $to, $extended, $count, $now);
+			$bars = $saved['bars'];
+			$more = count($bars) >= $count || $saved['older'];
+			if (count($bars) > $count) {
+				$bars = array_slice($bars, -$count);
 			}
 		} else {
 			$bars = $source->bars($symbol, $interval, Markets::reachFor($interval, $count, $to, $extended), $to, $extended);

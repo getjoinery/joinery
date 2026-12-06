@@ -1,6 +1,6 @@
 {
     "name": "Joinery Markets",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "A live price chart on your own site: candles, a watchlist, lines you draw, and built-in indicators (moving averages, VWAP, day-average levels, ADX, MACD, RSI). Shows demo prices until a member connects a brokerage account.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

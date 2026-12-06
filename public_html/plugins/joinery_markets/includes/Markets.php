@@ -4,6 +4,7 @@
  * like, which price source answers for a member, and the checks on what a
  * member saves.
  *
+ * @version 1.2.0 - CONNECTED_SOURCE
  * @version 1.1.0
  */
 
@@ -18,6 +19,9 @@ class Markets {
 	const MAX_DRAWINGS_PER_SYMBOL = 500;
 	const MAX_BARS = 5000;
 	const DEFAULT_BARS = 1500;
+
+	/** The source a member's brokerage connection (MarketConnections::SOURCE) answers through. */
+	const CONNECTED_SOURCE = 'SchwabMarketSource';
 
 	/**
 	 * The signed-in member's id.
@@ -83,7 +87,8 @@ class Markets {
 		if ($row === null) {
 			return new SampleMarketSource();
 		}
-		return new SchwabMarketSource(MarketConnections::accessToken($row));
+		$class = self::CONNECTED_SOURCE;
+		return new $class(MarketConnections::accessToken($row));
 	}
 
 	/** Is this source's data made up? */

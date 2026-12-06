@@ -27,6 +27,7 @@
  * A source fails with MarketSourceException, whose reason says what the caller
  * can do about it.
  *
+ * @version 1.1.0 - minuteReachDays()
  * @version 1.0.0
  */
 
@@ -37,6 +38,14 @@ interface MarketDataSource {
 
 	/** Name shown to the member. */
 	public static function label(): string;
+
+	/**
+	 * How many days back the source serves 1-minute bars, or null when its
+	 * bars are not worth keeping (made up, or never out of reach). The
+	 * MarketsSaveBars task keeps each finished day inside that reach, so the
+	 * chart can scroll back past it.
+	 */
+	public static function minuteReachDays(): ?int;
 
 	/**
 	 * Bars with $from <= t <= $to, oldest first. $interval is one of

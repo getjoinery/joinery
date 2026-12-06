@@ -26,10 +26,12 @@ Everything on the chart belongs to the member looking at it. Layout, watchlist a
 | `includes/MarketsAction.php` | The wrapper every action runs inside |
 | `includes/MarketSessions.php` | The exchange clock on the server |
 | `includes/sources/` | The price-source interface, the demo source and the Charles Schwab driver |
+| `includes/MarketSavedBars.php` | 1-minute bars past the source's reach: what is missing, filling it, reading kept days back |
+| `tasks/MarketsSaveBars.php` | The scheduled task that keeps finished days |
 | `includes/MarketConnections.php` | A member's brokerage sign-in: its state, a fresh token, lapsing, disconnecting |
 | `includes/oauth_consumers/MarketConnectionConsumer.php` | Receives a granted sign-in from the site's OAuth callback |
 | `includes/oauth_providers/SchwabOAuthProvider.php` | The brokerage sign-in, offered through the core OAuth registry |
-| `data/` | `MarketWorkspace`, `MarketDrawing`, `MarketConnection` |
+| `data/` | `MarketWorkspace`, `MarketDrawing`, `MarketConnection`, `MarketBarDay` |
 | `logic/` | The page logic and the API actions |
 
 The scripts are plain files loaded in order, each adding to one `JoineryMarkets` global. There is no build step and no chart library.
@@ -41,6 +43,7 @@ The scripts are plain files loaded in order, each adding to one `JoineryMarkets`
 | `mkw_market_workspaces` | One row per member: `mkw_layout` (symbol, interval, indicators and their settings, pane heights) and `mkw_watchlist`, both JSON |
 | `mkd_market_drawings` | One row per line: member, symbol, `mkd_kind`, `mkd_points`, `mkd_style`. A line shows on every interval of its symbol |
 | `mkc_market_connections` | One row per member and source: status (`active`, `reconnect_needed`, `disconnected`), when they connected, and the sealed tokens |
+| `mkb_market_bar_days` | One row per member, source, symbol, interval and exchange day: that day's bars as JSON (`mkb_bars`, every session) and `mkb_bar_count`, 0 for a holiday. Written by the `MarketsSaveBars` task only |
 
 A member deletes a line as a soft delete. Undoing that on the page saves the line again as a new row.
 
@@ -72,6 +75,16 @@ The exchange clock is New York's: pre-market 04:00–09:30, regular 09:30–16:0
 The chart's time axis counts bars, not minutes, so nights and weekends take no room. Positions right of the newest bar are the slots where the next bars will open.
 
 **1h and 4h are built in the browser** from 30-minute bars. Each session is cut from its own start, so regular-session hours open at 09:30, 10:30 and so on, and pre-market hours at 04:00, 05:00.
+
+## Kept bars
+
+A source serves 1-minute bars only so far back: `minuteReachDays()` on the source, 36 for Schwab, whose extended-hours history ends at 40,000 bars (about 40 days now that some symbols trade overnight). To scroll further, the site keeps finished days.
+
+**The task.** `MarketsSaveBars` (Admin → System → Scheduled Tasks; not active until an admin activates it, since it spends the brokerage's request allowance) runs hourly. For each member with an `active` connection it takes the symbol their chart was left on and their watchlist, works out from the table which finished weekdays inside the reach are not kept, and fetches them with extended hours, about ten trading days per request, paced (`seconds_between_requests`, default 2) and capped (`requests_per_run`, default 60). What a run does not reach, the next does. A member with nothing missing costs no request at all, not even a token renewal. A lapsed sign-in is skipped; Schwab asking for fewer requests ends the run.
+
+**Holidays.** A weekday with no bars between days that have them is kept with no bars, so it is not asked for again. Empty days before the first bar, with nothing kept before them, are not kept: the source's history may end there, and they are asked for again.
+
+**Reading.** `markets_bars` for 1-minute bars from a connected source (`MarketSavedBars::bars()`) serves kept days from the table and asks the source only from the first weekday in the window that is not kept. Past the reach, a window holding no kept day steps back to the newest kept days before it, so paging back never stalls on a gap; `more` stays true while older kept days exist. Extended hours off drops a kept day's pre-market and after-hours bars. Demo data is never kept.
 
 ## Live prices
 
@@ -114,13 +127,13 @@ A line's price between and beyond its anchors is read by bar count, so it stays 
 
 ## Price sources
 
-A source implements `MarketDataSource`: `bars()` and `quotes()`. `Markets::sourceFor($user_id)` picks the one a member's requests use. `SampleMarketSource` is the demo: a symbol's price at any instant is a pure function of the symbol and the time, so the same question always gets the same answer and tests can pin it.
+A source implements `MarketDataSource`: `bars()`, `quotes()` and `minuteReachDays()` (null for a source whose bars are not worth keeping). `Markets::sourceFor($user_id)` picks the one a member's requests use. `SampleMarketSource` is the demo: a symbol's price at any instant is a pure function of the symbol and the time, so the same question always gets the same answer and tests can pin it.
 
-`SchwabMarketSource` is the Charles Schwab driver: `GET /marketdata/v1/pricehistory` for bars and `GET /marketdata/v1/quotes` for quotes, each with the member's access token as a bearer. It is handed a token that is already fresh and only asks and translates. Schwab's times are milliseconds; a daily candle is restamped to 09:30 New York on its trading day; outside the regular session a quote's `last` is the regular session's price and `ext_last` the latest trade. A 401 becomes `reconnect`, a 429 `slow_down`, a 400 or 404 `no_history`, anything else `unavailable`.
+`SchwabMarketSource` is the Charles Schwab driver: `GET /marketdata/v1/pricehistory` for bars and `GET /marketdata/v1/quotes` for quotes, each with the member's access token as a bearer. It is handed a token that is already fresh and only asks and translates. Schwab's times are milliseconds; a daily candle is restamped to 09:30 New York on its trading day; outside the regular session a quote's `last` is the regular session's price and `ext_last` the latest trade. A quote's day change comes from Schwab's regular-session block, because after the close Schwab's `closePrice` is that day's own close; an index has no such block, so after the close its previous close is read from its daily bars and kept in APCu for that day. A future asked for by its root (`/ES`) comes back under its contract (`/ESZ26`) and is matched through `reference.product`. A 401 becomes `reconnect`, a 429 `slow_down`, a 400 or 404 `no_history`, anything else `unavailable`.
 
 ### Adding a source
 
-Implement `MarketDataSource` in `includes/sources/`, and have `Markets::sourceFor()` return it for the members it serves. Bars are oldest first in the shape above; quotes are keyed by symbol and leave out symbols the source does not know. Throw `MarketSourceException` with one of its four reasons and nothing else.
+Implement `MarketDataSource` in `includes/sources/`, and have `Markets::sourceFor()` return it for the members it serves (`Markets::CONNECTED_SOURCE` names the class a brokerage connection uses). Bars are oldest first in the shape above; quotes are keyed by symbol and leave out symbols the source does not know. Throw `MarketSourceException` with one of its four reasons and nothing else.
 
 ## Connecting a brokerage account
 
@@ -154,4 +167,5 @@ The three sealed values (the app secret and the two token columns) are declared 
 | `markets_sample_source` | safe | The demo source behaves like a feed |
 | `markets_actions` | test-db | Each action, per-member isolation, the OAuth provider's discovery |
 | `markets_schwab_source` | safe | What the Schwab driver asks and how it translates canned answers; each way Schwab can say no |
+| `markets_saved_bars` | test-db | Filling within a budget, holidays, a source whose history ends early, reading kept days past the reach, stepping over a gap, the task's per-member behaviour |
 | `markets_connection` | test-db | A sign-in's life: granted, kept fresh, refused, ended, disconnected; the page view saves nothing |

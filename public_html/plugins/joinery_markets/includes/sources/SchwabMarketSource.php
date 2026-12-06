@@ -21,6 +21,7 @@
  *   400, 404       no_history   Schwab does not chart this symbol
  *   anything else  unavailable
  *
+ * @version 1.3.0 - minuteReachDays()
  * @version 1.2.0
  */
 
@@ -58,6 +59,15 @@ class SchwabMarketSource implements MarketDataSource {
 
 	public static function key(): string { return 'schwab'; }
 	public static function label(): string { return 'Charles Schwab'; }
+
+	/**
+	 * Schwab served 47 days of regular-hours 1-minute bars when it was checked
+	 * (2026-12-05), but with extended hours on it answers at most 40,000 bars,
+	 * and SPY and others now trade through the night: that is about 40 days.
+	 * Days are kept with extended hours, so the reach is set inside that, or
+	 * the oldest days would come back empty and be kept as holidays.
+	 */
+	public static function minuteReachDays(): ?int { return 36; }
 
 	// ------------------------------------------------------------------
 	// MarketDataSource

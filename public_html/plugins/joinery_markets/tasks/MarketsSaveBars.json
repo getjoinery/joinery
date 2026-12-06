@@ -1,0 +1,17 @@
+{
+    "name": "Keep 1-minute price bars",
+    "description": "For each member with a connected brokerage account, keeps every finished day of 1-minute bars for the symbols on their watchlist and their open chart, so the chart scrolls back past the brokerage's own reach (about 47 days at Schwab). A run makes at most the set number of requests and paces them; an hourly run with nothing new to keep asks the brokerage nothing. A member whose sign-in has lapsed is skipped, and the days they miss are filled on the next run after they sign in again, as long as the brokerage still has them.",
+    "default_frequency": "hourly",
+    "config_fields": {
+        "requests_per_run": {
+            "type": "number",
+            "label": "Brokerage requests per run (default 60)",
+            "required": false
+        },
+        "seconds_between_requests": {
+            "type": "number",
+            "label": "Seconds between requests (default 2)",
+            "required": false
+        }
+    }
+}

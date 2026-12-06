@@ -12,6 +12,7 @@
  *
  * None of it is a real price. The page marks it DEMO.
  *
+ * @version 1.1.0 - minuteReachDays()
  * @version 1.0.0
  */
 
@@ -41,6 +42,9 @@ class SampleMarketSource implements MarketDataSource {
 
 	public static function key(): string { return 'sample'; }
 	public static function label(): string { return 'Demo data'; }
+
+	/** Made-up bars are never kept. */
+	public static function minuteReachDays(): ?int { return null; }
 
 	private function now(): int {
 		return $this->now !== null ? $this->now : time();
