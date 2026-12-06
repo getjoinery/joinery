@@ -23,6 +23,7 @@
  *
  * Run: php tests/security/parser_surfaces_test.php
  *
+ * @version 1.9 - the page views of staff-written content are listed where joinery_pages serves them
  * @version 1.8 - PDFs: the library's document classes only in PdfComposer, its signing classes only in PdfSeal,
  *   qpdf only from PdfWriter (specs/pdf_writer.md C4)
  * @version 1.7 - copyAgentKit() lives in the server rollout run (data/server_rollouts_class.php)
@@ -163,7 +164,7 @@ foreach (array('plugins/mailbox/includes/DeliverabilityReportParser.php', 'plugi
 $staff_bodies = array(
 	'adm/logic/admin_seo_page_edit_logic.php', 'plugins/email_lists/views/list.php', 'plugins/event_manager/views/event.php',
 	'plugins/event_manager/views/location.php', 'plugins/store/views/product.php', 'theme/getjoinery/views/page_marketing.php',
-	'theme/xandyliberato-html5/views/page.php', 'views/page.php', 'plugins/joinery_blog/views/post.php', 'views/video.php',
+	'theme/xandyliberato-html5/plugins/joinery_pages/views/page.php', 'plugins/joinery_pages/views/page.php', 'plugins/joinery_blog/views/post.php', 'views/video.php',
 );
 $passes_body = array();
 foreach ($dirs as $dir) {

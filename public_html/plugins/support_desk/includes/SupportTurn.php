@@ -10,6 +10,7 @@
  * FAILED with a sentence the asking person can read, never a provider's error
  * text (that goes to the worker log).
  *
+ * @version 0.1.3 - an earlier answer carries a record of the reports it filed and the handovers it made
  * @version 0.1.2 - answers reason at medium, not the chat default
  * @version 0.1.1 - cached tokens on their own columns, and the turn's cost
  * @version 0.1.0
@@ -182,6 +183,11 @@ class SupportTurn {
 				}
 				if ((int)$row->get('aim_author') > 0) {
 					$text = "[A person on the support desk wrote this reply.]\n" . $text;
+				} else {
+					$done = self::actionsRecord((string)$row->get('aim_tool_calls'));
+					if ($done !== '') {
+						$text .= "\n\n" . $done;
+					}
 				}
 				$out[] = array('role' => 'assistant', 'content' => $text);
 			} elseif ($role === AiConversationMessage::ROLE_USER) {
@@ -214,6 +220,35 @@ class SupportTurn {
 		$merged[$i]['content'] = array(array('type' => 'text', 'text' => $latest,
 			'cache_control' => AiPromptBuilder::cacheControl()));
 		return $merged;
+	}
+
+	/**
+	 * What an earlier answer did, as one bracketed line appended to it: each
+	 * report filed (with its number, from the tool's own result) and each
+	 * handover. Without it the next turn sees only the answer's words and
+	 * cannot tell whether it really filed a report, so it may file the same
+	 * defect again or deny one it filed. Reads and searches are left out.
+	 */
+	public static function actionsRecord(string $tool_calls_json): string {
+		$calls = json_decode($tool_calls_json, true);
+		$done = array();
+		foreach (is_array($calls) ? $calls : array() as $tc) {
+			$name = (string)($tc['name'] ?? '');
+			$output = (string)($tc['output'] ?? '');
+			$failed = !empty($tc['is_error']);
+			if ($name === 'file_bug_report') {
+				if ($failed) {
+					$done[] = 'tried to file a bug report; it was not filed';
+				} elseif (preg_match('/bug report #(\d+)/', $output, $m)) {
+					$done[] = 'filed bug report #' . $m[1];
+				} else {
+					$done[] = 'filed a bug report';
+				}
+			} elseif ($name === 'escalate' && !$failed) {
+				$done[] = 'handed the thread to a person';
+			}
+		}
+		return $done ? '[What you did in this answer: ' . implode('; ', $done) . '.]' : '';
 	}
 
 	/** A route as the model sees it: a path or a setup step, nothing else. */

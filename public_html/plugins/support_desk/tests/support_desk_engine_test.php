@@ -20,7 +20,8 @@
  * thread's token, from another host, or without the key it was opened with;
  * a turn that searches, reads and answers, written onto its row with its
  * trace and tokens; a tool the turn was not offered refused by the loop;
- * escalate handing the thread to a person; the per-site budget; the local FAQ
+ * escalate handing the thread to a person, and the next turn seeing a record
+ * of what an earlier answer did (reports filed, handovers); the per-site budget; the local FAQ
  * entering and leaving the index; thumbs-down landing on the gap report; a
  * release's menus kept with its index and carried in the prefix, and every
  * admin address the shipped menus list naming a page file.
@@ -444,6 +445,20 @@ $held = SupportIntake::ask(array_merge($ask, array('thread_id' => $first['thread
 	'message' => 'Any news?', 'origin_nonce' => null)), array(), '203.0.113.9');
 check($held['message_id'] === 0 && $held['state'] === SupportThread::STATE_WAITING,
 	'while it waits on a person, a message is kept for the person and no model turn starts');
+$hist = SupportTurn::history(new AiConversation((int)$thread->get('sth_aic_conversation_id'), TRUE), $thread, 0);
+$hist_text = json_encode($hist);
+check(strpos($hist_text, '[What you did in this answer: handed the thread to a person.]') !== false,
+	'the next turn sees what the earlier answer did, not only its words');
+check(SupportTurn::actionsRecord(json_encode(array(
+		array('name' => 'search_docs', 'output' => 'x'),
+		array('name' => 'file_bug_report', 'output' => 'Filed as bug report #134 on this node. Tell the person it is filed.'),
+		array('name' => 'file_bug_report', 'is_error' => true, 'output' => 'The report was not filed: down'),
+	))) === '[What you did in this answer: filed bug report #134; tried to file a bug report; it was not filed.]',
+	'the record names each report by number and a failed one as not filed; searches are left out');
+check(SupportTurn::actionsRecord('') === '' && SupportTurn::actionsRecord('[{"name":"read_doc_section"}]') === '',
+	'an answer that only looked things up carries no record');
+check(strpos(SupportPrompt::TOOL_RULES, 'building on it') !== false && strpos(SupportPrompt::WIDGET_RULES, 'building on it') !== false,
+	'building on Joinery is in scope on both surfaces');
 $gaps = SupportGaps::unanswered();
 check((bool)array_filter($gaps, function ($g) use ($first) { return $g['thread_id'] === $first['thread_id']; }),
 	'the escalated turn is on the gap report');

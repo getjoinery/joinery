@@ -77,7 +77,16 @@ The system prompt has three layers (`SupportPrompt`):
    agent cannot be asked for, the bundle as received, and the untrusted-input
    contract. Stable for the thread; default-lifetime breakpoint.
 3. The turn: the history, the newest question prefixed with the page it was
-   asked from, a breakpoint on the last message, and tool results.
+   asked from, a breakpoint on the last message, and tool results. Each
+   earlier answer in the history ends with a bracketed record of the bug
+   reports it filed (by number) and any handover, so a later turn never
+   files the same defect twice or denies one it filed.
+
+The rules keep the desk on Joinery: installing, running, fixing and building
+on it (plugins, themes, the code and outlines they need, and prompts for
+another model doing that work). It declines what has nothing to do with
+Joinery. It names a button, setting, file, command or manifest key only when a
+document it read or a read of the site shows it.
 
 **Tools** (`SupportTools::forThread()`), none of which changes a site:
 

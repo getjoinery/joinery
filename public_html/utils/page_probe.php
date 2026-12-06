@@ -24,12 +24,18 @@
  *     (header, main, footer; count of forms), and a structure hash (the tag
  *     sequence with all text and attribute values removed). The HTML is read
  *     with patterns, never a C parser: it carries what members wrote.
- *   - NEVER RETURNS: page text, HTML, form values, a warning's message, the
+ *     And the page's outline (PageOutline): its headings, buttons, links,
+ *     labels and column headers, each only when the site's own code holds
+ *     that exact text, a link's address only when it is one of the site's
+ *     own pages and never with its query; texts held back are counted.
+ *   - NEVER RETURNS: text the site's code does not hold (what people wrote,
+ *     and anything built from it), HTML, form values, a warning's message, the
  *     address of an uploaded file, or a failing asset path the release does
  *     not ship (those are counted, never quoted). The body is held to 4 MiB
  *     and counted past it (`truncated`).
  *   - Exit 0 whenever the object was printed; exit 2 for a refused argument.
  *
+ * @version 1.5 - the page's outline: the code's own words on the page (PageOutline)
  * @version 1.4 - the throwaway viewer is marked past onboarding with every step seen (SetupSteps::markPastOnboarding)
  * @version 1.3 - the throwaway viewer is a username with no email (spec optional_username), so
  *               no address's domain is ever checked
@@ -97,7 +103,7 @@ $result = array(
 	'statements' => null, 'peak_memory' => null, 'warnings' => array(), 'failed_assets' => array(),
 	'landmarks' => array('header' => false, 'main' => false, 'footer' => false, 'forms' => 0),
 	'structure_hash' => '', 'reported' => false, 'cleanup' => 'done', 'swept' => $swept,
-	'failed_assets_unnamed' => 0, 'truncated' => false,
+	'failed_assets_unnamed' => 0, 'truncated' => false, 'outline' => null,
 );
 
 $user = null;
@@ -192,6 +198,11 @@ try {
 		// The tag sequence, names only: the same page renders to the same hash
 		// while its structure is unchanged.
 		$result['structure_hash'] = hash('sha256', $shape);
+		// The page's own words: headings, buttons, links, labels, each only
+		// when the site's code holds that exact text (PageOutline).
+		$root = PathHelper::getRootDir();
+		$result['outline'] = PageOutline::fromMarkup((string)$markup, PageOutline::codeTexts($root), PageOutline::sitePages($root));
+		unset($markup);
 		// Theme and plugin static assets: code the release ships, never an upload.
 		$assets = array();
 		foreach ($tags as $t) {
@@ -248,5 +259,5 @@ if ($grant && $grant->key) {
 	try { $user->permanent_delete(); } catch (Throwable $e) { $result['cleanup'] = 'incomplete: the probe user could not be deleted'; }
 }
 
-echo json_encode($result) . "\n";
+echo json_encode($result, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
 exit(0);

@@ -110,6 +110,7 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.39 - no navigation gate applies to a page_probe viewer (the admin second-factor gate turned every admin probe away)
  * @version 1.38 - a remember-me cookie lasts 30 days and carries the proof that its sign-in proved the second
  *                factor; carrying that sign-in on asks nothing (every_login asks at each sign-in, not each session)
  * @version 1.37 - must_change_password() also asks, over HTTPS only, for a password that crossed plain http
@@ -2065,6 +2066,14 @@ class SessionControl{
 	 * @return string|null
 	 */
 	public function navigation_gate_target(string $path): ?string {
+		// A page_probe viewer is a throwaway made to see how a page renders,
+		// not a person with an account to finish: no gate applies to it. On a
+		// managed node (totp_require_admins on) the second-factor gate sent
+		// every admin probe to /profile/security, so no admin page was ever
+		// rendered (found 2026-12-06).
+		if (PageProbe::active()) {
+			return NULL;
+		}
 		// Check if user must change password before accessing any other page
 		if ($this->must_change_password()) {
 			// Don't redirect if already on the password change page or logging out

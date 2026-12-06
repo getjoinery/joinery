@@ -20,6 +20,7 @@
  *     is refused before the database is asked.
  *   - A report carries a warning's type and place, never its text.
  *
+ * @version 1.5 - no navigation gate turns a probe viewer away
  * @version 1.4 - a warning silenced with @ is not recorded
  * @version 1.3 - an active plugin's admin pages are on the list; none of them writes on arrival
  * @version 1.2 - a refused page under a section (/profile/verify-stepup) is found at its own path
@@ -207,6 +208,24 @@ $probe_grant->setValue(null, new PageProbeGrant(NULL));
 check(PageProbe::active() && SessionGuard::start() === false && session_status() === $status_before,
 	'asked for a session during a probe, the guard starts none');
 $probe_grant->setValue(null, $grant_before);
+check(!PageProbe::active(), 'the fixture grant is put back');
+
+section('No navigation gate turns a probe away (2026-12-06)');
+
+// On a managed node totp_require_admins is on, and the throwaway admin has no
+// second factor: the gate sent every admin probe to /profile/security.
+$session_before = $_SESSION ?? null;
+$probe_grant->setValue(null, new PageProbeGrant(NULL));
+$_SESSION = array('usr_user_id' => PHP_INT_MAX, 'permission' => 10, 'saved_messages' => array());
+$gate = 'unasked';
+try {
+	$gate = SessionControl::get_instance()->navigation_gate_target('/admin/admin_themes');
+} catch (Throwable $e) {
+	$gate = get_class($e);
+}
+check($gate === NULL, 'a probe viewer is let through every gate (got ' . var_export($gate, true) . ')');
+$probe_grant->setValue(null, $grant_before);
+$_SESSION = $session_before;
 check(!PageProbe::active(), 'the fixture grant is put back');
 
 section('A report names a place, never a message');

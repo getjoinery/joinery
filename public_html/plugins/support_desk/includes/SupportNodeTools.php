@@ -27,6 +27,7 @@
  * is off, in the node's words, and the node refuses them anyway); the
  * thread's live-read consent; and the per-thread daily allowance.
  *
+ * @version 0.4.4 - page_probe returns the page's outline: the code's own words on it
  * @version 0.4.3 - a read refused because the management node is busy says so, and nothing was queued
  * @version 0.4.2 - the log_table_tail description names the mailbox log's two tables
  * @version 0.4.1 - the log_table_tail description names the error table and the outbox, and a week of rows
@@ -85,7 +86,7 @@ class SupportNodeTools {
 			'file_head'            => "Read the first lines of one of the site's host configuration files (web server, PHP, mail, spam filter, cron, logrotate), with secrets masked on the site. Refused while log access is off.",
 			'disk_usage'           => "Read how the site's disk is used: the largest directories and the free space, sizes only.",
 			'schema_probe'         => "Describe one table of the site's own database: whether it exists, its columns, indexes and row count. No rows are read.",
-			'page_probe'           => "Render one of the site's own pages as a throwaway visitor, member or administrator and report facts about the render (status, errors, size); nothing on the page is changed.",
+			'page_probe'           => "Render one of the site's own pages as a throwaway visitor, member or administrator and report facts about the render (status, errors, size) and its outline: the headings, buttons, links, field labels and column headers the page shows, as 'kind: text' lines (a link with ' -> address'), its own content in items and its sidebar and top bar in menus. Only text the site's code writes is listed; what people wrote is held back and counted, and controls drawn by JavaScript after the page loads are not seen. Nothing on the page is changed.",
 			'container_inventory'  => "List the containers on the site's host: image, state, mounts and run settings.",
 			'listening_sockets'    => "List the addresses and ports the site's machine listens on, with the program holding each.",
 			'mailbox_status'       => "With no domain: whether members' spam corrections reach the site's spam filter (counts only) and the site's mail domains. With one of those domains: its Setup checks (status only), whether send protection is on, its DNS records as the site's machine sees them beside the zone's own nameservers, and how its mail left (signed, unsigned, or handed to a provider). Changes nothing.",
