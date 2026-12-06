@@ -9,8 +9,6 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 	$currency_symbol = $page_vars['currency_symbol'];
 	$currency_code = $page_vars['currency_code'];
 	$session = $page_vars['session'];
-	$require_login = $page_vars['require_login'];
-	$prefill_billing_user = $page_vars['prefill_billing_user'];
 
 	$page = new PublicPage(TRUE);
 	$page->public_header(array(
@@ -98,7 +96,7 @@ Contact Area
 						//DEBUG LIST ALL COUPONS
 						if(Access::permits(CouponCode::access_level('read'), $session) && TestMode::active()){
 							echo '<div style="border: 3px solid blue; padding: 10px; margin: 10px;">Test mode:';
-							foreach($page_vars['all_coupons'] as $coupon){
+							foreach(($page_vars['all_coupons'] ?? array()) as $coupon){
 								$formwriter = $page->getFormWriter('form_test_coupon', ['action' => $page_vars['store_urls']['cart'], 'method' => 'GET']);
 								$formwriter->begin_form();
 								echo $formwriter->hiddeninput('coupon_code', $coupon->get('ccd_code'));
@@ -114,7 +112,7 @@ Contact Area
 						echo '<div style="display: flex; align-items: center;">';
 						echo $formwriter->textinput('coupon_code', 'Coupon Code', ['maxlength' => 255]);
 
-						if($page_vars['coupon_error']){
+						if(!empty($page_vars['coupon_error'])){
 							echo '<p>'.$page_vars['coupon_error'].'</p>';
 						}
 						echo $formwriter->submitbutton('btn_submit', 'Add', ['class' => 'btn btn-primary']);
@@ -139,66 +137,15 @@ Contact Area
                     
                 </div>
                 <div class="col-lg-6 col-xl-5">
+					<?php // The billing details and the payment are taken on the checkout page. ?>
+					<?php if(!empty($cart->items)){ ?>
                     <div class="contact-item-wrap">
                         <div class="title-area mt-n2 mb-40">
-                            <h3 class="sec-title">Billing User</h3>
-                        </div>
-						<?php
-					if($require_login){
-							echo '<div class="alert alert-warning" role="alert">
-							  The email ('.strip_tags($cart->billing_user['billing_email']).') you entered already exists in our system.  <a href="/login">Log in</a> to continue checkout or <form method="post" action="'.htmlspecialchars($page_vars['store_urls']['clear'], ENT_QUOTES, 'UTF-8').'" class="jy-inline-form"><button type="submit" class="jy-link-button">clear the cart</button></form>.
-							</div>';
-					}
-					else{							
-						if($cart->is_billing_user_complete()){
-							echo '<p>'.$cart->billing_user['billing_first_name'] . ' ' . $cart->billing_user['billing_last_name'] . ' ('. $cart->billing_user['billing_email'].')</p>';
-							echo '<a href="' . htmlspecialchars($page_vars['store_urls']['cart'] . '?newbilling=1', ENT_QUOTES, 'UTF-8') . '" class="btn btn-secondary">Change billing user</a>';
-							echo '<br><br>';
-						}
-						else{
-							$formwriter = $page->getFormWriter('form2', ['action' => $page_vars['store_urls']['cart']]);
-							$formwriter->begin_form();
-							echo '<div id="new_billing">';
-							echo $formwriter->textinput('billing_first_name', 'First Name', ['value' => htmlspecialchars($cart->billing_user['billing_first_name'], ENT_QUOTES, 'UTF-8'), 'maxlength' => 255, 'required' => true]);
-							echo $formwriter->textinput('billing_last_name', 'Last Name', ['value' => htmlspecialchars($cart->billing_user['billing_last_name'], ENT_QUOTES, 'UTF-8'), 'maxlength' => 255, 'required' => true]);
-							echo $formwriter->textinput('billing_email', 'Email', ['value' => htmlspecialchars($cart->billing_user['billing_email'], ENT_QUOTES, 'UTF-8'), 'maxlength' => 255, 'required' => true, 'type' => 'email']);
-							if(!$session->get_user_id()){
-								echo $formwriter->passwordinput('password', 'Create Password', ['required' => true]);
-								echo $formwriter->checkboxinput('privacy', 'I consent to the terms of use and privacy policy.', ['required' => true]);
-							}
-							echo '</div>';
-							echo $formwriter->submitbutton('btn_submit', 'Submit Billing User', ['class' => 'btn btn-primary']);
-							echo $formwriter->end_form();
-							echo '<br><br>';
-						}
-					}
-					?>
-                    </div>
-
-
-
-
-					<?php 
-					if($cart->is_billing_user_complete()){
-					?>
-						<div class="contact-item-wrap mt-40">
-                        <div class="title-area mt-n2 mb-25">
                             <h3 class="sec-title">Checkout</h3>
                         </div>
-						<?php
-						if($cart->get_total() > 0){			
-							$formwriter = $page->getFormWriter('form_stripe');
-							echo $page_vars['stripe_helper']->output_stripe_regular_form($formwriter, 'th-btn');					
-						}		
-						?>  
-						</div>
-					<?php
-					}									
-					?>
-
-
-
-
+						<a href="<?php echo htmlspecialchars($page_vars['store_urls']['checkout'], ENT_QUOTES, 'UTF-8'); ?>" class="th-btn">Continue to checkout</a>
+                    </div>
+					<?php } ?>
                     
 					
 					
