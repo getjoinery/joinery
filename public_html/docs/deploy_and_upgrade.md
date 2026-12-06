@@ -1095,6 +1095,7 @@ writes into root's queue for the site, `/var/lib/joinery/sites/{site}/root_reque
 | kind | what root does |
 |---|---|
 | `upgrade` | `php utils/upgrade.php --verbose` |
+| `publish_upgrade` `{notes}` | republish the release this site runs, with the notes (`publish_upgrade.php` with the running version): refused on a site that may mint a version, so a request signs no new code. A site managed by another management node publishes this way from its Upgrades page |
 | `install_plugin` `{name}` | fetch a plugin by name from the upgrade source into a working directory of root's own, verify it, and install it |
 | `install_theme` `{name}` | the same for a theme |
 | `install_package` `{type, staged_dir, replace?, unsigned_ack?}` | verify a staged upload and install it; an unverified one only with the owner's acknowledgement, under the unsigned restrictions; with `replace`, the installed copy of the same name is set aside first (kept beside the new one) |

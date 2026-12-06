@@ -17,6 +17,8 @@
  * scheduled task's scan (advanceAll) never picks them up while the test
  * drives advance() directly.
  *
+ * @version 1.4 - the node is this management node itself: another node is refused (a management node upgrades
+ *                another node but does not publish for it)
  * @version 1.3 - one publish at a time: a second is refused while the first is queued (createPublishJob)
  * @version 1.2 - publishedHere(): a version already released here is not offered again
  * @version 1.1 - followUp() gives the started publish's own status
@@ -35,6 +37,13 @@ $node->set('mgn_agent_public_key', base64_encode(random_bytes(32)));
 $node->set('mgn_agent_version', AgentVocabulary::FLOOR);
 $node->set('mgn_agent_primitives', 'apply_update,publish_upgrade,check_status');
 $node->set('mgn_agent_server_manager', 'active');
+// This management node itself: the only node it publishes (ApplyAndPublish::request()).
+// Run as a site that republishes what it received, in memory only: a site that
+// writes its own releases is first asked to have its work committed, which the
+// shared working tree this runs in never promises.
+harness_set_setting_mem('root_node', 'harness-origin.invalid');
+harness_set_setting_mem('upgrade_received_version', DeploymentHelper::runningVersion());
+$node->set('mgn_site_url', rtrim((string)LibraryFunctions::get_absolute_url(), '/'));
 $node->save();
 $node->load();
 harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $node->key);
@@ -70,14 +79,34 @@ foreach (array(array('', '0.8.900', 'carries release notes'), array('notes', 'la
 	check(strpos($threw, $c[2]) !== false, 'refused before anything is queued: ' . $c[2], $threw);
 }
 
+$other = new ManagedNode(NULL);
+foreach (array('mgn_name' => 'HarnessTest AAP other', 'mgn_slug' => 'harnessaap-o-' . bin2hex(random_bytes(2)),
+		'mgn_host' => '192.0.2.52', 'mgn_web_root' => '/var/www/html/aapo/public_html',
+		'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => AgentVocabulary::FLOOR,
+		'mgn_agent_primitives' => 'apply_update,publish_upgrade,check_status', 'mgn_agent_server_manager' => 'active',
+		'mgn_site_url' => 'https://harness-aap-other.invalid') as $k => $v) {
+	$other->set($k, $v);
+}
+$other->save();
+$other->load();
+harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $other->key);
+foreach (array('request' => function () use ($other) { ApplyAndPublish::request($other, '- Notes', '0.8.900', false, null); },
+		'publish' => function () use ($other) { ApplyAndPublish::queuePublish($other, array('release_notes' => '- Notes'), false, null); })
+		as $what => $call) {
+	$threw = '';
+	try { $call(); } catch (Exception $e) { $threw = $e->getMessage(); }
+	check(strpos($threw, 'publishes its own releases') !== false,
+		"another node's $what is refused: a management node upgrades it but does not publish for it", $threw);
+}
+
 $job = ApplyAndPublish::request($node, '  - Better things  ', '0.8.900', true, null);
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
 $then = ApplyAndPublish::followUp($job);
 check($job->get('mjb_job_type') === 'apply_update' && (string)$job->get('mjb_status') === 'pending',
 	'an apply is queued on the node', $job->get('mjb_job_type') . ' ' . $job->get('mjb_status'));
 check(is_array($then) && $then['release_notes'] === '- Better things' && $then['target'] === '0.8.900'
-	&& $then['deploy_all'] === false && !isset($then['outcome']),
-	'the publish to follow is recorded on it; deploy to all only ever for this management node itself', json_encode($then));
+	&& $then['deploy_all'] === true && !isset($then['outcome']),
+	'the publish to follow is recorded on it, with deploy to all', json_encode($then));
 check(strpos((string)$job->get('mjb_commands'), 'Better things') === false,
 	'nothing about the publish is sent to the node with the apply');
 

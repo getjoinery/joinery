@@ -16,6 +16,10 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.29 - a site managed elsewhere that republishes what it received publishes here again: the form asks
+ *                root (RootRequest kind publish_upgrade) and shows that run; its management node upgrades it
+ *                but does not publish for it
+ * @version 1.28 - a rollout does not republish a site managed elsewhere, so the advice no longer says it does
  * @version 1.27 - a site managed elsewhere links to that management node's Server Manager, and is told a rollout
  *                there republishes it
  * @version 1.26 - an edited publisher no longer sends the operator to a shell when this node's agent runs
@@ -230,6 +234,26 @@ if ($_POST && ($_POST['action'] ?? '') === 'publish_upgrade') {
 	if (!empty($_POST['deploy_all'])) {
 		$params['deploy_all'] = true;
 	}
+	if ($release_notes && publish_by_root_request()) {
+		// Managed elsewhere, so its agent takes no job from here: root
+		// republishes what this site runs (RootRequest kind publish_upgrade).
+		try {
+			if (mb_strlen($release_notes) > 4000) {
+				throw new Exception('Release notes are limited to 4000 characters.');
+			}
+			if (ApplyAndPublish::publishedHere(LibraryFunctions::get_joinery_version())) {
+				throw new Exception(LibraryFunctions::get_joinery_version() . ' is already published here.');
+			}
+			$request_id = RootRequest::submit('publish_upgrade', array('notes' => $release_notes), (int)$session->get_user_id());
+		} catch (Throwable $e) {
+			$session->save_message(new DisplayMessage($e->getMessage(), 'Cannot publish', $page_regex,
+				DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+			header('Location: /admin/server_manager/publish_upgrade');
+			exit;
+		}
+		header('Location: /admin/server_manager/publish_upgrade?request=' . urlencode($request_id));
+		exit;
+	}
 	if ($release_notes) {
 		$self = ManagedNode::self_node();
 		try {
@@ -267,6 +291,27 @@ if ($_POST && ($_POST['action'] ?? '') === 'publish_upgrade') {
 	}
 }
 
+/** The address of the management node that manages this site, when that is another site; null otherwise. */
+function publish_managed_elsewhere_by() {
+	$manager = ManagedNode::managed_by();
+	if ($manager === null) {
+		return null;
+	}
+	$own = strtolower((string)parse_url((string)LibraryFunctions::get_absolute_url(), PHP_URL_HOST));
+	return strtolower((string)parse_url($manager, PHP_URL_HOST)) !== $own ? $manager : null;
+}
+
+/**
+ * Whether a publish here is a root request rather than a job of this site's
+ * own agent: the site is managed by another management node, whose jobs are
+ * the only ones its agent takes, and it republishes what it received, so
+ * root signs no new code (RootRequest::KINDS). A management node upgrades a
+ * site; publishing what the site serves stays the site's own act.
+ */
+function publish_by_root_request(): bool {
+	return publish_managed_elsewhere_by() !== null && !DeploymentHelper::mayMintReleaseVersion();
+}
+
 /**
  * What an operator does when this management node has no record of itself.
  * Publishing runs on this machine's own agent, so the plane has to be a node
@@ -280,10 +325,10 @@ function publish_self_pairing_advice() {
 	$manager = ManagedNode::managed_by();
 	if ($manager !== null) {
 		$dashboard = htmlspecialchars(rtrim($manager, '/') . '/admin/server_manager', ENT_QUOTES);
-		return 'This site is managed by ' . htmlspecialchars($manager) . ', and a release is built by a '
-			. 'site\'s own agent at the request of the management node that manages it. A rollout there '
-			. 'republishes this site after upgrading it. To publish by hand: open <a href="' . $dashboard . '">'
-			. 'its Server Manager</a>, this site\'s node, Updates tab, Publish Release on This Node.';
+		return 'This site is managed by <a href="' . $dashboard . '">' . htmlspecialchars($manager) . '</a>, so its '
+			. 'agent takes jobs only from there, and it writes its own releases, which only its own agent may '
+			. 'sign. A site that republishes what it received publishes from this page; one that writes its '
+			. 'own releases publishes while it is a node of itself.';
 	}
 	return 'This management node has no record of itself, and a publish runs as a job of this '
 		. 'machine\'s own agent. Connect this site to itself: on the Management Node page '
@@ -380,10 +425,11 @@ $shell_publish_command = 'sudo /usr/bin/php ' . PathHelper::getRootDir() . '/plu
 // A site whose agent answers to another management node publishes from
 // there. Its own record of itself, if one is left from before it moved,
 // has no agent and must not be read as an agent that predates the primitive.
-$manager = ManagedNode::managed_by();
-$managed_elsewhere = $manager !== null
-	&& strtolower((string)parse_url($manager, PHP_URL_HOST)) !== strtolower((string)parse_url((string)LibraryFunctions::get_absolute_url(), PHP_URL_HOST));
-if (!$self_node || $managed_elsewhere) {
+$root_publish = publish_by_root_request();
+$managed_elsewhere = publish_managed_elsewhere_by() !== null;
+if ($root_publish) {
+	// Published here, by root (publish_by_root_request()); nothing below applies.
+} elseif (!$self_node || $managed_elsewhere) {
 	$cannot_publish = publish_self_pairing_advice();
 } elseif (!JobCommandBuilder::has_primitive($self_node, 'publish_upgrade')) {
 	$shell_publish = true;
@@ -476,7 +522,7 @@ if (!$may_mint && $current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $curr
 $already_published = !$may_mint && ApplyAndPublish::publishedHere($current);
 $apply_target = '';
 $offer_error = '';
-if (!$may_mint && !$cannot_publish) {
+if (!$may_mint && !$cannot_publish && !$root_publish) {
 	$offered = ReleaseProvenance::offered((string)Globalvars::get_instance()->get_setting('upgrade_source'));
 	$offer_error = $offered['error'];
 	if (preg_match('/^\d+\.\d+\.\d+$/', $offered['version']) && $offered['version'] !== $current) {
@@ -558,6 +604,38 @@ if ($running) {
 		. '<input type="hidden" name="action" value="stop_rollout">'
 		. '<input type="hidden" name="rollout_id" value="' . (int)$running->key . '">'
 		. '<button type="button" class="btn btn-sm btn-outline-danger" data-jy-confirm="Stop this rollout? An apply already running on a node finishes; no further node is started." data-jy-submit="">Stop</button></form>';
+} elseif ($root_publish) {
+	// Upgraded by its management node, published here: the publish is a root
+	// request (publish_by_root_request()), and the page shows that run.
+	$manager = (string)publish_managed_elsewhere_by();
+	$manager_link = '<a href="' . htmlspecialchars(rtrim($manager, '/') . '/admin/server_manager', ENT_QUOTES) . '">'
+		. htmlspecialchars($manager) . '</a>';
+	echo AdminPage::root_actor_notice();
+	$request_id = (string)($_GET['request'] ?? '');
+	if ($request_id !== '') {
+		echo '<p>The publish is being carried out by root on this server. The transcript below is what the publisher prints.</p>';
+		echo AdminPage::root_request_panel($request_id);
+	}
+	if ($already_published) {
+		echo '<p class="text-muted mb-0">' . htmlspecialchars($current) . ' is already published here. ' . $manager_link
+			. ' upgrades this site; publish again once it runs a newer release.</p>';
+	} else {
+		echo '<p>' . $manager_link . ' upgrades this site; what this site offers the sites that take releases from it '
+			. 'is published here. Publishing republishes ' . htmlspecialchars($current) . ', file for file as this site '
+			. 'received it. Root on this server carries it out, usually within a minute.</p>';
+		$fw = $page->getFormWriter('root_publish_form');
+		$fw->begin_form();
+		$fw->hiddeninput('action', '', ['value' => 'publish_upgrade']);
+		$fw->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
+		$fw->textarea('release_notes', 'Release notes', [
+			'required'    => true,
+			'rows'        => 6,
+			'placeholder' => 'Describe what changed in this release...',
+		]);
+		echo ReleaseNotesDrafter::buttonHtml('#root_publish_form textarea[name="release_notes"]');
+		$fw->submitbutton('btn_submit', 'Publish ' . htmlspecialchars($current));
+		$fw->end_form();
+	}
 } elseif ($cannot_publish) {
 ?>
 <?php if ($cannot_publish): ?>
@@ -616,7 +694,7 @@ if ($running) {
 }
 
 // ── Options: the publish form itself, and a rollout in an order given by hand ──
-$show_publish_form = !$cannot_publish && !$nothing_to_publish;
+$show_publish_form = !$cannot_publish && !$nothing_to_publish && !$root_publish;
 if ($show_publish_form || !$running) {
 	echo '<details class="mt-3"><summary>Options</summary><div class="mt-2">';
 	if ($show_publish_form) {

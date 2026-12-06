@@ -30,6 +30,8 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.14 - a release-serving node is upgraded like any other and not republished: what getjoinery offers
+ *                the public is published there by hand (owner, 12-06); 1.13's republish step is gone
  * @version 1.13 - a node that hands out releases (a management node of this one, getjoinery) is republished after
  *                its apply, with this plane's notes for the release, and its step passes only once that publish
  *                completes: a rollout no longer leaves it running the new release and offering the old one
@@ -670,13 +672,8 @@ class StagedRolloutRunner {
 			}
 			try {
 				$built = JobCommandBuilder::build_apply_update($node);
-				$job_params = array('staged_rollout_id' => (int)$rollout->key);
-				$then = self::republish_after($rollout, $node);
-				if ($then !== null) {
-					$job_params['then_publish'] = $then;
-				}
 				$job = ManagementJob::createFromBuild($node->key, 'apply_update', $built,
-					$job_params, $rollout->get('srl_created_by'));
+					array('staged_rollout_id' => (int)$rollout->key), $rollout->get('srl_created_by'));
 			} catch (Exception $e) {
 				self::fail_step($rollout, $steps, $pos, 'the apply could not be queued: ' . $e->getMessage());
 				return;
@@ -738,93 +735,10 @@ class StagedRolloutRunner {
 				return;
 			}
 		}
-		// A node that hands out releases passes once it hands out this one.
-		$republish = self::republish_verdict($job);
-		if ($republish === 'wait') {
-			if (($steps[$pos]['reason'] ?? '') !== 'applied; republishing the release there') {
-				$steps[$pos]['reason'] = 'applied; republishing the release there';
-				$rollout->set_steps($steps);
-				$rollout->save();
-			}
-			return;
-		}
-		if ($republish !== null) {
-			self::fail_step($rollout, $steps, $pos, $republish);
-			return;
-		}
 		$steps[$pos]['verdict'] = 'passed';
 		$steps[$pos]['reason'] = '';
 		$rollout->set_steps($steps);
 		$rollout->save();
-	}
-
-	/**
-	 * The publish to follow a node's apply, or null when none is owed. A
-	 * management node of this one serves releases to whatever upgrades from
-	 * it (getjoinery.com is every new install's default source), and an apply
-	 * alone leaves it running the new release while offering the old. Owed
-	 * when the node publishes releases and does not already offer this one;
-	 * the notes are this plane's own for the release.
-	 */
-	private static function republish_after(StagedRollout $rollout, ManagedNode $node): ?array {
-		if ($node->is_self() || !JobCommandBuilder::can_publish_release($node)) {
-			return null;
-		}
-		$release = (string)$rollout->get('srl_release');
-		if (ReleaseProvenance::offered((string)$node->get('mgn_site_url'))['version'] === $release) {
-			return null;
-		}
-		$notes = '';
-		if (preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $release, $m)) {
-			foreach (new MultiUpgrade(array('major_version' => (int)$m[1], 'minor_version' => (int)$m[2], 'patch_version' => (int)$m[3]), array(), 1) as $u) {
-				$notes = trim((string)$u->get('upg_release_notes'));
-			}
-		}
-		return array(
-			'release_notes' => $notes !== '' ? $notes : 'Release ' . $release . '.',
-			'target'        => $release,
-			'deploy_all'    => false,
-		);
-	}
-
-	/**
-	 * Where the publish that follows an apply stands: null when there is none
-	 * or it completed, 'wait' while it is owed or running, otherwise why the
-	 * step fails. ApplyAndPublish starts it; asked here so a rollout does not
-	 * wait a task tick for it.
-	 */
-	private static function republish_verdict(ManagementJob $job): ?string {
-		if (ApplyAndPublish::followUp($job) === null) {
-			return null;
-		}
-		ApplyAndPublish::advance($job);
-		$job->load();
-		$then = ApplyAndPublish::followUp($job);
-		$outcome = (string)($then['outcome'] ?? '');
-		if ($outcome === '') {
-			return 'wait';
-		}
-		if ($outcome === 'refused') {
-			return 'applied, but the release could not be republished there: ' . (string)($then['reason'] ?? '');
-		}
-		$status = (string)($then['publish_status'] ?? '');
-		if ($status === 'completed') {
-			return null;
-		}
-		if ($status === '' || in_array($status, array('failed', 'cancelled'), true)) {
-			$why = '';
-			if ($status !== '' && !empty($then['publish_job_id'])) {
-				$why = trim((string)(new ManagementJob((int)$then['publish_job_id'], TRUE))->get('mjb_error_message'));
-			}
-			return 'applied, but republishing the release there ' . ($status === '' ? 'lost its job' : $status)
-				. ($why !== '' ? ': ' . mb_substr($why, 0, 300) : '');
-		}
-		$publish = new ManagementJob((int)$then['publish_job_id'], TRUE);
-		$queued = strtotime((string)$publish->get('mjb_create_time') . ' UTC');
-		if ($queued && time() - $queued > self::APPLY_WAIT_MINUTES * 60) {
-			return 'applied, but republishing the release there has not finished in ' . self::APPLY_WAIT_MINUTES . ' minutes';
-		}
-		return 'wait';
 	}
 
 	/**

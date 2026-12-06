@@ -3,6 +3,8 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.69 - publish_upgrade joins the root request kinds: a site managed elsewhere republishes the
+#                 release it runs from its own Upgrades page (RootRequest::KINDS)
 # Version: 2.68 - the refreshed copy a stale run execs into goes on under the runner lock (2.66 read its own
 #                 descriptor 9 as a caller's and did nothing until the next tick)
 # Version: 2.67 - every quiet tick holds the connection table (_kernel_settings.sh connection_table_hold):
@@ -2476,7 +2478,7 @@ run_root_requests() {
         ' "${req}" 2>/dev/null || true)"
 
         case "${kind}" in
-            # The same fourteen as RootRequest::KINDS, and no more. install_package
+            # The same fifteen as RootRequest::KINDS, and no more. install_package
             # installs a staged upload only after root has verified it against
             # the release key, or on the owner's acknowledgement checked
             # against the second-factor marker (RootRequest::PACKAGE_KIND).
@@ -2486,7 +2488,7 @@ run_root_requests() {
             upgrade|install_plugin|install_theme|install_package|\
             write_agent_files|save_doc|set_receives_upgrades|remove_plugin|\
             data_root_encrypt|data_root_reseal|data_root_rekey|data_root_tpm2_off|\
-            run_plugin_installer|run_plugin_remover) : ;;
+            run_plugin_installer|run_plugin_remover|publish_upgrade) : ;;
             *)
                 echo "root request: ${id} names no known kind - refused" >&2
                 printf '2\n' > "${outcomes}/failed/${id}.exit" 2>/dev/null || true

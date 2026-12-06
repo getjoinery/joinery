@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.184 - build_publish_upgrade refuses any node but this management node itself: a management node
+ *                 upgrades another node but does not publish for it
  * @version 1.183 - build_follow_plane_upgrade_source: a site takes its releases from this plane (agent 1.143.0)
  * @version 1.182 - build_install_node, build_retire_install_password and keep_root_login_flag are gone: a server
  *                 installs itself from its first boot (SiteRolloutPayload, specs/server_rollouts.md D9); disable_root_login
@@ -4587,6 +4589,13 @@ class JobCommandBuilder {
 	 * told so here rather than handed a job that fails later.
 	 */
 	public static function build_publish_upgrade($node, $params) {
+		// A management node upgrades another node; what that node serves is
+		// published there, from its own Upgrades page.
+		if (!$node->is_self()) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' publishes its own releases, from its own Upgrades page "
+				. '(/admin/server_manager/publish_upgrade there). This management node upgrades it but does not publish for it.');
+		}
 		if (!self::has_primitive($node, 'publish_upgrade')) {
 			throw new Exception(
 				"Node '{$node->get('mgn_slug')}' cannot publish: that needs this management node's own "
@@ -4599,9 +4608,8 @@ class JobCommandBuilder {
 				. 'published from a site with the Server Manager plugin active, which is what serves it; '
 				. 'this node has not reported that it is one (server_manager at poll, or check_status server_manager_active).');
 		}
-		// This site's own release: only where it publishes. Another node's
-		// publisher answers the same question for itself and refuses there.
-		if ($node->is_self() && !SmPublishing::enabled()) {
+		// This site's own release: only where it publishes.
+		if (!SmPublishing::enabled()) {
 			throw new Exception(SmPublishing::off_text());
 		}
 		return self::build_publish_upgrade_primitive($node, $params);

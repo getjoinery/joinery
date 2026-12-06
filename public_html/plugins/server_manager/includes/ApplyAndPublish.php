@@ -19,6 +19,9 @@
  * publish job, or 'refused' with the reason. The AdvanceStagedRollouts task
  * advances it every run.
  *
+ * @version 1.4 - this management node's own release only: request() refuses another node before the apply is
+ *                queued (JobCommandBuilder::build_publish_upgrade() refuses its publish), since a management node
+ *                upgrades another node but does not publish for it
  * @version 1.3 - createPublishJob(): one publish at a time per node, under its own lock; a second press of Publish
  *                (two jobs a second apart, 0.8.662) is refused while the first is queued or running
  * @version 1.2 - publishedHere(): whether this site already holds a version, the publisher's own refusal
@@ -114,6 +117,10 @@ class ApplyAndPublish {
 	public static function request(ManagedNode $node, string $notes, string $target, bool $deploy_all, $uid): ManagementJob {
 		if (!JobCommandBuilder::can_publish_release($node)) {
 			throw new Exception('This node does not publish releases, so there is nothing to publish after an apply.');
+		}
+		if (!$node->is_self()) {
+			throw new Exception($node->get('mgn_name') . ' publishes its own releases, from its own Upgrades page; '
+				. 'this management node upgrades it but does not publish for it.');
 		}
 		$notes = trim($notes);
 		if ($notes === '') {

@@ -21,6 +21,7 @@
  *
  * Run: php tests/unit/root_request_test.php
  *
+ * @version 1.11 - fifteen kinds: publish_upgrade, only a republish of the signed release a site runs
  * @version 1.10 - the removal calls pass the request's install id (spec plugin_install_identity A10)
  * @version 1.9 - scratch queue and site are harness_scratch_dir(), removed however the run ends
  * @version 1.9 - fourteen kinds: reconcile_composer is gone (specs/plugin_own_vendor.md)
@@ -110,10 +111,19 @@ check(strpos($installer, "'unsigned_package_installed'") !== false
 	'every superadmin is emailed and the event log has a row');
 
 // Every kind either fetches from the configured upgrade source and verifies,
-// verifies a staged upload, writes something that is not executed, or seals
+// verifies a staged upload, writes something that is not executed, seals
 // this server's data root to the site's own recovery key, which its backups
-// already trust. If that stops being true, this is the check that should stop it.
-check(count(RootRequest::KINDS) === 14, 'there are fourteen kinds', implode(', ', RootRequest::KINDS));
+// already trust, or republishes the signed release the site runs. If that
+// stops being true, this is the check that should stop it.
+check(count(RootRequest::KINDS) === 15, 'there are fifteen kinds', implode(', ', RootRequest::KINDS));
+$dispatcher = (string)file_get_contents(PathHelper::getIncludePath('utils/root_request.php'));
+$publish_case = substr($dispatcher, (int)strpos($dispatcher, "case 'publish_upgrade':"), 1600);
+check(strpos($publish_case, 'if (DeploymentHelper::mayMintReleaseVersion()) {') !== false
+	&& strpos($publish_case, 'exit(2);') < strpos($publish_case, 'proc_open('),
+	'publish_upgrade is refused on a site that may mint a version, before anything runs: a request signs no new code');
+check(strpos($publish_case, 'proc_open(array(PHP_BINARY, $publisher, $version, $notes)') !== false
+	&& strpos($publish_case, 'passthru(') === false,
+	'its version and notes reach the publisher as argv words, with no shell between');
 check(!in_array('reconcile_composer', RootRequest::KINDS, true), 'no reconcile_composer: a plugin ships its own vendor/ (plugin_own_vendor)');
 
 // B43: the TPM2 choice. The queue is the web user's to write, so only the

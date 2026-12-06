@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.18 - Publish Release is offered for this management node itself only: another node is upgraded
+ *                from here and publishes its own releases from its own Upgrades page
  * @version 1.17 - Take releases from here: a site still pointed at another upgrade source is moved to this
  *                management node by its agent (follow_plane_upgrade_source, agent 1.143.0)
  * @version 1.16 - Publish Release on another node says the newest release that node serves, asked live, and
@@ -90,8 +92,8 @@
 			if ($local_version !== '-' && version_compare($local_version, $served) > 0) {
 				$offer_error = 'This management node runs ' . $local_version . ' but offers its nodes ' . $served
 					. ': ' . $local_version . ' has been applied here and not published here. An update now installs '
-					. $served . '. Publish ' . $local_version . ' first: on the management node that manages this one, '
-					. 'open this site\'s row, Updates tab, Publish Release on This Node.';
+					. $served . '. Publish ' . $local_version . ' first, on this site\'s own Upgrades page '
+					. '(/admin/server_manager/publish_upgrade).';
 			}
 		} elseif (!DeploymentHelper::isOriginNode()) {
 			// This management node serves no releases, so the node takes its
@@ -198,12 +200,19 @@
 	$page->end_box();
 
 	// A management node builds and signs its own release, as its own agent.
-	// This is how a management node that is itself a node of this one (a relay
-	// serving releases to its fleet) gets published: from here, by the plane
-	// that manages it, with no shell on either machine. A plain site never
-	// publishes, so it sees nothing here; the node itself says which it is
-	// (server_manager on its poll, server_manager_active in a check_status report).
-	if (JobCommandBuilder::can_publish_release($node)) {
+	// Only this management node's own: another node that serves releases (a
+	// relay, getjoinery.com) is upgraded from here and publishes from its own
+	// Upgrades page (JobCommandBuilder::build_publish_upgrade()). A plain site
+	// never publishes, so it sees nothing here; the node itself says which it
+	// is (server_manager on its poll, server_manager_active in a check_status report).
+	if (!$node->is_self() && JobCommandBuilder::can_publish_release($node)) {
+		$page->begin_box(['title' => 'Publishing']);
+		$own_page = rtrim((string)$node->get('mgn_site_url'), '/') . '/admin/server_manager/publish_upgrade';
+		echo '<p class="mb-0 text-muted">' . htmlspecialchars($node_name) . ' serves releases. This management node '
+			. 'upgrades it; what it serves is published on ' . htmlspecialchars($node_name) . ' itself, from '
+			. '<a href="' . htmlspecialchars($own_page, ENT_QUOTES) . '">its Upgrades page</a>.</p>';
+		$page->end_box();
+	} elseif (JobCommandBuilder::can_publish_release($node)) {
 		$running = (string)$node->get('mgn_joinery_version');
 		$pub_major = $pub_minor = $pub_patch = 0;
 		if (preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $running, $pm)) {
@@ -277,7 +286,7 @@
 		$pub_form->end_form();
 		$page->end_box();
 		}
-	} elseif (JobCommandBuilder::has_primitive($node, 'publish_upgrade') && !$node->reports_management_status()) {
+	} elseif ($node->is_self() && JobCommandBuilder::has_primitive($node, 'publish_upgrade') && !$node->reports_management_status()) {
 		// The agent could run a publish but has not yet said whether this is
 		// a management node — an agent that predates the fact. Say so rather
 		// than silently hiding an action the operator may be looking for.

@@ -30,6 +30,8 @@
  * that repairs a broken box would mean a box too broken to reach its database
  * is a box that cannot be repaired.
  *
+ * @version 1.12 - publish_upgrade {notes}: a site that republishes what it received publishes from its own
+ *                Upgrades page while another management node manages it (its agent takes jobs only from there)
  * @version 1.11 - reconcile_composer is gone: a plugin ships its libraries in its own vendor/ (specs/plugin_own_vendor.md)
  * @version 1.10 - the install_package note names the publishing box, which takes no unsigned package (D6)
  * @version 1.9 - a request written into a queue that moved while it was being written is taken back and
@@ -88,6 +90,7 @@ class RootRequest {
 		'data_root_tpm2_off',      // {}: the TPM2 chip no longer opens this server's data root; each boot asks for its key
 		'run_plugin_installer',    // {plugin}: run one active plugin's host_installer now (carried out by the runner itself)
 		'run_plugin_remover',      // {plugin}: run an uninstalled plugin's host_remover, then delete plugins/<name> (the runner itself)
+		'publish_upgrade',         // {notes}: republish the release this site runs (a site that may not mint only)
 	);
 	/*
 	 * run_plugin_installer (plugin_installer_from_the_browser.md D1)
@@ -107,6 +110,15 @@ class RootRequest {
 	 * trust and signature checks, and only then removes the directory through
 	 * the same path remove_plugin uses. A forged request for an installed
 	 * plugin is refused before anything runs.
+	 *
+	 * publish_upgrade is how a site that serves releases, and is managed by
+	 * another management node, publishes: its agent takes jobs only from that
+	 * node, and a management node upgrades a site but does not publish for it.
+	 * Root carries it out only on a site that may not mint a version
+	 * (DeploymentHelper::mayMintReleaseVersion()), where a publish republishes
+	 * the signed release the site runs, file for file against its manifest: a
+	 * forged request signs no new code. The notes are the one argument, and
+	 * reach the publisher as one argv word.
 	 */
 	/*
 	 * data_root_encrypt, data_root_reseal, data_root_rekey, data_root_tpm2_off

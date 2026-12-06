@@ -24,6 +24,8 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.14 - publish_upgrade: republish the release this site runs, with the request's notes; refused on a
+ *                 site that may mint a version, which publishes as its own agent
  * @version 1.13 - reconcile_composer is gone (specs/plugin_own_vendor.md)
  * @version 1.12 - remove_plugin and run_plugin_remover pass the request's install id to PluginRemoval::refusal()
  * @version 1.11 - run_plugin_remover: the runner asks the checks remove_plugin asks (--check) before it runs an
@@ -169,6 +171,37 @@ switch ($kind) {
 			. escapeshellarg(PathHelper::getIncludePath('utils/upgrade.php')) . ' --verbose';
 		passthru($cmd, $code);
 		exit((int)$code);
+
+	case 'publish_upgrade':
+		// Only a republish: the signed release this site runs, file for file
+		// (see RootRequest::KINDS). A site that writes its own releases signs
+		// new code, which is its own agent's job.
+		if (DeploymentHelper::mayMintReleaseVersion()) {
+			fwrite(STDERR, "root_request: publish_upgrade refused: this site writes its own releases, so it publishes as its own agent\n");
+			exit(2);
+		}
+		$publisher = PathHelper::getIncludePath('plugins/server_manager/includes/publish_upgrade.php');
+		if (!class_exists('SmPublishing') || !SmPublishing::enabled() || !is_file($publisher)) {
+			fwrite(STDERR, "root_request: publish_upgrade refused: this site does not publish releases\n");
+			exit(2);
+		}
+		$notes = isset($args['notes']) && is_string($args['notes']) ? trim($args['notes']) : '';
+		if ($notes === '' || strlen($notes) > 4000 || !mb_check_encoding($notes, 'UTF-8')) {
+			fwrite(STDERR, "root_request: publish_upgrade needs release notes of 1 to 4000 characters\n");
+			exit(2);
+		}
+		$version = trim((string)LibraryFunctions::get_joinery_version());
+		if (!preg_match('/^\d+\.\d+\.\d+$/', $version)) {
+			fwrite(STDERR, "root_request: publish_upgrade refused: the version this site runs could not be read\n");
+			exit(2);
+		}
+		// An argv list, never a shell: the notes are one word whatever they hold.
+		$proc = proc_open(array(PHP_BINARY, $publisher, $version, $notes), array(0 => array('file', '/dev/null', 'r'), 1 => STDOUT, 2 => STDERR), $pipes);
+		if (!is_resource($proc)) {
+			fwrite(STDERR, "root_request: publish_upgrade could not start the publisher\n");
+			exit(1);
+		}
+		exit((int)proc_close($proc));
 
 	case 'install_plugin':
 	case 'install_theme':

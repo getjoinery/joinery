@@ -632,7 +632,7 @@ section('Teardown phase: scratch is torn down, deliverables are not');
 // — the plane paired to itself — and it carries exactly the version and the
 // notes. There is no local step, no shell string and no other transport: the
 // signing key is root-only and the root agent is its one reader.
-$publisher = jcb_node(array('mgn_agent_public_key' => base64_encode(str_repeat("\x0e", 32)),
+$publisher = jcb_node(array('mgn_site_url' => rtrim((string)LibraryFunctions::get_absolute_url(), '/'), 'mgn_agent_public_key' => base64_encode(str_repeat("\x0e", 32)),
 	'mgn_agent_version' => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,publish_upgrade',
 	'mgn_last_status_data' => json_encode(array('backup_recovery_state' => 'proven', 'server_manager_active' => true))));
 check(JobCommandBuilder::can_publish_release($publisher), 'a node whose agent carries the primitive and which reports Server Manager active is offered a publish');
@@ -650,7 +650,7 @@ try {
 } catch (Exception $e) { $pub_refused = $e->getMessage(); }
 check($pub_refused !== '', 'a publish without a full version number is refused at build time', $pub_refused);
 
-$pub_no_channel = jcb_node(array('mgn_agent_version' => AgentVocabulary::FLOOR));
+$pub_no_channel = jcb_node(array('mgn_site_url' => rtrim((string)LibraryFunctions::get_absolute_url(), '/'), 'mgn_agent_version' => AgentVocabulary::FLOOR));
 $pub_refused = '';
 try {
 	JobCommandBuilder::build_publish_upgrade($pub_no_channel, $pub_params);
@@ -658,7 +658,7 @@ try {
 check(strpos($pub_refused, 'cannot publish') !== false,
       'a node with no agent channel cannot publish, and the refusal says so', $pub_refused);
 
-$pub_old_agent = jcb_node(array('mgn_agent_public_key' => base64_encode(str_repeat("\x0f", 32)),
+$pub_old_agent = jcb_node(array('mgn_site_url' => rtrim((string)LibraryFunctions::get_absolute_url(), '/'), 'mgn_agent_public_key' => base64_encode(str_repeat("\x0f", 32)),
 	'mgn_agent_version' => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,apply_update'));
 $pub_refused = '';
 try {
@@ -679,7 +679,7 @@ $pub_refused = '';
 try {
 	JobCommandBuilder::build_publish_upgrade($pub_plain, $pub_params);
 } catch (Exception $e) { $pub_refused = $e->getMessage(); }
-check(strpos($pub_refused, 'not a management node') !== false,
+check(strpos($pub_refused, 'publishes its own releases') !== false,
       'and a hand-made POST is refused at build time, saying why', $pub_refused);
 
 $pub_unreported = jcb_node(array('mgn_agent_public_key' => base64_encode(str_repeat("\x1b", 32)),
@@ -698,6 +698,12 @@ $pub_polled = jcb_node(array('mgn_agent_public_key' => base64_encode(str_repeat(
 	'mgn_agent_server_manager' => 'active'));
 check(JobCommandBuilder::can_publish_release($pub_polled) && $pub_polled->reports_management_status(),
       'a node whose poll says Server Manager is active is offered a publish with no check_status report at all');
+$pub_refused = '';
+try {
+	JobCommandBuilder::build_publish_upgrade($pub_polled, $pub_params);
+} catch (Exception $e) { $pub_refused = $e->getMessage(); }
+check(strpos($pub_refused, 'publishes its own releases') !== false,
+      'but another management node is upgraded from here, never published: the publish is refused at build time', $pub_refused);
 $pub_polled->set('mgn_agent_server_manager', 'inactive');
 $pub_polled->set('mgn_last_status_data', json_encode(array('server_manager_active' => true)));
 check(!JobCommandBuilder::can_publish_release($pub_polled),
