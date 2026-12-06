@@ -18,9 +18,13 @@
  *  - blog_active off: the plugin stays off;
  *  - no posts: the plugin stays off.
  *
+ *  - a row the sync registered but never installed is installed (install
+ *    id and time) before it is switched on.
+ *
  * Runs on the test database (harness_test_mode); the plugin's state, the
  * settings and the rows it made there are put back when it ends.
  *
+ * @version 1.1 - the never-installed row production has after an upgrade
  * @version 1.0
  */
 
@@ -132,10 +136,25 @@ section('A site already past the stamp is left alone');
 $set('blog_active', '1');
 check(PluginAddressMoves::adoptAll(4) === array() && !PluginHelper::isPluginActive($NAME), 'stamp 4 already held: nothing happens');
 
+// As on a site that upgraded without the plugin: the post-swap sync
+// registers the files it finds as a row that was never installed.
+// It has no install id, no install time and no ledger.
+$db->prepare('DELETE FROM pil_plugin_install_ledger WHERE pil_plugin = ?')->execute(array($NAME));
+$db->prepare('DELETE FROM plm_plugin_migrations WHERE plm_plugin_name = ?')->execute(array($NAME));
+$db->prepare('DELETE FROM plg_plugins WHERE plg_name = ?')->execute(array($NAME));
+$registered = new Plugin(null);
+$registered->set('plg_name', $NAME);
+$registered->set('plg_status', 'inactive');
+$registered->save();
+PluginHelper::forgetActiveSet();
+
 section('Posts and blog_active on: the plugin is switched on, and the old addresses follow');
 $changed = PluginAddressMoves::runOnce();
 check(($changed['plugins.activated'] ?? '') === $NAME, 'the run reports the plugin it switched on', json_encode($changed));
 check(PluginHelper::isPluginActive($NAME), 'the plugin is on');
+$installed = $db->prepare('SELECT plg_installed_time IS NOT NULL AND plg_install_id IS NOT NULL FROM plg_plugins WHERE plg_name = ?');
+$installed->execute(array($NAME));
+check((bool)$installed->fetchColumn(), 'a row the sync registered but never installed is installed: it has an install id and time');
 check($setting_of('plugin_address_moves_done') === '4', 'the site holds stamp 4', (string)$setting_of('plugin_address_moves_done'));
 $base = PluginAreas::areaPath($NAME, 'blog', 'post');
 $q = $db->prepare('SELECT url_redirect_url FROM url_urls WHERE url_incoming = ?');

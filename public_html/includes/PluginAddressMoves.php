@@ -36,6 +36,8 @@
  * (the address checks in tests/unit/plugin_address_literals_test.php allow
  * this file by name).
  *
+ * @version 1.5.2 - a row the sync registered but never installed is installed before activation (review B2)
+ * @version 1.5.1 - an ADOPT plugin whose files are here is installed from them, never fetched again
  * @version 1.5.0 - a site that uses a feature that moved into a plugin has the plugin switched on first (ADOPT); the blog's moves run again at stamp 4
  * @version 1.4.0 - the blog's post and feed addresses move to its area and are forwarded; stamp 3
  * @version 1.3.0 - review F4: each move carries the stamp it arrived in, and a site runs only the moves newer than its stamp
@@ -221,11 +223,18 @@ class PluginAddressMoves {
 			if (!$globals->get_setting($setting, true, true)) {
 				continue;
 			}
+			// The files come with the upgrade (upgrade.php fetches an ADOPT
+			// plugin a site uses, as root); this runs as the site's user, who
+			// cannot write the plugins directory, so it fetches only where
+			// they are missing (a sync run by hand as root). The row the sync
+			// made for the files on disk was never installed, so it is
+			// installed here too: its install id and time are set.
 			$manager = PluginManager::getInstance();
+			$present = is_dir(PathHelper::getIncludePath('plugins/' . $plugin));
 			$row = Plugin::get_by_plugin_name($plugin);
-			if (!$row || $row->is_uninstalled()) {
-				$manager->install($plugin);
-			} elseif (!is_dir(PathHelper::getIncludePath('plugins/' . $plugin))) {
+			if (!$row || $row->is_uninstalled() || !$row->get('plg_installed_time')) {
+				$manager->install($plugin, !$present);
+			} elseif (!$present) {
 				$manager->refreshFromUpstream($plugin);
 			}
 			$manager->activate($plugin);

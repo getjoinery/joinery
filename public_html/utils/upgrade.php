@@ -34,6 +34,7 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.47 - a plugin a site uses but lacks (PluginAddressMoves::ADOPT, read from the staged release) is downloaded with the rest, as root
 	 * @version 1.46 - the database update and the theme and plugin sync run as the web user when this run is root
 	 *                (DeploymentHelper::asWebUser): both load plugin code. A run that cannot switch accounts
 	 *                fails that step and says why, never runs it as root (specs/no_plugin_root.md G8)
@@ -1682,6 +1683,50 @@
 					}
 				}
 				$plugins_to_download[] = $req_plugin;
+			}
+		}
+
+		// A feature that moved out of core into a plugin (PluginAddressMoves::ADOPT)
+		// needs the plugin's files on a site that uses it: the post-swap sync
+		// switches the plugin on, and it runs as the site's user, who cannot
+		// write the plugins directory. Fetch it here, as root, with the rest.
+		// The map is read from the release being installed: a site on a
+		// release older than the map's has a live copy without it (review B1).
+		// The staged file is verified; it is read in a process of its own,
+		// since the live class of that name may already be loaded.
+		$adopt_map = array();
+		$adopt_file = $stage_directory . '/includes/PluginAddressMoves.php';
+		if (is_file($adopt_file)) {
+			$adopt_json = shell_exec('/usr/bin/php -r '
+				. escapeshellarg('require $argv[1]; echo json_encode(defined("PluginAddressMoves::ADOPT") ? PluginAddressMoves::ADOPT : array());')
+				. ' ' . escapeshellarg($adopt_file) . ' 2>/dev/null');
+			$adopt_map = is_string($adopt_json) ? (json_decode($adopt_json, true) ?: array()) : array();
+		}
+		if (!$adopt_map && defined('PluginAddressMoves::ADOPT')) {
+			$adopt_map = PluginAddressMoves::ADOPT;
+		}
+		if ($adopt_map) {
+			foreach ($adopt_map as $adopt_plugin => $adopt_rule) {
+				if (in_array($adopt_plugin, $plugins_to_download, true)
+					|| !in_array($adopt_plugin, $source_published_plugin_names, true)
+					|| is_dir($live_directory . '/plugins/' . $adopt_plugin)) {
+					continue;
+				}
+				$adopt_table = (string)$adopt_rule[0];
+				try {
+					$adopt_db = DbConnector::get_instance()->get_db_link();
+					$adopt_has = $adopt_db->prepare('SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?');
+					$adopt_has->execute(array($adopt_table));
+					$adopt_used = $adopt_has->fetchColumn()
+						&& $adopt_db->query('SELECT 1 FROM ' . $adopt_table . ' LIMIT 1')->fetchColumn()
+						&& $settings->get_setting((string)$adopt_rule[1], true, true);
+				} catch (Throwable $e) {
+					$adopt_used = false;
+				}
+				if ($adopt_used) {
+					upgrade_echo("Adding plugin {$adopt_plugin}: this site uses it (" . htmlspecialchars($adopt_table) . " has rows) and does not have it<br>");
+					$plugins_to_download[] = $adopt_plugin;
+				}
 			}
 		}
 
