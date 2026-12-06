@@ -1,11 +1,13 @@
 <?php
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeToolInterface.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/recipe_tools/JoinerySiteTool.php'));
 
 /**
  * search_joinery_docs — find the sections of the Joinery documentation this
  * site runs that answer a question (JoineryDocs). Read-only and local: the
  * documents are on this server, and nothing is sent anywhere.
  *
+ * @version 1.2 - the first Joinery read of a turn carries JoinerySiteTool::RULES; read another with joinery_site read_doc
  * @version 1.1 - an address only as the documentation writes it
  * @version 1.0
  */
@@ -21,7 +23,7 @@ class SearchJoineryDocsTool implements RecipeToolInterface {
 			. 'Never answer such a question from general knowledge or a web search: Joinery decides things '
 			. '(which AI models are offered, where a setting lives) that another product\'s documentation does not '
 			. 'describe. Returns the best matching section in full and a short excerpt of the others, each with '
-			. 'its path and heading; read another with read_joinery_doc. Cite what you used as path > heading. '
+			. 'its path and heading; read another with joinery_site read_doc. Cite what you used as path > heading. '
 			. 'Give a page\'s address only exactly as the documentation writes it, starting with /; never build one. '
 			. 'A bare name such as admin_x is a file, not an address: name the menu and tab instead.';
 	}
@@ -57,6 +59,6 @@ class SearchJoineryDocsTool implements RecipeToolInterface {
 			$body = $i === 0 ? JoineryDocs::cap($h['body'], JoineryDocs::SECTION_CAP) : JoineryDocs::cap($h['body'], JoineryDocs::EXCERPT);
 			$out[] = '## ' . $where . "\n" . $body;
 		}
-		return implode("\n\n", $out);
+		return JoinerySiteTool::withRules($ctx, implode("\n\n", $out));
 	}
 }

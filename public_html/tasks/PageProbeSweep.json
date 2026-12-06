@@ -1,0 +1,6 @@
+{
+    "name": "Page Check Cleanup",
+    "description": "Removes the short-lived viewer account a page check makes, when the check was stopped before it could remove it itself.",
+    "activate_on_install": true,
+    "default_frequency": "hourly"
+}

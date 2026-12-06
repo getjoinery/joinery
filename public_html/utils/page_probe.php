@@ -33,8 +33,13 @@
  *     address of an uploaded file, or a failing asset path the release does
  *     not ship (those are counted, never quoted). The body is held to 4 MiB
  *     and counted past it (`truncated`).
+ *   - An optional third argument, --outline-only, skips the asset checks (the
+ *     AI chat's look at a page; the agent never passes it). When the vhost
+ *     cannot be read, the request goes to the site's own name (webDir) on
+ *     127.0.0.1.
  *   - Exit 0 whenever the object was printed; exit 2 for a refused argument.
  *
+ * @version 1.6 - --outline-only skips the asset checks; an unreadable vhost falls back to webDir on 127.0.0.1
  * @version 1.5 - the page's outline: the code's own words on the page (PageOutline)
  * @version 1.4 - the throwaway viewer is marked past onboarding with every step seen (SetupSteps::markPastOnboarding)
  * @version 1.3 - the throwaway viewer is a username with no email (spec optional_username), so
@@ -59,12 +64,18 @@ const PROBE_MAX_BODY = 4194304;
 
 $page   = (string)($argv[1] ?? '');
 $viewer = (string)($argv[2] ?? '');
+// An optional third argument, --outline-only: skip the asset checks. The AI
+// chat's look at a page wants the outline only; the agent never passes it.
+$outline_only = ($argv[3] ?? '') === '--outline-only';
 
 function probe_refuse($why) {
 	fwrite(STDERR, 'page_probe: ' . $why . "\n");
 	exit(2);
 }
 
+if (isset($argv[3]) && !$outline_only) {
+	probe_refuse('the third argument may only be --outline-only');
+}
 if (!preg_match(PageProbe::PAGE_PATTERN, $page)) {
 	probe_refuse('the page is not a path this probe accepts');
 }
@@ -91,6 +102,15 @@ function probe_target($site) {
 	return array($name, $addr);
 }
 list($server_name, $server_addr) = probe_target($site);
+// The vhost file may not be readable by the user running the probe (the AI
+// chat runs it as the web user): then the site's own name, on this machine.
+if ($server_name === '') {
+	$web_dir = strtolower(trim((string)Globalvars::get_instance()->get_setting('webDir')));
+	if (preg_match('/^[a-z0-9.-]{1,253}$/', $web_dir)) {
+		$server_name = $web_dir;
+		$server_addr = '127.0.0.1';
+	}
+}
 if ($server_name === '') {
 	probe_refuse('this node has no site vhost to address the request to');
 }
@@ -220,7 +240,7 @@ try {
 		// that is not in this tree may have come from what a member wrote into
 		// the page, so it is counted and never quoted (review B4).
 		$web_root = PathHelper::getRootDir();
-		foreach (array_slice(array_keys($assets), 0, 40) as $p) {
+		foreach (array_slice(array_keys($assets), 0, $outline_only ? 0 : 40) as $p) {
 			list($st) = $fetch($p, true, false);
 			if ($st >= 200 && $st < 400) { continue; }
 			$real = realpath($web_root . $p);

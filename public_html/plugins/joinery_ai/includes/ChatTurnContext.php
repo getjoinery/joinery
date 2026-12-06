@@ -49,6 +49,12 @@ class ChatTurnContext implements ToolContext {
     /** @var float */
     private $turn_started_at;
 
+    /** @var bool  JoinerySiteTool::RULES already sent this turn */
+    private $joinery_rules_sent = false;
+
+    /** @var int  joinery_site looks made this turn */
+    private $looks = 0;
+
     /** @var array  accumulated tool-call trace entries for this turn */
     private $tool_calls = [];
 
@@ -134,6 +140,19 @@ class ChatTurnContext implements ToolContext {
      *  system prompt emits the untrusted-input contract for it (framed content
      *  the model must treat as data). */
     private $has_carried_result = false;
+    /** Whether this turn has yet to send JoinerySiteTool::RULES; true once, then false. */
+    public function takeJoineryRules(): bool {
+        if ($this->joinery_rules_sent) return false;
+        $this->joinery_rules_sent = true;
+        return true;
+    }
+
+    /** Count one look at a page (joinery_site look) this turn; the count after it. */
+    public function countLook(): int { return ++$this->looks; }
+
+    /** Whether the conversation has Data access on. */
+    public function dataAccessOn(): bool { return (bool)$this->conversation->get('aic_data_access'); }
+
     public function noteCarriedResult(): void { $this->has_carried_result = true; }
     public function hasCarriedResult(): bool { return $this->has_carried_result; }
 

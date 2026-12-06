@@ -29,6 +29,7 @@
  * or setup step it was asked from and the consent flags. Only when
  * support_chat_consent is yes. Later messages carry the route.
  *
+ * @version 1.3.0 - askAs() and bundleFor() take the reporter, for a caller with no session of the asker's (an approved AI chat action)
  * @version 1.2.1 - PUBLIC_DOCS_URL names the documentation's real address (getjoinery.com/docs answers 404)
  * @version 1.2.0 - a blank support_url asks the upgrade source
  * @version 1.1.1 - a message a poll brings is drawn in the asker's timezone, not UTC
@@ -124,7 +125,15 @@ class SupportChatClient {
 
 	/** The bundle the first message carries, for this person and route. */
 	public static function bundle(SessionControl $session, string $route): array {
-		$reporter = ProblemReport::reporter($session);
+		return self::bundleFor(ProblemReport::reporter($session), $route);
+	}
+
+	/**
+	 * The bundle for a reporter given as ProblemReport::reporter() returns one
+	 * (user_id, permission, logged_in_as): for a caller with no session of
+	 * the asker's own, such as an approved AI chat action.
+	 */
+	public static function bundleFor(array $reporter, string $route): array {
 		$from = strpos($route, 'setup:') === 0 ? '/setup' : $route;
 		$bundle = ProblemReportBundle::build($reporter['user_id'], $reporter['permission'], $reporter['logged_in_as'], null, $from, '');
 		$consent = self::consent();
@@ -187,6 +196,11 @@ class SupportChatClient {
 	 * site's threads. Returns the poll handle with the local thread id.
 	 */
 	public static function ask(SessionControl $session, int $local_thread_id, string $message, string $route): array {
+		return self::askAs(ProblemReport::reporter($session), $local_thread_id, $message, $route);
+	}
+
+	/** ask() for a reporter given as ProblemReport::reporter() returns one. */
+	public static function askAs(array $reporter, int $local_thread_id, string $message, string $route): array {
 		$consent = self::consent();
 		if (!$consent['answered']) {
 			throw new SupportChatException('Say first what the Help panel may send about this site.', 'consent');
@@ -203,10 +217,10 @@ class SupportChatClient {
 			$payload['token'] = $local->token();
 			$data = self::call('desk_ask', $payload);
 		} else {
-			$local = SiteSupportThread::begin((int)$session->get_user_id(), self::destinationHost(), $message);
+			$local = SiteSupportThread::begin((int)$reporter['user_id'], self::destinationHost(), $message);
 			$payload['origin_nonce'] = $local->issueNonce();
 			if ($consent['bundle']) {
-				$payload['bundle'] = self::bundle($session, $route);
+				$payload['bundle'] = self::bundleFor($reporter, $route);
 			}
 			try {
 				$data = self::call('desk_ask', $payload);

@@ -15,6 +15,7 @@ require_once(PathHelper::getIncludePath('includes/SealedEgressGuard.php'));
  * the sealed-egress guard's hot flag — so there is no new per-tool marking.
  * An unknown or unresolvable action fails safe to mutating.
  *
+ * @version 2.4 - joinery_site queues its sends and any action that is not one of its reads
  * @version 2.3 - memory, note and workspace writes are mutating (security_inventory S15)
  * @version 2.2
  */
@@ -59,6 +60,12 @@ class RiskHeuristic {
         $name = $tool_use['name'] ?? '';
         if (in_array($name, self::STATE_WRITE_TOOLS, true)) {
             return true;
+        }
+        if ($name === 'joinery_site') {
+            // Its sends (ask_support, file_bug) carry this site's details off
+            // the site; a missing or unknown action fails safe to queued.
+            require_once(PathHelper::getIncludePath('plugins/joinery_ai/recipe_tools/JoinerySiteTool.php'));
+            return JoinerySiteTool::queues((array)($tool_use['input'] ?? array()));
         }
         if ($name === 'invoke_action') {
             $action = (string)($tool_use['input']['name'] ?? '');

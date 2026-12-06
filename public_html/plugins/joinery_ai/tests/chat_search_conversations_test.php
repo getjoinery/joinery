@@ -185,7 +185,7 @@ AiConversation::updateColumns((int)$gate_conv->key, ['aic_history_access' => fal
 $gate_conv->load();
 $tools_off = $rm->invoke(null, $gate_conv, $ctxA);
 check(!in_array('search_conversations', $tools_off, true), 'search_conversations absent when history access is off');
-check(in_array('search_joinery_docs', $tools_off, true) && in_array('read_joinery_doc', $tools_off, true),
+check(in_array('search_joinery_docs', $tools_off, true) && in_array('joinery_site', $tools_off, true),
 	'Joinery\'s documentation tools are offered with every toggle off');
 
 AiConversation::updateColumns((int)$gate_conv->key, ['aic_history_access' => true]);

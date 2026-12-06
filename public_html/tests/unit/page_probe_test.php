@@ -20,6 +20,7 @@
  *     is refused before the database is asked.
  *   - A report carries a warning's type and place, never its text.
  *
+ * @version 1.6 - the script refuses a third argument other than --outline-only
  * @version 1.5 - no navigation gate turns a probe viewer away
  * @version 1.4 - a warning silenced with @ is not recorded
  * @version 1.3 - an active plugin's admin pages are on the list; none of them writes on arrival
@@ -227,6 +228,17 @@ check($gate === NULL, 'a probe viewer is let through every gate (got ' . var_exp
 $probe_grant->setValue(null, $grant_before);
 $_SESSION = $session_before;
 check(!PageProbe::active(), 'the fixture grant is put back');
+
+section('The script\'s optional third argument');
+
+$script = escapeshellarg(PathHelper::getIncludePath('utils/page_probe.php'));
+$out = array();
+exec('php ' . $script . ' / anonymous --everything 2>&1', $out, $code);
+check($code === 2 && strpos(implode("\n", $out), 'may only be --outline-only') !== false,
+	'a third argument other than --outline-only is refused before anything runs');
+$src = (string)file_get_contents(PathHelper::getIncludePath('utils/page_probe.php'));
+check(strpos($src, 'array_slice(array_keys($assets), 0, $outline_only ? 0 : 40)') !== false,
+	'--outline-only makes no asset requests');
 
 section('A report names a place, never a message');
 

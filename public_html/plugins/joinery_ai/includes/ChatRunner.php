@@ -53,13 +53,14 @@ class ChatRunner {
     const WEB_TOOLS = ['web_search', 'fetch_url', 'get_stock_data'];
 
     /** Joinery's own documentation, offered in every chat (local and read-only). */
-    const DOC_TOOLS = ['search_joinery_docs', 'read_joinery_doc'];
+    const DOC_TOOLS = ['search_joinery_docs', 'joinery_site'];
 
     /** Shipped default for the editable voice block, used when the
      *  joinery_ai_chat_system_prompt setting is blank. Deliberately tool-agnostic
      *  and free of formatting constraints — the admin tunes tone from here. */
     const DEFAULT_SYSTEM_PROMPT =
-        "You are Joinery AI, a helpful assistant for the administrator of this site.\n"
+        "You are Joinery AI, a general-purpose assistant for the people of this site: answer any question they ask, "
+      . "on any subject, and use the tools when a question is about the site.\n"
       . "Answer naturally and conversationally. Use Markdown when it helps. Do not use emoji.";
 
     /**

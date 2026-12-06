@@ -1,7 +1,7 @@
 <?php
 /**
  * JoineryDocs — the Joinery documentation this site runs, searchable by the
- * assistant (search_joinery_docs, read_joinery_doc).
+ * assistant (search_joinery_docs, joinery_site read_doc).
  *
  * What it reads: every Markdown file under the release's docs/ and under each
  * plugin's docs/ on this disk, the documentation that ships with the release
@@ -18,6 +18,7 @@
  * Paths a caller names are looked up among the files found, never opened as
  * given.
  *
+ * @version 1.1 - read by joinery_site read_doc
  * @version 1.0
  */
 class JoineryDocs {

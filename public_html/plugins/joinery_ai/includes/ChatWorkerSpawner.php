@@ -57,7 +57,7 @@ class ChatWorkerSpawner {
      * constant shared by both SAPIs, so PHP_BINDIR/php is the reliable first
      * choice, with the common locations after it.
      */
-    private static function phpBinary(): string {
+    public static function phpBinary(): string {
         $candidates = [
             PHP_BINDIR . '/php',
             '/usr/bin/php',

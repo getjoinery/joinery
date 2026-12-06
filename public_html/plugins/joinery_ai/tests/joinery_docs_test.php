@@ -7,7 +7,7 @@
  */
 /**
  * The assistant's search of the Joinery documentation (JoineryDocs,
- * search_joinery_docs, read_joinery_doc): it finds the section that answers,
+ * search_joinery_docs, joinery_site read_doc): it finds the section that answers,
  * reads one by path and heading, says when a plugin is not active, and never
  * opens a path it did not find. Runs on a scratch tree, then once on this
  * install's own documents.
@@ -67,11 +67,37 @@ foreach (array('../secret.md', 'secret.md', '/etc/passwd', 'docs/../secret.md', 
 
 section('The tools');
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/recipe_tools/SearchJoineryDocsTool.php'));
-require_once(PathHelper::getIncludePath('plugins/joinery_ai/recipe_tools/ReadJoineryDocTool.php'));
-check(SearchJoineryDocsTool::name() === 'search_joinery_docs' && ReadJoineryDocTool::name() === 'read_joinery_doc',
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/recipe_tools/JoinerySiteTool.php'));
+check(SearchJoineryDocsTool::name() === 'search_joinery_docs' && JoinerySiteTool::name() === 'joinery_site',
 	'the tools carry the names chat offers');
-check(in_array('search_joinery_docs', ChatRunner::DOC_TOOLS, true) && in_array('read_joinery_doc', ChatRunner::DOC_TOOLS, true),
-	'chat offers both');
+check(ChatRunner::DOC_TOOLS === array('search_joinery_docs', 'joinery_site'), 'chat offers both, and only these two');
+$site_tool = new JoinerySiteTool();
+$ctx_docs = new class implements ToolContext {
+	public function actingUserId(): int { return 0; }
+	public function ownerTimezone(): string { return 'UTC'; }
+	public function untrustedNonce(): string { return 'n'; }
+	public function endpointTrust(): string { return 'local'; }
+	public function setEndpointTrust(string $trust): void {}
+	public function allowedModels(): array { return array(); }
+	public function allowedActions(): array { return array(); }
+	public function queuesWrites(): bool { return false; }
+	public function enqueueProposedAction(array $tool_use): array { return array(); }
+	public function executesInline(string $tool_name): bool { return true; }
+	public function writeProvenance(): string { return 'test'; }
+	public function ownerScopedReads(?string $model_class = null): bool { return true; }
+	public function sealedReadsAllowed(): bool { return false; }
+	public function shouldContinue(): ?array { return null; }
+	public function shouldAbort(): bool { return false; }
+	public function beginToolCall(array $entry): void {}
+	public function finishToolCall(array $entry): void {}
+	public function appendToolCall(array $entry): void {}
+	public function emitText(string $delta): void {}
+	public function noteActivity(string $label): void {}
+};
+$read = $site_tool->execute(array('action' => 'read_doc', 'path' => 'docs/backups.md', 'heading' => 'Keys'), $ctx_docs);
+check(is_string($read) && strpos($read, '## docs/backups.md > ') === 0, 'joinery_site read_doc reads a section', is_string($read) ? substr($read, 0, 80) : json_encode($read));
+$read = $site_tool->execute(array('action' => 'read_doc', 'path' => '../secret.md'), $ctx_docs);
+check(is_array($read) && !empty($read['is_error']), 'and refuses a path it did not find');
 JoineryDocs::$root = null;
 
 section('This install\'s own documents');
