@@ -24,6 +24,7 @@
  * so an area keeps the word it got: a plugin activated later never takes it.
  * Whether a word is free is AddressSpace::holder()'s answer alone.
  *
+ * @version 1.4 - rows() reads the words table without first asking whether it exists (one statement a request, not two); the question is still asked first inside an open transaction
  * @version 1.3 - pagePath(): a listed page's address for the plugin's own code, never null
  * @version 1.2 - words come from the manifest only: word, then fallback, then the internal address; no renames, retired words or Addresses page
  * @version 1.1 - review fixes: areas checked on every read, words of areas gone from the manifest freed at sync (a malformed area keeps its words), the losing area's SEO rows move, encoded forwards, cache cleared by assign and uninstall, token plugin part takes any plugin name
@@ -59,7 +60,14 @@ class PluginAreas {
 		$rows = array();
 		try {
 			$dblink = DbConnector::get_instance()->get_db_link();
-			$exists = $dblink->query("SELECT to_regclass('paw_plugin_area_words') IS NOT NULL")->fetchColumn();
+			// The table is simply read: every request asks, and asking first
+			// whether it exists was a second statement on each of them. Inside
+			// an open transaction the question is still asked first, because a
+			// statement that fails there spoils every statement after it.
+			$exists = true;
+			if ($dblink->inTransaction()) {
+				$exists = (bool)$dblink->query("SELECT to_regclass('paw_plugin_area_words') IS NOT NULL")->fetchColumn();
+			}
 			if ($exists) {
 				$q = $dblink->query('SELECT paw_plugin_area_word_id, paw_scope, paw_word, paw_plugin, paw_area
 					FROM paw_plugin_area_words ORDER BY paw_plugin_area_word_id');
@@ -69,7 +77,12 @@ class PluginAreas {
 				}
 			}
 		} catch (PDOException $e) {
-			return array();
+			// No such table (SQLSTATE 42P01) is the answer "no words", kept for
+			// the request like any other; anything else is no answer at all.
+			if ($e->getCode() !== '42P01') {
+				return array();
+			}
+			$rows = array();
 		}
 		self::$rows = $rows;
 		return $rows;

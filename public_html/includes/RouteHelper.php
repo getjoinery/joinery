@@ -213,7 +213,25 @@ class RouteHelper {
         header("Expires: $ts");
         header("Pragma: cache");
         header("Cache-Control: " . ($cache_control ?? "max-age=$actual_cache_seconds"));
-        
+
+        // Say when the file last changed, and answer a browser that already
+        // holds this exact file with "not modified" and no body. Both come
+        // from the file as it is on disk now, so a replaced file is sent
+        // whole and a withdrawn one never reaches here.
+        clearstatcache(true, $file_path);
+        $mtime = (int)@filemtime($file_path);
+        $size = @filesize($file_path);
+        if ($mtime > 0 && $size !== false) {
+            $etag = '"' . dechex($mtime) . '-' . dechex($size) . '"';
+            header('Last-Modified: ' . gmdate('D, d M Y H:i:s', $mtime) . ' GMT');
+            header('ETag: ' . $etag);
+            if (self::browserHoldsFile($etag, $mtime)) {
+                header('X-Content-Type-Options: nosniff');
+                http_response_code(304);
+                return true;
+            }
+        }
+
         // A public upload is a stranger's bytes under a name we minted. Its type
         // is read from that name and nothing else, and only pictures, sound,
         // video and PDF are shown in place; see uploadedFileHeaders().
@@ -249,6 +267,38 @@ class RouteHelper {
     }
     
     
+    /**
+     * Whether the browser says it already holds this file. Its tag for the
+     * file decides when it sent one (If-None-Match); otherwise the date it
+     * was given (If-Modified-Since). Only a GET or HEAD is ever answered so.
+     */
+    private static function browserHoldsFile(string $etag, int $mtime): bool {
+        $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return false;
+        }
+        $held = $_SERVER['HTTP_IF_NONE_MATCH'] ?? '';
+        if (is_string($held) && $held !== '') {
+            foreach (explode(',', $held) as $tag) {
+                $tag = trim($tag);
+                if (strncmp($tag, 'W/', 2) === 0) {
+                    $tag = substr($tag, 2);
+                }
+                // Apache adds "-gzip" inside the tag of a response it compressed.
+                if ($tag === '*' || $tag === $etag || $tag === substr($etag, 0, -1) . '-gzip"') {
+                    return true;
+                }
+            }
+            return false;
+        }
+        $since = $_SERVER['HTTP_IF_MODIFIED_SINCE'] ?? '';
+        if (is_string($since) && $since !== '') {
+            $since_time = strtotime($since);
+            return $since_time !== false && $since_time >= $mtime;
+        }
+        return false;
+    }
+
     /**
      * Check for database-stored URL redirects and perform redirect if found
      * 
@@ -1338,14 +1388,16 @@ class RouteHelper {
         $cache_params = $_GET;
         unset($cache_params['__route']);
 
-        if (!SessionControl::get_instance()->is_logged_in() && $_SERVER['REQUEST_METHOD'] === 'GET') {
+        // A match-only call asks where an address goes; it never serves a cached copy.
+        if (!self::$match_only_mode && !SessionControl::get_instance()->is_logged_in() && $_SERVER['REQUEST_METHOD'] === 'GET') {
             $cache_result = StaticPageCache::checkCache($request_path, $cache_params);
 
             if ($cache_result === 'nostatic') {
                 // This URL is marked as non-cacheable
                 // Re-evaluate occasionally (1% chance) to see if it has become cacheable
                 // This handles cases where a page was temporarily uncacheable (e.g., error state)
-                if (rand(1, 100) === 1) {
+                // (never for a campaign-tagged request: it is uncacheable by rule, not by verdict)
+                if (rand(1, 100) === 1 && !StaticPageCache::carriesCampaign($cache_params)) {
                     // Clear the nostatic marking and try to cache it again
                     StaticPageCache::invalidateUrl($request_path, $cache_params);
                     ob_start();

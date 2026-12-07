@@ -2824,7 +2824,7 @@
 		$cache_dir = $full_site_dir . '/cache/static_pages';
 		if (is_dir($cache_dir)) {
 			$cleared = 0;
-			exec('find ' . escapeshellarg($cache_dir) . ' -mindepth 1 ! -name index.json -delete 2>&1', $cache_out, $cache_exit);
+			exec('find ' . escapeshellarg($cache_dir) . ' -mindepth 1 ! -name index.json ! -name .index.lock -delete 2>&1', $cache_out, $cache_exit);
 			if ($cache_exit === 0) {
 				if ($verbose) upgrade_echo("✓ Static page cache flushed<br>");
 			} else {

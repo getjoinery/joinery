@@ -69,6 +69,7 @@ class Login extends SystemBase {
 				WHERE usr_user_id = :usr_user_id");
 			$statement->bindValue(':usr_user_id', $user_id, PDO::PARAM_INT);
 			$statement->execute();
+			SessionControl::forget_user((int)$user_id);
 
 			$login = new Login(NULL);
 			$login->set('log_usr_user_id', (int)$user_id);

@@ -295,6 +295,7 @@ public static $phone_carriers = array(
 				$q->bindValue(':phn_phone_number_id', $this->key, PDO::PARAM_INT);
 				$q->bindValue(':usr_user_id', $user_id, PDO::PARAM_INT);
 				$q->execute();
+				SessionControl::forget_user((int)$user_id);
 			}
 			catch(PDOException $e){
 				$dbhelper->handle_query_error($e);

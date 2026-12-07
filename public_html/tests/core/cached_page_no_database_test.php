@@ -92,7 +92,9 @@ $index_file = rtrim($legacy_dir, '/') . '/index.json';
 $index = json_decode((string)file_get_contents($index_file), true);
 foreach ($index as $hash => $entry) {
 	if (is_array($entry) && ($entry['url'] ?? '') === '/legacy-probe') {
-		unset($index[$hash]['headers']);
+		// The index names a page's header set; an entry saved before headers
+		// were recorded names none and carries none.
+		unset($index[$hash]['headers'], $index[$hash]['headers_id']);
 	}
 }
 file_put_contents($index_file, json_encode($index));

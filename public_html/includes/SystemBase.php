@@ -542,6 +542,16 @@ abstract class SystemBase {
 	}
 
 	/**
+	 * A copy of a model has a row of its own. The row is one object, which a
+	 * plain copy would share: a set() on the copy would change the original.
+	 */
+	public function __clone() {
+		if (is_object($this->data)) {
+			$this->data = clone $this->data;
+		}
+	}
+
+	/**
 	 * @param mixed $key Primary key of the row to represent. NULL (the default)
 	 *                   means a new, unsaved record.
 	 * @param bool $and_load Load the row from the database immediately.
@@ -4848,6 +4858,9 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 	/** Per-class cache for written_strings(): every quoted string in the class's source. */
 	private static $written_strings_cache = array();
 
+	/** Per-class cache for written_in_class(): every quoted string in the class's own lines. */
+	private static $written_in_class_cache = array();
+
 	public $loaded;
 	public $loadable;
 	public $options;
@@ -5367,6 +5380,55 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 	}
 
 	/**
+	 * Every quoted string written in the lines of this collection's class and
+	 * of each ancestor below SystemMultiBase: the class bodies alone, not the
+	 * rest of their files. A collection's conditions are nearly always written
+	 * here, and its class is about a tenth of its file (the model's class is
+	 * the rest), so this is the list is_written() reads first. A class whose
+	 * first line does not open with its declaration contributes nothing, which
+	 * is what keeps this list a part of written_strings() and never more.
+	 *
+	 * @return array string => true
+	 */
+	private function written_in_class() {
+		$class = get_class($this);
+		if (!isset(self::$written_in_class_cache[$class])) {
+			$strings = array();
+			for ($rc = new ReflectionClass($class); $rc && $rc->getName() !== 'SystemMultiBase'; $rc = $rc->getParentClass()) {
+				$file = $rc->getFileName();
+				$lines = $file ? @file($file) : false;
+				if ($lines === false || !$rc->getStartLine()) {
+					continue;
+				}
+				// The lines are read as plain code from their first character, so
+				// they are used only when the first one opens with the class
+				// declaration: nothing that spans lines (a string, a comment)
+				// can then have closed on it. A class written any other way, and
+				// one whose file no longer has it on that line, is left to the
+				// whole-file list.
+				if (!preg_match('/^\s*(?:(?:abstract|final|readonly)\s+)*class\s+' . preg_quote($rc->getShortName(), '/') . '\b/',
+						$lines[$rc->getStartLine() - 1] ?? '')) {
+					continue;
+				}
+				$body = implode('', array_slice($lines, $rc->getStartLine() - 1, $rc->getEndLine() - $rc->getStartLine() + 1));
+				$strings += self::strings_written_in('<?php ' . $body);
+			}
+			self::$written_in_class_cache[$class] = $strings;
+		}
+		return self::$written_in_class_cache[$class];
+	}
+
+	/**
+	 * Whether this exact text is a quoted string in this collection's source.
+	 * The class's own lines answer first; text not found there is looked for
+	 * in the whole of each file, so what is accepted is exactly what
+	 * written_strings() holds.
+	 */
+	private function is_written($text) {
+		return isset($this->written_in_class()[$text]) || isset($this->written_strings()[$text]);
+	}
+
+	/**
 	 * Refuse a filter list that would put text into the query that nobody
 	 * wrote. A column name and a string condition both go into the SQL as they
 	 * are, so each must be a quoted string in this collection's source (a
@@ -5380,14 +5442,12 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 	 * @throws UnwrittenConditionException
 	 */
 	private function assert_filters_written($filters, $table) {
-		$written = null;
 		$model = $this->own_table_model($table);
 		foreach ($filters as $column => $condition) {
 			$column = (string)$column;
 			$bare = ltrim($column, '(');
 			if (!($model && isset($model::$field_specifications[$bare]))) {
-				$written = $written ?? $this->written_strings();
-				if (!isset($written[$column])) {
+				if (!$this->is_written($column)) {
 					throw new UnwrittenConditionException(get_class($this) . ' filters on a column its source does not name: '
 						. mb_substr($column, 0, 80));
 				}
@@ -5403,8 +5463,7 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 			} else {
 				$text = (string)$condition;
 			}
-			$written = $written ?? $this->written_strings();
-			if (!isset($written[$text])) {
+			if (!$this->is_written($text)) {
 				throw new UnwrittenConditionException(get_class($this) . ' built the condition on ' . mb_substr($column, 0, 80)
 					. ' while running. Write the condition as one quoted string and bind its values with SqlCondition::bind().');
 			}

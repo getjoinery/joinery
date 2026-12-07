@@ -346,9 +346,19 @@ The cache is managed by `includes/StaticPageCache.php` and checked inside `Route
 - Some paths are never cached nor served from the cache, whatever the index holds
   (`StaticPageCache::isExcludedPath()`): the sign-in and password-reset steps, the cart and
   checkout, file downloads, and `/copy-key`, which shows what this machine's agent is waiting for.
+- A click id an advertiser or mail tool adds to a link (`fbclid`, `gclid`, `msclkid` and the rest of
+  `StaticPageCache::CLICK_ID_PARAMS`) is not part of a page's name: `/pricing?fbclid=...` is served
+  the copy of `/pricing`. The page built for such a request is never saved, so the copy every
+  visitor is served is always one built from the page's own address.
+- A request carrying campaign tags (`utm_*`, or the short forms `vs`, `vc`, `vm`, `vt`) is always
+  built and never saved: the visit the tags describe is recorded when the page is built.
 
 **Cache location:** `{site_root}/cache/static_pages/`
-- `index.json` — maps URL keys to `{status, url, time, extension}` entries
+- `index.json` — maps URL keys to `{status, url, time, extension, https_redirect, headers_id}` entries.
+  The security headers a page was built with are kept once per distinct set under the `.headers` key,
+  and an entry names its set in `headers_id`; `.config` holds whether the cache is on.
+- `.index.lock` — held while the index is read, changed and written, so two requests changing it at
+  once keep both changes (`StaticPageCache::changeIndex()`)
 - `index.html` — cached homepage
 - `about_us.html` — cached `/about-us`, etc.
 

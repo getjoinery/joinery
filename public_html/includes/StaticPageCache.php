@@ -6,6 +6,11 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.6 - a page's security headers are kept once per distinct set (HEADERS_KEY) and an entry names its
+ *                set, so an entry is a few lines, not a few kilobytes; every change to the index is made
+ *                under a lock on a fresh read (changeIndex()), so two requests saving at once keep both
+ *                changes; a request with a click id (?fbclid=) is served the page's own copy and never saved, and a request carrying
+ *                campaign tags (?utm_source=) is always built, so its visit is recorded
  * @version 2.5 - no store paths: the store's cart routes carry static_cache => false
  * @version 2.4 - a query whose names or values lose characters to the file name carries a hash of the real query,
  *                so ?id=1-2 and ?id=12 are two pages, not one
@@ -61,6 +66,167 @@ class StaticPageCache {
 
     /** The key older indexes kept the config under - and the key /_config produces. */
     const LEGACY_CONFIG_KEY = '_config';
+
+    /**
+     * Where the index keeps the security headers pages were built with: each
+     * distinct set once, under a short name an entry carries as 'headers_id'.
+     * Almost every page of a site is built with the same set, and it is the
+     * bulk of an entry (the Content-Security-Policy alone is near a kilobyte),
+     * so keeping it per entry made the index a thousand pages' worth of one
+     * repeated string, read whole on every anonymous page view. Like
+     * CONFIG_KEY, a key no URL can produce.
+     */
+    const HEADERS_KEY = '.headers';
+
+    /**
+     * Query parameters an advertiser or a mail tool adds to a link to say
+     * which click this was. Each is unique to a click and nothing here reads
+     * them, so they are not part of a page's name: /pricing?fbclid=abc is
+     * served the copy of /pricing (and never makes it, carriesClickId()), not
+     * a new copy nobody asks for again.
+     */
+    const CLICK_ID_PARAMS = [
+        'fbclid', 'gclid', 'gclsrc', 'dclid', 'gbraid', 'wbraid', 'msclkid', 'yclid', 'ttclid', 'twclid',
+        'li_fat_id', 'igshid', 'mc_cid', 'mc_eid', '_hsenc', '_hsmi', '_ga', '_gl',
+    ];
+
+    /** The site's own short forms of the campaign tags (SessionControl::save_visitor_event()). */
+    const CAMPAIGN_SHORT_PARAMS = ['vs', 'vc', 'vm', 'vt'];
+
+    /**
+     * Whether the request carries a click id. It is served the page's copy,
+     * but the page built for it is never saved as that copy and no verdict is
+     * written down: a view may print the address it was asked for (a form's
+     * action), and the copy every later visitor is served must have been
+     * built from the page's own address, not from one a visitor chose.
+     */
+    public static function carriesClickId($params): bool {
+        if (!is_array($params)) {
+            return false;
+        }
+        foreach (self::CLICK_ID_PARAMS as $name) {
+            if (array_key_exists($name, $params)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The query a page is looked up by: the request's, less its click ids. */
+    private static function pageParams($params) {
+        if (!is_array($params) || !$params) {
+            return $params;
+        }
+        foreach (self::CLICK_ID_PARAMS as $name) {
+            unset($params[$name]);
+        }
+        return $params;
+    }
+
+    /**
+     * Whether the request carries campaign tags (utm_source and the like, or
+     * the site's short forms). The visit they describe is recorded when the
+     * page is built (save_visitor_event()), so such a request is always built:
+     * never served from a copy, never saved as one, and never written down.
+     */
+    public static function carriesCampaign($params): bool {
+        if (!is_array($params)) {
+            return false;
+        }
+        foreach ($params as $name => $value) {
+            $name = strtolower((string)$name);
+            if (strncmp($name, 'utm_', 4) === 0 || in_array($name, self::CAMPAIGN_SHORT_PARAMS, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The headers an entry's page was built with, or null when none were recorded. */
+    private static function entryHeaders(array $index, array $entry): ?array {
+        if (isset($entry['headers']) && is_array($entry['headers'])) {
+            return $entry['headers'];   // an entry saved before sets were shared
+        }
+        $id = $entry['headers_id'] ?? null;
+        if (is_string($id) && isset($index[self::HEADERS_KEY][$id]) && is_array($index[self::HEADERS_KEY][$id])) {
+            return $index[self::HEADERS_KEY][$id];
+        }
+        return null;
+    }
+
+    /**
+     * The index as it is written: every entry names its header set, a set no
+     * entry names is dropped, and an entry still carrying its own headers
+     * (saved before sets were shared) is moved onto a set.
+     */
+    private static function compactIndex(array $index): array {
+        $sets = (isset($index[self::HEADERS_KEY]) && is_array($index[self::HEADERS_KEY])) ? $index[self::HEADERS_KEY] : array();
+        $used = array();
+        foreach ($index as $key => $entry) {
+            if ($key === self::CONFIG_KEY || $key === self::HEADERS_KEY || !is_array($entry)) {
+                continue;
+            }
+            if (isset($entry['headers']) && is_array($entry['headers'])) {
+                $lines = array_values(array_map('strval', $entry['headers']));
+                $id = substr(hash('sha256', implode("\n", $lines)), 0, 16);
+                $sets[$id] = $lines;
+                unset($index[$key]['headers']);
+                $index[$key]['headers_id'] = $id;
+                $used[$id] = true;
+            } elseif (isset($entry['headers_id']) && is_string($entry['headers_id'])) {
+                $used[$entry['headers_id']] = true;
+            }
+        }
+        unset($index[self::HEADERS_KEY]);
+        $sets = array_intersect_key($sets, $used);
+        if ($sets) {
+            $index[self::HEADERS_KEY] = $sets;
+        }
+        return $index;
+    }
+
+    /**
+     * Change the index: $change is handed the index as it is on disk now and
+     * returns it changed, or null to leave it alone. The read, the change and
+     * the write happen under one lock, so a request never writes back a copy
+     * it read before another request's change and loses that change with it.
+     * Where the lock file cannot be opened at all the change is made without
+     * it, as every change once was. The flushes that empty this directory
+     * (utils/upgrade.php, reconcile_site.sh) leave the lock file in place: one
+     * removed while held would let the next request lock a new file beside it.
+     */
+    private static function changeIndex(callable $change): void {
+        self::init();
+        if (self::$cache_dir === null || self::indexUnavailable()) {
+            return;
+        }
+        $lock_path = self::$cache_dir . '.index.lock';
+        $is_new = !file_exists($lock_path);
+        $lock = @fopen($lock_path, 'c');
+        if ($lock === false) {
+            // One this process may not write (left by a root run) locks as well.
+            $lock = @fopen($lock_path, 'r');
+        }
+        if ($lock !== false) {
+            if ($is_new) {
+                self::ownLikeCacheDir($lock_path, 0664);
+            }
+            @flock($lock, LOCK_EX);
+        }
+        try {
+            self::$index = null;
+            $changed = $change(self::loadIndex());
+            if (is_array($changed)) {
+                self::$index = self::compactIndex($changed);
+                self::saveIndex();
+            }
+        } finally {
+            if ($lock !== false) {
+                @flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
+    }
 
     /** Logged once per process when the index cannot be read. */
     private static $unreadable_logged = false;
@@ -264,7 +430,7 @@ class StaticPageCache {
 
         if (self::$index !== null) {
             $temp = self::tempName(self::$index_path);
-            $json = json_encode(self::$index, JSON_PRETTY_PRINT);
+            $json = json_encode(self::$index, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
             if ($json === false) {
                 throw new Exception("Failed to encode cache index to JSON");
             }
@@ -286,6 +452,7 @@ class StaticPageCache {
      * Uses simple, Apache-friendly filenames instead of hashes
      */
     private static function generateCacheKey($url, $params) {
+        $params = self::pageParams($params);
         // Handle root path
         if ($url === '/' || $url === '') {
             $safe_name = 'index';
@@ -410,7 +577,7 @@ class StaticPageCache {
             return 'nostatic';
         }
 
-        if (self::hasArrayParam($params)) {
+        if (self::hasArrayParam($params) || self::carriesCampaign($params)) {
             return 'nostatic';
         }
 
@@ -446,9 +613,13 @@ class StaticPageCache {
                     return $cache_file;
                 }
                 // File missing, update index
-                unset($index[$hash]);
-                self::$index = $index;  // Update the static property
-                self::saveIndex();
+                self::changeIndex(function (array $index) use ($hash) {
+                    if (!isset($index[$hash])) {
+                        return null;
+                    }
+                    unset($index[$hash]);
+                    return $index;
+                });
             }
         }
 
@@ -547,7 +718,7 @@ class StaticPageCache {
         if (self::$cache_dir === null || self::indexUnavailable()) {
             return false;
         }
-        if (self::hasArrayParam($params)) {
+        if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)) {
             return false;
         }
 
@@ -621,10 +792,9 @@ class StaticPageCache {
 
         // Update index
         try {
-            $index = self::loadIndex();
-
-            // Store with hash as key
-            $index[$hash] = [
+            // Stored under its key; compactIndex() moves the headers onto
+            // the set the site's other pages share.
+            $entry = [
                 'status' => 'cached',
                 'url' => $url_with_params,
                 'time' => time(),
@@ -632,9 +802,10 @@ class StaticPageCache {
                 'headers' => array_values(array_map('strval', (array)($transport['headers'] ?? array()))),
                 'https_redirect' => !empty($transport['https_redirect']),
             ];
-
-            self::$index = $index;  // Update the static property
-            self::saveIndex();
+            self::changeIndex(function (array $index) use ($hash, $entry) {
+                $index[$hash] = $entry;
+                return $index;
+            });
         } catch (Exception $e) {
             // Index update failed, but cache file exists - non-fatal
             error_log("StaticPageCache: Index update failed: " . $e->getMessage());
@@ -675,6 +846,12 @@ class StaticPageCache {
         // request started answering 500. Sixty thousand entries, and not one of
         // them could ever have been useful.
         if (self::isExcludedPath($request_path)) {
+            return true;
+        }
+        // A campaign-tagged request is always built (carriesCampaign()), and
+        // one carrying a click id never makes the copy (carriesClickId()): no
+        // verdict about either is worth keeping.
+        if (self::carriesCampaign($params) || self::carriesClickId($params)) {
             return true;
         }
         if (isset($params['sig']) || isset($params['signature'])
@@ -1112,12 +1289,12 @@ class StaticPageCache {
             return false;
         }
 
-        if (self::hasArrayParam($params) || self::indexUnavailable()) {
+        if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)
+                || self::indexUnavailable()) {
             return false;
         }
 
         $hash = self::generateCacheKey($url, $params);
-        $index = self::loadIndex();
 
         // Store both status and URL info
         $url_with_params = $url;
@@ -1125,14 +1302,15 @@ class StaticPageCache {
             $url_with_params .= '?' . http_build_query($params);
         }
 
-        $index[$hash] = [
+        $entry = [
             'status' => 'nostatic',
             'url' => $url_with_params,
             'time' => time()
         ];
-
-        self::$index = $index;  // Update the static property
-        self::saveIndex();
+        self::changeIndex(function (array $index) use ($hash, $entry) {
+            $index[$hash] = $entry;
+            return $index;
+        });
         return true;
     }
 
@@ -1148,25 +1326,28 @@ class StaticPageCache {
         }
 
         $hash = self::generateCacheKey($url, $params);
-        $index = self::loadIndex();
+        $cache_dir = self::$cache_dir;
 
-        // Get the file extension from index if available
-        $extension = '.html'; // Default
-        if (isset($index[$hash]['extension'])) {
-            $extension = $index[$hash]['extension'];
-        }
+        self::changeIndex(function (array $index) use ($hash, $cache_dir) {
+            // Get the file extension from index if available
+            $extension = '.html'; // Default
+            if (isset($index[$hash]['extension'])) {
+                $extension = $index[$hash]['extension'];
+            }
 
-        $cache_file = self::$cache_dir . $hash . $extension;
+            // Delete cache file if it exists
+            $cache_file = $cache_dir . $hash . $extension;
+            if (file_exists($cache_file)) {
+                @unlink($cache_file);
+            }
 
-        // Delete cache file if it exists
-        if (file_exists($cache_file)) {
-            unlink($cache_file);
-        }
-
-        // Remove from index
-        unset($index[$hash]);
-        self::$index = $index;  // Update the static property
-        self::saveIndex();
+            // Nothing written down about this URL: nothing to rewrite.
+            if (!isset($index[$hash])) {
+                return null;
+            }
+            unset($index[$hash]);
+            return $index;
+        });
 
         return true;
     }
@@ -1214,10 +1395,11 @@ class StaticPageCache {
             $exact[$p] = true;
             $roots[] = rtrim($p, '/') . '/';
         }
-        $index = self::loadIndex();
         $removed = 0;
+        $cache_dir = self::$cache_dir;
+        self::changeIndex(function (array $index) use (&$removed, $exact, $roots, $norm, $cache_dir) {
         foreach ($index as $hash => $entry) {
-            if ($hash === self::CONFIG_KEY || !is_array($entry) || !isset($entry['url'])) {
+            if ($hash === self::CONFIG_KEY || $hash === self::HEADERS_KEY || !is_array($entry) || !isset($entry['url'])) {
                 continue;
             }
             $entry_path = $norm(parse_url((string)$entry['url'], PHP_URL_PATH));
@@ -1233,17 +1415,15 @@ class StaticPageCache {
             if (!$hit) {
                 continue;
             }
-            $file = self::$cache_dir . $hash . ($entry['extension'] ?? '.html');
+            $file = $cache_dir . $hash . ($entry['extension'] ?? '.html');
             if (file_exists($file)) {
                 @unlink($file);
             }
             unset($index[$hash]);
             $removed++;
         }
-        if ($removed > 0) {
-            self::$index = $index;
-            self::saveIndex();
-        }
+        return $removed > 0 ? $index : null;
+        });
         return $removed;
     }
 
@@ -1260,7 +1440,7 @@ class StaticPageCache {
         $path = '/' . trim((string)$path, '/');
         $n = 0;
         foreach (self::loadIndex() as $hash => $entry) {
-            if ($hash !== self::CONFIG_KEY && is_array($entry) && isset($entry['url'])
+            if ($hash !== self::CONFIG_KEY && $hash !== self::HEADERS_KEY && is_array($entry) && isset($entry['url'])
                     && '/' . trim((string)parse_url((string)$entry['url'], PHP_URL_PATH), '/') === $path) {
                 $n++;
             }
@@ -1277,7 +1457,15 @@ class StaticPageCache {
         $index = self::loadIndex();
         $hash = self::generateCacheKey($url, $params);
         $entry = $index[$hash] ?? null;
-        if ($entry && ($entry['status'] ?? '') === 'cached') return $entry;
+        if (is_array($entry) && ($entry['status'] ?? '') === 'cached') {
+            // Handed out with its headers in place, wherever the index keeps them.
+            $headers = self::entryHeaders($index, $entry);
+            unset($entry['headers'], $entry['headers_id']);
+            if ($headers !== null) {
+                $entry['headers'] = $headers;
+            }
+            return $entry;
+        }
         return null;
     }
 
@@ -1317,10 +1505,9 @@ class StaticPageCache {
         }
 
         // Clear index entries except config
-        $index = self::loadIndex();
-        $config = $index[self::CONFIG_KEY] ?? ['enabled' => true];
-        self::$index = [self::CONFIG_KEY => $config];
-        self::saveIndex();
+        self::changeIndex(function (array $index) {
+            return [self::CONFIG_KEY => ($index[self::CONFIG_KEY] ?? ['enabled' => true])];
+        });
 
         return $count;
     }
@@ -1336,10 +1523,10 @@ class StaticPageCache {
             return false;
         }
 
-        $index = self::loadIndex();
-        $index[self::CONFIG_KEY]['enabled'] = (bool)$enabled;
-        self::$index = $index;  // Update the static property
-        self::saveIndex();
+        self::changeIndex(function (array $index) use ($enabled) {
+            $index[self::CONFIG_KEY]['enabled'] = (bool)$enabled;
+            return $index;
+        });
         return true;
     }
 
@@ -1373,7 +1560,7 @@ class StaticPageCache {
         $cached_count = 0;
 
         foreach ($index as $key => $value) {
-            if ($key === self::CONFIG_KEY) continue;
+            if ($key === self::CONFIG_KEY || $key === self::HEADERS_KEY) continue;
             $status = is_array($value) ? ($value['status'] ?? '') : $value;
             if ($status === 'nostatic') $nostatic_count++;
             if ($status === 'cached') $cached_count++;

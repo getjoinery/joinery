@@ -777,9 +777,12 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 * random string nobody knows, made with the production Argon2id
 	 * parameters, so the work matches a real check and never succeeds.
 	 */
+	const SPEND_CHECK_HASH = '$argon2id$v=19$m=65536,t=4,p=1$TU1xTDgvU3U4cktERjVvVQ$GpdtAY06bygnogDhbfbjplUHJ3XD0E/OAck099I7eVk';
+	/** The same, with password_hash_options()'s test parameters: a test process's own hashes are made with those, so it spends what its real checks cost. */
+	const SPEND_CHECK_HASH_TEST = '$argon2id$v=19$m=8192,t=1,p=1$UXNLOVBRTnQ3Z09HbFNObQ$leRhoMZa/91ojEhlHUuUsRaJwRkCn5RZebI61qBpQh4';
+
 	public static function spend_password_check($password): void {
-		password_verify(trim((string)$password),
-			'$argon2id$v=19$m=65536,t=4,p=1$TU1xTDgvU3U4cktERjVvVQ$GpdtAY06bygnogDhbfbjplUHJ3XD0E/OAck099I7eVk');
+		password_verify(trim((string)$password), self::password_hash_options() ? self::SPEND_CHECK_HASH_TEST : self::SPEND_CHECK_HASH);
 	}
 
 	public static function GeneratePassword($password) {
@@ -813,6 +816,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 				'UPDATE usr_users SET usr_password_exposed_time = :t WHERE usr_user_id = :id');
 			$q->execute(array(':t' => $now, ':id' => (int)$this->key));
 			$this->set_as_stored('usr_password_exposed_time', $now);
+			SessionControl::forget_user((int)$this->key);
 		} catch (\Throwable $e) {
 			error_log('mark_password_exposed: user ' . $this->key . ': ' . $e->getMessage());
 		}
@@ -970,6 +974,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 				WHERE usr_user_id = ? AND usr_second_factor_hmac_key = ?');
 			$q->execute(array(self::new_sealed_hmac_key(), (int)$this->key, $old));
 		}
+		SessionControl::forget_user((int)$this->key);
 		$r = $db->prepare('SELECT usr_second_factor_hmac_key FROM usr_users WHERE usr_user_id = ?');
 		$r->execute(array((int)$this->key));
 		$this->set_as_stored('usr_second_factor_hmac_key', $r->fetchColumn());
@@ -1389,6 +1394,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 
 		$this->check_identifiers();
 		parent::save($debug);
+		// The session's copy of this row is out of date from here.
+		SessionControl::forget_user((int)$this->key);
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();
 
@@ -1462,6 +1469,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 				$q->bindParam(':usr_user_id', $this->key, PDO::PARAM_INT);
 				$q->execute();
 				$this->set_as_stored('usr_authhash', $authhash);
+				SessionControl::forget_user((int)$this->key);
 			}
 			catch(PDOException $e){
 				$dbhelper->handle_query_error($e);
@@ -1508,12 +1516,22 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 * permanent_delete() applies: see refuse_while_scoped_key_is_live(). The
 	 * sandboxed plugins they approved lapse, as on a demotion.
 	 */
+	/**
+	 * A user row written column by column is a changed row like any other:
+	 * the session's copy of it (SessionControl::get_user()) is dropped.
+	 */
+	public static function updateColumns(int $id, array $columns): void {
+		parent::updateColumns($id, $columns);
+		SessionControl::forget_user($id);
+	}
+
 	function soft_delete(){
 		if($this->key === NULL || $this->key === ''){
 			return parent::soft_delete();
 		}
 		$this->refuse_while_scoped_key_is_live();
 		$result = parent::soft_delete();
+		SessionControl::forget_user((int)$this->key);
 		if($result){
 			SandboxCredentials::lapseApprovalsOf((int)$this->key);
 		}
@@ -1630,6 +1648,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			}
 
 			//DO ANY PREP ABOVE THIS LINE
+			SessionControl::forget_user((int)$this->key);
 			parent::permanent_delete($debug);
 		} catch (\Throwable $e) {
 			if($this_transaction && $dblink->inTransaction()){

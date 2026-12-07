@@ -231,10 +231,6 @@ abstract class PublicPageBase {
 			apache_note('user_id', $session->get_user_id(TRUE));
 		}
 
-		if ($session->get_user_id()) {
-			$this->user = new User($session->get_user_id(), TRUE);
-		}
-		
 		$this->send_transport_headers($settings);
 	}
 
@@ -445,9 +441,26 @@ abstract class PublicPageBase {
 	 * Get comprehensive menu data for all menu types
 	 * Consolidates menu logic from various theme implementations
 	 *
+	 * A header asks for this more than once (the header itself, the top-right
+	 * menu, the message and notification icons), so the page builds it once and
+	 * hands the same answer back. The answer is kept per signed-in user, so a
+	 * page that signs someone in or out before drawing builds it afresh.
+	 *
 	 * @return array Complete menu data structure
 	 */
 	public function get_menu_data() {
+		$session = SessionControl::get_instance();
+		$who = $session->is_logged_in() ? 'user:' . $session->get_user_id() : 'guest';
+		if (!isset($this->menu_data_built[$who])) {
+			$this->menu_data_built = [$who => $this->build_menu_data()];
+		}
+		return $this->menu_data_built[$who];
+	}
+
+	/** get_menu_data()'s answer, keyed by who it was built for. */
+	private $menu_data_built = [];
+
+	private function build_menu_data() {
 		$session = SessionControl::get_instance();
 		$settings = Globalvars::get_instance();
 
@@ -508,7 +521,7 @@ abstract class PublicPageBase {
 
 		if ($is_logged_in && $session->get_user_id()) {
 			try {
-				$user = new User($session->get_user_id(), TRUE);
+				$user = $session->get_user();
 				$menu_data['user_menu']['user_name'] = $user->get('usr_email');
 				$menu_data['user_menu']['display_name'] = $user->display_name();
 			} catch (Exception $e) {

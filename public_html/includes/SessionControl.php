@@ -426,6 +426,7 @@ class SessionControl{
 			 WHERE usr_user_id = ?
 			 RETURNING usr_remember_tokens");
 		$q->execute(array(time(), json_encode($entry), (int)$user->key));
+		self::forget_user((int)$user->key);
 		$stored = $q->fetchColumn();
 		if ($stored !== false) {
 			$user->set_as_stored('usr_remember_tokens', $stored);
@@ -932,6 +933,7 @@ class SessionControl{
 			   AND jsonb_array_length(usr_remember_tokens) > 0
 			 RETURNING usr_remember_tokens");
 		$q->execute(array($token_hash, time(), $proof, (int)$user->key));
+		self::forget_user((int)$user->key);
 		$stored = $q->fetchColumn();
 		if ($stored !== false) {
 			$user->set_as_stored('usr_remember_tokens', $stored);
@@ -1015,6 +1017,8 @@ class SessionControl{
 	 * window's keys are still wiped and the session still ends.
 	 */
 	function logout(bool $account_gone = false) {
+		// The signed-in identity moves here: nobody's held row outlives it (get_user()).
+		self::forget_user();
 		// The identity calls below must not run the session checks again: a
 		// check is what calls logout(), and the other one would end the session
 		// a second time inside this call, which then finds it already gone.
@@ -1297,6 +1301,8 @@ class SessionControl{
 	 * @param int|null $permission The level the request was authorized at
 	 */
 	public function set_api_user($user_id, $api_key_id = null, $permission = null) {
+		// The signed-in identity moves here: nobody's held row outlives it (get_user()).
+		self::forget_user();
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
 		$user = new User($user_id, TRUE);
 
@@ -1332,6 +1338,8 @@ class SessionControl{
 	 * Restore original session state after an API call.
 	 */
 	public function clear_api_user() {
+		// The signed-in identity moves here: nobody's held row outlives it (get_user()).
+		self::forget_user();
 		if (isset($this->_api_original_session)) {
 			foreach ($this->_api_original_session as $key => $value) {
 				if ($value === null) {
@@ -1474,6 +1482,43 @@ class SessionControl{
 			// raise holds from the next sign-in, never inside a session.
 			$_SESSION['permission'] = (int)$user->get('usr_permission');
 		}
+		if ($user->key && !empty($_SESSION['loggedin']) && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$user->key) {
+			self::$_signed_in_user = $user;
+		}
+	}
+
+	/** The signed-in user's row as this request last read it; get_user() hands out copies. */
+	private static $_signed_in_user = null;
+
+	/**
+	 * The signed-in user, to read: the name in the header, an email address,
+	 * a timezone. Null when nobody is signed in. The row is read once a
+	 * request (the account standing check has usually read it already) and
+	 * read again after it is saved. Each caller gets a copy of its own, so
+	 * what one caller sets never shows up for another; code that edits and
+	 * saves the user still loads its own with new User($id, TRUE).
+	 */
+	public function get_user(): ?User {
+		$user_id = $this->get_user_id();
+		if (!$user_id) {
+			return null;
+		}
+		if (self::$_signed_in_user === null || (int)self::$_signed_in_user->key !== (int)$user_id) {
+			self::$_signed_in_user = new User($user_id, TRUE);
+		}
+		return clone self::$_signed_in_user;
+	}
+
+	/**
+	 * Drops the row get_user() holds, so the next ask reads it again.
+	 * Everything that writes a user row calls it for that row (User::save(),
+	 * updateColumns(), the deletes, each direct UPDATE), and each place the
+	 * signed-in identity moves calls it with null, which drops whoever is held.
+	 */
+	public static function forget_user(?int $user_id = null): void {
+		if ($user_id === null || (self::$_signed_in_user !== null && (int)self::$_signed_in_user->key === $user_id)) {
+			self::$_signed_in_user = null;
+		}
 	}
 
 	/**
@@ -1515,6 +1560,7 @@ class SessionControl{
 				        usr_remember_tokens = :tokens
 				  WHERE usr_user_id = :id RETURNING usr_session_generation');
 			$q->execute(array(':tokens' => $kept_json, ':id' => (int)$user->key));
+			self::forget_user((int)$user->key);
 			$generation = (int)$q->fetchColumn();
 		} catch (\Throwable $e) {
 			error_log('end_other_sessions: user ' . $user->key . ': ' . $e->getMessage());
@@ -2332,6 +2378,8 @@ class SessionControl{
 
 	// Log somebody into the site and store their information in the session
 	function store_session_variables($user) {
+		// The signed-in identity moves here: nobody's held row outlives it (get_user()).
+		self::forget_user();
 		if (!$user->actions_allowed()) {
 			throw new SystemDisplayablePermanentError(
 				'This account is currently de-activated.  Please contact us to resolve the situation.');

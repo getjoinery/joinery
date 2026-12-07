@@ -102,7 +102,7 @@ $dir = harness_scratch_dir('static_cache') . '/run-' . getmypid();   // this run
 StaticPageCache::setCacheDirForTests($dir);
 harness_defer(function () use ($dir) {
     StaticPageCache::setCacheDirForTests(null);
-    array_map('unlink', glob($dir . '/*') ?: array());
+    array_map('unlink', array_merge(glob($dir . '/*') ?: array(), glob($dir . '/.index.lock') ?: array()));
     @rmdir($dir);
 });
 $html = '<!DOCTYPE html><html><head></head><body>page</body></html>';
@@ -277,8 +277,169 @@ foreach ($procs as $k => $p) {
 }
 check($done === 6 && $errors === '', 'six writers finish with no error between them', trim($errors));
 check(!glob($race_dir . '/*.tmp'), 'and leave no temporary behind');
-array_map('unlink', glob($race_dir . '/*') ?: array());
+array_map('unlink', array_merge(glob($race_dir . '/*') ?: array(), glob($race_dir . '/.index.lock') ?: array()));
 @rmdir($race_dir);
+
+section('a page\'s security headers are kept once, not once per page');
+
+// Almost every page of a site is built with the same headers, and they are
+// most of an entry. Kept per entry, the index was a thousand copies of one
+// string, read whole on every anonymous page view.
+$hs_dir = $dir . '/header_sets';
+@mkdir($hs_dir, 0775, true);
+StaticPageCache::setCacheDirForTests($hs_dir);
+$hs_html = '<!DOCTYPE html><html><head></head><body>hi</body></html>';
+$hs_transport = array('headers' => array('X-Frame-Options: SAMEORIGIN',
+	"Content-Security-Policy: default-src 'self'; img-src https://example.test/a/b"), 'https_redirect' => false);
+$hs_other = array('headers' => array('X-Frame-Options: DENY'), 'https_redirect' => false);
+StaticPageCache::createCache('/hs-one', array(), $hs_html, $hs_transport);
+StaticPageCache::createCache('/hs-two', array(), $hs_html, $hs_transport);
+StaticPageCache::createCache('/hs-three', array(), $hs_html, $hs_other);
+$hs_index = json_decode((string)file_get_contents($hs_dir . '/index.json'), true);
+check(is_array($hs_index[StaticPageCache::HEADERS_KEY] ?? null) && count($hs_index[StaticPageCache::HEADERS_KEY]) === 2,
+	'two distinct header sets are stored for three pages', json_encode(array_keys($hs_index)));
+check(!isset($hs_index['hs-one']['headers']) && isset($hs_index['hs-one']['headers_id'])
+	&& $hs_index['hs-one']['headers_id'] === $hs_index['hs-two']['headers_id']
+	&& $hs_index['hs-one']['headers_id'] !== $hs_index['hs-three']['headers_id'],
+	'an entry names its set, and pages built alike name the same one');
+$hs_meta = StaticPageCache::getCacheMetadata('/hs-one', array());
+check(is_array($hs_meta) && ($hs_meta['headers'] ?? null) === $hs_transport['headers'],
+	'a page is handed back the headers it was built with', json_encode($hs_meta));
+check(StaticPageCache::getCacheMetadata('/hs-three', array())['headers'] === $hs_other['headers'],
+	'and a page built differently gets its own');
+check(StaticPageCache::countPath('/hs-one') === 1 && StaticPageCache::getCacheStats()['cached_urls'] === 3,
+	'the stored sets are not counted as pages');
+StaticPageCache::invalidateUrl('/hs-three', array());
+$hs_index = json_decode((string)file_get_contents($hs_dir . '/index.json'), true);
+check(count($hs_index[StaticPageCache::HEADERS_KEY] ?? array()) === 1, 'a set no page names any more is dropped');
+
+// An index written before sets were shared: each entry carries its own
+// headers. It is read as it is, and moved onto sets at the next change.
+$hs_old = array(
+	StaticPageCache::CONFIG_KEY => array('enabled' => true),
+	'old-page' => array('status' => 'cached', 'url' => '/old-page', 'time' => time(), 'extension' => '.html',
+		'headers' => $hs_transport['headers'], 'https_redirect' => false),
+);
+file_put_contents($hs_dir . '/index.json', json_encode($hs_old));
+file_put_contents($hs_dir . '/old-page.html', $hs_html);
+StaticPageCache::setCacheDirForTests($hs_dir);
+check(StaticPageCache::checkCache('/old-page', array()) === $hs_dir . '/old-page.html'
+	&& StaticPageCache::getCacheMetadata('/old-page', array())['headers'] === $hs_transport['headers'],
+	'an entry that carries its own headers is still served with them');
+StaticPageCache::markAsNostatic('/hs-unrelated', array());
+$hs_index = json_decode((string)file_get_contents($hs_dir . '/index.json'), true);
+check(!isset($hs_index['old-page']['headers']) && isset($hs_index['old-page']['headers_id'])
+	&& StaticPageCache::getCacheMetadata('/old-page', array())['headers'] === $hs_transport['headers'],
+	'and is moved onto a shared set at the next change, with the same headers');
+
+// An entry naming a set the index does not hold has no headers recorded:
+// serve() builds such a page afresh rather than sending it bare.
+$hs_index['old-page']['headers_id'] = 'no-such-set';
+file_put_contents($hs_dir . '/index.json', json_encode($hs_index));
+StaticPageCache::setCacheDirForTests($hs_dir);
+check(!isset(StaticPageCache::getCacheMetadata('/old-page', array())['headers']),
+	'an entry whose set is missing is handed back with no headers');
+
+section('an unknown URL is forgotten without rewriting the index');
+
+$hs_before = file_get_contents($hs_dir . '/index.json');
+$hs_inode = fileinode($hs_dir . '/index.json');
+StaticPageCache::invalidateUrl('/never-heard-of-it', array('a' => '1'));
+clearstatcache();
+check(file_get_contents($hs_dir . '/index.json') === $hs_before && fileinode($hs_dir . '/index.json') === $hs_inode,
+	'the index file is the same file, untouched');
+
+section('two requests changing the index at once keep both changes');
+
+// Each change used to be made to the copy a request read when it started and
+// written back whole, so the later writer threw the earlier one's change away:
+// a lost "this page changed" left a stale page being served. Six processes
+// each write down forty URLs of their own; every one must be there after.
+$lu_dir = $dir . '/lost_update';
+@mkdir($lu_dir, 0775, true);
+$lu_child = 'require ' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ';'
+	. 'set_error_handler(function ($n, $m) { fwrite(STDERR, "E: $m\n"); return true; });'
+	. '$_SERVER["HTTP_USER_AGENT"] = "Mozilla/5.0";'
+	. 'StaticPageCache::setCacheDirForTests(' . var_export($lu_dir, true) . ');'
+	. 'for ($i = 0; $i < 40; $i++) { StaticPageCache::markAsNostatic("/w" . $argv[1] . "-" . $i, array()); }'
+	. 'echo "done";';
+$lu_procs = array(); $lu_pipes = array();
+for ($i = 0; $i < 6; $i++) {
+	$lu_procs[] = proc_open(array('php', '-r', $lu_child, '--', (string)$i), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $lu_p);
+	$lu_pipes[] = $lu_p;
+}
+$lu_errors = ''; $lu_done = 0;
+foreach ($lu_procs as $k => $p) {
+	$out = stream_get_contents($lu_pipes[$k][1]);
+	$lu_errors .= stream_get_contents($lu_pipes[$k][2]);
+	proc_close($p);
+	if (strpos($out, 'done') !== false) { $lu_done++; }
+}
+$lu_index = json_decode((string)file_get_contents($lu_dir . '/index.json'), true);
+$lu_entries = 0;
+foreach ((array)$lu_index as $key => $entry) {
+	if (is_array($entry) && ($entry['status'] ?? '') === 'nostatic') { $lu_entries++; }
+}
+check($lu_done === 6 && $lu_errors === '', 'six writers finish with no error between them', trim($lu_errors));
+check($lu_entries === 240, 'all 240 of their entries are in the index', "$lu_entries of 240");
+check(!glob($lu_dir . '/*.tmp'), 'and no temporary is left behind');
+
+section('a click id is not part of a page\'s name');
+
+$ck_dir = $dir . '/click_ids';
+@mkdir($ck_dir, 0775, true);
+StaticPageCache::setCacheDirForTests($ck_dir);
+StaticPageCache::createCache('/pricing', array(), $hs_html, $hs_transport);
+$ck_file = $ck_dir . '/pricing.html';
+check(StaticPageCache::checkCache('/pricing', array('fbclid' => 'IwAR0abc123')) === $ck_file,
+	'/pricing?fbclid=... is served the copy of /pricing');
+check(StaticPageCache::checkCache('/pricing', array('gclid' => 'Cj0KCQ', 'msclkid' => 'f00')) === $ck_file,
+	'so is one with several click ids');
+check(StaticPageCache::checkCache('/pricing', array('plan' => 'pro', 'fbclid' => 'x')) === false,
+	'a real parameter beside a click id is still its own page');
+// The page built for a click-id request is never the copy: a view may print
+// the address it was asked for, and that address is the visitor's to choose.
+check(StaticPageCache::carriesClickId(array('fbclid' => 'x')) && StaticPageCache::carriesClickId(array('a' => '1', 'gclid' => ''))
+	&& !StaticPageCache::carriesClickId(array('page' => '2')) && !StaticPageCache::carriesClickId(array()),
+	'a click id is told from an ordinary query');
+check(StaticPageCache::createCache('/features', array('fbclid' => 'IwAR0zzz'), $hs_html, $hs_transport) === false
+	&& !file_exists($ck_dir . '/features.html'),
+	'a page built for a click-id request is not saved as the page\'s copy');
+check(StaticPageCache::checkCache('/features', array()) === false,
+	'so the next plain request builds /features from its own address');
+check(StaticPageCache::shouldIgnore('/features', array('fbclid' => 'IwAR0zzz')) === true,
+	'and the click-id request is ignored, not written down');
+for ($i = 0; $i < 25; $i++) {
+	StaticPageCache::markAsNostatic('/landing', array('fbclid' => 'click' . $i));
+}
+check(StaticPageCache::countPath('/landing') === 0, 'twenty-five click ids on one page leave no entry at all');
+
+section('a request carrying campaign tags is always built');
+
+// The visit a campaign link describes is recorded when its page is built
+// (SessionControl::save_visitor_event() reads utm_source and the rest), and a
+// copy served from the cache builds nothing. So such a request is never
+// served a copy, never saved as one, and leaves no entry behind.
+$ck_campaign = array('utm_source' => 'newsletter', 'utm_campaign' => 'spring');
+check(StaticPageCache::carriesCampaign($ck_campaign) && StaticPageCache::carriesCampaign(array('vs' => 'fb'))
+	&& StaticPageCache::carriesCampaign(array('UTM_Medium' => 'email')),
+	'utm_ tags in any case, and the site\'s short forms, are campaign tags');
+check(!StaticPageCache::carriesCampaign(array()) && !StaticPageCache::carriesCampaign(array('page' => '2', 'fbclid' => 'x')),
+	'an ordinary query and a click id are not');
+check(StaticPageCache::checkCache('/pricing', $ck_campaign) === 'nostatic',
+	'/pricing?utm_source=... is not served the copy of /pricing');
+check(StaticPageCache::createCache('/pricing', $ck_campaign, $hs_html, $hs_transport) === false
+	&& StaticPageCache::markAsNostatic('/pricing', $ck_campaign) === false
+	&& StaticPageCache::shouldIgnore('/pricing', $ck_campaign) === true,
+	'it is not saved, not written down as uncacheable, and ignored');
+check(StaticPageCache::countPath('/pricing') === 1 && StaticPageCache::checkCache('/pricing', array()) === $ck_file,
+	'and the copy of /pricing is still the one copy, still served');
+
+StaticPageCache::setCacheDirForTests(null);
+foreach (array($hs_dir, $lu_dir, $ck_dir) as $made) {
+	array_map('unlink', array_merge(glob($made . '/*') ?: array(), glob($made . '/.index.lock') ?: array()));
+	@rmdir($made);
+}
 
 section('one person\'s confirmation pages are never cached');
 

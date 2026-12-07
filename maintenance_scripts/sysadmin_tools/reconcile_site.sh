@@ -604,7 +604,7 @@ fi
 
 CACHE_DIR="${SITE_DIR}/cache/static_pages"
 if [ -d "$CACHE_DIR" ]; then
-    if $SUDO find "$CACHE_DIR" -mindepth 1 -maxdepth 1 -type f ! -name index.json -delete 2>/dev/null; then
+    if $SUDO find "$CACHE_DIR" -mindepth 1 -maxdepth 1 -type f ! -name index.json ! -name .index.lock -delete 2>/dev/null; then
         echo "RECONCILE_PAGE_CACHE cleared"
     else
         echo "RECONCILE_PAGE_CACHE not_cleared"
