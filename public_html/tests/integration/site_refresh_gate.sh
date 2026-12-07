@@ -5,7 +5,7 @@
 # env: any
 # needs: []
 # timeout: 420
-# covers: [maintenance_scripts/install_tools/site_refresh.sh, maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/sysadmin_tools/recreate_site.sh, maintenance_scripts/install_tools/Dockerfile.template, maintenance_scripts/install_tools/Dockerfile.base]
+# covers: [maintenance_scripts/install_tools/site_refresh.sh, maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/sysadmin_tools/recreate_site.sh, maintenance_scripts/install_tools/Dockerfile.template, maintenance_scripts/install_tools/Dockerfile.base, maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_start.sh, maintenance_scripts/install_tools/_tree_trust.sh, maintenance_scripts/install_tools/default_virtualhost.conf]
 #
 # A site container's OS is replaced when Ubuntu ships a fix
 # (specs/multi_tenant_host_hardening.md D9). recreate_site.sh replaces one
@@ -39,7 +39,7 @@ if [ "$(id -u)" = "0" ]; then
 fi
 
 export JOINERY_SITE_STATE_ROOT="$T/root" JOINERY_SITE_ENGINE_KIND=podman STUB="$T/s"
-export RECREATE_WAIT_SECONDS=3 SITE_REFRESH_MIN_FREE_BYTES=1 BUSY_WAIT_SECONDS=0 RECREATE_LOCK_WAIT=1
+export RECREATE_WAIT_SECONDS=3 RECREATE_HEALTH_POLL_SECONDS=0.2 RECREATE_BUSY_POLL_SECONDS=0.5 RECREATE_KILL_GRACE_SECONDS=0.5 SITE_REFRESH_MIN_FREE_BYTES=1 BUSY_WAIT_SECONDS=0 RECREATE_LOCK_WAIT=1
 # As systemd sets it for every unit's processes: the nightly service and the
 # host agent run these scripts as units.
 export INVOCATION_ID=gate0000000000000000000000000000
@@ -122,7 +122,8 @@ case "$1" in
     if [ "$1" = create ]; then mkdir -p "$S/volumes/$2"; echo "volume create $2" >> "$S/volumes_made"; exit 0; fi
     [ "$1" = inspect ] || exit 0; shift
     f=""; [ "$1" = "-f" ] && { f="$2"; shift 2; }
-    [ -d "$S/volumes/$1" ] || exit 1
+    # Like the engines: every volume named must exist.
+    for n in "$@"; do [ -d "$S/volumes/$n" ] || exit 1; done
     [ -n "$f" ] && echo "$S/volumes/$1" || echo "{}" ;;
   build)
     shift

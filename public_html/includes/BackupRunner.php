@@ -33,6 +33,7 @@
  * profile sweeps its own working directory by age, because the machine holding
  * the files is the only one that can.
  *
+ * @version 1.45 - archive and object names are stamped with BackupChain::stamp_time()
  * @version 1.44 - tamper tags: a chain and a standalone archive are minted a tagged key; each chain run and each
  *                sidecar carries its tag; an untagged chain ends at once where the full interval is 0 (untagged_key)
  * @version 1.43 - an upload that failed says how many tries it took (S3Signer::failure_text)
@@ -2157,7 +2158,7 @@ class BackupRunner {
 		if ($plan['type'] === 'project') {
 			// The archive is named before it is made (its envelope is minted for
 			// the name), so the index that goes with it can be named here too.
-			$name     = $plan['project'] . '-' . gmdate('Ymd_His');
+			$name     = $plan['project'] . '-' . gmdate('Ymd_His', BackupChain::stamp_time());
 			$objects  = self::begin_objects($plan, $name . '.tar.gz.enc');
 			// The index is written once the archive is in backup storage and
 			// before the envelope, whose tamper tag covers both.
@@ -2237,7 +2238,7 @@ class BackupRunner {
 	 */
 	private static function stream_standalone_project(array $plan, $dir, $name = '', $exclude_file = '', ?callable $write_index = null) {
 		$tools  = PathHelper::getSiteRoot() . '/maintenance_scripts/sysadmin_tools';
-		if ($name === '') { $name = $plan['project'] . '-' . gmdate('Ymd_His'); }
+		if ($name === '') { $name = $plan['project'] . '-' . gmdate('Ymd_His', BackupChain::stamp_time()); }
 		$object = $name . '.tar.gz.enc';
 
 		$mint     = BackupEnvelope::mint_tagged($object, $plan['recipients']);
@@ -2311,7 +2312,7 @@ class BackupRunner {
 	 */
 	private static function stream_standalone_database(array $plan, $dir) {
 		$db     = $plan['database'] ?? self::database_name();
-		$object = $db . '-' . gmdate('Ymd_His') . '.sql.gz.enc';
+		$object = $db . '-' . gmdate('Ymd_His', BackupChain::stamp_time()) . '.sql.gz.enc';
 
 		$mint     = BackupEnvelope::mint_tagged($object, $plan['recipients']);
 		$key_file = $dir . '/.jy_selfbackup_' . getmypid() . '.key';

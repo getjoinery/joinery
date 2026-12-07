@@ -23,6 +23,8 @@
  * tests/unit/changed_selection_test.php exercises the selection logic with
  * fabricated maps and change lists.
  *
+ * @version 1.6 - a suite whose last run drove the web server (map entry `web`) selects as dev-web, declared or not
+ * @version 1.5 - a shell gate that declares no covers: is selected by every change (it never said what it tests)
  * @version 1.4 - function-level reach: a suite records the functions it ran (xhprof), and a change
  *                inside function bodies selects only the suites that ran one of them
  *                (coverage_function_change(), the function sets under cache/test_fnsets/)
@@ -70,6 +72,9 @@ function coverage_map_update(array $results, $root) {
 			// no set (no trace) leaves the suite file level until one does.
 			if (!empty($r['functions_set'])) $entry['functions_set'] = $r['functions_set'];
 			else unset($entry['functions_set']);
+			// Whether this run drove the web server, declared or not.
+			if (!empty($r['web'])) $entry['web'] = true;
+			else unset($entry['web']);
 		}
 		$entry['covers'] = array_values($r['covers'] ?? array());
 		$map[$key] = $entry;
@@ -554,10 +559,14 @@ function coverage_select($tests, $map, $changed, $code_unchanged = array(), $fn_
 		$reason = '';
 		if ($entry === null) {
 			$reason = 'never recorded here — unknown means run';
+		} elseif (empty($meta['covers']) && strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'sh') {
+			// A shell gate's covers is its whole declaration; with none it has
+			// said nothing about what it tests, so any change may be its subject.
+			$reason = 'a shell gate with no covers: runs on every change';
 		}
 		$reach = $entry === null ? array() : array_flip($entry['files'] ?? array());
 		$covers = array_merge($meta['covers'] ?? array(), $entry['covers'] ?? array());
-		$is_web = in_array('dev-web', $meta['needs'] ?? array(), true);
+		$is_web = in_array('dev-web', $meta['needs'] ?? array(), true) || !empty($entry['web']);
 		$plugin_prefix = preg_match('#^(public_html/plugins/[^/]+/)#', $path, $pm) ? $pm[1] : '';
 		foreach ($changed as $c) {
 			$hit = '';

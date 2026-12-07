@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/tests/vault/rotation_resume.mjs, public_html/assets/js/joinery-sealed.js]
 #
 # Runs assets/js/joinery-sealed.js under Node (rotation_resume.mjs): a committed
 # key rotation keeps the new key reopenable on the next page, with no drop of

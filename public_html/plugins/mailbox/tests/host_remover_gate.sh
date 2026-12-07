@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 60
+# covers: [public_html/plugins/mailbox/provisioning/remove_email.sh, public_html/plugins/mailbox/provisioning/rspamd_stateless.sh, public_html/plugins/mailbox/plugin.json, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
 #
 # The Mailbox plugin's host remover (provisioning/remove_email.sh,
 # specs/plugin_host_removal.md WP3) takes off a machine what install_email.sh

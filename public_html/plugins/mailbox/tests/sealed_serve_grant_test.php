@@ -163,9 +163,17 @@ check(FileServeGrant::activeKey(101, FileServeGrant::SHAPE_MESSAGE_DEK) === null
 check(FileServeGrant::activeKey(102, FileServeGrant::SHAPE_FILE_KEY) === null, '…and only for its own file');
 FileServeGrant::deactivate();
 
-$short = FileServeGrant::mint(103, 'original', FileServeGrant::SHAPE_FILE_KEY, 'k-103', 1);
-sleep(2);
-check(!FileServeGrant::redeemAndActivate(103, 'original', $short), 'an expired token refuses');
+// A grant past the expiry its value carries, still in the store (as one would
+// be on a store whose clock lags): refused on the value's word alone.
+$short = bin2hex(random_bytes(16));
+RamStore::set('fsg.' . $short, array('file_id' => 103, 'size_key' => 'original', 'shape' => FileServeGrant::SHAPE_FILE_KEY,
+	'key' => base64_encode('k-103'), 'expires' => time() - 1), 60, RamStore::LIFETIME);
+check(!FileServeGrant::redeemAndActivate(103, 'original', $short), 'an expired token refuses, even while the store still holds it');
+$short_ok = $short;
+RamStore::set('fsg.' . $short_ok, array('file_id' => 103, 'size_key' => 'original', 'shape' => FileServeGrant::SHAPE_FILE_KEY,
+	'key' => base64_encode('k-103'), 'expires' => time() + 60), 60, RamStore::LIFETIME);
+check(FileServeGrant::redeemAndActivate(103, 'original', $short_ok), 'the same row unexpired redeems: the expiry was what refused it');
+FileServeGrant::deactivate();
 
 section('A grant is held as JSON in the window store');
 $raw = random_bytes(32);

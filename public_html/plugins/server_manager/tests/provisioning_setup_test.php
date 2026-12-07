@@ -460,8 +460,7 @@ foreach ($cleanup_key_ids as $kid) {
 }
 // Every service account a run makes is new (a random address), so each goes.
 foreach ($cleanup_user_ids as $uid) {
-	$db->prepare('DELETE FROM apk_api_keys WHERE apk_usr_user_id = ?')->execute(array($uid));
-	$db->prepare('DELETE FROM usr_users WHERE usr_user_id = ?')->execute(array($uid));
+	harness_delete_users('usr_user_id = ?', array((int)$uid));   // its keys go with it
 }
 ProvisioningSetup::$legacy_service_email = null;
 

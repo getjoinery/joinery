@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 120
+# covers: [maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh]
 #
 # backup_files.sh against the sudo shapes that produced a week of empty
 # backups reported as success (2026-09-05, dev box):

@@ -887,7 +887,10 @@ function run_one_start($d, $root, $timeout_s) {
 	// With files the child never blocks, and proc_close() waits for exit.
 	$out = tmpfile();
 	$err = tmpfile();
-	$descriptors = array(1 => $out, 2 => $err);
+	// stdin is /dev/null: a suite inherited the runner's (a terminal, or a
+	// pipe that never closes), and anything in it that reads stdin, as an
+	// engine stub does, waited out its own timeout on every call.
+	$descriptors = array(0 => array('file', '/dev/null', 'r'), 1 => $out, 2 => $err);
 	$start = microtime(true);
 	$proc = proc_open($cmd, $descriptors, $pipes, $root);
 	return array('d' => $d, 'root' => $root, 'timeout_s' => $timeout_s, 'is_sh' => $is_sh,
@@ -940,7 +943,7 @@ function run_one_finish_raw(array $h, $exit = null) {
 			'stats' => $contract['stats'], 'sections' => $contract['sections'] ?? array(),
 			'duration_ms' => $contract['duration_ms'] ?? $ms, 'exit' => $exit,
 			'files' => $contract['files'] ?? array(), 'covers' => $d['meta']['covers'] ?? array(),
-		) + (!empty($contract['functions']) && is_array($contract['functions'])
+		) + (!empty($contract['web']) ? array('web' => true) : array()) + (!empty($contract['functions']) && is_array($contract['functions'])
 			// Stored once per distinct set; the result carries its id.
 			&& ($set = coverage_fnset_put($root, $contract['functions'])) !== ''
 			? array('functions_set' => $set) : array());

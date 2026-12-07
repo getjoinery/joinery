@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 60
+# covers: [public_html/plugins/mailbox/provisioning/install_email.sh, maintenance_scripts/install_tools/install.sh]
 #
 # A site container carries no mail stack (specs/multi_tenant_docker_hosts.md
 # WP9): its mail arrives through a relay, and nothing in it sends through a

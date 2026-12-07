@@ -14,6 +14,8 @@
  * management node's backup broker), and every finished write is reported to
  * it with its bytes and sha256. The request paths are the same either way.
  *
+ * @version 1.18 - $retry_pause_scale scales every retry pause and its jitter, not only a transfer's,
+ *                 so a test pointed at a dead endpoint does not wait the real schedule
  * @version 1.17 - signing is AwsSigV4's, the platform's one SigV4 signer (headers and presigned links alike);
  *                 useTestClock() / useTestTransport() pin signatures without a network
  *                 (specs/email_provider_sdk_removal.md WP6)
@@ -108,8 +110,14 @@ class S3Signer {
 	const TRANSFER_MAX_ATTEMPTS = 4;
 	const TRANSFER_RETRY_FIRST_PAUSE_SECONDS = 5;
 
-	/** Set below 1 by a test so a transfer retry does not wait its full pause. */
+	/** Set below 1 by a test so no retry (transfer, control call or multipart completion) waits its full pause. */
 	public static $retry_pause_scale = 1;
+
+	/** Wait $seconds between tries, scaled by $retry_pause_scale (1 outside tests). */
+	private static function retry_pause($seconds) {
+		$pause = $seconds * self::$retry_pause_scale;
+		if ($pause > 0) { usleep((int)($pause * 1000000)); }
+	}
 
 	/** @var int|null a test process's fixed clock (useTestClock) */
 	private static $test_clock = null;
@@ -577,7 +585,7 @@ class S3Signer {
 					return $resp;
 				}
 				if ($try < self::MAX_ATTEMPTS) {
-					sleep(self::RETRY_BASE_DELAY_SECONDS * (1 << ($try - 1)));
+					self::retry_pause(self::RETRY_BASE_DELAY_SECONDS * (1 << ($try - 1)));
 				}
 			}
 			// Semantically a server failure, whatever the status line said: hand
@@ -766,7 +774,7 @@ class S3Signer {
 					return self::with_stream_totals($resp, $bytes, $sha256);
 				}
 				if ($try < self::MAX_ATTEMPTS) {
-					sleep(self::RETRY_BASE_DELAY_SECONDS * (1 << ($try - 1)));
+					self::retry_pause(self::RETRY_BASE_DELAY_SECONDS * (1 << ($try - 1)));
 				}
 			}
 			$resp['retry_log'][] = 'multipart: CompleteMultipartUpload answered HTTP ' . $resp['status']
@@ -1053,11 +1061,10 @@ class S3Signer {
 				break;
 			}
 			$retry_log[] = "attempt {$attempts_used} failed ({$why}); retrying in {$delay}s";
-			$pause = $is_transfer ? $delay * self::$retry_pause_scale : $delay;
-			if ($pause > 0) { usleep((int)($pause * 1000000)); }
+			self::retry_pause($delay);
 			// Jitter, so a fleet-wide provider blip does not resynchronise every
 			// node's retry into the same instant.
-			usleep(mt_rand(0, 500000));
+			usleep((int)(mt_rand(0, 500000) * self::$retry_pause_scale));
 		}
 
 		if ($last === null) {

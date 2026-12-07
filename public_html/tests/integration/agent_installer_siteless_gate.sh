@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 90
+# covers: [maintenance_scripts/install_tools/install_agent.sh]
 #
 # install_agent.sh installs the agent on a machine with NO Joinery site — a mail
 # relay, a Docker host (spec A13). Three things about that path are easy to get

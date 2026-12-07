@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/tests/vault/session_key_proof.mjs, public_html/assets/vendor/noble/noble-post-quantum-xwing.min.js, public_html/assets/js/vault-crypto.js, public_html/assets/js/vault-keyring.js]
 #
 # Runs the vendored X-Wing, vault-crypto.js and vault-keyring.js under Node
 # (session_key_proof.mjs): a vault session opens only on the public key its own

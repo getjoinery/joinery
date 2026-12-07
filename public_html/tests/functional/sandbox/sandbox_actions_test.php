@@ -5,6 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 240
+ * covers: [public_html/utils/sandbox_*.php]
  */
 /**
  * A sandboxed plugin's own API actions (spec sandboxed_plugin_api_actions,

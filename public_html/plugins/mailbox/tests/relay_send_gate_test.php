@@ -51,14 +51,18 @@ $domain->set('ied_is_enabled', true);
 $domain->save();
 harness_register_model('InboundEmailDomain', $domain->key);
 $stored = 0;
-$mk = function (string $raw) use (&$stored, $domain) {
+// The verdict reads the newest probe: each fixture is stamped a second after
+// the last (never backdated, so a real probe row cannot outrank one).
+$stamp_base = time();
+$stamp = function () use (&$stored, $stamp_base) { return gmdate('Y-m-d H:i:s', $stamp_base + $stored); };
+$mk = function (string $raw) use (&$stored, $domain, $stamp) {
 	$m = new InboundEmailMessage(NULL);
 	$m->set('iem_ied_inbound_email_domain_id', intval($domain->key));
 	$m->set('iem_recipient', 'probe-target@relay-send-gate.example');
 	$m->set('iem_sender', 'probe-target@relay-send-gate.example');
 	$m->set('iem_subject', 'origin probe');
 	$m->set('iem_raw_message', $raw);
-	$m->set('iem_received_time', gmdate('Y-m-d H:i:s'));
+	$m->set('iem_received_time', $stamp());
 	$m->save();
 	harness_register_model('InboundEmailMessage', $m->key);
 	$stored++;
@@ -66,13 +70,11 @@ $mk = function (string $raw) use (&$stored, $domain) {
 };
 $clean = "Received: from relay.example (relay.example [198.51.100.9])\r\n"
 	. InboundEmailHealth::ORIGIN_PROBE_HEADER . ": gate-test\r\nSubject: origin probe\r\n\r\nbody";
-// The verdict reads the newest probe, so a one-second gap orders the fixtures.
 $mk($clean);
 $v = InboundEmailHealth::hiddenOriginSendAllowed();
 check($v['allowed'] === true && ($v['probe']['state'] ?? '') === 'passed',
 	'a clean probe in the window clears an SMTP path', json_encode($v['probe'] ?? null));
 
-sleep(1);
 $leaky = "Received: from box.internal (box.internal [203.0.113.7])\r\n"
 	. InboundEmailHealth::ORIGIN_PROBE_HEADER . ": gate-test\r\nSubject: origin probe\r\n\r\nbody";
 $mk($leaky);
@@ -82,7 +84,6 @@ check($v['allowed'] === false && ($v['probe']['state'] ?? '') === 'failed' && st
 
 // A probe whose raw message is not kept (offloaded, or never stored) is found
 // by its header block, which is what the scan reads anyway.
-sleep(1);
 $h = new InboundEmailMessage(NULL);
 $h->set('iem_ied_inbound_email_domain_id', intval($domain->key));
 $h->set('iem_recipient', 'probe-target@relay-send-gate.example');
@@ -91,7 +92,7 @@ $h->set('iem_subject', 'origin probe');
 $h->set('iem_raw_message', '');
 $h->set('iem_raw_headers', "Received: from relay.example (relay.example [198.51.100.9])\r\n"
 	. InboundEmailHealth::ORIGIN_PROBE_HEADER . ": gate-test\r\nSubject: origin probe\r\n");
-$h->set('iem_received_time', gmdate('Y-m-d H:i:s'));
+$h->set('iem_received_time', $stamp());
 $h->save();
 harness_register_model('InboundEmailMessage', $h->key);
 $v = InboundEmailHealth::originProbeVerdict();

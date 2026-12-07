@@ -64,11 +64,15 @@ check(!gate_reach_complete(array('path' => 'tests/unit/x_test.php', 'status' => 
 check(!gate_reach_complete(array_merge($php_pass, array('status' => 'fail', 'note' => 'timed out after 10s (killed)')), array('tier' => 'safe', 'env' => 'any', 'needs' => array())),
 	'a timeout is not');
 check(!gate_reach_complete($php_pass, array('tier' => 'safe', 'env' => 'any', 'needs' => array('dev-web'))), 'a dev-web suite is not (Apache-side reach is unseen)');
+check(!gate_reach_complete($php_pass + array('web' => true), array('tier' => 'safe', 'env' => 'any', 'needs' => array())),
+	'nor is one that drove the web server without declaring dev-web');
 check(!gate_reach_complete($php_pass, array('tier' => 'live', 'env' => 'dev-only', 'needs' => array())), 'a live suite is never reused');
 check(!gate_reach_complete($php_pass, array('tier' => 'deploy', 'env' => 'any', 'needs' => array())), 'a deploy suite is never reused');
 check(!gate_reach_complete($php_pass, array('tier' => 'db', 'env' => 'prod-verify', 'needs' => array())), 'a prod-verify suite is never reused');
-check(gate_reach_complete(array('path' => 'tests/x_gate.sh', 'status' => 'pass', 'note' => 'shell gate (exit-code only)', 'files' => array()), array('tier' => 'safe', 'env' => 'any', 'needs' => array())),
+check(gate_reach_complete(array('path' => 'tests/x_gate.sh', 'status' => 'pass', 'note' => 'shell gate (exit-code only)', 'files' => array()), array('tier' => 'safe', 'env' => 'any', 'needs' => array(), 'covers' => array('maintenance_scripts/x.sh'))),
 	'a shell gate is complete: its covers is its whole declaration');
+check(!gate_reach_complete(array('path' => 'tests/x_gate.sh', 'status' => 'pass', 'note' => 'shell gate (exit-code only)', 'files' => array()), array('tier' => 'safe', 'env' => 'any', 'needs' => array(), 'covers' => array())),
+	'a shell gate with no covers: is not: it declared nothing, so it is never borrowed');
 check(!gate_reach_complete(array('path' => 'tests/x_gate.sh', 'status' => 'fail', 'note' => 'timed out after 5s (killed)', 'files' => array()), array('tier' => 'safe', 'env' => 'any', 'needs' => array())),
 	'a timed-out shell gate is not');
 

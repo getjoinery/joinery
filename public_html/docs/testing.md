@@ -143,12 +143,22 @@ the site root and the suite's directory, and counts when such a file
 exists). Files a suite reaches any other way — a path it builds at run time,
 a PHP script it runs in another process, the code a shell gate builds — are
 declared in its header as `covers:` globs (`**` crosses directories, `*`
-stays within one segment); a shell gate's `covers:` is its whole
-declaration.
+stays within one segment). A glob is written from the site root
+(`maintenance_scripts/...`, `public_html/includes/X.php`) or from
+`public_html/` (`includes/X.php`); the parser settles which by where its
+fixed part exists (`harness_covers_resolve()`), and
+`tests/unit/covers_globs_resolve_test.php` fails a path that exists in
+neither. A shell gate's `covers:` is its whole
+declaration, so a shell gate without one is never reused, and `--changed`
+selects it on every change.
 
 **Finer reach: the functions a suite ran.** Where the PHP extension xhprof is
-loaded (on dev: `sudo apt install php8.3-xhprof`; nothing installs it
-elsewhere, and a box without it is simply file level), the runner starts each
+loaded (on dev, for the command line only: Ubuntu ships no xhprof package
+for PHP 8.5, so it is built from PECL — `pecl download xhprof`, then
+`phpize8.5 && ./configure && make` in its `extension/` folder — copied into
+`php-config8.5 --extension-dir` and enabled with `phpenmod -v 8.5 -s cli
+xhprof`; a PHP minor upgrade needs a rebuild. Nothing installs it elsewhere,
+and a box without it is simply file level), the runner starts each
 PHP suite with `tests/lib/function_trace.php` prepended
 (`-d auto_prepend_file`), which turns on xhprof's function trace before the
 suite's first line. The contract then also carries `functions`: every
@@ -164,7 +174,9 @@ holds, and the summary names which:
 - its own file changed, or a fixture in its area (`tests/X/fixtures/` selects
   the suites under `tests/X/`; `tests/fixtures/` selects everything);
 - a changed file is in its recorded `files` or matches its `covers`;
-- it drives the web server (`needs: [dev-web]`) and a core directory
+- it drives the web server (`needs: [dev-web]`, or its last run requested a
+  page from this site through `harness_request()`, which the result records as
+  `web`) and a core directory
   (`includes/`, `data/`, `logic/`, `views/`, `adm/`, `api/`, `ajax/`,
   `theme/`, `serve.php`) or its own plugin changed — Apache-side reach is not
   in the process's include list.
@@ -310,7 +322,8 @@ suite's process loaded (the same list the coverage map records) plus its
 `covers` globs are a complete statement of what the result depends on. That
 is true of a PHP suite that reported its files and of a shell gate, whose
 `covers` is its whole declaration. It is false for a crash or timeout, for a
-suite with `needs: [dev-web]` (Apache-side reach is not in its include list),
+suite with `needs: [dev-web]` or a result marked `web` (Apache-side reach is
+not in its include list),
 and for `live`, `prod-verify` and `deploy` suites, which are never reused.
 
 A run then **borrows** a suite's result from a record instead of running it
@@ -564,6 +577,11 @@ Fixtures and teardown (all LIFO, run automatically at finish or on crash):
 - `make_machine_key($user_id, $name, $permission = 4)` — an API key.
 - `harness_register_row($table, $pkey_col, $id)` / `harness_register_user($user)`
   / `harness_register_key_id($id)`.
+- `harness_delete_users($where, $params)` — delete the users a WHERE clause on
+  `usr_users` names, each through the model, so what they own goes by the
+  deletion rules. A test never deletes a user with raw SQL; `test_user_deletes`
+  fails one that does, apart from the two suites that prove what the database
+  does with a raw delete.
 - `harness_defer(callable)` — any custom teardown.
 
 Register every row a test creates — or register a parent whose declared
@@ -794,6 +812,13 @@ The options cover the whole surface: `encode` (`json`|`form`|`raw`|`multipart`),
 `files` for multipart uploads, `jar` for a cookie session, `cookies` for extra
 cookies, `follow` for redirects, `accept` (defaults to `application/json`, pass
 `null` to omit), `timeout`, `insecure`, and `pin` to force origin pinning on/off.
+
+`harness_requests($jobs, $width = 6)` sends many at once: `$jobs` maps a key of
+yours to `array($method, $url, $opts)`, and the answers come back under the same
+keys, each as `harness_request()` gives it. At most `$width` are in flight, and
+two jobs with the same `jar` never are at once (a jar is a file each request
+rewrites), so a suite that wants speed signs in several users and spreads its
+requests across their jars.
 
 For a browser (cookie) session rather than an API key:
 

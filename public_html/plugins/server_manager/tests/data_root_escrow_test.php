@@ -509,7 +509,12 @@ $port = random_int(18100, 18900);
 $serve = function (bool $locked) use ($doc, $port) {
 	$cmd = 'JY_LOCKED=' . ($locked ? '1' : '0') . ' exec php -S 127.0.0.1:' . $port . ' ' . escapeshellarg($doc . '/router.php') . ' >/dev/null 2>&1';
 	$proc = proc_open($cmd, array(), $pipes);
-	usleep(400000);
+	// Up when it takes a connection (up to 2 s); the probe then decides.
+	for ($n = 0; $n < 40; $n++) {
+		$fp = @fsockopen('127.0.0.1', $port, $errno, $errstr, 0.2);
+		if ($fp) { fclose($fp); break; }
+		usleep(50000);
+	}
 	return $proc;
 };
 $probe_node = new ManagedNode(NULL);

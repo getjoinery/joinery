@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/tests/vault/custody_confirm.mjs, public_html/assets/js/joinery-sealed.js]
 #
 # Runs assets/js/joinery-sealed.js under Node (custody_confirm.mjs): moving
 # stored row keys off a browser-held vault asks the person first, and anything

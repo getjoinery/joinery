@@ -82,6 +82,27 @@ if (!defined('JOINERY_HARNESS_LOADED')) {
 // ==========================================================================
 
 /**
+ * A covers: glob as the repository-relative path the selection compares
+ * against changed files (`public_html/includes/X.php`, `sync/jd-core/**`).
+ * Authors write the site root's form or public_html's: a glob whose fixed
+ * part exists under the site root stays as written; one that exists only
+ * under public_html/ gets that prefix; a leading `../` (public_html's parent)
+ * is dropped. A glob that names nothing either way is returned as written,
+ * and tests/unit/covers_globs_resolve_test.php fails on it.
+ */
+function harness_covers_resolve($glob) {
+	$glob = preg_replace('#^\./#', '', trim($glob));
+	if (strpos($glob, '../') === 0) return substr($glob, 3);
+	if (strpos($glob, 'public_html/') === 0) return $glob;
+	$root = dirname(__DIR__, 3) . '/';
+	$star = strpos($glob, '*');
+	$fixed = $star === false ? $glob : substr($glob, 0, (int)strrpos(substr($glob, 0, $star), '/'));
+	if ($fixed !== '' && file_exists($root . $fixed)) return $glob;
+	if ($fixed !== '' && file_exists($root . 'public_html/' . $fixed)) return 'public_html/' . $glob;
+	return $glob;
+}
+
+/**
  * Parse the @joinery-test header of a file into
  * ['name','tier','env','needs'], or null if the file carries no header.
  *
@@ -136,6 +157,7 @@ function harness_parse_metadata($filepath) {
 			$val = trim($val, "[] \t");
 			$meta[$key] = $val === '' ? array()
 				: array_values(array_filter(array_map('trim', explode(',', $val))));
+			if ($key === 'covers') $meta[$key] = array_map('harness_covers_resolve', $meta[$key]);
 		} elseif ($key === 'timeout') {
 			// Per-test wall-clock cap (seconds). Non-numeric → default; clamped
 			// below, once the tier is known (HARNESS_TIMEOUT_MAX).
@@ -1538,6 +1560,30 @@ function harness_register_model($class, $id) {
 	});
 }
 
+/**
+ * Delete the users a WHERE clause on usr_users names, each through the model,
+ * so every row a user owns goes by the deletion rules with it. A raw DELETE
+ * FROM usr_users leaves those rows behind, and referential_integrity then
+ * fails on whichever test runs next. Returns how many were deleted; a user the
+ * model refuses is reported and left.
+ *
+ *   harness_delete_users("usr_email LIKE ?", array('mapi\\_%@example.test'));
+ */
+function harness_delete_users($where, array $params = array()) {
+	$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT usr_user_id FROM usr_users WHERE " . $where);
+	$q->execute($params);
+	$n = 0;
+	foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) {
+		try {
+			$u = new User((int)$id, TRUE);
+			if ($u->key) { $u->permanent_delete(); $n++; }
+		} catch (\Throwable $e) {
+			echo "  WARNING: could not delete user $id: " . $e->getMessage() . "\n";
+		}
+	}
+	return $n;
+}
+
 function harness_register_key_id($id) {
 	harness_defer(function () use ($id) {
 		$db = DbConnector::get_instance()->get_db_link();
@@ -1758,6 +1804,8 @@ function harness_emit_json($sections = null) {
 	// function trace (tests/lib/function_trace.php).
 	$functions = harness_functions_run();
 	if ($functions !== null) $contract['functions'] = $functions;
+	// It requested pages from this site's web server (tests/lib/http.php).
+	if (!empty($GLOBALS['HARNESS_DROVE_WEB'])) $contract['web'] = true;
 	$json = json_encode($contract);
 	if (php_sapi_name() === 'cli') {
 		echo "\n" . JOINERY_RESULT_SENTINEL . $json . "\n";

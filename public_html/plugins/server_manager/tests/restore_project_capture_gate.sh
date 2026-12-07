@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 60
+# covers: [maintenance_scripts/sysadmin_tools/restore_project.sh]
 #
 # B-1 regression trap. restore_project.sh captures the backup directory with
 #   BACKUP_DIR=$(verify_archive ...)

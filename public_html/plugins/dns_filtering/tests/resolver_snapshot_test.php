@@ -158,9 +158,11 @@ try {
 
 	// ------------------------------------------------------------------
 	section('The version');
-	sleep(1);
 	$again = resolver_snapshot_logic(array())->data;
-	check($again['version'] === $data['version'], 'The same rows give the same version a second later');
+	check($again['version'] === $data['version'], 'The same rows give the same version again');
+	check(isset($data['generated_at']) && resolver_snapshot_version(array('devices' => $data['devices'], 'blocks' => $data['blocks'],
+		'blocklist_sources' => $data['blocklist_sources'])) === $data['version'],
+		'The version is the hash of the content alone: the time it was made is not in it');
 	$r = resolver_snapshot_logic(array('if_version' => $data['version']));
 	check($r->data === array('version' => $data['version'], 'unchanged' => true),
 		'A caller holding the current version is told unchanged', json_encode($r->data));

@@ -5,6 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 60
+# covers: [maintenance_scripts/sysadmin_tools/restore_database.sh, public_html/includes/SecretBox.php, public_html/includes/Globalvars.php, public_html/includes/DbConnector.php]
 #
 # restore_database.sh's key canary (check_secret_key): after a load into the
 # site's own database it says, loudly and with the remedy, when the database's

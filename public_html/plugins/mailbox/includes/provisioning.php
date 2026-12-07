@@ -45,9 +45,12 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mail
  * somebody else's domain could never be fulfilled. An EXISTING domain is
  * reused exactly as it is, whatever was asked.
  *
+ * $fleet is the fleet client the claim is filed through: the caller's own when
+ * it has one (FleetClient::autoEnroll() passes itself), else one made here.
+ *
  * @return array{error: ?string, domain: ?InboundEmailDomain, created: bool}
  */
-function mailbox_provision_domain(string $domain_name, bool $imap_source = false): array {
+function mailbox_provision_domain(string $domain_name, bool $imap_source = false, ?FleetClient $fleet = null): array {
 	$result = array('error' => null, 'domain' => null, 'created' => false);
 
 	$domain_name = strtolower(trim($domain_name));
@@ -74,7 +77,7 @@ function mailbox_provision_domain(string $domain_name, bool $imap_source = false
 
 			if (!$imap_source) {
 				require_once(PathHelper::getIncludePath('plugins/mailbox/includes/FleetClient.php'));
-				(new FleetClient())->fileDomainClaims($domain_name);
+				($fleet ?? new FleetClient())->fileDomainClaims($domain_name);
 			}
 		}
 		$result['domain'] = $domain;

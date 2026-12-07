@@ -4,7 +4,7 @@
 # tier: safe
 # env: any
 # needs: [rust]
-# covers: [sync/jla/**]
+# covers: [sync/jla/**, sync/jd-platform/**]
 # timeout: 300
 #
 # The Joinery Local AI app's own tests ({repo root}/sync/jla): a site address

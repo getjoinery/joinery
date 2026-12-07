@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 30
+# covers: [public_html/plugins/mailbox/provisioning/install_email.sh]
 #
 # install_email.sh writes main.cf through postconf_set, which writes only the
 # settings main.cf does not already hold. Postfix will not read a main.cf

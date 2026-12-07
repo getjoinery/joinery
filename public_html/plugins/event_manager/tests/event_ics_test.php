@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/event_manager/includes/ics_event_route.php, public_html/plugins/event_manager/includes/ics_calendar_route.php, public_html/plugins/event_manager/tests/support/ics_route_runner.php]
  */
 /**
  * ICS feeds — which dates are handed out as calendar entries, and what they say.

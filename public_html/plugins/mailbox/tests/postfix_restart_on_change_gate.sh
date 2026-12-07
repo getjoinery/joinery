@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 60
+# covers: [public_html/plugins/mailbox/provisioning/install_email.sh]
 #
 # install_email.sh runs on every upgrade and every daily converge, and a Postfix
 # restart drops each SMTP session in progress. It restarts Postfix only when

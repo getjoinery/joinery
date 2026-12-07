@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 180
+# covers: [public_html/plugins/mailbox/provisioning/relay-sealer/**, public_html/includes/joinery_direct/DirectProtocol.php, public_html/includes/joinery_direct/DirectIdentity.php, public_html/plugins/mailbox/includes/RelayProtocol.php]
 #
 # Joinery Direct's PHP/Go interop, the relay API's signed envelope, and the
 # relay binary's own unit tests.

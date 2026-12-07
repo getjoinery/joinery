@@ -159,6 +159,21 @@ try {
     ok('explicit source_table override: uses the declared action',
         count($rows) === 1 && $rows[0]['del_action'] === 'cascade');
 
+    // --- Registering again: unchanged rules are left alone, changed ones rewritten
+    $id_of = function () use ($db) {
+        $q = $db->prepare("SELECT del_deletion_rule_id FROM del_deletion_rules WHERE del_target_table = 'zzfix_override_target'");
+        $q->execute();
+        return $q->fetchAll(PDO::FETCH_COLUMN);
+    };
+    $ids = $id_of();
+    DeletionRule::registerModelRules('ZZFixtureOverrideModel');
+    ok('registering unchanged rules again writes nothing: the stored row is the same row', $id_of() === $ids && count($ids) === 1);
+    $db->prepare("UPDATE del_deletion_rules SET del_action = 'prevent' WHERE del_target_table = 'zzfix_override_target'")->execute();
+    DeletionRule::registerModelRules('ZZFixtureOverrideModel');
+    $rows = rules_for_target($db, 'zzfix_override_target');
+    ok('a stored rule that no longer matches its declaration is rewritten to the declared action',
+        count($rows) === 1 && $rows[0]['del_action'] === 'cascade');
+
     // --- Convention-based resolution against a REAL model prefix -----------
     $warnings = DeletionRule::registerModelRules('ZZFixtureConventionModel');
     $rows = rules_for_target($db, 'zzfix_convention_target');

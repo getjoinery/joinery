@@ -5,6 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 120
+# covers: [maintenance_scripts/sysadmin_tools/remove_account.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/install_tools/_site_engine.sh, maintenance_scripts/sysadmin_tools/remove_site_certificate.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
 #
 # remove_account.sh is the tested host teardown that the Server Manager
 # decommission_node job ships and runs to permanently delete a site. What makes
@@ -298,13 +299,14 @@ bare_site gee
 printf 'gee\ntest_gee\ngee_other\ntest_gee_other\npostgres\n' > "$D/databases"
 out="$(run_nodocker gee)"; rc=$?
 chk "G: verifies" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED gee$')|$rc" "1|0"
-chk "G: dropdb is handed the site's password and never prompts" \
-    "$(grep -c '^dropdb -w --force --if-exists -U postgres gee pw=s3cret-gee$' "$D/log")" "1"
+# Root signs in to PostgreSQL by peer: no password, and never the site's.
+chk "G: dropdb signs in by peer and never prompts" \
+    "$(grep -c '^dropdb -w --force --if-exists -U postgres gee pw=$' "$D/log")" "1"
 chk "G: the test suite's database goes with it" "$(grep -cxF test_gee "$D/databases")" "0"
 chk "G: databases named like it stay" "$(grep -cE '^(test_)?gee_other$' "$D/databases")" "2"
 # The database list before the drops and at the verdict, and each of the two
 # roles (joinery_gee, joinery_test_gee) asked before its drop and at the verdict.
-chk "G: PostgreSQL is asked with the site's password every time" "$(grep -c '^psql pw=s3cret-gee$' "$D/log")|$(grep -c '^psql pw=$' "$D/log")" "6|0"
+chk "G: PostgreSQL is asked by peer every time, never with the site's password" "$(grep -c '^psql pw=s3cret-gee$' "$D/log")|$(grep -c '^psql pw=$' "$D/log")" "0|6"
 
 # --- G2: a drop that fails is said, and the site is not verified gone.
 reset
@@ -573,10 +575,10 @@ bare_site gee
 printf 'gee\ntest_gee\npostgres\n' > "$D/databases"
 printf 'plugin removers: mailbox: running provisioning/remove_email.sh\nDROP ROLE refused: role iemap_gee is still granted in database gee_copy\nplugin removers: mailbox: left something behind (exit 1)\nplugin removers: office_editor: ok\nplugin removers: machine state left behind by: mailbox\n' > "$D/removers"
 echo 1 > "$D/removers_rc"
-out="$(run_nodocker gee)"; rc=$?
+out="$(PGPASSWORD=old-admin-pw run_nodocker gee)"; rc=$?
 chk "Q: the runner is told --remove-site, the site name and the site root" "$(grep -c "^runner --remove-site gee $T/fs/var/www/html/gee\$" "$D/log")" "1"
 chk "Q: under the removal's lock, with the config and the tree still there" "$(grep -c '^runner-saw lock-held=yes config=yes tree=yes$' "$D/log")" "1"
-chk "Q: handed the postgres pair the removal resolved, as PGPASSWORD (reviewer2 F3)" "$(grep -c '^runner-pw=s3cret-gee$' "$D/log")" "1"
+chk "Q: handed the postgres password the removal resolved (a machine not yet on peer), as PGPASSWORD (reviewer2 F3)" "$(grep -c '^runner-pw=old-admin-pw$' "$D/log")|$(grep -c 's3cret-gee' "$D/log")" "1|0"
 chk "Q: the removers' transcript is in the removal's" "$(echo "$out" | grep -c '^DROP ROLE refused: role iemap_gee is still granted in database gee_copy$')" "1"
 chk "Q: and runs before the tree goes" "$([ "$(echo "$out" | grep -n '^Running the plugins. host removers' | cut -d: -f1)" -lt "$(echo "$out" | grep -n '^Removing website directories' | cut -d: -f1)" ] && echo yes)" "yes"
 chk "Q: the removal goes on: the tree and the databases go" "$(there /var/www/html/gee)|$(grep -cxF gee "$D/databases")" "no|0"

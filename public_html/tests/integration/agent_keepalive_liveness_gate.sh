@@ -66,12 +66,18 @@ run_case() {
     echo "$2" > "$T/uptime"
     [ -n "$1" ] && touch -d "@$(( $(date +%s) - $1 ))" "$T/run/alive"
     PATH="$T/stub:$PATH" sh "$T/keepalive.sh"
-    for _ in $(seq 1 20); do [ -f "$T/launched" ] && break; sleep 0.1; done
+    # A launch is waited for up to 2 s where one is due (\$3 = launch); where
+    # none is, a short window still catches one started wrongly.
+    if [ "${3:-}" = launch ]; then
+        for _ in $(seq 1 20); do [ -f "$T/launched" ] && break; sleep 0.1; done
+    else
+        sleep 0.3
+    fi
 }
 alive() { kill -0 "$AGENT_PID" 2>/dev/null && echo running || echo stopped; }
 
 echo "=== A hung agent: its file stale for ten minutes, up for an hour ==="
-run_case 600 3600
+run_case 600 3600 launch
 chk "it was stopped" "$(alive)" "stopped"
 chk "a new agent was launched" "$(cat "$T/launched" 2>/dev/null)" "launched"
 chk "the log says why" "$(grep -c 'has not said it is alive for' "$T/agent.log" 2>/dev/null)" "1"

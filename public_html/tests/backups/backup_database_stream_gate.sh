@@ -5,6 +5,7 @@
 # env: dev-only
 # timeout: 180
 # needs: []
+# covers: [maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
 #
 # backup_database.sh: pg_dump | gzip | openssl in one pipeline, and a stream
 # mode that puts the encrypted dump on stdout.

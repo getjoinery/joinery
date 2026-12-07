@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/tests/vault/device_handoff_vector.mjs, public_html/assets/vendor/noble/noble-post-quantum-xwing.min.js, public_html/assets/js/vault-crypto.js, public_html/tests/vault/fixtures/device_handoff_vector.json]
 #
 # Rebuilds tests/vault/fixtures/device_handoff_vector.json with the browser's
 # own vault-crypto.js from seeded randomness and requires the file to match

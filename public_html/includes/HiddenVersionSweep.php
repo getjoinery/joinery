@@ -20,6 +20,7 @@
  * the target row (bkt_hidden_sweep), so every pruner can call this on every
  * pass and it costs a lookup until the folder is due.
  *
+ * @version 1.1 - $test_hooks['run']: a test's offload tick sweeps no real file store
  * @version 1.0
  */
 
@@ -38,7 +39,16 @@ class HiddenVersionSweep {
 	 *  'left' => keys still hidden (the budget ran out), 'refused' => n,
 	 *  'problem' => first refusal or listing failure, '' when none].
 	 */
+	/**
+	 * Test seam. Key: run  callable(BackupTarget $target, string $prefix): ?array, answered
+	 * instead of sweeping, so a test that runs the offload tick touches no real file store.
+	 */
+	public static $test_hooks = array();
+
 	public static function run(BackupTarget $target, string $prefix, ?int $budget_seconds = null, ?int $now = null): ?array {
+		if (isset(self::$test_hooks['run'])) {
+			return call_user_func(self::$test_hooks['run'], $target, $prefix);
+		}
 		$now = $now ?? time();
 		$prefix = ltrim($prefix, '/');
 		$state = self::state($target);

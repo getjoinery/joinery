@@ -880,7 +880,7 @@ harness_defer(function () use ($BK_TYPE_IDS, $BK_HOST_IDS, $RUN) {
 		foreach ($BK_HOST_IDS as $hid) {
 			$db->prepare('DELETE FROM ntf_notifications WHERE ntf_usr_user_id = ?')->execute(array($hid));
 		}
-		$db->prepare('DELETE FROM usr_users WHERE usr_email LIKE ?')->execute(array('bkflow_' . $RUN . '_%'));
+		harness_delete_users('usr_email LIKE ?', array('bkflow_' . $RUN . '_%'));
 	} catch (\Throwable $e) {
 		echo '  WARNING: booking sweep failed: ' . $e->getMessage() . "\n";
 	}

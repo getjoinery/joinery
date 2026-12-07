@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 90
+# covers: [public_html/plugins/mailbox/provisioning/provision_relay.sh]
 #
 # provision_relay.sh 3.0 builds a relay once, from first-boot user-data, and
 # nothing else on the relay ever asks it to run again — but a hand run

@@ -54,6 +54,7 @@
  * verify_tags() is what a reader holding the key checks before it trusts a
  * size or a hash the manifest names.
  *
+ * @version 2.1 - stamp_time(): chain ids are stamped through it, and a test can ask for a new second each time
  * @version 2.0 - tamper tags: add_run() takes the data key and tags the run; run_statement(), verify_tags()
  * @version 1.9 - version 3: one manifest per run, manifest-{seq}.json (manifest_name(), stored_manifest_name(),
  *                newest_manifest_name(), is_manifest_name()); object_keys() names every run's manifest
@@ -157,10 +158,28 @@ class BackupChain {
 		);
 	}
 
+	/**
+	 * Set by a test that makes several runs in a row: each stamp is then a
+	 * second after the last, where two runs in one second would share a chain
+	 * id or an archive name, and the test would otherwise sleep between them.
+	 */
+	public static $unique_seconds_for_tests = false;
+	private static $last_stamp = 0;
+
+	/** The time a chain id or an archive name is stamped with: now. */
+	public static function stamp_time() {
+		$t = time();
+		if (self::$unique_seconds_for_tests) {
+			$t = max($t, self::$last_stamp + 1);
+			self::$last_stamp = $t;
+		}
+		return $t;
+	}
+
 	/** Chain id for a chain starting at this UTC time. */
 	public static function new_chain_id($utc = null) {
-		$utc = $utc ?: gmdate('Y-m-d H:i:s');
-		return self::DIR_PREFIX . gmdate('Ymd_His', strtotime($utc . ' UTC'));
+		$t = $utc ? strtotime($utc . ' UTC') : self::stamp_time();
+		return self::DIR_PREFIX . gmdate('Ymd_His', $t);
 	}
 
 	/** Directory name inside the target prefix. */

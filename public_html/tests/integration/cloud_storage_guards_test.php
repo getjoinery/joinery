@@ -35,6 +35,11 @@
 
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+// The offload tick sweeps every file store in this database for hidden
+// versions; a test must not list or delete in a real bucket (or wait out
+// retries against the fixture store's unresolvable endpoint).
+HiddenVersionSweep::$test_hooks['run'] = function () { return null; };
+harness_defer(function () { HiddenVersionSweep::$test_hooks = array(); });
 
 $dblink = DbConnector::get_instance()->get_db_link();
 $cloud_fixture_id = null;
@@ -147,7 +152,8 @@ try {
 	ok('runOffloadTick: status success when idle', ($tick['status'] ?? '') === 'success');
 	ok('runOffloadTick: the daily check took its slice', strpos((string)$tick['message'], 'not checked (no driver for their file store') !== false
 		|| strpos((string)$tick['message'], 'under the daily check') !== false);
-	unset(CloudStoreInventory::$test_hooks['driver']);
+	// The stand-in driver stays for the last tick: without it the daily check
+	// would HEAD real objects in this database's real file stores.
 	CloudStoreInventory::$test_hooks['record'] = array();
 
 	// With the offloaded file gone as well, there is nothing to move and
@@ -163,6 +169,7 @@ try {
 	}
 
 } finally {
+	CloudStoreInventory::$test_hooks = array();
 	if ($cloud_fixture_id) {
 		$d = $dblink->prepare("DELETE FROM fbb_file_blobs WHERE fbb_file_blob_id = ?");
 		$d->execute([$cloud_fixture_id]);

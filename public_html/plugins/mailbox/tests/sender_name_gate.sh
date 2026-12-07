@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/plugins/mailbox/tests/sender_name.mjs, public_html/plugins/mailbox/assets/mailbox_reader.js]
 #
 # Runs the reader's sender-label helpers under Node (they live inside a DOM-bound
 # IIFE, so sender_name.mjs slices them out and evaluates them alone). The PHP half

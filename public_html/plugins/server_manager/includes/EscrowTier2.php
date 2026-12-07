@@ -34,6 +34,7 @@
  * thing a stolen hosting login can do. A 401 from the provider marks the
  * account refused, so the Hosting tab of Provisioning Setup says so (B77).
  *
+ * @version 1.5 - $sleep_for_tests: the pause between reads, for a test that comes in through EscrowEndpoint
  * @version 1.4 - a Docker host's machine is checked through the record of the server made for its site
  *               (HeldCloudAccounts::host_server_record())
  * @version 1.3 - Hetzner's own command names for a password reset, a rescue, a rebuild, an image, an ISO and an
@@ -49,6 +50,9 @@
 class EscrowTier2 {
 
 	const REREAD_SECONDS = 5;
+
+	/** Set by a test that reaches refusal() through EscrowEndpoint, which passes no $sleep: the pause between reads. */
+	public static $sleep_for_tests = null;
 
 	/** The tests point this at a fake provider: callable(DataRootEscrow, &$why, &$blocked): ?array. */
 	public static $context_override = null;
@@ -178,7 +182,7 @@ class EscrowTier2 {
 						. ' UTC): nothing on its root disk can be trusted. On the holder\'s page: say you did it yourself, or recover the site by a copy from its backups.';
 				}
 				if ($read === 1) {
-					($sleep ?? 'sleep')(self::REREAD_SECONDS);
+					($sleep ?? self::$sleep_for_tests ?? 'sleep')(self::REREAD_SECONDS);
 				}
 			}
 		} catch (Exception $e) {

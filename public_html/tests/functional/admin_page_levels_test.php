@@ -19,7 +19,7 @@
  *
  * Run: php tests/run.php --filter=admin_page_levels
  *
- * @version 1.0
+ * @version 1.1 - pages asked six at a time, two signed-in users per level
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -39,15 +39,21 @@ function apl_below(array $levels, int $level): int {
 	return $below;
 }
 
+// Two signed-in users per level, so the pages are asked several at a time
+// (harness_requests() never sends two at once on one sign-in).
+const APL_USERS_PER_LEVEL = 2;
 $jars = array();
 foreach ($levels as $level) {
-	$user = make_user($suffix . 'L' . $level, $level);
-	$jar = harness_jar_new('apl' . $level);
-	if (harness_web_login($jar, $user->get('usr_email'), 'TestPassword_' . $suffix . 'L' . $level) === null) {
-		check(false, "a level $level user signs in");
-		continue;
+	for ($n = 0; $n < APL_USERS_PER_LEVEL; $n++) {
+		$tag = $suffix . 'L' . $level . 'N' . $n;
+		$user = make_user($tag, $level);
+		$jar = harness_jar_new('apl' . $level . '_' . $n);
+		if (harness_web_login($jar, $user->get('usr_email'), 'TestPassword_' . $tag) === null) {
+			check(false, "a level $level user signs in");
+			continue;
+		}
+		$jars[$level][] = $jar;
 	}
-	$jars[$level] = $jar;
 }
 
 $by_area = array();
@@ -57,25 +63,46 @@ foreach (AccessDeclarations::pages() as $url => $page) {
 }
 ksort($by_area);
 
+// Every page twice: at its level, and at the level below.
+$jobs = array(); $turn = array();
+$jar_for = function ($level) use (&$jars, &$turn) {
+	if (empty($jars[$level])) return null;
+	$i = $turn[$level] = (($turn[$level] ?? -1) + 1) % count($jars[$level]);
+	return $jars[$level][$i];
+};
+foreach ($by_area as $area => $pages) {
+	foreach ($pages as $url => $page) {
+		$level = AdminPageAccess::levelForFile($page['file']);
+		$below = apl_below($levels, $level);
+		if ($jar = $jar_for($level)) {
+			$jobs["at\t$url"] = array('GET', $url, array('jar' => $jar, 'follow' => false, 'timeout' => 60));
+		}
+		if ($level > 0 && ($jar = $jar_for($below))) {
+			$jobs["below\t$url"] = array('GET', $url, array('jar' => $jar, 'follow' => false, 'timeout' => 60));
+		}
+	}
+}
+$answers = harness_requests($jobs, 6);
+
 foreach ($by_area as $area => $pages) {
 	section($area);
 	$opens = 0; $refused = 0; $failures = array();
 	foreach ($pages as $url => $page) {
 		$level = AdminPageAccess::levelForFile($page['file']);
 		$below = apl_below($levels, $level);
-		if (isset($jars[$level])) {
-			$r = harness_request('GET', $url, array('jar' => $jars[$level], 'follow' => false, 'timeout' => 60));
+		if (isset($answers["at\t$url"])) {
+			$r = $answers["at\t$url"];
 			$to_login = $r['status'] === 302 && harness_header_matches($r['headers'], '#^Location:.*/login#i');
 			if ($r['status'] === 401 || $to_login) {
 				$failures[] = "$url: a level $level user is refused (status {$r['status']})";
-			} elseif ($r['status'] >= 500) {
-				$failures[] = "$url: answers {$r['status']} at level $level";
+			} elseif ($r['status'] >= 500 || $r['status'] === 0) {
+				$failures[] = "$url: answers {$r['status']} at level $level" . ($r['error'] !== '' ? " ({$r['error']})" : '');
 			} else {
 				$opens++;
 			}
 		}
-		if ($level > 0 && isset($jars[$below])) {
-			$r = harness_request('GET', $url, array('jar' => $jars[$below], 'follow' => false, 'timeout' => 60));
+		if (isset($answers["below\t$url"])) {
+			$r = $answers["below\t$url"];
 			if ($r['status'] === 401) {
 				$refused++;
 			} else {

@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 60
+# covers: [maintenance_scripts/install_tools/install_agent.sh]
 #
 # The agent and install_agent.sh have to agree about one file, and neither can
 # see the other's source.

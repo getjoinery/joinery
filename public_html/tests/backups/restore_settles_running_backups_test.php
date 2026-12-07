@@ -162,7 +162,7 @@ section('Nothing but the restore reaches the database while it loads (B24)');
 // A page or a scheduled task that wrote mid-load collided with the dump's own
 // rows. While the load runs, the database is not there under its name.
 file_put_contents($dump, "CREATE TABLE marker (id int PRIMARY KEY);\nINSERT INTO marker VALUES (1);\n"
-	. "SELECT pg_sleep(4);\nCREATE TABLE after_pause (id int);\n");
+	. "SELECT pg_sleep(2);\nCREATE TABLE after_pause (id int);\n");
 $cmd = 'bash ' . escapeshellarg($engine) . ' ' . escapeshellarg($scratch) . ' ' . escapeshellarg($dump)
 	. ' --non-interactive --db-user ' . escapeshellarg($db_user);
 $pipes = array();

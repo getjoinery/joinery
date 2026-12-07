@@ -5,6 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 240
+ * covers: [public_html/docs/examples/notes_sample/**]
  */
 /**
  * The author kit's sample plugin, docs/examples/notes_sample

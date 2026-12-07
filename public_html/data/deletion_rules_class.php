@@ -8,6 +8,7 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * when a parent record is permanently deleted. Rules are auto-registered during
  * database updates by scanning all model classes for foreign key patterns.
  *
+ * @version 1.5 - registerModelRules() writes nothing when the rules it works out are the ones stored (every sync rewrote them all)
  * @version 1.4 - a sandboxed plugin's model (SandboxRecord) is left out of the prefix map, so its prefix never
  *   becomes a candidate for a core column, and registers its declared rules only; modelPrefixes() and
  *   knownTables() read the registry (spec sandboxed_plugin_model_files section 5)
@@ -87,11 +88,6 @@ class DeletionRule extends SystemBase {
         $pkey_column = $reflection->hasProperty('pkey_column') ? $reflection->getStaticPropertyValue('pkey_column') : null;
 
         $db = DbConnector::get_instance()->get_db_link();
-
-        // Delete existing rules for this target table only
-        // This allows us to rebuild rules for one model without affecting others
-        $stmt = $db->prepare("DELETE FROM del_deletion_rules WHERE del_target_table = ?");
-        $stmt->execute([$table]);
 
         // Clear cache for any source tables that pointed to this target
         self::$rules_cache = [];
@@ -190,10 +186,37 @@ class DeletionRule extends SystemBase {
         // pruneOrphanedRules() would delete it again. The first sync after
         // that table exists registers it.
         $absent = self::tablesAbsentFromDatabase(array_unique(array_column($pending, 1)));
+        $pending = array_values(array_filter($pending, function ($p) use ($absent) { return !isset($absent[$p[1]]); }));
+
+        // Every sync and deploy registers every model. When the rules worked out
+        // here are the ones already stored, there is nothing to rewrite.
+        $row_of = function ($source, $column, $action, $value, $message, $plugin) {
+            return implode("\0", array_map(function ($v) { return $v === null ? "\1" : (string)$v; },
+                array($source, $column, $action, $value, $message, $plugin)));
+        };
+        $want = array();
         foreach ($pending as list($column, $source_table, $rule)) {
-            if (isset($absent[$source_table])) {
-                continue;
-            }
+            $want[] = $row_of($source_table, $column, $rule['action'], $rule['value'] ?? null, $rule['message'] ?? null, $rule['plugin'] ?? null);
+        }
+        $have = array();
+        $stmt = $db->prepare("SELECT del_source_table, del_target_column, del_action, del_action_value, del_message, del_plugin
+            FROM del_deletion_rules WHERE del_target_table = ?");
+        $stmt->execute([$table]);
+        foreach ($stmt->fetchAll(PDO::FETCH_NUM) as $r) {
+            $have[] = $row_of($r[0], $r[1], $r[2], $r[3], $r[4], $r[5]);
+        }
+        sort($want);
+        sort($have);
+        if ($want === $have) {
+            return $warnings;
+        }
+
+        // Delete existing rules for this target table only
+        // This allows us to rebuild rules for one model without affecting others
+        $stmt = $db->prepare("DELETE FROM del_deletion_rules WHERE del_target_table = ?");
+        $stmt->execute([$table]);
+
+        foreach ($pending as list($column, $source_table, $rule)) {
             $deletion_rule = new DeletionRule(NULL);
             $deletion_rule->set('del_source_table', $source_table);
             $deletion_rule->set('del_target_table', $table);

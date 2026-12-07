@@ -26,6 +26,7 @@
  * happens entirely here, out of this plane's own directory layout, for the same
  * reason serve_agent_binary() takes an architecture rather than a filename.
  *
+ * @version 1.5 - read_file() reads each file of an archive once per process
  * @version 1.4 - read_file_by_hash(): a deployment file found by the sha256 the node's signed manifest lists,
  *                across every published core archive, so a node whose VERSION and manifest disagree (a rollback
  *                under the new release's manifest) still gets the bytes its manifest accepts
@@ -129,10 +130,20 @@ class ReleaseManifestSource {
 		$archive = self::archive_path('', $version);
 		if ($archive === null || !is_file($archive)) { return null; }
 
-		$body = self::extract($archive, $file);
-		if ($body === null || strlen($body) > self::MAX_FILE_BYTES) { return null; }
-		return $body;
+		// A published archive never changes: what one process has read from it
+		// is read once (a by-hash search reads the same archives over again).
+		// Keyed by the archive's size and time too, in case one is replaced.
+		clearstatcache(true, $archive);
+		$key = $archive . "\0" . filesize($archive) . "\0" . filemtime($archive) . "\0" . $file;
+		if (!array_key_exists($key, self::$read_files)) {
+			$body = self::extract($archive, $file);
+			self::$read_files[$key] = ($body === null || strlen($body) > self::MAX_FILE_BYTES) ? null : $body;
+		}
+		return self::$read_files[$key];
 	}
+
+	/** read_file()'s answers in this process: at most the self-update files of each archive held. */
+	private static $read_files = array();
 
 	/**
 	 * The bytes of one self-update file found BY HASH: the published core

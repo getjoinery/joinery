@@ -5,6 +5,7 @@
 # env: any
 # needs: [go, node]
 # timeout: 180
+# covers: [public_html/tests/backups/open_approval_challenge.mjs, public_html/assets/js/recovery-readiness.js, public_html/assets/js/vault-crypto.js, public_html/assets/vendor/noble/noble-post-quantum-xwing.min.js]
 #
 # The agent seals a restore-approval challenge in Go. The person approving opens
 # it in JavaScript, in their own browser, at the moment a restore is waiting.

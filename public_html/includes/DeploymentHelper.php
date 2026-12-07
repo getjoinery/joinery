@@ -5,6 +5,7 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.22 - swapLiveTree()'s settle may be a fraction of a second (a test's is)
  * @version 1.21 - asWebUser() starts the command with a clean environment (WEB_USER_ENV): root's is not the web user's to read
  * @version 1.20 - asWebUser(): a command that loads plugin code runs as the web user when this process is root,
  *                and is refused where the switch cannot be made; schemaAhead() runs its update_database
@@ -820,7 +821,7 @@ class DeploymentHelper {
         $live = rtrim((string)$live_dir, '/');
         $stage = rtrim((string)$stage_dir, '/');
         $backup = rtrim((string)$backup_dir, '/');
-        $settle = ($settle_seconds === null) ? self::opcacheSettleSeconds() : (int)$settle_seconds;
+        $settle = ($settle_seconds === null) ? self::opcacheSettleSeconds() : (float)$settle_seconds;
         $entry = $live . '/' . self::ENTRY_SCRIPT;
         $held = $live . '/' . self::HELD_ENTRY_SCRIPT;
         $result = array('swapped' => false, 'step' => null, 'restored' => false, 'error' => null);
@@ -858,7 +859,7 @@ class DeploymentHelper {
             return $result;
         }
         if ($settle > 0) {
-            sleep($settle);
+            usleep((int)round($settle * 1000000));
         }
 
         // Live to backup, all but the holding script; the kept entry script
@@ -929,7 +930,7 @@ class DeploymentHelper {
             return $result;
         }
         if ($settle > 0) {
-            sleep($settle);
+            usleep((int)round($settle * 1000000));
         }
         $result['swapped'] = true;
         return $result;

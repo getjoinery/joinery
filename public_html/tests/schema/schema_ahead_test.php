@@ -41,7 +41,8 @@ harness_test_mode();
 require_once(PathHelper::getIncludePath('includes/DeploymentHelper.php'));
 
 $db = DbConnector::get_instance()->get_db_link();
-$work = sys_get_temp_dir() . '/schema_ahead_' . getmypid();
+// On disk, not in /tmp (a RAM disk): the staged tree is a copy of the whole site.
+$work = harness_scratch_dir('schema_ahead') . '/work';
 $stage = $work . '/upgrades';
 $site = $work . '/site';
 $conf = $site . '/config';
@@ -64,7 +65,10 @@ try {
 	mkdir($stage, 0700, true);
 	mkdir($conf, 0700, true);
 	symlink(PathHelper::getSiteRoot() . '/vendor', $site . '/vendor');
-	exec('cp -a ' . escapeshellarg(PathHelper::getRootDir()) . ' ' . escapeshellarg($stage . '/public_html') . ' 2>&1', $out, $rc);
+	// A real copy (never hardlinks: an edit to the stage would reach the real
+	// tree), less what no release archive carries: specs and tests.
+	exec('rsync -a --exclude=/specs --exclude=/tests ' . escapeshellarg(PathHelper::getRootDir() . '/') . ' '
+		. escapeshellarg($stage . '/public_html/') . ' 2>&1', $out, $rc);
 	check($rc === 0, 'the tree is copied as the staged public_html', implode("\n", $out));
 	// As the core archive has it: config/ with the template install.sh seeds a site from.
 	mkdir($stage . '/config');

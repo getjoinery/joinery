@@ -5,6 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 240
+ * covers: [public_html/utils/create_install_sql.php]
  */
 /**
  * The install SQL a release ships is a function of the schema and the version

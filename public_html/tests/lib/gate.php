@@ -43,6 +43,8 @@
  * while the real gate is held; JOINERY_GATE_CUTOFF (same gating) lowers the
  * queue cutoff so such a test can exercise the wait.
  *
+ * @version 1.6 - a result that drove the web server (`web`, recorded by the harness) is never reach-complete, as a dev-web one
+ * @version 1.5 - a shell gate that declares no covers: is never reach-complete, so it is never borrowed
  * @version 1.4 - the tree id survives a cone directory the repository no longer has
  * @version 1.3 - the tree id survives an untracked path outside a sparse checkout's cone (the add names the cone)
  * @version 1.2 - a difference inside function bodies blocks reuse only for a suite that ran one of them
@@ -422,8 +424,9 @@ function gate_prune($dir) {
 
 /**
  * Is a result a complete statement of what it depends on? True for a PHP
- * suite whose process reported its files and for a shell gate (its covers
- * is its whole declaration by rule). False for a crash or timeout (no files
+ * suite whose process reported its files and for a shell gate that declares
+ * covers: (its covers is its whole declaration by rule, so one with none is
+ * not). False for a crash or timeout (no files
  * reported), for a suite driving the web server (Apache-side reach is not in
  * its include list), and for the live, prod-verify and deploy suites, which
  * are never reused.
@@ -435,8 +438,11 @@ function gate_reach_complete(array $r, array $meta) {
 	if (in_array($meta['tier'] ?? '', array('live', 'deploy'), true)) return false;
 	if (($meta['env'] ?? '') === 'prod-verify') return false;
 	if (in_array('dev-web', $meta['needs'] ?? array(), true)) return false;
+	if (!empty($r['web'])) return false; // it drove the web server without declaring dev-web
 	$is_sh = strtolower(pathinfo($r['path'] ?? '', PATHINFO_EXTENSION)) === 'sh';
-	if ($is_sh) return !isset($r['note']) || strpos($r['note'], 'shell gate') === 0;
+	// A shell gate's covers is its whole declaration, so one that declares none
+	// has said nothing about what it tests: it is never borrowed, it runs.
+	if ($is_sh) return !empty($meta['covers']) && (!isset($r['note']) || strpos($r['note'], 'shell gate') === 0);
 	return !empty($r['files']);
 }
 

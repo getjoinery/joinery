@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 30
+# covers: [public_html/tests/unit/joinery_poll_hidden.mjs, public_html/assets/js/joinery-poll.js]
 #
 # Runs assets/js/joinery-poll.js under Node (joinery_poll_hidden.mjs): a loop
 # pauses in a hidden tab by default, and keeps asking when it was created with

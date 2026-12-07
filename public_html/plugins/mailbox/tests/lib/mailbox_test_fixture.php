@@ -101,8 +101,7 @@ function mailbox_purge_domains(string $domain_like, ?string $user_email_like = n
 		}
 
 		if ($user_email_like !== null) {
-			$uq = $db->prepare("DELETE FROM usr_users WHERE usr_email LIKE ?");
-			$uq->execute(array($user_email_like));
+			harness_delete_users('usr_email LIKE ?', array($user_email_like));
 		}
 	} catch (\Throwable $e) {
 		// preClean is best-effort — never let orphan-sweeping fail a test.

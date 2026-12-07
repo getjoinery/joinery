@@ -5,6 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 180
+ * covers: [public_html/utils/sandbox_*.php]
  */
 /**
  * The fenced runtime (specs/sandboxed_php_plugins.md WP3, design 4): what a

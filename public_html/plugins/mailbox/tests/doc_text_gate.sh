@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/plugins/mailbox/tests/doc_text.mjs, public_html/plugins/mailbox/assets/mailbox_doc_text.js, public_html/plugins/mailbox/tests/lib/whatwg_text_decoder.js, public_html/plugins/mailbox/tests/fixtures/doc_text/**]
 #
 # The browser's document reader (assets/mailbox_doc_text.js), which reads a
 # Fortress attachment's text on the owner's device, held to the server's

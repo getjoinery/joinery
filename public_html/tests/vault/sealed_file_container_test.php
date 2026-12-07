@@ -17,9 +17,10 @@ $work = harness_scratch_dir('sealed_file_container');
 
 /** Deterministic filler, so a recovered range can be asserted without holding a copy. */
 function sfc_pattern($size, $seed = 31) {
-	$out = '';
-	for ($i = 0; $i < $size; $i++) { $out .= chr(($i * $seed + 7) & 0xff); }
-	return $out;
+	// Byte i depends only on i mod 256, so one 256-byte cycle, repeated.
+	$cycle = '';
+	for ($i = 0; $i < 256; $i++) { $cycle .= chr(($i * $seed + 7) & 0xff); }
+	return substr(str_repeat($cycle, intdiv($size, 256) + 1), 0, $size);
 }
 
 function sfc_write($work, $name, $bytes) {

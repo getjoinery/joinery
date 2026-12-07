@@ -146,10 +146,15 @@ check(!VaultUnlock::isOpen($uid), 'The laptop\'s window is closed by Lock');
 
 section('The absolute cap ends a borrowed window');
 $as(null);
-vault_fixture_open_window($uid, $kp['secret'], 'user', array('idle' => null, 'absolute' => 1), VaultAudit::VIA_PASSKEY);
+vault_fixture_open_window($uid, $kp['secret'], 'user', array('idle' => null, 'absolute' => 3600), VaultAudit::VIA_PASSKEY);
 $as($laptop);
 check(VaultUnlock::isOpen($uid), 'Open right after the unlock');
-sleep(2);
+// Past the cap: the laptop's own slot armed two hours ago (not the website's window).
+$borrowed_meta = 'vaultmeta:~apk' . $laptop->key . ':' . $uid . ':user';
+$meta = vault_store_get($borrowed_meta);
+check(is_array($meta) && isset($meta['armed']), 'the laptop\'s slot carries its arming time', $borrowed_meta);
+$meta['armed'] = time() - 7200;
+vault_store_put($borrowed_meta, $meta);
 check(!VaultUnlock::touchActivity($uid), 'Activity cannot keep it past the cap');
 check(!VaultUnlock::isOpen($uid), 'Closed once past the cap');
 

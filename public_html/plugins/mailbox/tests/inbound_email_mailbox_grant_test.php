@@ -199,7 +199,7 @@ class InboundEmailMailboxGrantTest {
 			if ($aid) { try { $this->db->prepare("DELETE FROM iea_inbound_email_aliases WHERE iea_inbound_email_alias_id = ?")->execute([$aid]); } catch (\Throwable $e) {} }
 		}
 		foreach ([$this->user1_id, $this->user2_id] as $uid) {
-			if ($uid) { try { $this->db->prepare("DELETE FROM usr_users WHERE usr_user_id = ?")->execute([$uid]); } catch (\Throwable $e) {} }
+			if ($uid) { harness_delete_users('usr_user_id = ?', array((int)$uid)); }
 		}
 		if ($this->domain_id) {
 			try { $this->db->prepare("DELETE FROM ied_inbound_email_domains WHERE ied_inbound_email_domain_id = ?")->execute([$this->domain_id]); } catch (\Throwable $e) {}

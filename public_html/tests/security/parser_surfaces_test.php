@@ -99,6 +99,9 @@ foreach ($dirs as $dir) {
 		}
 		$hits = array();
 		foreach ($tokens as $t) {
+			// The three patterns below each need the token's text: a file
+			// without it is passed over before they run on it.
+			if (stripos($src, $t) === false) continue;
 			// Code, not prose: the token as a call or a type, on a line that is not a comment.
 			if (preg_match('/^[^*\n]*(?<![A-Za-z0-9_$\\\\])' . preg_quote($t, '/') . '\s*(\(|::|;|,|\)|$)/m', $src)
 					|| preg_match('/^[^*\n]*\bnew\s+\\\\?' . preg_quote($t, '/') . '\b/m', $src)

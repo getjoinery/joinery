@@ -186,10 +186,14 @@ check($res['foreground_more'] === false && $res['more'] === true, 'and the answe
 section('A foreground slice is short whatever the site allows');
 VaultDeferredWork::resetForTests();
 list($long) = fake_consumer('t_long', 100000, 0.005, false, array('foreground' => true));
+// The cap and the overrun threshold at a quarter, so neither is waited out in full.
+VaultDeferredWork::$wait_scale_for_tests = 0.25;
+harness_defer(function () { VaultDeferredWork::$wait_scale_for_tests = 1.0; });
+$cap = VaultDeferredWork::FOREGROUND_SLICE_SECONDS * 0.25;
 $started = microtime(true);
 VaultDeferredWork::drain($uid, $scope, 60.0, true);
 $elapsed = microtime(true) - $started;
-check($elapsed < VaultDeferredWork::FOREGROUND_SLICE_SECONDS + 1, 'the cap holds (' . round($elapsed, 2) . 's)');
+check($elapsed >= $cap - 0.1 && $elapsed < $cap + 1, 'the cap holds, not the slice asked for (' . round($elapsed, 2) . 's)');
 check($long['remaining'] > 0, 'and it stopped with work left over');
 
 section('The answer times each consumer');
@@ -340,10 +344,10 @@ section('A long turn past its slice is not an overrun, a slice turn is');
 VaultDeferredWork::resetForTests();
 VaultDeferredWork::register('t_ov_slice',
 	function () { static $n = 0; return $n++ < 1; },
-	function (int $u, VaultKey $k, float $d): int { usleep(2600000); return 1; });
+	function (int $u, VaultKey $k, float $d): int { usleep(900000); return 1; });   // past the 0.5 s threshold (scaled)
 VaultDeferredWork::register('t_ov_long',
 	function () { static $n = 0; return $n++ < 2; },
-	function (int $u, VaultKey $k, float $d): int { usleep(2600000); return 1; },
+	function (int $u, VaultKey $k, float $d): int { usleep(900000); return 1; },
 	array('lane' => 'long'));
 $ov_log = tempnam(sys_get_temp_dir(), 'vdw_ov_');
 harness_defer(function () use ($ov_log) { @unlink($ov_log); });

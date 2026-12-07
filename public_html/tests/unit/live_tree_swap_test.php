@@ -133,7 +133,7 @@ section('swapLiveTree never leaves public_html without serve.php');
 $b = lts_fresh($root, 'swap', 1000);
 $real_times = array(filemtime("$b/live/serve.php"), filemtime("$b/stage/serve.php"));
 $pid = lts_watch_start("$b/live/serve.php", "$b/stop", "$b/report");
-$swap = DeploymentHelper::swapLiveTree("$b/live", "$b/stage", "$b/backup", 1);
+$swap = DeploymentHelper::swapLiveTree("$b/live", "$b/stage", "$b/backup", 0.3);
 list($missing, $holding, $holding_time) = lts_watch_stop($pid, "$b/stop", "$b/report");
 check($swap['swapped'] === true && $swap['error'] === null, 'the swap completes', json_encode($swap));
 check($missing === 0, 'serve.php is there throughout', "missing $missing times");
@@ -193,7 +193,7 @@ if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
 	mkdir("$b/stage/stuck", 0755);
 	chmod("$b/stage/stuck", 0555);
 	$pid = lts_watch_start("$b/live/serve.php", "$b/stop", "$b/report", "<?php echo 'OLD';\n", $full);
-	$swap = DeploymentHelper::swapLiveTree("$b/live", "$b/stage", "$b/backup", 1);
+	$swap = DeploymentHelper::swapLiveTree("$b/live", "$b/stage", "$b/backup", 0.3);
 	list($missing_r, , , $early) = lts_watch_stop($pid, "$b/stop", "$b/report");
 	chmod("$b/stage/stuck", 0755);
 	check($swap['swapped'] === false && $swap['step'] === 'deploy', 'it reports the deploy step', json_encode($swap));

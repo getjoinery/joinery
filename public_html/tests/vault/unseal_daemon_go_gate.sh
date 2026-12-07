@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 300
+# covers: [maintenance_scripts/install_tools/joinery_unseal/**, public_html/tests/vault/fixtures/xwing_vector.json, public_html/plugins/mailbox/provisioning/relay-sealer/xwing.go]
 #
 # The unseal daemon's own Go tests (specs/unseal_daemon.md WP2), run from the
 # platform's runner so they are part of `run.php safe` rather than something
@@ -50,7 +51,18 @@ fi
 export GOTOOLCHAIN=local
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
-export GOCACHE="${GOCACHE:-${WORK}/cache}"
+# A build cache kept between runs, one per user (the dashboard runs as the
+# web user), under the site's cache/: a cold cache recompiled everything,
+# twice with -race. Not /tmp, which is a RAM disk. The run's own work stays
+# in WORK. A cache Go cannot use is replaced by the run's own.
+GO_CACHE_KEPT="${HERE}/../../../cache/tests/go_build_cache/uid$(id -u)"
+if [ -z "${GOCACHE:-}" ]; then
+    if mkdir -p "${GO_CACHE_KEPT}" 2>/dev/null && [ -w "${GO_CACHE_KEPT}" ]; then
+        export GOCACHE="$(cd "${GO_CACHE_KEPT}" && pwd)"
+    else
+        export GOCACHE="${WORK}/cache"
+    fi
+fi
 
 if (cd "${SRC}" && go vet ./... >"${WORK}/vet" 2>&1); then
     ok "go vet is clean"

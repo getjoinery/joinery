@@ -39,6 +39,9 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+// Runs in a row stamp chain ids and archive names a second apart without sleeping between them.
+BackupChain::$unique_seconds_for_tests = true;
+harness_defer(function () { BackupChain::$unique_seconds_for_tests = false; });
 require_once(__DIR__ . '/../lib/s3_fixtures.php');
 require_once(__DIR__ . '/../lib/cloud_fixtures.php');
 
@@ -292,7 +295,6 @@ $by = array(); foreach ($index['objects'] as $e) { $by[$e['name']] = $e; }
 check($by['a.jpg']['object_sha256'] === hash('sha256', $a_enc_before), 'the third index still carries a.jpg\'s hash');
 
 @unlink($plan['output_dir'] . '/.' . $slug . '.data.snar');
-sleep(1);
 list($result, $error) = $run($plan);
 check($error === null && strpos((string)$result['message'], 'Full backup') === 0, 'a new chain starts after the snapshot is lost', (string)$error . ' ' . ($result['message'] ?? ''));
 $chain2_d = $chain_dir_of($plan);
@@ -493,24 +495,20 @@ unset($blobs['b.bin']);
 list($result, $error) = $run($keep1);
 check($error === null, 'a run after b.bin\'s blob is gone succeeds', (string)$error);
 $full1 = $make_plan($slug, array('mode' => 'full', 'keep_days' => 1));
-sleep(1);
 list($result, $error) = $run($full1, true);
 check($error === null && strpos((string)$result['message'], 'pruned') === false,
 	'a standalone full beside an older one in the window\'s cover prunes nothing', (string)$error . ' ' . ($result['message'] ?? ''));
 $age_history();
-sleep(1);
 list($result, $error) = $run($full1, true);
 check($error === null && strpos((string)$result['message'], 'pruned 1 old restore point') !== false,
 	'the next standalone full retires the first, past the one covering the window', (string)$error . ' ' . ($result['message'] ?? ''));
 check(s3fx_object($fx, 'bkt', '/' . $base . 'objects/' . $epoch . '/b.bin.enc') !== null, 'b.bin stays: chain 2\'s older indexes still name it');
 @unlink($keep1['output_dir'] . '/.' . $slug . '.data.snar');
-sleep(1);
 list($result, $error) = $run($keep1);
 check($error === null && strpos((string)$result['message'], 'Full backup') === 0, 'a fresh chain starts', (string)$error . ' ' . ($result['message'] ?? ''));
 check(strpos((string)$result['message'], 'pruned') === false, 'chain 2 still covers the window', $result['message']);
 $age_history();
 @unlink($keep1['output_dir'] . '/.' . $slug . '.data.snar');
-sleep(1);
 list($result, $error) = $run($keep1);
 check($error === null && strpos((string)$result['message'], 'Full backup') === 0, 'another fresh chain starts', (string)$error . ' ' . ($result['message'] ?? ''));
 // Chain 2, and the standalone full the newest standalone now covers for.
@@ -542,7 +540,6 @@ foreach (new MultiBackupHistory(array('slug' => $slug, 'deleted' => false)) as $
 }
 check($doomed !== '' && $doomed_keys, 'an older chain with objects is outside the window', json_encode($before));
 @unlink($keep1['output_dir'] . '/.' . $slug . '.data.snar');
-sleep(1);
 list($result, $error) = $run($make_plan($slug, array('keep_days' => 1, 'prunes_cloud' => false)));
 check($error === null && strpos((string)$result['message'], 'pruned') === false,
 	'the run succeeds and prunes nothing it could not delete', (string)$error . ' ' . ($result['message'] ?? ''));
@@ -593,7 +590,6 @@ BackupObjects::$test_hooks['fetch'] = function ($url, $sink) use ($fx, $env_key,
 $rot_plan = $make_plan($slug, array('objects_source' => 'index', 'objects_index_url' => 'https://shelf.invalid/' . $index_key . '?sig=test',
 	'epoch_envelope_urls' => array($epoch => 'https://shelf.invalid/' . $env_key . '?sig=env'),
 	'recovery_fpr' => str_repeat('f', 64)));   // "the recovery key changed": nothing in backup storage is sealed to this
-sleep(1);
 list($result, $error) = $run($rot_plan);
 check($error === null, 'the run succeeds', (string)$error);
 check($fetched_env === 1, 'the envelope link was fetched once');
@@ -626,7 +622,6 @@ BackupObjects::$test_hooks['fetch'] = function ($url, $sink) use ($fx) {
 $lost_plan = $make_plan($slug, array('objects_source' => 'index', 'objects_index_url' => 'https://shelf.invalid/' . $index_key . '?sig=test',
 	'epoch_envelope_urls' => array($epoch => 'https://shelf.invalid/' . $env_key . '?sig=env'),
 	'recovery_fpr' => str_repeat('e', 64)));
-sleep(1);
 list($result, $error) = $run($lost_plan);
 check($error === null, 'the run succeeds: an epoch it cannot open is degraded, not fatal', (string)$error);
 check(strpos((string)$result['message'], '1 epoch envelope (' . $epoch . ') opens only with a retired recovery key') !== false,

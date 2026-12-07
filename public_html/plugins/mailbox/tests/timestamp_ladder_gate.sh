@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/plugins/mailbox/tests/timestamp_ladder.mjs, public_html/plugins/mailbox/assets/mailbox_reader.js]
 #
 # Runs the reader's timestamp ladder under Node (the helpers live inside a
 # DOM-bound IIFE, so timestamp_ladder.mjs slices them out and evaluates them

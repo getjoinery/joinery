@@ -5,6 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 180
+# covers: [maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
 #
 # The single restore engine (maintenance_scripts/sysadmin_tools/restore_database.sh)
 # is the code every restore path now delegates to, yet nothing ever EXECUTED a

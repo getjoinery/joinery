@@ -15,6 +15,7 @@
  * URL-safe, so the editor puts it in a query string unchanged — which matters,
  * because the proof it signs covers that query string byte for byte.
  *
+ * @version 0.1.2 - mint() no longer raises a ttl below one second: a test mints an expired token without waiting
  * @version 0.1.1 - provisionKey() forgets the remembered key first, so a re-mint makes a new one
  * @version 0.1.0
  */
@@ -40,7 +41,7 @@ class OfficeEditorToken {
 	 * browser's origin cannot be read.
 	 */
 	public static function mint($user_id, $file_id, $can_write, $origin, $ttl = self::TTL_SECONDS) {
-		$expires = time() + max(1, (int)$ttl);
+		$expires = time() + (int)$ttl;   // a ttl at or below zero mints a token that is already refused
 		$payload = array(
 			'v' => 1,
 			'u' => (int)$user_id,

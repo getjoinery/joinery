@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 60
+# covers: [public_html/utils/upgrade.php]
 #
 # A failed deploy is preserved as public_html_failed_<timestamp> for diagnosis,
 # but a completed newer deploy ends that usefulness — without cleanup every

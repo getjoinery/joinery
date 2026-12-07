@@ -104,6 +104,10 @@ if ($fixture === null) {
 	harness_skip('multipart flow', 'could not start a local PHP HTTP server on 127.0.0.1');
 } else {
 	harness_defer(function() use ($fixture) { s3mp_stop_fixture($fixture); });
+	// The completion trap below retries on the real 2 s, 4 s schedule unless
+	// the pauses are scaled away; the attempt count is what is checked.
+	S3Signer::$retry_pause_scale = 0;
+	harness_defer(function () { S3Signer::$retry_pause_scale = 1; });
 
 	$creds = [
 		'access_key' => 'TESTKEY', 'secret_key' => 'TESTSECRET',

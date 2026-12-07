@@ -151,7 +151,7 @@ capped_inode="$(stat -c '%i' "$RUN/usr/lib/helper/capped")"
 modes() { for f in "$@"; do stat -c '%a' "$RUN/$f"; done | tr '\n' ' '; }
 
 echo "== the supervisor starts =="
-SUPERVISOR_TEST_INTERVAL=0.5 PATH="$T/bin:$PATH" bash "$SUP" testsite > "$T/out" 2>&1 &
+SUPERVISOR_TEST_INTERVAL=0.2 PATH="$T/bin:$PATH" bash "$SUP" testsite > "$T/out" 2>&1 &
 SUP_PID=$!
 wait_for 5 logged "running; watching"
 chk "it started Apache" "$(calls | grep -c '^start apache2$')" "1"
@@ -185,7 +185,7 @@ chk "cron started again, its jobs left alone" "$(calls | tr '\n' ',')" "start cr
 echo "== a deliberate restart is not raced =="
 : > "$T/calls"
 old="$(pid_of "$PG_PF")"; kill "$old"
-sleep 0.7
+sleep 0.3
 chk "after one or two missed checks nothing has restarted" "$(calls | grep -c 'start postgresql')" "0"
 wait_for 6 logged "postgresql was not running; started it again"
 chk "after three it has" "$(calls | grep -c '^start postgresql$')" "1"
@@ -194,7 +194,7 @@ echo "== held =="
 echo "test hold" > "$RUN/run/joinery/supervisor.hold"
 : > "$T/calls"
 kill "$(pid_of "$FPM_PF")"
-sleep 2.5
+sleep 1.0
 chk "nothing restarts while held" "$(calls | grep -c '^start')" "0"
 rm -f "$RUN/run/joinery/supervisor.hold"
 wait_for 6 bash -c "grep -q '^start php8.5-fpm' '$T/calls'"
@@ -223,7 +223,7 @@ chk "stops Apache, PHP-FPM, cron, then PostgreSQL" "$(calls | tr '\n' ',')" "sto
 echo "== a pid file a power cut left half written =="
 for s in postgresql php8.5-fpm cron; do PATH="$T/bin:$PATH" service "$s" start; done
 printf '\0\0' > "$RUN/var/run/apache2/apache2.pid"; touch "$T/refuse_stale"
-SUPERVISOR_TEST_INTERVAL=0.5 PATH="$T/bin:$PATH" bash "$SUP" testsite > "$T/out" 2>&1 &
+SUPERVISOR_TEST_INTERVAL=0.2 PATH="$T/bin:$PATH" bash "$SUP" testsite > "$T/out" 2>&1 &
 SUP_PID=$!
 wait_for 5 logged "running; watching"
 chk "Apache starts: the stale file goes first" "$(sup --check >/dev/null; echo $?)|$(grep -c 'Apache did not start' "$T/out")" "0|0"

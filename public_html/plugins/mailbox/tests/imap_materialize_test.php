@@ -237,7 +237,7 @@ class ImapMaterializeTest {
 				$this->db->exec("DELETE FROM iea_inbound_email_aliases WHERE iea_ied_inbound_email_domain_id = " . intval($this->domain_id));
 				$this->db->exec("DELETE FROM ied_inbound_email_domains WHERE ied_inbound_email_domain_id = " . intval($this->domain_id));
 			}
-			$this->db->exec("DELETE FROM usr_users WHERE usr_email LIKE 'imat\\_%@example.test'");
+			harness_delete_users("usr_email LIKE 'imat\\_%@example.test'");
 		} catch (\Throwable $e) {}
 	}
 }

@@ -41,7 +41,7 @@ $cve = function ($id, $status, $priority, $published, $severity = '') {
 	$c['_status'] = $status;
 	return $c;
 };
-$tracker = new UbuntuCveTracker(function ($url) use (&$open, &$cve_status, &$down) {
+$fetch = function ($url) use (&$open, &$cve_status, &$down) {
 	if (preg_match('~cves\.json\?package=([^&]+)&limit=(\d+)&offset=(\d+)~', $url, $m)) {
 		$source = rawurldecode($m[1]);
 		if (in_array($source, $down, true)) { return null; }
@@ -63,7 +63,8 @@ $tracker = new UbuntuCveTracker(function ($url) use (&$open, &$cve_status, &$dow
 		return json_encode(array('id' => $m[1], 'priority' => 'medium', 'packages' => $packages));
 	}
 	return null;
-});
+};
+$tracker = new UbuntuCveTracker($fetch);
 // PHP's advisories, as GitHub lists them.
 $php_advisories = array();
 $php_down = false;
@@ -256,6 +257,33 @@ $rebuilt = array('php8.5' => array('source' => 'php8.5', 'version' => '8.5.4-0ub
 $cve_status['CVE-2026-115560'] = array('php8.5' => array('needs-triage', ''));
 $state = $look($rebuilt, array());
 check(IncidentSourcePackageFixUbuntuNewer::from_state($state, $now) === null, 'rebuilt on Ubuntu\'s newest build: the warning clears');
+
+section('A recipe\'s CVE is asked about alone only when nothing read already says');
+
+$asked = array();
+$counting = new UbuntuCveTracker(function ($url) use ($fetch, &$asked) {
+	if (preg_match('~/cves/(CVE-[0-9-]+)\.json~', $url, $m)) { $asked[] = $m[1]; }
+	return $fetch($url);
+});
+$open['php8.5'] = array($cve('CVE-2026-129289', 'needed', 'medium', $iso($now - $day)));
+$cve_status['CVE-2026-129289'] = array('php8.5' => array('needed', ''));
+$cve_status['CVE-2026-115560'] = array('php8.5' => array('released', '8.5.4-0ubuntu1.6'));
+$first = UpstreamFixWatch::check(array(), $counting, array($php), $recipe, array(), $now);
+check($asked === array('CVE-2026-115560'), 'first look: the open one comes from the listing, only the other is asked', json_encode($asked));
+check(($first['recipes']['php8.5']['cves']['CVE-2026-129289']['status'] ?? '') === 'needed'
+	&& ($first['recipes']['php8.5']['cves']['CVE-2026-115560']['status'] ?? '') === 'released',
+	'and both carry their status', json_encode($first['recipes']['php8.5']['cves'] ?? null));
+$asked = array();
+$second = UpstreamFixWatch::check($first, $counting, array($php), $recipe, array(), $now + 3600);
+check($asked === array() && $second['recipes'] === $first['recipes'], 'an hour later nothing is asked: released stays released', json_encode($asked));
+$open['php8.5'] = array();
+$cve_status['CVE-2026-129289'] = array('php8.5' => array('released', '8.5.4-0ubuntu1.7'));
+$asked = array();
+$third = UpstreamFixWatch::check($second, $counting, array($php), $recipe, array(), $now + 7200);
+check($asked === array('CVE-2026-129289') && ($third['recipes']['php8.5']['cves']['CVE-2026-129289']['version'] ?? '') === '8.5.4-0ubuntu1.7',
+	'one gone from the open listing is asked, and its release is read', json_encode(array($asked, $third['recipes']['php8.5']['cves'] ?? null)));
+$cve_status['CVE-2026-129289'] = array('php8.5' => array('needs-triage', ''));
+$cve_status['CVE-2026-115560'] = array('php8.5' => array('needs-triage', ''));
 
 section('The tracker cannot be read');
 

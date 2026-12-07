@@ -5,6 +5,7 @@
  * env: any
  * needs: []
  * timeout: 120
+ * covers: [maintenance_scripts/install_tools/joinery_unseal/bin/*]
  *
  * The unseal daemon, the shipped binary for this box's architecture, driven
  * from PHP on a temporary socket (specs/unseal_daemon.md WP2). Needs no
@@ -318,12 +319,10 @@ check(ud_err($u) === 'unknown_handle', 'the child ended with its parent');
 // ---------------------------------------------------------------------------
 section('The clocks');
 
+// Two windows on the same clock: 31 left idle, 32 kept busy. By the time
+// 32's activity has run 1.8 s, 31 has been idle past its one second.
 $i = ud_call($sock, array('op' => 'open', 'user' => 31, 'scope' => 'vault', 'idle' => 1, 'absolute' => 60));
 $ipub = SealedBox::b64url($i['parts'][0] ?? '');
-usleep(1300000);
-$u = ud_call($sock, array('op' => 'unwrap', 'handle' => (string)($i['fields']['handle'] ?? '')), array(ud_seal('i', $ipub)));
-check(ud_err($u) === 'unknown_handle', 'a window idle past its idle seconds is gone');
-
 $x = ud_call($sock, array('op' => 'open', 'user' => 32, 'scope' => 'vault', 'idle' => 1, 'absolute' => 2));
 $xpub = SealedBox::b64url($x['parts'][0] ?? '');
 $alive = true;
@@ -331,6 +330,8 @@ for ($n = 0; $n < 3; $n++) {
 	usleep(600000);
 	$alive = $alive && ud_ok(ud_call($sock, array('op' => 'unwrap', 'handle' => (string)$x['fields']['handle'], 'activity' => true), array(ud_seal('x', $xpub))));
 }
+$u = ud_call($sock, array('op' => 'unwrap', 'handle' => (string)($i['fields']['handle'] ?? '')), array(ud_seal('i', $ipub)));
+check(ud_err($u) === 'unknown_handle', 'a window idle past its idle seconds is gone');
 usleep(400000);
 $u = ud_call($sock, array('op' => 'unwrap', 'handle' => (string)$x['fields']['handle'], 'activity' => true), array(ud_seal('x', $xpub)));
 check($alive && ud_err($u) === 'unknown_handle', 'activity keeps the idle clock fresh, and the absolute cap ends the window anyway');

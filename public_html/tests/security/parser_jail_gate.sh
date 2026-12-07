@@ -5,6 +5,7 @@
 # env: any
 # needs: [parser-jail]
 # timeout: 120
+# covers: [maintenance_scripts/install_tools/install_parser_jail.sh, maintenance_scripts/install_tools/joinery_jail/bin/*, public_html/includes/DocumentText.php, public_html/includes/SandboxParserInterface.php, public_html/utils/extract_document_text.php, public_html/tests/fixtures/documents/JailProbeParser.php, public_html/tests/fixtures/pdf/pdf_fixtures.php]
 #
 # The parser jail from the outside (specs/parser_jail.md). Runs only where the
 # launcher is installed (needs: parser-jail); tests/unit/document_text_test.php

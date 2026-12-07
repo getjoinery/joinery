@@ -5,6 +5,7 @@
 # env: any
 # needs: [unseal-daemon]
 # timeout: 60
+# covers: [maintenance_scripts/install_tools/install_unseal_daemon.sh, maintenance_scripts/install_tools/joinery_unseal/bin/*, maintenance_scripts/install_tools/joinery_unseal/launch.sh]
 #
 # The unseal daemon as install_unseal_daemon.sh leaves it, from the outside
 # (specs/unseal_daemon.md WP3). Runs only where it is installed (needs:

@@ -58,7 +58,7 @@ LAST="$T/cache/host_converger.last"
 cat > "$FT/install_agent.sh" <<STUB
 #!/usr/bin/env bash
 date +%s%N >> "$T/agent.starts"
-sleep 3
+sleep "\$(cat "$T/agent.sleep" 2>/dev/null || echo 0)"
 date +%s%N >> "$T/agent.ends"
 echo "stub-agent \$1"
 STUB
@@ -67,6 +67,9 @@ cat > "$FT/install_parser_jail.sh" <<'STUB'
 echo "stub-parser-jail $1 $2"
 STUB
 chmod 755 "$FT/install_agent.sh" "$FT/install_parser_jail.sh"
+# The stub sleeps only while a case needs a run holding the lock (three
+# seconds, against a one-second wait); every other run is immediate.
+echo 3 > "$T/agent.sleep"
 SITENAME="$(basename "$T")"
 
 echo "== the runner parses and the lock sits above the first change to the host =="
@@ -160,6 +163,7 @@ chk "it ran no installer" "$(echo "$second" | grep -c 'core installers: running'
 chk "the second recorded no last run" "$(test -e "$LAST" && echo recorded || echo none)" "none"
 chk "the first's record is untouched" "$(sed -n 1p "$LOCK")" "$FIRST"
 wait "$FIRST"
+echo 0 > "$T/agent.sleep"
 chk "the first ran them all regardless" "$(grep -c 'core installers: running' "$T/first.out")" "$CORE_COUNT"
 
 echo "== a record the runner cannot read is reported as unknown, never guessed =="
@@ -373,7 +377,7 @@ echo "== a timer tick leaves a site that is upgrading alone =="
 mkdir -p "$T/uploads"
 : > "$T/uploads/.upgrade.lock"
 starts_before="$(wc -l < "$T/agent.starts" 2>/dev/null || echo 0)"
-flock "$T/uploads/.upgrade.lock" sleep 6 &
+flock "$T/uploads/.upgrade.lock" sleep 2.5 &
 holder=$!
 sleep 1
 out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"; rc=$?

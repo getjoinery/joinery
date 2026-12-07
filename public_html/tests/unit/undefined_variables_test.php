@@ -5,6 +5,7 @@
  * env: dev-only
  * needs: [psalm]
  * timeout: 300
+ * parallel: true
  * covers: [public_html/**.php, maintenance_scripts/**.php]
  */
 /**

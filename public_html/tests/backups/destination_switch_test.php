@@ -43,6 +43,9 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+// Runs in a row stamp chain ids and archive names a second apart without sleeping between them.
+BackupChain::$unique_seconds_for_tests = true;
+harness_defer(function () { BackupChain::$unique_seconds_for_tests = false; });
 require_once(__DIR__ . '/../lib/s3_fixtures.php');
 require_once(__DIR__ . '/../lib/cloud_fixtures.php');
 
@@ -182,7 +185,6 @@ check($epoch && in_array($base . 'objects/' . $epoch['id'] . '/envelope.json', $
 section('The first run on another target starts a full chain there');
 
 $a_before = $keys_in('bkt-a');
-sleep(1);   // a chain id is to the second; a new chain in the same second would share one
 list($r3, $e3, $h3) = $run($plan_on($B));
 $c2 = (string)$h3->get('bkh_chain_id');
 check($e3 === null && $c2 !== '' && $c2 !== $c1 && (int)$h3->get('bkh_chain_seq') === 0,
@@ -205,11 +207,9 @@ try {
 }
 
 section('Switching back starts another chain rather than extending the old one');
-sleep(1);
 list($r4, $e4, $h4) = $run($plan_on($A));
 $c3 = (string)$h4->get('bkh_chain_id');
 check($e4 === null && $c3 !== $c1 && $c3 !== $c2 && (int)$h4->get('bkh_chain_seq') === 0, 'back on A, a new chain', (string)$e4);
-sleep(1);
 list($r5, $e5, $h5) = $run($plan_on($B));
 $c4 = (string)$h5->get('bkh_chain_id');
 check($e5 === null && $c4 !== $c2 && (int)$h5->get('bkh_chain_seq') === 0, 'and back on B, another', (string)$e5);
@@ -271,7 +271,6 @@ check(($held_json()['destination'] ?? null) === BackupRunner::destination_of_pla
 	'its held.json names A as the destination it describes', json_encode($held_json()));
 check(BackupObjects::read_held($m_on($B)) === null, 'and is no picture of B');
 
-sleep(1);
 list($m2, $em2, $hm2) = $run($m_on($B));
 check($em2 === null, 'the run on B succeeds', (string)$em2);
 check(in_array($mbase . 'objects/' . $mepoch['id'] . '/a.jpg.enc', $keys_in('bkt-b'), true),
@@ -313,7 +312,6 @@ $newest_index_b = function () use ($fx, $mbase, $keys_in) {
 
 // A clean picture of B first: held.json names a.jpg where B holds it.
 @unlink($out . '/manager/objects/held.json');
-sleep(1);
 list(, $em3) = $run($m_on($B));
 $lost_key = $mbase . 'objects/' . $mepoch['id'] . '/a.jpg.enc';
 check($em3 === null && in_array($lost_key, $keys_in('bkt-b'), true) && isset(BackupObjects::read_held($m_on($B))['a.jpg']),

@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 180
+# covers: [maintenance_scripts/install_tools/*.sh]
 #
 # Run setup again, from the runner's side (plugin_installer_from_the_browser.md
 # D1, D2): a run_plugin_installer root request, carried out by the runner's own

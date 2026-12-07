@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/tests/vault/device_link_code.mjs, public_html/assets/js/device-link.js]
 #
 # Runs assets/js/device-link.js under Node (device_link_code.mjs): the approval
 # page seals a vault only to a device key the typed code was made from, so a key

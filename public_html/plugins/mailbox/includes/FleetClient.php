@@ -21,6 +21,7 @@
  * registration while a slot exists. The Setup tab's ownership row re-verifies
  * them on every check pass — publishing the TXT record is all the user does.
  *
+ * @version 1.11 - autoEnroll() files the new domain's claim through itself, not a fresh client
  * @version 1.10 - refreshCoordinates(): the hourly question; applyCoordinates() keeps the shard a moved slot still
  *                 collects from, and when the coordinates were last asked for
  * @version 1.9 - applyCoordinates() forgets the last pushed map when the slot's shard address or pin changes, so
@@ -190,7 +191,7 @@ class FleetClient extends ServiceClient {
 				if (!$registered) {
 					// Registering files the domain's ownership claim (a slot exists now).
 					require_once(PathHelper::getIncludePath('plugins/mailbox/includes/provisioning.php'));
-					$result = mailbox_provision_domain($domain);
+					$result = mailbox_provision_domain($domain, false, $this);
 					$registered = $result['error'] === null;
 					if ($registered) {
 						$done[] = $domain . ' registered for receiving';

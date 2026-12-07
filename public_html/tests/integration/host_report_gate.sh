@@ -1004,8 +1004,18 @@ cat > "$T/bin/fail2ban-client" <<'STUB'
 #!/bin/bash
 sleep 60
 STUB
+# The script as shipped, with its per-command limit at 2 s instead of 10, run
+# from a copy of the tree around it (it finds its helpers beside itself): the
+# hang costs the limit, whatever the limit is.
+M="$T/mirror"
+mkdir -p "$M/maintenance_scripts/sysadmin_tools"
+ln -s "$ROOT/maintenance_scripts/install_tools" "$M/maintenance_scripts/install_tools"
+ln -s "$ROOT/public_html" "$M/public_html"
+sed 's/^CMD_TIMEOUT=10 /CMD_TIMEOUT=2 /' "$SCRIPT" > "$M/maintenance_scripts/sysadmin_tools/host_report.sh"
+chk "the copy differs from the script only in its limit" \
+    "$(diff "$SCRIPT" "$M/maintenance_scripts/sysadmin_tools/host_report.sh" | grep -c '^[<>]')|$(grep -c '^CMD_TIMEOUT=2 ' "$M/maintenance_scripts/sysadmin_tools/host_report.sh")" "2|1"
 start=$(date +%s)
-PATH="$T/bin:$PATH" bash "$SCRIPT" > "$T/hang.json" 2>/dev/null; rc=$?
+PATH="$T/bin:$PATH" bash "$M/maintenance_scripts/sysadmin_tools/host_report.sh" > "$T/hang.json" 2>/dev/null; rc=$?
 elapsed=$(( $(date +%s) - start ))
 chk "hung fail2ban-client: exit 0" "$rc" "0"
 chk "hung fail2ban-client: jails are unknown" "$(jv "$T/hang.json" fail2ban_jails)" "unknown"

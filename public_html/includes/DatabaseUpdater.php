@@ -6,6 +6,8 @@
  * This class extracts the core functionality from update_database.php to make it
  * reusable for plugin installations and system repairs.
  *
+ * @version 1.9 - isPrimaryKeyColumn() asks pg_catalog instead of information_schema, and a column whose nullability
+ *                already matches its spec is not asked at all (a no-op plugin sync: ~22 s to ~4 s)
  * @version 1.8 - a character column the spec makes longer is widened on every pass, --schema-ahead included
  * @version 1.7 - a new NOT NULL column's 'will be set to NOT NULL' line is a note: it was counted as a schema
  *   change beside the column it describes (0.8.525's apply said Schema changes (2) for one column)
@@ -504,8 +506,10 @@ class DatabaseUpdater {
         $live_nullable = ($live_column_info['is_nullable'] == 'YES');
         
         // Skip nullable constraint changes for primary key columns
-        // Primary keys must always be NOT NULL and cannot be modified
-        if ($this->isPrimaryKeyColumn($table_name, $field_name, $dblink)) {
+        // Primary keys must always be NOT NULL and cannot be modified. Asked
+        // only when spec and table differ: with nothing to change there is
+        // nothing to skip, and this ran once per column on every sync.
+        if ($spec_nullable != $live_nullable && $this->isPrimaryKeyColumn($table_name, $field_name, $dblink)) {
             if ($this->verbose) {
                 $results['notes'][] = "Skipping nullable constraint change for primary key column: {$table_name}.{$field_name}";
             }
@@ -648,13 +652,17 @@ class DatabaseUpdater {
      * CRITICAL SAFETY METHOD: Prevents accidental deletion of primary keys
      */
     private function isPrimaryKeyColumn($table_name, $column_name, $dblink) {
-        $sql = "SELECT 1 FROM information_schema.table_constraints tc
-                JOIN information_schema.key_column_usage kcu 
-                  ON tc.constraint_name = kcu.constraint_name
-                WHERE tc.table_name = ? 
-                  AND tc.table_schema = 'public'
-                  AND tc.constraint_type = 'PRIMARY KEY' 
-                  AND kcu.column_name = ?";
+        // pg_catalog, not information_schema: asked once per column on every
+        // sync and deploy, and the information_schema views cost ~4 ms a call
+        // (2,454 calls made a no-op plugin sync spend ~10 s here).
+        $sql = "SELECT 1 FROM pg_index i
+                JOIN pg_class c ON c.oid = i.indrelid
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+                WHERE c.relname = ?
+                  AND n.nspname = 'public'
+                  AND i.indisprimary
+                  AND a.attname = ?";
         
         try {
             $q = $dblink->prepare($sql);

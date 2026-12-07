@@ -66,6 +66,8 @@
  * stays readable where it is until retention prunes it. A ledger row whose
  * object is gone is kept, with its time and cause.
  *
+ * @version 1.11 - writeMissingLedgerFiles() stops trying a space for the rest of the pass once one run's
+ *                 ledger file fails there, marking that space's other due runs tried
  * @version 1.10 - writeMissingLedgerFiles() takes each run under its lock and asks again whether it is due, so
  *                 overlapping passes try a run once
  * @version 1.9 - a run's chain is recorded at finish: the one the writer names, or the chain its completed names
@@ -666,7 +668,10 @@ class ShelfBroker {
 	/**
 	 * Write the ledger file of every finished run that has none yet and is due
 	 * a try: one that failed is tried again a day later, so a run whose space
-	 * cannot be reached never holds back newer ones. Answers what was written,
+	 * cannot be reached never holds back newer ones, and once one run's write
+	 * fails in a space the pass does not try that space's other runs (they are
+	 * marked tried, so a dead space costs one retry schedule a day, not one per
+	 * run). Answers what was written,
 	 * and how many runs still have none with the newest reason, for the pass
 	 * to report.
 	 *
@@ -674,6 +679,7 @@ class ShelfBroker {
 	 */
 	public static function writeMissingLedgerFiles(int $limit = 50): array {
 		$written = 0;
+		$failed_spaces = array(); // space id => the run whose write failed there this pass, and why
 		$due = array('state' => ShelfRun::STATE_FINISHED, 'ledger_written' => false, 'ledger_due' => true, 'deleted' => false);
 		$runs = new MultiShelfRun($due, array('svr_shelf_run_id' => 'ASC'), $limit);
 		$db = DbConnector::get_instance()->get_db_link();
@@ -692,8 +698,24 @@ class ShelfBroker {
 				foreach (new MultiShelfRun($due + array('svr_shelf_run_id' => (int)$run->key)) as $fresh) {
 					$still_due = $fresh;
 				}
-				if ($still_due && self::writeLedgerFile($still_due)) {
+				if (!$still_due) {
+					continue;
+				}
+				$space_id = (int)$still_due->get('svr_sps_storage_space_id');
+				if (isset($failed_spaces[$space_id])) {
+					// A space that just refused one run's ledger file would make
+					// every other run in it wait out the same retry schedule
+					// (minutes each): mark them tried, due again with it a day later.
+					$still_due->set('svr_ledger_problem', mb_substr('Not tried this pass: the ledger file of run '
+						. $failed_spaces[$space_id]['run'] . ' in the same space failed: ' . $failed_spaces[$space_id]['problem'], 0, 1000));
+					$still_due->set('svr_ledger_tried_time', gmdate('Y-m-d H:i:s'));
+					$still_due->save();
+					continue;
+				}
+				if (self::writeLedgerFile($still_due)) {
 					$written++;
+				} else {
+					$failed_spaces[$space_id] = array('run' => (int)$still_due->key, 'problem' => (string)$still_due->get('svr_ledger_problem'));
 				}
 			} finally {
 				$db->prepare('SELECT pg_advisory_unlock(:k1, :k2)')->execute(array(':k1' => self::LEDGER_LOCK_SPACE, ':k2' => (int)$run->key));

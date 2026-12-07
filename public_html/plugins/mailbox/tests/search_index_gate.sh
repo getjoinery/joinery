@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 600
+# covers: [public_html/plugins/mailbox/tests/search_index.mjs, public_html/plugins/mailbox/assets/mailbox_search_core.js, public_html/plugins/mailbox/tests/fixtures/device_hits_vector.json]
 #
 # Runs MailboxSearchCore (the pure half of a browser's search index over
 # Fortress mail, specs/client_custody_mail.md § R5) under Node: tokenizer,

@@ -178,9 +178,67 @@ function harness_http_boot($argv) {
  *   error          string  cURL error, '' on success
  */
 function harness_request($method, $url, array $opts = array()) {
+	list($ch, $collected) = harness_request_handle($method, $url, $opts);
+	$raw = curl_exec($ch);
+	return harness_request_result($ch, $raw, $collected);
+}
+
+/**
+ * Several requests at once, each answered as harness_request() answers one.
+ * $jobs maps a caller's key to array(method, url, opts); the result has the
+ * same keys. At most $width are in flight, and two jobs naming the same
+ * opts['jar'] never are at once: a cookie jar is a file each request rewrites,
+ * and one signed-in session answers one request at a time anyway.
+ */
+function harness_requests(array $jobs, $width = 6) {
+	$mh = curl_multi_init();
+	$waiting = $jobs;
+	$running = array();   // (int)handle => array(key, handle, collected, jar)
+	$busy = array();      // jar => true
+	$results = array();
+	$start = function () use (&$waiting, &$running, &$busy, $mh, $width) {
+		foreach ($waiting as $key => $job) {
+			if (count($running) >= $width) return;
+			$jar = isset($job[2]['jar']) ? (string)$job[2]['jar'] : '';
+			if ($jar !== '' && isset($busy[$jar])) continue;
+			list($ch, $collected) = harness_request_handle($job[0], $job[1], isset($job[2]) ? $job[2] : array());
+			curl_multi_add_handle($mh, $ch);
+			$running[spl_object_id($ch)] = array($key, $ch, $collected, $jar);
+			if ($jar !== '') $busy[$jar] = true;
+			unset($waiting[$key]);
+		}
+	};
+	$start();
+	while ($running) {
+		curl_multi_exec($mh, $active);
+		while ($done = curl_multi_info_read($mh)) {
+			$ch = $done['handle'];
+			list($key, , $collected, $jar) = $running[spl_object_id($ch)];
+			$raw = curl_multi_getcontent($ch);
+			if ($done['result'] !== CURLE_OK) $raw = false;
+			$results[$key] = harness_request_result($ch, $raw, $collected, curl_strerror($done['result']));
+			curl_multi_remove_handle($mh, $ch);
+			unset($running[spl_object_id($ch)]);
+			if ($jar !== '') unset($busy[$jar]);
+			$start();
+		}
+		if ($running) curl_multi_select($mh, 0.05);
+	}
+	curl_multi_close($mh);
+	$ordered = array();
+	foreach (array_keys($jobs) as $key) $ordered[$key] = $results[$key];
+	return $ordered;
+}
+
+/** A request's cURL handle, ready to run, and the holder its response headers are collected into. */
+function harness_request_handle($method, $url, array $opts = array()) {
 	$absolute = (strpos($url, 'http://') === 0 || strpos($url, 'https://') === 0);
 	$full = $absolute ? $url : harness_http_base_url() . $url;
 	$host = parse_url($full, PHP_URL_HOST);
+	// A request to this site's own web server runs code this process never
+	// loads; the result says so (harness_finish(): `web`), and the runner then
+	// treats the suite as a dev-web one for reuse and --changed.
+	if ($host === parse_url(harness_http_base_url(), PHP_URL_HOST)) $GLOBALS['HARNESS_DROVE_WEB'] = true;
 
 	$headers = isset($opts['headers']) ? $opts['headers'] : array();
 	// Marks the request as a test's, so an error it causes is not reported
@@ -230,14 +288,14 @@ function harness_request($method, $url, array $opts = array()) {
 	// Collected via callback rather than CURLOPT_HEADER so RETURNTRANSFER yields
 	// the body alone — no header-size arithmetic, and each redirect hop resets
 	// the set so the caller sees the response it actually landed on.
-	$response_headers = array();
-	curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($ch, $line) use (&$response_headers) {
+	$collected = new ArrayObject();
+	curl_setopt($ch, CURLOPT_HEADERFUNCTION, function ($ch, $line) use ($collected) {
 		$trimmed = trim($line);
 		if (stripos($trimmed, 'HTTP/') === 0) {
-			$response_headers = array();
+			$collected->exchangeArray(array());
 		}
 		if ($trimmed !== '') {
-			$response_headers[] = $trimmed;
+			$collected[] = $trimmed;
 		}
 		return strlen($line);
 	});
@@ -302,8 +360,13 @@ function harness_request($method, $url, array $opts = array()) {
 		curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
 	}
 
-	$raw = curl_exec($ch);
-	$error = curl_error($ch);
+	return array($ch, $collected);
+}
+
+/** What harness_request() answers, from a handle that has run. */
+function harness_request_result($ch, $raw, ArrayObject $collected, $error = null) {
+	$response_headers = $collected->getArrayCopy();
+	$error = $error === null ? curl_error($ch) : ($raw === false ? $error : '');
 	$status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 	$content_type = (string)curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
 	$redirect_url = (string)curl_getinfo($ch, CURLINFO_REDIRECT_URL);

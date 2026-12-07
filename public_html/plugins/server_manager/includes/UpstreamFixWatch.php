@@ -33,6 +33,8 @@
  *                is not built or raised (ImageMagick's stayed on dev after 1.5)
  * @version 1.5 - ImageMagick is not watched: the platform does not run it (RefusedDependencies,
  *                specs/imagemagick_package_removal.md WP4)
+ * @version 1.5 - a recipe's CVE is asked about alone only when the source's listing does not have it open and no earlier
+ *                look found it released: an hourly run made ~33 slow single-CVE requests (100-900 s, holding the cron pass)
  * @version 1.4 - OpenSSL's and ImageMagick's own advisories are read too (UpstreamAdvisoryOpenssl,
  *                UpstreamAdvisoryImageMagick); commitsFor(): the fix commits a stored advisory names
  * @version 1.3 - recipes() counts the package fix channel's fixes, the automatic ones included (package_fixes_automatic WP6)
@@ -156,8 +158,10 @@ class UpstreamFixWatch {
 		// A package no longer watched (and with no recipe) leaves the state, with
 		// its last answer: nothing is built or raised for what we do not run.
 		$state['sources'] = array_intersect_key($state['sources'], array_flip($sources));
+		$open_by_source = array();
 		foreach ($sources as $source) {
 			$open = $tracker->cvesForPackage($source, UbuntuCveTracker::CODENAME, true);
+			$open_by_source[$source] = $open;
 			$prev = $state['sources'][$source] ?? array('checked_at' => 0, 'unfixed' => array());
 			if ($open === null) {
 				$prev['error'] = 'Ubuntu\'s tracker could not be read';
@@ -197,11 +201,22 @@ class UpstreamFixWatch {
 			$state['sources'][$source] = array('checked_at' => $now, 'error' => '', 'driver' => $driver ? $driver->label() : '', 'unfixed' => $unfixed);
 		}
 		// Active recipes: what Ubuntu has released of each one's CVEs.
+		// A CVE still open on 26.04 is in the source's listing just read; one
+		// Ubuntu released stays released, so last look's answer stands. Only
+		// the rest are asked one by one (each a slow, paced request).
+		$prev_recipes = is_array($state['recipes'] ?? null) ? $state['recipes'] : array();
 		$state['recipes'] = array();
 		foreach ($recipes as $source => $r) {
 			$cves = array();
 			foreach (preg_split('/\s+/', trim((string)$r['cves']), -1, PREG_SPLIT_NO_EMPTY) as $cve) {
-				$st = $tracker->cveStatus($cve, $source);
+				$known = $prev_recipes[$source]['cves'][$cve] ?? null;
+				if (isset($open_by_source[$source][$cve])) {
+					$st = $open_by_source[$source][$cve];
+				} elseif (is_array($known) && UbuntuCveTracker::isDone((string)($known['status'] ?? ''))) {
+					$st = $known;
+				} else {
+					$st = $tracker->cveStatus($cve, $source);
+				}
 				$cves[$cve] = $st === null ? array('status' => 'unknown', 'version' => '') : array('status' => $st['status'], 'version' => $st['version']);
 			}
 			$state['recipes'][$source] = array('version' => (string)$r['version'], 'ubuntu_base' => (string)$r['ubuntu_base'], 'cves' => $cves);

@@ -218,13 +218,13 @@ $mac = function (string $mode) use ($H, $ready) {
 				$ok = !empty($f['json']['data']['finished']);
 			} elseif ($mode === 'slow') {
 				// Working before its first word (a model loading): ask every
-				// 2 s whether to go on, past the first-word limit, then answer.
-				$until = microtime(true) + 14;
+				// second whether to go on, past the first-word limit, then answer.
+				$until = microtime(true) + 11;
 				$going = true;
 				while ($going && microtime(true) < $until) {
 					$a = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H, array('job_id' => $id, 'lines' => ''));
 					$going = ($a['json']['data']['status'] ?? '') === 'running';
-					usleep(2000000);
+					usleep(1000000);
 				}
 				$b = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H, array('job_id' => $id, 'lines' => $chunk('late hello') . "data: [DONE]\n\n"));
 				$f = api_request('POST', '/api/v1/action/joinery_ai/ai_host_finish', $H, array('job_id' => $id, 'ok' => true));
@@ -234,10 +234,10 @@ $mac = function (string $mode) use ($H, $ready) {
 				$ok = true;
 			} elseif ($mode === 'forever') {
 				// Keeps asking, never sends a word, until the site says stop.
-				for ($i = 0; $i < 30 && !$ok; $i++) {
+				for ($i = 0; $i < 40 && !$ok; $i++) {
 					$a = api_request('POST', '/api/v1/action/joinery_ai/ai_host_stream', $H, array('job_id' => $id, 'lines' => ''));
 					$ok = ($a['json']['data']['status'] ?? 'unknown') !== 'running';
-					usleep(2000000);
+					usleep(1000000);
 				}
 			} elseif ($mode === 'stop') {
 				// Keep streaming until the site says stop.
@@ -314,12 +314,14 @@ check($mac_went_right($pid), 'and the Mac is told to stop');
 section('Waiting for the first word counts from when the computer was last heard');
 // ===========================================================================
 
-// A first-word limit of 9 s (the app asks every 2 s; a check-in is recorded at
-// most every 5 s) and a 20 s ceiling, so the test runs in under a minute.
+// A first-word limit of 8 s and a 13 s ceiling. The stand-in computer asks
+// every second and a check-in is recorded at most every 5 s, so one that is
+// working is last heard at most ~6.3 s ago: under the limit, with room for a
+// slow request. Any shorter and a working computer would read as silent.
 class PairedHostProviderShortLimits extends PairedHostProvider {
-	protected function firstTokenTimeoutSeconds(): int { return 9; }
+	protected function firstTokenTimeoutSeconds(): int { return 8; }
 }
-$short = new PairedHostProviderShortLimits($MODEL, 20);
+$short = new PairedHostProviderShortLimits($MODEL, 13);
 $ask = function () use ($short, $MODEL) {
 	$t = microtime(true); $res = null; $err = '';
 	try {
@@ -330,19 +332,19 @@ $ask = function () use ($short, $MODEL) {
 
 $pid = $mac('slow');
 list($res, $err, $took) = $ask();
-check($mac_went_right($pid), 'a computer heard every 2 s while it loads is left to work');
-check($res !== null && ($res['content'][0]['text'] ?? '') === 'late hello' && $took > 12,
+check($mac_went_right($pid), 'a computer heard every second while it loads is left to work');
+check($res !== null && ($res['content'][0]['text'] ?? '') === 'late hello' && $took > 9,
 	'and its answer arrives after the first-word limit has passed', $err . ' ' . round($took, 1) . ' s ' . json_encode($res));
 
 $pid = $mac('silent');
 list($res, $err, $took) = $ask();
 $mac_went_right($pid);
-check($res === null && strpos($err, 'not heard from') !== false && $took < 18,
+check($res === null && strpos($err, 'not heard from') !== false && $took < 13,
 	'a computer not heard from fails after the first-word limit', $err . ' ' . round($took, 1) . ' s');
 
 $pid = $mac('forever');
 list($res, $err, $took) = $ask();
-check($res === null && strpos($err, 'did not start responding') !== false && $took >= 20 && $took < 30,
+check($res === null && strpos($err, 'did not start responding') !== false && $took >= 13 && $took < 21,
 	'one heard but never starting fails at the ceiling', $err . ' ' . round($took, 1) . ' s');
 check($mac_went_right($pid), 'and is told to stop');
 

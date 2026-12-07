@@ -101,6 +101,14 @@ check(!coverage_glob_match('public_html/plugins/*/plugin.json', 'public_html/plu
 $r = coverage_select($tests, $map, array('sync/jd-core/src/order.rs'));
 check(array_keys($r['selected']) === array('public_html/tests/functional/sync/sync_sim_gate.sh'),
 	'a Rust change selects the Rust gate through covers:, and nothing else', json_encode(array_keys($r['selected'])));
+$webby = $T('public_html/tests/functional/webby_test.php');
+$r = coverage_select(array($webby), array($webby['path'] => array('files' => array('public_html/tests/lib/http.php'), 'covers' => array(), 'web' => true)), array('public_html/views/login.php'));
+check(isset($r['selected'][$webby['path']]) && strpos($r['selected'][$webby['path']], 'drives the web server') === 0,
+	'a suite whose last run drove the web server selects on a core change, though its header never said dev-web', json_encode($r['selected']));
+$bare = $T('public_html/tests/integration/bare_gate.sh');
+$r = coverage_select(array($bare), array($bare['path'] => array('files' => array(), 'covers' => array())), array('public_html/includes/Anything.php'));
+check(isset($r['selected'][$bare['path']]) && strpos($r['selected'][$bare['path']], 'no covers') !== false,
+	'a shell gate that declares no covers: is selected by any change: it never said what it tests', json_encode($r['selected']));
 
 section('Uncovered names code, not prose');
 

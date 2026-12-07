@@ -157,6 +157,9 @@ $unlock = function () use ($m_kp) {
 	return EscrowEndpoint::handle('unlock', $raw, array('Identity' => $pub, 'Timestamp' => $ts, 'Nonce' => $nonce,
 		'Signature' => base64_encode(sodium_crypto_sign_detached($msg, sodium_crypto_sign_secretkey($m_kp)))), '192.0.2.10', 'dev.getjoinery.com');
 };
+// The endpoint passes no pause of its own; between its two reads it would sleep 5 s.
+EscrowTier2::$sleep_for_tests = $nosleep;
+harness_defer(function () { EscrowTier2::$sleep_for_tests = null; });
 $r = $unlock();
 $fresh = new DataRootEscrow($row->key, TRUE);
 check(($r['code'] ?? 0) === 403 && strpos((string)($r['error'] ?? ''), 'rescue mode') !== false

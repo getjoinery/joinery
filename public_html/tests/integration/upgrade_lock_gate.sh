@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 60
+# covers: [public_html/utils/upgrade.php]
 #
 # utils/upgrade.php must run one upgrade at a time: staging (SITE/upgrades/)
 # is shared state, so a second run's staging-clear wipes the first run's

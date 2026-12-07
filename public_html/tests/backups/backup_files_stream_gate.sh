@@ -5,6 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 300
+# covers: [maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh]
 #
 # backup_files.sh stream mode, with real tar and real openssl.
 #

@@ -5,6 +5,7 @@
 # env: dev-only
 # timeout: 300
 # needs: []
+# covers: [maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/restore_project.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh]
 #
 # backup_project.sh stream mode: the standalone whole-site archive streams to
 # stdout with NO copy of the site tree made on the way.

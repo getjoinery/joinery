@@ -363,12 +363,28 @@ $dead->set('svr_base_key', $sc->base() . 'manager/');
 $dead->set('svr_state', 'finished');
 $dead->save();
 harness_register_row('svr_shelf_runs', 'svr_shelf_run_id', $dead->key);
+$dead2 = new ShelfRun(NULL);
+$dead2->set('svr_mgn_managed_node_id', (int)$node->key);
+$dead2->set('svr_sps_storage_space_id', (int)$sc->key);
+$dead2->set('svr_base_key', $sc->base() . 'manager/');
+$dead2->set('svr_state', 'finished');
+$dead2->save();
+harness_register_row('svr_shelf_runs', 'svr_shelf_run_id', $dead2->key);
 $c->set('bkt_credentials', array_merge($creds, array('endpoint' => 'http://127.0.0.1:1')));
 $c->save();
+// The dead endpoint is retried on the real schedule (5 s, 20 s, 80 s) unless
+// the pauses are scaled away; the outcome under test is the same either way.
+S3Signer::$retry_pause_scale = 0;
+harness_defer(function () { S3Signer::$retry_pause_scale = 1; });
 $w1 = ShelfBroker::writeMissingLedgerFiles(500);
 $dead = new ShelfRun($dead->key, TRUE);
 check($w1['stuck'] >= 1 && (string)$dead->get('svr_ledger_problem') !== '' && $dead->get('svr_ledger_time') === null,
 	'a ledger file that cannot be written records why, and the pass is told how many are stuck', json_encode($w1));
+$dead2 = new ShelfRun($dead2->key, TRUE);
+check(strpos((string)$dead2->get('svr_ledger_problem'), 'Not tried this pass: the ledger file of run ' . (int)$dead->key . ' in the same space failed') === 0
+	&& (string)$dead2->get('svr_ledger_tried_time') !== '' && $dead2->get('svr_ledger_time') === null,
+	'another run in the same space is not tried after it: marked tried, naming the run that failed, so a dead space costs one retry schedule a pass',
+	(string)$dead2->get('svr_ledger_problem'));
 $tried = (string)$dead->get('svr_ledger_tried_time');
 sleep(1);
 ShelfBroker::writeMissingLedgerFiles(500);

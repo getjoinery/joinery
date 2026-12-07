@@ -63,6 +63,18 @@ cat > "$T/bin/pgrep" <<'EOF2'
 [ -f "$STUB/apt_busy" ]
 EOF2
 chmod 755 "$T/bin/apt-get" "$T/bin/systemctl" "$T/bin/needrestart" "$T/bin/pgrep"
+# The script's clock is `date`, moved on by tick() instead of a real second's
+# wait: "first seen" and the last good check's time must differ between runs.
+# A call naming its own time (-d, -r) is passed through as it is.
+REAL_DATE="$(command -v date)"
+echo 0 > "$STUB/clock_offset"
+cat > "$T/bin/date" <<EOF2
+#!/bin/bash
+for a in "\$@"; do case "\$a" in -d|-d*|--date*|-r|--reference*) exec "$REAL_DATE" "\$@" ;; esac; done
+exec "$REAL_DATE" -d "@\$(( \$("$REAL_DATE" +%s) + \$(cat "$STUB/clock_offset") ))" "\$@"
+EOF2
+chmod 755 "$T/bin/date"
+tick() { echo $(( $(cat "$STUB/clock_offset") + 1 )) > "$STUB/clock_offset"; }
 export PATH="$T/bin:$PATH"
 
 # The script runs from a tree of its own, beside stand-ins for the two scripts
@@ -110,11 +122,11 @@ chk "  each fix carries when it was first seen waiting" "$([ "$FIRST_PHP" = "$(s
 chk "critical fixes (PHP, OpenSSL) are installed at once; a failed install is recorded, and the check stands" \
     "$(grep -c '^install_security_updates$' "$STUB/calls")|$(st at_once_outcome)|$(st pending)" "1|failed|4"
 printf '// x\nUnattended-Upgrade::Allowed-Origins {\n    "LP-PPA-ondrej-php:${distro_codename}";\n};\n' > "$R/etc/apt/apt.conf.d/51joinery-platform-repos"
-: > "$STUB/calls"; sleep 1
+: > "$STUB/calls"; tick
 chk "an outside repository 51joinery-platform-repos names counts; fresh lists are not fetched again" \
     "$(run run)|$(st pending)|$(pk | tr ' ' '\n' | grep -c '^php8.4-cli|8.4.11-1+ubuntu24.04.1+deb.sury.org+1|8.4.12-1+ubuntu24.04.1+deb.sury.org+1|1$')|$(grep -c "^update -qq" "$STUB/calls")" "0|5|1|0"
 chk "  a fix still waiting keeps the time it was first seen" "$(st packages | tr ' ' '\n' | grep '^php8.3-fpm|' | cut -d'|' -f5)" "$FIRST_PHP"
-sed -i 's/0ubuntu0.24.04.13 Ubuntu/0ubuntu0.24.04.14 Ubuntu/' "$STUB/sim"; sleep 1; run run > /dev/null
+sed -i 's/0ubuntu0.24.04.13 Ubuntu/0ubuntu0.24.04.14 Ubuntu/' "$STUB/sim"; tick; run run > /dev/null
 chk "  a new candidate version is a new fix, first seen now" "$([ "$(st packages | tr ' ' '\n' | grep '^php8.3-fpm|' | cut -d'|' -f5)" != "$FIRST_PHP" ] && echo new)" "new"
 touch -d '2 hours ago' "$R/var/lib/apt/lists/"*; : > "$STUB/calls"
 chk "lists unchanged on the mirror keep an old date: this check's own refresh time counts, nothing fetched again" \
@@ -122,7 +134,7 @@ chk "lists unchanged on the mirror keep an old date: this check's own refresh ti
 sed -i 's/^lists_at=.*/lists_at=2026-01-01T00:00:00Z/' "$R/var/lib/joinery/security-check/state"; touch "$STUB/update_fails"
 chk "old lists that cannot be refreshed (another package run holds them): checked on the old lists, saying so" \
     "$(run run)|$(st check)|$(st lists_error | grep -c 'not refreshed')|$(st pending)" "0|ok|1|5"
-rm "$STUB/update_fails"; OK_AT="$(st checked_ok_at)"; touch "$STUB/sim_fails"; sleep 1
+rm "$STUB/update_fails"; OK_AT="$(st checked_ok_at)"; touch "$STUB/sim_fails"; tick
 chk "a simulation that fails: recorded as failed, the last good check's time kept" "$(run run)|$(st check)|$(st checked_ok_at)" "1|failed|$OK_AT"
 rm "$STUB/sim_fails" "$STUB/install_fails"; : > "$STUB/calls"
 chk "an at-once install that works: the check is taken again after it, and only the kernel and the rest wait" \
@@ -192,9 +204,9 @@ DS="$(st docker_series)"
 chk "  a newer series (29.11) than the one installed is recorded: installed, newest, first seen" \
     "$(cut -d'|' -f1-2 <<< "$DS")|$([ "$(cut -d'|' -f3 <<< "$DS")" = "$(st checked_at)" ] && echo t)" "5:29.10.1-1~ubuntu.26.04~resolute|5:29.11.0-1~ubuntu.26.04~resolute|t"
 chk "  and the run says so" "$(grep -c 'Docker 5:29.11.0-1~ubuntu.26.04~resolute is out, a newer release series' "$T/out")" "1"
-sleep 1; run run > /dev/null
+tick; run run > /dev/null
 chk "  still out at the next look: it keeps the time it was first seen" "$(st docker_series)" "$DS"
-printf '%s\n' 5:29.11.1-1~ubuntu.26.04~resolute 5:29.11.0-1~ubuntu.26.04~resolute > "$STUB/docker_avail"; sleep 1; run run > /dev/null
+printf '%s\n' 5:29.11.1-1~ubuntu.26.04~resolute 5:29.11.0-1~ubuntu.26.04~resolute > "$STUB/docker_avail"; tick; run run > /dev/null
 chk "  a newer release of it: first seen now" "$([ "$(cut -d'|' -f3 <<< "$(st docker_series)")" != "$(cut -d'|' -f3 <<< "$DS")" ] && echo new)|$(cut -d'|' -f2 <<< "$(st docker_series)")" "new|5:29.11.1-1~ubuntu.26.04~resolute"
 printf '%s\n' 5:29.10.2-1~ubuntu.26.04~resolute 5:29.10.1-1~ubuntu.26.04~resolute > "$STUB/docker_avail"
 chk "only a patch of the installed series: nothing recorded" "$(run run)|$(st docker_series)" "0|"

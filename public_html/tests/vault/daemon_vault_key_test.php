@@ -5,6 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 240
+ * covers: [maintenance_scripts/install_tools/joinery_unseal/bin/*]
  *
  * The vault with its keys in the unseal daemon (specs/unseal_daemon.md WP4):
  * the shipped binary for this box runs on a temporary socket as this user,

@@ -5,7 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 300
-# covers: [maintenance_scripts/sysadmin_tools/restore_chain.sh, includes/SiteCensus.php]
+# covers: [maintenance_scripts/sysadmin_tools/restore_chain.sh, public_html/includes/SiteCensus.php, maintenance_scripts/sysadmin_tools/backup_envelope.php, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/install_tools/_restore_guard.sh, public_html/utils/restore_objects.php]
 #
 # A copy onto new hardware, end to end on throwaway projects and databases
 # (specs/site_copy.md WP2 and WP3): a chain of a source project, restored with

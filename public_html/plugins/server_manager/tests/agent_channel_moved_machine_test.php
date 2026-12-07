@@ -116,8 +116,11 @@ $node->set('mgn_agent_public_key', base64_encode(sodium_crypto_sign_publickey($o
 $node->save();
 $copy->set('scp_status', SiteCopy::STATUS_RETURNING);
 $copy->save();
+// The retired row's last poll set well in the past, so a claim landing on it
+// shows as a change without waiting out the clock's resolution.
+$retired->set('mgn_agent_last_poll', '2001-01-01 00:00:00');
+$retired->save();
 $before = $poll($retired);
-sleep(1);
 $r = $claim((int)$node->key, sodium_crypto_sign_secretkey($copy_machine));
 check($r['status'] === 200 && $poll($retired) !== $before, 'after going back, the copy\'s machine signing as the node is the copy\'s row',
 	$r['status'] . ' ' . substr((string)$r['body'], 0, 200));

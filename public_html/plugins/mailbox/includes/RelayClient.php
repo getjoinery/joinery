@@ -21,6 +21,8 @@
  * that answered something this code cannot read. MailboxRelay::pollHealth
  * records the class so the Setup tab can say which.
  *
+ * @version 1.7 - under the test harness a connect gives up after 2 s, not 15: a test relay address nothing
+ *                answers made every domain save in a test wait out the full connect timeout
  * @version 1.6 - forTenant(): a tenant's client for a shard named by address and pin
  * @version 1.5 - tenantRemove() takes force (relay 3.20, hosting_paid_launch B6)
  * @version 1.4.1 - sealTarget() comment: the browser refuses an answer without its challenge
@@ -59,6 +61,8 @@ class RelayClient {
 
 	/** Timeouts, in seconds: the numbers the ssh commands carried. */
 	const CONNECT_TIMEOUT = 15;
+	/** Under the test harness: a test's relay address is often one nothing answers, and every domain save pushes to it. */
+	const CONNECT_TIMEOUT_UNDER_TEST = 2;
 	const REQUEST_TIMEOUT = 60;
 	/** A fragment merge waits on root's path unit; the relay itself gives up at 30 s. */
 	const FRAGMENT_TIMEOUT = 45;
@@ -336,7 +340,7 @@ class RelayClient {
 			CURLOPT_SSL_VERIFYPEER  => false,
 			CURLOPT_SSL_VERIFYHOST  => 0,
 			CURLOPT_PINNEDPUBLICKEY => $this->pin,
-			CURLOPT_CONNECTTIMEOUT  => self::CONNECT_TIMEOUT,
+			CURLOPT_CONNECTTIMEOUT  => defined('JOINERY_HARNESS_LOADED') ? self::CONNECT_TIMEOUT_UNDER_TEST : self::CONNECT_TIMEOUT,
 			CURLOPT_TIMEOUT         => $timeout,
 			CURLOPT_FOLLOWLOCATION  => false,
 			CURLOPT_TCP_KEEPALIVE   => 1,

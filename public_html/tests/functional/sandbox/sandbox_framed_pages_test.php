@@ -5,6 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 240
+ * covers: [public_html/utils/sandbox_*.php]
  */
 /**
  * Framed pages (specs/sandboxed_php_plugins.md WP5b, design 9): a plugin's

@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 120
+# covers: [public_html/plugins/mailbox/tests/port_vectors.mjs, public_html/plugins/mailbox/tests/lib/whatwg_text_decoder.js, public_html/assets/vendor/noble/noble-post-quantum-xwing.min.js, public_html/assets/js/vault-crypto.js, public_html/assets/js/html-entities.js, public_html/assets/js/email-digest.js, public_html/assets/js/verdict-check.js, public_html/plugins/mailbox/assets/mailbox_mime.js, public_html/plugins/mailbox/assets/mailbox_fortress.js, public_html/plugins/mailbox/assets/mailbox_search_core.js, public_html/plugins/mailbox/assets/mailbox_filter_match.js, public_html/plugins/mailbox/tests/fixtures/search_core_vectors.json, public_html/plugins/mailbox/tests/fixtures/device_hits_vector.json, public_html/plugins/mailbox/tests/fixtures/device_ai_vectors.json, public_html/plugins/mailbox/tests/fixtures/filter_match_cases.json, public_html/plugins/mailbox/tests/fixtures/mime/**]
 #
 # The vectors the phone apps port the browser's Fortress-mail modules against
 # (specs/fortress_mobile_apps.md WP1, WP5, WP7, WP9, WP10), rebuilt from the

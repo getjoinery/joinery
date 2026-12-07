@@ -172,20 +172,23 @@ while (!feof($s)) {
 }
 echo (strpos($out, 'DONE') !== false && $ended) ? "FINISHED" : "CUT";
 PHP
-    echo '<?php sleep(3); echo "DONE";' > "$T/slow.php"
+    echo '<?php usleep(1500000); echo "DONE";' > "$T/slow.php"
     reload_mid_request() {   # $1 = process_control_timeout
         local d; d="$(mktemp -d)"   # a short path: a socket's is at most 108 bytes
         printf '[global]\npid = %s/fpm.pid\nerror_log = %s/err.log\nprocess_control_timeout = %s\ndaemonize = yes\n[t]\nlisten = %s/s.sock\npm = static\npm.max_children = 2\n' "$d" "$d" "$1" "$d" > "$d/fpm.conf"
         "$BIN" -y "$d/fpm.conf" -n >/dev/null 2>&1 || { echo "NOSTART"; rm -rf "${d:?}"; return; }
         for _ in $(seq 1 25); do [ -S "$d/s.sock" ] && break; sleep 0.2; done
         php "$T/fcgi.php" "$d/s.sock" "$T/slow.php" > "$d/res" &
-        local cp=$!
-        sleep 1
+        local cp=$! fp
+        sleep 0.5
         kill -USR2 "$(cat "$d/fpm.pid")"     # what systemctl reload sends
         wait "$cp"
         cat "$d/res"
-        sleep 1; kill "$(cat "$d/fpm.pid")" 2>/dev/null
-        sleep 0.5; rm -rf "${d:?}"
+        # Stopped, and waited for (up to 3 s) before its directory goes.
+        fp="$(cat "$d/fpm.pid" 2>/dev/null)"
+        [ -n "$fp" ] && kill "$fp" 2>/dev/null
+        for _ in $(seq 1 30); do [ -n "$fp" ] && kill -0 "$fp" 2>/dev/null || break; sleep 0.1; done
+        rm -rf "${d:?}"
     }
     chk "process_control_timeout 0 (the packaged default): a reload cuts it" "$(reload_mid_request 0)" "CUT"
     chk "process_control_timeout 10s (zz-joinery-status.conf): it finishes" "$(reload_mid_request 10s)" "FINISHED"

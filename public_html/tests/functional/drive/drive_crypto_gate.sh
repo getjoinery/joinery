@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/tests/functional/drive/drive_crypto_roundtrip.mjs, public_html/assets/js/vault-crypto.js, public_html/assets/js/drive-crypto.js, public_html/assets/vendor/noble/noble-post-quantum-xwing.min.js]
 #
 # Runs the DriveCrypto browser-crypto round-trip harness under Node's WebCrypto
 # (the passkey PRF unlocker can't run under Playwright, so the crypto is proven

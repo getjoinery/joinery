@@ -130,6 +130,20 @@ $manifest = array(
 	'limits' => array('memory_mb' => 16, 'timeout_ms' => 3000),
 );
 
+/**
+ * A form call as SandboxHost::ui() makes it, with a shorter deadline than the
+ * manifest's 3000 ms: the cases that can only end at the deadline wait 1500 ms
+ * for it, and every other case keeps the manifest's limit.
+ */
+const SBX_PIPE_HANG_MS = 1500;
+function sbx_pipe_ui_hang(string $name, array $values, User $user): array {
+	return SandboxHost::call($name, SandboxLog::KIND_UI, 'go', 'on_ui', array(
+		'handler' => 'go', 'source' => 'form', 'kind' => null, 'page' => null, 'values' => $values,
+		'user' => array('id' => (int)$user->key, 'permission' => (int)$user->get('usr_permission'),
+			'timezone' => (string)($user->get('usr_timezone') ?: '')),
+	), array('max_timeout_ms' => SBX_PIPE_HANG_MS, 'user_id' => (int)$user->key));
+}
+
 /** Run each call unfenced, through the same PHP command line the fence would run. */
 function sbx_pipe_unfenced(): void {
 	SandboxRunner::$command_override = function (array $envelope) {
@@ -282,8 +296,9 @@ try {
 		'The log names the host, never the rest of the address', json_encode($targets));
 
 	section('A call is bounded');
-	$result = SandboxHost::ui($name, 'go', array('mode' => 'loop'), $admin);
-	check($result['status'] === SandboxLog::STATUS_TIMEOUT && $result['duration_ms'] < 4500, 'A plugin that never answers is cut off at its time limit', json_encode($result));
+	$result = sbx_pipe_ui_hang($name, array('mode' => 'loop'), $admin);
+	check($result['status'] === SandboxLog::STATUS_TIMEOUT && $result['duration_ms'] >= SBX_PIPE_HANG_MS - 100 && $result['duration_ms'] < SBX_PIPE_HANG_MS + 1500,
+		'A plugin that never answers is cut off at its time limit', json_encode($result));
 	$result = SandboxHost::ui($name, 'go', array('mode' => 'flood'), $admin);
 	check($result['status'] === SandboxLog::STATUS_ERROR && strpos($result['message'], 'more than 200') !== false, 'More than 200 asks ends the call', $result['message']);
 	$result = SandboxHost::ui($name, 'go', array('mode' => 'long'), $admin);
@@ -301,7 +316,7 @@ try {
 	SandboxRelay::$outbound = function ($method, $url, $body, $headers, $seconds) {
 		return new SafeHttpResponse(200, array(), str_repeat('z', 300000), $url);
 	};
-	$result = SandboxHost::ui($name, 'go', array('mode' => 'pile'), $admin);
+	$result = sbx_pipe_ui_hang($name, array('mode' => 'pile'), $admin);
 	$asked = count(array_filter($result['calls'], function ($c) { return $c['door'] === 'http'; }));
 	check($result['status'] === SandboxLog::STATUS_TIMEOUT && $asked === 1,
 		'One that asks without reading its answers gets no further ask carried out while an answer is unwritten', json_encode(array($result['status'], $asked)));
@@ -367,8 +382,8 @@ try {
 			check(($result['output']['record'][$fprefix . '_text'] ?? null) === 'fenced', 'and its ask reached the API through the relay');
 			check(($result['output']['config'] ?? true) === false, 'It cannot read the site\'s config file');
 			check(true, 'One fenced call with one ask took ' . $ms . ' ms (V4)');
-			$result = SandboxHost::ui($fence_name, 'go', array('mode' => 'loop'), $fence_admin);
-			check($result['status'] === SandboxLog::STATUS_TIMEOUT && $result['duration_ms'] < 3600,
+			$result = sbx_pipe_ui_hang($fence_name, array('mode' => 'loop'), $fence_admin);
+			check($result['status'] === SandboxLog::STATUS_TIMEOUT && $result['duration_ms'] < SBX_PIPE_HANG_MS + 600,
 				'A fenced plugin that never answers is cut off at core\'s deadline, not the launcher\'s', json_encode($result));
 			$result = SandboxHost::ui($fence_name, 'go', array('mode' => 'linger'), $fence_admin);
 			check($result['status'] === SandboxLog::STATUS_OK && $result['duration_ms'] < 1500,

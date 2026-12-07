@@ -58,6 +58,7 @@
  * consumer reports work for that user, so a recipe never judges a half-parsed
  * backlog.
  *
+ * @version 1.4.1 - $wait_scale_for_tests: the foreground cap and the overrun threshold, shortened for a test
  * @version 1.4.0 - two lanes: the long lane runs model work in its own request
  * @version 1.3.0 - a slow has_work answer is logged, naming the consumer
  * @version 1.2.0 - foreground consumers and drains; ms per consumer in each answer; an overrun turn is logged
@@ -82,6 +83,12 @@ class VaultDeferredWork {
 
 	/** A turn this far past its end is logged: it is what a redraw was waiting on. */
 	const OVERRUN_LOG_SECONDS = 2.0;
+
+	/**
+	 * Set by a test only: scales the foreground cap and the overrun threshold,
+	 * which a test otherwise has to wait out in full.
+	 */
+	public static $wait_scale_for_tests = 1.0;
 
 	const LANE_SLICE = 'slice';
 	const LANE_LONG  = 'long';
@@ -257,7 +264,7 @@ class VaultDeferredWork {
 
 		$budget = $budget_seconds !== null ? $budget_seconds : self::sliceSeconds();
 		if ($foreground) {
-			$budget = min($budget, (float)self::FOREGROUND_SLICE_SECONDS);
+			$budget = min($budget, self::FOREGROUND_SLICE_SECONDS * self::$wait_scale_for_tests);
 		}
 		$deadline = microtime(true) + max(0.1, $budget);
 		$slice = array('done' => array(), 'ms' => array(), 'overran' => array());
@@ -398,7 +405,7 @@ class VaultDeferredWork {
 			// tokens), so there is no number past which it is wrong: the long
 			// lane is not overrun-logged. Its time is in the answer's ms.
 			if (self::$consumers[$id]['lane'] === self::LANE_SLICE
-					&& $overrun > self::OVERRUN_LOG_SECONDS && empty($slice['overran'][$id])) {
+					&& $overrun > self::OVERRUN_LOG_SECONDS * self::$wait_scale_for_tests && empty($slice['overran'][$id])) {
 				$slice['overran'][$id] = true;
 				error_log('VaultDeferredWork: consumer ' . $id . ' overran its turn by '
 					. round($overrun, 1) . ' s (user ' . $user_id . ')');

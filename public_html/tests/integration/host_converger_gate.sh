@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 120
+# covers: [maintenance_scripts/install_tools/*.sh, public_html/utils/verify_package.php, public_html/includes/PackageSignature.php, public_html/plugins/server_manager/includes/TreeManifestPublisher.php, public_html/utils/root_request.php, public_html/includes/PluginRemoval.php]
 #
 # The host converger's change detection (specs/host_converger.md), run against
 # a temporary site tree as an unprivileged user: the installers themselves
@@ -690,10 +691,11 @@ out=$( ( exec 9>>"$R/cache/other.lock"; flock -n 9; bash "$RUNNER" --remove-site
 chk "a lock held on another file does not count either" "$(echo "$out" | grep -c '^RC=2$')|$(echo "$out" | grep -c '^ran-')" "1|0"
 # The lock held by someone who is not an ancestor: refused on the fresh
 # descriptor, but 9 is not the file.
-( exec 9>>"$RLOCK"; flock -n 9; sleep 3 ) &
+( exec 9>>"$RLOCK"; flock -n 9; exec sleep 30 ) &
+STRANGER=$!
 sleep 0.5
 out=$(bash "$RUNNER" --remove-site --site-root="$R" 2>&1); rc=$?
-wait
+kill "$STRANGER" 2>/dev/null; wait "$STRANGER" 2>/dev/null
 chk "a lock held by a stranger (not in this process's line) is not the caller's" "$rc:$(echo "$out" | grep -c '^ran-')" "2:0"
 # No site config: the removers read it, so nothing runs.
 mv "$R/config/Globalvars_site.php" "$R/config/Globalvars_site.php.off"
@@ -801,7 +803,7 @@ rq_request "$N-b0000005" nonep
 rq_request "$N-b0000006" 'Bad;name'
 out=$(JOINERY_CONVERGER_ENTRY=/dev/null JOINERY_ACTIVE_PLUGINS='' timeout 120 bash "$RQ/nogate.sh" --site-root="$RQ" 2>&1); rc=$?
 chk "the pass finishes, exit 0" "$rc" "0"
-chk "the runner admits the kind beside run_plugin_installer" "$(grep -c '^[[:space:]]*run_plugin_installer|run_plugin_remover) : ;;$' "$RUNNER")" "1"
+chk "the runner admits the kind beside run_plugin_installer" "$(grep -cE '^[[:space:]]*run_plugin_installer\|run_plugin_remover[|)].*\) : ;;$' "$RUNNER")" "1"
 chk "an uninstalled plugin: the request is done, its remover ran once, its directory is gone" \
     "$(rq_exit done "$N-b0000001")|$(wc -l < "$RQ/remp.count" 2>/dev/null | tr -d ' ')|$(test -d "$RPH/plugins/remp" && echo kept || echo gone)" "0|1|gone"
 chk "in that order: the check, the remover, then the files" \

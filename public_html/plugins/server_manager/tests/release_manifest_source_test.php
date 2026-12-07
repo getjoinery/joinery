@@ -250,8 +250,13 @@ if ($core_version === '' || !is_array($pair ?? null) || empty($listed)) {
 		}
 		return '';
 	};
-	$differing = array_values(array_filter($older, function ($v) use ($lists_for_upgrade, $want) { return $lists_for_upgrade($v) !== $want; }));
-	$hint = $differing ? end($differing) : ($older ? end($older) : '');
+	// Newest first, stopping at the first that differs: the same hint as
+	// scanning them all, without unpacking every older archive.
+	$differing = array();
+	foreach (array_reverse($older) as $v) {
+		if ($lists_for_upgrade($v) !== $want) { $differing[] = $v; break; }
+	}
+	$hint = $differing ? $differing[0] : ($older ? end($older) : '');
 	$found = ReleaseManifestSource::read_file_by_hash('public_html/utils/upgrade.php', $want, $hint);
 	check(is_array($found) && hash('sha256', $found['body']) === $want,
 		'found by hash: the bytes hash to what the manifest lists (hint ' . ($hint ?: 'none') . ')');

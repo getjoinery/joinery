@@ -216,8 +216,7 @@ check($c !== null && $c['user_id'] === (int)$owner->key && $c['can_write'] === t
 check(OfficeEditorToken::verify($t['token'], $file->key + 1) === null, 'not for another file');
 $parts = explode('.', $t['token']);
 check(OfficeEditorToken::verify($parts[0] . '.' . strrev($parts[1]), $file->key) === null, 'not with a tampered signature');
-$expired = OfficeEditorToken::mint($owner->key, $file->key, true, 'https://example.org', 1);
-sleep(2);
+$expired = OfficeEditorToken::mint($owner->key, $file->key, true, 'https://example.org', -1);
 check(OfficeEditorToken::verify($expired['token'], $file->key) === null, 'not once expired');
 $bad_origin = OfficeEditorToken::mint($owner->key, $file->key, true, 'javascript:alert(1)');
 check(OfficeEditorToken::verify($bad_origin['token'], $file->key) === null, 'not with an origin that is not an origin');

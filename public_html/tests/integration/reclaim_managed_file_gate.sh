@@ -100,8 +100,8 @@ chk "and the marker is gone afterwards" "$([ -e "$REC/vhost-pending.mysite" ] &&
 
 echo "=== The move waits for the runner's lock ==="
 echo "held" > "$FS/etc/apache2/mods-available/mpm_event.conf"
-( exec 9>>"$SITE/cache/host_installers.lock"; flock 9; sleep 3 ) &
-sleep 1
+( exec 9>>"$SITE/cache/host_installers.lock"; flock 9; sleep 1.8 ) &
+sleep 0.3
 start=$(date +%s)
 run apache_mpm_event >/dev/null 2>&1
 chk "it waited for the holder to let go" "$(( $(date +%s) - start >= 1 ))" "1"

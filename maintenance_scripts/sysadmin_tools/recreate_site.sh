@@ -6,6 +6,9 @@
 # environment and its signed release manifest
 # (specs/multi_tenant_host_hardening.md D9).
 #
+# Version: 1.8 - the run spec's volumes are checked in one engine call, each asked alone only when that fails;
+#                RECREATE_HEALTH_POLL_SECONDS, RECREATE_BUSY_POLL_SECONDS, RECREATE_KILL_GRACE_SECONDS: the
+#               intervals, overridable (a test sets them short)
 # Version: 1.7 - A hold names the start command and system call filter of the failed try beside its base, so
 #                site_refresh.sh 1.9 tries again when either changes (reviewer2 B7 F1)
 # Version: 1.6 - A spec written before a standard volume existed gains it, made empty, before the
@@ -171,6 +174,15 @@ REPLACING="${SITE_ETC}/replacing"
 HOLD_FILE="${TROOT}/var/lib/joinery/site-refresh/held/${SITE}"
 WAIT_SECONDS="${RECREATE_WAIT_SECONDS:-180}"
 [[ "$WAIT_SECONDS" =~ ^[0-9]{1,4}$ ]] || WAIT_SECONDS=180
+# How often the health and the busy checks are asked again, and how long a
+# stopped command is given before it is killed. Tenths of a second at least;
+# the defaults are what a real site needs, a test sets them short.
+interval() {  # VALUE DEFAULT
+    [[ "$1" =~ ^[0-9]{1,3}(\.[0-9])?$ ]] && [ "$1" != "0" ] && [ "$1" != "0.0" ] && echo "$1" || echo "$2"
+}
+HEALTH_POLL="$(interval "${RECREATE_HEALTH_POLL_SECONDS:-}" 2)"
+BUSY_POLL="$(interval "${RECREATE_BUSY_POLL_SECONDS:-}" 5)"
+KILL_GRACE="$(interval "${RECREATE_KILL_GRACE_SECONDS:-}" 10)"
 
 # One replacement of a site at a time; a second asks while the first holds.
 # (Descriptor 8; never handed to a container: see run_on.)
@@ -201,7 +213,7 @@ bounded() {
     BOUNDED_PID="$pid"   # the exit cleanup stops its group, should this script be stopped first
     while kill -0 "$pid" 2> /dev/null; do
         if [ "$t" -ge $(( secs * 2 )) ]; then
-            kill -TERM -- "-$pid" 2> /dev/null; sleep 10; kill -KILL -- "-$pid" 2> /dev/null
+            kill -TERM -- "-$pid" 2> /dev/null; sleep "$KILL_GRACE"; kill -KILL -- "-$pid" 2> /dev/null
             wait "$pid" 2> /dev/null; BOUNDED_PID=""; return 124
         fi
         sleep 0.5; t=$(( t + 1 ))
@@ -284,11 +296,19 @@ if [ -n "$ADDED_VOLUMES" ] && [ -n "$SPEC_DISK" ]; then
         || say "WARNING: ${SITE}'s new volumes are outside its disk allowance; run: bash ${HERE}/../install_tools/docker_disk_pool.sh allow ${SITE} ${SPEC_DISK}"
 fi
 
+# One engine call for all of them (it fails if any is missing); only then is
+# each asked, to name the one that is.
+SPEC_VOLUMES=()
 while IFS= read -r v; do
-    v="${v%%:*}"
-    site_engine volume inspect "$v" > /dev/null 2>&1 \
-        || refuse "the volume ${v} ${SITE}'s run spec mounts does not exist; a run would make it empty"
+    [ -n "$v" ] && SPEC_VOLUMES+=("${v%%:*}")
 done < <(run_spec_list "$SITE" volume)
+if [ "${#SPEC_VOLUMES[@]}" -gt 0 ] && ! site_engine volume inspect "${SPEC_VOLUMES[@]}" > /dev/null 2>&1; then
+    for v in "${SPEC_VOLUMES[@]}"; do
+        site_engine volume inspect "$v" > /dev/null 2>&1 \
+            || refuse "the volume ${v} ${SITE}'s run spec mounts does not exist; a run would make it empty"
+    done
+    refuse "the engine could not show ${SITE}'s volumes together, though each exists"
+fi
 code_volume_is_populated "$SITE" || refuse "${SITE}'s code volume holds no release; this image carries no code to give it"
 
 # Every argument the container is run with, checked now: run_spec_args prints
@@ -336,7 +356,7 @@ wait_up() {
         healthy && return 0
         state="$(site_engine inspect -f '{{.State.Status}}' "$SITE" 2>/dev/null)"
         case "$state" in exited|stopped|dead) return 1 ;; esac
-        sleep 2
+        sleep "$HEALTH_POLL"
     done
     return 1
 }
@@ -487,7 +507,7 @@ settle() {
         busy_in_site || return 1
         [ -z "$BUSY" ] && return 0
         [ "$(date -u +%s)" -lt "$deadline" ] || return 2
-        sleep 5
+        sleep "$BUSY_POLL"
     done
 }
 settle; rc=$?

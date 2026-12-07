@@ -50,7 +50,7 @@
  *
  * Run: php tests/functional/api/mailbox_api_test.php [base_url] [origin_ip]
  *
- * @version 1.0.0
+ * @version 1.0.1 - the round trip is skipped where the site cannot send mail
  */
 
 /** @joinery-test
@@ -106,7 +106,7 @@ function mapi_preclean($db) {
 			$db->exec("DELETE FROM iea_inbound_email_aliases WHERE iea_ied_inbound_email_domain_id IN ($in)");
 			$db->exec("DELETE FROM ied_inbound_email_domains WHERE ied_inbound_email_domain_id IN ($in)");
 		}
-		$db->exec("DELETE FROM usr_users WHERE usr_email LIKE 'mapi\\_%@example.test'");
+		harness_delete_users("usr_email LIKE 'mapi\\_%@example.test'");
 	} catch (\Throwable $e) {}
 	mapi_sweep_round_trip($db);
 }
@@ -449,6 +449,26 @@ try {
 
 	// ------------------------------------------------------------------
 	section('mailbox/send — round trip: mobile send with an attachment shows in the web reader (acceptance #4)');
+	// A real send: only where the site can send its own mail. The send runs
+	// in the web server, which reads the site's stored mail service, not the
+	// local relay this process is pointed at; so the question is asked with
+	// the stored choice put back for the one call. (localdev's stored provider
+	// key does not open there, so it has none.)
+	$web_can_send = (function () {
+		$keys = array('email_service', 'email_fallback_service');
+		$mine = array();
+		foreach ($keys as $k) {
+			$mine[$k] = Globalvars::get_instance()->get_setting($k);
+			$stored = trim((string)get_setting_raw($k));
+			harness_set_setting_mem($k, $stored !== '' ? $stored : 'none');
+		}
+		$can = EmailSender::canSendMail();
+		foreach ($mine as $k => $v) { harness_set_setting_mem($k, $v); }
+		return $can;
+	})();
+	if (!$web_can_send) {
+		harness_skip('round trip: this site cannot send mail (EmailSender::canSendMail() is false)');
+	} else {
 
 	// NOT webmaster_email / dev.getjoinery.com: that domain is this same
 	// platform's own live inbound domain, so a send there loops back through
@@ -533,6 +553,7 @@ try {
 	} else {
 		check(false, 'round-trip send did not complete — skipped the read-back assertions (see send response above)');
 	}
+	}
 
 } catch (\Throwable $e) {
 	// Record the crash as a failing check (the old `$failed++` hit an
@@ -556,7 +577,7 @@ try {
 	// aren't tracked by the harness's User-object cleanup list; remove them
 	// directly, same as mailbox_reader_test.php / profile_mailbox_test.php.
 	try {
-		$db->exec("DELETE FROM usr_users WHERE usr_email LIKE 'mapi\\_%@example.test'");
+		harness_delete_users("usr_email LIKE 'mapi\\_%@example.test'");
 	} catch (\Throwable $e) {
 		echo "  WARNING: could not delete test users: " . $e->getMessage() . "\n";
 	}

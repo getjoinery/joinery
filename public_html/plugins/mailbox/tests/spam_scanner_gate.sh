@@ -5,6 +5,7 @@
 # env: any
 # needs: []
 # timeout: 60
+# covers: [public_html/plugins/mailbox/provisioning/provision_spam_scanner.sh, public_html/plugins/mailbox/provisioning/rspamd_stateless.sh, public_html/plugins/mailbox/provisioning/provision_relay.sh, public_html/plugins/mailbox/provisioning/install_email.sh, public_html/plugins/mailbox/provisioning/provision_dkim.sh, public_html/plugins/mailbox/provisioning/provision_relay_main.sh, public_html/plugins/mailbox/includes/InboundEmailRouter.php, public_html/plugins/server_manager/includes/SupportBundlePublisher.php]
 #
 # The spam scanner provisioner is a root script that installs packages and
 # rewrites /etc/rspamd. Here its install runs for real against a scratch

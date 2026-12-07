@@ -5,7 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 300
-# covers: [maintenance_scripts/sysadmin_tools/restore_chain.sh]
+# covers: [maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh]
 #
 # A chain restore finishes with its own release's tools (B23).
 #

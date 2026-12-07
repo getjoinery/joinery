@@ -47,6 +47,7 @@
  * moved the run can never move it back, and save() writes only the columns a
  * copy changed, so it never writes the status at all.
  *
+ * @version 1.6 - copyAgentKit() copies a kit packed once per set of agent files instead of packing it for every run
  * @version 1.5 - nameMovePlan(): the records an update by name move waits on, for the page's publish box
  * @version 1.4 - a brought target (D4): waiting and confirming, the code, the servers seen, the link value, the
  *                rerun update path
@@ -336,9 +337,60 @@ class ServerRollout extends SystemBase {
 		if (!is_dir(dirname($dest)) && !mkdir(dirname($dest), 0750, true)) {
 			throw new RuntimeException('Cannot create the run directory ' . dirname($dest));
 		}
-		$tar = dirname($dest) . '/agent_kit.tar';
-		@unlink($tar);
 		@unlink($dest);
+		$packed = self::packedAgentKit($dist, $present);
+		if ($packed === null) {
+			// No kit kept (its directory belongs to another user, as where tests
+			// and the site run as different ones): packed for this run alone.
+			self::packAgentKit($dist, $present, $dest);
+		} elseif (!copy($packed, $dest)) {
+			throw new RuntimeException('Cannot copy the agent kit onto run ' . $this->key);
+		}
+		$sha = hash_file('sha256', $dest);
+		$this->set('sro_agent_sha256', $sha);
+		return $sha;
+	}
+
+	/**
+	 * The agent kit packed from these files of agent_dist, packed once for each
+	 * set of them (16 MB of binaries take most of a second to pack, and every
+	 * run of a release would pack the same ones). Kept in the run directory's
+	 * parent, named for the files' names, sizes and times; a kit of files no
+	 * longer there is removed when another is packed.
+	 */
+	private static function packedAgentKit(string $dist, array $present): ?string {
+		$sig = array();
+		foreach ($present as $f) {
+			clearstatcache(true, $dist . '/' . $f);
+			$sig[] = $f . ':' . filesize($dist . '/' . $f) . ':' . filemtime($dist . '/' . $f);
+		}
+		$dir = PathHelper::getSiteRoot() . '/' . self::RUN_DIR . '/agent_kits';
+		$kit = $dir . '/' . substr(hash('sha256', implode("\n", $sig)), 0, 32) . '.tar.gz';
+		if (is_file($kit)) {
+			return $kit;
+		}
+		if ((!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) || !is_writable($dir)) {
+			return null;
+		}
+		// Packed under a name of its own and renamed into place, so two runs
+		// packing at once each see a whole kit or none.
+		$packing = $dir . '/packing-' . bin2hex(random_bytes(6)) . '.tar.gz';
+		self::packAgentKit($dist, $present, $packing);
+		if (!rename($packing, $kit)) {
+			@unlink($packing);
+			return null;
+		}
+		foreach (glob($dir . '/*.tar.gz') ?: array() as $old) {
+			if ($old !== $kit && filemtime($old) < time() - 3600) { @unlink($old); }
+		}
+		return $kit;
+	}
+
+	/** Pack these files of agent_dist into $target, a path ending .tar.gz. */
+	private static function packAgentKit(string $dist, array $present, string $target): void {
+		$tar = substr($target, 0, -3);
+		@unlink($tar);
+		@unlink($target);
 		$archive = new PharData($tar);
 		foreach ($present as $f) {
 			$archive->addFile($dist . '/' . $f, $f);
@@ -346,12 +398,9 @@ class ServerRollout extends SystemBase {
 		$archive->compress(Phar::GZ);
 		unset($archive);
 		@unlink($tar);
-		if (!is_file($dest)) {
-			throw new RuntimeException('Cannot pack the agent kit onto run ' . $this->key);
+		if (!is_file($target)) {
+			throw new RuntimeException('Cannot pack the agent kit into ' . $target);
 		}
-		$sha = hash_file('sha256', $dest);
-		$this->set('sro_agent_sha256', $sha);
-		return $sha;
 	}
 
 	/** Remove the run's bundle copy, its agent kit and its directory. */

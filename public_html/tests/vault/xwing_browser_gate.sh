@@ -5,6 +5,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
+# covers: [public_html/tests/vault/xwing_vector.mjs, public_html/assets/vendor/noble/noble-post-quantum-xwing.min.js, public_html/assets/vendor/noble/README.md, public_html/assets/js/vault-crypto.js, public_html/tests/vault/fixtures/xwing_vector.json]
 #
 # The browser's X-Wing (assets/vendor/noble/ and assets/js/vault-crypto.js),
 # run unchanged in node and held to tests/vault/fixtures/xwing_vector.json, the

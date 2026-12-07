@@ -5,6 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 240
+ * covers: [sync/jla/**, sync/jd-platform/**]
  */
 /**
  * The Joinery Local AI app itself (sync/jla), end to end against this site,
@@ -26,6 +27,16 @@ api_test_boot($argv);
 
 $bin = dirname(PathHelper::getBasePath()) . '/sync/target/debug/joinery-local-ai';
 if (!is_executable($bin)) { harness_skip('the app is not built', 'cargo build -p jla in sync/'); harness_finish(); }
+// The suite tests the built app, so a build older than its source would pass
+// on code that is no longer there: say so instead of testing it.
+$newest = 0;
+foreach (array('jla', 'jd-platform') as $crate) {
+	$dir = dirname(PathHelper::getBasePath()) . '/sync/' . $crate;
+	foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)) as $f) {
+		$newest = max($newest, $f->getMTime());
+	}
+}
+if ($newest > filemtime($bin)) { harness_skip('the built app is older than its source', 'cargo build -p jla in sync/'); harness_finish(); }
 if (!PluginHelper::isPluginActive('joinery_ai')) { harness_skip('joinery_ai plugin inactive'); harness_finish(); }
 if ((string)Globalvars::get_instance()->get_setting('joinery_ai_paired_hosts_enabled') !== '1') {
 	harness_skip('paired computers are switched off on this site'); harness_finish();

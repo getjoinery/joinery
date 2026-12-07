@@ -176,8 +176,14 @@ cert_of() {  # SNI or -
     echo | openssl s_client -connect "127.0.0.1:$P443" "${sni[@]}" 2>/dev/null | openssl x509 -noout -subject 2>/dev/null | sed 's/.*CN *= *//'
 }
 
+# Waits (up to 3 s) until a command prints what a check is about to expect:
+# Apache takes a moment to come up or reload, and a fixed pause either wastes
+# that moment or falls short of it. The check that follows still decides.
+settle() { local want="$1" _; shift; for _ in $(seq 1 30); do [ "$("$@")" = "$want" ] && return; sleep 0.1; done; }
+apache_up() { [ -f "$T/logs/pid" ] && cert_of evil.example | grep -q . && echo up; }
+
 echo "=== before: Apache hands an unknown name to whichever site loads first ==="
-/usr/sbin/apache2 -k start -f "$T/main.conf" 2>"$T/start.err"; sleep 1
+/usr/sbin/apache2 -k start -f "$T/main.conf" 2>"$T/start.err"; settle up apache_up
 chk "Apache started on the gate's ports" "$([ -f "$T/logs/pid" ] && echo up || cat "$T/start.err")" "up"
 chk "an unknown TLS name gets a customer's certificate" "$(cert_of evil.example)" "a.test"
 
@@ -190,7 +196,7 @@ chk "Apache's modules, a configuration test, one reload; then the sandbox, and A
 chk "says it answers both ports" "$(printf '%s\n' "$out" | grep -c ': answers$')" "2"
 chk "Ubuntu's default site is off" "$([ -e "$R/etc/apache2/sites-enabled/000-default.conf" ] && echo on || echo off)" "off"
 chk "the default site is enabled, and sorts first" "$(ls "$R/etc/apache2/sites-enabled" | head -1)" "000-joinery-no-site.conf"
-sleep 1
+settle "404 none" ask evil.example
 for n in evil.example a.test.evil.example; do
     chk "an unknown name ($n) on http: the plain page, 404" "$(ask "$n")" "404 none"
     chk "an unknown name ($n) over TLS: the plain page" "$(ask "$n" https)" "404 none"
@@ -249,7 +255,7 @@ printf '# an edit\n' >> "$SBX"
 out="$(STUB_SANDBOX_BREAKS=1 bash "$PDS" install 2>&1)"; rc=$?
 chk "install fails, saying the sandbox was taken back out" "$rc:$(printf '%s\n' "$out" | grep -c 'taken back out')" "1:1"
 chk "the sandbox is gone, and Apache was restarted without it" "$([ -e "$SBX" ] && echo present || echo gone):$(calls | tr '|' '\n' | grep -c '^systemctl start$')" "gone:2"
-sleep 0.5
+settle "404 none" ask evil.example
 chk "Apache serves again" "$(ask evil.example):$(ask a.test https)" "404 none:200 SITE_A"
 REF="$R/var/lib/joinery/apache-sandbox-refused"
 chk "and the refused sandbox is remembered: its hash and when" "$(grep -cE '^[0-9a-f]{64} [0-9]+$' "$REF" 2>/dev/null)" "1"
@@ -304,7 +310,7 @@ chk "no reload" "$(calls | grep -c systemctl)" "0"
 chk "the default site is gone again" "$(ls "$R/etc/apache2/sites-available" "$R/etc/apache2/sites-enabled" | grep -c joinery-no-site)" "0"
 chk "and Ubuntu's is back" "$([ -L "$R/etc/apache2/sites-enabled/000-default.conf" ] && echo on)" "on"
 bash "$PDS" install >/dev/null 2>&1
-sleep 1
+settle "404 none" ask evil.example
 chk "installed again over a returned 000-default: it is off, and an unknown name gets the default page" \
     "$([ -e "$R/etc/apache2/sites-enabled/000-default.conf" ] && echo on || echo off):$(ask evil.example)" "off:404 none"
 
@@ -370,7 +376,7 @@ chk "the mark is gone" "$([ -e "$R/etc/joinery/sites/sitea/suspended" ] && echo 
 chk "a.test answers as itself on both ports" "$(ask a.test):$(ask a.test https)" "200 SITE_A:200 SITE_A"
 
 echo "=== a stopped container is not the suspended page ==="
-kill "${PIDS[1]}" 2>/dev/null; sleep 0.5
+kill "${PIDS[1]}" 2>/dev/null; settle "503 " ask b.test
 sus clear siteb > "$T/out.json" 2>/dev/null
 chk "b.test's container gone: Apache's own 503, read as the site" "$(ask b.test):$(jv "$T/out.json" page)" "503 :site"
 
