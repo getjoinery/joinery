@@ -19,7 +19,12 @@
  * lock can be overtaken by a double click, a void, a decline or an expiry.
  * Mail and signals go out after the commit, never while the lock is held.
  *
- * @version 1.0.0
+ * A signer marked to confirm with a passkey presses Finish twice in effect:
+ * passkeyOptions() answers the options for their passkey to sign the
+ * statement of what they are signing (SignPasskey), and finish() checks
+ * that signature before writing anything.
+ *
+ * @version 1.1.0
  */
 class SignSigning {
 
@@ -75,6 +80,9 @@ class SignSigning {
 			'sender' => SignMail::senderName($request),
 			'name'   => (string)$signer->get('sns_name'),
 			'step'   => 'revoked',
+			// A passkey signer's Finish asks for their passkey first; the page
+			// loads the passkey helper from the first step, as it never reloads.
+			'passkey' => $signer->needsPasskey(),
 		);
 
 		if ($link->isRevoked()) return $out;
@@ -258,13 +266,15 @@ class SignSigning {
 	}
 
 	/**
-	 * Finish and sign: one call carrying every value and the images.
+	 * Everything Finish checks before the proof run, without writing: the
+	 * link may sign, the values against this signer's own boxes, the images.
+	 * Both Finish and a passkey signer's options call run it, so what the
+	 * passkey signs is what Finish then writes.
 	 *
-	 * @param array $input values: box id => text ('1' for a ticked checkbox); signature_png, initials_png: base64; how
-	 * @return array{all_signed: bool}
+	 * @return array{fields: array, values: array, signature: ?string, initials: ?string, how: string, values_sha256: string}
 	 * @throws SignRefusal
 	 */
-	public static function finish(array $ctx, array $input): array {
+	public static function prepare(array $ctx, array $input): array {
 		$link = $ctx['link'];
 		$signer = $ctx['signer'];
 		$request = $ctx['request'];
@@ -306,6 +316,51 @@ class SignSigning {
 		$initials = $needs['i'] ? self::image((string)($input['initials_png'] ?? ''), Sign::INITIALS_SIZE, 'initials') : null;
 		$how = in_array($input['how'] ?? '', array('drawn', 'typed', 'uploaded'), true) ? (string)$input['how'] : 'drawn';
 
+		// The fingerprint of the values, as the signed log entry carries it.
+		$digest = array();
+		foreach ($fields as $id => $unused) {
+			if (array_key_exists($id, $values)) $digest[] = $id . "\t" . $values[$id];
+		}
+		return array(
+			'fields'        => $fields,
+			'values'        => $values,
+			'signature'     => $signature,
+			'initials'      => $initials,
+			'how'           => $how,
+			'values_sha256' => hash('sha256', implode("\n", $digest)),
+		);
+	}
+
+	/**
+	 * A passkey signer's first press of Finish: check everything as Finish
+	 * would, then answer the options for their passkey to sign the statement.
+	 *
+	 * @return array{passkey_options: array}
+	 */
+	public static function passkeyOptions(array $ctx, array $input): array {
+		if (!$ctx['signer']->needsPasskey()) throw new SignRefusal('This signer does not confirm with a passkey.');
+		$prepared = self::prepare($ctx, $input);
+		return array('passkey_options' => SignPasskey::options($ctx, $prepared));
+	}
+
+	/**
+	 * Finish and sign: one call carrying every value and the images.
+	 *
+	 * @param array $input values: box id => text ('1' for a ticked checkbox); signature_png, initials_png: base64; how
+	 * @return array{all_signed: bool}
+	 * @throws SignRefusal
+	 */
+	public static function finish(array $ctx, array $input): array {
+		$link = $ctx['link'];
+		$signer = $ctx['signer'];
+		$request = $ctx['request'];
+		$p = self::prepare($ctx, $input);
+		$fields = $p['fields'];
+		$values = $p['values'];
+		$signature = $p['signature'];
+		$initials = $p['initials'];
+		$how = $p['how'];
+
 		// The proof run starts a subprocess, so the tries that reach it are
 		// counted per link. A finish refused above cost nothing and is not.
 		$link_key = 'sign_link:' . (int)$link->key;
@@ -314,12 +369,16 @@ class SignSigning {
 			throw new SignRefusal('Too many tries to finish from this link. Try again in ' . max(1, (int)ceil($limit['retry_after'] / 60)) . ' minutes.');
 		}
 		RequestLogger::log('sign_finish', 'finish', true, array('key' => $link_key));
+
+		// A passkey signer's passkey signs the statement of exactly this.
+		$passkey = $signer->needsPasskey() ? SignPasskey::confirm($ctx, $p, $input['passkey'] ?? null) : null;
 		self::proofRun($fields, $values, $signature, $initials);
 
 		$request_id = (int)$request->key;
 		$signer_id = (int)$signer->key;
 		$link_id = (int)$link->key;
-		$result = DbConnector::transaction(function ($db) use ($request_id, $signer_id, $link_id, $fields, $values, $signature, $initials, $how) {
+		$values_sha256 = $p['values_sha256'];
+		$result = DbConnector::transaction(function ($db) use ($request_id, $signer_id, $link_id, $fields, $values, $signature, $initials, $how, $values_sha256, $passkey) {
 			// The checks above ran before the lock. Read it all again.
 			$request = SignRequests::lock($db, $request_id);
 			$signer = new SignSigner($signer_id, true);
@@ -328,12 +387,21 @@ class SignSigning {
 				throw new SignRefusal($signer->get('sns_status') === SignSigner::SIGNED
 					? 'You have already signed this document.' : 'This document can no longer be signed with this link.');
 			}
-			$digest = array();
+			$proof_json = null;
+			if ($signer->needsPasskey()) {
+				// Used once: the nonce the passkey signed must still be the link's, and goes now.
+				if ($passkey === null || !hash_equals((string)$link->get('snl_passkey_nonce'), $passkey['nonce'])) {
+					throw new SignRefusal('Your entries changed after your passkey confirmed them, or it took too long. Press Finish again.');
+				}
+				$link->set('snl_passkey_nonce', null);
+				$link->set('snl_passkey_nonce_time', null);
+				$link->save();
+				$proof_json = SignPasskey::encode($passkey['proof']);
+			}
 			foreach ($fields as $id => $field) {
 				if (!array_key_exists($id, $values)) continue;
 				$field->set('snf_value', $values[$id]);
 				$field->save();
-				$digest[] = $id . "\t" . $values[$id];
 			}
 			$now = gmdate('Y-m-d H:i:s');
 			$signer->set('sns_status', SignSigner::SIGNED);
@@ -344,14 +412,20 @@ class SignSigning {
 			$signer->set('sns_signature_how', $how);
 			$signer->set('sns_signed_ip', Sign::ip());
 			$signer->set('sns_signed_agent', Sign::agent());
+			if ($proof_json !== null) $signer->set('sns_passkey_proof', $proof_json);
 			$signer->save();
-			SignLog::append($request_id, $signer_id, 'signed', array(
+			$entry = array(
 				'how'              => $how,
 				'initials_sha256'  => $initials !== null ? hash('sha256', $initials) : null,
 				'link'             => $link_id,
 				'signature_sha256' => $signature !== null ? hash('sha256', $signature) : null,
-				'values_sha256'    => hash('sha256', implode("\n", $digest)),
-			));
+				'values_sha256'    => $values_sha256,
+			);
+			if ($proof_json !== null) {
+				$entry['passkey_credential'] = (string)$passkey['proof']['credential_id'];
+				$entry['passkey_proof_sha256'] = hash('sha256', $proof_json);
+			}
+			SignLog::append($request_id, $signer_id, 'signed', $entry);
 
 			$left = SignTurns::current($request);
 			if (!$left) {

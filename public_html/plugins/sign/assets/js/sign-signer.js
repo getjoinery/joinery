@@ -14,7 +14,12 @@
  * (600 x 200, or 300 x 200 for initials), so the server only ever receives
  * that.
  *
- * @version 1.0.0
+ * A signer the sender marked to confirm with a passkey presses Finish once
+ * and sees their device's passkey prompt: the page asks for the options
+ * (sign/signer_passkey_options, the same body as Finish), hands them to
+ * JoineryPasskeys.authenticate(), and sends Finish with the answer.
+ *
+ * @version 1.1.0
  */
 (function () {
 	'use strict';
@@ -266,7 +271,7 @@
 
 		progressEl = el('span', { class: 'jy-sign-progress', role: 'status' });
 		nextBtn = el('button', { type: 'button', class: 'btn btn-secondary', text: 'Next', on: { click: goNext } });
-		finishBtn = el('button', { type: 'button', class: 'btn btn-primary', text: 'Finish and sign', on: { click: finish } });
+		finishBtn = el('button', { type: 'button', class: 'btn btn-primary', text: finishWords(), on: { click: finish } });
 		var bar = el('div', { class: 'jy-sign-bar' }, [
 			el('strong', { class: 'jy-sign-bar-title', text: state.title }),
 			progressEl, nextBtn, finishBtn,
@@ -631,7 +636,32 @@
 			body.initials_png = adopted.initials;
 		}
 		finishBtn.textContent = 'Signing…';
-		call('signer_finish', body, finishBtn).then(render, function () { finishBtn.textContent = 'Finish and sign'; });
+		if (!state.passkey) {
+			call('signer_finish', body, finishBtn).then(render, function () { finishBtn.textContent = finishWords(); });
+			return;
+		}
+		if (!window.JoineryPasskeys || !window.JoineryPasskeys.isSupported()) {
+			say('Signing this document needs a passkey, and this browser cannot use one. Open the link in an up-to-date browser on the device that holds your passkey.');
+			finishBtn.textContent = finishWords();
+			return;
+		}
+		// The passkey signs a statement of exactly this body; Finish sends it again with the answer.
+		call('signer_passkey_options', body, finishBtn).then(function (data) {
+			finishBtn.disabled = true;
+			finishBtn.textContent = 'Waiting for your passkey…';
+			return window.JoineryPasskeys.authenticate(data.passkey_options).then(function (assertion) {
+				finishBtn.textContent = 'Signing…';
+				return call('signer_finish', Object.assign({ passkey: JSON.stringify(assertion) }, body), finishBtn).then(render);
+			}, function () {
+				finishBtn.disabled = false;
+				say('Your passkey did not confirm, so nothing was signed. Everything you filled in is still here. Press the button to try again.');
+				throw new Error('cancelled');
+			});
+		}).catch(function () { finishBtn.textContent = finishWords(); });
+	}
+
+	function finishWords() {
+		return state.passkey ? 'Finish and sign with your passkey' : 'Finish and sign';
 	}
 
 	render();

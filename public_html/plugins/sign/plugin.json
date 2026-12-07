@@ -1,12 +1,12 @@
 {
     "name": "Joinery Sign",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Send a PDF out to be signed. Signers need no account: each gets a private link, agrees to sign electronically, and signs on a phone or a desktop. Everyone receives the finished PDF with a certificate page and a seal that makes any later change detectable.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "experimental",
     "receives_upgrades": true,
-    "included_in_publish": false,
+    "included_in_publish": true,
     "requires": {
         "php": ">=8.0"
     },

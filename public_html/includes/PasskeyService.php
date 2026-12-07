@@ -21,6 +21,7 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.15 - getSigningOptions()/verifySigning(): a passkey signs a caller's statement (Joinery Sign)
  * @version 1.14 - a passkey records the domain it was made for (pkc_rp_id); listCredentials() lists those of other domains too
  * @version 1.13 - verifyStepUp() requires user verification, as its options already ask
  * @version 1.12 - ceremony challenges, step-up markers and the sign counter save as the server's own writes (no owner; sign-in has no session user)
@@ -454,6 +455,99 @@ class PasskeyService {
 			}
 		}
 		return false;
+	}
+
+	// ========================================================================
+	// Signing a statement
+	// ========================================================================
+
+	/**
+	 * Options for a passkey to sign a caller's statement: the challenge is the
+	 * caller's own 32 bytes (a hash of what is being signed), so the
+	 * assertion's signature binds that statement. Nothing is stashed: the
+	 * caller keeps what the challenge was made from and owns its single use.
+	 * The account's live passkeys on this domain answer; user verification
+	 * is required.
+	 */
+	public function getSigningOptions(User $user, string $challenge): array {
+		self::_refuseUnlessEnabled();
+		if (strlen($challenge) !== 32) {
+			throw new PasskeyException('A signing challenge is 32 bytes.');
+		}
+		$creds = new MultiPasskey(['user_id' => $user->key]);
+		$creds->load();
+		$allow = [];
+		foreach ($creds as $passkey) {
+			$allow[] = PublicKeyCredentialDescriptor::create(
+				PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
+				Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
+			);
+		}
+		if (!$allow) {
+			throw new PasskeyException('No passkeys are enrolled on this account.');
+		}
+		$options = PublicKeyCredentialRequestOptions::create($challenge, $this->rp_id, $allow, 'required', 120000);
+		return json_decode($this->serializer->serialize($options, 'json'), true);
+	}
+
+	/**
+	 * Checks a passkey's signature over a caller's challenge, and answers
+	 * everything a third party needs to check it again with no help from
+	 * this site: the public key as PEM, and the raw authenticator data, client
+	 * data and signature, each base64url. Sets no step-up marker.
+	 *
+	 * @return array{credential_id: string, public_key_pem: string, enrolled: string,
+	 *   authenticator_data: string, client_data_json: string, signature: string}
+	 */
+	public function verifySigning(string $client_response_json, User $user, string $challenge): array {
+		self::_refuseUnlessEnabled();
+		if (strlen($challenge) !== 32) {
+			throw new PasskeyException('A signing challenge is 32 bytes.');
+		}
+		$pk_credential = $this->_decodeAssertionResponse($client_response_json);
+		$passkey = $this->_findLivePasskeyByRawId($pk_credential->rawId);
+		if ((int)$passkey->get('pkc_usr_user_id') !== (int)$user->key) {
+			throw new PasskeyException('This passkey does not belong to the account this was sent to.');
+		}
+		if (!$passkey->works_here()) {
+			throw new PasskeyException('This passkey was made for another domain.');
+		}
+		$record = $this->_checkAssertion($pk_credential, $passkey, $challenge, 'required');
+
+		$response = $pk_credential->response;
+		return [
+			'credential_id'      => (string)$passkey->get('pkc_credential_id'),
+			'public_key_pem'     => self::_publicKeyPem($record),
+			'enrolled'           => (string)$passkey->get('pkc_create_time'),
+			'authenticator_data' => Base64UrlSafe::encodeUnpadded($response->authenticatorData->authData),
+			'client_data_json'   => Base64UrlSafe::encodeUnpadded($response->clientDataJSON->rawData),
+			'signature'          => Base64UrlSafe::encodeUnpadded($response->signature),
+		];
+	}
+
+	/** A credential's public key as a PEM SubjectPublicKeyInfo, which openssl reads. */
+	private static function _publicKeyPem(CredentialRecord $record): string {
+		$cose = $record->getAttestedCredentialData()->credentialPublicKey;
+		if ($cose === null || $cose === '') {
+			throw new PasskeyException('This passkey has no public key on record.');
+		}
+		$stream = new \Webauthn\StringStream($cose);
+		$decoded = \CBOR\Decoder::create()->decode($stream);
+		$stream->close();
+		$data = $decoded instanceof \CBOR\Normalizable ? $decoded->normalize() : null;
+		if (!is_array($data)) {
+			throw new PasskeyException('This passkey\'s public key could not be read.');
+		}
+		$key = \Cose\Key\Key::createFromData($data);
+		if ($key instanceof \Cose\Key\Ec2Key) return $key->asPEM();
+		if ($key instanceof \Cose\Key\RsaKey) return $key->asPem();
+		throw new PasskeyException('This passkey\'s key type cannot sign here.');
+	}
+
+	private static function _refuseUnlessEnabled(): void {
+		if (!Globalvars::get_instance()->get_setting('passkeys_enabled')) {
+			throw new PasskeyException('Passkeys are switched off on this site.');
+		}
 	}
 
 	// ========================================================================

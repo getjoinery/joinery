@@ -12,7 +12,7 @@
  * whole layout). A person or box made here carries a key of the browser's own
  * until the save answers with its row id.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 (function () {
 	'use strict';
@@ -148,7 +148,7 @@
 			expire_days: S.expire_days,
 			remind_days: S.remind_days,
 			signers: S.signers.map(function (s) {
-				return { key: s.key, role: s.role, name: s.name, email: s.email, order: s.order };
+				return { key: s.key, role: s.role, name: s.name, email: s.email, order: s.order, passkey: s.passkey ? 1 : 0 };
 			}),
 			fields: S.fields.map(function (f) {
 				return {
@@ -283,6 +283,10 @@
 			row.appendChild(top);
 			row.appendChild(name);
 			row.appendChild(email);
+			if (isSigner) {
+				// Their passkey on this site signs what they sign; sending checks they have one.
+				row.appendChild(check('Confirm with a passkey', s.passkey, function (v) { s.passkey = v; changed(); }));
+			}
 			if (S.in_order && isSigner) {
 				var order = input(s.order, { type: 'number', min: 1, max: limits.people, 'aria-label': 'Order' }, function (v) {
 					s.order = Math.max(1, Math.min(limits.people, parseInt(v, 10) || 1));

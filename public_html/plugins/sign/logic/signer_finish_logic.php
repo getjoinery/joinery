@@ -5,7 +5,7 @@
  * A signer's call: no session, the link's token in the body is the
  * credential. Answers `state`, where the link stands now (SignSigning::state()).
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 
 function signer_finish_logic(array $input): LogicResult {
@@ -27,6 +27,7 @@ function signer_finish_logic_descriptor(): array {
 			'signature_png' => array('type' => 'string', 'required' => false, 'label' => 'Signature, a 600 x 200 PNG as base64'),
 			'initials_png'  => array('type' => 'string', 'required' => false, 'label' => 'Initials, a 300 x 200 PNG as base64'),
 			'how'           => array('type' => 'string', 'required' => false, 'enum' => array('drawn', 'typed', 'uploaded'), 'label' => 'How the signature was made'),
+			'passkey'       => array('type' => 'string', 'required' => false, 'max_length' => 20000, 'label' => 'A passkey signer\'s assertion, as JSON (after sign/signer_passkey_options)'),
 		),
 	);
 }

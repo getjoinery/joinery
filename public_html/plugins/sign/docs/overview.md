@@ -9,7 +9,7 @@ A site where `PdfWriter::available()` does not answer `ok`, `sources` and `seal`
 ## Who does what
 
 - **Senders are the site's admins**, level 8 and up (`Sign::SENDER_LEVEL`). A request belongs to the site, not to the admin who sent it: every admin sees and can act on every request. `snr_usr_user_id` records who sent it.
-- **Signers** are outside people with no account and no session. Their page is anonymous, and their API calls carry the link's token as the credential.
+- **Signers** are outside people with no account and no session. Their page is anonymous, and their API calls carry the link's token as the credential. A signer the sender marks **Confirm with a passkey** must also have an account here with a passkey, which signs what they sign ([Passkey signers](#passkey-signers)).
 - **Copy recipients** sign nothing; they receive the finished PDF.
 
 ## Words
@@ -29,17 +29,17 @@ Five models in `data/`. Each is access class `personal` with `$read_permission =
 | Model | Table | What it is |
 |---|---|---|
 | `SignRequest` | `snr_sign_requests` | The request: title, note, status, options, the two documents, the fingerprints, the finishing bookkeeping. Soft delete |
-| `SignSigner` | `sns_sign_signers` | A signer or copy recipient: name, email, order, status, the adopted signature and initials images |
+| `SignSigner` | `sns_sign_signers` | A signer or copy recipient: name, email, order, status, the adopted signature and initials images; for a passkey signer, the account bound at send and the passkey's proof |
 | `SignField` | `snf_sign_fields` | A box: kind, page, position and size in points from the page's top-left corner as displayed, and the value entered |
 | `SignEvent` | `sne_sign_events` | One log entry, hash-chained. Written once |
-| `SignLink` | `snl_sign_links` | A signer's link: the token's SHA-256, when it was opened, when it consented, when it was revoked |
+| `SignLink` | `snl_sign_links` | A signer's link: the token's SHA-256, when it was opened, when it consented, when it was revoked, a passkey signer's pending nonce |
 
 A request's status is one of `draft`, `sent`, `finishing`, `completed`, `declined`, `voided`, `expired`. A signer's is `waiting`, `invited`, `viewed`, `signed`, `declined`.
 
 Two levels differ from the class:
 
 - `SignField` and `SignSigner` have no soft delete, so taking a box or a signer off a draft is a permanent delete. Both declare `$permanent_delete_permission = 8`, and their `permanent_delete()` refuses once the request has left `draft`.
-- `sns_signature_png`, `sns_initials_png` and `snl_token_sha256` are `restricted` columns: changing one on an existing row needs 9. No admin action does; a signature is written only by the signer's own call.
+- `sns_signature_png`, `sns_initials_png`, `sns_passkey_proof`, `snl_token_sha256` and `snl_passkey_nonce` are `restricted` columns: changing one on an existing row needs 9. No admin action does; a signature is written only by the signer's own call.
 
 `SignEvent::save()` refuses a row that already has a key, and the class deletes nothing. The refusal is in `save()` because the write-path check is off on the command line and inside `rule_checked_write()`.
 
@@ -50,6 +50,7 @@ Two levels differ from the class:
 | Column | Action |
 |---|---|
 | `snr_usr_user_id` | `set_value` `User::USER_DELETED`: deleting the admin who sent a request leaves the request |
+| `sns_usr_user_id` | `set_value` `User::USER_DELETED`: deleting a passkey signer's account leaves the signer and their proof |
 | `snr_fil_file_id_source`, `snr_fil_file_id_final` | `prevent`: a file delete from elsewhere must not empty a request |
 | `sns_snr_sign_request_id` | `permanent_delete` |
 | `snf_`, `snl_`, `sne_snr_sign_request_id` | `cascade` |
@@ -136,7 +137,7 @@ Opening the page logs nothing and changes nothing, because mail scanners open ev
 | Consent | `sign/signer_consent` | The disclosure as it stood at send, a tick box, Continue. Logged once per link. Nothing of the document is served before it |
 | Document | | The pages, this signer's boxes, and what earlier signers filled. A date box holds today's date in the sender's zone; a name box starts with the signer's name |
 | Adopt a signature | | Draw, type (a handwriting-style font the device has) or upload a picture. The browser always produces one PNG, 600 x 200 (initials 300 x 200) |
-| Finish | `sign/signer_finish` | Every value and the images in one call |
+| Finish | `sign/signer_finish` | Every value and the images in one call. A passkey signer's page first calls `sign/signer_passkey_options` with the same body ([Passkey signers](#passkey-signers)) |
 | Decline | `sign/signer_decline` | With a reason. Signing stops for everyone; the sender and those who had signed are told |
 | Status | `sign/signer_state`, `sign/signer_download` | Once a link is no longer for signing it opens a plain status. A completed request's link downloads the finished PDF for `sign_copy_days` |
 
@@ -157,12 +158,63 @@ Void, decline, expiry, reminding and correcting an email take the same lock and 
 
 - A token that names nothing: 20 an hour per network (`RequestLogger::attempt_limit_state()`). Only misses are counted, so a person holding a real link is never locked out by someone else's guessing.
 - `signer_finish`: 10 an hour per link that reach the proof run, which starts a subprocess. A finish refused before it is not counted.
+- `signer_passkey_options`: 20 an hour per link.
+
+## Passkey signers
+
+A sender can tick **Confirm with a passkey** on a signer in the editor (`sns_passkey_required`; a copy recipient is never marked). The signer's passkey then signs a statement of exactly what they sign: a real digital signature anyone can check with `openssl` from what the certificate prints. It shows that the holder of that account's passkey, after their device checked a fingerprint, face or PIN, approved this document with these entries. That the passkey is the named person's rests on the site's record of who enrolled it; the certificate shows when it was enrolled.
+
+**At send** (`SignRequests::sendCheck()`, `SignPasskey::accountProblem()`): a marked signer's email must belong to a live account (`User::GetByEmail()`, not deleted or disabled) with a passkey that works on this domain, and passkeys must be on (`passkeys_enabled`); otherwise the send is refused naming them. `send()` records that account on the signer (`sns_usr_user_id`): the passkey must be that account's, whatever its email later becomes. Correcting a marked signer's email runs the same check and binds the new account. Copy as new draft keeps the mark, not the account. The invitation says a passkey will be asked for.
+
+**At Finish** the page makes two calls with the passkey prompt between them:
+
+1. `sign/signer_passkey_options` takes the same body as `signer_finish`, runs the same checks (`SignSigning::prepare()`), keeps a fresh nonce on the link (`snl_passkey_nonce`, `snl_passkey_nonce_time`), and answers WebAuthn request options (`PasskeyService::getSigningOptions()`) whose challenge is the SHA-256 of the statement. Only the bound account's passkeys are offered; user verification is required.
+2. The page hands them to `JoineryPasskeys.authenticate()`; `passkeys.js` is loaded on the signer page only for such a signer.
+3. `sign/signer_finish` with the same body and `passkey` (the assertion as JSON). The statement is rebuilt from what was sent and the link's nonce, and `PasskeyService::verifySigning()` checks the assertion against it. Inside the signing transaction the nonce must still be the link's and is cleared, so an answer counts once. A nonce older than five minutes, or entries changed since the options, are refused with "Press Finish again".
+
+The plugin holds the challenge itself because `PasskeyService` keeps its own challenges per browser session, and a signer has none.
+
+**The statement** (`SignPasskey::statement()`), UTF-8, lines joined by `\n`:
+
+```
+Joinery Sign passkey statement 1
+site: {host}
+request: {request id}
+title: {title}
+signer: {signer id}
+name: {name}
+email: {email}
+account: {user id}
+document_sha256: {snr_source_sha256}
+disclosure_sha256: {SHA-256 of snr_disclosure}
+values_sha256: {as the signed log entry carries it}
+signature_sha256: {SHA-256 of the signature PNG, or -}
+initials_sha256: {SHA-256 of the initials PNG, or -}
+how: {drawn|typed|uploaded}
+nonce: {64 hex}
+```
+
+`values_sha256` is the SHA-256 of `{box id}\t{value}` lines, one per box with a value, in box order; it is the same one the `signed` entry carries.
+
+**What is kept.** `sns_passkey_proof`, JSON written once at signing (`SignPasskey::encode()`): the statement, the passkey's id, when it was enrolled, its public key as PEM, and the raw authenticator data, client data and signature in base64url. The `signed` log entry adds `passkey_credential` and `passkey_proof_sha256`, so the chain covers the proof.
+
+**Checking it.** `SignPasskey::check()` needs nothing but the proof and the document's fingerprint: the client data is `webauthn.get` from this site and its challenge is the statement's SHA-256, the authenticator data is for this site and says the person was verified, the statement names this document, and `openssl_verify()` accepts the signature over the authenticator data and the client data's SHA-256 with the stored key. `sign/request_verify` runs it for every passkey signer after the chain (`SignPasskey::verifyRequest()`), and compares the statement's values, signature and initials fingerprints with the `signed` entry and the proof's fingerprint with the log.
+
+| At signing | The signer is told |
+|---|---|
+| The bound account is gone or disabled | This document needs your passkey on {site}, and that account is not available. Ask the sender. |
+| The account has no passkey left | Your account has no passkey on this site. Add one on your security page, then open this link again. |
+| Another account's passkey answers | That passkey is not on the account this document was sent to. |
+| Passkeys are off on the site | This site cannot take passkey signatures right now. Try again later; nothing was lost. |
+| No user verification, another challenge, another origin, a stale or used nonce, entries changed | Your entries changed after your passkey confirmed them, or it took too long. Press Finish again. |
+
+Declining needs no passkey.
 
 ## Finishing
 
 `SignFinisher::finish()` is called only by the task. The recipe it hands `PdfWriter::compose()`: every source page, one blank Letter page, an image mark for each signature and initials box, a text mark for each date, name and text box (left edge, baseline at three quarters of the box's height), a "✓" for a ticked checkbox, the certificate as one HTML mark with 54 points clear all round, and `seal`.
 
-The certificate (`SignFinisher::certificate()`) says, in order: the title, the request's number and the site's host; the document's SHA-256 as sent, its page count, when and by whom it was sent; each signer's name, email, how the signature was made, and when they opened, agreed and signed with the address each came from; the log, oldest first; the log's last hash when everyone had signed; the seal's certificate fingerprint and what the seal is worth. Times are UTC. It lists at most 300 log entries and then says how many more there are, so no request can make it too big to finish.
+The certificate (`SignFinisher::certificate()`) says, in order: the title, the request's number and the site's host; the document's SHA-256 as sent, its page count, when and by whom it was sent; each signer's name, email, how the signature was made, and when they opened, agreed and signed with the address each came from, and for a passkey signer the account, when the passkey was enrolled and its key's fingerprint; the log, oldest first; each passkey signer's proof in full and how to check it with `openssl`; the log's last hash when everyone had signed; the seal's certificate fingerprint and what the seal is worth. Times are UTC. It lists at most 300 log entries and then says how many more there are, so no request can make it too big to finish.
 
 On `ok` the finished file is stored, then one transaction saves its id, its SHA-256 and the seal fingerprint, logs `completed` and moves the status. `announce()` then mails everyone and dispatches `sign.completed`; `snr_completed_mail_time` records that it went, and the task announces any completed request still owed.
 
@@ -231,3 +283,4 @@ In `tests/`, test-db tier, sharing `sign_test_support.php` (which runs every act
 | `sign_mail_test` | Who gets which mail, the attachment limit, the sender rule, one notification |
 | `sign_access_test` | Level 7 refused at every door, a second admin, the models, the documents' `/uploads` gate |
 | `sign_delete_test` | The trash, `prevent` on the documents, nothing left after a purge, the deleted-sender rule |
+| `sign_passkey_test` | Passkey signers, with the software authenticator in `tests/lib/soft_authenticator.php` (ES256 and RS256): the send checks, the statement byte for byte, every refused confirmation, a genuine one stored, logged and checked again by `openssl` alone, the certificate, Verify catching a changed proof, an email correction, a copy |

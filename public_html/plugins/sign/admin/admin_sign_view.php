@@ -7,7 +7,7 @@
  * Every action is a button that calls an API action
  * (plugins/sign/assets/js/sign-view.js) and reloads the page.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -110,7 +110,8 @@ foreach ($people as $person) {
 	$page->disprow(array(
 		$e($person->get('sns_name')),
 		$e($person->get('sns_email')),
-		$person->isSigner() ? 'Signer' . ($request->get('snr_in_order') ? ', group ' . (int)$person->get('sns_order') : '') : 'Copy',
+		$person->isSigner() ? 'Signer' . ($request->get('snr_in_order') ? ', group ' . (int)$person->get('sns_order') : '')
+			. ($person->needsPasskey() ? ', with a passkey' : '') : 'Copy',
 		$e($stands) . ($person->get('sns_decline_reason') ? '<br><small>' . $e($person->get('sns_decline_reason')) . '</small>' : ''),
 		$when($person->get('sns_viewed_time')),
 		$when($person->get('sns_signed_time')),

@@ -9,7 +9,7 @@
  * the link stands, and everything after it is a sessionless API action that
  * carries the token.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 
 // The token is in the address: nothing this page loads may be told it, and no
@@ -49,6 +49,9 @@ $asset = function (string $path): string {
 		JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
 ?></script>
 <script src="<?php echo $asset('/assets/js/joinery-pdf-pages.js'); ?>"></script>
+<?php if (!empty($state['passkey'])) { // a signer who confirms with a passkey ?>
+<script src="<?php echo $asset('/assets/js/passkeys.js'); ?>"></script>
+<?php } ?>
 <script src="<?php echo $asset('/plugins/sign/assets/js/sign-signer.js'); ?>"></script>
 <?php
 $page->public_footer();

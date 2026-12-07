@@ -16,7 +16,7 @@
  * while a lock is held. A failure to send is logged and never undoes what
  * happened: the sender can remind.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 class SignMail {
 
@@ -72,6 +72,9 @@ class SignMail {
 		}
 		$body .= self::button($url, 'Review and sign')
 			. '<p>This link is yours alone. Anyone who has it can sign as you, so do not forward this email.</p>';
+		if ($signer->needsPasskey()) {
+			$body .= '<p>You will confirm with the passkey on your ' . self::e(SignPasskey::host()) . ' account.</p>';
+		}
 		$expires = (string)$request->get('snr_expires_time');
 		if ($expires !== '') {
 			$body .= '<p>It can be signed until ' . self::e(gmdate('F j, Y \\a\\t H:i', strtotime($expires . ' UTC'))) . ' UTC.</p>';

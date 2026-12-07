@@ -29,7 +29,7 @@ pipeline of individual verification steps (challenge match, origin, rpId hash,
 signature, counter, etc.) assembled once per request by `CeremonyStepManagerFactory`
 and reused across every ceremony call in `PasskeyService`.
 
-## The four ceremonies
+## The ceremonies
 
 | Ceremony | Service methods | Purpose |
 |---|---|---|
@@ -37,6 +37,7 @@ and reused across every ceremony call in `PasskeyService`.
 | Authentication | `getAuthenticationOptions()` / `verifyAuthentication()` | Passwordless sign-in |
 | Step-up | `getStepUpOptions()` / `verifyStepUp()` / `hasRecentStepUp()` | Re-confirm with an existing passkey before a sensitive action (user verification required) |
 | Secret derivation | `getDerivationOptions()` / `verifyDerivation()` | WebAuthn PRF extension — a stable 32-byte secret per (credential, context) that the server never holds at rest |
+| Signing a statement | `getSigningOptions()` / `verifySigning()` | A passkey signs a caller's statement: the caller's 32-byte challenge is the statement's hash (user verification required) |
 
 A derivation ceremony may be **scoped to named credentials**:
 `getDerivationOptions($user, $context, $credential_ids)` restricts
@@ -46,7 +47,7 @@ prompt — the caller that adds a vault unlocker always does. An empty array mea
 "no opinion" and offers every live credential, never nothing: an empty
 `allowCredentials` on an unlock path is a lockout.
 
-Each `get*Options()` call mints a random 32-byte challenge, stashes it in
+Each `get*Options()` call but `getSigningOptions()` mints a random 32-byte challenge, stashes it in
 `pks_passkey_ceremonies` keyed by the browser-session id and tagged with a
 purpose string and a five-minute expiry, and returns a JSON-ready options array
 for the browser. Each `verify*()` call reads the stashed challenge, **deletes it
@@ -230,6 +231,14 @@ is a **PRF consumer** in the same shape:
 3. The derived secret is produced in the browser and transits TLS to the server,
    which uses it transiently (e.g. as a KEK) and holds it at most in session RAM —
    never at rest.
+
+### Signing a statement
+
+`getSigningOptions(User $user, string $challenge)` takes the caller's own 32 bytes as the challenge, normally the SHA-256 of a text the passkey is to sign. Nothing is stashed: the caller keeps what the challenge was made from, and owns its single use, because it often has no browser session to key a stash by (Joinery Sign's signer has only a link). The allow list is the user's live passkeys on this domain, with user verification required.
+
+`verifySigning($client_response_json, $user, $challenge)` checks the assertion as a step-up does (origin, RP ID, challenge, user verification, signature, counter), refuses a passkey that is not the user's or was made for another domain, and sets no step-up marker. It answers what a third party needs to check the signature again without this site: the passkey's id, when it was enrolled, its public key as PEM (from the stored COSE key), and the raw authenticator data, client data and signature in base64url. The signature is over `authenticatorData || SHA-256(clientDataJSON)`, and the client data carries the challenge, so `openssl dgst -sha256 -verify` with that key checks the statement.
+
+Both refuse with `PasskeyException` while `passkeys_enabled` is off. The consumer is Joinery Sign ([Passkey signers](../plugins/sign/docs/overview.md#passkey-signers)).
 
 ### Revocation veto hook
 

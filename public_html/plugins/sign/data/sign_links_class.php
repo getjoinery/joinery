@@ -10,7 +10,7 @@
  * live links (a forwarded invitation, a reminder), and each must pass the
  * disclosure for itself.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 class SignLink extends SystemBase {
 
@@ -31,6 +31,9 @@ class SignLink extends SystemBase {
 		'snl_consent_time'        => array('type' => 'timestamp(6)', 'is_nullable' => true),
 		'snl_create_time'         => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
 		'snl_revoked_time'        => array('type' => 'timestamp(6)', 'is_nullable' => true),
+		// The pending passkey confirmation: the nonce in the statement, and when it was made.
+		'snl_passkey_nonce'       => array('access_class' => 'restricted', 'type' => 'varchar(64)', 'is_nullable' => true),
+		'snl_passkey_nonce_time'  => array('type' => 'timestamp(6)', 'is_nullable' => true),
 	);
 
 	protected static $foreign_key_actions = array(

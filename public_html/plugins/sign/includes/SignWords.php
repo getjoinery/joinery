@@ -6,7 +6,7 @@
  * One place, so the admin's page, the signer's page and the finished PDF use
  * the same words for the same thing.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 class SignWords {
 
@@ -58,7 +58,8 @@ class SignWords {
 			case 'consented':
 				return $who . ' agreed to sign electronically';
 			case 'signed':
-				return $who . ' signed' . (isset($detail['how'], self::HOW[$detail['how']]) ? ' (signature ' . self::HOW[$detail['how']] . ')' : '');
+				return $who . ' signed' . (isset($detail['how'], self::HOW[$detail['how']]) ? ' (signature ' . self::HOW[$detail['how']] . ')' : '')
+					. (!empty($detail['passkey_credential']) ? ', confirmed with their passkey' : '');
 			case 'declined':
 				return $who . ' declined to sign' . (($detail['reason'] ?? '') !== '' ? ': ' . $detail['reason'] : '');
 			case 'reminded':

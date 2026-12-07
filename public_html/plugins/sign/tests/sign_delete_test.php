@@ -18,7 +18,7 @@
  *
  * Run: php tests/run.php test-db --filter=sign_delete
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -38,7 +38,7 @@ $owner = make_user('SgnDl9' . $suffix, 9);
 $aid = (int)$admin->key;
 $caught = sign_capture_mail();
 $rules = (int)sign_scalar("SELECT COUNT(*) FROM del_deletion_rules WHERE del_target_table IN ('snr_sign_requests','sns_sign_signers','snf_sign_fields','sne_sign_events','snl_sign_links')");
-check($rules === 10, 'fixture: the plugin\'s ten deletion rules are registered', (string)$rules);
+check($rules === 11, 'fixture: the plugin\'s eleven deletion rules are registered', (string)$rules);
 
 $complete = function () use ($aid, $caught): SignRequest {
 	$s = sign_sent($aid, array(array('Ada', 'ada@example.test', 1), array('Bob', 'bob@example.test', 1), array('Cy', 'cy@example.test', 1, 'copy')), array(), $caught);

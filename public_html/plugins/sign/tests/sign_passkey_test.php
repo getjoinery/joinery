@@ -1,0 +1,303 @@
+<?php
+/** @joinery-test
+ * name: sign_passkey
+ * tier: test-db
+ * env: dev-only
+ * needs: [test-db]
+ * timeout: 300
+ */
+/**
+ * Signers who confirm with a passkey (SignPasskey, specs/sign_cryptographic_proof.md Part 4).
+ *
+ * A software authenticator (tests/lib/soft_authenticator.php) registers real
+ * ES256 and RS256 passkeys through PasskeyService and signs as a browser
+ * would. What is pinned: who can be marked at send; the statement the
+ * passkey signs, byte for byte; every way a confirmation is refused (none,
+ * another account's passkey, no user verification, entries changed, a used
+ * or stale nonce); a genuine one stored, logged, checked again by openssl
+ * from the stored proof alone, and printed on the certificate; a changed
+ * proof caught by Verify; an email correction re-binding the account; a
+ * copy keeping the mark.
+ *
+ * Needs the `qpdf` program and the sealing identity; skipped where absent.
+ *
+ * Run: php tests/run.php test-db --filter=sign_passkey
+ *
+ * @version 1.0
+ */
+
+require_once(__DIR__ . '/../../../tests/lib/harness.php');
+harness_boot();
+harness_test_mode();
+require_once(__DIR__ . '/sign_test_support.php');
+require_once(PathHelper::getComposerAutoloadPath());
+require_once(PathHelper::getIncludePath('includes/PasskeyService.php'));
+require_once(__DIR__ . '/../../../tests/lib/soft_authenticator.php');
+
+if (!sign_can_prepare() || PdfSeal::identity() === null) {
+	harness_skip('passkey signers', 'this box cannot prepare or seal PDFs (qpdf, a launcher that can hand it a file, or the sealing identity is missing)');
+	harness_finish();
+	return;
+}
+if (session_id() === '') @session_start();
+if (session_id() === '') {
+	harness_skip('passkey signers', 'no session could be started on the CLI, and registering a passkey needs one');
+	harness_finish();
+	return;
+}
+harness_set_setting_mem('passkeys_enabled', '1');
+$db = DbConnector::get_instance()->get_db_link();
+harness_defer(function () use ($db) {
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+});
+
+$suffix = strtoupper(LibraryFunctions::random_string(5));
+$admin = make_user('SgnPk' . $suffix, 8);
+$aid = (int)$admin->key;
+$caught = sign_capture_mail();
+$_SERVER['REMOTE_ADDR'] = '198.51.100.' . random_int(2, 250);
+$_SERVER['HTTP_USER_AGENT'] = 'SignPasskeyTest/1.0';
+
+$origin = rtrim(LibraryFunctions::get_absolute_url(), '/');
+$rp_id = (string)parse_url($origin, PHP_URL_HOST);
+$session = SessionControl::get_instance();
+
+/** Register $k on $u through the real ceremony. */
+$register = function (User $u, SoftKey $k) use ($origin, $rp_id, $session) {
+	if (session_id() === '') @session_start();
+	$session->store_session_variables($u);
+	$svc = new PasskeyService();
+	$options = $svc->getRegistrationOptions($u);
+	list($passkey) = $svc->verifyRegistration(pkt_register_response($k, $options, $origin, $rp_id), 'sign test ' . $k->alg);
+	harness_register_row('pkc_passkey_credentials', 'pkc_passkey_credential_id', (int)$passkey->key);
+	return $passkey;
+};
+
+$alice = make_user('SgnPkAlice' . $suffix);
+$rita = make_user('SgnPkRita' . $suffix);
+$nopk = make_user('SgnPkNone' . $suffix);
+$alice_key = new SoftKey(-7);
+$rita_key = new SoftKey(-257);
+$register($alice, $alice_key);
+$register($rita, $rita_key);
+// Registering signs a person in; a signer has no session, and the finisher
+// runs as the server. Signed out, keeping the browser session (a logout
+// would end the CLI session, which this process cannot start again).
+$_SESSION = array('loggedin' => false);
+$email = function (User $u): string { return strtolower((string)$u->get('usr_email')); };
+
+/** A draft with one signer, marked or not, with a signature box and a text box. */
+$draft = function (string $name, string $mail, bool $passkey) use ($aid): array {
+	$request = sign_draft($aid, 'Passkey test words');
+	$state = sign_ok(sign_call('request_save', $aid, array('request_id' => (int)$request->key,
+		'signers' => array(
+			array('key' => 'a', 'role' => 'signer', 'name' => $name, 'email' => $mail, 'order' => 1, 'passkey' => $passkey ? 1 : 0),
+			array('key' => 'c', 'role' => 'copy', 'name' => 'Carol Copy', 'email' => 'carol@example.test', 'order' => 1, 'passkey' => 1),
+		),
+		'fields' => array(
+			array('key' => 'as', 'signer' => 'a', 'kind' => 'signature', 'page' => 1, 'x' => 72, 'y' => 500, 'w' => 150, 'h' => 50),
+			array('key' => 'at', 'signer' => 'a', 'kind' => 'text', 'page' => 1, 'x' => 72, 'y' => 620, 'w' => 100, 'h' => 16, 'required' => true),
+			array('key' => 'ad', 'signer' => 'a', 'kind' => 'date', 'page' => 1, 'x' => 300, 'y' => 620, 'w' => 100, 'h' => 16),
+		))), 'fixture: a draft for ' . $name);
+	$request->load();
+	return array('request' => $request, 'state' => $state);
+};
+/** Send it and read the signer's token from the invitation. */
+$send = function (SignRequest $request) use ($aid, $caught): array {
+	$caught();
+	sign_ok(sign_call('request_send', $aid, array('request_id' => (int)$request->key, 'confirm' => true)), 'fixture: it is sent');
+	$mail = $caught();
+	$request->load();
+	return $mail;
+};
+$assert = function (SoftKey $k, array $options, array $mut = array()) use ($origin, $rp_id): string {
+	return pkt_assert_response($k, $options, $origin, $rp_id, null, $mut);
+};
+$signer_row = function (int $id): SignSigner { return new SignSigner($id, true); };
+
+// =====================================================================
+section('marking a signer, and the checks at send');
+
+$d = $draft('Alice', $email($alice), true);
+$people = array();
+foreach ($d['state']['signers'] as $p) $people[$p['role']] = $p;
+check($people['signer']['passkey'] === true, 'the editor\'s tick is saved and comes back in the state');
+check($people['copy']['passkey'] === false, 'a copy recipient is never marked: they sign nothing');
+
+$stranger = $draft('Sam Stranger', 'sam' . strtolower($suffix) . '@example.test', true);
+$r = sign_call('request_send', $aid, array('request_id' => (int)$stranger['request']->key, 'confirm' => true));
+sign_refused($r, 'a marked signer whose email has no account cannot be sent to', 'Sam Stranger has no account on this site');
+check(strpos((string)$r->error, 'Untick Confirm with a passkey') !== false, 'and the sender is told what to do', (string)$r->error);
+$none = $draft('Nora', $email($nopk), true);
+sign_refused(sign_call('request_send', $aid, array('request_id' => (int)$none['request']->key, 'confirm' => true)),
+	'nor one whose account has no passkey', 'Nora has no passkey on their account');
+harness_set_setting_mem('passkeys_enabled', '0');
+sign_refused(sign_call('request_send', $aid, array('request_id' => (int)$d['request']->key, 'confirm' => true)),
+	'nor anyone, with passkeys switched off on the site', 'Passkeys are switched off on this site');
+harness_set_setting_mem('passkeys_enabled', '1');
+$unmarked = $draft('Nora', $email($nopk), false);
+$send($unmarked['request']);
+check($unmarked['request']->status() === SignRequest::SENT, 'unmarked, the same person is sent to as anyone else');
+
+$mail = $send($d['request']);
+$request = $d['request'];
+$rid = (int)$request->key;
+$sid = (int)$d['state']['keys']['a'];
+$box = $d['state']['field_keys'];
+check((int)$signer_row($sid)->get('sns_usr_user_id') === (int)$alice->key, 'at send the signer is bound to the account their email belongs to');
+check((int)$signer_row((int)$d['state']['keys']['c'])->get('sns_usr_user_id') === 0, 'a copy recipient is bound to nothing');
+$token = sign_token_in($mail[0]);
+check($token !== '' && strpos((string)$mail[0]['html'], 'You will confirm with the passkey on your') !== false, 'the invitation says a passkey will be asked for');
+
+// =====================================================================
+section('the statement and the options');
+
+sign_signer_call('signer_open', $token);
+$r = sign_ok(sign_signer_call('signer_consent', $token, array('agree' => true)), 'fixture: opened and agreed');
+check($r['state']['step'] === 'document' && $r['state']['passkey'] === true, 'the document step says this signer confirms with a passkey');
+$body = array('values' => array($box['at'] => 'Director'), 'signature_png' => sign_png(600, 200), 'how' => 'typed');
+
+sign_refused(sign_signer_call('signer_finish', $token, $body), 'Finish with no passkey answer is refused', 'needs your passkey');
+check($signer_row($sid)->get('sns_status') !== SignSigner::SIGNED, 'and nothing is signed');
+
+$r = sign_ok(sign_signer_call('signer_passkey_options', $token, $body), 'the options call');
+$options = $r['passkey_options'];
+$link = SignLink::byToken($token);
+$nonce = (string)$link->get('snl_passkey_nonce');
+check(preg_match('/^[0-9a-f]{64}$/', $nonce) === 1 && (bool)$link->get('snl_passkey_nonce_time'), 'keeps a fresh nonce on the link');
+$ctx = SignSigning::resolve($token);
+$prepared = SignSigning::prepare($ctx, $body);
+$statement = SignPasskey::statement($ctx['request'], $ctx['signer'], $prepared, $nonce);
+$today = SignSigning::today($request);
+$expected = implode("\n", array(
+	'Joinery Sign passkey statement 1',
+	'site: ' . $rp_id,
+	'request: ' . $rid,
+	'title: ' . (string)$request->get('snr_title'),
+	'signer: ' . $sid,
+	'name: Alice',
+	'email: ' . $email($alice),
+	'account: ' . (int)$alice->key,
+	'document_sha256: ' . (string)$request->get('snr_source_sha256'),
+	'disclosure_sha256: ' . hash('sha256', (string)$request->get('snr_disclosure')),
+	'values_sha256: ' . hash('sha256', $box['at'] . "\tDirector\n" . $box['ad'] . "\t" . $today),
+	'signature_sha256: ' . hash('sha256', base64_decode($body['signature_png'])),
+	'initials_sha256: -',
+	'how: typed',
+	'nonce: ' . $nonce,
+));
+check($statement === $expected, 'the statement is exactly the spec\'s fifteen lines', $statement);
+check($options['challenge'] === pkt_b64u(hash('sha256', $statement, true)), 'and the challenge is its SHA-256');
+check(($options['userVerification'] ?? '') === 'required' && count($options['allowCredentials'] ?? array()) === 1
+	&& $options['allowCredentials'][0]['id'] === pkt_b64u($alice_key->id), 'user verification is required, and only her passkey is asked', json_encode($options));
+check(strpos(json_encode($options), pkt_b64u($rita_key->id)) === false, 'no other account\'s passkey is named');
+
+// =====================================================================
+section('confirmations that are refused');
+
+$refused = function (array $extra, string $label, string $needle) use ($token, $body, $sid, $signer_row) {
+	sign_refused(sign_signer_call('signer_finish', $token, $extra + $body), $label, $needle);
+	check($signer_row($sid)->get('sns_status') !== SignSigner::SIGNED, '... and nothing is signed');
+};
+$refused(array('passkey' => $assert($rita_key, $options)), 'another account\'s passkey', 'not on the account this document was sent to');
+$refused(array('passkey' => $assert($alice_key, $options, array('flags' => FLAG_UP))), 'her passkey without user verification', 'Press Finish again');
+$refused(array('passkey' => $assert($alice_key, array('challenge' => pkt_b64u(random_bytes(32))))), 'her passkey over another challenge', 'Press Finish again');
+$refused(array('passkey' => $assert($alice_key, $options, array('client_extra' => array('origin' => 'https://elsewhere.example')))), 'from another origin', 'Press Finish again');
+$refused(array('passkey' => '{"not":"an assertion"}'), 'something that is not an assertion', 'Press Finish again');
+sign_refused(sign_signer_call('signer_finish', $token, array('passkey' => $assert($alice_key, $options), 'values' => array($box['at'] => 'Chairman')) + $body),
+	'a genuine answer, with the entries changed after the options', 'Your entries changed');
+$db->prepare('UPDATE snl_sign_links SET snl_passkey_nonce_time = ? WHERE snl_sign_link_id = ?')->execute(array(gmdate('Y-m-d H:i:s', time() - 400), (int)$link->key));
+sign_refused(sign_signer_call('signer_finish', $token, array('passkey' => $assert($alice_key, $options)) + $body), 'a genuine answer after five minutes', 'took too long');
+check($signer_row($sid)->get('sns_status') !== SignSigner::SIGNED, 'nothing was signed by any of them');
+
+// =====================================================================
+section('a genuine confirmation');
+
+$r = sign_ok(sign_signer_call('signer_passkey_options', $token, $body), 'a fresh options call');
+$options = $r['passkey_options'];
+$answer = $assert($alice_key, $options);
+$r = sign_ok(sign_signer_call('signer_finish', $token, array('passkey' => $answer) + $body), 'Finish with her passkey\'s answer');
+$signer = $signer_row($sid);
+check($signer->get('sns_status') === SignSigner::SIGNED, 'she has signed');
+$proof = SignPasskey::decode($signer);
+check(is_array($proof) && strpos((string)$proof['statement'], 'Joinery Sign passkey statement 1') === 0 && strpos((string)$proof['public_key_pem'], 'BEGIN PUBLIC KEY') !== false,
+	'the proof is kept: the statement and the public key', json_encode($proof));
+$link = SignLink::byToken($token);
+check((string)$link->get('snl_passkey_nonce') === '', 'the nonce is used up');
+$entry = null;
+foreach (new MultiSignEvent(array('sne_snr_sign_request_id' => $rid, 'sne_kind' => 'signed')) as $event) $entry = $event->detail();
+check(($entry['passkey_proof_sha256'] ?? '') === hash('sha256', (string)$signer->get('sns_passkey_proof'))
+	&& ($entry['passkey_credential'] ?? '') === pkt_b64u($alice_key->id), 'the signed log entry carries the proof\'s fingerprint and the passkey\'s id');
+check(SignPasskey::check($proof, (string)$request->get('snr_source_sha256')) === null, 'the stored proof checks');
+
+// The same check with nothing but openssl and the stored JSON.
+$client = pkt_b64u_dec($proof['client_data_json']);
+$plain = openssl_verify(pkt_b64u_dec($proof['authenticator_data']) . hash('sha256', $client, true), pkt_b64u_dec($proof['signature']), $proof['public_key_pem'], OPENSSL_ALGO_SHA256);
+$client_data = json_decode($client, true);
+check($plain === 1 && $client_data['challenge'] === pkt_b64u(hash('sha256', $proof['statement'], true)) && $client_data['type'] === 'webauthn.get',
+	'openssl alone verifies the signature, and the client data names the statement\'s hash');
+$r = sign_ok(sign_call('request_verify', $aid, array('request_id' => $rid)), 'Verify');
+check($r['ok'] === true, 'Verify says the log and the passkey proof hold', $r['message']);
+
+sign_refused(sign_signer_call('signer_finish', $token, array('passkey' => $answer) + $body), 'the same answer a second time', 'can no longer be signed');
+
+// =====================================================================
+section('the certificate');
+
+$request = new SignRequest($rid, true);
+check($request->status() === SignRequest::FINISHING, 'fixture: everyone has signed');
+check(SignFinisher::finish($request) === 'completed', 'the request finishes');
+$request = new SignRequest($rid, true);
+$pdf = (string)(new File((int)$request->get('snr_fil_file_id_final'), true))->read_bytes();
+$words = (string)DocumentText::extractBytes($pdf, 'application/pdf', 400000)['text'];
+$flat = preg_replace('/\s+/', '', $words);
+check(strpos($words, 'Confirmed with a passkey') !== false && strpos($words, 'Passkey signatures') !== false, 'the certificate has the passkey row and section');
+check(strpos($flat, SignPasskey::keyFingerprint($proof['public_key_pem'])) !== false, 'with the key\'s fingerprint');
+check(strpos($flat, 'nonce:' . $nonce) === false && strpos($flat, preg_replace('/\s+/', '', 'values_sha256: ' . hash('sha256', $box['at'] . "\tDirector\n" . $box['ad'] . "\t" . $today))) !== false,
+	'and the statement the passkey signed');
+check(strpos($flat, substr($proof['signature'], 0, 40)) !== false, 'and the signature');
+check(strpos($words, 'confirmed with their passkey') !== false, 'the log line for her signing says so');
+
+// =====================================================================
+section('Verify catches a changed proof');
+
+$changed = $proof;
+$changed['statement'] = str_replace('how: typed', 'how: drawn', $changed['statement']);
+$db->prepare('UPDATE sns_sign_signers SET sns_passkey_proof = ? WHERE sns_sign_signer_id = ?')->execute(array(SignPasskey::encode($changed), $sid));
+$r = sign_ok(sign_call('request_verify', $aid, array('request_id' => $rid)), 'Verify, after the proof is edited in the database');
+check($r['ok'] === false && strpos($r['message'], 'Alice') !== false, 'says it does not hold, naming her', $r['message']);
+check(SignPasskey::check($changed, (string)$request->get('snr_source_sha256')) === 'the passkey signed something other than this statement', 'the check says why');
+$db->prepare('UPDATE sns_sign_signers SET sns_passkey_proof = ? WHERE sns_sign_signer_id = ?')->execute(array(SignPasskey::encode($proof), $sid));
+
+// =====================================================================
+section('an RSA passkey, an email correction, and a copy');
+
+$d2 = $draft('Wrong Address', $email($nopk), false);
+$db->prepare('UPDATE sns_sign_signers SET sns_passkey_required = true, sns_email = ? WHERE sns_sign_signer_id = ?')->execute(array($email($alice), (int)$d2['state']['keys']['a']));
+$send($d2['request']);
+$sid2 = (int)$d2['state']['keys']['a'];
+sign_refused(sign_call('request_email', $aid, array('request_id' => (int)$d2['request']->key, 'signer' => $sid2, 'email' => $email($nopk))),
+	'correcting a passkey signer\'s email to an address with no passkey is refused', 'has no passkey');
+$caught();
+sign_ok(sign_call('request_email', $aid, array('request_id' => (int)$d2['request']->key, 'signer' => $sid2, 'email' => $email($rita))), 'correcting it to an address that has one');
+check((int)$signer_row($sid2)->get('sns_usr_user_id') === (int)$rita->key, 'binds the new account');
+$token2 = '';
+foreach ($caught() as $m) if ($m['to'] === $email($rita)) $token2 = sign_token_in($m);
+sign_signer_call('signer_open', $token2);
+sign_signer_call('signer_consent', $token2, array('agree' => true));
+$body2 = array('values' => array($d2['state']['field_keys']['at'] => 'Owner'), 'signature_png' => sign_png(600, 200), 'how' => 'drawn');
+$o2 = sign_ok(sign_signer_call('signer_passkey_options', $token2, $body2), 'Rita\'s options');
+sign_refused(sign_signer_call('signer_finish', $token2, array('passkey' => $assert($alice_key, $o2['passkey_options'])) + $body2),
+	'the passkey of the account the address used to name is refused', 'not on the account');
+$o2 = sign_ok(sign_signer_call('signer_passkey_options', $token2, $body2), 'Rita\'s options again');
+sign_ok(sign_signer_call('signer_finish', $token2, array('passkey' => $assert($rita_key, $o2['passkey_options'])) + $body2), 'Rita signs with her RSA passkey');
+$proof2 = SignPasskey::decode($signer_row($sid2));
+check(SignPasskey::check((array)$proof2, (string)(new SignRequest((int)$d2['request']->key, true))->get('snr_source_sha256')) === null
+	&& openssl_pkey_get_details(openssl_pkey_get_public($proof2['public_key_pem']))['type'] === OPENSSL_KEYTYPE_RSA, 'and her proof holds, with an RSA key');
+
+$copy = sign_ok(sign_call('request_copy', $aid, array('request_id' => $rid)), 'Copy as new draft');
+$copy_id = (int)($copy['id'] ?? $copy['request_id'] ?? 0);
+$marked = sign_scalar("SELECT COUNT(*) FROM sns_sign_signers WHERE sns_snr_sign_request_id = ? AND sns_passkey_required AND sns_usr_user_id IS NULL AND sns_passkey_proof IS NULL", array($copy_id));
+check((int)$marked === 1, 'keeps the mark, and neither the account nor the proof', json_encode($copy));
+
+harness_finish();

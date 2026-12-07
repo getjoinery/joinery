@@ -17,7 +17,7 @@
  * the task stops and an admin's "Try again" starts it over. Nothing a signer
  * did is lost either way: the values, the images and the log are all stored.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 class SignFinisher {
 
@@ -257,6 +257,7 @@ class SignFinisher {
 			. '</table>';
 
 		$h .= '<h3>Signers</h3>';
+		$passkeys = array();
 		foreach ($signers as $signer) {
 			$sid = (int)$signer->key;
 			$how = SignWords::HOW[(string)$signer->get('sns_signature_how')] ?? 'made';
@@ -265,8 +266,15 @@ class SignFinisher {
 				. '<tr><td>Signature</td><td>' . $e($how) . '</td></tr>'
 				. '<tr><td>Opened the document</td><td>' . $e($acts[$sid]['link_opened'] ?? 'not recorded') . '</td></tr>'
 				. '<tr><td>Agreed to sign electronically</td><td>' . $e($acts[$sid]['consented'] ?? 'not recorded') . '</td></tr>'
-				. '<tr><td>Signed</td><td>' . $e($acts[$sid]['signed'] ?? 'not recorded') . '</td></tr>'
-				. '</table><br>';
+				. '<tr><td>Signed</td><td>' . $e($acts[$sid]['signed'] ?? 'not recorded') . '</td></tr>';
+			$proof = SignPasskey::decode($signer);
+			if ($proof !== null) {
+				$passkeys[] = array('name' => (string)$signer->get('sns_name'), 'proof' => $proof);
+				$h .= '<tr><td>Confirmed with a passkey</td><td>Yes, on account ' . (int)$signer->get('sns_usr_user_id')
+					. ', passkey enrolled ' . $e(substr((string)($proof['enrolled'] ?? ''), 0, 19)) . ' UTC; key fingerprint (SHA-256) '
+					. $e(SignPasskey::keyFingerprint((string)($proof['public_key_pem'] ?? ''))) . '</td></tr>';
+			}
+			$h .= '</table><br>';
 		}
 
 		$h .= '<h3>What happened</h3><table border="1" cellpadding="3">';
@@ -280,6 +288,8 @@ class SignFinisher {
 			$h .= '<p>and ' . (count($events) - self::MAX_EVENTS) . ' more; the full log is kept by the site.</p>';
 		}
 
+		if ($passkeys) $h .= self::passkeySection($passkeys, $host);
+
 		$identity = PdfSeal::identity();
 		$h .= '<h3>The record</h3>'
 			. '<p>The log\'s last entry when everyone had signed has the fingerprint<br>' . $e($request->get('snr_all_signed_hash')) . '</p>'
@@ -287,6 +297,37 @@ class SignFinisher {
 			. '<p>The seal shows that the file has not changed since ' . $e($host) . ' wrote it. A PDF reader will show the seal\'s issuer '
 			. 'as not trusted, because the certificate is this site\'s own and not one a certificate authority issued.</p>'
 			. '<p>All times are UTC.</p>';
+		return $h;
+	}
+
+	/**
+	 * Each passkey signer's proof in full, and how to check it with openssl
+	 * alone: the statement, the public key, and the raw assertion.
+	 */
+	private static function passkeySection(array $passkeys, string $host): string {
+		$e = function ($text): string { return htmlspecialchars((string)$text, ENT_QUOTES, 'UTF-8'); };
+		$block = function (string $text) use ($e): string {
+			return '<font face="courier" size="7">' . nl2br($e($text)) . '</font>';
+		};
+		$h = '<h3>Passkey signatures</h3>'
+			. '<p>Each of these signers confirmed with the passkey on their account at ' . $e($host) . ', after their device checked their fingerprint, face or PIN. '
+			. 'The passkey signed the statement below; its challenge is the statement\'s SHA-256. Anyone can check it without this site:</p>'
+			. '<ol><li>Save the statement exactly as printed, lines ending in a line feed and no line feed after the last. Its SHA-256, in base64url, is the challenge in the client data.</li>'
+			. '<li>Decode the client data (base64url): its type is webauthn.get and its origin is https://' . $e($host) . '.</li>'
+			. '<li>Decode the authenticator data and the signature (base64url). Join the authenticator data and the SHA-256 of the client data, and check the signature over them: '
+			. 'openssl dgst -sha256 -verify key.pem -signature signature.der joined.bin</li>'
+			. '<li>The statement\'s document_sha256 is the fingerprint at the top of this certificate.</li></ol>';
+		foreach ($passkeys as $one) {
+			$p = $one['proof'];
+			$h .= '<h4>' . $e($one['name']) . '</h4><table border="1" cellpadding="3">'
+				. '<tr><td width="22%">Statement</td><td width="78%">' . $block((string)($p['statement'] ?? '')) . '</td></tr>'
+				. '<tr><td>Public key</td><td>' . $block((string)($p['public_key_pem'] ?? '')) . '</td></tr>'
+				. '<tr><td>Passkey id</td><td>' . $block((string)($p['credential_id'] ?? '')) . '</td></tr>'
+				. '<tr><td>Authenticator data</td><td>' . $block(chunk_split((string)($p['authenticator_data'] ?? ''), 76, "\n")) . '</td></tr>'
+				. '<tr><td>Client data</td><td>' . $block(chunk_split((string)($p['client_data_json'] ?? ''), 76, "\n")) . '</td></tr>'
+				. '<tr><td>Signature</td><td>' . $block(chunk_split((string)($p['signature'] ?? ''), 76, "\n")) . '</td></tr>'
+				. '</table><br>';
+		}
 		return $h;
 	}
 }
