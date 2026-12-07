@@ -1,6 +1,6 @@
 # Email Lists & Campaigns
 
-Mailing lists, newsletter signup forms and email campaigns, with MailChimp sync. A paid plugin (`Joinery-Commercial`, `requires_entitlement`).
+Mailing lists, newsletter signup forms and email campaigns, with MailChimp sync. Free for noncommercial use (`PolyForm-Noncommercial-1.0.0`); business use is covered by the Joinery Business License.
 
 Core keeps everyday sending and the **direct message** (an admin's message to one member, a group, or an event's registrants or waiting list; see [Email System § Direct Messages](../../../docs/email_system.md#direct-messages)). This plugin adds lists and campaigns on top, through the same extension points any plugin uses.
 

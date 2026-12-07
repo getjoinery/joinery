@@ -26,6 +26,7 @@
  * records no ownership per site, or refuses a business its second site.
  * Where neither is on sale, a business can only use a licence it already holds.
  *
+ * @version 1.3 - Standard: some future plugins sold separately (every first-party plugin is free noncommercial)
  * @version 1.2 - site_line(): a held licence chosen for a site not yet paid for is named, not called no longer held
  * @version 1.1 - only a licence product's line or ownership counts (B40); one held licence per cart (B41);
  *                a revoked licence reads as no longer held (B42); an unpaid draft uses no licence (B44)
@@ -54,7 +55,7 @@ class BusinessLicense {
 				'Lifetime business licence for one production install',
 				'Unlimited users, no feature limits',
 				'Lifetime updates',
-				'Some plugins sold separately',
+				'Some future plugins sold separately',
 				'Development and staging copies free',
 			),
 			'note'     => '',

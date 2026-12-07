@@ -1,6 +1,6 @@
 # Boards
 
-Kanban boards, lists and cards for clubs, nonprofits and small teams, wired into the site's members, notifications, calendar and files. One plugin, one price: no tiers, no seat limits, no board limits.
+Kanban boards, lists and cards for clubs, nonprofits and small teams, wired into the site's members, notifications, calendar and files. No tiers, no seat limits, no board limits.
 
 The guiding rule is **simplicity**. The card back is one flat screen with every action visible; notifications go only to people on a card; a feature that adds clutter without a strong case is not built.
 

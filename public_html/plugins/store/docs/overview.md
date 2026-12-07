@@ -4,7 +4,7 @@
 
 The Store plugin (`/plugins/store/`) is the platform's commerce subsystem: products, the shopping cart, checkout, orders, coupons, subscriptions, and payment-provider integration (Stripe and PayPal). It owns every "money" surface — with the plugin inactive, the platform runs as a pure membership/content site: no cart in the header, store URLs hard-404, and tier gating falls back to its contact-us prompt.
 
-The plugin is a **commercial extension** (`license: Joinery-Commercial`, `requires_entitlement` in its manifest; terms in its `LICENSE.md`). Buying it issues a per-buyer license key by email, also listed with the buyer's order history on their profile. The license grants one production instance per purchase, with staging and dev copies included.
+The plugin is free for noncommercial use (`license: PolyForm-Noncommercial-1.0.0`, terms in its `LICENSE.md`); business use is covered by the Joinery Business License. A product that runs `mint_license_key_product_script` on purchase issues the buyer a license key by email, also listed with the buyer's order history on their profile.
 
 **Owns:** `pro_products` (+ versions, groups, details), `ord_orders` / `odi_order_items`, coupon codes, product requirements, `stc_stripe_customers`, Stripe invoices.
 

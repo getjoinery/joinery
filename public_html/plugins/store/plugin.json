@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.8.1",
+    "version": "1.8.2",
     "bootstrap": "includes/bootstrap.php",
     "areas": {
         "products": {
@@ -35,9 +35,8 @@
     },
     "description": "Sell products: cart, checkout, orders, coupons, Stripe/PayPal, Apple/Google mobile billing, recurring subscriptions, billing portal, and product requirements",
     "author": "Joinery",
-    "license": "Joinery-Commercial",
+    "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
-    "requires_entitlement": true,
     "receives_upgrades": true,
     "included_in_publish": true,
     "requires": {

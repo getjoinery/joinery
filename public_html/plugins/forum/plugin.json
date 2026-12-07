@@ -1,11 +1,10 @@
 {
     "name": "Forum",
-    "version": "0.1.10",
+    "version": "0.1.11",
     "description": "A discussion forum: categories, topics and replies that members find and read months later, with public categories search engines can index.",
     "author": "Joinery",
-    "license": "Joinery-Commercial",
+    "license": "PolyForm-Noncommercial-1.0.0",
     "status": "beta",
-    "requires_entitlement": true,
     "receives_upgrades": true,
     "included_in_publish": true,
     "requires": {

@@ -448,8 +448,8 @@ EmailTemplateVars::provide(array('subscription_cancelled', 'subscription_expired
 
 **`license`** names the terms the plugin ships under and must agree with the
 `LICENSE.md` file in the plugin's directory. First-party free plugins declare
-`PolyForm-Noncommercial-1.0.0`; the commercial ones (`store`, `boards`, `forum`)
-declare `Joinery-Commercial`. The core `LICENSE.md`'s plugin and theme
+`PolyForm-Noncommercial-1.0.0`, which every first-party plugin uses. A plugin
+sold on its own declares `Joinery-Commercial`. The core `LICENSE.md`'s plugin and theme
 exception means third-party authors license their own plugins however they
 choose — a plugin that interfaces with the platform through its extension
 points is not a derivative work of the core.
@@ -472,12 +472,12 @@ error, not a silently ignored string. Status gates nothing — an
 `experimental` extension installs, activates, and updates exactly like a
 `stable` one. Themes declare it in `theme.json` with the same vocabulary.
 
-**`requires_entitlement`** marks a commercial plugin whose license is sold as
-a store product. It is surfaced by the distribution catalog
-(`?list=plugins`) so installers and marketplace listings can tell paid
-plugins from free ones. Delivery is not gated on it — buying the plugin
-issues a per-buyer license key (see the store docs), and the license terms,
-not a technical check, carry the one-production-instance grant.
+**`requires_entitlement`** marks a `Joinery-Commercial` plugin whose license
+is sold as a store product; no first-party plugin declares it. It is surfaced
+by the distribution catalog (`?list=plugins`) so installers and marketplace
+listings can tell paid plugins from free ones. Delivery is not gated on it —
+the license terms, not a technical check, carry the one-production-instance
+grant.
 
 #### Component Versioning
 

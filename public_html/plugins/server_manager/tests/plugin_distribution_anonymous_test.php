@@ -12,13 +12,11 @@
  * marketplace and installer read: license, maturity status, and
  * requires_entitlement.
  *
- * The download branch serving an entitlement-requiring plugin to an
- * anonymous caller is asserted ON PURPOSE. Selling is live but enforcement
- * is deferred (dev releases are delivered by pointing upgrade_source at dev,
- * and a gate would break every unlicensed site doing that), so today the
- * endpoint serves everything anonymously by design. When the entitlement
- * gate lands, this check is the one that must be flipped — the gate should
- * arrive as an intentional behavior change, not an accident.
+ * The download branch serves every plugin to an anonymous caller ON PURPOSE.
+ * No first-party plugin requires entitlement, and enforcement for one that
+ * does is deferred (specs/plugin_entitlement_gate.md). When the gate lands,
+ * these checks are the ones that must be rewritten — the gate should arrive
+ * as an intentional behavior change, not an accident.
  *
  * Only publish builds an archive: a version with none is a 404, and asking
  * never cuts one from the live directory. The fixture's archive is written
@@ -28,6 +26,7 @@
  *
  * Run: php plugins/server_manager/tests/plugin_distribution_anonymous_test.php
  *
+ * @version 1.5.0 - store is free noncommercial: no first-party plugin carries the entitlement flag
  * @version 1.4.0 - the fixture is published before the listing checks: the catalog lists only published
  *                 extensions, so its audience is what is under test
  * @version 1.3.0 - a download serves only the published archive; the fixture archive is cleaned from the
@@ -54,10 +53,10 @@ foreach (($r['json']['plugins'] ?? array()) as $entry) {
 check(isset($by_name['store']), 'store is in the published catalog');
 
 if (isset($by_name['store'])) {
-	check(($by_name['store']['license'] ?? null) === 'Joinery-Commercial',
-		'store lists its commercial license');
-	check(!empty($by_name['store']['requires_entitlement']),
-		'store declares requires_entitlement in the catalog');
+	check(($by_name['store']['license'] ?? null) === 'PolyForm-Noncommercial-1.0.0',
+		'store lists its license');
+	check(empty($by_name['store']['requires_entitlement']),
+		'store carries no entitlement flag in the catalog');
 }
 if (isset($by_name['mailbox'])) {
 	check(empty($by_name['mailbox']['requires_entitlement']), 'free plugin carries no entitlement flag');
@@ -205,12 +204,12 @@ if ($fixture_made) {
 section('Download is deliberately ungated');
 // ---------------------------------------------------------------------------
 
-// DELIBERATE: no credentials, no key — and the entitled plugin still serves.
-// Enforcement is deferred by owner decision (2026-07-30). When the gate is
-// built, this becomes a 402 and these checks get rewritten with it.
+// DELIBERATE: no credentials, no key — every plugin serves. Enforcement for
+// a plugin that requires entitlement is deferred (specs/plugin_entitlement_gate.md);
+// when the gate is built, these checks get rewritten with it.
 $r = harness_request('GET', '/admin/server_manager/publish_theme?download=store&type=plugin',
 	array('accept' => null, 'timeout' => 120));
-check($r['status'] === 200, 'entitled plugin serves anonymously (deliberate — see header)',
+check($r['status'] === 200, 'store serves anonymously (deliberate — see header)',
 	'status ' . $r['status']);
 check(strpos((string)$r['content_type'], 'gzip') !== false,
 	'download is a gzip archive', (string)$r['content_type']);

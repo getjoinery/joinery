@@ -1,11 +1,10 @@
 {
     "name": "Joinery Boards",
-    "version": "0.2.12",
-    "description": "Kanban boards, lists and cards for clubs, nonprofits and small teams, wired into the site's members, notifications, calendar and files. One price, no seat or board limits.",
+    "version": "0.2.13",
+    "description": "Kanban boards, lists and cards for clubs, nonprofits and small teams, wired into the site's members, notifications, calendar and files. No seat or board limits.",
     "author": "Joinery",
-    "license": "Joinery-Commercial",
+    "license": "PolyForm-Noncommercial-1.0.0",
     "status": "beta",
-    "requires_entitlement": true,
     "receives_upgrades": true,
     "included_in_publish": true,
     "requires": {
