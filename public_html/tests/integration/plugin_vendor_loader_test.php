@@ -19,6 +19,7 @@
  *
  * Run: php tests/run.php --filter=plugin_vendor_loader
  *
+ * @version 1.3 - a process running as root requires no plugin vendor/ (specs/no_plugin_root.md B8)
  * @version 1.2 - a files entry using another plugin's class while the require phase runs (reviewer2 C10)
  * @version 1.1 - a class with a library parent, across plugins too; requirePluginVendor(); a throwing files
  *   entry leaves no loader in the stack (reviewer2 C1-C3)
@@ -347,6 +348,19 @@ file_put_contents($script, "<?php\n"
 	. "echo ' required=' . (int)(\$GLOBALS['pv_required']['pvcoreonly'] ?? 0);\n");
 $out = trim((string)shell_exec('php ' . escapeshellarg($script) . ' 2>&1'));
 check($out === 'not loaded required=0', 'under restrictToCore() no plugin vendor/ is required', $out);
+
+section('A process running as root: nothing is required');
+
+pv_fixture('pvroot', 'PvRoot', array('Thing' => ''));
+ClassAutoloader::usePluginVendorForTest(array('plugins_dir' => $PLUGINS, 'eligible' => array('pvroot'), 'root' => true));
+check(!class_exists('PvRoot\\Thing'), 'as root a namespaced miss loads no plugin library');
+check(ClassAutoloader::requirePluginVendor('pvroot') === false, 'as root requirePluginVendor() refuses');
+check(pv_count('pvroot') === 0, 'as root the plugin\'s autoload.php never ran');
+ClassAutoloader::usePluginVendorForTest(array('plugins_dir' => $PLUGINS, 'eligible' => array('pvroot'), 'root' => false));
+check(class_exists('PvRoot\\Thing') && pv_count('pvroot') === 1, 'the same plugin loads for a process that is not root');
+$src_root = file_get_contents(PathHelper::getIncludePath('includes/ClassAutoloader.php'));
+check(strpos($src_root, "return function_exists('posix_geteuid') && posix_geteuid() === 0;") !== false,
+	'outside a test, root is the effective user 0');
 
 section('The site\'s own path');
 

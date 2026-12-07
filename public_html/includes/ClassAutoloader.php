@@ -16,6 +16,8 @@
  * stat walk when it has not, which is what a probe for a class that does not
  * exist here (an inactive plugin's) comes to.
  *
+ * @version 1.12.0 - a process running as root never loads a plugin's own vendor/ (loadPluginVendor(),
+ *   requirePluginVendor()): root runs no library a plugin ships (specs/no_plugin_root.md B8, first step)
  * @version 1.11.1 - a miss raised while plugins' autoload.php files are being required (a files entry needing
  *   another plugin's class) is answered from the loaders already kept, not dropped (reviewer2 C10)
  * @version 1.11.0 - a library class that extends or implements another library class loads (the re-entry guard
@@ -114,7 +116,7 @@ class ClassAutoloader {
 	private static $in_vendor_lookup = false;
 	/** The eligible list the last completed lookup worked out, for a miss raised while requiring. */
 	private static $vendor_last_eligible = array();
-	/** @var array|null tests: ['plugins_dir' => path, 'eligible' => names or fn(): names, 'sandboxed' => names] */
+	/** @var array|null tests: ['plugins_dir' => path, 'eligible' => names or fn(): names, 'sandboxed' => names, 'root' => bool] */
 	private static $vendor_test = null;
 
 	/**
@@ -138,7 +140,8 @@ class ClassAutoloader {
 	 * Which plugins: the active ones and any let in by allowPlugin(), never a
 	 * sandboxed one (its code runs only in the jail, and composer's autoload.php
 	 * runs a package's `files` entries the moment it is required). Nothing at
-	 * all under restrictToCore(). A site whose plugins carry no vendor/ pays one
+	 * all under restrictToCore(), and nothing in a process running as root
+	 * (runs_as_root()). A site whose plugins carry no vendor/ pays one
 	 * glob per request that has a namespaced miss (statics reset with each FPM
 	 * request), and nothing more. Once any plugin ships a vendor/, such a miss
 	 * reads the active plugins, so a cached page can then open a database link.
@@ -155,7 +158,7 @@ class ClassAutoloader {
 	 * @param string $class
 	 */
 	public static function loadPluginVendor($class) {
-		if (self::$core_only || strpos($class, '\\') === false) {
+		if (self::$core_only || strpos($class, '\\') === false || self::runs_as_root()) {
 			return;
 		}
 		$candidates = self::vendor_candidates();
@@ -201,11 +204,12 @@ class ClassAutoloader {
 	 * A plugin calls this; it never requires its vendor/autoload.php itself,
 	 * since composer would then leave its loader first in line, ahead of
 	 * core's (reviewer2 C2). Returns whether the plugin's libraries are loaded.
-	 * Refused for a plugin that is not active or let in, or is sandboxed.
+	 * Refused for a plugin that is not active or let in, or is sandboxed, and
+	 * for any plugin in a process running as root.
 	 */
 	public static function requirePluginVendor($name) {
 		$name = (string)$name;
-		if (self::$core_only || !in_array($name, self::vendor_eligible(), true)) {
+		if (self::$core_only || self::runs_as_root() || !in_array($name, self::vendor_eligible(), true)) {
 			return false;
 		}
 		if (!isset(self::$vendor_tried[$name])) {
@@ -213,6 +217,20 @@ class ClassAutoloader {
 			self::require_plugin_vendor($name);
 		}
 		return isset(self::$vendor_loaders[$name]);
+	}
+
+	/**
+	 * Whether this process runs as root. Root loads no plugin's vendor/: a
+	 * composer autoload.php runs a package's `files` entries the moment it is
+	 * required, and the web user can write a plugin's folder. A tool that needs
+	 * such a library runs as the web user. Tests set it with the 'root' key of
+	 * usePluginVendorForTest().
+	 */
+	private static function runs_as_root() {
+		if (self::$vendor_test !== null && array_key_exists('root', self::$vendor_test)) {
+			return (bool)self::$vendor_test['root'];
+		}
+		return function_exists('posix_geteuid') && posix_geteuid() === 0;
 	}
 
 	/** Plugin names whose folder holds vendor/autoload.php, looked for once per process (allowPlugin() looks again). */
