@@ -86,13 +86,8 @@ class EmailTemplateRenderer {
         
         // Load outer template
         if (!$outer_template) {
-            $templates = new MultiEmailTemplate(
-                array('email_template_name' => 'default_outer_template', 'deleted' => false)
-            );
-            $templates->load();
-            $count = $templates->count_all();
-            if ($count) {
-                $this_template = $templates->get(0);
+            $this_template = (new MultiEmailTemplate(array('email_template_name' => 'default_outer_template', 'deleted' => false)))->first();
+            if ($this_template) {
                 $this->outer_template = $this_template->get('emt_body');
             } else {
                 throw new EmailTemplateError('We could not find the default template.');
@@ -106,13 +101,8 @@ class EmailTemplateRenderer {
 
         // Load footer template
         if (!$footer) {
-            $templates = new MultiEmailTemplate(
-                array('email_template_name' => 'default_footer', 'deleted' => false)
-            );
-            $templates->load();
-            $count = $templates->count_all();
-            if ($count) {
-                $this_template = $templates->get(0);
+            $this_template = (new MultiEmailTemplate(array('email_template_name' => 'default_footer', 'deleted' => false)))->first();
+            if ($this_template) {
                 $this->footer = $this_template->get('emt_body');
             } else {
                 throw new EmailTemplateError('We could not find the default template.');
@@ -121,13 +111,8 @@ class EmailTemplateRenderer {
         
         // Load inner template
         if (!$this->inner_template) {
-            $templates = new MultiEmailTemplate(
-                array('email_template_name' => $inner_template, 'deleted' => false)
-            );
-            $templates->load();
-            $count = $templates->count_all();
-            if ($count) {
-                $this_template = $templates->get(0);
+            $this_template = (new MultiEmailTemplate(array('email_template_name' => $inner_template, 'deleted' => false)))->first();
+            if ($this_template) {
                 $this->inner_template = $this_template->get('emt_body');
                 $this->subject_template = $this_template->get('emt_subject');
                 $this->email_subject = $this->subject_template;
@@ -138,13 +123,8 @@ class EmailTemplateRenderer {
         
         // Load outer template if string provided
         if (!$this->outer_template && $outer_template) {
-            $templates = new MultiEmailTemplate(
-                array('email_template_name' => $outer_template, 'deleted' => false)
-            );
-            $templates->load();
-            $count = $templates->count_all();
-            if ($count) {
-                $this_template = $templates->get(0);
+            $this_template = (new MultiEmailTemplate(array('email_template_name' => $outer_template, 'deleted' => false)))->first();
+            if ($this_template) {
                 $this->outer_template = $this_template->get('emt_body');
             } else {
                 throw new EmailTemplateError('We could not find the template ' . $outer_template);
@@ -153,13 +133,8 @@ class EmailTemplateRenderer {
         
         // Load footer if string provided
         if (!$this->footer && $footer && !is_array($footer)) {
-            $templates = new MultiEmailTemplate(
-                array('email_template_name' => $footer, 'deleted' => false)
-            );
-            $templates->load();
-            $count = $templates->count_all();
-            if ($count) {
-                $this_template = $templates->get(0);
+            $this_template = (new MultiEmailTemplate(array('email_template_name' => $footer, 'deleted' => false)))->first();
+            if ($this_template) {
                 $this->footer = $this_template->get('emt_body');
             } else {
                 $this->footer = '';

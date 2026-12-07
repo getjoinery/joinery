@@ -582,8 +582,22 @@ abstract class SystemBase {
 		}
 	}
 
-	//THIS FUNCTION RETURNS ONLY ONE ROW AS AN OBJECT WHICH MATCHES THE COLUMN AND VALUE PROVIDED
-	public static function GetByColumn($column, $value) {
+	/**
+	 * The one row whose column holds this value, or NULL when there is none.
+	 *
+	 * A deleted row is not found unless $search_deleted says so, as with
+	 * get_by_link(): a lookup by a code or a name answers with the row a
+	 * visitor could be shown. On a model with no delete column the argument
+	 * changes nothing. Where several rows match, a live one is returned before
+	 * a deleted one and the lowest key first, so the answer is the same every
+	 * time.
+	 *
+	 * @param string $column         a declared column of this model
+	 * @param mixed  $value          bound as a parameter; an empty value finds nothing
+	 * @param bool   $search_deleted also match rows that were soft-deleted
+	 * @return static|null
+	 */
+	public static function GetByColumn($column, $value, $search_deleted = false) {
 		if(empty($column) || (empty($value) && $value !== 0)){
 			throw new SystemBaseException('To load a row using GetByColumn, you must pass a column and value.');
 		}
@@ -592,17 +606,32 @@ abstract class SystemBase {
 			throw new SystemBaseException('That column '.$column.' does not exist in '.static::$tablename);
 		}
 
-		$field_type = static::$field_specifications[$column]['type'];
-		if(str_contains($field_type, 'int')){
-			$data = SingleRowFetch(static::$tablename, $column,
-			$value, PDO::PARAM_INT, SINGLE_ROW_ALL_COLUMNS);
-		}
-		else{
-			$data = SingleRowFetch(static::$tablename, $column,
-			$value, PDO::PARAM_STR, SINGLE_ROW_ALL_COLUMNS);
+		// Only the integer 0 reaches here (the guard above lets it through and
+		// refuses every other empty value): no row is looked up by a zero.
+		if (!$value) {
+			return NULL;
 		}
 
-		if ($data === NULL) {
+		$delete_column = static::$prefix . '_delete_time';
+		$has_delete_column = isset(static::$field_specifications[$delete_column]);
+		$sql = 'SELECT * FROM ' . static::$tablename . ' WHERE ' . $column . ' = :key_value';
+		if ($has_delete_column && !$search_deleted) {
+			$sql .= ' AND ' . $delete_column . ' IS NULL';
+		}
+		$sql .= ' ORDER BY ' . ($has_delete_column ? '(' . $delete_column . ' IS NOT NULL), ' : '') . static::$pkey_column . ' LIMIT 1';
+
+		$dbhelper = DbConnector::get_instance();
+		try {
+			$q = $dbhelper->get_db_link()->prepare($sql);
+			$q->bindValue(':key_value', $value,
+				str_contains(static::$field_specifications[$column]['type'], 'int') ? PDO::PARAM_INT : PDO::PARAM_STR);
+			$q->execute();
+			$data = $q->fetch(PDO::FETCH_OBJ);
+		} catch (PDOException $e) {
+			$dbhelper->handle_query_error($e);
+		}
+
+		if (!$data) {
 			return NULL;
 		}
 		$classname = get_called_class();
@@ -613,7 +642,7 @@ abstract class SystemBase {
 		$object->load_from_data($data, array_keys($classname::$field_specifications));
 		return $object;
 	}
-	
+
 	//STUB FUNCTION THAT MODELS CAN OPTIONALLY EXTEND
 	static function CreateNew($data){
 		return false; //WE RETURN FALSE IF WE DID NOT, IN FACT, CREATE A NEW SOMETHING
@@ -5837,6 +5866,34 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 	function count(): int {
 		$this->autoload_if_needed();
 		return count($this->multi_data);
+	}
+
+	/**
+	 * The first row this collection matches, in its own order, or NULL when it
+	 * matches none: the way to ask for one row.
+	 *
+	 *     $address = (new MultiAddress(array('user_id' => $user_id)))->first();
+	 *
+	 * A collection not yet read asks the database for that one row only, and
+	 * stays unread: iterating it afterwards still gives every row. One already
+	 * read (or built by hand) answers from what it holds.
+	 *
+	 * Deleted rows are matched like any others unless the collection was given
+	 * 'deleted' => false. That differs from GetByColumn(), which finds live
+	 * rows only unless asked: say which you mean.
+	 *
+	 * @return SystemBase|null
+	 */
+	function first() {
+		$from = $this;
+		if (!$this->loaded && $this->loadable) {
+			$from = clone $this;
+			$from->limit = 1;
+		}
+		foreach ($from as $item) {
+			return $item;
+		}
+		return NULL;
 	}
 
 	function getIterator(): Traversable {

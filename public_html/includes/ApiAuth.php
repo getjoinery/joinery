@@ -230,7 +230,7 @@ class ApiAuth {
 		}
 
 		try {
-			$api_entry = ApiKey::GetByColumn('apk_public_key', $public_key);
+			$api_entry = ApiKey::GetByColumn('apk_public_key', $public_key, true);
 		} catch (Exception $e) {
 			self::auth_failure(400, 'Unable to find the api key', 'Unable to find the api key');
 		}

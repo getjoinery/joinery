@@ -129,11 +129,9 @@ function get_previous_version(){
 	private static function write_version($type, $foreign_key_id, $content, $description, $title){
 		$session = SessionControl::get_instance();
 		$results = new MultiContentVersion(array('type' => $type, 'foreign_key_id' => $foreign_key_id), array('content_version_id' => 'DESC'));
-		$numresult = $results->count_all();
+		$last_item = $results->first();
 
-		if($numresult){
-			$results->load();
-			$last_item = $results->get(0);
+		if($last_item){
 			$new_item = new ContentVersion(NULL);
 			$new_item->set('cvn_title', $title);
 			$new_item->set('cvn_description', $description);

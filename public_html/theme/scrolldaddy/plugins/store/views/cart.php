@@ -121,6 +121,10 @@ Contact Area
 
 						foreach($cart->coupon_codes as $coupon_code){
 							$coupon_code_obj = CouponCode::GetByColumn('ccd_code', $coupon_code);
+							// A code deleted since it went into the cart is not shown as applied.
+							if(!$coupon_code_obj){
+								continue;
+							}
 						?>
 						<div class="media-body">
 							<span class="contact-item_text">Coupon applied: <?php echo $coupon_code . ' ('.$coupon_code_obj->get_readable_discount(). ' discount ) <button type="submit" form="jy-cart-act" name="rc" value="'.htmlspecialchars($coupon_code, ENT_QUOTES).'" class="btn btn-link p-0 align-baseline">remove</button>'; ?></span>

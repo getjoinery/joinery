@@ -27,13 +27,7 @@ function address_edit_logic(array $input): LogicResult{
 		));
 	} else {
 		// Load user's first address or create new
-		$addresses = new MultiAddress(array('user_id' => $user_id));
-		if ($addresses->count_all()) {
-			$addresses->load();
-			$address = $addresses->get(0);
-		} else {
-			$address = new Address(NULL);
-		}
+		$address = (new MultiAddress(array('user_id' => $user_id)))->first() ?? new Address(NULL);
 	}
 
 	if (!empty($_POST)) {
@@ -91,11 +85,7 @@ function address_edit_logic_form($formwriter, $user = null, $input = []) {
 
 	$address = new Address(NULL);
 	if ($user_id) {
-		$addresses = new MultiAddress(array('user_id' => $user_id));
-		if ($addresses->count_all()) {
-			$addresses->load();
-			$address = $addresses->get(0);
-		}
+		$address = (new MultiAddress(array('user_id' => $user_id)))->first() ?? $address;
 	}
 
 	if ($address->key) {

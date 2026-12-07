@@ -35,12 +35,8 @@ function profile_dashboard_logic(array $input): LogicResult {
 	// ---------------------------------------------------------------
 	// USER CARD
 	// ---------------------------------------------------------------
-	$addresses = new MultiAddress(array('user_id' => $user->key));
-	$address_string = '';
-	if ($addresses->count_all() > 0) {
-		$addresses->load();
-		$address_string = $addresses->get(0)->get_address_string(', ');
-	}
+	$first_address = (new MultiAddress(array('user_id' => $user->key)))->first();
+	$address_string = $first_address ? $first_address->get_address_string(', ') : '';
 
 	$out['user'] = array(
 		'name'        => $user->display_name(),

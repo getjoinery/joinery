@@ -588,7 +588,7 @@ class ThemeManager extends AbstractExtensionManager {
 
         foreach ($discovered as $type_key => $def) {
             $seen_keys[] = $type_key;
-            $existing = Component::GetByColumn('com_type_key', $type_key);
+            $existing = Component::GetByColumn('com_type_key', $type_key, true);
 
             if ($existing) {
                 $changed = false;

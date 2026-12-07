@@ -377,11 +377,7 @@ private static function UcAddress($string) {
 			'state_lower' => $this->get('usa_state'),
 			'city_lower' => $this->get('usa_city'),
 		));
-		if ($address_count->count_all()) {
-			$address_count->load();
-			return $address_count->get(0);
-		}
-		return NULL;
+		return $address_count->first();
 	}
 
 	public static function GetDefaultAddressForUser($user_id) {

@@ -51,11 +51,7 @@ private function _check_for_duplicate_email_template() {
 			'email_template_name' => $this->get('emt_name'),
 		));
 		
-		if ($count->count_all() > 0) {
-			$count->load();
-			return $count->get(0);
-		}
-		return NULL;
+		return $count->first();
 	}		
 
 	function prepare() {

@@ -408,6 +408,13 @@ if ($pct_coupon !== null) {
 		"total $after, expected $expected");
 
 	ShoppingCart::current()->remove_coupon($pct_code);
+
+	// A coupon an admin deleted is gone for the buyer, still switched on or not.
+	$pct_coupon->soft_delete();
+	check(CouponCode::GetByColumn('ccd_code', strtolower($pct_code)) === null,
+		'a deleted coupon is not found by its code');
+	check(CouponCode::GetByColumn('ccd_code', strtolower($pct_code), true) !== null,
+		'unless the lookup asks for deleted rows too');
 }
 
 // A code that does not exist must be refused rather than silently ignored.
@@ -417,6 +424,26 @@ check($bogus !== 1, 'an unknown coupon code is refused',
 check(abs(ShoppingCart::current()->get_total() - $base_total) < 0.01,
 	'a refused coupon leaves the total untouched',
 	'total ' . ShoppingCart::current()->get_total());
+
+// A deleted coupon on an EMPTY cart: with nothing in the cart no line can turn
+// the code away, so the lookup is the only thing that does. It used to be
+// taken, and shown as applied to a cart it would never discount.
+if ($pct_coupon !== null) {
+	ShoppingCart::current()->clear_cart();
+	$deleted_applied = ShoppingCart::current()->add_coupon($pct_code);
+	check($deleted_applied !== 1 && !in_array(strtolower($pct_code), ShoppingCart::current()->coupon_codes, true),
+		'a deleted coupon is refused on an empty cart', 'add_coupon returned ' . var_export($deleted_applied, true));
+
+	// A marketing link naming it promises nothing either.
+	$pt_get = $_GET;
+	unset($_SESSION[ShoppingCart::COUPON_PENDING_KEY], $_SESSION[ShoppingCart::COUPON_FLASH_KEY]);
+	$_GET = array('coupon' => $pct_code);
+	ShoppingCart::capture_marketing_coupon(SessionControl::get_instance());
+	$_GET = $pt_get;
+	check(empty($_SESSION[ShoppingCart::COUPON_PENDING_KEY]) && empty($_SESSION[ShoppingCart::COUPON_FLASH_KEY]),
+		'a link carrying a deleted coupon leaves nothing waiting and says nothing');
+	unset($_SESSION[ShoppingCart::COUPON_PENDING_KEY], $_SESSION[ShoppingCart::COUPON_FLASH_KEY]);
+}
 
 // ===========================================================================
 section('Payment: real Stripe test-mode charge');

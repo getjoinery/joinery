@@ -119,15 +119,7 @@ function profile_logic(array $input): LogicResult{
 	// ---------------------------------------------------------------
 	// ADDRESS — for sidebar user card
 	// ---------------------------------------------------------------
-	$addresses = new MultiAddress(
-		array('user_id' => $session->get_user_id()));
-	$num_addresses = $addresses->count_all();
-	if ($num_addresses) {
-		$addresses->load();
-		$address = $addresses->get(0);
-	} else {
-		$address = new Address(NULL);
-	}
+	$address = (new MultiAddress(array('user_id' => $session->get_user_id())))->first() ?? new Address(NULL);
 	$page_vars['address'] = $address;
 
 	// ---------------------------------------------------------------

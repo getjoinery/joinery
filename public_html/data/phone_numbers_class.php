@@ -174,11 +174,7 @@ public static $phone_carriers = array(
 			'user_id' => $this->get('phn_usr_user_id'),
 			'country_code' => $this->get('phn_cco_country_code_id'),
 		));
-		if ($number_count->count_all()) {
-			$number_count->load();
-			return $number_count->get(0);
-		}
-		return NULL;
+		return $number_count->first();
 	}
 
 	function export_as_array() {

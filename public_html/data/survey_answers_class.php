@@ -70,11 +70,7 @@ function check_for_duplicates() {
 			'user_id' => $this->get('sva_usr_user_id'),
 		));
 		 
-		if ($count->count_all() > 0) {
-			$count->load();
-			return $count->get(0);
-		}
-		return false;
+		return $count->first() ?: false;
 	}	
 
 	static function get_answer($survey_id, $question_id, $user_id) {
@@ -85,11 +81,7 @@ function check_for_duplicates() {
 			'user_id' => $user_id,
 		));
 		 
-		if ($answer->count_all() > 0) {
-			$answer->load();
-			return $answer->get(0);
-		}
-		return false;
+		return $answer->first() ?: false;
 	}	
 
 	// Unique constraints now handled automatically by SystemBase

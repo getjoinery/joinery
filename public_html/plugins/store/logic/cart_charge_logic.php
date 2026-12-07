@@ -891,7 +891,8 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	//CHECK THE COUPON CODES BEFORE WE CHARGE
 	foreach(($resuming_card ? array() : $cart->coupon_codes) as $coupon_code_name){
 		$coupon_code_test = CouponCode::GetByColumn('ccd_code', trim($coupon_code_name));
-		if(!$coupon_code_test->is_valid()){
+		// A code deleted since it went into the cart finds no coupon at all.
+		if(!$coupon_code_test || !$coupon_code_test->is_valid()){
 			return $refuse("One of your coupon codes is no longer valid. Please remove it and try again.");
 		}
 

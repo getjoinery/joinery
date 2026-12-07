@@ -58,11 +58,7 @@ private function _check_for_duplicates() {
 			'question_id' => $this->get('srq_qst_question_id')
 		));
 		 
-		if ($count->count_all() > 0) {
-			$count->load();
-			return $count->get(0);
-		}
-		return NULL;
+		return $count->first();
 	}	
 
 	function prepare() {	

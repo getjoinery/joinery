@@ -15,7 +15,7 @@ class WebhookLog extends SystemBase {
 		'wbh_webhook_log_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
 		'wbh_provider' => array('type'=>'varchar(50)', 'is_nullable'=>false),
 		'wbh_event_type' => array('type'=>'varchar(100)', 'is_nullable'=>false),
-		'wbh_event_id' => array('type'=>'varchar(255)', 'is_nullable'=>true),
+		'wbh_event_id' => array('type'=>'varchar(255)', 'is_nullable'=>true, 'index'=>true),
 		'wbh_payload' => array('type'=>'jsonb', 'is_nullable'=>true),
 		'wbh_processed' => array('type'=>'bool', 'is_nullable'=>false, 'default'=>true),
 		'wbh_error_message' => array('type'=>'text', 'is_nullable'=>true),

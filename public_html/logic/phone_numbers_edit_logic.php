@@ -21,13 +21,7 @@ function phone_numbers_edit_logic(array $input): LogicResult{
 		$phone_number->assert_can_write($session);
 	} else {
 		// Load user's first phone number or create new
-		$phone_numbers = new MultiPhoneNumber(array('user_id' => $user_id));
-		if ($phone_numbers->count_all()) {
-			$phone_numbers->load();
-			$phone_number = $phone_numbers->get(0);
-		} else {
-			$phone_number = new PhoneNumber(NULL);
-		}
+		$phone_number = (new MultiPhoneNumber(array('user_id' => $user_id)))->first() ?? new PhoneNumber(NULL);
 	}
 
 	if (!empty($_POST)) {
@@ -76,11 +70,7 @@ function phone_numbers_edit_logic_form($formwriter, $user = null, $input = []) {
 
 	$phone_number = new PhoneNumber(NULL);
 	if ($user_id) {
-		$phone_numbers = new MultiPhoneNumber(array('user_id' => $user_id));
-		if ($phone_numbers->count_all()) {
-			$phone_numbers->load();
-			$phone_number = $phone_numbers->get(0);
-		}
+		$phone_number = (new MultiPhoneNumber(array('user_id' => $user_id)))->first() ?? $phone_number;
 	}
 
 	if ($phone_number->key) {
