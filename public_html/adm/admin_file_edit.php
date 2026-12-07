@@ -53,7 +53,10 @@
 			$file->set('fil_access_ref', ($gate_ref === NULL || $gate_ref === '') ? NULL : (int)$gate_ref);
 		}
 
-		$editable_fields = array('fil_description', 'fil_title','fil_gal_gallery_id');
+		$tier_min_level = $_POST['fil_tier_min_level'] ?? '';
+		$file->set('fil_tier_min_level', ($tier_min_level === '' || $tier_min_level === NULL) ? NULL : (int)$tier_min_level);
+
+		$editable_fields = array('fil_description', 'fil_title');
 
 		foreach($editable_fields as $field) {
 			$file->set($field, $_POST[$field]);
@@ -111,7 +114,7 @@
 
 	$optionvals1[NULL] = 'All';
 	$optionvals2 = $groups->get_dropdown_array();
-	$optionvals = array_merge($optionvals1, $optionvals2);
+	$optionvals = $optionvals1 + $optionvals2;  // + keeps the group ids as keys; array_merge renumbers them
 	$formwriter->dropinput("fil_grp_group_id", "Group can access", [
 		'options' => $optionvals
 	]);

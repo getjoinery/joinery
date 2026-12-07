@@ -244,12 +244,8 @@ class Group extends SystemBase {
 			throw new GroupException('To add to groups to a group member a foreign_key_id is required.');
 			exit();	
 		}
-		if(!$foreign_key_id){
+		if(!$category){
 			throw new GroupException('To add to groups to a group member a category is required.');
-			exit();	
-		}		
-		if(empty($group_names_array)){
-			return false;
 		}
 		
 		$session = SessionControl::get_instance();
@@ -271,7 +267,7 @@ class Group extends SystemBase {
 		}	
 
 		//NOW REMOVE THE TAGS THAT NO LONGER APPLY
-		$old_post_tag_ids = Group::get_groups_for_member($foreign_key_id, 'post_tag', false, 'ids');
+		$old_post_tag_ids = Group::get_groups_for_member($foreign_key_id, $category, false, 'ids');
 		$tag_ids_removed = array_diff($old_post_tag_ids, $new_post_tag_ids);
 		
 		foreach($tag_ids_removed as $tag_id_removed){

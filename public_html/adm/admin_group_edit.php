@@ -21,8 +21,27 @@
 	}
 
 	if($_POST){
-		Group::add_group(strip_tags($_POST['grp_name']), $session->get_user_id(), 'user');
-		
+		$name = strip_tags($_POST['grp_name']);
+		if($group->key){
+			// Renaming an existing group, under the rules add_group() holds a new one to.
+			if(!$name){
+				throw new GroupException('A group cannot be saved without a name.');
+			}
+			if(strlen($name) > 100){
+				throw new GroupException('The group name "'.$name.'" is too long.');
+			}
+			$same_name = Group::get_by_name($name, $group->get('grp_category'));
+			if($same_name && $same_name->key != $group->key){
+				throw new GroupException('A group named "'.$name.'" already exists.');
+			}
+			$group->set('grp_name', $name);
+			$group->prepare();
+			$group->save();
+		}
+		else{
+			Group::add_group($name, $session->get_user_id(), 'user');
+		}
+
 		LibraryFunctions::redirect('/admin/admin_groups');
 		return;
 	}
@@ -33,13 +52,13 @@
 		'menu-id'=> 'groups',
 		'breadcrumbs' => array(
 			'Groups'=>'/admin/admin_groups', 
-			'New Group' => '',
+			($group->key ? 'Edit Group' : 'New Group') => '',
 		),
 		'session' => $session,
 	)
 	);	
 
-	$pageoptions['title'] = "New Group";
+	$pageoptions['title'] = $group->key ? 'Edit Group' : 'New Group';
 	$page->begin_box($pageoptions);
 
 	// Editing an existing group

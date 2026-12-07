@@ -59,8 +59,8 @@
 		$post->save();
 		$post->load();
 
-		if($_REQUEST['tags']){
-			//PROCESS THE TAGS
+		if(isset($_REQUEST['tags'])){
+			//PROCESS THE TAGS (an emptied box removes them all)
 			$tags_array = explode(',',$_REQUEST['tags']);
 			$tags_array = array_filter($tags_array);
 			foreach ($tags_array as $key=>$tag){

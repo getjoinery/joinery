@@ -66,6 +66,9 @@
 			$video->set('vid_access_ref', ($gate_ref === NULL || $gate_ref === '') ? NULL : (int)$gate_ref);
 		}
 
+		$tier_min_level = $_POST['vid_tier_min_level'] ?? '';
+		$video->set('vid_tier_min_level', ($tier_min_level === '' || $tier_min_level === NULL) ? NULL : (int)$tier_min_level);
+
 		$video->set('vid_title', $_POST['vid_title']);
 		$video->set('vid_description', $_POST['vid_description']);
 
@@ -166,7 +169,7 @@
 
 	$optionvals1[''] = 'All';  // FormWriter format: [value => label]
 	$optionvals2 = $groups->get_dropdown_array();
-	$optionvals = array_merge($optionvals1, $optionvals2);
+	$optionvals = $optionvals1 + $optionvals2;  // + keeps the group ids as keys; array_merge renumbers them
 	$formwriter->dropinput("vid_grp_group_id", "Group can access", [
 		'options' => $optionvals
 	]);
