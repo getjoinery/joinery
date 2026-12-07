@@ -88,9 +88,8 @@ try {
 	$alias->load();
 	harness_register_row('iea_inbound_email_aliases', 'iea_inbound_email_alias_id', intval($alias->key));
 	InboundEmailMailboxGrant::sync_for_alias($alias->key, array($owner_id));
-	harness_defer(function () use ($alias) {
-		InboundEmailMailboxGrant::sync_for_alias($alias->key, array());
-	});
+	// Its grants go with the mailbox at teardown (their rule cascades); a
+	// protected mailbox refuses an empty member list, so none is set here.
 	$address = 'me@' . $domain->get('ied_domain');
 
 	$router = new InboundEmailRouter();

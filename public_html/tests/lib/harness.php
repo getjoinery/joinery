@@ -951,7 +951,7 @@ function harness_cleanup_delivered_mail() {
 			'harnesstest\_%\_' . $token . '@' . HARNESS_FIXTURE_DOMAIN));
 		$ids = $q->fetchAll(PDO::FETCH_COLUMN);
 	} catch (\Throwable $e) {
-		echo "  WARNING: could not look up delivered test mail: " . $e->getMessage() . "\n";
+		harness_teardown_problem("could not look up delivered test mail: " . $e->getMessage() . "");
 		return;
 	}
 
@@ -965,7 +965,7 @@ function harness_cleanup_delivered_mail() {
 		} catch (\Throwable $e) {
 			// One unreclaimable message must not cost the rest their cleanup,
 			// and must never fail the test that has already passed.
-			echo "  WARNING: could not remove delivered test mail $id: " . $e->getMessage() . "\n";
+			harness_teardown_problem("could not remove delivered test mail $id: " . $e->getMessage() . "");
 		}
 	}
 	if ($removed) {
@@ -1467,7 +1467,7 @@ function harness_register_row($table, $pkey_column, $id) {
 			$q = $db->prepare("DELETE FROM $table WHERE $pkey_column = ?");
 			$q->execute(array($id));
 		} catch (\Throwable $e) {
-			echo "  WARNING: could not delete $table row $id: " . $e->getMessage() . "\n";
+			harness_teardown_problem("could not delete $table row $id: " . $e->getMessage() . "");
 		}
 	});
 }
@@ -1521,7 +1521,7 @@ function harness_apply_reference_rules($table, int $id): void {
 				if ($child->key) { $child->permanent_delete(); }
 			}
 		} catch (\Throwable $e) {
-			echo "  WARNING: could not remove the $target rows that point at $table row $id: " . $e->getMessage() . "\n";
+			harness_teardown_problem("could not remove the $target rows that point at $table row $id: " . $e->getMessage() . "");
 		}
 	}
 	foreach ($rules as $rule) {
@@ -1532,7 +1532,7 @@ function harness_apply_reference_rules($table, int $id): void {
 		try {
 			$db->prepare("UPDATE $target SET $column = ? WHERE $column = ?")->execute(array($value, $id));
 		} catch (\Throwable $e) {
-			echo "  WARNING: could not apply the $target.$column rule for $table row $id: " . $e->getMessage() . "\n";
+			harness_teardown_problem("could not apply the $target.$column rule for $table row $id: " . $e->getMessage() . "");
 		}
 	}
 }
@@ -1548,14 +1548,14 @@ function harness_register_model($class, $id) {
 	harness_defer(function () use ($class, $id) {
 		try {
 			if (!class_exists($class)) {
-				echo "  WARNING: cannot delete $class#$id at teardown: class does not resolve\n";
+				harness_teardown_problem("cannot delete $class#$id at teardown: class does not resolve");
 				return;
 			}
 			$obj = new $class((int)$id, TRUE);
 			if (!$obj->key) { return; }
 			$obj->permanent_delete();
 		} catch (\Throwable $e) {
-			echo "  WARNING: could not delete $class row $id: " . $e->getMessage() . "\n";
+			harness_teardown_problem("could not delete $class row $id: " . $e->getMessage() . "");
 		}
 	});
 }
@@ -1578,7 +1578,7 @@ function harness_delete_users($where, array $params = array()) {
 			$u = new User((int)$id, TRUE);
 			if ($u->key) { $u->permanent_delete(); $n++; }
 		} catch (\Throwable $e) {
-			echo "  WARNING: could not delete user $id: " . $e->getMessage() . "\n";
+			harness_teardown_problem("could not delete user $id: " . $e->getMessage() . "");
 		}
 	}
 	return $n;
@@ -1591,7 +1591,7 @@ function harness_register_key_id($id) {
 			$q = $db->prepare("DELETE FROM apk_api_keys WHERE apk_api_key_id = ?");
 			$q->execute(array($id));
 		} catch (\Throwable $e) {
-			echo "  WARNING: could not delete api key $id: " . $e->getMessage() . "\n";
+			harness_teardown_problem("could not delete api key $id: " . $e->getMessage() . "");
 		}
 	});
 }
@@ -1617,10 +1617,20 @@ function harness_register_user($user) {
 				$q = $db->prepare("UPDATE usr_users SET usr_delete_time = now() WHERE usr_user_id = ?");
 				$q->execute(array($user->key));
 			} catch (\Throwable $e2) {
-				echo "  WARNING: soft delete also failed for user " . $user->key . ": " . $e2->getMessage() . "\n";
+				harness_teardown_problem("soft delete also failed for user " . $user->key . ": " . $e2->getMessage() . "");
 			}
 		}
 	});
+}
+
+/**
+ * A fixture this test made that its clean-up could not remove: said at once,
+ * and kept, so harness_finish() fails the run on it. A leaked row is found
+ * later as some other suite failing, far from what left it.
+ */
+function harness_teardown_problem(string $message) {
+	echo "  WARNING: " . $message . "\n";
+	$GLOBALS['__harness']['teardown_problems'][] = $message;
 }
 
 /** Run every deferred teardown callable in LIFO order. Safe after an exception.
@@ -1629,8 +1639,17 @@ function harness_register_user($user) {
  *  escaping Error would skip the result-contract emit and lose every check. */
 function harness_teardown_data() {
 	$h = &$GLOBALS['__harness'];
+	// Teardown is this process's own clean-up, not the request a test stood
+	// in: the web request and signed-in person a suite simulated are set
+	// aside first, so its fixtures are removed as the CLI removes anything.
+	// (The steps run in reverse, so a suite's own step putting them back
+	// would otherwise come after its fixtures' deletion.)
+	if (class_exists('Access', false)) {
+		Access::$sapi = PHP_SAPI;
+		Access::$check_cli_persons = false;
+	}
 	foreach (array_reverse($h['deferred']) as $fn) {
-		try { $fn(); } catch (\Throwable $e) { echo "  WARNING: teardown step failed: " . $e->getMessage() . "\n"; }
+		try { $fn(); } catch (\Throwable $e) { harness_teardown_problem("teardown step failed: " . $e->getMessage() . ""); }
 	}
 	$h['deferred'] = array();
 	// Every email a test sends leaves an outbox row; the ones this process
@@ -1645,7 +1664,7 @@ function harness_teardown_data() {
 			}
 			QueuedEmail::$written_ids = array();
 		} catch (\Throwable $e) {
-			echo "  WARNING: the outbox rows this test wrote were not removed: " . $e->getMessage() . "\n";
+			harness_teardown_problem("the outbox rows this test wrote were not removed: " . $e->getMessage() . "");
 		}
 	}
 }
@@ -1911,6 +1930,10 @@ function harness_finish() {
 	// in harness_shutdown_report() on a crash. Without this call a passing test
 	// leaks every harness_register_* fixture (rows, users, keys) into the dev DB.
 	harness_teardown_data();
+	$problems = $h['teardown_problems'] ?? array();
+	if ($problems) {
+		check(false, 'every fixture this test made was removed', count($problems) . ': ' . implode('; ', array_slice($problems, 0, 5)));
+	}
 
 	if (harness_wants_json()) {
 		harness_emit_json();

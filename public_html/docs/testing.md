@@ -584,6 +584,13 @@ Fixtures and teardown (all LIFO, run automatically at finish or on crash):
   does with a raw delete.
 - `harness_defer(callable)` — any custom teardown.
 
+A teardown step that cannot remove what it made fails the suite: the step
+prints its WARNING, and `harness_finish()` adds the failed check "every fixture
+this test made was removed", naming up to five of them. Suite output is not
+kept after a gate run, and a leaked row would otherwise surface only as some
+other suite failing later. A user that cannot be removed for good but can be
+soft-deleted is the one exception: it is said, not failed.
+
 Register every row a test creates — or register a parent whose declared
 DB-level foreign keys (`foreign_key` in the field spec, see
 [Deletion System](deletion_system.md)) cascade to the children. Never assume a

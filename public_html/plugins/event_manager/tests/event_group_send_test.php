@@ -108,7 +108,7 @@ try {
 	$wl->set('ewl_usr_user_id', $w1->key);
 	$wl->save();
 	$wl->load();
-	harness_register_row('ewl_event_waiting_lists', 'ewl_waiting_list_id', $wl->key);
+	harness_register_row('ewl_waiting_lists', 'ewl_waiting_list_id', $wl->key);
 
 	section('Email registrants');
 	list($result, $reg_email) = egs_send($staff, array('evt_event_id' => $event->key));

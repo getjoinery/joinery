@@ -105,7 +105,8 @@ function sl_alias($domain, array $grantees) {
 	$a->load();
 	harness_register_row('iea_inbound_email_aliases', 'iea_inbound_email_alias_id', intval($a->key));
 	InboundEmailMailboxGrant::sync_for_alias($a->key, $grantees);
-	harness_defer(function () use ($a) { InboundEmailMailboxGrant::sync_for_alias($a->key, array()); });
+	// Its grants go with the mailbox at teardown (their rule cascades); a
+	// protected mailbox refuses an empty member list, so none is set here.
 	return $a;
 }
 
