@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "1.2.1",
+    "version": "1.2.2",
     "bootstrap": "includes/bootstrap.php",
     "areas": {
         "events": {
