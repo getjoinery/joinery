@@ -199,6 +199,14 @@ if [ "$IN_DEPLOY_VERIFY" = "1" ]; then
     echo "  SKIP: request round-trip (inside a deploy's verify step; the converger may be the process running this deploy)"
     req=""
     SKIP_REQUEST=1
+elif [ -n "${JOINERY_ROOT_REQUEST:-}" ]; then
+    # A publish from the Upgrades page is itself a root request
+    # (utils/root_request.php sets this), and the converger carries out one at
+    # a time: a second request queued here would wait for this run to end.
+    # That this run is happening at all is a request being carried out.
+    echo "  SKIP: request round-trip (this run is root request ${JOINERY_ROOT_REQUEST}; the converger is busy carrying it out)"
+    req=""
+    SKIP_REQUEST=1
 else
     SKIP_REQUEST=0
 fi

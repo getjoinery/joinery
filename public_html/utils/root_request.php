@@ -24,6 +24,8 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.15 - every request runs with JOINERY_ROOT_REQUEST set to its id, so what it starts knows root's
+ *                 request runner is busy with it (a publish's deploy tier waited on a request of its own)
  * @version 1.14 - publish_upgrade: republish the release this site runs, with the request's notes; refused on a
  *                 site that may mint a version, which publishes as its own agent
  * @version 1.13 - reconcile_composer is gone (specs/plugin_own_vendor.md)
@@ -78,6 +80,11 @@ if ($kind === '' || $request_id === '') {
 	fwrite(STDERR, "Usage: root_request.php <kind> --request=<id>\n");
 	exit(2);
 }
+
+// Root's request runner carries out one request at a time, so anything this
+// request starts (a publish runs the deploy test tier) can know that a request
+// it queues will not be carried out until this one ends.
+putenv('JOINERY_ROOT_REQUEST=' . $request_id);
 
 if (!in_array($kind, RootRequest::KINDS, true)) {
 	fwrite(STDERR, "root_request: unknown kind '$kind'\n");
