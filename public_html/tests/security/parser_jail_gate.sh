@@ -98,9 +98,14 @@ if grep -aq 'JOINERY_JAIL_INTERFACE=2' "$LAUNCHER"; then
     fifo="/tmp/jj_gate_fifo_$$"; mkfifo "$fifo"
     # A launcher with the bug blocks a ROOT child in open(), which no timeout
     # here may kill; opening the far end releases it, so the gate never hangs.
-    ( sleep 6; : > "$fifo" ) 2>/dev/null &
+    # The far end is opened by a writer that waits (up to 6 s) for a reader:
+    # a stuck launcher is one, and is let go at once. Stopped after the check,
+    # it never reopens the path once the FIFO is gone.
+    timeout 6 sh -c ': > "$1"' _ "$fifo" 2>/dev/null &
+    releaser=$!
     chk "a FIFO as the command is refused at once" \
         "$(timeout 5 "$LAUNCHER" --timeout=2 -- "$fifo" >/dev/null 2>&1; echo $?)" "125"
+    kill "$releaser" 2>/dev/null; wait "$releaser" 2>/dev/null
     rm -f "$fifo"
     chk "--user refuses a name that is not a plugin user" \
         "$("$LAUNCHER" --user=root -- /usr/bin/id -u >/dev/null 2>&1; echo $?)" "125"

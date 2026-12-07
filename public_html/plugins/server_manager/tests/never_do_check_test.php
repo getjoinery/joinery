@@ -1,6 +1,6 @@
 <?php
 /** @joinery-test
- * name: never_do_check
+ * name: never_do_alarm
  * tier: safe
  * parallel: true
  * env: any

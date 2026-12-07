@@ -1,6 +1,6 @@
 <?php
 /** @joinery-test
- * name: host_restrictions
+ * name: host_restrictions_reader
  * tier: safe
  * parallel: true
  * env: any

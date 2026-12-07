@@ -7,6 +7,8 @@
 # them; they stop a hacked plugin turning the server into a scanner or a
 # flood, and bound what a runaway site costs.
 #
+# Version: 1.5 - the sites and their networks are worked out once a run, and each site's four figures read
+#               from its run spec in one pass (a run asked for them up to five times over)
 # Version: 1.4 - on the site container engine a site's name lookups go to the host resolver's own
 #                upstream servers (its networks run no DNS service, specs/site_container_engine.md
 #                D5), so its chain lets UDP to port 53 of exactly those through, under the site's
@@ -298,14 +300,19 @@ site_figures() {  # SITE
     local spec="${SITES_DIR}/$1/run_spec" c r b o v
     c="${M_CEILING:--}"; r="$M_RATE"; b="$M_BURST"; o="$M_OPEN"
     if [[ -f "$spec" ]]; then
-        v="$(sed -n 's/^outbound_ceiling=//p' "$spec" | tail -1)"
+        # The four keys read in one pass; a key written twice counts its last.
+        local -a got
+        mapfile -t got < <(awk 'BEGIN { n = split("outbound_ceiling outbound_conn_rate outbound_conn_burst outbound_open_conns", k, " ") }
+            { for (i = 1; i <= n; i++) if (index($0, k[i] "=") == 1) v[i] = substr($0, length(k[i]) + 2) }
+            END { for (i = 1; i <= n; i++) print v[i] }' "$spec")
+        v="${got[0]:-}"
         if [[ -n "$v" ]]; then
             if valid_figure ceiling "$v"; then [[ "$v" == off ]] && c="-" || c="$v"
             else echo "joinery-limits: $1's run spec has outbound_ceiling=${v:0:20}, not a figure; the machine's stands" >&2; fi
         fi
-        local key var
+        local key var i=0
         for key in conn_rate conn_burst open_conns; do
-            v="$(sed -n "s/^outbound_${key}=//p" "$spec" | tail -1)"
+            i=$((i + 1)); v="${got[$i]:-}"
             [[ -n "$v" ]] || continue
             if valid_figure count "$v"; then
                 case "$key" in conn_rate) r="$v" ;; conn_burst) b="$v" ;; open_conns) o="$v" ;; esac
@@ -511,12 +518,15 @@ resolver_is_loopback() {
 
 # Each container site with a network of its own, as SITE BRIDGE lines; each
 # site without one (Docker's default network), as SITE alone after a "-" line.
+# Worked out once a run (CONTAINER_SITES, set before the command runs): no
+# command adds a site or moves one to another network, and several steps ask.
 container_sites() {
+    if [[ -n "${CONTAINER_SITES+set}" ]]; then printf '%s\n' "$CONTAINER_SITES"; return; fi
     local spec site bridge
     local -a uncovered=()
     for spec in "$SITES_DIR"/*/run_spec; do
         [[ -f "$spec" ]] || continue
-        site="$(basename "$(dirname "$spec")")"
+        site="${spec%/run_spec}"; site="${site##*/}"
         [[ "$site" =~ ^[A-Za-z0-9_-]{1,50}$ ]] || continue
         bridge="$(sed -n 's/^bridge=//p' "$spec" | tail -1)"
         # A site's own network is a jsnetN (run_spec); docker0 is every
@@ -1279,6 +1289,7 @@ case "$CMD" in
 esac
 [[ -z "$F_SITE" || "$CMD" != install ]] || die "install sets the machine's figures; a site's are set with: joinery-limits set ... --site=SITE"
 
+CONTAINER_SITES="$(container_sites)"
 case "$CMD" in
     install) do_install "$WEB" "$OFF" ;;
     refresh) do_refresh ;;

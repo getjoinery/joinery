@@ -1,7 +1,7 @@
 <?php
 /** @joinery-test
  * name: mail_apps_scale
- * tier: db
+ * tier: test-db
  * env: dev-only
  * needs: []
  * timeout: 1200
@@ -26,10 +26,14 @@
  *
  * Run: php plugins/mail_apps/tests/mail_apps_scale_test.php [count]
  *
+ * @version 1.2 - removes its 100,000 rows itself and checks it did, and first finishes what an earlier
+ *                run left (a domain held by its messages that the harness could not delete)
+ * @version 1.1 - runs on the copied test database: its 100,000 rows never touch the site's own
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+harness_test_mode();
 
 if (!class_exists('MailAppContext')) {
 	harness_skip('the mail_apps plugin is not active here');
@@ -43,6 +47,30 @@ foreach ($argv ?? array() as $arg) {
 	if (ctype_digit((string)$arg) && (int)$arg > 0) { $count = (int)$arg; }
 }
 $db = DbConnector::get_instance()->get_db_link();
+
+// The bulk rows are this test's alone to remove: the harness's own clean-up
+// of an earlier run's fixtures cannot delete a domain 100,000 messages still
+// point at, and a domain left enabled becomes the default every other mailbox
+// test on this database picks. An earlier run that did not finish removing
+// them is finished here, before anything is seeded.
+$remove_bulk = function (int $domain_id) use ($db) {
+	$db->prepare('DELETE FROM iem_inbound_email_messages WHERE iem_ied_inbound_email_domain_id = ?
+		OR iem_iea_inbound_email_alias_id IN (SELECT iea_inbound_email_alias_id FROM iea_inbound_email_aliases WHERE iea_ied_inbound_email_domain_id = ?)')
+		->execute(array($domain_id, $domain_id));
+};
+$left = $db->query("SELECT ied_inbound_email_domain_id FROM ied_inbound_email_domains WHERE ied_domain LIKE 'scale-%.example'")->fetchAll(PDO::FETCH_COLUMN);
+$cleared = array();
+foreach ($left as $old_id) {
+	try {
+		$remove_bulk((int)$old_id);
+		(new InboundEmailDomain((int)$old_id, TRUE))->permanent_delete();
+		$cleared[] = (int)$old_id;
+	} catch (\Throwable $e) {
+		check(false, 'an earlier run\'s domain ' . (int)$old_id . ' and its messages are removed', $e->getMessage());
+	}
+}
+if ($cleared) { echo '  removed what an earlier run left: domain(s) ' . implode(', ', $cleared) . "\n"; }
+
 $user = make_user('MailAppsScale', 0);
 $uid = (int)$user->key;
 $domain = mafx_domain('scale');
@@ -53,9 +81,10 @@ $domain_id = (int)$domain->key;
 // Registered LAST, so it runs FIRST at teardown (the harness unwinds in reverse):
 // the bulk rows must go before the mailbox and domain fixtures do. Matched by
 // domain as well as mailbox, so rows a mailbox delete already unlinked still go.
-harness_defer(function () use ($db, $alias_id, $domain_id) {
-	$db->prepare('DELETE FROM iem_inbound_email_messages
-		WHERE iem_iea_inbound_email_alias_id = ? OR iem_ied_inbound_email_domain_id = ?')->execute(array($alias_id, $domain_id));
+// The removal is also done, and checked, at the end of the run; this one is
+// for a run that stops before it gets there.
+harness_defer(function () use ($remove_bulk, $domain_id) {
+	$remove_bulk($domain_id);
 	SessionControl::get_instance()->clear_api_user();
 });
 
@@ -109,5 +138,11 @@ $json = strlen(json_encode($rows));
 printf("  %.2f s, %.1f MB of JSON\n", $listing, $json / 1048576);
 check(count($rows['messages']) === $count, 'Every message is listed');
 check($listing < 6.0, 'The full listing stays under 6 s', sprintf('%.2f s', $listing));
+
+section('Clean-up');
+$removed = '';
+try { $remove_bulk($domain_id); } catch (\Throwable $e) { $removed = $e->getMessage(); }
+$still = (int)$db->query('SELECT count(*) FROM iem_inbound_email_messages WHERE iem_ied_inbound_email_domain_id = ' . (int)$domain_id)->fetchColumn();
+check($removed === '' && $still === 0, 'The seeded messages are removed', $removed !== '' ? $removed : $still . ' left');
 
 harness_finish();

@@ -505,7 +505,10 @@ section('Locked is its own uptime state (D2b, T-U2)');
 $doc = sys_get_temp_dir() . '/jy_locked_' . getmypid();
 @mkdir($doc);
 file_put_contents($doc . '/router.php', '<?php http_response_code(503); if (getenv("JY_LOCKED") === "1") { header("X-Joinery-Locked: 1"); } header("Retry-After: 60"); echo "locked";');
-$port = random_int(18100, 18900);
+// A port the system says is free (bound to 0, read back, let go), not a guess.
+$sock = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+$port = (int)substr(strrchr(stream_socket_get_name($sock, false), ':'), 1);
+fclose($sock);
 $serve = function (bool $locked) use ($doc, $port) {
 	$cmd = 'JY_LOCKED=' . ($locked ? '1' : '0') . ' exec php -S 127.0.0.1:' . $port . ' ' . escapeshellarg($doc . '/router.php') . ' >/dev/null 2>&1';
 	$proc = proc_open($cmd, array(), $pipes);

@@ -32,6 +32,8 @@
  * the shape format_contract() prints; nothing here prints, and nothing here
  * accepts a key other than the file it is pointed at.
  *
+ * @version 1.7 - rehearse() checks the sampled objects' bytes against the index before it replays
+ *                the tree or loads the dump, so a damaged sample fails at once
  * @version 1.6 - read_all() checks a tagged chain's tamper tags with the chain key before it reads an artifact
  * @version 1.5 - a pass on a site run kept in getjoinery's backup storage is reported there (shelf_verified_run):
  *                getjoinery's retention keeps the newest verified chain, and its alarm counts a customer never
@@ -394,6 +396,14 @@ class BackupVerifier {
 		}
 		$seq  = (int)$result['seq'];
 		$plan = BackupChain::restore_plan($manifest, $seq);
+
+		// A sampled object whose bytes are not the ones the index records
+		// fails now, before the tree is replayed and the dump loaded: the
+		// answer needs neither, and both take the time.
+		$sample_bytes = self::check_sample_bytes($work, $plan, $objects);
+		if ($sample_bytes !== '') {
+			return self::failed($result, $sample_bytes, $started);
+		}
 
 		$root = trim((string)$project) !== '' ? basename(trim((string)$project)) : (string)($result['archive_root'] ?? '');
 		if ($root === '') {
@@ -905,6 +915,37 @@ class BackupVerifier {
 			}
 		}
 		return array('ok' => true, 'error' => '', 'keys' => $keys, 'count' => $count, 'bytes' => $bytes);
+	}
+
+	/**
+	 * Each staged sample object against the run's index: named there as
+	 * stored, and holding the bytes and hash it records. The reason it fails,
+	 * in open_sample()'s words, or '' when every one holds or nothing is
+	 * staged. A missing or unreadable index is left for open_sample() to say.
+	 */
+	private static function check_sample_bytes($work, array $plan, ?array $objects) {
+		$staged = ($objects !== null) ? (array)($objects['objects'] ?? array()) : array();
+		if (!$staged || empty($plan['objects']['name'])) {
+			return '';
+		}
+		try {
+			$entries = BackupObjects::index_entries(BackupObjects::read_index_file(rtrim($work, '/') . '/' . $plan['objects']['name']));
+		} catch (\Throwable $e) {
+			return '';
+		}
+		foreach ($staged as $name => $path) {
+			$name = (string)$name;
+			$e = $entries[$name] ?? null;
+			if ($e === null) {
+				return 'the sample carries ' . $name . ', which the run\'s index does not mark stored';
+			}
+			try {
+				BackupChain::verify_artifact((string)$path, array('bytes' => $e['object_bytes'], 'sha256' => $e['object_sha256']));
+			} catch (\Throwable $ex) {
+				return 'offloaded file ' . $name . ': ' . $ex->getMessage();
+			}
+		}
+		return '';
 	}
 
 	/**

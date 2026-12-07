@@ -163,6 +163,13 @@ $known->check_password('wrong password');
 $real = microtime(true) - $t0;
 check($spent > 0.25 * $real, 'an unknown email spends a password check\'s time',
 	sprintf('dummy %.0f ms vs real %.0f ms', $spent * 1000, $real * 1000));
+// That timing ran on this test process's fast parameters; the hash a real
+// sign-in spends must carry PHP's own Argon2id defaults, what every real
+// password is hashed with.
+$prod = password_get_info(User::SPEND_CHECK_HASH);
+$real_defaults = password_get_info(password_hash('x', PASSWORD_ARGON2ID));
+check($prod['algoName'] === 'argon2id' && $prod['options'] == $real_defaults['options'],
+	'outside a test, an unknown email spends a check at the production parameters', json_encode($prod['options']));
 $login_src = file_get_contents(PathHelper::getIncludePath('logic/login_logic.php'));
 check(preg_match('/if \(!\$user\) \{\s*User::spend_password_check\(\$password\);/', $login_src) === 1,
 	'sign-in spends it whenever no account has the email');

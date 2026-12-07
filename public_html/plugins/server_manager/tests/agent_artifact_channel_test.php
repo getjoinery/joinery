@@ -338,7 +338,17 @@ foreach (SupportBundlePublisher::declaredContents() as $rel) {
 	$src = rtrim($real_site, '/') . '/' . $rel;
 	$dst = $site . '/' . $rel;
 	if (!is_dir(dirname($dst))) { mkdir(dirname($dst), 0755, true); }
-	if (!file_exists($src) || !copy($src, $dst)) { $copied = false; }
+	if (!file_exists($src)) { $copied = false; continue; }
+	// A compiled program in the bundle (the relay sealer, the mail gateway,
+	// tens of MB each) is copied here as a stand-in of a few bytes: every
+	// check below is about which files ride in the bundle and how it is
+	// signed, never what a program holds, and gzipping the real ones on each
+	// of the three builds was most of this test's time.
+	if (strpos($rel, '/bin/') !== false && filesize($src) > 1048576) {
+		if (file_put_contents($dst, "stand-in for {$rel}\n") === false) { $copied = false; }
+		continue;
+	}
+	if (!copy($src, $dst)) { $copied = false; }
 }
 check($copied, 'every declared bundle file exists in this tree',
 	'SupportBundlePublisher declares a file the platform does not ship: '

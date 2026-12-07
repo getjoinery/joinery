@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#Version 3.20 - The rename that closes the database pauses for ended sessions only when it ended one (it
+#               paused half a second on every rename, two a restore)
 #Version 3.19 - The envelope beside an archive is opened with --archive: one whose key says it carries a tamper
 #              tag opens only when the archive is the one the tag names, and a mismatch stops the restore instead
 #              of falling through to a standing key
@@ -575,8 +577,9 @@ LOAD_DB="$DB_NAME"
 db_rename() {  # FROM TO: end every session on FROM, then rename it; one that slips in between is ended again
     local i
     for i in 1 2 3 4 5 6 7 8 9 10; do
-        printf '%s\n' "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'from' AND pid <> pg_backend_pid();" \
-            'SELECT pg_sleep(0.5);' 'ALTER DATABASE :"from" RENAME TO :"to";' \
+        # A pause for the ended sessions to go, taken only when one was ended.
+        printf '%s\n' "SELECT pg_sleep(0.5) FROM (SELECT count(*) AS n FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'from' AND pid <> pg_backend_pid()) ended) c WHERE n > 0;" \
+            'ALTER DATABASE :"from" RENAME TO :"to";' \
             | psql -U "$DB_USER" -d postgres -XqA -v ON_ERROR_STOP=1 -v from="$1" -v to="$2" >/dev/null 2>&1 && return 0
         sleep 1
     done
