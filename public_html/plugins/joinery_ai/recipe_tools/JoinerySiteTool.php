@@ -22,6 +22,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/QueueableTo
  * are queued for the person's approval (RiskHeuristic::isMutating names them,
  * and a missing or unknown action); the four reads run at once.
  *
+ * @version 1.1 - says ask_support's reply goes to the Help panel and approval is a card in the chat
  * @version 1.0
  */
 class JoinerySiteTool implements RecipeToolInterface, QueueableToolInterface {
@@ -58,8 +59,9 @@ class JoinerySiteTool implements RecipeToolInterface, QueueableToolInterface {
 	public static function description(): string {
 		return 'Joinery help about this site. Actions: read_doc (path, heading: a section search_joinery_docs found); '
 			. 'pages (this site\'s admin pages and addresses; word narrows); look (page: its headings, buttons, links, labels); '
-			. 'health (version, plugins, recent errors); ask_support (question, summary: to Joinery support); '
-			. 'file_bug (summary: a defect in Joinery). The last two wait for the person\'s approval.';
+			. 'health (version, plugins, recent errors); ask_support (question, summary: to Joinery support; '
+			. 'the reply comes to the person\'s Help panel, never to you); file_bug (summary: a defect in Joinery). '
+			. 'The last two wait for the person to approve a card shown in this chat.';
 	}
 
 	public static function inputSchema(): array {

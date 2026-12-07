@@ -493,8 +493,8 @@ class ChatRunner {
                 }
             }
             $text .= "Tools that change data never run directly: each such call is queued "
-                   . "as a pending action the user approves or declines from their "
-                   . "pending-actions list, and you learn the outcome on a later turn. "
+                   . "as a pending action the user approves or declines on an approval card "
+                   . "in this chat, and you learn the outcome on a later turn. "
                    . "Propose the single most useful action, say what it will do, and never "
                    . "assume a queued action ran.\n";
         }

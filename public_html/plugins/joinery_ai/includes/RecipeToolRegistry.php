@@ -12,6 +12,8 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeToolI
  *
  * Caching the registry across requests (APCu, file cache) is deferred per spec
  * — fine at v1 plugin counts; revisit when measurable.
+ *
+ * @version 1.1 - a tool class is placed by the file that declares it, so one loaded before the scan is found
  */
 class RecipeToolRegistry {
 
@@ -76,27 +78,39 @@ class RecipeToolRegistry {
         $plugins_dir = PathHelper::getIncludePath('plugins');
         if (!is_dir($plugins_dir)) return;
 
+        // Every tool file is loaded, then each tool class is placed by the file
+        // that declares it. Asking the class for its file, rather than watching
+        // which classes a require_once adds, finds a tool even when something
+        // loaded its class before this scan.
+        $files = [];
         foreach (scandir($plugins_dir) as $plugin) {
             if ($plugin === '.' || $plugin === '..') continue;
             $tools_dir = $plugins_dir . '/' . $plugin . '/recipe_tools';
             if (!is_dir($tools_dir)) continue;
-
             foreach (glob($tools_dir . '/*.php') as $file) {
-                $declared_before = get_declared_classes();
                 require_once($file);
-                $declared_after = get_declared_classes();
+                $files[] = realpath($file);
+            }
+        }
 
-                foreach (array_diff($declared_after, $declared_before) as $class) {
-                    if (!is_subclass_of($class, 'RecipeToolInterface')) continue;
-                    $name = $class::name();
-                    if (isset(self::$tools[$name])) {
-                        // Duplicate — first scan order wins; warn via error log.
-                        error_log("[joinery_ai] Duplicate tool name '$name': "
-                            . self::$tools[$name] . " vs $class. Keeping the first.");
-                        continue;
-                    }
-                    self::$tools[$name] = $class;
+        $by_file = [];
+        foreach (get_declared_classes() as $class) {
+            if (!is_subclass_of($class, 'RecipeToolInterface')) continue;
+            $rc = new ReflectionClass($class);
+            if ($rc->isAbstract()) continue;
+            $by_file[realpath((string)$rc->getFileName())][] = $class;
+        }
+
+        foreach ($files as $file) {
+            foreach ($by_file[$file] ?? [] as $class) {
+                $name = $class::name();
+                if (isset(self::$tools[$name])) {
+                    // Duplicate — first scan order wins; warn via error log.
+                    error_log("[joinery_ai] Duplicate tool name '$name': "
+                        . self::$tools[$name] . " vs $class. Keeping the first.");
+                    continue;
                 }
+                self::$tools[$name] = $class;
             }
         }
     }

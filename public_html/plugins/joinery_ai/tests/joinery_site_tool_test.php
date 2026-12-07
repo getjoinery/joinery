@@ -25,6 +25,7 @@
  *   - health is for operators, and only with Data access on.
  *   - ask_support and file_bug refuse a member.
  *
+ * @version 1.1 - the budget check counts real schemas: the registry finds a tool class loaded before it
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -66,7 +67,8 @@ $total = 0;
 foreach (RecipeToolRegistry::schemasFor(ChatRunner::DOC_TOOLS) as $s) {
 	$total += strlen($s['description']) + strlen(json_encode($s['input_schema']));
 }
-check(count(ChatRunner::DOC_TOOLS) === 2 && $total <= 2100, 'the two Joinery tools stay within 2,100 characters (' . $total . ')');
+check(count(RecipeToolRegistry::schemasFor(ChatRunner::DOC_TOOLS)) === 2 && $total > 1000 && $total <= 2100,
+	'the registry finds both Joinery tools, though this test loaded them first, and they stay within 2,100 characters (' . $total . ')');
 check(strpos(ChatRunner::DEFAULT_SYSTEM_PROMPT, 'Joinery:') === false && strpos(ChatRunner::DEFAULT_SYSTEM_PROMPT, 'search_joinery_docs') === false,
 	'the rules are not in a chat\'s standing instructions');
 check(strpos(ChatRunner::DEFAULT_SYSTEM_PROMPT, 'any question') !== false,

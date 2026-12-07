@@ -227,8 +227,8 @@ class ChatTurnContext implements ToolContext {
         ]);
         return ['type' => 'tool_result', 'tool_use_id' => $id,
             'content' => 'Queued for approval as pending action #' . (int)$row->key
-                . '. It has NOT run: the owner will approve or decline it from their '
-                . 'pending-actions list. Do not retry this call or assume its outcome — '
+                . '. It has NOT run: the owner will approve or decline it on the approval '
+                . 'card this chat shows them. Do not retry this call or assume its outcome — '
                 . 'tell the user it is waiting for their approval and continue.'];
     }
 
