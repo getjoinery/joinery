@@ -16,6 +16,8 @@
  * stat walk when it has not, which is what a probe for a class that does not
  * exist here (an inactive plugin's) comes to.
  *
+ * @version 1.13.0 - a process running as root takes a core includes/ class from core, never from the theme chain
+ *   (theme_aware_path()); useRootForTest() (specs/no_plugin_root.md B8, second step)
  * @version 1.12.0 - a process running as root never loads a plugin's own vendor/ (loadPluginVendor(),
  *   requirePluginVendor()): root runs no library a plugin ships (specs/no_plugin_root.md B8, first step)
  * @version 1.11.1 - a miss raised while plugins' autoload.php files are being required (a files entry needing
@@ -118,6 +120,8 @@ class ClassAutoloader {
 	private static $vendor_last_eligible = array();
 	/** @var array|null tests: ['plugins_dir' => path, 'eligible' => names or fn(): names, 'sandboxed' => names, 'root' => bool] */
 	private static $vendor_test = null;
+	/** @var bool|null tests: what runs_as_root() answers (useRootForTest()), or null for the real user. */
+	private static $root_for_test = null;
 
 	/**
 	 * Register the autoloader. Safe to call repeatedly.
@@ -220,13 +224,17 @@ class ClassAutoloader {
 	}
 
 	/**
-	 * Whether this process runs as root. Root loads no plugin's vendor/: a
+	 * Whether this process runs as root. Root loads no plugin's vendor/ (a
 	 * composer autoload.php runs a package's `files` entries the moment it is
-	 * required, and the web user can write a plugin's folder. A tool that needs
-	 * such a library runs as the web user. Tests set it with the 'root' key of
-	 * usePluginVendorForTest().
+	 * required) and takes no core includes/ class from the theme chain: the
+	 * web user can write a theme's and a plugin's folder. A tool that needs
+	 * either runs as the web user. Tests set it with useRootForTest(), or the
+	 * 'root' key of usePluginVendorForTest().
 	 */
 	private static function runs_as_root() {
+		if (self::$root_for_test !== null) {
+			return self::$root_for_test;
+		}
 		if (self::$vendor_test !== null && array_key_exists('root', self::$vendor_test)) {
 			return (bool)self::$vendor_test['root'];
 		}
@@ -349,6 +357,14 @@ class ClassAutoloader {
 			error_log('[ClassAutoloader] plugin ' . $name . ': loading vendor/ failed (' . get_class($e) . ': '
 				. $e->getMessage() . '); skipped');
 		}
+	}
+
+	/** Answer runs_as_root() with this for the rest of the process, or null for the real user. CLI only. */
+	public static function useRootForTest(?bool $root) {
+		if (php_sapi_name() !== 'cli') {
+			throw new LogicException('ClassAutoloader::useRootForTest is for test processes only.');
+		}
+		self::$root_for_test = $root;
 	}
 
 	/**
@@ -625,8 +641,10 @@ class ClassAutoloader {
 
 		// Resolving the theme chain reads settings and theme metadata, which can
 		// itself want a class. One level in, answer from core rather than
-		// recursing. A core-only process never consults the chain at all.
-		if (self::$resolving_theme_chain || self::$core_only) {
+		// recursing. A core-only process never consults the chain at all, and
+		// neither does one running as root: a theme's or plugin's copy of a
+		// core class is a file the web user can write.
+		if (self::$resolving_theme_chain || self::$core_only || self::runs_as_root()) {
 			return $core;
 		}
 
