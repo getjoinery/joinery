@@ -189,6 +189,21 @@
 	echo '<div class="jy-files-pane">';
 	$page->tableheader($headers, $table_options, $pager);
 
+	// The page's owners and stored-bytes rows, each read in one query for the
+	// whole page and not once per row.
+	File::prime_blobs($files);
+	$owner_ids = array();
+	foreach($files as $file) {
+		$owner_ids[(int)$file->get('fil_usr_user_id')] = true;
+	}
+	unset($owner_ids[0]);
+	$owners = array();
+	if($owner_ids){
+		foreach(new MultiUser(array('usr_user_id' => array_keys($owner_ids))) as $owner){
+			$owners[(int)$owner->key] = $owner;
+		}
+	}
+
 	foreach($files as $file) {
 		$deleted = '';
 		if($file->get('fil_delete_time')){
@@ -202,11 +217,8 @@
 		// unowned file is a row to render, not a page to lose.
 		$owner_id = (int)$file->get('fil_usr_user_id');
 		$owner_name = '—';
-		if($owner_id > 0){
-			$user = new User($owner_id, TRUE);
-			if($user->key){
-				$owner_name = $user->display_name();
-			}
+		if(isset($owners[$owner_id])){
+			$owner_name = $owners[$owner_id]->display_name();
 		}
 
 		$rowvalues = array();

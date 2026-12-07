@@ -62,6 +62,7 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.28.0 - prime_blobs(): a list of files reads its stored-bytes rows in one query, not one per file
  * @version 1.27.0 - resize_for_upload(): make an upload's sizes and say, in words for its sender, why none were made,
  *                a transient failure (the decoder could not start) included
  * @version 1.26.0 - $anchor_fact = 'file': a Fortress file carries a Fortress anchor seal and its own
@@ -901,6 +902,32 @@ public static function get_by_name($name, $search_deleted = false) {
 		$this->_blob_cache = $blob;
 		$this->_blob_cache_id = (int)$id;
 		return $blob;
+	}
+
+	/**
+	 * Read the stored-bytes rows of a whole list of files in one query, so a
+	 * listing that asks each file for its size or path does not read one row
+	 * per file. Files with no blob are left as they are.
+	 *
+	 * @param iterable $files File objects (a MultiFile or an array of them)
+	 */
+	public static function prime_blobs($files): void {
+		$wanted = array();
+		foreach ($files as $file) {
+			$id = (int)$file->get('fil_fbb_file_blob_id');
+			if ($id && !($file->_blob_cache !== null && $file->_blob_cache_id === $id)) {
+				$wanted[$id][] = $file;
+			}
+		}
+		if (!$wanted) {
+			return;
+		}
+		foreach (new MultiFileBlob(array('fbb_file_blob_id' => array_keys($wanted))) as $blob) {
+			foreach ($wanted[(int)$blob->key] ?? array() as $file) {
+				$file->_blob_cache = $blob;
+				$file->_blob_cache_id = (int)$blob->key;
+			}
+		}
 	}
 
 	/**

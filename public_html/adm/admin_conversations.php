@@ -54,40 +54,47 @@ $table_options = array(
 );
 $page->tableheader($headers, $table_options, $pager);
 
+// What every row needs, read once for the whole page and not once per row:
+// the participants, their users, the message counts and the newest messages.
+$conversation_ids = array();
 foreach ($conversations as $cnv) {
-	// Load participants
-	$participants = new MultiConversationParticipant(
-		['conversation_id' => $cnv->key]
-	);
-	$participants->load();
+	$conversation_ids[] = (int)$cnv->key;
+}
+$participants_of = array();
+$participant_user_ids = array();
+if ($conversation_ids) {
+	foreach (new MultiConversationParticipant(['cnp_cnv_conversation_id' => $conversation_ids], ['cnp_conversation_participant_id' => 'ASC']) as $p) {
+		$participants_of[(int)$p->get('cnp_cnv_conversation_id')][] = $p;
+		$participant_user_ids[(int)$p->get('cnp_usr_user_id')] = true;
+	}
+}
+unset($participant_user_ids[0]);
+$participant_users = array();
+if ($participant_user_ids) {
+	foreach (new MultiUser(['usr_user_id' => array_keys($participant_user_ids)]) as $participant_user) {
+		$participant_users[(int)$participant_user->key] = $participant_user;
+	}
+}
+$message_counts = Message::counts_by_conversation($conversation_ids);
+$latest_message_of = Message::latest_by_conversation($conversation_ids);
+
+foreach ($conversations as $cnv) {
+	$participants = $participants_of[(int)$cnv->key] ?? array();
 
 	$participant_names = array();
 	foreach ($participants as $p) {
-		try {
-			$user = new User($p->get('cnp_usr_user_id'), TRUE);
-			$participant_names[] = PublicPageBase::admin_user_link($user);
-		} catch (Exception $e) {
-			$participant_names[] = 'User #' . (int)$p->get('cnp_usr_user_id');
-		}
+		$participant_user_id = (int)$p->get('cnp_usr_user_id');
+		$participant_names[] = isset($participant_users[$participant_user_id])
+			? PublicPageBase::admin_user_link($participant_users[$participant_user_id])
+			: 'User #' . $participant_user_id;
 	}
 
-	// Count messages
-	$msg_count = new MultiMessage(
-		['conversation_id' => $cnv->key, 'deleted' => false]
-	);
-	$message_count = $msg_count->count_all();
+	$message_count = $message_counts[(int)$cnv->key] ?? 0;
 
-	// Get latest message
-	$latest_messages = new MultiMessage(
-		['conversation_id' => $cnv->key, 'deleted' => false],
-		['msg_sent_time' => 'DESC'],
-		1
-	);
-	$latest_messages->load();
 	$latest_preview = '';
 	$latest_time = '';
-	if ($latest_messages->count() > 0) {
-		$latest = $latest_messages->get(0);
+	if (isset($latest_message_of[(int)$cnv->key])) {
+		$latest = $latest_message_of[(int)$cnv->key];
 		try {
 			$latest_preview = htmlspecialchars(substr(strip_tags((string)$latest->get('msg_body')), 0, 50), ENT_QUOTES, 'UTF-8');
 		} catch (VaultLockedException $e) {
@@ -103,7 +110,7 @@ foreach ($conversations as $cnv) {
 	// name is what the members see, so it is what an administrator should see.
 	$kind = $cnv->get('cnv_subject')
 		? 'Group: ' . htmlspecialchars($cnv->get('cnv_subject'), ENT_QUOTES, 'UTF-8')
-		: ($participants->count() > 2 ? 'Group' : 'Direct');
+		: (count($participants) > 2 ? 'Group' : 'Direct');
 	$level = $cnv->protection_level();
 	if ($level !== ProtectionLevel::STANDARD) {
 		// The level as members' chip shows it; hover names the add-ons.

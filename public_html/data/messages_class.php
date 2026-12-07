@@ -128,6 +128,60 @@ class Message extends SystemBase {	public static $prefix = 'msg';
 		return self::sealFlagIsSet($row['msg_content_sealed'] ?? null);
 	}
 
+	/**
+	 * How many live messages each of these conversations holds, in one query.
+	 * A conversation with none is absent.
+	 *
+	 * @param int[] $conversation_ids
+	 * @return array conversation id => count
+	 */
+	public static function counts_by_conversation(array $conversation_ids): array {
+		$ids = array_values(array_unique(array_filter(array_map('intval', $conversation_ids))));
+		if (!$ids) {
+			return array();
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT msg_cnv_conversation_id, COUNT(*) FROM msg_messages
+			  WHERE msg_cnv_conversation_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')
+			    AND msg_delete_time IS NULL
+			  GROUP BY msg_cnv_conversation_id');
+		$q->execute($ids);
+		$out = array();
+		foreach ($q->fetchAll(PDO::FETCH_NUM) as $row) {
+			$out[(int)$row[0]] = (int)$row[1];
+		}
+		return $out;
+	}
+
+	/**
+	 * The newest live message of each of these conversations, in two queries
+	 * however many there are. Of two sent in the same instant the later one
+	 * written (the higher id) is the newest. A conversation with none is absent.
+	 *
+	 * @param int[] $conversation_ids
+	 * @return Message[] conversation id => Message
+	 */
+	public static function latest_by_conversation(array $conversation_ids): array {
+		$ids = array_values(array_unique(array_filter(array_map('intval', $conversation_ids))));
+		if (!$ids) {
+			return array();
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT DISTINCT ON (msg_cnv_conversation_id) msg_message_id FROM msg_messages
+			  WHERE msg_cnv_conversation_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')
+			    AND msg_delete_time IS NULL
+			  ORDER BY msg_cnv_conversation_id, msg_sent_time DESC, msg_message_id DESC');
+		$q->execute($ids);
+		$message_ids = array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN));
+		$out = array();
+		if ($message_ids) {
+			foreach (new MultiMessage(array('message_ids' => $message_ids)) as $message) {
+				$out[(int)$message->get('msg_cnv_conversation_id')] = $message;
+			}
+		}
+		return $out;
+	}
+
 	/** Same question, for a loaded instance. */
 	public function rowIsSealed() {
 		return self::sealFlagIsSet($this->data->msg_content_sealed ?? null);
