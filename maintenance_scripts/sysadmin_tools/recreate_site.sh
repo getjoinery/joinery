@@ -6,6 +6,8 @@
 # environment and its signed release manifest
 # (specs/multi_tenant_host_hardening.md D9).
 #
+# Version: 1.7 - A hold names the start command and system call filter of the failed try beside its base, so
+#                site_refresh.sh 1.9 tries again when either changes (reviewer2 B7 F1)
 # Version: 1.6 - A spec written before a standard volume existed gains it, made empty, before the
 #                run (run_spec_add_standard_volumes): the state volume, root's record of the site
 #                (_site_run_spec.sh 1.19). A site with a disk allowance has it put back over the new one.
@@ -389,13 +391,16 @@ cleanup() {
     fi
 }
 # A rollback, or a site left down, holds the site: site_refresh replaces it
-# again only on a new base (a down one only once it is replaced), a
-# successful replacement, or clear.
+# again only on a new base, start command or system call filter (a down one
+# only once it is replaced), a successful replacement, or clear. The hold
+# names all three as they were for this try.
 hold_self() {  # OUTCOME
     local d="${TROOT}/var/lib/joinery/site-refresh/held"
     mkdir -p "$d" && chmod 755 "$d" \
         && { printf 'outcome=%s\n' "$1"; printf 'reason=%s\n' "$(printf '%s' "$REASON" | tr '\n\t' '  ' | tr -cd "A-Za-z0-9 ,.:;/()_'=+@-" | cut -c1-300)"
-             printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; printf 'base=%s\n' "${NEW_BASE:0:12}"; } > "${d}/.${SITE}.new" \
+             printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; printf 'base=%s\n' "${NEW_BASE:0:12}"
+             printf 'start=%s\n' "$(sha256sum "${TOOLS}/_site_start.sh" 2>/dev/null | cut -d' ' -f1)"
+             printf 'filter=%s\n' "$(run_spec_seccomp_hash 2>/dev/null)"; } > "${d}/.${SITE}.new" \
         && chmod 644 "${d}/.${SITE}.new" && mv -f "${d}/.${SITE}.new" "${d}/${SITE}"
 }
 trap cleanup EXIT

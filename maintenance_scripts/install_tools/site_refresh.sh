@@ -4,6 +4,12 @@
 # security fix for something in their image (specs/multi_tenant_host_hardening.md
 # D9, B7), on a site container engine host and on a Docker host alike.
 #
+# Version: 1.9 - A hold names the start command and filter its replacement failed against, beside the base, and
+#                a change in any of them lifts it: the release that fixes a start command reaches the site
+#                the broken one held (reviewer2 B7 F1)
+# Version: 1.8 - A site is due as well when its image was built with another start command than this tree's
+#                (joinery.start, install.sh 3.66): the command is copied into the image, so a fix to
+#                _site_start.sh reached no running site until its base changed (specs/no_plugin_root.md B7)
 # Version: 1.7 - sites_behind: a running site on an older base that lacks a version of PHP, Apache,
 #                OpenSSL or PostgreSQL the current base has (its own dpkg status, read through
 #                /proc/PID/root), which the hourly check replaces at once: a site stopped through a
@@ -67,7 +73,9 @@
 # stopped part way is finished on a later night, and when its container was
 # made under another system call filter than the host's (joinery.seccomp): the
 # engine reads the filter only when it makes a container, so a release that
-# changes it reaches every site the night after.
+# changes it reaches every site the night after. It is due as well when its
+# image was built with another start command than this tree's _site_start.sh
+# (joinery.start): the image's command is its own copy.
 #
 # A replacement that is rolled back (recreate_site.sh 3) holds that site
 # (held/SITE, naming the base) and the run goes on with the others: one site
@@ -271,8 +279,20 @@ state_save() {
     chmod 644 "$tmp" && mv -f "$tmp" "$STATE"
 }
 held_get() { sed -n "s/^$2=//p" "${HELD_DIR}/$1" 2>/dev/null | head -1; }   # SITE KEY
-# A site held on the current base.
-held_now() { [ -f "${HELD_DIR}/$1" ] && [ "$(held_get "$1" base)" = "${BASE_ID_FULL:0:12}" ]; }
+# A site held on what its replacement failed against: the current base, and,
+# where its hold names them (recreate_site.sh 1.7), this tree's start command
+# and the host's system call filter. A change in any of them is a new try.
+held_now() {
+    local f="${HELD_DIR}/$1"
+    [ -f "$f" ] && [ "$(held_get "$1" base)" = "${BASE_ID_FULL:0:12}" ] || return 1
+    if grep -q '^start=' "$f" 2>/dev/null && [ -n "${START_ID:-}" ]; then
+        [ "$(held_get "$1" start)" = "$START_ID" ] || return 1
+    fi
+    if grep -q '^filter=' "$f" 2>/dev/null; then
+        [ "$(held_get "$1" filter)" = "$(run_spec_seccomp_hash 2>/dev/null)" ] || return 1
+    fi
+    return 0
+}
 # The run stops: a site left down on this base, or two rolled back on it.
 stopped_reason() {
     local f site n=0 down=""
@@ -289,6 +309,9 @@ stopped_reason() {
 }
 
 BASE_REF="joinery-base:${BASE_IMAGE_VERSION}"
+# The start command a replacement would build in (recreate_site.sh copies this
+# tree's); empty, and so no reason to replace, when it cannot be read.
+START_ID="$(site_start_hash "${HERE}/_site_start.sh")" || START_ID=""
 ENGINE="$(site_engine_bin)" || die "this machine's container engine could not be named"
 command -v "$ENGINE" > /dev/null 2>&1 || die "${ENGINE} is not installed here"
 
@@ -381,7 +404,9 @@ host_sites() {
         printf '%s\n' "$c"
     done < <(site_engine ps --format '{{.Names}}' 2>/dev/null | sort)
 }
-# Due: on an image that does not carry the current base's id, or, on the site
+# Due: on an image that does not carry the current base's id, or built with
+# another start command than this tree's (its joinery.start label, START_ID;
+# none on an image built before the label), or, on the site
 # engine, made under another system call filter than the host's (its
 # joinery.seccomp label, run_spec_seccomp_hash; none on a container made before
 # the label), or with a memory budget and no unbounded memory locking (a
@@ -396,6 +421,10 @@ site_due() {
     img="$(site_engine inspect -f '{{.Image}}' "$site" 2>/dev/null)" || return 1
     label="$(site_engine image inspect -f '{{index .Config.Labels "joinery.base_id"}}' "$img" 2>/dev/null)"
     if [ "$label" != "$BASE_ID_FULL" ]; then DUE_WHY="an older base"; return 0; fi
+    if [ -n "$START_ID" ]; then
+        label="$(site_engine image inspect -f '{{index .Config.Labels "joinery.start"}}' "$img" 2>/dev/null)"
+        if [ "$label" != "$START_ID" ]; then DUE_WHY="an older start command"; return 0; fi
+    fi
     # Docker names it memlock with -1; Podman RLIMIT_MEMLOCK with the largest
     # unsigned value.
     if [ -n "$(run_spec_get "$site" memory 2>/dev/null)" ]; then
@@ -495,14 +524,14 @@ elif [ "${S[base_due]}" != "no" ]; then
 fi
 [ -n "${BASE_ID_FULL:-}" ] || read_base
 
-# A hold on a base that is no longer current is lifted: a new base is a new
-# try. Not a site left down: it is still down, and needs a replacement or clear.
+# A hold on a base, start command or filter that is no longer current is
+# lifted: each is a new try. Not a site left down: it is still down, and needs a replacement or clear.
 for f in "${HELD_DIR}"/*; do
     [ -f "$f" ] || continue
     site="$(basename "$f")"
     held_now "$site" && continue
     [ "$(held_get "$site" outcome)" = down ] && continue
-    rm -f "$f" && say "a new base lifts ${site}'s hold"
+    rm -f "$f" && say "a new base, start command or filter lifts ${site}'s hold"
 done
 if why="$(stopped_reason)"; then
     S[run]="held"; count_due; state_save

@@ -109,6 +109,7 @@ case "$1" in
           "") echo "[{}]" ;;
           *.Id*) echo "$id" ;;
           *joinery.base_id*) cat "$S/images/$id/label" 2>/dev/null ;;
+          *joinery.start*) cat "$S/images/$id/start" 2>/dev/null ;;
           *joinery.install_sh_hash*) cat "$S/images/$id/hash" 2>/dev/null ;;
           *joinery.package_fixes*) cat "$S/images/$id/fixes" 2>/dev/null ;;
           *Healthcheck*) [ -f "$S/images/$id/nohc" ] || echo CMD-SHELL ;;
@@ -130,13 +131,14 @@ case "$1" in
     [ -f "$S/build_leaves" ] && { echo "wc$(date +%N) x-working-container" >> "$S/external"; echo "wd$(date +%N) x-working-container-1" >> "$S/external"; }
     [ -f "$S/build_sleep" ] && sleep "$(cat "$S/build_sleep")"
     [ -f "$S/build_touch" ] && touch "$(cat "$S/build_touch")"
-    tags=(); label=""; hash=""; fixes=""; ctx=""; file=""; prev=""
+    tags=(); label=""; start=""; hash=""; fixes=""; ctx=""; file=""; prev=""
     for a in "$@"; do
-      case "$prev" in -t) tags+=("$a") ;; --label) label="${a#joinery.base_id=}" ;; --build-arg) case "$a" in INSTALL_SH_HASH=*) hash="${a#*=}" ;; PACKAGE_FIXES=*) fixes="${a#*=}" ;; JOINERY_DECLARED_APT=*) echo "${a#*=}" > "$S/declared_arg" ;; esac ;; -f) file="$a" ;; esac
+      case "$prev" in -t) tags+=("$a") ;; --label) case "$a" in joinery.base_id=*) label="${a#*=}" ;; joinery.start=*) start="${a#*=}" ;; esac ;; --build-arg) case "$a" in INSTALL_SH_HASH=*) hash="${a#*=}" ;; PACKAGE_FIXES=*) fixes="${a#*=}" ;; JOINERY_DECLARED_APT=*) echo "${a#*=}" > "$S/declared_arg" ;; esac ;; -f) file="$a" ;; esac
       prev="$a"; ctx="$a"
     done
     id="$(newid)"; mkdir -p "$S/images/$id"
     [ -n "$label" ] && echo "$label" > "$S/images/$id/label"
+    [ -n "$start" ] && echo "$start" > "$S/images/$id/start"
     [ -n "$hash" ] && echo "$hash" > "$S/images/$id/hash"
     [ -n "$fixes" ] && echo "$fixes" > "$S/images/$id/fixes"
     [ -f "$S/next_build_fails" ] && { touch "$S/images/$id/fail"; rm -f "$S/next_build_fails"; }
@@ -216,8 +218,10 @@ chmod 755 "$T/bin/curl" "$T/bin/systemctl"
 export PATH="$T/bin:$PATH"
 
 # --- the fixture: a base, and sites made from it ---------------------------------
+# Every fixture image was built with this tree's start command.
+START_NOW="$(sha256sum "$TOOLS/_site_start.sh" | cut -d' ' -f1)"
 img() {  # ID-NUMBER LABEL -> id
-    local id; id="$(printf '%012x%052x' "$1" "$1")"; mkdir -p "$STUB/images/$id"; [ -n "$2" ] && echo "$2" > "$STUB/images/$id/label"; echo "$id"
+    local id; id="$(printf '%012x%052x' "$1" "$1")"; mkdir -p "$STUB/images/$id"; [ -n "$2" ] && echo "$2" > "$STUB/images/$id/label"; echo "$START_NOW" > "$STUB/images/$id/start"; echo "$id"
 }
 site() {  # NAME IDBLOCK PORT IMAGE-ID
     local n="$1" v
@@ -573,6 +577,39 @@ chk "a container made before the label: due" "$(srun check)|$(st sites_due)" "0|
 chk "the run arguments carry the filter's hash as joinery.seccomp" \
     "$(bash -c ". '$TOOLS/_site_run_spec.sh'; run_spec_args sa" 2>/dev/null | tr '\0' '\n' | grep -A1 -x -- '--label' | tail -n1)" "joinery.seccomp=$FILTER_NEW"
 [ "$FILTER_OLD" != "$FILTER_NEW" ] || chk "the two filters differ" "same" "different"
+
+echo "=== site_refresh: a hold ends with the start command or filter its try failed against (B7 F1) ==="
+reset
+: > "$STUB/apt"; echo "$BASE" > "$STUB/images/$OLD_B/label"; rm -f "$STUB/images/$OLD_A/label"   # sa due
+HOLD="$R/var/lib/joinery/site-refresh/held/sa"
+touch "$STUB/next_build_fails"
+chk "a rollback's hold names the start command and the filter of that try" \
+    "$(srun run)|$(sed -n 's/^start=//p' "$HOLD")|$(sed -n 's/^filter=//p' "$HOLD")" "0|$START_NOW|$(cat "$STUB/containers/sb/seccomp")"
+: > "$STUB/calls"
+chk "  the next night, nothing changed: held, nothing done" "$(srun run)|$(st sites_due)|$(nothing_stopped)" "0|0|0"
+sed -i "s/^start=.*/start=$(printf 'd%.0s' $(seq 1 64))/" "$HOLD"       # the try was with another start command than the tree's
+chk "  the tree's start command is another now: the hold is lifted and the site replaced" \
+    "$(srun run)|$(st run)|$(grep -c "lifts sa's hold" "$T/rout")|$([ -f "$HOLD" ] && echo held || echo lifted)|$(st sites_due)" "0|replaced|1|lifted|0"
+rm -f "$STUB/images/$(cimg sa)/label"
+{ printf 'outcome=rolled_back\nbase=%s\nstart=%s\nfilter=%s\n' "${BASE:0:12}" "$START_NOW" "$(printf 'e%.0s' $(seq 1 64))"; } > "$HOLD"
+chk "  a hold made under another filter than the host's is lifted too" "$(srun run)|$(st run)|$([ -f "$HOLD" ] && echo held || echo lifted)" "0|replaced|lifted"
+rm -f "$STUB/images/$(cimg sa)/label"
+printf 'outcome=rolled_back\nbase=%s\n' "${BASE:0:12}" > "$HOLD"
+: > "$STUB/calls"
+chk "  a hold that names only its base holds on the base alone" "$(srun run)|$(st sites_due)|$(nothing_stopped)" "0|0|0"
+
+echo "=== site_refresh: a site built with another start command is due (no_plugin_root B7) ==="
+reset
+: > "$STUB/apt"; echo "$BASE" > "$STUB/images/$OLD_B/label"
+chk "both sites on the base, built with this tree's start command: nothing due" "$(srun check)|$(st sites_due)" "0|0"
+echo "$(printf 'c%.0s' $(seq 1 64))" > "$STUB/images/$OLD_A/start"; rm -f "$STUB/images/$OLD_B/start"
+chk "one built with another start command, one before the label: both due, though on the current base" "$(srun check)|$(st sites_due)|$(st base_due)" "0|2|no"
+: > "$STUB/calls"
+chk "  the run replaces both, on the same base, saying why" \
+    "$(srun run)|$(st run)|$(grep -c 'replacing s[ab] (an older start command)' "$T/rout")|$(grep -c -- 'Dockerfile.base' "$STUB/calls")" "0|replaced|2|0"
+chk "  each new image carries this tree's start command and the base" \
+    "$(cat "$STUB/images/$(cimg sa)/start")|$(cat "$STUB/images/$(cimg sb)/start")|$(cat "$STUB/images/$(cimg sa)/label")" "$START_NOW|$START_NOW|$BASE"
+chk "  the next night: nothing due" "$(srun run)|$(st run)|$(st sites_due)" "0|nothing_due|0"
 
 echo "=== site_refresh: a budgeted site without unbounded memory locking is due (unseal_daemon Q1) ==="
 reset

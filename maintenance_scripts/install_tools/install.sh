@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.66 - A site image is labelled with the hash of the start command copied into it (joinery.start), so the
+#               nightly replacement finds a site whose start command is not this release's (specs/no_plugin_root.md B7)
 #VERSION 3.65 - Every certificate is asked for with an elliptic-curve key (--key-type ecdsa), not left to
 #               certbot's default
 #VERSION 3.64 - A bare-metal site asks for its certificate before the summary, as a container site does, so the
@@ -3675,22 +3677,39 @@ base_image_id() {
     printf '%s\n' "$id"
 }
 
+# site_start_hash FILE: the hash of a start command (_site_start.sh), which a
+# site image carries as joinery.start. Prints nothing when the file is not there.
+site_start_hash() {
+    local h
+    [ -s "$1" ] || return 1
+    h="$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)"
+    [[ "$h" =~ ^[0-9a-f]{64}$ ]] || return 1
+    printf '%s\n' "$h"
+}
+
 # build_site_image SITENAME DOMAIN_NAME CONTEXT TAG [BUILD_OPTION...]: a site's
 # image from CONTEXT (its Dockerfile at the root), FROM this host's
 # joinery-base:${BASE_IMAGE_VERSION}, labelled with that base's id
 # (joinery.base_id): site_refresh.sh replaces a site whose image does not carry
-# the current base's. Quiet mode keeps the build's own output back. The
-# install's build and recreate_site.sh's are this one call.
+# the current base's. It carries as well the hash of the start command the
+# build copies in (joinery.start, site_start_hash): the image's command is the
+# copy, so a site keeps the start command it was built with, and
+# site_refresh.sh replaces one whose label is not this tree's. Quiet mode keeps
+# the build's own output back. The install's build and recreate_site.sh's are
+# this one call.
 build_site_image() {
-    local site="$1" domain="$2" context="$3" tag="$4" base_id
+    local site="$1" domain="$2" context="$3" tag="$4" base_id start_id
     shift 4
     base_id="$(base_image_id)" || { print_error "There is no joinery-base:${BASE_IMAGE_VERSION} on this host to build ${site}'s image from"; return 1; }
+    start_id="$(site_start_hash "${context}/maintenance_scripts/install_tools/_site_start.sh")" \
+        || { print_error "${site}'s build context carries no start command (maintenance_scripts/install_tools/_site_start.sh)"; return 1; }
     local args=()
     mapfile -t args < <(site_engine_build_flags)
     args+=(--build-arg "BASE_IMAGE_VERSION=${BASE_IMAGE_VERSION}"
         --build-arg "SITENAME=${site}"
         --build-arg "DOMAIN_NAME=${domain}"
         --label "joinery.base_id=${base_id}"
+        --label "joinery.start=${start_id}"
         "$@" -t "$tag" "$context")
     if [ "$QUIET_MODE" -eq 1 ]; then
         site_engine build -q "${args[@]}" > /dev/null
