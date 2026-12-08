@@ -234,51 +234,6 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     /**
-     * Handle existing plugin when installing
-     * @param string $path Path to existing plugin
-     */
-    protected function handleExistingExtension($path) {
-        throw new Exception("Plugin already exists. Please uninstall the existing version first.");
-    }
-    
-    /**
-     * Post-installation tasks for plugins
-     * @param string $name Plugin name
-     * @param array $manifest Plugin manifest data
-     */
-    protected function postInstall($name, $manifest) {
-        // Run plugin migrations if any exist
-        $this->runPendingMigrations($name);
-        
-        // Validate and store dependencies
-        $validation = $this->validatePlugin($name);
-        if (!$validation['valid']) {
-            throw new Exception("Plugin validation failed: " . implode('; ', $validation['errors']));
-        }
-        
-        // Sync with database
-        $this->sync();
-        
-        // Mark as preserved-on-deploy since it was uploaded
-        $plugin = Plugin::get_by_plugin_name($name);
-        if ($plugin) {
-            $plugin->set('plg_receives_upgrades', false);
-            $plugin->save();
-        }
-
-        // Register deletion rules for this plugin's models
-        require_once(PathHelper::getIncludePath('data/deletion_rules_class.php'));
-        try {
-            DeletionRule::registerModelsFromDiscovery([
-                'include_plugins' => true,
-                'plugin_filter' => $name
-            ]);
-        } catch (Exception $e) {
-            error_log("Failed to register deletion rules for plugin {$name}: " . $e->getMessage());
-        }
-    }
-    
-    /**
      * Load metadata from plugin.json into model.
      * Calls parent for manifest validation, then sets plugin-specific fields.
      *
@@ -1862,7 +1817,7 @@ class PluginManager extends AbstractExtensionManager {
     /**
      * Comprehensive plugin sync: filesystem scan, table updates, migrations, deletion rules.
      *
-     * Overrides the base sync() so that every caller (upgrade.php, postInstall,
+     * Overrides the base sync() so that every caller (upgrade.php, the installer,
      * marketplace, admin UI) automatically gets the full behaviour.
      *
      * @return array Sync result with keys: added, updated, total, table_messages (the schema changes
@@ -2270,16 +2225,6 @@ class PluginManager extends AbstractExtensionManager {
             error_log("sync.php hook failed for plugin '$plugin_name': " . $e->getMessage());
             return array('sync hook failed — ' . $e->getMessage());
         }
-    }
-
-    /**
-     * Install plugin from ZIP (alias for backward compatibility)
-     * @param string $zip_path Path to ZIP file
-     * @return string Plugin name
-     */
-    public function installPlugin($zip_path) {
-        self::refuse_from_web('installPlugin');
-        return $this->installFromZip($zip_path);
     }
 
     /**
@@ -2834,25 +2779,6 @@ class PluginManager extends AbstractExtensionManager {
             }
         }
         return $slugs;
-    }
-
-    /**
-     * Backward-compatible alias for the renamed syncMenus(). Reads adminMenu only
-     * when the legacy single-array signature is used. New code should call
-     * syncMenus() directly.
-     *
-     * @param string $plugin_name
-     * @param array|null $declared_menus Legacy admin-only items, or null to read both keys from plugin.json
-     * @deprecated Use syncMenus() instead.
-     */
-    public function syncAdminMenus($plugin_name, $declared_menus = null) {
-        if ($declared_menus === null) {
-            $this->syncMenus($plugin_name, null);
-            return;
-        }
-        // Legacy callers pass admin-only items. To deactivate (empty array), wipe
-        // both menu types so plugins migrating to syncMenus don't strand profile rows.
-        $this->syncMenus($plugin_name, ['admin' => $declared_menus, 'profile' => []]);
     }
 
     /**

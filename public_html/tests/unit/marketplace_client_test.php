@@ -81,12 +81,14 @@ check(strpos($mc_src, 'installFromTarGz') === false && strpos($mc_install, 'curl
 	&& strpos($mc_install, 'CURLOPT_FILE') === false,
 	'and downloads nothing itself (the catalog fetch above it reads JSON and writes nothing)');
 $aem_src = (string)file_get_contents(PathHelper::getIncludePath('includes/AbstractExtensionManager.php'));
-foreach (array('installFromZip', 'installFromTarGz', 'refreshFromUpstream') as $entry) {
+foreach (array('refreshFromUpstream') as $entry) {
 	$at = strpos($aem_src, 'public function ' . $entry . '(');
 	$body = $at === false ? '' : substr($aem_src, $at, 400);
 	check(strpos($body, "self::refuse_from_web('" . $entry . "')") !== false,
 		$entry . '() refuses from a web request at the door');
 }
+check(strpos($aem_src, 'function installFromZip(') === false && strpos($aem_src, 'function installFromTarGz(') === false,
+	'and the manager has no other way to unpack an archive: installs go through utils/install_extension.php');
 check(strpos((string)file_get_contents(PathHelper::getIncludePath('logic/marketplace_install_logic.php')), "'request_id' => \$request_id") !== false,
 	'the API install answers with the request id for the caller to poll');
 

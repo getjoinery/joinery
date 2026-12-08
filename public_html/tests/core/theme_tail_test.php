@@ -143,10 +143,6 @@ function ttt_render_theme(string $theme): string {
 }
 
 $core_classes = array('PublicPage', 'PublicPageJoinerySystem');
-// The Falcon base renders only with the falcon theme's vendor assets on disk.
-if (is_dir($theme_root . '/falcon')) {
-	$core_classes[] = 'PublicPageFalcon';
-}
 $theme_classes = array();
 foreach (array('jeremytunnell-html5', 'getjoinery', 'phillyzouk-html5', 'scrolldaddy', 'galactictribune-html5', 'xandyliberato-html5') as $theme) {
 	// A theme with its own page class, or one styling core's (theme.json "styles").

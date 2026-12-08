@@ -69,20 +69,6 @@ class ConsentHelper {
     }
 
     /**
-     * Check if marketing cookies are allowed
-     *
-     * @return bool True if marketing tracking is permitted
-     */
-    public function allowsMarketing() {
-        if (!$this->isEnabled()) return true;
-
-        $mode = $this->getMode();
-        if ($mode === 'ccpa') return !(isset($this->consent['m']) && $this->consent['m'] == 0);
-
-        return isset($this->consent['m']) && $this->consent['m'] == 1;
-    }
-
-    /**
      * Get current consent mode based on settings and geo
      *
      * @return string 'off', 'gdpr', 'ccpa', or 'auto'
@@ -176,15 +162,6 @@ class ConsentHelper {
             'mode' => $this->getMode(),
             'privacyPolicyUrl' => $privacyUrl,
         ];
-    }
-
-    /**
-     * Check if user has already given consent
-     *
-     * @return bool True if consent has been recorded
-     */
-    public function hasConsent() {
-        return $this->consent !== null;
     }
 
     /**

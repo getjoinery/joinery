@@ -692,8 +692,12 @@ check(JobResultProcessor::sanitise_host_report(array('host_restrictions' => 'non
 // A Docker host's disk pool (host_report 1.15): its figures kept, none kept,
 // anything else unknown, an older report's absence kept absent (null).
 $dp = JobResultProcessor::sanitise_host_report(array('disk_pool' => array('used_bytes' => 5, 'total_bytes' => 10, 'avail_bytes' => 4, 'prjquota' => true, 'evil' => '<b>')))['disk_pool'];
-check($dp === array('used_bytes' => 5, 'total_bytes' => 10, 'avail_bytes' => 4, 'prjquota' => true, 'device' => ''),
+check($dp === array('used_bytes' => 5, 'total_bytes' => 10, 'avail_bytes' => 4, 'prjquota' => true, 'device' => '', 'root_keeps_bytes' => 0),
 	'a disk pool keeps its figures and quota state, nothing else', var_export($dp, true));
+$dp_keeps = JobResultProcessor::sanitise_host_report(array('disk_pool' => array('used_bytes' => 5, 'total_bytes' => 10, 'root_keeps_bytes' => 3221225472)))['disk_pool'];
+$dp_bad = JobResultProcessor::sanitise_host_report(array('disk_pool' => array('used_bytes' => 5, 'total_bytes' => 10, 'root_keeps_bytes' => '<b>')))['disk_pool'];
+check($dp_keeps['root_keeps_bytes'] === 3221225472 && $dp_bad['root_keeps_bytes'] === 0,
+	'what the root disk keeps is stored as a number, and anything else reads 0 (host_report 1.56)');
 $dv = JobResultProcessor::sanitise_host_report(array('disk_pool' => array('used_bytes' => 5, 'total_bytes' => 10, 'avail_bytes' => 4,
 	'prjquota' => true, 'device' => '/dev/disk/by-id/scsi-0Linode_Volume_mgr-b-vol')))['disk_pool']['device'];
 $dx = JobResultProcessor::sanitise_host_report(array('disk_pool' => array('device' => '/dev/x; rm -rf /')))['disk_pool']['device'];

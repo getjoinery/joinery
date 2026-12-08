@@ -105,13 +105,6 @@ class RouteHelper {
     }
     
     /**
-     * Disable route debugging
-     */
-    public static function disableDebug() {
-        self::$debug_enabled = false;
-    }
-    
-    /**
      * Whether a handler that returned true with an empty body meant to answer that way.
      *
      * An empty 200 that says nothing else is the silent failure the empty-output
@@ -1186,12 +1179,19 @@ class RouteHelper {
     }
     
     /**
-     * Clear the current plugin (useful for testing)
+     * Is this a page someone navigates to, as opposed to a JSON endpoint (the
+     * /api/ family and legacy /ajax/), a file download (/uploads/) or an asset?
+     * The navigation gates apply only to the first.
      */
-    public static function clearCurrentPlugin() {
-        self::$current_plugin = null;
+    public static function isNavigationPath($path) {
+        foreach (array('/api/', '/ajax/', '/uploads/', '/assets/', '/theme/', '/static_files/') as $prefix) {
+            if (strpos((string)$path, $prefix) === 0) {
+                return false;
+            }
+        }
+        return !preg_match('#^/plugins/[^/]+/assets/#', (string)$path);
     }
-    
+
     /**
      * Process all routes and handle the request
      * 
@@ -1209,20 +1209,6 @@ class RouteHelper {
      * @param string $request_path The request path from $_REQUEST['path']
      * @return void Exits on successful route match, or stores result in $match_only_result if $match_only_mode is true
      */
-    /**
-     * Is this a page someone navigates to, as opposed to a JSON endpoint (the
-     * /api/ family and legacy /ajax/), a file download (/uploads/) or an asset?
-     * The navigation gates apply only to the first.
-     */
-    public static function isNavigationPath($path) {
-        foreach (array('/api/', '/ajax/', '/uploads/', '/assets/', '/theme/', '/static_files/') as $prefix) {
-            if (strpos((string)$path, $prefix) === 0) {
-                return false;
-            }
-        }
-        return !preg_match('#^/plugins/[^/]+/assets/#', (string)$path);
-    }
-
     public static function processRoutes($routes, $request_path) {
 
         // __route is routing metadata injected by the Apache rewrite

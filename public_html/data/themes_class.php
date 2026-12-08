@@ -236,15 +236,6 @@ class Theme extends SystemBase {    public static $prefix = 'thm';
     }
 
     /**
-     * Check if theme directory exists
-     */
-    public function theme_files_exist() {
-        $theme_name = $this->get('thm_name');
-        $theme_path = PathHelper::getAbsolutePath("theme/$theme_name");
-        return is_dir($theme_path);
-    }
-
-    /**
      * Whether this theme accepts upgrade-payload replacement on deploy.
      * @return bool True if the on-disk copy will be replaced from the upgrade payload
      */

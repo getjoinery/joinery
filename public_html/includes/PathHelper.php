@@ -107,21 +107,6 @@ class PathHelper {
     }
     
     /**
-     * Get URL path from filesystem path (reverse of getAbsolutePath)
-     * 
-     * @param string $absolute_path Absolute filesystem path
-     * @return string URL path (with leading slash)
-     */
-    public static function getUrlPath($absolute_path) {
-        $root = self::getRootDir();
-        if (strpos($absolute_path, $root) === 0) {
-            $url_path = substr($absolute_path, strlen($root));
-            return '/' . ltrim($url_path, '/');
-        }
-        return $absolute_path;
-    }
-    
-    /**
      * Get file extension from path
      * 
      * @param string $path File path
@@ -131,11 +116,6 @@ class PathHelper {
         return strtolower(pathinfo($path, PATHINFO_EXTENSION));
     }
     
-    /**
-     * Get the active theme directory path (handles both regular and plugin themes)
-     * @return string Theme directory relative path (e.g., 'theme/falcon' or 'plugins/controld')
-     * @throws Exception if plugin theme is active but plugin not found
-     */
     /** Whether this request has logged its missing theme directory. */
     private static $missing_theme_noted = false;
 
@@ -153,6 +133,11 @@ class PathHelper {
         }
     }
 
+    /**
+     * Get the active theme directory path (handles both regular and plugin themes)
+     * @return string Theme directory relative path (e.g., 'theme/falcon' or 'plugins/controld')
+     * @throws Exception if plugin theme is active but plugin not found
+     */
     public static function getActiveThemeDirectory() {
         $settings = Globalvars::get_instance();
 
@@ -220,38 +205,6 @@ class PathHelper {
         }
         
         return "theme/$theme_template";
-    }
-    
-    /**
-     * Check if the current theme is a plugin-provided theme
-     * @return bool True if plugin theme is active
-     */
-    public static function isPluginTheme() {
-        $settings = Globalvars::get_instance();
-        try {
-            $theme_template = $settings->get_setting('theme_template', true, true);
-            return $theme_template === 'plugin';
-        } catch (Exception $e) {
-            // During database updates or if setting doesn't exist
-            return false;
-        }
-    }
-    
-    /**
-     * Get the active theme plugin name (if plugin theme is active)
-     * @return string|null Plugin name or null if not using plugin theme
-     */
-    public static function getActiveThemePlugin() {
-        if (!self::isPluginTheme()) {
-            return null;
-        }
-        $settings = Globalvars::get_instance();
-        try {
-            return $settings->get_setting('active_theme_plugin', true, true);
-        } catch (Exception $e) {
-            // Setting doesn't exist yet
-            return null;
-        }
     }
     
     /**

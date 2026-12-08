@@ -1640,27 +1640,6 @@ class SessionControl{
 		return $default ?: 'America/New_York';
 	}
 
-	function get_timezone_abbrev() {
-		$tz = new DateTime('now', new DateTimeZone($this->get_timezone()));
-		return $tz->format('T');
-	}
-
-	function set_location_data($disp_addr, $timezone) {
-		$location_info = array(
-			'disp_addr' => $disp_addr,
-			'timezone' => $timezone,
-		);
-		$_SESSION['location_info'] = $location_info;
-
-		// We are also going to cache the results of this location search in the in-memory
-		// APC cache, so that we don't have to redo all the work if we need it again.
-		//LibraryFunctions::StoreLocationInfoInCache($location_info);
-	}
-
-	function _set_location_data_array($location_info) {
-		$_SESSION['location_info'] = $location_info;
-	}
-
 	function get_location_data() {
 		return isset($_SESSION['location_info']) ? $_SESSION['location_info'] : FALSE;
 	}
@@ -2425,10 +2404,6 @@ class SessionControl{
 		return isset($_SESSION[$key]) ? $_SESSION[$key] : NULL;
 	}
 
-	function set_raw($key, $val) {
-		$_SESSION[$key] = $val;
-	}
-
 
 	//SETS THE SESSION VARIABLES FOR WHERE A USER IS REDIRECTED AFTER AN ACTION
 	function set_return($returnlocation=""){
@@ -2465,13 +2440,6 @@ class SessionControl{
 		$candidate = (string)$candidate;
 		return $candidate !== '' && strpos($candidate, '/') === 0
 			&& strpos($candidate, '//') !== 0 && strpos($candidate, '/login') !== 0;
-	}
-
-	function get_last_admin() {
-		if(isset($_SESSION['admin_last_url']) && strlen($_SESSION['admin_last_url']) > 0){
-			return $_SESSION['admin_last_url'];
-		}
-		return FALSE;
 	}
 
 	//THE FORMFIELDS FUNCTIONS STORE A FORM FOR LATER RETRIEVAL (AFTER AN ERROR FOR EXAMPLE)
@@ -2526,19 +2494,6 @@ class SessionControl{
 
 			$_SESSION['formname'] = "";
 			$_SESSION['formfields'] = "";
-
-	}
-
-	//SETS THE SESSION VARIABLES FOR SEARCHING AGAIN
-	function set_last_query($tempquery){
-
-			$_SESSION['lastquery'] = $tempquery;
-
-	}
-
-	function get_last_query(){
-
-			return($_SESSION['lastquery']);
 
 	}
 

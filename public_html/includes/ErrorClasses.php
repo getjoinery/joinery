@@ -92,10 +92,6 @@ abstract class BaseException extends Exception {
         return $this->userMessage;
     }
     
-    public function setUserMessage(string $message): void {
-        $this->userMessage = $message;
-    }
-    
     public function getContext(): array {
         return $this->context;
     }
@@ -134,10 +130,6 @@ class ValidationException extends BaseException {
     
     public function getFieldErrors(): array {
         return $this->fieldErrors;
-    }
-    
-    public function addFieldError(string $field, string $error): void {
-        $this->fieldErrors[$field] = $error;
     }
     
     public function hasFieldErrors(): bool {

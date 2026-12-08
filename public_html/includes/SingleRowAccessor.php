@@ -92,39 +92,4 @@ function SingleRowFetch($table, $key_column, $key_value, $key_pdo_type,
 }
 
 
-/**
-* This function accesses multiple row from a single table, given
-* a field and a key.  It can select either one column, multiple columns
-* or all the columns in the row.  The columns are returned as an object.
-* If you pass in a key/value that has multiple results, only the first
-* row will be returned, in random order.
-
-* NOTE: Only $key_value is protected from SQL injection attacks, it is not
-* safe to pass any user submitted data into any other field.
-
-* @param string $table The name of the table
-* @param string $key_column The name of the column you wish to use as a key
-* @param mixed $key_value The value of the key column you are looking for
-* @param PDO::enum $key_pdo_type The PDO type of the key you are looking for
-* @param mixed $result_columns The names of the result columns you are
-*		looking for.  Pass a string, and it will be a single column, pass
-*		an array and it will return those list, pass the special value
-*		SINGLE_ROW_ALL_COLUMNS to return all the columns
-
-* @return mixed An object where you can access the columns you requested, or
-*		NULL if no results were returned.
-*/
-function MultipleRowFetch($table, $key_column, $key_value, $key_pdo_type,
-		$result_columns, $order_by=NULL, $order_direction=NULL, $limit=NULL) {
-	$q = _RowFetch($table, $key_column, $key_value, $key_pdo_type, $result_columns,
-		$order_by, $order_direction, $limit);
-
-	if (!$q) {
-		return NULL;
-	}
-
-	// We just return the first row, regardless of if there are more
-	return $q->fetchAll();
-}
-
 ?>

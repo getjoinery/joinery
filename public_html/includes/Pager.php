@@ -318,13 +318,6 @@ class Pager{
 		
 	}
 	
-	function records_per_page(){
-		if(is_null($this->numperpage)){
-			throw new SystemDisplayablePermanentError("Numperpage is not set for paging.");
-		}
-		return $this->numperpage;
-	}
-	
 	function current_record_start(){
 		if(is_null($this->numperpage)){
 			throw new SystemDisplayablePermanentError("Numperpage is not set for paging.");

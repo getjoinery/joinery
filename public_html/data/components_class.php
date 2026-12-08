@@ -84,36 +84,6 @@ class Component extends SystemBase {
 	}
 
 	/**
-	 * Get simple field names (non-repeater) for quick access
-	 *
-	 * @return array Array of field names
-	 */
-	public function get_simple_field_names() {
-		$names = array();
-		foreach ($this->get_config_schema() as $field) {
-			if (($field['type'] ?? 'textinput') !== 'repeater') {
-				$names[] = $field['name'];
-			}
-		}
-		return $names;
-	}
-
-	/**
-	 * Get repeater field definitions
-	 *
-	 * @return array Associative array of repeater field name => field definition
-	 */
-	public function get_repeater_fields() {
-		$repeaters = array();
-		foreach ($this->get_config_schema() as $field) {
-			if (($field['type'] ?? 'textinput') === 'repeater') {
-				$repeaters[$field['name']] = $field;
-			}
-		}
-		return $repeaters;
-	}
-
-	/**
 	 * Get default config values from schema
 	 *
 	 * Returns an array with field names as keys and their default values.
@@ -202,33 +172,6 @@ class Component extends SystemBase {
 		);
 	}
 
-	/**
-	 * Get available field types for config schema
-	 *
-	 * @return array Associative array of type key => display label
-	 */
-	public static function get_field_types() {
-		return array(
-			'textinput' => 'Text Input (single line)',
-			'passwordinput' => 'Password Input',
-			'textarea' => 'Text Area (multi-line)',
-			'textbox' => 'Text Box (multi-line)',
-			'checkboxinput' => 'Checkbox (yes/no)',
-			'radioinput' => 'Radio Buttons',
-			'checkboxList' => 'Checkbox List (multiple)',
-			'dropinput' => 'Dropdown Select',
-			'dateinput' => 'Date Picker',
-			'timeinput' => 'Time Picker',
-			'datetimeinput' => 'Date & Time Picker',
-			'fileinput' => 'File Upload',
-			'imageinput' => 'Image Upload',
-			'imageselector' => 'Image Selector (picker)',
-			'colorpicker' => 'Color Picker',
-			'numberinput' => 'Number Input',
-			'hiddeninput' => 'Hidden Field',
-			'repeater' => 'Repeater (grouped fields)',
-		);
-	}
 }
 
 class MultiComponent extends SystemMultiBase {

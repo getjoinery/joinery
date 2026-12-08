@@ -41,15 +41,6 @@ class Url extends SystemBase {
 	    'url_delete_time' => array('type'=>'timestamp(6)'),
 	);
 
-function get_type_text() {
-		if($this->get('url_type') == 301){
-			return 'HTTP/1.1 301 Moved Permanently';
-		}
-		else if($this->get('url_type') == 302){
-			return 'HTTP/1.1 302 Found';
-		}		
-	}
-
 }
 
 class MultiUrl extends SystemMultiBase {

@@ -2931,49 +2931,6 @@ abstract class FormWriterV2Base {
     }
 
     /**
-     * Convert 12-hour time components to 24-hour database format
-     * @param string $hour Hour (1-12)
-     * @param string $minute Minute (00-59)
-     * @param string $ampm AM or PM
-     * @return string Time in HH:MM format suitable for database storage
-     */
-    protected function convertTimeToDatabase($hour, $minute, $ampm) {
-        if (empty($hour) || empty($minute)) {
-            return '';
-        }
-
-        $hour24 = (int)$hour;
-
-        if ($ampm === 'PM' && $hour24 !== 12) {
-            $hour24 += 12;
-        } elseif ($ampm === 'AM' && $hour24 === 12) {
-            $hour24 = 0;
-        }
-
-        return str_pad($hour24, 2, '0', STR_PAD_LEFT) . ':' .
-               str_pad($minute, 2, '0', STR_PAD_LEFT);
-    }
-
-    /**
-     * Format time for display
-     * @param string $value Time in database format (HH:MM)
-     * @param string $format Output format ('12hour' or '24hour')
-     * @return string Formatted time
-     */
-    protected function formatTimeForDisplay($value, $format = '12hour') {
-        if (empty($value)) {
-            return '';
-        }
-
-        if ($format === '24hour') {
-            return $value;
-        }
-
-        $components = $this->parseTimeValue($value);
-        return $components['hour'] . ':' . $components['minute'] . ' ' . $components['ampm'];
-    }
-
-    /**
      * Handle output of HTML for a form field
      * Supports both immediate output and deferred output mode
      * @param string $field_name The name of the field

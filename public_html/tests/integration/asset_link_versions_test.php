@@ -26,16 +26,13 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
-// PublicPageFalcon renders the falcon theme, which this tree does not carry.
-$skip = array('includes/PublicPageFalcon.php');
-
 $root = rtrim(PathHelper::getIncludePath(''), '/') . '/';
 $files = array();
 foreach (array('includes', 'views', 'adm', 'theme', 'plugins') as $top) {
 	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . $top, FilesystemIterator::SKIP_DOTS));
 	foreach ($it as $f) {
 		$rel = substr($f->getPathname(), strlen($root));
-		if (substr($rel, -4) !== '.php' || preg_match('#(^|/)(tests|vendor|node_modules)/#', $rel) || in_array($rel, $skip, true)) {
+		if (substr($rel, -4) !== '.php' || preg_match('#(^|/)(tests|vendor|node_modules)/#', $rel)) {
 			continue;
 		}
 		$files[] = $rel;

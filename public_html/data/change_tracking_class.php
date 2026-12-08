@@ -58,18 +58,6 @@ class ChangeTracking extends SystemBase {
     }
 
     /**
-     * Get all changes for a specific entity
-     */
-    public static function getEntityHistory($entity_type, $entity_id) {
-        $changes = new MultiChangeTracking([
-            'cht_entity_type' => $entity_type,
-            'cht_entity_id' => $entity_id
-        ], ['cht_change_time' => 'DESC']);
-        $changes->load();
-        return $changes;
-    }
-
-    /**
      * Get all changes for a specific user
      */
     public static function getUserHistory($user_id) {

@@ -14,20 +14,9 @@ class AgentFileException extends SystemBaseException {}
 /**
  * Thrown by write_to_disk() when a target file on disk has been edited since
  * it was last written from the database — overwriting would discard those
- * edits. Carries the list of drifted filenames so callers can report them.
+ * edits. Its message names the drifted files.
  */
-class AgentFileDriftException extends AgentFileException {
-	protected $drifted_files;
-
-	public function __construct($message, array $drifted_files = array()) {
-		parent::__construct($message);
-		$this->drifted_files = $drifted_files;
-	}
-
-	public function get_drifted_files() {
-		return $this->drifted_files;
-	}
-}
+class AgentFileDriftException extends AgentFileException {}
 
 class AgentFile extends SystemBase {
 	public static $prefix = 'agf';
@@ -276,8 +265,7 @@ class AgentFile extends SystemBase {
 		$drifted = $this->get_drifted_targets();
 		if (!empty($drifted) && !$force) {
 			throw new AgentFileDriftException(
-				'On-disk edits to ' . implode(', ', $drifted) . ' would be overwritten.',
-				$drifted
+				'On-disk edits to ' . implode(', ', $drifted) . ' would be overwritten.'
 			);
 		}
 

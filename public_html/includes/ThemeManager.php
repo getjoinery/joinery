@@ -117,31 +117,6 @@ class ThemeManager extends AbstractExtensionManager {
     }
     
     /**
-     * Handle existing theme when installing
-     * @param string $path Path to existing theme
-     */
-    protected function handleExistingExtension($path) {
-        throw new Exception("Theme already exists. Please uninstall the existing version first.");
-    }
-    
-    /**
-     * Post-installation tasks for themes
-     * @param string $name Theme name
-     * @param array $manifest Theme manifest data
-     */
-    protected function postInstall($name, $manifest) {
-        // Sync themes with database
-        $this->sync();
-        
-        // Mark as preserved-on-deploy since it was uploaded
-        $theme = Theme::get_by_theme_name($name);
-        if ($theme) {
-            $theme->set('thm_receives_upgrades', false);
-            $theme->save();
-        }
-    }
-    
-    /**
      * Load metadata from theme.json into model.
      * Calls parent for manifest validation, then sets theme-specific fields.
      *
@@ -417,7 +392,7 @@ class ThemeManager extends AbstractExtensionManager {
         );
 
         // receives_upgrades is admin-toggleable (writeManifestReceivesUpgrades)
-        // and set false on uploaded themes by postInstall. Only refresh it when
+        // and set false on uploaded themes by utils/install_extension.php. Only refresh it when
         // the manifest actually declares it, so a silent manifest never clobbers
         // the preserve-on-deploy flag.
         if (isset($metadata['receives_upgrades'])) {
@@ -446,21 +421,6 @@ class ThemeManager extends AbstractExtensionManager {
     // Theme-specific public methods
     
     /**
-     * Get the currently active theme
-     * @return Theme|null Active theme or null if none
-     */
-    public function getActiveTheme() {
-        $active_themes = new MultiTheme(array('thm_is_active' => true));
-        $active_themes->load();
-        
-        if ($active_themes->count() > 0) {
-            return $active_themes->get(0);
-        }
-        
-        return null;
-    }
-    
-    /**
      * Set the active theme (alias for activate())
      * @param string $theme_name Theme name to activate
      * @return bool Success status
@@ -477,15 +437,6 @@ class ThemeManager extends AbstractExtensionManager {
         return true;
     }
     
-    /**
-     * Install theme (alias for installFromZip for backward compatibility)
-     * @param string $zip_path Path to ZIP file
-     * @return string Theme name
-     */
-    public function installTheme($zip_path) {
-        return $this->installFromZip($zip_path);
-    }
-
     /**
      * Override sync to include component type discovery and active status sync
      * @return array Result with theme and component sync counts
@@ -811,24 +762,5 @@ class ThemeManager extends AbstractExtensionManager {
         return true;
     }
 
-    /**
-     * Get list of currently installed theme names
-     * @return array Array of theme directory names
-     */
-    public function getInstalledThemeNames() {
-        $theme_dir = PathHelper::getAbsolutePath('theme');
-        $themes = array();
-
-        if (is_dir($theme_dir)) {
-            foreach (scandir($theme_dir) as $name) {
-                if ($name === '.' || $name === '..') continue;
-                if (is_dir($theme_dir . '/' . $name)) {
-                    $themes[] = $name;
-                }
-            }
-        }
-
-        return $themes;
-    }
 }
 ?>

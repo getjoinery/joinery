@@ -488,7 +488,6 @@ class EmailMessage {
     public function getTextBody() { return $this->textBody; }
     public function getAttachments() { return $this->attachments; }
     public function getHeaders() { return $this->headers; }
-    public function getMetadata() { return $this->metadata; }
     public function getMessageId() { return $this->messageId; }
 
     /**

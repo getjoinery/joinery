@@ -48,62 +48,6 @@ class ErrorLogParser {
     }
     
     /**
-     * Parse log file but keep reading until we get a target number of PHP errors
-     * @param int $targetErrors Target number of PHP errors to find
-     * @param int $maxLines Maximum lines to read (safety limit)
-     * @return array
-     */
-    public function parseLogFileForTargetErrors($targetErrors = 2000, $maxLines = 50000) {
-        if (!file_exists($this->logFile) || !is_readable($this->logFile)) {
-            return [];
-        }
-        
-        $errors = [];
-        $linesRead = 0;
-        $handle = fopen($this->logFile, 'r');
-        
-        if (!$handle) {
-            return [];
-        }
-        
-        // Get file size and start from end
-        fseek($handle, 0, SEEK_END);
-        $pos = ftell($handle);
-        $line = '';
-        
-        // Read backwards until we have enough errors or hit limits
-        while ($pos > 0 && count($errors) < $targetErrors && $linesRead < $maxLines) {
-            $pos--;
-            fseek($handle, $pos);
-            $char = fgetc($handle);
-            
-            if ($char === "\n" || $pos === 0) {
-                if (trim($line) !== '') {
-                    $parsed = $this->parseStandardErrorLine(strrev($line));
-                    if ($parsed) {
-                        $errors[] = $parsed;
-                    }
-                    $linesRead++;
-                }
-                $line = '';
-            } else {
-                $line = $char . $line;
-            }
-        }
-        
-        fclose($handle);
-        
-        // Store stats
-        $this->lastParsingStats = [
-            'lines_read' => $linesRead,
-            'errors_parsed' => count($errors),
-            'groups_created' => 0
-        ];
-        
-        return array_reverse($errors); // Reverse to get chronological order
-    }
-    
-    /**
      * Get grouped errors with counts
      * @return array
      */
@@ -391,24 +335,6 @@ class ErrorLogParser {
         fclose($handle);
         
         return array_reverse($text);
-    }
-    
-    /**
-     * Get errors filtered by date range
-     * @param string $startDate
-     * @param string $endDate
-     * @return array
-     */
-    public function getErrorsByDateRange($startDate, $endDate) {
-        $startTime = strtotime($startDate);
-        $endTime = strtotime($endDate);
-        
-        $allErrors = $this->parseLogFile();
-        
-        return array_filter($allErrors, function($error) use ($startTime, $endTime) {
-            $errorTime = $error['unix_time'] ?? strtotime($error['timestamp']);
-            return $errorTime >= $startTime && $errorTime <= $endTime;
-        });
     }
     
     /**

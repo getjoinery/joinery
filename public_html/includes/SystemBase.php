@@ -1,6 +1,5 @@
 <?php
 require_once('PathHelper.php');
-require_once('SqlBuilder.php');
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 
 
@@ -786,24 +785,6 @@ abstract class SystemBase {
 	}
 	
 	
-	function set_all_to_null(){
-		foreach(array_keys(static::$field_specifications) as $field) {
-			$this->set($field, NULL);
-		}
-	}
-	
-
-	function set_array($key, $value, $check_existance=TRUE) {
-		$formatted_values = array();
-		foreach ($value as $array_item) {
-			if (is_string($array_item)) {
-				$formatted_values[] = '"' . pg_escape_string($array_item) . '"';
-			} else {
-				$formatted_values[] = pg_escape_string($array_item);
-			}
-		}
-		$this->set($key, '{' . implode(', ', $formatted_values) . '}', $check_existance);
-	}
 
 	function smart_get($key) {
 		// Auto-detect timestamp fields from type
@@ -2530,110 +2511,6 @@ abstract class SystemBase {
 	}
 
 
-	//TAKES AN OBJECT TO SEARCH FOR AND A STRING OR AN ARRAY REPRESENTING NAMES OF FIELDS TO CHECK WITH CURRENT OBJECT
-	//IT WILL RETURN A LIST OF DUPLICATES, SEPARATING FIELDS WITH 'AND' IN THE SQL
-	//IF SEARCH_DELETED IS TRUE, IT WILL ALSO SEARCH ALL DELETED ITEMS
-	public static function CheckForDuplicate($obj_to_check, $fields=NULL, $search_deleted=false) {
-		if(!isset($fields) || $fields == '' || $fields == NULL){
-			throw new SystemBaseException('You must pass some fields to check for duplicates.');
-		}
-		
-		$dbhelper = DbConnector::get_instance();
-		$dblink = $dbhelper->get_db_link();  
-
-		$sql = 'SELECT * from '.static::$tablename . ' WHERE ';
-
-		$whereclauses = array();
-		if(is_array($fields)){
-			foreach ($fields as $field){
-				$field_type = static::$field_specifications[$field]['type'];
-				if(str_contains($field_type, 'int')){
-					$whereclauses[] = $field . '='.$obj_to_check->get($field). ' ';
-				}
-				else if(str_contains($field_type, 'bool')){
-					if($obj_to_check->get($field) === true){
-						$whereclauses[] = $field . '= true ';
-					}
-					else if($obj_to_check->get($field) === false){
-						$whereclauses[] = $field . '= false ';
-					}
-					else{
-						$whereclauses[] = $field . ' IS NULL';
-					}
-					
-				} 
-				else{
-					$whereclauses[] = $field . '=\''.$obj_to_check->get($field). '\' ';
-				}				
-				
-			}
-		}
-		else{
-			$field_type = static::$field_specifications[$fields]['type'];
-			if(str_contains($field_type, 'int')){
-				$whereclauses[] = $field . '='.$obj_to_check->get($field). ' ';
-			}
-			else if(str_contains($field_type, 'bool')){
-				if($obj_to_check->get($field) === true){
-					$whereclauses[] = $field . '= true ';
-				}
-				else if($obj_to_check->get($field) === false){
-					$whereclauses[] = $field . '= false ';
-				}
-				else{
-					$whereclauses[] = $field . ' IS NULL';
-				}
-				
-			} 
-			else{
-				$whereclauses[] = $field . '=\''.$obj_to_check->get($field). '\' ';
-			}
-		}
-		
-		if(!$search_deleted){
-			//SEE IF THERE IS A DELETED FIELD
-			if(isset(static::$field_specifications[static::$prefix . '_delete_time'])){
-				$whereclauses[] = static::$prefix . '_delete_time IS NULL ';
-			}
-			else if(isset(static::$field_specifications[static::$prefix . '_is_deleted'])){
-				$whereclauses[] = '('.static::$prefix . '_is_deleted IS NULL OR '.static::$prefix . '_is_deleted = FALSE)';
-			}			
-		}
-
-		$sql .= implode(' AND ', $whereclauses);
-
-		try{
-			$q = $dblink->prepare($sql);
-			$q->execute();
-			$q->setFetchMode(PDO::FETCH_OBJ);
-		}
-		catch(PDOException $e){
-			$dbhelper->handle_query_error($e);
-		}	
-		
-
-		$this_class = static::class;
-		$multi_class_name = 'Multi'.$this_class;
-		$pkey_column_name = $this_class::$pkey_column;
-
-		$this_multi_array = new $multi_class_name();
-		$numresults = 0;
-		foreach($q->fetchAll() as $row) {
-			$numresults++;
-			$child = new $this_class($row->$pkey_column_name);
-			$child->load_from_data($row, array_keys($this_class::$field_specifications));
-			$this_multi_array->add($child);
-		}
-		
-		if($numresults){
-			return $this_multi_array;
-		}
-		else{
-			return NULL;
-		}		
-
-	}		
-	
 	//TAKES A STRING OR AN ARRAY REPRESENTING NAMES OF FIELDS TO CHECK WITH CURRENT OBJECT
 	//WILL RETURN THE NUMBER OF DUPLICATES FOUND, SEPARATING FIELDS WITH 'AND' IN THE SQL
 	//IF SEARCH_DELETED IS TRUE, IT WILL ALSO SEARCH ALL DELETED ITEMS
@@ -2949,30 +2826,6 @@ abstract class SystemBase {
 		return $out_array;
 	}
 
-	function get_without_prefix($key) {
-		return $this->get(static::$prefix . '_' . $key);	
-	}
-
-	function get_array($key) {
-		// Return a postgres array as a php array
-		$value = $this->get($key);
-
-		if ($value) {
-			$formatted_values = explode(',', trim($value, '{}'));
-			$output = array();
-			foreach ($formatted_values as $formatted_value) {
-				if (strpos($formatted_value, '"') === 0 &&
-						strrpos($formatted_value, '"') === (strlen($formatted_value) - 1)) {
-					$output[] = stripslashes(substr($formatted_value, 1, strlen($formatted_value) - 2));
-				} else {
-					$output[] = stripslashes($formatted_value);
-				}
-			}
-			return $output;
-		}
-		return NULL;
-	}
-
 	function getString($key, $max_len=NULL, $ellipsis=TRUE) {
 		if ($max_len !== NULL) {
 			$length = strlen($this->get($key));
@@ -2986,62 +2839,6 @@ abstract class SystemBase {
 		return $this->get($key);
 	}
 
-	function get_words_from_string($key, $max_chars=150, $max_words=75) {
-		$words = preg_split('/\s+/', $this->get($key), $max_words + 1);
-		if (count($words) == ($max_words + 1)) {
-			unset($words[$max_words]);
-		}
-
-		$word_count = count($words);
-		$cur_len = 0;
-		for($i=0;$i<$word_count;$i++) {
-			$cur_len += strlen($words[$i]) + 1;
-			if ($cur_len > $max_chars) {
-				return implode(' ', array_slice($words, 0, $i-1)) . '...';
-			}
-		}
-		return implode(' ', $words);
-	}
-
-	function get_string_at_word_boundary($key, $max_chars=150, $ellipsis=TRUE) { 
-		$rtn = $this->get($key);
-		if (strlen($rtn) > $max_chars) { 
-			$rtn = trim(substr($rtn, 0, $max_chars));
-			$last_space = strrpos($rtn, " ");
-			$last_nl = strrpos($rtn, "\n");
-			$last_cr = strrpos($rtn, "\r");
-			$rtn = trim(substr($rtn, 0, max($last_space, $last_nl, $last_cr)+1));
-			$last_char = substr($rtn, strlen($rtn) - 1, strlen($rtn));
-			if($ellipsis && ($last_char !== "." && $last_char !== "!" && $last_char !== "?")) {
-				$rtn .= "...";
-			}
-		}
-		return $rtn;
-	}
-
-	function add_flag($field, $flag) {
-		$this->set($field, $this->get($field) | $flag);
-	}
-
-	function check_any_flag($field, $flag) {
-		return $this->get($field) & $flag;
-	}
-
-	function check_flag($field, $flag) {
-		return ($this->get($field) & $flag) === $flag;
-	}
-
-	function remove_flag($field, $flag) {
-		$this->set($field, $this->get($field) & ~$flag);
-	}
-
-	function call_and_cache($method_name, $args=array()) { 
-		if (!isset($this->cached_references[$method_name])) { 
-			$this->cached_references[$method_name] = call_user_func_array(array('self', $method_name), $args);
-		}
-		return $this->cached_references[$method_name];
-	}
-	
 	static function check_if_exists($key) {
 		$data = SingleRowFetch(static::$tablename, static::$pkey_column,
 			$key, PDO::PARAM_INT, SINGLE_ROW_ALL_COLUMNS);
@@ -3516,17 +3313,6 @@ abstract class SystemBase {
 		}
 
 		return true;
-	}
-
-	function safe_load_and_set($key, $value, $and_prepare=FALSE) {
-		DbConnector::transaction(function () use ($key, $value, $and_prepare) {
-			$this->load(TRUE);
-			$this->set($key, $value);
-			if ($and_prepare) {
-				$this->prepare();
-			}
-			$this->save();
-		});
 	}
 
 	function load_from_data($data, $fields) {
@@ -4878,7 +4664,6 @@ class UnwrittenConditionException extends SystemBaseException {}
 abstract class SystemMultiBase implements IteratorAggregate, Countable {
 
 	private $multi_data;
-	protected $cached_references;
 	protected static $default_options = array();
 
 	/** Per-class cache for known_option_keys(); null = source unreadable. */
@@ -4941,7 +4726,6 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 		$this->offset = (int)$offset;
 		$this->operation = $operation;
 		$this->write_lock = $write_lock;
-		$this->cached_references = array();
 
 		if ($options === NULL) {
 			$this->loadable = FALSE;
@@ -5601,14 +5385,6 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 		}
 	}
 
-	function get_sql_builder() {
-		return new SQLBuilder(static::$table_name, static::$table_primary_key, $this->limit, $this->offset, $this->operation, $this->write_lock);
-	}
-
-	function set_write_lock($write_lock) {
-		$this->write_lock = $write_lock;
-	}
-
 	function generate_limit_and_offset($include_write_lock=TRUE) {
 		
 		if(!is_numeric($this->limit) || !is_numeric($this->offset)){
@@ -5778,27 +5554,6 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 		return $this->_get_resultsv2($model::$tablename, array(), $this->order_by, $only_count, $debug);
 	}
 
-	// This is a very special function that takes the key of a specific timestamp column of a
-	// table, and after loading all of the elements selected in this MultiBase, will set that
-	// lock to $duration time in the future.  If you use the $write_lock feature of your load
-	// and make sure to only load elements where the lock column is in the past, you are guaranteed
-	// never to load the same element within the $duration time period.
-	// Sample usage:  If you are setting up a system that is going to be used concurrently by
-	// many users, you might want to set a lock time of 1 hour (the default) as your are loading elements.
-	// This means that when a user loads a page, another user cannot load that same element for at
-	// least one hour, which means users wont be accidentally doing the same work over and over.
-	function load_and_lock($lock_key, $duration='1 hour') {
-		DbConnector::transaction(function () use ($lock_key, $duration) {
-			$this->load();
-			$future_time = new DateTime('now + ' . $duration);
-			foreach ($this as $row) {
-				$row->set($lock_key, $future_time->format(DATE_ATOM));
-				$row->save();
-			}
-		});
-		return $this;
-	}
-
 	function clear() {
 		$this->multi_data = array();
 	}
@@ -5857,10 +5612,6 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 
 	function remove($location) {
 		unset($this->multi_data[$location]);
-	}
-
-	function re_index() {
-		$this->multi_data = array_values($this->multi_data);
 	}
 
 	function count(): int {
@@ -5989,9 +5740,6 @@ class SystemMultiBaseIncremental implements Iterator {
 			$this->multi_base->is_valid($this->incremental_position);
 	}
 
-	function has_any() {
-		return $this->multi_base->is_valid(0);
-	}
 }
 
 // Since SystemBase is the base of everything, it needs to be defined before

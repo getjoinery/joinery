@@ -81,18 +81,6 @@ function get_users_who_answered() {
 class MultiSurvey extends SystemMultiBase {
 	protected static $model_class = 'Survey';
 
-	function get_survey_dropdown_array($include_new=FALSE) {
-		$items = array();
-		foreach($this as $survey) {
-			$items[$survey->key] = $survey->get('svy_name');
-		}
-		if ($include_new) {
-			$items['new'] = 'Enter New Below';
-		}
-		return $items;
-
-	}
-
 	protected function getMultiResults($only_count = false, $debug = false) {
         $filters = [];
         

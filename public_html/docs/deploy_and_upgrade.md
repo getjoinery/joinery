@@ -1677,7 +1677,7 @@ The client is core and ships to every site; only the *source* site needs the ser
 4. Install queues an `install_plugin` / `install_theme` root request and the page shows its transcript; root downloads the tar.gz into a working directory of its own, verifies it against the release key (`PackageSignature`), and only then puts it in place (`AbstractExtensionManager::refreshFromUpstream()`, run by `utils/install_extension.php`). The API action answers with the request id, which the caller polls through `root_request_status`.
 5. After install, files are on disk and synced to the database — user must activate separately via Themes or Plugins admin page
 
-The marketplace is first-party only: an archive from it that does not verify is refused outright. Nothing in the web tier downloads or extracts an archive; `installFromTarGz()`, `installFromZip()` and `refreshFromUpstream()` throw from a web request.
+The marketplace is first-party only: an archive from it that does not verify is refused outright. Nothing in the web tier downloads or extracts an archive; `refreshFromUpstream()` throws from a web request.
 
 ### Prerequisites
 

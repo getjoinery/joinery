@@ -243,13 +243,6 @@ public static $phone_carriers = array(
 		return $country_code ? '+' . $country_code->cco_code : '';
 	}
 
-	function get_phone_string_anonymized() {
-		return preg_replace(
-			"/([0-9a-zA-Z\-]+)([0-9a-zA-Z]{4})$/",
-			"$1XXXX",
-			$this->get_phone_string());
-	}
-	
 	static function get_country_code_drop_array(){
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();
@@ -304,27 +297,6 @@ public static $phone_carriers = array(
 
 class MultiPhoneNumber extends SystemMultiBase {
 	protected static $model_class = 'PhoneNumber';
-
-	function get_dropdown_options($selected_key=NULL, $include_new=TRUE, $include_none=FALSE) { 
-		$dropdown_builder = array();
-		if ($include_none) {
-			$dropdown_builder[] = '<option value="-">No Phone Number</option>';
-		}
-		foreach($this as $phone) {
-			if ($phone->get_phone_string()) {
-				$dropdown_builder[] =
-					'<option value="' . $phone->key . '" ' .
-					(($phone->key == $selected_key) ? 'selected' : '') .  '>' . 
-					$phone->get_phone_string() . 
-					($phone->get('phn_is_private') ?  ' (private)' : ' (public)') . 
-					'</option>';
-			}
-		}
-		if ($include_new) {
-			$dropdown_builder[] = '<option value="new">Add New Phone Number</option>';
-		}
-		return $dropdown_builder;
-	}
 
 	protected function getMultiResults($only_count = false, $debug = false) {
 		$filters = [];

@@ -581,13 +581,6 @@ class UploadHandler
         return false;
     }
 
-    protected function is_valid_image_file($file_path) {
-        if (!preg_match('/\.(gif|jpe?g|png)$/i', $file_path)) {
-            return false;
-        }
-        return !!$this->imagetype($file_path);
-    }
-
     protected function handle_file_upload($uploaded_file, $name, $size, $type, $error,
         $index = null, $content_range = null) {
         $file = new \stdClass();

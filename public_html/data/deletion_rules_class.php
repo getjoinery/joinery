@@ -39,9 +39,6 @@ class DeletionRule extends SystemBase {
         'del_create_time' => ['type' => 'timestamp', 'default' => 'NOW()']
     ];
 
-    // Cache for loaded rules
-    private static $rules_cache = [];
-
     // Cache for the prefix -> tablename / known-tablename lookups built from
     // every model on disk (core + all plugins, regardless of which models
     // are currently being registered). See getModelRegistry().
@@ -88,9 +85,6 @@ class DeletionRule extends SystemBase {
         $pkey_column = $reflection->hasProperty('pkey_column') ? $reflection->getStaticPropertyValue('pkey_column') : null;
 
         $db = DbConnector::get_instance()->get_db_link();
-
-        // Clear cache for any source tables that pointed to this target
-        self::$rules_cache = [];
 
         // Get field specifications to auto-detect foreign keys
         $field_specs = $reflection->getStaticPropertyValue('field_specifications', []);
@@ -226,58 +220,9 @@ class DeletionRule extends SystemBase {
             $deletion_rule->set('del_message', $rule['message'] ?? null);
             $deletion_rule->set('del_plugin', $rule['plugin'] ?? null);
             $deletion_rule->save();
-
-            // Clear cache for this source table
-            unset(self::$rules_cache[$source_table]);
         }
 
         return $warnings;
-    }
-
-    /**
-     * Get the action for a specific foreign key relationship
-     * Note: This method is kept for potential future use but is not
-     * currently called since permanent_delete() queries the table directly
-     */
-    public static function getAction($source_table, $target_table, $column) {
-        // Load rules from database (cached per request)
-        $rules = self::loadRules($source_table);
-
-        // Check for explicit rule
-        if (isset($rules[$target_table][$column])) {
-            return $rules[$target_table][$column];
-        }
-
-        // No default action - only registered relationships are processed
-        return null;
-    }
-
-    /**
-     * Load all deletion rules for a source table from database
-     */
-    private static function loadRules($source_table) {
-        if (!isset(self::$rules_cache[$source_table])) {
-            $db = DbConnector::get_instance()->get_db_link();
-
-            $sql = "SELECT * FROM del_deletion_rules
-                    WHERE del_source_table = ?
-                    ORDER BY del_deletion_rule_id";
-            $stmt = $db->prepare($sql);
-            $stmt->execute([$source_table]);
-
-            self::$rules_cache[$source_table] = [];
-            while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
-                $target = $row['del_target_table'];
-                $column = $row['del_target_column'];
-
-                self::$rules_cache[$source_table][$target][$column] = [
-                    'action' => $row['del_action'],
-                    'value' => $row['del_action_value'],
-                    'message' => $row['del_message']
-                ];
-            }
-        }
-        return self::$rules_cache[$source_table];
     }
 
     /**
@@ -486,8 +431,6 @@ class DeletionRule extends SystemBase {
         $delete_stmt = $db->prepare("DELETE FROM del_deletion_rules WHERE del_deletion_rule_id IN ($placeholders)");
         $delete_stmt->execute($ids);
 
-        self::$rules_cache = [];
-
         return array_map(function ($row) {
             return "pruned orphaned deletion rule: {$row['del_source_table']} -> "
                 . "{$row['del_target_table']}.{$row['del_target_column']} ({$row['why']})";
@@ -515,18 +458,6 @@ class DeletionRule extends SystemBase {
         return $absent;
     }
 
-    /**
-     * Remove all deletion rules registered by a specific plugin
-     */
-    public static function removePluginRules($plugin_name) {
-        $db = DbConnector::get_instance()->get_db_link();
-        $sql = "DELETE FROM del_deletion_rules WHERE del_plugin = ?";
-        $stmt = $db->prepare($sql);
-        $stmt->execute([$plugin_name]);
-
-        // Clear cache
-        self::$rules_cache = [];
-    }
 }
 
 /**

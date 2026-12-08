@@ -38,12 +38,6 @@ class ContactType extends SystemBase {	public static $prefix = 'ctt';
 	    'ctt_provider_list_id' => array('type'=>'varchar(255)'),
 	);
 
-public static function ToReadable($ctt_contact_type_id){
-		// A deleted type still has a name, for the rows that carry it.
-		$contact_type = ContactType::GetByColumn('ctt_contact_type_id', (int)$ctt_contact_type_id, true);
-		return $contact_type ? $contact_type->get('ctt_name') : '';
-	}
-
 }
 
 class MultiContactType extends SystemMultiBase {

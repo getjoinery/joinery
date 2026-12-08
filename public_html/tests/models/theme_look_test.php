@@ -202,10 +202,6 @@ check(preg_match('/in_array\(\(string\)\$existing->get\(\$trust_column\), array\
 $ext_src = (string)file_get_contents(PathHelper::getAbsolutePath('includes/AbstractExtensionManager.php'));
 check(substr_count($ext_src, 'if ($judge_found) {') === 2 && substr_count($ext_src, '$this->recordDiskVerdict(') === 2,
 	'sync() judges only when asked');
-foreach (array('includes/ThemeManager.php' => 0, 'includes/PluginManager.php' => 0) as $file => $n) {
-	$src = (string)file_get_contents(PathHelper::getAbsolutePath($file));
-	check(preg_match('/function postInstall.*?\$this->sync\(\);/s', $src) === 1, "$file: the sync after an install does not ask either");
-}
 $asks = array('adm/logic/admin_themes_logic.php' => 1, 'adm/logic/admin_plugins_logic.php' => 1, 'utils/update_database.php' => 2,
 	'utils/sync_extensions.php' => 2, 'includes/ThemeManager.php' => 1);
 foreach ($asks as $file => $n) {

@@ -222,13 +222,6 @@ class Activation {
 		$statement->execute();
 	}
 
-	static function deleteTempCodePhone($act_phn_phone_number_id) {
-		$statement = DbConnector::GetPreparedStatement(
-			'UPDATE act_activation_codes SET act_delete_time = now() WHERE act_phn_phone_number_id = :act_phn_phone_number_id AND act_delete_time IS NULL');
-		$statement->bindParam(':act_phn_phone_number_id', $act_phn_phone_number_id, PDO::PARAM_STR);
-		$statement->execute();
-	}
-
 	// act_delete_time IS NULL is part of what makes a code valid, not an extra the
 	// caller may remember to add. Without it here, a consumed code stayed live
 	// for the rest of its lifetime through every path that resolves a code
@@ -273,34 +266,6 @@ class Activation {
 		$statement->bindParam(':act_purpose', $purpose, PDO::PARAM_INT);
 		$statement->execute();
 		return $statement->fetch() !== FALSE;
-	}
-
-	static function phone_verify($act_code, $user_id) {
-		$statement = DbConnector::GetPreparedStatement(
-			'SELECT * FROM act_activation_codes
-			 WHERE act_delete_time IS NULL AND act_code = :act_code AND act_phn_phone_number_id IS NOT NULL');
-		$statement->bindValue(':act_code', strtolower($act_code), PDO::PARAM_STR);
-		$statement->execute();
-		$statement->setFetchMode(PDO::FETCH_OBJ);
-		$result = $statement->fetch();
-
-		if ($result === FALSE) {
-			return FALSE;
-		}
-
-		$phone = new PhoneNumber($result->act_phn_phone_number_id, TRUE);
-		if ($phone->get('phn_usr_user_id') === $user_id) {
-			$phone->set('phn_is_verified', TRUE);
-			$phone->prepare();
-			$phone->save();
-
-			self::deleteTempCode(strtolower($act_code));
-			self::deleteTempCodePhone($result->act_phn_phone_number_id);
-
-			return $phone->key;
-		}
-
-		return FALSE;
 	}
 
 	// Email activation

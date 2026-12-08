@@ -37,7 +37,6 @@ require_once(dirname(PathHelper::getBasePath()) . '/maintenance_scripts/dev_tool
 // File => calls whose command is not checkable on sight, every one read in the
 // audit (specs/shell_command_audit_results.md, 2026-11-07).
 $read = array(
-	'includes/AbstractExtensionManager.php'                         => 1,
 	'includes/BackupRunner.php'                                     => 3,
 	'includes/BackupVerifier.php'                                   => 1,
 	'includes/BackupVerifyLauncher.php'                             => 1,

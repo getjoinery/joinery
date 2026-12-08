@@ -38,81 +38,6 @@ class Address extends SystemBase {	public static $prefix = 'usa';
 	const PRIVACY_SHOW_CLIENTS = 2;
 	const PRIVACY_SHOW_NEVER = 3;
 
-	public static $google_address_precision = array(
-		0=>"Unknown location",
-		1=>"Country level accuracy",
-		2=>"Region (state, province, prefecture, etc.) level accuracy",
-		3=>"Sub-region (county, municipality, etc.) level accuracy",
-		4=>"Town (city, village) level accuracy",
-		5=>"Post code (zip code) level accuracy",
-		6=>"Street level accuracy",
-		7=>"Intersection level accuracy",
-		8=>"Address level accuracy",
-		9=>"Premise (building name, property name, shopping center, etc.) level accuracy"
-	);
-
-	public static $states = array(
-		'AL'=>"Alabama",
-		'AK'=>"Alaska",
-		'AS'=>"American Samoa",
-		'AZ'=>"Arizona",
-		'AR'=>"Arkansas",
-		'CA'=>"California",
-		'CO'=>"Colorado",
-		'CT'=>"Connecticut",
-		'DE'=>"Delaware",
-		'DC'=>"District Of Columbia",
-		'FM'=>"Federated States of Micronesia",
-		'FL'=>"Florida",
-		'GA'=>"Georgia",
-		'GU'=>"Guam",
-		'HI'=>"Hawaii",
-		'ID'=>"Idaho",
-		'IL'=>"Illinois",
-		'IN'=>"Indiana",
-		'IA'=>"Iowa",
-		'KS'=>"Kansas",
-		'KY'=>"Kentucky",
-		'LA'=>"Louisiana",
-		'ME'=>"Maine",
-		'MH'=>"Marhsall Islands",
-		'MD'=>"Maryland",
-		'MA'=>"Massachusetts",
-		'MI'=>"Michigan",
-		'MN'=>"Minnesota",
-		'MS'=>"Mississippi",
-		'MO'=>"Missouri",
-		'MT'=>"Montana",
-		'NE'=>"Nebraska",
-		'NV'=>"Nevada",
-		'NH'=>"New Hampshire",
-		'NJ'=>"New Jersey",
-		'NM'=>"New Mexico",
-		'NY'=>"New York",
-		'NC'=>"North Carolina",
-		'ND'=>"North Dakota",
-		'MP'=>"Northern Mariana Islands",
-		'OH'=>"Ohio",
-		'OK'=>"Oklahoma",
-		'OR'=>"Oregon",
-		'PW'=>"Palau",
-		'PA'=>"Pennsylvania",
-		'PR'=>"Puerto Rico",
-		'RI'=>"Rhode Island",
-		'SC'=>"South Carolina",
-		'SD'=>"South Dakota",
-		'TN'=>"Tennessee",
-		'TX'=>"Texas",
-		'UT'=>"Utah",
-		'VT'=>"Vermont",
-		'VI'=>"Virgin Islands",
-		'VA'=>"Virginia",
-		'WA'=>"Washington",
-		'WV'=>"West Virginia",
-		'WI'=>"Wisconsin",
-		'WY'=>"Wyoming"
-	);
-
 	/**
 	 * Field specifications define database column properties and validation rules
 	 * 
@@ -151,28 +76,6 @@ private static function UcAddress($string) {
 	    return $string;
 	}
 
-	public static function IsInMetroCode($address, $metro_code) {
-		// Check to see if the given address is in one of the given area codes
-		$dbhelper = DbConnector::get_instance();
-		$dblink = $dbhelper->get_db_link();
-
-		$sql = 'SELECT 1
-			FROM geoip.locations WHERE
-			metro_code = ? AND postal_code = ? LIMIT 1';
-
-		try{
-			$q = $dblink->prepare($sql);
-			$q->bindValue(1, $metro_code, PDO::PARAM_INT);
-			$q->bindValue(2, $address->get('usa_zip_code_id'), PDO::PARAM_STR);
-			$q->execute();
-			$q->setFetchMode(PDO::FETCH_OBJ);
-		} catch(PDOException $e){
-			$dbhelper->handle_query_error($e);
-		}
-
-		return $q->fetch();
-	}
-	
 	public static function GetCountryCodeFromCountryAbbr($abbr){
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();
@@ -278,15 +181,6 @@ private static function UcAddress($string) {
 		}
 
 		return $address;
-	}
-
-	public static function GetStateSelectOptions($default='') {
-		$str = '';
-		foreach (self::$states as $code => $name) {
-			$str .= '<option value="' . $code . '" ' .
-				($default == $code ? 'selected="selected"' : '') . '>' . $code . '</option>';
-		}
-		return $str;
 	}
 
 	/**
@@ -456,16 +350,6 @@ private static function UcAddress($string) {
 		return $address_data;
 	}
 
-	function get_number_and_street() {
-		$exploded_street = explode(' ', $this->get('usa_address1'), 1);
-		if (count($exploded_street) == 2) {
-			if (is_numeric($exploded_street[0])) {
-				return $exploded_street;
-			}
-		}
-		return NULL;
-	}
-
 	function prepare() {
 
 		// Get information about the zip code
@@ -515,17 +399,6 @@ private static function UcAddress($string) {
 		return $this->get('usa_usr_user_id') === $session->get_user_id();
 	}
 
-	function get_location($force_private=FALSE) {
-		if (!$this->get('x')) {
-			return NULL;
-		}
-
-		if ($this->get('usa_privacy') > 1 || $force_private) {
-			return array($this->get('x_priv'), $this->get('y_priv'));
-		}
-		return array($this->get('x'), $this->get('y'));
-	}
-
 	function get_privacy_checked_address_string($seperator=', ') {
 		if ($this->get('usa_privacy') > 1) {
 			return $this->get_city_state_string() . ' ' . $this->get('usa_zip_code_id');
@@ -554,37 +427,6 @@ private static function UcAddress($string) {
 		return NULL;
 	}
 
-	function get_privacy_checked_microformat($force_public=FALSE) {
-		$state_full = (array_key_exists($this->get('usa_state'), self::$states)) ? self::$states[$this->get('usa_state')] : '';
-
-		$microformat = array();
-		if ($this->get('usa_privacy') < 2 || $force_public) {
-			$microformat[] = '<span class="street-address">' . htmlspecialchars($this->get('usa_address1')) . '</span><br/>';
-		}
-		$microformat[] = '<span class="locality">' . ucwords(strtolower($this->get('usa_city'))) . '</span>,&nbsp;';
-		$microformat[] = '<abbr class="region" title="' . $state_full . '">' . strtoupper($this->get('usa_state')) . '</abbr>&nbsp;';
-		$microformat[] = '<span class="postal-code">' . $this->get('usa_zip_code_id') . '</span>';
-		return implode($microformat);
-	}
-
-	function get_type() {
-		switch($this->get('usa_type')) {
-			case 'HM':
-				return 'Home';
-			default:
-				return 'Business';
-		}
-	}
-
-	function get_privacy_status() {
-		if ($this->get('usa_privacy') == 1) {
-			return 'Public';
-		}
-		else if ($this->get('usa_privacy') == 2) {
-			return 'Private';
-		}
-	}
-	
 	static function get_country_drop_array(){
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();
@@ -635,16 +477,6 @@ private static function UcAddress($string) {
 			$optionvals[$zone->zone_name] = $zone->zone_name;
 		}
 		return $optionvals;
-	}
-
-	function update_city_state_from_zip() {
-		$zip_data = SingleRowFetch(
-			'zips.zip_codes', 'zip_code_id', $this->get('usa_zip_code_id'), PDO::PARAM_INT,
-			SINGLE_ROW_ALL_COLUMNS);
-		if ($zip_data !== NULL) {
-			$this->set('usa_city', $zip_data->zip_city);
-			$this->set('usa_state', $zip_data->zip_state);
-		}
 	}
 
 }
@@ -728,18 +560,6 @@ class MultiAddress extends SystemMultiBase {
         return $this->_get_resultsv2('usa_users_addrs', $filters, $this->order_by, $only_count, $debug);
     }
 
-	public static function AddressDropdown($user_id, $get_raw_options=FALSE) {
-		$address_book = new MultiAddress(array('user_id' => $user_id, 'bad' => FALSE));
-		$address_book->load();
-
-		if ($get_raw_options) {
-			$dropdown_options = $address_book->get_address_dropdown_options(NULL, FALSE, FALSE, '', FALSE);
-		} else {
-			$dropdown_options = $address_book->get_address_dropdown_array(NULL, NULL, FALSE);
-		}
-
-		return $dropdown_options;
-	}
 }
 
 ?>

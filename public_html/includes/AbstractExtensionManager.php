@@ -11,9 +11,11 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * NOTHING HERE WRITES THE TREE FROM A WEB REQUEST. The tree belongs to root
  * (specs/implemented/read_only_tree.md): a page stages an upload and submits a
  * root request; root fetches, verifies and installs through
- * utils/install_extension.php. refreshFromUpstream(), installFromZip() and
- * installFromTarGz() refuse at the door when called under the web server.
+ * utils/install_extension.php. refreshFromUpstream() refuses at the door when
+ * called under the web server.
  *
+ * @version 1.12 - installFromZip() and installFromTarGz() removed: nothing called them, and
+ *                utils/install_extension.php is the one install path
  * @version 1.11 - isShipped(): whether the upgrade source publishes an installed package
  * @version 1.10 - exportZip() and sendZip(): the installed copy as a ZIP the upload box takes back
  * @version 1.9 - a package found on disk is recorded TRUST_FOUND, never 'unsigned': 'unsigned' is the owner's
@@ -482,179 +484,7 @@ abstract class AbstractExtensionManager {
             . 'Submit a root request instead (RootRequest::submit) and let the host converger carry it out.');
     }
 
-    // ========== Install from ZIP ==========
-
-    /**
-     * Install extension from uploaded ZIP file
-     * @param string $zip_path Path to uploaded ZIP file
-     * @return string Extension name that was installed
-     */
-    public function installFromZip($zip_path) {
-        self::refuse_from_web('installFromZip');
-        // Check for zip extension
-        if (!extension_loaded('zip')) {
-            throw new Exception("PHP zip extension is required but not installed");
-        }
-
-        // Create temp directory
-        $temp_dir = sys_get_temp_dir() . '/' . $this->extension_type . '_' . uniqid();
-        mkdir($temp_dir);
-
-        try {
-            // Extract ZIP
-            $zip = new ZipArchive();
-            if ($zip->open($zip_path) !== TRUE) {
-                throw new Exception("Failed to open ZIP file");
-            }
-
-            $zip->extractTo($temp_dir);
-            $zip->close();
-
-            // Find and validate manifest
-            $manifest_data = $this->findAndValidateManifest($temp_dir);
-            $extension_root = $manifest_data['root'];
-            $manifest = $manifest_data['manifest'];
-            $extension_name = $manifest_data['name'];
-
-            // Validate name
-            if (!$this->validateName($extension_name)) {
-                throw new Exception("Invalid {$this->extension_type} name: $extension_name");
-            }
-
-            // Check if already exists
-            $target_path = $this->getExtensionPath($extension_name);
-            if (is_dir($target_path)) {
-                $this->handleExistingExtension($target_path);
-            }
-
-            // Move to final location
-            if (!rename($extension_root, $target_path)) {
-                throw new Exception("Failed to install {$this->extension_type} files");
-            }
-
-            // Set permissions
-            $this->setPermissions($target_path);
-
-            // Extension-specific post-install
-            $this->postInstall($extension_name, $manifest);
-
-            // Clean up
-            $this->cleanup($temp_dir);
-
-            return $extension_name;
-
-        } catch (Exception $e) {
-            $this->cleanup($temp_dir);
-            throw $e;
-        }
-    }
-
-    /**
-     * Install extension from a tar.gz archive.
-     * Mirrors installFromZip() but handles tar.gz format and supports
-     * replacing existing stock extensions.
-     *
-     * @param string $tar_path Path to tar.gz file
-     * @return string Extension name that was installed
-     * @throws Exception on failure
-     */
-    public function installFromTarGz($tar_path) {
-        self::refuse_from_web('installFromTarGz');
-        if (!file_exists($tar_path)) {
-            throw new Exception("Archive not found: $tar_path");
-        }
-
-        $temp_dir = sys_get_temp_dir() . '/' . $this->extension_type . '_' . uniqid();
-        mkdir($temp_dir, 0775, true);
-
-        try {
-            // Extract tar.gz
-            $cmd = sprintf(
-                'tar -xzf %s -C %s 2>&1',
-                escapeshellarg($tar_path),
-                escapeshellarg($temp_dir)
-            );
-            $output = [];
-            $exit_code = 0;
-            exec($cmd, $output, $exit_code);
-
-            if ($exit_code !== 0) {
-                throw new Exception("Failed to extract archive: " . implode("\n", $output));
-            }
-
-            // Find and validate manifest (same as installFromZip)
-            $manifest_data = $this->findAndValidateManifest($temp_dir);
-            $extension_root = $manifest_data['root'];
-            $manifest = $manifest_data['manifest'];
-            $extension_name = $manifest_data['name'];
-
-            if (!$this->validateName($extension_name)) {
-                throw new Exception("Invalid {$this->extension_type} name: $extension_name");
-            }
-
-            // If already exists, check if safe to replace
-            $target_path = $this->getExtensionPath($extension_name);
-            if (is_dir($target_path)) {
-                if ($this->isLocalFork($extension_name)) {
-                    throw new Exception($this->localForkRefusal($extension_name));
-                }
-                // receives_upgrades=true or no manifest — safe to delete and replace
-                $this->cleanup($target_path);
-            }
-
-            if (!rename($extension_root, $target_path)) {
-                throw new Exception("Failed to install {$this->extension_type} files");
-            }
-
-            $this->setPermissions($target_path);
-            $this->postInstall($extension_name, $manifest);
-            $this->cleanup($temp_dir);
-
-            return $extension_name;
-
-        } catch (Exception $e) {
-            $this->cleanup($temp_dir);
-            throw $e;
-        }
-    }
-
-    /**
-     * Set proper permissions on extension directory
-     * @param string $dir Directory path
-     */
-    protected function setPermissions($dir) {
-        // Extensions are code the PHP pool executes, so they take the same
-        // ownership as the rest of the tree: the tree's owner, readable by
-        // everyone, writable by nobody else (specs/implemented/read_only_tree.md). The
-        // owner is read off public_html rather than named, because it is root
-        // on a node and the developer's account on the developer box, and this
-        // runs on both.
-        //
-        // It used to be www-data:user1 0775/0664, which put a freshly installed
-        // plugin in the one state the whole spec removes: code the web server
-        // can rewrite. It also named an account that exists on our boxes and
-        // not on a stranger's.
-        $tree = PathHelper::getRootDir();
-        $uid = @fileowner($tree);
-        $gid = @filegroup($tree);
-
-        $apply = function ($path, $is_dir) use ($uid, $gid) {
-            if ($uid !== false) { @chown($path, $uid); }
-            if ($gid !== false) { @chgrp($path, $gid); }
-            @chmod($path, $is_dir ? 0755 : 0644);
-        };
-
-        $apply($dir, true);
-
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::SELF_FIRST
-        );
-
-        foreach ($iterator as $path) {
-            $apply($path->getPathname(), $path->isDir());
-        }
-    }
+    // ========== Staging an uploaded archive ==========
 
     /**
      * Unpack an uploaded archive somewhere it can do no harm, and check it.
@@ -1361,8 +1191,6 @@ abstract class AbstractExtensionManager {
     // Abstract methods that subclasses must implement
     abstract protected function getAdditionalReservedNames();
     abstract protected function findAndValidateManifest($temp_dir);
-    abstract protected function handleExistingExtension($path);
-    abstract protected function postInstall($name, $manifest);
     abstract protected function getDefaultStatus();
     abstract protected function updateExistingMetadata($model, $name);
 }

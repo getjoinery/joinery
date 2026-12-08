@@ -355,7 +355,7 @@ foreach (SiteLinkRegistry::links('suggested_page') as $link) { ... }
 $signup = SiteLinkRegistry::link('newsletter_signup');   // null: show no form
 ```
 
-The roles are `suggested_page` (the 404 page's suggestions), `newsletter_signup` (where a theme's newsletter form posts) and `homepage` (a page the settings page offers as the site's homepage; the homepage then renders that page at `/`, or the welcome page while the plugin or its route's `check_setting` is off). An offer returns `['label' => ..., 'url' => ...]`, or null for "not now".
+The roles are `suggested_page` (the 404 page's suggestions), `newsletter_signup` (where a theme's newsletter form posts), `homepage` (a page the settings page offers as the site's homepage; the homepage then renders that page at `/`, or the welcome page while the plugin or its route's `check_setting` is off), `menu_link` (pages the menu editor offers) and `call` (starting a call from elsewhere, such as the Call button in a conversation: `url` is the member's calls page and `action` the API action that starts a call and returns its link as `url`). An offer returns `['label' => ..., 'url' => ...]`, optionally with `'action' => 'plugin/action'`, or null for "not now".
 
 Email templates name an area page through a variable the sender fills from the area (`*subscriptions_url*`, `*billing_url*`), never `*web_dir*/...` The plugin supplies the variable once, for every sender of the template, from its `includes/bootstrap.php`:
 
@@ -619,9 +619,9 @@ What this rules out in practice:
   survive; the event log has a `package_replaced` row. Every uploaded package,
   fresh or replacing, is a [local fork](#distribution-flags).
 
-`AbstractExtensionManager::refreshFromUpstream()`, `installFromZip()` and
-`installFromTarGz()` throw from a web request, so a caller that tries finds out
-at the door rather than half way through an extraction.
+`AbstractExtensionManager::refreshFromUpstream()` throws from a web request, so
+a caller that tries finds out at the door rather than half way through an
+extraction.
 
 #### What a package carries
 

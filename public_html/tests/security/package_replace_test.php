@@ -81,8 +81,6 @@ $fork_check_at = strpos($refresh, '$this->isLocalFork($name)');
 $fetch_at      = strpos($refresh, 'curl_init()');
 check($fork_check_at !== false && $fetch_at !== false && $fork_check_at < $fetch_at,
 	'refreshFromUpstream() asks whether the name is a fork before it fetches anything');
-check(strpos($managers, "throw new Exception(\$this->localForkRefusal(\$extension_name));") !== false,
-	'installFromTarGz() refuses the same way');
 
 $plugins = new PluginManager();
 $themes = new ThemeManager();

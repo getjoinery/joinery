@@ -60,16 +60,6 @@ class DatabaseUpdater {
     }
     
     /**
-     * Run full database update (equivalent to update_database.php)
-     * Note: Now only handles core system tables, not plugin tables
-     * 
-     * @return array Results with success status and messages
-     */
-    public function runFullUpdate() {
-        return $this->runUpdate(['include_plugins' => false]);
-    }
-    
-    /**
      * Run table creation for a specific plugin only
      * 
      * @param string $plugin_name Plugin directory name
