@@ -14,15 +14,17 @@
  * table, and must change no code outside core sign-in and the gateway.
  *
  * Mechanically: the app password kind — ApiKey::TYPE_APP_PASSWORD, or its
- * stored value as a quoted literal — may be named only by ApiKey, ApiAuth and
- * the logic that mints and revokes app credentials. VaultUnlock, the
+ * stored value as a quoted literal — may be named only by ApiKey, ApiAuth, the
+ * device-link claim in ApiAuthEndpoint (it hands over the app password sign-in
+ * minted, under that name, to the Local AI apps), and the logic that mints and
+ * revokes app credentials. VaultUnlock, the
  * mail_apps plugin, and every action descriptor stay blind to it. A new file
  * that names it fails here, which is the point: route the decision through
  * the purpose instead.
  *
  * Run: php tests/unit/app_access_kind_blind_test.php
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -34,6 +36,7 @@ $root = rtrim(PathHelper::getIncludePath(''), '/');
 $allowed = array(
 	'data/api_keys_class.php',
 	'includes/ApiAuth.php',
+	'includes/ApiAuthEndpoint.php',
 	'logic/app_password_create_logic.php',
 	'logic/app_credential_revoke_logic.php',
 	'tests/unit/app_access_test.php',
@@ -68,7 +71,7 @@ foreach ($scan as $path) {
 	}
 }
 check(count($scan) > 100, 'The scan read the tree', count($scan) . ' files');
-check($offenders === array(), 'No file outside ApiKey, ApiAuth and the mint/revoke logic names the kind',
+check($offenders === array(), 'No file outside ApiKey, ApiAuth, its endpoint and the mint/revoke logic names the kind',
 	implode(', ', $offenders));
 
 section('The places the spec names are blind');
