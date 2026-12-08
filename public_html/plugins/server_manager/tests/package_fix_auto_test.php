@@ -14,6 +14,8 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/package_fix_auto_test.php
  *
+ * @version 1.8 - a fix already in the release Ubuntu's build is on is in_ubuntu: no build, email, person or incident line,
+ *                unless a machine is still on an older build of ours (reviewer2 B2)
  * @version 1.7 - a replaced withdrawal is read from the channel; a line the release's fixes do not carry was made automatically
  * @version 1.6 - a withdrawal a later build replaced is behind it (B8)
  * @version 1.5 - a fix in a release upstream has not put out waits for it (B7)
@@ -489,6 +491,75 @@ check(count($sent) === 1 && ($r2['state']['attempts']['php8.5 CVE-2026-115560'][
 $r3 = PackageFixAuto::run($opts(array('now' => $now + 2 * 86400, 'state' => $r2['state'], 'build' => $count_build)));
 check($builds === 1 && ($r3['state']['attempts']['php8.5 CVE-2026-115560']['status'] ?? '') === 'built' && count($sent) === 2
 	&& strpos($sent[1][1]['body'], 'Done automatically') !== false, 'once the release is out, it is built and an email says so', json_encode($r3['state']['attempts']));
+
+section('A fix already in the release Ubuntu\'s build is on: nothing to build, no email, no person (postgresql-18 18.7)');
+
+$sent = array(); $issued = array(); $channel = array(); $nodes = array();
+$builds = 0;
+$inub_write = function ($source, $want) { return array('status' => 'in_ubuntu', 'failed' => array(), 'waiting' => array(),
+	'in_ubuntu' => array('CVE-2026-115560' => "upstream's 8.5.4, the release Ubuntu's build is on, already carries it (abcdef123456 Fix)"),
+	'reason' => "Ubuntu's 8.5.4-0ubuntu1.6 already carries the fix asked for"); };
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'write' => $inub_write, 'build' => $count_build)));
+$a = $r['state']['attempts']['php8.5 CVE-2026-115560'] ?? array();
+check(($a['status'] ?? '') === 'in_ubuntu' && strpos($a['reason'] ?? '', 'already carries it (abcdef123456') !== false && $builds === 0,
+	'recorded as in Ubuntu\'s build, with the commit, and nothing built', json_encode($a));
+check($sent === array() && isset($r['state']['notified']['found php8.5 CVE-2026-115560']), 'no email, and never told later as found', json_encode($sent));
+check(IncidentSourceFixAheadOfUbuntu::from_state($watch, $now, $r['state']['attempts']) === null, 'and the incident does not list it', '');
+$r2 = PackageFixAuto::run($opts(array('now' => $now + 3600, 'state' => $r['state'], 'write' => $inub_write, 'build' => $count_build)));
+check($sent === array() && ($r2['state']['attempts']['php8.5 CVE-2026-115560']['status'] ?? '') === 'in_ubuntu', 'run again: still nothing said');
+$stuck = array('attempts' => array('php8.5 CVE-2026-115560' => array('status' => 'needs_person', 'step' => 'finding the fix',
+	'reason' => "php8.5's upstream has released nothing newer than 8.5.4 on its 8.5 line", 'at' => $now - 86400, 'inputs' => 'an older runner')));
+$r3 = PackageFixAuto::run($opts(array('now' => $now, 'state' => $stuck, 'write' => $inub_write, 'build' => $count_build)));
+check(($r3['state']['attempts']['php8.5 CVE-2026-115560']['status'] ?? '') === 'in_ubuntu' && $sent === array(),
+	'one an older runner left needing a person is looked at again, and no longer needs one', json_encode($r3['state']['attempts']));
+$part_write = function ($source, $want) { return array('status' => 'failed', 'failed' => array('CVE-2026-115561' => 'no upstream commit names CVE-2026-115561'),
+	'waiting' => array(), 'in_ubuntu' => array('CVE-2026-115560' => "upstream's 8.5.4 already carries it (abcdef123456 Fix)"), 'reason' => 'no upstream fix applies'); };
+$watch2 = $watch;
+$watch2['sources']['php8.5']['unfixed']['CVE-2026-115561'] = $watch['sources']['php8.5']['unfixed']['CVE-2026-115560'];
+$r4 = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'watch_state' => $watch2, 'write' => $part_write, 'build' => $count_build)));
+check(($r4['state']['attempts']['php8.5 CVE-2026-115560']['status'] ?? '') === 'in_ubuntu'
+	&& ($r4['state']['attempts']['php8.5 CVE-2026-115561']['status'] ?? '') === 'needs_person',
+	'beside one that needs a person: each recorded as what it is', json_encode($r4['state']['attempts']));
+$body = (string)($sent[0][1]['body'] ?? '');
+check(count($sent) === 1 && strpos($body, 'CVE-2026-115561') !== false && strpos($body, 'CVE-2026-115560') === false,
+	'the email names only the one a person is needed for', $body);
+
+section('reviewer2 B2: in Ubuntu\'s build, but a machine is still on our older build, which lacks it');
+
+$sent = array(); $issued = array(); $channel = array(); $nodes = array();
+// A machine that read Ubuntu's newer build and kept ours ($lacks), or has not read it yet; reporting at $at.
+$held_node = function ($handed_back, $lacks = true, $at = null) use ($now) { return array('name' => 'w1', 'reported_at' => $at ?? $now,
+	'fixes' => array(array('source' => 'php8.5', 'version' => '8.5.4-0ubuntu1.6+joinery1', 'installed' => $handed_back === null, 'handed_back' => $handed_back,
+		'ubuntu_lacks' => $handed_back === null && $lacks ? array('version' => '8.5.4-0ubuntu1.7', 'cves' => array('CVE-2026-100001')) : null, 'unreadable' => null))); };
+$watch_held = $watch;
+$watch_held['nodes'] = array($held_node(null));
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'watch_state' => $watch_held, 'write' => $inub_write, 'build' => $count_build)));
+check(($r['state']['attempts']['php8.5 CVE-2026-115560']['status'] ?? '') === 'in_ubuntu', 'still recorded as in Ubuntu\'s build');
+$b = $sent[0][1] ?? array();
+check(count($sent) === 1 && ($b['kind'] ?? '') === 'needs_person' && strpos($b['body'] ?? '', 'Already in Ubuntu\'s own PHP 8.5: CVE-2026-115560. But 1 server (w1) still run') !== false,
+	'one email: in Ubuntu\'s build, the server still on ours named', json_encode($b));
+check(strpos($b['body'] ?? '', 'tried again') === false, 'it does not say anything was tried again (B7)', $b['body'] ?? '');
+$inc = IncidentSourceFixAheadOfUbuntu::from_state($watch_held, $now, $r['state']['attempts']);
+check($inc !== null && $inc['severity'] === IncidentRecord::SEVERITY_CRITICAL && strpos($inc['detail']['What happens'], 'servers still run our older build') !== false,
+	'the incident still lists it, critical', json_encode($inc));
+$r2 = PackageFixAuto::run($opts(array('now' => $now + 86400 * 2, 'state' => $r['state'], 'watch_state' => $watch_held, 'write' => $inub_write, 'build' => $count_build)));
+check(count($sent) === 1, 'looked at again: not told twice', json_encode($sent));
+$watch_back = $watch;
+$watch_back['nodes'] = array($held_node('8.5.4-0ubuntu1.7'));
+check(IncidentSourceFixAheadOfUbuntu::from_state($watch_back, $now, $r2['state']['attempts']) === null, 'handed back: settled, no incident');
+// B5: a machine that has not read Ubuntu's newer build yet does within the hour: not news.
+$sent = array();
+$watch_unread = $watch;
+$watch_unread['nodes'] = array($held_node(null, false));
+$r5 = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'watch_state' => $watch_unread, 'write' => $inub_write, 'build' => $count_build)));
+check($sent === array() && IncidentSourceFixAheadOfUbuntu::from_state($watch_unread, $now, $r5['state']['attempts']) === null,
+	'on ours, but not read Ubuntu\'s build yet: no email, no incident (B5)', json_encode($sent));
+// B6: a machine silent for more than a day does not hold it, as for a retirement.
+$watch_silent = $watch;
+$watch_silent['nodes'] = array($held_node(null, true, $now - PackageFixAuto::SILENT_SECONDS - 60));
+$r6 = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'watch_state' => $watch_silent, 'write' => $inub_write, 'build' => $count_build)));
+check($sent === array() && IncidentSourceFixAheadOfUbuntu::from_state($watch_silent, $now, $r6['state']['attempts']) === null,
+	'a machine silent past a day: not held (B6)', json_encode($sent));
 
 section('Ubuntu caught up with an automatic build: retired by the run, never built again');
 // openssl 3.5.5-1ubuntu3.8, 2026-12-04: every machine handed our build back

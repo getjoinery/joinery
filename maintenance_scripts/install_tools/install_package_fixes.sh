@@ -4,6 +4,11 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.8 - the hand-back follows a changelog that links to a sibling package's (or a doc directory
+#                that does), link after link, as Ubuntu's postgresql-18 18.7 ships it: read as unreadable before, so
+#                every machine kept our older build pinned over Ubuntu's; upstream's tarball is read as plain
+#                source, so a line of it starting '-' (an SQL comment) is no longer dropped as a removed patch line;
+#                a kept verdict carries the reader's version (READER_VERSION), so one reached the old way is read again
 # Version: 1.7 - a fix's apt-get update runs only when its list or index changed since the last one that read
 #                them, or apt no longer offers the build; a channel source behind the serial in force is said
 #                only when no source holds that serial or a newer one, and is settled by its CHANNEL file alone
@@ -87,7 +92,9 @@
 #   install_package_fixes.sh handback
 #       For each fix in place: when Ubuntu offers the changelog_from binary at
 #       a version newer than the fix's Ubuntu base, that .deb is downloaded
-#       and its changelog read, the entries newer than the base. Every CVE of
+#       and its changelog read, the entries newer than the base (a changelog
+#       that links to a sibling binary's is read from that sibling, link
+#       after link, each at the same version and built from the same source). Every CVE of
 #       the fix named there (by id, or by number in a combined form such as
 #       CVE-2026-109618_109619), and every fingerprint of every patch (FIXINFO,
 #       written by fixes/build.sh) found in Ubuntu's source for that version
@@ -96,7 +103,8 @@
 #       the pin is removed and Ubuntu's build installs (handed_back). Any CVE
 #       missing from either: the pin stays (ubuntu_lacks). A changelog or a
 #       source that cannot be read: the pin stays (unreadable). The verdict is
-#       kept per source and Ubuntu version, so each is read once.
+#       kept per source and Ubuntu version, so each is read once (again when
+#       READER_VERSION, how a build is read, has changed since).
 #   install_package_fixes.sh rollback
 #       Install back down each withdrawn build converge found installed here
 #       (/var/lib/joinery/package-fixes/rollback_due): to the fix the set
@@ -142,6 +150,10 @@ STAMP="${PACKAGE_FIXES_ACTIVE:-$HERE/fixes/ACTIVE}"
 LIB="${TROOT}/var/lib/joinery/package-fixes"
 STATE="${LIB}/state"
 VERDICTS="${LIB}/verdicts"
+# Raised whenever how Ubuntu's build is read changes (deb_changelog,
+# ubuntu_source_units, normal_form): a verdict kept under an older reading is
+# read again. 2: linked changelogs followed, upstream's tarball read as plain source.
+READER_VERSION=2
 LISTS="${TROOT}/etc/apt/sources.list.d"
 PREFS="${TROOT}/etc/apt/preferences.d"
 ORIGIN_CONF="${TROOT}/etc/apt/apt.conf.d/52joinery-package-fixes"
@@ -634,7 +646,9 @@ ubuntu_source_units() {  # SOURCE BINARY BASE UBUNTU_VERSION FILE
             *.dsc|*.asc) ;;
             *.debian.tar.*) tar -xOf "$f" ;;
             *.diff.gz) gzip -dc "$f" ;;
-            *.tar.*) if [[ "$(upstream_of "$uver")" != "$(upstream_of "$base")" ]]; then tar -xOf "$f"; fi ;;
+            # Upstream's tarball is plain source, no patch: each line is a kept
+            # one (a leading space), so one starting '-' (an SQL comment) stays.
+            *.tar.*) if [[ "$(upstream_of "$uver")" != "$(upstream_of "$base")" ]]; then tar -xOf "$f" | sed 's/^/ /'; fi ;;
         esac
     done 2> /dev/null | normal_form | units > "$out" || true
     rm -rf "$dl"
@@ -662,12 +676,47 @@ missing_fix_text() {  # FIX_DIR UNITS CVES(comma)
     echo "$out"
 }
 
+# The changelog entries newer than BASE in BINARY's .deb. Debian lets a
+# binary's changelog, or its whole doc directory, be a link to a sibling
+# binary's, and that one may link on: Ubuntu's postgresql-18 18.7 points at
+# postgresql-client-18's, which points at libpq5's. Each link is followed, up
+# to four, to the sibling at the same version, built from the same source.
+deb_changelog() {  # SOURCE BINARY VERSION DEB DIR BASE
+    local source="$1" bin="$2" ver="$3" deb="$4" dl="$5" base="$6" link other odeb osrc hops=0 seen
+    seen=" ${bin} "
+    while :; do
+        link="$(dpkg-deb --fsys-tarfile "$deb" 2>/dev/null | tar -tvf - 2>/dev/null \
+            | awk -v f="./usr/share/doc/${bin}/changelog.Debian.gz" -v d="./usr/share/doc/${bin}" \
+                '$1 ~ /^l/ && ($6 == f || $6 == d) && $7 == "->" { print ($6 == d ? "dir" : "file"), $8; exit }' || true)"
+        [[ -z "$link" ]] && break
+        hops=$((hops + 1))
+        [[ "$hops" -le 4 ]] || return 1
+        case "$link" in
+            "file ../"*/changelog.Debian.gz) other="${link#file ../}"; other="${other%/changelog.Debian.gz}" ;;
+            "dir "*) other="${link#dir }"; other="${other#../}"; other="${other%/}" ;;
+            *) return 1 ;;
+        esac
+        [[ "$other" =~ ^[a-z0-9][a-z0-9+.-]+$ && "$seen" != *" ${other} "* ]] || return 1
+        seen+="${other} "
+        rm -rf "$dl/sibling"; mkdir -p "$dl/sibling"
+        (cd "$dl/sibling" && apt-get download -qq "${other}=${ver}" > /dev/null 2>&1) || return 1
+        odeb="$(find "$dl/sibling" -maxdepth 1 -name '*.deb' | head -n 1)"
+        [[ -n "$odeb" ]] || return 1
+        osrc="$(dpkg-deb -f "$odeb" Source 2>/dev/null || true)"; osrc="${osrc%% *}"
+        [[ "${osrc:-$other}" == "$source" ]] || return 1
+        mv "$odeb" "$dl/sibling.deb"
+        deb="$dl/sibling.deb"; bin="$other"
+    done
+    dpkg-deb --fsys-tarfile "$deb" 2>/dev/null | tar -xOf - "./usr/share/doc/${bin}/changelog.Debian.gz" 2>/dev/null | gzip -dc 2>/dev/null \
+        | awk -v stop="(${base})" 'index($0, stop) && $0 !~ /^ / {exit} {print}' || true
+}
+
 # The verdict on Ubuntu's VERSION of a fix's source: "covers", or "lacks CVE,CVE".
 verdict() {  # SOURCE BINARY BASE UBUNTU_VERSION CVES(comma) FIX_DIR
     local source="$1" bin="$2" base="$3" uver="$4" cves="$5" fdir="$6" cache dl deb text missing="" cve key
     cache="${VERDICTS}/$(slug "$source")_$(slug "$uver")"
     # Kept while the fix's CVEs and fingerprints are the ones it was reached for.
-    key="${cves} $(sed -n 's/^fingerprint=//p' "$fdir/FIXINFO" 2>/dev/null | sha256sum | cut -c1-16)"
+    key="reader${READER_VERSION} ${cves} $(sed -n 's/^fingerprint=//p' "$fdir/FIXINFO" 2>/dev/null | sha256sum | cut -c1-16)"
     if [[ -f "$cache" ]] && [[ "$(sed -n 's/^key=//p' "$cache")" == "$key" ]]; then
         sed -n 's/^verdict=//p' "$cache"
         return 0
@@ -681,8 +730,7 @@ verdict() {  # SOURCE BINARY BASE UBUNTU_VERSION CVES(comma) FIX_DIR
         return 1
     fi
     deb="$(find "$dl" -maxdepth 1 -name '*.deb' | head -n 1)"
-    text="$(dpkg-deb --fsys-tarfile "$deb" 2>/dev/null | tar -xOf - "./usr/share/doc/${bin}/changelog.Debian.gz" 2>/dev/null | gzip -dc 2>/dev/null \
-        | awk -v stop="(${base})" 'index($0, stop) && $0 !~ /^ / {exit} {print}' || true)"
+    text="$(deb_changelog "$source" "$bin" "$uver" "$deb" "$dl" "$base")"
     rm -rf "$dl"
     [[ -n "$text" ]] || return 1
     for cve in ${cves//,/ }; do

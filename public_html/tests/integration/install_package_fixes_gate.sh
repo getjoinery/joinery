@@ -118,10 +118,10 @@ mkdeb() {  # SOURCE BINARY VERSION OUTDIR CHANGELOG_TEXT [BASE]
     } | gzip -9n > "$d/usr/share/doc/$2/changelog.Debian.gz"
     dpkg-deb --root-owner-group -b "$d" "$4/${2}_${3}_all.deb" > /dev/null
 }
-fix_line() { printf 'fixed_%s(ctx, len);' "${1//-/_}"; }  # CVE
+fix_line() { printf '%sfixed_%s(ctx, len);' "${FIXPREFIX:-}" "${1//-/_}"; }  # CVE (FIXPREFIX: '-- ', an SQL comment's start)
 # Ubuntu's source for SOURCE at VERSION, as apt would fetch it: each CVE's fix
 # line in a patch under debian/patches (patch), only as a removed line there
-# (removed), or in upstream's tarball (orig).
+# (removed), or in upstream's tarball (orig; origflush at the line's start).
 mksrc() {  # SOURCE VERSION patch|removed|orig CVES...
     local s="$1" v="$2" kind="$3" c up; shift 3
     local d="$STUB/src/${s}_${v}" w="$T/build/src-$s-$v"
@@ -135,6 +135,7 @@ mksrc() {  # SOURCE VERSION patch|removed|orig CVES...
             patch)   printf '+\t%s\n' "$(fix_line "$c")" >> "$w/debian/patches/fix.patch" ;;
             removed) printf -- '-\t%s\n' "$(fix_line "$c")" >> "$w/debian/patches/fix.patch" ;;
             orig)    printf '\t%s\n' "$(fix_line "$c")" >> "$w/orig/${s}-${up}/src/f.c" ;;
+            origflush) printf '%s\n' "$(fix_line "$c")" >> "$w/orig/${s}-${up}/src/f.c" ;;
         esac
     done
     tar -C "$w" -cJf "$d/${s}_${v}.debian.tar.xz" debian
@@ -460,6 +461,67 @@ mkdeb jfa jfa 1.0-0ubuntu1.12 "$STUB/debs" "SECURITY UPDATE: CVE-2026-109618 and
 echo " jfa | 1.0-0ubuntu1.12 | http://archive.ubuntu.com/ubuntu resolute-security/main amd64 Packages" > "$STUB/madison_jfa"
 run handback > /dev/null
 chk "the same upstream version: its tarball is Ubuntu's base, so not read" "$(st jfa 5)|$(ls "$PREF" | grep -c jfa)" "1.0-0ubuntu1.12:CVE-2026-109618,CVE-2026-109619|1"
+echo "Hand-back: a changelog that links to a sibling binary's (Ubuntu's postgresql-18 18.7)"
+# jfa at VERSION whose changelog (file) or whole doc directory (dir) is a link to SIBLING's.
+mklinkdeb() {  # VERSION file|dir SIBLING
+    local d="$T/build/jfa-link-$1"
+    rm -rf "$d"; mkdir -p "$d/DEBIAN" "$d/usr/share/doc"
+    printf 'Package: jfa\nSource: jfa\nVersion: %s\nArchitecture: all\nMaintainer: x <x@example.invalid>\nDescription: f\n' "$1" > "$d/DEBIAN/control"
+    if [ "$2" = dir ]; then
+        ln -s "$3" "$d/usr/share/doc/jfa"
+    else
+        mkdir -p "$d/usr/share/doc/jfa"; ln -s "../$3/changelog.Debian.gz" "$d/usr/share/doc/jfa/changelog.Debian.gz"
+    fi
+    dpkg-deb --root-owner-group -b "$d" "$STUB/debs/jfa_${1}_all.deb" > /dev/null
+}
+mklinkdeb 1.0-0ubuntu1.13 file jfa-client
+mkdeb other jfa-client 1.0-0ubuntu1.13 "$STUB/debs" "SECURITY UPDATE: CVE-2026-109618 and CVE-2026-109619"
+mksrc jfa 1.0-0ubuntu1.13 patch CVE-2026-109618 CVE-2026-109619
+echo " jfa | 1.0-0ubuntu1.13 | http://archive.ubuntu.com/ubuntu resolute-security/main amd64 Packages" > "$STUB/madison_jfa"
+run handback > /dev/null
+chk "a sibling built from another source is not read: the pin stays, unreadable" "$(ls "$PREF" | grep -c jfa)|$(st jfa 9)" "1|1.0-0ubuntu1.13"
+mklinkdeb 1.0-0ubuntu1.14 file jfa-client
+mksrc jfa 1.0-0ubuntu1.14 patch CVE-2026-109618 CVE-2026-109619
+echo " jfa | 1.0-0ubuntu1.14 | http://archive.ubuntu.com/ubuntu resolute-security/main amd64 Packages" > "$STUB/madison_jfa"
+run handback > /dev/null
+chk "a sibling apt cannot hand over: the pin stays, unreadable" "$(ls "$PREF" | grep -c jfa)|$(st jfa 9)" "1|1.0-0ubuntu1.14"
+mklinkdeb 1.0-0ubuntu1.15 file jfa-client
+mkdeb jfa jfa-client 1.0-0ubuntu1.15 "$STUB/debs" "SECURITY UPDATE: CVE-2026-109618" "1.0-0ubuntu1"
+mksrc jfa 1.0-0ubuntu1.15 patch CVE-2026-109618 CVE-2026-109619
+echo " jfa | 1.0-0ubuntu1.15 | http://archive.ubuntu.com/ubuntu resolute-security/main amd64 Packages" > "$STUB/madison_jfa"
+run handback > /dev/null
+chk "the sibling's changelog is the one judged: it lacks one, the pin stays" "$(st jfa 5)|$(ls "$PREF" | grep -c jfa)" "1.0-0ubuntu1.15:CVE-2026-109619|1"
+mklinkdeb 1.0-0ubuntu1.16 file jfa-client
+mkdeb jfa jfa-client 1.0-0ubuntu1.16 "$STUB/debs" "SECURITY UPDATE: CVE-2026-109618 and CVE-2026-109619" "1.0-0ubuntu1"
+mksrc jfa 1.0-0ubuntu1.16 patch CVE-2026-109618 CVE-2026-109619
+echo " jfa | 1.0-0ubuntu1.16 | http://archive.ubuntu.com/ubuntu resolute-security/main amd64 Packages" > "$STUB/madison_jfa"
+run handback > /dev/null
+chk "a changelog linked to a sibling's that names both: handed back" "$(st jfa 4)|$(ls "$PREF" | grep -c jfa)" "1.0-0ubuntu1.16|0"
+mklinkdeb 1.0-0ubuntu1.17 dir jfa-client
+mkdeb jfa jfa-client 1.0-0ubuntu1.17 "$STUB/debs" "SECURITY UPDATE: CVE-2026-109618 and CVE-2026-109619" "1.0-0ubuntu1"
+mksrc jfa 1.0-0ubuntu1.17 patch CVE-2026-109618 CVE-2026-109619
+echo " jfa | 1.0-0ubuntu1.17 | http://archive.ubuntu.com/ubuntu resolute-security/main amd64 Packages" > "$STUB/madison_jfa"
+run handback > /dev/null
+chk "a doc directory linked to a sibling's: handed back" "$(st jfa 4)|$(ls "$PREF" | grep -c jfa)" "1.0-0ubuntu1.17|0"
+chk "the verdict is kept under the reader's version" "$(grep -c '^key=reader[0-9]* ' "$LIB/verdicts/jfa_1.0-0ubuntu1.17")" "1"
+# A 'lacks' kept by an older reader (no reader version in its key): read again, not trusted.
+sed -e 's/^key=reader[0-9]* /key=/' -e 's/^verdict=.*/verdict=lacks CVE-2026-109619/' "$LIB/verdicts/jfa_1.0-0ubuntu1.17" > "$LIB/verdicts/jfa_1.0-0ubuntu1.18"
+mklinkdeb 1.0-0ubuntu1.18 file jfa-client
+mkdeb jfa jfa-client 1.0-0ubuntu1.18 "$STUB/debs" "SECURITY UPDATE: CVE-2026-109618 and CVE-2026-109619" "1.0-0ubuntu1"
+mksrc jfa 1.0-0ubuntu1.18 patch CVE-2026-109618 CVE-2026-109619
+echo " jfa | 1.0-0ubuntu1.18 | http://archive.ubuntu.com/ubuntu resolute-security/main amd64 Packages" > "$STUB/madison_jfa"
+run handback > /dev/null
+chk "a 'lacks' an older reader kept is read again: handed back" "$(st jfa 4)|$(ls "$PREF" | grep -c jfa)" "1.0-0ubuntu1.18|0"
+echo "Hand-back: a fix line in upstream's tarball that starts with '-' (an SQL comment)"
+LA4="$(FIXPREFIX='-- ' mkfix jfa 1.0-0ubuntu1+joinery4 1.0-0ubuntu1 'CVE-2026-109618 CVE-2026-109619' jfa jfa-extra)"
+printf '%s\n' "$header" "$LA4" > "$ACTIVE"
+mkdeb jfa jfa 1.2-0ubuntu1 "$STUB/debs" "New upstream release 1.2, fixes CVE-2026-109618 and CVE-2026-109619"
+FIXPREFIX='-- ' mksrc jfa 1.2-0ubuntu1 origflush CVE-2026-109618 CVE-2026-109619
+echo " jfa | 1.2-0ubuntu1 | http://archive.ubuntu.com/ubuntu resolute-security/main amd64 Packages" > "$STUB/madison_jfa"
+run converge "$SERVER" > /dev/null
+chk "read as plain source, not as a patch's removed line: handed back" "$(st jfa 4)|$(st jfa 5)|$(ls "$PREF" | grep -c jfa)" "1.2-0ubuntu1|-|0"
+printf '%s\n' "$header" "$LA2" > "$ACTIVE"
+run converge "$SERVER" > /dev/null
 chk "build.sh picks fingerprints in the form this script reads them" \
     "$(grep -E '^(normal_form|units)\(\)' "$ROOT/maintenance_scripts/install_tools/fixes/build.sh")" \
     "$(grep -E '^(normal_form|units)\(\)' "$SCRIPT")"

@@ -23,6 +23,9 @@
  * Runs as root under the automatic runner (WP9); nothing here writes outside
  * the clone directory.
  *
+ * @version 1.5 - 'in_base' (reviewer2 B1: never against a newer fixed release the advisory names, nor with
+ *                a named fix commit no release holds yet): nothing to carry because the upstream release Ubuntu's build is on already
+ *                carries the fix (a commit in its history the advisory names, or that names the CVE)
  * @version 1.4 - 'unreleased': the fixed release upstream names has no tag yet, so it is not out (owner B7)
  * @version 1.3 - the fix commits a project's advisory names (ctx commits: OpenSSL's CVE records) are used
  *                where they are in the range, under the same signed-tag rule; the message search stays
@@ -55,13 +58,15 @@ class UpstreamFixFinder {
 	 *                   tests only: git_dir (a repository searched as is: no clone, no fetch),
 	 *                   upstreams_file (in place of fixes/UPSTREAMS)
 	 * @return array{commits: list<array{sha:string, url:string, subject:string, patch:string}>, reason:string,
-	 *               fixed_version:string, range:string, unreleased:string}
+	 *               fixed_version:string, range:string, unreleased:string, in_base:string}
 	 *         reason is '' when a commit was found; fixed_version is the release the
 	 *         range ends at ('' when it ends at a branch head or none was found);
-	 *         unreleased is the fixed release when upstream has not tagged it yet
+	 *         unreleased is the fixed release when upstream has not tagged it yet;
+	 *         in_base is the base version when nothing newer carries a fix because the
+	 *         base release already does (reason then says which commit)
 	 */
 	public static function find(string $source, string $cve, array $ctx): array {
-		$out = array('commits' => array(), 'reason' => '', 'fixed_version' => '', 'range' => '', 'unreleased' => '');
+		$out = array('commits' => array(), 'reason' => '', 'fixed_version' => '', 'range' => '', 'unreleased' => '', 'in_base' => '');
 		$fail = function ($why) use (&$out) { $out['reason'] = $why; return $out; };
 		if (!preg_match('/^CVE-\d{4}-\d{4,}$/', $cve)) {
 			return $fail("'{$cve}' is not a CVE id");
@@ -132,6 +137,10 @@ class UpstreamFixFinder {
 			}
 		}
 		if ($end === '') {
+			if ($fixed === '' && ($why = self::in_base_reason($git_dir, $base_tag, $base, $cve, $ctx)) !== '') {
+				$out['in_base'] = $base;
+				return $fail($why);
+			}
 			if ($fixed !== '') { $out['unreleased'] = $fixed; }
 			return $fail($fixed !== ''
 				? "{$source}'s upstream has no tag " . self::expand($up['tag'], $fixed) . " for the fixed release {$fixed}"
@@ -216,6 +225,11 @@ class UpstreamFixFinder {
 			if ($patch === '') { $only_docs++; continue; }
 			$out['commits'][] = array('sha' => $sha, 'url' => self::commit_url($up['git'], $sha), 'subject' => (string)$subject, 'patch' => $patch);
 		}
+		if (!$out['commits'] && $fixed === '' && ($why = self::in_base_reason($git_dir, $base_tag, $base, $cve, $ctx)) !== '') {
+			$out['in_base'] = $base;
+			$out['reason'] = $why;
+			return $out;
+		}
 		if (!$out['commits']) {
 			$named = implode(' or ', array_merge(array($cve), array_values(array_filter((array)($ctx['ids'] ?? array()), 'is_string'))));
 			if (!$by_message) {
@@ -227,6 +241,53 @@ class UpstreamFixFinder {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Why nothing needs carrying, or '': the release Ubuntu's build is on
+	 * ($base_tag) already carries the fix, because a commit in its own history
+	 * is one the advisory names, or names the CVE (or one of its ids). Asked
+	 * only when nothing newer carries a fix, and never when the advisory names
+	 * a fixed release newer than the base: the project itself says the base
+	 * lacks it, whatever an earlier commit naming the CVE was (a partial fix, a
+	 * test). A fix commit the advisory names that no release holds yet is still
+	 * to come, so that is not in the base either. Ubuntu's tracker can trail a
+	 * new upstream release by weeks (postgresql-18 18.7, 2026-12: its fixes
+	 * still 'needs-triage' there).
+	 */
+	private static function in_base_reason(string $git_dir, string $base_tag, string $base, string $cve, array $ctx): string {
+		$hit = '';
+		foreach ((array)($ctx['commits'] ?? array()) as $c) {
+			if (!is_string($c) || !preg_match('/^[0-9a-f]{40,64}$/', $c)
+					|| self::git($git_dir, array('cat-file', '-e', $c . '^{commit}'))['code'] !== 0) {
+				continue;
+			}
+			if (self::git($git_dir, array('merge-base', '--is-ancestor', $c, 'refs/tags/' . $base_tag))['code'] === 0) {
+				if ($hit === '') { $hit = $c; }
+				continue;
+			}
+			$tagged = self::git($git_dir, array('tag', '--contains', $c));
+			if ($tagged['code'] === 0 && trim($tagged['out']) === '') {
+				return '';
+			}
+		}
+		if ($hit === '') {
+			$args = array('log', '-1', '--format=%H', '-E', '--regexp-ignore-case', '--grep=' . self::id_pattern($cve));
+			foreach ((array)($ctx['ids'] ?? array()) as $id) {
+				if (is_string($id) && preg_match('/^[A-Za-z][A-Za-z0-9._-]{2,63}$/', $id)) {
+					$args[] = '--grep=' . self::id_pattern($id);
+				}
+			}
+			$args[] = 'refs/tags/' . $base_tag;
+			$r = self::git($git_dir, $args);
+			$hit = $r['code'] === 0 ? trim($r['out']) : '';
+		}
+		if (!preg_match('/^[0-9a-f]{40,64}$/', $hit)) {
+			return '';
+		}
+		$subject = trim(self::git($git_dir, array('log', '-1', '--format=%s', $hit))['out']);
+		return "upstream's {$base}, the release Ubuntu's build is on, already carries it ("
+			. substr($hit, 0, 12) . ($subject !== '' ? ' ' . $subject : '') . ')';
 	}
 
 	/**

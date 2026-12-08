@@ -36,6 +36,9 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.18 - a CVE the upstream release Ubuntu's build is on already carries is recorded 'in_ubuntu' (nothing to
+ *                build; RETRY_GENERATION 4 so a stuck one is looked at again): silent once no machine is on an older
+ *                build of ours, else told once, as a person may be needed (reviewer2 B2)
  * @version 1.17 - an automatic build Ubuntu has caught up with is retired by the run once every machine reporting it
  *                has handed it back (step 2a, everyMachineHandedBack()); a person's recipe is still a person's to retire
  * @version 1.16 - a machine with no report in a day that holds none of the soaking builds is out of the soak (SILENT_SECONDS):
@@ -120,7 +123,7 @@ class PackageFixAuto {
 	const SIGNAL_ROLLED_OUT = 'package_fix.rolled_out';
 	const LINK = '/admin/server_manager/fleet_security';
 	/** Raise when a change to the runner itself should retry every stopped attempt. */
-	const RETRY_GENERATION = 3;
+	const RETRY_GENERATION = 4;
 
 	public static function state(): array {
 		return PackageFixChannel::readStateFile(self::STATE_FILE);
@@ -281,7 +284,7 @@ class PackageFixAuto {
 			$asked = array();
 			foreach ($c['build'] as $u) { $asked[$u['source'] . ' ' . $u['cve']] = true; }
 			foreach ($state['attempts'] as $k => $a) {
-				if (in_array($a['status'] ?? '', array('needs_person', 'waiting_release'), true) && !isset($asked[$k])) {
+				if (in_array($a['status'] ?? '', array('needs_person', 'waiting_release', 'in_ubuntu'), true) && !isset($asked[$k])) {
 					unset($state['attempts'][$k]);
 					$said[] = 'dropped ' . $k . ': the watch no longer asks for it';
 				}
@@ -304,13 +307,24 @@ class PackageFixAuto {
 			$inputs[$u['source']] = $inputs[$u['source']] ?? self::retryInputs($site, $u['source'], $opts,
 				array_values(array_filter($c['build'], function ($x) use ($u) { return $x['source'] === $u['source']; })), $watch, $now);
 			$a = $state['attempts'][$u['source'] . ' ' . $u['cve']] ?? null;
-			if ($a === null || (in_array($a['status'] ?? '', array('needs_person', 'waiting_release'), true) && (string)($a['inputs'] ?? '') !== $inputs[$u['source']])) {
+			if ($a === null || (in_array($a['status'] ?? '', array('needs_person', 'waiting_release', 'in_ubuntu'), true) && (string)($a['inputs'] ?? '') !== $inputs[$u['source']])) {
 				$by_source[$u['source']][$u['cve']] = $u;
 			}
 		}
 		$news = array();
 		foreach ($by_source as $source => $cves) {
 			$state = self::attempt($state, $site, $source, $cves, $watch, $now, $opts + array('inputs' => $inputs[$source]), $said, $news);
+		}
+		// In Ubuntu's build, but machines still on an older build of ours,
+		// which lacks it: not settled until they hand it back (reviewer2 B2).
+		foreach ($c['build'] as $u) {
+			if (($state['attempts'][$u['source'] . ' ' . $u['cve']]['status'] ?? '') !== 'in_ubuntu') { continue; }
+			$held = UpstreamFixWatch::heldOnOurs($watch, $u['source'], $now);
+			if (!$held) { continue; }
+			if (!isset($news[$u['source']])) { $news[$u['source']] = array('outcome' => 'in_ubuntu_held', 'cves' => array()); }
+			$news[$u['source']]['in_ubuntu_held'][] = $u['cve'];
+			$news[$u['source']]['held'] = $held;
+			if ($news[$u['source']]['outcome'] === 'in_ubuntu_held') { $news[$u['source']]['cves'][] = $u['cve']; }
 		}
 		// One email for the run: what is new and what came of each package's
 		// attempt, after the attempt, so it never says "handled" and then
@@ -326,6 +340,16 @@ class PackageFixAuto {
 				}
 				$state['notified'][$wkey] = $now;
 			}
+			if (($n['outcome'] ?? '') === 'in_ubuntu_held') {
+				// Told once, and again only when what is held changes.
+				$key = 'in_ubuntu_held ' . $source . ' ' . implode(',', self::sorted($n['cves']));
+				$has_new = (bool)array_filter($new, function ($u) use ($source) { return $u['source'] === $source; });
+				if (isset($state['notified'][$key]) && !$has_new) {
+					unset($news[$source]);
+					continue;
+				}
+				$state['notified'][$key] = $now;
+			}
 			if (($n['outcome'] ?? '') === 'needs_person') {
 				$key = 'needs_person ' . $source . ' ' . $n['step'] . ' ' . implode(',', self::sorted($n['cves']));
 				$has_new = (bool)array_filter($new, function ($u) use ($source) { return $u['source'] === $source; });
@@ -339,6 +363,14 @@ class PackageFixAuto {
 				$state['notified']['needs_person ' . $source . ' finding the fix ' . implode(',', self::sorted(array_keys($n['left'])))] = $now;
 			}
 		}
+		// A fix Ubuntu's build already carries is no news: noted as told, never mailed.
+		$new = array_values(array_filter($new, function ($u) use (&$state, $now) {
+			if (($state['attempts'][$u['source'] . ' ' . $u['cve']]['status'] ?? '') === 'in_ubuntu') {
+				$state['notified']['found ' . $u['source'] . ' ' . $u['cve']] = $now;
+				return false;
+			}
+			return true;
+		}));
 		if ($new || $news) {
 			$soak = (int)($opts['soak_hours'] ?? self::soakHours());
 			call_user_func($dispatch, self::SIGNAL_NEWS, self::newsMessage($new, $news, $state, $c['build'], $soak));
@@ -456,8 +488,10 @@ class PackageFixAuto {
 	/** Try one package: find and write the recipe, then build it. */
 	private static function attempt(array $state, string $site, string $source, array $cves, array $watch, int $now, array $opts, array &$said, array &$news): array {
 		$inputs = (string)($opts['inputs'] ?? '');
-		$mark = function (array $state, string $status, string $step, string $reason) use ($source, $cves, $now, $inputs) {
-			foreach (array_keys($cves) as $cve) {
+		// CVEs the release Ubuntu's build is on already carries: recorded as such, never marked otherwise.
+		$in_ubuntu = array();
+		$mark = function (array $state, string $status, string $step, string $reason) use ($source, $cves, $now, $inputs, &$in_ubuntu) {
+			foreach (array_keys(array_diff_key($cves, $in_ubuntu)) as $cve) {
 				$state['attempts'][$source . ' ' . $cve] = array('status' => $status, 'step' => $step, 'reason' => $reason, 'at' => $now, 'inputs' => $inputs);
 			}
 			return $state;
@@ -489,12 +523,23 @@ class PackageFixAuto {
 			} catch (\Throwable $e) {
 				throw new PackageFixAutoStop('finding the fix', $e->getMessage());
 			}
+			// Already in the upstream release Ubuntu's build is on (Ubuntu's
+			// tracker trails it): nothing to build, nothing to tell, no one needed.
+			$in_ubuntu = array_intersect_key((array)($w['in_ubuntu'] ?? array()), $cves);
+			foreach ($in_ubuntu as $cve => $why) {
+				$state['attempts'][$source . ' ' . $cve] = array('status' => 'in_ubuntu', 'step' => 'nothing to build',
+					'reason' => (string)$why, 'at' => $now, 'inputs' => $inputs);
+			}
+			if (($w['status'] ?? '') === 'in_ubuntu') {
+				$said[] = $source . ': Ubuntu\'s build already carries ' . implode(', ', array_keys($in_ubuntu));
+				return $state;
+			}
 			// Upstream fixes it in a release it has not put out: nothing to build
 			// yet; looked for again daily (retryInputs), built once it is out.
 			if (($w['status'] ?? '') === 'waiting') {
 				$waiting = array_intersect_key((array)($w['waiting'] ?? array()), $cves);
 				$left = array();
-				foreach (array_keys($cves) as $cve) {
+				foreach (array_keys(array_diff_key($cves, $in_ubuntu)) as $cve) {
 					if (isset($waiting[$cve])) {
 						$state['attempts'][$source . ' ' . $cve] = array('status' => 'waiting_release', 'step' => 'waiting for upstream\'s release',
 							'reason' => 'upstream fixes it in ' . $waiting[$cve] . ', which it has not released yet', 'release' => $waiting[$cve], 'at' => $now, 'inputs' => $inputs);
@@ -566,12 +611,15 @@ class PackageFixAuto {
 					$left[$cve] = $why;
 				}
 			}
-			$news[$source] = array('outcome' => 'built', 'cves' => array_values(array_diff(array_keys($cves), array_keys($left), array_keys($waiting))),
+			$news[$source] = array('outcome' => 'built', 'cves' => array_values(array_diff(array_keys($cves), array_keys($left), array_keys($waiting), array_keys($in_ubuntu))),
 				'version' => (string)$line['version'], 'left' => $left, 'waiting' => $waiting);
 			$said[] = 'built ' . $source . ' ' . $line['version'];
 		} catch (PackageFixAutoStop $e) {
 			$state = $mark($state, 'needs_person', $e->step, $e->getMessage());
-			$news[$source] = array('outcome' => 'needs_person', 'cves' => array_keys($cves), 'step' => $e->step, 'why' => $e->getMessage());
+			$stuck = array_keys(array_diff_key($cves, $in_ubuntu));
+			if ($stuck) {
+				$news[$source] = array('outcome' => 'needs_person', 'cves' => $stuck, 'step' => $e->step, 'why' => $e->getMessage());
+			}
 			$said[] = $source . ': stopped at ' . $e->step;
 		}
 		return $state;
@@ -785,7 +833,7 @@ class PackageFixAuto {
 				$ids = array_map(function ($u) { return $u['cve']; }, $by[$source]);
 				$lines[] = $name . ': ' . count($ids) . ' new ' . $rating . '-rated security fix' . (count($ids) === 1 ? '' : 'es')
 					. ' (' . self::cveList($ids) . ')' . ($fixed_in !== '' ? ', fixed upstream in ' . $fixed_in : '') . ', not yet shipped by Ubuntu.';
-			} else {
+			} elseif (($news[$source]['outcome'] ?? '') !== 'in_ubuntu_held') {
 				$lines[] = $name . ': tried again (' . self::cveList($news[$source]['cves'] ?? array()) . ').';
 			}
 			$n = $news[$source] ?? null;
@@ -817,6 +865,8 @@ class PackageFixAuto {
 				}
 			} elseif ($outcome === 'carried') {
 				$lines[] = 'Already covered: a fix built by hand carries it. Nothing to do.';
+			} elseif ($outcome === 'in_ubuntu_held') {
+				$stuck[] = $name;
 			} elseif ($outcome === 'needs_person') {
 				$stuck[] = $name;
 				$why = $n['why'] ?? '';
@@ -831,8 +881,16 @@ class PackageFixAuto {
 				$lines[] = 'Until someone builds it, every server keeps Ubuntu\'s ' . $name . ', which still has ' . $hole
 					. '. Ubuntu\'s own update fixes ' . ($hole === 'this hole' ? 'it' : 'them') . ' whenever Ubuntu ships one.';
 				$lines[] = 'What to do: ask a Claude session "build the package fix for ' . $source . ', ' . implode(' ', $cves) . '".';
-			} else {
+			} elseif ($outcome !== 'in_ubuntu_held') {
 				$lines[] = 'Being built now; the next email says how it went.';
+			}
+			if (!empty($n['in_ubuntu_held'])) {
+				if ($outcome !== 'in_ubuntu_held') { $stuck[] = $name; }
+				$held = (array)($n['held'] ?? array());
+				$lines[] = 'Already in Ubuntu\'s own ' . $name . ': ' . self::cveList(self::sorted($n['in_ubuntu_held'])) . '. But '
+					. count($held) . ' server' . (count($held) === 1 ? '' : 's') . ' (' . implode(', ', array_slice($held, 0, 5)) . (count($held) > 5 ? ', ...' : '')
+					. ') still run our older build, which lacks ' . (count($n['in_ubuntu_held']) === 1 ? 'it' : 'them')
+					. ', until each hands it back to Ubuntu\'s. Fleet Security says why it has not; a person may be needed.';
 			}
 			$blocks[] = implode("\n", $lines);
 		}
@@ -899,6 +957,8 @@ class PackageFixAuto {
 				$parts[] = $name . ' waits for upstream\'s ' . implode(', ', $rels) . (!empty($n['left']) ? ', ' . count($n['left']) . ' need a person' : '');
 			} elseif ($outcome === 'carried') {
 				$parts[] = $name . ' already covered';
+			} elseif ($outcome === 'in_ubuntu_held') {
+				$parts[] = $name . ' fixed in Ubuntu\'s build, servers still on ours';
 			} else {
 				$parts[] = $name;
 			}

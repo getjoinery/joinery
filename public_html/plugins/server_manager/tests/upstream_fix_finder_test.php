@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/upstream_fix_finder_test.php
  *
+ * @version 1.4 - a fix the base release already carries is 'in_base'
  * @version 1.3 - a fixed release with no tag is 'unreleased'
  * @version 1.2 - ImageMagick's driver and line go: the platform does not run it
  * @version 1.1 - commits an advisory names; the OpenSSL and ImageMagick drivers
@@ -77,6 +78,11 @@ $sh('git branch release/2.43/master');
 $sh('git checkout -q -b other-line php-8.5.4');
 $put('src/d.c', "int d = 1; /* other line */\n");
 $sha_other_line = $commit('Reduce CPU usage in d (other line)');
+$sh('git tag other-1.0');
+// A fix commit no release holds yet.
+$sh('git checkout -q -b next php-8.5.6');
+$put('src/f.c', "int f = 1;\n");
+$sha_unreleased = $commit('Finish the fix');
 $sh('git checkout -q master');
 $git_dir = $repo . '/.git';
 
@@ -162,6 +168,35 @@ $r = UpstreamFixFinder::find('postfix', 'CVE-2026-1111', $ctx());
 check($r['commits'] === array() && strpos($r['reason'], 'lists no upstream for postfix') !== false, 'a source UPSTREAMS does not list', $r['reason']);
 $r = UpstreamFixFinder::find('php8.5', 'CVE-2026-1111', $ctx(array('base_upstream' => '')));
 check($r['commits'] === array() && $r['reason'] !== '', 'no base version: a reason', $r['reason']);
+
+section('Already in the release Ubuntu\'s build is on');
+
+// Ubuntu's build on 8.5.6, the line's newest: nothing newer, and its history holds the fixes.
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-1111', $ctx(array('base_upstream' => '8.5.6')));
+check($r['commits'] === array() && ($r['in_base'] ?? '') === '8.5.6', 'a commit in the base\'s history names it: in the base', json_encode($r));
+check(strpos($r['reason'], "upstream's 8.5.6, the release Ubuntu's build is on, already carries it (" . substr($sha_cve, 0, 12) . ' Fix GH-1: overflow in a)') !== false,
+	'and says which commit', $r['reason']);
+check(($r['unreleased'] ?? '') === '', 'not waiting for anything');
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-7777', $ctx(array('base_upstream' => '8.5.6', 'commits' => array($sha_other_line, $sha_quiet))));
+check(($r['in_base'] ?? '') === '8.5.6' && strpos($r['reason'], substr($sha_quiet, 0, 12)) !== false, 'a commit the advisory names, in the base\'s history: in the base', $r['reason']);
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-7777', $ctx(array('base_upstream' => '8.5.6', 'commits' => array($sha_other_line))));
+check(($r['in_base'] ?? '') === '' && strpos($r['reason'], 'released nothing newer than 8.5.6') !== false, 'one only on another line is not', $r['reason']);
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-3333', $ctx(array('base_upstream' => '8.5.6', 'ids' => array('GHSA-abcd-efgh-ijkl'))));
+check(($r['in_base'] ?? '') === '8.5.6', 'a commit naming the project\'s own id: in the base', $r['reason']);
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-1111', $ctx(array('base_upstream' => '8.5.6', 'fixed_in' => '8.5.5')));
+check($r['commits'] === array() && ($r['in_base'] ?? '') === '8.5.6', 'fixed in a release at or before the base: in the base', $r['reason']);
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-4444', $ctx(array('base_upstream' => '8.5.6')));
+check(($r['in_base'] ?? '') === '' && strpos($r['reason'], 'released nothing newer than 8.5.6') !== false, 'named nowhere: still nothing newer, not in the base', $r['reason']);
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-1111', $ctx(array('fixed_in' => '8.5.5')));
+check(count($r['commits']) === 1 && ($r['in_base'] ?? '') === '', 'a fix after the base is still carried, not called in the base');
+// reviewer2 B1: the advisory's word that a newer release fixes it outranks a commit in the base naming it.
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-1111', $ctx(array('base_upstream' => '8.5.5', 'fixed_in' => '8.5.6')));
+check($r['commits'] === array() && ($r['in_base'] ?? '') === '' && strpos($r['reason'], 'no upstream commit between php-8.5.5 and php-8.5.6 names CVE-2026-1111') !== false,
+	'fixed in a newer release by the advisory: never in the base, whatever the base names', $r['reason']);
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-1111', $ctx(array('base_upstream' => '8.5.6', 'fixed_in' => '8.5.8')));
+check(($r['in_base'] ?? '') === '' && ($r['unreleased'] ?? '') === '8.5.8', 'and when that release is not out: waiting for it, not in the base', json_encode($r));
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-7777', $ctx(array('base_upstream' => '8.5.6', 'commits' => array($sha_quiet, $sha_unreleased))));
+check(($r['in_base'] ?? '') === '', 'one named fix commit in the base, another in no release yet: not in the base', $r['reason']);
 
 section('Pieces');
 

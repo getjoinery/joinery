@@ -24,6 +24,8 @@
  * Clears when Ubuntu's tracker shows every CVE it named released on 26.04,
  * or an active recipe carries it.
  *
+ * @version 1.5 - a fix the runner found already in the release Ubuntu's build is on (in_ubuntu) is not listed once no
+ *                machine is on an older build of ours; until then it is listed, critical (reviewer2 B2)
  * @version 1.4 - raised only where the runner issues the channel; says what the runner is doing about each fix (waiting
  *                for upstream's release, a person needed, not tried yet), and is a warning when nothing needs anyone (B9)
  * @version 1.3 - ImageMagick's name goes: it is not watched
@@ -111,7 +113,7 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet {
 	 * 'built' (on its way out), 'untried'. Each group's lines are per package.
 	 */
 	public static function runner_groups(array $build, array $attempts): array {
-		$g = array('waiting' => array(), 'person' => array(), 'built' => array(), 'untried' => array());
+		$g = array('waiting' => array(), 'person' => array(), 'built' => array(), 'untried' => array(), 'held' => array());
 		foreach ($build as $u) {
 			$a = $attempts[$u['source'] . ' ' . $u['cve']] ?? null;
 			$st = is_array($a) ? (string)($a['status'] ?? '') : '';
@@ -120,6 +122,8 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet {
 				$g['waiting'][$label][] = $u['cve'];
 			} elseif ($st === 'needs_person') {
 				$g['person'][self::package_name($u['source'])][] = $u['cve'];
+			} elseif ($st === 'in_ubuntu') {
+				$g['held'][self::package_name($u['source'])][] = $u['cve'];
 			} elseif ($st === 'built' || $st === 'carried') {
 				$g['built'][self::package_name($u['source'])][] = $u['cve'];
 			} else {
@@ -144,6 +148,14 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet {
 			return null;
 		}
 		$c = UpstreamFixWatch::conclusions($state, $now);
+		// A fix the upstream release Ubuntu's build is on already carries is
+		// shipped, whatever Ubuntu's tracker says yet (the runner found it
+		// there): settled once no machine is still on an older build of ours,
+		// which lacks it (reviewer2 B2); listed until then.
+		$c['build'] = array_values(array_filter($c['build'], function ($u) use ($attempts, $state, $now) {
+			return (string)($attempts[$u['source'] . ' ' . $u['cve']]['status'] ?? '') !== 'in_ubuntu'
+				|| UpstreamFixWatch::heldOnOurs($state, $u['source'], $now);
+		}));
 		$line = function ($u) {
 			return $u['cve'] . ': ' . self::package_name($u['source']) . ', '
 				. ($u['rating'] !== '' ? $u['rating'] . ' (' . $u['rated_by'] . '\'s rating)' : 'not rated yet')
@@ -158,6 +170,10 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet {
 			if ($g['person']) {
 				$happens[] = 'A person is needed (Fleet Security says why):' . "\n" . self::group_lines($g['person']);
 			}
+			if ($g['held']) {
+				$happens[] = 'In Ubuntu\'s own build, but servers still run our older build, which lacks it, until each hands it back '
+					. 'to Ubuntu\'s (Fleet Security says why it has not):' . "\n" . self::group_lines($g['held']);
+			}
 			if ($g['untried']) {
 				$happens[] = 'Not tried yet. ' . self::WHAT_HAPPENS . "\n" . self::group_lines($g['untried']);
 			}
@@ -169,8 +185,8 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet {
 			}
 			return array(
 				'title'    => $n . ' security fix' . ($n === 1 ? '' : 'es') . ' Ubuntu has not shipped yet: ' . self::title_list($c['build'])
-					. ($g['person'] || $g['untried'] ? '' : ', nothing needed'),
-				'severity' => $g['person'] || $g['untried'] ? IncidentRecord::SEVERITY_CRITICAL : IncidentRecord::SEVERITY_WARNING,
+					. ($g['person'] || $g['untried'] || $g['held'] ? '' : ', nothing needed'),
+				'severity' => $g['person'] || $g['untried'] || $g['held'] ? IncidentRecord::SEVERITY_CRITICAL : IncidentRecord::SEVERITY_WARNING,
 				'detail'   => array(
 					'What this is'  => 'These projects published security fixes that Ubuntu has not put in its 26.04 packages yet, '
 						. 'so every server still runs the unfixed versions.',

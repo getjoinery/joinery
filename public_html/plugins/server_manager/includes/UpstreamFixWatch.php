@@ -25,6 +25,8 @@
  * A source the tracker could not be read for keeps its last answer, and says
  * since when.
  *
+ * @version 1.9 - heldOnOurs(): the machines that read Ubuntu's newer build and kept a fix of ours for a source,
+ *                reporting within a day (reviewer2 B2, B5, B6)
  * @version 1.8 - a recipe every reporting machine handed back, none holding, is one to retire: the machines read
  *                Ubuntu's build, and the tracker's page trails a release (conclusions(): tracker_behind); the CVEs so
  *                read are kept as verified until the tracker shows them fixed, and are never asked for again meanwhile
@@ -406,6 +408,31 @@ class UpstreamFixWatch {
 		if ($gt === 0) { return 1; }
 		exec('dpkg --compare-versions ' . escapeshellarg($a) . ' lt ' . escapeshellarg($b) . ' 2>/dev/null', $o, $lt);
 		return $lt === 0 ? -1 : 0;
+	}
+
+	/**
+	 * The machines held on a fix of ours for $source: they read Ubuntu's newer
+	 * build and kept ours (it lacked a fix, or could not be read), so a CVE in
+	 * Ubuntu's build is not on them, and will not be by itself (reviewer2 B2).
+	 * One that has not read Ubuntu's build yet does within the hour, and is not
+	 * news (B5); one silent past PackageFixAuto::SILENT_SECONDS does not count,
+	 * as for a retirement (B6).
+	 *
+	 * @return list<string> node names
+	 */
+	public static function heldOnOurs(array $state, string $source, int $now): array {
+		$out = array();
+		foreach ((array)($state['nodes'] ?? array()) as $n) {
+			if ($now - (int)($n['reported_at'] ?? 0) > PackageFixAuto::SILENT_SECONDS) { continue; }
+			foreach ((array)($n['fixes'] ?? array()) as $f) {
+				if ((string)($f['source'] ?? '') === $source && !empty($f['installed']) && ($f['handed_back'] ?? null) === null
+						&& (($f['ubuntu_lacks'] ?? null) !== null || (string)($f['unreadable'] ?? '') !== '')) {
+					$out[] = (string)($n['name'] ?? '');
+					break;
+				}
+			}
+		}
+		return $out;
 	}
 
 	public static function state(): array {

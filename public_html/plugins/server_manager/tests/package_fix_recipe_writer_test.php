@@ -17,6 +17,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/package_fix_recipe_writer_test.php
  *
+ * @version 1.4 - a fix the release Ubuntu's build is on already carries is in_ubuntu
  * @version 1.3 - a fix in a release upstream has not tagged yet waits
  * @version 1.2 - an unchanged recipe at a withdrawn revision is written again above it
  * @version 1.1 - the fix commits upstream's advisory names reach the finder
@@ -199,6 +200,25 @@ $r = PackageFixRecipeWriter::write('php8.5', array('CVE-2026-1001' => array('fix
 	$opts(array('auto_dir' => $scratch . '/auto_wait2', 'finder' => $mixed)));
 check($r['status'] === 'written' && $r['fallback'] === null && in_array('CVE-2026-1001', $r['carried'], true) && ($r['waiting']['CVE-2026-1009'] ?? '') === '8.5.14',
 	'beside one that applies: the recipe carries it, and the other is said to wait', json_encode($r));
+
+section('Already in the release Ubuntu\'s build is on');
+
+$in_base = function ($source, $cve, $ctx) {
+	return array('commits' => array(), 'reason' => "upstream's {$ctx['base_upstream']}, the release Ubuntu's build is on, already carries it (abcdef123456 Fix)",
+		'fixed_version' => '', 'unreleased' => '', 'in_base' => $ctx['base_upstream']);
+};
+$r = PackageFixRecipeWriter::write('postgresql-18', array('CVE-2026-2002' => array('fixed_in' => '')), $opts(array('ubuntu_version' => '18.1-1', 'finder' => $in_base)));
+check($r['status'] === 'in_ubuntu' && !is_dir($auto . '/postgresql-18') && $r['failed'] === array(), 'every CVE asked for is in Ubuntu\'s build: in_ubuntu, nothing written, nothing failed', json_encode($r));
+check(strpos($r['in_ubuntu']['CVE-2026-2002'] ?? '', 'already carries it (abcdef123456') !== false, 'with the finder\'s reason', json_encode($r['in_ubuntu']));
+$part = function ($source, $cve, $ctx) use ($finder, $in_base) { return $cve === 'CVE-2026-1010' ? $in_base($source, $cve, $ctx) : $finder($source, $cve, $ctx); };
+$r = PackageFixRecipeWriter::write('php8.5', array('CVE-2026-1001' => array('fixed_in' => '8.5.13'), 'CVE-2026-1010' => array('fixed_in' => '')),
+	$opts(array('auto_dir' => $scratch . '/auto_inub', 'finder' => $part)));
+check($r['status'] === 'written' && in_array('CVE-2026-1001', $r['carried'], true) && !in_array('CVE-2026-1010', $r['carried'], true)
+	&& isset($r['in_ubuntu']['CVE-2026-1010']) && !isset($r['failed']['CVE-2026-1010']),
+	'beside one that applies: that one is carried, the other is in Ubuntu\'s build, not failed', json_encode($r));
+check(strpos((string)@file_get_contents($scratch . '/auto_inub/php8.5/RECIPE'), 'CVE-2026-1010') === false, 'and the recipe does not name it');
+$r = PackageFixRecipeWriter::write('php8.5', array('CVE-2026-1010' => array('fixed_in' => '')), $opts(array('auto_dir' => $scratch . '/auto_inub2', 'finder' => $in_base)));
+check($r['status'] === 'in_ubuntu' && !is_dir($scratch . '/auto_inub2/php8.5'), 'beside only a person\'s recipe: no automatic recipe is needed', json_encode($r));
 
 section('Refusals');
 

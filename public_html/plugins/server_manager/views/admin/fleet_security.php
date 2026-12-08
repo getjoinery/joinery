@@ -16,6 +16,7 @@
  * (FleetSecurityRunner). The AdvanceFleetSecurityRuns task moves a run;
  * loading this page moves it too.
  *
+ * @version 1.17 - a fix the runner found already in Ubuntu's build is listed, with the commit it rests on (reviewer2 B4)
  * @version 1.16 - a package fix whose servers have gone back to Ubuntu's package says so, not On every server
  * @version 1.15 - Install security updates now: with nothing waiting on any machine, it says so in place of the button
  *                 and the left-out list, and the run below is named as the last time someone pressed it
@@ -146,6 +147,7 @@ $pf_channel = PackageFixChannel::read(PackageFixChannel::dir(PathHelper::getSite
 $pf = ($pf_role !== 'none' || $pf_channel !== null) ? PackageFixAuto::state() : array();
 $pf_people = array();
 $pf_upstream = array();
+$pf_in_ubuntu = array();
 foreach ((array)($pf['attempts'] ?? array()) as $key => $a) {
 	$src = strtok($key, ' ');
 	$cve = substr($key, strlen($src) + 1);
@@ -153,6 +155,8 @@ foreach ((array)($pf['attempts'] ?? array()) as $key => $a) {
 		$pf_people[$src][] = array($cve, PackageFixAuto::plainReason((string)($a['step'] ?? ''), (string)($a['reason'] ?? '')), (string)($a['reason'] ?? ''));
 	} elseif (($a['status'] ?? '') === 'waiting_release') {
 		$pf_upstream[$src . ' ' . (string)($a['release'] ?? '')][] = $cve;
+	} elseif (($a['status'] ?? '') === 'in_ubuntu') {
+		$pf_in_ubuntu[$src][] = $cve . ' (' . preg_replace('/^.*already carries it \((.*)\)$/s', '$1', (string)($a['reason'] ?? '')) . ')';
 	}
 }
 
@@ -244,6 +248,13 @@ if ($pf_upstream) {
 			$src = strtok($k, ' ');
 			return IncidentSourceFixAheadOfUbuntu::package_name($src) . ' ' . substr($k, strlen($src) + 1);
 		}, array_keys($pf_upstream)))) . '.</li>';
+}
+if ($pf_in_ubuntu) {
+	// The runner's judgement, with the commit it rests on, so a wrong one can be seen.
+	foreach ($pf_in_ubuntu as $src => $items) {
+		echo '<li class="text-muted">Already in Ubuntu\'s own ' . $h(IncidentSourceFixAheadOfUbuntu::package_name($src))
+			. ', though Ubuntu\'s tracker has not marked it yet: ' . $h(implode('; ', $items)) . '.</li>';
+	}
 }
 echo '</ul>';
 if ($sum['unseen']) {

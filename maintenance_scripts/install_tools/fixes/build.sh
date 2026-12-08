@@ -4,6 +4,8 @@
 # plus upstream's security patches, as every binary package that source makes
 # (specs/package_fixes_ahead_of_ubuntu.md WP1).
 #
+# Version: 1.7 - Ubuntu's base source is read as plain source: a line starting '-' (an SQL comment) is
+#                kept, not dropped as a removed patch line, so it counts as already in Ubuntu's build
 # Version: 1.6 - Ubuntu's series may name a patch in a subfolder of debian/patches/ (openssl's
 #                fips/...); only an absolute name, a .. part or a dot-name is refused
 # Version: 1.5 - a detached signature may also be named .gpg2 (Postfix's own name for one)
@@ -332,8 +334,10 @@ units() { awk '{ print; if (NR > 2) print a "\036" b "\036" $0; a = b; b = $0 }'
 # hands a fix back to Ubuntu's newer source, not to upstream's.
 declare -A FINGERPRINT=()
 if [[ ${#PATCHES[@]} -gt 0 ]]; then
+    # Plain source, no patch: each line is a kept one (a leading space), so
+    # one starting '-' (an SQL comment) is not dropped as a removed line.
     find "$SRC" -type f -size -8M -not -path '*/.pc/*' -print0 | xargs -0 -r grep -hIs '' \
-        | normal_form | units > "$WORK/base.units"
+        | sed 's/^/ /' | normal_form | units > "$WORK/base.units"
 fi
 for p in "${PATCHES[@]}"; do
     pb="$(basename "$p")"

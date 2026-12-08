@@ -25,6 +25,8 @@
  *     last automatic one; nothing is written when the recipe would come out
  *     as it already is.
  *
+ * @version 1.6 - a CVE whose fix the upstream release Ubuntu's build is on already carries is 'in_ubuntu', not
+ *                failed; with nothing else to carry the writer stops as in_ubuntu (no recipe is needed)
  * @version 1.5 - a CVE whose fixed release upstream has not tagged yet is 'waiting' (with that release), and
  *                when nothing else can be carried the writer stops as waiting, not rebuilding on a release that is not out
  * @version 1.4 - an automatic recipe whose revision was withdrawn is never left as it is: it is written again above
@@ -105,9 +107,12 @@ class PackageFixRecipeWriter {
 	 *                     finder fn(source, cve, ctx): UpstreamFixFinder::find()'s answer,
 	 *                     finder_ctx (merged into each find's ctx), watch_state (in place of the stored one)
 	 * @return array{status:string, dir:string, version:string, revision:int, carried:list<string>,
-	 *               failed:array<string,string>, fallback:?string, reason:string, waiting:array<string,string>}
+	 *               failed:array<string,string>, fallback:?string, reason:string, waiting:array<string,string>,
+	 *               in_ubuntu:array<string,string>}
 	 *         status: written | unchanged | failed | waiting (nothing could be carried, and upstream's
-	 *         fixed release is not out yet: reason says which). waiting: each failed CVE whose
+	 *         fixed release is not out yet: reason says which) | in_ubuntu (every CVE asked for is
+	 *         already in the upstream release Ubuntu's build is on: no recipe is needed).
+	 *         in_ubuntu: each such CVE, and the finder's reason (which commit). waiting: each failed CVE whose
 	 *         fixed release upstream has not tagged yet, and that release. carried: every CVE the recipe carries
 	 *         (a person's kept ones too). failed: each CVE asked for that no patch carries, and
 	 *         why (still listed when the upstream release carries it: fallback = 'upstream_release').
@@ -116,7 +121,7 @@ class PackageFixRecipeWriter {
 	public static function write(string $source, array $cves, array $opts): array {
 		$auto_root = rtrim((string)($opts['auto_dir'] ?? self::AUTO_DIR), '/');
 		$dir = $auto_root . '/' . $source;
-		$res = array('status' => 'failed', 'dir' => $dir, 'version' => '', 'revision' => 0, 'carried' => array(), 'failed' => array(), 'fallback' => null, 'reason' => '', 'waiting' => array());
+		$res = array('status' => 'failed', 'dir' => $dir, 'version' => '', 'revision' => 0, 'carried' => array(), 'failed' => array(), 'fallback' => null, 'reason' => '', 'waiting' => array(), 'in_ubuntu' => array());
 		$fail_all = function (array $list, string $why) use (&$res) {
 			foreach ($list as $cve) { $res['failed'][$cve] = $why; }
 			$res['reason'] = $why;
@@ -230,6 +235,11 @@ class PackageFixRecipeWriter {
 				$fv = (string)($found['fixed_version'] ?? '');
 				if ($fv === '' && $up !== null) { $fv = UpstreamFixFinder::line_version($base_upstream, $ctx['fixed_in'], $up['line']); }
 				$fixed_versions[$cve] = $fv;
+				if (!$found['commits'] && (string)($found['in_base'] ?? '') !== '') {
+					// Ubuntu's build already carries it: nothing to carry.
+					$res['in_ubuntu'][$cve] = (string)$found['reason'];
+					continue;
+				}
 				if (!$found['commits']) {
 					$res['failed'][$cve] = $found['reason'] !== '' ? $found['reason'] : 'no upstream commit found';
 					if ((string)($found['unreleased'] ?? '') !== '') { $res['waiting'][$cve] = (string)$found['unreleased']; }
@@ -266,30 +276,38 @@ class PackageFixRecipeWriter {
 		$release_line = '';
 		// The CVEs asked for: the caller's, or with none named, those looked for again on a new base.
 		$asked_for = $cves ? array_keys($cves) : $new;
-		if ($new && !array_intersect($asked_for, $recipe_cves)) {
+		// Those Ubuntu's build already carries need nothing; with nothing else to carry, no recipe is needed.
+		$needed = array_values(array_diff($new, array_keys($res['in_ubuntu'])));
+		$asked_for = array_values(array_diff($asked_for, array_keys($res['in_ubuntu'])));
+		if ($new && !$needed && !$carried_new) {
+			$res['status'] = 'in_ubuntu';
+			$res['reason'] = 'Ubuntu\'s ' . $ubuntu . ' already carries ' . (count($new) === 1 ? 'the fix' : 'every fix') . ' asked for';
+			return $res;
+		}
+		if ($needed && !array_intersect($asked_for, $recipe_cves)) {
 			// Nothing asked for could be carried: upstream's fixed release, where it signs one (WP4).
 			$v = '';
-			foreach ($new as $cve) {
+			foreach ($needed as $cve) {
 				$fv = $fixed_versions[$cve] ?? '';
 				if ($fv === '') { $v = ''; break; }
 				if ($v === '' || version_compare($fv, $v) > 0) { $v = $fv; }
 			}
 			// A fix in a release upstream has not tagged yet: nothing to rebuild on until it is out.
-			if (array_intersect($new, array_keys($res['waiting']))) {
+			if (array_intersect($needed, array_keys($res['waiting']))) {
 				$rel = $v;
 				foreach ($res['waiting'] as $wv) { if ($rel === '' || version_compare($wv, $rel) > 0) { $rel = $wv; } }
 				$res['status'] = 'waiting';
-				$res['reason'] = $source . '\'s upstream fixes ' . (count($new) === 1 ? 'it' : 'them') . ' in ' . $rel . ', which it has not released yet';
+				$res['reason'] = $source . '\'s upstream fixes ' . (count($needed) === 1 ? 'it' : 'them') . ' in ' . $rel . ', which it has not released yet';
 				return $res;
 			}
 			if ($v === '' || $up === null || $up['release_url'] === '' || $up['sig_url'] === '') {
 				$res['reason'] = 'no upstream fix applies to Ubuntu\'s ' . $ubuntu . ', and ' . ($v === ''
-					? 'the release that fixes ' . (count($new) === 1 ? 'it' : 'them all') . ' is not known'
+					? 'the release that fixes ' . (count($needed) === 1 ? 'it' : 'them all') . ' is not known'
 					: $source . '\'s upstream publishes no signed release to rebuild on') . '; a person is needed';
 				return $res;
 			}
 			$release_line = 'upstream_release=' . $v . ' ' . UpstreamFixFinder::expand($up['release_url'], $v) . ' ' . UpstreamFixFinder::expand($up['sig_url'], $v);
-			$recipe_cves = array_values(array_unique(array_merge($kept_cves, $new)));
+			$recipe_cves = array_values(array_unique(array_merge($kept_cves, $needed)));
 			$patches = array();
 			$res['fallback'] = 'upstream_release';
 		}
