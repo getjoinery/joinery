@@ -362,10 +362,8 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 	 * @param int $photo_id EntityPhoto ID to set as primary
 	 */
 	function set_primary_photo($photo_id) {
-		require_once(PathHelper::getIncludePath('data/entity_photos_class.php'));
-
-		$photo = new EntityPhoto($photo_id, TRUE);
-		$this->set('mlt_fil_file_id', $photo->get('eph_fil_file_id'));
+		// Only one of this mailing list's own photos (EntityPhoto::fileOfPhotoFor()).
+		$this->set('mlt_fil_file_id', EntityPhoto::fileOfPhotoFor($photo_id, 'mailing_list', $this->key));
 		$this->save();
 	}
 

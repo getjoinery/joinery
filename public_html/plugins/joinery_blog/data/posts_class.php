@@ -133,8 +133,8 @@ function prepare() {
 	 * @param int $photo_id EntityPhoto ID to set as primary
 	 */
 	function set_primary_photo($photo_id) {
-		$photo = new EntityPhoto($photo_id, TRUE);
-		$this->set('pst_fil_file_id', $photo->get('eph_fil_file_id'));
+		// Only one of this post's own photos (EntityPhoto::fileOfPhotoFor()).
+		$this->set('pst_fil_file_id', EntityPhoto::fileOfPhotoFor($photo_id, 'post', $this->key));
 		$this->save();
 	}
 

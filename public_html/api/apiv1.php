@@ -2,6 +2,8 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.50 - a person who owes a password change or terms is refused 403 AccountHold on their own credential (AccountHold)
+ * @version 2.49 - a list's num_results never counts a row the caller was not shown (a model with its own read rule and no owner column)
  * @version 2.48 - a guest action request is metered after its action resolves (ApiLogicEndpoint::meterGuest), so an action may give guests their own budget
  * @version 2.47 - /api/v1/rollout/*: the calls a server being rolled out makes, authenticated by its run token
  *                (ServerRolloutEndpoint, specs/server_rollouts.md D2); a relay is born through it, so the
@@ -785,6 +787,18 @@ if (strtolower($url_segments[2] ?? '') !== 'action') {
 	ApiAuth::refuseAppCredentialOutsideActions($api_entry, strtolower($url_segments[2] ?? ''));
 }
 
+// A person who owes a password change or terms is held on the website to the
+// page that settles it; their own credential is held here too (AccountHold),
+// so the hold is the same whichever door they use. A machine key, an app
+// credential and a sandboxed plugin's request are not a person at a screen.
+if ($api_user !== null && $sandbox_plugin === null && ($api_entry === null || $api_entry->is_session())
+		&& !AccountHold::admits($url_segments)) {
+	$hold = AccountHold::owed($api_user);
+	if ($hold !== null) {
+		api_error($hold['message'], 'AccountHold', 403, array('owed' => $hold['owed'], 'settle' => $hold['settle']));
+	}
+}
+
 // Sessioned action endpoint — sessionless actions executed pre-auth above.
 // Dispatched before the CRUD surface is assembled: an action never touches
 // it, and assembling it means loading every model class on the platform
@@ -1140,6 +1154,12 @@ if ($record_class !== null) {
 			&& !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission'])) {
 		$objects->api_owner_scope = [$owner_col, $auth_data['current_user_id']];
 	}
+	// A model with no owner column and its own read rule (a message: anyone in
+	// its conversation) admits a caller below its read level one row at a
+	// time, below. The query counted every row the filter matched, whoever
+	// may see them, so that count is never the answer for such a caller.
+	$count_is_of_all_rows = !$is_public_read && $owner_col === null && !api_sandbox_own($class_name)
+		&& !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission']);
 
 	// An unknown filter key is a caller error, not a server fault: without the
 	// refusal the key would be silently dropped and the collection would
@@ -1169,6 +1189,7 @@ if ($record_class !== null) {
 	}
 
 	$response_array = array();
+	$rows_refused = 0;
 	foreach ($objects as $object) {
 		try {
 			// Public-read models skip the per-record scope; owned models enforce it (backstop).
@@ -1184,8 +1205,16 @@ if ($record_class !== null) {
 			$response_array[] = $object->export_for_api_locked();
 		} catch (Exception $e) {
 			// Skip unauthorized objects
+			$rows_refused++;
 			continue;
 		}
+	}
+
+	// num_results never counts a row the caller was not shown: where the
+	// query's count took in rows of other people (above), or a row on this
+	// page was refused, it is the number of rows in this answer.
+	if ($count_is_of_all_rows || $rows_refused > 0) {
+		$numobjects = count($response_array);
 	}
 
 	$response = array(

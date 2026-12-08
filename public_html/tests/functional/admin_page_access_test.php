@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php --filter=admin_page_access
  *
+ * @version 1.3 - a segment after a plugin admin page's name is a 404, not the page with no check
  * @version 1.2 - the menu cache: one RamStore entry, written at the end of a request, non-levels ignored
  * @version 1.1 - a kept higher check is the page's level; an inactive plugin's page maps to nothing
  * @version 1.0
@@ -40,6 +41,8 @@ check(AdminPageAccess::fileForPath('/admin/server_manager') === 'plugins/server_
 	'/admin/{plugin} is the plugin\'s views/admin/index.php');
 check(AdminPageAccess::fileForPath('/admin/server_manager/publish', 'plugins/server_manager/includes/publish_upgrade')
 	=== 'plugins/server_manager/includes/publish_upgrade.php', 'a dynamic route\'s view is its page file');
+check(AdminPageAccess::fileForPath('/plugins/store/admin/admin_orders/x') === null, 'a segment after a plugin page\'s name maps to nothing');
+check(AdminPageAccess::fileForPath('/plugins/store/admin/logic/admin_coupon_code_logic') === null, 'a file below a plugin\'s admin directory is not a page');
 check(AdminPageAccess::fileForPath('/admin/no_such_page_here') === null, 'a path with no file maps to nothing (it 404s)');
 check(AdminPageAccess::fileForPath('/admin/../serve') === null, 'a parent segment maps to nothing');
 check(AdminPageAccess::levelForFile('adm/admin_users.php') === 6, 'a personal page needs 6');
@@ -96,6 +99,14 @@ foreach (array('/admin/admin_users', '/plugins/store/admin/admin_orders', '/admi
 	check($r['status'] === 302 && harness_header_matches($r['headers'], '#^Location:.*/login#i'),
 		"signed out, $path sends to the sign-in page", 'status ' . $r['status']);
 }
+// The file the route runs is the file the gate checked: a path the gate maps
+// to no file runs no page, signed out or in.
+foreach (array('/plugins/store/admin/admin_orders/x', '/plugins/store/admin/admin_orders/x/y', '/plugins/store/admin/logic/admin_coupon_code_logic') as $path) {
+	$r = harness_request('GET', $path, array('jar' => $anon, 'follow' => false));
+	check($r['status'] === 404, "signed out, $path is not a page", 'status ' . $r['status']);
+	$r = harness_request('POST', $path, array('jar' => $anon, 'follow' => false, 'body' => array('action' => 'x'), 'encode' => 'form'));
+	check($r['status'] === 404, "and a POST to it runs nothing", 'status ' . $r['status']);
+}
 $r = harness_request('GET', '/admin/server_manager/publish_theme', array('jar' => $anon, 'follow' => false));
 check($r['status'] !== 302, 'publish_theme turns the check off on its route: no sign-in page', 'status ' . $r['status']);
 
@@ -116,5 +127,9 @@ $jar10 = harness_jar_new('apa10');
 check(harness_web_login($jar10, $ten->get('usr_email'), 'TestPassword_' . $suffix . 'P10') !== null, 'a 10 signs in');
 $r = harness_request('GET', '/admin/admin_settings', array('jar' => $jar10, 'follow' => false));
 check($r['status'] === 200, 'a 10 opens the config page', 'status ' . $r['status']);
+$r = harness_request('GET', '/admin/server_manager', array('jar' => $jar10, 'follow' => false));
+check($r['status'] === 200, 'and a plugin\'s page under /admin/, served by the view fallback', 'status ' . $r['status']);
+$r = harness_request('GET', '/plugins/store/admin/admin_orders/x', array('jar' => $jar10, 'follow' => false));
+check($r['status'] === 404, 'a segment after a plugin page\'s name is a 404 for a 10 too', 'status ' . $r['status']);
 
 harness_finish();

@@ -337,6 +337,11 @@ function get_primary_photo() { ... }
 function get_picture_link($size_key = 'content') { ... }
 ```
 
+`set_primary_photo()` takes its file from
+`EntityPhoto::fileOfPhotoFor($photo_id, '{entity_type}', $this->key)`, which
+refuses a photo id that is not a live photo of this very thing. The id comes
+from a request, so never load the photo by id alone.
+
 ### 2. Register the entity type
 
 `ajax/entity_photos_ajax.php` only serves registered entity types — an unregistered type is rejected. Core types register in `EntityPhotoRegistry::registerCoreDefaults()` (bottom of `includes/EntityPhotoRegistry.php`); a plugin's types register from its `serve.php`:

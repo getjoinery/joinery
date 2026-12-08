@@ -21,6 +21,8 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.16 - sign-in options for a name with no passkey list made-up credential ids (decoyCredentialIds()), so the
+ *                 answer does not say whether the name has an account; verifyAuthentication() reads the account's address list
  * @version 1.15 - getSigningOptions()/verifySigning(): a passkey signs a caller's statement (Joinery Sign)
  * @version 1.14 - a passkey records the domain it was made for (pkc_rp_id); listCredentials() lists those of other domains too
  * @version 1.13 - verifyStepUp() requires user verification, as its options already ask
@@ -351,14 +353,48 @@ class PasskeyService {
 					);
 				}
 			}
-			// No user / no credentials for that email: fall through with an empty
-			// allow list rather than revealing whether the address has passkeys.
+			// No account, or one with no passkey: the list a stranger gets is
+			// made up, and the same every time for that name, so the answer
+			// never says whether the name has an account or a passkey.
+			if (!$allow) {
+				foreach (self::decoyCredentialIds($email) as $raw_id) {
+					$allow[] = PublicKeyCredentialDescriptor::create(
+						PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY, $raw_id);
+				}
+			}
 		}
 
 		$challenge = random_bytes(32);
 		$options = PublicKeyCredentialRequestOptions::create($challenge, $this->rp_id, $allow, 'preferred', 120000);
 		$this->_stashChallenge('authenticate', $challenge);
 		return json_decode($this->serializer->serialize($options, 'json'), true);
+	}
+
+	/**
+	 * Credential ids for a name that has no passkey to list: one, sometimes
+	 * two, of the lengths real authenticators use, worked out from the name
+	 * with a key only this site holds (SecretBox::purposeKey()). The same name
+	 * gets the same ids on every ask, and no authenticator holds them, so
+	 * nothing can ever be signed with one. A site with no key yet lists none.
+	 *
+	 * @return string[] raw credential ids
+	 */
+	public static function decoyCredentialIds(string $login): array {
+		$key = SecretBox::purposeKey('passkey-decoy-credentials');
+		if ($key === null) {
+			return array();
+		}
+		$name = strtolower(trim($login));
+		$seed = hash_hmac('sha256', 'shape|' . $name, $key, true);
+		$count = ord($seed[0]) < 205 ? 1 : 2;
+		$ids = array();
+		for ($i = 0; $i < $count; $i++) {
+			$pick = ord($seed[1 + $i]);
+			$length = $pick < 200 ? 32 : ($pick < 225 ? 16 : ($pick < 245 ? 20 : 64));
+			$bytes = hash_hmac('sha512', 'id|' . $i . '|' . $name, $key, true);
+			$ids[] = substr($bytes, 0, $length);
+		}
+		return $ids;
 	}
 
 	public function verifyAuthentication(string $client_response_json): User {
@@ -371,6 +407,12 @@ class PasskeyService {
 		$user = new User((int)$passkey->get('pkc_usr_user_id'), TRUE);
 		if (!$user || !$user->key) {
 			throw new PasskeyException('The account for this passkey no longer exists.');
+		}
+
+		// The account's address list, as the password sign-in reads it.
+		$client_ip = (string)SessionControl::get_client_ip(true);
+		if (!$user->is_ip_allowed($client_ip)) {
+			throw new PasskeyException('Login from this IP address (' . $client_ip . ') is not permitted for this account.');
 		}
 
 		SessionControl::get_instance()->store_session_variables($user);

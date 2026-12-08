@@ -302,6 +302,7 @@ The one place passwords transit the API. Body (JSON or form):
 |-------|----------|-------------|
 | `email` | Yes | The account's email or username (whatever the person signs in with) |
 | `password` | Yes | Account password |
+| `totp_code` | For an account that owes one | Authenticator code or backup code, for an account whose second factor is asked at every sign-in |
 | `device_label` | No | Stored as the key name, shown in session lists (e.g. "Jeremy's iPhone") |
 
 Success returns the key pair — **the only time the secret plaintext is ever returned** — plus expiry and the same user/tier summary `auth/session` returns:
@@ -320,11 +321,13 @@ Success returns the key pair — **the only time the secret plaintext is ever re
 }
 ```
 
-Store the two strings and send them as the standard key headers on every subsequent request. Failed logins return 401 `AuthenticationError` (identical response for unknown email, deleted user, and wrong password) and count toward the failed-auth rate limit. The right password on a disabled account returns 403 `AuthenticationError` saying the account is de-activated, the same words the website's login uses. The right password on a machine account returns 403 `AuthenticationError`: a machine account has no password sign-in.
+Store the two strings and send them as the standard key headers on every subsequent request. An account that proves a second factor at every sign-in ([Account Security](account_security.md#second-factor-at-sign-in)) also sends `totp_code`, an authenticator code or a backup code. Without one the right password answers 401 `SecondFactorRequired` with `data.reason` `second_factor_required`, and the caller sends the request again with the code; a wrong code answers `second_factor_invalid` (or `second_factor_used`), too many answer 429 `second_factor_limited`, and an account whose factor is a passkey answers `second_factor_unavailable`: it links the device from the website. Codes are counted with the website's. The right password from an address the account's allowed-address list does not hold answers 403 `AuthenticationError`, as the website's sign-in does.
+
+Failed logins return 401 `AuthenticationError` (identical response for unknown email, deleted user, and wrong password) and count toward the failed-auth rate limit. The right password on a disabled account returns 403 `AuthenticationError` saying the account is de-activated, the same words the website's login uses. The right password on a machine account returns 403 `AuthenticationError`: a machine account has no password sign-in.
 
 ### `GET /api/v1/auth/session` — any credential
 
-Returns the user summary: user id, name, email, permission, subscription tier, and tier feature flags. The "who am I / what may I do" call on app launch.
+Returns the user summary: user id, name, email, permission, subscription tier, and tier feature flags. The "who am I / what may I do" call on app launch. It also carries `hold`: `null`, or `{"owed": "password_change"|"terms", "settle": "/path"}` when the person owes something that makes the rest of the API answer 403 `AccountHold`. An app that opened the settling page asks here to learn that the hold is over. Settling a password change revokes every session key of the account, so the app's next call after it is a 401 and it signs in again.
 
 ### `POST /api/v1/auth/logout` — session-key-authenticated
 
@@ -541,6 +544,11 @@ A request for a **list** of a model the caller can never read a row of
 caller below its read level) is refused with a 403 before anything is
 counted: the list would show them nothing, but its `num_results` would still
 answer for the rows matching their filter.
+
+A model with no owner column and its own read rule (`Message`: anyone in the
+conversation) admits such a caller one row at a time, so its list's
+`num_results` is the number of rows in the answer, never the number the filter
+matched. The same holds for any list in which a row was refused.
 
 You override `authenticate_read` in two directions. To make a resource **public** there is a
 declarative flag for the common case:
@@ -815,6 +823,8 @@ revoke are actions, not CRUD writes — see [Passkeys](passkeys.md).
 | 400 | RequestBodyIncomplete | The request declared a body (`Content-Length`) that did not arrive in full: the connection stalled or the sender went away. Nothing was changed; send it again |
 | 401 | AuthenticationError | Wrong secret, bad login credentials, IP restricted, inactive/expired/revoked key |
 | 403 | AuthenticationError | Insufficient permission; machine key on `auth/logout`; session key on `management/*` |
+| 401 | SecondFactorRequired | `auth/login` on an account that proves a second factor at every sign-in: `data.reason` says what is missing or wrong (429 when too many codes were tried) |
+| 403 | AccountHold | The person owes a password change or terms: `data.owed` names it and `data.settle` is the page that settles it. Only `auth/*` and the settling actions answer until then ([Account Security § Navigation gates](account_security.md#navigation-gates)) |
 | 413 | RequestTooLarge | The body is over the server's `post_max_size`, so PHP discarded it before any code ran. Nothing was changed |
 | 426 | SecurityError | HTTPS required |
 | 426 | UpgradeRequired | `client_version` below the configured minimum for this `client_app` |

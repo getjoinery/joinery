@@ -694,6 +694,9 @@ class RouteHelper {
         if (strpos($view_path, 'adm/') === 0) {
             $admin_file = PathHelper::getAbsolutePath($view_path . '.php');
             if (file_exists($admin_file)) {
+                // The level of the file about to run, asked here as well as
+                // at the admin gate (enforceAdminPage).
+                SessionControl::get_instance()->check_permission(AdminPageAccess::levelForFile($view_path . '.php'));
                 extract(['params' => $route_params], EXTR_SKIP);
                 require_once($admin_file);
                 return true;
@@ -1726,6 +1729,7 @@ class RouteHelper {
         // URLs matching /{plugin}/*, /profile/{plugin}/*, or /admin/{plugin}/*
         // where {plugin} is an active plugin name resolve via the plugin's views directory.
         $view_full_path = null;
+        $admin_view_checked = false;
         $segments = array_values(array_filter(explode('/', trim($request_path, '/'))));
         $plugin_ns = null;
 
@@ -1759,6 +1763,14 @@ class RouteHelper {
             if (!self::explicitRouteServesPluginView($routes['dynamic'] ?? [], $plugin_name, $plugin_view_file)) {
                 $found = PathHelper::getThemeFilePath(basename($plugin_view_file), dirname($plugin_view_file), 'system', null, $plugin_name, false, false);
                 if ($found && file_exists(PathHelper::getAbsolutePath('plugins/' . $plugin_name . '/' . $plugin_view_file))) {
+                    // A plugin's admin page: the level of the plugin's file,
+                    // asked here as well as at the admin gate (enforceAdminPage).
+                    // A theme's copy of the page ($found) runs at the level the
+                    // plugin's own file declares, as the gate reads it.
+                    if ($view_subdir === 'admin' && !self::$match_only_mode) {
+                        $session->check_permission(AdminPageAccess::levelForFile('plugins/' . $plugin_name . '/' . $plugin_view_file));
+                    }
+                    $admin_view_checked = ($view_subdir === 'admin');
                     $view_full_path = $found;
                 }
             }
@@ -1781,6 +1793,13 @@ class RouteHelper {
                     && glob(PathHelper::getAbsolutePath('plugins') . '/*/' . $view_file)) {
                 $view_full_path = null;
             }
+        }
+
+        // Under an admin address only a page AdminPageAccess names is served,
+        // and its level was asked above: a theme's or core's views/admin/ file
+        // the gate maps to nothing never answers there.
+        if ($view_full_path && empty($admin_view_checked) && AdminPageAccess::isAdminPath('/' . trim($request_path, '/'))) {
+            $view_full_path = null;
         }
 
         // A sandboxed plugin's page anyone can open, at its own address

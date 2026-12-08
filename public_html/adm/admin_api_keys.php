@@ -1,5 +1,5 @@
 <?php
-/** @joinery-admin class=config */
+/** @joinery-admin class=keys */
 
 require_once(PathHelper::getIncludePath('adm/logic/admin_api_keys_logic.php'));
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));

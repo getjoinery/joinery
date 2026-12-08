@@ -903,10 +903,13 @@ class ApiAuth {
 	 * @return array On success: ['ok'=>true, 'user'=>User, 'api_key'=>ApiKey, 'secret_key'=>string].
 	 *               On failure: ['ok'=>false, 'user'=>User|null] (user set when found-but-invalid,
 	 *               for failure logging), plus a 'reason' when the credentials were
-	 *               valid: 'disabled' (the account is disabled) or 'activation_required'
-	 *               (it is unactivated).
+	 *               valid: 'disabled' (the account is disabled), 'activation_required'
+	 *               (it is unactivated), 'ip_blocked' (the account's address list
+	 *               does not hold the caller; 'ip' is the address read) or a
+	 *               second-factor reason (loginFactorRefusal()). A second-factor
+	 *               attempt is logged under 'totp', as the website's is.
 	 */
-	public static function attemptLogin($email, $password, $device_label = NULL) {
+	public static function attemptLogin($email, $password, $device_label = NULL, $totp_code = NULL) {
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
 		// $email is what the caller typed: an email or a username. GetByLogin
 		// never returns a deleted account.
@@ -921,20 +924,18 @@ class ApiAuth {
 			return array('ok' => false, 'user' => $user ?: null);
 		}
 
-		// Said only after the password verifies, like activation below.
-		if (!$user->actions_allowed()) {
-			return array('ok' => false, 'user' => $user, 'reason' => 'disabled');
-		}
-		// A machine account holds no session: its work goes through machine keys.
-		if ($user->is_machine_account()) {
-			return array('ok' => false, 'user' => $user, 'reason' => 'machine');
+		// Said only after the password verifies.
+		$refusal = self::accountRefusal($user);
+		if ($refusal !== null) {
+			return array('ok' => false, 'user' => $user) + $refusal;
 		}
 
-		$settings = Globalvars::get_instance();
-		if ($settings->get_setting('activation_required_login') && $user->get('usr_email') && !$user->get('usr_is_activated')) {
-			require_once(PathHelper::getIncludePath('includes/Activation.php'));
-			Activation::email_activate_send($user);
-			return array('ok' => false, 'user' => $user, 'reason' => 'activation_required');
+		// The second factor, where the website's sign-in asks one: the account
+		// holds a factor and its cadence is every_login. A key lasts far longer
+		// than a website session, so it is never handed over on a password alone.
+		$factor = self::loginFactorRefusal($user, $totp_code);
+		if ($factor !== null) {
+			return array('ok' => false, 'user' => $user, 'reason' => $factor);
 		}
 
 		$minted = ApiKey::CreateSessionKey($user->key, $device_label);
@@ -944,6 +945,78 @@ class ApiAuth {
 			'api_key'    => $minted['api_key'],
 			'secret_key' => $minted['secret_key'],
 		);
+	}
+
+	/**
+	 * Why this account gets no session key however it proved itself, or null:
+	 * array('reason' => 'disabled' | 'machine' | 'activation_required' |
+	 * 'ip_blocked') ('ip_blocked' also carries 'ip', the address read). Every
+	 * door that mints a key for a proved credential asks here first, so the
+	 * doors cannot differ on it. Call it only once the credential is proved:
+	 * the answer says things about the account, and an unactivated account is
+	 * sent its activation email again.
+	 */
+	public static function accountRefusal(User $user): ?array {
+		if (!$user->actions_allowed()) {
+			return array('reason' => 'disabled');
+		}
+		// A machine account holds no session: its work goes through machine keys.
+		if ($user->is_machine_account()) {
+			return array('reason' => 'machine');
+		}
+		$settings = Globalvars::get_instance();
+		if ($settings->get_setting('activation_required_login') && $user->get('usr_email') && !$user->get('usr_is_activated')) {
+			require_once(PathHelper::getIncludePath('includes/Activation.php'));
+			Activation::email_activate_send($user);
+			return array('reason' => 'activation_required');
+		}
+		// The account's address list, as the website's sign-in reads it
+		// (login_logic): the same auth-grade address.
+		$client_ip = (string)SessionControl::get_client_ip(true);
+		if (!$user->is_ip_allowed($client_ip)) {
+			return array('reason' => 'ip_blocked', 'ip' => $client_ip);
+		}
+		return null;
+	}
+
+	/**
+	 * Why a password sign-in may not finish for want of a second factor, or
+	 * null when it may. Asked after the password verified. The code is an
+	 * authenticator code or a backup code, checked and counted as the
+	 * website's /verify-totp checks and counts one (feature 'totp', five
+	 * misses in five minutes a network), so the two doors share one allowance.
+	 *
+	 * @return string|null 'second_factor_required' (none sent),
+	 *         'second_factor_unavailable' (the account's factor is a passkey,
+	 *         which a password sign-in here cannot ask for),
+	 *         'second_factor_limited' (too many misses), 'second_factor_invalid'
+	 *         or 'second_factor_used' (a code already spent)
+	 */
+	private static function loginFactorRefusal(User $user, $totp_code): ?string {
+		if (!SessionControl::get_instance()->user_has_second_factor($user) || $user->two_factor_cadence() !== 'every_login') {
+			return null;
+		}
+		if (!$user->has_totp_enabled()) {
+			return 'second_factor_unavailable';
+		}
+		$canonical = strtoupper(preg_replace('/[\s-]+/', '', (string)$totp_code));
+		if ($canonical === '') {
+			return 'second_factor_required';
+		}
+		if (!RequestLogger::check_attempt_limit('totp', 5, 300, false)) {
+			return 'second_factor_limited';
+		}
+		$valid = false;
+		if (preg_match('/^\d{6}$/', $canonical)) {
+			$valid = $user->verify_totp($canonical);
+		} elseif (preg_match('/^[A-Z0-9]{8}$/', $canonical)) {
+			$valid = $user->verify_backup_code($canonical);
+		}
+		RequestLogger::log('totp', 'totp_attempt', (bool)$valid, array('user_id' => $user->key, 'note' => 'auth/login'));
+		if ($valid) {
+			return null;
+		}
+		return $user->totp_code_already_used($canonical) ? 'second_factor_used' : 'second_factor_invalid';
 	}
 
 	/**

@@ -110,6 +110,8 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.40 - the remember-me sign-in reads the account's address list (usr_allowed_ips), as the form does;
+ *                is_safe_return() is same_site_return()'s test, so a backslash or control character is refused
  * @version 1.39 - no navigation gate applies to a page_probe viewer (the admin second-factor gate turned every admin probe away)
  * @version 1.38 - a remember-me cookie lasts 30 days and carries the proof that its sign-in proved the second
  *                factor; carrying that sign-in on asks nothing (every_login asks at each sign-in, not each session)
@@ -788,6 +790,13 @@ class SessionControl{
 
 		if ($user_obj->actions_allowed() !== TRUE) {
 			$this->delete_cookie('tt');
+			return FALSE;
+		}
+
+		// The account's address list, as the sign-in form reads it: a
+		// remembered browser on an address the list does not hold is not
+		// signed in. The cookie stays, for when it is back on a listed one.
+		if (!$user_obj->is_ip_allowed((string)self::get_client_ip(true))) {
 			return FALSE;
 		}
 
@@ -1805,12 +1814,19 @@ class SessionControl{
 	 * `/<tab>/host` is another site too. Anything else comes back as /profile.
 	 */
 	public static function same_site_return(string $return_url): string {
-		if ($return_url === '' || $return_url[0] !== '/'
-				|| (isset($return_url[1]) && $return_url[1] === '/')
-				|| preg_match('/[\x00-\x20\x7f\\\\]/', $return_url)) {
-			return '/profile';
-		}
-		return $return_url;
+		return self::is_local_path($return_url) ? $return_url : '/profile';
+	}
+
+	/**
+	 * Whether a string is a path on this site and nothing a browser reads as
+	 * another: it starts with one slash, not two, and holds no backslash
+	 * (a browser reads '/\host' as '//host'), space or control character.
+	 * The one test behind same_site_return() and is_safe_return().
+	 */
+	private static function is_local_path(string $url): bool {
+		return $url !== '' && $url[0] === '/'
+			&& !(isset($url[1]) && $url[1] === '/')
+			&& !preg_match('/[\x00-\x20\x7f\\\\]/', $url);
 	}
 
 	function get_permission() {
@@ -2432,14 +2448,14 @@ class SessionControl{
 
 	/**
 	 * A destination a page may hand the sign-in form (/login?return=/somewhere)
-	 * and the form may store: a local path only — no scheme, no
-	 * protocol-relative host, and never /login itself. The same rule the
+	 * and the form may store: a local path only (is_local_path(): no scheme,
+	 * no protocol-relative host, no backslash or control character), and
+	 * never /login itself. The same rule the
 	 * post-login redirect applies when it reads the slot back.
 	 */
 	static function is_safe_return($candidate) {
 		$candidate = (string)$candidate;
-		return $candidate !== '' && strpos($candidate, '/') === 0
-			&& strpos($candidate, '//') !== 0 && strpos($candidate, '/login') !== 0;
+		return self::is_local_path($candidate) && strpos($candidate, '/login') !== 0;
 	}
 
 	//THE FORMFIELDS FUNCTIONS STORE A FORM FOR LATER RETRIEVAL (AFTER AN ERROR FOR EXAMPLE)

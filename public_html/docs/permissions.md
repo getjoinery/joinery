@@ -118,6 +118,11 @@ An admin page's first line after `<?php` is its header:
   dynamic route inside `/admin/` (its `view` file). Signed out, the sign-in
   page; below the level, a 401. Undeclared, or a header that does not parse,
   needs 10.
+- **The file checked is the file run.** The route that runs a plugin's
+  `admin/` page asks `AdminPageAccess::fileForPath()` for its file, and each
+  place that includes an admin page asks that file's level again before
+  including it. A plugin admin page is one segment after `/admin/`: a longer
+  path, or a file below the directory (`admin/logic/`), is a 404.
 - **A route opts out** with `'admin_page_check' => false` on the route:
   `/admin/server_manager/publish_theme`, which other sites fetch with no session.
 - **Menus derive.** An admin or member menu entry shows to whoever may open the

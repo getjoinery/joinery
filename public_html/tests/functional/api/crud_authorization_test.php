@@ -283,6 +283,26 @@ try {
 	$staff_count = $r['json']['num_results'] ?? -1;
 	check($staff_count >= 3, 'staff num_results is the unfiltered total (>= 3)', 'got ' . $staff_count);
 
+	// A model with its own read rule and no owner column (Message): the list
+	// admits a member one row at a time, so its count is of what it shows.
+	$staff_user = new User($staff->key, TRUE);
+	$msgs = array();
+	foreach (array(1, 2) as $n) {
+		$msg = new Message(NULL);
+		$msg->set('msg_usr_user_id_sender', $staff_user->key);
+		$msg->set('msg_usr_user_id_recipient', $user_b->key);
+		$msg->set('msg_body', 'count scoping ' . $suffix . ' ' . $n);
+		$msg->set('msg_sent_time', 'now');
+		SystemBase::rule_checked_write(function () use ($msg) { $msg->save(); });
+		harness_register_row('msg_messages', 'msg_message_id', $msg->key);
+		$msgs[] = $msg;
+	}
+	$r = api_request('GET', '/api/v1/Messages?numperpage=50&user_id_recipient=' . $user_b->key, $ha);
+	check($r['status'] === 200 && ($r['json']['num_results'] ?? -1) === 0 && ($r['json']['data'] ?? null) === array(),
+		'A, in neither message, is shown none and told of none', 'status ' . $r['status'] . ' num_results ' . json_encode($r['json']['num_results'] ?? null));
+	$r = api_request('GET', '/api/v1/Messages?numperpage=50&user_id_recipient=' . $user_b->key, $hs);
+	check(($r['json']['num_results'] ?? -1) >= 2, 'staff at the read level get the whole count', 'got ' . json_encode($r['json']['num_results'] ?? null));
+
 	// ------------------------------------------------------------------
 	section('Layer 3 — write floor (privileged + credential columns dropped)');
 	$before = new User($user_a->key, TRUE);

@@ -17,24 +17,9 @@ function passkey_login_options_logic(array $input): LogicResult {
 
 	$email = isset($input['email']) ? trim($input['email']) : '';
 
-	// Best-effort early check for the vault-activation flip (docs/sealed_vault.md):
-	// only fires for a resolved account with a vault, so a nonexistent or
-	// vault-less account still falls through to the normal (ambiguous) options
-	// response below. The verify-side check is the actual enforcement - a
-	// usernameless request can't be checked here at all.
-	if ($email !== '') {
-		require_once(PathHelper::getIncludePath('data/users_class.php'));
-		require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
-		$existing_user = User::GetByLogin($email);
-		if ($existing_user && $existing_user->key && UserEncryptionVault::loadForUser($existing_user->key)) {
-			RequestLogger::log('passkey_login', 'options', false);
-			return LogicResult::error(
-				'This account signs in with a password - your vault requires it as a second factor. '
-				. 'Your passkey still works to confirm sensitive actions and unlock your vault.'
-			);
-		}
-	}
-
+	// A typed name gets the same kind of answer whoever it belongs to, or
+	// nobody: a vault holder, who signs in with a password, is told so only
+	// after the passkey is proved (passkey_login_verify), never here.
 	try {
 		$service = new PasskeyService();
 		$options = $service->getAuthenticationOptions($email !== '' ? $email : null);

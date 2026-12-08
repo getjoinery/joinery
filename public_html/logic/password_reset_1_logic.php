@@ -42,11 +42,18 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$sent_message = 'Next step: Check your email for a message from us with a link to enter your new password.  If you do not receive an email from us within a few minutes, please check your spam folder.'
 			. '  No email on your account? Reset with your authenticator app or passkey instead, or ask an administrator.';
 
-		if ($user) {
-			if($user->get('usr_password_recovery_disabled')){
-					return LogicResult::error('This feature is turned off for this user.  Please email us to recover your password.');
-			}
-
+		// An account with recovery turned off is sent nothing and gets the one
+		// answer too: a refusal naming it would say the account exists.
+		if ($user && $user->get('usr_password_recovery_disabled')) {
+			RequestLogger::log('password_reset', 'reset_request', false, [
+				'user_id' => $user->key,
+				'note' => 'Password recovery is turned off for this account',
+			]);
+			$page_vars['message_type'] = 'success';
+			$page_vars['message_title'] = 'Reset code sent';
+			$page_vars['message'] = $sent_message;
+		}
+		else if ($user) {
 			RequestLogger::log('password_reset', 'reset_request', true, [
 				'note' => 'Password reset sent to: ' . $email,
 			]);

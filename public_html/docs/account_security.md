@@ -44,7 +44,8 @@ sign-in form keeps that page in the session's return slot
 (`SessionControl::set_return()`), and both doors out of the form read it: a
 sign-in redirects there, and a registration started from the form's own link
 lands there too, because a new account is signed in from birth. Only a local
-path is kept — no scheme, no protocol-relative host, never `/login` — and the
+path is kept — no scheme, no protocol-relative host, no backslash, space or
+control character (a browser reads `/\host` as `//host`), never `/login` — and the
 same rule (`SessionControl::is_safe_return()`) is applied again when the slot
 is read back, so the slot can never become an open redirect. A signed-in
 member handed a return goes straight to it. Pinned by
@@ -149,6 +150,17 @@ signed-in page request, and `check_permission()` runs it too, so a page whose
 logic checks only `is_logged_in()` cannot step around a gate. JSON and file
 surfaces (`/api/`, `/ajax/`, `/uploads/`, assets) are not navigation and keep
 their own rules; a CLI run has no request and meets no gate.
+
+**The password change and the terms hold the API too.** A person who owes
+either is refused 403 `AccountHold` on their own credential (their browser
+session, a session key of an app or linked device), with `data.owed`
+(`password_change` or `terms`) and `data.settle`, the page that settles it
+(`AccountHold`, asked in `api/apiv1.php` before any record or action).
+`/api/v1/auth/*` still answers (who am I, sign out, the web-session bridge an
+app opens the settling page with), and so do the actions that settle a debt
+(`AccountHold::SETTLING_ACTIONS`). A machine key and an app credential are not
+a person at a screen and are not held. The setup wizard and the second-factor
+gates are page holds only: their pages enroll through `/api/v1`.
 
 Which terms a person owes is `TermsOwed`'s answer, read by the gate, the terms
 page and the password pages alike. A member owes the site's own terms
@@ -341,6 +353,13 @@ instead of stranding it at a factor prompt it cannot complete. This is separate
 from the vault: a
 passkey used here confirms *presence for the session*; it does not open the
 vault (that is a distinct user-verification ceremony).
+
+**The app sign-in asks the same factor.** `POST /api/v1/auth/login` mints a
+session key for an `every_login` account only with a valid `totp_code` beside
+the password (an authenticator code or a backup code, counted in the same
+allowance as `/verify-totp`); an account whose only factor is a passkey links
+its device from the website instead (`ApiAuth::attemptLogin()`,
+[API § auth/login](api.md#post-apiv1authlogin--unauthenticated)).
 
 **The divert runs on every request, and exempts its own hand-off.** The pending
 state is stashed by the sign-in itself and by the remember-me cookie path
@@ -812,6 +831,12 @@ a prefix length out of range, a zone id, brackets, an IPv4 prefix written in
 IPv6 form — is refused when the page is
 saved, naming the entry. `IpAddress::matchesEntry()` and
 `IpAddress::entryProblem()` are the one reading of an entry.
+
+The list is read wherever the account signs in (`User::is_ip_allowed()`): the
+password form, a passkey sign-in, a remembered browser's cookie (which stays,
+for when the browser is back on a listed address), the emailed activation
+link, and the app sign-in (`POST /api/v1/auth/login`). It is read at sign-in,
+not on each later request.
 
 ## What each action requires
 

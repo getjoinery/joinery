@@ -22,6 +22,9 @@
  * class owns only the transport concerns — method checks, request parsing,
  * request logging, and response shaping (user_summary).
  *
+ * @version 1.14.0 - auth/session carries 'hold': what the person owes before the API answers them (AccountHold), or null
+ * @version 1.13.0 - auth/login reads the account's address list and asks the second factor an every-login account
+ *   owes (totp_code), as the website's sign-in does
  * @version 1.12.0 - a device_link may name an app purpose with a link page (AppAccess::linkPage); its approval is that
  *   page's, and the poll hands over the purpose's app password instead of a session key
  * @version 1.11.0 - a device_link opened with a public key gets a code made from that key (DeviceLink::issue_code)
@@ -91,7 +94,7 @@ class ApiAuthEndpoint {
 		$endpoint = strtolower($url_segments[3] ?? '');
 
 		if ($endpoint === 'session') {
-			self::handle_session($api_user);
+			self::handle_session($api_user, $api_entry);
 		}
 
 		if ($endpoint === 'web_session') {
@@ -132,7 +135,7 @@ class ApiAuthEndpoint {
 		// account-existence oracle — and every failure counts toward the
 		// api_auth rate limit via the log below.
 		require_once(PathHelper::getIncludePath('includes/ApiAuth.php'));
-		$result = ApiAuth::attemptLogin($email, $password, $device_label);
+		$result = ApiAuth::attemptLogin($email, $password, $device_label, $params['totp_code'] ?? NULL);
 
 		if (!$result['ok']) {
 			// Valid credentials on a disabled account: refused with the web
@@ -170,6 +173,41 @@ class ApiAuthEndpoint {
 				api_error('This account requires email activation before signing in. '
 					. 'An activation email has been sent to ' . $result['user']->get('usr_email')
 					. ' — click the link inside to activate.', 'AuthenticationError', 403);
+			}
+			// The right password from an address the account's list does not
+			// hold: the website sign-in's refusal.
+			if (($result['reason'] ?? '') === 'ip_blocked') {
+				RequestLogger::log('api_auth', 'auth/login', false, [
+					'user_id' => $result['user']->key,
+					'status_code' => 403,
+					'error_type' => 'AuthenticationError',
+					'note' => 'Address not on the account\'s list'
+				]);
+				api_error('Login from this IP address (' . $result['ip'] . ') is not permitted for this account.',
+					'AuthenticationError', 403);
+			}
+			// The right password on an account that proves a second factor at
+			// every sign-in. With no code sent the answer asks for one and is
+			// not a failed sign-in: the caller sends the same request again
+			// with totp_code. A wrong code is one, here and under 'totp'.
+			$factor_messages = array(
+				'second_factor_required'    => 'Enter the 6-digit code from your authenticator app, or a backup code.',
+				'second_factor_unavailable' => 'This account confirms each sign-in with a passkey. Sign in on the website and link this device from there.',
+				'second_factor_limited'     => 'Too many verification attempts. Please wait 5 minutes and try again.',
+				'second_factor_used'        => 'That code was already used to sign in. Wait for the next code in your app and enter that one.',
+				'second_factor_invalid'     => 'That code did not match. Please try again.',
+			);
+			if (isset($factor_messages[$result['reason'] ?? ''])) {
+				$reason = $result['reason'];
+				$asks = ($reason === 'second_factor_required' || $reason === 'second_factor_unavailable');
+				RequestLogger::log('api_auth', 'auth/login', $asks, [
+					'user_id' => $result['user']->key,
+					'status_code' => $reason === 'second_factor_limited' ? 429 : 401,
+					'error_type' => 'SecondFactorRequired',
+					'note' => $reason
+				]);
+				api_error($factor_messages[$reason], 'SecondFactorRequired',
+					$reason === 'second_factor_limited' ? 429 : 401, array('reason' => $reason));
 			}
 			RequestLogger::log('api_auth', 'auth/login', false, [
 				'user_id' => $result['user'] ? $result['user']->key : NULL,
@@ -432,7 +470,7 @@ class ApiAuthEndpoint {
 	 * GET /api/v1/auth/session — the "who am I / what may I do" call.
 	 * Always exits.
 	 */
-	protected static function handle_session($api_user) {
+	protected static function handle_session($api_user, $api_entry = null) {
 		if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
 			api_error('Session endpoint must use GET method', 'ActionError', 405);
 		}
@@ -442,7 +480,14 @@ class ApiAuthEndpoint {
 			'status_code' => 200
 		]);
 
-		api_success(self::user_summary($api_user));
+		// 'hold' is what the person owes before the rest of the API answers
+		// their own credential (AccountHold): null, or the debt and the page
+		// that settles it. An app asks here to learn that a hold is over.
+		$summary = self::user_summary($api_user);
+		$held_credential = ($api_entry === null || $api_entry->is_session());
+		$hold = $held_credential ? AccountHold::owed($api_user) : null;
+		$summary['hold'] = $hold === null ? null : array('owed' => $hold['owed'], 'settle' => $hold['settle']);
+		api_success($summary);
 	}
 
 	/**

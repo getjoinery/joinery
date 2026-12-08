@@ -21,6 +21,8 @@
  * and a plugin's dynamic route inside /admin/ names its view file. An
  * inactive plugin's pages are not served, so they map to no file.
  *
+ * @version 1.5 - a plugin admin page is one segment after /admin/; the route that runs the page asks
+ *                fileForPath() for its file, so the file checked is the file run
  * @version 1.4 - the menu cache is one RamStore entry holding every page's level, read once a request
  *                and written once at its end (strategy/object_free_window_store.md WP3)
  * @version 1.3 - the menu cache is read through ApcuStore::fetch() (unseal_daemon.md C4)
@@ -63,7 +65,9 @@ final class AdminPageAccess {
 		$candidates = array();
 		if ($view !== null && $view !== '') {
 			$candidates[] = (substr($view, -4) === '.php') ? $view : $view . '.php';
-		} elseif (preg_match('#^/plugins/([a-z0-9_]+)/admin(?:/(.*))?$#', $path, $m)) {
+		} elseif (preg_match('#^/plugins/([a-z0-9_]+)/admin(?:/([^/]+))?$#', $path, $m)) {
+			// One segment: a page is a file directly in the plugin's admin
+			// directory, never one in a directory below it (admin/logic/).
 			if (self::pluginServes($m[1])) {
 				$candidates[] = "plugins/{$m[1]}/admin/" . (($m[2] ?? '') !== '' ? $m[2] : 'index') . '.php';
 			}

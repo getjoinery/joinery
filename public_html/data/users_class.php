@@ -1692,10 +1692,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 * @param int $photo_id EntityPhoto ID to set as primary
 	 */
 	function set_primary_photo($photo_id) {
-		require_once(PathHelper::getIncludePath('data/entity_photos_class.php'));
-
-		$photo = new EntityPhoto($photo_id, TRUE);
-		$this->set('usr_pic_picture_id', $photo->get('eph_fil_file_id'));
+		// Only one of this user's own photos (EntityPhoto::fileOfPhotoFor()).
+		$this->set('usr_pic_picture_id', EntityPhoto::fileOfPhotoFor($photo_id, 'user', $this->key));
 		$this->save();
 	}
 

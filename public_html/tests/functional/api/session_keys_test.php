@@ -176,6 +176,59 @@ try {
 	if (!empty($res['ok'])) { harness_register_key_id($res['api_key']->key); }
 
 	// ------------------------------------------------------------------
+	section('auth/login asks what the website\'s sign-in asks: the address list and the second factor');
+	$guarded = make_user($suffix . 'G');
+	$guarded_pass = 'TestPassword_' . $suffix . 'G';
+	$guarded->set('usr_allowed_ips', json_encode(array('198.51.100.7')));
+	$guarded->save();
+	$res = ApiAuth::attemptLogin($guarded->get('usr_email'), $guarded_pass);
+	check($res['ok'] === false && ($res['reason'] ?? '') === 'ip_blocked',
+		'the right password from an address the account\'s list does not hold mints no key', var_export($res['reason'] ?? $res['ok'], true));
+	$res = ApiAuth::attemptLogin($guarded->get('usr_email'), 'definitely-wrong');
+	check($res['ok'] === false && !isset($res['reason']), 'a wrong password there stays the generic failure');
+	$guarded->set('usr_allowed_ips', NULL);
+	$guarded->save();
+
+	$totp_secret = 'JBSWY3DPEHPK3PXP';
+	$guarded->enable_totp($totp_secret);
+	$guarded = new User($guarded->key, TRUE);
+	$res = ApiAuth::attemptLogin($guarded->get('usr_email'), $guarded_pass);
+	check($res['ok'] === false && ($res['reason'] ?? '') === 'second_factor_required',
+		'an every-login account gets no key on its password alone', var_export($res['reason'] ?? $res['ok'], true));
+	$res = ApiAuth::attemptLogin($guarded->get('usr_email'), $guarded_pass, NULL, '000000');
+	check($res['ok'] === false && ($res['reason'] ?? '') === 'second_factor_invalid', 'nor with a wrong code',
+		var_export($res['reason'] ?? $res['ok'], true));
+	$res = ApiAuth::attemptLogin($guarded->get('usr_email'), 'definitely-wrong', NULL, \OTPHP\TOTP::createFromSecret($totp_secret)->at(time()));
+	check($res['ok'] === false && !isset($res['reason']), 'a wrong password with a right code is the generic failure, and the code is not spent');
+	$code = \OTPHP\TOTP::createFromSecret($totp_secret)->at(time());
+	$res = ApiAuth::attemptLogin($guarded->get('usr_email'), $guarded_pass, NULL, $code);
+	check($res['ok'] === true, 'the password and the code mint a key', var_export($res['reason'] ?? $res['ok'], true));
+	if (!empty($res['ok'])) { harness_register_key_id($res['api_key']->key); }
+	$res = ApiAuth::attemptLogin($guarded->get('usr_email'), $guarded_pass, NULL, $code);
+	check($res['ok'] === false && ($res['reason'] ?? '') === 'second_factor_used', 'the same code does not mint a second',
+		var_export($res['reason'] ?? $res['ok'], true));
+	$guarded = new User($guarded->key, TRUE);
+	$guarded->set('usr_2fa_cadence', 'sensitive_only');
+	$guarded->save();
+	$res = ApiAuth::attemptLogin($guarded->get('usr_email'), $guarded_pass);
+	check($res['ok'] === true, 'a sensitive-only account signs in on its password, as on the website');
+	if (!empty($res['ok'])) { harness_register_key_id($res['api_key']->key); }
+	$r = harness_request('POST', '/api/v1/auth/login', array(
+		'body' => array('email' => $guarded->get('usr_email'), 'password' => $guarded_pass), 'encode' => 'json'));
+	check($r['status'] === 200, 'over HTTP the sensitive-only sign-in is a 200', 'status ' . $r['status']);
+	if (!empty($r['json']['data']['public_key'])) {
+		$minted_row = ApiKey::GetByColumn('apk_public_key', $r['json']['data']['public_key']);
+		if ($minted_row) { harness_register_key_id($minted_row->key); }
+	}
+	$guarded->set('usr_2fa_cadence', 'every_login');
+	$guarded->save();
+	$r = harness_request('POST', '/api/v1/auth/login', array(
+		'body' => array('email' => $guarded->get('usr_email'), 'password' => $guarded_pass), 'encode' => 'json'));
+	check($r['status'] === 401 && ($r['json']['errortype'] ?? '') === 'SecondFactorRequired'
+		&& ($r['json']['data']['reason'] ?? '') === 'second_factor_required',
+		'and the every-login one a 401 SecondFactorRequired naming the reason', 'status ' . $r['status'] . ' ' . substr((string)$r['body'], 0, 200));
+
+	// ------------------------------------------------------------------
 	section('CRUD via session key (acceptance #2)');
 	$r = api_request('GET', '/api/v1/User/' . $user_a->key, key_headers($phone_pub, $phone_sec));
 	check($r['status'] === 200, 'GET own User returns 200', $r['raw']);

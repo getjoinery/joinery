@@ -5296,6 +5296,18 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 		$bind_params = [];
 		$operation = $this->operation;
 
+		// Deleted or live is which rows are searched, never one of the things
+		// searched for: under OR it would match every live row whatever the
+		// other terms said. So an OR search keeps it outside, as an AND.
+		$deleted_scope = null;
+		if (strtoupper((string)$operation) === 'OR') {
+			$delete_column = $this->delete_time_column($table);
+			if ($delete_column && isset($filters[$delete_column]) && is_string($filters[$delete_column])) {
+				$deleted_scope = "($delete_column " . $filters[$delete_column] . ')';
+				unset($filters[$delete_column]);
+			}
+		}
+
 		// The column prefix a sort may leave off: the model's own when this is
 		// its table (a sandboxed model's columns do not start with its table's
 		// first segment), else everything before the table's first underscore.
@@ -5329,6 +5341,9 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 		}
 
 		$inner_sql = !empty($where_clauses) ? implode(" $operation ", $where_clauses) : '';
+		if ($deleted_scope !== null) {
+			$inner_sql = ($inner_sql !== '') ? '(' . $inner_sql . ') AND ' . $deleted_scope : $deleted_scope;
+		}
 
 		// API owner-scope: a mandatory outer AND that the per-class $operation (which may
 		// be OR) cannot escape. Bound last, matching its position at the end of the SQL.

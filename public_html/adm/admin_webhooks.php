@@ -1,5 +1,5 @@
 <?php
-/** @joinery-admin class=config */
+/** @joinery-admin class=keys */
 /**
  * Admin: Webhooks — the list. See adm/logic/admin_webhooks_logic.php.
  *

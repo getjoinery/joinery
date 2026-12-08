@@ -556,6 +556,22 @@ $golden = array(
 	'derivation_two_contexts' => $svc->getDerivationOptions($owner, 'vault-kek', null, '', 'vault-root-kek'),
 	'diagnostic' => $svc->getDiagnosticOptions($owner, array('uv' => 'preferred', 'prf' => true)),
 );
+// A name with no passkey to list gets made-up ids: the same each time, its
+// own, and never an empty list, so the answer does not say who has an account.
+$ids_of = function (array $options) {
+	return array_map(function ($c) { return (string)$c['id']; }, $options['allowCredentials'] ?? array());
+};
+$nobody = 'nobody_' . strtolower(LibraryFunctions::random_string(8)) . '@example.com';
+$decoy_a = $ids_of($svc->getAuthenticationOptions($nobody));
+$decoy_b = $ids_of($svc->getAuthenticationOptions(strtoupper($nobody)));
+$decoy_other = $ids_of($svc->getAuthenticationOptions('x' . $nobody));
+check(count($decoy_a) >= 1 && count($decoy_a) <= 2, 'a name with no account is listed one or two credentials', json_encode($decoy_a));
+check($decoy_a === $decoy_b, 'the same ones on every ask, however the name is typed');
+check($decoy_a !== $decoy_other, 'and another name gets its own');
+check(!array_intersect($decoy_a, $ids_of($golden['authentication_by_email'])) && count($ids_of($golden['authentication_by_email'])) >= 1,
+	'an account with passkeys is listed its own, none made up');
+check($ids_of($svc->getAuthenticationOptions()) === array(), 'no name typed lists none (any passkey on the device may answer)');
+
 // What the placeholders hide, checked directly. (Note: the options are decoded
 // to PHP arrays, so a fixture cannot tell {} from []: registration.json's
 // "prf": [] is what the service really returns today, not a fixture bug.)

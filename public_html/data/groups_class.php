@@ -17,6 +17,7 @@ class GroupException extends SystemBaseException {}
 /**
  * Group - a named set of members (users, events, ...) under a category.
  *
+ * @version 1.2 - not public over the API: read at the model's own level
  * @version 1.1 - get_member_ids_for_member(): every membership row behind one
  *                member, read once (specs/post_release_fleet_defects.md B4.2)
  */
@@ -26,11 +27,11 @@ class Group extends SystemBase {
 	public static $access_class = 'content';
 	public static $pkey_column = 'grp_group_id';
 
-	// REST CRUD exposure (Layer 1). Public catalog content (Bucket A): readable,
-	// writable, and world-readable; writes inherit the deny-by-default scope.
+	// REST CRUD exposure (Layer 1). Readable and writable at the model's own
+	// levels (content). A group is how the site sorts its members (a plan, a
+	// segment), not catalog content: its name is not every member's to read.
 	public static $api_readable = true;
 	public static $api_writable = true;
-	public static $api_public_read = true;
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;

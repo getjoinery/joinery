@@ -97,6 +97,21 @@ try {
 	$items = $r['json']['data']['items'] ?? array();
 	check(!empty($items) && ($items[0]['id'] ?? null) === 0 && ($items[0]['text'] ?? '') === 'None',
 		'includenone prepends the {id:0, text:None} row');
+	$gone = make_user($suffix . 'DEL');
+	$gone->set('usr_first_name', 'Zqdeleted' . $suffix);
+	$gone->save();
+	$gone->soft_delete();
+	$found = function ($r) use ($gone) {
+		foreach (($r['json']['data']['items'] ?? array()) as $item) { if ((int)$item['id'] === (int)$gone->key) return true; }
+		return false;
+	};
+	$r = api_request('POST', '/api/v1/action/user_search', $H_staff, array('q' => 'Zqdeleted' . $suffix));
+	check($r['status'] === 200 && !$found($r), 'a deleted user is not found by default', json_encode($r['json']['data']['items'] ?? null));
+	$r = api_request('POST', '/api/v1/action/user_search', $H_staff, array('q' => 'Zqdeleted' . $suffix, 'searchdeleted' => true));
+	check($r['status'] === 200 && $found($r), 'and is with searchdeleted', json_encode($r['json']['data']['items'] ?? null));
+	$r = api_request('POST', '/api/v1/action/user_search', $H_staff, array('q' => 'zqnomatch' . $suffix));
+	check($r['status'] === 200 && count($r['json']['data']['items'] ?? array(1)) === 0, 'a term matching no one finds no one: live-or-deleted is not a search term',
+		(string)count($r['json']['data']['items'] ?? array()));
 
 	// ------------------------------------------------------------------
 	section('image_list — floor 5, {images,total,hasMore}');

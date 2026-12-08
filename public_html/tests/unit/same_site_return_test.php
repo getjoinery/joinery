@@ -28,7 +28,10 @@ foreach (array('' => 'empty', 'profile' => 'no leading slash', 'https://evil.com
 		"/\\evil.com" => 'slash-backslash', "/\t/evil.com" => 'a tab', "/\n/evil.com" => 'a newline', "/\r/evil.com" => 'a carriage return',
 		"/a b" => 'a space', "/p\\q" => 'a backslash later on', "/x\x7f" => 'DEL') as $bad => $why) {
 	check(SessionControl::same_site_return($bad) === '/profile', 'refused: ' . $why);
+	check(!SessionControl::is_safe_return($bad), 'is_safe_return refuses it too (the sign-in return): ' . $why);
 }
+check(SessionControl::is_safe_return('/profile?a=1') && !SessionControl::is_safe_return('/login?x=1'),
+	'is_safe_return keeps a local path and refuses /login');
 check(strpos((string)SessionControl::stepup_redirect("/\t/evil.com")->redirect, rawurlencode('/profile')) !== false,
 	'stepup_redirect sends a bad return to /profile too');
 

@@ -6,6 +6,7 @@
  * (data.items = [{id, text}]). Search branches: an '@' searches by email; a
  * multi-word term searches full name; a single word searches first/last/nickname
  * and, when numeric, the user id.
+ * Deleted users are left out unless searchdeleted is sent.
  */
 
 function user_search_logic(array $input): LogicResult {
@@ -41,7 +42,8 @@ function user_search_logic(array $input): LogicResult {
 		}
 	}
 
-	if ($searchdeleted) {
+	// Deleted users are left out unless the caller asks for them.
+	if (!$searchdeleted) {
 		$search_criteria['deleted'] = false;
 	}
 
@@ -79,7 +81,7 @@ function user_search_logic_descriptor(): array {
 		'input'       => [
 			'q'            => ['type' => 'string', 'required' => false, 'label' => 'Search term'],
 			'includenone'  => ['type' => 'bool',   'required' => false, 'label' => 'Prepend a None row'],
-			'searchdeleted'=> ['type' => 'bool',   'required' => false, 'label' => 'Exclude deleted users'],
+			'searchdeleted'=> ['type' => 'bool',   'required' => false, 'label' => 'Include deleted users'],
 			'aoffset'      => ['type' => 'int',    'required' => false, 'label' => 'Result offset'],
 			'asort'        => ['type' => 'string', 'required' => false, 'label' => 'Sort column'],
 			'asdirection'  => ['type' => 'string', 'required' => false, 'label' => 'Sort direction'],

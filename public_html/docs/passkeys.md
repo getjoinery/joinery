@@ -90,6 +90,16 @@ is restricted to ES256/RS256. Registration asks for a discoverable credential
 list only works with resident keys; `preferred`, not `required`, so old security
 keys still enroll).
 
+**Sign-in options never say who has an account.** For a typed name the
+allow list is that account's passkeys; for a name with no account, or an
+account with no passkey, it is one or two made-up credential ids
+(`PasskeyService::decoyCredentialIds()`): worked out from the name with a key
+only the site holds (`SecretBox::purposeKey()`), so the same name gets the
+same ids on every ask, in the lengths real authenticators use. No
+authenticator holds them, so nothing can be signed with one. With no name
+typed the list is empty and any passkey on the device may answer. The
+password-reset passkey door gives the same answer.
+
 Sign-count regression is flagged, not fatal (`PasskeyFlaggingCounterChecker`):
 synced passkeys (iCloud Keychain, Google Password Manager) legitimately report a
 counter of 0 on every use, so only a genuine same-or-lower nonzero counter logs a
@@ -100,9 +110,8 @@ withdrawn from any account that has a [Sealed Vault](sealed_vault.md) —
 `logic/passkey_login_verify_logic.php` checks for one immediately after the
 assertion verifies and, if found, undoes the session `verifyAuthentication()`
 just established and rejects, pointing the user at their password.
-`logic/passkey_login_options_logic.php` makes the same check early for an
-email-scoped request as a friendlier rejection, but the verify-side check is
-the actual enforcement (a usernameless request has no account to check yet).
+The options step says nothing of it: a vault holder is told only after the
+passkey is proved, so a typed name never reveals that its account has a vault.
 Step-up and vault-unlock ceremonies are unaffected — only passwordless
 sign-in is withdrawn.
 

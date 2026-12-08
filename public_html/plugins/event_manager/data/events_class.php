@@ -646,10 +646,8 @@ function get_leader() {
 	 * @param int $photo_id EntityPhoto ID to set as primary
 	 */
 	function set_primary_photo($photo_id) {
-		require_once(PathHelper::getIncludePath('data/entity_photos_class.php'));
-
-		$photo = new EntityPhoto($photo_id, TRUE);
-		$this->set('evt_fil_file_id', $photo->get('eph_fil_file_id'));
+		// Only one of this event's own photos (EntityPhoto::fileOfPhotoFor()).
+		$this->set('evt_fil_file_id', EntityPhoto::fileOfPhotoFor($photo_id, 'event', $this->key));
 		$this->save();
 	}
 

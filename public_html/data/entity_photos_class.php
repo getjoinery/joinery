@@ -6,6 +6,7 @@
  * via entity_type + entity_id pattern. Supports ordering, primary flag,
  * and captions.
  *
+ * @version 1.2.0 - fileOfPhotoFor(): the one check every set_primary_photo() asks; a photo is the thing's own or refused
  * @version 1.1.0 - access_owner_is(): a user's own photo, and a photo of a file they uploaded, are theirs
  * @version 1.0.0
  * @see /specs/pictures_refactor_spec.md
@@ -63,6 +64,30 @@ class EntityPhoto extends SystemBase {
 			return $file->key && (int)$file->get('fil_usr_user_id') === $user_id;
 		}
 		return false;
+	}
+
+	/**
+	 * The file of one of a thing's own photos, for making that photo its
+	 * primary one: every set_primary_photo() asks here, so a photo id names
+	 * a live photo of that very thing (a user, an event, a product) or is
+	 * refused. Without it any photo id would do, and one thing's picture
+	 * could be pointed at another's file.
+	 *
+	 * @throws SystemDisplayablePermanentError when the photo is not that thing's
+	 */
+	public static function fileOfPhotoFor($photo_id, string $entity_type, $entity_id): int {
+		$refusal = 'That photo is not one of this ' . str_replace('_', ' ', $entity_type) . '\'s photos.';
+		try {
+			$photo = new EntityPhoto((int)$photo_id, TRUE);
+		} catch (Exception $e) {
+			throw new SystemDisplayablePermanentError($refusal);
+		}
+		if (!$photo->key || (int)$entity_id <= 0 || $photo->get('eph_delete_time')
+				|| $photo->get('eph_entity_type') !== $entity_type
+				|| (int)$photo->get('eph_entity_id') !== (int)$entity_id) {
+			throw new SystemDisplayablePermanentError($refusal);
+		}
+		return (int)$photo->get('eph_fil_file_id');
 	}
 
 	/**

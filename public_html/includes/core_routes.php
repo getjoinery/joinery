@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.1 — a plugin admin page's file is AdminPageAccess's answer, and its level is asked before it runs.
  * @version 1.4.0 — pages leave for the Joinery Pages plugin; a homepage naming a moved plugin that is not here is the welcome page (pages_plugin spec §4).
  * @version 1.3.0 — the blog leaves for the Joinery Blog plugin; the homepage renders any active plugin's page (blog_plugin spec §3).
  * @version 1.2.0 — /pricing is core's page (TierOfferRegistry); /profile/change-tier is the store's (§11 step 4).
@@ -145,22 +146,21 @@ return [
         // Plugin admin discovery
         '/plugins/{plugin}/admin/*' => function($params, $settings, $session, $template_directory) {
             // $params is URL segments: [0]="", [1]="plugins", [2]="scrolldaddy", [3]="admin", [4]="admin_ctld_account"
-            $plugin = $params[2] ?? '';
-            $admin_page = $params[4] ?? 'index';
-            $admin_file = "plugins/{$plugin}/admin/{$admin_page}.php";
-
-            // An inactive plugin's pages 404 like every other /plugins/* path:
-            // its tables may never have been made, and its classes do not resolve.
-            if (!PluginHelper::isPluginActive($plugin)) {
+            // The page file comes from AdminPageAccess, the same answer the
+            // router's admin gate read, so the file checked and the file run
+            // are one: a path it maps to no file (an inactive plugin, a page
+            // that is not there, a segment after the page name) is a 404.
+            $admin_file = AdminPageAccess::fileForPath(implode('/', $params));
+            if ($admin_file === null) {
                 return false;
             }
+            // The level is asked of the file about to run, here as well as at
+            // the gate, so nothing between the two can open a page.
+            $session->check_permission(AdminPageAccess::levelForFile($admin_file));
 
-            if (file_exists($admin_file)) {
-                $is_valid_page = true;
-                require_once($admin_file);
-                return true;
-            }
-            return false;
+            $is_valid_page = true;
+            require_once(PathHelper::getIncludePath($admin_file));
+            return true;
         },
 
         // Plugin tests discovery (requires superadmin)
