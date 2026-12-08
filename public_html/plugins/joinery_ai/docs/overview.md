@@ -1764,7 +1764,7 @@ System-prompt impact: the untrusted-input block is a separate text item *after* 
 Reads are scoped by **who is asking**, a property of the run context (`ToolContext::ownerScopedReads()`):
 
 - **Admins read cross-user.** An admin already sees every row through the admin UI, and admin recipes legitimately need cross-user views ("show me all unpaid orders", "find users at risk of churn"). For an admin caller `ModelQueryExecutor` injects no owner filter. Mail is the one exception: `InboundEmailMessage` is read across users only by a level-10 chat whose browser session has confirmed a second factor within the mail reader's oversight window (the executor refuses the query otherwise, naming what to do), and a recipe, which runs in no browser session, is always owner-scoped on it (see the mailbox plugin's overview § AI processing).
-- **A non-admin member reads only their own rows.** For a member caller the executor appends an owner `WHERE` clause from the model's resolved owner column(s), and a model whose ownership can't be resolved is refused outright (it is also absent from a member's `allowedModels()`). This closes the exfiltration-of-others'-data path — a member's reads can never cross into another member's rows, and a read has no approval step that could catch it after the fact.
+- **A non-admin member reads only their own rows.** For a member caller the executor appends an owner `WHERE` clause from the model's resolved owner column(s), and a model whose ownership can't be resolved is refused outright (it is also absent from a member's `allowedModels()`). A model with no owner is read as the site shows it to that person (see `false` below). This closes the exfiltration-of-others'-data path — a member's reads can never cross into another member's rows, and a read has no approval step that could catch it after the fact.
 
 How a model's owner column is resolved (`OwnerScopeResolver`, surfaced in `ModelRegistry`'s `owner_scope` metadata) is driven by an optional `$ai_owner_field` on the class:
 
@@ -1774,7 +1774,7 @@ How a model's owner column is resolved (`OwnerScopeResolver`, surfaced in `Model
 | `'col'` | scope `WHERE col = me` — for a primary key the convention can't infer, or to disambiguate. |
 | `['a', 'b']` | OR-match — a member sees a row if they own it via any column (e.g. `messages` = sender-or-recipient). |
 | `['polymorphic' => ['type_column'=>.., 'id_column'=>.., 'type_value'=>..]]` | scope `WHERE type_column = type_value AND id_column = me` — for an owner stored as a (type, id) pair rather than a single FK-style column, e.g. `CalendarEntry`/`Schedule`, owned by a `CalendarSubject` (`cal_subject_type`+`cal_subject_id` / `sch_subject_type`+`sch_subject_id`). See [Calendar access](#calendar-access). |
-| `false` | ownerless catalog/config (`products`, `pages`, …) — members read every row. |
+| `false` | no owner (`products`, `pages`, …). A member reads the rows the site shows a visitor, with what its page holds back held back: the model's public-row rule (`PublicRows`, see [API](../../../docs/api.md)), the one the REST API applies to the same person. A model that declares no such rule, or whose area of the site is switched off, is not open to a member. |
 
 `agent_files` and `coupon_codes` resolve to **hidden** and stay admin-only; other join models (`conversations`, `groups`, …) are hidden until a richer scope form lands. Run the resolved-scope report to see how every model classifies and catch an accidentally-exposed or accidentally-hidden table:
 

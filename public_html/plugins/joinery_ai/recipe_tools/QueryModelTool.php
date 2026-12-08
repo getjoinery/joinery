@@ -92,9 +92,16 @@ class QueryModelTool implements RecipeToolInterface {
             ? ' (' . $locked_excluded . ' sealed row' . ($locked_excluded === 1 ? '' : 's')
                 . ' excluded while locked — results are partial)'
             : '';
+        // A public-rows read that stopped looking before it filled its limit
+        // says so: more rows may match than it found.
+        $scan_capped = ModelQueryExecutor::lastScanCapped();
+        if ($scan_capped) {
+            $partial_note .= ' (the search stopped after ' . ModelQueryExecutor::PUBLIC_SCAN_ROWS
+                . ' stored rows — results are partial; narrow the filters)';
+        }
 
         if (empty($rows)) {
-            return $locked_excluded > 0
+            return ($locked_excluded > 0 || $scan_capped)
                 ? 'No readable rows match' . $partial_note . '.'
                 : 'No rows match.';
         }

@@ -4,7 +4,7 @@
  *
  * Prints, per model, how a non-admin member's reads are contained:
  *   owner    — scoped to WHERE <col> = me (the columns are shown)
- *   ownerless — catalog/config; members read all rows
+ *   ownerless — no owner; a member reads the site's public rows, or nothing where the model has no public-row rule
  *   hidden   — not exposed to members (the reason is shown)
  *
  * Run after adding or reclassifying a model so an accidentally-exposed or
@@ -55,10 +55,10 @@ foreach ($buckets['polymorphic_owner'] as $class => $scope) {
     printf("  %-34s %s = '%s' AND %s = me\n", $short($class), $scope['type_column'], $scope['type_value'], $scope['id_column']);
 }
 
-printf("\nOWNERLESS CATALOG (%d) — member reads all rows (\$ai_owner_field = false)\n", count($buckets['all']));
+printf("\nNO OWNER (%d) — member reads the site's public rows (\$ai_owner_field = false)\n", count($buckets['all']));
 echo str_repeat('-', 62) . "\n";
 foreach ($buckets['all'] as $class => $scope) {
-    printf("  %s\n", $short($class));
+    printf("  %-34s %s\n", $short($class), PublicRows::declared($class) ? '' : 'no public-row rule: not open to a member');
 }
 
 printf("\nHIDDEN FROM MEMBERS (%d) — not exposed; confirm each is intended\n", count($buckets['hidden']));

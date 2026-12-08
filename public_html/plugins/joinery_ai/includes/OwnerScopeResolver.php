@@ -23,14 +23,16 @@
  *                      style column (e.g. CalendarEntry/Schedule, owned by a
  *                      CalendarSubject). Scopes WHERE type_column = type_value
  *                      AND id_column = me.
- *   - false            ownerless catalog/config (products, pages, …). Members
- *                      read every row; there is nothing to contain.
+ *   - false            no owner (products, pages, …). A member reads the
+ *                      rows the site shows a visitor (PublicRows), where the
+ *                      model says which those are; otherwise it is not open
+ *                      to a member (openToMember()).
  *
  * A declared column that doesn't exist on the model resolves to HIDDEN rather
  * than silently exposing the table — a typo fails closed, not open.
  *
  * Modes returned by resolve():
- *   ['mode' => 'all']                          ownerless — read every row
+ *   ['mode' => 'all']                          no owner: the site's public rows
  *   ['mode' => 'owner', 'columns' => [..]]     scope WHERE col = me (OR-match)
  *   ['mode' => 'polymorphic_owner', 'type_column' => .., 'id_column' => ..,
  *    'type_value' => '..']                     scope WHERE type_column = type_value AND id_column = me
@@ -124,6 +126,18 @@ class OwnerScopeResolver {
         // A declared-but-malformed value (empty string, empty array, wrong type)
         // is a misconfiguration; fail closed rather than guess.
         return ['mode' => 'hidden', 'reason' => '$ai_owner_field is set to an unusable value'];
+    }
+
+    /**
+     * Whether a reader below the model's read level reads it at all: a model
+     * with an owner, for its own rows; one without, where it says which of
+     * its rows the site shows a visitor and its area of the site is on.
+     */
+    public static function openToMember(string $class, array $scope): bool {
+        $mode = $scope['mode'] ?? 'hidden';
+        if ($mode === 'hidden') return false;
+        if ($mode === 'all') return PublicRows::declared($class) && PublicRows::areaOn($class);
+        return true;
     }
 
     private static function isOwnerColumn(string $field): bool {

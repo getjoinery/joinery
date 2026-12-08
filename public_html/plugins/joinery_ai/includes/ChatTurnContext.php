@@ -158,14 +158,15 @@ class ChatTurnContext implements ToolContext {
 
     /** Data access on → every readable model in scope; off → none. For a member
      *  caller (owner-scoped), models with ambiguous or undeclared ownership are
-     *  dropped — a member never sees a model the read fence can't contain. */
+     *  dropped — a member never sees a model the read fence can't contain — and
+     *  so is a model with no owner that does not say which rows are public. */
     public function allowedModels(): array {
         if (!$this->conversation->get('aic_data_access')) return [];
         $models = ModelRegistry::all();
         $out = [];
         foreach ($models as $name => $info) {
             if (!$this->ownerScopedReads($name)
-                    || ($info['owner_scope']['mode'] ?? 'hidden') !== 'hidden') {
+                    || OwnerScopeResolver::openToMember($name, $info['owner_scope'] ?? [])) {
                 $out[] = $name;
             }
         }

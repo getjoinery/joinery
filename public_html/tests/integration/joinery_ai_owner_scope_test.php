@@ -13,14 +13,15 @@
  * an admin context (false) against real data, asserting:
  *   - a member reading an owner-scoped model (users, scoped on its pk) sees
  *     only their own row, while an admin sees more than one;
- *   - a member reading an ownerless catalog model (products) is unfiltered —
- *     same rows an admin sees;
+ *   - a member reading a model with no owner (products) gets the rows the
+ *     site shows a visitor (PublicRows), an admin every row;
  *   - a member reading a model with unresolvable ownership (conversations) is
  *     refused, while an admin reads it.
  *
  * Read-only: no rows are written. Run:
  *   php tests/integration/joinery_ai_owner_scope_test.php
  *
+ * @version 1.1 - a member reads a model with no owner as the site shows it
  * @version 1.0
  */
 
@@ -105,12 +106,18 @@ ok('admin sees more than one user', count($admin_rows) > 1);
 $forced = ModelQueryExecutor::query($User, ['usr_user_id' => $other_uid], [], 50, ['usr_user_id'], $member);
 ok('member cannot fetch another user by explicit filter', count($forced) === 0);
 
-// --- 2. Ownerless catalog (products): member is unfiltered ------------------
-if ($Product !== null) {
-    section('products (ownerless catalog, $ai_owner_field = false)');
-    $m = ModelQueryExecutor::query($Product, [], [], 200, [$Product::$prefix . '_product_id'], new StubReadContext($member_uid, true));
-    $a = ModelQueryExecutor::query($Product, [], [], 200, [$Product::$prefix . '_product_id'], new StubReadContext($member_uid, false));
-    ok('member reads the same catalog rows as an admin', count($m) === count($a));
+// --- 2. No owner (products): a member reads the site's public rows ----------
+if ($Product !== null && PublicRows::areaOn($Product)) {
+    section('products (no owner, $ai_owner_field = false)');
+    $id = $Product::$prefix . '_product_id';
+    $m = ModelQueryExecutor::query($Product, [], [], 200, [$id], new StubReadContext($member_uid, true));
+    $a = ModelQueryExecutor::query($Product, [], [], 200, [$id], new StubReadContext($member_uid, false));
+    $not_public = 0;
+    foreach ($m as $row) {
+        if (!(new $Product((int)$row[$id], TRUE))->is_public_row()) $not_public++;
+    }
+    ok('every row a member reads is one the site shows', $not_public === 0);
+    ok('a member reads no more rows than an admin', count($m) <= count($a));
 } else {
     echo "\n(skipping products — class not registered)\n";
 }

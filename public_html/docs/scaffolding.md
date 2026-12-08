@@ -186,7 +186,7 @@ Separate from the top-level `owner_field` (which governs SystemBase auth), `ai.o
 - **omitted** — the resolver infers the owner column (the lone `*_usr_user_id` / `*_owner_user_id` column). Zero or 2+ candidates ⇒ the model is hidden from members (ambiguous ownership is never guessed).
 - **a column** (`"prd_usr_user_id"`) — name the owner column when it can't be inferred (e.g. a primary key) or to disambiguate two candidates.
 - **a list** (`["msg_usr_user_id_sender", "msg_usr_user_id_recipient"]`) — OR-match; a member sees a row if they own it via any column.
-- **`false`** — ownerless catalog/config; members read every row.
+- **`false`** — no owner; a member reads the rows the site shows a visitor, which the model says with its public-row rule (`is_public_row()`, `public_list_options()`). Without that rule the model is not open to a member.
 
 Run `php plugins/joinery_ai/cli/owner_scope_report.php` after generating to confirm the model resolves the way you intend. See [plugins/joinery_ai/docs/overview.md](../plugins/joinery_ai/docs/overview.md) for the full read-scope model.
 

@@ -40,7 +40,7 @@ class QuestionOption extends SystemBase {	public static $prefix = 'qop';
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;
-	public static $ai_owner_field     = false; // ownerless catalog — members read all rows
+	public static $ai_owner_field     = false; // no owner: a member reads the rows the site shows (PublicRows)
 	public static $ai_description     = 'Answer choices for multiple-choice questions.';
 	public static $ai_excluded_fields = [];
 

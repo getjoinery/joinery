@@ -33,7 +33,10 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ModelSchema
  * reads only their own rows: an owner WHERE clause is appended from the
  * model's resolved owner column(s) (OwnerScopeResolver), and a model whose
  * ownership can't be resolved is refused outright (it is also absent from a
- * member's allowedModels()). The other defenses — model opt-in, the auto-block
+ * member's allowedModels()). A model with no owner (a product, an event) is
+ * read as the site shows it to that person: the rows its listing shows, less
+ * the fields its page holds back (PublicRows), the rule the REST API applies
+ * to the same caller. The other defenses — model opt-in, the auto-block
  * regex, per-model $ai_excluded_fields — apply to every caller.
  *
  * Operator vocabulary on filter keys:
@@ -44,6 +47,8 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ModelSchema
  *   field_min       -> field >= value     (numerics)
  *   field_max       -> field <= value
  *
+ * @version 1.8 - a reader below a model's read level reads an ownerless model as the site shows it: its public
+ *   rows only, with what its page holds back held back (PublicRows), and not at all where it says no such rule
  * @version 1.7 - a chat's read of mail across users asks the reader's oversight (a fresh step-up marker on this
  *   browser session, MailboxViewer::withOversight) and is refused before any row is fetched without it (WP3, B13)
  * @version 1.6 - mail read across users is written down (MailboxReadAudit, mail_access_hardening WP1); mail rows
@@ -60,6 +65,8 @@ class ModelQueryExecutor {
 
     const MAX_LIMIT = 200;
     const DEFAULT_LIMIT = 50;
+    /** How many stored rows one public-rows read looks through for its limit. */
+    const PUBLIC_SCAN_ROWS = 2000;
 
     private const OP_SUFFIXES = ['_like', '_after', '_before', '_min', '_max'];
 
@@ -91,7 +98,16 @@ class ModelQueryExecutor {
         // A column stricter than its model (spec declared_permissions 3.3) is
         // left out for a reader below its read level, unless the reads are
         // scoped to the reader's own rows, whose columns are theirs.
-        if (!$ctx->ownerScopedReads($class)) {
+        $owner_scoped = $ctx->ownerScopedReads($class);
+        $scope = $info['owner_scope'] ?? ['mode' => 'hidden'];
+        // A model with no owner has no rows that are the reader's: below its
+        // read level it is read as the site shows it (PublicRows).
+        $public_only = $owner_scoped && $scope['mode'] === 'all';
+        if ($owner_scoped && !OwnerScopeResolver::openToMember($class, $scope)) {
+            throw new InvalidArgumentException("Model '$class' is not available.");
+        }
+        $holdable = $public_only ? PublicRows::holdableFields($class) : [];
+        if (!$owner_scoped || $public_only) {
             $acting_level = self::actingLevel($ctx->actingUserId());
             foreach ($all_fields as $field) {
                 if ($class::column_access_class($field) !== null
@@ -114,11 +130,7 @@ class ModelQueryExecutor {
         // A model that can't be contained (ambiguous/undeclared ownership) is
         // refused — defense in depth behind allowedModels(), which already
         // drops it from a member's scope. Admins skip this entirely.
-        if ($ctx->ownerScopedReads($class)) {
-            $scope = $info['owner_scope'] ?? ['mode' => 'hidden'];
-            if ($scope['mode'] === 'hidden') {
-                throw new InvalidArgumentException("Model '$class' is not available.");
-            }
+        if ($owner_scoped) {
             if ($scope['mode'] === 'owner') {
                 $uid = $ctx->actingUserId();
                 $or = [];
@@ -133,7 +145,8 @@ class ModelQueryExecutor {
                 $params[] = $scope['type_value'];
                 $params[] = $ctx->actingUserId();
             }
-            // mode 'all' (ownerless catalog) adds no clause — members read all rows.
+            // mode 'all' (no owner) adds no clause: the rows are narrowed to
+            // the public ones after the fetch (publicRows()).
         }
 
         foreach ($filters as $key => $value) {
@@ -143,6 +156,10 @@ class ModelQueryExecutor {
             }
             if (ModelSchemaBuilder::isFieldBlocked($base_field, $excluded)) {
                 throw new InvalidArgumentException("Cannot filter on blocked field: $base_field");
+            }
+            // A filter on a field the page may hold back would answer what it holds.
+            if (in_array($base_field, $holdable, true)) {
+                throw new InvalidArgumentException("Cannot filter on field: $base_field");
             }
             switch ($op) {
                 case 'eq':
@@ -195,6 +212,7 @@ class ModelQueryExecutor {
         foreach ($sort as $field => $direction) {
             if (!in_array($field, $all_fields, true)) continue;
             if (ModelSchemaBuilder::isFieldBlocked($field, $excluded)) continue;
+            if (in_array($field, $holdable, true)) continue;
             $direction = strtoupper((string)$direction) === 'ASC' ? 'ASC' : 'DESC';
             $order_parts[] = "$field $direction";
         }
@@ -228,18 +246,45 @@ class ModelQueryExecutor {
         $sql_fields = $select_fields;
         $audit_pkey_added = $audit_pkey !== null && !in_array($audit_pkey, $sql_fields, true);
         if ($audit_pkey_added) $sql_fields[] = $audit_pkey;
+        // The public rule is asked of each row by its id, and a stable order
+        // lets the read page past rows the rule leaves out.
+        $pkey = (string)$class::$pkey_column;
+        $public_pkey_added = $public_only && !in_array($pkey, $sql_fields, true);
+        if ($public_pkey_added) $sql_fields[] = $pkey;
+        if ($public_only) $order_parts[] = "$pkey ASC";
 
         $table = $class::$tablename;
         $sql = "SELECT " . implode(', ', $sql_fields) . " FROM $table";
         if ($where_parts) $sql .= " WHERE " . implode(' AND ', $where_parts);
         if ($order_parts) $sql .= " ORDER BY " . implode(', ', $order_parts);
-        $sql .= " LIMIT ?";
-        $params[] = $effective_limit;
+        $sql .= " LIMIT ? OFFSET ?";
 
         $db = DbConnector::get_instance()->get_db_link();
         $q = $db->prepare($sql);
-        $q->execute($params);
-        $rows = $q->fetchAll(PDO::FETCH_ASSOC);
+        $rows = [];
+        $offset = 0;
+        // A public-rows read looks through stored rows a fixed batch at a
+        // time, whatever its limit: a limit of one over a run of rows the site
+        // does not show is a few queries, not one per row.
+        $batch_size = $public_only ? self::MAX_LIMIT : $effective_limit;
+        self::$last_scan_capped = false;
+        do {
+            $q->execute(array_merge($params, [$batch_size, $offset]));
+            $batch = $q->fetchAll(PDO::FETCH_ASSOC);
+            $fetched = count($batch);
+            $offset += $fetched;
+            $rows = array_merge($rows, $public_only ? self::publicRows($class, $batch, $ctx) : $batch);
+            $more = $public_only && $fetched === $batch_size && count($rows) < $effective_limit;
+            if ($more && $offset >= self::PUBLIC_SCAN_ROWS) {
+                self::$last_scan_capped = true;
+                $more = false;
+            }
+        } while ($more);
+        $rows = array_slice($rows, 0, $effective_limit);
+        if ($public_pkey_added) {
+            foreach ($rows as &$row) unset($row[$pkey]);
+            unset($row);
+        }
         $rows = self::decryptSealedFields($rows, $class, $ctx->sealedReadsAllowed());
 
         if ($audit_pkey !== null) {
@@ -269,6 +314,58 @@ class ModelQueryExecutor {
         }
 
         return self::wrapUntrustedFields($rows, $info, $select_fields, $ctx);
+    }
+
+    /**
+     * The rows of a batch the site shows this reader, as it shows them: the
+     * model's listing rule (public_list_options()) and its page rule
+     * (is_public_row()) decide which, and what its page holds back from the
+     * reader (PublicRows::heldBack()) is put in place of the stored value.
+     *
+     * The page decides what it holds by the browser session. Where this read
+     * runs in no session of the reader's own, every field the model may hold
+     * back is held.
+     */
+    private static function publicRows(string $class, array $batch, ToolContext $ctx): array {
+        if (empty($batch)) return [];
+        $pkey = (string)$class::$pkey_column;
+        $multi_class = 'Multi' . $class;
+        $shown = [];
+        $session = SessionControl::get_instance();
+        $own_session = $ctx->actingUserId() > 0 && (int)$session->get_user_id() === $ctx->actingUserId();
+        $options = $class::public_list_options();
+        // A listing narrowed by the visitor's subscription tier reads the
+        // session; in someone else's it lists what a visitor with no tier sees.
+        if (!$own_session && array_key_exists('max_visible_tier_level', $options)) {
+            $options['max_visible_tier_level'] = 0;
+        }
+        foreach (new $multi_class($options + [$pkey => array_column($batch, $pkey)]) as $object) {
+            if ($object->is_public_row()) $shown[(int)$object->key] = $object;
+        }
+        $out = [];
+        foreach ($batch as $row) {
+            $object = $shown[(int)$row[$pkey]] ?? null;
+            if ($object === null) continue;
+            $held = $own_session
+                ? PublicRows::heldBack($object, $session)['fields']
+                : array_fill_keys(PublicRows::holdableFields($class), null);
+            foreach ($held as $field => $value) {
+                if (array_key_exists($field, $row)) $row[$field] = $value;
+            }
+            $out[] = $row;
+        }
+        return $out;
+    }
+
+    /** Whether the most recent query() stopped looking before it filled its limit. */
+    private static $last_scan_capped = false;
+
+    /**
+     * Whether the last query() looked through PUBLIC_SCAN_ROWS stored rows
+     * without filling its limit: there may be more rows than it returned.
+     */
+    public static function lastScanCapped(): bool {
+        return self::$last_scan_capped;
     }
 
     /** Rows dropped from the most recent query() because their vault was locked. */

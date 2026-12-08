@@ -85,7 +85,7 @@ class Product extends SystemBase {
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;
-	public static $ai_owner_field     = false; // ownerless catalog — members read all rows
+	public static $ai_owner_field     = false; // no owner: a member reads the rows the site shows (PublicRows)
 	public static $ai_description     = 'Products available for purchase.';
 	public static $ai_excluded_fields = ['pro_stripe_product_id', 'pro_stripe_product_id_test', 'pro_product_scripts'];
 	// Content packs (specs/content_pack_feature.md): a pack finds a product by
