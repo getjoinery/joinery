@@ -76,6 +76,8 @@ try {
 	$member_login = login_session_key($member->get('usr_email'), 'TestPassword_AppM' . $run_id, 'App test phone');
 	$admin_login = login_session_key($admin->get('usr_email'), 'TestPassword_AppA' . $run_id, 'Admin test phone');
 	$machine = make_machine_key($member->key, 'app_test_machine', 4);
+	// A second factor, added once signed in: an administrator with none is held on the API (AccountHold).
+	$admin->enable_totp('JBSWY3DPEHPK3PXP');
 
 	if (!$member_login || !$admin_login) {
 		echo "FATAL: could not mint session keys via auth/login\n";

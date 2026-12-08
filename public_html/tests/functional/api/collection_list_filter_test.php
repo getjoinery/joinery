@@ -18,6 +18,7 @@
  * USAGE (CLI only):
  *   php tests/functional/api/collection_list_filter_test.php [base_url] [origin_ip]
  *
+ * @version 1.1 - 'any' (a collection's group of search terms) is not a filter a request sends
  * @version 1.0
  */
 
@@ -86,6 +87,9 @@ try {
 		'a value the column cannot hold' => '/api/v1/Locations?loc_location_id[]=' . $ids['a'] . '&loc_location_id[]=not-a-number',
 		'a list on a password'          => '/api/v1/Users?usr_password[]=x&usr_password[]=y',
 		'a list on an option of its own' => '/api/v1/Users?user_id[]=' . $admin->key . '&user_id[]=1',
+		'a group of search terms'       => '/api/v1/Users?any[first_name_like]=a',
+		'a search term on a password'   => '/api/v1/Users?any[usr_password]=x',
+		'a group given as a list'       => '/api/v1/Users?any[]=x',
 	);
 	foreach ($refusals as $label => $path) {
 		$r = api_request('GET', $path, $h);

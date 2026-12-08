@@ -17,7 +17,8 @@
  * contacts ride along as `contacts`, and picking one runs the same
  * reachability-then-start flow as a typed address.
  *
- * @version 1.2.0
+ * @version 1.2.1
+ * @changelog 1.2.1 - the people search passes its name terms as the any option
  * @changelog 1.2.0 - Reachability spec: an exact typed address of a local member resolves to that member (via_address); contacts gate on siteReady() so S4 members still see them
  * @changelog 1.1.0 - The member's own mailbox contacts match too (name or address), enabling chat with someone on another Joinery site straight from the picker
  */
@@ -52,17 +53,16 @@ function messenger_people_logic(array $input): LogicResult {
 	$words = preg_split('/\s+/', $q);
 	$criteria = count($words) >= 2
 		? array('name_like' => $q)
-		: array(
+		: array('any' => array(
 			'first_name_like' => $q,
 			'last_name_like'  => $q,
 			'nickname_like'   => $q,
-		);
+		));
 
 	$users = new MultiUser(
 		$criteria,
 		array('usr_first_name' => 'ASC', 'usr_last_name' => 'ASC'),
-		40, 0,
-		count($words) >= 2 ? 'AND' : 'OR'
+		40, 0
 	);
 
 	$people = array();

@@ -35,8 +35,7 @@
 		$search_criteria,
 		NULL,
 		NULL,
-		NULL,
-		'OR');
+		NULL);
 	$numqueued = $emails->count_all();
 
 	$search_criteria = array();
@@ -51,8 +50,7 @@
 		$search_criteria,
 		array($sort=>$sdirection),
 		$numperpage,
-		$offset,
-		'OR');
+		$offset);
 	$numrecords = $emails->count_all();
 	$emails->load();	
 

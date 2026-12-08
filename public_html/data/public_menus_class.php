@@ -63,8 +63,7 @@ class MultiPublicMenu extends SystemMultiBase {
 			array(),  //SEARCH CRITERIA
 			array('order'=>'ASC'),  //SORT AND DIRECTION array($usrsort=>$usrsdirection)
 			100,  //NUM PER PAGE
-			0,  //OFFSET
-			'OR');
+			0);  //OFFSET
 		$menus->load();	
 		$menus2 = $menus;
 

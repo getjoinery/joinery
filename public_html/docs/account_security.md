@@ -151,16 +151,26 @@ logic checks only `is_logged_in()` cannot step around a gate. JSON and file
 surfaces (`/api/`, `/ajax/`, `/uploads/`, assets) are not navigation and keep
 their own rules; a CLI run has no request and meets no gate.
 
-**The password change and the terms hold the API too.** A person who owes
-either is refused 403 `AccountHold` on their own credential (their browser
-session, a session key of an app or linked device), with `data.owed`
-(`password_change` or `terms`) and `data.settle`, the page that settles it
-(`AccountHold`, asked in `api/apiv1.php` before any record or action).
-`/api/v1/auth/*` still answers (who am I, sign out, the web-session bridge an
-app opens the settling page with), and so do the actions that settle a debt
-(`AccountHold::SETTLING_ACTIONS`). A machine key and an app credential are not
-a person at a screen and are not held. The setup wizard and the second-factor
-gates are page holds only: their pages enroll through `/api/v1`.
+**The password change, the terms and an owed second factor hold the API too.**
+A person who owes one is refused 403 `AccountHold` on their own credential
+(their browser session, a session key of an app or linked device), with
+`data.owed` (`password_change`, `terms` or `second_factor`) and `data.settle`,
+the page that settles it (`AccountHold`, asked in `api/apiv1.php` before any
+record or action). `/api/v1/auth/*` still answers (who am I, sign out, the
+web-session bridge an app opens the settling page with). For a password change
+or terms, so do the actions that settle the debt
+(`AccountHold::SETTLING_ACTIONS`). A second factor is owed by an administrator
+with none where administrators must have one, a vault holder with none, and an
+account whose only passkey was made for an address the site has left; it is
+settled on `/profile/security`, which enrolls through `/api/v1`, so what that
+page and the wizard's sign-in step call is answered
+(`AccountHold::ENROLLING_ACTIONS`, and a read of the person's passkeys).
+Changing a vault's key and moving rows between custodies are not: they run
+each vault consumer's own actions as well, so they are refused from their
+first step. Nor are the page's cards that add no factor (the site's backup
+recovery key, the Private content choice). A machine key and an app credential are not a person at a screen
+and are not held. The setup wizard is an introduction a person may dismiss,
+not a debt, and holds only pages.
 
 Which terms a person owes is `TermsOwed`'s answer, read by the gate, the terms
 page and the password pages alike. A member owes the site's own terms

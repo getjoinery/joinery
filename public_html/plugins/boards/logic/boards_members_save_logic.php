@@ -17,7 +17,7 @@
  *
  * Roles: admin (everything), editor (cards and lists), viewer (read only).
  *
- * @version 1.0.0
+ * @version 1.0.1 - the people search passes its name terms as the any option
  */
 
 function boards_members_save_logic(array $input): LogicResult {
@@ -97,10 +97,9 @@ function boards_members_search_people(string $q, int $searching_user_id): array 
 	}
 	$words = preg_split('/\s+/', $q);
 	$users = new MultiUser(
-		count($words) >= 2 ? array('name_like' => $q) : array('first_name_like' => $q, 'last_name_like' => $q, 'nickname_like' => $q),
+		count($words) >= 2 ? array('name_like' => $q) : array('any' => array('first_name_like' => $q, 'last_name_like' => $q, 'nickname_like' => $q)),
 		array('usr_first_name' => 'ASC', 'usr_last_name' => 'ASC'),
-		40, 0,
-		count($words) >= 2 ? 'AND' : 'OR'
+		40, 0
 	);
 	$out = array();
 	foreach ($users as $user) {

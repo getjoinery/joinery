@@ -36,8 +36,7 @@
 		$search_criteria,
 		array($sort=>$sdirection),
 		$numperpage,
-		$offset,
-		'OR');
+		$offset);
 	$numrecords = $email_templates->count_all();
 	$email_templates->load();	
 
@@ -82,8 +81,7 @@
 		$search_criteria,
 		array($sort=>$sdirection),
 		$numperpage,
-		$offset,
-		'OR');
+		$offset);
 	$numrecords = $email_templates->count_all();
 	$email_templates->load();	
 
@@ -127,8 +125,7 @@
 		$search_criteria,
 		array($sort=>$sdirection),
 		$numperpage,
-		$offset,
-		'OR');
+		$offset);
 	$numrecords = $email_templates->count_all();
 	$email_templates->load();	
 

@@ -25,12 +25,14 @@
  *   - SqlCondition::trusted(...), only in the files TRUSTED lists
  *   - a choice (a ? b : c) between those
  *
- * and its column must be one quoted string. It also proves SqlCondition
+ * and its column must be one quoted string. A filter written as a pair,
+ * `$filters[] = [column, condition];`, is held to the same rule. It also proves SqlCondition
  * spreads its values the way the query needs, and that the source reader
  * returns the strings PHP would.
  *
  * Run: php tests/unit/multi_filter_option_sql_test.php
  *
+ * @version 2.1 - reads a filter written as a [column, condition] pair
  * @version 2.0
  */
 
@@ -204,11 +206,23 @@ function filter_faults(string $source, int &$trusted): array {
 		if ($j >= $count || $tokens[$j] !== '=') {
 			continue;
 		}
-		if (!(count($key) === 1 && is_constant_string($key[0]))) {
+		$j++;
+		$expr = expression_tokens($tokens, $j, $count);
+		if ($key === array()) {
+			// $filters[] = [column, condition]: a pair, held to the same rule.
+			$pair = (($expr[0] ?? null) === '[' && end($expr) === ']') ? split_top(array_slice($expr, 1, -1), ',') : array();
+			if (count($pair) !== 2) {
+				$faults[] = $line . ': a filter with no column key is not a [column, condition] pair';
+				continue;
+			}
+			if (!(count($pair[0]) === 1 && is_constant_string($pair[0][0]))) {
+				$faults[] = $line . ': the column is not one quoted string';
+			}
+			$expr = $pair[1];
+		} elseif (!(count($key) === 1 && is_constant_string($key[0]))) {
 			$faults[] = $line . ': the column is not one quoted string';
 		}
-		$j++;
-		$fault = condition_fault(expression_tokens($tokens, $j, $count), $trusted);
+		$fault = condition_fault($expr, $trusted);
 		if ($fault !== null) {
 			$faults[] = $line . ': ' . $fault;
 		}
@@ -235,6 +249,13 @@ check($case("\$filters['a_name'] = SqlCondition::bind('ILIKE ?', '%' . \$this->o
 check($case("\$filters['a_on'] = \$this->options['on'] ? '= TRUE' : '= FALSE';") === array(), 'a choice between two written conditions passes');
 check($case("\$filters['a_id'] = \$ids ? SqlCondition::bind('IN (?)', \$ids) : 'IS NULL';") === array(), 'a choice between a bound and a written condition passes');
 check($case("if (isset(\$filters['a_id'])) { unset(\$filters['a_id']); }") === array(), 'reading or unsetting a filter is not building one');
+check($case("\$filters[] = ['a_id', [\$this->options['id'], PDO::PARAM_INT]];") === array(), 'a pair with a bound array passes');
+check($case("\$filters[] = ['a_name', SqlCondition::bind('ILIKE ?', '%' . \$this->options['like'] . '%')];") === array(), 'a pair with a bound condition passes');
+check($case("\$filters[] = ['a_on', \$this->options['on'] ? '= TRUE' : '= FALSE'];") === array(), 'a pair with a choice passes');
+check($case("\$filters[] = [\$column, 'IS NULL'];") !== array(), 'a pair whose column is a variable is refused');
+check($case("\$filters[] = ['a_id', '> ' . (int)\$this->options['after']];") !== array(), 'a pair with a joined condition is refused');
+check($case("\$filters[] = ['a_id', \$condition];") !== array(), 'a pair whose condition is a variable is refused');
+check($case("\$filters[] = \$pair;") !== array(), 'a pair that is not written out is refused');
 
 section('No data class puts a filter together from pieces');
 $root = dirname(__DIR__, 2);

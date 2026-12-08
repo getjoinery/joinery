@@ -20,25 +20,27 @@ function user_search_logic(array $input): LogicResult {
 	$includenone  = !empty($input['includenone']);
 	$searchdeleted = !empty($input['searchdeleted']);
 
+	// What the search looks for: a user matching any one term is found.
+	$search_terms = array();
 	$search_criteria = array();
 
 	if (strstr($searchterm, '@')) {
-		$search_criteria['email_like'] = $searchterm;
+		$search_terms['email_like'] = $searchterm;
 	} elseif ($searchterm != '') {
 		$fsearch = trim(preg_replace('/\s+/', ' ', $searchterm));
 		$fsearch = str_replace(' ', ' | ', $fsearch);
 
 		if (strstr($searchterm, ' ')) {
-			$search_criteria['name_like'] = $fsearch;
+			$search_terms['name_like'] = $fsearch;
 		} else {
-			$search_criteria['first_name_like'] = $fsearch;
-			$search_criteria['last_name_like']  = $fsearch;
-			$search_criteria['nickname_like']   = $fsearch;
-			$search_criteria['username_like']   = ltrim($searchterm, '@');
+			$search_terms['first_name_like'] = $fsearch;
+			$search_terms['last_name_like']  = $fsearch;
+			$search_terms['nickname_like']   = $fsearch;
+			$search_terms['username_like']   = ltrim($searchterm, '@');
 		}
 
 		if (is_numeric($searchterm) && (int) $searchterm > 0 && (int) $searchterm < 2147483647) {
-			$search_criteria['user_id'] = (int) $searchterm;
+			$search_terms['user_id'] = (int) $searchterm;
 		}
 	}
 
@@ -47,12 +49,13 @@ function user_search_logic(array $input): LogicResult {
 		$search_criteria['deleted'] = false;
 	}
 
+	$search_criteria['any'] = $search_terms;
+
 	$users = new MultiUser(
 		$search_criteria,
 		array($asort => $asdirection),
 		$numperpage,
-		$aoffset,
-		'OR'
+		$aoffset
 	);
 	$users->load();
 

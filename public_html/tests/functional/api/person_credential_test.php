@@ -23,6 +23,8 @@
 require_once(__DIR__ . '/api_test_harness.php');
 
 api_test_boot($argv);
+// A session of its own, opened before anything is printed: the step-up below is kept by session id.
+if (session_id() === '') { @session_start(); }
 
 require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 require_once(PathHelper::getIncludePath('includes/VaultClientCustody.php'));
@@ -35,6 +37,8 @@ $db = DbConnector::get_instance()->get_db_link();
 $session = SessionControl::get_instance();
 
 $owner = make_user('personcred');
+// A vault holder has a second factor: one with none is held on the API (AccountHold).
+$owner->enable_totp('JBSWY3DPEHPK3PXP');
 $other = make_user('personcredother');
 harness_defer(function () use ($db, $owner, $other) {
 	foreach (array((int)$owner->key, (int)$other->key) as $uid) {
@@ -137,6 +141,12 @@ $session->clear_api_user();
 
 // Browser side, as the owner.
 $session->set_api_user((int)$owner->key);
+// The owner's browser has just confirmed a second factor, as linking a device asks of an account that has one.
+$stepup_sid = session_id();
+$session->stamp_second_factor();
+harness_defer(function () use ($stepup_sid) {
+	foreach (new MultiPasskeyCeremony(array('session_id' => $stepup_sid, 'kind' => 'stepup')) as $marker) { $marker->permanent_delete(); }
+});
 $info = drive_device_link_info_logic(array('code' => $enroll['link_code']));
 check(!$info->error && !empty($info->data['bound']) && $info->data['platform_label'] === 'iPhone',
 	'the owner sees a signed-in iPhone asking', (string)$info->error);

@@ -45,6 +45,8 @@ $suffix = strtoupper(LibraryFunctions::random_string(6));
 $author = make_user($suffix . 'A');
 $member = make_user($suffix . 'M');
 $staff  = make_user($suffix . 'S', 10);
+// A second factor, as the account would have: one with none is held on the API (AccountHold).
+$staff->enable_totp('JBSWY3DPEHPK3PXP');
 $headers = array();
 foreach (array('author' => $author, 'member' => $member, 'staff' => $staff) as $who => $user) {
 	$k = ApiKey::CreateSessionKey($user->key, ucfirst($who) . ' phone ' . $suffix);

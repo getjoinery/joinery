@@ -21,7 +21,7 @@ function admin_groups_logic(array $input): LogicResult {
 	}
 	$search_criteria['category'] = 'user';
 
-	$groups = new MultiGroup($search_criteria, array($sort=>$sdirection), $numperpage, $offset, 'OR');
+	$groups = new MultiGroup($search_criteria, array($sort=>$sdirection), $numperpage, $offset);
 	$numrecords = $groups->count_all();
 	$groups->load();
 

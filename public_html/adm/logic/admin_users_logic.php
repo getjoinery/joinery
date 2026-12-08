@@ -16,9 +16,11 @@ function admin_users_logic(array $input): LogicResult {
 	$sdirection = LibraryFunctions::fetch_variable('sdirection', 'DESC', 0, '', $input);
 	$searchterm = LibraryFunctions::fetch_variable('searchterm', '', 0, '', $input);
 
+	// What the search looks for: a user matching any one term is found.
+	$search_terms = array();
 	$search_criteria = array();
 	if(strstr($searchterm, '@')){
-		$search_criteria['email_like'] = $searchterm;
+		$search_terms['email_like'] = $searchterm;
 	}
 	else if ($searchterm != ''){
 		$fsearch = trim(preg_replace('/\s+/', ' ', $searchterm));
@@ -40,21 +42,21 @@ function admin_users_logic(array $input): LogicResult {
 			}
 		}
 
-		$search_criteria['user_id_list'] = $user_id_list;
+		$search_terms['user_id_list'] = $user_id_list;
 		if(strstr($searchterm, ' ')) {
-			$search_criteria['name_like'] = $fsearch;
+			$search_terms['name_like'] = $fsearch;
 		}
 		else {
-			$search_criteria['first_name_like'] = $fsearch;
-			$search_criteria['last_name_like'] = $fsearch;
-			$search_criteria['nickname_like'] = $fsearch;
-			$search_criteria['username_like'] = ltrim($searchterm, '@');
+			$search_terms['first_name_like'] = $fsearch;
+			$search_terms['last_name_like'] = $fsearch;
+			$search_terms['nickname_like'] = $fsearch;
+			$search_terms['username_like'] = ltrim($searchterm, '@');
 			// Part of an address ('jane.doe', 'example.com') finds it too.
-			$search_criteria['email_like'] = $fsearch;
+			$search_terms['email_like'] = $fsearch;
 		}
 
 		if(is_numeric($searchterm) && (int)$searchterm > 0 && (int)$searchterm < 2147483647) {
-			$search_criteria['user_id'] = (int)$searchterm;
+			$search_terms['user_id'] = (int)$searchterm;
 		}
 
 	}
@@ -67,12 +69,13 @@ function admin_users_logic(array $input): LogicResult {
 		$search_criteria['deleted'] = false;
 	}
 
+	$search_criteria['any'] = $search_terms;
+
 	$users = new MultiUser(
 		$search_criteria,
 		array($sort=>$sdirection),
 		$numperpage,
-		$offset,
-		'OR');
+		$offset);
 	$numrecords = $users->count_all();
 	$users->load();
 

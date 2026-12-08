@@ -20,8 +20,7 @@
 		array('category'=>'event'),  //SEARCH CRITERIA
 		array($sort=>$sdirection),  //SORT AND DIRECTION array($usrsort=>$usrsdirection)
 		$numperpage,  //NUM PER PAGE
-		$offset,  //OFFSET
-		'OR');
+		$offset);  //OFFSET
 	$numrecords = $groups->count_all();
 	$groups->load();
 

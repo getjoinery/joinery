@@ -877,6 +877,7 @@ foreach ($rows as $row) { /* $row is a MyData */ }
 
 The constructor signature is
 `__construct($options = array(), $order_by = array(), $limit = NULL, $offset = NULL, $operation = 'AND', $write_lock = FALSE)`.
+Every option narrows the result: `$operation` is always `'AND'`, and any other value is refused.
 The **option keys are whatever `getMultiResults()` reads** (here `user_id`, `active`, `name_like`)
 — they are deliberately *not* the raw column names. Always read a Multi class's
 `getMultiResults()` to learn its accepted keys. A class that writes none accepts its model's
@@ -888,6 +889,15 @@ delete time. A column filter takes one value, or a list of values meaning any of
 `new MultiMyData(array('mdt_my_data_id' => array(4, 9, 12)))` is one query for those three rows,
 each value bound as the column's kind, and an empty list matches no row. An option the class
 implements itself takes what its code reads, so a list there is refused unless its code takes one.
+
+**A search over several fields** is an `any` option: a list of option => value of which at least
+one must match, beside every option outside it. `new MultiUser(array('deleted' => false, 'any' =>
+array('first_name_like' => $q, 'last_name_like' => $q)))` finds live users whose first or last
+name matches. The terms are the collection's own options and its model's columns; `deleted` is
+never one. Terms that come to no filter match no row. A collection offers `any` by building its
+filters as `[column, condition]` pairs in one method and handing them to
+`any_option_filters($table, $this->options['any'] ?? null, $build)`, whose result is
+`_get_resultsv2()`'s last argument; `MultiUser` in `data/users_class.php` is the pattern.
 
 **AI Auto-Discovery**: To make a plugin model queryable by joinery_ai recipes, declare the three `$ai_*` static properties (`$ai_readable`, `$ai_description`, `$ai_excluded_fields`) on the class. Default-deny: omit them and the model stays invisible to AI tools. See the [Joinery AI Plugin Documentation](/plugins/joinery_ai/docs/overview.md) for the property contract and the auto-block regex.
 

@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.52 - a person who owes a second factor is held too, less what the security page calls (AccountHold 1.1)
  * @version 2.51 - a public model is read below its read level as the site shows it: its own public rows and listing, less what its page holds back (PublicRows)
  * @version 2.50 - a person who owes a password change or terms is refused 403 AccountHold on their own credential (AccountHold)
  * @version 2.49 - a list's num_results never counts a row the caller was not shown (a model with its own read rule and no owner column)
@@ -831,9 +832,9 @@ if (strtolower($url_segments[2] ?? '') !== 'action') {
 // so the hold is the same whichever door they use. A machine key, an app
 // credential and a sandboxed plugin's request are not a person at a screen.
 if ($api_user !== null && $sandbox_plugin === null && ($api_entry === null || $api_entry->is_session())
-		&& !AccountHold::admits($url_segments)) {
-	$hold = AccountHold::owed($api_user);
-	if ($hold !== null) {
+		&& strtolower((string)($url_segments[2] ?? '')) !== 'auth') {
+	$hold = AccountHold::owed($api_user, (int)$auth_data['current_user_permission']);
+	if ($hold !== null && !AccountHold::admits($url_segments, $hold['owed'], (string)($_SERVER['REQUEST_METHOD'] ?? 'GET'))) {
 		api_error($hold['message'], 'AccountHold', 403, array('owed' => $hold['owed'], 'settle' => $hold['settle']));
 	}
 }
@@ -1173,6 +1174,11 @@ if ($record_class !== null) {
 	// A list of values (?pro_product_id[]=4&pro_product_id[]=9) means any of
 	// them, on a column filter (SystemBase::column_option_filters()). At most
 	// API_MAX_PAGE values: a list asks for a page of rows, not the table.
+	// 'any' (a collection's group of search terms) is not a filter a request
+	// sends: its terms are not held to the checks above.
+	if (array_key_exists('any', $url_parts)) {
+		api_error('Fetch objects: any is not a filter', 'TransactionError', 400);
+	}
 	foreach ($url_parts as $key => $value) {
 		if (!is_array($value)) {
 			continue;

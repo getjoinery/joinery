@@ -4689,7 +4689,7 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 	 * collection endpoint for a non-staff caller, _get_resultsv2() ANDs
 	 * "column = value" onto every query — load AND count_all — so the result page
 	 * and num_results both reflect only the caller's rows, with no count disclosure.
-	 * Applied as a mandatory outer AND so an OR-operation Multi cannot escape it.
+	 * Applied as a mandatory outer AND, outside the 'any' group.
 	 */
 	public $api_owner_scope = null;
 
@@ -4724,7 +4724,13 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 		//$this->order_by = $order_by;
 		$this->limit = (int)$limit;
 		$this->offset = (int)$offset;
-		$this->operation = $operation;
+		// Every filter narrows. Terms of which any one may match go in a
+		// collection's 'any' option (any_option_filters()), never here.
+		// NULL there is a caller's placeholder on the way to $write_lock.
+		if ($operation !== NULL && strtoupper((string)$operation) !== 'AND') {
+			throw new InvalidArgumentException(get_class($this) . ': an OR collection is not offered. Pass the terms of which any one may match as the \'any\' option of a collection that takes it.');
+		}
+		$this->operation = 'AND';
 		$this->write_lock = $write_lock;
 
 		if ($options === NULL) {
@@ -5283,30 +5289,92 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 		}
 	}
 
-	protected function _get_resultsv2($table, $filters = [], $sorts = [], $only_count = false, $debug = false) {
-		$this->assert_options_known($table);
-		$this->assert_filters_written($filters, $table);
+	/**
+	 * The filters the terms of an 'any' option make, for _get_resultsv2()'s
+	 * last argument: a row matches when at least one of them does, and every
+	 * other filter of the collection still has to hold. The terms are the
+	 * collection's own options and its model's columns, read by the same code
+	 * that reads them outside the group ($build, which returns what the
+	 * collection builds from $this->options).
+	 *
+	 * @param string     $table
+	 * @param mixed      $terms The 'any' option as given: option => value.
+	 * @param callable   $build Returns a list of [column, condition] pairs built from $this->options.
+	 * @return array|null List of [column, condition] pairs; NULL when no 'any' was given.
+	 * @throws InvalidArgumentException|UnknownMultiOptionException
+	 */
+	protected function any_option_filters($table, $terms, callable $build) {
+		if ($terms === null || $terms === array()) {
+			return null;
+		}
+		if (!is_array($terms)) {
+			throw new InvalidArgumentException(get_class($this) . ": the 'any' option is a list of option => value.");
+		}
+		foreach (array('any', 'deleted') as $refused) {
+			if (array_key_exists($refused, $terms)) {
+				throw new InvalidArgumentException(get_class($this) . ": '$refused' is not one of the terms 'any' takes.");
+			}
+		}
+		$outer = $this->options;
+		$this->options = $this->read_yes_no_words($terms);
+		try {
+			$this->assert_options_known($table);
+			$pairs = $build();
+			if (!is_array($pairs) || !array_is_list($pairs)) {
+				throw new InvalidArgumentException(get_class($this) . ": the filters built for 'any' are a list of [column, condition] pairs.");
+			}
+			foreach ($pairs as $pair) {
+				if (!is_array($pair) || !array_is_list($pair) || count($pair) !== 2 || !is_string($pair[0])) {
+					throw new InvalidArgumentException(get_class($this) . ": each filter built for 'any' is a [column, condition] pair.");
+				}
+			}
+			foreach ($this->column_option_filters($table) as $column => $condition) {
+				$pairs[] = array($column, $condition);
+			}
+		} finally {
+			$this->options = $outer;
+		}
+		return $pairs;
+	}
 
-		// Filters core derives from the model itself. Union with `+` so a
-		// filter the collection built by hand always wins over the inferred
-		// one for the same column.
-		$filters = $filters + $this->deleted_option_filter($table) + $this->column_option_filters($table);
+	/**
+	 * @param array|null $any What any_option_filters() returned: filters of
+	 *                        which one must match, beside every filter in
+	 *                        $filters. An empty list matches no row.
+	 */
+	protected function _get_resultsv2($table, $filters = [], $sorts = [], $only_count = false, $debug = false, $any = null) {
+		$this->assert_options_known($table);
+
+		// A filter is column => condition, or a [column, condition] pair in
+		// the list: as pairs, two filters on one column both hold, where the
+		// keyed form can carry only one.
+		$pairs = [];
+		$filtered = [];
+		foreach ($filters as $key => $value) {
+			if (is_int($key)) {
+				if (!is_array($value) || !array_is_list($value) || count($value) !== 2 || !is_string($value[0])) {
+					throw new InvalidArgumentException(get_class($this) . ': a filter with no column key is a [column, condition] pair.');
+				}
+				$pairs[] = $value;
+			} else {
+				$pairs[] = [$key, $value];
+			}
+			$filtered[$pairs[count($pairs) - 1][0]] = true;
+		}
+		foreach (array_merge($pairs, (array)$any) as $pair) {
+			$this->assert_filters_written(array($pair[0] => $pair[1]), $table);
+		}
+
+		// Filters core derives from the model itself. A filter the collection
+		// built by hand always wins over the inferred one for the same column.
+		foreach ($this->deleted_option_filter($table) + $this->column_option_filters($table) as $column => $condition) {
+			if (!isset($filtered[$column])) {
+				$pairs[] = [$column, $condition];
+			}
+		}
 
 		$where_clauses = [];
 		$bind_params = [];
-		$operation = $this->operation;
-
-		// Deleted or live is which rows are searched, never one of the things
-		// searched for: under OR it would match every live row whatever the
-		// other terms said. So an OR search keeps it outside, as an AND.
-		$deleted_scope = null;
-		if (strtoupper((string)$operation) === 'OR') {
-			$delete_column = $this->delete_time_column($table);
-			if ($delete_column && isset($filters[$delete_column]) && is_string($filters[$delete_column])) {
-				$deleted_scope = "($delete_column " . $filters[$delete_column] . ')';
-				unset($filters[$delete_column]);
-			}
-		}
 
 		// The column prefix a sort may leave off: the model's own when this is
 		// its table (a sandboxed model's columns do not start with its table's
@@ -5317,7 +5385,7 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 			? $model::$prefix
 			: substr($table, 0, strpos($table, '_'));
 
-		foreach ($filters as $column => $condition) {
+		$write = function ($column, $condition) use (&$bind_params) {
 			if (is_array($condition)) {
 				// [value, PDO type]: the column equals that value. A list there
 				// is a collection's own option given several values, which the
@@ -5325,28 +5393,40 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 				if (is_array($condition[0] ?? null)) {
 					throw new InvalidArgumentException(get_class($this) . ': the filter on ' . mb_substr((string)$column, 0, 80) . ' takes one value (a list of values works on a column the collection does not filter itself, by its full name).');
 				}
-				$where_clauses[] = "$column = ?";
 				$bind_params[] = [$condition[0], $condition[1]];
-			} elseif ($condition instanceof SqlCondition) {
+				return "$column = ?";
+			}
+			if ($condition instanceof SqlCondition) {
 				// Written text, bound values
 				list($condition_sql, $condition_params) = $condition->expand();
-				$where_clauses[] = "$column $condition_sql";
 				foreach ($condition_params as $param) {
 					$bind_params[] = $param;
 				}
-			} else {
-				// A condition written in the class's source (assert_filters_written)
-				$where_clauses[] = "$column $condition";
+				return "$column $condition_sql";
 			}
+			// A condition written in the class's source (assert_filters_written)
+			return "$column $condition";
+		};
+
+		foreach ($pairs as $pair) {
+			$where_clauses[] = $write($pair[0], $pair[1]);
 		}
 
-		$inner_sql = !empty($where_clauses) ? implode(" $operation ", $where_clauses) : '';
-		if ($deleted_scope !== null) {
-			$inner_sql = ($inner_sql !== '') ? '(' . $inner_sql . ') AND ' . $deleted_scope : $deleted_scope;
+		// The 'any' group: one of its terms must match, and it stands beside
+		// the filters above, so it can only narrow what they select. Each term
+		// is closed in its own brackets (a term may hold an AND).
+		if ($any !== null) {
+			$any_clauses = [];
+			foreach ($any as $pair) {
+				$any_clauses[] = '(' . $write($pair[0], $pair[1]) . ')';
+			}
+			$where_clauses[] = $any_clauses ? '(' . implode(' OR ', $any_clauses) . ')' : 'FALSE';
 		}
 
-		// API owner-scope: a mandatory outer AND that the per-class $operation (which may
-		// be OR) cannot escape. Bound last, matching its position at the end of the SQL.
+		$inner_sql = implode(' AND ', $where_clauses);
+
+		// API owner-scope: a mandatory outer AND. Bound last, matching its
+		// position at the end of the SQL.
 		if ($this->api_owner_scope !== null) {
 			list($owner_col, $owner_val) = $this->api_owner_scope;
 			$owner_clause = "$owner_col = ?";

@@ -28,6 +28,8 @@
 require_once(__DIR__ . '/api_test_harness.php');
 
 api_test_boot($argv);
+// A session of its own, opened before anything is printed: the step-up below is kept by session id.
+if (session_id() === '') { @session_start(); }
 
 require_once(PathHelper::getIncludePath('tests/lib/vault_fixtures.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/tests/lib/fortress_fixture.php'));
@@ -70,6 +72,8 @@ $r = api_request('POST', '/api/v1/auth/login', array(), array(
 	'email' => (string)$owner->get('usr_email'), 'password' => $password, 'device_label' => 'Test iPhone'));
 check($r['status'] === 200 && !empty($r['json']['data']['secret_key']), 'auth/login gives a session key', substr($r['raw'], 0, 200));
 $h = key_headers((string)($r['json']['data']['public_key'] ?? ''), (string)($r['json']['data']['secret_key'] ?? ''));
+// A second factor, added once signed in: a vault holder with none is held on the API (AccountHold).
+$owner->enable_totp('JBSWY3DPEHPK3PXP');
 
 // ---------------------------------------------------------------------------
 section('the list, before the phone holds the key');
@@ -108,6 +112,12 @@ check($r['status'] === 200 && !empty($enroll['link_code']), 'the phone gets a co
 // (the vault's 32-byte X-Wing seed) sealed to the device key.
 $mail_secret = SealedBox::b64url_decode($fx['pair']['secret']);
 $session->set_api_user($fx['owner_id']);
+// The owner's browser has just confirmed a second factor, as linking a device asks of an account that has one.
+$stepup_sid = session_id();
+$session->stamp_second_factor();
+harness_defer(function () use ($stepup_sid) {
+	foreach (new MultiPasskeyCeremony(array('session_id' => $stepup_sid, 'kind' => 'stepup')) as $marker) { $marker->permanent_delete(); }
+});
 $approved = drive_device_link_approve_logic(array('code' => $enroll['link_code'] ?? '',
 	'sealed_vault_keys' => array('mail' => $fx['box']->sealEdge($mail_secret, $device_pub))));
 $session->clear_api_user();
