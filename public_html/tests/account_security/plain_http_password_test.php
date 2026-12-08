@@ -11,6 +11,7 @@
  * crosses plain http marks the account, the first sign-in over HTTPS asks for
  * a new one, and the change ends what crossed in the clear.
  *
+ * @version 1.3 - a flagged account lands on a page it may open after choosing its password
  * @version 1.2 - a reset link refuses the password that crossed (reviewer2 B2)
  * @version 1.1 - the clean-up closes the vault window the old session id held (reviewer2 B1)
  * @version 1.0
@@ -200,6 +201,25 @@ check($res->error !== null && exposed_time($user) !== null && Activation::checkT
 $res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic',
 	array('act_code' => $code, 'usr_password' => 'Reset_over_https_5', 'usr_password_again' => 'Reset_over_https_5'), 'POST');
 check($res->error === null && exposed_time($user) === null, 'a new one through the same link clears the mark', (string)$res->error);
+
+// ======================================================================
+section('A flagged account lands on a page it may open');
+// ======================================================================
+$flag = function (User $u, int $permission): ?string {
+	DbConnector::get_instance()->get_db_link()
+		->prepare('UPDATE usr_users SET usr_force_password_change = TRUE WHERE usr_user_id = ?')->execute(array((int)$u->key));
+	$_SESSION['usr_user_id'] = (int)$u->key;
+	$_SESSION['loggedin'] = true;
+	$_SESSION['permission'] = $permission;
+	$res = harness_call_logic('logic/change_password_required_logic.php', 'change_password_required_logic',
+		array('new_password' => 'Chosen_when_flagged_6', 'confirm_password' => 'Chosen_when_flagged_6'), 'POST');
+	unset($_SESSION['usr_user_id'], $_SESSION['loggedin'], $_SESSION['permission'], $_SESSION['force_password_change']);
+	return $res->redirect;
+};
+$to = $flag(make_user('FlaggedMember', 0), 0);
+check($to === '/', 'a member goes home, not to an admin page', var_export($to, true));
+$to = $flag(make_user('FlaggedAdmin', 10), 10);
+check($to === '/admin/admin_users', 'the site owner goes to the users page', var_export($to, true));
 
 // ======================================================================
 section('The sign-in page says it on every plain-http request from outside');

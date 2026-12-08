@@ -2,6 +2,7 @@
 /**
  * /change-password-required: an account flagged to choose its own password does so here.
  *
+ * @version 1.4 - afterwards only someone who may open the users page goes to it; anyone else goes home
  * @version 1.3 - also asks for a password that crossed plain http (usr_password_exposed_time), on HTTPS only,
  *               and says why
  * @version 1.2 - a hosted site whose included email is still being set up says that instead of pointing at a provider
@@ -33,7 +34,9 @@ function change_password_required_logic(array $input): LogicResult{
 	// secure (a new one typed on plain http would cross unprotected in turn).
 	$forced = (bool)$user->get('usr_force_password_change');
 	$exposed = $user->get('usr_password_exposed_time') !== NULL && LibraryFunctions::isSecure();
-	$done_to = $forced ? '/admin/admin_users' : '/';
+	// The users page is where a new site's owner starts. Anyone below its
+	// level (a member an admin flagged) goes home instead.
+	$done_to = ($forced && Access::permits('personal:read', $session)) ? '/admin/admin_users' : '/';
 	if (!$forced && !$exposed) {
 		// Clear the session cache to prevent redirect loops
 		unset($_SESSION['force_password_change'], $_SESSION['password_exposed']);

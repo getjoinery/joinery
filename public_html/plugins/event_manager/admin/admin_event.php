@@ -490,7 +490,6 @@
 		array_push($rowvalues, PublicPageBase::admin_user_link($registrant));
 		array_push($rowvalues, $event_registrant->get_local('evr_create_time'));
 		//array_push($rowvalues, LibraryFunctions::bool_to_english($registrant->get('evr_is_default'), "Default", " dsasd"));
-		//array_push($rowvalues, LibraryFunctions::bool_to_english($registrant->get('evr_is_verified'), "Verified", 'Not Verified [<a class="sortlink" href="/admin/admin_phone_verify?evr_registrant_id='. $registrant->key. '">Verify</a>]'));
 
 		if($event_registrant->get('evr_ord_order_id')){
 			$order = new Order($event_registrant->get('evr_ord_order_id'), TRUE);
