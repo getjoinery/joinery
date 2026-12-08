@@ -19,6 +19,8 @@
  *   'anonymous_status'      => fn($url): int         the HTTP status an anonymous GET gets
  *   'is_b2'                 => bool                  treat any endpoint as Backblaze
  *
+ * @version 1.9 - private_read_step(): a refusal from a provider that publishes buckets elsewhere (R2) is a
+ *               warning naming what to check, not a pass
  * @version 1.8 - a target with no credential of its own (getjoinery backup storage) names its bucket with no endpoint
  * @version 1.7 - a key missing only the lock capabilities is told what that costs (no double space)
  * @version 1.6 - B2_MINT_CAPABILITIES is gone: no key is minted per run (specs/storage_targets.md WP5)
@@ -157,7 +159,9 @@ class BucketCheck {
 	 * The step that says whether a bucket meant to be private is. An anonymous
 	 * read that succeeds is a fail: backups are encrypted, but nobody outside
 	 * should be able to fetch them at all. No answer at all proves nothing either
-	 * way, so it is a warning, never a pass.
+	 * way, so it is a warning, never a pass; nor is a refusal from a provider
+	 * that can publish a bucket where the probe does not look (R2's r2.dev and
+	 * custom domains), which says what to check by hand.
 	 */
 	public static function private_read_step($url) {
 		$status = self::anonymous_status($url);
@@ -170,6 +174,11 @@ class BucketCheck {
 			return array('label' => 'Private', 'status' => 'fail',
 				'message' => 'Anyone can read this bucket without a key (an anonymous request got HTTP ' . $status . '). '
 					. 'Backups belong in a private bucket. Set the bucket to private at the provider and save again.');
+		}
+		$elsewhere = StorageProvider::public_elsewhere($url);
+		if ($elsewhere !== '') {
+			return array('label' => 'Private', 'status' => 'warn',
+				'message' => 'The storage address refuses a read without a key (HTTP ' . $status . '). ' . $elsewhere);
 		}
 		return array('label' => 'Private', 'status' => 'pass',
 			'message' => 'Nobody can read this bucket without a key (anonymous request got HTTP ' . $status . ').');

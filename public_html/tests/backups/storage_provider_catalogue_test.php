@@ -23,9 +23,14 @@
  *   - BackupTargetForm::apply(): only the fields a provider asks for are read,
  *     the rest come from the catalogue; an unknown provider and a bad region
  *     are refused; a target has one key, with no second node key or per-run switch
+ *   - a provider that keeps no versions (R2) is never asked for them, and an
+ *     object list answered to ?versions is not read as an empty version list
+ *   - an R2 privacy probe that is refused warns what to check by hand
  *
  * Run: php tests/backups/storage_provider_catalogue_test.php
  *
+ * @version 1.4 - R2 keeps no versions (one plain DELETE), a plain list answered to ?versions is not a version
+ *               list, and an R2 privacy probe is a warning naming r2.dev and custom domains
  * @version 1.3 - getjoinery's backup storage (managed) is a provider no form offers and with no console
  * @version 1.2 - the backup readiness items are core (includes/BackupReadinessItems.php)
  * @version 1.1 - one key per target (specs/storage_targets.md WP5)
@@ -204,5 +209,47 @@ check($rules['b2'] === array('show' => array(), 'hide' => array('region', 'endpo
 check($rules['s3'] === array('show' => array('region'), 'hide' => array('endpoint')), 'Amazon shows the region');
 check($rules['r2'] === array('show' => array('endpoint'), 'hide' => array('region')), 'R2 shows the endpoint');
 check($rules['generic'] === array('show' => array('region', 'endpoint'), 'hide' => array()), 'generic shows both');
+
+section('A provider that keeps no versions is not asked for them, and a plain list is not a version list');
+check(!StorageProvider::keeps_versions('https://abc.r2.cloudflarestorage.com') && !StorageProvider::keeps_versions('abc.eu.r2.cloudflarestorage.com')
+	&& StorageProvider::keeps_versions('https://s3.us-west-004.backblazeb2.com') && StorageProvider::keeps_versions('https://s3.example.com'),
+	'R2 keeps no versions; Backblaze and an unknown endpoint may');
+$calls = array();
+$answer = array('status' => 200, 'body' => '');
+S3Signer::useTestTransport(function ($method, $url, array $headers) use (&$calls, &$answer) {
+	$calls[] = $method . ' ' . $url;
+	return $answer;
+});
+harness_defer(function () { S3Signer::useTestTransport(null); });
+$r2_creds = array('access_key' => 'a', 'secret_key' => 'b', 'region' => 'auto', 'endpoint' => 'https://abc.r2.cloudflarestorage.com');
+$answer = array('status' => 204, 'body' => '');
+$d = S3Signer::delete($r2_creds, 'bkt', '/x/y.txt');
+check(count($calls) === 1 && strpos($calls[0], 'DELETE ') === 0 && strpos($calls[0], 'versions') === false && (int)$d['status'] === 204,
+	'an R2 delete is one plain DELETE, with no versions call', implode(' | ', $calls));
+
+$calls = array();
+$generic = array('access_key' => 'a', 'secret_key' => 'b', 'region' => 'us-east-1', 'endpoint' => 'https://s3.example.com');
+$answer = array('status' => 200, 'body' => '<?xml version="1.0"?><ListBucketResult><Name>bkt</Name><IsTruncated>false</IsTruncated>'
+	. '<Contents><Key>x/y.txt</Key><Size>3</Size></Contents></ListBucketResult>');
+check(S3Signer::list_versions($generic, 'bkt', 'x/y.txt') === null, 'an object list answered to ?versions reads as "keeps no versions"');
+$answer = array('status' => 200, 'body' => '<?xml version="1.0"?><ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
+	. '<IsTruncated>false</IsTruncated></ListVersionsResult>');
+check(S3Signer::list_versions($generic, 'bkt', 'x/y.txt') === array(), 'an empty version list is still an empty list');
+S3Signer::useTestTransport(null);
+
+section('A provider that publishes buckets where the probe does not look is a warning, not a pass');
+check(StorageProvider::public_elsewhere('https://abc.r2.cloudflarestorage.com/bkt/k.txt') !== ''
+	&& StorageProvider::public_elsewhere('https://s3.us-west-004.backblazeb2.com/bkt/k.txt') === '',
+	'only R2 names a place the anonymous probe cannot see');
+BucketCheck::$test_hooks = array('anonymous_status' => function () { return 403; });
+harness_defer(function () { BucketCheck::$test_hooks = array(); });
+$step = BucketCheck::private_read_step('https://abc.r2.cloudflarestorage.com/bkt/k.txt');
+check($step['status'] === 'warn' && strpos($step['message'], 'r2.dev') !== false, 'a backup target on R2 is told to check r2.dev and custom domains', $step['message']);
+check(BucketCheck::private_read_step('https://s3.us-west-004.backblazeb2.com/bkt/k.txt')['status'] === 'pass', 'a refusal on Backblaze still passes');
+BucketCheck::$test_hooks = array();
+$v = CloudStorageLifecycle::privacyVerdict(403, 'https://abc.r2.cloudflarestorage.com/bkt/k.txt');
+check($v['pass'] && $v['status'] === 'warn' && strpos($v['message'], 'custom domain') !== false, 'a file store on R2 saves, warned what to check', $v['message']);
+check(CloudStorageLifecycle::privacyVerdict(200, 'https://abc.r2.cloudflarestorage.com/bkt/k.txt')['pass'] === false, 'a public R2 read still fails the gate');
+check(CloudStorageLifecycle::privacyVerdict(403)['status'] === 'pass', 'a refusal with no provider named still passes');
 
 harness_finish();

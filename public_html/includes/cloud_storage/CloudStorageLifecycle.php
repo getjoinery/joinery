@@ -27,6 +27,8 @@
  * health cloud-side counts to its own rows via its optional
  * reverseEligibilityWhere() ownership gate.
  *
+ * @version 3.4 - privacyVerdict() takes the probe's URL: an R2 refusal is a warning naming the r2.dev and
+ *                custom-domain settings to check, not a pass
  * @version 3.3 - the move and offload ticks walk StorageProfileRegistry::present(): a never-installed plugin has no table
  * @version 3.2 - a bucket that locks every new object by default fails the delete step: no deleted file could go (F8)
  * @version 3.1 - the tick finishes what earlier deletes only hid in each file store's folder
@@ -148,7 +150,7 @@ class CloudStorageLifecycle {
 		// the exact URL a public bucket would serve; it is fetched anonymously,
 		// no credentials, and a 2xx refuses the Save.
 		$ok = true;
-		$verdict = self::privacyVerdict(BucketCheck::anonymous_status($driver->url($probe_key)));
+		$verdict = self::privacyVerdict(BucketCheck::anonymous_status($driver->url($probe_key)), $driver->url($probe_key));
 		if (!$verdict['pass']) {
 			$ok = false;
 		}
@@ -181,11 +183,14 @@ class CloudStorageLifecycle {
 	 * anonymous 2xx means the bytes are world-readable ⇒ the bucket is public
 	 * ⇒ gate FAILS. Any other answer (401/403/404) means anonymous read is denied
 	 * ⇒ gate PASSES. No answer at all (status 0) proves nothing: the gate does
-	 * not block on it, and the step is a warning that says so. Separated from the
+	 * not block on it, and the step is a warning that says so. A refusal from a
+	 * provider that can publish a bucket where the probe does not look ($url's
+	 * provider, StorageProvider::public_elsewhere(): R2) passes the gate as a
+	 * warning naming what to check by hand. Separated from the
 	 * network probe so the privacy-critical decision is unit-testable.
 	 * Returns ['pass' => bool, 'status' => 'pass'|'fail'|'warn', 'message'].
 	 */
-	public static function privacyVerdict(int $status): array {
+	public static function privacyVerdict(int $status, string $url = ''): array {
 		if ($status >= 200 && $status < 300) {
 			return ['pass' => false, 'status' => 'fail',
 				'message' => 'This bucket is publicly readable (an anonymous request got HTTP ' . $status
@@ -195,6 +200,11 @@ class CloudStorageLifecycle {
 			return ['pass' => true, 'status' => 'warn',
 				'message' => 'Could not check whether this bucket is private: an anonymous request got no answer. '
 					. 'Check at the provider that the bucket is private.'];
+		}
+		$elsewhere = StorageProvider::public_elsewhere($url);
+		if ($elsewhere !== '') {
+			return ['pass' => true, 'status' => 'warn',
+				'message' => 'The storage address refuses a read without a key (HTTP ' . $status . '). ' . $elsewhere];
 		}
 		return ['pass' => true, 'status' => 'pass', 'message' => 'Nobody can read this bucket without a key (HTTP ' . $status . ').'];
 	}

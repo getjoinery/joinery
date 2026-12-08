@@ -1412,8 +1412,11 @@ large files after 7 days) as the backstop.
 bucket, and any with versioning on) answers a delete that names no version by
 hiding the object behind a delete marker, and keeps its bytes. So
 `S3Signer::delete()` lists the key's versions and deletes each one and every
-delete marker by id; a provider that keeps no versions and says so takes the
-plain delete. Retention, Stored Backups, the offloaded-files prune and the
+delete marker by id. A provider that keeps no versions takes the plain delete:
+one the catalogue says has none (`StorageProvider::keeps_versions()`: R2) is
+never asked, and one that answers the versions call NotImplemented, or with
+anything but a version list, is read as keeping none rather than as holding
+no copy of the key. Retention, Stored Backups, the offloaded-files prune and the
 file store all delete through it.
 
 What can still be hidden — a delete the provider cut off between two versions,
@@ -2392,7 +2395,10 @@ order, stopping where the rest would be meaningless:
 2. **Reach.** The main key lists the bucket (one `ListObjectsV2`, one key).
 3. **Write.** The main key stores a probe object under the target's prefix.
 4. **Private.** An anonymous read of that probe is refused. Backups are
-   encrypted, but a bucket anyone can read is refused all the same.
+   encrypted, but a bucket anyone can read is refused all the same. A
+   provider that can publish a bucket where the probe does not look
+   (`StorageProvider::public_elsewhere()`: R2's `r2.dev` address and custom
+   domains) gets a warning naming those settings instead of a pass.
 5. **Prune.** The main key deletes the probe; retention needs that. A bucket
    that locks every new object by default (object lock with a default
    retention) fails here, saying so: retention could not prune on its own

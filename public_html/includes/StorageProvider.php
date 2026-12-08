@@ -22,6 +22,8 @@
  * addressed (path style, or the bucket as a host label) is a property of the
  * provider (virtual_host()).
  *
+ * @version 2.4 - versions (keeps_versions()) and public_elsewhere (public_elsewhere()): R2 keeps no versions,
+ *                and its r2.dev or custom-domain publishing is invisible to an anonymous probe
  * @version 2.3 - Linode's region help names where its cluster is read: the bucket's own address
  * @version 2.2 - SERVICE ('managed'): getjoinery's backup storage, a provider a target is enrolled in and never
  *                picked; it is in slugs() and has a label, and no form offers it (specs/easy_signup_completion.md WP4)
@@ -72,6 +74,8 @@ class StorageProvider {
 			'console'       => '',
 			// Object lock in COMPLIANCE mode, checked against this provider (F8).
 			'object_lock'   => false,
+			'versions'      => true,
+			'public_elsewhere' => '',
 		),
 		'b2' => array(
 			'label'         => 'Backblaze B2',
@@ -87,6 +91,8 @@ class StorageProvider {
 			'console'       => 'https://secure.backblaze.com/user_signin.htm',
 			// Object lock in COMPLIANCE mode, checked against this provider (F8).
 			'object_lock'   => true,
+			'versions'      => true,
+			'public_elsewhere' => '',
 		),
 		's3' => array(
 			'label'         => 'Amazon S3',
@@ -102,6 +108,8 @@ class StorageProvider {
 			'console'       => 'https://console.aws.amazon.com/',
 			// Object lock in COMPLIANCE mode, checked against this provider (F8).
 			'object_lock'   => true,
+			'versions'      => true,
+			'public_elsewhere' => '',
 		),
 		'r2' => array(
 			'label'         => 'Cloudflare R2',
@@ -117,6 +125,11 @@ class StorageProvider {
 			'console'       => 'https://dash.cloudflare.com/',
 			// Object lock in COMPLIANCE mode, checked against this provider (F8).
 			'object_lock'   => false,
+			// R2 keeps no object versions (GetBucketVersioning is unimplemented): a plain DELETE is final.
+			'versions'      => false,
+			'public_elsewhere' => 'R2 can publish a bucket through its r2.dev address or a custom domain, which a request to the '
+				. 'storage address cannot see. In the Cloudflare dashboard, open the bucket\'s Settings and check that the '
+				. 'Public Development URL is disabled and no custom domain is connected.',
 		),
 		'wasabi' => array(
 			'label'         => 'Wasabi',
@@ -132,6 +145,8 @@ class StorageProvider {
 			'console'       => 'https://console.wasabisys.com/',
 			// Object lock in COMPLIANCE mode, checked against this provider (F8).
 			'object_lock'   => false,
+			'versions'      => true,
+			'public_elsewhere' => '',
 		),
 		'digitalocean' => array(
 			'label'         => 'DigitalOcean Spaces',
@@ -147,6 +162,8 @@ class StorageProvider {
 			'console'       => 'https://cloud.digitalocean.com/login',
 			// Object lock in COMPLIANCE mode, checked against this provider (F8).
 			'object_lock'   => false,
+			'versions'      => true,
+			'public_elsewhere' => '',
 		),
 		'linode' => array(
 			'label'         => 'Linode Object Storage',
@@ -162,6 +179,8 @@ class StorageProvider {
 			'console'       => 'https://login.linode.com/login',
 			// Object lock in COMPLIANCE mode, checked against this provider (F8).
 			'object_lock'   => true,
+			'versions'      => true,
+			'public_elsewhere' => '',
 		),
 		'hetzner' => array(
 			'label'         => 'Hetzner Object Storage',
@@ -177,6 +196,8 @@ class StorageProvider {
 			'console'       => 'https://console.hetzner.cloud/',
 			// Object lock in COMPLIANCE mode, checked against this provider (F8).
 			'object_lock'   => false,
+			'versions'      => true,
+			'public_elsewhere' => '',
 		),
 		self::SERVICE => array(
 			'label'         => 'getjoinery backup storage',
@@ -192,6 +213,8 @@ class StorageProvider {
 			'console'       => '',
 			// getjoinery locks what it stores; nothing here asks the bucket.
 			'object_lock'   => false,
+			'versions'      => true,
+			'public_elsewhere' => '',
 		),
 	);
 
@@ -202,6 +225,24 @@ class StorageProvider {
 	 */
 	public static function object_lock($slug): bool {
 		return !empty(self::$catalogue[self::normalise($slug)]['object_lock']);
+	}
+
+	/**
+	 * Whether the provider at this endpoint can keep object versions. False for
+	 * a provider that has none (R2), whose plain DELETE is final; an endpoint
+	 * no catalogue entry recognises may keep them.
+	 */
+	public static function keeps_versions($endpoint): bool {
+		return !empty(self::$catalogue[self::detect($endpoint)]['versions']);
+	}
+
+	/**
+	 * What the person must check by hand, for the provider at this endpoint or
+	 * object URL, because the provider can make a bucket public somewhere an
+	 * anonymous request to its storage address never sees ('' when nothing).
+	 */
+	public static function public_elsewhere($endpoint_or_url): string {
+		return (string)(self::$catalogue[self::detect($endpoint_or_url)]['public_elsewhere'] ?? '');
 	}
 
 	/** slug => label, the generic choice first. For the provider select's options_from. */

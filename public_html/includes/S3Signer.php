@@ -14,6 +14,8 @@
  * management node's backup broker), and every finished write is reported to
  * it with its bytes and sha256. The request paths are the same either way.
  *
+ * @version 1.19 - list_versions() asks no provider that keeps no versions (R2), and reads an answer that is
+ *                 not a version list as "none" rather than as an empty list, so delete() never skips a real object
  * @version 1.18 - $retry_pause_scale scales every retry pause and its jitter, not only a transfer's,
  *                 so a test pointed at a dead endpoint does not wait the real schedule
  * @version 1.17 - signing is AwsSigV4's, the platform's one SigV4 signer (headers and presigned links alike);
@@ -177,8 +179,9 @@ class S3Signer {
 	 * any bucket with versioning on) only hides the object behind a delete
 	 * marker; its bytes stay, billed, and readable by version. So the key's
 	 * versions are listed and each is deleted by its id. A provider that keeps
-	 * no versions and does not answer the versions call (NotImplemented) takes
-	 * the plain DELETE, which there is a real one.
+	 * no versions (StorageProvider::keeps_versions(), or a versions call
+	 * answered NotImplemented or with no version list) takes the plain DELETE,
+	 * which there is a real one.
 	 *
 	 * Returns ['status' => int, 'body' => string, 'headers' => array]: 204 when
 	 * every version is gone, 404 when the key had none, else the first
@@ -263,9 +266,14 @@ class S3Signer {
 	 * Every version and delete marker under a prefix (ListObjectVersions,
 	 * paged): [['key', 'version_id', 'latest' => bool, 'marker' => bool,
 	 * 'size' => int], ...] in the provider's order (by key, newest first).
-	 * Null when the provider keeps no versions and says so (NotImplemented).
+	 * Null when the provider keeps no versions: the catalogue says so, or it
+	 * answers NotImplemented, or its answer is not a version list.
 	 */
 	public static function list_versions($creds, $bucket, $prefix = '') {
+		// A provider the catalogue knows keeps no versions (R2) is not asked.
+		if (is_array($creds) && !StorageProvider::keeps_versions($creds['endpoint'] ?? '')) {
+			return null;
+		}
 		$out = [];
 		$key_marker = null;
 		$version_marker = null;
@@ -283,6 +291,16 @@ class S3Signer {
 			if ($status !== 200) {
 				$msg = self::extract_error($resp['body']) ?: ('HTTP ' . $status);
 				throw new S3SignerException('Listing the versions under ' . $prefix . ' failed: ' . $msg);
+			}
+			// Only a version list is one. A provider that ignores ?versions and
+			// answers with a plain object list would otherwise read as "no
+			// versions of this key", and delete() would remove nothing.
+			if (!preg_match('#<ListVersionsResult[\s>]#', (string)$resp['body'])) {
+				if ($page === 0) {
+					return null;
+				}
+				throw new S3SignerException('Listing the versions under ' . $prefix . ' failed: page ' . ($page + 1)
+					. ' was not a version list.');
 			}
 			if (preg_match_all('#<(Version|DeleteMarker)>(.*?)</\1>#s', (string)$resp['body'], $blocks, PREG_SET_ORDER)) {
 				foreach ($blocks as $b) {

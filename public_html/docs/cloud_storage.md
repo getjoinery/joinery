@@ -714,11 +714,21 @@ Every bucket is **private**. Save refuses one that is not.
 
 ### Cloudflare R2
 
-1. Create an R2 bucket. Attach no public domain and leave the public bucket
-   URL off.
-2. Create an API token with object read and write on the bucket.
+1. Create an R2 bucket. Attach no custom domain and leave the Public
+   Development URL (`r2.dev`) disabled. Give a file store's bucket the
+   Standard default storage class; a backup bucket can take Infrequent Access,
+   which stores for less but bills every object for at least 30 days and
+   charges to read it back.
+2. Create an API token with Object Read & Write, scoped to the bucket.
 3. Pick **Cloudflare R2** on the form and enter the account's endpoint,
-   `<account-id>.r2.cloudflarestorage.com`. The region is `auto`.
+   `<account-id>.r2.cloudflarestorage.com` (or the bucket's jurisdiction,
+   `<account-id>.eu.r2.cloudflarestorage.com`). The region is `auto`.
+
+R2 publishes a bucket only through `r2.dev` or a custom domain, and its
+storage address refuses every read without a key, so the save's privacy step
+cannot see either setting: on R2 it is a warning that names them, and the
+bucket's Settings page is where to confirm both are off. R2 keeps no object
+versions, so a delete there is one plain DELETE.
 
 ### Wasabi, DigitalOcean Spaces, Linode Object Storage, MinIO
 
@@ -734,7 +744,7 @@ Every bucket is **private**. Save refuses one that is not.
 |----------|--------|-------|
 | Backblaze B2 (S3 API) | Verified | Path-style endpoint. |
 | AWS S3 | Verified | Virtual-hosted-style preferred. Reference implementation. |
-| Cloudflare R2 | Should work, unverified | |
+| Cloudflare R2 | Should work, unverified | Enter the account endpoint. No versions, no object lock; the privacy step warns (§ Cloudflare R2). |
 | Wasabi | Should work, unverified | Pick it and enter the region. |
 | DigitalOcean Spaces | Should work, unverified | Pick it and enter the datacenter. |
 | Linode Object Storage | Should work, unverified | Pick it and enter the cluster. |
