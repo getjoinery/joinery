@@ -15,6 +15,7 @@
  * (vault_scope_{scope}); each chosen one is unlocked and sealed the same way,
  * one unlock per vault, and travels in sealed_vault_keys.
  *
+ * @version 1.8 - a step-up the approval asks for is given with a passkey on this page and the same approval sent again
  * @version 1.7 - the linked message promises syncing only where Drive is on (driveOn)
  * @version 1.6 - a vault is sealed only to a device key the typed code was made from (keyIsTheCodes); a key that
  *   does not match hands nothing over
@@ -198,7 +199,15 @@
 				}
 			}
 
-			var res = await api.post('drive_device_link_approve', body);
+			// The server asks for a fresh "it is you" before trusting a machine.
+			// Confirm with a passkey here and send the same approval again, so
+			// the sealed keys are not dropped by a trip to another page. Only
+			// with no usable passkey does withStepUp go to /profile/verify-stepup.
+			var back = '/profile/devices/link?code=' + encodeURIComponent(code);
+			var post = function () { return api.post('drive_device_link_approve', body); };
+			var res = (window.JoineryPasskeys && window.JoineryPasskeys.withStepUp)
+				? await window.JoineryPasskeys.withStepUp(post, back)
+				: await post();
 			alertBox(resolved && resolved.bound
 				? res.device_name + ' has its keys. Go back to the app — it picks them up in a few seconds.'
 				: res.device_name + (CFG.driveOn

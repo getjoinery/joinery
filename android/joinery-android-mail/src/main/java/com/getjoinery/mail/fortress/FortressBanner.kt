@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
@@ -32,9 +32,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.getjoinery.android.JoineryApiError
@@ -120,6 +122,7 @@ fun FortressBanner(fortress: FortressMail, onUnlocked: () -> Unit) {
 @Composable
 fun EnrollSheet(fortress: FortressMail, onDismiss: () -> Unit, onDone: () -> Unit) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     var ticket by remember { mutableStateOf<DeviceEnrollment.Ticket?>(null) }
     var status by remember { mutableStateOf("Preparing…") }
     var failure by remember { mutableStateOf<String?>(null) }
@@ -198,10 +201,17 @@ fun EnrollSheet(fortress: FortressMail, onDismiss: () -> Unit, onDone: () -> Uni
             val t = ticket
             if (t != null) {
                 Text("On a computer where your mail is open, go to:", style = MaterialTheme.typography.bodyMedium)
-                SelectionContainer {
-                    Text(t.verifyUrl, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.testTag("mail_fortress_enroll_url"))
-                }
+                // Tapping opens the page in the phone's browser; "Copy link" stays for sending it to a computer.
+                Text(
+                    t.verifyUrl,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary,
+                    textDecoration = TextDecoration.Underline,
+                    modifier = Modifier
+                        .clickable { uriHandler.openUri(t.verifyUrl) }
+                        .testTag("mail_fortress_enroll_url"),
+                )
                 Text("and enter this code:", style = MaterialTheme.typography.bodyMedium)
                 Text(
                     t.linkCode,

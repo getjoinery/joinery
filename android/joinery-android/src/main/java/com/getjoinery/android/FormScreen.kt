@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -197,13 +198,23 @@ private fun FormFieldRow(field: FormField, state: FormState) {
             is FormFieldType.Text, is FormFieldType.Number -> {
                 OutlinedTextField(
                     value = state.values[field.name] ?: "",
-                    onValueChange = { state.values[field.name] = it },
+                    onValueChange = {
+                        state.values[field.name] = if (isAddressField(field)) it.filterNot(Char::isWhitespace) else it
+                    },
                     label = { Text(field.label) },
                     placeholder = { if (field.placeholder.isNotEmpty()) Text(field.placeholder) },
                     singleLine = true,
                     isError = error != null,
                     enabled = enabled,
-                    keyboardOptions = KeyboardOptions(keyboardType = keyboardType(field)),
+                    keyboardOptions = if (isAddressField(field)) {
+                        KeyboardOptions(
+                            capitalization = KeyboardCapitalization.None,
+                            autoCorrect = false,
+                            keyboardType = keyboardType(field),
+                        )
+                    } else {
+                        KeyboardOptions(keyboardType = keyboardType(field))
+                    },
                     modifier = Modifier.fillMaxWidth().testTag(field.name),
                 )
             }
@@ -216,7 +227,7 @@ private fun FormFieldRow(field: FormField, state: FormState) {
                     isError = error != null,
                     enabled = enabled,
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    keyboardOptions = KeyboardOptions(autoCorrect = false, keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth().testTag(field.name),
                 )
             }
@@ -399,6 +410,9 @@ private fun DatetimePickerField(field: FormField, state: FormState, enabled: Boo
         },
     )
 }
+
+/** Email addresses and URLs: no autocorrect, no capitals, no whitespace. */
+private fun isAddressField(field: FormField): Boolean = field.inputType == "email" || field.inputType == "url"
 
 private fun keyboardType(field: FormField): KeyboardType = when (field.inputType) {
     "email" -> KeyboardType.Email

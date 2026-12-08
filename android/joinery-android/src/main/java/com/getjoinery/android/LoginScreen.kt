@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -113,10 +114,15 @@ fun LoginScreen(session: SessionController) {
 
         OutlinedTextField(
             value = email,
-            onValueChange = { email = it },
+            // An address never holds whitespace; keyboards insert it through word suggestions.
+            onValueChange = { email = it.filterNot(Char::isWhitespace) },
             label = { Text("Email") },
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None,
+                autoCorrect = false,
+                keyboardType = KeyboardType.Email,
+            ),
             modifier = Modifier.fillMaxWidth().testTag("login_email"),
         )
         OutlinedTextField(
@@ -125,7 +131,7 @@ fun LoginScreen(session: SessionController) {
             label = { Text("Password") },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            keyboardOptions = KeyboardOptions(autoCorrect = false, keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth().testTag("login_password"),
         )
         errorMessage?.let {
