@@ -5,6 +5,26 @@
 
 document.addEventListener('DOMContentLoaded', () => {
 
+    // ===== Folding the member page chrome =====
+    // The header's minimize button and the strip's Show menu button
+    // (data-jy-chrome-toggle) flip jy-chrome-min on <body>, which hides the
+    // header, section nav and footer and shows the strip. The cookie lets the
+    // server draw the next member page the same way
+    // (PublicPageBase::chrome_minimized()).
+    document.querySelectorAll('[data-jy-chrome-toggle]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const folded = document.body.classList.toggle('jy-chrome-min');
+            document.cookie = 'jy_chrome_min=' + (folded ? '1' : '0')
+                + '; max-age=' + (folded ? 31536000 : 0) + '; path=/; SameSite=Lax'
+                + (location.protocol === 'https:' ? '; Secure' : '');
+            document.querySelectorAll('[data-jy-chrome-toggle]').forEach(b => {
+                b.setAttribute('aria-expanded', folded ? 'false' : 'true');
+            });
+            const next = document.querySelector(folded ? '.jy-chrome-strip-show' : '.jy-chrome-minimize');
+            if (next) { next.focus(); }
+        });
+    });
+
     // ===== Mobile menu toggles =====
     // The public site's nav hamburger and the member area's section-nav
     // hamburger share one contract: the button names its panel with

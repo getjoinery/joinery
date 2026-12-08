@@ -362,12 +362,53 @@ abstract class PublicPageBase {
 
 		$request_path = $this->request_path();
 		// The id is what the header's phone hamburger (aria-controls) opens.
-		echo '<div class="jy-member-subnav" id="jy-member-subnav"><nav class="jy-member-subnav-inner" aria-label="Profile sections">';
+		echo '<div class="jy-member-subnav" id="jy-member-subnav" data-jy-chrome><nav class="jy-member-subnav-inner" aria-label="Profile sections">';
 		foreach ($items as $item) {
 			$active = ($item['link'] === $request_path) ? ' active' : '';
 			echo '<a href="' . htmlspecialchars($item['link'], ENT_QUOTES, 'UTF-8') . '" class="jy-member-subnav-link' . $active . '">' . htmlspecialchars($item['label'], ENT_QUOTES, 'UTF-8') . '</a>';
 		}
 		echo '</nav></div>';
+	}
+
+	/**
+	 * Whether the member page chrome is folded to a strip. In the member area
+	 * the header, the member section nav and the footer carry data-jy-chrome;
+	 * one click on the header's minimize button hides them all and shows the
+	 * strip (render_chrome_strip()), and one click on the strip brings them
+	 * back. The choice is a cookie (jy_chrome_min=1) that script.js writes, so
+	 * the page is drawn folded from the start, with no flash of the header.
+	 */
+	public function chrome_minimized(): bool {
+		return $this->in_member_area() && ($_COOKIE['jy_chrome_min'] ?? '') === '1';
+	}
+
+	/**
+	 * The strip the folded chrome becomes: the site name and a button that
+	 * unfolds it. Emitted on every member page, shown only while folded (the
+	 * kit's .jy-chrome-strip rules). A theme calls it before its header.
+	 */
+	public function render_chrome_strip(): void {
+		if (!$this->in_member_area()) {
+			return;
+		}
+		$name = (string)Globalvars::get_instance()->get_setting('site_name');
+		$folded = $this->chrome_minimized();
+		echo '<div class="jy-chrome-strip">'
+			. '<a href="/" class="jy-chrome-strip-name">' . htmlspecialchars($name, ENT_QUOTES, 'UTF-8') . '</a>'
+			. '<button type="button" class="jy-chrome-strip-show" data-jy-chrome-toggle aria-expanded="' . ($folded ? 'false' : 'true') . '">'
+			. 'Show menu <span aria-hidden="true">&#9662;</span></button>'
+			. '</div>';
+	}
+
+	/** The header button that folds the chrome to the strip. A theme calls it inside its header. */
+	public function render_chrome_minimize_button(): void {
+		if (!$this->in_member_area()) {
+			return;
+		}
+		echo '<button type="button" class="jy-chrome-minimize" data-jy-chrome-toggle aria-expanded="' . ($this->chrome_minimized() ? 'false' : 'true') . '"'
+			. ' aria-label="Minimize the menu" title="Minimize the menu">'
+			. '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>'
+			. '</button>';
 	}
 
 	/**

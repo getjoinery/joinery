@@ -28,7 +28,15 @@
  *   - homepage:          pages an admin may choose as the site's homepage
  *                        (any number); the homepage renders the page there.
  *   - menu_link:         pages the menu editor offers to link (any number).
+ *   - call:              starting a call from somewhere else, such as a
+ *                        conversation (the first one offered). 'url' is the
+ *                        member's calls page; 'action' is the API action
+ *                        that starts a call and returns its link as 'url'.
+ *                        Offered only while this member may start one.
  *
+ * Any link may also carry 'action', an API action name, which is passed on.
+ *
+ * @version 1.3.0 - the call role; a link may carry 'action'
  * @version 1.2.0 - an offer may return a list of links; the menu_link role
  * @version 1.1.0 - the homepage role
  * @version 1.0.0
@@ -54,7 +62,7 @@ class SiteLinkRegistry {
 	 * Every link offered for a role, in the order offered; offers that return
 	 * nothing, or no url, are left out.
 	 *
-	 * @return array list of ['label' => string, 'url' => string]
+	 * @return array list of ['label' => string, 'url' => string] (and 'action' where offered)
 	 */
 	public static function links(string $role): array {
 		$out = array();
@@ -65,7 +73,11 @@ class SiteLinkRegistry {
 			}
 			foreach (array_is_list($got) ? $got : array($got) as $one) {
 				if (is_array($one) && isset($one['url']) && (string)$one['url'] !== '') {
-					$out[] = array('label' => (string)($one['label'] ?? ''), 'url' => (string)$one['url']);
+					$item = array('label' => (string)($one['label'] ?? ''), 'url' => (string)$one['url']);
+					if (isset($one['action']) && (string)$one['action'] !== '') {
+						$item['action'] = (string)$one['action'];
+					}
+					$out[] = $item;
 				}
 			}
 		}

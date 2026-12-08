@@ -11,7 +11,8 @@
  * with a conversation open, slow on the list alone, paused while the tab is
  * hidden, and poked immediately after the member does something.
  *
- * @version 1.3.0
+ * @version 1.4.0
+ * @changelog 1.4.0 - Call button: starts a call through the action the page names, sends its link here, opens it; web links in messages are clickable
  * @changelog 1.3.0 - Nothing leaves unsealed add-on: chip shows level plus add-on; both pickers send it (sealed_exits_only)
  * @changelog 1.2.0 - Unified picker: one search box resolves members, contacts and typed addresses inline (chat / email-only / local member); remote panel removed; Enter picks instead of closing; 1:1 rule enforced at the click; Check again resolves past the cache
  * @changelog 1.1.0 - People picker offers the member's own mailbox contacts
@@ -86,6 +87,7 @@
 		empty:     document.getElementById('msgr-empty'),
 		error:     document.getElementById('msgr-error'),
 		back:      document.getElementById('msgr-back'),
+		call:      document.getElementById('msgr-call'),
 		replyBar:  document.getElementById('msgr-reply-bar'),
 		replyBody: document.getElementById('msgr-reply-body'),
 		replyCancel: document.getElementById('msgr-reply-cancel'),
@@ -508,7 +510,7 @@
 				bubble.appendChild(quote);
 			}
 			if (message.body) {
-				bubble.appendChild(document.createTextNode(message.body));
+				appendLinkedText(bubble, message.body);
 			}
 			(message.attachments || []).forEach(function (attachment) {
 				bubble.appendChild(buildAttachment(attachment));
@@ -787,6 +789,33 @@
 		};
 		conversation.unread = 0;
 		mergeConversations([], false);
+	}
+
+	/**
+	 * A message's words, with each http(s) address made a link that opens in
+	 * a new tab. Everything else stays text.
+	 */
+	function appendLinkedText(parent, text) {
+		var pattern = /https?:\/\/[^\s<>"]+/g;
+		var at = 0;
+		var match;
+		while ((match = pattern.exec(text)) !== null) {
+			var url = match[0].replace(/[.,;:!?)\]]+$/, '');
+			if (match.index > at) {
+				parent.appendChild(document.createTextNode(text.slice(at, match.index)));
+			}
+			var a = document.createElement('a');
+			a.href = url;
+			a.target = '_blank';
+			a.rel = 'noopener noreferrer';
+			a.textContent = url;
+			parent.appendChild(a);
+			at = match.index + url.length;
+			pattern.lastIndex = at;
+		}
+		if (at < text.length) {
+			parent.appendChild(document.createTextNode(text.slice(at)));
+		}
 	}
 
 	function react(messageId, emoji) {
@@ -1441,6 +1470,28 @@
 	});
 
 	el.back.addEventListener('click', function () { root.dataset.pane = 'list'; });
+
+	// Call: start a call through the action the page named (another plugin
+	// fills SiteLinkRegistry's call role), send its link into this
+	// conversation the way any message is sent, then open the call.
+	if (el.call) {
+		el.call.addEventListener('click', function () {
+			if (!state.openId) { return; }
+			var conversationId = state.openId;
+			el.call.disabled = true;
+			window.joineryApi.post(el.call.getAttribute('data-call-action'), {}).then(function (call) {
+				return api('messenger_send', {
+					conversation_id: conversationId,
+					body: 'Join my call: ' + call.url
+				}).then(function () {
+					location.href = call.url;
+				});
+			}).catch(function (err) {
+				el.call.disabled = false;
+				fail(err);
+			});
+		});
+	}
 
 	if (el.newBtn) {
 		el.newBtn.addEventListener('click', function () { openPeopleDialog('new'); });

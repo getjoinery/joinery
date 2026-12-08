@@ -8,7 +8,8 @@
  * newest page, embedded as JSON — so the app draws immediately with no
  * round-trip. Everything after that arrives through messenger_poll.
  *
- * @version 1.2.0
+ * @version 1.3.0
+ * @changelog 1.3.0 - a Call button in the thread header while a plugin fills SiteLinkRegistry's call role
  * @changelog 1.2.0 - both protection pickers offer the Nothing leaves unsealed add-on under Private
  * @changelog 1.1.0 - Unified picker (remote panel folded into the one search box); pick status line, standard-only note, admin not-set-up notice
  */
@@ -65,6 +66,10 @@ $boot = array(
 				<div class="msgr-thread-sub" id="msgr-subtitle"></div>
 			</div>
 			<span class="msgr-level-chip" id="msgr-level" hidden></span>
+			<?php $msgr_call = SiteLinkRegistry::link('call'); ?>
+			<?php if ($msgr_call !== null && !empty($msgr_call['action'])): ?>
+			<button type="button" class="btn btn-sm btn-secondary" id="msgr-call" data-call-action="<?php echo htmlspecialchars($msgr_call['action'], ENT_QUOTES, 'UTF-8'); ?>" title="Start a call and send its link here"><?php echo htmlspecialchars($msgr_call['label'] !== '' ? $msgr_call['label'] : 'Call', ENT_QUOTES, 'UTF-8'); ?></button>
+			<?php endif; ?>
 			<details class="jy-ui jy-actions-dropdown" id="msgr-menu">
 				<summary class="btn btn-sm btn-secondary">More</summary>
 				<div class="jy-actions-menu">

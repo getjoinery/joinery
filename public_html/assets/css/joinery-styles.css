@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════════
-   Joinery Default UI Kit  ·  custom.css  ·  v2.17.3
+   Joinery Default UI Kit  ·  custom.css  ·  v2.18.0
    Pure Slate design. Themeable values live in --jy-* tokens on
    :root so branded themes can override them without understanding
    internals. Component rules are scoped under .jy-ui to prevent
@@ -252,6 +252,56 @@ body.jy-default blockquote {
   border-bottom-color: var(--jy-color-primary);
   font-weight: 600;
 }
+/* Folding the member page chrome (PublicPageBase::render_chrome_strip()).
+   The header's minimize button puts jy-chrome-min on <body>: everything
+   marked data-jy-chrome (header, member section nav, footer) hides and the
+   strip shows in its place. --jy-chrome-freed is the height that gives back,
+   for app layouts sized as 100vh minus the chrome above them. */
+:root { --jy-chrome-freed: 0px; }
+body.jy-chrome-min { --jy-chrome-freed: 76px; }
+body.jy-chrome-min [data-jy-chrome] { display: none !important; }
+.jy-chrome-strip { display: none; }
+body.jy-chrome-min .jy-chrome-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--jy-space-3);
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  height: 32px;
+  padding: 0 var(--jy-space-5);
+  background: var(--jy-color-bg);
+  border-bottom: 1px solid var(--jy-color-border);
+  font-size: var(--jy-text-sm);
+}
+.jy-chrome-strip-name {
+  color: var(--jy-color-text);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jy-chrome-strip-name:hover { text-decoration: none; }
+.jy-chrome-strip-show,
+.jy-chrome-minimize {
+  background: none;
+  border: 0;
+  padding: var(--jy-space-1) var(--jy-space-2);
+  color: var(--jy-color-text-muted);
+  font: inherit;
+  cursor: pointer;
+  border-radius: var(--jy-radius-sm, 4px);
+}
+.jy-chrome-strip-show:hover,
+.jy-chrome-minimize:hover { color: var(--jy-color-text); background: var(--jy-color-surface); }
+.jy-chrome-minimize { display: inline-flex; align-items: center; }
+/* On a phone the section nav is behind the hamburger, so only the header goes. */
+@media (max-width: 768px) {
+  body.jy-chrome-min { --jy-chrome-freed: 28px; }
+}
+
 /* On a phone the member section nav folds behind the hamburger at the left
    of the header (.jy-member-menu-toggle): a panel under the header, one link
    per line, shown by the `open` class that script.js toggles. */

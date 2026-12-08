@@ -1,6 +1,6 @@
 {
     "name": "Joinery Calls",
-    "version": "0.1.3",
+    "version": "0.2.0",
     "description": "Voice and video calls in the browser. A member starts a call and sends the link; whoever opens it joins, with no account and nothing to install. Audio and video go straight between the browsers.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -27,13 +27,21 @@
             "pages": {
                 "call": ""
             }
+        },
+        "home": {
+            "word": "call",
+            "fallback": "calls",
+            "scope": "profile",
+            "pages": {
+                "home": ""
+            }
         }
     },
     "profileMenu": [
         {
             "slug": "joinery-calls",
             "title": "Calls",
-            "url": "{area:call}",
+            "url": "{area:home}",
             "icon": "phone",
             "visibility": "in",
             "order": 54,
@@ -65,7 +73,15 @@
                 "5": "Assistants and above",
                 "8": "Admins and above"
             },
-            "helptext": "Anyone holding a call's link can join it, signed in or not. This only limits who can start one."
+            "helptext": "This only limits who can start a call. Who can join is the setting below: anyone holding the link, or members only."
+        },
+        {
+            "name": "joinery_calls_guests_may_join",
+            "default": "1",
+            "group": "joinery_calls",
+            "label": "People without an account may join",
+            "type": "checkbox",
+            "helptext": "On: anyone holding a call's link can join it, typing a name. Off: only signed-in members of this site can join, and anyone else is asked to sign in."
         },
         {
             "name": "joinery_calls_stun_urls",

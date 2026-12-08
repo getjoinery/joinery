@@ -1,7 +1,7 @@
 /*
  * Mailbox Reader styles — two-pane Gmail layout: a left rail plus a single main
  * pane that swaps between the conversation list and an opened conversation.
- * Vanilla CSS, no framework. @version 2.62 — .mbx-preview-pdf (a PDF's pages in the preview); @version 2.61 — .mbx-attachments-all (Download all beside the attachment count); @version 2.60 — .mbx-quote-block (a reply's quote in the composer, folded) and .mbx-quote-toggle; @version 2.59 — .mbx-message-reply (a reply arrow on each message), .mbx-kebab-sep, .mbx-compose-context; @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
+ * Vanilla CSS, no framework. @version 2.63 — the reader grows by --jy-chrome-freed while the member chrome is folded; @version 2.62 — .mbx-preview-pdf (a PDF's pages in the preview); @version 2.61 — .mbx-attachments-all (Download all beside the attachment count); @version 2.60 — .mbx-quote-block (a reply's quote in the composer, folded) and .mbx-quote-toggle; @version 2.59 — .mbx-message-reply (a reply arrow on each message), .mbx-kebab-sep, .mbx-compose-context; @version 2.58 — Joinery Direct contacts get the fade (.mbx-contact-direct); @version 2.57 — verified-direct shows as a short pale blue fade at the left edge (.mbx-thread-direct, .mbx-message-direct, compose hint); .mbx-direct-mark removed; @version 2.56 — .mbx-attachment-edit (Open in editor, beside the eye) and .mbx-copy-progress; @version 2.55 — .mbx-catchup-banner[hidden] stays hidden; @version 2.54 — .mbx-relay-switching (a mailbox's move to Fortress reaching the relay)
  * @version 2.53 — contacts pane: .mbx-contact-edit pencils, .mbx-contacts-locked;
  *   the add/import controls and the delete button are gone (the Contacts page has them)
  * @version 2.52 — .mbx-thread-purge removed (Trash rows show the received date)
@@ -37,7 +37,7 @@
 	gap: 0;
 	overflow: hidden;
 	background: #fff;
-	height: calc(100vh - 220px);
+	height: calc(100vh - 220px + var(--jy-chrome-freed, 0px));
 	min-height: 420px;
 }
 

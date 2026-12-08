@@ -92,6 +92,19 @@ Every cross-site "no" reads the same on the wire (a refusal, a missing
 capability record and a too-old instance are indistinguishable by design), so
 reachability reports whether, never why.
 
+## Calls and links
+
+A web address in a message (`http://` or `https://`) shows as a link that
+opens in a new tab; nothing else in a message is turned into markup.
+
+While a plugin fills `SiteLinkRegistry`'s `call` role for the member (Joinery
+Calls does, for a member who may start a call), the thread header has a
+**Call** button. It runs the API action the role names to start a call, sends
+`Join my call: LINK` into the open conversation through `messenger_send` like
+any message (sealed in a protected conversation, delivered to another instance
+in a cross-site one), and opens the call. Messenger never names the calls
+plugin; with no plugin in the role, there is no button.
+
 ## Settings
 
 | Setting | Default | What it does |

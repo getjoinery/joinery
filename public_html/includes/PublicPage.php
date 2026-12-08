@@ -108,7 +108,7 @@ class PublicPage extends PublicPageBase {
     <?php $this->render_theme_tail(); ?>
     <?php $this->render_theme_scripts(); ?>
 </head>
-<body class="jy-default">
+<body class="jy-default<?php echo $this->chrome_minimized() ? ' jy-chrome-min' : ''; ?>">
 <?php
         if (isset($options['header_only']) && $options['header_only']) {
             return;
@@ -140,7 +140,8 @@ class PublicPage extends PublicPageBase {
         } else {
 ?>
 <?php if ($this->show_site_chrome()): ?>
-<header class="jy-site-header header-light">
+<?php $this->render_chrome_strip(); ?>
+<header class="jy-site-header header-light" data-jy-chrome>
     <div class="jy-header-inner">
         <?php
         $menu_data = $this->get_menu_data();
@@ -184,6 +185,7 @@ class PublicPage extends PublicPageBase {
             <?php endif; ?>
             <div class="jy-header-icons">
                 <?php $this->top_right_menu(); ?>
+                <?php $this->render_chrome_minimize_button(); ?>
             </div>
             <?php if ($show_marketing_nav): ?>
             <button class="jy-menu-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="jy-nav-links">
@@ -217,7 +219,7 @@ class PublicPage extends PublicPageBase {
 </main>
 
 <?php if ($this->show_site_chrome()): ?>
-<footer class="jy-site-footer">
+<footer class="jy-site-footer" data-jy-chrome>
     <div class="jy-container">
         <?php echo SocialLinks::render('jy-social-links'); ?>
         <div class="jy-footer-bottom">

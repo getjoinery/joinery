@@ -1,8 +1,9 @@
 /**
  * Joinery Calls — the browser side of a call (specs/calls_plugin.md §5).
  *
- * The page is /call. Plain, a member sees their start button and open calls.
- * With a code after '#', it is the call: this script reads the code (which
+ * Two pages load it. On a member's Calls page, /profile/call, it starts a
+ * call and lists and ends the member's open calls. On /call it is the call:
+ * with a code after '#', this script reads the code (which
  * never reaches the server), joins, and then polls the site's call_poll
  * action. The poll carries this browser's handshake messages out and brings
  * the others' in; once two browsers have swapped them, audio and video go
@@ -20,6 +21,8 @@
  *
  * Uses only the browser's own RTCPeerConnection and getUserMedia.
  *
+ * @version 1.2.0 - an admin is pointed at the relay settings when a connection fails; Email link (mailto); a guest asked to sign in comes back to the call after signing in
+ * @version 1.1.0 - the start button and open calls are on /profile/call; /call with no code says to open the link
  * @version 1.0.1 - the poll backs off at most 15 seconds after failures
  * @version 1.0
  */
@@ -38,20 +41,43 @@
 
 	function $(id) { return document.getElementById(id); }
 	function show(id) {
-		['jcall-home', 'jcall-lobby', 'jcall-room', 'jcall-ended'].forEach(function (s) { $(s).hidden = (s !== id); });
+		['jcall-home', 'jcall-nolink', 'jcall-lobby', 'jcall-room', 'jcall-ended'].forEach(function (s) {
+			if ($(s)) { $(s).hidden = (s !== id); }
+		});
 	}
 	function say(el, text) {
 		el.textContent = text || '';
 		el.hidden = !text;
 	}
 
+	if (boot.page === 'home') {
+		home();
+		return;
+	}
+
 	var code = (location.hash || '').replace(/^#/, '');
 	window.addEventListener('hashchange', function () { location.reload(); });
 
 	if (!code) {
-		home();
+		if (!resumeAfterSignIn()) { show('jcall-nolink'); }
 	} else {
 		lobby();
+	}
+
+	/**
+	 * A guest asked to sign in (calls for members only) leaves with the code
+	 * kept in this browser, never in the sign-in address, and sign-in brings
+	 * them back to /call with no code: pick the call up again here.
+	 */
+	function resumeAfterSignIn() {
+		var kept = null;
+		try {
+			kept = JSON.parse(localStorage.getItem(STORE_PREFIX + 'resume') || 'null');
+			localStorage.removeItem(STORE_PREFIX + 'resume');
+		} catch (e) { kept = null; }
+		if (!kept || !kept.code || Date.now() - (kept.at || 0) > 15 * 60 * 1000) { return false; }
+		location.replace(location.pathname + '#' + kept.code);
+		return true;
 	}
 
 	// =================================================================
@@ -118,6 +144,13 @@
 	function lobby() {
 		show('jcall-lobby');
 		forgetStaleToken();
+		var signin = $('jcall-signin');
+		if (signin) {
+			signin.addEventListener('click', function () {
+				try { localStorage.setItem(STORE_PREFIX + 'resume', JSON.stringify({ code: code, at: Date.now() })); } catch (e) {}
+			});
+			return;
+		}
 		getMedia().then(function () {
 			$('jcall-preview').srcObject = localStream;
 		});
@@ -442,6 +475,7 @@
 		var now = Date.now();
 		var waiting = ids.length === 0;
 		var relay = false;
+		var anyFailed = false;
 		ids.forEach(function (id) {
 			var p = peers[id];
 			var state = '';
@@ -449,6 +483,7 @@
 				state = p.relay ? 'connected through the relay' : '';
 				relay = relay || p.relay;
 			} else if (p.failed) {
+				anyFailed = true;
 				state = 'Could not connect directly. One of you may be on a network that blocks direct calls'
 					+ (hasTurn() ? '.' : ', and this site has no relay set up.');
 			} else if (now >= p.handshakeUntil) {
@@ -463,6 +498,29 @@
 			? 'Waiting for others to join. Send them this page\'s link (Copy link).'
 			: (ids.length + 1) + ' people in the call' + (relay ? ', connected through the relay' : '') + '.';
 		$('jcall-status').textContent = line;
+		adminHint(anyFailed);
+	}
+
+	/**
+	 * For an admin of this site only (boot.relay_settings_url): where to fix
+	 * a call that will not connect. Everyone else sees the plain message.
+	 */
+	function adminHint(failed) {
+		var hint = $('jcall-admin-hint');
+		if (!hint || !boot.relay_settings_url) { return; }
+		if (!failed) { hint.hidden = true; return; }
+		hint.textContent = '';
+		hint.appendChild(document.createTextNode(hasTurn()
+			? 'You manage this site: the call did not connect through the relay either. Check the relay under '
+			: 'You manage this site: a TURN relay lets calls like this connect. Set one up under '));
+		var a = document.createElement('a');
+		a.href = boot.relay_settings_url;
+		a.target = '_blank';
+		a.rel = 'noopener';
+		a.textContent = 'Calls settings';
+		hint.appendChild(a);
+		hint.appendChild(document.createTextNode('.'));
+		hint.hidden = false;
 	}
 
 	function hasTurn() {
@@ -515,6 +573,10 @@
 				window.prompt('Copy this link', location.href);
 			}
 		});
+		// Email link opens the member's own mail program with the link filled
+		// in (mailto:), so the link never passes through the site.
+		$('jcall-email').href = 'mailto:?subject=' + encodeURIComponent('Join my call')
+			+ '&body=' + encodeURIComponent('Join my call: ' + location.href + '\n\nOpen the link in your browser. Nothing to install.');
 		$('jcall-leave').addEventListener('click', function () {
 			leave();
 			finish('You left the call', 'Open the link again to rejoin while the call is open.');

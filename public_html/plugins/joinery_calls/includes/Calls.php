@@ -11,6 +11,7 @@
  * this class (the code, the token, the room's starter) are what admit it,
  * and a guest has no identity for the model check to read.
  *
+ * @version 1.1 - mayStart(); guestsMayJoin(): a guest is refused while joinery_calls_guests_may_join is off
  * @version 1.0
  */
 class CallRefusal extends Exception {}
@@ -44,6 +45,20 @@ class Calls {
 	// ------------------------------------------------------------------
 	// Starting and ending
 	// ------------------------------------------------------------------
+
+	/** Whether this session's member may start a call: signed in, at joinery_calls_start_min_permission or above. */
+	public static function mayStart(SessionControl $session): bool {
+		if (!$session->is_logged_in()) {
+			return false;
+		}
+		$needed = (int)Globalvars::get_instance()->get_setting('joinery_calls_start_min_permission');
+		return Access::permits($needed, $session);
+	}
+
+	/** Whether someone who is not signed in may join a call (joinery_calls_guests_may_join). */
+	public static function guestsMayJoin(): bool {
+		return (bool)Globalvars::get_instance()->get_setting('joinery_calls_guests_may_join');
+	}
 
 	/**
 	 * Start a room for a signed-in member. Returns the room's id and its
@@ -120,7 +135,7 @@ class Calls {
 
 	/**
 	 * Join the room a link's code opens. A member joins under their own
-	 * name; a guest gives one.
+	 * name; a guest gives one, and is refused while guests may not join.
 	 *
 	 * @return array{participant_id:int,token:string,room_id:int,starter:bool,ice_servers:array,people:array,max_people:int}
 	 */
@@ -128,6 +143,9 @@ class Calls {
 		$room = self::roomForCode($code);
 		if ($room === null) {
 			throw new CallRefusal('This call link does not work. It may have ended, or the link may be incomplete.');
+		}
+		if ($user_id <= 0 && !self::guestsMayJoin()) {
+			throw new CallRefusal('Calls on this site are for its members. Sign in to join.');
 		}
 
 		if ($user_id > 0) {

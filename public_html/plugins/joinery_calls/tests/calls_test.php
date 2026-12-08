@@ -22,10 +22,16 @@
  *  - the TURN credential against a vector computed outside PHP, and the
  *    STUN and TURN line shapes, both as handed out and as refused on save;
  *  - the prune;
- *  - the guest request budget a calls action declares (ApiLogicEndpoint::guestBudget()).
+ *  - the guest request budget a calls action declares (ApiLogicEndpoint::guestBudget());
+ *  - the two pages: the member's Calls page at /profile/call sends a visitor
+ *    who is not signed in to sign in, and the call page points there;
+ *  - members-only calls (joinery_calls_guests_may_join off) and the call
+ *    role offered to other pages.
  *
  * Run: php tests/run.php db --filter=joinery_calls
  *
+ * @version 1.2 - members-only calls; the call role
+ * @version 1.1 - the two pages: /profile/call and /call
  * @version 1.0
  */
 
@@ -116,6 +122,10 @@ check(calls_refusal(function () use ($other, $room) { Calls::end((int)$other->ke
 section('joining');
 
 check(calls_refusal(function () { Calls::join('not-a-real-code-at-all', 'Tom', 0); }) !== '', 'a wrong code is refused');
+harness_set_setting_mem('joinery_calls_guests_may_join', '0');
+$refused = calls_refusal(function () use ($room) { Calls::join($room['code'], 'Tom', 0); });
+check(strpos($refused, 'Sign in') !== false, 'with guests turned off, a guest is asked to sign in', $refused);
+harness_set_setting_mem('joinery_calls_guests_may_join', '1');
 check(calls_refusal(function () use ($room) { Calls::join($room['code'], "  \x01 ", 0); }) !== '', 'a guest must give a name');
 
 $tom = Calls::join($room['code'], "Tom\x07 Guest", 0);
@@ -278,5 +288,41 @@ check(ApiLogicEndpoint::guestBudget('joinery_calls/call_poll', $foreign, false)[
 	'a setting the plugin does not declare is ignored');
 check(ApiLogicEndpoint::guestBudget('joinery_calls/call_poll', $meta, true)[0] === 'api', 'a sandboxed plugin\'s action gets none');
 check(ApiLogicEndpoint::guestBudget('consent_record', $meta, false)[0] === 'api', 'nor a core action');
+
+// =====================================================================
+section('the two pages');
+
+require_once(PathHelper::getIncludePath('plugins/joinery_calls/logic/calls_home_logic.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_calls/logic/call_page_logic.php'));
+check(PluginHelper::url('joinery_calls', 'home', 'home') === '/profile/call', 'the member\'s Calls page is /profile/call',
+	(string)PluginHelper::url('joinery_calls', 'home', 'home'));
+check(PluginHelper::url('joinery_calls', 'call', 'call') === '/call', 'and the call itself is /call',
+	(string)PluginHelper::url('joinery_calls', 'call', 'call'));
+if (SessionControl::get_instance()->is_logged_in()) {
+	harness_skip('the Calls page sends a visitor who is not signed in to sign in', 'this run has a signed-in session');
+} else {
+	check(calls_home_logic(array())->redirect === '/login', 'the Calls page sends a visitor who is not signed in to sign in');
+}
+check(call_page_logic(array())->data['home_url'] === '/profile/call', 'the call page links a member to their Calls page');
+harness_set_setting_mem('joinery_calls_guests_may_join', '0');
+check(call_page_logic(array())->data['guests_may_join'] === false, 'the call page knows when guests must sign in');
+harness_set_setting_mem('joinery_calls_guests_may_join', '1');
+
+// The call role other pages start a call through (serve.php fills it).
+$routes = array();
+include(PathHelper::getIncludePath('plugins/joinery_calls/serve.php'));
+$saved_session = $_SESSION ?? array();
+$_SESSION = array();
+check(!Calls::mayStart(SessionControl::get_instance()), 'someone not signed in may not start a call');
+check(SiteLinkRegistry::link('call') === null, 'so nothing is offered to start one from elsewhere');
+SessionControl::get_instance()->store_session_variables($host);
+$offer = SiteLinkRegistry::link('call');
+check(($offer['action'] ?? '') === 'joinery_calls/call_start' && ($offer['url'] ?? '') === '/profile/call',
+	'a member who may start one is offered the action that starts it', json_encode($offer));
+harness_set_setting_mem('joinery_calls_start_min_permission', '10');
+check((int)$host->get('usr_permission') >= 10 || SiteLinkRegistry::link('call') === null,
+	'and a member below the start level is offered nothing');
+harness_set_setting_mem('joinery_calls_start_min_permission', '0');
+$_SESSION = $saved_session;
 
 harness_finish();

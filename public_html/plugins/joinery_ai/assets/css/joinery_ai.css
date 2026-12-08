@@ -1,7 +1,8 @@
 /* joinery_ai plugin styles. Distinctive .joai-* prefix.
    Public dashboard rules are scoped under .jy-ui (the view opts in);
    admin run-detail utilities are plain .joai-* (admin theme, not .jy-ui)
-   and carry the exact values lifted from former inline styles. */
+   and carry the exact values lifted from former inline styles.
+   @version 1.1 - the chat grows by --jy-chrome-freed while the member chrome is folded */
 
 /* --- Admin recipe edit: built-in prompt display ---
    A pipeline job ships its own instructions and rcp_prompt only overrides them,
@@ -34,7 +35,7 @@
 .joai-toolcall.is-error { border-color: #dc3545 !important; }
 
 /* --- Admin chat (/admin/joinery_ai/chat) --- */
-.joai-chat-wrap { display: flex; gap: 1rem; height: calc(100vh - 220px); min-height: 420px; }
+.joai-chat-wrap { display: flex; gap: 1rem; height: calc(100vh - 220px + var(--jy-chrome-freed, 0px)); min-height: 420px; }
 .joai-chat-list { flex: 0 0 240px; display: flex; flex-direction: column; gap: 0.5rem;
                   border: 1px solid #ddd; border-radius: 8px; background: #fff; padding: 0.75rem; overflow-y: auto; }
 .joai-chat-newbtn { width: 100%; }
@@ -266,7 +267,7 @@ select.joai-chat-control { cursor: pointer; }
 body.joai-fullscreen-lock { overflow: hidden; }
 
 @media (max-width: 767px) {
-    .joai-chat-wrap { position: relative; gap: 0; height: calc(100vh - 175px); min-height: 360px; }
+    .joai-chat-wrap { position: relative; gap: 0; height: calc(100vh - 175px + var(--jy-chrome-freed, 0px)); min-height: 360px; }
     .joai-chat-list { position: absolute; top: 0; left: 0; bottom: 0; z-index: 40; width: 82%;
         max-width: 290px; transition: transform 0.22s ease;
         /* The wrap is inset from the viewport by the page/card padding, so clear the
