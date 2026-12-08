@@ -4,6 +4,13 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.37 - create --server, for a bare-metal server (install.sh server): its root disk holds the system
+#                and the code and nothing that grows with the site, so it keeps a fixed 3 GiB, not the larger
+#                of 6 GiB and 15%; the first size may be as small as 1 GiB and leaves 1 GiB for the rest of
+#                the install (0.3 measured). What the root disk keeps is recorded (root_keeps in
+#                /etc/joinery/data_root) and every later growth reads it, so a host made before, and a
+#                container host, keep the rule they had. A refusal names the disk that would do and
+#                --data-root=DEVICE
 # Version: 1.36 - create all: the data root takes everything the root disk can give, for a multi-tenant
 #                host whose sites' disk allowances are promised out of its size (hosting_launch B4)
 # Version: 1.35 - PHP's sessions and temporary files move onto the data root with PHP-FPM, Apache and cron
@@ -237,8 +244,9 @@
 # THE SIZE (D7). XFS grows but never shrinks, so the file starts modest and
 # grows as it fills: space handed to the data root never comes back to the
 # root disk, which upgrades unpack on. The root disk always keeps its reserve,
-# above the agent's disk_headroom floor, so growing here can never be what
-# opens a disk case there. When the root disk has nothing more to give, the
+# above the agent's disk_headroom floor for it (agent 1.145.0 reads root_keeps
+# from the host report; an older agent holds every root disk to 5 GiB and 10%),
+# so growing here is never what opens a disk case there. When the root disk has nothing more to give, the
 # data root fills like any disk and that recipe's floor speaks for it.
 #
 # THE UNITS (D3). joinery-data.target is reached when /srv/joinery is
@@ -435,7 +443,15 @@ CREATE_FLOOR=$((4 * GIB))       # less than this to give: not made
 RESERVE_MIN=$((6 * GIB))        # the root disk keeps the larger of this...
 RESERVE_PCT=15                  # ...and this share of itself
 INSTALL_ROOM=$((2 * GIB))       # a first size made without SIZE also leaves this: the rest of an
-                                # install lands on the root disk after it (1.1 GiB measured, bare metal)
+                                # install lands on the root disk after it
+# create --server: a bare-metal server, whose root disk holds the system and
+# the code. The 3 GiB is the room those need after the install (2 GiB: a failed
+# upgrade's copies of the code 0.5, logs 0.6, an update with a new kernel 1)
+# and, under it, the 1 GiB below which the agent's disk_headroom recipe fails
+# such a root disk. Each further site on the server takes about 0.5 GiB of it.
+SERVER_KEEPS=$((3 * GIB))
+SERVER_FLOOR=$GIB
+SERVER_INSTALL_ROOM=$GIB        # 0.3 GiB measured on 26.04
 GROW_WHEN_MIN=$((8 * GIB))      # grow when free is under the larger of this...
 GROW_WHEN_PCT=20                # ...and this share of the data root
 GROW_PLUS=$((12 * GIB))         # grow to at least used plus this
@@ -480,8 +496,32 @@ root_disk_path() { local p="${ROOT}/srv"; [[ -d "$p" ]] || p="${ROOT:-/}"; print
 root_givable() {
     local size used avail reserve
     read -r size used avail < <(df_bytes "$(root_disk_path)") || return 1
-    reserve="$(max "$RESERVE_MIN" $(( size * RESERVE_PCT / 100 )))"
+    reserve="$(root_reserve "$size")"
     printf '%s' $(( avail > reserve ? avail - reserve : 0 ))
+}
+
+# What a root disk of SIZE bytes keeps: the figure this data root was made
+# with (root_keeps, create --server), else the larger of RESERVE_MIN and
+# RESERVE_PCT of itself. CREATE_KEEPS is the figure of a create under way,
+# before there is a record to read.
+CREATE_KEEPS=""
+root_reserve() {
+    local keeps="${CREATE_KEEPS:-$(conf_get root_keeps)}"
+    if [[ "$keeps" =~ ^[0-9]+$ ]] && (( keeps > 0 )); then printf '%s' "$keeps"; return 0; fi
+    max "$RESERVE_MIN" $(( $1 * RESERVE_PCT / 100 ))
+}
+
+# Why a first size could not be made, with the two ways out: a root disk big
+# enough, or a spare device.
+create_too_small() {  # ROOM FLOOR INSTALL_ROOM
+    local size used avail need
+    read -r size used avail < <(df_bytes "$(root_disk_path)") || { size=0; avail=0; }
+    # What is missing, and a tenth more: a filesystem holds some of what a
+    # bigger disk adds back for itself, and a first size is whole GiB. Rounded
+    # up to a whole GiB. (A root disk kept by share would need a little more.)
+    need=$(( size + ($2 + $3 + $(root_reserve "$size") - avail) * 11 / 10 ))
+    need=$(( (need + GIB - 1) / GIB * GIB ))
+    die "the root disk can give the data root only $(gib "$1") above its reserve and the $(gib "$3") an install still needs; a data root needs at least $(gib "$2"). A root disk of $(gib "$need") or more would do, or a spare device for the data root (--data-root=/dev/sdX)."
 }
 
 conf_get() { awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$CONF" 2>/dev/null || true; }
@@ -1165,10 +1205,11 @@ loop_attach() {
 }
 
 do_create() {
-    local arg want="" device="" bytes givable fsize encrypted=0
+    local arg want="" device="" bytes givable fsize encrypted=0 floor="$CREATE_FLOOR" install_room="$INSTALL_ROOM"
     for arg in "$@"; do
         case "$arg" in
             --encrypted) encrypted=1 ;;
+            --server) floor="$SERVER_FLOOR"; install_room="$SERVER_INSTALL_ROOM"; CREATE_KEEPS="$SERVER_KEEPS" ;;
             --no-tpm2) TPM2_OFF=1 ;;
             /*) device="$arg" ;;
             *) want="$arg" ;;
@@ -1255,9 +1296,9 @@ do_create() {
             # A host whose data is all sites (a multi-tenant host) gives the data
             # root everything up front: each site's disk allowance is promised out
             # of what the data root holds now, not what it could grow to.
-            local room=$(( givable > INSTALL_ROOM ? givable - INSTALL_ROOM : 0 ))
+            local room=$(( givable > install_room ? givable - install_room : 0 ))
             bytes=$(( room / GIB * GIB ))
-            (( bytes >= CREATE_FLOOR )) || die "the root disk can give the data root only $(gib "$room") above its reserve and the $(gib "$INSTALL_ROOM") an install still needs; a data root needs at least $(gib "$CREATE_FLOOR")"
+            (( bytes >= floor )) || create_too_small "$room" "$floor" "$install_room"
         elif [[ -n "$want" ]]; then
             bytes="$(size_bytes "$want")" || die "the size is a number with G, M or T (16G), or all, not '${want}'"
             (( bytes <= givable )) || die "a data root of ${want} would leave the root disk under its reserve; it can give $(gib "$givable"). Choose a smaller size."
@@ -1271,10 +1312,10 @@ do_create() {
             # install under its reserve, where the data root cannot grow, an
             # in-place encrypt has no room for its header, and disk_headroom
             # opens a case on a new machine.
-            local room=$(( givable > INSTALL_ROOM ? givable - INSTALL_ROOM : 0 ))
+            local room=$(( givable > install_room ? givable - install_room : 0 ))
             bytes="$(max "$FIRST_MIN" $(( rsize * FIRST_ROOT_PCT / 100 / GIB * GIB )))"
             (( bytes <= room )) || bytes=$(( room / GIB * GIB ))
-            (( bytes >= CREATE_FLOOR )) || die "the root disk can give the data root only $(gib "$room") above its reserve and the $(gib "$INSTALL_ROOM") an install still needs; a data root needs at least $(gib "$CREATE_FLOOR")"
+            (( bytes >= floor )) || create_too_small "$room" "$floor" "$install_room"
         fi
         say "Allocating the data root: $(gib "$bytes") at ${IMAGE_REAL}..."
         mkdir -p "$(dirname "$IMAGE")"
@@ -1304,6 +1345,9 @@ do_create() {
     fi
     chmod 644 "$CONF"
     (( encrypted == 0 || TPM2_OFF == 0 )) || conf_set tpm2 off
+    # What the root disk keeps, for every growth after this one. A data root on
+    # a device takes nothing from the root disk, so has nothing to record.
+    [[ -n "$device" || -z "$CREATE_KEEPS" ]] || conf_set root_keeps "$CREATE_KEEPS"
 
     mkdir -p "$MNT"
     # Locked before the first mount hides it; the tick tries again if not.

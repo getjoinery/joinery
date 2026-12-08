@@ -5,6 +5,10 @@
 # and the machine directories that are usually the answer when a site tree is
 # not.
 #
+# Version: 1.3 - the machine directories cover the whole main disk: the system's own folders (/usr, /boot,
+#                /var/lib), the folders people leave things in (/root, /home, /opt, /var/www, /var/tmp,
+#                /var/spool, /snap) and /srv, where a file-backed data root's image is. A main disk
+#                that is fuller than its site and data explain could not be read from this word.
 # Version: 1.2 - /var/lib/containers joins the machine directories: the site container engine's own default
 #                storage (specs/site_container_engine.md WP3), where it keeps its data off a data root.
 # Version: 1.1 - data_root: on a host with a data root (/srv/joinery, specs/one_data_root.md),
@@ -59,7 +63,11 @@ WEB_ROOT="$SITE_ROOT/public_html"
 [[ -d "$WEB_ROOT" ]] || WEB_ROOT="/"
 
 # THE COMPILED LIST. Where a machine's space goes when it is not the site: the
-# logs, the database, the package caches, and the backups the site keeps.
+# logs, the database, the package caches, the backups the site keeps, and then
+# the rest of the main disk by its top folders, so the totals account for it.
+# -x keeps each walk on the disk it starts on: /var/lib does not count a
+# database that lives on the data root, and /srv counts the data root's image
+# file and not what is mounted from it. JobResultProcessor keeps twenty.
 MACHINE_DIRS=(
     /var/log
     /var/lib/postgresql
@@ -67,6 +75,17 @@ MACHINE_DIRS=(
     /var/backups
     /var/lib/docker
     /var/lib/containers
+    /usr
+    /boot
+    /var/lib
+    /var/www
+    /var/spool
+    /var/tmp
+    /root
+    /home
+    /opt
+    /srv
+    /snap
 )
 
 safe_path() {

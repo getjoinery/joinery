@@ -784,6 +784,10 @@ printf 'backing=luks-device\nsource=/dev/disk/by-id/scsi-0Linode_Volume_mgr-b-vo
 chk "on a device, which one (a volume's own encryption is the provider's layer under it); in a file, none" \
     "$(PATH="$T/poolbin:$PATH" HOST_REPORT_DATA_ROOT="$T/pooldir" HOST_REPORT_DATA_ROOT_CONF="$T/dr_dev" emit_disk_pool | php -r 'echo json_decode(stream_get_contents(STDIN), true)["device"];')|$(PATH="$T/poolbin:$PATH" HOST_REPORT_DATA_ROOT="$T/pooldir" HOST_REPORT_DATA_ROOT_CONF="$T/dr_file" emit_disk_pool | php -r 'echo json_decode(stream_get_contents(STDIN), true)["device"];')" \
     "/dev/disk/by-id/scsi-0Linode_Volume_mgr-b-vol|"
+printf 'backing=file\nsource=/srv/joinery.img\nroot_keeps=3221225472\n' > "$T/dr_server"
+chk "what the root disk keeps beside a server's data root (1.56); 0 where the record names none" \
+    "$(PATH="$T/poolbin:$PATH" HOST_REPORT_DATA_ROOT="$T/pooldir" HOST_REPORT_DATA_ROOT_CONF="$T/dr_server" emit_disk_pool | php -r 'var_export(json_decode(stream_get_contents(STDIN), true)["root_keeps_bytes"]);')|$(PATH="$T/poolbin:$PATH" HOST_REPORT_DATA_ROOT="$T/pooldir" HOST_REPORT_DATA_ROOT_CONF="$T/dr_file" emit_disk_pool | php -r 'var_export(json_decode(stream_get_contents(STDIN), true)["root_keeps_bytes"]);')" \
+    "3221225472|0"
 : > "$T/data_root_conf"
 chk "declared and not mounted: not_mounted, never none (one_data_root WP4)" \
     "$(PATH="$T/poolbin:$PATH" HOST_REPORT_DATA_ROOT="$T/elsewhere" HOST_REPORT_DATA_ROOT_CONF="$T/data_root_conf" emit_disk_pool)" '"not_mounted"'

@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.171 - a host report's disk_pool keeps root_keeps_bytes (host_report 1.56): what the root disk keeps free
+ *                 beside a bare-metal server's data root
  * @version 1.170 - follow_plane_upgrade_source (agent 1.143.0) is listed, and a same-version apply from another
  *                source points at Take releases from here on the node's Updates tab
  * @version 1.169 - the source is read from the output as stored, the agent's JSON with its slashes escaped
@@ -6981,6 +6983,8 @@ HTML;
 			'prjquota'    => ($v['prjquota'] ?? null) === true,
 			// On a device (a Block Storage volume), which one (host_report 1.22).
 			'device'      => preg_match('#^/dev/[A-Za-z0-9._/:-]{1,200}$#', $device) ? $device : '',
+			// What the root disk keeps beside a server's data root (host_report 1.56); 0 where none is recorded.
+			'root_keeps_bytes' => is_int($keeps = self::host_report_count($v['root_keeps_bytes'] ?? null)) ? $keeps : 0,
 		];
 	}
 

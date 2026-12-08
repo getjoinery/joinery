@@ -4260,6 +4260,12 @@ $d7 = array(
 	'FIRST_ROOT_PCT=25' => 'or a quarter of the root disk',
 	'RESERVE_MIN=$((6 * GIB))' => 'the root disk keeps at least 6 GiB',
 	'RESERVE_PCT=15' => 'or 15% of itself',
+	'INSTALL_ROOM=$((2 * GIB))' => 'a first size leaves 2 GiB for the rest of the install',
+	'CREATE_FLOOR=$((4 * GIB))' => 'a first size is at least 4 GiB',
+	'SERVER_KEEPS=$((3 * GIB))' => 'a bare-metal server\'s root disk keeps a fixed 3 GiB',
+	'SERVER_FLOOR=$GIB' => 'its first size may be 1 GiB',
+	'SERVER_INSTALL_ROOM=$GIB' => 'and leaves 1 GiB for the rest of the install',
+	'conf_set root_keeps "$CREATE_KEEPS"' => 'what the root disk keeps is recorded for every later growth',
 	'GROW_WHEN_MIN=$((8 * GIB))' => 'grows when under 8 GiB free',
 	'GROW_WHEN_PCT=20' => 'or under 20% free',
 	'GROW_PLUS=$((12 * GIB))' => 'to at least used plus 12 GiB',
@@ -4268,6 +4274,55 @@ $d7 = array(
 foreach ($d7 as $needle => $what) {
 	check(strpos($data_root_src, $needle) !== false, "D7: {$what}", $needle);
 }
+// Slimming Ubuntu: a new machine only (--slim for one already set up), --no-slim
+// keeps it all, no removal takes a package off the list, and the firmware never
+// goes unless the virtual-machine kernel package went in first (removing
+// linux-firmware alone removes the package kernel updates come through).
+check(substr_count($install_src, "\n    slim_os\n") === 3, 'server, docker and the site engine host each slim Ubuntu before installing');
+check(substr_count($install_src, '--no-slim) SLIM=no ;;') === 2 && substr_count($install_src, '--slim) SLIM=yes ;;') === 2,
+	'server and docker both take --no-slim and --slim');
+$slim_fn = (preg_match('/\nslim_os\(\) \{.*?\n\}\n/s', $install_src, $m_slim) === 1) ? $m_slim[0] : '';
+check($slim_fn !== '', 'slim_os is defined');
+check(strpos($slim_fn, 'if [ "$SLIM" = "no" ]; then') !== false && strpos($slim_fn, '/.dockerenv') !== false,
+	'slim_os does nothing with --no-slim or inside a container');
+check(strpos($slim_fn, 'if [ "$SLIM" != "yes" ] && ! slim_new_machine; then') !== false,
+	'a machine already set up is slimmed only with --slim');
+$new_fn = (preg_match('/\nslim_new_machine\(\) \{.*?\n\}\n/s', $install_src, $m_new) === 1) ? $m_new[0] : '';
+check(strpos($new_fn, 'joinery_data_root.sh" check') !== false && strpos($new_fn, '[ "$rc" -eq 2 ] || return 1') !== false
+	&& strpos($new_fn, '/var/www/html/*/public_html') !== false && strpos($new_fn, 'command -v docker') !== false,
+	'a new machine has no data root, no site and no container engine');
+$purge_fn = (preg_match('/\nslim_purge\(\) \{.*?\n\}\n/s', $install_src, $m_purge) === 1) ? $m_purge[0] : '';
+$p_sim = strpos($purge_fn, 'apt-get -s purge --auto-remove $pkgs');
+$p_real = strpos($purge_fn, 'apt-get purge -y -qq --auto-remove $pkgs');
+$p_list = strpos($purge_fn, 'grep -Ev "$SLIM_MAY_GO"');
+check($p_sim !== false && $p_list !== false && $p_real !== false && $p_sim < $p_list && $p_list < $p_real
+	&& substr_count($install_src, 'apt-get purge') === 1,
+	'the one purge runs only after its simulation takes nothing off the list');
+// The list names no package another program could need: each is a kernel part,
+// a tool, or a library only the named packages used on the server image.
+check(preg_match('/\nSLIM_MAY_GO=\'\^\(([^\']+)\)\$\'\n/', $install_src, $m_list) === 1, 'the list of what slimming may take is one anchored pattern');
+foreach (array('awscli', 'certbot', 'linux-image-virtual', 'linux-image-\\.', 'linux-image-[0-9]', 'linux-modules', 'python3\|', 'lib\.\*', '\.\*\|\.\*') as $never) {
+	check(preg_match('/(^|\|)' . $never . '/', $m_list[1] ?? 'x') === 0, "the list cannot take {$never}");
+}
+$p_virtual = strpos($slim_fn, 'apt-get install -y -qq linux-image-virtual');
+$p_firmware = strpos($slim_fn, "linux-generic linux-image-generic 'linux-firmware*'");
+check($p_virtual !== false && $p_firmware !== false && $p_virtual < $p_firmware
+	&& strpos($slim_fn, '[ -n "$(slim_installed linux-image-virtual)" ]; then') !== false,
+	'the firmware goes only after linux-image-virtual is installed');
+check(strpos($slim_fn, 'systemd-detect-virt --quiet --vm') !== false, 'firmware and headers go only on a virtual machine');
+check(strpos($slim_fn, '/var/lib/dkms') !== false, 'kernel headers stay where a module is built');
+check(strpos($slim_fn, 'snaps="$(snap list 2>/dev/null)" \\') !== false && strpos($slim_fn, '/var/lib/snapd/snaps/*.snap') !== false,
+	'snap goes only when snap list itself answers with nothing and no snap file is on disk');
+// Memory: swap goes on before anything is installed or removed, and a small machine is warned, never refused.
+check(substr_count($install_src, "\n    early_memory\n    slim_os\n") === 3, 'server, docker and the site engine host turn swap on before slimming');
+$mem_fn = (preg_match('/\nearly_memory\(\) \{.*?\n\}\n/s', $install_src, $m_mem) === 1) ? $m_mem[0] : '';
+check($mem_fn !== '' && strpos($mem_fn, 'host_swap.sh') !== false && strpos($mem_fn, '-lt 900') !== false,
+	'early_memory turns swap on and warns under 1 GB');
+check(strpos($mem_fn, 'exit') === false && strpos($mem_fn, 'print_error') === false, 'low memory never stops the install');
+// Only a bare-metal server takes the fixed 3 GiB and the small floor: a
+// container host's root disk holds more, and its data root holds its images.
+check(substr_count($install_src, ' --server ${want:+"$want"}') === 2 && substr_count($install_src, '--server $') === 2,
+	'install.sh server, and nothing else, makes its data root with --server');
 check(strpos($data_root_src, 'xfs_growfs') !== false && strpos($data_root_src, 'losetup -c') !== false,
 	'growing is online: the loop device rereads its file, then the filesystem grows');
 

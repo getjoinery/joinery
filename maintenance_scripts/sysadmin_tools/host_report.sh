@@ -8,6 +8,10 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.56 - disk_pool.root_keeps_bytes: what the root disk keeps free beside a data root made for a
+#                bare-metal server (joinery_data_root.sh create --server, root_keeps in its record); 0 where
+#                the record names none. The agent's disk_headroom recipe and the node page judge that
+#                root disk by it, not by a share of its size.
 # Version: 1.55 - security_pending.docker_series: a newer Docker release series than the one installed, which
 #                automatic updates never take (security_check.sh 1.9), as {installed, newest, first_seen}, or null
 # Version: 1.54 - parser_jail: one run of a harmless command through the parser jail (joinery-jail) where it is
@@ -518,7 +522,7 @@ emit_disk() {
 # (/etc/joinery/data_root) and /srv/joinery is not a mount of its own.
 emit_disk_pool() {
     local mp="${HOST_REPORT_DATA_ROOT:-/srv/joinery}" fstype opts line used total avail
-    local conf="${HOST_REPORT_DATA_ROOT_CONF:-/etc/joinery/data_root}" backing device=""
+    local conf="${HOST_REPORT_DATA_ROOT_CONF:-/etc/joinery/data_root}" backing device="" keeps
     read -r fstype opts < <(run findmnt -n -o FSTYPE,OPTIONS --mountpoint "$mp") || true
     if [[ -z "${fstype:-}" ]]; then
         # Declared and down is not the same answer as never made.
@@ -533,10 +537,13 @@ emit_disk_pool() {
     if [[ "$backing" == device || "$backing" == luks-device ]]; then
         device="$(awk -F= '$1=="source" { sub(/^[^=]*=/, ""); print; exit }' "$conf" 2>/dev/null | tr -cd 'A-Za-z0-9._/:-' | head -c 200)"
     fi
-    printf '{"path":"%s","fstype":%s,"prjquota":%s,"used_bytes":%s,"total_bytes":%s,"avail_bytes":%s,"device":"%s"}' \
+    # What the root disk keeps beside it, where it was made with a figure.
+    keeps="$(awk -F= '$1=="root_keeps" { print $2; exit }' "$conf" 2>/dev/null)"
+    [[ "$keeps" =~ ^[0-9]{1,15}$ ]] || keeps=0
+    printf '{"path":"%s","fstype":%s,"prjquota":%s,"used_bytes":%s,"total_bytes":%s,"avail_bytes":%s,"device":"%s","root_keeps_bytes":%s}' \
         "$(printf '%s' "$mp" | tr -cd 'A-Za-z0-9._/-' | head -c 200)" "$(json_str "$fstype")" \
         "$([[ ",${opts:-}," == *",prjquota,"* ]] && echo true || echo false)" \
-        "$(json_num_or_unknown "${used:-}")" "$(json_num_or_unknown "${total:-}")" "$(json_num_or_unknown "${avail:-}")" "$device"
+        "$(json_num_or_unknown "${used:-}")" "$(json_num_or_unknown "${total:-}")" "$(json_num_or_unknown "${avail:-}")" "$device" "$keeps"
 }
 
 # The encrypted data root (specs/hosted_data_promise_disk_encryption.md D3,

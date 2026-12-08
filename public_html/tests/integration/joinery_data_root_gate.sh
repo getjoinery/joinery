@@ -180,6 +180,50 @@ rm -rf "$T/root/etc/joinery" "$T/root/etc/fstab" "$T/root/srv/joinery.img" "$T/r
 : > "$LOG"
 figs root 100*G 20*G 80*G
 
+echo "=== create: a root disk too small, and the disk that would do ==="
+# 10 GiB, 4 used, 6 free: the reserve is 6 GiB, so nothing to give.
+figs root 10*G 4*G 6*G
+out="$(run create 2>&1)"; rc=$?
+# Missing: 4 (floor) + 2 (install) + 6 (reserve) - 6 = 6, and a tenth more: 16.6, so 17 GiB.
+chk "refused, with the disk that would do (17 GiB) and the spare device, nothing made" \
+    "$rc|$(grep -c 'only 0.0 GiB above its reserve and the 2.0 GiB an install still needs; a data root needs at least 4.0 GiB. A root disk of 17.0 GiB or more would do, or a spare device for the data root (--data-root=/dev/sdX)' <<< "$out")|$(grep -c '^fallocate' "$LOG")" "1|1|0"
+
+echo "=== create --server: a bare-metal server's root disk keeps a fixed 3 GiB (install.sh server) ==="
+# The same disk: it keeps 3, so 3 to give, and 2 above the 1 GiB the install still needs.
+out="$(run create --server 2>&1)"; rc=$?
+chk "10 GiB root, 6 free: made, at the 2 GiB the disk can give" \
+    "$rc|$(grep -c "^fallocate -l $((2 * G)) $T/root/srv/joinery.img$" "$LOG")" "0|1"
+chk "what the root disk keeps is recorded" "$(grep -c "^root_keeps=$((3 * G))$" "$T/root/etc/joinery/data_root")" "1"
+# Growth reads the record: 9 GiB free on a 100 GiB disk gives 6, where the share rule (15) would give none.
+figs root 100*G 91*G 9*G
+figs data 2*G 1*G 1*G
+: > "$LOG"
+run tick >/dev/null 2>&1
+chk "a later growth keeps 3 GiB too, not 15% of the disk" "$(grep -c "^fallocate -l $((8 * G)) " "$LOG")" "1"
+unmount
+rm -rf "$T/root/etc/joinery" "$T/root/etc/fstab" "$T/root/srv/joinery.img" "$T/root/etc/systemd" "$T/root/run"
+: > "$LOG"
+# 8 GiB, 5 used, 3 free: it keeps 3, so nothing to give.
+figs root 8*G 5*G 3*G
+out="$(run create --server 2>&1)"; rc=$?
+# Missing: 1 + 1 + 3 - 3 = 2, and a tenth more: 10.2, so 11 GiB.
+chk "under 1 GiB to give: refused, naming an 11 GiB disk, nothing made" \
+    "$rc|$(grep -c 'needs at least 1.0 GiB. A root disk of 11.0 GiB or more would do' <<< "$out")|$(grep -c '^fallocate' "$LOG")" "1|1|0"
+figs root 100*G 20*G 80*G
+out="$(run create --server 2>&1)"; rc=$?
+chk "100 GiB root, 80 free: the first size as on any host (25 GiB)" \
+    "$rc|$(grep -c "^fallocate -l $((25 * G)) $T/root/srv/joinery.img$" "$LOG")" "0|1"
+unmount
+rm -rf "$T/root/etc/joinery" "$T/root/etc/fstab" "$T/root/srv/joinery.img" "$T/root/etc/systemd" "$T/root/run"
+: > "$LOG"
+out="$(run create 16G 2>&1)"; rc=$?
+chk "a host made without --server records nothing, and keeps the share rule" \
+    "$rc|$(grep -c '^root_keeps=' "$T/root/etc/joinery/data_root")" "0|0"
+unmount
+rm -rf "$T/root/etc/joinery" "$T/root/etc/fstab" "$T/root/srv/joinery.img" "$T/root/etc/systemd" "$T/root/run"
+: > "$LOG"
+rm -f "$T/fig_data"
+
 echo "=== create all: the whole givable disk, for a multi-tenant host (hosting_launch B4) ==="
 out="$(run create all 2>&1)"; rc=$?
 chk "100 GiB root, 80 free: reserve 15 and 2 for the install, so 63 GiB" \

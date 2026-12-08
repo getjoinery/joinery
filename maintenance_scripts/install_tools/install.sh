@@ -1,4 +1,19 @@
 #!/usr/bin/env bash
+#VERSION 3.69 - server and docker turn swap on (compressed memory, host_swap.sh) before anything is installed,
+#               not only in housekeeping at the end: the install is when a small machine is shortest of
+#               memory (81 MB left of 939 measured, with no swap). A machine under 1 GB is warned, not
+#               refused: the install goes on, and the warning says what running out looks like
+#VERSION 3.68 - server and docker remove the parts of Ubuntu a server does not use, before anything is installed
+#               (slim_os): on a virtual machine the hardware firmware and kernel headers, with Ubuntu's
+#               virtual-machine kernel package put in first so kernel updates keep arriving; snap where no
+#               snap is installed; the firmware updater, tracing tools and Amazon libraries; the package
+#               cache. 1.4 GiB of disk on a new machine. --no-slim keeps them. Only a machine nothing of
+#               Joinery's is on yet is slimmed (--slim for one already set up), and a removal that would
+#               take any package off its list is not made
+#VERSION 3.67 - server makes its data root on a small root disk: it asks for a first size down to 1 GiB
+#               and its root disk keeps a fixed 3 GiB (joinery_data_root.sh create --server), since Postgres and
+#               the mail queue start small and the root disk holds only the system and the code. A container
+#               host keeps the 4 GiB floor its images need and the reserve it had
 #VERSION 3.66 - A site image is labelled with the hash of the start command copied into it (joinery.start), so the
 #               nightly replacement finds a site whose start command is not this release's (specs/no_plugin_root.md B7)
 #VERSION 3.65 - Every certificate is asked for with an elliptic-curve key (--key-type ecdsa), not left to
@@ -748,7 +763,7 @@
 #                       OUTBOUND FIGURES: --outbound-ceiling=MBIT|off --outbound-conn-rate=N
 #                       --outbound-conn-burst=N --outbound-open-conns=N (the machine's own; server takes them too)
 #   ./install.sh build-base                          # One-time per host: build joinery-base image
-#   ./install.sh server [--allow-unsupported-os] [--data-root=SIZE|DEVICE] [--encrypted-data-root --recovery-public-key=KEY [--no-tpm2]] [--no-outbound-limits] [--keep-root-login] [OUTBOUND FIGURES]  # One-time: set up bare-metal server
+#   ./install.sh server [--allow-unsupported-os] [--data-root=SIZE|DEVICE] [--encrypted-data-root --recovery-public-key=KEY [--no-tpm2]] [--no-outbound-limits] [--keep-root-login] [--no-slim|--slim] [OUTBOUND FIGURES]  # One-time: set up bare-metal server
 #                       --encrypted-data-root: the data root on a LUKS2 volume, its key sealed to the recovery key
 #                       --no-tpm2: a TPM2 chip never opens it; every boot asks for the key
 #                       whose public half KEY is (specs/hosted_data_promise_disk_encryption.md)
@@ -892,6 +907,8 @@ SSL_DEFERRED=0      # Set to 1 when DNS wasn't ready, so the closing summary can
 SSH_ROOT_LOGIN=""        # Set by derive_ssh_access: prohibit-password, no, or empty (leave as is)
 SSH_REACHABLE_ACCOUNT="" # Set by derive_ssh_access: the account that keeps access
 SSH_ROOT_ONLY=0          # Set by derive_ssh_access: 1 when root was the only SSH way in and is turned off
+SLIM=auto                # server, docker: a new machine loses what a server does not use; --no-slim (no)
+                         # keeps every package, --slim (yes) slims a machine that is already set up
 KEEP_ROOT_LOGIN=0        # --keep-root-login (server, docker): the older root-login rules, not root SSH off
 
 # --memory=SIZE: the memory budget for a site container, in Docker's own syntax
@@ -1003,6 +1020,151 @@ consume_outbound_flag() {  # ARG
 # `install.sh -y docker` mean the same thing. Subcommands route stray
 # arguments through here; returns 1 for anything that is not a global flag so
 # the caller can stop with a message rather than silently discard it.
+# The names of installed packages matching each dpkg pattern given, one a line.
+slim_installed() {
+    dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' "$@" 2>/dev/null | awk '$1 == "ii" { print $2 }' | sort -u
+}
+
+# Everything a slimming purge may take: the packages slim_os names, and what
+# only they needed on Ubuntu's server image. A purge that would take anything
+# else does not run. apt removes what depends on a purged package without
+# asking (boto3 takes awscli; the firmware takes any other kernel's update
+# package), and --auto-remove takes whatever else the machine no longer
+# needs, so the list is read from a simulation first.
+SLIM_MAY_GO='^(linux-firmware.*|firmware-sof-signed|linux-generic|linux-image-generic|linux-headers-.*|linux-libc-dev|amd64-microcode|intel-microcode|thermald|upower|libupower-glib.*|usbmuxd|libimobiledevice.*|libusbmuxd.*|libplist.*|bpfcc-tools|bpftrace|bpftool|python3-bpfcc|libbpfcc.*|python3-netaddr|ieee-data|libc6-dev|libc-dev-bin|libcrypt-dev|manpages-dev|rpcsvc-proto|libclang.*|libllvm.*|ubuntu-kernel-accessories|snapd|fwupd.*|libfwupd.*|linux-perf|linux-tools-.*|libdebuginfod.*|python3-boto3|python3-botocore|python3-s3transfer|python3-jmespath|python3-dateutil|python3-six|sos|python3-pexpect|python3-ptyprocess|python3-magic|libmagic1.*|libmagic-mgc)$'
+
+# Purge the installed packages among the patterns given, and what only they
+# needed, when the simulation takes nothing outside SLIM_MAY_GO. Never fails
+# the install: a group that will not go is said, with what stopped it, and kept.
+slim_purge() {  # WHAT PATTERN...
+    local what="$1" pkgs would other; shift
+    pkgs="$(slim_installed "$@")"
+    [ -n "$pkgs" ] || return 0
+    # shellcheck disable=SC2086
+    would="$(DEBIAN_FRONTEND=noninteractive apt-get -s purge --auto-remove $pkgs 2>/dev/null | awk '$1 == "Purg" || $1 == "Remv" { print $2 }' | sort -u)"
+    if [ -z "$would" ]; then
+        print_warning "Could not work out what removing ${what} would take; it stays"
+        return 0
+    fi
+    other="$(printf '%s\n' "$would" | grep -Ev "$SLIM_MAY_GO" | tr '\n' ' ' | sed 's/ $//')"
+    if [ -n "$other" ]; then
+        print_info "Kept: ${what}. Removing it would also remove ${other}"
+        return 0
+    fi
+    # shellcheck disable=SC2086
+    if DEBIAN_FRONTEND=noninteractive apt-get purge -y -qq --auto-remove $pkgs > /dev/null 2>&1; then
+        print_info "Removed: ${what}"
+    else
+        print_warning "Could not remove ${what}; it stays"
+    fi
+}
+
+# A machine nothing of Joinery's is on yet: no data root, no site, no
+# container engine. Slimming is for that machine. One that already serves is
+# its owner's, and is slimmed only when asked (--slim).
+slim_new_machine() {
+    local rc=0
+    [ -f "$SCRIPT_DIR/joinery_data_root.sh" ] || return 1
+    bash "$SCRIPT_DIR/joinery_data_root.sh" check > /dev/null 2>&1 || rc=$?
+    [ "$rc" -eq 2 ] || return 1
+    [ -z "$(ls -d /var/www/html/*/public_html 2>/dev/null | head -n 1)" ] || return 1
+    ! command -v docker > /dev/null 2>&1 && ! command -v dockerd > /dev/null 2>&1 && ! command -v podman > /dev/null 2>&1
+}
+
+# Ubuntu's server image carries what a server never uses: firmware for
+# hardware a virtual machine does not have, kernel headers, snap, a firmware
+# updater. Measured on a new 26.04 machine: 2.6 GiB before, 1.2 GiB after. Run
+# before anything is installed, so the install has the room. --no-slim keeps
+# everything; --slim slims a machine that is not new.
+#
+# The order matters. linux-firmware is a dependency of linux-image-generic,
+# the package through which kernel updates arrive; removing the firmware alone
+# removes that too and the kernel is never updated again. linux-image-virtual
+# is the same kernel without the firmware, so it goes in first, and the
+# firmware is left alone if it did not.
+slim_os() {
+    if [ "$SLIM" = "no" ]; then
+        print_info "Ubuntu keeps every package it came with (--no-slim)"
+        return 0
+    fi
+    # A container (the base image's build) has no kernel or firmware of its own.
+    if [ -f /.dockerenv ] || [ -f /run/.containerenv ] || systemd-detect-virt --quiet --container 2>/dev/null; then return 0; fi
+    command -v apt-get > /dev/null 2>&1 && command -v dpkg-query > /dev/null 2>&1 || return 0
+    if [ "$SLIM" != "yes" ] && ! slim_new_machine; then
+        print_info "Ubuntu's packages are left as they are: this machine is already set up (--slim removes what a server does not use)"
+        return 0
+    fi
+    print_step "Removing the parts of Ubuntu a server does not use (--no-slim keeps them)..."
+    local before after
+    before=$(df -BM --output=used / 2>/dev/null | tail -n 1 | tr -dc '0-9')
+    if systemd-detect-virt --quiet --vm 2>/dev/null; then
+        if [ -n "$(slim_installed linux-image-generic)" ]; then
+            apt_update -qq > /dev/null 2>&1 || true
+            if DEBIAN_FRONTEND=noninteractive apt-get install -y -qq linux-image-virtual > /dev/null 2>&1 \
+                && [ -n "$(slim_installed linux-image-virtual)" ]; then
+                slim_purge "hardware firmware (a virtual machine has none of that hardware)" \
+                    linux-generic linux-image-generic 'linux-firmware*' firmware-sof-signed
+            else
+                print_warning "Ubuntu's virtual-machine kernel package could not be installed; the hardware firmware stays"
+            fi
+        elif [ -n "$(slim_installed linux-image-virtual)" ] || [ -z "$(slim_installed 'linux-image-*')" ]; then
+            # Kernel updates do not come through the firmware's package here.
+            slim_purge "hardware firmware (a virtual machine has none of that hardware)" 'linux-firmware*' firmware-sof-signed
+        fi
+        # Kernel headers are for building kernel modules; kept where one is built.
+        if [ -z "$(ls -A /var/lib/dkms 2>/dev/null)" ]; then
+            slim_purge "kernel headers" linux-headers-generic linux-headers-virtual 'linux-headers-*'
+        fi
+        slim_purge "the firmware updater" fwupd
+    else
+        print_info "This is not a virtual machine: its hardware firmware and kernel headers stay"
+    fi
+    # snap, only where snap itself says nothing is installed: a snapd that is
+    # down or still starting answers nothing too, and purging it deletes every
+    # snap and its data.
+    local snaps
+    if [ -n "$(slim_installed snapd)" ] && snaps="$(snap list 2>/dev/null)" \
+        && [ -z "$(printf '%s\n' "$snaps" | sed 1d)" ] \
+        && [ -z "$(ls /var/lib/snapd/snaps/*.snap 2>/dev/null | head -n 1)" ]; then
+        slim_purge "snap (no snap is installed)" snapd
+    fi
+    slim_purge "kernel tracing tools and Amazon libraries" linux-perf 'linux-tools-*' python3-boto3 python3-botocore sos
+    apt-get clean > /dev/null 2>&1 || true
+    after=$(df -BM --output=used / 2>/dev/null | tail -n 1 | tr -dc '0-9')
+    if [ -n "$before" ] && [ -n "$after" ] && [ "$before" -gt "$after" ]; then
+        print_success "Ubuntu slimmed: $(( before - after )) MB freed"
+    else
+        print_success "Ubuntu slimmed: nothing more to remove"
+    fi
+    return 0
+}
+
+# A small machine's memory, before anything is installed. Swap first: it is
+# compressed memory (host_swap.sh, which housekeeping runs again at the end),
+# and the install is when a small machine needs it. Then a warning under 1 GB
+# and never a refusal: Joinery is tested from 1 GB, and a smaller machine may
+# well finish.
+early_memory() {
+    if [ -f /.dockerenv ] || [ -f /run/.containerenv ] || systemd-detect-virt --quiet --container 2>/dev/null; then return 0; fi
+    local mem_mb swap_mb
+    mem_mb=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)
+    swap_mb=$(awk '/^SwapTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null)
+    if [ "${swap_mb:-0}" -eq 0 ] && [ -f "$SCRIPT_DIR/host_swap.sh" ]; then
+        print_step "Turning swap on for the install (compressed memory)..."
+        if bash "$SCRIPT_DIR/host_swap.sh" > /dev/null 2>&1; then
+            print_success "Swap: compressed memory (zram)"
+        else
+            print_warning "Swap could not be turned on yet; the install goes on without it"
+        fi
+    fi
+    # A "1 GB" machine reports about 950 MB.
+    if [ -n "$mem_mb" ] && [ "$mem_mb" -lt 900 ]; then
+        print_warning "This machine has ${mem_mb} MB of memory. Joinery is tested from 1 GB."
+        print_warning "The install goes on. If it stops with 'Killed', or a step fails for no reason it gives, the machine ran out of memory: use one with 1 GB or more."
+    fi
+    return 0
+}
+
 consume_global_flag() {
     case "$1" in
         -y|--yes) ASSUME_YES=1 ;;
@@ -3046,6 +3208,9 @@ do_site_engine_host() {  # MGMT_NODE_URL NODE_NAME MULTI_TENANT DATA_ROOT NO_OUT
     # Before anything is made: the engine runs only on the release it is built on (B30).
     bash "$SCRIPT_DIR/install_site_engine.sh" preflight || exit 1
 
+    early_memory
+    slim_os
+
     print_step "Making the data root (/srv/joinery) for the engine's storage..."
     # A multi-tenant host's data is its sites, and each site's disk allowance is
     # promised out of the data root's size now: it takes the whole disk up front
@@ -3114,6 +3279,8 @@ do_docker_install() {
             --no-outbound-limits) NO_OUTBOUND_LIMITS=1 ;;
             --site-engine) SITE_ENGINE_HOST=1 ;;
             --keep-root-login) KEEP_ROOT_LOGIN=1 ;;
+            --no-slim) SLIM=no ;;
+            --slim) SLIM=yes ;;
             --outbound-*) consume_outbound_flag "$arg" || { print_error "Unknown option for docker: $arg"; exit 1; } ;;
             *) consume_global_flag "$arg" || { print_error "Unknown option for docker: $arg"; exit 1; } ;;
         esac
@@ -3138,6 +3305,9 @@ do_docker_install() {
         print_error "This host's sites run on the site container engine; Docker is not installed beside it. Nothing was changed. Run install.sh docker --site-engine to converge it."
         exit 1
     fi
+
+    early_memory
+    slim_os
 
     print_step "Checking Docker installation..."
 
@@ -3399,6 +3569,8 @@ do_server() {
             --no-outbound-limits) NO_OUTBOUND_LIMITS=1 ;;
             --outbound-ceiling=*|--outbound-conn-rate=*|--outbound-conn-burst=*|--outbound-open-conns=*|--outbound-set-by=plane) consume_outbound_flag "$arg" ;;
             --keep-root-login) KEEP_ROOT_LOGIN=1 ;;
+            --no-slim) SLIM=no ;;
+            --slim) SLIM=yes ;;
             *) rest+=("$arg") ;;
         esac
     done
@@ -3841,9 +4013,9 @@ server_data_root() {  # [SIZE|DEVICE]
            print_step "Making the data root (/srv/joinery)..."
            if [ "$ENCRYPTED_DATA_ROOT" -eq 1 ]; then
                encrypted_data_root_prepare || return 1
-               bash "$tool" create --encrypted $(no_tpm2_flag) ${want:+"$want"} || { print_error "The encrypted data root could not be made (above). Nothing that keeps data was installed."; return 1; }
+               bash "$tool" create --encrypted $(no_tpm2_flag) --server ${want:+"$want"} || { print_error "The encrypted data root could not be made (above). Nothing that keeps data was installed."; return 1; }
            else
-               bash "$tool" create ${want:+"$want"} || { print_error "The data root could not be made (above). Nothing that keeps data was installed."; return 1; }
+               bash "$tool" create --server ${want:+"$want"} || { print_error "The data root could not be made (above). Nothing that keeps data was installed."; return 1; }
            fi ;;
     esac
     for pair in "${SERVER_DATA_BINDS[@]}"; do
@@ -3939,6 +4111,9 @@ do_server_setup() {
         print_info "No postgres password is needed (root signs in by peer); the one given is not used."
     fi
     unset POSTGRES_PASSWORD
+
+    early_memory
+    slim_os
 
     # Update system packages
     print_step "Updating system packages..."
@@ -6927,6 +7102,14 @@ show_help() {
     echo "  --allow-unsupported-os Proceed on an OS other than Ubuntu 26.04 LTS or later"
     echo ""
     echo "Docker and Server Command Options:"
+    echo "  --no-slim              Keep every package Ubuntu came with. Without it a new"
+    echo "                         machine loses what a server does not use: on a"
+    echo "                         virtual machine the hardware firmware and kernel"
+    echo "                         headers, snap where no snap is installed, and a few"
+    echo "                         tools (about 1.4 GB)."
+    echo "  --slim                 Remove the same from a machine that is already set up"
+    echo "                         (one with a data root, a site or a container engine),"
+    echo "                         which is otherwise left as it is."
     echo "  --keep-root-login      Keep root SSH login. Without it root SSH login is"
     echo "                         turned off, root's keys included, unless the run is"
     echo "                         under sudo from another account (that account keeps"

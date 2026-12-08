@@ -9,6 +9,10 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.129 - beside a bare-metal server's data root (disk_pool.root_keeps_bytes) the Disk bar is coloured by free
+ *                 space (red under 1 GB, amber under 2 GB), not by share: the data root's file fills that disk to its
+ *                 last 3 GB by design. The Data root bar is red by the agent's rule for one (under 10%, under 5 GB, or
+ *                 a quarter of a small one)
  * @version 1.128 - services on old code that only a reboot moves (RebootWhenQuietRunner::services_owing_reboot) read as a
  *                  reboot owed, with the reboot task's words; the rest as picking up new code at their next restart
  * @version 1.127 - Retry Install's confirmation says a server made again keeps its addresses where its provider can carry them over
@@ -1008,6 +1012,18 @@
 			$free = is_int($d['avail_bytes']) ? $d['avail_bytes'] : $d['total_bytes'] - $d['used_bytes'];
 			$class = ($free < $d['total_bytes'] * 0.10) ? 'bg-danger' : $gauge_class($pct);
 			$extra = '';
+			// Beside a bare-metal server's data root (disk_pool.root_keeps_bytes,
+			// host_report 1.56) this disk holds the system and the code, and the data
+			// root's file, which grows until this disk has that much left: a full bar
+			// is how it is meant to end. Its colour is the agent's disk_headroom rule
+			// for it (red under 1 GiB free) and no share.
+			$hr_dp = $hr['disk_pool'] ?? null;
+			$root_keeps = is_array($hr_dp) ? (int)($hr_dp['root_keeps_bytes'] ?? 0) : 0;
+			if ($root_keeps > 0) {
+				$class = ($free < 1073741824) ? 'bg-danger' : ($free < 2 * 1073741824 ? 'bg-warning' : 'bg-success');
+				$extra .= '<div class="small text-muted mt-2">Used includes the data root. This disk is kept ' . $size($root_keeps)
+					. ' free for the system; it needs attention under 1 GB.</div>';
+			}
 			if (is_int($d['inodes_used_pct'])) {
 				$extra .= '<div class="small mt-2 ' . ($d['inodes_used_pct'] >= 90 ? 'text-danger' : 'text-muted') . '">Inodes: '
 					. (int)$d['inodes_used_pct'] . '% used</div>';
@@ -1055,7 +1071,9 @@
 		if (is_array($dp) && is_int($dp['total_bytes']) && $dp['total_bytes'] > 0 && is_int($dp['used_bytes'])) {
 			$pct = (int)round($dp['used_bytes'] * 100 / $dp['total_bytes']);
 			$free = is_int($dp['avail_bytes']) ? $dp['avail_bytes'] : $dp['total_bytes'] - $dp['used_bytes'];
-			$class = ($free < $dp['total_bytes'] * 0.10) ? 'bg-danger' : $gauge_class($pct);
+			// The agent's rule for a data root: red under 10% free, or under 5 GiB, or
+			// on one smaller than 20 GiB under a quarter of its size.
+			$class = ($free < $dp['total_bytes'] * 0.10 || $free < min(5 * 1073741824, $dp['total_bytes'] / 4)) ? 'bg-danger' : $gauge_class($pct);
 			$gauge('Data root', $pct, $class, $pct . '%', $size($dp['used_bytes']) . ' of ' . $size($dp['total_bytes']) . ' used · <strong>' . $size($free) . ' free</strong>'
 				. ($dp['prjquota'] ? '' : ' · <span class="text-danger">project quotas are off: no site\'s allowance holds</span>'), $drs_extra);
 		} elseif ($dp === 'not_mounted' && is_array($hr['data_root_stopped'] ?? null)) {
