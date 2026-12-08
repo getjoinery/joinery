@@ -82,10 +82,12 @@ fun WebScreen(
     web: WebSessionCoordinator,
     state: WebPageState,
     modifier: Modifier = Modifier,
+    /** Told the path of each page that finishes loading (bridge hops excluded). */
+    onPageLoaded: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val controller = remember(target) { WebController(context, target, client, web, state, scope) }
+    val controller = remember(target) { WebController(context, target, client, web, state, scope, onPageLoaded) }
 
     val fileChooser = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -167,6 +169,7 @@ private class WebController(
     private val web: WebSessionCoordinator,
     private val state: WebPageState,
     private val scope: CoroutineScope,
+    private val onPageLoaded: ((String) -> Unit)? = null,
 ) {
     private var webView: WebView? = null
     private var swipe: SwipeRefreshLayout? = null
@@ -332,6 +335,8 @@ private class WebController(
             state.isLoading = false
             state.canGoBack = view?.canGoBack() ?: false
             swipe?.isRefreshing = false
+            val path = url?.let { android.net.Uri.parse(it).path } ?: return
+            if (path != "/app_bridge") onPageLoaded?.invoke(path)
         }
 
         override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {

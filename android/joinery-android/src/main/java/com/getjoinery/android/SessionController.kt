@@ -59,6 +59,10 @@ class SessionController(
         data class LoggedIn(val user: UserSummary) : State()
         /** Blocking 426 upgrade screen; `message` is the server's text. */
         data class UpgradeRequired(val message: String) : State()
+        /** The person owes a password change or terms (403 `AccountHold`):
+         *  the app shows [settle], the website page that settles it, and
+         *  nothing else until [checkHold] finds it settled. */
+        data class Held(val owed: String, val settle: String, val message: String) : State()
     }
 
     private var stateValue by mutableStateOf<State>(State.Launching)
@@ -83,6 +87,9 @@ class SessionController(
         client.sessionInvalidatedHandler = {
             signOutLocally()
         }
+        client.accountHoldHandler = { hold ->
+            if (client.credentials != null) state = State.Held(hold.owed, hold.settle, hold.text)
+        }
     }
 
     // MARK: Lifecycle
@@ -99,7 +106,7 @@ class SessionController(
         try {
             val envelope = client.request("GET", "/api/v1/auth/session")
             val user = UserSummary.from(envelope["data"])
-            if (user != null) state = State.LoggedIn(user) else signOutLocally()
+            if (user == null) signOutLocally() else enterUnlessHeld(envelope, user)
         } catch (e: JoineryApiError) {
             when (e) {
                 is JoineryApiError.Authentication -> signOutLocally() // key revoked while away
@@ -117,19 +124,83 @@ class SessionController(
         }
     }
 
-    /** `auth/login`: mints a session key, stores it, enters the app. */
-    suspend fun login(email: String, password: String, deviceLabel: String) {
-        val body = JsonValue.obj(
+    /** `auth/login`: mints a session key, stores it, enters the app. An
+     *  account that proves a second factor at every sign-in is refused with
+     *  [JoineryApiError.SecondFactor] until [totpCode] (an authenticator or
+     *  backup code) rides along. */
+    suspend fun login(email: String, password: String, deviceLabel: String, totpCode: String? = null) {
+        val fields = mutableListOf<Pair<String, JsonValue>>(
             "email" to JsonValue.Str(email),
             "password" to JsonValue.Str(password),
             "device_label" to JsonValue.Str(deviceLabel),
         )
+        if (!totpCode.isNullOrBlank()) fields.add("totp_code" to JsonValue.Str(totpCode.trim()))
+        val body = JsonValue.obj(*fields.toTypedArray())
         val envelope = client.request("POST", "/api/v1/auth/login", body = body, authenticated = false)
         val result = LoginResult.from(envelope["data"]) ?: throw JoineryApiError.Malformed
         client.credentials = result.credentials
         store.saveCredentials(result.credentials)
-        val user = result.user
-        if (user != null) state = State.LoggedIn(user) else refreshUser()
+        // A held person's key still answers auth/session, which says what is owed.
+        refreshUser(result.user)
+    }
+
+    /**
+     * Passkey sign-in (`auth/passkey_options` then `auth/passkey_login`): the
+     * server's options go to [ceremony] (the phone's passkey prompt,
+     * [PasskeySignIn.assert] in the app), whose signed answer comes back with
+     * the one-time ceremony token. A user-verified passkey is the second
+     * factor, so no code is asked. Success is entered exactly as a password
+     * sign-in is.
+     */
+    suspend fun loginWithPasskey(deviceLabel: String, ceremony: suspend (String) -> String) {
+        val begun = client.request("POST", "/api/v1/auth/passkey_options", body = JsonValue.Obj(emptyList()), authenticated = false)
+        val options = begun["data"]?.get("options") ?: throw JoineryApiError.Malformed
+        val token = begun["data"]?.get("ceremony_token")?.stringValue ?: throw JoineryApiError.Malformed
+        val assertion = ceremony(String(options.encodedBytes(), Charsets.UTF_8))
+        val credential = try { JsonValue.parse(assertion) } catch (e: Exception) { throw JoineryApiError.Malformed }
+        val body = JsonValue.obj(
+            "ceremony_token" to JsonValue.Str(token),
+            "credential" to credential,
+            "device_label" to JsonValue.Str(deviceLabel),
+        )
+        val envelope = client.request("POST", "/api/v1/auth/passkey_login", body = body, authenticated = false)
+        val result = LoginResult.from(envelope["data"]) ?: throw JoineryApiError.Malformed
+        client.credentials = result.credentials
+        store.saveCredentials(result.credentials)
+        refreshUser(result.user)
+    }
+
+    /**
+     * Ask the server whether a hold is over: `auth/session` carries `hold`
+     * (null, or what is owed and the page that settles it). Settled terms
+     * enter the app; a settled password change revoked this key, so the call
+     * answers 401 and the client's handler signs the app out to sign in again.
+     */
+    suspend fun checkHold() {
+        if (client.credentials == null) return
+        try {
+            val envelope = client.request("GET", "/api/v1/auth/session")
+            val user = UserSummary.from(envelope["data"]) ?: return
+            enterUnlessHeld(envelope, user)
+        } catch (_: Exception) {
+            // 401 already signed out; anything else leaves the hold showing.
+        }
+    }
+
+    /** Enter the app, or the hold screen when `auth/session` says one is owed. */
+    private fun enterUnlessHeld(envelope: JsonValue, user: UserSummary) {
+        val hold = envelope["data"]?.get("hold")
+        val settle = hold?.get("settle")?.stringValue
+        state = if (settle.isNullOrEmpty()) {
+            State.LoggedIn(user)
+        } else {
+            State.Held(
+                hold?.get("owed")?.stringValue ?: "",
+                settle,
+                if (hold?.get("owed")?.stringValue == "terms") "Please accept the terms to continue."
+                else "Please choose a new password to continue.",
+            )
+        }
     }
 
     /** `auth/logout` (revokes the key server-side), then clears local state.
@@ -143,13 +214,16 @@ class SessionController(
         signOutLocally()
     }
 
-    /** Re-fetch the user summary (e.g. after account_edit changes the name). */
-    suspend fun refreshUser() {
+    /** Re-fetch the user summary (e.g. after account_edit changes the name).
+     *  [fallback] is entered with when the fetch fails (sign-in already
+     *  handed one over). */
+    suspend fun refreshUser(fallback: UserSummary? = null) {
         if (client.credentials == null) return
         try {
             val envelope = client.request("GET", "/api/v1/auth/session")
-            UserSummary.from(envelope["data"])?.let { state = State.LoggedIn(it) }
+            UserSummary.from(envelope["data"])?.let { enterUnlessHeld(envelope, it) }
         } catch (_: Exception) {
+            if (fallback != null && state !is State.Held) state = State.LoggedIn(fallback)
         }
     }
 

@@ -87,6 +87,12 @@ dependencies {
     api "androidx.work:work-runtime-ktx:2.9.0"
     implementation "androidx.lifecycle:lifecycle-process:2.8.2"
 
+    // Passkey sign-in (specs/app_passkey_sign_in.md): Android's Credential
+    // Manager, and its Google Play services provider for Android 13 and older.
+    // Approved by the owner 2026-12-08.
+    implementation "androidx.credentials:credentials:1.3.0"
+    implementation "androidx.credentials:credentials-play-services-auth:1.3.0"
+
     testImplementation "junit:junit:4.13.2"
     testImplementation "com.squareup.okhttp3:mockwebserver:4.12.0"
     testImplementation "org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1"

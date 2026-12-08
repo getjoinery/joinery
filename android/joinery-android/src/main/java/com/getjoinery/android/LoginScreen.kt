@@ -17,6 +17,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -30,6 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -47,12 +49,17 @@ import kotlinx.coroutines.launch
 fun LoginScreen(session: SessionController) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    // Shown once the server asks for a second factor; the email and password
+    // stay filled so the same sign-in is sent again with the code.
+    var askCode by remember { mutableStateOf(false) }
+    var code by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var showReset by remember { mutableStateOf(false) }
     var showRegister by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val config = session.client.config
+    val activityContext = LocalContext.current
 
     if (showReset) {
         PasswordResetFlow(session.client) { showReset = false }
@@ -84,12 +91,41 @@ fun LoginScreen(session: SessionController) {
         busy = true
         scope.launch {
             try {
-                session.login(email, password, deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}")
+                session.login(email, password, deviceLabel = "${Build.MANUFACTURER} ${Build.MODEL}",
+                    totpCode = if (askCode) code else null)
+            } catch (e: JoineryApiError.SecondFactor) {
+                if (e.asksForCode) {
+                    askCode = true
+                    code = ""
+                }
+                errorMessage = e.displayMessage
             } catch (e: JoineryApiError) {
                 // 426 flips the session state globally; everything else shows here.
                 if (e !is JoineryApiError.UpgradeRequired) errorMessage = e.displayMessage
             } catch (e: Exception) {
                 errorMessage = "Could not sign in. Please try again."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    // The phone's passkey for this site; a verified passkey is the second
+    // factor, so no code box follows it (specs/app_passkey_sign_in.md).
+    fun signInWithPasskey() {
+        errorMessage = null
+        busy = true
+        scope.launch {
+            try {
+                session.loginWithPasskey("${Build.MANUFACTURER} ${Build.MODEL}") { request ->
+                    PasskeySignIn.assert(activityContext, request)
+                }
+            } catch (e: PasskeySignIn.Cancelled) {
+                // Closed the prompt: nothing to say.
+            } catch (e: JoineryApiError) {
+                if (e !is JoineryApiError.UpgradeRequired) errorMessage = e.displayMessage
+            } catch (e: Exception) {
+                errorMessage = "Could not sign in with a passkey. Please try again."
             } finally {
                 busy = false
             }
@@ -134,15 +170,37 @@ fun LoginScreen(session: SessionController) {
             keyboardOptions = KeyboardOptions(autoCorrect = false, keyboardType = KeyboardType.Password),
             modifier = Modifier.fillMaxWidth().testTag("login_password"),
         )
+        if (askCode) {
+            OutlinedTextField(
+                value = code,
+                // A 6-digit authenticator code or an 8-character backup code.
+                onValueChange = { code = it.filterNot(Char::isWhitespace).take(12) },
+                label = { Text("Authenticator or backup code") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Characters,
+                    autoCorrect = false,
+                    keyboardType = KeyboardType.Ascii,
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("login_code"),
+            )
+        }
         errorMessage?.let {
             Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("login_error"))
         }
         Button(
             onClick = { signIn() },
-            enabled = !busy && email.isNotEmpty() && password.isNotEmpty(),
+            enabled = !busy && email.isNotEmpty() && password.isNotEmpty() && (!askCode || code.isNotEmpty()),
             modifier = Modifier.fillMaxWidth().testTag("login_submit"),
         ) {
             if (busy) CircularProgressIndicator(Modifier.padding(2.dp)) else Text("Sign In")
+        }
+        OutlinedButton(
+            onClick = { signInWithPasskey() },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().testTag("login_passkey"),
+        ) {
+            Text("Sign in with a passkey")
         }
         TextButton(onClick = { showReset = true }, modifier = Modifier.testTag("login_forgot")) {
             Text("Forgot password?")

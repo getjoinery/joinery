@@ -47,6 +47,10 @@ class ApiClient(
      *  out from under us (App Sessions page, password change). */
     var sessionInvalidatedHandler: (() -> Unit)? = null
 
+    /** Fired when an authenticated request comes back 403 `AccountHold`, so the
+     *  app can switch to the page that settles it from whichever call tripped it. */
+    var accountHoldHandler: ((JoineryApiError.AccountHold) -> Unit)? = null
+
     private val jsonMediaType = "application/json".toMediaType()
 
     // MARK: Requests
@@ -294,6 +298,19 @@ class ApiClient(
             }
         }
         if (errortype == "RateLimitError") return JoineryApiError.RateLimited(message)
+        if (errortype == "SecondFactorRequired") {
+            return JoineryApiError.SecondFactor(envelope["data"]?.get("reason")?.stringValue ?: "", message, status)
+        }
+        if (errortype == "AccountHold") {
+            val data = envelope["data"]
+            val hold = JoineryApiError.AccountHold(
+                data?.get("owed")?.stringValue ?: "",
+                data?.get("settle")?.stringValue ?: "",
+                message,
+            )
+            if (authenticated && hold.settle.isNotEmpty()) accountHoldHandler?.invoke(hold)
+            return hold
+        }
         if (errortype == "AuthenticationError") {
             if (authenticated && status == 401) sessionInvalidatedHandler?.invoke()
             return JoineryApiError.Authentication(message, status)

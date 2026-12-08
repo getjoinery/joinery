@@ -22,6 +22,7 @@
  * class owns only the transport concerns — method checks, request parsing,
  * request logging, and response shaping (user_summary).
  *
+ * @version 1.15.0 - auth/passkey_options + auth/passkey_login: an app signs in with a passkey; the account refusals of both doors share refuseAccount()
  * @version 1.14.0 - auth/session carries 'hold': what the person owes before the API answers them (AccountHold), or null
  * @version 1.13.0 - auth/login reads the account's address list and asks the second factor an every-login account
  *   owes (totp_code), as the website's sign-in does
@@ -68,6 +69,13 @@ class ApiAuthEndpoint {
 		if ($endpoint === 'login') {
 			SystemBase::server_initiated_write(function () { self::handle_login(); });
 			// handle_login() always exits.
+		}
+
+		if ($endpoint === 'passkey_options') {
+			SystemBase::server_initiated_write(function () { self::handle_passkey_options(); });
+		}
+		if ($endpoint === 'passkey_login') {
+			SystemBase::server_initiated_write(function () { self::handle_passkey_login(); });
 		}
 
 		if ($endpoint === 'device_link') {
@@ -138,54 +146,8 @@ class ApiAuthEndpoint {
 		$result = ApiAuth::attemptLogin($email, $password, $device_label, $params['totp_code'] ?? NULL);
 
 		if (!$result['ok']) {
-			// Valid credentials on a disabled account: refused with the web
-			// login door's words (SessionControl::store_session_variables()).
-			if (($result['reason'] ?? '') === 'disabled') {
-				RequestLogger::log('api_auth', 'auth/login', false, [
-					'user_id' => $result['user']->key,
-					'status_code' => 403,
-					'error_type' => 'AuthenticationError',
-					'note' => 'Account disabled'
-				]);
-				api_error('This account is currently de-activated.  Please contact us to resolve the situation.',
-					'AuthenticationError', 403);
-			}
-			// A machine account has no password sign-in, here or on the website.
-			if (($result['reason'] ?? '') === 'machine') {
-				RequestLogger::log('api_auth', 'auth/login', false, [
-					'user_id' => $result['user']->key,
-					'status_code' => 403,
-					'error_type' => 'AuthenticationError',
-					'note' => 'Machine account'
-				]);
-				api_error('This is a machine account. It has no password sign-in.', 'AuthenticationError', 403);
-			}
-			// Valid credentials on an unactivated account (activation_required_login
-			// on): refused with the reason, matching the web login door. The
-			// activation email was re-sent by attemptLogin.
-			if (($result['reason'] ?? '') === 'activation_required') {
-				RequestLogger::log('api_auth', 'auth/login', false, [
-					'user_id' => $result['user']->key,
-					'status_code' => 403,
-					'error_type' => 'AuthenticationError',
-					'note' => 'Activation required'
-				]);
-				api_error('This account requires email activation before signing in. '
-					. 'An activation email has been sent to ' . $result['user']->get('usr_email')
-					. ' — click the link inside to activate.', 'AuthenticationError', 403);
-			}
-			// The right password from an address the account's list does not
-			// hold: the website sign-in's refusal.
-			if (($result['reason'] ?? '') === 'ip_blocked') {
-				RequestLogger::log('api_auth', 'auth/login', false, [
-					'user_id' => $result['user']->key,
-					'status_code' => 403,
-					'error_type' => 'AuthenticationError',
-					'note' => 'Address not on the account\'s list'
-				]);
-				api_error('Login from this IP address (' . $result['ip'] . ') is not permitted for this account.',
-					'AuthenticationError', 403);
-			}
+			// The account checks every sign-in door shares (ApiAuth::accountRefusal()).
+			self::refuseAccount($result, 'auth/login');
 			// The right password on an account that proves a second factor at
 			// every sign-in. With no code sent the answer asks for one and is
 			// not a failed sign-in: the caller sends the same request again
@@ -232,6 +194,127 @@ class ApiAuthEndpoint {
 			'expires_time' => $api_key->get('apk_expires_time'),
 			'user' => self::user_summary($user),
 		), 'Login successful');
+	}
+
+	/**
+	 * Answer a sign-in that proved its credential but whose account may not
+	 * sign in (ApiAuth::accountRefusal(): disabled, machine, unactivated, or
+	 * an address the account's list does not hold), in the website login's
+	 * words. One place for both doors (auth/login, auth/passkey_login), so
+	 * they cannot answer the same account differently. Returns when
+	 * $result's reason is none of these; otherwise exits.
+	 */
+	protected static function refuseAccount(array $result, string $door): void {
+		$reason = $result['reason'] ?? '';
+		$user = $result['user'] ?? null;
+		$refusals = array(
+			'disabled'            => array('Account disabled',
+				'This account is currently de-activated.  Please contact us to resolve the situation.'),
+			'machine'             => array('Machine account',
+				'This is a machine account. It does not sign in: its work goes through machine keys.'),
+			'activation_required' => array('Activation required',
+				'This account requires email activation before signing in. '
+				. 'An activation email has been sent to ' . ($user ? $user->get('usr_email') : '')
+				. ' — click the link inside to activate.'),
+			'ip_blocked'          => array('Address not on the account\'s list',
+				'Login from this IP address (' . ($result['ip'] ?? '') . ') is not permitted for this account.'),
+		);
+		if (!isset($refusals[$reason])) {
+			return;
+		}
+		RequestLogger::log('api_auth', $door, false, [
+			'user_id' => $user ? $user->key : NULL,
+			'status_code' => 403,
+			'error_type' => 'AuthenticationError',
+			'note' => $refusals[$reason][0],
+		]);
+		api_error($refusals[$reason][1], 'AuthenticationError', 403);
+	}
+
+	/**
+	 * POST /api/v1/auth/passkey_options — begin an app's passkey sign-in
+	 * (specs/app_passkey_sign_in.md). Answers the WebAuthn request options
+	 * (no name is taken, so the list is empty: discoverable credentials, and
+	 * nothing is said about any account) with user verification required,
+	 * and a one-time ceremony_token the app sends back with the assertion.
+	 * Always exits.
+	 */
+	protected static function handle_passkey_options() {
+		if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+			api_error('Passkey sign-in must use POST method', 'ActionError', 405);
+		}
+		self::refuseUnlessAppPasskeys();
+		require_once(PathHelper::getIncludePath('includes/PasskeyService.php'));
+		$token = bin2hex(random_bytes(32));
+		try {
+			$service = new PasskeyService();
+			$service->useCeremonyToken($token);
+			$options = $service->getAuthenticationOptions(null, 'required');
+		} catch (Exception $e) {
+			RequestLogger::log('passkey_login', 'app_options', false);
+			api_error($e->getMessage(), 'AuthenticationError', 400);
+		}
+		api_success(array('options' => $options ?? array(), 'ceremony_token' => $token), 'Passkey options');
+	}
+
+	/**
+	 * POST /api/v1/auth/passkey_login — finish an app's passkey sign-in:
+	 * ceremony_token + credential (+ device_label). Success answers exactly
+	 * what auth/login answers. Always exits.
+	 */
+	protected static function handle_passkey_login() {
+		if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+			api_error('Passkey sign-in must use POST method', 'ActionError', 405);
+		}
+		self::refuseUnlessAppPasskeys();
+		$params = self::request_params();
+		$token = (string)($params['ceremony_token'] ?? '');
+		$credential = $params['credential'] ?? null;
+		if ($token === '' || !is_array($credential)) {
+			api_error('ceremony_token and credential are required', 'AuthenticationError', 400);
+		}
+
+		require_once(PathHelper::getIncludePath('includes/ApiAuth.php'));
+		$result = ApiAuth::attemptPasskeyLogin($token, $credential, $params['device_label'] ?? NULL);
+
+		if (!$result['ok']) {
+			self::refuseAccount($result, 'auth/passkey_login');
+			if (($result['reason'] ?? '') === 'vault_holder') {
+				RequestLogger::log('passkey_login', 'app_verify', false, ['user_id' => $result['user']->key]);
+				api_error('This account signs in with a password - your vault requires it as a second factor. '
+					. 'Your passkey still works to confirm sensitive actions and unlock your vault.',
+					'AuthenticationError', 403);
+			}
+			RequestLogger::log('passkey_login', 'app_verify', false);
+			api_error($result['message'] ?? 'The passkey could not be verified.', 'AuthenticationError', 401);
+		}
+
+		$user = $result['user'];
+		$api_key = $result['api_key'];
+		RequestLogger::log('passkey_login', 'app_verify', true, ['user_id' => $user->key]);
+		RequestLogger::log('api_auth', 'auth/passkey_login', true, ['user_id' => $user->key, 'status_code' => 200]);
+		api_success(array(
+			'public_key' => $api_key->get('apk_public_key'),
+			'secret_key' => $result['secret_key'],
+			'expires_time' => $api_key->get('apk_expires_time'),
+			'user' => self::user_summary($user),
+		), 'Login successful');
+	}
+
+	/**
+	 * App passkey sign-in answers only where passkeys are on and the site
+	 * vouches for at least one app (passkey_android_apps), and within the
+	 * passkey sign-in allowance the website's door uses. Exits otherwise.
+	 */
+	protected static function refuseUnlessAppPasskeys(): void {
+		require_once(PathHelper::getIncludePath('includes/PasskeyService.php'));
+		require_once(PathHelper::getIncludePath('includes/RequestLogger.php'));
+		if (!Globalvars::get_instance()->get_setting('passkeys_enabled') || !PasskeyService::androidApps()) {
+			api_error('Passkey sign-in is not available here.', 'ActionError', 404);
+		}
+		if (!RequestLogger::check_attempt_limit('passkey_login', 20, 900, false)) {
+			api_error('Too many attempts. Please wait a few minutes and try again.', 'RateLimitError', 429);
+		}
 	}
 
 	/**

@@ -34,7 +34,8 @@ and reused across every ceremony call in `PasskeyService`.
 | Ceremony | Service methods | Purpose |
 |---|---|---|
 | Registration | `getRegistrationOptions()` / `verifyRegistration()` | Enroll a new credential on a signed-in session |
-| Authentication | `getAuthenticationOptions()` / `verifyAuthentication()` | Passwordless sign-in |
+| Authentication | `getAuthenticationOptions()` / `verifyAuthentication()` | Passwordless sign-in on the website |
+| App sign-in | `useCeremonyToken()` + `getAuthenticationOptions(null, 'required')` / `verifySignInAssertion()` | Passwordless sign-in from an Android app the site vouches for (see [App sign-in](#app-sign-in)) |
 | Step-up | `getStepUpOptions()` / `verifyStepUp()` / `hasRecentStepUp()` | Re-confirm with an existing passkey before a sensitive action (user verification required) |
 | Secret derivation | `getDerivationOptions()` / `verifyDerivation()` | WebAuthn PRF extension — a stable 32-byte secret per (credential, context) that the server never holds at rest |
 | Signing a statement | `getSigningOptions()` / `verifySigning()` | A passkey signs a caller's statement: the caller's 32-byte challenge is the statement's hash (user verification required) |
@@ -327,6 +328,39 @@ ceremony remains the path; a failed or refused wrap is never a failed
 enrollment. The eval input is offered only with an open window, so an
 enrollment by a session thief still mints a sign-in-only credential.
 
+## App sign-in
+
+An Android app signs in with the site's passkeys through two pre-auth
+endpoints, `POST /api/v1/auth/passkey_options` and
+`POST /api/v1/auth/passkey_login` ([API](api.md#post-apiv1authpasskey_options--unauthenticated)).
+
+- **Which apps.** `passkey_android_apps` lists each app's package and the
+  SHA-256 fingerprints of its signing certificates.
+  `PasskeyService::androidApps()` reads it (a malformed entry is dropped) and
+  is the one source for both sides of the trust: `/.well-known/assetlinks.json`
+  publishes the list with the `delegate_permission/common.get_login_creds`
+  relation, so Android offers the app this site's passkeys; and the
+  verifier allows each fingerprint's origin,
+  `android:apk-key-hash:<base64url of the 32 bytes>`
+  (`PasskeyService::androidOrigins()`). An app signed with any other key gets
+  neither. The RP ID stays the site's host, so a passkey made on the website
+  works in the app.
+- **No browser session.** An app's ceremony is keyed by a one-time
+  `ceremony_token` (`useCeremonyToken()`; only its SHA-256 is stored in
+  `pks_passkey_ceremonies`), handed out with the options and sent back with
+  the assertion. It answers once.
+- **Verification.** User verification is required, so a verified passkey is
+  the second factor and no code is asked after it.
+  `verifySignInAssertion()` checks the challenge, the passkey and the
+  signature and returns the account without opening a website session;
+  `ApiAuth::attemptPasskeyLogin()` then runs the account checks every sign-in
+  door shares (`ApiAuth::accountRefusal()`), refuses a vault holder
+  ([The role split](account_security.md#the-role-split-a-passkey-never-opens-both-doors)),
+  and mints a session key.
+- **When it answers.** Only with `passkeys_enabled` on and at least one app
+  listed; otherwise 404. Attempts count in the `passkey_login` allowance with
+  the website's.
+
 ## JS helper
 
 `assets/js/passkeys.js` defines `window.JoineryPasskeys`, a vanilla wrapper around
@@ -386,5 +420,11 @@ declines to run because the helper is absent.
   sign-in, enrollment, and PRF derivation. Declared in core `settings.json`.
   Turning it off disables all passkey operations deployment-wide, including
   vault setup.
+
+- `passkey_android_apps` (default `[]`) — the Android apps that may sign in
+  with this site's passkeys: a JSON list of
+  `{"package": "com.example.app", "sha256": ["AA:BB:…"]}`, one fingerprint per
+  signing certificate (Play app signing, upload, debug). See
+  [App sign-in](#app-sign-in).
 
 No RP-ID or origin setting — both come from the site's own domain.

@@ -632,11 +632,21 @@ What the library provides:
   parsed with an order-preserving parser (`JsonValue`) because form `options`
   order is meaningful and stock decoders lose it.
 - **SessionController + EncryptedCredentialStore** — login (`auth/login` with a
-  `device_label`), Keystore-backed `EncryptedSharedPreferences` secret storage
+  `device_label`; when the server answers `SecondFactorRequired` the login
+  screen asks for an authenticator or backup code and sends the same sign-in
+  again with `totp_code`), passkey sign-in (`auth/passkey_options` →
+  Credential Manager's passkey prompt (`PasskeySignIn`) → `auth/passkey_login`),
+  Keystore-backed `EncryptedSharedPreferences` secret storage
   (never plain SharedPreferences or files), launch bootstrap via `auth/session`,
   logout (`auth/logout`), and the two cross-cutting signals: any 426 flips the
   app into the blocking upgrade screen, and a 401 on an authenticated call (key
   revoked — App Sessions page or password change) signs the app out.
+- **Account holds** — a 403 `AccountHold` on any call, or a `hold` in
+  `auth/session` at launch or sign-in, puts the app in `State.Held`:
+  `AccountHoldScreen` shows only the settling page (`data.settle`, through the
+  web-session bridge) and a Sign out button. When a different page finishes
+  loading it asks `auth/session` again: no hold enters the app; a settled
+  password change revoked the key, so the 401 returns it to sign-in.
 - **Generic form renderer** — `FormScreen` fetches `GET /api/v1/form/{action}`,
   renders every schema-v1 field type (`docs/formwriter.md` § JSON Output Mode)
   including `visibility_rules` with web-identical trigger semantics, submits to
@@ -1191,6 +1201,10 @@ Stable `testTag` values: `billing_list`, `billing_current_tier`,
    builds a `JoineryConfig`, and calls `JoineryAppRoot(config, storeFileName)`
    in `setContent` — see `android/joinery-member-android` for the reference
    shape.
+6. **Android passkey sign-in:** add the app's package and the SHA-256
+   fingerprints of its signing certificates (Play app signing, upload, and
+   the debug key on a test site) to `passkey_android_apps` on every site the
+   app signs in to ([Passkeys § App sign-in](passkeys.md#app-sign-in)).
 
 ## Tests
 

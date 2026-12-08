@@ -21,6 +21,9 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.17 - Android apps listed in passkey_android_apps sign in: their android:apk-key-hash origins are allowed,
+ *                 an app's ceremony is keyed by a one-time token (useCeremonyToken()), and verifySignInAssertion()
+ *                 checks a sign-in passkey without opening a website session
  * @version 1.16 - sign-in options for a name with no passkey list made-up credential ids (decoyCredentialIds()), so the
  *                 answer does not say whether the name has an account; verifyAuthentication() reads the account's address list
  * @version 1.15 - getSigningOptions()/verifySigning(): a passkey signs a caller's statement (Joinery Sign)
@@ -144,6 +147,8 @@ class PasskeyService {
 	private $origin;
 	private $creation_ceremony;
 	private $request_ceremony;
+	/** Set by useCeremonyToken(): ceremony state is keyed by this instead of the browser session. */
+	private $ceremony_key = null;
 
 	public function __construct() {
 		require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
@@ -162,7 +167,9 @@ class PasskeyService {
 
 		$factory = new CeremonyStepManagerFactory();
 		$factory->setCounterChecker(new PasskeyFlaggingCounterChecker());
-		$factory->setAllowedOrigins([$this->origin]);
+		// The site itself, and every Android app the site vouches for in
+		// /.well-known/assetlinks.json: the same list (androidApps()).
+		$factory->setAllowedOrigins(array_merge([$this->origin], self::androidOrigins()));
 		$this->creation_ceremony = $factory->creationCeremony();
 		$this->request_ceremony = $factory->requestCeremony();
 	}
@@ -338,8 +345,12 @@ class PasskeyService {
 	// Authentication (sign-in)
 	// ========================================================================
 
-	/** $email is what the person typed: an email or a username. */
-	public function getAuthenticationOptions(?string $email = null): array {
+	/**
+	 * $email is what the person typed: an email or a username.
+	 * $user_verification is 'preferred' for the website; an app asks 'required',
+	 * so its passkey stands as the second factor (specs/app_passkey_sign_in.md).
+	 */
+	public function getAuthenticationOptions(?string $email = null, string $user_verification = 'preferred'): array {
 		$allow = [];
 		if ($email) {
 			$user = User::GetByLogin($email);
@@ -365,7 +376,7 @@ class PasskeyService {
 		}
 
 		$challenge = random_bytes(32);
-		$options = PublicKeyCredentialRequestOptions::create($challenge, $this->rp_id, $allow, 'preferred', 120000);
+		$options = PublicKeyCredentialRequestOptions::create($challenge, $this->rp_id, $allow, $user_verification, 120000);
 		$this->_stashChallenge('authenticate', $challenge);
 		return json_decode($this->serializer->serialize($options, 'json'), true);
 	}
@@ -397,17 +408,29 @@ class PasskeyService {
 		return $ids;
 	}
 
-	public function verifyAuthentication(string $client_response_json): User {
+	/**
+	 * The passkey half of a sign-in: the challenge this ceremony was given,
+	 * a live passkey, a valid signature from an allowed origin. Returns the
+	 * passkey's account and opens no session; the caller decides what the
+	 * account may do (the website: verifyAuthentication(); an app:
+	 * ApiAuth::attemptPasskeyLogin()).
+	 */
+	public function verifySignInAssertion(string $client_response_json, string $user_verification = 'preferred'): User {
 		$challenge = $this->_consumeChallenge('authenticate');
 		$pk_credential = $this->_decodeAssertionResponse($client_response_json);
 		$passkey = $this->_findLivePasskeyByRawId($pk_credential->rawId);
 
-		$this->_checkAssertion($pk_credential, $passkey, $challenge);
+		$this->_checkAssertion($pk_credential, $passkey, $challenge, $user_verification);
 
 		$user = new User((int)$passkey->get('pkc_usr_user_id'), TRUE);
 		if (!$user || !$user->key) {
 			throw new PasskeyException('The account for this passkey no longer exists.');
 		}
+		return $user;
+	}
+
+	public function verifyAuthentication(string $client_response_json): User {
+		$user = $this->verifySignInAssertion($client_response_json);
 
 		// The account's address list, as the password sign-in reads it.
 		$client_ip = (string)SessionControl::get_client_ip(true);
@@ -1022,9 +1045,69 @@ class PasskeyService {
 		return $credential_record;
 	}
 
-	/** The browser-session id ceremony state is keyed by. Ensures the session
-	 *  exists (SessionControl starts an anonymous one pre-login). */
+	/**
+	 * Key this instance's ceremony state by a one-time token instead of the
+	 * browser session: an app signing in has no browser session. The token is
+	 * the caller's (handed to the app with the options, sent back with the
+	 * assertion); only its hash is stored.
+	 */
+	public function useCeremonyToken(string $token): void {
+		if (strlen($token) < 32) {
+			throw new PasskeyException('This passkey request has expired or is invalid. Please try again.');
+		}
+		$this->ceremony_key = 'app:' . hash('sha256', $token);
+	}
+
+	/**
+	 * The Android apps the site vouches for, from passkey_android_apps:
+	 * [{"package": "...", "sha256": ["AA:BB:..", ...]}, ...]. Entries that are
+	 * not well formed are dropped, so a typo trusts nothing rather than
+	 * something unintended.
+	 *
+	 * @return array<int, array{package: string, sha256: string[]}>
+	 */
+	public static function androidApps(): array {
+		$raw = (string)Globalvars::get_instance()->get_setting('passkey_android_apps');
+		$list = json_decode($raw !== '' ? $raw : '[]', true);
+		$apps = array();
+		foreach (is_array($list) ? $list : array() as $entry) {
+			$package = is_array($entry) ? (string)($entry['package'] ?? '') : '';
+			if (!preg_match('/^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/', $package)) {
+				continue;
+			}
+			$prints = array();
+			foreach ((array)($entry['sha256'] ?? array()) as $print) {
+				$print = strtoupper(trim((string)$print));
+				if (preg_match('/^[0-9A-F]{2}(:[0-9A-F]{2}){31}$/', $print)) {
+					$prints[] = $print;
+				}
+			}
+			if ($prints) {
+				$apps[] = array('package' => $package, 'sha256' => $prints);
+			}
+		}
+		return $apps;
+	}
+
+	/** The WebAuthn origin each listed app's assertions carry. */
+	public static function androidOrigins(): array {
+		$origins = array();
+		foreach (self::androidApps() as $app) {
+			foreach ($app['sha256'] as $print) {
+				$bin = hex2bin(str_replace(':', '', $print));
+				$origins[] = 'android:apk-key-hash:' . rtrim(strtr(base64_encode($bin), '+/', '-_'), '=');
+			}
+		}
+		return array_values(array_unique($origins));
+	}
+
+	/** The id ceremony state is keyed by: the app's ceremony token when one is
+	 *  in use, else the browser session (SessionControl starts an anonymous
+	 *  one pre-login). */
 	private function _sessionId(): string {
+		if ($this->ceremony_key !== null) {
+			return $this->ceremony_key;
+		}
 		SessionControl::get_instance();
 		$session_id = session_id();
 		if (!$session_id) {

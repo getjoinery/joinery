@@ -39,6 +39,8 @@ fun JoineryAppRoot(config: JoineryConfig, storeFileName: String) {
                     UpgradeRequiredScreen(config, state.message)
                 is SessionController.State.LoggedIn ->
                     NavigationShell(session, state.user)
+                is SessionController.State.Held ->
+                    AccountHoldScreen(session, state)
             }
         }
     }

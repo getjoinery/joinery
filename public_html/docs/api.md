@@ -343,6 +343,20 @@ The web-session bridge for native app webviews: derives a web session from the p
 
 The webview loads `bridge_url`; the server validates the token, starts an **app-context** web session for the key's user, and 302s to the target. Bridged sessions render without site chrome and live only as long as the originating key — revoking the key (logout, App Sessions page, password change) ends them too. Machine keys and browser sessions get 403. Full flow: `docs/mobile_apps.md`.
 
+### `POST /api/v1/auth/passkey_options` — unauthenticated
+
+Begins an app's passkey sign-in ([Passkeys § App sign-in](passkeys.md#app-sign-in)). No body. Answers the WebAuthn request options for `navigator.credentials.get()` / Android's Credential Manager (user verification `required`, no credential list: the passkey is discoverable) and a one-time `ceremony_token`:
+
+```json
+{ "data": { "options": { "challenge": "…", "rpId": "example.com", "userVerification": "required", "allowCredentials": [] }, "ceremony_token": "…" } }
+```
+
+404 `ActionError` unless `passkeys_enabled` is on and `passkey_android_apps` lists an app; 429 `RateLimitError` over the `passkey_login` allowance.
+
+### `POST /api/v1/auth/passkey_login` — unauthenticated
+
+Finishes it. Body: `ceremony_token`, `credential` (the WebAuthn assertion JSON) and `device_label`. Success answers exactly what `auth/login` answers. A verified passkey is the second factor: no `totp_code` is asked. Refusals: 401 `AuthenticationError` when the assertion does not verify (expired or reused token, unknown passkey, an app the site does not vouch for, no user verification); 403 `AuthenticationError` for a vault holder (a passkey never signs one in) and for the account checks `auth/login` makes (disabled, machine, unactivated, address list), in the same words.
+
 ### `POST /api/v1/auth/device_link` — unauthenticated
 
 Opens a device-link ceremony: how a desktop sync client acquires a credential without ever handling the user's password. Body: `{"device_name": "Studio PC", "platform": "windows", "device_pubkey": "<base64 X-Wing public key, 1216 bytes, optional>"}` — platform is one of `macos`, `windows`, `linux`.

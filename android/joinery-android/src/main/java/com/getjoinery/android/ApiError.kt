@@ -5,7 +5,8 @@ package com.getjoinery.android
  *
  * The server's `errortype` vocabulary is closed (docs/api.md § Contract):
  * AuthenticationError, TransactionError, ActionError, ValidationError,
- * SecurityError, UpgradeRequired, RateLimitError, NotFound. Clients branch on
+ * SecurityError, UpgradeRequired, RateLimitError, NotFound, SecondFactorRequired,
+ * AccountHold. Clients branch on
  * `errortype` + HTTP status; the `error` string is display-only.
  */
 sealed class JoineryApiError(message: String) : Exception(message) {
@@ -19,6 +20,22 @@ sealed class JoineryApiError(message: String) : Exception(message) {
     /** 401/403 AuthenticationError. A 401 mid-session means the key was revoked
      *  and the app should return to the login screen. */
     data class Authentication(val text: String, val status: Int) : JoineryApiError(text)
+
+    /** `auth/login` wants (or refused) a second factor: 401 `SecondFactorRequired`
+     *  (429 when too many codes were tried). [reason] is the server's
+     *  `data.reason`: second_factor_required, second_factor_invalid,
+     *  second_factor_used, second_factor_limited, second_factor_unavailable. */
+    data class SecondFactor(val reason: String, val text: String, val status: Int) : JoineryApiError(text) {
+        /** The account takes an authenticator or backup code. Unavailable
+         *  (a passkey account) and limited do not ask for one. */
+        val asksForCode: Boolean
+            get() = reason == "second_factor_required" || reason == "second_factor_invalid" || reason == "second_factor_used"
+    }
+
+    /** 403 `AccountHold`: the person owes a password change or terms
+     *  acceptance; only the auth endpoints and the settling pages answer until then.
+     *  [settle] is the website path that settles it. */
+    data class AccountHold(val owed: String, val settle: String, val text: String) : JoineryApiError(text)
 
     /** 422 with a field-keyed `validation_errors` map (may be empty when the
      *  server produced only a top-level message). */
@@ -46,6 +63,8 @@ sealed class JoineryApiError(message: String) : Exception(message) {
             is UpgradeRequired -> text
             is RateLimited -> text
             is Authentication -> text
+            is SecondFactor -> text
+            is AccountHold -> text
             is Validation -> text
             is Server -> text
             is Network -> "Could not reach the server. Check your connection and try again."

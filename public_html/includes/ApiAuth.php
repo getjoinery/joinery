@@ -62,6 +62,7 @@
  * the purpose and the key's id, never to the kind
  * (specs/mail_apps_plugin.md § Core: app access).
  *
+ * @version 1.15.0 - attemptPasskeyLogin(): an app signs in with a user-verified passkey; same account checks, vault holders refused
  * @version 1.14.0 - a page with the remember-me cookie but no session cookie starts its session so the sign-in restores; a disabled or deleted session user is refused 403 with the reason
  * @version 1.13.1 - an unknown public key (no row, null) is the 400 it always meant, not a PHP warning
  * @version 1.13.0 - requestCredentialClass(): browser, device or app, so a consumer (the mail read budget) meters by
@@ -462,7 +463,7 @@ class ApiAuth {
 	 *
 	 * A refused session key counts in neither (isSessionKeyShaped()).
 	 */
-	private static function auth_failure($status_code, $note, $message) {
+	private static function auth_failure($status_code, $note, $message): never {
 		if (self::$session_key_attempt) {
 			// The refusal is never limited; its log row is, so that requests
 			// carrying no real credential cannot write rows without end.
@@ -977,6 +978,50 @@ class ApiAuth {
 			return array('reason' => 'ip_blocked', 'ip' => $client_ip);
 		}
 		return null;
+	}
+
+	/**
+	 * Passkey sign-in for an app (specs/app_passkey_sign_in.md): the assertion
+	 * answers the challenge handed out under $ceremony_token, signed by a live
+	 * passkey with user verification, from the site or an Android app it
+	 * vouches for. Then the same account checks as a password sign-in
+	 * (accountRefusal(), once, after the passkey is proved: it re-sends an
+	 * activation email), then the vault rule: a passkey never signs a vault
+	 * holder in (docs/account_security.md, The role split). Only then is a key
+	 * minted. A verified passkey is the second factor, so no code is asked.
+	 *
+	 * @return array On success: ['ok'=>true, 'user'=>User, 'api_key'=>ApiKey, 'secret_key'=>string].
+	 *               On failure: ['ok'=>false, 'user'=>User|null, 'reason'=>string, 'message'=>?string]:
+	 *               'passkey' (the assertion failed; 'message' says why), 'vault_holder',
+	 *               or an accountRefusal() reason (with its 'ip').
+	 */
+	public static function attemptPasskeyLogin(string $ceremony_token, array $credential, $device_label = NULL): array {
+		require_once(PathHelper::getIncludePath('includes/PasskeyService.php'));
+		require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
+
+		try {
+			$service = new PasskeyService();
+			$service->useCeremonyToken($ceremony_token);
+			$user = $service->verifySignInAssertion(json_encode($credential), 'required');
+		} catch (Exception $e) {
+			return array('ok' => false, 'user' => null, 'reason' => 'passkey', 'message' => $e->getMessage());
+		}
+
+		$refusal = self::accountRefusal($user);
+		if ($refusal !== null) {
+			return array_merge(array('ok' => false, 'user' => $user), $refusal);
+		}
+		if (UserEncryptionVault::loadForUser((int)$user->key)) {
+			return array('ok' => false, 'user' => $user, 'reason' => 'vault_holder');
+		}
+
+		$minted = ApiKey::CreateSessionKey($user->key, $device_label);
+		return array(
+			'ok'         => true,
+			'user'       => $user,
+			'api_key'    => $minted['api_key'],
+			'secret_key' => $minted['secret_key'],
+		);
 	}
 
 	/**

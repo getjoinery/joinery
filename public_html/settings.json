@@ -407,6 +407,14 @@
       "helptext": "common accepts any Microsoft account. Name a directory id to restrict sign-in to one tenant."
     },
     {
+      "name": "passkey_android_apps",
+      "default": "[]",
+      "helptext": "Android apps that may sign in to this site with its passkeys: a JSON list of {\"package\": \"com.example.app\", \"sha256\": [\"AA:BB:...\"]}, one fingerprint per signing certificate (Play app signing, upload, debug). Published at /.well-known/assetlinks.json and accepted by the passkey check. Empty: no app signs in with a passkey.",
+      "group": "passkeys",
+      "label": "Android apps trusted for passkey sign-in",
+      "type": "textarea"
+    },
+    {
       "name": "passkeys_enabled",
       "default": "1",
       "helptext": "Emergency kill switch for passkey sign-in, enrollment, and PRF-based secret derivation. On by default — vault setup and protected mailboxes depend on it. Turn off only to disable all passkey operations deployment-wide.",
