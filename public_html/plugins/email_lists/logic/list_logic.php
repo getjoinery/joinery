@@ -17,7 +17,7 @@ function list_logic(array $input): LogicResult {
 	if (!empty($input['slug'])) {
 		$mailing_list = MailingList::get_by_link($input['slug']);
 	}
-	if(!$mailing_list || !$mailing_list->key || !$mailing_list->get('mlt_is_active') || $mailing_list->get('mlt_visibility') == MailingList::VISIBILITY_PRIVATE){
+	if(!$mailing_list || !$mailing_list->key || !$mailing_list->is_public_row()){
 		require_once(LibraryFunctions::display_404_page());
 	}
 	$page_vars['mailing_list'] = $mailing_list;

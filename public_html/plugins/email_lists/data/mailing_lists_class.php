@@ -31,6 +31,17 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 	public static $api_readable = true;
 	public static $api_writable = true;
 	public static $api_public_read = true;
+	public static $public_area_settings = array('mailing_lists_active');
+
+	/** The row its page shows a visitor (PublicRows). */
+	public function is_public_row(): bool {
+		return (bool)$this->get('mlt_is_active') && $this->get('mlt_visibility') != self::VISIBILITY_PRIVATE && !$this->get('mlt_delete_time');
+	}
+
+	/** What its listing passes the collection (PublicRows). */
+	public static function public_list_options(): array {
+		return array('active' => TRUE, 'visibility' => self::VISIBILITY_PUBLIC, 'deleted' => FALSE);
+	}
 	// A list's page is /lists/{link}, at the word the site gave the lists area
 	// (SystemBase::get_url(), specs/plugin_page_addresses.md §2.7).
 	public static $url_area = array('email_lists', 'lists', '');

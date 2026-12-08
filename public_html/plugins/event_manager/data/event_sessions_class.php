@@ -56,6 +56,58 @@ class EventSession extends SystemBase {
 	public static $api_readable = true;
 	public static $api_writable = true;
 	public static $api_public_read = true;
+
+	public static $public_area_settings = array('events_active');
+
+	/** The fields fields_held_from() may hold (PublicRows). */
+	public static $held_fields = array('evs_links', 'evs_vid_video_id', 'evs_content');
+
+	/** A session shows where its event does (PublicRows). */
+	public function is_public_row(): bool {
+		if ($this->get('evs_delete_time')) {
+			return false;
+		}
+		$event = $this->event_of();
+		return $event !== null && $event->is_public_row();
+	}
+
+	/** What its listing passes the collection (PublicRows). */
+	public static function public_list_options(): array {
+		return array('deleted' => FALSE, 'event_is_shown' => TRUE);
+	}
+
+	/**
+	 * The event page shows a visitor a session's title, times and text with
+	 * its links taken out; the links and the video are for registrants
+	 * (Event::materials_open_to()).
+	 */
+	public function fields_held_from($session): array {
+		$event = $this->event_of();
+		if ($event !== null && $event->materials_open_to($session)) {
+			return array();
+		}
+		return array(
+			'evs_links' => null,
+			'evs_vid_video_id' => null,
+			'evs_content' => preg_replace('#<a.*?>(.*?)</a>#is', '\\1', (string)$this->get('evs_content')),
+		);
+	}
+
+	/** The session's event, loaded once for this row; null when it is gone. */
+	private function event_of(): ?Event {
+		if ($this->event_of_row === false) {
+			$id = (int)$this->get('evs_evt_event_id');
+			try {
+				$this->event_of_row = $id ? new Event($id, TRUE) : null;
+			} catch (Exception $e) {
+				$this->event_of_row = null;
+			}
+		}
+		return $this->event_of_row;
+	}
+
+	/** @var Event|null|false false until asked */
+	private $event_of_row = false;
 	// Derived keys export_as_array() injects that may leave over the API (fail-closed allowlist).
 	public static $api_derived_fields = array('key');
 
@@ -450,7 +502,7 @@ class MultiEventSession extends SystemMultiBase {
         }
         
         if (isset($this->options['future_or_none'])) {
-            $filters['evs_end_time'] = '> now() OR evs_start_time IS NULL';
+            $filters['(evs_end_time'] = '> now() OR evs_start_time IS NULL)';
         }
         
         if (isset($this->options['past'])) {
@@ -458,9 +510,14 @@ class MultiEventSession extends SystemMultiBase {
         }
         
         if (isset($this->options['past_or_none'])) {
-            $filters['evs_end_time'] = '< now() OR evs_start_time IS NULL';
+            $filters['(evs_end_time'] = '< now() OR evs_start_time IS NULL)';
         }
         
+        // Sessions of events a visitor may open (Event::is_public_row()).
+        if (!empty($this->options['event_is_shown'])) {
+            $filters['(evs_evt_event_id'] = 'IN (SELECT evt_event_id FROM evt_events WHERE evt_visibility <> 0 AND evt_delete_time IS NULL))';
+        }
+
         if (isset($this->options['public'])) {
             $filters['evs_is_public'] = $this->options['public'] ? "= TRUE" : "= FALSE";
         }

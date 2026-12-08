@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.8.4",
+    "version": "1.8.5",
     "bootstrap": "includes/bootstrap.php",
     "areas": {
         "products": {

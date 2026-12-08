@@ -19,6 +19,17 @@ class ProductGroup extends SystemBase {	public static $prefix = 'prg';
 	public static $api_readable = true;
 	public static $api_writable = true;
 	public static $api_public_read = true;
+	public static $public_area_settings = array('products_active');
+
+	/** A lookup row with no hidden state: every row is public (PublicRows). */
+	public function is_public_row(): bool {
+		return true;
+	}
+
+	/** What its listing passes the collection (PublicRows). */
+	public static function public_list_options(): array {
+		return array();
+	}
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;

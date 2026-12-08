@@ -60,6 +60,28 @@ class Product extends SystemBase {
 	public static $api_readable = true;
 	public static $api_writable = true;
 	public static $api_public_read = true;
+	public static $public_area_settings = array('products_active');
+
+	/** What a purchase delivers and how it is fulfilled: never on the product's page (PublicRows). */
+	public static $held_fields = array('pro_digital_link', 'pro_after_purchase_message', 'pro_fulfillment_provider', 'pro_fulfillment_ref', 'pro_product_scripts');
+
+	/** Held from everyone below the model's read level. */
+	public function fields_held_from($session): array {
+		if ($session->get_user_id() && $this->can_read($session)) {
+			return array();
+		}
+		return array_fill_keys(self::$held_fields, null);
+	}
+
+	/** The row its page shows a visitor (PublicRows). */
+	public function is_public_row(): bool {
+		return (bool)$this->get('pro_is_active') && !$this->get('pro_delete_time');
+	}
+
+	/** What its listing passes the collection (PublicRows). */
+	public static function public_list_options(): array {
+		return array('is_active' => TRUE, 'deleted' => FALSE);
+	}
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;
@@ -1114,7 +1136,7 @@ class MultiProduct extends SystemMultiBase {
 		}
 
 		if (isset($this->options['in_stock'])) {
-			$filters['pro_max_purchase_count'] = "IS NULL OR pro_max_purchase_count = 0 OR (pro_max_purchase_count > 0 AND (pro_num_remaining_calc IS NULL OR pro_num_remaining_calc > 0))";
+			$filters['(pro_max_purchase_count'] = "IS NULL OR pro_max_purchase_count = 0 OR (pro_max_purchase_count > 0 AND (pro_num_remaining_calc IS NULL OR pro_num_remaining_calc > 0)))";
 		}
 
 		if (isset($this->options['product_id_is_not'])) {

@@ -55,6 +55,48 @@ class Event extends SystemBase {	public static $prefix = 'evt';
 	public static $api_readable = true;
 	public static $api_writable = true;
 	public static $api_public_read = true;
+	public static $public_area_settings = array('events_active');
+
+	/** The fields fields_held_from() may hold (PublicRows). */
+	public static $held_fields = array('evt_private_info');
+
+	/** Held back while the event's subscription tier is not met (PublicRows). */
+	public static $tier_gated_fields = array('evt_description');
+
+	/** The row its page shows a visitor (PublicRows). */
+	public function is_public_row(): bool {
+		return (bool)$this->get('evt_visibility') && !$this->get('evt_delete_time');
+	}
+
+	/** What its listing passes the collection (PublicRows). */
+	public static function public_list_options(): array {
+		return array('visibility' => self::VISIBILITY_PUBLIC, 'deleted' => FALSE);
+	}
+
+	/**
+	 * Whether the session gets the event's materials (its private notes, its
+	 * sessions' links and videos): someone who may read the event anyway, or
+	 * a registrant whose registration has not expired.
+	 */
+	public function materials_open_to($session): bool {
+		if (!$session->get_user_id()) {
+			return false;
+		}
+		if ($this->can_read($session)) {
+			return true;
+		}
+		$registrant = EventRegistrant::check_if_registrant_exists($session->get_user_id(), $this->key);
+		if (!$registrant) {
+			return false;
+		}
+		$expires = $registrant->get('evr_expires_time');
+		return !$expires || $expires >= gmdate('Y-m-d H:i:s');
+	}
+
+	/** The notes for registrants are theirs alone (PublicRows). */
+	public function fields_held_from($session): array {
+		return $this->materials_open_to($session) ? array() : array('evt_private_info' => null);
+	}
 	// Derived keys export_as_array() injects that may leave over the API (fail-closed allowlist).
 	public static $api_derived_fields = array('key');
 

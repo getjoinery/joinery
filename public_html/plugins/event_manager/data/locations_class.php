@@ -19,6 +19,17 @@ class Location extends SystemBase {	public static $prefix = 'loc';
 	public static $api_readable = true;
 	public static $api_writable = true;
 	public static $api_public_read = true;
+	public static $public_area_settings = array('events_active');
+
+	/** The row its page shows a visitor (PublicRows). */
+	public function is_public_row(): bool {
+		return (bool)$this->get('loc_is_published') && !$this->get('loc_delete_time');
+	}
+
+	/** What its listing passes the collection (PublicRows). */
+	public static function public_list_options(): array {
+		return array('published' => TRUE, 'deleted' => FALSE);
+	}
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;

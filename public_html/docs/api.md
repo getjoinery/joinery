@@ -474,8 +474,8 @@ model surface) read the **same** declarations below, so you configure each fact 
    - Another owner column → `public static $owner_column = 'xyz_owner_user_id';`.
    - A user column that records who acted (a log) → `public static $owner_column = false;`.
    - No owner column → level-only; nothing to write.
-   - Public catalog content → set `$api_public_read = true` (you override **to open**, never to
-     close).
+   - Content the site shows visitors → set `$api_public_read = true` and say which rows are
+     public (`is_public_row()`, `public_list_options()`; see below).
    - A real rule of its own (a conversation's participants, a board role) → override
      `authenticate_read` / `authenticate_write` and **throw to deny**.
 3. **Secret / privileged columns?** Add genuine secrets to `$api_unreadable_fields` and
@@ -554,11 +554,50 @@ You override `authenticate_read` in two directions. To make a resource **public*
 declarative flag for the common case:
 
 ```php
-public static $api_public_read = true;   // catalog content: world-readable over the API
+public static $api_public_read = true;   // content the site shows visitors
+
+/** The row its page shows a visitor. */
+public function is_public_row(): bool {
+    return (bool)$this->get('pst_is_published') && !$this->get('pst_delete_time');
+}
+
+/** What its listing passes the collection. */
+public static function public_list_options(): array {
+    return array('published' => TRUE, 'deleted' => FALSE, 'listed' => TRUE);
+}
 ```
 
-When `$api_public_read` is true, the read surface skips the per-record scope **and** the
-collection owner-filter — the rows are the same for everyone (Events, Products, Posts, Pages).
+A public model is read over the API as the site shows it (`includes/PublicRows.php`). The page,
+the listing and the API ask the model the same two things, so they cannot disagree:
+
+- **Someone at the model's read level** reads and lists every row, as in the admin.
+- **Anyone below it** gets a row when `is_public_row()` says so or when the model's own read rule
+  admits them (a post's author reads their draft). Any other row is a 404, as if it were not there.
+- **A list** for them is `public_list_options()` laid over their own filters, with each row checked
+  against `is_public_row()` as a backstop. `num_results` counts those rows. A listing may show less
+  than a page opens: an unlisted event is read by id and is in no list.
+- **What the page holds back** is held here too. A model names the fields a subscription tier
+  gates in `public static $tier_gated_fields`; below the tier they come back `null` with
+  `tier_locked: true` on the row. A model with another reason writes
+  `fields_held_from($session)`, returning field => the value to send in its place (an event's
+  notes for registrants; a session's links).
+
+- **A held field is not a filter.** For a caller below the read level, a list filtered or sorted
+  by a field in `$tier_gated_fields` or `$held_fields` is a 400. `fields_held_from()` may hold only
+  fields the model lists in `$held_fields`.
+- **A switched-off area is gone.** A model names the switches its pages need in
+  `public static $public_area_settings` (`array('blog_active')`); with one off, a row and the list
+  are a 404 below the read level.
+
+A listing rule has to hold in the query itself, because `num_results` is the query's count: write
+`public_list_options()` with the option keys the collection implements itself where it has them,
+and bracket any OR a collection option writes. `public_rows_test.php` checks both for every public
+model.
+
+`$api_public_read` on a model that does not say both is not honored: the model is read as any
+other is. `tests/functional/api/public_rows_test.php` fails on one. Lookup lists with no hidden
+state (event types, product groups) answer `true` and `array()`.
+
 When false (the default), reads are the owner, else the read level. Audit/log/credential tables simply stay
 unexposed (`$api_readable = false`).
 

@@ -23,6 +23,16 @@ class Survey extends SystemBase {	public static $prefix = 'svy';
 	public static $api_writable = true;
 	public static $api_public_read = true;
 
+	/** The row its page shows a visitor (PublicRows). */
+	public function is_public_row(): bool {
+		return !$this->get('svy_delete_time');
+	}
+
+	/** What its listing passes the collection (PublicRows). */
+	public static function public_list_options(): array {
+		return array('deleted' => FALSE);
+	}
+
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;
 	public static $ai_owner_field     = false; // ownerless catalog — members read all rows

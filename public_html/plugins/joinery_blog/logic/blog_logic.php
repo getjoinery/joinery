@@ -40,17 +40,9 @@
 			$page_vars['title'] = 'Blog Posts with tag '.$tag;
 		}
 		else{
-			$search_criteria = array('published'=>TRUE, 'deleted'=>FALSE, 'listed'=>TRUE);
-
-			// If tier_gate_hide_from_listings is enabled, filter out posts the user can't see
-			if ($settings->get_setting('tier_gate_hide_from_listings')) {
-				$user_tier_level = 0;
-				if ($session->get_user_id()) {
-					$user_tier = SubscriptionTier::GetUserTier($session->get_user_id());
-					if ($user_tier) $user_tier_level = $user_tier->get('sbt_tier_level');
-				}
-				$search_criteria['max_visible_tier_level'] = $user_tier_level;
-			}
+			// Published, listed, and within the visitor's tier where the site
+			// hides the rest from listings: the post's own listing rule.
+			$search_criteria = Post::public_list_options();
 
 			$posts = new MultiPost(
 				$search_criteria,

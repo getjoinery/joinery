@@ -28,11 +28,10 @@ class PageContent extends SystemBase {
 	public static $access_class = 'content';
 	public static $pkey_column = 'pac_page_content_id';
 
-	// REST CRUD exposure (Layer 1). Public catalog content (Bucket A): readable,
-	// writable, and world-readable; writes inherit the deny-by-default scope.
+	// REST CRUD exposure (Layer 1): read and written at the content level. A
+	// visitor gets a block as part of its page, never as a row.
 	public static $api_readable = true;
 	public static $api_writable = true;
-	public static $api_public_read = true;
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;

@@ -53,13 +53,9 @@ function product_logic(array $input): LogicResult {
 		}
 	}
 
-	if ($product && $session->get_user_id() && Access::permits(Access::staffLevel(), $session)) {
-		//SHOW IT EVEN IF UNPUBLISHED OR DELETED
-	}
-	else {
-		if(!$product->get('pro_is_active') || $product->get('pro_delete_time')){
-			require_once(LibraryFunctions::display_404_page());
-		}
+	// An active product, or one this person may read anyway (inactive or deleted).
+	if (!PublicRows::mayView($product, $session)) {
+		require_once(LibraryFunctions::display_404_page());
 	}
 	$page_vars['product'] = $product;
 

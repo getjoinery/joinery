@@ -22,14 +22,10 @@ function location_logic(array $input): LogicResult {
 	}
 	$page_vars['location'] = $location;
 
-	if ($session->get_user_id() && $location->can_read($session)) {
-		//SHOW IT EVEN IF UNPUBLISHED OR DELETED
+	// A published location, or one this person may read anyway (unpublished or deleted).
+	if (!PublicRows::mayView($location, $session)) {
+		require_once(LibraryFunctions::display_404_page());
 	}
-	else {
-		if(!$location->get('loc_is_published') || $location->get('loc_delete_time')){
-			require_once(LibraryFunctions::display_404_page());	
-		}
-	}	
 	
 	
 	return LogicResult::render($page_vars);

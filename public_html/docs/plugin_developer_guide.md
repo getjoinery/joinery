@@ -785,7 +785,8 @@ row only if they own it (the `{prefix}_usr_user_id` column, or the model's `$own
 the acting user) or their level meets the model's level for the verb. Every model declares its data
 class, `public static $access_class = 'personal';` ([Permissions](permissions.md)); the class sets
 its read, write and delete levels, and the same rule runs on every write a web request makes. Set
-`public static $api_public_read = true;` to make a resource world-readable (catalog content), or
+`public static $api_public_read = true;` with `is_public_row()` and `public_list_options()` for content the site shows visitors
+([API](api.md) § public models), or
 override `authenticate_read($data)` / `authenticate_write($data)` for a real rule of the model's
 own — copy the pattern from `data/messages_class.php`. See
 [REST API → Per-record authorization](api.md#per-record-authorization).

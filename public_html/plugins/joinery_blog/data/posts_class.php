@@ -19,6 +19,20 @@ class Post extends SystemBase {	public static $prefix = 'pst';
 	public static $api_readable = true;
 	public static $api_writable = true;
 	public static $api_public_read = true;
+	public static $public_area_settings = array('blog_active');
+
+	/** Held back while the post's subscription tier is not met (PublicRows). */
+	public static $tier_gated_fields = array('pst_body');
+
+	/** The row its page shows a visitor (PublicRows). */
+	public function is_public_row(): bool {
+		return (bool)$this->get('pst_is_published') && !$this->get('pst_delete_time');
+	}
+
+	/** What its listing passes the collection (PublicRows). */
+	public static function public_list_options(): array {
+		return array('published' => TRUE, 'deleted' => FALSE, 'listed' => TRUE) + PublicRows::tierListingOptions();
+	}
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;

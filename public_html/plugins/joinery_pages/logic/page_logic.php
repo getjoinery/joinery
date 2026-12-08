@@ -24,13 +24,9 @@ function page_logic(array $input): LogicResult {
 	}
 	$page_vars['page'] = $page;
 
-	if ($session->get_user_id() && $page->can_read($session)) {
-		//SHOW IT EVEN IF UNPUBLISHED OR DELETED
-	}
-	else {
-		if(!$page->get('pag_published_time') || $page->get('pag_delete_time')){
-			require_once(LibraryFunctions::display_404_page());
-		}
+	// A published page, or one this person may read anyway (unpublished or deleted).
+	if (!PublicRows::mayView($page, $session)) {
+		require_once(LibraryFunctions::display_404_page());
 	}
 
 

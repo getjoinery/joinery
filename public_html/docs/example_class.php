@@ -75,7 +75,11 @@ class Example extends SystemBase
     // authenticate_read/write then allow the owner, else the class's level. You only
     // ever override the row-scope hooks to OPEN access, never to close it
     // (see the authenticate_read note further down).
+    // A public model also says which rows are public, or the flag is not
+    // honored (includes/PublicRows.php, docs/api.md):
     // public static $api_public_read = true;
+    // public function is_public_row(): bool { return !$this->get('exm_delete_time'); }
+    // public static function public_list_options(): array { return array('deleted' => FALSE); }
 
     // Layer 3 — field floors (single definitions SHARED with the AI surface).
     // READ floor: columns never exported over any API. The credential regex

@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.51 - a public model is read below its read level as the site shows it: its own public rows and listing, less what its page holds back (PublicRows)
  * @version 2.50 - a person who owes a password change or terms is refused 403 AccountHold on their own credential (AccountHold)
  * @version 2.49 - a list's num_results never counts a row the caller was not shown (a model with its own read rule and no owner column)
  * @version 2.48 - a guest action request is metered after its action resolves (ApiLogicEndpoint::meterGuest), so an action may give guests their own budget
@@ -384,6 +385,44 @@ function api_flag($class_name, $prop, $method = null) {
 /** Whether the request is a sandboxed plugin's own, on one of its own models. */
 function api_sandbox_own($class_name) {
 	return is_subclass_of($class_name, 'SandboxRecord') && $class_name::isOwnRequest();
+}
+
+/**
+ * Whether the API reads this model as the site shows it to a visitor: it is
+ * marked public AND says which of its rows are (PublicRows). A model marked
+ * public that does not say is read as any other model is, at its read level.
+ */
+function api_public_rows($class_name) {
+	return (bool)$class_name::$api_public_read && PublicRows::declared($class_name);
+}
+
+/** Whether the caller is below the level that reads every row of the model. */
+function api_below_read_level($class_name, $auth_data) {
+	return !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission']);
+}
+
+/**
+ * A row as the API sends it to this caller: what its page holds back from
+ * them (PublicRows::heldBack()) is replaced, and tier_locked is set where a
+ * subscription tier is the reason, as the page shows an offer in place of the
+ * body.
+ */
+function api_export_row($object) {
+	return api_hold_back($object, $object->export_for_api());
+}
+
+/** api_export_row() over a row already exported (the sealed-content form too). */
+function api_hold_back($object, array $data) {
+	$held = PublicRows::heldBack($object, SessionControl::get_instance());
+	foreach ($held['fields'] as $field => $value) {
+		if (array_key_exists($field, $data)) {
+			$data[$field] = $value;
+		}
+	}
+	if ($held['tier_locked']) {
+		$data['tier_locked'] = true;
+	}
+	return $data;
 }
 
 /**
@@ -908,13 +947,17 @@ if ($record_class !== null) {
 		try {
 			$object = new $class_name($entity_id, TRUE);
 			api_refuse_unless_viewer_owns($object, $class_name);
-			if (!$class_name::$api_public_read) {
+			if (!api_public_rows($class_name)) {
 				api_authorize_row($object, 'authenticate_read', $auth_data);
+			} elseif (!PublicRows::mayView($object, SessionControl::get_instance())) {
+				// A row its page would not show this caller (unpublished,
+				// deleted, private) is not there for them, as on the site.
+				api_error('Not found', 'NotFound', 404);
 			}
 			$response = array(
 				'api_version' => '1.0',
 				'success_message' => $class_name . ' found.',
-				'data' => $object->export_for_api()
+				'data' => api_export_row($object)
 			);
 		} catch (VaultLockedException $e) {
 			// The record exists and the caller may read it — its content is
@@ -1077,7 +1120,7 @@ if ($record_class !== null) {
 	// answer num_results for whatever the member filtered on, a yes-or-no on
 	// rows they may not see, so the list is refused before it is counted.
 	$read_rule = (new ReflectionMethod($class_name, 'authenticate_read'))->getDeclaringClass()->getName();
-	if (!$class_name::$api_public_read && api_owner_column($class_name) === null && !api_sandbox_own($class_name)
+	if (!api_public_rows($class_name) && api_owner_column($class_name) === null && !api_sandbox_own($class_name)
 			&& !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission'])
 			&& ($read_rule === 'SystemBase' || $read_rule === 'SandboxRecord')) {
 		api_error('Fetch objects: ' . $class_name . ' needs level ' . $class_name::access_level('read'), 'AuthenticationError', 403);
@@ -1142,13 +1185,34 @@ if ($record_class !== null) {
 		}
 	}
 
+	// A public model lists for a caller below its read level what its
+	// listing on the site lists: the model's own options, over the caller's.
+	$is_public_read = api_public_rows($class_name);
+	$public_rows_only = $is_public_read && api_below_read_level($class_name, $auth_data);
+	if ($public_rows_only) {
+		// The area switched off: its pages are gone, and so is its list.
+		if (!PublicRows::areaOn($class_name)) {
+			api_error('Not found', 'NotFound', 404);
+		}
+		// A field the model may hold back is not filtered or sorted by: the
+		// answer would say what it holds.
+		foreach (PublicRows::holdableFields($class_name) as $held_field) {
+			$bare = substr($held_field, strlen($class_name::$prefix) + 1);
+			foreach (array($held_field, $bare) as $asked) {
+				if (array_key_exists($asked, $url_parts) || array_key_exists($asked, (array)$sortarray)) {
+					api_error('Fetch objects: ' . $class_name . ' cannot be filtered or sorted by ' . $bare, 'TransactionError', 400);
+				}
+			}
+		}
+		$url_parts = $class_name::public_list_options() + $url_parts;
+	}
+
 	$objects = new $multiclassname($url_parts, $sortarray, $numperpage, $offset);
 
 	// §4.5 owner-scope: for a non-public owner-column model read by a caller below its read
 	// level, AND the owner filter into the query itself, so count_all() is correct and there
 	// is no count disclosure. Public-read models (catalog content) and callers at the model's
 	// read level get the unfiltered query.
-	$is_public_read = $class_name::$api_public_read;
 	$owner_col = api_owner_column($class_name);
 	if (!$is_public_read && $owner_col !== null && !api_sandbox_own($class_name)
 			&& !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission'])) {
@@ -1195,14 +1259,20 @@ if ($record_class !== null) {
 			// Public-read models skip the per-record scope; owned models enforce it (backstop).
 			if (!$is_public_read) {
 				api_authorize_row($object, 'authenticate_read', $auth_data);
+			} elseif ($public_rows_only && !$object->is_public_row()) {
+				// The listing options name the public rows; the row's own
+				// rule is the backstop, so a list never shows what a page
+				// would not.
+				$rows_refused++;
+				continue;
 			}
-			$response_array[] = $object->export_for_api();
+			$response_array[] = api_export_row($object);
 		} catch (VaultLockedException $e) {
 			// Authorized, but the row's sealed content is not openable right
 			// now. The single-object GET answers 423; a collection includes the
 			// row with sealed fields masked and content_locked set — dropping it
 			// would present the list as complete while quietly omitting rows.
-			$response_array[] = $object->export_for_api_locked();
+			$response_array[] = api_hold_back($object, $object->export_for_api_locked());
 		} catch (Exception $e) {
 			// Skip unauthorized objects
 			$rows_refused++;

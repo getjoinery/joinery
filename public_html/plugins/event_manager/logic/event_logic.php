@@ -38,7 +38,11 @@ function event_logic(array $input): LogicResult {
 			// A materialized instance is a real event; handle it as one.
 			$event = $resolved;
 		} else if ($resolved) {
-			// Virtual instance — display only, registration not yet open.
+			// Virtual instance — display only, registration not yet open. A
+			// date of an event the visitor may not open is not there either.
+			if (!PublicRows::mayView($event, $session)) {
+				require_once(LibraryFunctions::display_404_page());
+			}
 			$virtual = $resolved;
 			$page_vars['event'] = $virtual;
 			$page_vars['is_virtual'] = true;
@@ -83,10 +87,8 @@ function event_logic(array $input): LogicResult {
 	}
 
 	$page_vars['event'] = $event;
-	if(!$event->get('evt_visibility') || $event->get('evt_delete_time')){
-		if(!$event->can_read($session)){
-			require_once(LibraryFunctions::display_404_page());
-		}
+	if (!PublicRows::mayView($event, $session)) {
+		require_once(LibraryFunctions::display_404_page());
 	}
 
 		

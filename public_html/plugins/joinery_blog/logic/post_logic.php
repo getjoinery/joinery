@@ -22,13 +22,9 @@ function post_logic(array $input): LogicResult {
 	}
 	$page_vars['post'] = $post;
 
-	if ($session->get_user_id() && $post->can_read($session)) {
-		//SHOW IT EVEN IF UNPUBLISHED OR DELETED
-	}
-	else {
-		if(!$post->get('pst_is_published') || $post->get('pst_delete_time')){
-			require_once(LibraryFunctions::display_404_page());		
-		}
+	// A published post, or one this person may read anyway (unpublished or deleted).
+	if (!PublicRows::mayView($post, $session)) {
+		require_once(LibraryFunctions::display_404_page());
 	}
 	
 	//GET AUTHOR

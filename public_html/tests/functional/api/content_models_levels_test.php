@@ -56,7 +56,7 @@ $seven  = acm_headers($suffix . 'Sev', 7);
 $product = new Product(NULL);
 $product->set('pro_name', 'HarnessTest ACM Product ' . $suffix);
 $product->set('pro_link', 'acm-product-' . strtolower($suffix));
-$product->set('pro_is_active', false);
+$product->set('pro_is_active', true);   // a member reads a product the store shows; an inactive one is a 404 (public_rows_test.php)
 $product->save();
 $product->load();
 harness_register_row('pro_products', 'pro_product_id', $product->key);

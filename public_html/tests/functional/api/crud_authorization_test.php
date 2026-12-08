@@ -178,11 +178,13 @@ try {
 	$addr_a2 = make_address($user_a->key, 'Atown2');
 	$addr_b1 = make_address($user_b->key, 'Btown1');
 
-	// Page: Bucket A, $api_public_read.
+	// Page: Bucket A, $api_public_read. Published: an unpublished one is not
+	// public (public_rows_test.php).
 	$page_b = new Page(NULL);
 	$page_b->set('pag_usr_user_id', $user_b->key);
 	$page_b->set('pag_title', 'Public Page ' . $suffix);
 	$page_b->set('pag_link', 'crud-public-page-' . $suffix);
+	$page_b->set('pag_published_time', gmdate('Y-m-d H:i:s'));
 	$page_b->save();
 	$page_b->load();
 	harness_register_row(Page::$tablename, Page::$pkey_column, $page_b->key);
