@@ -113,7 +113,7 @@ Contact Area
 						echo $formwriter->textinput('coupon_code', 'Coupon Code', ['maxlength' => 255]);
 
 						if(!empty($page_vars['coupon_error'])){
-							echo '<p>'.$page_vars['coupon_error'].'</p>';
+							echo '<p>'.htmlspecialchars($page_vars['coupon_error'], ENT_QUOTES, 'UTF-8').'</p>';
 						}
 						echo $formwriter->submitbutton('btn_submit', 'Add', ['class' => 'btn btn-primary']);
 						echo $formwriter->end_form();

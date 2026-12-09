@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.3 — /profile/conversations and /profile/conversation serve the older pages where the messenger is off.
  * @version 1.4.2 — /tests goes to /tests/, the dashboard's address.
  * @version 1.4.1 — a plugin admin page's file is AdminPageAccess's answer, and its level is asked before it runs.
  * @version 1.4.0 — pages leave for the Joinery Pages plugin; a homepage naming a moved plugin that is not here is the welcome page (pages_plugin spec §4).
@@ -139,18 +140,23 @@ return [
         // One messaging surface. With the messenger installed AND switched on it
         // IS the member's messages app, so the older thread pages hand off to it
         // rather than running alongside and drifting. Without the plugin — or
-        // with its messenger_active switch off — these routes do nothing and the
-        // older pages serve normally, so messaging never loses its last working
+        // with its messenger_active switch off — these routes serve the older
+        // pages themselves (a custom route that declines is a 404, not a fall
+        // through to the page), so messaging never loses its last working
         // surface to a redirect into an app that refuses.
         '/profile/conversations' => function($params, $settings, $session, $template_directory) {
-            if (!PluginHelper::isPluginActive('messenger')) { return false; }
-            if (!$settings->get_setting('messenger_active', true, true)) { return false; }
+            if (!PluginHelper::isPluginActive('messenger') || !$settings->get_setting('messenger_active', true, true)) {
+                require_once(PathHelper::getThemeFilePath('conversations.php', 'views/profile'));
+                return true;
+            }
             header('Location: /profile/messenger');
             exit;
         },
         '/profile/conversation' => function($params, $settings, $session, $template_directory) {
-            if (!PluginHelper::isPluginActive('messenger')) { return false; }
-            if (!$settings->get_setting('messenger_active', true, true)) { return false; }
+            if (!PluginHelper::isPluginActive('messenger') || !$settings->get_setting('messenger_active', true, true)) {
+                require_once(PathHelper::getThemeFilePath('conversation.php', 'views/profile'));
+                return true;
+            }
             $id = isset($_GET['id']) ? (int)$_GET['id'] : 0;
             header('Location: /profile/messenger' . ($id ? '?c=' . $id : ''));
             exit;
