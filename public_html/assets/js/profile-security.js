@@ -8,6 +8,8 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.6 - every action call goes through joineryApi.post(): the session's current token, one retry on a stale
+ *   one, and the signed-out notice
  * @version 1.5 - the change-passphrase button also asks the second factor before the phrase is typed
  * @version 1.4 - the passphrase button asks the second factor before the phrase is typed
  * @version 1.3 - a passkey that cannot hold a key reveals #vault-phrase-fallback (the passphrase's cost and the
@@ -54,43 +56,50 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!window.JoineryPasskeys || !JoineryPasskeys.isSupported()) return;
     panel.classList.remove('d-none');
 
-    var csrf = document.querySelector('meta[name="joinery-api-csrf"]').content;
     var tableBody = document.getElementById('passkeys-table-body');
     var table = document.getElementById('passkeys-table');
     var empty = document.getElementById('passkeys-empty');
     var addBtn = document.getElementById('passkey-add-btn');
     var credentialCount = 0;
 
+    // An action call goes through the shared transport (joineryApi.post():
+    // the session's current token, one retry on a stale one, the signed-out
+    // notice) and comes back in the envelope shape the callers read (.data).
+    // The one GET, the passkey list, is a plain read.
     function apiFetch(url, options) {
         options = options || {};
-        options.headers = Object.assign({ 'Content-Type': 'application/json', 'X-Joinery-Csrf': csrf }, options.headers || {});
-        return fetch(url, options).then(async function (res) {
-            // A proxy in front of the site answers with its own web
-            // page when the server is slow or down: say that, not a
-            // JSON parse error.
+        if (options.method === 'POST') {
+            return joineryApi.post(url, options.body ? JSON.parse(options.body) : {}).then(function (data) {
+                var json = { data: data };
+                // Sensitive action needs a fresh second-factor step-up (a 2xx
+                // render carrying the flag, not an error): confirm identity, then
+                // return here to retry (specs/mailbox_security_levels.md § 5.5).
+                // Halt the chain with a never-resolving promise — the page is
+                // navigating away, so no caller's catch should fire an alert.
+                // withSecondFactor() takes the flag back to try a passkey here first.
+                if (json.data && json.data.second_factor_required && !options.stepUpHere) {
+                    return goVerifyStepUp();
+                }
+                return json;
+            }, function (err) {
+                // A server refusal carries its one precise reason;
+                // the flag lets failure surfaces show it alone
+                // instead of guessing at browser-prompt causes.
+                if (err && err.status) err.fromServer = true;
+                throw err;
+            });
+        }
+        return fetch(url, { headers: { 'X-Joinery-Csrf': joineryApi.csrf() }, credentials: 'same-origin' }).then(async function (res) {
             var json;
             try {
                 json = await res.json();
             } catch (parseError) {
-                throw new Error(window.joineryApi ? joineryApi.notJsonMessage(res.status)
-                    : 'The server answered with a web page instead of a result (' + res.status + ').');
+                throw new Error(joineryApi.notJsonMessage(res.status));
             }
             if (!res.ok) {
-                // A server refusal carries its one precise reason;
-                // the flag lets failure surfaces show it alone
-                // instead of guessing at browser-prompt causes.
                 var err = new Error(json.error || 'Request failed.');
                 err.fromServer = true;
                 throw err;
-            }
-            // Sensitive action needs a fresh second-factor step-up (a 2xx
-            // render carrying the flag, not an error): confirm identity, then
-            // return here to retry (specs/mailbox_security_levels.md § 5.5).
-            // Halt the chain with a never-resolving promise — the page is
-            // navigating away, so no caller's catch should fire an alert.
-            // withSecondFactor() takes the flag back to try a passkey here first.
-            if (json.data && json.data.second_factor_required && !options.stepUpHere) {
-                return goVerifyStepUp();
             }
             return json;
         });
@@ -105,7 +114,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // set up (column hidden, no vault menu items).
     var vaultStatus = null;
     function loadVaultStatus() {
-        return apiFetch('/api/v1/action/vault_status', { method: 'POST', body: '{}' }).then(function (json) {
+        return apiFetch('vault_status', { method: 'POST', body: '{}' }).then(function (json) {
             vaultStatus = (json.data && json.data.set_up) ? json.data : null;
         }).catch(function () { vaultStatus = null; });
     }
@@ -257,7 +266,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var label = await JoineryModal.promptAsync('Rename this passkey:', { defaultValue: passkey.pkc_label || '', confirmLabel: 'Rename' });
         if (label === null || label.trim() === '') return;
         try {
-            await apiFetch('/api/v1/action/passkey_rename', {
+            await apiFetch('passkey_rename', {
                 method: 'POST',
                 body: JSON.stringify({ credential_id: passkey.pkc_passkey_credential_id, label: label.trim() }),
             });
@@ -272,7 +281,7 @@ document.addEventListener('DOMContentLoaded', function () {
         try {
             // Revoking is a sensitive action: the server asks for a fresh
             // second-factor confirmation.
-            await withSecondFactor('/api/v1/action/passkey_revoke',
+            await withSecondFactor('passkey_revoke',
                 JSON.stringify({ credential_id: passkey.pkc_passkey_credential_id }));
             await loadPasskeys();
         } catch (e) {
@@ -308,7 +317,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // the wrapping is produced only in the request that presents
     // both. Returns the label the server actually activated.
     async function runVaultActivation(credentialId) {
-        var options = await apiFetch('/api/v1/action/vault_add_passkey_options', {
+        var options = await apiFetch('vault_add_passkey_options', {
             method: 'POST',
             body: JSON.stringify({ credential_id: credentialId, with_root: 1 }),
         });
@@ -317,7 +326,7 @@ document.addEventListener('DOMContentLoaded', function () {
         var derived = await JoineryPasskeys.derive(options.data.options);
         var unlocker = await JoineryVaultLock.collectUnlocker('to let this passkey open your vault');
         if (!unlocker) { throw new Error('Confirmation was cancelled.'); }
-        var result = await apiFetch('/api/v1/action/vault_add_passkey_verify', { method: 'POST', body: JSON.stringify({ credential: derived.response, unlocker: unlocker }) });
+        var result = await apiFetch('vault_add_passkey_verify', { method: 'POST', body: JSON.stringify({ credential: derived.response, unlocker: unlocker }) });
         await rootLearnsPasskey(derived.response.rawId || derived.response.id, derived.secondOutput);
         document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
         return (result.data && result.data.label) || 'Passkey';
@@ -340,7 +349,7 @@ document.addEventListener('DOMContentLoaded', function () {
     async function rootLearnsNewPasskey(internalId) {
         if (!window.JoinerySealed || !JoinerySealed.rootSession()) return;
         try {
-            var options = await apiFetch('/api/v1/action/vault_add_passkey_options', {
+            var options = await apiFetch('vault_add_passkey_options', {
                 method: 'POST', body: JSON.stringify({ credential_id: internalId, with_root: 1 }) });
             var derived = await JoineryPasskeys.derive(options.data.options);
             await rootLearnsPasskey(derived.response.rawId || derived.response.id, derived.secondOutput);
@@ -382,7 +391,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!await JoineryModal.confirmAsync('Deactivate "' + (passkey.pkc_label || 'this passkey') + '" for your vault? It will still sign you in, but can no longer unlock your sealed content.', { confirmLabel: 'Deactivate' })) return;
         try {
             // Sensitive: the server demands a recent step-up.
-            await withSecondFactor('/api/v1/action/vault_passkey_deactivate',
+            await withSecondFactor('vault_passkey_deactivate',
                 JSON.stringify({ credential_id: passkey.pkc_passkey_credential_id }));
             document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
         } catch (e) {
@@ -410,7 +419,7 @@ document.addEventListener('DOMContentLoaded', function () {
         try {
             var body = {};
             if (currentPassword) body.current_password = currentPassword;
-            var options = await withSecondFactor('/api/v1/action/passkey_register_options', JSON.stringify(body),
+            var options = await withSecondFactor('passkey_register_options', JSON.stringify(body),
                 'Step 1 of 2 — Confirm it\'s you with a passkey you already have. The prompt to create the new one comes next.');
             if (credentialCount > 0) {
                 showFlowHint('Step 2 of 2 — Now create the new passkey. This is where you pick a security key or another device.');
@@ -430,7 +439,7 @@ document.addEventListener('DOMContentLoaded', function () {
                     unlocker = null;
                 }
             }
-            var regResult = await apiFetch('/api/v1/action/passkey_register_verify', {
+            var regResult = await apiFetch('passkey_register_verify', {
                 method: 'POST',
                 body: JSON.stringify({ credential: credential, label: label, unlocker: unlocker }),
             });
@@ -467,7 +476,7 @@ document.addEventListener('DOMContentLoaded', function () {
                         // The step-up at the top of this flow already
                         // satisfies the server's recent-second-factor
                         // demand, so there is no second prompt here.
-                        await apiFetch('/api/v1/action/passkey_revoke', {
+                        await apiFetch('passkey_revoke', {
                             method: 'POST',
                             body: JSON.stringify({ credential_id: newId }),
                         });
@@ -560,7 +569,6 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!window.JoineryPasskeys || !JoineryPasskeys.isSupported()) return;
     panel.classList.remove('d-none');
 
-    var csrf = document.querySelector('meta[name="joinery-api-csrf"]').content;
     var notSetUp = document.getElementById('vault-not-set-up');
     var locked = document.getElementById('vault-locked');
     var unlocked = document.getElementById('vault-unlocked');
@@ -581,25 +589,13 @@ document.addEventListener('DOMContentLoaded', function () {
     document.addEventListener('joinery:passkeys-loaded', function (e) { applyPasskeyGate(e.detail.count); });
     if (typeof window.joineryPasskeyCount === 'number') { applyPasskeyGate(window.joineryPasskeyCount); }
 
+    // Every call here is an action POST: through the shared transport
+    // (joineryApi.post()), back in the envelope shape the callers read (.data).
+    // A refusal keeps its data (err.data), which the step-up gates answer with.
     function apiFetch(url, options) {
         options = options || {};
-        options.headers = Object.assign({ 'Content-Type': 'application/json', 'X-Joinery-Csrf': csrf }, options.headers || {});
-        return fetch(url, options).then(async function (res) {
-            // A proxy in front of the site answers with its own web
-            // page when the server is slow or down: say that, not a
-            // JSON parse error.
-            var json;
-            try {
-                json = await res.json();
-            } catch (parseError) {
-                throw new Error(window.joineryApi ? joineryApi.notJsonMessage(res.status)
-                    : 'The server answered with a web page instead of a result (' + res.status + ').');
-            }
-            if (!res.ok) {
-                var err = new Error(json.error || 'Request failed.');
-                err.data = json.data || {};
-                throw err;
-            }
+        return joineryApi.post(url, options.body ? JSON.parse(options.body) : {}).then(function (data) {
+            var json = { data: data };
             // Shared second-factor step-up handling (§ 5.5): a 2xx render
             // carrying the flag redirects to the ceremony, then back here.
             // Never-resolving promise halts the chain during navigation.
@@ -642,7 +638,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     function refresh() {
-        return apiFetch('/api/v1/action/vault_status', { method: 'POST', body: '{}' }).then(function (json) {
+        return apiFetch('vault_status', { method: 'POST', body: '{}' }).then(function (json) {
             var status = json.data;
             lastStatus = status;
             hasPassphrase = !!status.has_passphrase;
@@ -702,7 +698,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // confirms it in place; otherwise the authenticator app on
     // /profile/verify-stepup, which comes back to this page.
     async function stepUpFirst() {
-        var st = (await apiFetch('/api/v1/action/vault_status', { method: 'POST', body: '{}' })).data;
+        var st = (await apiFetch('vault_status', { method: 'POST', body: '{}' })).data;
         if (!st.step_up_outstanding) return true;
         try {
             await JoineryPasskeys.stepUp();
@@ -742,7 +738,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
     document.getElementById('vault-setup-btn').addEventListener('click', async function () {
         try {
-            await apiFetch('/api/v1/action/vault_setup_options', { method: 'POST', body: '{}' });
+            await apiFetch('vault_setup_options', { method: 'POST', body: '{}' });
         } catch (e) {
             if (e.data && e.data.requires_password) {
                 JoineryModal.alert('Set an account password first (see the top of this page), then try again.');
@@ -815,9 +811,9 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!await stepUpFirst()) return;
             var got = await unlockerAndRoot('to replace your recovery codes');
             if (!got) return;
-            var st = (await apiFetch('/api/v1/action/vault_status', { method: 'POST', body: '{}' })).data;
+            var st = (await apiFetch('vault_status', { method: 'POST', body: '{}' })).data;
             var fresh = await VaultKeyring.replacementCodes(st.root, got.root);
-            await apiFetch('/api/v1/action/vault_regenerate_codes', { method: 'POST', body: JSON.stringify({
+            await apiFetch('vault_regenerate_codes', { method: 'POST', body: JSON.stringify({
                 unlocker: got.unlocker, code_set: fresh.code_set, root_wrappings: fresh.root_wrappings }) });
             showCodes(fresh.codes);
         } catch (e) {
@@ -834,9 +830,9 @@ document.addEventListener('DOMContentLoaded', function () {
         try {
             var got = await unlockerAndRoot('to change your passphrase');
             if (!got) return;
-            var st = (await apiFetch('/api/v1/action/vault_status', { method: 'POST', body: '{}' })).data;
+            var st = (await apiFetch('vault_status', { method: 'POST', body: '{}' })).data;
             var halves = await VaultKeyring.passphraseEnrolment(st.root, got.root, passphrase);
-            await apiFetch('/api/v1/action/vault_passphrase_enroll', { method: 'POST', body: JSON.stringify({
+            await apiFetch('vault_passphrase_enroll', { method: 'POST', body: JSON.stringify({
                 unlocker: got.unlocker, passphrase_kek: halves.passphrase_kek, root_passphrase: halves.root_passphrase }) });
             await refresh();
             JoineryModal.alert('Passphrase changed.');
@@ -848,7 +844,7 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('vault-passphrase-remove-btn').addEventListener('click', async function () {
         if (!await JoineryModal.confirmAsync('Remove your passphrase?', { confirmLabel: 'Remove' })) return;
         try {
-            await apiFetch('/api/v1/action/vault_passphrase_remove', { method: 'POST', body: '{}' });
+            await apiFetch('vault_passphrase_remove', { method: 'POST', body: '{}' });
             await refresh();
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not remove your passphrase.');
@@ -865,8 +861,8 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         try {
             var root = await rootOpen();
-            var st = (await apiFetch('/api/v1/action/vault_status', { method: 'POST', body: '{}' })).data;
-            var options = await apiFetch('/api/v1/action/vault_rotate_options', { method: 'POST', body: '{}' });
+            var st = (await apiFetch('vault_status', { method: 'POST', body: '{}' })).data;
+            var options = await apiFetch('vault_rotate_options', { method: 'POST', body: '{}' });
             var derived = await JoineryPasskeys.derive(options.data.options);
             var fresh = await VaultKeyring.replacementCodes(st.root, root);
             var body = { credential: derived.response, acknowledged: true, code_set: fresh.code_set,
@@ -876,7 +872,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 body.passphrase_kek = halves.passphrase_kek;
                 body.root_unlockers.passphrase = [halves.root_passphrase];
             }
-            var result = await apiFetch('/api/v1/action/vault_rotate_verify', { method: 'POST', body: JSON.stringify(body) });
+            var result = await apiFetch('vault_rotate_verify', { method: 'POST', body: JSON.stringify(body) });
             if (result.data.completed_pending) {
                 // This finished a rotation that had stopped: the codes made
                 // here were not used, and the ones the stopped attempt made
@@ -906,7 +902,7 @@ document.addEventListener('DOMContentLoaded', function () {
         actionsDd.removeAttribute('open');
         var keyFile;
         try {
-            keyFile = (await apiFetch('/api/v1/action/vault_key_file', { method: 'POST', body: '{}' })).data.key_file;
+            keyFile = (await apiFetch('vault_key_file', { method: 'POST', body: '{}' })).data.key_file;
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not build your key file.');
             return;

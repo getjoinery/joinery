@@ -47,6 +47,8 @@
  * one notice at the top with a Sign in again link back to this page, so no
  * caller has to tell "signed out" apart from "something broke".
  *
+ * @version 1.7.3 - an answer that is not JSON rejects whatever its status (a 200 carrying a page used to resolve
+ *   with no result in it)
  * @version 1.7.2 - the signed-out notice dispatches 'joinery:signed-out' (pollers stop on it) and its link
  *   leaves any frame the page is in
  * @version 1.7.1 - the no-credential 400 from a signed-in page (its session cookie gone) is signed out too
@@ -106,8 +108,10 @@
 			if (r.headers && r.headers.get('X-Joinery-Vault') === 'locked') {
 				document.dispatchEvent(new CustomEvent('joinery:vault-locked'));
 			}
-			return r.json().catch(function () { return { error: notJsonMessage(r.status) }; }).then(function (env) {
-				if (!r.ok) {
+			return r.json().catch(function () { return { error: notJsonMessage(r.status), notJson: true }; }).then(function (env) {
+				// An answer that is not JSON is a failure whatever its status: a
+				// 200 carrying a warning or a proxy's page has no result in it.
+				if (!r.ok || (env && env.notJson)) {
 					// Stale-token recovery (see header): the 403 response has
 					// already re-synced the mirror cookie; a changed value means
 					// the session rotated under us, so the same request with the

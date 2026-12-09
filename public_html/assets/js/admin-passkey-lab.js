@@ -4,6 +4,7 @@
  *
  * #passkey-lab-config: { credentials }.
  *
+ * @version 1.1 - calls go through joineryApi.post()
  * @version 1.0
  */
 document.addEventListener('DOMContentLoaded', function () {
@@ -16,21 +17,13 @@ document.addEventListener('DOMContentLoaded', function () {
 		return;
 	}
 
-	var csrf = document.querySelector('meta[name="joinery-api-csrf"]').content;
-	function api(url, body) {
-		return fetch(url, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json', 'X-Joinery-Csrf': csrf },
-			body: JSON.stringify(body || {}),
-		}).then(async function (res) {
-			var json = await res.json();
-			if (!res.ok) throw new Error((json && json.error) || 'Request failed.');
-			return json;
-		});
+	// The envelope shape the callers below read (.data), from the shared transport.
+	function api(action, body) {
+		return window.joineryApi.post(action, body || {}).then(function (data) { return { data: data }; });
 	}
 
 	function report(body) {
-		api('/api/v1/action/passkey_lab_report', body).catch(function () { /* the on-page result still shows */ });
+		api('passkey_lab_report', body).catch(function () { /* the on-page result still shows */ });
 	}
 
 	function esc(s) {
@@ -57,7 +50,7 @@ document.addEventListener('DOMContentLoaded', function () {
 		var phase = 'options';
 		var started = performance.now();
 		try {
-			var opt = await api('/api/v1/action/passkey_lab_options', {
+			var opt = await api('passkey_lab_options', {
 				variant: variant.key,
 				uv: variant.uv,
 				prf: variant.prf,
@@ -68,7 +61,7 @@ document.addEventListener('DOMContentLoaded', function () {
 			var credential = await JoineryPasskeys.authenticate(opt.data.options);
 			var ceremonyMs = Math.round(performance.now() - started);
 			phase = 'verify';
-			var ver = await api('/api/v1/action/passkey_lab_verify', { variant: variant.key, credential: credential });
+			var ver = await api('passkey_lab_verify', { variant: variant.key, credential: credential });
 			var prfNote = ver.data.prf_returned ? ', PRF secret returned' : '';
 			report({
 				variant: variant.key,

@@ -14,19 +14,12 @@
  * sandboxed frame needs (it has no origin to name); that is safe only because
  * the outer page's frame-src keeps the frame on core's framed route.
  *
+ * @version 1.2 - the call goes through joineryApi.post(): the same token reading, and a stale token is retried once
  * @version 1.1 - the token from the session's mirror cookie first, so a visitor not signed in on a public page can call
  * @version 1.0
  */
 (function () {
 	'use strict';
-	// The session's API token: the mirror cookie, which a visitor not signed
-	// in has and a cached page cannot carry, or the page's meta tag.
-	var csrf = function () {
-		var m = document.cookie.match(/(?:^|; )joinery_api_csrf=([^;]+)/);
-		if (m) return decodeURIComponent(m[1]);
-		var meta = document.querySelector('meta[name="joinery-api-csrf"]');
-		return meta ? meta.content : '';
-	};
 	var frames = document.querySelectorAll('iframe.jy-sandbox-frame');
 	if (!frames.length) {
 		return;
@@ -57,24 +50,18 @@
 			answer.id = msg.id;
 			frame.contentWindow.postMessage(answer, '*');
 		};
-		fetch('/api/v1/action/sandbox_frame_call', {
-			method: 'POST',
-			credentials: 'same-origin',
-			headers: { 'Content-Type': 'application/json', 'X-Joinery-Csrf': csrf() },
-			body: JSON.stringify({
-				plugin: frame.getAttribute('data-sbx-plugin'),
-				kind: frame.getAttribute('data-sbx-kind'),
-				page: frame.getAttribute('data-sbx-page'),
-				handler: msg.handler,
-				data: (msg.data && typeof msg.data === 'object') ? msg.data : {}
-			})
-		}).then(function (r) {
-			return r.json();
-		}).then(function (j) {
-			var d = (j && j.data) || {};
-			reply({ ok: !!d.ok, output: d.output === undefined ? null : d.output, message: d.message || (j && j.error) || '' });
-		}).catch(function () {
-			reply({ ok: false, output: null, message: 'The site did not answer.' });
+		window.joineryApi.post('sandbox_frame_call', {
+			plugin: frame.getAttribute('data-sbx-plugin'),
+			kind: frame.getAttribute('data-sbx-kind'),
+			page: frame.getAttribute('data-sbx-page'),
+			handler: msg.handler,
+			data: (msg.data && typeof msg.data === 'object') ? msg.data : {}
+		}).then(function (d) {
+			d = d || {};
+			reply({ ok: !!d.ok, output: d.output === undefined ? null : d.output, message: d.message || '' });
+		}).catch(function (e) {
+			// A refusal carries the site's own words; no status means no answer at all.
+			reply({ ok: false, output: null, message: (e && e.status && e.message) || 'The site did not answer.' });
 		});
 	});
 })();

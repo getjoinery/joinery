@@ -5,6 +5,8 @@
  * Each .jy-rootreq box carries its request id (data-request) and, for a
  * package that may not verify, where to go on exit 3 (data-unverified-url).
  *
+ * @version 1.1 - polls through joineryApi.post() (current token, stale-token retry); a refusal
+ *   is shown and ends the poll, and a signed-out answer slows it
  * @version 1.0
  */
 (function () {
@@ -17,17 +19,10 @@
 	var stateEl = box.querySelector('.jy-rootreq__state');
 	var noteEl  = box.querySelector('.jy-rootreq__note');
 	var logEl   = box.querySelector('.jy-rootreq__log');
-	var meta    = document.querySelector('meta[name="joinery-api-csrf"]');
 	var words   = { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed' };
 
 	function tick() {
-		fetch('/api/v1/action/root_request_status', {
-			method: 'POST',
-			credentials: 'same-origin',
-			headers: { 'Content-Type': 'application/json', 'X-Joinery-Csrf': meta ? meta.content : '' },
-			body: JSON.stringify({ id: id })
-		}).then(function (r) { return r.json(); }).then(function (d) {
-			var data = (d && d.data) ? d.data : d;
+		window.joineryApi.post('root_request_status', { id: id }).then(function (data) {
 			if (!data || !data.state) { setTimeout(tick, 5000); return; }
 			box.setAttribute('data-state', data.state);
 			stateEl.textContent = words[data.state] || data.state;
@@ -51,7 +46,22 @@
 				noteEl.textContent = '';
 			}
 			if (!data.finished) { setTimeout(tick, 2000); }
-		}).catch(function () { setTimeout(tick, 5000); });
+		}).catch(function (e) {
+			// Signed out: joineryApi has put the way back in at the top of the
+			// page. Asked again slowly, since a site in the middle of an upgrade
+			// may answer wrongly for a moment; the next real answer clears the note.
+			if (e && e.signedOut) {
+				noteEl.textContent = 'signed out — sign in again to follow this request';
+				setTimeout(tick, 30000);
+				return;
+			}
+			// A refusal that asking again cannot change: say it and stop.
+			if (e && e.status >= 400 && e.status < 500 && e.status !== 429) {
+				noteEl.textContent = e.message;
+				return;
+			}
+			setTimeout(tick, 5000);
+		});
 	}
 	tick();
 	}

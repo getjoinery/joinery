@@ -28,6 +28,7 @@
  * failure mode that must never become an infinite loop. It stops and says what
  * is left.
  *
+ * @version 1.3 - each batch goes through joineryApi.post(), so a page left open past its session carries on
  * @version 1.2 - the usage example names a core action by its own name (drive_level_batch);
  *   plugin/action is a plugin's shape
  * @version 1.1
@@ -49,11 +50,6 @@ window.JoineryCeremonyBatch = (function () {
 			if (plural) return (Number(value) === 1) ? '' : 's';
 			return (value === undefined || value === null) ? '' : String(value);
 		});
-	}
-
-	function csrf() {
-		var meta = document.querySelector('meta[name="joinery-api-csrf"]');
-		return meta ? meta.content : '';
 	}
 
 	function run(card) {
@@ -104,16 +100,7 @@ window.JoineryCeremonyBatch = (function () {
 		}
 
 		function batch() {
-			fetch('/api/v1/action/' + config.action, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', 'X-Joinery-Csrf': csrf() },
-				body: JSON.stringify(config.payload || {})
-			}).then(function (r) {
-				return r.json().then(function (j) {
-					if (!r.ok) throw new Error((j && j.error) || 'Request failed.');
-					return j.data;
-				});
-			}).then(function (d) {
+			window.joineryApi.post(config.action, config.payload || {}).then(function (d) {
 				var did = parseInt(d[doneKey], 10) || 0;
 				remaining = parseInt(d[remainingKey], 10) || 0;
 				total += did;
