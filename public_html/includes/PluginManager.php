@@ -13,6 +13,8 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.36 - sync() uninstalls a plugin that is off and whose folder is gone; uninstall() works from the row's
+ *                stored manifest when the folder is gone
  * @version 1.35 - activation refuses a required extension that is not loaded and that host_apps.json does not
  *                approve for the plugin, and warns on an unapproved requires.packages name: the platform installs
  *                neither (ApprovedDependencies; specs/no_plugin_root.md B1)
@@ -354,6 +356,27 @@ class PluginManager extends AbstractExtensionManager {
      * @param string[] $names plugin names whose metadata changed
      * @return array plugin name => 'installed' or the error message
      */
+    /**
+     * Names of the plugins that are off, not uninstalled, and whose folder is
+     * gone: nothing can switch them on again, so sync() uninstalls them.
+     *
+     * @return string[]
+     */
+    public function inactivePluginsWithFilesGone(): array {
+        $names = array();
+        foreach (new MultiPlugin(array()) as $plugin) {
+            $name = (string)$plugin->get('plg_name');
+            if ($name === '' || $plugin->is_active() || $plugin->is_uninstalled()
+                    || SandboxPlugins::isSandboxed($name)) {
+                continue;
+            }
+            if (!is_dir($this->getExtensionPath($name))) {
+                $names[] = $name;
+            }
+        }
+        return $names;
+    }
+
     public function retryErroredPlugins(array $names) {
         $retried = array();
         foreach ($names as $name) {
@@ -1568,7 +1591,13 @@ class PluginManager extends AbstractExtensionManager {
             throw new Exception("Cannot uninstall active plugin '$name'. Deactivate it first.");
         }
 
+        // A plugin whose folder is gone is uninstalled from what its row kept
+        // of its manifest: its settings and menus are named there.
+        $files_gone = !is_dir($this->getExtensionPath($name));
         $manifest = $plugin->get_plugin_metadata();
+        if ($manifest === null && $files_gone) {
+            $manifest = json_decode((string)$plugin->get('plg_metadata'), true);
+        }
         if ((bool)$plugin->get('plg_is_system') || (is_array($manifest) && !empty($manifest['is_system']))) {
             throw new Exception("Cannot uninstall system plugin '$name'. It is marked is_system: this site cannot run without it.");
         }
@@ -1608,6 +1637,15 @@ class PluginManager extends AbstractExtensionManager {
         // remove (steps 1-3 and 6-7 below are a native plugin's).
         $sandboxed = SandboxPlugins::isSandboxed($name);
         if ($sandboxed) {
+            $this->syncMenus($name, ['admin' => [], 'profile' => []]);
+        } elseif ($files_gone) {
+            // No plugin.json to read: its stored manifest names the settings,
+            // and the rules naming its tables go with the tables (below).
+            try {
+                Setting::unseed_declared(is_array($manifest) ? ($manifest['settings'] ?? array()) : array());
+            } catch (Exception $e) {
+                error_log("Failed to remove declared settings for plugin '$name' during uninstall: " . $e->getMessage());
+            }
             $this->syncMenus($name, ['admin' => [], 'profile' => []]);
         } else {
             require_once(PathHelper::getIncludePath('includes/PluginHelper.php'));
@@ -1746,6 +1784,10 @@ class PluginManager extends AbstractExtensionManager {
         // removed stays in the ledger, and the next install of this name
         // finishes it before it begins (PluginInstallIdentity::begin()).
         $left = PluginInstallIdentity::finish($install_id);
+        if ($files_gone) {
+            // Its tables went with the ledger, so their rules go now.
+            DeletionRule::pruneOrphanedRules();
+        }
 
         // Step 8: The row stays, as the record. Data is gone; the files are
         // root's to remove. sync() leaves an uninstalled row alone, so the
@@ -1923,7 +1965,23 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     public function sync(array $options = array()) {
+        // Plugins already off whose folder is gone, taken before the parent's
+        // pass switches off an active one whose folder went: that one waits a
+        // sync, so a folder missing for a moment never costs its data.
+        $gone = $this->inactivePluginsWithFilesGone();
+
         $result = parent::sync($options);
+
+        foreach ($gone as $gone_name) {
+            try {
+                $this->uninstall($gone_name);
+                $result['removed_gone'][] = $gone_name;
+                error_log("PluginManager sync: plugin '{$gone_name}' was off and its folder is gone; uninstalled.");
+            } catch (Throwable $e) {
+                $result['warnings'][] = "Plugin '{$gone_name}': its folder is gone, and uninstalling it failed - " . $e->getMessage();
+                error_log("PluginManager sync: plugin '{$gone_name}' folder gone, uninstall failed: " . $e->getMessage());
+            }
+        }
 
         // A plugin whose install failed stays in 'error' after the fix for the
         // failure ships, because nothing re-runs the install. Its files changing

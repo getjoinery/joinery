@@ -1529,6 +1529,8 @@ Root does not trust the request (the queue is web-writable). Before deleting, `P
 
 **Hook failure is fatal.** If step 6 throws or returns false, steps 7 to 9 do NOT run — tables and the row remain intact. Steps 0–5 are idempotent, so the operator fixes the hook and re-runs uninstall. Use this to guard external work: if you can't revoke an API key, don't let the plugin's local state be destroyed.
 
+**A plugin whose folder is gone is uninstalled by sync.** Nothing can switch such a plugin on again, so every sync uninstalls each plugin that is off, not yet uninstalled, and has no folder under `plugins/` (`PluginManager::inactivePluginsWithFilesGone()`). With no `plugin.json` to read, the settings and menus come from the manifest the row stored. An active plugin whose folder disappears is only switched off on that sync and is uninstalled on the next, so a folder missing for a moment never costs the plugin its data. A refusal (another plugin depends on it, or it is `is_system`) is reported as a sync warning, and the row stays.
+
 #### Install ids and the install ledger
 
 A plugin's `plg_plugins` row outlives its uninstall and is taken back by the next install of that name, so neither the name nor the row id tells one install from the next. Each install has an **install id** (`plg_plugins.plg_install_id`, `PluginInstallIdentity`): made when install finds no row or an uninstalled one, kept through upgrades, activation and deactivation, never reused. Anything that belongs to one install and outlives its uninstall on purpose is keyed by the install id, never by the plugin's name, so a later plugin of the same name does not reach it.
