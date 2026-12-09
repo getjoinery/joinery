@@ -37,7 +37,6 @@ class ContactType extends SystemBase {	public static $prefix = 'ctt';
 	    'ctt_delete_time' => array('type'=>'timestamp(6)'),
 	    'ctt_provider_list_id' => array('type'=>'varchar(255)'),
 	);
-
 }
 
 class MultiContactType extends SystemMultiBase {
@@ -54,14 +53,6 @@ class MultiContactType extends SystemMultiBase {
 		return $items;
 
 	}
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-        
-
-        return $this->_get_resultsv2('ctt_contact_types', $filters, $this->order_by, $only_count, $debug);
-    }
-
 }
 
 ?>

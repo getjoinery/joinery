@@ -22,6 +22,7 @@
  * Both are read only through raw SQL in the analytics reports and the reporting
  * helper; the Multi classes exist to satisfy discovery and the model contract.
  *
+ * @version 1.0.1 - the collection lists by the built-in query; it writes none of its own
  * @version 1.0.0
  */
 
@@ -53,10 +54,6 @@ class VisitorStatsRollup extends SystemBase {
 
 class MultiVisitorStatsRollup extends SystemMultiBase {
 	protected static $model_class = 'VisitorStatsRollup';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		return $this->_get_resultsv2('vsr_visitor_stats_rollup', array(), $this->order_by, $only_count, $debug);
-	}
 }
 
 class VisitorDailyUniquesException extends SystemBaseException {}
@@ -77,8 +74,4 @@ class VisitorDailyUniques extends SystemBase {
 
 class MultiVisitorDailyUniques extends SystemMultiBase {
 	protected static $model_class = 'VisitorDailyUniques';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		return $this->_get_resultsv2('vsu_visitor_daily_uniques', array(), $this->order_by, $only_count, $debug);
-	}
 }

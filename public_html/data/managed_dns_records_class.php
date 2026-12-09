@@ -36,6 +36,7 @@ class ManagedDnsRecordException extends SystemBaseException {}
  *
  * See docs/dns_management.md.
  *
+ * @version 1.1.1 - the collection lists by the built-in query; it writes none of its own
  * @version 1.1.0 - ownership is kept per TXT kind (dnr_kind), so two kinds at one name keep two receipts
  */
 class ManagedDnsRecord extends SystemBase {	public static $prefix = 'dnr';
@@ -185,34 +186,6 @@ class MultiManagedDnsRecord extends SystemMultiBase {
 		}
 		return $items;
 	}
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-
-        if (isset($this->options['domain'])) {
-            $filters['dnr_domain'] = [$this->options['domain'], PDO::PARAM_STR];
-        }
-
-        if (isset($this->options['type'])) {
-            $filters['dnr_type'] = [$this->options['type'], PDO::PARAM_STR];
-        }
-
-        if (isset($this->options['name'])) {
-            $filters['dnr_name'] = [$this->options['name'], PDO::PARAM_STR];
-        }
-
-        if (isset($this->options['owner'])) {
-            $filters['dnr_owner'] = [$this->options['owner'], PDO::PARAM_STR];
-        }
-
-        if (isset($this->options['provider'])) {
-            $filters['dnr_provider'] = [$this->options['provider'], PDO::PARAM_STR];
-        }
-
-
-        return $this->_get_resultsv2('dnr_managed_dns_records', $filters, $this->order_by, $only_count, $debug);
-    }
-
 }
 
 ?>

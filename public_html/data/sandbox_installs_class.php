@@ -13,6 +13,7 @@
  *
  * Minting and revoking are SandboxCredentials'; consent is SandboxConsent's.
  *
+ * @version 1.1 - the collection lists by the built-in query; it writes none of its own
  * @version 1.0
  */
 
@@ -95,12 +96,4 @@ class SandboxInstall extends SystemBase {
 
 class MultiSandboxInstall extends SystemMultiBase {
 	protected static $model_class = 'SandboxInstall';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = array();
-		if (isset($this->options['plugin'])) {
-			$filters['sbi_plugin'] = array($this->options['plugin'], PDO::PARAM_STR);
-		}
-		return $this->_get_resultsv2('sbi_sandbox_installs', $filters, $this->order_by, $only_count, $debug);
-	}
 }

@@ -11,6 +11,7 @@ class PluginNotSentException extends PluginException {};
 /**
  * Plugin — a plugin's database row.
  *
+ * @version 1.10 - the collection lists by the built-in query; it writes none of its own
  * @version 1.9 - plg_install_id: one id per install of the plugin, kept while it stays installed and replaced
  *               by the next install after an uninstall (PluginInstallIdentity, spec plugin_install_identity)
  * @version 1.8 - the list reads a not-yet-installed sandboxed plugin's manifest for its name, description and version
@@ -321,12 +322,6 @@ class Plugin extends SystemBase {
 
 class MultiPlugin extends SystemMultiBase {
 	protected static $model_class = 'Plugin';
-
-	// Every option names a column (plg_active, plg_trust, ...), and core binds
-	// each with its declared type: a bool column gets a bool.
-	protected function getMultiResults($only_count = false, $debug = false) {
-        return $this->_get_resultsv2('plg_plugins', array(), $this->order_by, $only_count, $debug);
-    }
 
     /**
      * Get all available plugins from filesystem with their activation status

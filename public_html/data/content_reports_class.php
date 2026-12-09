@@ -22,6 +22,7 @@
  *
  * See docs/social_features.md § Content reports.
  *
+ * @version 1.0.1 - the collection lists by the built-in query; it writes none of its own
  * @version 1.0.0
  */
 
@@ -259,10 +260,5 @@ class ContentReport extends SystemBase {
 
 class MultiContentReport extends SystemMultiBase {
 	protected static $model_class = 'ContentReport';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = array();
-		return $this->_get_resultsv2('rpt_content_reports', $filters, $this->order_by, $only_count, $debug);
-	}
 }
 ?>

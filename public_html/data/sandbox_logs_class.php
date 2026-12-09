@@ -9,6 +9,7 @@
  * each one refused with the reason. It is the per-plugin log an author reads
  * (plugin_tiers.md WP8) and an admin checks when a plugin misbehaves.
  *
+ * @version 1.5 - the collection lists by the built-in query; it writes none of its own
  * @version 1.4 - KIND_ACTION: one of the plugin's own API actions (spec sandboxed_plugin_api_actions)
  * @version 1.3 - sbl_ip_network: the network of a visitor not signed in; those rows have their own, shorter retention
  * @version 1.2 - sbl_install_id: the install of the plugin the call ran under; the log reads by it
@@ -102,21 +103,4 @@ class SandboxLog extends SystemBase {
 
 class MultiSandboxLog extends SystemMultiBase {
 	protected static $model_class = 'SandboxLog';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = array();
-		if (isset($this->options['plugin'])) {
-			$filters['sbl_plugin'] = array($this->options['plugin'], PDO::PARAM_STR);
-		}
-		if (isset($this->options['install_id'])) {
-			$filters['sbl_install_id'] = array($this->options['install_id'], PDO::PARAM_STR);
-		}
-		if (isset($this->options['kind'])) {
-			$filters['sbl_kind'] = array($this->options['kind'], PDO::PARAM_STR);
-		}
-		if (isset($this->options['status'])) {
-			$filters['sbl_status'] = array($this->options['status'], PDO::PARAM_STR);
-		}
-		return $this->_get_resultsv2('sbl_sandbox_logs', $filters, $this->order_by, $only_count, $debug);
-	}
 }

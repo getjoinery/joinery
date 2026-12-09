@@ -91,17 +91,5 @@ class Schedule extends SystemBase {
 
 class MultiSchedule extends SystemMultiBase {
 	protected static $model_class = 'Schedule';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = [];
-		if (isset($this->options['subject_type'])) {
-			$filters['sch_subject_type'] = [$this->options['subject_type'], PDO::PARAM_STR];
-		}
-		if (isset($this->options['subject_id'])) {
-			$filters['sch_subject_id'] = [$this->options['subject_id'], PDO::PARAM_INT];
-		}
-
-		return $this->_get_resultsv2('sch_schedules', $filters, $this->order_by, $only_count, $debug);
-	}
 }
 ?>

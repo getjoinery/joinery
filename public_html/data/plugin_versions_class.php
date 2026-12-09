@@ -39,21 +39,10 @@ class PluginVersion extends SystemBase {    public static $prefix = 'plv';
         'plv_fingerprint' => array('type'=>'varchar(64)'),
         'plv_metadata' => array('type'=>'text'),
     );
-
 }
 
 class MultiPluginVersion extends SystemMultiBase {
 	protected static $model_class = 'PluginVersion';
-
-    protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-
-        if (isset($this->options['plugin_name'])) {
-            $filters['plv_plugin_name'] = [$this->options['plugin_name'], PDO::PARAM_STR];
-        }
-
-        return $this->_get_resultsv2('plv_plugin_versions', $filters, $this->order_by, $only_count, $debug);
-    }
 }
 
 ?>

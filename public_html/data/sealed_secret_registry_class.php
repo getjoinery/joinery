@@ -18,6 +18,7 @@
  * The verdict is kept current by the reconciler and by the dead->alive /
  * alive->dead transitions the alert dedup already tracks.
  *
+ * @version 1.2 - the collection lists by the built-in query; it writes none of its own
  * @version 1.1 - the header names the reconciler as the registry's one reader
  * @version 1.0
  */
@@ -105,18 +106,4 @@ class SealedSecretRegistry extends SystemBase {
 
 class MultiSealedSecretRegistry extends SystemMultiBase {
 	protected static $model_class = 'SealedSecretRegistry';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = array();
-		if (isset($this->options['kind'])) {
-			$filters['ssr_kind'] = array($this->options['kind'], PDO::PARAM_STR);
-		}
-		if (isset($this->options['last_state'])) {
-			$filters['ssr_last_state'] = array($this->options['last_state'], PDO::PARAM_STR);
-		}
-		if (isset($this->options['source'])) {
-			$filters['ssr_source'] = array($this->options['source'], PDO::PARAM_STR);
-		}
-		return $this->_get_resultsv2('ssr_sealed_secret_registry', $filters, $this->order_by, $only_count, $debug);
-	}
 }

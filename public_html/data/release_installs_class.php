@@ -9,6 +9,7 @@
  * also records the public commit and log entry its statement names. The
  * Updates page (/admin/admin_updates) shows them as the site's install history.
  *
+ * @version 1.1 - the collection lists by the built-in query; it writes none of its own
  * @version 1.0
  */
 class ReleaseInstall extends SystemBase {
@@ -45,12 +46,4 @@ class ReleaseInstall extends SystemBase {
 
 class MultiReleaseInstall extends SystemMultiBase {
 	protected static $model_class = 'ReleaseInstall';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = array();
-		if (isset($this->options['outcome'])) {
-			$filters['rin_outcome'] = array($this->options['outcome'], PDO::PARAM_STR);
-		}
-		return $this->_get_resultsv2('rin_release_installs', $filters, $this->order_by, $only_count, $debug);
-	}
 }

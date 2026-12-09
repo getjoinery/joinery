@@ -85,19 +85,10 @@ function get_users_who_answered() {
 
 		return $q->fetch()->count;;
 	}	
-	
 }
 
 class MultiSurvey extends SystemMultiBase {
 	protected static $model_class = 'Survey';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-        
-        
-        return $this->_get_resultsv2('svy_surveys', $filters, $this->order_by, $only_count, $debug);
-    }
-
 }
 
 ?>

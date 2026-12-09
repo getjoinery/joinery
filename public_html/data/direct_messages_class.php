@@ -16,6 +16,7 @@
  * open and a pass that stops part way resumes where it stopped. The rows are
  * the history the group, event and user pages list.
  *
+ * @version 1.3 - the collection lists by the built-in query; it writes none of its own
  * @version 1.2 - each send is unrecorded: dmr_direct_message_recipients is its record
  * @version 1.1 - the dmg_eml_email_id deletion rule names eml_emails outright: on a site without the email_lists
  *   plugin the prefix resolved to nothing and the rule was never registered, with a warning every update (B31)
@@ -325,9 +326,4 @@ class DirectMessageException extends SystemBaseException {}
 
 class MultiDirectMessage extends SystemMultiBase {
 	protected static $model_class = 'DirectMessage';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = array();
-		return $this->_get_resultsv2('dmg_direct_messages', $filters, $this->order_by, $only_count, $debug);
-	}
 }

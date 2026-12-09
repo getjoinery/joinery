@@ -12,6 +12,7 @@
  *
  * Written and read with SQL by SecretReplacementList only, in bulk.
  *
+ * @version 1.1 - the collection lists by the built-in query; it writes none of its own
  * @version 1.0 (specs/security_weak_spots_2026_11.md WP6)
  */
 class SecretReplacementSnapshot extends SystemBase {
@@ -30,13 +31,5 @@ class SecretReplacementSnapshot extends SystemBase {
 
 class MultiSecretReplacementSnapshot extends SystemMultiBase {
 	protected static $model_class = 'SecretReplacementSnapshot';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = array();
-		if (isset($this->options['list_started'])) {
-			$filters['srs_list_started'] = array($this->options['list_started'], PDO::PARAM_STR);
-		}
-		return $this->_get_resultsv2('srs_secret_replacement_snapshots', $filters, $this->order_by, $only_count, $debug);
-	}
 }
 ?>

@@ -14,6 +14,7 @@
  * install of the same name, and this record must not be. Written and read by
  * PluginInstallIdentity only (spec plugin_install_identity, design 3).
  *
+ * @version 1.1 - the collection lists by the built-in query; it writes none of its own
  * @version 1.0
  */
 
@@ -38,15 +39,4 @@ class PluginInstallLedgerEntry extends SystemBase {
 
 class MultiPluginInstallLedgerEntry extends SystemMultiBase {
 	protected static $model_class = 'PluginInstallLedgerEntry';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$filters = array();
-		if (isset($this->options['install_id'])) {
-			$filters['pil_install_id'] = array($this->options['install_id'], PDO::PARAM_STR);
-		}
-		if (isset($this->options['plugin'])) {
-			$filters['pil_plugin'] = array($this->options['plugin'], PDO::PARAM_STR);
-		}
-		return $this->_get_resultsv2('pil_plugin_install_ledger', $filters, $this->order_by, $only_count, $debug);
-	}
 }

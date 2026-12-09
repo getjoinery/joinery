@@ -273,20 +273,10 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
 			'message' => $rolled_days . ' day(s) rolled up, ' . $removed . ' row(s) pruned' . $more,
 		);
 	}
-
 }
 
 class MultiVisitorEvent extends SystemMultiBase {
 	protected static $model_class = 'VisitorEvent';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-        
-        // Note: 'code' filter removed - vse_code field does not exist in model
-        
-        return $this->_get_resultsv2('vse_visitor_events', $filters, $this->order_by, $only_count, $debug);
-    }
-
 }
 
 ?>

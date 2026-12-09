@@ -5,6 +5,7 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 /**
  * Theme — a theme's database row.
  *
+ * @version 1.3 - the collection lists by the built-in query; it writes none of its own
  * @version 1.2 - thm_kind: 'page' or 'style', decided by the theme's contents at
  *                registration (specs/style_themes.md WP1); is_style()
  * @version 1.1 - thm_trust records who built the installed files (specs/package_signing.md WP3)
@@ -320,27 +321,5 @@ class MultiTheme extends SystemMultiBase {
     public static $table_name = 'thm_themes';
     public static $table_primary_key = 'thm_theme_id';
     protected static $default_options = array();
-    
-    protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-        
-        if (isset($this->options['thm_is_active'])) {
-            $filters['thm_is_active'] = [$this->options['thm_is_active'], PDO::PARAM_BOOL];
-        }
-        
-        if (isset($this->options['thm_receives_upgrades'])) {
-            $filters['thm_receives_upgrades'] = [$this->options['thm_receives_upgrades'], PDO::PARAM_BOOL];
-        }
-
-        if (isset($this->options['thm_is_system'])) {
-            $filters['thm_is_system'] = [$this->options['thm_is_system'], PDO::PARAM_BOOL];
-        }
-
-        if (isset($this->options['thm_status'])) {
-            $filters['thm_status'] = [$this->options['thm_status'], PDO::PARAM_STR];
-        }
-        
-        return $this->_get_resultsv2('thm_themes', $filters, $this->order_by, $only_count, $debug);
-    }
 }
 ?>

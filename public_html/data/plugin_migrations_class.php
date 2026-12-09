@@ -41,21 +41,10 @@ class PluginMigration extends SystemBase {    public static $prefix = 'plm';
         'plm_down_sql' => array('type'=>'text'),
         'plm_error_message' => array('type'=>'text'),
     );
-
 }
 
 class MultiPluginMigration extends SystemMultiBase {
 	protected static $model_class = 'PluginMigration';
-
-    protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-
-        if (isset($this->options['plugin_name'])) {
-            $filters['plm_plugin_name'] = [$this->options['plugin_name'], PDO::PARAM_STR];
-        }
-
-        return $this->_get_resultsv2('plm_plugin_migrations', $filters, $this->order_by, $only_count, $debug);
-    }
 }
 
 ?>

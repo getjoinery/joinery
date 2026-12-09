@@ -40,22 +40,10 @@ class Url extends SystemBase {
 	    'url_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'url_delete_time' => array('type'=>'timestamp(6)'),
 	);
-
 }
 
 class MultiUrl extends SystemMultiBase {
 	protected static $model_class = 'Url';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-
-        if (isset($this->options['incoming'])) {
-            $filters['url_incoming'] = [$this->options['incoming'], PDO::PARAM_STR];
-        }
-
-
-        return $this->_get_resultsv2('url_urls', $filters, $this->order_by, $only_count, $debug);
-    }
 }
 
 ?>

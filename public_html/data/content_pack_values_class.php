@@ -38,9 +38,4 @@ class ContentPackValue extends SystemBase {
 
 class MultiContentPackValue extends SystemMultiBase {
 	protected static $model_class = 'ContentPackValue';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-		$sorts = !empty($this->order_by) ? $this->order_by : array();
-		return $this->_get_resultsv2('cpv_content_pack_values', array(), $sorts, $only_count, $debug);
-	}
 }

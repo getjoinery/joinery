@@ -47,22 +47,10 @@ class ActivationCode extends SystemBase {	public static $prefix = 'act';
 	    'act_phn_phone_number_id' => array('type'=>'int4'),
 	    'act_delete_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 	);
-
 }
 
 class MultiActivationCode extends SystemMultiBase {
 	protected static $model_class = 'ActivationCode';
-
-	protected function getMultiResults($only_count = false, $debug = false) {
-        $filters = [];
-
-        if (isset($this->options['code'])) {
-            $filters['act_code'] = [$this->options['code'], PDO::PARAM_STR];
-        }
-
-        return $this->_get_resultsv2('act_activation_codes', $filters, $this->order_by, $only_count, $debug);
-    }
-
 }
 
 ?>
