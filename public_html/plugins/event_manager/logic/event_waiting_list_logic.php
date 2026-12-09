@@ -42,6 +42,14 @@ function event_waiting_list_logic(array $input): LogicResult {
 			$user = new User($session->get_user_id(), TRUE);
 		}
 		else{
+			// A visitor's signup here makes an account, as the sign-up page
+			// does, so it is counted with it: one limit, however the accounts
+			// are being made. The puzzles below do not cap how fast.
+			if (!RequestLogger::check_attempt_limit('register', 5, 900, NULL)) {
+				return LogicResult::error('Too many sign-up attempts from this location. Please wait a few minutes and try again.');
+			}
+			RequestLogger::log('register', 'waiting_list_attempt', TRUE);
+
 			$formwriter = new FormWriterV2HTML5('form1');
 			if(!$formwriter->honeypot_check($_POST)){
 				LibraryFunctions::display_404_page();

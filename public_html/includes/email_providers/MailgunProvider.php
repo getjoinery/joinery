@@ -20,6 +20,7 @@
  * Implements SendingDomainRegistrar: the same API can create a sending domain,
  * which is what makes the machine sender ceremony's register step a button.
  *
+ * @version 1.15 - an inbound signature must be recent (a day), and names its signed pair so the webhook takes it once
  * @version 1.14 - a send the key may not make through a picked account domain (401/403) goes again through the
  *   configured mailgun_domain, and that domain is not picked again this request (B25, found live on dev 11-22)
  * @version 1.13 - recipient-variables that cannot be encoded fail the chunk rather than going out empty
@@ -888,6 +889,9 @@ class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, Api
         ];
     }
 
+    /** How old (or far ahead) a signed inbound timestamp may be, in seconds. */
+    const INBOUND_SIGNATURE_MAX_AGE = 86400;
+
     /**
      * Verify Mailgun's HMAC signature and pull raw MIME ('body-mime') + recipient.
      * Returns null on signature failure or missing fields.
@@ -914,6 +918,15 @@ class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, Api
             return null;
         }
 
+        // Mailgun signs the timestamp and token, not the message beside them,
+        // so a signed pair is good for one delivery and only while it is
+        // fresh: an old one is refused here, and the webhook takes each pair
+        // once ('once'). A day covers Mailgun's own retries of a delivery.
+        if (!ctype_digit((string)$timestamp) || abs(time() - (int)$timestamp) > self::INBOUND_SIGNATURE_MAX_AGE) {
+            error_log('[MailgunProvider] inbound rejected — signature timestamp is not recent');
+            return null;
+        }
+
         $raw_mime = $post['body-mime'] ?? '';
         $recipient = $post['recipient'] ?? '';
 
@@ -925,6 +938,7 @@ class MailgunProvider implements EmailServiceProvider, InboundEmailProvider, Api
         $out = [
             'raw_mime' => (string)$raw_mime,
             'recipient' => (string)$recipient,
+            'once' => hash('sha256', $timestamp . '|' . $token),
         ];
 
         $auth = self::extractAuth((string)$raw_mime, $post);

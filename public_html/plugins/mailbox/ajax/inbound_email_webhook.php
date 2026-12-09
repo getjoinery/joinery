@@ -8,6 +8,7 @@
  * delegates signature verification + payload extraction to the provider,
  * and then hands off to InboundEmailRouter::processEmail().
  *
+ * @version 1.2 - a delivery whose signature does not cover its message is taken once (the provider's once value)
  * @version 1.1 - writes after verification are the server's own (declared_permissions 3.2)
  * @version 1.0
  */
@@ -77,6 +78,18 @@ if ($result === null) {
 	exit();
 }
 
+// A provider whose signature does not cover the message names what was signed
+// ('once'): that is taken for one delivery. A second arrival carrying it is a
+// retry of mail already answered, or the signed part of an old delivery sent
+// again with another message beside it. It is recorded only once the answer
+// is final, so a delivery this server asked to have retried is taken again.
+$once = isset($result['once']) ? substr((string)$result['once'], 0, 64) : '';
+if ($once !== '' && !RequestLogger::rate_limit_state('mailbox_inbound_once', 1, 2 * 86400, true, null, $once)['allowed']) {
+	http_response_code(406);
+	echo 'Already delivered';
+	exit();
+}
+
 // The provider's signature verified above is the authority: no person is behind what this
 // writes, so every write from here on is the server's own (spec
 // declared_permissions 3.2).
@@ -90,6 +103,10 @@ try {
 	http_response_code(503);
 	echo 'Temporary failure';
 	exit();
+}
+
+if ($once !== '' && ($exit_code === 0 || $exit_code === 67)) {
+	RequestLogger::log('mailbox_inbound_once', $key, true, array('key' => $once));
 }
 
 if ($exit_code === 0) {

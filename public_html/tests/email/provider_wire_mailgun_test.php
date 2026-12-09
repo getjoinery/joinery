@@ -419,5 +419,29 @@ $m2 = (new EmailMessage())->from('sender@mg.example.test')->to('one@example.com'
 check((new MailgunProvider())->send($m2) === false && count($GLOBALS['mg_history']) === 1,
 	'a 401 through the configured domain itself is a failed send, not retried');
 
+section('Inbound: a signed pair is fresh and names itself for one delivery');
+// Mailgun signs timestamp and token only. The message beside them is not
+// covered, so the pair must be recent, and the webhook takes each one once.
+harness_set_setting_mem('mailgun_webhook_signing_key', 'whsec-inbound-test');
+$mg_signed = function (int $ts, string $token, string $mime = "Subject: x\r\n\r\nbody") {
+	return array('timestamp' => (string)$ts, 'token' => $token,
+		'signature' => hash_hmac('sha256', $ts . $token, 'whsec-inbound-test'),
+		'body-mime' => $mime, 'recipient' => 'a@example.com');
+};
+$fresh = (new MailgunProvider())->handleInbound($mg_signed(time(), 'tok-one'), '');
+check(is_array($fresh) && preg_match('/^[0-9a-f]{64}$/', (string)($fresh['once'] ?? '')) === 1, 'a fresh signed delivery is taken and carries its once value');
+$ts_now = time();
+$a = (new MailgunProvider())->handleInbound($mg_signed($ts_now, 'tok-three'), '');
+$b = (new MailgunProvider())->handleInbound($mg_signed($ts_now, 'tok-three', "Subject: other\r\n\r\nswapped"), '');
+check(is_array($a) && is_array($b) && $a['once'] === $b['once'], 'and carries the same once value, which is what the webhook refuses the second time');
+check((new MailgunProvider())->handleInbound($mg_signed(time() - MailgunProvider::INBOUND_SIGNATURE_MAX_AGE - 60, 'tok-old'), '') === null,
+	'a correctly signed pair older than a day is refused');
+check((new MailgunProvider())->handleInbound($mg_signed(time() + MailgunProvider::INBOUND_SIGNATURE_MAX_AGE + 60, 'tok-ahead'), '') === null,
+	'and one dated a day ahead');
+$webhook = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/ajax/inbound_email_webhook.php'));
+check(strpos($webhook, "rate_limit_state('mailbox_inbound_once', 1, 2 * 86400, true, null, \$once)") !== false
+	&& strpos($webhook, "RequestLogger::log('mailbox_inbound_once', \$key, true, array('key' => \$once))") !== false,
+	'the webhook refuses a once value it has recorded, and records one when its answer is final');
+
 harness_finish();
 
