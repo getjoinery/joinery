@@ -22,6 +22,8 @@
  * incrementals whose full is gone, which is not a smaller backup — it is no
  * backup, and it looks like a restore point right up until someone needs it.
  *
+ * @version 1.16 - prune() reads each object's own lock date before a surplus point goes (lock_holds()): a point
+ *                 held longer than the target's setting says is kept whole until every object is free
  * @version 1.15 - check_shelf() reads every restore point's index in each held chain, not only the newest, and
  *                 names the restore points that cannot bring back what backup storage lacks (compare_chain_indexes)
  * @version 1.14 - check_shelf() also answers 'missing': every location an index it read marks stored that the
@@ -250,6 +252,14 @@ class FleetBackupRetention {
 						$newest = max($newest, $written[$key] ?? 0);
 					}
 					if ($sp['target']->held_until($newest ?: $now) > $now) {
+						$kept_groups[] = $group;
+						continue;
+					}
+					// The target's setting says how long what is written NOW is
+					// held. What is stored may be held longer: written by another
+					// management node, or before the setting was lowered. The
+					// objects' own dates decide.
+					if (self::lock_holds($sp, $group['keys'], $written, $now)) {
 						$kept_groups[] = $group;
 						continue;
 					}
@@ -865,6 +875,30 @@ class FleetBackupRetention {
 	 * @return string[] the keys deleted
 	 */
 	/** key => when the provider says it was written (unix time), for the keys a listing dated. */
+	/**
+	 * Whether object lock still holds any of these keys, by the date each
+	 * object carries in backup storage (its retain-until date), with the
+	 * margin held_until() allows for the clocks. Asked newest-written first,
+	 * the one held longest, so a point still held costs one request. A date
+	 * that cannot be read counts as held: the point waits for a later pass.
+	 */
+	private static function lock_holds(array $sp, array $keys, array $written, int $now): bool {
+		usort($keys, function ($x, $y) use ($written) { return ($written[$y] ?? 0) <=> ($written[$x] ?? 0); });
+		foreach ($keys as $key) {
+			try {
+				$h = S3Signer::head($sp['creds'], $sp['bucket'], '/' . ltrim((string)$key, '/'));
+			} catch (Throwable $e) {
+				return true;
+			}
+			$status = (int)($h['status'] ?? 0);
+			if ($status === 404) { continue; }
+			if ($status < 200 || $status >= 300) { return true; }
+			$until = strtotime((string)($h['headers']['x-amz-object-lock-retain-until-date'] ?? ''));
+			if ($until && $until + 900 > $now) { return true; }
+		}
+		return false;
+	}
+
 	private static function written_times(array $objects): array {
 		$out = array();
 		foreach ($objects as $obj) {

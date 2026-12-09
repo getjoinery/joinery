@@ -451,6 +451,56 @@ $r5 = FleetBackupRetention::prune($node5, 7, null, time() + 61 * 86400);
 check($r5['error'] === '' && !$has('spl', $lkeys[$l45][0]) && !$has('spl', $lkeys[$l45][1]) && $has('spl', $lkeys[$l01][0]),
 	'once the lock has passed, a later pass deletes it, and the newest verified chain stays', json_encode($r5['error']));
 
+section('A point held longer than the target says is kept whole by its objects\' own dates');
+// What another management node wrote under a longer lock: the target here
+// says 30 days, the objects say otherwise.
+$st = $make_target('Lock short', 'sps');
+$st->set('bkt_lock_days', 30);
+$st->save();
+$st = new BackupTarget($st->key, TRUE);
+$node_h = $make_node('Held');
+$n_h = $track(StorageSpace::open($st, StorageSpace::OWNER_NODE, (int)$node_h->key, (string)$node_h->get('mgn_slug')));
+$s45 = 'chain-' . gmdate('Ymd_His', time() - 45 * 86400);
+$s30 = 'chain-' . gmdate('Ymd_His', time() - 30 * 86400);
+$s01 = 'chain-' . gmdate('Ymd_His', time() - 86400);
+$skeys = array();
+foreach (array($s45, $s30, $s01) as $c) {
+	foreach (array('data-0000.tar.gz.enc', 'manifest-0000.json') as $name) {
+		$f = tempnam(sys_get_temp_dir(), 'sps');
+		file_put_contents($f, $c . $name);
+		S3Signer::put_file($st->get_credentials(), 'sps', '/' . $n_h->base() . 'manager/' . $c . '/' . $name, $f);
+		@unlink($f);
+		$skeys[$c][] = $n_h->base() . 'manager/' . $c . '/' . $name;
+	}
+}
+// Written 45 days ago, so the target's 30 days have passed for both.
+foreach ($skeys[$s45] as $k) {
+	touch(s3fx_object_file($fx['dir'], 'sps', '/' . $k), time() - 45 * 86400);
+}
+// The old chain's first object is free; its second is held five more days.
+file_put_contents(s3fx_object_file($fx['dir'], 'sps', '/' . $skeys[$s45][0]) . '.lock', gmdate('Y-m-d\TH:i:s\Z', time() - 86400));
+file_put_contents(s3fx_object_file($fx['dir'], 'sps', '/' . $skeys[$s45][1]) . '.lock', gmdate('Y-m-d\TH:i:s\Z', time() + 5 * 86400));
+$v_h = new ManagementJob(NULL);
+$v_h->set('mjb_mgn_managed_node_id', (int)$node_h->key);
+$v_h->set('mjb_job_type', 'verify_backup');
+$v_h->set('mjb_status', 'completed');
+$v_h->set('mjb_commands', array());
+$v_h->set('mjb_parameters', json_encode(array('chain_id' => $s01, 'space_id' => (int)$n_h->key, 'profile' => 'manager')));
+$v_h->set('mjb_result', json_encode(array('verify_status' => 'pass', 'level' => 2)));
+$v_h->set('mjb_completed_time', gmdate('Y-m-d H:i:s'));
+$v_h->save();
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $v_h->key);
+FleetBackupRetention::prune($node_h, 7);
+$r_h = FleetBackupRetention::prune($node_h, 7, null, time() + 21 * 3600);
+check($r_h['error'] === '' && $has('sps', $skeys[$s45][0]) && $has('sps', $skeys[$s45][1]) && $r_h['pruned'] === 0
+	&& isset((new StorageSpace($n_h->key, TRUE))->surplus_listed()[$s45]),
+	'a surplus chain with one object still held loses none of its objects, and stays listed surplus',
+	json_encode($r_h) );
+file_put_contents(s3fx_object_file($fx['dir'], 'sps', '/' . $skeys[$s45][1]) . '.lock', gmdate('Y-m-d\TH:i:s\Z', time() - 60));
+$r_h = FleetBackupRetention::prune($node_h, 7, null, time() + 31 * 86400);
+check($r_h['error'] === '' && !$has('sps', $skeys[$s45][0]) && !$has('sps', $skeys[$s45][1]) && $has('sps', $skeys[$s01][0]),
+	'once every object is free, a later pass deletes the chain whole', json_encode($r_h['error']));
+
 section('A node removed from the dashboard takes no new backups');
 $node2 = new ManagedNode($node2->key, TRUE);
 $node2->soft_delete();

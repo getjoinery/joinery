@@ -2458,7 +2458,10 @@ cannot erase the backups.
   `BackupHistory::held_until()`, and for a chain the newest `LastModified` in
   its folder, which a failed run may have written after the last success; the
   listing's `LastModified` on the management node) — a surplus point is left as it is, still recorded surplus, and the
-  first pass after its date deletes it. Should the clocks disagree by more
+  first pass after its date deletes it. The management node also reads each
+  object's own retain-until date before a point goes
+  (`FleetBackupRetention::lock_holds()`), so a point another management node
+  wrote under a longer lock is kept whole until its last object is free. Should the clocks disagree by more
   than that and a delete inside a point be refused, the rest of the point waits
   the same way, without an error. The offloaded-files prune remembers each
   delete it could not make, and every candidate of a pass that could not read
