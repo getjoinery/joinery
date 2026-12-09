@@ -23,38 +23,7 @@
 
 	if($_POST){
 
-		if($_POST['fil_description']){
-				$_POST['fil_description'] = $_POST['fil_description'];
-		}
-
-		if($_POST['fil_min_permission'] === NULL || $_POST['fil_min_permission'] === ''){
-			$file->set('fil_min_permission', NULL);
-		}
-		else{
-			$file->set('fil_min_permission', $_POST['fil_min_permission']);
-		}
-
-		if($_POST['fil_grp_group_id'] === NULL || $_POST['fil_grp_group_id'] === ''){
-			$file->set('fil_grp_group_id', NULL);
-		}
-		else{
-			$file->set('fil_grp_group_id', $_POST['fil_grp_group_id']);
-		}
-
-		// Access gate: value is "" (ungated) or "{provider}:{ref}".
-		$access_gate = $_POST['access_gate'] ?? '';
-		if($access_gate === ''){
-			$file->set('fil_access_provider', NULL);
-			$file->set('fil_access_ref', NULL);
-		}
-		else{
-			list($gate_provider, $gate_ref) = array_pad(explode(':', $access_gate, 2), 2, NULL);
-			$file->set('fil_access_provider', $gate_provider);
-			$file->set('fil_access_ref', ($gate_ref === NULL || $gate_ref === '') ? NULL : (int)$gate_ref);
-		}
-
-		$tier_min_level = $_POST['fil_tier_min_level'] ?? '';
-		$file->set('fil_tier_min_level', ($tier_min_level === '' || $tier_min_level === NULL) ? NULL : (int)$tier_min_level);
+		AccessFields::apply($file, 'fil', $_POST);
 
 		$editable_fields = array('fil_description', 'fil_title');
 
@@ -100,51 +69,7 @@
 		'htmlmode' => 'no'
 	]);
 
-	$optionvals = array(null => 'Public (anyone)', 0=>'Any logged in user (0)', 5=>'Assistant (5)', 8=>'Admin (8)', 10 => 'Master Admin (10)');
-	$formwriter->dropinput("fil_min_permission", "Permission level can access", [
-		'options' => $optionvals
-	]);
-
-	$groups = new MultiGroup(
-		array('category'=>'user'),  //SEARCH
-		NULL,		//SORT BY => DIRECTION
-		NULL,  //NUM PER PAGE
-		NULL);  //OFFSET
-	$groups->load();
-
-	$optionvals1[NULL] = 'All';
-	$optionvals2 = $groups->get_dropdown_array();
-	$optionvals = $optionvals1 + $optionvals2;  // + keeps the group ids as keys; array_merge renumbers them
-	$formwriter->dropinput("fil_grp_group_id", "Group can access", [
-		'options' => $optionvals
-	]);
-
-	// Access gate picker: "All" plus, per registered gate provider, each of
-	// its references. Value encodes "{provider}:{ref}".
-	require_once(PathHelper::getIncludePath('includes/AccessGateRegistry.php'));
-	$gate_options = ['' => 'All'];
-	foreach(AccessGateRegistry::all() as $gate){
-		foreach($gate->options() as $ref => $ref_label){
-			$gate_options[$gate->key().':'.$ref] = $gate->label().': '.$ref_label;
-		}
-	}
-	$current_gate = $file->get('fil_access_provider') ? $file->get('fil_access_provider').':'.$file->get('fil_access_ref') : '';
-	$formwriter->dropinput("access_gate", "Access restricted to", [
-		'options' => $gate_options,
-		'value'   => $current_gate
-	]);
-
-	// Tier Gating
-	require_once(PathHelper::getIncludePath('data/subscription_tiers_class.php'));
-	$tier_options = ['' => 'No tier required'];
-	$all_tiers = MultiSubscriptionTier::GetAllActive();
-	foreach ($all_tiers as $tier) {
-		$tier_options[$tier->get('sbt_tier_level')] = htmlspecialchars($tier->get('sbt_display_name')) . ' (Level ' . $tier->get('sbt_tier_level') . ')';
-	}
-	$formwriter->dropinput('fil_tier_min_level', 'Minimum Tier Required', [
-		'options' => $tier_options,
-		'helptext' => 'Restrict this file to users with this subscription tier or higher'
-	]);
+	AccessFields::draw($formwriter, $file, 'fil', 'file');
 
 	if($file->is_image()){
 	/*

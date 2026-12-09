@@ -37,6 +37,7 @@
  *   ClassAutoloader::modelPrefixes() — the cached prefix index — instead of
  *   loading every data class on the platform (~400 files, ~400 ms per page
  *   with a prefixed field, every request); a shared prefix tries each model
+ * @version 2.26.0 - autofocus and autocomplete are prepared for every field type and written by buildFocusAttributes()
  * @version 2.25.1 - antispam_question_check() reads a missing answer as '' (a bot's direct post) rather than warning (specs/post_release_fleet_defects.md B4.4)
  * @version 2.25.0
  * @changelog 2.25.0 - A help_modal step may be an array (text/url/url_label) so a guide can link each step to the exact vendor page it happens on; same https-only guard as the bottom link
@@ -2962,12 +2963,25 @@ abstract class FormWriterV2Base {
         if (!empty($data['disabled'])) $attrs .= ' disabled';
         if (!empty($data['required'])) $attrs .= ' required';
         if (!empty($data['readonly'])) $attrs .= ' readonly';
-        if (!empty($data['autofocus'])) $attrs .= ' autofocus';
-        if (!empty($data['autocomplete'])) $attrs .= ' autocomplete="' . htmlspecialchars($data['autocomplete']) . '"';
+        $attrs .= $this->buildFocusAttributes($data);
         if (!empty($data['inputmode'])) $attrs .= ' inputmode="' . htmlspecialchars($data['inputmode']) . '"';
         foreach ($extra_keys as $key => $attr_name) {
             if (isset($data[$key])) $attrs .= ' ' . $attr_name . '="' . htmlspecialchars($data[$key]) . '"';
         }
+        return $attrs;
+    }
+
+    /**
+     * Build the autofocus and autocomplete attributes, for a control that does
+     * not take the rest of buildCommonAttributes(). A group of controls (radio
+     * choices, a checkbox list, the time selects) gives them to its first one.
+     * @param array $data Prepared data array, or a field's options
+     * @return string HTML attribute string
+     */
+    protected function buildFocusAttributes($data) {
+        $attrs = '';
+        if (!empty($data['autofocus'])) $attrs .= ' autofocus';
+        if (!empty($data['autocomplete']) && is_string($data['autocomplete'])) $attrs .= ' autocomplete="' . htmlspecialchars($data['autocomplete']) . '"';
         return $attrs;
     }
 
@@ -3257,6 +3271,8 @@ abstract class FormWriterV2Base {
             'navigate_on_change' => !empty($options['navigate_on_change']),
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
             'visibility_rules' => $options['visibility_rules'] ?? null,
         ];
@@ -3280,6 +3296,8 @@ abstract class FormWriterV2Base {
             'required' => !empty($options['required']),
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
             'visibility_rules' => $options['visibility_rules'] ?? null,
             'switch' => !empty($options['switch']),
@@ -3298,6 +3316,8 @@ abstract class FormWriterV2Base {
             'required' => !empty($options['required']),
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
             'visibility_rules' => $options['visibility_rules'] ?? null,
             // Card layout: 'descriptions' maps each option value to outcome
@@ -3325,6 +3345,8 @@ abstract class FormWriterV2Base {
             'required' => !empty($options['required']),
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
         ];
     }
@@ -3344,6 +3366,8 @@ abstract class FormWriterV2Base {
             'disabled' => !empty($options['disabled']),
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
         ];
     }
@@ -3374,6 +3398,8 @@ abstract class FormWriterV2Base {
             'disabled' => !empty($options['disabled']),
             'date_errors' => $this->errors[$name . '_dateinput'] ?? [],
             'time_errors' => $this->errors[$name . '_timeinput'] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
         ];
     }
@@ -3389,6 +3415,8 @@ abstract class FormWriterV2Base {
             'required' => !empty($options['required']),
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
         ];
     }
@@ -3448,6 +3476,8 @@ abstract class FormWriterV2Base {
             'maxlength' => $options['maxlength'] ?? null,
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
         ];
     }
@@ -3476,6 +3506,8 @@ abstract class FormWriterV2Base {
             'type' => $type,
             'has_errors' => isset($this->errors[$name]),
             'errors' => $this->errors[$name] ?? [],
+            'autofocus' => !empty($options['autofocus']),
+            'autocomplete' => $options['autocomplete'] ?? '',
             'helptext' => $options['helptext'] ?? '',
             'visibility_rules' => $options['visibility_rules'] ?? null,
         ];

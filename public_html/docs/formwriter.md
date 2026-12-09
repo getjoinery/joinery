@@ -307,6 +307,16 @@ $formwriter->textinput('totp_code', 'Code from your app', [
     'autocomplete' => 'one-time-code'
 ]);
 
+// autofocus and autocomplete work on every field type. A group of controls
+// (radio choices, a checkbox list, the time selects, a date-time pair) gives
+// them to its first control. A browser reads autocomplete on text, select and
+// textarea controls only, so pass it where it means something.
+$formwriter->dropinput('country', 'Country', [
+    'options' => $countries,
+    'autofocus' => true,
+    'autocomplete' => 'country'
+]);
+
 // With prepend text (Bootstrap)
 $formwriter->textinput('pag_link', 'Link', [
     'prepend' => $settings->get_setting('webDir').'/page/'

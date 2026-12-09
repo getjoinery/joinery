@@ -5,6 +5,7 @@
  * Pure HTML5 form generation with semantic markup and no CSS framework dependencies.
  * Provides accessible, standards-compliant forms that any theme can style.
  *
+ * @version 2.13.0 - one error block and one help line for every field type (buildErrorBlock, buildHelpText); autofocus and autocomplete reach every field type; the checkbox list, time and date-time controls point at their error; the image picker shows its errors and help
  * @version 2.12.0 - a submit button's 'busy' is data-jy-busy
  * @version 2.11.0 - a hidden field with 'browser_timezone' carries data-jy-browser-timezone
  * @version 2.10.0 - a radio choice named in 'disabled_values' is disabled
@@ -29,6 +30,36 @@
 require_once(PathHelper::getIncludePath('includes/FormWriterV2Base.php'));
 
 class FormWriterV2HTML5 extends FormWriterV2Base {
+
+    /**
+     * The list of a field's errors, under the id its control points at
+     * (buildErrorAttributes()). Every field type writes its errors with this.
+     *
+     * @param array $data has_errors, name, errors
+     * @return string HTML, or '' when the field has no error
+     */
+    protected function buildErrorBlock($data) {
+        if (empty($data['has_errors'])) return '';
+        $html = '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
+        $html .= '<ul class="error-list">';
+        foreach ($data['errors'] as $error) {
+            $html .= '<li>' . htmlspecialchars($error) . '</li>';
+        }
+        $html .= '</ul>';
+        $html .= '</div>';
+        return $html;
+    }
+
+    /**
+     * A field's help line. Every field type writes its help with this.
+     *
+     * @param array $data helptext
+     * @return string HTML, or '' when the field has none
+     */
+    protected function buildHelpText($data) {
+        if (empty($data['helptext'])) return '';
+        return '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
+    }
 
     /**
      * Render a text input field with HTML5 markup
@@ -74,19 +105,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         $html .= '>';
         $html .= $data['after_control'] ?? '';
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         // "How do I get this?" — the trigger sits under the field with the help
         // text, because that is where someone looks when a field asks for
@@ -222,10 +243,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= ' data-jy-ajax-select="' . htmlspecialchars($data['ajaxendpoint']) . '"';
         }
 
-        if ($data['has_errors']) {
-            $html .= ' aria-invalid="true"';
-            $html .= ' aria-describedby="' . htmlspecialchars($data['name']) . '_error"';
-        }
+        $html .= $this->buildFocusAttributes($data);
+        $html .= $this->buildErrorAttributes($data);
 
         $html .= '>';
 
@@ -248,19 +267,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= $this->buildAjaxSelectScript($id, $data['ajaxendpoint']);
         }
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 
@@ -299,10 +308,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= ' required';
         }
 
-        if ($data['has_errors']) {
-            $html .= ' aria-invalid="true"';
-            $html .= ' aria-describedby="' . htmlspecialchars($data['name']) . '_error"';
-        }
+        $html .= $this->buildFocusAttributes($data);
+        $html .= $this->buildErrorAttributes($data);
 
         $html .= '>';
 
@@ -310,19 +317,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= '<label for="' . htmlspecialchars($id) . '" class="form-check-label">' . htmlspecialchars($data['label']) . '</label>';
         }
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 
@@ -354,6 +351,7 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= '<div class="jy-radio-cards">';
         }
 
+        $first_choice = true;
         foreach ($data['options_list'] as $opt_value => $opt_label) {
             $id = $data['name'] . '_' . $opt_value;
 
@@ -378,10 +376,11 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
                 $html .= ' required';
             }
 
-            if ($data['has_errors']) {
-                $html .= ' aria-invalid="true"';
-                $html .= ' aria-describedby="' . htmlspecialchars($data['name']) . '_error"';
+            if ($first_choice) {
+                $html .= $this->buildFocusAttributes($data);
+                $first_choice = false;
             }
+            $html .= $this->buildErrorAttributes($data);
 
             $html .= '>';
 
@@ -405,19 +404,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= '</div>';
         }
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 
@@ -448,6 +437,7 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= '</label>';
         }
 
+        $first_choice = true;
         foreach ($data['options_list'] as $opt_value => $opt_label) {
             $checkbox_id = $data['name'] . '_' . $opt_value;
 
@@ -464,25 +454,20 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             if (in_array($opt_value, $data['disabled'])) {
                 $html .= ' disabled';
             }
+            if ($first_choice) {
+                $html .= $this->buildFocusAttributes($data);
+                $first_choice = false;
+            }
+            $html .= $this->buildErrorAttributes($data);
 
             $html .= '>';
             $html .= '<label for="' . htmlspecialchars($checkbox_id) . '" class="form-check-label">' . htmlspecialchars((string)$opt_label) . '</label>';
             $html .= '</div>';
         }
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 
@@ -535,26 +520,14 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= ' max="' . htmlspecialchars($data['max']) . '"';
         }
 
-        if ($data['has_errors']) {
-            $html .= ' aria-invalid="true"';
-            $html .= ' aria-describedby="' . htmlspecialchars($data['name']) . '_error"';
-        }
+        $html .= $this->buildFocusAttributes($data);
+        $html .= $this->buildErrorAttributes($data);
 
         $html .= '>';
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 
@@ -592,7 +565,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
               . ' data-time-ampm="' . htmlspecialchars($id . '_ampm') . '"'
               . ' data-time-hidden="' . htmlspecialchars($id) . '">';
 
-        $html .= '<select id="' . htmlspecialchars($id) . '_hour" class="' . htmlspecialchars($class) . '" style="width: auto;">';
+        $html .= '<select id="' . htmlspecialchars($id) . '_hour" class="' . htmlspecialchars($class) . '" style="width: auto;"'
+              . $this->buildFocusAttributes($data) . $this->buildErrorAttributes($data) . '>';
         $html .= '<option value="">HH</option>';
         for ($i = 1; $i <= 12; $i++) {
             $selected = ($data['hour'] == $i) ? ' selected' : '';
@@ -602,7 +576,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
 
         $html .= '<span class="time-separator" style="font-weight: bold;">:</span>';
 
-        $html .= '<select id="' . htmlspecialchars($id) . '_minute" class="' . htmlspecialchars($class) . '" style="width: auto;">';
+        $html .= '<select id="' . htmlspecialchars($id) . '_minute" class="' . htmlspecialchars($class) . '" style="width: auto;"'
+              . $this->buildErrorAttributes($data) . '>';
         $html .= '<option value="">MM</option>';
         for ($i = 0; $i < 60; $i++) {
             $selected = ($data['minute'] == $i) ? ' selected' : '';
@@ -610,26 +585,17 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         }
         $html .= '</select>';
 
-        $html .= '<select id="' . htmlspecialchars($id) . '_ampm" class="' . htmlspecialchars($class) . '" style="width: auto;">';
+        $html .= '<select id="' . htmlspecialchars($id) . '_ampm" class="' . htmlspecialchars($class) . '" style="width: auto;"'
+              . $this->buildErrorAttributes($data) . '>';
         $html .= '<option value="AM"' . ($data['ampm'] === 'AM' ? ' selected' : '') . '>AM</option>';
         $html .= '<option value="PM"' . ($data['ampm'] === 'PM' ? ' selected' : '') . '>PM</option>';
         $html .= '</select>';
 
         $html .= '</div>';
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 
@@ -665,6 +631,11 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
 
         $html .= '<div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">';
 
+        // One error block for the pair; each half points at it when its own
+        // value is the one refused.
+        $date_error = ['has_errors' => !empty($data['date_errors']), 'name' => $data['name']];
+        $time_error = ['has_errors' => !empty($data['time_errors']), 'name' => $data['name']];
+        $time_class = $class . (!empty($data['time_errors']) ? ' is-invalid' : '');
         $date_class = $class;
         if (!empty($data['date_errors'])) {
             $date_class .= ' is-invalid';
@@ -678,6 +649,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         if ($data['readonly']) {
             $html .= ' readonly';
         }
+        $html .= $this->buildFocusAttributes($data);
+        $html .= $this->buildErrorAttributes($date_error);
         $html .= '>';
 
         $time_hour_id = $time_id . '_hour';
@@ -687,10 +660,11 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         $html .= '<input type="number"';
         $html .= ' id="' . htmlspecialchars($time_hour_id) . '"';
         $html .= ' name="' . htmlspecialchars($time_name . '_hour') . '"';
-        $html .= ' class="' . htmlspecialchars($class) . '" style="width: 70px;"';
+        $html .= ' class="' . htmlspecialchars($time_class) . '" style="width: 70px;"';
         $html .= ' min="1" max="12" placeholder="HH"';
         $html .= ' value="' . htmlspecialchars($data['hour']) . '"';
         if ($data['readonly']) $html .= ' readonly';
+        $html .= $this->buildErrorAttributes($time_error);
         $html .= '>';
 
         $html .= '<strong style="line-height: 1;">:</strong>';
@@ -698,17 +672,19 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         $html .= '<input type="number"';
         $html .= ' id="' . htmlspecialchars($time_minute_id) . '"';
         $html .= ' name="' . htmlspecialchars($time_name . '_minute') . '"';
-        $html .= ' class="' . htmlspecialchars($class) . '" style="width: 70px;"';
+        $html .= ' class="' . htmlspecialchars($time_class) . '" style="width: 70px;"';
         $html .= ' min="0" max="59" placeholder="MM"';
         $html .= ' value="' . htmlspecialchars($data['minute']) . '"';
         if ($data['readonly']) $html .= ' readonly';
+        $html .= $this->buildErrorAttributes($time_error);
         $html .= '>';
 
         $html .= '<select';
         $html .= ' id="' . htmlspecialchars($time_ampm_id) . '"';
         $html .= ' name="' . htmlspecialchars($time_name . '_ampm') . '"';
-        $html .= ' class="' . htmlspecialchars($class) . '" style="width: auto;"';
+        $html .= ' class="' . htmlspecialchars($time_class) . '" style="width: auto;"';
         if ($data['readonly']) $html .= ' disabled';
+        $html .= $this->buildErrorAttributes($time_error);
         $html .= '>';
         $html .= '<option value="AM"' . ($data['ampm'] === 'AM' ? ' selected' : '') . '>AM</option>';
         $html .= '<option value="PM"' . ($data['ampm'] === 'PM' ? ' selected' : '') . '>PM</option>';
@@ -716,17 +692,10 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
 
         $html .= '</div>';
 
-        if (!empty($data['date_errors'])) {
-            $html .= '<div class="form-error">';
-            foreach ($data['date_errors'] as $error) {
-                $html .= '<div>' . htmlspecialchars($error) . '</div>';
-            }
-            $html .= '</div>';
-        }
+        $pair_errors = array_merge($data['date_errors'] ?? [], $data['time_errors'] ?? []);
+        $html .= $this->buildErrorBlock(['has_errors' => !empty($pair_errors), 'name' => $data['name'], 'errors' => $pair_errors]);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 
@@ -775,26 +744,14 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= ' required';
         }
 
-        if ($data['has_errors']) {
-            $html .= ' aria-invalid="true"';
-            $html .= ' aria-describedby="' . htmlspecialchars($data['name']) . '_error"';
-        }
+        $html .= $this->buildFocusAttributes($data);
+        $html .= $this->buildErrorAttributes($data);
 
         $html .= '>';
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 
@@ -981,10 +938,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= ' required';
         }
 
-        if ($has_errors) {
-            $html .= ' aria-invalid="true"';
-            $html .= ' aria-describedby="' . htmlspecialchars($name) . '_error"';
-        }
+        $html .= $this->buildFocusAttributes($options);
+        $html .= $this->buildErrorAttributes(['has_errors' => $has_errors, 'name' => $name]);
 
         $html .= '>';
         $html .= htmlspecialchars($value);
@@ -994,19 +949,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= $chrome['close'];
         }
 
-        if ($has_errors) {
-            $html .= '<div id="' . htmlspecialchars($name) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($this->errors[$name] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
-
-        if (!empty($options['helptext'])) {
-            $html .= '<small class="form-help">' . htmlspecialchars($options['helptext']) . '</small>';
-        }
+        $html .= $this->buildErrorBlock(['has_errors' => $has_errors, 'name' => $name, 'errors' => $this->errors[$name] ?? []]);
+        $html .= $this->buildHelpText($options);
 
         $html .= '</div>';
 
@@ -1355,7 +1299,10 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             }
         }
 
-        $output .= '</div></div>';
+        $output .= '</div>';
+        $output .= $this->buildErrorBlock($data);
+        $output .= $this->buildHelpText($data);
+        $output .= '</div>';
 
         return $output;
     }
@@ -1411,10 +1358,8 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
             $html .= ' maxlength="' . intval($data['maxlength']) . '"';
         }
 
-        if ($data['has_errors']) {
-            $html .= ' aria-invalid="true"';
-            $html .= ' aria-describedby="' . htmlspecialchars($data['name']) . '_error"';
-        }
+        $html .= $this->buildFocusAttributes($data);
+        $html .= $this->buildErrorAttributes($data);
         $html .= $this->storedSecretAttributes($data);
 
         $html .= '>';
@@ -1422,19 +1367,9 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         $html .= '</textarea>';
         $html .= $data['after_control'] ?? '';
 
-        if ($data['has_errors']) {
-            $html .= '<div id="' . htmlspecialchars($data['name']) . '_error" class="form-error">';
-            $html .= '<ul class="error-list">';
-            foreach ($data['errors'] as $error) {
-                $html .= '<li>' . htmlspecialchars($error) . '</li>';
-            }
-            $html .= '</ul>';
-            $html .= '</div>';
-        }
+        $html .= $this->buildErrorBlock($data);
 
-        if ($data['helptext']) {
-            $html .= '<small class="form-help">' . htmlspecialchars($data['helptext']) . '</small>';
-        }
+        $html .= $this->buildHelpText($data);
 
         $html .= '</div>';
 

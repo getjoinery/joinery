@@ -91,9 +91,12 @@ A "blocking" entry removes its time from booking availability via the busy proje
 
 Four core actions expose the personal calendar over `/api/v1` (session
 credential; ownership enforced server-side — a foreign or missing entry is
-always "Entry not found", no existence oracle). They share the exact write
-path with the web form: the `_calendar_set_fields` / `_calendar_set_recurrence`
-/ scope-split helpers in `logic/calendar_logic.php`.
+always "Entry not found", no existence oracle). A save is one function,
+`_calendar_save_entry()` in `logic/calendar_logic.php`: the web form and the
+`calendar_entry_save` action each map their own field names onto it, and it
+does every check (zone, date, times, link, repeat rule, ownership, a deleted
+entry) and every write. `tests/calendar/entry_save_two_doors_test.php` sends
+the same entry through both and compares what is stored.
 
 | Action | Purpose |
 |---|---|

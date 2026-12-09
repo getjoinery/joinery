@@ -40,34 +40,7 @@
 			$video->set('vid_video_text', $_POST['vid_url']);
 		}
 
-		if($_POST['vid_min_permission'] === NULL || $_POST['vid_min_permission'] === ''){
-			$video->set('vid_min_permission', NULL);
-		}
-		else{
-			$video->set('vid_min_permission', $_POST['vid_min_permission']);
-		}
-
-		if($_POST['vid_grp_group_id'] === NULL || $_POST['vid_grp_group_id'] === ''){
-			$video->set('vid_grp_group_id', NULL);
-		}
-		else{
-			$video->set('vid_grp_group_id', $_POST['vid_grp_group_id']);
-		}
-
-		// Access gate: value is "" (ungated) or "{provider}:{ref}".
-		$access_gate = $_POST['access_gate'] ?? '';
-		if($access_gate === ''){
-			$video->set('vid_access_provider', NULL);
-			$video->set('vid_access_ref', NULL);
-		}
-		else{
-			list($gate_provider, $gate_ref) = array_pad(explode(':', $access_gate, 2), 2, NULL);
-			$video->set('vid_access_provider', $gate_provider);
-			$video->set('vid_access_ref', ($gate_ref === NULL || $gate_ref === '') ? NULL : (int)$gate_ref);
-		}
-
-		$tier_min_level = $_POST['vid_tier_min_level'] ?? '';
-		$video->set('vid_tier_min_level', ($tier_min_level === '' || $tier_min_level === NULL) ? NULL : (int)$tier_min_level);
+		AccessFields::apply($video, 'vid', $_POST);
 
 		$video->set('vid_title', $_POST['vid_title']);
 		$video->set('vid_description', $_POST['vid_description']);
@@ -155,51 +128,7 @@
 
 	//echo $formwriter->checkboxinput("List video in index", "vid_is_listed", "checkbox", "left", $file->get('vid_is_listed'), 1, "");
 
-	$optionvals = array('' => 'Public (anyone)', 0=>'Any logged in user (0)', 5=>'Assistant (5)', 8=>'Admin (8)', 10 => 'Master Admin (10)');
-	$formwriter->dropinput("vid_min_permission", "Permission level can access", [
-		'options' => $optionvals
-	]);
-
-	$groups = new MultiGroup(
-		array('category'=>'user'),  //SEARCH
-		NULL,		//SORT BY => DIRECTION
-		NULL,  //NUM PER PAGE
-		NULL);  //OFFSET
-	$groups->load();
-
-	$optionvals1[''] = 'All';  // FormWriter format: [value => label]
-	$optionvals2 = $groups->get_dropdown_array();
-	$optionvals = $optionvals1 + $optionvals2;  // + keeps the group ids as keys; array_merge renumbers them
-	$formwriter->dropinput("vid_grp_group_id", "Group can access", [
-		'options' => $optionvals
-	]);
-
-	// Access gate picker: "All" plus, per registered gate provider, each of
-	// its references. Value encodes "{provider}:{ref}".
-	require_once(PathHelper::getIncludePath('includes/AccessGateRegistry.php'));
-	$gate_options = ['' => 'All'];
-	foreach(AccessGateRegistry::all() as $gate){
-		foreach($gate->options() as $ref => $ref_label){
-			$gate_options[$gate->key().':'.$ref] = $gate->label().': '.$ref_label;
-		}
-	}
-	$current_gate = $video->get('vid_access_provider') ? $video->get('vid_access_provider').':'.$video->get('vid_access_ref') : '';
-	$formwriter->dropinput("access_gate", "Access restricted to", [
-		'options' => $gate_options,
-		'value'   => $current_gate
-	]);
-
-	// Tier Gating
-	require_once(PathHelper::getIncludePath('data/subscription_tiers_class.php'));
-	$tier_options = ['' => 'No tier required'];
-	$all_tiers = MultiSubscriptionTier::GetAllActive();
-	foreach ($all_tiers as $tier) {
-		$tier_options[$tier->get('sbt_tier_level')] = htmlspecialchars($tier->get('sbt_display_name')) . ' (Level ' . $tier->get('sbt_tier_level') . ')';
-	}
-	$formwriter->dropinput('vid_tier_min_level', 'Minimum Tier Required', [
-		'options' => $tier_options,
-		'helptext' => 'Restrict this video to users with this subscription tier or higher'
-	]);
+	AccessFields::draw($formwriter, $video, 'vid', 'video');
 
 	$formwriter->submitbutton('btn_submit', 'Submit');
 	$formwriter->end_form();

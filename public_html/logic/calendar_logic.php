@@ -88,178 +88,58 @@ function calendar_logic(array $input): LogicResult {
     // SAVE (create / update, scope-aware)
     // -------------------------------------------------------------------------
     if (isset($_POST['save_entry'])) {
-        $eid   = LibraryFunctions::fetch_variable_local($input, 'entry_id', NULL, '', '', 'safemode', 'int');
-        $date  = LibraryFunctions::fetch_variable_local($input, 'entry_date', '', 'required', 'A date is required.', 'safemode', NULL);
-        $title = LibraryFunctions::fetch_variable_local($input, 'entry_title', '', '', '', 'safemode', NULL);
-        $all_day = !empty($input['entry_all_day']);
-        $blocks  = !empty($input['entry_blocks']);
-        $start_t = LibraryFunctions::fetch_variable_local($input, 'entry_start', '', '', '', 'safemode', NULL);
-        $end_t   = LibraryFunctions::fetch_variable_local($input, 'entry_end',   '', '', '', 'safemode', NULL);
-        $scope   = LibraryFunctions::fetch_variable_local($input, 'scope', '', '', '', 'safemode', NULL);
-        $odate   = LibraryFunctions::fetch_variable_local($input, 'occurrence_date', '', '', '', 'safemode', NULL);
-
-        // The zone the wall-clock times are in. The form offers a picker
-        // (default: the profile zone); an unknown id is a form error, never a
-        // silent fallback that would store the times in the wrong zone.
-        $entry_tz = trim((string)LibraryFunctions::fetch_variable_local($input, 'entry_timezone', '', '', '', 'safemode', NULL));
-        if ($entry_tz === '') {
-            $entry_tz = $tz;
-        } elseif (!in_array($entry_tz, DateTimeZone::listIdentifiers(), true)) {
-            $page_vars['errors'][] = 'Choose a time zone from the list.';
-            $entry_tz = $tz;
-        }
-        $tz = $entry_tz;   // every conversion and stored cal_timezone below
-        $page_vars['entry_timezone'] = $tz;
-
-        // '' = use my default (stored NULL); 0 = no reminder; else minutes before start.
-        $reminder = _calendar_parse_reminder(LibraryFunctions::fetch_variable_local($input, 'entry_reminder', '', '', '', 'safemode', NULL));
-
-        // Details (specs/calendar_entry_details.md). The full form always
-        // sends all three; a bad link is a form error, not a silent drop.
-        $details = [
-            'location' => (string)LibraryFunctions::fetch_variable_local($input, 'entry_location', '', '', '', 'safemode', NULL),
-            'link'     => (string)LibraryFunctions::fetch_variable_local($input, 'entry_link',     '', '', '', 'safemode', NULL),
-            'notes'    => (string)($input['entry_notes'] ?? ''),
-        ];
-        try {
-            CalendarEntry::normalize_link($details['link']);
-        } catch (CalendarEntryException $e) {
-            $page_vars['errors'][] = $e->getMessage();
-        }
+        $date = LibraryFunctions::fetch_variable_local($input, 'entry_date', '', 'required', 'A date is required.', 'safemode', NULL);
 
         // Recurrence fields — read from the declarative FormWriter inputs.
-        // The "Repeats" checkbox gates everything; frequency must be a known type.
-        $rec_type     = null;
-        $rec_interval = 1;
-        $rec_days     = null;   // weekly: comma DOW list; monthly-by-weekday: single DOW digit
-        $rec_week     = null;   // monthly-by-weekday ordinal (1-4, -1)
-        $rec_end_date = null;
-        $rec_ends     = 'never';
-        $rec_count    = 0;
-
+        // The "Repeats" checkbox gates everything.
+        $recurrence = null;
         if (!empty($input['entry_repeats'])) {
-            $rec_freq = LibraryFunctions::fetch_variable_local($input, 'rec_frequency', '', '', '', 'safemode', NULL);
-            if (in_array($rec_freq, array('daily', 'weekly', 'monthly', 'yearly'), true)) {
-                $rec_type = $rec_freq;
-            }
-        }
-        if ($rec_type) {
-            $rec_interval = (int)(LibraryFunctions::fetch_variable_local($input, 'rec_interval', 1, '', '', 'safemode', NULL) ?: 1);
-            if ($rec_interval < 1) { $rec_interval = 1; }
-
-            if ($rec_type === 'weekly') {
+            $by_week = LibraryFunctions::fetch_variable_local($input, 'rec_monthly_mode', 'day', '', '', 'safemode', NULL) === 'week';
+            $recurrence = [
+                'type'          => LibraryFunctions::fetch_variable_local($input, 'rec_frequency', '', '', '', 'safemode', NULL),
+                'interval'      => LibraryFunctions::fetch_variable_local($input, 'rec_interval', 1, '', '', 'safemode', NULL),
                 // rec_days[] is an array of weekday digits (0=Sun…6=Sat).
-                $days = (isset($input['rec_days']) && is_array($input['rec_days']))
-                    ? array_values(array_filter(
-                        array_map('intval', $input['rec_days']),
-                        function ($d) { return $d >= 0 && $d <= 6; }
-                      ))
-                    : array();
-                sort($days);
-                $rec_days = $days ? implode(',', array_unique($days)) : null;
-            } elseif ($rec_type === 'monthly') {
-                $mode = LibraryFunctions::fetch_variable_local($input, 'rec_monthly_mode', 'day', '', '', 'safemode', NULL);
-                if ($mode === 'week') {
-                    $rec_week = (int)LibraryFunctions::fetch_variable_local($input, 'rec_week', 1, '', '', 'safemode', NULL);
-                    $dow      = LibraryFunctions::fetch_variable_local($input, 'rec_dow', '', '', '', 'safemode', NULL);
-                    $rec_days = ($dow !== '' && $dow !== null) ? (string)(int)$dow : null;
-                }
-            }
-
-            // Ends: never / on date / after N occurrences. "count" is converted
-            // to a stored end date below, once the start time is known.
-            $rec_ends = LibraryFunctions::fetch_variable_local($input, 'rec_ends', 'never', '', '', 'safemode', NULL);
-            if ($rec_ends === 'date') {
-                $d = LibraryFunctions::fetch_variable_local($input, 'rec_end_date', '', '', '', 'safemode', NULL);
-                $rec_end_date = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$d) ? $d : null;
-            } elseif ($rec_ends === 'count') {
-                $rec_count = (int)LibraryFunctions::fetch_variable_local($input, 'rec_count', 0, '', '', 'safemode', NULL);
-            }
+                'days'          => (isset($input['rec_days']) && is_array($input['rec_days'])) ? $input['rec_days'] : [],
+                'week_of_month' => $by_week ? (int)LibraryFunctions::fetch_variable_local($input, 'rec_week', 1, '', '', 'safemode', NULL) : null,
+                'weekday'       => $by_week ? LibraryFunctions::fetch_variable_local($input, 'rec_dow', '', '', '', 'safemode', NULL) : null,
+                'ends'          => LibraryFunctions::fetch_variable_local($input, 'rec_ends', 'never', '', '', 'safemode', NULL),
+                'end_date'      => LibraryFunctions::fetch_variable_local($input, 'rec_end_date', '', '', '', 'safemode', NULL),
+                'count'         => LibraryFunctions::fetch_variable_local($input, 'rec_count', 0, '', '', 'safemode', NULL),
+            ];
         }
 
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
-            $page_vars['errors'][] = 'Enter a valid date.';
-        }
+        // The full form always sends the reminder and all three details.
+        $saved = _calendar_save_entry($subject, $auth, $tz, [
+            'entry_id'        => LibraryFunctions::fetch_variable_local($input, 'entry_id', NULL, '', '', 'safemode', 'int'),
+            'date'            => $date,
+            'title'           => LibraryFunctions::fetch_variable_local($input, 'entry_title', '', '', '', 'safemode', NULL),
+            'all_day'         => !empty($input['entry_all_day']),
+            'blocks'          => !empty($input['entry_blocks']),
+            'start_time'      => LibraryFunctions::fetch_variable_local($input, 'entry_start', '', '', '', 'safemode', NULL),
+            'end_time'        => LibraryFunctions::fetch_variable_local($input, 'entry_end',   '', '', '', 'safemode', NULL),
+            'timezone'        => LibraryFunctions::fetch_variable_local($input, 'entry_timezone', '', '', '', 'safemode', NULL),
+            'scope'           => LibraryFunctions::fetch_variable_local($input, 'scope', '', '', '', 'safemode', NULL),
+            'occurrence_date' => LibraryFunctions::fetch_variable_local($input, 'occurrence_date', '', '', '', 'safemode', NULL),
+            // '' = use my default (stored NULL); 0 = no reminder; else minutes before start.
+            'reminder'        => _calendar_parse_reminder(LibraryFunctions::fetch_variable_local($input, 'entry_reminder', '', '', '', 'safemode', NULL)),
+            'details'         => [
+                'location' => (string)LibraryFunctions::fetch_variable_local($input, 'entry_location', '', '', '', 'safemode', NULL),
+                'link'     => (string)LibraryFunctions::fetch_variable_local($input, 'entry_link',     '', '', '', 'safemode', NULL),
+                'notes'    => (string)($input['entry_notes'] ?? ''),
+            ],
+            'recurrence'      => $recurrence,
+        ]);
 
-        $start_local = null;
-        $end_local   = null;
-        $start_utc   = null;
-        $end_utc     = null;
-
-        if (empty($page_vars['errors'])) {
-            if ($all_day) {
-                $start_local = $date . ' 00:00:00';
-                $next        = date('Y-m-d', strtotime($date . ' +1 day'));
-                $end_local   = $next . ' 00:00:00';
-                $start_utc   = LibraryFunctions::convert_time($start_local, $tz, 'UTC', 'Y-m-d H:i:s');
-                $end_utc     = LibraryFunctions::convert_time($end_local,   $tz, 'UTC', 'Y-m-d H:i:s');
-            } else {
-                if ($start_t === '' || $end_t === '' || $end_t <= $start_t) {
-                    $page_vars['errors'][] = 'Enter a start and end time (end after start), or mark it all-day.';
-                }
-                if (empty($page_vars['errors'])) {
-                    $start_local = $date . ' ' . $start_t;
-                    $end_local   = $date . ' ' . $end_t;
-                    $start_utc   = LibraryFunctions::convert_time($start_local, $tz, 'UTC', 'Y-m-d H:i:s');
-                    $end_utc     = LibraryFunctions::convert_time($end_local,   $tz, 'UTC', 'Y-m-d H:i:s');
-                }
-            }
-        }
-
-        // "Ends after N occurrences" → stored end date. Walk the pattern on a
-        // throwaway entry carrying the same recurrence fields and start; the
-        // recurrence engine is the single source of truth for the dates.
-        if (empty($page_vars['errors']) && $rec_type && $rec_ends === 'count' && $rec_count >= 1) {
-            $probe = new CalendarEntry(NULL);
-            _calendar_set_recurrence($probe, $rec_type, $rec_interval, $rec_days, $rec_week, null);
-            $probe->set('cal_start_local', $start_local);
-            $rec_end_date = $probe->nth_occurrence_date($date, $rec_count);
-        }
-
-        if (empty($page_vars['errors'])) {
-          try {
-            // An occurrence edit is identified by the occurrence_date, NOT by the
-            // scope field (which is set by modal JS and can be absent). If JS didn't
-            // run, default to the safe 'this occurrence only' rather than falling
-            // through to a whole-series rewrite.
-            $is_occurrence_edit = false;
-            if ($eid && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$odate)) {
-                $parent = new CalendarEntry($eid, true);
-                if ($parent->key && $parent->is_recurring_parent()) {
-                    $is_occurrence_edit = true;
-                    $parent->authenticate_write($auth);
-                    _calendar_save_recurring_scope(
-                        $parent, ($scope ?: 'this'), $odate, $title, $all_day, $blocks,
-                        $start_local, $end_local, $start_utc, $end_utc, $tz,
-                        $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date,
-                        $subject, $reminder, $details
-                    );
-                }
-            }
-            if (!$is_occurrence_edit) {
-                // Create new or update a standalone / plain-edit of a recurring parent.
-                $entry = $eid ? new CalendarEntry($eid, true) : new CalendarEntry(NULL);
-                if ($eid && $entry->key) {
-                    $entry->authenticate_write($auth);
-                }
-                if (!$eid) {
-                    $entry->set('cal_subject_type', $subject->type);
-                    $entry->set('cal_subject_id',   $subject->id);
-                    $entry->set('cal_type',          'personal');
-                }
-                _calendar_set_fields($entry, $title, $all_day, $blocks, $start_local, $end_local, $start_utc, $end_utc, $tz);
-                _calendar_set_recurrence($entry, $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date);
-                $entry->set('cal_reminder_minutes', $reminder);
-                _calendar_apply_details($entry, $details);
-                $entry->save();
-            }
+        if (!$saved['errors']) {
             return LogicResult::redirect('/profile/calendar?saved=1' . _calendar_month_param($date));
-          } catch (VaultLockedException $e) {
-            // Editing a sealed entry's content (a Private calendar) needs the
-            // owner's window; the form comes back with what was typed.
-            $page_vars['errors'][] = 'Unlock your vault to edit this entry, then save again.';
-          }
         }
+        // The form comes back with what was typed. A refused zone falls back
+        // to the profile zone, so the picker shows a real choice.
+        $tz = $saved['timezone'];
+        $page_vars['entry_timezone'] = $tz;
+        $page_vars['errors'] = $saved['locked']
+            ? ['Unlock your vault to edit this entry, then save again.']
+            : $saved['errors'];
     }
 
     // -------------------------------------------------------------------------
@@ -354,6 +234,200 @@ function calendar_logic(array $input): LogicResult {
 /** `&m=Y-m-d` so the grid reopens on the month the reader was working in. */
 function _calendar_month_param($date): string {
     return preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$date) ? '&m=' . $date : '';
+}
+
+/**
+ * Save a native calendar entry: the one path the calendar form and the
+ * calendar_entry_save action both take. Each caller maps its own field names
+ * onto $in and words its own answer; every check and every write is here.
+ *
+ * $in:
+ *   entry_id         int|null — update when set, create otherwise
+ *   date             Y-m-d
+ *   title            string
+ *   all_day, blocks  bool
+ *   start_time, end_time  'HH:MM' or 'HH:MM:SS' (ignored when all_day)
+ *   timezone         zone name the wall-clock values are in; '' = $default_tz
+ *   scope            'this' | 'future' | 'all' — occurrence edits only; '' = 'this'
+ *   occurrence_date  Y-m-d — set when editing one occurrence (entry_id is the parent)
+ *   reminder         false = leave as stored; null = use my default; int = minutes
+ *   details          any of location, link, notes — only the keys present are written
+ *   recurrence       null, or type (daily|weekly|monthly|yearly), interval,
+ *                    days (weekly: list of 0-6), week_of_month + weekday
+ *                    (monthly by weekday; week_of_month null = by day of month),
+ *                    ends (never|date|count), end_date, count
+ *
+ * Returns errors (empty when saved), locked (the entry is sealed and the
+ * owner's window is closed), entry_id, and timezone (the zone used; $default_tz
+ * when the one sent was refused).
+ */
+function _calendar_save_entry(CalendarSubject $subject, array $auth, string $default_tz, array $in): array {
+    $out = ['errors' => [], 'locked' => false, 'entry_id' => null, 'timezone' => $default_tz];
+
+    $eid     = (int)($in['entry_id'] ?? 0);
+    $date    = trim((string)($in['date'] ?? ''));
+    $title   = trim((string)($in['title'] ?? ''));
+    $all_day = !empty($in['all_day']);
+    $blocks  = !empty($in['blocks']);
+    $scope   = (string)($in['scope'] ?? '');
+    $odate   = trim((string)($in['occurrence_date'] ?? ''));
+    $reminder = array_key_exists('reminder', $in) ? $in['reminder'] : false;
+    $details  = (isset($in['details']) && is_array($in['details'])) ? $in['details'] : [];
+
+    // The zone the wall-clock times are in. An unknown name is an error, never
+    // a silent fallback that would store the times in the wrong zone. Known
+    // means a name in this server's zone data; an offset (+05:00) is not one.
+    $tz = trim((string)($in['timezone'] ?? ''));
+    if ($tz === '') {
+        $tz = $default_tz;
+    } else {
+        // Matched whatever its letter case; stored as the zone data spells it.
+        $known = null;
+        foreach (DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC) as $zone) {
+            if (strcasecmp($zone, $tz) === 0) { $known = $zone; break; }
+        }
+        if ($known === null) {
+            $out['errors'][] = 'Unknown time zone.';
+        }
+        $tz = $known ?? $default_tz;
+    }
+    $out['timezone'] = $tz;
+
+    if (array_key_exists('link', $details)) {
+        try {
+            CalendarEntry::normalize_link((string)$details['link']);
+        } catch (CalendarEntryException $e) {
+            $out['errors'][] = $e->getMessage();
+        }
+    }
+
+    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+        $out['errors'][] = 'Enter a valid date.';
+    }
+    if ($out['errors']) {
+        return $out;
+    }
+
+    if ($all_day) {
+        $start_local = $date . ' 00:00:00';
+        $end_local   = date('Y-m-d', strtotime($date . ' +1 day')) . ' 00:00:00';
+    } else {
+        $start_t = _calendar_normalize_time($in['start_time'] ?? '');
+        $end_t   = _calendar_normalize_time($in['end_time'] ?? '');
+        if ($start_t === '' || $end_t === '' || $end_t <= $start_t) {
+            $out['errors'][] = 'Enter a start and end time (end after start), or mark it all-day.';
+            return $out;
+        }
+        $start_local = $date . ' ' . $start_t;
+        $end_local   = $date . ' ' . $end_t;
+    }
+    $start_utc = LibraryFunctions::convert_time($start_local, $tz, 'UTC', 'Y-m-d H:i:s');
+    $end_utc   = LibraryFunctions::convert_time($end_local,   $tz, 'UTC', 'Y-m-d H:i:s');
+
+    // ── Recurrence ──────────────────────────────────────────────────────────
+    $rec_type     = null;
+    $rec_interval = 1;
+    $rec_days     = null;   // weekly: comma DOW list; monthly-by-weekday: single DOW digit
+    $rec_week     = null;   // monthly-by-weekday ordinal (1-4, -1)
+    $rec_end_date = null;
+
+    $rec = (isset($in['recurrence']) && is_array($in['recurrence'])) ? $in['recurrence'] : null;
+    if ($rec && in_array(($rec['type'] ?? ''), ['daily', 'weekly', 'monthly', 'yearly'], true)) {
+        $rec_type     = $rec['type'];
+        $rec_interval = max(1, (int)($rec['interval'] ?? 1));
+
+        if ($rec_type === 'weekly') {
+            $days = [];
+            foreach ((array)($rec['days'] ?? []) as $d) {
+                $d = (int)$d;
+                if ($d >= 0 && $d <= 6) {
+                    $days[] = $d;
+                }
+            }
+            $days = array_values(array_unique($days));
+            sort($days);
+            $rec_days = $days ? implode(',', $days) : null;
+        } elseif ($rec_type === 'monthly' && isset($rec['week_of_month']) && $rec['week_of_month'] !== '') {
+            $rec_week = (int)$rec['week_of_month'];
+            $weekday  = $rec['weekday'] ?? null;
+            if ($weekday !== null && $weekday !== '') {
+                $rec_days = (string)max(0, min(6, (int)$weekday));
+            }
+        }
+
+        // Ends: never / on date / after N occurrences. A count becomes a
+        // stored end date: walk the pattern on a throwaway entry carrying the
+        // same repeat and start, so the recurrence engine alone decides the dates.
+        $ends = (string)($rec['ends'] ?? 'never');
+        if ($ends === 'date') {
+            $d = (string)($rec['end_date'] ?? '');
+            $rec_end_date = preg_match('/^\d{4}-\d{2}-\d{2}$/', $d) ? $d : null;
+        } elseif ($ends === 'count' && (int)($rec['count'] ?? 0) >= 1) {
+            $probe = new CalendarEntry(NULL);
+            _calendar_set_recurrence($probe, $rec_type, $rec_interval, $rec_days, $rec_week, null);
+            $probe->set('cal_start_local', $start_local);
+            $rec_end_date = $probe->nth_occurrence_date($date, (int)$rec['count']);
+        }
+    }
+
+    try {
+        $entry = $eid ? new CalendarEntry($eid, true) : new CalendarEntry(NULL);
+        if ($eid) {
+            if (!$entry->key || $entry->get('cal_delete_time')) {
+                $out['errors'][] = 'Entry not found.';
+                return $out;
+            }
+            $entry->authenticate_write($auth);
+        }
+
+        // An occurrence edit is identified by the occurrence_date, not by the
+        // scope (which page script sets and can be absent); with no scope it
+        // is the safe 'this occurrence only', never a whole-series rewrite.
+        if ($eid && preg_match('/^\d{4}-\d{2}-\d{2}$/', $odate) && $entry->is_recurring_parent()) {
+            _calendar_save_recurring_scope(
+                $entry, ($scope !== '' ? $scope : 'this'), $odate, $title, $all_day, $blocks,
+                $start_local, $end_local, $start_utc, $end_utc, $tz,
+                $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date,
+                $subject, $reminder, $details
+            );
+            $out['entry_id'] = (int)$entry->key;
+            return $out;
+        }
+
+        // Create new, or update a standalone entry or a whole recurring parent.
+        if (!$eid) {
+            $entry->set('cal_subject_type', $subject->type);
+            $entry->set('cal_subject_id',   $subject->id);
+            $entry->set('cal_type',         'personal');
+        }
+        _calendar_set_fields($entry, $title, $all_day, $blocks, $start_local, $end_local, $start_utc, $end_utc, $tz);
+        _calendar_set_recurrence($entry, $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date);
+        if ($reminder !== false) {
+            $entry->set('cal_reminder_minutes', $reminder);
+        }
+        _calendar_apply_details($entry, $details);
+        $entry->save();
+        $out['entry_id'] = (int)$entry->key;
+    } catch (SystemAuthenticationError $e) {
+        $out['errors'][] = 'Entry not found.';
+    } catch (VaultLockedException $e) {
+        // Editing a sealed entry's content (a Private calendar) needs the owner's window.
+        $out['errors'][] = 'Unlock your vault to edit this entry.';
+        $out['locked']   = true;
+    }
+    return $out;
+}
+
+/** 'HH:MM' or 'HH:MM:SS' → 'HH:MM:SS'; anything else → ''. */
+function _calendar_normalize_time($raw): string {
+    $t = trim((string)$raw);
+    if (preg_match('/^([01]\d|2[0-3]):[0-5]\d$/', $t)) {
+        return $t . ':00';
+    }
+    if (preg_match('/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/', $t)) {
+        return $t;
+    }
+    return '';
 }
 
 function _calendar_set_fields(
