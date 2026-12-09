@@ -1,6 +1,6 @@
 {
     "name": "Joinery Calls",
-    "version": "0.2.0",
+    "version": "0.2.1",
     "description": "Voice and video calls in the browser. A member starts a call and sends the link; whoever opens it joins, with no account and nothing to install. Audio and video go straight between the browsers.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -137,10 +137,10 @@
             "name": "joinery_calls_guest_rate_limit_requests",
             "default": "6000",
             "group": "joinery_calls_limits",
-            "label": "Requests per address for guests in calls",
+            "label": "Requests per guest in a call",
             "type": "text",
             "validation": {"number": true, "min": 100},
-            "helptext": "A browser in a call checks in every few seconds, about 900 times an hour. Guests in calls have this budget of their own, per address, so a household of guests is not cut off from the rest of the site."
+            "helptext": "A browser in a call checks in every few seconds, about 900 times an hour. Each guest in a call has this budget of their own, so guests sharing one internet address do not cut each other off. Joining a call is counted per address against the same number."
         },
         {
             "name": "joinery_calls_guest_rate_limit_window",

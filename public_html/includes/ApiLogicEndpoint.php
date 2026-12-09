@@ -37,7 +37,9 @@
  * unavailable) releases its Idempotency-Key claim, so the retry the key
  * exists for runs it.
  *
- * @version 1.10.0
+ * @version 1.11.0
+ * @changelog 1.11.0 - a guest_rate_limit may name a 'per' method: a caller it recognises is counted on its own
+ *   ('action:{plugin}:each', keyed rows), not by address
  * @changelog 1.10.0 - a guest's action request is metered here, once its descriptor is known; an action's
  *   'guest_rate_limit' gives guests a budget of their own, counted and written under 'action:{plugin}'
  * @changelog 1.9.0 - sandboxed plugins' actions: resolved from their stored descriptors, listed in the
@@ -396,7 +398,8 @@ class ApiLogicEndpoint {
 	/**
 	 * The budget a guest's requests to this action are counted against:
 	 * the action's own when its descriptor declares one, else the general
-	 * address budget. Returns [feature, limit, window].
+	 * address budget. Returns [feature, limit, window, key]: key null counts
+	 * by address, a string counts the rows logged with that rql_key.
 	 *
 	 * A plugin action may declare
 	 *   'guest_rate_limit' => ['requests_setting' => '…', 'window_setting' => '…']
@@ -404,12 +407,20 @@ class ApiLogicEndpoint {
 	 * 'action:{plugin}': a descriptor that could name it could name another
 	 * feature's (api_auth counts failed sign-ins). Ignored for a core action,
 	 * a sandboxed plugin's, and a setting the plugin does not declare.
+	 *
+	 * It may also declare 'per' => 'Class::method', a public static method of
+	 * the plugin's given the request's input and returning a name for the
+	 * caller it recognises (a live call token's person), or null. A named
+	 * caller is counted on its own, in the bucket 'action:{plugin}:each', so
+	 * guests sharing one address do not share one count; an unrecognised one
+	 * stays on the address count, so inventing callers buys nothing.
 	 */
-	public static function guestBudget(string $action_label, array $meta, bool $sandboxed): array {
+	public static function guestBudget(string $action_label, array $meta, bool $sandboxed, ?array $input = null): array {
 		$settings = Globalvars::get_instance();
 		$general = array('api',
 			(int)($settings->get_setting('api_rate_limit_requests') ?: 1000),
-			(int)($settings->get_setting('api_rate_limit_window') ?: 3600));
+			(int)($settings->get_setting('api_rate_limit_window') ?: 3600),
+			null);
 
 		$declared = $meta['guest_rate_limit'] ?? null;
 		$slash = strpos($action_label, '/');
@@ -433,7 +444,25 @@ class ApiLogicEndpoint {
 		if ($limit <= 0 || $window <= 0) {
 			return $general;
 		}
-		return array('action:' . $plugin, $limit, $window);
+		$per = $declared['per'] ?? null;
+		if ($input !== null && is_string($per) && strlen('action:' . $plugin . ':each') <= 50 && preg_match('/^([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)$/', $per, $m)
+				&& method_exists($m[1], $m[2])) {
+			$method = new ReflectionMethod($m[1], $m[2]);
+			if ($method->isPublic() && $method->isStatic()) {
+				$caller = $method->invoke(null, $input);
+				if (is_string($caller) && $caller !== '') {
+					return array('action:' . $plugin . ':each', $limit, $window,
+						'caller:' . substr(hash('sha256', $plugin . "\0" . $caller), 0, 40));
+				}
+			}
+		}
+		return array('action:' . $plugin, $limit, $window, null);
+	}
+
+	/** The request's input as the logic function will see it (executeAction()). */
+	private static function requestInput(): array {
+		$json = json_decode((string)file_get_contents('php://input'), true);
+		return array_merge($_GET, is_array($json) ? $json : $_POST);
 	}
 
 	/**
@@ -443,8 +472,16 @@ class ApiLogicEndpoint {
 	 * is spent; that answer writes no row, as with the general limit.
 	 */
 	protected static function meterGuest(string $action_label, array $meta, bool $sandboxed): void {
-		list($feature, $limit, $window) = self::guestBudget($action_label, $meta, $sandboxed);
+		list($feature, $limit, $window, $key) = self::guestBudget($action_label, $meta, $sandboxed, self::requestInput());
 		self::$log_feature = $feature;
+		if ($key !== null) {
+			RequestLogger::set_request_key($key);
+			$state = RequestLogger::rate_limit_state($feature, $limit, $window, null, null, $key);
+			if (!$state['allowed']) {
+				api_rate_limited($state, 'This browser', $limit, $window);
+			}
+			return;
+		}
 		$state = RequestLogger::address_rate_limit_state($feature, $limit, $window);
 		if (!$state['allowed']) {
 			api_rate_limited($state, 'This address', $limit, $window);

@@ -945,7 +945,7 @@ Who is counted depends on the credential:
 | Requests on an app credential | User, all their app credentials together | 20,000 (`ApiAuth::APP_REQUEST_LIMIT`), or the browser limit when higher | Per hour | `api_session_rate_limit_requests` / `_window` |
 | Failed app sign-ins (`app_access_auth`) | Source network (IPv4 address, IPv6 /64); and username | 60; 600 | Per 15 minutes | — |
 | Agent channel, device link, Drive upload | IP address | own buckets | Per hour | `api_agent_*`, `api_device_link_*`, `api_upload_*` |
-| Guest requests to a plugin action that declares `guest_rate_limit` | IP address | the plugin's settings | the plugin's settings | named in the descriptor |
+| Guest requests to a plugin action that declares `guest_rate_limit` | IP address, or the caller its `per` method names | the plugin's settings | the plugin's settings | named in the descriptor |
 
 A person's browser, their devices and their app credentials are three separate budgets, each counted on the requests made with that kind of credential. A desktop's first sync of a large folder (about two requests a file) or a mail program's first download of a mailbox slows itself when it reaches its budget and leaves the person's website working. The budget is per kind, never per key: linking another device or adding another app password buys no more requests.
 
@@ -965,6 +965,8 @@ A request shaped like the browser-session credential (no key headers, a session 
 ```
 
 Both names must be settings the same plugin declares in its `plugin.json`; otherwise the key is ignored and guests stay on the general budget. Core names the bucket, `action:{plugin}`, and a guest's requests to every action of that plugin that declares a budget are counted and written under it, the action's own refusals included. A signed-in member's requests to the same action stay on their own browser budget. The key does nothing for a core action or a sandboxed plugin's.
+
+Guests sharing one address (an office, a household) would still share that count. An action may also name who is asking with `'per' => 'Class::method'` inside `guest_rate_limit`: a public static method of the plugin's, given the request's input, returning a name for a caller it recognises (Calls returns the person a live call token belongs to), or null. A named caller is counted on its own, in the bucket `action:{plugin}:each`, under a key core derives from the name; null leaves the request on the address count, so a made-up caller buys nothing. The 429 then says "This browser" in place of "This address".
 
 An address's count leaves out the traffic metered per person (browser sessions, session keys, app credentials), on every route the general limit guards: it counts machine keys, keyless and guest requests, and every request that failed or presented no credential. A household's own devices never fill their address's budget, and each person's own budgets bound them instead.
 

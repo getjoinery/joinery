@@ -4,13 +4,14 @@
  *
  * A guest's request to an action whose descriptor declares
  * 'guest_rate_limit' is counted and written under 'action:{plugin}', its
- * refusals included, and not under 'api'. A guest's request to any other
+ * refusals included, and not under 'api'. A poll on a live call token is
+ * counted for that person alone, under 'action:joinery_calls:each'. A guest's request to any other
  * action stays under 'api', and so does a signed-in member's request to the
  * budgeted action. Drives joinery_calls, the first action to declare one.
  *
  * Usage: php guest_action_budget_test.php [base_url] [origin_ip]
  *
- * @version 1.0
+ * @version 1.1 - a live token's poll is counted per person
  */
 
 /** @joinery-test
@@ -89,9 +90,15 @@ try {
 
 	check(budget_rows($since, 'joinery_calls/call_join') === array('action:joinery_calls' => 1),
 		'the guest\'s join is written under action:joinery_calls', json_encode(budget_rows($since, 'joinery_calls/call_join')));
-	check(budget_rows($since, 'joinery_calls/call_poll') === array('action:joinery_calls' => 3),
-		'its polls are too, the refused and invalid ones included, and none under api',
+	check(budget_rows($since, 'joinery_calls/call_poll') === array('action:joinery_calls' => 2, 'action:joinery_calls:each' => 1),
+		'its poll on a live token is counted for that person alone; the refused and invalid ones stay on the address count, none under api',
 		json_encode(budget_rows($since, 'joinery_calls/call_poll')));
+	$q = DbConnector::GetPreparedStatement("SELECT DISTINCT rql_key FROM rql_request_logs
+		WHERE rql_create_time >= ? AND rql_action = 'action joinery_calls/call_poll' AND rql_feature = 'action:joinery_calls:each'");
+	$q->execute(array($since));
+	$keys = $q->fetchAll(PDO::FETCH_COLUMN);
+	check(count($keys) === 1 && strpos((string)$keys[0], 'caller:') === 0, 'the person\'s rows carry their caller key', json_encode($keys));
+	check(strpos((string)($keys[0] ?? ''), $guest_token) === false, 'which is not the token itself');
 
 	section('A guest\'s other actions stay on the general budget');
 	$consent = harness_request('POST', '/api/v1/action/consent_record', array(

@@ -8,7 +8,7 @@
  * deleted. Every second while a handshake is under way, every four seconds
  * otherwise. With `leave`, marks the browser gone.
  *
- * @version 1.0
+ * @version 1.1 - guests are counted per person in the call (guest_rate_limit 'per')
  */
 
 function call_poll_logic(array $input): LogicResult {
@@ -37,6 +37,8 @@ function call_poll_logic_descriptor(): array {
 		'guest_rate_limit' => array(
 			'requests_setting' => 'joinery_calls_guest_rate_limit_requests',
 			'window_setting'   => 'joinery_calls_guest_rate_limit_window',
+			// Each person in a call is counted on their own, not by address.
+			'per'              => 'Calls::budgetCaller',
 		),
 		'input' => array(
 			'token'   => array('type' => 'string', 'required' => true,  'label' => 'This browser\'s token'),

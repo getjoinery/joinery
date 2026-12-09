@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=joinery_calls
  *
+ * @version 1.3 - a guest's poll on a live token is counted for that person alone
  * @version 1.2 - members-only calls; the call role
  * @version 1.1 - the two pages: /profile/call and /call
  * @version 1.0
@@ -274,7 +275,22 @@ $meta = call_poll_logic_descriptor();
 harness_set_setting_mem('joinery_calls_guest_rate_limit_requests', '6000');
 harness_set_setting_mem('joinery_calls_guest_rate_limit_window', '3600');
 $budget = ApiLogicEndpoint::guestBudget('joinery_calls/call_poll', $meta, false);
-check($budget === array('action:joinery_calls', 6000, 3600), 'a calls action gives guests the plugin\'s own budget', json_encode($budget));
+check($budget === array('action:joinery_calls', 6000, 3600, null), 'a calls action gives guests the plugin\'s own budget', json_encode($budget));
+
+require_once(PathHelper::getIncludePath('plugins/joinery_calls/logic/call_join_logic.php'));
+$budget_room = calls_start($host);
+$live = Calls::join($budget_room['code'], 'Budget guest', 0);
+$mine = ApiLogicEndpoint::guestBudget('joinery_calls/call_poll', $meta, false, array('token' => $live['token']));
+check($mine[0] === 'action:joinery_calls:each' && is_string($mine[3]) && strpos($mine[3], 'caller:') === 0,
+	'a poll on a live token is counted for that person alone', json_encode($mine));
+check(strpos((string)$mine[3], $live['token']) === false, 'under a key that is not the token');
+$other_guest = Calls::join($budget_room['code'], 'Second guest', 0);
+check(ApiLogicEndpoint::guestBudget('joinery_calls/call_poll', $meta, false, array('token' => $other_guest['token']))[3] !== $mine[3],
+	'each person has their own count');
+check(ApiLogicEndpoint::guestBudget('joinery_calls/call_poll', $meta, false, array('token' => 'madeuptokenmadeuptoken'))[3] === null,
+	'a made-up token stays on the address count');
+check(ApiLogicEndpoint::guestBudget('joinery_calls/call_join', call_join_logic_descriptor(), false, array('token' => $live['token']))[3] === null,
+	'joining is still counted by address');
 
 $sneaky = $meta;
 $sneaky['guest_rate_limit']['bucket'] = 'api_auth';

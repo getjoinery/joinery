@@ -11,6 +11,7 @@
  * this class (the code, the token, the room's starter) are what admit it,
  * and a guest has no identity for the model check to read.
  *
+ * @version 1.2 - budgetCaller(): a guest's check-ins are counted per person in the call
  * @version 1.1 - mayStart(); guestsMayJoin(): a guest is refused while joinery_calls_guests_may_join is off
  * @version 1.0
  */
@@ -492,6 +493,18 @@ class Calls {
 			return $room;
 		}
 		return null;
+	}
+
+	/**
+	 * Who a guest's check-in comes from, for its request budget
+	 * (ApiLogicEndpoint::guestBudget(), 'per'): the person a live token
+	 * names, so each person in a call is counted on their own and guests
+	 * sharing one address do not share one count. Null for a token that names
+	 * no one, which stays on the address count.
+	 */
+	public static function budgetCaller(array $input): ?string {
+		$me = self::participantForToken((string)($input['token'] ?? ''));
+		return $me === null ? null : 'participant:' . (int)$me->key;
 	}
 
 	/** The participant a token names, if it has not left. */

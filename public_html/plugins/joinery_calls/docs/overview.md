@@ -32,7 +32,7 @@ Voice and video calls in the browser. A member starts a call on their Calls page
 
 ## Request budget
 
-A tab in a call makes about 900 requests an hour. Guests in calls are counted on a budget of their own per address, `joinery_calls_guest_rate_limit_requests` per `joinery_calls_guest_rate_limit_window` (6,000 an hour), declared in each action's descriptor as `guest_rate_limit` ([API § Rate Limiting](../../../docs/api.md#rate-limiting)). Signed-in members are counted on their own browser budget.
+A tab in a call makes about 900 requests an hour. Guests in calls have a budget of their own, `joinery_calls_guest_rate_limit_requests` per `joinery_calls_guest_rate_limit_window` (6,000 an hour), declared in each action's descriptor as `guest_rate_limit` ([API § Rate Limiting](../../../docs/api.md#rate-limiting)). A guest's check-ins (`call_poll`) are counted per person in the call (`'per' => 'Calls::budgetCaller'`), so guests behind one office address do not share a count; joining and starting, and a check-in whose token names no one, are counted per address. Signed-in members are counted on their own browser budget.
 
 ## STUN and TURN
 
@@ -99,4 +99,4 @@ Without a relay, some calls between strict networks do not connect; the page say
 ## Tests
 
 - `tests/calls_test.php` (`joinery_calls`, db): starting, joining, the message rules, presence, leaving and ending, the TURN credential, the line shapes, the prune, and the guest budget rule.
-- `tests/functional/api/guest_action_budget_test.php` (`api_guest_action_budget`, db, dev only): a guest's requests to a calls action are written under `action:joinery_calls`, a member's under `api`.
+- `tests/functional/api/guest_action_budget_test.php` (`api_guest_action_budget`, db, dev only): a guest's requests to a calls action are written under `action:joinery_calls`, a live token's check-ins under `action:joinery_calls:each` with that person's key, a member's under `api`.
