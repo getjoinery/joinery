@@ -22,6 +22,7 @@
  * class owns only the transport concerns — method checks, request parsing,
  * request logging, and response shaping (user_summary).
  *
+ * @version 1.16.0 - auth/login holds the website's sign-in limits on the same counts: per network, per name typed, per account
  * @version 1.15.0 - auth/passkey_options + auth/passkey_login: an app signs in with a passkey; the account refusals of both doors share refuseAccount()
  * @version 1.14.0 - auth/session carries 'hold': what the person owes before the API answers them (AccountHold), or null
  * @version 1.13.0 - auth/login reads the account's address list and asks the second factor an every-login account
@@ -52,6 +53,9 @@
 require_once(PathHelper::getIncludePath('data/api_keys_class.php'));
 
 class ApiAuthEndpoint {
+
+	/** The auth endpoints answered before any key is read (dispatchPreAuth()). */
+	const PRE_AUTH_ENDPOINTS = array('login', 'passkey_options', 'passkey_login', 'device_link');
 
 	/**
 	 * Pre-authentication dispatch. Handles login and exits; returns for
@@ -143,6 +147,21 @@ class ApiAuthEndpoint {
 		// account-existence oracle — and every failure counts toward the
 		// api_auth rate limit via the log below.
 		require_once(PathHelper::getIncludePath('includes/ApiAuth.php'));
+
+		// The website's three sign-in limits (logic/login_logic.php), on the
+		// same counts: failed sign-ins from this network, for the name as
+		// typed, and for the account. A guesser who changes address still
+		// meets the account's count, and gets no second budget by changing
+		// door. The name's count holds whether or not an account has it.
+		$account_key = RequestLogger::username_key($email);
+		$named = User::GetByLogin($email);
+		if (!RequestLogger::check_attempt_limit('login', 10, 900, false)
+				|| !RequestLogger::rate_limit_state('login', 10, 900, false, null, $account_key)['allowed']
+				|| ($named && !RequestLogger::rate_limit_state('login', 10, 900, false, $named->key)['allowed'])) {
+			header('Retry-After: 900');
+			api_error('Too many failed login attempts. Please try again in 15 minutes.', 'RateLimitError', 429);
+		}
+
 		$result = ApiAuth::attemptLogin($email, $password, $device_label, $params['totp_code'] ?? NULL);
 
 		if (!$result['ok']) {
@@ -177,6 +196,12 @@ class ApiAuthEndpoint {
 				'error_type' => 'AuthenticationError',
 				'note' => 'Invalid login credentials'
 			]);
+			// And the row the three sign-in limits count, as the website writes it.
+			$failure = array('note' => 'Failed app login for: ' . $email, 'key' => $account_key);
+			if ($result['user']) {
+				$failure['user_id'] = $result['user']->key;
+			}
+			RequestLogger::log('login', 'login_attempt', false, $failure);
 			api_error('Invalid email, username or password', 'AuthenticationError', 401);
 		}
 

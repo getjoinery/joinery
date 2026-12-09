@@ -295,4 +295,36 @@ check($res->error !== null,
 	'a sixth reset request from the same address is refused',
 	'error: ' . var_export($res->error, true));
 
+// ---------------------------------------------------------------------------
+section('Reset code guessing is limited');
+
+// The form that takes the code counts every code that does not open, so its
+// five-tries limit stops a guesser instead of counting nothing.
+$_SERVER['REMOTE_ADDR'] = '192.0.2.62';
+for ($i = 0; $i < 5; $i++) {
+	harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
+		'act_code'           => 'guess' . $i . bin2hex(random_bytes(6)),
+		'usr_password'       => 'Guessed_Passw0rd',
+		'usr_password_again' => 'Guessed_Passw0rd',
+	), 'POST');
+}
+check(!RequestLogger::check_attempt_limit('password_reset_complete', 5, 900, false),
+	'five codes that do not open exhaust the budget for that address');
+
+$guessed_code = pr_code($resetter);
+$res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
+	'act_code'           => $guessed_code,
+	'usr_password'       => 'Guessed_Passw0rd',
+	'usr_password_again' => 'Guessed_Passw0rd',
+), 'POST');
+check($res->error !== null && stripos((string)$res->error, 'Too many') !== false,
+	'a sixth try is refused, even with a code that opens',
+	'error: ' . var_export($res->error, true));
+$resetter->load();
+check(!$resetter->check_password('Guessed_Passw0rd'), 'and it changed no password');
+
+$_SERVER['REMOTE_ADDR'] = '192.0.2.63';
+check(RequestLogger::check_attempt_limit('password_reset_complete', 5, 900, false),
+	'another address has its own budget');
+
 harness_finish();

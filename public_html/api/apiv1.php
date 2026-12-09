@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.53 - the failed-auth limit holds on the sign-in endpoints whatever key headers the request carries
  * @version 2.52 - a person who owes a second factor is held too, less what the security page calls (AccountHold 1.1)
  * @version 2.51 - a public model is read below its read level as the site shows it: its own public rows and listing, less what its page holds back (PublicRows)
  * @version 2.50 - a person who owes a password change or terms is refused 403 AccountHold on their own credential (AccountHold)
@@ -652,7 +653,13 @@ $api_auth_rate_window = (int)($settings->get_setting('api_auth_rate_limit_window
 // per-address bucket would share with every other loopback caller.
 // A session key cannot be guessed, and one device's revoked key must not lock
 // out the working devices at its address (ApiAuth::isSessionKeyShaped).
-$api_auth_state = ($app_shaped || ApiAuth::isSessionKeyShaped($headers)) ? array('allowed' => true)
+// The sign-in endpoints answer before any key is read, so a key in the
+// headers there proves nothing and switches nothing off: a guesser would only
+// have to send one.
+$path_parts = explode('/', trim((string)parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/'));
+$signing_in = strtolower($path_parts[2] ?? '') === 'auth'
+	&& in_array(strtolower($path_parts[3] ?? ''), ApiAuthEndpoint::PRE_AUTH_ENDPOINTS, true);
+$api_auth_state = (!$signing_in && ($app_shaped || ApiAuth::isSessionKeyShaped($headers))) ? array('allowed' => true)
 	: RequestLogger::rate_limit_state('api_auth', $api_auth_rate_limit, $api_auth_rate_window, false);
 if (!$api_auth_state['allowed']) {
 	api_rate_limited($api_auth_state, 'This address', $api_auth_rate_limit, $api_auth_rate_window,

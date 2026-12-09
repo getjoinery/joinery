@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.5 - a reset code that does not open is logged, so the five-tries limit on this form counts something
  * @version 1.4 - refuses the password that crossed plain http as the new one (specs/plain_http_sign_in.md)
  * @version 1.3 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.2 - opened with no act_code, the page shows its form instead of warning on the missing key
@@ -50,6 +51,8 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$success = Activation::checkTempCode($act_code, 2);
 
 		if(!$success){
+			// The row the limit above counts: a code that does not open is a guess.
+			RequestLogger::log('password_reset_complete', 'reset_code', false, ['note' => 'Reset code not accepted']);
 			return LogicResult::error('Sorry, this code has expired.  Please <a href="/password-reset-1">click here</a> to send another password reset email.');
 		}
 
@@ -77,6 +80,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$user = Activation::ActivateUser($act_code, NULL, 'password_reset');
 
 		if (!$user) {
+			RequestLogger::log('password_reset_complete', 'reset_code', false, ['note' => 'Reset code not accepted']);
 			return LogicResult::error('Sorry, this form has expired.  Please <a href="/password-reset-1">click here</a> to send another password reset email.');
 		}
 

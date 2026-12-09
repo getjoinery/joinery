@@ -327,7 +327,7 @@ Failed logins return 401 `AuthenticationError` (identical response for unknown e
 
 ### `GET /api/v1/auth/session` — any credential
 
-Returns the user summary: user id, name, email, permission, subscription tier, and tier feature flags. The "who am I / what may I do" call on app launch. It also carries `hold`: `null`, or `{"owed": "password_change"|"terms", "settle": "/path"}` when the person owes something that makes the rest of the API answer 403 `AccountHold`. An app that opened the settling page asks here to learn that the hold is over. Settling a password change revokes every session key of the account, so the app's next call after it is a 401 and it signs in again.
+Returns the user summary: user id, name, email, permission, subscription tier, and tier feature flags. The "who am I / what may I do" call on app launch. It also carries `hold`: `null`, or `{"owed": "password_change"|"terms"|"second_factor", "settle": "/path"}` when the person owes something that makes the rest of the API answer 403 `AccountHold`. An app that opened the settling page asks here to learn that the hold is over. Settling a password change revokes every session key of the account, so the app's next call after it is a 401 and it signs in again.
 
 ### `POST /api/v1/auth/logout` — session-key-authenticated
 
@@ -877,7 +877,7 @@ revoke are actions, not CRUD writes — see [Passkeys](passkeys.md).
 | 401 | AuthenticationError | Wrong secret, bad login credentials, IP restricted, inactive/expired/revoked key |
 | 403 | AuthenticationError | Insufficient permission; machine key on `auth/logout`; session key on `management/*` |
 | 401 | SecondFactorRequired | `auth/login` on an account that proves a second factor at every sign-in: `data.reason` says what is missing or wrong (429 when too many codes were tried) |
-| 403 | AccountHold | The person owes a password change or terms: `data.owed` names it and `data.settle` is the page that settles it. Only `auth/*` and the settling actions answer until then ([Account Security § Navigation gates](account_security.md#navigation-gates)) |
+| 403 | AccountHold | The person owes a password change, terms or a second factor: `data.owed` names it (`password_change`, `terms`, `second_factor`) and `data.settle` is the page that settles it. Only `auth/*` and the settling actions answer until then ([Account Security § Navigation gates](account_security.md#navigation-gates)) |
 | 413 | RequestTooLarge | The body is over the server's `post_max_size`, so PHP discarded it before any code ran. Nothing was changed |
 | 426 | SecurityError | HTTPS required |
 | 426 | UpgradeRequired | `client_version` below the configured minimum for this `client_app` |
@@ -923,6 +923,7 @@ Who is counted depends on the credential:
 | Requests from a signed-in browser session | User | 5,000 | Per hour | `api_session_rate_limit_requests` / `_window` |
 | Requests on a session key (a linked desktop, a phone app), on every route | User, all their devices together | 20,000 | Per hour | `api_device_rate_limit_requests`; window `api_session_rate_limit_window` |
 | Failed auth attempts | IP address | 10 | Per 15 minutes | `api_auth_rate_limit_requests` / `_window` |
+| Failed sign-ins at `auth/login` | Network, name as typed, and account, counted together with the website's sign-in | 10 each | Per 15 minutes | fixed |
 | Requests on an app credential | User, all their app credentials together | 20,000 (`ApiAuth::APP_REQUEST_LIMIT`), or the browser limit when higher | Per hour | `api_session_rate_limit_requests` / `_window` |
 | Failed app sign-ins (`app_access_auth`) | Source network (IPv4 address, IPv6 /64); and username | 60; 600 | Per 15 minutes | — |
 | Agent channel, device link, Drive upload | IP address | own buckets | Per hour | `api_agent_*`, `api_device_link_*`, `api_upload_*` |
