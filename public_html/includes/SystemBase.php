@@ -179,6 +179,27 @@ abstract class SystemBase {
 	public static $api_create_only_fields = array();
 
 	/**
+	 * What a row's owner may do to it through the CRUD API while below the
+	 * model's write level: any of 'create', 'update', 'delete'. Empty, the
+	 * default, means none: below that level the record endpoints write nothing
+	 * here, and a member changes such a row only through the action that
+	 * carries its rules (registering, ordering, joining a conversation). A
+	 * model names a verb only when every column it leaves writable is the
+	 * owner's own business to set.
+	 */
+	public static $api_owner_writes = array();
+
+	/**
+	 * The columns an owner below the model's write level may set through the
+	 * CRUD API, when the model lets them write at all ($api_owner_writes).
+	 * Null, the default, means every column the write floor leaves. A model
+	 * whose row carries more than its owner's own details (a user: sign-in
+	 * state beside a name and a time zone) lists the owner's columns here, so
+	 * a column added later is not theirs until it is named.
+	 */
+	public static $api_owner_writable_fields = null;
+
+	/**
 	 * Sealed Vault (docs/sealed_vault.md) generic content hook. A consumer with
 	 * fields sealed under the vault lists their column names here; add the
 	 * four convention columns ({prefix}_content_sealed, {prefix}_sealed_key,

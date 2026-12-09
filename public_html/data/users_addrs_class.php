@@ -26,6 +26,7 @@ class Address extends SystemBase {	public static $prefix = 'usa';
 	// under the deny-by-default owner-or-staff row scope.
 	public static $api_readable = true;
 	public static $api_writable = true;
+	public static $api_owner_writes = array('create', 'update', 'delete');
 	// Derived keys export_as_array() injects that may leave over the API (fail-closed allowlist).
 	public static $api_derived_fields = array('display_string', 'city_state_string', 'privacy_checked_display_string');
 

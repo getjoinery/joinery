@@ -38,10 +38,25 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	// (usr_password, usr_totp_*) are caught by CREDENTIAL_FIELD_PATTERN automatically.
 	public static $api_readable = true;
 	public static $api_writable = true;
+	public static $api_owner_writes = array('update');
 	public static $api_unwritable_fields = array(
 		'usr_permission', 'usr_is_disabled', 'usr_disabled_time', 'usr_is_machine',
 		'usr_email_is_verified', 'usr_password_recovery_disabled', 'usr_session_generation',
 		'usr_password_exposed_time',
+		// What the site records about an account, and its sign-in state: set
+		// by the flows that prove them, by no one's API update.
+		'usr_authhash', 'usr_remember_tokens', 'usr_totp_backup_codes', 'usr_totp_enabled_time',
+		'usr_totp_last_used_step', 'usr_email_is_verified_time', 'usr_email_bounce_unverify_time',
+		'usr_recovery_email_verified_time', 'usr_signup_date', 'usr_signup_ip', 'usr_lastlogin_time',
+		'usr_delete_time', 'usr_pic_picture_id', 'usr_phn_phone_number_id',
+	);
+	// A member's own details. Everything else on the row (the address list,
+	// the second-factor cadence, a forced password change, the terms) is
+	// changed by its own page, or by staff at the write level.
+	public static $api_owner_writable_fields = array(
+		'usr_first_name', 'usr_last_name', 'usr_nickname', 'usr_bio', 'usr_timezone',
+		'usr_organization_name', 'usr_date_of_birth', 'usr_gender', 'usr_profile_visibility',
+		'usr_contact_preferences',
 	);
 	// The sign-in identifiers change only through the account page, behind a
 	// second-factor re-check (and, for an email, a link mailed to the new address:

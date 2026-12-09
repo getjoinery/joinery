@@ -492,6 +492,12 @@ model surface) read the **same** declarations below, so you configure each fact 
      public (`is_public_row()`, `public_list_options()`; see below).
    - A real rule of its own (a conversation's participants, a board role) → override
      `authenticate_read` / `authenticate_write` and **throw to deny**.
+   - **May the owner write it here?** A caller below the model's write level writes nothing
+     through the record endpoints unless the model names the verb:
+     `public static $api_owner_writes = array('create', 'update', 'delete');`. Name a verb only
+     when every column left writable is the owner's own business to set (an address, a
+     preference). A row that stands for something granted (a membership, a registration, an
+     order) names none: its owner changes it through the action that carries its rules.
 3. **Secret / privileged columns?** Add genuine secrets to `$api_unreadable_fields` and
    privileged-but-readable columns to `$api_unwritable_fields`. Skip anything matching
    `/_(password|secret|key|token|hash)$/i` — the regex floor catches those automatically. Both
@@ -552,6 +558,17 @@ contract is **throw-to-deny**: the method throws `SystemAuthenticationError` to 
 to allow. (An explicit `false` return is also treated as denial.) It composes with both read
 shapes: a **single** `GET /{Class}/{id}` of an unauthorized row returns an error, while a
 **collection** `GET /{Class}s` simply **skips** rows the caller isn't authorized to see.
+
+**Writing asks one thing more.** Owning a row lets a member read it; it lets them create,
+update or delete it over the record endpoints only for the verbs the model lists in
+`$api_owner_writes` (default: none). A caller below the model's write level asking for any
+other verb is refused with a **403** before a row is read or made. `Address` lists all three,
+`NotificationPreference` create and update, `Notification` update and delete, `User` and
+`ConversationParticipant` update. A model whose row carries more than its owner's own details
+lists the columns that are theirs in `$api_owner_writable_fields`, and an owner below the write
+level sets only those: on `User`, the names, nickname, bio, time zone, organization, date of
+birth, gender, profile visibility and contact preferences. A row a model's own `CreateNew()` hands back is put to
+`authenticate_write` like any other before it is returned.
 
 A request for a **list** of a model the caller can never read a row of
 (not public, no owner column, keeping SystemBase's own read rule, and the

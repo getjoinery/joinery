@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.54 - a caller below a model's write level writes it only for the verbs the model gives its owner ($api_owner_writes)
  * @version 2.53 - the failed-auth limit holds on the sign-in endpoints whatever key headers the request carries
  * @version 2.52 - a person who owes a second factor is held too, less what the security page calls (AccountHold 1.1)
  * @version 2.51 - a public model is read below its read level as the site shows it: its own public rows and listing, less what its page holds back (PublicRows)
@@ -459,7 +460,14 @@ function api_record_write_fields(array $fallback) {
  * bypassed by a model defining its own factory. Drops unwritable fields (credential
  * pattern + $api_unwritable_fields) and the owner column (never reassignable via CRUD).
  */
-function api_sanitize_write_input(array $input, $class_name, $is_update = false) {
+function api_sanitize_write_input(array $input, $class_name, $is_update, $auth_data) {
+	// An owner below the model's write level sets only the columns the model
+	// calls theirs, where it names any ($api_owner_writable_fields).
+	$owner_fields = null;
+	if ($class_name::$api_owner_writable_fields !== null && !api_sandbox_own($class_name)
+			&& !Access::allows($class_name::access_level('write'), (int)($auth_data['current_user_permission'] ?? 0))) {
+		$owner_fields = $class_name::$api_owner_writable_fields;
+	}
 	$owner_col = api_owner_column($class_name);
 	// A sandboxed plugin saves its own rows for the member in front of it,
 	// as first-party code does in process: its own request may set the owner.
@@ -471,9 +479,26 @@ function api_sanitize_write_input(array $input, $class_name, $is_update = false)
 		if ($class_name::is_unwritable_field($key)) continue;
 		if ($is_update && in_array($key, $class_name::$api_create_only_fields, true)) continue;
 		if ($owner_col !== null && $key === $owner_col) continue;
+		if ($owner_fields !== null && !in_array($key, $owner_fields, true)) continue;
 		$clean[$key] = $value;
 	}
 	return $clean;
+}
+
+/**
+ * Who may write a model through the record endpoints at all, asked before any
+ * row is read or made: a caller at the model's write level, or the row's owner
+ * for a verb the model names ($api_owner_writes). Owning a row is not by
+ * itself standing to make or change it here: a membership, an order or a
+ * registration belongs to its person and is still not theirs to write.
+ */
+function api_require_write_standing($class_name, $verb, $auth_data) {
+	if (api_sandbox_own($class_name)
+			|| Access::allows($class_name::access_level('write'), (int)$auth_data['current_user_permission'])
+			|| in_array($verb, $class_name::$api_owner_writes, true)) {
+		return;
+	}
+	api_error(ucfirst($verb) . ' ' . $class_name . ' needs level ' . $class_name::access_level('write'), 'AuthenticationError', 403);
 }
 
 /**
@@ -997,6 +1022,7 @@ if ($record_class !== null) {
 		ApiAuth::authorize(['capability' => ApiAuth::CAP_WRITE], $api_entry,
 			$auth_data['current_user_permission'], 'Update object',
 			null, ['model' => $class_name, 'verb' => 'update']);
+		api_require_write_standing($class_name, 'update', $auth_data);
 
 		parse_str($_SERVER['QUERY_STRING'], $url_parts);
 		// Re-parsing the raw query string resurrects the rewrite's __route; it is not a field.
@@ -1009,7 +1035,7 @@ if ($record_class !== null) {
 			// only update a row you already own (the owner column is unwritable below, so
 			// it cannot be flipped to forge ownership mid-update).
 			api_authorize_row($object, 'authenticate_write', $auth_data);
-			foreach (api_sanitize_write_input(api_record_write_fields($url_parts), $class_name, true) as $key => $value) {
+			foreach (api_sanitize_write_input(api_record_write_fields($url_parts), $class_name, true, $auth_data) as $key => $value) {
 				$object->set($key, $value);
 			}
 			$object->prepare();
@@ -1039,12 +1065,13 @@ if ($record_class !== null) {
 		ApiAuth::authorize(['capability' => ApiAuth::CAP_WRITE], $api_entry,
 			$auth_data['current_user_permission'], 'Create object',
 			null, ['model' => $class_name, 'verb' => 'create']);
+		api_require_write_standing($class_name, 'create', $auth_data);
 
 		try {
 			// Boundary sanitize BEFORE dispatch so the floor wraps both CreateNew() and the
 			// raw set-loop; then stamp the owner server-side so created rows belong to the
 			// caller by construction (and a supplied owner cannot spoof).
-			$write_input = api_sanitize_write_input(api_record_write_fields($_POST), $class_name);
+			$write_input = api_sanitize_write_input(api_record_write_fields($_POST), $class_name, false, $auth_data);
 			$owner_col = api_owner_column($class_name);
 			if ($owner_col !== null && !api_sandbox_own($class_name)) {
 				$write_input[$owner_col] = $auth_data['current_user_id'];
@@ -1058,6 +1085,11 @@ if ($record_class !== null) {
 				$object->prepare();
 				api_authorize_row($object, 'authenticate_write', $auth_data);
 				$object->save();
+			} else {
+				// A model's own factory may hand back a row that was already
+				// there (a user by their email): it is shown only to a caller
+				// who could have written it.
+				api_authorize_row($object, 'authenticate_write', $auth_data);
 			}
 
 			$response = array(
@@ -1084,6 +1116,7 @@ if ($record_class !== null) {
 		ApiAuth::authorize(['capability' => ApiAuth::CAP_DELETE], $api_entry,
 			$auth_data['current_user_permission'], 'Delete object',
 			null, ['model' => $class_name, 'verb' => 'delete']);
+		api_require_write_standing($class_name, 'delete', $auth_data);
 
 		try {
 			$object = new $class_name($entity_id, TRUE);

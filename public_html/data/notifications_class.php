@@ -34,6 +34,8 @@ class Notification extends SystemBase {
 	// under the deny-by-default owner-or-staff row scope.
 	public static $api_readable = true;
 	public static $api_writable = true;
+	// A person marks their own notification read or clears it; making one is the site's.
+	public static $api_owner_writes = array('update', 'delete');
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;

@@ -319,6 +319,40 @@ try {
 	check($after->get('usr_password') === $pw_before, 'usr_password unchanged (credential dropped)');
 	check($after->get('usr_first_name') === 'FloorOk', 'non-floor field (usr_first_name) WAS applied');
 
+	// A member's PUT of their own row sets their own details and nothing else:
+	// not what the site records about the account, nor what its own pages
+	// change behind a check (User::$api_owner_writable_fields).
+	$r = api_request('PUT', '/api/v1/User/' . $user_a->key
+		. '?usr_recovery_email=' . rawurlencode(harness_fixture_email('crud_rec_' . $suffix))
+		. '&usr_recovery_email_verified_time=' . rawurlencode('2020-01-01 00:00:00')
+		. '&usr_totp_last_used_step=1&usr_force_password_change=1&usr_allowed_ips=203.0.113.9'
+		. '&usr_is_activated=0&usr_terms_accepted_time=' . rawurlencode('2020-01-01 00:00:00')
+		. '&usr_2fa_cadence=never&usr_private_ai_consent=1&usr_nickname=OwnDetail', $ha);
+	$after2 = new User($user_a->key, TRUE);
+	$held = array();
+	foreach (array('usr_recovery_email', 'usr_recovery_email_verified_time', 'usr_totp_last_used_step', 'usr_force_password_change',
+			'usr_allowed_ips', 'usr_is_activated', 'usr_terms_accepted_time', 'usr_2fa_cadence', 'usr_private_ai_consent') as $col) {
+		if ($after2->get($col) != $after->get($col)) {
+			$held[] = $col;
+		}
+	}
+	check($r['status'] === 200 && $held === array(), 'a member\'s PUT changes none of the account\'s sign-in or standing columns', json_encode($held));
+	check($after2->get('usr_nickname') === 'OwnDetail', 'and does set their own details');
+	// Every user column is placed: the owner's, staff's at the write level, or
+	// no one's here. A new column fails this until someone decides which.
+	$staff_only = array('usr_is_activated', 'usr_terms_accepted_time', 'usr_setup_dismissed_time', 'usr_setup_reviewed_time',
+		'usr_setup_seen_steps', 'usr_contact_preference_last_changed', 'usr_allowed_ips', 'usr_force_password_change',
+		'usr_2fa_cadence', 'usr_recovery_email', 'usr_private_ai_consent');
+	$unplaced = array();
+	foreach (array_keys(User::$field_specifications) as $col) {
+		$places = (int)in_array($col, User::$api_owner_writable_fields, true) + (int)in_array($col, $staff_only, true)
+			+ (int)(User::is_unwritable_field($col) || in_array($col, User::$api_create_only_fields, true) || $col === User::$pkey_column);
+		if ($places !== 1) {
+			$unplaced[] = $col;
+		}
+	}
+	check($unplaced === array(), 'every user column is the owner\'s, staff\'s, or unwritable: exactly one', json_encode($unplaced));
+
 	// A create-only column: the sign-in email changes only through the account
 	// page's confirm-by-link flow, never by a PUT that skips its checks (B120).
 	$email_before = $after->get('usr_email');
@@ -367,8 +401,66 @@ try {
 	if ($made && $made->key) {
 		harness_register_user($made);
 	}
-	check($r['status'] !== 200 && !$made, 'a member\'s POST /User is refused and makes no account',
+	check($r['status'] === 403 && !$made, 'a member\'s POST /User is refused and makes no account',
 		'status ' . $r['status'] . ' ' . $r['raw']);
+	// User's factory answers an address that has an account with that account:
+	// the refusal comes first, so the answer tells a member nothing about B.
+	$r = api_request('POST', '/api/v1/User', $ha, array(
+		'usr_email' => $user_b->get('usr_email'), 'usr_first_name' => 'Probe', 'send_emails' => 0), true);
+	check($r['status'] === 403 && strpos($r['raw'], (string)$user_b->get('usr_last_name')) === false
+		&& strpos($r['raw'], 'usr_user_id') === false,
+		'a member\'s POST /User naming B\'s address is refused and shows nothing of B', 'status ' . $r['status'] . ' ' . $r['raw']);
+
+	// ------------------------------------------------------------------
+	section('Owning a row is not standing to write it ($api_owner_writes)');
+	// A membership row belongs to its member, and a member who could make one
+	// here would walk into any conversation: A is in none of B's.
+	$room = Conversation::create_conversation(array((int)$user_b->key, (int)$staff->key), 'crud standing ' . $suffix);
+	harness_register_row('cnv_conversations', 'cnv_conversation_id', $room->key);
+	$r = api_request('POST', '/api/v1/ConversationParticipant', $ha, array(
+		'cnp_cnv_conversation_id' => $room->key,
+		'cnp_is_admin'            => 1,
+	), true);
+	check($r['status'] === 403, 'a member cannot make themselves a participant → 403', 'status ' . $r['status'] . ' ' . $r['raw']);
+	check(!(new Conversation($room->key, TRUE))->has_participant((int)$user_a->key), 'and is not in the conversation');
+	$r = api_request('GET', '/api/v1/Messages?numperpage=50&conversation_id=' . $room->key, $ha);
+	check(($r['json']['data'] ?? null) === array() || $r['status'] !== 200, 'nor shown its messages', $r['raw']);
+	// B's own row: read state and mute are B's; admin and the room are not.
+	$b_row = (new MultiConversationParticipant(array('conversation_id' => $room->key, 'user_id' => $user_b->key)))->first();
+	$other_room = Conversation::create_conversation(array((int)$user_a->key, (int)$staff->key), 'crud standing other ' . $suffix);
+	harness_register_row('cnv_conversations', 'cnv_conversation_id', $other_room->key);
+	$b_admin_before = (bool)$b_row->get('cnp_is_admin');
+	$r = api_request('PUT', '/api/v1/ConversationParticipant/' . $b_row->key
+		. '?cnp_is_muted=1&cnp_is_admin=' . ($b_admin_before ? 0 : 1) . '&cnp_cnv_conversation_id=' . $other_room->key, $hb);
+	$b_after = new ConversationParticipant($b_row->key, TRUE);
+	check($r['status'] === 200 && (bool)$b_after->get('cnp_is_muted'), 'a member mutes their own membership', $r['raw']);
+	check((bool)$b_after->get('cnp_is_admin') === $b_admin_before && (int)$b_after->get('cnp_cnv_conversation_id') === (int)$room->key,
+		'and cannot make it an admin\'s or move it to another conversation');
+	// Rows that are a person's and never theirs to write: each is made by an
+	// action that carries its rules.
+	foreach (array('Message' => array('msg_cnv_conversation_id' => $room->key, 'msg_body' => 'x'),
+			'Reaction' => array('rct_entity_type' => 'post', 'rct_entity_id' => 1),
+			'PhoneNumber' => array('phn_phone_number' => '5550100', 'phn_is_verified' => 1),
+			'Notification' => array('ntf_type' => 'x', 'ntf_title' => 'x')) as $model => $fields) {
+		$r = api_request('POST', '/api/v1/' . $model, $ha, $fields, true);
+		check($r['status'] === 403, "a member's POST /$model → 403", 'status ' . $r['status'] . ' ' . $r['raw']);
+	}
+	// Every model the record endpoints write says what its owner may do, and
+	// the ones that say anything are listed here: a new one is a decision.
+	$owner_writers = array();
+	foreach (LibraryFunctions::discover_model_classes(array('require_tablename' => true, 'include_plugins' => true)) as $model) {
+		if ($model::$api_writable && $model::$api_owner_writes) {
+			$owner_writers[$model] = $model::$api_owner_writes;
+		}
+	}
+	ksort($owner_writers);
+	check($owner_writers === array(
+		'Address' => array('create', 'update', 'delete'),
+		'ConversationParticipant' => array('update'),
+		'Notification' => array('update', 'delete'),
+		'NotificationPreference' => array('create', 'update'),
+		'User' => array('update'),
+	), 'the models whose owner writes them here are the five listed', json_encode($owner_writers));
 
 	section('Ownership integrity (§4.4)');
 	// POST stamps the owner server-side — a body-supplied owner cannot spoof.

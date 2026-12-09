@@ -27,6 +27,7 @@ class NotificationPreference extends SystemBase {
 	// under the deny-by-default owner-or-staff row scope.
 	public static $api_readable = true;
 	public static $api_writable = true;
+	public static $api_owner_writes = array('create', 'update');
 
 	protected static $foreign_key_actions = [
 		'ntp_usr_user_id' => ['action' => 'permanent_delete'],

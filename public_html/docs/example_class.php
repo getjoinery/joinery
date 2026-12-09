@@ -69,6 +69,16 @@ class Example extends SystemBase
     public static $api_readable = true;
     public static $api_writable = true;
 
+    // What the row's owner may do here while below the model's write level:
+    // any of 'create', 'update', 'delete'. Default none: staff write it, and a
+    // member changes their row through an action. Name a verb only when every
+    // writable column is the owner's own business (an address, a preference),
+    // never for a row that grants something (a membership, an order).
+    // public static $api_owner_writes = array('create', 'update', 'delete');
+    // When the row also carries columns that are not the owner's to set, list
+    // the ones that are; an owner below the write level sets only these.
+    // public static $api_owner_writable_fields = array('exm_title', 'exm_notes');
+
     // Layer 2 — public read. Set true ONLY for world-readable catalog content
     // (events, posts, pages): it skips the per-record scope AND the collection
     // owner-filter. Leave false (default) for user-owned data — SystemBase's

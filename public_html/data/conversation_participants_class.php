@@ -4,7 +4,8 @@
  *
  * Tracks who is in each conversation, their read status, and mute preferences.
  *
- * @version 1.2
+ * @version 1.3
+ * @changelog 1.3 - over the CRUD API a member only marks read or mutes their own row; membership and admin are not writable there
  * @changelog 1.2 - cnp_create_time is stamped when the row is made; it was left empty
  * @changelog 1.1 - cnp_is_admin: group membership and the group name are an
  *   admin's to manage (specs/implemented/joinery_messenger.md).
@@ -26,6 +27,12 @@ class ConversationParticipant extends SystemBase {
 	// under the deny-by-default owner-or-staff row scope.
 	public static $api_readable = true;
 	public static $api_writable = true;
+	// A member's own row is theirs to mark read or mute. Being in a
+	// conversation, and being its admin, come only from the conversation's
+	// own actions: a row made or moved here would be a way into any room.
+	public static $api_owner_writes = array('update');
+	public static $api_unwritable_fields = array('cnp_is_admin', 'cnp_create_time', 'cnp_delete_time');
+	public static $api_create_only_fields = array('cnp_cnv_conversation_id');
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;

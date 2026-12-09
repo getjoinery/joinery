@@ -269,6 +269,15 @@ check((string)Globalvars::get_instance()->get_setting('defaultemail', true, true
 harness_call_logic('logic/setup_logic.php', 'setup_logic',
 	array('action' => 'decline_step', 'step_key' => 'sw_site_choice'), 'POST');
 check(!SetupSteps::hasDecision('sw_site_choice', null), 'a member cannot answer Not now for a site step');
+// A step's own settings, saved by naming the step: the site's are the owner's.
+$sw_site_name = (string)Globalvars::get_instance()->get_setting('site_name', true, true);
+harness_defer(function () use ($sw_site_name) { Setting::put('site_name', $sw_site_name); });
+SetupSteps::register('sw_site_settings', array('title' => 'Site settings', 'scope' => 'site', 'order' => 996,
+	'settings_source' => 'core', 'settings_names' => array('site_name'), 'status' => function () { return SetupSteps::STATUS_NONE; }));
+harness_call_logic('logic/setup_logic.php', 'setup_logic',
+	array('action' => 'step_settings_save', 'step_key' => 'sw_site_settings', 'site_name' => 'Taken by a member'), 'POST');
+check((string)Globalvars::get_instance()->get_setting('site_name', true, true) === $sw_site_name,
+	'a member cannot save a site step\'s settings by naming the step');
 $_SESSION['permission'] = 10;
 $sw_member->set('usr_permission', 10);
 $sw_member->save();
