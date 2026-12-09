@@ -41,8 +41,8 @@ $panel = AdminPage::root_request_panel('harness-' . $run_id);
 check(preg_match('#<script defer src="/(assets/js/root-request\.js)\?v=\d+"></script>#', $panel, $src) === 1
 	&& strpos($panel, 'data-request="harness-' . $run_id . '"') !== false, 'the panel loads its poller and names its request');
 $poller = (string)@file_get_contents(PathHelper::getIncludePath($src[1] ?? 'assets/js/root-request.js'));
-check(preg_match("#fetch\\('(/api/v1/[^']+)'#", $poller, $m) === 1, 'the poller names the URL it polls');
-$url = $m[1] ?? '';
+check(preg_match("#joineryApi\\.post\\('([a-z_]+)'#", $poller, $m) === 1, 'the poller names the action it polls');
+$url = '/api/v1/action/' . ($m[1] ?? '');
 
 $csrf = harness_web_login($jar, $super->get('usr_email'), 'TestPassword_Rrp' . $run_id);
 check($csrf !== null, 'the superadmin is signed in');

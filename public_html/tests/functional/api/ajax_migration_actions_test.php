@@ -150,16 +150,35 @@ try {
 		'superadmin re-activates current theme -> {switched:true} (idempotent)', 'status ' . $r['status']);
 
 	// ------------------------------------------------------------------
-	section('reaction_toggle / status / count — logged-in, round-trip');
-	$eid = (int) $member->key; // any stable entity id owned-agnostic; reactions are per (type,id)
-	$r = api_request('POST', '/api/v1/action/reaction_toggle', $H_member, array('entity_type' => 'ajaxmigtest', 'entity_id' => $eid));
+	section('reaction_toggle / status / count — logged-in, round-trip on a file the member can see');
+	$own_file = File::createFromBytes('ajaxmig ' . $suffix, 'harnesstest-ajaxmig-' . $suffix . '.txt', 'text/plain',
+		(int)$member->key, array('fil_private' => true));
+	harness_register_model('File', (int)$own_file->key);
+	$eid = (int)$own_file->key;
+	$r = api_request('POST', '/api/v1/action/reaction_toggle', $H_member, array('entity_type' => 'file', 'entity_id' => $eid));
 	check($r['status'] === 200 && ($r['json']['data']['action'] ?? null) === 'reacted' && ($r['json']['data']['count'] ?? null) === 1,
 		'reaction_toggle -> {action:reacted, count:1}', json_encode($r['json']['data'] ?? null));
-	$r = api_request('POST', '/api/v1/action/reaction_status', $H_member, array('entity_type' => 'ajaxmigtest', 'entity_id' => $eid));
+	$r = api_request('POST', '/api/v1/action/reaction_status', $H_member, array('entity_type' => 'file', 'entity_id' => $eid));
 	check(($r['json']['data']['reacted'] ?? null) === true && ($r['json']['data']['count'] ?? null) === 1, 'reaction_status -> {reacted:true, count:1}');
-	$r = api_request('POST', '/api/v1/action/reaction_count', $H_member, array('entity_type' => 'ajaxmigtest', 'entity_id' => $eid));
+	$r = api_request('POST', '/api/v1/action/reaction_count', $H_member, array('entity_type' => 'file', 'entity_id' => $eid));
 	check(($r['json']['data']['count'] ?? null) === 1, 'reaction_count -> {count:1}');
-	$r = api_request('POST', '/api/v1/action/reaction_toggle', $H_member, array('entity_type' => 'ajaxmigtest', 'entity_id' => $eid));
+
+	section('reactions — refused for what the caller cannot see');
+	$stranger = make_user($suffix . 'RX', 0);
+	$k_stranger = make_machine_key($stranger->key, 'ajaxmig-stranger-' . $suffix);
+	$H_stranger = key_headers($k_stranger['api_key']->get('apk_public_key'), $k_stranger['secret_key']);
+	foreach (array('reaction_toggle', 'reaction_status', 'reaction_count') as $action) {
+		$r = api_request('POST', '/api/v1/action/' . $action, $H_stranger, array('entity_type' => 'file', 'entity_id' => $eid));
+		check($r['status'] === 422 && !isset($r['json']['data']['count']), $action . " on another member's private file -> refused, no count", $r['raw']);
+		$r = api_request('POST', '/api/v1/action/' . $action, $H_member, array('entity_type' => 'file', 'entity_id' => 2000000000));
+		check($r['status'] === 422, $action . ' on a file that does not exist -> refused', $r['raw']);
+		$r = api_request('POST', '/api/v1/action/' . $action, $H_member, array('entity_type' => 'ajaxmigtest', 'entity_id' => $eid));
+		check($r['status'] === 422, $action . ' on an entity type nothing registered -> refused', $r['raw']);
+	}
+	check(Reaction::get_count('file', $eid) === 1 && Reaction::get_count('ajaxmigtest', $eid) === 0,
+		'the refused toggles wrote nothing');
+
+	$r = api_request('POST', '/api/v1/action/reaction_toggle', $H_member, array('entity_type' => 'file', 'entity_id' => $eid));
 	check(($r['json']['data']['action'] ?? null) === 'unreacted' && ($r['json']['data']['count'] ?? null) === 0, 'reaction_toggle back -> {action:unreacted, count:0}');
 	$r = api_request('POST', '/api/v1/action/reaction_toggle', $H_member, array('entity_type' => 'BAD-TYPE', 'entity_id' => 1));
 	check($r['status'] === 422 && ($r['json']['errortype'] ?? '') === 'ActionError', 'invalid entity_type -> ActionError');

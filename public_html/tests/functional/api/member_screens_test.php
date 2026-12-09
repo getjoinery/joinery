@@ -258,6 +258,25 @@ try {
 		harness_register_row('msg_messages', 'msg_message_id', $r['json']['data']['message_id']);
 	}
 
+	// A message goes only to a live account: the placeholders, a disabled
+	// member and an id with no account are refused alike, and no room is made.
+	$disabled = make_user($suffix . 'DS', 0);
+	$disabled->set('usr_is_disabled', true);
+	$disabled->save();
+	$count_rooms = function () use ($user_a) {
+		return (new MultiConversationParticipant(array('cnp_usr_user_id' => (int)$user_a->key)))->count();
+	};
+	$rooms_before = $count_rooms();
+	$refusals = array();
+	foreach (array('the system user' => User::USER_SYSTEM, 'the deleted-user stand-in' => User::USER_DELETED,
+			'a disabled member' => (int)$disabled->key, 'an id with no account' => 2000000000) as $label => $to) {
+		$r = api_request('POST', '/api/v1/action/conversation_send', $headers_a, array('to' => $to, 'body' => 'probe ' . $suffix));
+		check($r['status'] === 422 && empty($r['json']['data']['conversation_id']), 'conversation_send to ' . $label . ' is refused', $r['raw']);
+		$refusals[] = (string)($r['json']['error'] ?? $r['json']['message'] ?? $r['raw']);
+	}
+	check(count(array_unique($refusals)) === 1, 'every such refusal reads the same', json_encode($refusals));
+	check($count_rooms() === $rooms_before, 'the refused sends made no conversation');
+
 	$r = api_request('POST', '/api/v1/action/conversation_action', $headers_a, array('conversation_id' => $conversation->key, 'action' => 'mute'));
 	check($r['status'] === 200, 'participant A can mute the conversation', $r['raw']);
 

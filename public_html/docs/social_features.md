@@ -91,7 +91,7 @@ The button handles AJAX toggling and state updates automatically. User must be l
 
 The button's JS calls these `POST /api/v1/action/{name}` actions with the
 browser-session credential; each returns its payload inside the response
-envelope's `data`. Logged-in only.
+envelope's `data`. Logged-in only, and only for an entity the caller can see (see Entity Types).
 
 | Action | Params | `data` payload |
 |--------|--------|----------------|
@@ -101,18 +101,17 @@ envelope's `data`. Logged-in only.
 
 ### Entity Types
 
-Any entity with a primary key can be reacted to. Common types:
+Any entity with a primary key can carry reactions: `Reaction::toggle()`, `has_reacted()` and `get_count()` take any type, and code that calls them checks first that its viewer may see the entity (the forum's like action does).
 
-| `entity_type` | Entity | Typical `reaction_type` |
-|---------------|--------|-------------------------|
-| `user` | Users (dating, follows) | like, pass, super_like |
-| `event` | Events | favorite, interested |
-| `post` | Blog posts | like |
-| `product` | Products | favorite, bookmark |
-| `location` | Locations | favorite |
-| `forum_post` | Forum posts | like |
+The three API actions answer only for a type that says who may see its entities, and only for an entity the caller can see. A missing entity, a hidden one and an unregistered type are refused alike. Core registers `file` (a file the caller may view, which is what a Drive star is). A plugin registers its own type from its bootstrap:
 
-Plugins can introduce new entity types and reaction types without schema changes.
+```php
+Reaction::register_entity_type('recipe', function (int $entity_id, $session): bool {
+    return Recipe::check_if_exists($entity_id) && (new Recipe($entity_id, TRUE))->can_read($session);
+});
+```
+
+Plugins introduce new entity types and reaction types without schema changes.
 
 ---
 

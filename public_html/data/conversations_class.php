@@ -8,7 +8,10 @@
  * the realtime NOTIFY live here because messaging is core and several consumers
  * (the messenger UI, the iOS member app, the AI participant) share these rows.
  *
- * @version 1.5
+ * @version 1.6
+ * @changelog 1.6 - a conversation is only made with, and a group only gains, a
+ *   live account that can act (assert_can_be_messaged()): no missing, deleted,
+ *   disabled or placeholder user
  * @changelog 1.5 - membership, rename, raise and sealing writes run under
  *   rule_checked_write() behind the participant/admin checks that admit them
  * @changelog 1.4 - cnv_create_time is stamped when the row is made; it was left empty
@@ -96,6 +99,30 @@ class Conversation extends SystemBase {
 	);
 
 	/**
+	 * Refuse anyone who cannot be in a conversation: an id with no account, a
+	 * deleted or disabled account, or a placeholder (the system user, the
+	 * deleted-user stand-in). One refusal, worded as a block is, so the answer
+	 * does not say which of them an id is.
+	 *
+	 * @param int[] $user_ids
+	 * @throws ConversationException
+	 */
+	public static function assert_can_be_messaged(array $user_ids): void {
+		require_once(PathHelper::getIncludePath('data/users_class.php'));
+		foreach ($user_ids as $user_id) {
+			$user_id = (int)$user_id;
+			$ok = $user_id > 0 && !User::is_placeholder($user_id) && User::check_if_exists($user_id);
+			if ($ok) {
+				$user = new User($user_id, TRUE);
+				$ok = !$user->get('usr_delete_time') && $user->actions_allowed();
+			}
+			if (!$ok) {
+				throw new ConversationException('Cannot message this user');
+			}
+		}
+	}
+
+	/**
 	 * Get or create a 1:1 conversation between two users.
 	 * Returns existing conversation if one exists, creates new one otherwise.
 	 */
@@ -103,6 +130,7 @@ class Conversation extends SystemBase {
 		if ($user_id_1 == $user_id_2) {
 			throw new ConversationException('Cannot create a conversation with yourself');
 		}
+		self::assert_can_be_messaged(array($user_id_1, $user_id_2));
 
 		// Check blocks if block system exists
 		if (class_exists('UserBlock')) {
@@ -163,6 +191,7 @@ class Conversation extends SystemBase {
 		if (count($participant_user_ids) < 2) {
 			throw new ConversationException('A conversation requires at least 2 participants');
 		}
+		self::assert_can_be_messaged($participant_user_ids);
 		// A group's creator may not add someone either side has blocked, as a 1:1 may not.
 		$creator = (int)($options['admin_user_id'] ?? 0);
 		if ($creator > 0 && class_exists('UserBlock')) {
@@ -1090,10 +1119,7 @@ class Conversation extends SystemBase {
 			throw new ConversationException('This group is full (' . $max . ' members).');
 		}
 
-		require_once(PathHelper::getIncludePath('data/users_class.php'));
-		if (!User::check_if_exists($user_id)) {
-			throw new ConversationException('That member does not exist.');
-		}
+		self::assert_can_be_messaged(array($user_id));
 
 		// On a sealed conversation the new member needs the key before they are
 		// in the room, and getting it needs a present member to open it. Doing

@@ -9,7 +9,8 @@
  * of the legacy /ajax/conversations_ajax.php endpoint; participant
  * authorization matches it exactly (sender or recipient).
  *
- * @version 1.0.2
+ * @version 1.0.3
+ * @changelog 1.0.3 - a recipient who is not a live account is refused (Conversation::assert_can_be_messaged())
  * @changelog 1.0.2 - opening a new 1:1 runs under rule_checked_write()
  */
 
@@ -48,7 +49,8 @@ function conversation_send_logic(array $input): LogicResult {
 			}
 			// Any signed-in member may open a 1:1 with another (checked above);
 			// the conversation and the other person's membership row are not
-			// the sender's own rows. Blocks are refused inside.
+			// the sender's own rows. A block, and a recipient who is not a live
+			// account, are refused inside.
 			$conversation = SystemBase::rule_checked_write(function () use ($current_user_id, $to) {
 				return Conversation::get_or_create_conversation($current_user_id, $to);
 			});

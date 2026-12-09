@@ -2,6 +2,7 @@
 /**
  * reaction_count — an entity's total reaction count. Read-only, logged-in only.
  *
+ * @version 1.1.0 - an entity type nothing registered, or an entity the viewer cannot see, is refused
  * @version 1.0.0
  */
 
@@ -22,6 +23,10 @@ function reaction_count_logic(array $input): LogicResult {
 	}
 	if (!preg_match('/^[a-z][a-z0-9_]{0,49}$/', $entity_type)) {
 		return LogicResult::error('Invalid entity type');
+	}
+
+	if (!Reaction::viewer_can_see($entity_type, $entity_id, $session)) {
+		return LogicResult::error('Nothing to react to there.');
 	}
 
 	try {

@@ -5,6 +5,7 @@
  * Mutating, logged-in only. Returns {action, count} (action: 'reacted' |
  * 'unreacted'). entity_type / reaction_type are format-validated.
  *
+ * @version 1.1.0 - an entity type nothing registered, or an entity the viewer cannot see, is refused
  * @version 1.0.0
  */
 
@@ -29,6 +30,10 @@ function reaction_toggle_logic(array $input): LogicResult {
 	}
 	if (!preg_match('/^[a-z][a-z0-9_]{0,19}$/', $reaction_type)) {
 		return LogicResult::error('Invalid reaction type');
+	}
+
+	if (!Reaction::viewer_can_see($entity_type, $entity_id, $session)) {
+		return LogicResult::error('Nothing to react to there.');
 	}
 
 	try {
