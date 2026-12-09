@@ -679,6 +679,12 @@ check(strpos($t210, 'RewriteCond %{REQUEST_FILENAME} !-f') === false,
 check(substr_count($t210, 'RewriteCond %{REQUEST_URI} ^/static_files/uploads/') === 4
     && substr_count($t210, 'RewriteRule ^uploads/(.*)$') === 4, 'both uploads redirects on both hosts');
 check(is_file($history_dir . '/default_virtualhost-2.11.conf'), 'vhost_history carries 2.11');
+// 2.13: Apache adds no trailing slash to a folder's address. Its redirect ran
+// after the route rewrite and showed the rewrite's query string
+// (/plugins/mailbox/admin -> /plugins/mailbox/admin/?__route=...).
+check(preg_match_all('/<Directory \/var\/www\/html\/\{\{SITE_NAME\}\}(?:_test)?\/public_html>(?:(?!<\/Directory>).)*?\n\s*DirectorySlash Off\n/s', $t210) === 2,
+    'DirectorySlash Off in both public_html blocks');
+check(is_file($history_dir . '/default_virtualhost-2.12.conf'), 'vhost_history carries 2.12');
 $oe = (string)file_get_contents(PathHelper::getIncludePath('plugins/office_editor/provisioning/install_office_editor.sh'));
 check(strpos($oe, "ProxyPass http://127.0.0.1:9980/cool upgrade=websocket retry=0 disablereuse=On nocanon\n") !== false,
     'the office editor proxies /cool with nocanon');
@@ -726,7 +732,7 @@ if ($cool_rule !== '') {
     }
 }
 
-foreach (array('default_virtualhost.conf' => '2.12', 'default_proxy_vhost.conf' => '1.05') as $tpl => $ver) {
+foreach (array('default_virtualhost.conf' => '2.13', 'default_proxy_vhost.conf' => '1.05') as $tpl => $ver) {
     $t = (string)file_get_contents($tools_dir . '/' . $tpl);
     check(strpos($t, '#Version ' . $ver) === 0, "$tpl is $ver");
     preg_match_all('/<VirtualHost [^>]*:443>(.*?)<\/VirtualHost>/s', $t, $hosts);
@@ -4552,10 +4558,10 @@ check(strpos($comp, '_test_test') === false && strpos($comp, 'ServerName test.te
 check(preg_match_all('/^\s*ServerName test\.example\.test$/m', $comp) === 2 && strpos($comp, 'ServerName www.test.example.test') !== false,
     'and keeps its own hosts: :80 and :443 for test.<domain>, and the www redirect');
 $removed = array_values(array_diff(preg_split('/\R/', $plain('site_test', 'test.example.test')), preg_split('/\R/', $comp)));
-check(count(preg_split('/\R/', $plain('site_test', 'test.example.test'))) - count(preg_split('/\R/', $comp)) === 23
+check(count(preg_split('/\R/', $plain('site_test', 'test.example.test'))) - count(preg_split('/\R/', $comp)) === 25
     && in_array('<Directory /var/www/html/site_test_test/public_html>', $removed, true)
     && in_array('        ServerName test.test.example.test', $removed, true),
-    'exactly the test-site <Directory> block and the test-site host are left out (23 lines)', implode(' | ', $removed));
+    'exactly the test-site <Directory> block and the test-site host are left out (25 lines)', implode(' | ', $removed));
 foreach (array('VirtualHost', 'Directory', 'IfFile') as $tag) {
     check(preg_match_all('/^\s*<' . $tag . '[\s>]/m', $comp) === preg_match_all('/^\s*<\/' . $tag . '>/m', $comp),
         "the companion render's <$tag> blocks are balanced");

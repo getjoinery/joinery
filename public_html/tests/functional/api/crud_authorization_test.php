@@ -354,6 +354,22 @@ try {
 	}
 
 	// ------------------------------------------------------------------
+	// A member is below User's write level: the create is refused before any
+	// row is made, on the model's own factory as on the plain path.
+	$member_email = harness_fixture_email('createnew_member_' . $suffix);
+	$r = api_request('POST', '/api/v1/User', $ha, array(
+		'usr_email'      => $member_email,
+		'usr_first_name' => 'Made',
+		'usr_last_name'  => 'ByMember',
+		'send_emails'    => 0,
+	), true);
+	$made = User::GetByColumn('usr_email', $member_email, true);
+	if ($made && $made->key) {
+		harness_register_user($made);
+	}
+	check($r['status'] !== 200 && !$made, 'a member\'s POST /User is refused and makes no account',
+		'status ' . $r['status'] . ' ' . $r['raw']);
+
 	section('Ownership integrity (§4.4)');
 	// POST stamps the owner server-side — a body-supplied owner cannot spoof.
 	$r = api_request('POST', '/api/v1/Address', $ha, array(

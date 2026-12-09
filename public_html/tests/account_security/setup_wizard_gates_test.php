@@ -6,6 +6,7 @@
  * needs: []
  */
 /**
+ * @version 1.4 - an action for a step the person is not shown is dropped
  * @version 1.3 - the cart's purchase pages are named from the store's cart area
  * @version 1.2 - the interrupted page is remembered only when the browser opens it as a document (or, over plain http,
  *               asks for text/html), never the favicon beside it
@@ -239,5 +240,43 @@ if (PluginHelper::isPluginActive('store') && PluginHelper::isPluginActive('serve
 foreach ($buy_paths as $buy_path) {
 	check(SetupSteps::interruptExempt($buy_path), "the purchase page $buy_path is quiet");
 }
+
+section('An action is taken only on a step the person is shown');
+// A member is shown the user steps. Posting a site step's action by name
+// (the sending settings, a site step's Not now, a step's settings save) did
+// the owner's work for them.
+$sw_from = (string)Globalvars::get_instance()->get_setting('defaultemail', true, true);
+harness_defer(function () use ($sw_from) {
+	Setting::put('defaultemail', $sw_from);
+	foreach (new MultiSetupDecision(array('step_key' => 'sw_site_choice')) as $sw_row) {
+		$sw_row->permanent_delete();
+	}
+});
+SetupSteps::register('sw_site_choice', array('title' => 'Site choice', 'scope' => 'site', 'order' => 995,
+	'decision' => 'site', 'status' => function () { return SetupSteps::STATUS_NONE; }));
+$sw_member = make_user('SetupMember');
+$sw_member->set('usr_setup_dismissed_time', null);
+$sw_member->save();
+$_SESSION['usr_user_id'] = (int)$sw_member->key;
+$_SESSION['loggedin'] = true;
+$_SESSION['permission'] = 0;
+SetupSteps::resetViewer();
+harness_call_logic('logic/setup_logic.php', 'setup_logic',
+	array('action' => 'mail_send_save', 'wizard_from_address' => 'sw-member@example.com'), 'POST');
+check((string)Globalvars::get_instance()->get_setting('defaultemail', true, true) === $sw_from,
+	'a member posting mail_send_save leaves the site\'s From address alone',
+	(string)Globalvars::get_instance()->get_setting('defaultemail', true, true));
+harness_call_logic('logic/setup_logic.php', 'setup_logic',
+	array('action' => 'decline_step', 'step_key' => 'sw_site_choice'), 'POST');
+check(!SetupSteps::hasDecision('sw_site_choice', null), 'a member cannot answer Not now for a site step');
+$_SESSION['permission'] = 10;
+$sw_member->set('usr_permission', 10);
+$sw_member->save();
+SetupSteps::resetViewer();
+harness_call_logic('logic/setup_logic.php', 'setup_logic',
+	array('action' => 'decline_step', 'step_key' => 'sw_site_choice'), 'POST');
+check(SetupSteps::hasDecision('sw_site_choice', null), 'the owner can');
+unset($_SESSION['usr_user_id'], $_SESSION['loggedin'], $_SESSION['permission']);
+SetupSteps::resetViewer();
 
 harness_finish();

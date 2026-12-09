@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.2 — /tests goes to /tests/, the dashboard's address.
  * @version 1.4.1 — a plugin admin page's file is AdminPageAccess's answer, and its level is asked before it runs.
  * @version 1.4.0 — pages leave for the Joinery Pages plugin; a homepage naming a moved plugin that is not here is the welcome page (pages_plugin spec §4).
  * @version 1.3.0 — the blog leaves for the Joinery Blog plugin; the homepage renders any active plugin's page (blog_plugin spec §3).
@@ -125,6 +126,13 @@ return [
         // the entry point (permission is enforced by the target page).
         '/admin' => function($params, $settings, $session, $template_directory) {
             header('Location: /admin/admin_users');
+            exit;
+        },
+
+        // The test dashboard's own address is /tests/ (its links are relative
+        // to it); the bare word goes there.
+        '/tests' => function($params, $settings, $session, $template_directory) {
+            header('Location: /tests/');
             exit;
         },
 

@@ -924,6 +924,7 @@ Who is counted depends on the credential:
 | Requests on a session key (a linked desktop, a phone app), on every route | User, all their devices together | 20,000 | Per hour | `api_device_rate_limit_requests`; window `api_session_rate_limit_window` |
 | Failed auth attempts | IP address | 10 | Per 15 minutes | `api_auth_rate_limit_requests` / `_window` |
 | Failed sign-ins at `auth/login` | Network, name as typed, and account, counted together with the website's sign-in | 10 each | Per 15 minutes | fixed |
+| Account lookups at `store/checkout_check_email` | Network | 10; past it every address reports `exists: false` | Per 15 minutes | fixed |
 | Requests on an app credential | User, all their app credentials together | 20,000 (`ApiAuth::APP_REQUEST_LIMIT`), or the browser limit when higher | Per hour | `api_session_rate_limit_requests` / `_window` |
 | Failed app sign-ins (`app_access_auth`) | Source network (IPv4 address, IPv6 /64); and username | 60; 600 | Per 15 minutes | — |
 | Agent channel, device link, Drive upload | IP address | own buckets | Per hour | `api_agent_*`, `api_device_link_*`, `api_upload_*` |

@@ -9,7 +9,10 @@
  * Invalid or empty email reports exists=false rather than a validation error,
  * matching what the checkout page needs on blur.
  *
- * @version 1.0.0
+ * Ten lookups per network per 15 minutes; past that every address reports
+ * exists=false. The checkout page still asks for the sign-in before payment.
+ *
+ * @version 1.1.0
  */
 
 function checkout_check_email_logic(array $input): LogicResult {
@@ -18,7 +21,9 @@ function checkout_check_email_logic(array $input): LogicResult {
 
 	$email = isset($input['email']) ? trim((string) $input['email']) : '';
 	$exists = false;
-	if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)) {
+	if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL)
+			&& RequestLogger::check_attempt_limit('checkout_check_email', 10, 900, NULL)) {
+		RequestLogger::log('checkout_check_email', 'lookup', TRUE);
 		$user = User::GetByEmail($email);
 		$exists = ($user !== null && $user !== false);
 	}

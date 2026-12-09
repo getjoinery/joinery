@@ -130,6 +130,28 @@ try {
 	check($r['status'] === 200 && ($r['json']['data']['exists'] ?? null) === true,
 		'existing email reports exists=true', $r['raw']);
 
+	// Two lookups are spent above; eight more fill the ten, and the next one
+	// answers false for an address that has an account.
+	for ($i = 0; $i < 8; $i++) {
+		harness_request('POST', '/api/v1/action/store/checkout_check_email', array(
+			'jar' => $jar, 'headers' => harness_csrf_header($token),
+			'body' => array('email' => 'guesttest_' . $run_id . '_n' . $i . '@dev.getjoinery.com')));
+	}
+	$r = harness_request('POST', '/api/v1/action/store/checkout_check_email', array(
+		'jar' => $jar, 'headers' => harness_csrf_header($token),
+		'body' => array('email' => $member->get('usr_email'))));
+	check($r['status'] === 200 && ($r['json']['data']['exists'] ?? null) === false,
+		'past ten lookups an existing email reports exists=false', $r['raw']);
+	// The count is the network's: from another one the same address reads true.
+	$limit_from = $GLOBALS['__harness_http']['from'];
+	harness_http_send_from(harness_http_loopback_source());
+	$r = harness_request('POST', '/api/v1/action/store/checkout_check_email', array(
+		'jar' => $jar, 'headers' => harness_csrf_header($token),
+		'body' => array('email' => $member->get('usr_email'))));
+	check($r['status'] === 200 && ($r['json']['data']['exists'] ?? null) === true,
+		'from another network the existing email reports exists=true again', $r['raw']);
+	harness_http_send_from($limit_from);
+
 	section('4. Fail-closed everywhere else');
 	$r = harness_request('POST', '/api/v1/action/account_edit', array(
 		'jar' => $jar, 'headers' => harness_csrf_header($token),

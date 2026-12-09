@@ -6,6 +6,8 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.23 - an action is taken only on a step the person is shown: a member could save the sending settings, a
+ *                 plugin step's settings, or a site step's Not now (mail_send_save, step_settings_save, decline_step)
  * @version 2.22 - the beta_permissions step's Connect to getjoinery (btn_help_connect): saves the log box and asks
  *                the agent to join services_url; every save that changes the wizard's state also records the
  *                setup progress report (_setup_state_changed, specs/wizard_help_from_getjoinery.md)
@@ -124,6 +126,7 @@ function setup_logic(array $input): LogicResult {
 	if (!$steps) {
 		return LogicResult::redirect('/');
 	}
+	$shown_keys = array_map(function ($s) { return $s['key']; }, $steps);
 	// Someone who left the wizard and is back for steps never shown to them
 	// walks just those, unless they asked for another step by name (the
 	// header pill, a link from a page that needs one).
@@ -140,6 +143,21 @@ function setup_logic(array $input): LogicResult {
 	// Every action here is a button (POST); opening a step is a GET and changes
 	// nothing a person asked for.
 	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
+
+	// An action is taken only on a step this person is shown: a site step is
+	// the owner's, and a step whose feature is off is nobody's. The step is
+	// the action's own, or the one step_key names where one action serves
+	// every step. An action for another step is dropped and the page renders.
+	$action_step = array(
+		'welcome_save' => 'welcome',
+		'decline_step' => (string)($input['step_key'] ?? ''),
+		'step_settings_save' => (string)($input['step_key'] ?? ''),
+		'calendar_import' => 'calendar', 'calendar_level' => 'calendar', 'calendar_prefs' => 'calendar',
+		'mail_send_save' => 'mail_send', 'mail_send_test' => 'mail_send', 'mail_send_confirm' => 'mail_send',
+	);
+	if (isset($action_step[$action]) && !in_array($action_step[$action], $shown_keys, true)) {
+		$action = '';
+	}
 
 	// The Secure connection screen's DNS publish box: the site's own address
 	// record, written through the domain's DNS host. The box's actions arrive

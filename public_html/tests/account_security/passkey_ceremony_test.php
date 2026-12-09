@@ -429,6 +429,31 @@ $options = $svc->getStepUpOptions($owner, array((string)$es_pk->get('pkc_credent
 check(!in_array(pkt_b64u($es->id), array_column($options['allowCredentials'] ?? array(), 'id'), true), 'the reset step-up does not offer the passkey that started the reset');
 $r = password_reset_2fa_passkey_verify_logic(array('credential' => json_decode(pkt_assert_response($es, $options, $origin, $rp_id, $handle_of($owner)), true)));
 check($r->error !== null && stripos((string)$r->error, 'different passkey') !== false, 'and refuses it if it answers anyway', json_encode(array($r->error, $r->data)));
+
+// Which passkey answered is the verified passkey's own row. The id a browser
+// sends beside its answer is not signed, so a reset that remembered that one
+// could be told the first passkey was some other, and take the same passkey
+// again as the second.
+$svc = new PasskeyService();
+check($svc->verifiedCredentialId() === '', 'before a sign-in, no passkey is named as verified');
+$forged = json_decode(pkt_assert_response($es, $svc->getAuthenticationOptions(), $origin, $rp_id, $handle_of($owner)), true);
+$forged['id'] = 'bWFkZS11cA';
+$err = pkt_throws(function () use ($svc, $forged) { $svc->verifySignInAssertion(json_encode($forged)); });
+check($err !== null || $svc->verifiedCredentialId() === (string)$es_pk->get('pkc_credential_id'),
+	'an answer carrying a made-up id is refused, or names the passkey that really signed',
+	'error ' . var_export($err, true) . ' named ' . $svc->verifiedCredentialId());
+$step1 = (string)file_get_contents(PathHelper::getIncludePath('logic/password_reset_passkey_verify_logic.php'));
+check(strpos($step1, '$used_cred = $service->verifiedCredentialId();') !== false && strpos($step1, 'usedCredentialId(') === false,
+	'the reset remembers the passkey the service verified, never the id the browser sent');
+
+// A ticket that names no first passkey proves nothing about the second.
+$_SESSION['pwreset_pk_user_id'] = (int)$owner->key;
+$_SESSION['pwreset_pk_used_cred'] = '';
+$_SESSION['pwreset_pk_expires'] = time() + 600;
+$svc = new PasskeyService();
+$options = $svc->getStepUpOptions($owner);
+$r = password_reset_2fa_passkey_verify_logic(array('credential' => json_decode(pkt_assert_response($es, $options, $origin, $rp_id, $handle_of($owner)), true)));
+check($r->error !== null && empty($r->data['reset_authorized']), 'a reset ticket naming no first passkey is refused', json_encode(array($r->error, $r->data)));
 unset($_SESSION['pwreset_pk_user_id'], $_SESSION['pwreset_pk_used_cred'], $_SESSION['pwreset_pk_expires']);
 
 // ─────────────────────────────────────────────────────────────────────────────

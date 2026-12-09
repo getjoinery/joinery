@@ -22,6 +22,7 @@
  * that session is discarded here and replaced with a scoped, expiring reset
  * ticket in $_SESSION. Authorization always completes on /password-reset-2.
  *
+ * @version 1.3 - the reset ticket names the passkey that was verified, from its own row, not the id the browser sent
  * @version 1.2 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.1
  */
@@ -62,7 +63,10 @@ function password_reset_passkey_verify_logic(array $input): LogicResult {
 	}
 
 	$is_vault  = $user->has_active_vault();
-	$used_cred = PasswordResetAuthorizers::usedCredentialId($credential);
+	// Which passkey this was is read from the passkey's own row. The id the
+	// browser sends beside its answer is not signed: a made-up one there
+	// would make the same passkey look like a second one at the next step.
+	$used_cred = $service->verifiedCredentialId();
 	$second    = PasswordResetAuthorizers::secondFactorRequirement($user, $used_cred);
 
 	// Discard the passkey-established login. A reset completes on /password-reset-2;

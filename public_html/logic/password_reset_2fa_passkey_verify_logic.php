@@ -10,6 +10,7 @@
  * passkey + an independent second factor are both proven, so it hands off to
  * the built completion path.
  *
+ * @version 1.3 - the second passkey is compared with the first by their own rows; a ticket naming no first passkey is refused
  * @version 1.2
  */
 require_once(__DIR__ . '/../includes/PathHelper.php');
@@ -61,10 +62,11 @@ function password_reset_2fa_passkey_verify_logic(array $input): LogicResult {
 		return LogicResult::error($e->getMessage());
 	}
 
-	// The independence guarantee, asserted locally: the check above compared the
-	// CLIENT-sent id (honest in the current webauthn-lib, but that is a library
-	// internal); this compares the credential the ceremony actually verified.
-	if ($used_cred !== '' && $verified_cred === $used_cred) {
+	// The independence guarantee: the passkey this ceremony verified against
+	// the one the first step verified, both read from the passkeys' own rows.
+	// The check above is only an early answer from the id the browser sent. A
+	// ticket with no first passkey on it proves nothing and is refused.
+	if ($used_cred === '' || $verified_cred === $used_cred) {
 		RequestLogger::log('password_reset', 'passkey_reset_2fa_passkey', false, ['user_id' => (int)$uid]);
 		return LogicResult::error('Use a different passkey than the one you started the reset with.');
 	}

@@ -21,6 +21,7 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.18 - verifiedCredentialId(): which passkey a sign-in verified, from its own row
  * @version 1.17 - Android apps listed in passkey_android_apps sign in: their android:apk-key-hash origins are allowed,
  *                 an app's ceremony is keyed by a one-time token (useCeremonyToken()), and verifySignInAssertion()
  *                 checks a sign-in passkey without opening a website session
@@ -120,6 +121,9 @@ class PasskeyService {
 	// routinely exceed a 2-minute window.
 	const CHALLENGE_TTL_SECONDS = 300;
 	const STEPUP_MARKER_TTL_SECONDS = 3600;
+
+	/** @var string the passkey the last sign-in verified (verifiedCredentialId()) */
+	private $verified_credential_id = '';
 
 	/**
 	 * PRF contexts a consumer may request: one per registered vault scope, so a
@@ -421,12 +425,22 @@ class PasskeyService {
 		$passkey = $this->_findLivePasskeyByRawId($pk_credential->rawId);
 
 		$this->_checkAssertion($pk_credential, $passkey, $challenge, $user_verification);
+		$this->verified_credential_id = (string)$passkey->get('pkc_credential_id');
 
 		$user = new User((int)$passkey->get('pkc_usr_user_id'), TRUE);
 		if (!$user || !$user->key) {
 			throw new PasskeyException('The account for this passkey no longer exists.');
 		}
 		return $user;
+	}
+
+	/**
+	 * The stored id (base64url pkc_credential_id) of the passkey the last
+	 * sign-in on this object verified, or '' before one. The passkey's own
+	 * row, never the id the browser sent beside its answer.
+	 */
+	public function verifiedCredentialId(): string {
+		return $this->verified_credential_id;
 	}
 
 	public function verifyAuthentication(string $client_response_json): User {
