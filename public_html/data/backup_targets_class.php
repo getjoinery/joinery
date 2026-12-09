@@ -17,6 +17,7 @@
  * seals; get_credentials() unseals. A legacy plaintext credential object reads
  * back unchanged, so existing rows migrate the next time they are saved.
  *
+ * @version 3.12 - location_refusal() no longer names the lock: the lock days of a target in use can be raised
  * @version 3.11 - bkt_bucket is declared required, so the test generator fills it
  * @version 3.10 - credential_problem() refuses a Linode region that is not a cluster: Linode shows its regions as
  *                 us-ord, but a bucket lives in a numbered cluster (us-ord-10), and us-ord.linodeobjects.com
@@ -364,9 +365,10 @@ class BackupTarget extends SystemBase {
 	}
 
 	/**
-	 * Why the location (provider, endpoint, region, bucket, folder, lock days)
-	 * may not change, or '' when it may: once anything is stored there, records
-	 * point at objects in that place (R1). A new place is a new target.
+	 * Why the location (provider, endpoint, region, bucket, folder) may not
+	 * change, or '' when it may: once anything is stored there, records point
+	 * at objects in that place (R1). A new place is a new target. The lock
+	 * days of such a target can be raised, never lowered (BackupTargetForm).
 	 */
 	public function location_refusal(): string {
 		$h = $this->holdings();
@@ -386,8 +388,8 @@ class BackupTarget extends SystemBase {
 		if (!$why) {
 			return '';
 		}
-		return 'The provider, endpoint, region, bucket, folder and lock cannot change: ' . implode('; ', $why)
-			. '. The key and the name can. ' . ($this->is_file_store()
+		return 'The provider, endpoint, region, bucket and folder cannot change: ' . implode('; ', $why)
+			. '. The key and the name can' . ($this->is_file_store() ? '' : ', and the lock can be made longer') . '. ' . ($this->is_file_store()
 				? 'To use another bucket, set up another file store and move the files to it.'
 				: 'To use another bucket, add a target.');
 	}

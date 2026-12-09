@@ -102,6 +102,22 @@ $fresh = new BackupTarget($t->key, TRUE);
 $r = BackupTargetForm::apply($fresh, $post($fresh, array('bkt_path_prefix' => '/joinery-backups/')));
 check($r['ok'], 'the same folder written with slashes is the same location', $r['message']);
 
+$lk = $make_target('Locks');
+$lk->set('bkt_lock_days', 30);
+$lk->save();
+$lk = new BackupTarget($lk->key, TRUE);
+$r = BackupTargetForm::apply($lk, $post($lk, array('bkt_lock_days' => '20')));
+check($r['ok'] && (int)$lk->get('bkt_lock_days') === 20, 'an unused target may shorten its lock', $r['message']);
+$lk->save();
+$store_run($lk);
+$fresh = new BackupTarget($lk->key, TRUE);
+$r = BackupTargetForm::apply($fresh, $post($fresh, array('bkt_lock_days' => '35')));
+check($r['ok'] && (int)$fresh->get('bkt_lock_days') === 35, 'a used target may lock for longer', $r['message']);
+$fresh = new BackupTarget($lk->key, TRUE);
+$r = BackupTargetForm::apply($fresh, $post($fresh, array('bkt_lock_days' => '10')));
+check(!$r['ok'] && strpos($r['message'], 'cannot be made shorter than 20 days') !== false, 'and is refused a shorter lock, saying why', $r['message']);
+check(strpos($fresh->location_refusal(), 'the lock can be made longer') !== false, 'its fixed-location note says the lock can be made longer', $fresh->location_refusal());
+
 // ── Switching off and deleting ──────────────────────────────────────────
 section('Switched off and deleted only when nothing needs it');
 

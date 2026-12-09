@@ -2366,10 +2366,12 @@ is the backup targets unless it asks for file stores (`MultiBackupTarget`,
 offloaded file records it.
 
 **A target's location is fixed once it is used.** Provider, endpoint, region,
-bucket, folder and lock days are drawn read-only, and refused on save, once anything was
+bucket and folder are drawn read-only, and refused on save, once anything was
 stored in the target (a history row points at it) or, on a management node, a
 storage space on it is still live (`BackupTarget::location_refusal()`). The name
-and the key stay editable. To use another bucket, add a target. The folder is
+and the key stay editable. The lock days of such a target can be made longer,
+never shorter (`BackupTargetForm::apply()`): what is stored keeps the date it
+was written with, and retention waits for the stored setting at least. To use another bucket, add a target. The folder is
 stored in one form — no leading or trailing slash, no empty segment
 (`BackupTarget::normalise_prefix()`) — and no two targets share a name, since a
 name says which target a backup went to.
@@ -2434,8 +2436,8 @@ cannot erase the backups.
   bucket must have object lock on, which a provider allows only when the bucket
   is created; the connection test refuses a target set to lock whose bucket has
   none. A file store never locks: deleting a member's file has to delete it.
-- **How long.** `bkt_lock_days`, 0 for off, part of the location (fixed once
-  anything is stored). The form suggests the site's retention plus its
+- **How long.** `bkt_lock_days`, 0 for off. Once anything is stored it can be
+  raised, never lowered. The form suggests the site's retention plus its
   full-backup interval (`BackupTarget::suggested_lock_days()`), which covers
   each backup for as long as its set can be restored from.
 - **Every write is locked.** A site writes through the target's write

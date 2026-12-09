@@ -28,6 +28,8 @@
  *                           to this site's name; saved by CloudStorageLifecycle,
  *                           whose check proves the bucket private
  *
+ * @version 1.7 - the lock days of a target in use can be raised, never lowered: they are no longer part of the fixed
+ *                location, and the box stays editable with the stored figure as its floor
  * @version 1.6 - the bucket is marked required in every mode, as the target itself always required it
  * @version 1.5 - a new target's lock days start at the suggested figure (retention plus full-backup interval, 35 at the
  *                shipped settings) instead of 0; a provider that takes no lock still saves 0
@@ -127,9 +129,10 @@ class BackupTargetForm {
 		if (!$wizard && !$files) {
 			$suggest = BackupTarget::suggested_lock_days();
 			$fw->numberinput('bkt_lock_days', 'Lock each backup for (days)', array(
-				'value' => $target ? (int)$target->get('bkt_lock_days') : $suggest, 'min' => 0, 'max' => 3650,
-				'readonly' => $locked !== '',
-				'helptext' => 'Set to 0 for a bucket without object lock. Every object written here is locked in compliance mode for this many days: '
+				'value' => $target ? (int)$target->get('bkt_lock_days') : $suggest,
+				'min' => $locked !== '' ? (int)$saved->get('bkt_lock_days') : 0, 'max' => 3650,
+				'helptext' => ($locked !== '' ? 'This target is in use, so the lock can be made longer and not shorter; '
+					. 'what is stored already keeps the date it was written with. ' : '') . 'Set to 0 for a bucket without object lock. Every object written here is locked in compliance mode for this many days: '
 					. 'nobody can delete or replace it before then, the key\'s owner included, so a break-in on this '
 					. 'machine cannot erase backups. The bucket must have object lock turned on (it can only be turned on '
 					. 'when the bucket is created). Storage for a locked object is paid until its date even if it is '
@@ -180,6 +183,7 @@ class BackupTargetForm {
 		$old_provider = $target->key ? (string)$target->get('bkt_provider') : null;
 		$was_enabled = $target->key ? (bool)$target->get('bkt_enabled') : false;
 		$location_before = $target->key ? self::location($target) : null;
+		$lock_before = $target->key ? (int)$target->get('bkt_lock_days') : null;
 		// A locked location is drawn read-only and its select disabled, so the
 		// provider may be absent from the post; it is then the stored one.
 		$provider = trim((string)($input['bkt_provider'] ?? ($old_provider ?? '')));
@@ -267,6 +271,13 @@ class BackupTargetForm {
 				return $refuse('Not saved. ' . $refusal);
 			}
 		}
+		// A target in use may lock for longer, never for less: what is stored
+		// keeps the date it was written with, and whoever prunes it waits for
+		// the stored setting at least.
+		if ($lock_before !== null && (int)$target->get('bkt_lock_days') < $lock_before && $target->location_refusal() !== '') {
+			return $refuse('Not saved. The lock cannot be made shorter than ' . $lock_before . ' days while this target is in use: '
+				. 'what is stored there is held for that long. It can be made longer.');
+		}
 		$lock = $target->lock_refusal();
 		if ($lock !== '') {
 			return $refuse('Not saved. ' . $lock);
@@ -297,7 +308,6 @@ class BackupTargetForm {
 			strtolower(trim((string)($creds['region'] ?? ''))),
 			(string)$target->get('bkt_bucket'),
 			trim((string)$target->get('bkt_path_prefix'), '/'),
-			(int)$target->get('bkt_lock_days'),
 		);
 	}
 
