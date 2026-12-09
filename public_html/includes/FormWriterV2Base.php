@@ -7,6 +7,7 @@
  *
  * Phase 1: Standalone implementation (no breaking changes to v1)
  *
+ * @version 2.37.1 - the captcha check gives its verifier 10 seconds; one that does not answer fails the check and is named in the error log
  * @version 2.37.0 - form option label_position: 'left' puts each text field's and dropdown's label beside it
  * @version 2.36.2 - file_upload_full() takes any file type: the admin uploader has no extension list
  * @version 2.36.1 - a form rendered by a command-line run that has already printed (a scheduled task indexing pages) starts no session
@@ -4232,7 +4233,13 @@ abstract class FormWriterV2Base {
                 'response' => $captcha_response,
             ]));
             curl_setopt($verify, CURLOPT_RETURNTRANSFER, true);
+            // A verifier that does not answer fails the check; it never holds the request.
+            curl_setopt($verify, CURLOPT_CONNECTTIMEOUT, 5);
+            curl_setopt($verify, CURLOPT_TIMEOUT, 10);
             $response = curl_exec($verify);
+            if ($response === false) {
+                error_log('Captcha check: hCaptcha did not answer: ' . curl_error($verify));
+            }
             $responseData = json_decode($response);
             return !empty($responseData->success);
         } elseif ($settings->get_setting('captcha_public') && $settings->get_setting('captcha_private')) {
@@ -4251,7 +4258,13 @@ abstract class FormWriterV2Base {
                 'response' => $captcha_response,
                 'remoteip' => $_SERVER['REMOTE_ADDR'],
             ]);
-            $resp = json_decode(curl_exec($ch));
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 10);
+            $answer = curl_exec($ch);
+            if ($answer === false) {
+                error_log('Captcha check: reCAPTCHA did not answer: ' . curl_error($ch));
+            }
+            $resp = json_decode((string)$answer);
             return !empty($resp->success);
         }
 

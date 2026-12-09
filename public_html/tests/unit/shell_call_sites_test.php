@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.6 - install_extension.php's staging copy-out and delete run as the web user, through asWebUser()
  * @version 1.5 - DeploymentHelper::schemaAhead()'s command comes from asWebUser() (specs/no_plugin_root.md G8)
  * @version 1.4 - InstallJobExecutor and RunInstallJobs are gone (a server installs itself from its first boot)
  * @version 1.3 - DocumentText::runTool() read; ImageDecoder starts no process itself any more
@@ -75,7 +76,10 @@ $read = array(
 	'plugins/server_manager/utils/write_commit_map.php'             => 2,
 	'plugins/support_desk/includes/SupportDocIndex.php'             => 1,
 	'utils/create_install_sql.php'                                  => 2,
-	'utils/install_extension.php'                                   => 1,
+	// +3 read 2026-12-09: install_extension_clear_staging() runs the two commands asWebUser() built
+	// (rm -rf and rmdir of the staged package, each path escapeshellarg'd at the call), and
+	// install_extension_copy_out() pipes the tar asWebUser() built into root's tar (both paths escapeshellarg'd).
+	'utils/install_extension.php'                                   => 4,
 	'utils/root_request.php'                                        => 5,
 	// +3 read 2026-11-22 (email_provider_sdk_removal WP8): upgrade_reload_web_php()'s two calls,
 	// whose $prefix is '' or the run's 'sudo -n ', and the prune script's run.

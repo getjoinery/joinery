@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.47 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.46 - carries _config_value.php, which host_housekeeping.sh section 4c and install_package_fixes.sh name
  * @version 1.45 - carries unjoined_refresh.sh and install_agent.sh (specs/security_fixes_on_relay_and_dns.md WP4, WP5)
  * @version 1.44 - carries _pg_admin.sh, which host_housekeeping.sh sources (specs/postgres_superuser_peer_auth.md)
@@ -424,7 +425,7 @@ class SupportBundlePublisher {
 		// reads the copy fails the build with 'file changed as we read it'.
 		$staging  = rtrim(sys_get_temp_dir(), '/') . '/joinery_support_bundle_' . bin2hex(random_bytes(6));
 		// The folder older versions staged in, inside agent_dist, is debris.
-		self::rrmdir($dist_dir . '/.support_bundle_staging');
+		PathHelper::deleteTree($dist_dir . '/.support_bundle_staging');
 
 		try {
 			$missing = array();
@@ -491,7 +492,7 @@ class SupportBundlePublisher {
 			$signed_here = trim((string)@file_get_contents($staging . '/' . TreeManifestPublisher::SIGNATURE_NAME));
 			if ($current === $version && file_exists($dist_dir . '/' . self::BUNDLE_NAME)
 					&& self::bundledSignature($dist_dir . '/' . self::BUNDLE_NAME) === $signed_here) {
-				self::rrmdir($staging);
+				PathHelper::deleteTree($staging);
 				$msg = "Support bundle: {$version} already bundled - unchanged";
 				$say($msg);
 				return self::result('skipped', $msg, $version, count(self::$contents));
@@ -538,14 +539,14 @@ class SupportBundlePublisher {
 			}
 			chmod($dist_dir . '/' . self::INFO_NAME, 0644);
 
-			self::rrmdir($staging);
+			PathHelper::deleteTree($staging);
 
 			$msg = "Support bundle: built {$version} (" . count(self::$contents) . ' files, '
 				. round($info['bytes'] / 1024) . ' KB)';
 			$say($msg);
 			return self::result('built', $msg, $version, count(self::$contents));
 		} catch (\Throwable $e) {
-			self::rrmdir($staging);
+			PathHelper::deleteTree($staging);
 			$msg = 'Support bundle: WARNING - ' . $e->getMessage() . '; previous bundle (if any) carried forward';
 			$say($msg);
 			return self::result('carried', $msg, self::installedVersion($dist_dir), 0);
@@ -589,13 +590,4 @@ class SupportBundlePublisher {
 		return array('status' => $status, 'message' => $message, 'version' => $version, 'files' => $files);
 	}
 
-	private static function rrmdir($dir) {
-		if (!is_dir($dir)) { return; }
-		foreach (scandir($dir) ?: array() as $f) {
-			if ($f === '.' || $f === '..') { continue; }
-			$path = $dir . '/' . $f;
-			is_dir($path) ? self::rrmdir($path) : @unlink($path);
-		}
-		@rmdir($dir);
-	}
 }

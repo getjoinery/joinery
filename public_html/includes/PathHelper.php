@@ -107,6 +107,40 @@ class PathHelper {
     }
     
     /**
+     * Remove a file, a link, or a directory and everything in it.
+     *
+     * A symbolic link is removed as a link: nothing it points to is opened or
+     * deleted, whether the link is the path itself or sits anywhere inside it.
+     * Failures are not raised; the answer says whether anything is left.
+     * The filesystem root is never a path to delete.
+     *
+     * @param string $path Absolute path
+     * @return bool True when nothing is left at the path
+     */
+    public static function deleteTree($path): bool {
+        // Without its trailing slash: PHP reads 'link/' as the directory the
+        // link points to. An empty path, and so '/', is refused.
+        $path = rtrim((string)$path, '/');
+        if ($path === '') {
+            return false;
+        }
+        if (is_link($path) || !is_dir($path)) {
+            if (is_link($path) || file_exists($path)) {
+                @unlink($path);
+            }
+            return !is_link($path) && !file_exists($path);
+        }
+        foreach (@scandir($path) ?: array() as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            self::deleteTree($path . '/' . $entry);
+        }
+        @rmdir($path);
+        return !file_exists($path);
+    }
+
+    /**
      * Get file extension from path
      * 
      * @param string $path File path

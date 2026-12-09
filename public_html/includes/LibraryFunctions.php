@@ -21,9 +21,12 @@ class LibraryFunctions {
 		return ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST';
 	}
 
-	/** A byte count people read: '193 bytes', '24 KB', '2.4 MB', '1.2 GB'. */
+	/** A byte count people read: '193 bytes', '24 KB', '2.4 MB', '1.2 GB', '3.5 TB'. */
 	public static function format_bytes($bytes): string {
 		$bytes = max(0, (int)$bytes);
+		if ($bytes >= 1099511627776) {
+			return round($bytes / 1099511627776, 1) . ' TB';
+		}
 		if ($bytes >= 1073741824) {
 			return round($bytes / 1073741824, 1) . ' GB';
 		}
@@ -1329,29 +1332,6 @@ class LibraryFunctions {
 		}
 
 		return $result;
-	}
-
-	/**
-	 * Recursively delete a directory and all contents
-	 * @param string $dir Directory path
-	 * @return bool Success
-	 */
-	public static function delete_directory($dir) {
-		if (!is_dir($dir)) {
-			return false;
-		}
-
-		$files = array_diff(scandir($dir), array('.', '..'));
-		foreach ($files as $file) {
-			$path = $dir . '/' . $file;
-			if (is_dir($path)) {
-				self::delete_directory($path);
-			} else {
-				unlink($path);
-			}
-		}
-
-		return rmdir($dir);
 	}
 
 	/**

@@ -146,7 +146,7 @@ section('Root verifies the package before it moves it (specs/package_signing.md 
 // The copy into root's working directory is the last thing that happens before
 // the question "who built this?" is asked, and the answer decides whether the
 // bytes go anywhere at all.
-$copy_at   = strpos($installer, "exec('cp -a --no-dereference ");
+$copy_at   = strpos($installer, 'install_extension_copy_out($staging_dir, $dir)');
 $verify_at = strpos($installer, 'install_extension_verify($dir, $tree_rel . $staged_name, true)');
 $move_at   = strpos($installer, 'install_extension_copy_tree($dir, $target)');
 check($verify_at !== false && $copy_at !== false && $copy_at < $verify_at,
@@ -290,14 +290,30 @@ section('Root reads its own copy, never the web user\'s');
 check(strpos($installer, 'cp -a --no-dereference') !== false,
 	'the staged tree is copied out of staging before anything in it is read',
 	'and as symlinks, not through them, so the check below sees what the archive carried');
+check(strpos($installer, "DeploymentHelper::asWebUser('/usr/bin/tar -C ' . escapeshellarg(\$staging_dir) . ' -cf - .', '/')") !== false,
+	'a root run opens nothing there: the web user packs the staged tree into a stream');
+check(strpos($installer, "-xf - --no-same-owner --no-same-permissions") !== false && strpos($installer, 'set -o pipefail; ') !== false,
+	'which root unpacks keeping nobody\'s ownership or mode bits, and a failed pack fails the copy');
+check(strpos($installer, "'/usr/bin/head -c ' . (AbstractExtensionManager::MAX_UNPACKED_BYTES + 16777216)") !== false
+	&& strpos($installer, "'umask 077; set -o pipefail; ' . \$pack['command'] . ' | ' . \$cap . ' | ' . \$unpack") !== false,
+	'the stream is capped at what a package may hold, and unpacked under a private umask');
+$manifest_at = strpos($installer, 'SandboxManifest::fromFile($manifest_file, $staged_name)');
+$walk_at     = strpos($installer, 'staged tree contains something that is not a file or a directory');
+check($manifest_at !== false && $walk_at !== false && $walk_at < $manifest_at,
+	'every member is checked before a manifest is opened: a manifest that is a link or a pipe is never read');
 check(strpos($installer, "shell_exec('mktemp -d") !== false,
 	'into a directory created 0700 in one step');
-$copy_at  = strpos($installer, 'cp -a --no-dereference');
+$copy_at  = strpos($installer, 'install_extension_copy_out($staging_dir, $dir)');
 $link_at  = strpos($installer, "staged tree contains a symlink");
+$kind_at  = strpos($installer, 'staged tree contains something that is not a file or a directory');
+check($kind_at !== false && $link_at !== false && $link_at < $kind_at,
+	'a device, pipe or socket in the copy is refused beside a symlink');
 check($copy_at !== false && $link_at !== false && $copy_at < $link_at,
 	'and the symlink check runs on the copy, not on staging');
-check(strpos($installer, 'install_extension_rmtree($staging_dir)') !== false,
+check(strpos($installer, 'install_extension_clear_staging($staging_dir)') !== false,
 	'staging is cleared once the install is done');
+check(strpos($installer, "DeploymentHelper::asWebUser('/bin/rm -rf -- ' . escapeshellarg(\$staging_dir)") !== false,
+	'and a root run hands that delete to the web user, whose directory it is');
 
 foreach ($made as $f) { @unlink($f); }
 @rmdir($work);

@@ -33,6 +33,7 @@
  * profile sweeps its own working directory by age, because the machine holding
  * the files is the only one that can.
  *
+ * @version 1.46 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.45 - archive and object names are stamped with BackupChain::stamp_time()
  * @version 1.44 - tamper tags: a chain and a standalone archive are minted a tagged key; each chain run and each
  *                sidecar carries its tag; an untagged chain ends at once where the full interval is 0 (untagged_key)
@@ -1854,7 +1855,7 @@ class BackupRunner {
 
 		$out = array(); $rc = 0;
 		exec('bash -c ' . escapeshellarg($cmd) . ' 2>&1', $out, $rc);
-		self::rmtree($stage);
+		PathHelper::deleteTree($stage);
 
 		if ($rc !== 0 || !is_file($target)) {
 			error_log('BackupRunner: metadata artifact failed; continuing without it.');
@@ -2023,7 +2024,7 @@ class BackupRunner {
 					$row->set('bkh_delete_time', $stamp);
 					$row->save();
 				}
-				self::rmtree(self::chain_dir($plan, $cid));
+				PathHelper::deleteTree(self::chain_dir($plan, $cid));
 				$pruned++;
 			} catch (\Throwable $e) {
 				error_log('BackupRunner: chain retention failed for ' . $cid . ': ' . $e->getMessage());
@@ -2981,7 +2982,7 @@ class BackupRunner {
 				$row->save();
 			}
 			if (strpos($gid, 'chain:') === 0) {
-				self::rmtree(self::chain_dir($plan, substr($gid, 6)));
+				PathHelper::deleteTree(self::chain_dir($plan, substr($gid, 6)));
 			}
 			$pruned++;
 		}
@@ -3394,17 +3395,6 @@ class BackupRunner {
 			}
 		}
 		return $out;
-	}
-
-	/** Remove a directory and its contents. Best effort. */
-	private static function rmtree($dir) {
-		if (!is_dir($dir)) { return; }
-		foreach (scandir($dir) ?: array() as $entry) {
-			if ($entry === '.' || $entry === '..') { continue; }
-			$path = $dir . '/' . $entry;
-			if (is_dir($path) && !is_link($path)) { self::rmtree($path); } else { @unlink($path); }
-		}
-		@rmdir($dir);
 	}
 
 	private static function write_private($path, $contents) {

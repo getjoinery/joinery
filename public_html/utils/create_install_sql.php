@@ -16,6 +16,7 @@
  *   /var/www/html/SITENAME/uploads/joinery-install-VERSION.sql.gz (default)
  *   /var/www/html/SITENAME/uploads/joinery-install-VERSION.sql (with --no-compress)
  *
+ * @version 1.11 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.10 - fail() is declared never
  * @version 1.9 - email templates come from public_html/email_templates/ (step 8.9), not
  *                the publishing site's table (spec email_template_defaults)
@@ -183,16 +184,7 @@ echo "   Working directory: $temp_dir\n";
 
 // Register cleanup function to remove temp directory on exit
 register_shutdown_function(function() use ($temp_dir) {
-    if (is_dir($temp_dir)) {
-        $files = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($temp_dir, RecursiveDirectoryIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST
-        );
-        foreach ($files as $file) {
-            $file->isDir() ? rmdir($file) : unlink($file);
-        }
-        rmdir($temp_dir);
-    }
+    PathHelper::deleteTree($temp_dir);
 });
 
 // ============================================================================

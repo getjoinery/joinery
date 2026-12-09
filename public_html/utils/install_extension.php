@@ -69,6 +69,9 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.20 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to;
+ *   a root run neither reads nor deletes under uploads/staging: the web user packs the staged package into a
+ *   stream root unpacks (install_extension_copy_out) and removes it afterwards; a staged device, pipe or socket is refused
  * @version 1.19 - --files-only: the by-name form stops once the verified files are in place (the start-time reconcile)
  * @version 1.18 - a plugin is refused while an earlier one of its name waits for its files to be removed, and a
  *                 sandboxed package whose manifest id differs from the installed one's (PluginInstallIdentity)
@@ -288,46 +291,6 @@ function install_extension_copy_tree(string $from, string $to): bool {
 	return true;
 }
 
-/** Remove a directory tree. Used to clear staging, and to clean up a half-copy. */
-/**
- * Is $path, from $base down, a chain of real directories: no link at any step
- * and a realpath equal to the literal path? Root re-asks this at the moment it
- * deletes inside a web-writable directory.
- */
-function install_extension_plain_path(string $path, string $base): bool {
-	if ($path === '' || strpos($path, $base . '/') !== 0) {
-		return false;
-	}
-	if (is_link($base) || realpath($base) !== $base) {
-		return false;
-	}
-	$walk = $base;
-	foreach (explode('/', substr($path, strlen($base) + 1)) as $seg) {
-		if ($seg === '' || $seg === '.' || $seg === '..') {
-			return false;
-		}
-		$walk .= '/' . $seg;
-		if (is_link($walk) || !file_exists($walk)) {
-			return false;
-		}
-	}
-	return realpath($path) === $path;
-}
-
-function install_extension_rmtree(string $path): void {
-	if (!is_dir($path)) {
-		@unlink($path);
-		return;
-	}
-	$it = new RecursiveIteratorIterator(
-		new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
-		RecursiveIteratorIterator::CHILD_FIRST);
-	foreach ($it as $item) {
-		$item->isDir() && !$item->isLink() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
-	}
-	@rmdir($path);
-}
-
 /**
  * Keep the most recent replaced copy and remove the rest.
  *
@@ -343,7 +306,7 @@ function install_extension_prune_replaced(string $parent, string $name): void {
 	sort($kept);
 	array_pop($kept);           // the newest stays
 	foreach ($kept as $old) {
-		install_extension_rmtree($old);
+		PathHelper::deleteTree($old);
 		echo 'removed an older replaced copy: ' . basename($old) . "\n";
 	}
 }
@@ -413,6 +376,82 @@ function install_extension_record_replaced(string $type, string $name, string $o
 		echo "event log: package_replaced\n";
 	} catch (Throwable $e) {
 		fwrite(STDERR, 'warning: could not write the event log row: ' . $e->getMessage() . "\n");
+	}
+}
+
+/**
+ * Bring a staged package out of uploads/staging into root's own working
+ * directory, as $dest. Returns array(done, last lines of output).
+ *
+ * uploads/staging is the web user's, and that account can put a link in the
+ * way of anything opened there. So a root run opens nothing there: the web
+ * user packs the directory into a stream and root unpacks the stream. A link
+ * in the path then leads the web user's tar, which reads only what the web
+ * user could read anyway. A run that is not root is already not root and
+ * copies it directly.
+ *
+ * Root unpacks what a lesser account sent, so the unpack keeps nobody's
+ * ownership or special mode bits, takes no more bytes than a package may
+ * hold, and tar itself refuses a member named outside the directory. Whatever arrives is then checked member by member
+ * by the caller (links and anything that is not a plain file or directory
+ * are refused) before it is read for anything.
+ */
+function install_extension_copy_out(string $staging_dir, string $dest): array {
+	$out = array();
+	$rc = 0;
+	if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+		exec('cp -a --no-dereference ' . escapeshellarg($staging_dir) . ' '
+			. escapeshellarg($dest) . ' 2>&1', $out, $rc);
+		return array($rc === 0 && is_dir($dest), array_slice($out, -5));
+	}
+	$pack = DeploymentHelper::asWebUser('/usr/bin/tar -C ' . escapeshellarg($staging_dir) . ' -cf - .', '/');
+	if ($pack['refused'] !== '') {
+		return array(false, array('root does not read uploads/staging, and this run cannot switch to the web user'));
+	}
+	if (!@mkdir($dest, 0700)) {
+		return array(false, array('could not make ' . $dest));
+	}
+	$unpack = '/usr/bin/tar -C ' . escapeshellarg($dest) . ' -xf - --no-same-owner --no-same-permissions';
+	// No more than a package may hold, plus tar's own headers: the staged
+	// tree can change after it was measured, and a file full of holes costs
+	// the web user nothing and root every byte. A stream cut short fails
+	// the unpack, and pipefail reports it.
+	$cap = '/usr/bin/head -c ' . (AbstractExtensionManager::MAX_UNPACKED_BYTES + 16777216);
+	exec('/bin/bash -c ' . escapeshellarg('umask 077; set -o pipefail; ' . $pack['command'] . ' | ' . $cap . ' | ' . $unpack)
+		. ' 2>&1', $out, $rc);
+	return array($rc === 0 && is_dir($dest), array_slice($out, -5));
+}
+
+/**
+ * Remove a staged package and the <staging id> wrapper stage() made for it,
+ * as the web user. Both are under uploads/staging, which that account owns
+ * and can rearrange at any moment: a root process deleting there can be sent
+ * elsewhere by a link put in its way (specs/shell_command_audit.md A9), so
+ * root does not delete there at all. A run that is not root is already not
+ * root and deletes inline. Where root cannot switch accounts the staged copy
+ * is left in place and said so: the install itself is done.
+ */
+function install_extension_clear_staging(string $staging_dir): void {
+	$wrapper = dirname($staging_dir);
+	if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+		PathHelper::deleteTree($staging_dir);
+		@rmdir($wrapper);
+		return;
+	}
+	$remove = DeploymentHelper::asWebUser('/bin/rm -rf -- ' . escapeshellarg($staging_dir), '/');
+	if ($remove['refused'] !== '') {
+		fwrite(STDERR, "install_extension: staging left in place: root does not delete there, and this run cannot switch to the web user\n");
+		return;
+	}
+	exec($remove['command'] . ' 2>&1', $out, $rc);
+	if ((int)$rc !== 0) {
+		fwrite(STDERR, "install_extension: staging left in place: the web user could not remove it\n");
+		return;
+	}
+	// Empty by now, or it stays: rmdir removes nothing else.
+	$tidy = DeploymentHelper::asWebUser('/bin/rmdir -- ' . escapeshellarg($wrapper), '/');
+	if ($tidy['refused'] === '') {
+		exec($tidy['command'] . ' 2>/dev/null');
 	}
 }
 
@@ -639,9 +678,12 @@ try {
 		// ---- from a directory the web side unpacked and checked ------------
 		$dir = realpath($staged);
 		$staging_root = realpath(PathHelper::getSiteRoot() . '/uploads/staging');
+		// stage() hands over <staging id>/<name>: two levels down, so the
+		// wrapper cleared afterwards is never uploads/staging itself.
 		if ($dir === false || $staging_root === false
-			|| strpos($dir, $staging_root . '/') !== 0 || !is_dir($dir)) {
-			fwrite(STDERR, "install_extension: staged path is not under uploads/staging\n");
+			|| strpos($dir, $staging_root . '/') !== 0 || !is_dir($dir)
+			|| dirname(dirname($dir)) !== $staging_root) {
+			fwrite(STDERR, "install_extension: staged path is not a package under uploads/staging\n");
 			exit(2);
 		}
 
@@ -663,8 +705,9 @@ try {
 		// root writes wherever it points. Copy first, into a root-owned directory
 		// nothing else can write, then check the copy and install the copy.
 		//
-		// cp -a --no-dereference copies a symlink AS a symlink rather than
-		// following it, so the check below sees what the archive actually carried.
+		// The copy (install_extension_copy_out) brings a symlink across AS a
+		// symlink rather than following it, so the check below sees what the
+		// archive actually carried.
 		// mktemp -d, not a name this script picks: it creates the directory
 		// 0700 in one step, so there is no moment at which the path exists and
 		// is not yet ours.
@@ -676,14 +719,11 @@ try {
 		$staging_dir = $dir;
 		$dir = $work . '/' . $staged_name;
 
-		$cp_out = array();
-		$cp_rc = 0;
-		exec('cp -a --no-dereference ' . escapeshellarg($staging_dir) . ' '
-			. escapeshellarg($dir) . ' 2>&1', $cp_out, $cp_rc);
-		if ($cp_rc !== 0 || !is_dir($dir)) {
+		list($copied, $copy_out) = install_extension_copy_out($staging_dir, $dir);
+		if (!$copied) {
 			fwrite(STDERR, "install_extension: could not copy the staged $type out of staging\n"
-				. implode("\n", array_slice($cp_out, -5) ) . "\n");
-			install_extension_rmtree($work);
+				. implode("\n", $copy_out) . "\n");
+			PathHelper::deleteTree($work);
 			exit(1);
 		}
 		// The copy is what is checked from here on, so the copy itself has to be
@@ -693,8 +733,31 @@ try {
 		// (specs/shell_command_audit.md A8).
 		if (is_link($dir) || realpath($dir) !== $dir) {
 			fwrite(STDERR, "install_extension: the staged $type is a link, not a directory - refused\n");
-			install_extension_rmtree($work);
+			PathHelper::deleteTree($work);
 			exit(2);
+		}
+
+		// A symlink anywhere in what is about to be moved into the tree is a
+		// symlink the archive's author chose the target of. The web side checks
+		// this too; root checks it again, on its own copy, because root is the one
+		// moving it. It runs before the manifest is opened: a manifest that is
+		// a link would be read through, and one that is a pipe would never end.
+		$it = new RecursiveIteratorIterator(
+			new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+			RecursiveIteratorIterator::SELF_FIRST);
+		foreach ($it as $p) {
+			if ($p->isLink()) {
+				fwrite(STDERR, "install_extension: staged tree contains a symlink: " . $p->getPathname() . "\n");
+				PathHelper::deleteTree($work);
+				exit(2);
+			}
+			// A device, pipe or socket is nothing a package holds, and root is
+			// about to hand this tree to the web user.
+			if (!$p->isFile() && !$p->isDir()) {
+				fwrite(STDERR, "install_extension: staged tree contains something that is not a file or a directory: " . $p->getPathname() . "\n");
+				PathHelper::deleteTree($work);
+				exit(2);
+			}
 		}
 
 		// The manifest is read again here rather than trusted from the request:
@@ -710,29 +773,14 @@ try {
 				SandboxManifest::fromFile($manifest_file, $staged_name);
 			} catch (SandboxManifestException $e) {
 				fwrite(STDERR, "install_extension: " . $e->getMessage() . "\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(2);
 			}
 		}
 		if (!is_file($manifest_file)) {
 			fwrite(STDERR, "install_extension: no " . basename($manifest_file) . " in the staged directory\n");
-			install_extension_rmtree($work);
+			PathHelper::deleteTree($work);
 			exit(2);
-		}
-
-		// A symlink anywhere in what is about to be moved into the tree is a
-		// symlink the archive's author chose the target of. The web side checks
-		// this too; root checks it again, on its own copy, because root is the one
-		// moving it.
-		$it = new RecursiveIteratorIterator(
-			new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-			RecursiveIteratorIterator::SELF_FIRST);
-		foreach ($it as $p) {
-			if ($p->isLink()) {
-				fwrite(STDERR, "install_extension: staged tree contains a symlink: " . $p->getPathname() . "\n");
-				install_extension_rmtree($work);
-				exit(2);
-			}
 		}
 
 		// Root's own copy, checked and not yet read for anything but its
@@ -757,21 +805,21 @@ try {
 				// (specs/host_restrictions.md D3).
 				fwrite(STDERR, "install_extension: refusing to install an unverified $type ($verdict->verdict). "
 					. HostRestrictions::unsignedRefusal() . "\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(EXIT_UNVERIFIED);
 			} elseif (PackageSignature::publisherBox()) {
 				// This box runs host installers out of its tree unverified, and
 				// the acknowledgement is a row the web tier writes (D6).
 				fwrite(STDERR, "install_extension: refusing to install an unverified $type ($verdict->verdict). "
 					. PackageAcknowledgement::PUBLISHER_SENTENCE . "\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(EXIT_UNVERIFIED);
 			} elseif (!$acknowledged) {
 				fwrite(STDERR, "install_extension: refusing to install an unverified $type ($verdict->verdict).\n"
 					. ($restricted === 'unlogged' ? '' : "This package was not built by Joinery. ")
 					. PackageAcknowledgement::warning($verdict->verdict) . "\n"
 					. "To install it anyway, answer the warning on the admin page, or re-run this command with --acknowledged.\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(EXIT_UNVERIFIED);
 			} else {
 				// A sandboxed plugin's row says so, whichever of the two it was.
@@ -790,7 +838,7 @@ try {
 			$why = PluginInstallIdentity::installRefusal($staged_name, $target, $dir);
 			if ($why !== '') {
 				fwrite(STDERR, "install_extension: $why\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(2);
 			}
 		}
@@ -804,7 +852,7 @@ try {
 				fwrite(STDERR, "install_extension: $type '$staged_name' is already installed at $target.\n"
 					. "Pass --replace to overwrite it (the current copy is kept beside it), "
 					. "or uninstall it first.\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(2);
 			}
 			// A plugin keeps its kind: a native plugin's tables, hooks and
@@ -813,14 +861,14 @@ try {
 				fwrite(STDERR, "install_extension: plugin '$staged_name' is installed as a "
 					. (SandboxPlugins::isSandboxedDir($target) ? 'sandboxed' : 'native') . " plugin and the upload is not; "
 					. "a plugin cannot change kind in place. Uninstall it first.\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(2);
 			}
 			// A system extension is pulled fresh by every deploy whatever its
 			// manifest says, so replacing it would last until the next one.
 			if ($manager->isSystemExtension($staged_name)) {
 				fwrite(STDERR, "install_extension: $type '$staged_name' is a system $type; every deploy replaces it with the shipped version, so it cannot be replaced or forked here.\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(2);
 			}
 			$old_manifest = $manager->liveManifest($staged_name);
@@ -828,7 +876,7 @@ try {
 			$keep = $target . '.replaced.' . gmdate('YmdHis');
 			if (!@rename($target, $keep)) {
 				fwrite(STDERR, "install_extension: could not move the existing $type aside\n");
-				install_extension_rmtree($work);
+				PathHelper::deleteTree($work);
 				exit(1);
 			}
 			echo "existing $type kept at " . basename($keep) . "\n";
@@ -847,26 +895,19 @@ try {
 		SandboxPlugins::reset();
 		if (!$copied) {
 			fwrite(STDERR, "install_extension: could not copy the staged $type into place\n");
-			install_extension_rmtree($target);
+			PathHelper::deleteTree($target);
 			if ($replaced !== null && @rename($dest_parent . '/' . $replaced['kept'], $target)) {
 				echo "the previous $type is back in place\n";
 			}
-			install_extension_rmtree($work);
+			PathHelper::deleteTree($work);
 			exit(1);
 		}
-		install_extension_rmtree($work);
-		// Root deletes inside uploads/staging, which is the web user's. The path
-		// was checked long ago; a parent swapped for a link since would send the
-		// deletion elsewhere, so the chain is re-read right here: no link at any
-		// step and a realpath equal to the literal path (specs/shell_command_audit.md A9).
-		if (install_extension_plain_path($staging_dir, dirname(dirname($staging_dir)))) {
-			install_extension_rmtree($staging_dir);
-		} else {
-			fwrite(STDERR, "install_extension: staging path changed under us - left in place\n");
-		}
-		// stage() wraps the package in <staging id>/<name>; the wrapper goes too,
-		// or every install leaves an empty directory behind in staging.
-		@rmdir(dirname($staging_dir));
+		PathHelper::deleteTree($work);
+		// uploads/staging is the web user's, so the web user removes it. Root
+		// deleting there would follow a directory swapped for a link between
+		// the look and the delete, to wherever the link points; the web user
+		// following one reaches nothing it could not already delete.
+		install_extension_clear_staging($staging_dir);
 		install_extension_own($target);
 		echo "installed $type files: $staged_name\n";
 		install_extension_persist_trust($verdict);

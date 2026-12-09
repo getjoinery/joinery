@@ -26,6 +26,7 @@
  * happen, which publish_upgrade.php treats as a reason to refuse the release
  * rather than ship a bundle it already knows is stale.
  *
+ * @version 2.14 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 2.13 - the build cache is GoBinaryPublisher::privateCacheRoot(), this user's own directory, never
  *                 /var/tmp (specs/shell_command_audit.md C5)
  * @version 2.12 - repoAuthority(): the keys allowed to change the trusted set, from release_keys/authority
@@ -257,7 +258,7 @@ class AgentDistPublisher {
 			$say("Agent artifact: toolchain {$go_toolchain} (official, checksum-verified)");
 
 			$staging = $dist_dir . '.staging';
-			self::rrmdir($staging);
+			PathHelper::deleteTree($staging);
 			if (!mkdir($staging, 0755, true)) {
 				throw new Exception("cannot create staging dir {$staging}");
 			}
@@ -328,7 +329,7 @@ class AgentDistPublisher {
 
 			// Swap staging into place; the old artifact survives any failure above.
 			$old = $dist_dir . '.old';
-			if (!self::rrmdir($old)) {
+			if (!PathHelper::deleteTree($old)) {
 				// Said here, where it is known, rather than as the rename's
 				// failure one line down. The usual cause is ownership: this
 				// directory is left behind by whoever published last, and a
@@ -348,14 +349,14 @@ class AgentDistPublisher {
 				if (is_dir($old)) { rename($old, $dist_dir); }
 				throw new Exception('cannot move new agent_dist into place');
 			}
-			self::rrmdir($old);
+			PathHelper::deleteTree($old);
 
 			$msg = "Agent artifact: bundled v{$agent_version} for " . implode(', ', self::ARCHES);
 			$say($msg);
 			// The bundle now holds what was just built; the pre-build version is history.
 			return $result(self::STATUS_BUILT, $msg, $agent_version, $agent_version);
 		} catch (\Throwable $e) {
-			if (isset($staging)) { self::rrmdir($staging); }
+			if (isset($staging)) { PathHelper::deleteTree($staging); }
 
 			if (!$rebuild_required) {
 				// Nothing was owed for this release, so the existing bundle is
@@ -687,7 +688,7 @@ class AgentDistPublisher {
 	 */
 	private static function rebuildDiffers($src, $version, array $manifest, $scratch) {
 		$go = self::officialGo($src)['go'];
-		self::rrmdir($scratch);
+		PathHelper::deleteTree($scratch);
 		if (!mkdir($scratch, 0755, true)) {
 			throw new Exception("cannot create {$scratch}");
 		}
@@ -702,7 +703,7 @@ class AgentDistPublisher {
 				}
 			}
 		} finally {
-			self::rrmdir($scratch);
+			PathHelper::deleteTree($scratch);
 		}
 		return $changed;
 	}
@@ -757,14 +758,4 @@ class AgentDistPublisher {
 		return (string)@get_current_user();
 	}
 
-	private static function rrmdir($dir) {
-		if (!is_dir($dir)) { return true; }
-		$ok = true;
-		foreach (scandir($dir) ?: array() as $f) {
-			if ($f === '.' || $f === '..') { continue; }
-			$path = $dir . '/' . $f;
-			$ok = (is_dir($path) ? self::rrmdir($path) : @unlink($path)) && $ok;
-		}
-		return @rmdir($dir) && $ok;
-	}
 }

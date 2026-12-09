@@ -14,6 +14,7 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream() refuses at the door when
  * called under the web server.
  *
+ * @version 1.13 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.12 - installFromZip() and installFromTarGz() removed: nothing called them, and
  *                utils/install_extension.php is the one install path
  * @version 1.11 - isShipped(): whether the upgrade source publishes an installed package
@@ -353,21 +354,12 @@ abstract class AbstractExtensionManager {
             return false;
         }
 
-        $rmtree = function ($path) use (&$rmtree) {
-            if (!is_dir($path) || is_link($path)) { @unlink($path); return; }
-            foreach (scandir($path) ?: array() as $e) {
-                if ($e === '.' || $e === '..') continue;
-                $rmtree($path . '/' . $e);
-            }
-            @rmdir($path);
-        };
-
         // A run killed between setting the old copy aside and removing it
         // leaves {extension_dir}/.refresh-<name>-<pid>. Dot-prefixed so no
         // filesystem sync registers it as an extension; swept here so it does
         // not outlive the crash that made it.
         foreach (glob($plugins_root . '/.refresh-*') ?: array() as $stale) {
-            $rmtree($stale);
+            PathHelper::deleteTree($stale);
         }
 
         // Into a working directory of our own, never over the live tree. The
@@ -383,7 +375,7 @@ abstract class AbstractExtensionManager {
             $phar->extractTo($work, null, true);
         } catch (Exception $e) {
             @unlink($temp_file);
-            $rmtree($work);
+            PathHelper::deleteTree($work);
             error_log("refreshFromUpstream: extract failed for '$name': " . $e->getMessage());
             return false;
         }
@@ -391,7 +383,7 @@ abstract class AbstractExtensionManager {
 
         $fetched = $work . '/' . $name;
         if (!is_dir($fetched)) {
-            $rmtree($work);
+            PathHelper::deleteTree($work);
             throw new PackageUnverifiedException(new PackageVerdict(PackageSignature::UNREADABLE,
                 "the archive for '$name' does not contain a directory called '$name'"));
         }
@@ -405,7 +397,7 @@ abstract class AbstractExtensionManager {
                 $verdict->root, $verdict->key);
         }
         if (!$verdict->signed()) {
-            $rmtree($work);
+            PathHelper::deleteTree($work);
             throw new PackageUnverifiedException($verdict);
         }
         // Keys its release-log chain proved go to the node's key files - by
@@ -418,7 +410,7 @@ abstract class AbstractExtensionManager {
             } catch (Throwable $e) {
                 // The keys first, or nothing: a refresh whose keys were not
                 // kept lowers the bar the next release is checked against.
-                $rmtree($work);
+                PathHelper::deleteTree($work);
                 throw new Exception('Not refreshed: the release-log keys this package proved could not be recorded: ' . $e->getMessage());
             }
         }
@@ -432,7 +424,7 @@ abstract class AbstractExtensionManager {
         if (is_dir($target)) {
             $aside = $plugins_root . '/.refresh-' . $name . '-' . getmypid();
             if (!@rename($target, $aside)) {
-                $rmtree($work);
+                PathHelper::deleteTree($work);
                 throw new Exception("refreshFromUpstream: could not move the existing '$name' aside");
             }
         }
@@ -440,15 +432,15 @@ abstract class AbstractExtensionManager {
         $copy_rc = 0;
         exec('cp -a --no-dereference ' . escapeshellarg($fetched) . ' ' . escapeshellarg($target) . ' 2>&1', $copy_out, $copy_rc);
         if ($copy_rc !== 0 || !is_dir($target)) {
-            $rmtree($target);
+            PathHelper::deleteTree($target);
             if ($aside !== null) { @rename($aside, $target); }
-            $rmtree($work);
+            PathHelper::deleteTree($work);
             throw new Exception("refreshFromUpstream: could not place the verified '$name' (" . implode(' ', array_slice($copy_out, -2)) . ')');
         }
         if ($aside !== null) {
-            $rmtree($aside);
+            PathHelper::deleteTree($aside);
         }
-        $rmtree($work);
+        PathHelper::deleteTree($work);
         if ($writes_keys && PackageSignature::trustOf($verdict->keys_proven)) {
             try {
                 PackageSignature::persistProvenKeys(PackageSignature::trustOf($verdict->keys_proven));
@@ -613,28 +605,9 @@ abstract class AbstractExtensionManager {
                 'manifest' => $manifest_data['manifest'],
             );
         } catch (Exception $e) {
-            $this->cleanup($dir);
+            PathHelper::deleteTree($dir);
             throw $e;
         }
-    }
-
-    /**
-     * Clean up temporary directory
-     * @param string $dir Directory to remove
-     */
-    protected function cleanup($dir) {
-        if (!is_dir($dir)) return;
-
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($dir, RecursiveDirectoryIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST
-        );
-
-        foreach ($iterator as $path) {
-            $path->isDir() ? rmdir($path) : unlink($path);
-        }
-
-        rmdir($dir);
     }
 
     /**

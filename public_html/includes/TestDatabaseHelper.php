@@ -512,8 +512,8 @@ class TestDatabaseHelper {
             $size = (int)$stmt->fetchColumn();
             if ($size > self::REFERENCE_TABLE_MAX_BYTES) {
                 return array('ok' => false, 'tables' => array(), 'notes' => array(),
-                    'message' => "Reference table '{$table}' is " . self::formatBytes($size)
-                        . ", over the " . self::formatBytes(self::REFERENCE_TABLE_MAX_BYTES)
+                    'message' => "Reference table '{$table}' is " . LibraryFunctions::format_bytes($size)
+                        . ", over the " . LibraryFunctions::format_bytes(self::REFERENCE_TABLE_MAX_BYTES)
                         . " limit. A seeded table is meant to be configuration, not content. "
                         . "Either take it off TestDatabaseHelper::referenceTables() or raise the limit deliberately.");
             }
@@ -730,15 +730,5 @@ class TestDatabaseHelper {
         } catch (PDOException $e) {
             // Non-fatal — the drop that follows will surface a real blocker
         }
-    }
-
-    private static function formatBytes($bytes) {
-        if ($bytes >= 1048576) {
-            return round($bytes / 1048576) . ' MB';
-        }
-        if ($bytes >= 1024) {
-            return round($bytes / 1024) . ' KB';
-        }
-        return $bytes . ' bytes';
     }
 }

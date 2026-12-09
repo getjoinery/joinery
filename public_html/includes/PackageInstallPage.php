@@ -37,6 +37,7 @@
  * the URL, which carries only a request id or a staged directory name that
  * is checked against staging.
  *
+ * @version 1.8 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.7 - upload() takes the name the upload was started for and refuses a ZIP that holds another
  * @version 1.6 - the publishing box refuses an unsigned package as a restricted host does: its sentence, no button
  *                (specs/shell_command_audit_wp2_results.md D6)
@@ -233,7 +234,7 @@ class PackageInstallPage {
 		}
 		$name = basename($dir);
 		// <staging id>/<name>: the wrapper the stage() made goes with it.
-		self::rmtree(dirname($dir));
+		PathHelper::deleteTree(dirname($dir));
 		return $name;
 	}
 
@@ -258,7 +259,7 @@ class PackageInstallPage {
 			if (time() - (int)@filemtime($path) < self::STAGING_MAX_AGE) {
 				continue;
 			}
-			self::rmtree($path);
+			PathHelper::deleteTree($path);
 			$swept++;
 		}
 		return $swept;
@@ -412,20 +413,6 @@ class PackageInstallPage {
 			}
 		}
 		return $n;
-	}
-
-	private static function rmtree(string $path): void {
-		if (is_link($path) || !is_dir($path)) {
-			@unlink($path);
-			return;
-		}
-		$it = new RecursiveIteratorIterator(
-			new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
-			RecursiveIteratorIterator::CHILD_FIRST);
-		foreach ($it as $item) {
-			$item->isDir() && !$item->isLink() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
-		}
-		@rmdir($path);
 	}
 
 	/**

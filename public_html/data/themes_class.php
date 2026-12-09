@@ -293,7 +293,7 @@ class Theme extends SystemBase {    public static $prefix = 'thm';
 
             // Delete files first
             if (is_dir($theme_dir)) {
-                if (LibraryFunctions::delete_directory($theme_dir)) {
+                if (PathHelper::deleteTree($theme_dir)) {
                     $results['messages'][] = "Deleted theme directory";
                 } else {
                     $results['errors'][] = "Failed to delete theme directory";

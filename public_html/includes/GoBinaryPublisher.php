@@ -31,6 +31,7 @@
  * publish() never throws — a broken build must not abort an unrelated platform
  * publish by exception; it reports a status and the caller decides.
  *
+ * @version 1.7 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.6 - privateCacheRoot(): the build cache is this user's own directory (/var/lib/joinery/build as root,
  *                ~/.cache/joinery otherwise), owner- and mode-checked, never /var/tmp (specs/shell_command_audit.md C5)
  * @version 1.5 - PLUGIN_PUBLISHERS: the one list of Go programs a plugin ships prebuilt, which publish,
@@ -238,7 +239,7 @@ abstract class GoBinaryPublisher {
 			$say($label . ': toolchain ' . $official['toolchain'] . ' (official, checksum-verified)');
 
 			$staging = $bin . '.staging';
-			static::rrmdir($staging);
+			PathHelper::deleteTree($staging);
 			if (!mkdir($staging, 0755, true)) {
 				throw new Exception("cannot create staging dir {$staging}");
 			}
@@ -265,7 +266,7 @@ abstract class GoBinaryPublisher {
 			// Swap staging into place. The previous bin/ survives any failure
 			// above, and comes back if the swap itself half-completes.
 			$old = $bin . '.old';
-			static::rrmdir($old);
+			PathHelper::deleteTree($old);
 			if (is_dir($bin) && !rename($bin, $old)) {
 				throw new Exception('cannot move the previous bin/ aside');
 			}
@@ -273,14 +274,14 @@ abstract class GoBinaryPublisher {
 				if (is_dir($old)) { rename($old, $bin); }
 				throw new Exception('cannot move the new bin/ into place');
 			}
-			static::rrmdir($old);
+			PathHelper::deleteTree($old);
 			$staging = null;
 
 			$msg = $label . ': built ' . count(static::ARCHES) . ' binaries into ' . static::BIN_SUBDIR;
 			$say($msg);
 			return $result(static::STATUS_BUILT, $msg, $source_hash, $stamped_hash);
 		} catch (\Throwable $e) {
-			if ($staging !== null) { static::rrmdir($staging); }
+			if ($staging !== null) { PathHelper::deleteTree($staging); }
 
 			if (!$build_required) {
 				$msg = $label . ': WARNING - ' . $e->getMessage() . '; nothing was owed for this release';
@@ -473,15 +474,5 @@ abstract class GoBinaryPublisher {
 		}
 	}
 
-	/** Recursively remove a directory if it exists. */
-	protected static function rrmdir($dir) {
-		if (!is_dir($dir)) { return; }
-		foreach (scandir($dir) ?: array() as $f) {
-			if ($f === '.' || $f === '..') { continue; }
-			$path = $dir . '/' . $f;
-			is_dir($path) ? static::rrmdir($path) : @unlink($path);
-		}
-		@rmdir($dir);
-	}
 }
 ?>
