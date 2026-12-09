@@ -1,3 +1,2 @@
 # Written by the publish (PackageFixPublisher): the package fixes this tree's machines take,
 # published beside the release under static_files/fixes/. Do not edit.
-source=php8.5 version=8.5.4-0ubuntu1.6+joinery1 ubuntu_base=8.5.4-0ubuntu1.6 archive=joinery-fix-php8.5-8.5.4-0ubuntu1.6+joinery1-amd64.tar.xz sha256=4232f1e6b6bba0a37dd235abbfc5f028107cdcebf5c744aa370bffad333dd635 recipe_sha256=2e70c231872b1004aed222ec09774ce37a2960f401be8abaa2d9fa1b043fe630 changelog_from=php8.5-common cves=CVE-2026-129291
