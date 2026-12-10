@@ -26,7 +26,7 @@
  *
  * Run: php tests/run.php test-db --filter=markets_actions
  *
- * @version 1.1
+ * @version 1.2
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -157,7 +157,7 @@ check(($page['boot']['drawings_symbol'] ?? '') === 'QQQ' && count($page['boot'][
 
 markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'line', 'points' => array(array('t' => $t1, 'p' => 1.0)))), 'A line with one anchor is refused', 'not complete');
 markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'line', 'points' => array(array('p' => 1.0), array('p' => 2.0)))), 'A line whose anchors have no time is refused', 'not complete');
-markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'circle', 'points' => array(array('p' => 1.0)))), 'A kind of drawing that does not exist is refused', 'unknown kind');
+markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'spiralgalaxy', 'points' => array(array('p' => 1.0)))), 'A kind of drawing that does not exist is refused', 'unknown kind');
 
 $three = array(array('t' => $t1, 'p' => 400.0), array('t' => $t1 + 600, 'p' => 404.0), array('t' => $t1 + 1200, 'p' => 398.0));
 $fork = markets_ok(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'pitchfork', 'points' => $three, 'style' => array('fill' => 'false'))), 'A pitchfork saves with its three anchors');
@@ -189,6 +189,20 @@ check(($wave['drawing']['style']['degree'] ?? null) === 'minor', 'A wave keeps i
 $odd = markets_ok(markets_call('markets_drawing_save', $ann, array('id' => $wid, 'symbol' => 'QQQ', 'kind' => 'elliottimpulse', 'points' => $six, 'style' => array('degree' => 'galactic'))), 'A wave given a degree that does not exist still saves');
 check(!array_key_exists('degree', (array)($odd['drawing']['style'] ?? array())), 'A degree that does not exist is dropped', json_encode($odd['drawing']['style'] ?? null));
 
+$stroke = array(array('t' => $t1, 'p' => 1.0, 'f' => 0.25), array('t' => $t1, 'p' => 2.0, 'f' => 0.9), array('t' => $t1 + 60, 'p' => 3.0, 'f' => 'x'));
+$brush = markets_ok(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'brush', 'points' => $stroke, 'style' => array('width' => 99))), 'A brush stroke saves with its three points');
+$sid = (int)($brush['drawing']['id'] ?? 0);
+if ($sid) { harness_register_model('MarketDrawing', $sid); }
+check(array_column($brush['drawing']['points'] ?? array(), 'f') === array(0.25, 0.5), 'Each point keeps where it sits in its bar, held within half a bar, and a nonsense one is dropped', json_encode($brush['drawing']['points'] ?? null));
+check(($brush['drawing']['style']['width'] ?? null) === 40, 'A stroke is at most 40 pixels wide', json_encode($brush['drawing']['style'] ?? null));
+markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'path', 'points' => array_slice($stroke, 0, 1))), 'A path of one point is refused', 'not complete');
+$long_stroke = array_fill(0, MarketDrawing::MAX_POINTS, array('t' => $t1, 'p' => 1.0, 'f' => 0.25));
+$through_api = DescriptorValidator::coerce(markets_drawing_save_logic_descriptor(), array('symbol' => 'QQQ', 'kind' => 'brush', 'points' => $long_stroke));
+check(count($through_api['points']) === MarketDrawing::MAX_POINTS && ($through_api['points'][0]['f'] ?? null) === 0.25, 'The API takes a stroke of the most points a drawing holds, each keeping its place within its bar', json_encode(array_slice($through_api['points'], 0, 1)));
+markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'brush', 'points' => array_fill(0, MarketDrawing::MAX_POINTS + 1, $stroke[0]))), 'A stroke of more points than a drawing holds is refused', 'not complete');
+$poly = markets_ok(markets_call('markets_drawing_save', $ann, array('id' => $sid, 'symbol' => 'QQQ', 'kind' => 'polyline', 'points' => $stroke, 'style' => array('closed' => 'true'))), 'A polyline saves');
+check(($poly['drawing']['style']['closed'] ?? null) === true, 'and keeps that it is closed', json_encode($poly['drawing']['style'] ?? null));
+
 section('One member cannot reach another\'s lines');
 
 $theirs = markets_ok(markets_call('markets_drawings', $bob, array('symbol' => 'QQQ')), 'A second member lists the same symbol');
@@ -211,7 +225,7 @@ check($model_refused, 'The model itself refuses a write by someone who does not 
 
 markets_ok(markets_call('markets_drawing_delete', $ann, array('id' => $rid)), 'The owner deletes a line');
 $after = markets_ok(markets_call('markets_drawings', $ann, array('symbol' => 'QQQ')), 'The list after');
-check(array_map('intval', array_column($after['drawings'] ?? array(), 'id')) === array_values(array_filter(array($hid, $fid, $bid, $pid, $wid))), 'It is gone, and the other drawings are not', json_encode(array_column($after['drawings'] ?? array(), 'id')));
+check(array_map('intval', array_column($after['drawings'] ?? array(), 'id')) === array_values(array_filter(array($hid, $fid, $bid, $pid, $wid, $sid))), 'It is gone, and the other drawings are not', json_encode(array_column($after['drawings'] ?? array(), 'id')));
 markets_refused(markets_call('markets_drawing_delete', $ann, array('id' => $rid)), 'Deleting it twice is refused');
 
 // =====================================================================

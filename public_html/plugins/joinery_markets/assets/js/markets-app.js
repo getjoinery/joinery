@@ -11,7 +11,7 @@
  * closes, the newest few bars are fetched again so what stays on the chart is
  * the source's own bar, not this page's approximation of it.
  *
- * @version 1.2.0
+ * @version 1.2.1
  */
 (function () {
 	'use strict';
@@ -279,6 +279,8 @@
 		var mod = e.ctrlKey || e.metaKey;
 		if (e.key === 'Escape') {
 			if (drawings.cancel()) { e.preventDefault(); }
+		} else if (e.key === 'Enter') {
+			if (drawings.finish()) { e.preventDefault(); }
 		} else if (e.key === 'Delete' || e.key === 'Backspace') {
 			if (drawings.deleteSelected()) { e.preventDefault(); }
 		} else if (mod && (e.key === 'z' || e.key === 'Z') && !e.shiftKey) {

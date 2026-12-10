@@ -4,9 +4,11 @@
  *
  * A drawing belongs to a member and a symbol and shows on every interval.
  *
- *   mkd_kind    which tool drew it (KINDS, with how many anchors each takes).
- *               hline's one anchor is a price alone, {p}; every other anchor
- *               is a time and a price, {t, p}. The trendline, ray and
+ *   mkd_kind    which tool drew it (KINDS, with how many anchors each takes;
+ *               0 is any number from two to MAX_POINTS, for the brushes, the
+ *               path, the polyline and the ghost feed). hline's one anchor is a price alone,
+ *               {p}; every other anchor is a time and a price, {t, p}, and a
+ *               brush point may add f, where it sits within its bar. The trendline, ray and
  *               extended line are all `line`, told apart by their style.
  *   mkd_style   what Markets::cleanStyle() keeps: colour, width, dash, the
  *               tool's switches, its levels, its text
@@ -15,7 +17,7 @@
  * delete (mkd_delete_time); the page's undo puts one back by saving it again
  * as a new row.
  *
- * @version 1.4.0
+ * @version 1.5.0
  */
 
 class MarketDrawing extends SystemBase {
@@ -31,10 +33,16 @@ class MarketDrawing extends SystemBase {
 		'xabcd' => 5, 'cypher' => 5, 'headshoulders' => 7, 'abcd' => 4, 'trianglepattern' => 4, 'threedrives' => 6,
 		'elliottimpulse' => 6, 'elliottcorrect' => 4, 'elliotttriangle' => 6, 'elliottdouble' => 4, 'elliotttriple' => 6,
 		'cycliclines' => 2, 'timecycles' => 2, 'sineline' => 2,
-		'long' => 3, 'short' => 3, 'forecast' => 2, 'barspattern' => 3, 'sector' => 3,
+		'long' => 3, 'short' => 3, 'forecast' => 2, 'barspattern' => 3, 'ghostfeed' => 0, 'sector' => 3,
 		'avwap' => 1, 'fixedvp' => 2, 'anchoredvp' => 1,
 		'pricerange' => 2, 'daterange' => 2, 'datepricerange' => 2,
+		'brush' => 0, 'highlighter' => 0, 'arrowmarker' => 2, 'arrowline' => 2, 'arrowmarkup' => 1, 'arrowmarkdown' => 1,
+		'rectangle' => 2, 'rotatedrect' => 3, 'path' => 0, 'circle' => 2, 'ellipse' => 3, 'polyline' => 0,
+		'triangle' => 3, 'arc' => 3, 'curve' => 3, 'doublecurve' => 4,
 	);
+
+	/** The most points a drawing of any number of points holds. Matches markets-drawings.js. */
+	const MAX_POINTS = 2000;
 
 	public static $prefix = 'mkd';
 	public static $tablename = 'mkd_market_drawings';

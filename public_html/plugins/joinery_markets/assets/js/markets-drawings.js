@@ -22,12 +22,17 @@
  * finished), lock all (drawings cannot be selected or moved), hide all, and
  * the eraser (a click removes the drawing under it).
  *
+ * Most tools are placed click by click (or by pressing and dragging out the
+ * first two anchors). The brushes record the mouse while it is dragged; the
+ * path, polyline and ghost feed add a point a click until a double click or
+ * Enter, and a click on a polyline's first point closes it.
+ *
  * This file paints through the chart's layer hook and takes the price pane's
  * mouse first. It keeps nothing itself: every change is handed to the `save`
  * and `remove` functions it was given (markets-app.js posts them), and the
  * undo list lives only as long as the page.
  *
- * @version 2.3.0
+ * @version 2.4.0
  */
 (function (root) {
 	'use strict';
@@ -38,6 +43,9 @@
 	var HIT = 6;
 	var HANDLE_HIT = 8;
 	var DRAG_PLACE = 5;          // pixels a press must travel to count as dragging out a drawing
+	var BRUSH_STEP = 3;          // pixels the mouse moves between the points a brush records
+	var MAX_POINTS = 2000;       // the most points one drawing holds; the server keeps the same limit
+	var SAME_SPOT = 5;           // pixels within which a click counts as on the point before (a double click)
 	var WEAK_MAGNET = 30;        // pixels within which the weak magnet pulls
 	var COLORS = ['#2962ff', '#1848cc', '#e53935', '#f08c00', '#2e9e5b', '#7e57c2', '#111827', '#8a93a3'];
 	var DASHES = { solid: [], dash: [7, 5], dot: [2, 4] };
@@ -341,7 +349,7 @@
 	Drawings.prototype.anchors = function (points) {
 		var chart = this.chart;
 		return points.map(function (pt) {
-			var i = pt.t ? chart.indexOfTime(pt.t) : 0;
+			var i = pt.t ? chart.indexOfTime(pt.t) + (pt.f || 0) : 0;
 			return { i: i, p: pt.p, t: pt.t || 0, x: chart.xOfIndex(i), y: chart.yOfPrice(pt.p) };
 		});
 	};
@@ -350,7 +358,7 @@
 	Drawings.prototype.shape = function (drawing, g) {
 		var tool = toolOf(drawing);
 		var P = this.anchors(drawing.points);
-		if (P.length < tool.anchors) { return { prims: [], handles: [] }; }
+		if (P.length < (tool.anchors || 2)) { return { prims: [], handles: [] }; }
 		var out = tool.build(P, styleOf(drawing), g || this.geo()) || { prims: [] };
 		if (!out.handles) { out.handles = P.map(function (a) { return [a.x, a.y]; }); }
 		return out;
@@ -395,17 +403,25 @@
 		if (prim.nohit) { return false; }
 		switch (prim.k) {
 			case 'line': return distanceToSegment(x, y, prim.a, prim.b) <= HIT;
-			case 'path':
+			case 'path': {
+				// A wide stroke (the highlighter) is picked anywhere on its width.
+				var reach = Math.max(HIT, (prim.width || 1) / 2);
 				for (var i = 1; i < prim.pts.length; i++) {
-					if (distanceToSegment(x, y, prim.pts[i - 1], prim.pts[i]) <= HIT) { return true; }
+					if (distanceToSegment(x, y, prim.pts[i - 1], prim.pts[i]) <= reach) { return true; }
 				}
-				return !!prim.closed && prim.pts.length > 2 && distanceToSegment(x, y, prim.pts[prim.pts.length - 1], prim.pts[0]) <= HIT;
+				return !!prim.closed && prim.pts.length > 2 && distanceToSegment(x, y, prim.pts[prim.pts.length - 1], prim.pts[0]) <= reach;
+			}
 			case 'ellipse': {
 				if (!prim.rx || !prim.ry) { return false; }
-				var nx = (x - prim.cx) / prim.rx, ny = (y - prim.cy) / prim.ry;
+				// Into the ellipse's own frame, undoing its turn.
+				var c = Math.cos(-(prim.rot || 0)), sn = Math.sin(-(prim.rot || 0));
+				var lx = (x - prim.cx) * c - (y - prim.cy) * sn, ly = (x - prim.cx) * sn + (y - prim.cy) * c;
+				var nx = lx / prim.rx, ny = ly / prim.ry;
 				var d = Math.sqrt(nx * nx + ny * ny);
+				var ang = Math.atan2(ly, lx);
+				if (prim.fillAlpha > 0 && d <= 1 && angleWithin(ang, prim.a0, prim.a1)) { return true; }
 				var px = Math.abs(d - 1) * Math.min(prim.rx, prim.ry);
-				return px <= HIT && angleWithin(Math.atan2(y - prim.cy, x - prim.cx), prim.a0, prim.a1);
+				return px <= HIT && angleWithin(ang, prim.a0, prim.a1);
 			}
 			case 'fill': return prim.alpha > 0 && insidePolygon(x, y, prim.pts);
 			case 'sector': {
@@ -476,6 +492,23 @@
 		return tool.priceOnly ? { p: info.price } : { t: info.time, p: info.price };
 	};
 
+	/** A brush point: the mouse exactly, with where it sits within its bar. */
+	Drawings.prototype.fineAnchor = function (info) {
+		var f = Math.round((this.chart.indexOfX(info.x) - info.index) * 1000) / 1000;
+		var out = { t: info.time, p: info.price };
+		if (f) { out.f = Math.max(-0.5, Math.min(0.5, f)); }
+		return out;
+	};
+
+	/** Enter: finish a drawing placed click by click (path, polyline, ghost feed). */
+	Drawings.prototype.finish = function () {
+		var tool = this.tool && T.TOOLS[this.tool];
+		if (!tool || tool.many !== 'click' || !this.placing || this.placing.points.length < 2) { return false; }
+		this.finishPlacing();
+		this.chart.draw();
+		return true;
+	};
+
 	Drawings.prototype.cursorFor = function (info) {
 		if (this.tool) { return null; }
 		var hit = this.locked && !this.eraser ? null : this.hit(info.x, info.y);
@@ -491,7 +524,14 @@
 		if (this.hidden) { return false; }
 		if (this.tool) {
 			var tool = T.TOOLS[this.tool];
+			if (tool.many === 'drag') {
+				this.placing = { points: [this.fineAnchor(info)], last: [info.x, info.y], drag: true };
+				this.hover = info;
+				this.chart.draw();
+				return true;
+			}
 			var at = this.snap(info);
+			if (tool.many === 'click' && this.placing && this.manyClick(tool, info)) { return true; }
 			if (!this.placing) {
 				this.placing = { points: [this.anchor(tool, at)], down: { x: info.x, y: info.y } };
 			} else {
@@ -499,7 +539,7 @@
 				this.placing.down = { x: info.x, y: info.y };
 			}
 			this.hover = at;
-			if (this.placing.points.length >= tool.clicks) { this.finishPlacing(); }
+			if (this.placing.points.length >= Math.min(tool.clicks, MAX_POINTS)) { this.finishPlacing(); }
 			this.chart.draw();
 			return true;
 		}
@@ -547,11 +587,32 @@
 		return true;
 	};
 
-	Drawings.prototype.finishPlacing = function () {
+	/**
+	 * A click while placing a path or polyline that finishes it: on the point
+	 * before (the second click of a double click), or, for a polyline, on its
+	 * first point, which closes it. Answers whether the click was used.
+	 */
+	Drawings.prototype.manyClick = function (tool, info) {
+		var shown = this.anchors(this.placing.points);
+		var last = shown[shown.length - 1], first = shown[0];
+		var near = function (a, d) { return Math.abs(a.x - info.x) <= d && Math.abs(a.y - info.y) <= d; };
+		if (tool.closable && shown.length >= 3 && near(first, HANDLE_HIT)) {
+			this.finishPlacing({ closed: true });
+		} else if (near(last, SAME_SPOT)) {
+			// A double click on the first point places nothing more; on a later one it finishes.
+			if (shown.length >= 2) { this.finishPlacing(); }
+		} else {
+			return false;
+		}
+		this.chart.draw();
+		return true;
+	};
+
+	Drawings.prototype.finishPlacing = function (extraStyle) {
 		var key = this.tool;
 		var points = this.placing.points;
 		this.placing = null;
-		this.create(key, points);
+		this.create(key, points, extraStyle);
 		if (!this.stay) { this.setTool(null); }
 	};
 
@@ -559,6 +620,16 @@
 		this.hover = info;
 		if (this.measuring) { return; }
 		if (this.tool) {
+			var p = this.placing;
+			if (p && p.drag) {
+				// A brush records the mouse every few pixels while the button is down.
+				if (dragging && Math.abs(info.x - p.last[0]) + Math.abs(info.y - p.last[1]) >= BRUSH_STEP && p.points.length < MAX_POINTS) {
+					p.points.push(this.fineAnchor(info));
+					p.last = [info.x, info.y];
+					this.chart.draw();
+				}
+				return;
+			}
 			this.hover = this.snap(info);
 			return;
 		}
@@ -575,7 +646,7 @@
 			var point = this.anchor(tool, at);
 			var points = copy(g.before.points);
 			if (tool.dragHandle) {
-				tool.dragHandle(points, g.handle, point);
+				tool.dragHandle(points, g.handle, point, this.helper());
 			} else if (g.handle < points.length) {
 				points[g.handle] = point;
 			}
@@ -586,6 +657,7 @@
 			d.points = g.before.points.map(function (p, k) {
 				var moved = { p: p.p + dPrice };
 				if (p.t) { moved.t = chart.timeOfIndex(g.startIndexes[k] + dIndex); }
+				if (p.f) { moved.f = p.f; }
 				return moved;
 			});
 		}
@@ -602,6 +674,13 @@
 			this.chart.draw();
 			return;
 		}
+		if (this.tool && this.placing && this.placing.drag) {
+			// Letting go ends a brush stroke; a click without a drag draws nothing.
+			if (info) { this.onMove(info, true); }
+			if (this.placing.points.length >= 2) { this.finishPlacing(); } else { this.placing = null; }
+			this.chart.draw();
+			return;
+		}
 		if (this.tool && this.placing && info) {
 			// Pressing, dragging and letting go places the next anchor where the mouse was let go.
 			var down = this.placing.down;
@@ -609,7 +688,7 @@
 			if (down && Math.abs(info.x - down.x) + Math.abs(info.y - down.y) > DRAG_PLACE) {
 				this.placing.points.push(this.anchor(tool, this.snap(info)));
 				this.placing.down = null;
-				if (this.placing.points.length >= tool.clicks) { this.finishPlacing(); }
+				if (this.placing.points.length >= Math.min(tool.clicks, MAX_POINTS)) { this.finishPlacing(); }
 			}
 			this.chart.draw();
 			return;
@@ -627,9 +706,9 @@
 		if (this.selected === g.drawing) { this.showPopover(); }
 	};
 
-	Drawings.prototype.create = function (key, points) {
+	Drawings.prototype.create = function (key, points, extraStyle) {
 		var tool = T.TOOLS[key];
-		var style = Object.assign({ color: tool.defaults.color, width: 1, dash: 'solid' }, copy(tool.defaults));
+		var style = Object.assign({ color: tool.defaults.color, width: 1, dash: 'solid' }, copy(tool.defaults), extraStyle || {});
 		points = copy(points);
 		if (tool.expand) { points = tool.expand(points, style, this.helper()); }
 		if (tool.constrain) { tool.constrain(points, style, this.helper()); }
@@ -648,29 +727,39 @@
 	// Painting
 	// ------------------------------------------------------------------
 
+	/**
+	 * Paint one shape. Its alpha multiplies whatever the canvas already has
+	 * (the armed tool's preview is drawn faded), and everything it sets is put
+	 * back afterwards.
+	 */
 	function paintPrim(ctx, prim, chart) {
+		ctx.save();
+		paintPrimRaw(ctx, prim, chart);
+		ctx.restore();
+	}
+
+	function paintPrimRaw(ctx, prim, chart) {
+		var base = ctx.globalAlpha;
 		switch (prim.k) {
 			case 'fill':
 				if (!(prim.alpha > 0) || prim.pts.length < 3) { return; }
-				ctx.globalAlpha = prim.alpha;
+				ctx.globalAlpha = base * prim.alpha;
 				ctx.fillStyle = prim.color;
 				ctx.beginPath();
 				ctx.moveTo(prim.pts[0][0], prim.pts[0][1]);
 				for (var i = 1; i < prim.pts.length; i++) { ctx.lineTo(prim.pts[i][0], prim.pts[i][1]); }
 				ctx.closePath();
 				ctx.fill();
-				ctx.globalAlpha = 1;
 				return;
 			case 'sector':
 				if (!(prim.alpha > 0)) { return; }
-				ctx.globalAlpha = prim.alpha;
+				ctx.globalAlpha = base * prim.alpha;
 				ctx.fillStyle = prim.color;
 				ctx.beginPath();
 				ctx.arc(prim.cx, prim.cy, prim.r1, prim.a0, prim.a1);
 				ctx.arc(prim.cx, prim.cy, prim.r0, prim.a1, prim.a0, true);
 				ctx.closePath();
 				ctx.fill();
-				ctx.globalAlpha = 1;
 				return;
 			case 'line':
 			case 'path':
@@ -678,6 +767,8 @@
 				ctx.strokeStyle = prim.color;
 				ctx.lineWidth = prim.width || 1;
 				ctx.setLineDash(DASHES[prim.dash] || []);
+				if (prim.alpha > 0) { ctx.globalAlpha = base * prim.alpha; }
+				if (prim.round) { ctx.lineCap = 'round'; ctx.lineJoin = 'round'; }
 				ctx.beginPath();
 				if (prim.k === 'line') {
 					var flat = prim.a[1] === prim.b[1], upright = prim.a[0] === prim.b[0];
@@ -685,22 +776,29 @@
 					ctx.lineTo(upright ? Math.round(prim.b[0]) + 0.5 : prim.b[0], flat ? Math.round(prim.b[1]) + 0.5 : prim.b[1]);
 				} else if (prim.k === 'path') {
 					if (!prim.pts.length) { return; }
-					ctx.moveTo(prim.pts[0][0], prim.pts[0][1]);
-					for (var k = 1; k < prim.pts.length; k++) { ctx.lineTo(prim.pts[k][0], prim.pts[k][1]); }
+					var q = prim.pts;
+					ctx.moveTo(q[0][0], q[0][1]);
+					if (prim.smooth && q.length > 2) {
+						// Curved through the middles between points, the points pulling it.
+						for (var k = 1; k < q.length - 1; k++) {
+							ctx.quadraticCurveTo(q[k][0], q[k][1], (q[k][0] + q[k + 1][0]) / 2, (q[k][1] + q[k + 1][1]) / 2);
+						}
+						ctx.lineTo(q[q.length - 1][0], q[q.length - 1][1]);
+					} else {
+						for (k = 1; k < q.length; k++) { ctx.lineTo(q[k][0], q[k][1]); }
+					}
 					if (prim.closed) { ctx.closePath(); }
 				} else {
 					if (!(prim.rx > 0) || !(prim.ry > 0)) { return; }
-					ctx.ellipse(prim.cx, prim.cy, prim.rx, prim.ry, 0, prim.a0, prim.a1);
+					ctx.ellipse(prim.cx, prim.cy, prim.rx, prim.ry, prim.rot || 0, prim.a0, prim.a1);
 					if (prim.fillAlpha > 0) {
-						ctx.globalAlpha = prim.fillAlpha;
+						ctx.globalAlpha = base * prim.fillAlpha;
 						ctx.fillStyle = prim.color;
 						ctx.fill();
-						ctx.globalAlpha = 1;
+						ctx.globalAlpha = base;
 					}
 				}
 				ctx.stroke();
-				ctx.setLineDash([]);
-				ctx.lineWidth = 1;
 				return;
 			case 'text':
 				ctx.fillStyle = prim.color;
@@ -775,7 +873,9 @@
 			var tool = T.TOOLS[this.tool];
 			var pts = this.placing ? this.placing.points.slice() : [];
 			var next = this.anchor(tool, this.hover);
-			while (pts.length < tool.clicks) { pts.push(next); }
+			// A brush shows its stroke so far; a path or polyline runs on to the mouse.
+			if (tool.many !== 'drag') { pts.push(next); }
+			while (!tool.many && pts.length < tool.clicks) { pts.push(next); }
 			if (tool.expand) { pts = tool.expand(pts, tool.defaults, this.helper()); }
 			var preview = { kind: tool.kind, points: pts, style: copy(tool.defaults) };
 			if (tool.constrain) { tool.constrain(preview.points, preview.style, this.helper()); }
@@ -783,7 +883,9 @@
 			var shape = this.shape(preview, g);
 			paintShape(shape);
 			ctx.globalAlpha = 1;
-			(this.placing ? this.anchors(this.placing.points) : []).forEach(function (a) { paintHandle(ctx, [a.x, a.y], tool.defaults.color); });
+			if (!tool.many || tool.many === 'click') {
+				(this.placing ? this.anchors(this.placing.points) : []).forEach(function (a) { paintHandle(ctx, [a.x, a.y], tool.defaults.color); });
+			}
 		}
 	};
 
@@ -880,7 +982,9 @@
 			s.addEventListener('change', function () { onChange(s.value); });
 			box.appendChild(s);
 		};
-		select('Width', { 1: '1 px', 2: '2 px', 3: '3 px', 4: '4 px' }, style.width || 1,
+		var widths = {};
+		(tool.widths || [1, 2, 3, 4]).forEach(function (w) { widths[w] = w + ' px'; });
+		select('Width', widths, style.width || 1,
 			function (v) { self.restyle({ width: parseInt(v, 10) }); });
 		select('Style', { solid: 'Solid', dash: 'Dashed', dot: 'Dotted' }, style.dash || 'solid',
 			function (v) { self.restyle({ dash: v }); });

@@ -17,9 +17,11 @@
  *
  * The shapes (prims):
  *   line     a: [x, y], b: [x, y], color, width, dash
- *   path     pts: [[x, y], ...], closed, color, width, dash
+ *   path     pts: [[x, y], ...], closed, color, width, dash; alpha (see-through),
+ *            round (round ends and joins), smooth (curved through the points)
  *   fill     pts: [[x, y], ...], color, alpha          (a filled polygon)
- *   ellipse  cx, cy, rx, ry, a0, a1, color, width, dash (an arc, radians)
+ *   ellipse  cx, cy, rx, ry, a0, a1, color, width, dash (an arc, radians);
+ *            rot turns it, fillAlpha fills it
  *   text     x, y, text, color, align, base
  *   box      x, y, lines[], color, or bg and fg for a filled label;
  *            center: true centres it on x, anchor: top|middle|bottom on y
@@ -32,12 +34,22 @@
  * A tool whose stored anchors outnumber its clicks (long and short position:
  * one click, three anchors) fills in the rest with expand(points, s, h).
  *
+ * A tool with `many` takes any number of points: 'drag' records them as the
+ * mouse is dragged (the brushes), 'click' adds one a click until a double
+ * click or Enter (path, polyline). Its anchors are 0, as the server lists it.
+ * A brush point may carry f, where it sits within its bar (-0.5 to 0.5), so
+ * a stroke stays smooth however wide the bars are drawn.
+ *
+ * dragHandle(points, k, point, h) moves what handle k stands for, when that
+ * is not simply anchor k; h is the same helper constrain() and expand() get.
+ *
  * Tool groups and their order follow the left toolbar: the cursor group,
  * then Lines (lines, channels, pitchforks), then Fibonacci and Gann, then
  * Patterns (chart patterns, Elliott waves, cycles), then Forecasting
- * (forecasting, volume-based, measurers).
+ * (forecasting, volume-based, measurers), then Brushes (brushes, arrows,
+ * shapes).
  *
- * @version 1.2.0
+ * @version 1.3.0
  */
 (function (root) {
 	'use strict';
@@ -374,6 +386,7 @@
 		short: svg('<path d="M9 6h15M9 14h15M9 22h15"/><rect x="11" y="15" width="8" height="5" rx="0.5"/><path d="M16.5 16h-2.5v1.5h2.5v1.5H14" stroke-width="1"/>' + dot(6, 14)),
 		forecast: svg('<path d="M6 8v12M10 5v16M14 9v10M5 11h2M9 9h2M13 12h2"/><path d="M19 9l5 8M24 17l-.5-3.5M24 17l-3-1.5" stroke-dasharray="2 1.5"/>' + dot(19, 9)),
 		barspattern: svg('<path d="M5 7v12M9 5v16M13 9v10M17 6v14M21 8v12M25 11v8"/><path d="M4 10h2M8 8h2M12 12h2M16 9h2M20 11h2M24 13h2"/>'),
+		ghostfeed: svg('<path d="M6 8v12M10 6v10M14 10v10M18 7v9M22 11v10" stroke-dasharray="2 1.5"/><path d="M4 11h4M8 9h4M12 13h4M16 10h4M20 14h4"/>'),
 		sector: svg('<path d="M6 22V6a16 16 0 0 1 16 16z"/>' + dot(6, 22) + dot(6, 6) + dot(22, 22)),
 		avwap: svg('<path d="M3 23C9 21 12 14 25 8"/><path d="M8 13v8M13 9v9M18 11v6M7 15h2M12 12h2M17 13h2"/>' + dot(3, 23)),
 		fixedvp: svg('<path d="M5 4v20M23 4v20M5 8h9M5 12h13M5 16h6M5 20h10"/>' + dot(23, 4) + dot(5, 24)),
@@ -381,6 +394,22 @@
 		pricerange: svg('<path d="M6 4h16M14 7v17M11 10l3-3 3 3M6 24h16"/>' + dot(6, 4) + dot(22, 24)),
 		daterange: svg('<path d="M4 6v16M24 6v16M7 14h17M21 11l3 3-3 3"/>' + dot(4, 6) + dot(24, 22)),
 		datepricerange: svg('<rect x="4" y="4" width="20" height="20"/><path d="M14 8v12M8 14h12M11 11l3-3 3 3M17 11l3 3-3 3"/>' + dot(4, 4) + dot(24, 24)),
+		brush: svg('<path d="M4 22c2 1 5 0 6-3s3-4 5-2M14 15l9-10 1.5 1.5-8.5 10.5z"/>'),
+		highlighter: svg('<path d="M8 19l3 3 12-12-3-3zM8 19l-3 5h6M14 10l3 3"/>'),
+		arrowmarker: svg('<path d="M5 22l11-11-2.5-2.5L23 5l-3.5 9.5L17 12 7 24z" stroke-linejoin="round"/>'),
+		arrowline: svg('<path d="M6 22L21 7M21 7h-6M21 7v6"/>' + dot(6, 22)),
+		arrowmarkup: svg('<path d="M14 5l-8 8h5v10h6V13h5z" stroke-linejoin="round"/>'),
+		arrowmarkdown: svg('<path d="M14 23l-8-8h5V5h6v10h5z" stroke-linejoin="round"/>'),
+		rectangle: svg('<rect x="6" y="6" width="16" height="16"/>' + dot(6, 6) + dot(22, 6) + dot(22, 22) + dot(6, 22)),
+		rotatedrect: svg('<path d="M4 15l9-9 11 9-9 9z"/>' + dot(4, 15) + dot(13, 6) + dot(24, 15) + dot(15, 24)),
+		path: svg('<path d="M4 20l6-8 6 6 8-10M24 8h-4M24 8v4"/>' + dot(4, 20) + dot(10, 12) + dot(16, 18)),
+		circle: svg('<circle cx="14" cy="14" r="10"/>' + dot(14, 14) + dot(24, 14)),
+		ellipse: svg('<ellipse cx="14" cy="14" rx="11" ry="7"/>' + dot(3, 14) + dot(25, 14) + dot(14, 7) + dot(14, 21)),
+		polyline: svg('<path d="M6 8l8-3 8 6-3 11-12-2z"/>' + dot(6, 8) + dot(14, 5) + dot(22, 11) + dot(19, 22) + dot(7, 20)),
+		triangle: svg('<path d="M7 5v18h15z"/>' + dot(7, 5) + dot(7, 23) + dot(22, 23)),
+		arc: svg('<path d="M5 22A11 11 0 0 1 21 6z"/>' + dot(5, 22) + dot(21, 6) + dot(9, 9)),
+		curve: svg('<path d="M5 22Q8 4 23 6"/>' + dot(5, 22) + dot(23, 6)),
+		doublecurve: svg('<path d="M6 23c0-6 8-3 8-9s8-3 8-9"/>' + dot(6, 23) + dot(22, 5)),
 		measure: svg('<path d="M4 18l14-14 6 6-14 14z"/><path d="M8 14l2 2M11 11l3 3M14 8l2 2M17 5l3 3"/>'),
 		magnet: svg('<path d="M8 4v10a6 6 0 0 0 12 0V4h-4v10a2 2 0 0 1-4 0V4zM8 8h4M16 8h4"/>'),
 		magnet_strong: svg('<path d="M8 4v10a6 6 0 0 0 12 0V4h-4v10a2 2 0 0 1-4 0V4z" fill="currentColor" fill-opacity=".25"/><path d="M8 8h4M16 8h4"/>'),
@@ -406,6 +435,9 @@
 		spec.clicks = spec.clicks || 2;
 		// Anchors stored: more than the clicks when the tool fills in the rest (expand()).
 		spec.anchors = spec.anchors || spec.clicks;
+		// A tool drawn with any number of points (by dragging, or click after
+		// click) stores as many as it was given: anchors 0, clicks without end.
+		if (spec.many) { spec.clicks = Infinity; spec.anchors = 0; }
 		spec.icon = ICON[spec.iconKey || key];
 		spec.defaults = Object.assign({ color: BLUE, width: 1, dash: 'solid' }, spec.defaults || {});
 		TOOLS[key] = spec;
@@ -1316,6 +1348,43 @@
 		return out;
 	}
 
+	/**
+	 * Ghost feed: made-up candles along the path the member clicks, one a bar,
+	 * each opening at the last one's close and closing on the path, its wicks
+	 * reaching a third of its body (or a tenth of the move per bar) past it.
+	 */
+	function ghostCandles(P) {
+		var out = [];
+		for (var k = 1; k < P.length && out.length < 2000; k++) {
+			var a = P[k - 1], b = P[k];
+			var from = Math.round(a.i), to = Math.round(b.i), step = to >= from ? 1 : -1;
+			var prev = a.p;
+			for (var i = from + step; step > 0 ? i <= to : i >= to; i += step) {
+				var close = priceOn(a, b, i);
+				var body = Math.abs(close - prev);
+				var wick = Math.max(body / 3, Math.abs(b.p - a.p) / Math.max(1, Math.abs(to - from)) / 10);
+				out.push({ i: i, o: prev, c: close, h: Math.max(prev, close) + wick, l: Math.min(prev, close) - wick });
+				prev = close;
+			}
+		}
+		return out;
+	}
+
+	tool('ghostfeed', {
+		label: 'Ghost feed', group: 'forecast', section: 'Forecasting', many: 'click',
+		build: function (P, s, g) {
+			var half = Math.max(1, g.barW * 0.35);
+			var prims = [];
+			ghostCandles(P).forEach(function (c) {
+				var x = g.x(c.i), color = c.c >= c.o ? GREEN_ZONE : RED_ZONE;
+				var yt = g.y(Math.max(c.o, c.c)), yb = Math.max(g.y(Math.min(c.o, c.c)), yt + 1);
+				prims.push({ k: 'line', a: [x, g.y(c.h)], b: [x, g.y(c.l)], color: color, width: 1 });
+				prims.push({ k: 'fill', pts: [[x - half, yt], [x + half, yt], [x + half, yb], [x - half, yb]], color: color, alpha: 0.6 });
+			});
+			if (!prims.length) { prims.push(line(pt(P[0]), pt(P[P.length - 1]), s)); }
+			return { prims: prims };
+		}
+	});
 	tool('sector', {
 		label: 'Sector', group: 'forecast', section: 'Forecasting', clicks: 3, defaults: { fill: true }, settings: ['fill'],
 		build: function (P, s, g) {
@@ -1520,6 +1589,310 @@
 	}
 
 	// ------------------------------------------------------------------
+	// Brushes, arrows and shapes
+	// ------------------------------------------------------------------
+
+	/** A shape's background: on unless switched off. */
+	function shapeFill(pts, s) { return { k: 'fill', pts: pts, color: s.color, alpha: s.fill === false ? 0 : 0.2 }; }
+
+	/** The drawing's text, centred at (x, y), when it has some. */
+	function centreText(x, y, s) { return s.text ? [text(x, y, s.text, s.color, 'center', 'middle')] : []; }
+
+	/** The unit normal of a-b on screen: a quarter turn from a-b. */
+	function normal(a, b) {
+		var dx = b[0] - a[0], dy = b[1] - a[1];
+		var l = Math.sqrt(dx * dx + dy * dy) || 1;
+		return [-dy / l, dx / l];
+	}
+
+	/** How far c lies from the line through a and b, along normal(a, b). */
+	function offsetFrom(a, b, c) {
+		var n = normal(a, b);
+		return (c[0] - a[0]) * n[0] + (c[1] - a[1]) * n[1];
+	}
+
+	/** Points along the quadratic curve from a to b pulled toward control c. */
+	function quadCurve(a, c, b, steps) {
+		var out = [];
+		for (var k = 0; k <= steps; k++) {
+			var u = k / steps, v = 1 - u;
+			out.push([v * v * a[0] + 2 * v * u * c[0] + u * u * b[0], v * v * a[1] + 2 * v * u * c[1] + u * u * b[1]]);
+		}
+		return out;
+	}
+
+	/** The point halfway along a quadratic curve: where its handle sits. */
+	function curveMid(a, c, b) { return [(a[0] + 2 * c[0] + b[0]) / 4, (a[1] + 2 * c[1] + b[1]) / 4]; }
+
+	/**
+	 * The control point that makes the curve from a to b pass through m halfway
+	 * along, in bar and price terms: what dragging a curve's handle sets.
+	 */
+	function controlThrough(a, b, m) { return { i: 2 * m.i - (a.i + b.i) / 2, p: 2 * m.p - (a.p + b.p) / 2 }; }
+
+	/** A block arrow polygon from tail a to tip b. */
+	function blockArrow(a, b) {
+		var dx = b[0] - a[0], dy = b[1] - a[1];
+		var len = Math.sqrt(dx * dx + dy * dy) || 1;
+		var ux = dx / len, uy = dy / len, nx = -uy, ny = ux;
+		var head = Math.min(len * 0.5, 28), hw = Math.max(6, head * 0.55), sw = hw * 0.4;
+		var base = [b[0] - ux * head, b[1] - uy * head];
+		var at2 = function (p, w) { return [p[0] + nx * w, p[1] + ny * w]; };
+		return [at2(a, sw * 0.5), at2(base, sw), at2(base, hw), b, at2(base, -hw), at2(base, -sw), at2(a, -sw * 0.5)];
+	}
+
+	/** Text placed just beyond point a, on the side away from b. */
+	function tailText(a, b, s) {
+		if (!s.text) { return []; }
+		var dx = b[0] - a[0], dy = b[1] - a[1];
+		var len = Math.sqrt(dx * dx + dy * dy) || 1;
+		var ux = dx / len, uy = dy / len;
+		var align = ux > 0.3 ? 'right' : (ux < -0.3 ? 'left' : 'center');
+		var base = uy > 0.3 ? 'bottom' : (uy < -0.3 ? 'top' : 'middle');
+		return [text(a[0] - ux * 6, a[1] - uy * 6, s.text, s.color, align, base)];
+	}
+
+	/** A freehand stroke: brush or highlighter. Its handles are its two ends. */
+	function buildStroke(alpha) {
+		return function (P, s) {
+			var pts = P.map(pt);
+			var prims = [];
+			if (!alpha && s.fill && pts.length > 2) { prims.push({ k: 'fill', pts: pts, color: s.color, alpha: 0.2 }); }
+			prims.push({ k: 'path', pts: pts, color: s.color, width: s.width, dash: alpha ? 'solid' : s.dash, alpha: alpha, round: true, smooth: true });
+			return { prims: prims, handles: [pts[0], pts[pts.length - 1]] };
+		};
+	}
+
+	/** A freehand stroke's end handles move its first and last points. */
+	function strokeEnds(points, k, point) {
+		if (k === 0) { points[0] = point; } else { points[points.length - 1] = point; }
+	}
+
+	tool('brush', {
+		label: 'Brush', group: 'brushes', section: 'Brushes', many: 'drag',
+		defaults: { width: 2, fill: false }, settings: ['fill'],
+		build: buildStroke(0), dragHandle: strokeEnds
+	});
+	tool('highlighter', {
+		label: 'Highlighter', group: 'brushes', section: 'Brushes', many: 'drag',
+		defaults: { color: '#ffeb3b', width: 20 }, widths: [10, 15, 20, 30, 40],
+		build: buildStroke(0.4), dragHandle: strokeEnds
+	});
+
+	tool('arrowmarker', {
+		label: 'Arrow marker', group: 'brushes', section: 'Arrows', settings: ['text'],
+		build: function (P, s) {
+			var a = pt(P[0]), b = pt(P[1]);
+			var poly = blockArrow(a, b);
+			return { prims: [
+				{ k: 'fill', pts: poly, color: s.color, alpha: 0.85 },
+				{ k: 'path', pts: poly, closed: true, color: s.color, width: 1 }
+			].concat(tailText(a, b, s)) };
+		}
+	});
+	tool('arrowline', {
+		label: 'Arrow', group: 'brushes', section: 'Arrows', settings: ['text'],
+		build: function (P, s) {
+			var a = pt(P[0]), b = pt(P[1]);
+			return { prims: [line(a, b, s), arrowHead(a, b, s.color, s.width)].concat(tailText(a, b, s)) };
+		}
+	});
+
+	/** A fixed-size arrow pointing at the anchor: from below for up, from above for down. */
+	function buildMark(up) {
+		return function (P, s) {
+			var x = P[0].x, y = P[0].y, d = up ? 1 : -1;
+			var poly = [[x, y], [x + 10, y + 10 * d], [x + 4, y + 10 * d], [x + 4, y + 26 * d], [x - 4, y + 26 * d], [x - 4, y + 10 * d], [x - 10, y + 10 * d]];
+			var prims = [
+				{ k: 'fill', pts: poly, color: s.color, alpha: 1 },
+				{ k: 'path', pts: poly, closed: true, color: s.color, width: 1 }
+			];
+			if (s.text) { prims.push(text(x, y + 30 * d, s.text, s.color, 'center', up ? 'top' : 'bottom')); }
+			return { prims: prims };
+		};
+	}
+
+	tool('arrowmarkup', {
+		label: 'Arrow mark up', group: 'brushes', section: 'Arrows', clicks: 1,
+		defaults: { color: GREEN_ZONE }, settings: ['text'], build: buildMark(true)
+	});
+	tool('arrowmarkdown', {
+		label: 'Arrow mark down', group: 'brushes', section: 'Arrows', clicks: 1,
+		defaults: { color: RED_ZONE }, settings: ['text'], build: buildMark(false)
+	});
+
+	tool('rectangle', {
+		label: 'Rectangle', group: 'brushes', section: 'Shapes', shortcut: 'Alt+Shift+R',
+		settings: ['fill', 'extend', 'text'],
+		build: function (P, s) {
+			var x0 = P[0].x, x1 = P[1].x, y0 = P[0].y, y1 = P[1].y;
+			var xl = Math.min(x0, x1), xr = Math.max(x0, x1), yt = Math.min(y0, y1), yb = Math.max(y0, y1);
+			if (s.extend_left) { xl = -FAR; }
+			if (s.extend_right) { xr = FAR; }
+			var box = [[xl, yt], [xr, yt], [xr, yb], [xl, yb]];
+			var mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+			return {
+				prims: [shapeFill(box, s), { k: 'path', pts: box, closed: true, color: s.color, width: s.width, dash: s.dash }].concat(centreText(mx, my, s)),
+				// Corners, then the middles of the sides: each moves only what it stands for.
+				handles: [[x0, y0], [x1, y1], [x0, y1], [x1, y0], [x0, my], [x1, my], [mx, y0], [mx, y1]]
+			};
+		},
+		dragHandle: function (points, k, point) {
+			var a = points[0], b = points[1];
+			if (k === 0) { points[0] = point; } else if (k === 1) { points[1] = point; }
+			else if (k === 2) { a.t = point.t; b.p = point.p; } else if (k === 3) { b.t = point.t; a.p = point.p; }
+			else if (k === 4) { a.t = point.t; } else if (k === 5) { b.t = point.t; }
+			else if (k === 6) { a.p = point.p; } else { b.p = point.p; }
+		}
+	});
+
+	/** Handles 0 and 1 are the first two anchors; any other sets the third. */
+	function thirdHandle(points, k, point) { points[k < 2 ? k : 2] = point; }
+
+	tool('rotatedrect', {
+		label: 'Rotated rectangle', group: 'brushes', section: 'Shapes', clicks: 3, settings: ['fill', 'text'],
+		build: function (P, s) {
+			// The first two clicks are one side; the third sets how far the opposite side lies.
+			var a = pt(P[0]), b = pt(P[1]);
+			var n = normal(a, b), d = offsetFrom(a, b, pt(P[2]));
+			var c = [b[0] + n[0] * d, b[1] + n[1] * d], e = [a[0] + n[0] * d, a[1] + n[1] * d];
+			var box = [a, b, c, e];
+			var m = mid(a, c);
+			return {
+				prims: [shapeFill(box, s), { k: 'path', pts: box, closed: true, color: s.color, width: s.width, dash: s.dash }].concat(centreText(m[0], m[1], s)),
+				handles: [a, b, mid(c, e)]
+			};
+		},
+		dragHandle: thirdHandle
+	});
+
+	tool('path', {
+		label: 'Path', group: 'brushes', section: 'Shapes', many: 'click',
+		build: function (P, s) {
+			var pts = P.map(pt);
+			var n = pts.length;
+			return { prims: [{ k: 'path', pts: pts, color: s.color, width: s.width, dash: s.dash }, arrowHead(pts[n - 2], pts[n - 1], s.color, s.width)] };
+		}
+	});
+
+	tool('circle', {
+		label: 'Circle', group: 'brushes', section: 'Shapes', settings: ['fill', 'text'],
+		build: function (P, s) {
+			var r = Math.sqrt(Math.pow(P[1].x - P[0].x, 2) + Math.pow(P[1].y - P[0].y, 2));
+			return { prims: [{
+				k: 'ellipse', cx: P[0].x, cy: P[0].y, rx: r, ry: r, a0: 0, a1: Math.PI * 2,
+				color: s.color, width: s.width, dash: s.dash, fillAlpha: s.fill === false ? 0 : 0.2
+			}].concat(centreText(P[0].x, P[0].y, s)) };
+		}
+	});
+
+	tool('ellipse', {
+		label: 'Ellipse', group: 'brushes', section: 'Shapes', clicks: 3, settings: ['fill', 'text'],
+		build: function (P, s) {
+			// The first two clicks are the ends of one axis; the third how far the other reaches.
+			var a = pt(P[0]), b = pt(P[1]);
+			var m = mid(a, b), n = normal(a, b);
+			var rx = Math.sqrt(Math.pow(b[0] - a[0], 2) + Math.pow(b[1] - a[1], 2)) / 2;
+			var ry = Math.abs(offsetFrom(a, b, pt(P[2])));
+			var prims = ry >= 1
+				? [{ k: 'ellipse', cx: m[0], cy: m[1], rx: rx, ry: ry, rot: Math.atan2(b[1] - a[1], b[0] - a[0]), a0: 0, a1: Math.PI * 2,
+					color: s.color, width: s.width, dash: s.dash, fillAlpha: s.fill === false ? 0 : 0.2 }]
+				: [line(a, b, s)];
+			return {
+				prims: prims.concat(centreText(m[0], m[1], s)),
+				handles: [a, b, [m[0] + n[0] * ry, m[1] + n[1] * ry], [m[0] - n[0] * ry, m[1] - n[1] * ry]]
+			};
+		},
+		dragHandle: thirdHandle
+	});
+
+	tool('polyline', {
+		label: 'Polyline', group: 'brushes', section: 'Shapes', many: 'click', closable: true, settings: ['fill'],
+		build: function (P, s) {
+			var pts = P.map(pt);
+			var prims = [];
+			if (s.closed && pts.length > 2) { prims.push(shapeFill(pts, s)); }
+			prims.push({ k: 'path', pts: pts, closed: !!s.closed, color: s.color, width: s.width, dash: s.dash });
+			return { prims: prims };
+		}
+	});
+
+	tool('triangle', {
+		label: 'Triangle', group: 'brushes', section: 'Shapes', clicks: 3, settings: ['fill'],
+		build: function (P, s) {
+			var pts = P.map(pt);
+			return { prims: [shapeFill(pts, s), { k: 'path', pts: pts, closed: true, color: s.color, width: s.width, dash: s.dash }] };
+		}
+	});
+
+	tool('arc', {
+		label: 'Arc', group: 'brushes', section: 'Shapes', clicks: 3, settings: ['fill'],
+		build: function (P, s) {
+			// Half an ellipse on the line between the first two clicks, bulging out to the third.
+			var a = pt(P[0]), b = pt(P[1]);
+			var m = mid(a, b), n = normal(a, b);
+			var d = offsetFrom(a, b, pt(P[2]));
+			var rx = Math.sqrt(Math.pow(b[0] - a[0], 2) + Math.pow(b[1] - a[1], 2)) / 2;
+			var top = [m[0] + n[0] * d, m[1] + n[1] * d];
+			var prims = Math.abs(d) >= 1
+				? [{ k: 'ellipse', cx: m[0], cy: m[1], rx: rx, ry: Math.abs(d), rot: Math.atan2(b[1] - a[1], b[0] - a[0]),
+					a0: d > 0 ? 0 : Math.PI, a1: d > 0 ? Math.PI : Math.PI * 2,
+					color: s.color, width: s.width, dash: s.dash, fillAlpha: s.fill === false ? 0 : 0.2 }]
+				: [line(a, b, s)];
+			return { prims: prims, handles: [a, b, top] };
+		},
+		dragHandle: thirdHandle
+	});
+
+	/** A new curve's control above (side 1) or below (-1) its middle: half the height between its ends, or a twentieth of the visible prices if more. */
+	function curveControl(a, b, h, side) {
+		var lift = Math.max(Math.abs(b.p - a.p), h.priceSpan() * 0.1) * 0.5 * side;
+		return { i: (a.i + b.i) / 2, p: (a.p + b.p) / 2 + lift };
+	}
+
+	/** Bar and price for a stored point. */
+	function ip(point, h) { return { i: h.indexOfTime(point.t), p: point.p }; }
+	function stored(at, h) { return { t: h.timeOfIndex(Math.round(at.i)), p: at.p }; }
+
+	tool('curve', {
+		label: 'Curve', group: 'brushes', section: 'Shapes', clicks: 2, anchors: 3,
+		expand: function (points, s, h) {
+			var a = ip(points[0], h), b = ip(points[1], h);
+			return [points[0], points[1], stored(curveControl(a, b, h, 1), h)];
+		},
+		build: function (P, s) {
+			var a = pt(P[0]), b = pt(P[1]), c = pt(P[2]);
+			return { prims: [{ k: 'path', pts: quadCurve(a, c, b, 32), color: s.color, width: s.width, dash: s.dash }], handles: [a, b, curveMid(a, c, b)] };
+		},
+		dragHandle: function (points, k, point, h) {
+			if (k < 2) { points[k] = point; return; }
+			points[2] = stored(controlThrough(ip(points[0], h), ip(points[1], h), ip(point, h)), h);
+		}
+	});
+
+	tool('doublecurve', {
+		label: 'Double curve', group: 'brushes', section: 'Shapes', clicks: 2, anchors: 4,
+		expand: function (points, s, h) {
+			// Two curves meeting halfway: the first bows up, the second down.
+			var a = ip(points[0], h), b = ip(points[1], h);
+			var m = { i: (a.i + b.i) / 2, p: (a.p + b.p) / 2 };
+			return [points[0], points[1], stored(curveControl(a, m, h, 1), h), stored(curveControl(m, b, h, -1), h)];
+		},
+		build: function (P, s) {
+			var a = pt(P[0]), b = pt(P[1]), c1 = pt(P[2]), c2 = pt(P[3]);
+			var m = mid(a, b);
+			var pts = quadCurve(a, c1, m, 24).concat(quadCurve(m, c2, b, 24).slice(1));
+			return { prims: [{ k: 'path', pts: pts, color: s.color, width: s.width, dash: s.dash }], handles: [a, b, curveMid(a, c1, m), curveMid(m, c2, b)] };
+		},
+		dragHandle: function (points, k, point, h) {
+			if (k < 2) { points[k] = point; return; }
+			var a = ip(points[0], h), b = ip(points[1], h);
+			var m = { i: (a.i + b.i) / 2, p: (a.p + b.p) / 2 };
+			points[k] = stored(k === 2 ? controlThrough(a, m, ip(point, h)) : controlThrough(m, b, ip(point, h)), h);
+		}
+	});
+
+	// ------------------------------------------------------------------
 	// The toolbar's groups
 	// ------------------------------------------------------------------
 
@@ -1527,7 +1900,8 @@
 		{ key: 'lines', label: 'Line tools', first: 'trend' },
 		{ key: 'fib', label: 'Fibonacci and Gann tools', first: 'fib' },
 		{ key: 'patterns', label: 'Patterns', first: 'xabcd' },
-		{ key: 'forecast', label: 'Forecasting and measuring tools', first: 'long' }
+		{ key: 'forecast', label: 'Forecasting and measuring tools', first: 'long' },
+		{ key: 'brushes', label: 'Brushes, arrows and shapes', first: 'brush' }
 	];
 
 	var CURSORS = [
@@ -1585,6 +1959,8 @@
 		waveLabel: waveLabel,
 		repeats: repeats,
 		sineY: sineY,
+		ghostCandles: ghostCandles,
+		controlThrough: controlThrough,
 		patternCopy: patternCopy,
 		pitchforkOrigin: pitchforkOrigin,
 		priceOn: priceOn,

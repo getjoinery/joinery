@@ -29,10 +29,13 @@
  *   - anchored VWAP and the volume profile (point of control, value area)
  *   - the harmonic patterns' ratios, the triangle's apex, the neckline,
  *     Elliott wave labels by degree, cyclic lines and the sine line
+ *   - the rectangle's handles, the rotated rectangle, ellipse and arc from
+ *     their third click, the curve's handle, the arrow marks, the polyline,
+ *     the ghost feed's candles
  *
  * Run:  php plugins/joinery_markets/tests/markets_tools_test.php
  *
- * @version 1.2
+ * @version 1.3
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -72,7 +75,7 @@ const bad = [];
 T.ORDER.forEach(key => {
 	const tool = T.TOOLS[key];
 	try {
-		const res = tool.build(sample.slice(0, tool.anchors), style(key, { text: 'x' }), g);
+		const res = tool.build(sample.slice(0, tool.anchors || sample.length), style(key, { text: 'x' }), g);
 		const nums = [];
 		res.prims.forEach(p => ['a', 'b'].forEach(k => p[k] && nums.push(...p[k])));
 		res.prims.forEach(p => p.pts && p.pts.forEach(q => nums.push(...q)));
@@ -185,6 +188,33 @@ out.impulse = build('elliottimpulse', [A(0, 100), A(5, 105), A(8, 102), A(15, 11
 out.cyclic = build('cycliclines', [A(10, 100), A(25, 100)]).prims.filter(p => p.k === 'line' && !p.nohit).map(p => p.a[0]);
 out.sine = [T.sineY(0, 0, 50, 100, 20), T.sineY(50, 0, 50, 100, 20), T.sineY(100, 0, 50, 100, 20), T.sineY(25, 0, 50, 100, 20)].map(v => Math.round(v * 1000) / 1000);
 
+// ---- Brushes, arrows and shapes ----
+// The helper a tool's expand() and dragHandle() get, on the same bars.
+const h = { indexOfTime: t => t / 60 - 1, timeOfIndex: i => 60 * (i + 1), priceSpan: () => 100 };
+const S = (i, p) => ({ t: 60 * (i + 1), p });
+const rect = [S(0, 100), S(10, 110)];
+T.TOOLS.rectangle.dragHandle(rect, 2, S(4, 90));
+out.rect_corner = rect;
+out.rotated = build('rotatedrect', [A(0, 100), A(10, 100), A(5, 105)]).prims.find(p => p.k === 'path').pts;
+const ell = build('ellipse', [A(0, 100), A(20, 100), A(10, 103)]).prims[0];
+out.ellipse = [ell.cx, ell.cy, ell.rx, ell.ry];
+const arcUp = build('arc', [A(0, 100), A(20, 100), A(10, 103)]).prims[0];
+const arcDown = build('arc', [A(0, 100), A(20, 100), A(10, 97)]).prims[0];
+out.arc = [near(arcUp.a0, Math.PI) && near(arcUp.a1, 2 * Math.PI), near(arcDown.a0, 0) && near(arcDown.a1, Math.PI), arcUp.ry];
+out.curve_new = T.TOOLS.curve.expand([S(0, 100), S(20, 100)], {}, h)[2];
+const curve = [S(0, 100), S(20, 100), S(10, 105)];
+T.TOOLS.curve.dragHandle(curve, 2, S(10, 110), h);
+out.curve_drag = [curve[2], build('curve', curve.map(q => A(q.t / 60 - 1, q.p))).handles[2]];
+const up = build('arrowmarkup', [A(10, 100)]).prims[0].pts;
+const down = build('arrowmarkdown', [A(10, 100)]).prims[0].pts;
+out.marks = [up[0], up[3][1] > up[0][1], down[3][1] < down[0][1]];
+const polyOpen = build('polyline', [A(0, 100), A(5, 110), A(10, 100)]);
+const polyShut = build('polyline', [A(0, 100), A(5, 110), A(10, 100)], { closed: true });
+out.polyline = [polyOpen.prims.some(p => p.k === 'fill'), polyOpen.prims.find(p => p.k === 'path').closed, polyShut.prims.some(p => p.k === 'fill'), polyShut.prims.find(p => p.k === 'path').closed];
+out.many = ['brush', 'highlighter', 'path', 'polyline', 'ghostfeed'].map(k => [T.TOOLS[k].anchors, T.TOOLS[k].clicks === Infinity]);
+
+const ghost = T.ghostCandles([A(0, 100), A(4, 104), A(6, 100)]);
+out.ghost = [ghost.map(c => c.i), ghost.map(c => Math.round(c.c * 1000) / 1000), ghost.every((c, n) => n === 0 || near(c.o, ghost[n - 1].c)), ghost.every(c => c.h >= Math.max(c.o, c.c) && c.l <= Math.min(c.o, c.c))];
 console.log(JSON.stringify(out));
 JS;
 
@@ -241,6 +271,7 @@ $is('pattern', array(
 	array(array(50, 51, 46, 47), array(47, 48, 44.5, 45)),
 	array(array(50, 50.5, 47, 48), array(48, 49, 44, 45))
 ), 'A bars pattern copies the bars to open at the new price; mirrored runs them backwards, flipped turns them upside down');
+$is('ghost', array(array(1, 2, 3, 4, 5, 6), array(101, 102, 103, 104, 102, 100), true, true), 'A ghost feed draws a candle a bar along its path, each opening at the last close, its wicks outside its body');
 $is('long_expand', array(array('t' => 600, 'p' => 100), array('t' => 1560, 'p' => 107.5), array('t' => 1560, 'p' => 92.5)), 'A long position starts with its target and stop 15% of the visible prices away and sixteen bars wide');
 $is('datepricerange', array('−5.00 (−5.00%)', '10 bars, 600s'), 'The date and price range shows the change and the bars and time between');
 
@@ -259,5 +290,16 @@ $is('waves', array(array('IV', 'B'), array('④', 'Ⓑ'), array('(4)', '(B)'), a
 $is('impulse', array(array('1', 'bottom'), array('2', 'top'), array('3', 'bottom'), array('4', 'top'), array('5', 'bottom')), 'An impulse wave numbers its five points, the start unlabelled');
 $is('cyclic', array(200, 350, 500, 650, 800, 950, 1100), 'Cyclic lines repeat the interval from the first click to the right edge');
 $is('sine', array(120, 80, 120, 100), 'The sine line peaks at the first click and troughs half a wave later');
+
+section('Brushes, arrows and shapes');
+$is('rect_corner', array(array('t' => 300, 'p' => 100), array('t' => 660, 'p' => 90)), 'A rectangle\'s corner handle moves the time of one corner and the price of the other');
+$is('rotated', array(array(100, -500), array(200, -500), array(200, -550), array(100, -550)), 'A rotated rectangle\'s far side runs through the third click, parallel to the first two');
+$is('ellipse', array(200, -500, 100, 30), 'An ellipse is centred between the first two clicks, its other axis reaching the third');
+$is('arc', array(true, true, 30), 'An arc bulges to the side of the third click, as far as it lies from the first two');
+$is('curve_new', array('t' => 660, 'p' => 105), 'A new curve bows up halfway along, by half its height or a twentieth of the visible prices');
+$is('curve_drag', array(array('t' => 660, 'p' => 120), array(200, -600)), 'Dragging a curve\'s handle makes it pass through where the handle was let go');
+$is('marks', array(array(200, -500), true, true), 'An arrow mark points at its click: up from below, down from above');
+$is('polyline', array(false, false, true, true), 'A polyline is open and unfilled until closed on its first point');
+$is('many', array(array(0, true), array(0, true), array(0, true), array(0, true), array(0, true)), 'The brushes, path, polyline and ghost feed take any number of points');
 
 harness_finish();

@@ -3,7 +3,8 @@
  *
  * From the top: the cursor (cross, dot, arrow, eraser), the line tools
  * (lines, channels, pitchforks), the Fibonacci and Gann tools, the patterns,
- * the forecasting and measuring tools; then the measure tool; then the
+ * the forecasting and measuring tools, the brushes, arrows and shapes; then
+ * the measure tool; then the
  * magnet, stay in drawing mode, lock all drawings, hide all drawings; then
  * remove all drawings.
  *
@@ -18,9 +19,9 @@
  *
  * Shortcuts (Alt, or Option on a Mac): T trendline, F Fib retracement arm the
  * tool; H horizontal line, J horizontal ray, V vertical line, C crossline
- * drop one where the mouse is.
+ * drop one where the mouse is; Alt+Shift+R arms the rectangle.
  *
- * @version 1.3.0
+ * @version 1.4.0
  */
 (function (root) {
 	'use strict';
@@ -29,6 +30,7 @@
 	var T = JM.tools;
 
 	var SHORTCUTS = { KeyT: 'trend', KeyH: 'hline', KeyJ: 'hray', KeyV: 'vline', KeyC: 'cross', KeyF: 'fib' };
+	var SHIFT_SHORTCUTS = { KeyR: 'rectangle' };
 
 	function el(tag, cls, text) {
 		var node = document.createElement(tag);
@@ -212,7 +214,7 @@
 		pick.setAttribute('role', 'menuitem');
 		pick.innerHTML = icon;
 		pick.appendChild(el('span', 'jy-markets-flylabel', label));
-		if (shortcut) { pick.appendChild(el('span', 'jy-markets-flykey', shortcut.replace('Alt+', 'Alt + '))); }
+		if (shortcut) { pick.appendChild(el('span', 'jy-markets-flykey', shortcut.replace(/\+/g, ' + '))); }
 		pick.addEventListener('click', onPick);
 		row.appendChild(pick);
 		if (star) { row.appendChild(star); }
@@ -363,11 +365,11 @@
 
 	Sidebar.prototype.onKey = function (e) {
 		if (e.key === 'Escape' && this.flyout) { this.closeFlyout(); return; }
-		if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) { return; }
+		if (!e.altKey || e.ctrlKey || e.metaKey) { return; }
 		var target = e.target;
 		if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) { return; }
 		if (document.querySelector('dialog[open]')) { return; }
-		var key = SHORTCUTS[e.code];
+		var key = (e.shiftKey ? SHIFT_SHORTCUTS : SHORTCUTS)[e.code];
 		if (!key) { return; }
 		e.preventDefault();
 		var tool = T.TOOLS[key];

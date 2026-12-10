@@ -4,6 +4,7 @@
  * like, which price source answers for a member, and the checks on what a
  * member saves.
  *
+ * @version 1.3.3 - drawings of any number of points, a point's place within its bar, the closed switch
  * @version 1.3.2 - Elliott wave degree
  * @version 1.3.1 - number settings for the forecasting tools
  * @version 1.3.0 - drawing kinds from MarketDrawing::KINDS; levels and switches in a drawing's style
@@ -157,14 +158,20 @@ class Markets {
 	}
 
 	/**
-	 * A drawing's anchors: as many as its kind takes (MarketDrawing::KINDS),
-	 * each a time and a price, except the horizontal line's one price.
+	 * A drawing's anchors: as many as its kind takes (MarketDrawing::KINDS;
+	 * 0 is two up to MAX_POINTS), each a time and a price, except the
+	 * horizontal line's one price. A point may say where it sits within its
+	 * bar, f, from -0.5 to 0.5.
 	 *
 	 * @throws MarketsRefusal
 	 */
 	public static function cleanPoints(string $kind, $points): array {
 		$need = MarketDrawing::KINDS[$kind] ?? null;
-		if ($need === null || !is_array($points) || count($points) !== $need) {
+		if ($need === null || !is_array($points)) {
+			throw new MarketsRefusal('That drawing is not complete.');
+		}
+		$count = count($points);
+		if ($need === 0 ? ($count < 2 || $count > MarketDrawing::MAX_POINTS) : $count !== $need) {
 			throw new MarketsRefusal('That drawing is not complete.');
 		}
 		$out = array();
@@ -179,13 +186,17 @@ class Markets {
 			if (!isset($point['t']) || !is_numeric($point['t']) || (int)$point['t'] <= 0) {
 				throw new MarketsRefusal('That drawing is not complete.');
 			}
-			$out[] = array('t' => (int)$point['t'], 'p' => (float)$point['p']);
+			$clean = array('t' => (int)$point['t'], 'p' => (float)$point['p']);
+			if (isset($point['f']) && is_numeric($point['f']) && (float)$point['f'] != 0.0) {
+				$clean['f'] = max(-0.5, min(0.5, (float)$point['f']));
+			}
+			$out[] = $clean;
 		}
 		return $out;
 	}
 
 	/** Style switches a drawing may carry; each is kept as true or false. */
-	const STYLE_FLAGS = array('extend_left', 'extend_right', 'fill', 'mid', 'reverse', 'labels', 'prices', 'grid', 'fans', 'arcs', 'full', 'mirror', 'flip');
+	const STYLE_FLAGS = array('extend_left', 'extend_right', 'fill', 'mid', 'reverse', 'labels', 'prices', 'grid', 'fans', 'arcs', 'full', 'mirror', 'flip', 'closed');
 
 	/** The Elliott wave degrees a wave's labels may be written at. */
 	const WAVE_DEGREES = array('cycle', 'primary', 'intermediate', 'minor', 'minute', 'minuette');
@@ -207,7 +218,8 @@ class Markets {
 			$out['color'] = (string)$style['color'];
 		}
 		if (isset($style['width']) && is_numeric($style['width'])) {
-			$out['width'] = max(1, min(6, (int)$style['width']));
+			// Up to the highlighter's widest stroke.
+			$out['width'] = max(1, min(40, (int)$style['width']));
 		}
 		if (isset($style['dash']) && in_array($style['dash'], array('solid', 'dash', 'dot'), true)) {
 			$out['dash'] = $style['dash'];

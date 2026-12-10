@@ -13,7 +13,7 @@
  *
  * Answers { drawing } as stored.
  *
- * @version 1.1.0
+ * @version 1.2.0
  */
 
 function markets_drawing_save_logic(array $input): LogicResult {
@@ -55,10 +55,11 @@ function markets_drawing_save_logic_descriptor(): array {
 			'id'     => array('type' => 'int', 'required' => false, 'label' => 'Drawing'),
 			'symbol' => array('type' => 'string', 'required' => false, 'max_length' => 32, 'label' => 'Symbol'),
 			'kind'   => array('type' => 'string', 'required' => false, 'enum' => array_keys(MarketDrawing::KINDS), 'label' => 'Kind'),
-			'points' => array('type' => 'array', 'required' => true, 'max_items' => max(MarketDrawing::KINDS), 'label' => 'Anchors',
+			'points' => array('type' => 'array', 'required' => true, 'max_items' => max(max(MarketDrawing::KINDS), MarketDrawing::MAX_POINTS), 'label' => 'Anchors',
 				'items' => array(
 					't' => array('type' => 'int', 'required' => false, 'label' => 'Time'),
 					'p' => array('type' => 'float', 'required' => true, 'label' => 'Price'),
+					'f' => array('type' => 'float', 'required' => false, 'label' => 'Place within the bar'),
 				)),
 			'style'  => array('type' => 'object', 'required' => false, 'label' => 'Style'),
 		),
