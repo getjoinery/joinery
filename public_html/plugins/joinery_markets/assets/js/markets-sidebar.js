@@ -2,7 +2,8 @@
  * Joinery Markets — the drawing toolbar down the left of the chart.
  *
  * From the top: the cursor (cross, dot, arrow, eraser), the line tools
- * (lines, channels, pitchforks), the Fibonacci and Gann tools; then the
+ * (lines, channels, pitchforks), the Fibonacci and Gann tools, the forecasting
+ * and measuring tools; then the
  * magnet, stay in drawing mode, lock all drawings, hide all drawings; then
  * remove all drawings.
  *
@@ -19,7 +20,7 @@
  * tool; H horizontal line, J horizontal ray, V vertical line, C crossline
  * drop one where the mouse is.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 (function (root) {
 	'use strict';

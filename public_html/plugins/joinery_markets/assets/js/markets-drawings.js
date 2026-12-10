@@ -27,7 +27,7 @@
  * and `remove` functions it was given (markets-app.js posts them), and the
  * undo list lives only as long as the page.
  *
- * @version 2.0.0
+ * @version 2.1.0
  */
 (function (root) {
 	'use strict';
@@ -303,6 +303,7 @@
 			w: chart.plotWidth(),
 			h: pane ? pane.h : 0,
 			bars: chart.bars,
+			barW: chart.view.barW,
 			fmt: function (p) { return chart.formatPrice(p); },
 			span: spanText
 		};
@@ -313,6 +314,10 @@
 		var chart = this.chart;
 		return {
 			indexOfTime: function (t) { return chart.indexOfTime(t); },
+			timeOfIndex: function (i) { return chart.timeOfIndex(i); },
+			bars: function () { return chart.bars; },
+			barW: function () { return chart.view.barW; },
+			priceSpan: function () { var s = chart.mainPane().scale; return Math.abs(s.max - s.min); },
 			// The price one bar's width covers at the current zoom, for a square on screen.
 			ppb: function () { return Math.abs(chart.priceOfY(0) - chart.priceOfY(chart.view.barW)); }
 		};
@@ -331,7 +336,7 @@
 	Drawings.prototype.shape = function (drawing, g) {
 		var tool = toolOf(drawing);
 		var P = this.anchors(drawing.points);
-		if (P.length < tool.clicks) { return { prims: [], handles: [] }; }
+		if (P.length < tool.anchors) { return { prims: [], handles: [] }; }
 		var out = tool.build(P, styleOf(drawing), g || this.geo()) || { prims: [] };
 		if (!out.handles) { out.handles = P.map(function (a) { return [a.x, a.y]; }); }
 		return out;
@@ -580,6 +585,7 @@
 		var tool = T.TOOLS[key];
 		var style = Object.assign({ color: tool.defaults.color, width: 1, dash: 'solid' }, copy(tool.defaults));
 		points = copy(points);
+		if (tool.expand) { points = tool.expand(points, style, this.helper()); }
 		if (tool.constrain) { tool.constrain(points, style, this.helper()); }
 		var drawing = { id: this.nextTemp--, symbol: this.symbol, kind: tool.kind, points: points, style: style };
 		this.list.push(drawing);
@@ -661,13 +667,17 @@
 				ctx.font = chart.colors.font;
 				var widths = prim.lines.map(function (l) { return ctx.measureText(l).width; });
 				var w = Math.max.apply(null, widths) + 16, h = prim.lines.length * 16 + 8;
-				var x = Math.min(prim.x, chart.plotWidth() - w - 4), y = prim.y;
+				// Kept inside the plot, so a label near an edge is not cut off by the axis.
+				var x = Math.max(2, Math.min(prim.center ? prim.x - w / 2 : prim.x, chart.plotWidth() - w - 4));
+				var y = prim.anchor === 'bottom' ? prim.y - h : prim.anchor === 'middle' ? prim.y - h / 2 : prim.y;
 				prim.rect = [x, y, w, h];
-				ctx.fillStyle = 'rgba(255,255,255,0.92)';
-				ctx.strokeStyle = prim.color;
+				ctx.fillStyle = prim.bg || 'rgba(255,255,255,0.92)';
 				ctx.fillRect(x, y, w, h);
-				ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, w, h);
-				ctx.fillStyle = '#1f2937';
+				if (!prim.bg) {
+					ctx.strokeStyle = prim.color;
+					ctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, w, h);
+				}
+				ctx.fillStyle = prim.fg || '#1f2937';
 				ctx.textAlign = 'left';
 				ctx.textBaseline = 'top';
 				prim.lines.forEach(function (l, n) { ctx.fillText(l, x + 8, y + 6 + n * 16); });
@@ -713,6 +723,7 @@
 			var pts = this.placing ? this.placing.points.slice() : [];
 			var next = this.anchor(tool, this.hover);
 			while (pts.length < tool.clicks) { pts.push(next); }
+			if (tool.expand) { pts = tool.expand(pts, tool.defaults, this.helper()); }
 			var preview = { kind: tool.kind, points: pts, style: copy(tool.defaults) };
 			if (tool.constrain) { tool.constrain(preview.points, preview.style, this.helper()); }
 			ctx.globalAlpha = 0.75;
@@ -854,7 +865,9 @@
 		grid: 'Grid',
 		fans: 'Fans',
 		arcs: 'Arcs',
-		full: 'Full circles'
+		full: 'Full circles',
+		mirror: 'Mirrored',
+		flip: 'Flipped'
 	};
 
 	/** The settings dialog: every setting the tool lists, saved as one undoable change. */
@@ -947,6 +960,24 @@
 				levelTable('levels', tool.settings.indexOf('tlevels') >= 0 ? (drawing.kind === 'gannsquare' || drawing.kind === 'gannfixed' ? 'Grid levels' : 'Price levels') : 'Levels');
 			} else if (setting === 'tlevels') {
 				levelTable('tlevels', drawing.kind === 'gannsquare' || drawing.kind === 'gannfixed' ? 'Fans (price per time against 1x1)' : 'Time levels');
+			} else if (setting && setting.num) {
+				var nrow = el('label', 'jy-markets-field');
+				nrow.appendChild(document.createTextNode(setting.label));
+				var num = el('input');
+				num.type = 'number';
+				num.step = setting.step ? String(setting.step) : 'any';
+				if (setting.min !== undefined) { num.min = String(setting.min); }
+				if (setting.max !== undefined) { num.max = String(setting.max); }
+				num.value = String(style[setting.num]);
+				nrow.appendChild(num);
+				dialog.appendChild(nrow);
+				read.push(function (out) {
+					var v = parseFloat(num.value);
+					if (!isFinite(v)) { return; }
+					if (setting.min !== undefined) { v = Math.max(setting.min, v); }
+					if (setting.max !== undefined) { v = Math.min(setting.max, v); }
+					out[setting.num] = setting.step === 1 ? Math.round(v) : v;
+				});
 			} else if (CHECKS[setting]) {
 				check(setting, CHECKS[setting]);
 			}

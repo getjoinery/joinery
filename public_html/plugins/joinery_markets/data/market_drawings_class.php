@@ -15,7 +15,7 @@
  * delete (mkd_delete_time); the page's undo puts one back by saving it again
  * as a new row.
  *
- * @version 1.2.0
+ * @version 1.3.0
  */
 
 class MarketDrawing extends SystemBase {
@@ -28,6 +28,9 @@ class MarketDrawing extends SystemBase {
 		'fib' => 2, 'fibext' => 3, 'fibchannel' => 3, 'fibtime' => 2, 'fibfan' => 2, 'fibtrendtime' => 3,
 		'fibcircles' => 2, 'fibspiral' => 2, 'fibarcs' => 2, 'fibwedge' => 3, 'pitchfan' => 3,
 		'gannbox' => 2, 'gannfixed' => 2, 'gannsquare' => 2, 'gannfan' => 2,
+		'long' => 3, 'short' => 3, 'forecast' => 2, 'barspattern' => 3, 'sector' => 3,
+		'avwap' => 1, 'fixedvp' => 2, 'anchoredvp' => 1,
+		'pricerange' => 2, 'daterange' => 2, 'datepricerange' => 2,
 	);
 
 	public static $prefix = 'mkd';

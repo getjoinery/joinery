@@ -21,17 +21,22 @@
  *   fill     pts: [[x, y], ...], color, alpha          (a filled polygon)
  *   ellipse  cx, cy, rx, ry, a0, a1, color, width, dash (an arc, radians)
  *   text     x, y, text, color, align, base
- *   box      x, y, lines[], color                       (a note with a frame)
+ *   box      x, y, lines[], color, or bg and fg for a filled label;
+ *            center: true centres it on x, anchor: top|middle|bottom on y
  * A shape with `nohit` is not picked by the mouse.
  *
  * Levels (Fibonacci ratios, Gann divisions) are stored on the drawing as
  * style.levels (and style.tlevels for a tool with a second, time-wise set),
  * each { v, on, c }: the ratio, whether it is drawn, its colour.
  *
- * Tool groups and their order follow the left toolbar: the cursor group,
- * then Lines (lines, channels, pitchforks), then Fibonacci and Gann.
+ * A tool whose stored anchors outnumber its clicks (long and short position:
+ * one click, three anchors) fills in the rest with expand(points, s, h).
  *
- * @version 1.0.0
+ * Tool groups and their order follow the left toolbar: the cursor group,
+ * then Lines (lines, channels, pitchforks), then Fibonacci and Gann, then
+ * Forecasting (forecasting, volume-based, measurers).
+ *
+ * @version 1.1.0
  */
 (function (root) {
 	'use strict';
@@ -350,6 +355,17 @@
 		gannfixed: svg('<path d="M4 4h20v20H4zM4 24L24 4M4 24L24 14M4 24L14 4M4 14h20M14 4v20"/>' + dot(4, 24) + dot(24, 4)),
 		gannsquare: svg('<path d="M4 4h20v20H4zM4 24L24 4M4 24L24 14M4 24L14 4M4 24a20 20 0 0 1 20-20"/>' + dot(4, 24) + dot(24, 4)),
 		gannfan: svg('<path d="M4 24L24 4M4 24L24 12M4 24L24 19M4 24L12 4M4 24L18 4"/>' + dot(4, 24) + dot(24, 12)),
+		long: svg('<path d="M9 6h15M9 14h15M9 22h15"/><rect x="11" y="8" width="8" height="5" rx="0.5"/><path d="M14 9v3h2.5" stroke-width="1"/>' + dot(6, 14)),
+		short: svg('<path d="M9 6h15M9 14h15M9 22h15"/><rect x="11" y="15" width="8" height="5" rx="0.5"/><path d="M16.5 16h-2.5v1.5h2.5v1.5H14" stroke-width="1"/>' + dot(6, 14)),
+		forecast: svg('<path d="M6 8v12M10 5v16M14 9v10M5 11h2M9 9h2M13 12h2"/><path d="M19 9l5 8M24 17l-.5-3.5M24 17l-3-1.5" stroke-dasharray="2 1.5"/>' + dot(19, 9)),
+		barspattern: svg('<path d="M5 7v12M9 5v16M13 9v10M17 6v14M21 8v12M25 11v8"/><path d="M4 10h2M8 8h2M12 12h2M16 9h2M20 11h2M24 13h2"/>'),
+		sector: svg('<path d="M6 22V6a16 16 0 0 1 16 16z"/>' + dot(6, 22) + dot(6, 6) + dot(22, 22)),
+		avwap: svg('<path d="M3 23C9 21 12 14 25 8"/><path d="M8 13v8M13 9v9M18 11v6M7 15h2M12 12h2M17 13h2"/>' + dot(3, 23)),
+		fixedvp: svg('<path d="M5 4v20M23 4v20M5 8h9M5 12h13M5 16h6M5 20h10"/>' + dot(23, 4) + dot(5, 24)),
+		anchoredvp: svg('<path d="M8 14h4M12 5v18M12 7h7M12 11h11M12 15h5M12 19h8"/>' + dot(6, 14)),
+		pricerange: svg('<path d="M6 4h16M14 7v17M11 10l3-3 3 3M6 24h16"/>' + dot(6, 4) + dot(22, 24)),
+		daterange: svg('<path d="M4 6v16M24 6v16M7 14h17M21 11l3 3-3 3"/>' + dot(4, 6) + dot(24, 22)),
+		datepricerange: svg('<rect x="4" y="4" width="20" height="20"/><path d="M14 8v12M8 14h12M11 11l3-3 3 3M17 11l3 3-3 3"/>' + dot(4, 4) + dot(24, 24)),
 		magnet: svg('<path d="M8 4v10a6 6 0 0 0 12 0V4h-4v10a2 2 0 0 1-4 0V4zM8 8h4M16 8h4"/>'),
 		magnet_strong: svg('<path d="M8 4v10a6 6 0 0 0 12 0V4h-4v10a2 2 0 0 1-4 0V4z" fill="currentColor" fill-opacity=".25"/><path d="M8 8h4M16 8h4"/>'),
 		stay: svg('<path d="M6 21l3 1 12-12-4-4L5 18zM15 8l4 4"/><rect x="17" y="18" width="7" height="6" rx="1"/><path d="M18.5 18v-2a2 2 0 0 1 4 0v2"/>'),
@@ -372,6 +388,8 @@
 		spec.key = key;
 		spec.kind = spec.kind || key;
 		spec.clicks = spec.clicks || 2;
+		// Anchors stored: more than the clicks when the tool fills in the rest (expand()).
+		spec.anchors = spec.anchors || spec.clicks;
 		spec.icon = ICON[spec.iconKey || key];
 		spec.defaults = Object.assign({ color: BLUE, width: 1, dash: 'solid' }, spec.defaults || {});
 		TOOLS[key] = spec;
@@ -846,6 +864,397 @@
 		}
 	});
 
+	// ---- Forecasting -------------------------------------------------------
+
+	var GREEN_ZONE = '#089981', RED_ZONE = '#f23645';
+
+	/** An arrow head at b, coming from a. */
+	function arrowHead(a, b, color, width) {
+		var ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+		var l = 8;
+		return {
+			k: 'path', nohit: true, color: color, width: width || 1,
+			pts: [[b[0] - l * Math.cos(ang - 0.45), b[1] - l * Math.sin(ang - 0.45)], b, [b[0] - l * Math.cos(ang + 0.45), b[1] - l * Math.sin(ang + 0.45)]]
+		};
+	}
+
+	function signed(v, fmt) { return (v >= 0 ? '+' : '−') + fmt(Math.abs(v)); }
+	function pct2(v) { return v.toFixed(2); }
+	function pctOf(v, base) { return base ? v / Math.abs(base) * 100 : 0; }
+
+	function amountText(v) {
+		var a = Math.abs(v);
+		return a >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : a >= 1e4 ? (v / 1e3).toFixed(1) + 'K' : v.toFixed(2);
+	}
+
+	/**
+	 * Where a long or short trade went over the bars after its entry, up to the
+	 * box's right edge: the first bar to reach the stop or the target closes it
+	 * (a bar that reaches both counts as stopped). Otherwise it is still open at
+	 * the newest bar in range. Null before any bar after the entry exists.
+	 */
+	function tradeOutcome(bars, from, to, target, stop, long) {
+		var last = Math.min(bars.length - 1, Math.floor(to));
+		for (var i = Math.max(0, Math.floor(from) + 1); i <= last; i++) {
+			var hi = bars[i][2], lo = bars[i][3];
+			if (long ? lo <= stop : hi >= stop) { return { closed: true, i: i, price: stop }; }
+			if (long ? hi >= target : lo <= target) { return { closed: true, i: i, price: target }; }
+		}
+		if (last > from && last >= 0) { return { closed: false, i: last, price: bars[last][4] }; }
+		return null;
+	}
+
+	/** Shares a risk buys: the amount at risk over the distance to the stop, whole shares when there is at least one. */
+	function positionQty(account, riskPct, entry, stop) {
+		var risk = Math.abs(entry - stop);
+		var qty = risk > 0 ? (account * riskPct / 100) / risk : 0;
+		return qty >= 1 ? Math.floor(qty) : Math.round(qty * 1000) / 1000;
+	}
+
+	function buildPosition(long) {
+		return function (P, s, g) {
+			var entry = P[0], tgt = P[1], stp = P[2];
+			var x0 = entry.x, x1 = tgt.x;
+			var xl = Math.min(x0, x1), xr = Math.max(x0, x1);
+			var ye = entry.y, yt = tgt.y, ys = stp.y;
+			var fmt = g.fmt;
+			var qty = positionQty(s.account, s.risk, entry.p, stp.p);
+			var prims = [
+				{ k: 'fill', pts: [[xl, ye], [xr, ye], [xr, yt], [xl, yt]], color: GREEN_ZONE, alpha: 0.2 },
+				{ k: 'fill', pts: [[xl, ye], [xr, ye], [xr, ys], [xl, ys]], color: RED_ZONE, alpha: 0.2 },
+				line([xl, ye], [xr, ye], s, { color: GREY }),
+				line([xl, yt], [xr, yt], s, { color: GREEN_ZONE, nohit: true }),
+				line([xl, ys], [xr, ys], s, { color: RED_ZONE, nohit: true })
+			];
+			var outcome = tradeOutcome(g.bars, entry.i, tgt.i, tgt.p, stp.p, long);
+			var pnlLine = 'Qty: ' + qty;
+			var ahead = null;
+			if (outcome) {
+				var exit = [g.x(outcome.i), g.y(outcome.price)];
+				ahead = long ? outcome.price >= entry.p : outcome.price <= entry.p;
+				prims.push({ k: 'fill', pts: [[xl, ye], [exit[0], ye], [exit[0], exit[1]], [xl, exit[1]]], color: ahead ? GREEN_ZONE : RED_ZONE, alpha: 0.25 });
+				prims.push({ k: 'line', a: [x0, ye], b: exit, color: GREY, width: 1, dash: 'dash', nohit: true });
+				var pnl = (outcome.price - entry.p) * (long ? 1 : -1) * qty;
+				pnlLine = (outcome.closed ? 'Closed P&L: ' : 'Open P&L: ') + amountText(pnl) + ', Qty: ' + qty;
+			}
+			var dT = tgt.p - entry.p, dS = stp.p - entry.p;
+			var risk = Math.abs(dS);
+			var rr = risk > 0 ? Math.abs(dT) / risk : 0;
+			var cx = (xl + xr) / 2;
+			var top = Math.min(yt, ys), bottom = Math.max(yt, ys);
+			var tgtAbove = yt <= ys;
+			var tgtText = 'Target: ' + fmt(tgt.p) + ' (' + signed(dT, fmt) + ', ' + signed(pctOf(dT, entry.p), pct2) + '%), Amount: ' + amountText(Math.abs(dT) * qty);
+			var stpText = 'Stop: ' + fmt(stp.p) + ' (' + signed(dS, fmt) + ', ' + signed(pctOf(dS, entry.p), pct2) + '%), Amount: ' + amountText(Math.abs(dS) * qty);
+			prims.push({ k: 'box', x: cx, y: tgtAbove ? top - 4 : bottom + 4, anchor: tgtAbove ? 'bottom' : 'top', center: true, bg: GREEN_ZONE, fg: '#ffffff', lines: [tgtText], nohit: true });
+			prims.push({ k: 'box', x: cx, y: tgtAbove ? bottom + 4 : top - 4, anchor: tgtAbove ? 'top' : 'bottom', center: true, bg: RED_ZONE, fg: '#ffffff', lines: [stpText], nohit: true });
+			prims.push({ k: 'box', x: cx, y: ye, anchor: 'middle', center: true, bg: ahead === false ? RED_ZONE : ahead ? GREEN_ZONE : GREY, fg: '#ffffff', lines: [pnlLine, 'Risk/Reward Ratio: ' + rr.toFixed(2)], nohit: true });
+			return { prims: prims, handles: [[x0, ye], [x0, yt], [x0, ys], [x1, ye]] };
+		};
+	}
+
+	/** One click: the entry. The target and stop start a set share of the visible prices away, the box a set width. */
+	function expandPosition(long) {
+		return function (points, s, h) {
+			var e = points[0];
+			var step = h.priceSpan() * 0.15;
+			var end = h.timeOfIndex(h.indexOfTime(e.t) + Math.max(10, Math.round(160 / h.barW())));
+			return [e, { t: end, p: e.p + (long ? step : -step) }, { t: end, p: e.p - (long ? step : -step) }];
+		};
+	}
+
+	/** Handles: the entry, the target and stop (price only), the right edge (time only). */
+	function dragPosition(points, k, point) {
+		if (k === 0) { points[0] = point; return; }
+		if (k === 1) { points[1] = { t: points[1].t, p: point.p }; return; }
+		if (k === 2) { points[2] = { t: points[2].t, p: point.p }; return; }
+		points[1] = { t: point.t, p: points[1].p };
+		points[2] = { t: point.t, p: points[2].p };
+	}
+
+	var POSITION_SETTINGS = [{ num: 'account', label: 'Account size', min: 0 }, { num: 'risk', label: 'Risk (% of account)', min: 0, max: 100 }];
+
+	tool('long', {
+		label: 'Long position', group: 'forecast', section: 'Forecasting', clicks: 1, anchors: 3,
+		defaults: { account: 1000, risk: 25 }, settings: POSITION_SETTINGS,
+		build: buildPosition(true), expand: expandPosition(true), dragHandle: dragPosition
+	});
+	tool('short', {
+		label: 'Short position', group: 'forecast', section: 'Forecasting', clicks: 1, anchors: 3,
+		defaults: { account: 1000, risk: 25 }, settings: POSITION_SETTINGS,
+		build: buildPosition(false), expand: expandPosition(false), dragHandle: dragPosition
+	});
+	tool('forecast', {
+		label: 'Position forecast', group: 'forecast', section: 'Forecasting',
+		build: function (P, s, g) {
+			// From the first click to the second. Once the bars pass the second
+			// click's time: did the price reach the target on the way?
+			var a = pt(P[0]), b = pt(P[1]);
+			var d = P[1].p - P[0].p;
+			var up = d >= 0;
+			var state = forecastState(g.bars, P[0].i, P[1].i, P[1].p, up);
+			var color = state === 'Success' ? GREEN_ZONE : state === 'Failure' ? RED_ZONE : s.color;
+			var bars = Math.round(P[1].i - P[0].i);
+			return {
+				prims: [
+					line(a, b, s, { color: color, dash: 'dash' }),
+					arrowHead(a, b, color, s.width),
+					{ k: 'box', x: b[0], y: up ? b[1] - 8 : b[1] + 8, anchor: up ? 'bottom' : 'top', center: true, bg: color, fg: '#ffffff', nohit: true,
+						lines: [signed(d, g.fmt) + ' (' + signed(pctOf(d, P[0].p), pct2) + '%)', bars + (Math.abs(bars) === 1 ? ' bar' : ' bars') + ', ' + g.span(P[0].t, P[1].t)].concat(state ? [state] : []) }
+				]
+			};
+		}
+	});
+
+	/** 'Success' once the price reaches the target, 'Failure' when the target's time passes without it, else null. */
+	function forecastState(bars, from, to, target, up) {
+		var last = Math.min(bars.length - 1, Math.floor(to));
+		for (var i = Math.max(0, Math.floor(from) + 1); i <= last; i++) {
+			if (up ? bars[i][2] >= target : bars[i][3] <= target) { return 'Success'; }
+		}
+		return bars.length - 1 >= to ? 'Failure' : null;
+	}
+
+	tool('barspattern', {
+		label: 'Bars pattern', group: 'forecast', section: 'Forecasting', anchors: 3, settings: ['mirror', 'flip'],
+		build: function (P, s, g) {
+			// The bars between the first two clicks, copied to the third anchor:
+			// its time is where the copy's first bar goes, its price that bar's open.
+			var from = Math.max(0, Math.round(Math.min(P[0].i, P[1].i)));
+			var to = Math.min(g.bars.length - 1, Math.round(Math.max(P[0].i, P[1].i)));
+			var prims = [{ k: 'line', a: pt(P[0]), b: pt(P[1]), color: s.color, width: 1, dash: 'dash', nohit: true }];
+			if (!(to >= from) || !g.bars[from]) { return { prims: prims }; }
+			var copy = patternCopy(g.bars, from, to, P[2].p, s.mirror, s.flip);
+			var half = Math.max(1, g.barW / 3);
+			copy.forEach(function (bar, k) {
+				var x = g.x(P[2].i + k);
+				prims.push({ k: 'line', a: [x, g.y(bar[1])], b: [x, g.y(bar[2])], color: s.color, width: 1 });
+				prims.push({ k: 'line', a: [x - half, g.y(bar[0])], b: [x, g.y(bar[0])], color: s.color, width: 1, nohit: true });
+				prims.push({ k: 'line', a: [x, g.y(bar[3])], b: [x + half, g.y(bar[3])], color: s.color, width: 1, nohit: true });
+			});
+			return { prims: prims };
+		},
+		expand: function (points, s, h) {
+			var i0 = h.indexOfTime(points[0].t), i1 = h.indexOfTime(points[1].t);
+			var from = Math.max(0, Math.round(Math.min(i0, i1)));
+			var to = Math.round(Math.max(i0, i1));
+			var bar = h.bars()[from];
+			return [points[0], points[1], { t: h.timeOfIndex(to + 1), p: bar ? bar[1] : points[0].p }];
+		}
+	});
+
+	/**
+	 * The bars from..to as [open, high, low, close], moved so the first one
+	 * opens at `open`; mirrored runs them backwards in time (each bar's open and
+	 * close swap), flipped turns them upside down about that first open.
+	 */
+	function patternCopy(bars, from, to, open, mirror, flip) {
+		var n = to - from;
+		var base = bars[mirror ? to : from][mirror ? 4 : 1];
+		var map = function (p) { return open + (flip ? base - p : p - base); };
+		var out = [];
+		for (var k = 0; k <= n; k++) {
+			var b = bars[from + (mirror ? n - k : k)];
+			var o = map(mirror ? b[4] : b[1]), c = map(mirror ? b[1] : b[4]);
+			var h = map(b[2]), l = map(b[3]);
+			out.push([o, Math.max(h, l), Math.min(h, l), c]);
+		}
+		return out;
+	}
+
+	tool('sector', {
+		label: 'Sector', group: 'forecast', section: 'Forecasting', clicks: 3, defaults: { fill: true }, settings: ['fill'],
+		build: function (P, s, g) {
+			// Round the first click, out to the second; the third sets where it ends.
+			var c = pt(P[0]);
+			var r = Math.sqrt(Math.pow(P[1].x - c[0], 2) + Math.pow(P[1].y - c[1], 2));
+			var a0 = Math.atan2(P[1].y - c[1], P[1].x - c[0]);
+			var a1 = Math.atan2(P[2].y - c[1], P[2].x - c[0]);
+			var sweep = a1 - a0;
+			while (sweep > Math.PI) { sweep -= 2 * Math.PI; }
+			while (sweep < -Math.PI) { sweep += 2 * Math.PI; }
+			var lo = sweep >= 0 ? a0 : a0 + sweep, hi = sweep >= 0 ? a0 + sweep : a0;
+			var end = [c[0] + r * Math.cos(a0 + sweep), c[1] + r * Math.sin(a0 + sweep)];
+			return {
+				prims: [
+					{ k: 'sector', cx: c[0], cy: c[1], r0: 0, r1: r, a0: lo, a1: hi, color: s.color, alpha: s.fill === false ? 0 : 0.15 },
+					{ k: 'ellipse', cx: c[0], cy: c[1], rx: r, ry: r, a0: lo, a1: hi, color: s.color, width: s.width, dash: s.dash },
+					line(c, pt(P[1]), s), line(c, end, s)
+				],
+				handles: [c, pt(P[1]), end]
+			};
+		}
+	});
+
+	// ---- Volume-based ------------------------------------------------------
+
+	/** The volume-weighted average of the typical price (high + low + close) / 3, from bar `from` on: [[i, value], ...]. */
+	function anchoredVwap(bars, from, to) {
+		var out = [];
+		var pv = 0, v = 0;
+		for (var i = Math.max(0, from); i <= to && i < bars.length; i++) {
+			var b = bars[i];
+			var vol = b[5] || 0;
+			var typical = (b[2] + b[3] + b[4]) / 3;
+			pv += typical * vol;
+			v += vol;
+			out.push([i, v > 0 ? pv / v : typical]);
+		}
+		return out;
+	}
+
+	/**
+	 * The volume traded at each price from bar `from` to `to`, in `rows` equal
+	 * rows between the lowest low and highest high. A bar's volume is spread
+	 * evenly over the rows its range touches, and counts as up volume when it
+	 * closed at or above its open. The point of control is the busiest row; the
+	 * value area grows from it a row at a time, towards the busier neighbour,
+	 * until it holds `va` percent of the volume.
+	 */
+	function volumeProfile(bars, from, to, rows, va) {
+		from = Math.max(0, from);
+		to = Math.min(bars.length - 1, to);
+		if (!(to >= from) || !(rows >= 1)) { return null; }
+		var lo = Infinity, hi = -Infinity, i, r;
+		for (i = from; i <= to; i++) { lo = Math.min(lo, bars[i][3]); hi = Math.max(hi, bars[i][2]); }
+		if (!(hi > lo)) { hi = lo + 1e-9; }
+		var step = (hi - lo) / rows;
+		var up = [], down = [];
+		for (r = 0; r < rows; r++) { up.push(0); down.push(0); }
+		for (i = from; i <= to; i++) {
+			var b = bars[i];
+			var r0 = Math.min(rows - 1, Math.max(0, Math.floor((b[3] - lo) / step)));
+			var r1 = Math.min(rows - 1, Math.max(0, Math.floor((b[2] - lo) / step)));
+			var share = (b[5] || 0) / (r1 - r0 + 1);
+			for (r = r0; r <= r1; r++) {
+				if (b[4] >= b[1]) { up[r] += share; } else { down[r] += share; }
+			}
+		}
+		var total = 0, poc = 0;
+		for (r = 0; r < rows; r++) {
+			total += up[r] + down[r];
+			if (up[r] + down[r] > up[poc] + down[poc]) { poc = r; }
+		}
+		var vaLo = poc, vaHi = poc, inside = up[poc] + down[poc];
+		while (inside < total * va / 100 && (vaLo > 0 || vaHi < rows - 1)) {
+			var below = vaLo > 0 ? up[vaLo - 1] + down[vaLo - 1] : -1;
+			var above = vaHi < rows - 1 ? up[vaHi + 1] + down[vaHi + 1] : -1;
+			if (above >= below) { vaHi++; inside += above; } else { vaLo--; inside += below; }
+		}
+		return { lo: lo, hi: hi, step: step, up: up, down: down, poc: poc, vaLo: vaLo, vaHi: vaHi, total: total };
+	}
+
+	/** A profile's rows drawn from the left edge, the longest 30% of the range's width. */
+	function buildProfile(from, to, xLeft, xRight, s, g) {
+		var prof = volumeProfile(g.bars, from, to, s.rows, s.va);
+		if (!prof) { return []; }
+		var prims = [];
+		var width = (xRight - xLeft) * 0.3;
+		var max = 0, r;
+		for (r = 0; r < s.rows; r++) { max = Math.max(max, prof.up[r] + prof.down[r]); }
+		var yHi = g.y(prof.hi), yLo = g.y(prof.lo);
+		prims.push({ k: 'fill', pts: [[xLeft, yHi], [xRight, yHi], [xRight, yLo], [xLeft, yLo]], color: '#2962ff', alpha: 0.04 });
+		for (r = 0; r < s.rows && max > 0; r++) {
+			var y0 = g.y(prof.lo + prof.step * r), y1 = g.y(prof.lo + prof.step * (r + 1));
+			var inVa = r >= prof.vaLo && r <= prof.vaHi;
+			var wu = prof.up[r] / max * width, wd = prof.down[r] / max * width;
+			var gap = Math.abs(y1 - y0) > 3 ? 1 : 0;
+			prims.push({ k: 'fill', pts: [[xLeft, y0 - gap], [xLeft + wu, y0 - gap], [xLeft + wu, y1], [xLeft, y1]], color: '#2962ff', alpha: inVa ? 0.6 : 0.25 });
+			prims.push({ k: 'fill', pts: [[xLeft + wu, y0 - gap], [xLeft + wu + wd, y0 - gap], [xLeft + wu + wd, y1], [xLeft + wu, y1]], color: '#fbc02d', alpha: inVa ? 0.6 : 0.25 });
+		}
+		var yPoc = g.y(prof.lo + prof.step * (prof.poc + 0.5));
+		prims.push({ k: 'line', a: [xLeft, yPoc], b: [xRight, yPoc], color: '#f23645', width: 1, nohit: true });
+		prims.push({ k: 'path', pts: [[xLeft, yHi], [xRight, yHi], [xRight, yLo], [xLeft, yLo]], closed: true, color: '#2962ff', width: 1, dash: 'dash' });
+		return prims;
+	}
+
+	var PROFILE_SETTINGS = [{ num: 'rows', label: 'Rows', min: 5, max: 500, step: 1 }, { num: 'va', label: 'Value area (%)', min: 1, max: 100, step: 1 }];
+
+	tool('avwap', {
+		label: 'Anchored VWAP', group: 'forecast', section: 'Volume-based', clicks: 1, defaults: { width: 2 },
+		build: function (P, s, g) {
+			var series = anchoredVwap(g.bars, Math.max(0, Math.round(P[0].i)), g.bars.length - 1);
+			if (!series.length) { return { prims: [line(pt(P[0]), [P[0].x + 1, P[0].y], s)] }; }
+			var pts = series.map(function (q) { return [g.x(q[0]), g.y(q[1])]; });
+			return {
+				prims: [{ k: 'path', pts: pts, color: s.color, width: s.width, dash: s.dash }],
+				handles: [pts[0]],
+				priceTag: series[series.length - 1][1]
+			};
+		}
+	});
+	tool('fixedvp', {
+		label: 'Fixed range volume profile', group: 'forecast', section: 'Volume-based',
+		defaults: { rows: 24, va: 70 }, settings: PROFILE_SETTINGS,
+		build: function (P, s, g) {
+			var from = Math.round(Math.min(P[0].i, P[1].i)), to = Math.round(Math.max(P[0].i, P[1].i));
+			var prims = buildProfile(from, to, g.x(from) - g.barW / 2, g.x(to) + g.barW / 2, s, g);
+			var mid = (P[0].y + P[1].y) / 2;
+			var lefFirst = P[0].i <= P[1].i;
+			return {
+				prims: prims.length ? prims : [line(pt(P[0]), pt(P[1]), s)],
+				handles: lefFirst ? [[g.x(from), mid], [g.x(to), mid]] : [[g.x(to), mid], [g.x(from), mid]]
+			};
+		}
+	});
+	tool('anchoredvp', {
+		label: 'Anchored volume profile', group: 'forecast', section: 'Volume-based', clicks: 1,
+		defaults: { rows: 24, va: 70 }, settings: PROFILE_SETTINGS,
+		build: function (P, s, g) {
+			var from = Math.max(0, Math.round(P[0].i)), to = g.bars.length - 1;
+			var prims = buildProfile(from, to, g.x(from) - g.barW / 2, g.x(to) + g.barW / 2, s, g);
+			return { prims: prims.length ? prims : [line(pt(P[0]), [P[0].x + 1, P[0].y], s)], handles: [[g.x(from), P[0].y]] };
+		}
+	});
+
+	// ---- Measurers -----------------------------------------------------------
+
+	function rangeLines(P, g, price, time) {
+		var out = [];
+		if (price) {
+			var d = P[1].p - P[0].p;
+			out.push(signed(d, g.fmt) + ' (' + signed(pctOf(d, P[0].p), pct2) + '%)');
+		}
+		if (time) {
+			var from = Math.round(Math.min(P[0].i, P[1].i)), to = Math.round(Math.max(P[0].i, P[1].i));
+			var vol = 0;
+			for (var i = Math.max(0, from); i <= to && i < g.bars.length; i++) { vol += g.bars[i][5] || 0; }
+			var bars = Math.round(P[1].i - P[0].i);
+			out.push(bars + (Math.abs(bars) === 1 ? ' bar' : ' bars') + ', ' + g.span(P[0].t, P[1].t));
+			out.push('Vol ' + amountText(vol).replace(/\.00$/, ''));
+		}
+		return out;
+	}
+
+	function buildRange(price, time) {
+		return function (P, s, g) {
+			var up = price ? P[1].p >= P[0].p : P[1].i >= P[0].i;
+			var color = up ? '#2962ff' : RED_ZONE;
+			var xl = Math.min(P[0].x, P[1].x), xr = Math.max(P[0].x, P[1].x);
+			var yt = Math.min(P[0].y, P[1].y), yb = Math.max(P[0].y, P[1].y);
+			var mx = (P[0].x + P[1].x) / 2, my = (P[0].y + P[1].y) / 2;
+			var prims = [{ k: 'fill', pts: [[xl, yt], [xr, yt], [xr, yb], [xl, yb]], color: color, alpha: 0.15 }];
+			if (price) {
+				prims.push({ k: 'line', a: [xl, P[0].y], b: [xr, P[0].y], color: color, width: 1 });
+				prims.push({ k: 'line', a: [xl, P[1].y], b: [xr, P[1].y], color: color, width: 1 });
+				prims.push({ k: 'line', a: [mx, P[0].y], b: [mx, P[1].y], color: color, width: 1, nohit: true });
+				prims.push(arrowHead([mx, P[0].y], [mx, P[1].y], color));
+			}
+			if (time) {
+				prims.push({ k: 'line', a: [P[0].x, yt], b: [P[0].x, yb], color: color, width: 1 });
+				prims.push({ k: 'line', a: [P[1].x, yt], b: [P[1].x, yb], color: color, width: 1 });
+				prims.push({ k: 'line', a: [P[0].x, my], b: [P[1].x, my], color: color, width: 1, nohit: true });
+				prims.push(arrowHead([P[0].x, my], [P[1].x, my], color));
+			}
+			var below = price ? P[1].y >= P[0].y : true;
+			prims.push({ k: 'box', x: mx, y: below ? yb + 6 : yt - 6, anchor: below ? 'top' : 'bottom', center: true, bg: color, fg: '#ffffff', nohit: true, lines: rangeLines(P, g, price, time) });
+			return { prims: prims };
+		};
+	}
+
+	tool('pricerange', { label: 'Price range', group: 'forecast', section: 'Measurers', build: buildRange(true, false) });
+	tool('daterange', { label: 'Date range', group: 'forecast', section: 'Measurers', build: buildRange(false, true) });
+	tool('datepricerange', { label: 'Date and price range', group: 'forecast', section: 'Measurers', build: buildRange(true, true) });
+
 	function v1(a, b, len) {
 		var dx = b[0] - a[0], dy = b[1] - a[1];
 		var l = Math.sqrt(dx * dx + dy * dy) || 1;
@@ -858,7 +1267,8 @@
 
 	var GROUPS = [
 		{ key: 'lines', label: 'Line tools', first: 'trend' },
-		{ key: 'fib', label: 'Fibonacci and Gann tools', first: 'fib' }
+		{ key: 'fib', label: 'Fibonacci and Gann tools', first: 'fib' },
+		{ key: 'forecast', label: 'Forecasting and measuring tools', first: 'long' }
 	];
 
 	var CURSORS = [
@@ -905,6 +1315,12 @@
 		CURSORS: CURSORS,
 		ICON: ICON,
 		regression: regression,
+		volumeProfile: volumeProfile,
+		anchoredVwap: anchoredVwap,
+		tradeOutcome: tradeOutcome,
+		positionQty: positionQty,
+		forecastState: forecastState,
+		patternCopy: patternCopy,
 		pitchforkOrigin: pitchforkOrigin,
 		priceOn: priceOn,
 		shown: shown

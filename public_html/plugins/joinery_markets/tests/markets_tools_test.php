@@ -24,10 +24,13 @@
  *   - the regression channel against a least-squares fit done longhand
  *   - the disjoint channel's mirrored second line, the Gann fan's ratios, the
  *     fixed Gann square holding its price per bar, the info line's numbers
+ *   - long and short positions: where a trade closes, its quantity, its
+ *     starting box; the forecast's verdict; the copied bars pattern
+ *   - anchored VWAP and the volume profile (point of control, value area)
  *
  * Run:  php plugins/joinery_markets/tests/markets_tools_test.php
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -50,7 +53,7 @@ const bars = []; let v = 100;
 for (let i = 0; i < 200; i++) { const o = v; v += (rnd() - 0.5) * 2; bars.push([60 * (i + 1), o, Math.max(o, v) + 0.3, Math.min(o, v) - 0.3, v, 1000]); }
 
 const g = {
-	x: i => 100 + 10 * i, y: p => 500 - 10 * p, w: 1000, h: 600, bars,
+	x: i => 100 + 10 * i, y: p => 500 - 10 * p, w: 1000, h: 600, bars, barW: 10,
 	fmt: p => p.toFixed(2), span: (a, b) => Math.abs(b - a) + 's'
 };
 const A = (i, p) => ({ i, p, t: 60 * (i + 1), x: g.x(i), y: g.y(p) });
@@ -62,12 +65,12 @@ const uprightAt = (res, i) => lines(res).some(l => near(l.a[0], g.x(i)) && near(
 const through = (l, pt) => Math.abs((l.b[0] - l.a[0]) * (pt[1] - l.a[1]) - (l.b[1] - l.a[1]) * (pt[0] - l.a[0])) / Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1]) < 1e-6;
 
 // ---- every tool ----
-const sample = [A(10, 100), A(30, 112), A(45, 104)];
+const sample = [A(10, 100), A(30, 112), A(45, 94)];
 const bad = [];
 T.ORDER.forEach(key => {
 	const tool = T.TOOLS[key];
 	try {
-		const res = tool.build(sample.slice(0, tool.clicks), style(key, { text: 'x' }), g);
+		const res = tool.build(sample.slice(0, tool.anchors), style(key, { text: 'x' }), g);
 		const nums = [];
 		res.prims.forEach(p => ['a', 'b'].forEach(k => p[k] && nums.push(...p[k])));
 		res.prims.forEach(p => p.pts && p.pts.forEach(q => nums.push(...q)));
@@ -77,7 +80,7 @@ T.ORDER.forEach(key => {
 });
 out.all_build = bad;
 const pageKinds = {};
-T.ORDER.forEach(key => { pageKinds[T.TOOLS[key].kind] = T.TOOLS[key].clicks; });
+T.ORDER.forEach(key => { pageKinds[T.TOOLS[key].kind] = T.TOOLS[key].anchors; });
 out.kinds_match = JSON.stringify(Object.keys(pageKinds).sort().map(k => [k, pageKinds[k]])) === JSON.stringify(Object.keys(kinds).sort().map(k => [k, kinds[k]]));
 
 // ---- Fibonacci ----
@@ -134,6 +137,37 @@ out.gannfixed = pts[1].p;
 const info = build('info', [A(0, 100), A(10, 110)]);
 out.info = info.prims.filter(p => p.k === 'box')[0].lines.slice(0, 2);
 
+// ---- forecasting ----
+// Bars by hand: [t, o, h, l, c, v].
+const hb = (o, h, l, c, v) => [0, o, h, l, c, v];
+const trade = [hb(100, 101, 99, 100, 10), hb(100, 103, 99.5, 102, 10), hb(102, 106, 101, 105, 10), hb(105, 105, 96, 97, 10)];
+out.outcome = [
+	T.tradeOutcome(trade, 0, 3, 105, 98, true),     // the target is reached on bar 2
+	T.tradeOutcome(trade, 0, 3, 110, 99.6, true),   // the stop is reached first, on bar 1
+	T.tradeOutcome(trade, 1, 3, 106, 96, true),     // from bar 1: bar 2 reaches the target at 106
+	T.tradeOutcome(trade, 0, 3, 120, 90, true),     // neither: open at the last close
+	T.tradeOutcome([hb(100, 100, 100, 100, 1), hb(100, 111, 89, 100, 1)], 0, 1, 110, 90, true), // both on one bar: stopped
+	T.tradeOutcome(trade, 0, 3, 98, 104, false)     // a short: the stop at 104 is reached on bar 2
+].map(o => o && [o.closed, o.i, o.price]);
+out.qty = [T.positionQty(1000, 25, 100, 98), T.positionQty(1000, 1, 100, 50)];
+out.forecast = [T.forecastState(trade, 0, 3, 105.5, true), T.forecastState(trade, 0, 3, 107, true), T.forecastState(trade, 0, 9, 107, true), T.forecastState(trade, 0, 3, 96.5, false)];
+out.pattern = [T.patternCopy(trade, 1, 2, 50, false, false), T.patternCopy(trade, 1, 2, 50, true, false), T.patternCopy(trade, 1, 2, 50, false, true)];
+let pv = 0, vv = 0;
+const vw = T.anchoredVwap(bars, 50, 120);
+for (let i = 50; i <= 120; i++) { pv += (bars[i][2] + bars[i][3] + bars[i][4]) / 3 * bars[i][5]; vv += bars[i][5]; }
+out.avwap = vw.length === 71 && vw[0][0] === 50 && near(vw[70][1], pv / vv, 1e-9);
+const vbars = bars.map((b, i) => [b[0], b[1], b[2], b[3], b[4], 100 + (i * 37) % 900]);
+const prof = T.volumeProfile(vbars, 20, 120, 24, 70);
+let want = 0; for (let i = 20; i <= 120; i++) { want += vbars[i][5]; }
+const rowSum = r => prof.up[r] + prof.down[r];
+let inVa = 0; for (let r = prof.vaLo; r <= prof.vaHi; r++) { inVa += rowSum(r); }
+const busiest = Math.max(...prof.up.map((u, r) => rowSum(r)));
+out.profile = [near(prof.total, want, 1e-6), near(rowSum(prof.poc), busiest), inVa >= 0.7 * want && prof.vaLo <= prof.poc && prof.poc <= prof.vaHi, prof.up.length];
+const long = T.TOOLS.long.expand([{ t: 600, p: 100 }], {}, { priceSpan: () => 50, barW: () => 10, indexOfTime: t => t / 60 - 1, timeOfIndex: i => 60 * (i + 1), bars: () => bars });
+out.long_expand = long;
+const dpr = build('datepricerange', [A(10, 100), A(20, 95)]);
+out.datepricerange = dpr.prims.filter(p => p.k === 'box')[0].lines.slice(0, 2);
+
 console.log(JSON.stringify(out));
 JS;
 
@@ -179,5 +213,22 @@ section('Gann and the info line');
 $is('gannfan', array(true, true, true), 'Gann fan: 1x1 through the second click, 2x1 twice as steep, 1x2 half');
 check(abs(($r['gannfixed'] ?? 0) - 105.0) < 1e-9, 'The fixed Gann square keeps the price per bar it was drawn with', json_encode($r['gannfixed'] ?? null));
 $is('info', array('+10.00 (+10.00%)', '10 bars, 600s'), 'The info line shows the change, its percent, the bars and the time between');
+
+section('Forecasting');
+check(($r['outcome'] ?? null) === array(array(true, 2, 105), array(true, 1, 99.6), array(true, 2, 106), array(false, 3, 97), array(true, 1, 90), array(true, 2, 104)),
+	'A trade closes on the first bar to reach its target or stop, a bar reaching both counts as stopped, and one reaching neither is open at the last close', json_encode($r['outcome'] ?? null));
+$is('qty', array(125, 0.2), 'Quantity is the amount at risk over the distance to the stop, in whole shares when there is at least one');
+$is('forecast', array('Success', 'Failure', null, 'Success'), 'A forecast succeeds when the price reaches it, fails when its time passes first, and waits until then');
+$is('pattern', array(
+	array(array(50, 53, 49.5, 52), array(52, 56, 51, 55)),
+	array(array(50, 51, 46, 47), array(47, 48, 44.5, 45)),
+	array(array(50, 50.5, 47, 48), array(48, 49, 44, 45))
+), 'A bars pattern copies the bars to open at the new price; mirrored runs them backwards, flipped turns them upside down');
+$is('long_expand', array(array('t' => 600, 'p' => 100), array('t' => 1560, 'p' => 107.5), array('t' => 1560, 'p' => 92.5)), 'A long position starts with its target and stop 15% of the visible prices away and sixteen bars wide');
+$is('datepricerange', array('−5.00 (−5.00%)', '10 bars, 600s'), 'The date and price range shows the change and the bars and time between');
+
+section('Volume-based');
+$is('avwap', true, 'Anchored VWAP matches the typical price weighted by volume, summed longhand from the anchor');
+$is('profile', array(true, true, true, 24), 'The volume profile holds every bar\'s volume, its point of control is the busiest row, and its value area holds 70% around it');
 
 harness_finish();

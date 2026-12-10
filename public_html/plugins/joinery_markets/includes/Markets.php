@@ -4,6 +4,7 @@
  * like, which price source answers for a member, and the checks on what a
  * member saves.
  *
+ * @version 1.3.1 - number settings for the forecasting tools
  * @version 1.3.0 - drawing kinds from MarketDrawing::KINDS; levels and switches in a drawing's style
  * @version 1.2.0 - CONNECTED_SOURCE
  * @version 1.1.0
@@ -183,7 +184,13 @@ class Markets {
 	}
 
 	/** Style switches a drawing may carry; each is kept as true or false. */
-	const STYLE_FLAGS = array('extend_left', 'extend_right', 'fill', 'mid', 'reverse', 'labels', 'prices', 'grid', 'fans', 'arcs', 'full');
+	const STYLE_FLAGS = array('extend_left', 'extend_right', 'fill', 'mid', 'reverse', 'labels', 'prices', 'grid', 'fans', 'arcs', 'full', 'mirror', 'flip');
+
+	/** Number settings a drawing may carry, each held between its limits: [low, high, whole number]. */
+	const STYLE_NUMBERS = array(
+		'upper' => array(0.0, 10.0, false), 'lower' => array(0.0, 10.0, false), 'account' => array(0.0, 1e12, false),
+		'risk' => array(0.0, 100.0, false), 'rows' => array(5, 500, true), 'va' => array(1, 100, true),
+	);
 
 	/** The most levels one list may hold. */
 	const MAX_LEVELS = 30;
@@ -206,9 +213,10 @@ class Markets {
 				$out[$flag] = filter_var($style[$flag], FILTER_VALIDATE_BOOLEAN);
 			}
 		}
-		foreach (array('upper', 'lower') as $key) {
-			if (isset($style[$key]) && is_numeric($style[$key])) {
-				$out[$key] = max(0.0, min(10.0, (float)$style[$key]));
+		foreach (self::STYLE_NUMBERS as $key => $limits) {
+			if (isset($style[$key]) && is_numeric($style[$key]) && is_finite((float)$style[$key])) {
+				$value = max($limits[0], min($limits[1], (float)$style[$key]));
+				$out[$key] = $limits[2] ? (int)round($value) : $value;
 			}
 		}
 		if (isset($style['ratio']) && is_numeric($style['ratio']) && (float)$style['ratio'] > 0 && is_finite((float)$style['ratio'])) {
