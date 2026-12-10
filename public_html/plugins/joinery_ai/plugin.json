@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.2",
+    "version": "0.9.3",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -17,8 +17,23 @@
             "linkPage": "/admin/joinery_ai/computers"
         }
     },
-    "bootstrap": "includes/bootstrap.php",
     "contracts": {
+        "file_decrypt": [
+            { "source": "ai_chat_upload", "class": "AiVaultHooks", "method": "openAttachment" }
+        ],
+        "vault_reseal_model": [
+            { "class": "AiConversation" },
+            { "class": "AiConversationMessage" },
+            { "class": "RecipeRun" },
+            { "class": "AiQueuedAction" }
+        ],
+        "vault_wipe": [
+            { "class": "AiVaultHooks", "method": "wipe" }
+        ],
+        "vault_deferred_work": [
+            { "id": "ai_pipeline", "class": "AiVaultHooks", "has_work": "pipelineHasWork", "drain": "pipelineDrain", "lane": "long" },
+            { "id": "ai_chat_level", "class": "AiVaultHooks", "has_work": "chatLevelHasWork", "drain": "chatLevelDrain" }
+        ],
         "setup_step": [
             { "key": "ai_provider", "title": "AI assistant", "scope": "site", "order": 70,
               "copy": "Joinery can use an AI assistant to triage mail, draft replies, and manage your calendar — running on your own machine if you have one, so nothing leaves your network. This is optional; everything works without it.",

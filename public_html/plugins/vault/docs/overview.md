@@ -125,8 +125,8 @@ codes, the passphrase again and a tap per passkey
 (`docs/sealed_vault.md` § Rotating a client-custody key). The entries are not
 touched — they are encrypted under the store DEK, which does not change — only
 the store DEK's sealed copy moves to the new key, through
-`plugins/vault/assets/js/vault-reseal.js` and `vault/keyring_replace`. The plugin's bootstrap
-registers that hook (`VaultUnlock::clientReseal()`) and `plugin.json` declares
+`plugins/vault/assets/js/vault-reseal.js` and `vault/keyring_replace`. `plugin.json` lists
+that script under `contracts.vault_client_reseal` and declares
 `"client_reseals": ["passwords"]`, so a rotation cannot run without it.
 
 ## Entry types and field handling

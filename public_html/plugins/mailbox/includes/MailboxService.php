@@ -323,7 +323,7 @@ class MailboxService {
 	/** Wall-clock budget for the in-request index fold on a sealed-mailbox
 	 *  search. Small enough to clear any sane max_execution_time and proxy
 	 *  timeout with the query itself still to run; the deferred-work drain
-	 *  ('mailbox_fts_fold', plugins/mailbox/includes/bootstrap.php) is what
+	 *  ('mailbox_fts_fold', MailboxVaultHooks::ftsFoldDrain()) is what
 	 *  actually catches a large backlog up. */
 	const SEARCH_FOLD_BUDGET_SECONDS = 5.0;
 

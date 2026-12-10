@@ -337,8 +337,8 @@ any conversation it requires the caller to be a participant.
 **Membership:** adding a member wraps the key to them first — a member who cannot
 be given the key is not added at all, rather than added to a conversation they
 cannot read. Removing deletes their grant. A vault key rotation re-wraps the
-grants (`ConversationKeyGrant::resealForUser()`, registered as the plugin's
-`onReseal`) and rewrites no message and no attachment.
+grants (`ConversationKeyGrant::resealForUser()`, through the plugin's declared
+re-seal, `MessengerVaultHooks::reseal()`) and rewrites no message and no attachment.
 
 **Metadata stays plaintext**, stated plainly: who talks to whom, when, group
 names, group photos and message counts are operational metadata. Sealing covers

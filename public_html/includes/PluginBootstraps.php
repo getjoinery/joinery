@@ -35,6 +35,7 @@
  * VaultUnlock::capsForUser() treats as "the strictest window policy may be
  * missing" and fails CLOSED to the hardened caps.
  *
+ * @version 1.6 - a plugin with no bootstrap key is passed over: its vault hooks are manifest entries (VaultDeclaredHooks)
  * @version 1.5 - loadAfterActivation(): a plugin activated in this process gets its bootstrap loaded; notLoaded() names each once
  * @version 1.4 - failed(): the bootstraps that threw, with their errors, for the deploy tier
  * @version 1.3 - a bootstrap that throws lands in notLoaded() with the error logged, never fatal
@@ -71,6 +72,11 @@ class PluginBootstraps {
 
 		foreach (VaultConsumers::registered() as $name => $entry) {
 			$path = (string)$entry['path'];
+			if ($path === '' && $entry['plugin'] !== '') {
+				// A plugin with no bootstrap key: its hooks are in its manifest
+				// (VaultDeclaredHooks). Nothing to load, and nothing missing.
+				continue;
+			}
 			if ($path === '' || !file_exists($path)) {
 				error_log('[VaultConsumers] consumer "' . $name . '" declares a bootstrap that does not exist: '
 					. ($path === '' ? '(no top-level bootstrap key in plugin.json)' : $path)
@@ -157,8 +163,8 @@ class PluginBootstraps {
 	private static function warnOnUnmetCacheObligations(): void {
 		foreach (VaultConsumers::unmetObligations() as $name => $missing) {
 			if (in_array(VaultConsumers::OBLIGATION_CACHES, $missing, true)) {
-				error_log('[VaultConsumers] consumer "' . $name . '" declares caches: true but registered no '
-					. 'onWipe callback — its in-window plaintext outlives the lock.');
+				error_log('[VaultConsumers] consumer "' . $name . '" keeps in-window plaintext (caches) and has no '
+					. 'usable wipe hook — its in-window plaintext outlives the lock.');
 			}
 		}
 	}

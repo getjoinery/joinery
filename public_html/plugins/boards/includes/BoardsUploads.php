@@ -4,7 +4,7 @@
  *
  * A small file arrives with the boards_upload request and is stored and attached
  * in one step. A large one travels over the platform's resumable chunked upload
- * (the 'boards_attachment' purpose, see includes/bootstrap.php) and lands as its
+ * (the 'boards_attachment' purpose, see plugin.json contracts.upload_purpose) and lands as its
  * uploader's own private File; boards_upload then claims it onto a card. Either
  * way the finished attachment is a File gated on the board, so the people with a
  * role on the board can open it and nobody else can (BoardsAttachmentGate).

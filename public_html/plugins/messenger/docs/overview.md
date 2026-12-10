@@ -30,7 +30,7 @@ thread's level chip marks it: "Private+", with the add-on named on hover.
 | `includes/MessengerAttachmentGate.php` | Who may open an attachment |
 | `includes/MessengerFederation.php` | The sending end of cross-instance chat |
 | `includes/ChatDirectHandler.php` | The receiving end — the `chat` kind on Joinery Direct |
-| `includes/bootstrap.php` | Sealed Vault hooks: the attachment decrypt hook and the key-rotation re-seal |
+| `includes/MessengerVaultHooks.php` | Sealed Vault hooks, declared in `plugin.json` (`contracts`): the attachment decrypt hook and the key-rotation re-seal |
 | `tasks/DrainChatOutbox.php` | Retries cross-instance messages that have not landed |
 | `assets/css/messenger.css` | This app's layout (the bubbles come from the shared kit) |
 | `assets/js/messenger.js` | One renderer for the first paint and every later change |

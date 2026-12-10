@@ -9,7 +9,7 @@
  *
  * A Private export is never built here. Its mail opens only in its owner's
  * window, which a cron process cannot hold, so the vault's deferred work
- * builds it (the mailbox_export consumer in includes/bootstrap.php).
+ * builds it (the mailbox_export consumer, MailboxVaultHooks::exportDrain()).
  *
  * Overlap guard: a run is claimed with an atomic conditional UPDATE
  * (MailExport::claim), and a claim gone stale is picked up again. A build

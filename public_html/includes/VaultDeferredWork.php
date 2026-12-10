@@ -58,6 +58,8 @@
  * consumer reports work for that user, so a recipe never judges a half-parsed
  * backlog.
  *
+ * @version 1.5.0 - a plugin's consumers are entries in its manifest (contracts.vault_deferred_work, VaultDeclaredHooks),
+ *                   merged with core's by declared order
  * @version 1.4.1 - $wait_scale_for_tests: the foreground cap and the overrun threshold, shortened for a test
  * @version 1.4.0 - two lanes: the long lane runs model work in its own request
  * @version 1.3.0 - a slow has_work answer is logged, naming the consumer
@@ -98,16 +100,29 @@ class VaultDeferredWork {
 
 	/**
 	 * @var array<string, array{has_work: callable, drain: callable, foreground: bool, lane: string}>
-	 *      Registration order is preserved and is the execution order.
+	 *      Every consumer, core's and the plugins', in execution order: by the
+	 *      consumer's declared order, then name, then the order registered or
+	 *      written in the manifest. Built by loadConsumers().
 	 */
 	private static $consumers = array();
+
+	/** @var array<string,array> consumers registered in code, each with where it sorts ('order', 'plugin'). */
+	private static $registered = array();
+
+	/** @var string|null what $consumers was built from: the reader's generation and the registered ids */
+	private static $built_from = null;
+
+	/** @var bool a test dropped every consumer to register its own; the declared ones stay out */
+	private static $registered_only = false;
 
 	/** Guards the activity-suppression wrapper against nesting surprises. */
 	private static $in_background_work = false;
 
 	/**
-	 * Register one consumer. Called from a plugin's includes/bootstrap.php,
-	 * which VaultUnlock::loadConsumerBootstraps() loads once per request.
+	 * Register one consumer in code: a core consumer's file, which
+	 * VaultUnlock::loadConsumerBootstraps() loads once per request, or a test.
+	 * A plugin lists its consumers in plugin.json (contracts.vault_deferred_work)
+	 * with the same has_work and drain signatures.
 	 *
 	 * @param string   $id        stable identifier, appears in logs and locks
 	 * @param callable $has_work  fn(int $user_id): bool — must be a cheap
@@ -135,12 +150,16 @@ class VaultDeferredWork {
 		if ($foreground && $lane === self::LANE_LONG) {
 			throw new InvalidArgumentException('VaultDeferredWork: consumer ' . $id . ' cannot be both foreground and long');
 		}
-		self::$consumers[$id] = array(
+		list($order, $name) = VaultConsumers::loadingPosition();
+		self::$registered[$id] = array(
 			'has_work'   => $has_work,
 			'drain'      => $drain,
 			'foreground' => $foreground,
 			'lane'       => $lane,
+			'order'      => $order,
+			'plugin'     => $name,
 		);
+		self::$built_from = null;
 	}
 
 	/**
@@ -489,9 +508,54 @@ class VaultDeferredWork {
 		return $configured > 0 ? $configured : (float)self::DEFAULT_SLICE_SECONDS;
 	}
 
-	/** Consumer bootstraps register on load; this is the same lazy load the vault hooks use. */
+	/**
+	 * Build the consumer list: core's (their files register on the lazy load
+	 * the vault hooks use) and what each active plugin declares. A consumer
+	 * registered in code under a declared id stands in for it. A plugin whose
+	 * entries could not all be read is logged and the rest run: work left
+	 * waiting is done at a later visit, and nothing is lost by it.
+	 */
 	private static function loadConsumers(): void {
 		VaultUnlock::loadConsumerBootstraps();
+		$from = PluginContracts::generation() . ':' . implode(',', array_keys(self::$registered));
+		if (self::$built_from === $from) {
+			return;
+		}
+		$all = array();
+		$kept = true;
+		if (!self::$registered_only) {
+			$declared = VaultDeclaredHooks::get();
+			$unusable = VaultDeclaredHooks::unusable(array('vault_deferred_work'));
+			if ($declared['unreadable'] !== null || $unusable !== array()) {
+				error_log('VaultDeferredWork: not every plugin\'s deferred work could be read ('
+					. ($declared['unreadable'] ?? implode(', ', array_keys($unusable))) . '); what was read runs.');
+			}
+			$kept = $declared['unreadable'] === null;
+			foreach ($declared['work'] as $work) {
+				if (!isset(self::$registered[$work['id']])) {
+					$all[] = $work;
+				}
+			}
+		}
+		foreach (self::$registered as $id => $consumer) {
+			$all[] = $consumer + array('id' => $id);
+		}
+		foreach ($all as $i => $consumer) {
+			$all[$i]['_seq'] = $i;
+		}
+		usort($all, function ($a, $b) {
+			return array($a['order'], $a['plugin'], $a['_seq']) <=> array($b['order'], $b['plugin'], $b['_seq']);
+		});
+		self::$consumers = array();
+		foreach ($all as $consumer) {
+			self::$consumers[$consumer['id']] = array(
+				'has_work'   => $consumer['has_work'],
+				'drain'      => $consumer['drain'],
+				'foreground' => $consumer['foreground'],
+				'lane'       => $consumer['lane'],
+			);
+		}
+		self::$built_from = $kept ? $from : null;
 	}
 
 	/**
@@ -529,9 +593,15 @@ class VaultDeferredWork {
 		}
 	}
 
-	/** Test seam: drop all registrations so a test can register its own. */
-	public static function resetForTests(): void {
+	/**
+	 * Test seam: drop every consumer so a test can register its own. What the
+	 * plugins declare stays out until $with_declared is passed.
+	 */
+	public static function resetForTests(bool $with_declared = false): void {
 		self::$consumers = array();
+		self::$registered = array();
+		self::$built_from = null;
+		self::$registered_only = !$with_declared;
 	}
 }
 ?>

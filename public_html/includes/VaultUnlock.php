@@ -54,6 +54,8 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.34 - a plugin's hooks are entries in its manifest (VaultDeclaredHooks), merged with core's by declared order;
+ *                 what could not be read fails closed at each read site; one wipe that throws no longer stops the rest
  * @version 1.33 - a passkey made for another domain is no unlocker: it never counts toward the floor, and removing it is never refused
  * @version 1.32 - onClientRotation() listeners also hear 'create', when a client-custody scope's vault is set up
  * @version 1.31 - modelReseal() re-seals each model in batches (security_weak_spots_2026_11 WP2)
@@ -199,7 +201,7 @@ class VaultUnlock {
 	const HARDENED_ABSOLUTE_CAP_SECONDS = 86400; // 24 hours
 	const PRIVATE_ABSOLUTE_CAP_SECONDS = 604800; // 7 days
 
-	/** @var callable[] consulted, in registration order, by the rotation ceremony. */
+	/** @var array<int,array{order:int,plugin:string,callback:callable}> re-seals registered in code, with where each sorts. */
 	private static $reseal_callbacks = array();
 
 	/** @var array<int,string[]> spl_object_id of a modelReseal() callback => the classes it re-seals */
@@ -208,7 +210,7 @@ class VaultUnlock {
 	/** True while VaultChainSweep runs the re-seal callbacks for a retired key (sweepingPreviousKey). */
 	private static $sweeping_previous_key = false;
 
-	/** @var callable[] consulted, in registration order, whenever a window closes. */
+	/** @var array<int,array{order:int,plugin:string,callback:callable}> wipes registered in code, with where each sorts. */
 	private static $wipe_callbacks = array();
 
 	/** @var array<int,array{provider:callable, fail_closed:array}> window-length policy, see onWindowCaps(). */
@@ -282,19 +284,16 @@ class VaultUnlock {
 	private static $pool_logged = false;
 
 	/**
-	 * Load every plugin bootstrap and core consumer bootstrap — lazy, once per
-	 * request, called by every code path that needs a consumer's hooks live: the
-	 * File decrypt-hook resolution (File::serve_from_path()), the rotation
-	 * ceremony (resealCallbacks()), window-close (runWipeCallbacks()), the
-	 * window-cap fold (capsForUser()), and the non-vault registries
-	 * (UploadPurposeRegistry, MailIdentityGuard, the Direct hooks).
+	 * Load core's consumer bootstraps (vault_consumers.json), and the bootstrap
+	 * of any plugin that still names one — lazy, once per request, called by
+	 * every code path that needs core's hooks live: the rotation ceremony
+	 * (resealCallbacks()), window-close (runWipeCallbacks()), the window-cap
+	 * fold (capsForUser()), deferred work. A plugin's vault hooks are entries
+	 * in its manifest and need no load (VaultDeclaredHooks).
 	 *
-	 * The mechanism lives in PluginBootstraps (docs/plugin_developer_guide.md
-	 * § Bootstrap): who loads comes from the top-level `bootstrap` key in each
-	 * active plugin's plugin.json plus the core entries in vault_consumers.json;
-	 * order comes from `vaultConsumer.order`; each load is attributed for the
-	 * obligation accounting. This wrapper exists so vault code paths need not
-	 * know the loader moved — the two names are the same load.
+	 * The mechanism lives in PluginBootstraps; order comes from each consumer's
+	 * declared `order`, and each load is attributed for the obligation
+	 * accounting.
 	 */
 	public static function loadConsumerBootstraps(): void {
 		require_once(PathHelper::getIncludePath('includes/PluginBootstraps.php'));
@@ -981,27 +980,38 @@ class VaultUnlock {
 	 * two different lengths, and a member who configured a tight window on any
 	 * consumer expressed a preference about their unlock window as a whole.
 	 *
-	 * With no providers registered the window is uncapped, which is the correct
-	 * answer for an instance whose consumers all have no window policy — but ONLY
-	 * when every declared bootstrap actually loaded. A declared bootstrap missing
-	 * on disk (a partial deploy) may have been the one carrying the strictest
-	 * policy, so its absence folds in the hardened caps rather than silently
-	 * widening anyone's window: a member already under them sees no difference, anyone
-	 * else gets a tighter-than-usual window until the deploy is fixed.
+	 * A plugin's provider is an entry in its manifest (contracts.vault_window_caps,
+	 * read by VaultDeclaredHooks); one that throws contributes the hardened caps.
+	 *
+	 * With no providers the window is uncapped, which is the correct answer for
+	 * an instance whose consumers all have no window policy — but ONLY when
+	 * every provider there may be was read. The hardened caps are folded in
+	 * when the declared hooks cannot be read at all, when a plugin lists a
+	 * provider that was not read or cannot be called, when a plugin's manifest
+	 * does not parse (it may have listed the strictest one), and when a
+	 * bootstrap did not load. A member already under them sees no difference;
+	 * anyone else gets a tighter-than-usual window until the fault is fixed.
 	 *
 	 * @return array{idle:?int, absolute:?int}
 	 */
 	public static function capsForUser(int $user_id): array {
 		self::loadConsumerBootstraps();
+		$hardened = array(
+			'idle'     => self::HARDENED_IDLE_CAP_SECONDS,
+			'absolute' => self::HARDENED_ABSOLUTE_CAP_SECONDS,
+		);
 
 		$caps = array('idle' => null, 'absolute' => null);
-		if (!empty(PluginBootstraps::notLoaded())) {
-			$caps = array(
-				'idle'     => self::HARDENED_IDLE_CAP_SECONDS,
-				'absolute' => self::HARDENED_ABSOLUTE_CAP_SECONDS,
-			);
+		$declared = VaultDeclaredHooks::get();
+		if (!empty(PluginBootstraps::notLoaded()) || $declared['unreadable'] !== null
+				|| VaultDeclaredHooks::unusable(array('vault_window_caps')) !== array()) {
+			$caps = $hardened;
 		}
-		foreach (self::$window_cap_providers as $entry) {
+		$providers = self::$window_cap_providers;
+		foreach ($declared['caps'] as $hook) {
+			$providers[] = array('provider' => $hook['callback'], 'fail_closed' => $hardened);
+		}
+		foreach ($providers as $entry) {
 			try {
 				$contribution = call_user_func($entry['provider'], $user_id);
 			} catch (\Throwable $e) {
@@ -1600,8 +1610,8 @@ class VaultUnlock {
 	 * swallowed failure here would destroy the only path to that content.
 	 */
 	public static function onReseal(callable $callback): void {
-		self::$reseal_callbacks[] = $callback;
-		require_once(PathHelper::getIncludePath('includes/VaultConsumers.php'));
+		list($order, $name) = VaultConsumers::loadingPosition();
+		self::$reseal_callbacks[] = array('order' => $order, 'plugin' => $name, 'callback' => $callback);
 		VaultConsumers::noteRegistration(VaultConsumers::OBLIGATION_RESEAL);
 	}
 
@@ -1715,10 +1725,21 @@ class VaultUnlock {
 		VaultConsumers::noteClientReseal($scope);
 	}
 
-	/** What a client-custody scope's rotation re-seals, from every loaded consumer. */
+	/**
+	 * What a client-custody scope's rotation re-seals: core's consumers and
+	 * what each active plugin declares (contracts.vault_client_reseal). A
+	 * rotation is refused before this is asked when a plugin's part could not
+	 * be read (VaultClientRotation::assertResealersPresent()).
+	 */
 	public static function clientResealsFor(string $scope): array {
 		self::loadConsumerBootstraps();
-		return self::$client_reseals[$scope] ?? array('classes' => array(), 'scripts' => array());
+		$entry = self::$client_reseals[$scope] ?? array('classes' => array(), 'scripts' => array());
+		$declared = VaultDeclaredHooks::get()['client_reseals'][$scope] ?? null;
+		if ($declared !== null) {
+			$entry['classes'] = array_values(array_unique(array_merge($entry['classes'], $declared['classes'])));
+			$entry['scripts'] = array_values(array_unique(array_merge($entry['scripts'], $declared['scripts'])));
+		}
+		return $entry;
 	}
 
 	/** Forget test-registered client resealers. Tests only. */
@@ -1748,7 +1769,14 @@ class VaultUnlock {
 	 */
 	public static function clientRotationChanged(int $user_id, string $scope, string $phase): void {
 		self::loadConsumerBootstraps();
-		foreach (self::$client_rotation_callbacks[$scope] ?? array() as $callback) {
+		$declared = VaultDeclaredHooks::get();
+		$unusable = VaultDeclaredHooks::unusable(array('vault_client_rotation'));
+		if ($declared['unreadable'] !== null || $unusable !== array()) {
+			// Already stored, so nothing to refuse: say who was not told.
+			error_log('Client vault rotation (' . $scope . ', ' . $phase . '): not every listener could be read ('
+				. ($declared['unreadable'] ?? implode(', ', array_keys($unusable))) . ').');
+		}
+		foreach (array_merge(self::$client_rotation_callbacks[$scope] ?? array(), $declared['rotation'][$scope] ?? array()) as $callback) {
 			try {
 				$callback($user_id, $phase);
 			} catch (\Throwable $e) {
@@ -1776,7 +1804,15 @@ class VaultUnlock {
 	 */
 	public static function clientRotationCommitRefusal(int $user_id, string $scope): ?string {
 		self::loadConsumerBootstraps();
-		foreach (self::$client_rotation_guards[$scope] ?? array() as $guard) {
+		$declared = VaultDeclaredHooks::get();
+		$unusable = VaultDeclaredHooks::unusable(array('vault_client_rotation_commit'));
+		if ($declared['unreadable'] !== null || $unusable !== array()) {
+			// A guard that could not be read may be the one that would refuse.
+			error_log('Client vault rotation commit (' . $scope . ') refused: not every guard could be read ('
+				. ($declared['unreadable'] ?? implode(', ', array_keys($unusable))) . ').');
+			return 'The old key could not be checked as safe to retire. Try again in a minute.';
+		}
+		foreach (array_merge(self::$client_rotation_guards[$scope] ?? array(), $declared['rotation_commit'][$scope] ?? array()) as $guard) {
 			try {
 				$why = $guard($user_id);
 			} catch (\Throwable $e) {
@@ -1790,10 +1826,41 @@ class VaultUnlock {
 		return null;
 	}
 
-	/** @return callable[] */
+	/**
+	 * Every re-seal, in the one fixed order (VaultDeclaredHooks § Order): core's,
+	 * registered in code by its consumers, and each active plugin's, read from
+	 * its manifest. VaultChainSweep stores a position in this list.
+	 *
+	 * @return callable[]
+	 * @throws RuntimeException when a plugin's re-seals could not all be read:
+	 *   a list with one missing would retire a key over content still sealed to it
+	 */
 	public static function resealCallbacks(): array {
 		self::loadConsumerBootstraps();
-		return self::$reseal_callbacks;
+		$declared = VaultDeclaredHooks::get();
+		if ($declared['unreadable'] !== null) {
+			throw new RuntimeException('VaultUnlock: the re-seals plugins declare could not be read: ' . $declared['unreadable']);
+		}
+		$unusable = VaultDeclaredHooks::unusable(array('vault_reseal', 'vault_reseal_model'));
+		if ($unusable !== array()) {
+			throw new RuntimeException('VaultUnlock: not every re-seal could be read for: ' . implode(', ', array_keys($unusable)));
+		}
+		return array_column(self::inOrder(self::$reseal_callbacks, $declared['reseals']), 'callback');
+	}
+
+	/**
+	 * Hooks registered in code and hooks plugins declare, as one list: by
+	 * order, then name, each source's own sequence kept.
+	 */
+	private static function inOrder(array $registered, array $declared): array {
+		$all = array_merge($registered, $declared);
+		foreach ($all as $i => $hook) {
+			$all[$i]['_seq'] = $i;
+		}
+		usort($all, function ($a, $b) {
+			return array($a['order'], $a['plugin'], $a['_seq']) <=> array($b['order'], $b['plugin'], $b['_seq']);
+		});
+		return $all;
 	}
 
 	/**
@@ -2070,15 +2137,39 @@ class VaultUnlock {
 	 * ($scope is null for lockAll — every scope closed.)
 	 */
 	public static function onWipe(callable $callback): void {
-		self::$wipe_callbacks[] = $callback;
-		require_once(PathHelper::getIncludePath('includes/VaultConsumers.php'));
+		list($order, $name) = VaultConsumers::loadingPosition();
+		self::$wipe_callbacks[] = array('order' => $order, 'plugin' => $name, 'callback' => $callback);
 		VaultConsumers::noteRegistration(VaultConsumers::OBLIGATION_CACHES);
 	}
 
+	/**
+	 * Run every wipe: core's and each active plugin's (contracts.vault_wipe).
+	 * The window is already closed and this never refuses or throws: a wipe
+	 * that fails, and a plugin whose wipe could not be read, are logged, and
+	 * the rest still run.
+	 */
 	private static function runWipeCallbacks(int $user_id, ?string $scope): void {
-		self::loadConsumerBootstraps();
-		foreach (self::$wipe_callbacks as $callback) {
-			call_user_func($callback, $user_id, $scope);
+		$hooks = self::$wipe_callbacks;
+		try {
+			self::loadConsumerBootstraps();
+			$declared = VaultDeclaredHooks::get();
+			$unusable = VaultDeclaredHooks::unusable(array('vault_wipe'));
+			if ($declared['unreadable'] !== null || $unusable !== array()) {
+				error_log('VaultUnlock: not every wipe could be read at a window close for user ' . $user_id . ' ('
+					. ($declared['unreadable'] ?? implode(', ', array_keys($unusable)))
+					. ') - in-window plaintext such a plugin keeps outlives the lock.');
+			}
+			$hooks = self::inOrder(self::$wipe_callbacks, $declared['wipes']);
+		} catch (\Throwable $e) {
+			error_log('VaultUnlock: the wipes could not be gathered at a window close for user ' . $user_id . ': ' . $e->getMessage());
+		}
+		foreach ($hooks as $hook) {
+			try {
+				call_user_func($hook['callback'], $user_id, $scope);
+			} catch (\Throwable $e) {
+				error_log('VaultUnlock: a wipe failed at a window close for user ' . $user_id
+					. ($hook['plugin'] !== '' ? ' (' . $hook['plugin'] . ')' : '') . ': ' . $e->getMessage());
+			}
 		}
 	}
 

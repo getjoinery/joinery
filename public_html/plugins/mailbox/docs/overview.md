@@ -1800,8 +1800,8 @@ it has its own DNS consequences.
 Either add-on **hardens** its holders (`InboundEmailDomain::userHasHardenedDomain()` —
 a domain they own, or the domain of a live mailbox they hold a grant on): the unlock
 window is capped at 2 hours idle / 24 hours absolute
-(`VaultUnlock::HARDENED_*_CAP_SECONDS`, registered by the plugin bootstrap's window-cap
-provider). Neither add-on asks for a second factor. Plain Private keeps the 7-day
+(`VaultUnlock::HARDENED_*_CAP_SECONDS`, from the plugin's declared window-cap
+provider, `MailboxVaultHooks::windowCaps()`). Neither add-on asks for a second factor. Plain Private keeps the 7-day
 absolute cap. Wherever the level is shown — the reader's level chip, the Accounts
 badges, the mailbox editor's cards (`InboundEmailDomain::addon_labels()`, `protection_addons` on
 `mailbox/mailboxes`) — the add-ons in force show with it, by their catalog names, with
@@ -2448,8 +2448,8 @@ makes byte adoption possible on a sealed mailbox at all. An attachment is sealed
 only when its message is, so a plaintext message keeps plaintext bytes even on a
 mailbox whose current policy would seal new mail.
 
-Because a self-sealed attachment answers ranges, it also registers a **streaming**
-decryptor (`File::registerStreamingDecryptHook(AttachmentByteCustody::FILE_SOURCE, …)`)
+Because a self-sealed attachment answers ranges, the plugin also declares a **streaming**
+decryptor (`contracts.file_decrypt_stream`, `MailboxVaultHooks::openAttachmentStream()`)
 which hands back a `DriveSealedStream`; it returns `null` for the other two shapes,
 so they fall through to the whole-bytes hook. Resolving the key in `prepare()` is
 what turns a closed vault into a clean `423` before any header is written, rather
@@ -2458,8 +2458,8 @@ than a `200` full of container bytes.
 The opener is reached five ways, and every one of them goes through it rather than
 inspecting a flag itself — which is what stops any of them handing back a sealed
 container as a successful read: the generic `File` decrypt hook
-(`File::registerDecryptHook(AttachmentByteCustody::FILE_SOURCE, …)`, registered by
-`plugins/mailbox/includes/bootstrap.php`, called by `File::serve_from_path()` between
+(`MailboxVaultHooks::openAttachment()`, declared in `plugin.json` under
+`contracts.file_decrypt`, called by `File::serve_from_path()` between
 reading the on-disk ciphertext and streaming the response), the per-attachment download
 endpoints (`includes/attachment_retrieval.php` opens explicitly after
 `File::read_bytes()`, which bypasses the serve hook), a forward's re-attach path
@@ -2476,11 +2476,13 @@ else — a permission-10 admin (including via login-as) with no open window for 
 message's *owner* sees a `[locked]` placeholder, never real content; permission is not a
 bypass.
 
-**Bootstrap.** `plugins/mailbox/includes/bootstrap.php` is mail's one-time-per-request
-wiring point, loaded lazily by `VaultUnlock::loadConsumerBootstraps()` from every code
-path that needs a consumer's hooks live (the File decrypt-hook resolution, the rotation
-ceremony, and window-close) — it registers the File decrypt hook and mail's
-`VaultUnlock::onReseal()` / `VaultUnlock::onWipe()` callbacks in one place.
+**Vault hooks.** What the vault asks of mail is declared in `plugin.json` under
+`contracts` and written in `plugins/mailbox/includes/MailboxVaultHooks.php`: the two
+File decrypt hooks, the key-rotation re-seal, the window-close wipe, the window caps,
+the `mail` scope's rotation listener and commit guard, and the eleven deferred-work
+consumers, in the order they run. The models re-sealed the ordinary way
+(`vault_reseal_model`) and the `mail` client re-seal (`vault_client_reseal`) are in
+the manifest alone. No code runs to register any of it ([Sealed Vault](../../../docs/sealed_vault.md#registering-a-consumer)).
 
 **Search.** A sealed mailbox's content columns are ciphertext, unsearchable in SQL.
 `plugins/mailbox/includes/MailboxIndex.php` is a disposable, per-owner SQLite FTS5
@@ -2580,13 +2582,13 @@ pending-parse row folds as a no-op (its content fields do not exist yet) and
 leave the queue only after a persist has carried them (or when no blob exists), so a
 restore of an older blob can never revive a stale entry.
 
-**Key rotation and window close.** Mail's `VaultUnlock::onReseal()` callback re-seals
+**Key rotation and window close.** Mail's re-seal (`MailboxVaultHooks::reseal()`) re-seals
 every message on the generation being drained (`iem_key_generation =
 old_key_generation` — the only generation the ceremony's old secret can open; idempotent,
 so a retry skips already-flipped rows), purges the FTS blob (sealed under the
 now-superseded key; the next unlock rebuilds it), and **throws** if any row failed —
 per the vault's re-seal contract, so the ceremony never retires a generation whose mail
-is still sealed to it. Its `VaultUnlock::onWipe()` callback clears the `/dev/shm`
+is still sealed to it. Its wipe (`MailboxVaultHooks::wipe()`) clears the `/dev/shm`
 working copy on an explicit lock, a credential event, or `lockAll()` — the persisted
 sealed blob is untouched, so the next unlock restores it without a rebuild.
 
@@ -2896,8 +2898,8 @@ compromised (even root) box does not control.
   compose time, inside an unlock window, `MailboxDkimSigner::resolveFor()` unwraps
   it and PHPMailer signs with it as an in-memory string (`DKIM_private_string`),
   zeroized (`sodium_memzero`) as soon as the send returns. Core send code names
-  no mailbox symbol: `SmtpProvider` and `EmailSender` read two callables the
-  plugin registers on `MailIdentityGuard` at bootstrap (a protected-domain
+  no mailbox symbol: `SmtpProvider` and `EmailSender` read two methods the
+  plugin declares for `MailIdentityGuard` in `plugin.json` (`contracts.mail_identity`: a protected-domain
   predicate and the DKIM signer resolver, memoized per request). A locked window
   makes the resolver throw, and the compose path prompts a one-tap unlock rather
   than sending unsigned.
@@ -3098,7 +3100,7 @@ swaps pending → live only after the pending selector's published DNS record
 matches, and *Cancel rotation* abandons the staged key. The live key is never
 overwritten or destroyed until its replacement is proven in DNS. A vault key
 rotation re-seals the DKIM keys — live and pending — alongside the message DEKs
-(the plugin's `onReseal` callback), for every protected-domain owner regardless
+(`MailboxVaultHooks::reseal()`), for every protected-domain owner regardless
 of mailbox grants, on the same fail-loud contract. The same callback moves mail still waiting to be
 parsed (`iem_pending_parse`: the relay sealed it whole to the owner's key, Seal at
 the relay): each blob the old key opens is sealed to the new key with a

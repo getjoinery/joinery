@@ -104,6 +104,7 @@
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.8.0 - unusableIn(): the active plugins that list a contract and did not have every entry read, for a caller that fails closed; sole() is built on it; manifestFor() (WP6)
  * @version 1.7.0 - the `int` kind; a single contract ("single") and sole(), requireCallable() and entriesOrFail() for a caller that fails closed (WP5)
  * @version 1.6.0 - the `list` and `map` kinds; a contract found by folder ("folder") (WP4)
  * @version 1.5.0 - an internal contract is ours alone: entries from a plugin Joinery did not build are not read; unreadFor() names them and the unchecked ones for a sync
@@ -129,6 +130,12 @@ class PluginContracts {
 
 	/** @var int raised whenever what was read is dropped; a reader that keeps its own copy compares it */
 	private static $generation = 0;
+
+	/** unusableIn(): the plugin lists the contract and not every entry was read. */
+	const UNUSABLE_ENTRIES = 'entries';
+
+	/** unusableIn(): the plugin's manifest or `contracts` block cannot be read. */
+	const UNUSABLE_MANIFEST = 'manifest';
 
 	/** @var array contract => entries, for the active plugins */
 	private static $entries = array();
@@ -162,6 +169,9 @@ class PluginContracts {
 
 	/** @var string[]|null a test process's stand-in for the active plugins */
 	private static $test_active = null;
+
+	/** @var string[]|null a test's stand-in for the plugins whose row says active */
+	private static $test_active_rows = null;
 
 	/** @var bool a test process says the active set cannot be read */
 	private static $test_active_unreadable = false;
@@ -437,20 +447,80 @@ class PluginContracts {
 		if ($entries !== array()) {
 			return $entries[0];
 		}
-		$owner = self::ownerOf($contract);
-		$active = self::activePlugins();
-		if ($owner !== null && !in_array($owner, $active, true)) {
-			return null;
-		}
 		// A plugin Joinery did not build is counted here too: its entry of an
-		// internal contract is not read, and it is still not nobody.
-		foreach ($active as $plugin) {
-			$manifest = self::manifestOf($plugin);
-			if (is_array($manifest) && isset($manifest['contracts']) && is_array($manifest['contracts']) && isset($manifest['contracts'][$contract])) {
+		// internal contract is not read, and it is still not nobody. A manifest
+		// that cannot be read is nobody here; the answer with nobody there is
+		// what the site did before the plugin existed.
+		foreach (self::unusableIn($contract) as $plugin => $why) {
+			if ($why === self::UNUSABLE_ENTRIES) {
 				throw new RuntimeException("PluginContracts: plugin '{$plugin}' lists '{$contract}' and no entry of it is usable.");
 			}
 		}
 		return null;
+	}
+
+	/**
+	 * The active plugins whose part in one contract is not fully known, each
+	 * with why: UNUSABLE_ENTRIES when the plugin lists the contract and not
+	 * every entry it lists was read (a malformed entry, a value another holds,
+	 * a plugin Joinery did not build listing an internal contract);
+	 * UNUSABLE_MANIFEST when its manifest, or its `contracts` block, cannot be
+	 * read at all, so whether it lists the contract is unknown. For a caller
+	 * that must not take a half-read plugin for one with nothing to say. Empty
+	 * for a contract found by folder, and for one whose owner is not active.
+	 *
+	 * @return array<string,string> plugin => UNUSABLE_ENTRIES or UNUSABLE_MANIFEST
+	 * @throws RuntimeException when the active plugins, or who built them, cannot be read
+	 * @throws LogicException for a contract nobody declared
+	 */
+	public static function unusableIn(string $contract): array {
+		$entries = self::entriesOrFail($contract);
+		$owner = self::ownerOf($contract);
+		$active = self::activePlugins();
+		if ($owner !== null && !in_array($owner, $active, true)) {
+			return array();
+		}
+		if ((self::declarationOf($contract)['folder'] ?? null) !== null) {
+			return array();
+		}
+		$read = array();
+		foreach ($entries as $entry) {
+			$read[$entry['_plugin']] = ($read[$entry['_plugin']] ?? 0) + 1;
+		}
+		$out = array();
+		// A plugin whose row is active and whose plugin.json does not parse is
+		// not among the plugins entries are read from, and is still active.
+		foreach (array_diff(self::activeRowNames(), $active) as $plugin) {
+			if (self::manifestFor($plugin) === false) {
+				$out[$plugin] = self::UNUSABLE_MANIFEST;
+			}
+		}
+		foreach ($active as $plugin) {
+			$manifest = self::manifestFor($plugin);
+			if ($manifest === null) {
+				continue;   // no plugin.json: a row with no folder says nothing and holds no hook
+			}
+			if ($manifest === false) {
+				$out[$plugin] = self::UNUSABLE_MANIFEST;
+				continue;
+			}
+			if (!array_key_exists('contracts', $manifest)) {
+				continue;
+			}
+			$block = $manifest['contracts'];
+			if (!is_array($block) || ($block !== array() && array_is_list($block))) {
+				$out[$plugin] = self::UNUSABLE_MANIFEST;
+				continue;
+			}
+			if (!array_key_exists($contract, $block)) {
+				continue;
+			}
+			$listed = $block[$contract];
+			if (!is_array($listed) || !array_is_list($listed) || count($listed) !== ($read[$plugin] ?? 0)) {
+				$out[$plugin] = self::UNUSABLE_ENTRIES;
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -658,6 +728,21 @@ class PluginContracts {
 		return $out;
 	}
 
+	/**
+	 * A plugin's decoded plugin.json, whether the plugin is active or not:
+	 * false when the file is there and does not parse, null when the plugin
+	 * has none. For a caller that must tell "says nothing" from "cannot be read".
+	 *
+	 * @return array|false|null
+	 */
+	public static function manifestFor(string $plugin) {
+		$manifest = self::manifestOf($plugin);
+		if (is_array($manifest)) {
+			return $manifest;
+		}
+		return preg_match('/^[A-Za-z0-9_\-]+$/', $plugin) && is_file(self::pluginDir() . '/' . $plugin . '/plugin.json') ? false : null;
+	}
+
 	/** A number that changes whenever what was read here is dropped. */
 	public static function generation(): int {
 		return self::$generation;
@@ -801,6 +886,7 @@ class PluginContracts {
 		self::$test_active_unreadable = $unreadable;
 		self::$test_active = null;
 		self::$entries = array();
+		self::$generation++;
 	}
 
 	/**
@@ -817,8 +903,25 @@ class PluginContracts {
 		self::forgetActiveSet();
 	}
 
+	/**
+	 * Treat these as the plugins whose row says active, where useForTest()'s
+	 * $active stands for the ones whose manifest loaded; null makes the two
+	 * the same again. For a plugin that is active and has a plugin.json that
+	 * does not parse.
+	 *
+	 * @throws LogicException outside the CLI
+	 */
+	public static function useActiveRowsForTest(?array $names): void {
+		if (php_sapi_name() !== 'cli') {
+			throw new LogicException('PluginContracts::useActiveRowsForTest is for test processes only.');
+		}
+		self::$test_active_rows = $names;
+		self::forgetActiveSet();
+	}
+
 	/** reset(), and drop what a test process pointed at. */
 	public static function resetForTests(): void {
+		self::$test_active_rows = null;
 		self::$test_not_ours = null;
 		self::$test_active_unreadable = false;
 		self::$test_plugin_dir = null;
@@ -1108,6 +1211,22 @@ class PluginContracts {
 		// activePluginNames() throws then, so "cannot tell" is never kept as "none".
 		PluginHelper::activePluginNames();
 		return array_keys(PluginHelper::getActivePlugins());
+	}
+
+	/**
+	 * The plugins whose row says active, whether or not their manifest can be
+	 * read (activePlugins() leaves out one whose plugin.json does not parse).
+	 *
+	 * @return string[]
+	 * @throws RuntimeException when the rows cannot be read
+	 */
+	private static function activeRowNames(): array {
+		if (self::$test_active_rows !== null) return self::$test_active_rows;
+		if (self::$test_active !== null) return self::$test_active;
+		if (self::$test_active_unreadable) {
+			throw new RuntimeException('The active plugins cannot be read (test).');
+		}
+		return PluginHelper::activePluginNames();
 	}
 
 	/**

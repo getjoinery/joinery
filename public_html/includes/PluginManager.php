@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.41 - validation refuses, and sync warns of, a vault obligation and vault hook entries that do not agree (VaultDeclaredHooks)
  * @version 1.40 - sync also names the internal contracts of a plugin Joinery did not build (PluginContracts::unreadFor)
  * @version 1.39 - sync names the contracts of an active plugin whose owner plugin is not installed (PluginContracts::uncheckedFor)
  * @version 1.38 - a plugin's "contracts" block is checked when it is validated, and reported for every active plugin on sync (PluginContracts, specs/declared_registration.md WP1)
@@ -736,6 +737,15 @@ class PluginManager extends AbstractExtensionManager {
         // name an active plugin already holds is refused before the plugin runs.
         PluginContracts::reset();
         foreach (PluginContracts::errorsFor((string)$plugin_name, $active_others) as $error) {
+            $results['valid'] = false;
+            $results['errors'][] = $error;
+        }
+
+        // What the plugin owes the vault (vaultConsumer) and the vault hooks
+        // it lists must agree: a re-seal promised and not listed would refuse
+        // every key rotation, and one listed and not promised is one the
+        // rotation guard cannot count while the plugin is switched off.
+        foreach (VaultDeclaredHooks::errorsFor((string)$plugin_name) as $error) {
             $results['valid'] = false;
             $results['errors'][] = $error;
         }
@@ -2052,6 +2062,12 @@ class PluginManager extends AbstractExtensionManager {
         PluginContracts::reset();
         foreach ($active_names as $active_name) {
             foreach (PluginContracts::errorsFor($active_name, $active_names) as $error) {
+                error_log("PluginManager sync: plugin '{$active_name}': {$error}");
+                $result['warnings'][] = "Plugin '{$active_name}': {$error}";
+            }
+            // A warning here too, never a refusal: the vault's read sites fail
+            // closed on their own for a plugin whose hooks do not add up.
+            foreach (VaultDeclaredHooks::errorsFor($active_name) as $error) {
                 error_log("PluginManager sync: plugin '{$active_name}': {$error}");
                 $result['warnings'][] = "Plugin '{$active_name}': {$error}";
             }

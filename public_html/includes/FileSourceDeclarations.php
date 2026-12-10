@@ -30,6 +30,7 @@
  * sbx_{plugin}, labelled by its title (sandboxTags()). No native plugin may be
  * named sbx..., so it cannot collide.
  *
+ * @version 1.4 - tagsOf(): the tags one plugin's manifest declares
  * @version 1.3 - each installed sandboxed plugin that takes uploads names its files' tag (spec sandboxed_plugin_uploads)
  * @version 1.2 - a tag two plugins claim goes to the active plugin installed first, not to directory order
  * @changelog 1.1 - a usable tag with a stray key stays in the catalog as declared; errorsFor() can check against a set of plugins
@@ -84,6 +85,16 @@ class FileSourceDeclarations {
 
 		self::$catalog = $catalog;
 		return self::$catalog;
+	}
+
+	/**
+	 * The tags one plugin's own manifest declares, usable or not, whether the
+	 * plugin is active or not. Empty for a plugin with no readable manifest.
+	 *
+	 * @return string[]
+	 */
+	public static function tagsOf(string $plugin): array {
+		return array_map('strval', array_keys(self::manifests()[$plugin] ?? array()));
 	}
 
 	/**

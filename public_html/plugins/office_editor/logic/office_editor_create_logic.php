@@ -2,7 +2,7 @@
 /**
  * office_editor/office_editor_create — a blank document or spreadsheet in a
  * Drive folder, opened in the editor next. Drive's New menu calls it (the
- * creators registered in includes/bootstrap.php).
+ * creators declared in plugin.json, contracts).
  *
  * The blank comes from the plugin's templates/ and lands the way an upload
  * does: owned by the folder's owner, at the folder's level (Standard only),

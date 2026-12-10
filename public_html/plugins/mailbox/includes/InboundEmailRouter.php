@@ -1978,7 +1978,7 @@ class InboundEmailRouter {
 				// Encryption at rest: with a DEK in hand, seal this part's bytes
 				// under it before the File is written — the File then stores
 				// ciphertext, and fil_source is the marker the decrypt hook
-				// (plugins/mailbox/includes/bootstrap.php) keys on.
+				// (MailboxVaultHooks) keys on.
 				$original_size = strlen($bytes);
 				if ($sealing) {
 					$bytes = InboundEmailMessage::sealAttachmentBytes($bytes, $dek, $message_id, $mime_part, $for_browser);

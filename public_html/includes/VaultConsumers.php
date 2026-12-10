@@ -3,61 +3,62 @@
  * VaultConsumers - which packages consume the Sealed Vault, and what each one
  * owes it (docs/sealed_vault.md § Registering a consumer).
  *
- * Registration is declarative, the same idiom DirectKinds uses for Joinery
- * Direct kinds. Core consumers are declared in `vault_consumers.json`, each
- * entry carrying its own `bootstrap` path (they have no plugin.json; the
- * string shorthand `"name": "includes/File.php"` declares a bootstrap and no
- * obligations). A plugin's LOAD POINT is the top-level `bootstrap` key in its
- * plugin.json — every plugin gets one, vault consumer or not (see
- * PluginBootstraps) — and `vaultConsumer` carries only the vault obligations
- * riding on that bootstrap (`client_reseals` too, see § Obligations):
+ * Core consumers are declared in `vault_consumers.json`, each entry carrying
+ * its own `bootstrap` path: a core file that registers the consumer's hooks
+ * in code (the string shorthand `"name": "includes/File.php"` declares a
+ * bootstrap and no obligations). A plugin lists its hooks under `contracts`
+ * in plugin.json (VaultDeclaredHooks) and says what it owes in `vaultConsumer`:
  *
- *   "bootstrap": "includes/bootstrap.php",
  *   "vaultConsumer": {
  *     "order": 20,
  *     "reseals": true,
- *     "caches": true
+ *     "caches": true,
+ *     "client_reseals": ["mail"]
  *   }
  *
- * A plugin declaring only `bootstrap` appears in the registry as a load point
- * with no obligations, at the default order. A plugin declaring
- * `vaultConsumer` without a top-level `bootstrap` keeps its obligations with
- * no load path — the loader logs it and the obligations read unmet, which
- * refuses rotation rather than silently dropping a resealer.
+ * A plugin that still carries a top-level `bootstrap` key has that file
+ * loaded (PluginBootstraps); a hook it registers in code runs, and meets no
+ * obligation.
  *
  * The registry is INSTANCE CONFIGURATION, readable without loading any consumer
  * code, which is what lets the rotation ceremony ask "does anything on this box
  * hold sealed content it has not re-sealed?" before it mints anything. A
  * consumer whose plugin is deactivated is simply absent from the merged set —
- * its hooks do not load and its window caps do not apply.
+ * its hooks are not read and its window caps do not apply.
  *
- * § Obligations. Two flags say what a consumer owes the vault, and they are
+ * § Obligations. Three flags say what a consumer owes the vault, and they are
  * enforced differently on purpose:
  *
- *   - `reseals` — this consumer stores sealed content and must register an
- *     onReseal callback. Declared-and-missing REFUSES a key rotation, because
+ *   - `reseals` — this consumer stores sealed content and must re-seal it at a
+ *     key rotation. Declared-and-missing REFUSES a key rotation, because
  *     rotating past it destroys member content.
  *   - `client_reseals` — a list of client-custody scopes this consumer holds
- *     keys under, e.g. ["passwords"]. It must register VaultUnlock::clientReseal()
- *     for each; declared-and-missing REFUSES that scope's rotation, as `reseals`
- *     does for the server scope.
+ *     keys under, e.g. ["passwords"]. Declared-and-missing REFUSES that
+ *     scope's rotation, as `reseals` does for the server scope.
  *   - `caches` — this consumer keeps disposable in-window plaintext outside the
- *     sealed columns (a search index, a streaming scratch) and must register an
- *     onWipe callback. Declared-and-missing LOGS. It can never refuse, because
+ *     sealed columns (a search index, a streaming scratch) and must clear it
+ *     at a lock. Declared-and-missing LOGS. It can never refuse, because
  *     the only moment it is observable is window close, and refusing to close a
  *     window would leave the vault open — strictly worse than the stale file it
  *     is guarding against.
  *
- * § Attribution. onReseal()/onWipe() take a bare callable and would otherwise
- * leave core holding closures with no record of who registered them, so a
- * missing obligation could be neither named nor distinguished from a consumer
- * that registered two callbacks. The loader publishes the consumer it is about
- * to require (beginLoading/endLoading) and each registration stamps whoever is
+ * § What meets an obligation. For a PLUGIN: its manifest entries
+ * (VaultDeclaredHooks::meets()) — the plugin is active, lists at least one
+ * entry, and every entry it lists was read and can be called. A plugin whose
+ * manifest lists a re-seal entry owes `reseals` whether or not it set the
+ * flag, and a plugin whose plugin.json does not parse owes everything: what
+ * it holds is unknown, and unknown reads as "holds sealed rows". For a CORE
+ * consumer: the callbacks its bootstrap registered. onReseal()/onWipe() take
+ * a bare callable, so the loader publishes the consumer it is about to
+ * require (beginLoading/endLoading) and each registration stamps whoever is
  * loading. This is correct ONLY while consumer bootstraps load exclusively
  * through loadConsumerBootstraps() — a stated invariant, checked against
  * get_included_files() so a violation logs its real cause rather than surfacing
  * later as a rotation refused for the wrong reason.
  *
+ * @version 1.6 - when the plugins' declarations cannot be read the answer is not kept and both rotation guards refuse
+ * @version 1.5 - a plugin's obligations are met by its manifest entries (VaultDeclaredHooks); a plugin needs no bootstrap;
+ *                a switched-off plugin owes what its entries imply, and one whose manifest does not parse owes everything
  * @version 1.4 - forgetActiveSet(): a plugin activated in this process joins registered()
  * @version 1.3
  * @changelog 1.3 - `client_reseals`: the client-custody scopes a consumer holds keys
@@ -79,6 +80,12 @@ class VaultConsumers {
 	/** Declaration key => the callback registration that satisfies it. */
 	const OBLIGATION_RESEAL = 'reseals';
 	const OBLIGATION_CACHES = 'caches';
+
+	/** Named as the unmet consumer when the plugins' declarations could not be read. */
+	const PLUGINS_UNREAD = 'plugins';
+
+	/** @var bool the last read of the plugins' declarations failed */
+	private static $plugins_unread = false;
 
 	/** @var array<string,array>|null request-scoped merged registry (active only) */
 	private static $registry = null;
@@ -112,7 +119,8 @@ class VaultConsumers {
 			return self::$registry;
 		}
 		$merged = array();
-		foreach (self::allDeclarations() as $name => $declaration) {
+		$all = self::allDeclarations();
+		foreach ($all as $name => $declaration) {
 			if ($declaration['plugin'] !== '' && !$declaration['active']) {
 				continue;
 			}
@@ -124,6 +132,9 @@ class VaultConsumers {
 			}
 			return $a['order'] < $b['order'] ? -1 : 1;
 		});
+		if (self::$plugins_unread) {
+			return $merged;   // not kept: read again at the next ask
+		}
 		return self::$registry = $merged;
 	}
 
@@ -180,14 +191,27 @@ class VaultConsumers {
 					$normalized = self::normalize((string)$plugin_name, $entry['declaration'],
 						(string)$plugin_name, !empty($entry['active']), $bootstrap, $path_override);
 				}
-				if ($normalized === null && $bootstrap !== '') {
+				$lists = isset($entry['lists']) && is_array($entry['lists']) ? $entry['lists'] : null;
+				$owes = $lists !== null && ($lists['unreadable'] || $lists['reseals'] || $lists['caches'] || $lists['client_reseals']);
+				if ($normalized === null && ($bootstrap !== '' || $owes)) {
 					// A load point with no vault obligations — the plugin declared
-					// only `bootstrap` (or its vaultConsumer block was unusable).
+					// only `bootstrap` (or its vaultConsumer block was unusable) —
+					// or a plugin whose entries imply obligations it did not flag.
 					$normalized = self::bootstrapOnlyEntry((string)$plugin_name, $bootstrap,
 						!empty($entry['active']), $path_override);
 				}
 				if ($normalized === null) {
 					continue;
+				}
+				if ($lists !== null) {
+					// What the manifest lists is owed, flag or no flag. A manifest
+					// that does not parse owes a re-seal: unknown reads as "holds
+					// sealed rows" (and every client scope, see unmetClientReseals()).
+					$normalized['unreadable'] = !empty($lists['unreadable']);
+					$normalized['reseals'] = $normalized['reseals'] || $lists['reseals'] || $normalized['unreadable'];
+					$normalized['caches'] = $normalized['caches'] || $lists['caches'];
+					$normalized['client_reseals'] = array_values(array_unique(array_merge(
+						$normalized['client_reseals'], self::scopeList($lists['client_reseals']))));
 				}
 				if (isset($merged[$normalized['name']])) {
 					// A plugin cannot take over a core consumer's name: the two
@@ -199,9 +223,14 @@ class VaultConsumers {
 				$merged[$normalized['name']] = $normalized;
 			}
 		} catch (\Throwable $e) {
+			// Which plugins hold sealed rows is not known. Not kept, and the
+			// rotation guards refuse until it can be read (unmetObligations()).
 			error_log('[VaultConsumers] plugin consumer registry read failed: ' . $e->getMessage());
+			self::$plugins_unread = true;
+			return $merged;
 		}
 
+		self::$plugins_unread = false;
 		return self::$all_declarations = $merged;
 	}
 
@@ -225,15 +254,31 @@ class VaultConsumers {
 		self::$loading = null;
 	}
 
+	/**
+	 * Where a hook registered in code right now sorts among all hooks: the
+	 * loading consumer's order and name. A registration made outside the
+	 * loader (a test wiring a callback directly) sorts last.
+	 *
+	 * @return array{0:int,1:string}
+	 */
+	public static function loadingPosition(): array {
+		if (self::$loading === null) {
+			return array(PHP_INT_MAX, '');
+		}
+		$declaration = self::declaration(self::$loading);
+		return array($declaration !== null ? (int)$declaration['order'] : self::DEFAULT_ORDER, self::$loading);
+	}
+
 	/** Record that the consumer loading now registered a client-custody resealer for $scope. */
 	public static function noteClientReseal(string $scope): void {
 		self::noteRegistration('client_reseals:' . $scope);
 	}
 
 	/**
-	 * Consumers that declare `client_reseals` for $scope but registered no
-	 * VaultUnlock::clientReseal() for it, with whether each is an
-	 * installed-but-inactive plugin. A plugin never activated here holds nothing
+	 * Consumers that owe `client_reseals` for $scope and do not meet it (a core
+	 * consumer registered no VaultUnlock::clientReseal(); a plugin's entries
+	 * for the scope are missing or not all usable; a plugin whose manifest
+	 * does not parse), with whether each is an installed-but-inactive plugin. A plugin never activated here holds nothing
 	 * under the scope and is left out, as the server rotation guard does.
 	 * Callers load the bootstraps first.
 	 *
@@ -241,11 +286,15 @@ class VaultConsumers {
 	 */
 	public static function unmetClientReseals(string $scope): array {
 		$unmet = array();
-		foreach (self::allDeclarations() as $name => $declaration) {
-			if (!in_array($scope, $declaration['client_reseals'] ?? array(), true)) {
+		$all = self::allDeclarations();
+		if (self::$plugins_unread) {
+			$unmet[self::PLUGINS_UNREAD] = false;
+		}
+		foreach ($all as $name => $declaration) {
+			if (empty($declaration['unreadable']) && !in_array($scope, $declaration['client_reseals'] ?? array(), true)) {
 				continue;
 			}
-			if ((self::$registrations[$name]['client_reseals:' . $scope] ?? 0) > 0) {
+			if (self::meets($name, $declaration, 'client_reseals', $scope)) {
 				continue;
 			}
 			$inactive = ($declaration['plugin'] !== '' && !$declaration['active']);
@@ -298,13 +347,17 @@ class VaultConsumers {
 	public static function unmetObligations(bool $include_inactive = false): array {
 		$unmet = array();
 		$source = $include_inactive ? self::allDeclarations() : self::registered();
+		if (self::$plugins_unread) {
+			// A switched-off plugin with sealed rows may be among the unread.
+			$unmet[self::PLUGINS_UNREAD] = array(self::OBLIGATION_RESEAL);
+		}
 		foreach ($source as $name => $declaration) {
 			$missing = array();
 			foreach (array(self::OBLIGATION_RESEAL, self::OBLIGATION_CACHES) as $obligation) {
 				if (!$declaration[$obligation]) {
 					continue;
 				}
-				if ((self::$registrations[$name][$obligation] ?? 0) < 1) {
+				if (!self::meets($name, $declaration, $obligation)) {
 					$missing[] = $obligation;
 				}
 			}
@@ -313,6 +366,22 @@ class VaultConsumers {
 			}
 		}
 		return $unmet;
+	}
+
+	/**
+	 * Is one consumer's obligation met? A core consumer by the callbacks its
+	 * bootstrap registered; a plugin by its manifest entries, and only while
+	 * it is active (a switched-off plugin's hooks do not run).
+	 */
+	private static function meets(string $name, array $declaration, string $obligation, ?string $scope = null): bool {
+		if ($declaration['plugin'] === '') {
+			$key = $scope === null ? $obligation : $obligation . ':' . $scope;
+			return (self::$registrations[$name][$key] ?? 0) > 0;
+		}
+		if (!$declaration['active'] || !empty($declaration['unreadable'])) {
+			return false;
+		}
+		return VaultDeclaredHooks::meets($declaration['plugin'], $obligation, $scope);
 	}
 
 	/**
@@ -365,7 +434,9 @@ class VaultConsumers {
 	/**
 	 * plugin name => ['declaration' => the vaultConsumer block or null,
 	 * 'active' => bool, 'bootstrap' => the top-level plugin.json bootstrap key
-	 * or null], for every plugin on disk that declares either. Inactive ones
+	 * or null, 'lists' => what its manifest's entries imply
+	 * (VaultDeclaredHooks::manifestLists())], for every plugin on disk that
+	 * declares any of them or whose manifest does not parse. Inactive ones
 	 * are carried because the rotation guard needs them; everything else
 	 * filters them out.
 	 */
@@ -377,14 +448,32 @@ class VaultConsumers {
 		foreach (PluginHelper::getAvailablePlugins() as $plugin_name => $plugin) {
 			$declaration = $plugin->get('vaultConsumer', null);
 			$bootstrap = $plugin->get('bootstrap', null);
-			if ($declaration === null && ($bootstrap === null || $bootstrap === '')) {
+			$lists = VaultDeclaredHooks::manifestLists((string)$plugin_name);
+			if ($declaration === null && ($bootstrap === null || $bootstrap === '')
+					&& !$lists['unreadable'] && !$lists['reseals'] && !$lists['caches'] && !$lists['client_reseals']) {
 				continue;
 			}
 			$declarations[(string)$plugin_name] = array(
 				'declaration' => $declaration,
 				'active'      => PluginHelper::isPluginActive((string)$plugin_name),
 				'bootstrap'   => is_string($bootstrap) ? $bootstrap : null,
+				'lists'       => $lists,
 			);
+		}
+		// A plugin folder whose plugin.json does not parse is not among the
+		// available plugins, and what it holds is unknown.
+		foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $path) {
+			$plugin_name = basename(dirname((string)$path));
+			if (isset($declarations[$plugin_name])) {
+				continue;
+			}
+			$lists = VaultDeclaredHooks::manifestLists($plugin_name);
+			if (!$lists['unreadable']) {
+				continue;
+			}
+			// From the rows: isPluginActive() cannot load this manifest and says no.
+			$active = in_array($plugin_name, PluginHelper::activePluginNames(), true);
+			$declarations[$plugin_name] = array('declaration' => null, 'active' => $active, 'bootstrap' => null, 'lists' => $lists);
 		}
 		return $declarations;
 	}
@@ -405,12 +494,9 @@ class VaultConsumers {
 	 * never fatal — a broken consumer declaration must not take the site down).
 	 *
 	 * A CORE entry carries its own bootstrap (string shorthand allowed). A
-	 * PLUGIN entry's load point is the top-level plugin.json `bootstrap` key,
-	 * passed in as $plugin_bootstrap; the vaultConsumer block carries only the
-	 * obligations. A vaultConsumer with no plugin bootstrap keeps its
-	 * obligations with an empty path — the loader logs it and the unmet
-	 * obligation refuses rotation, the fail-safe direction for a resealer
-	 * whose load point went missing.
+	 * PLUGIN entry carries its obligations and its order; its path is empty
+	 * unless the plugin still has a top-level `bootstrap` key, passed in as
+	 * $plugin_bootstrap, and the loader passes over an empty one.
 	 */
 	private static function normalize($name, $declaration, string $plugin, bool $active,
 			string $plugin_bootstrap = '', ?string $path_override = null): ?array {
@@ -444,11 +530,6 @@ class VaultConsumers {
 			$path = ($bootstrap === '')
 				? ''
 				: ($path_override ?? PathHelper::getIncludePath('plugins/' . $plugin . '/' . $bootstrap));
-			if ($bootstrap === '') {
-				error_log('[VaultConsumers] plugin "' . $plugin . '" declares vaultConsumer but no '
-					. 'top-level "bootstrap" key in plugin.json; its hooks cannot load and any '
-					. 'obligation it declares will read as unmet.');
-			}
 		}
 
 		$order = isset($declaration['order']) && is_numeric($declaration['order'])
@@ -494,7 +575,7 @@ class VaultConsumers {
 		return array(
 			'name'      => $name,
 			'bootstrap' => $bootstrap,
-			'path'      => $path_override ?? PathHelper::getIncludePath('plugins/' . $plugin . '/' . $bootstrap),
+			'path'      => $bootstrap === '' ? '' : ($path_override ?? PathHelper::getIncludePath('plugins/' . $plugin . '/' . $bootstrap)),
 			'order'     => self::DEFAULT_ORDER,
 			'reseals'   => false,
 			'caches'    => false,

@@ -358,5 +358,97 @@
             "key":   { "kind": "text",  "required": true },
             "class": { "kind": "class", "required": true, "implements": "TrackingTracker" }
         }
+    },
+    "file_decrypt": {
+        "summary": "opens the stored bytes of its own sealed files, whole",
+        "status": "internal",
+        "unique": "source",
+        "fields": {
+            "source": { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "file_decrypt_stream": {
+        "summary": "opens the stored bytes of its own sealed files, a span at a time",
+        "status": "internal",
+        "unique": "source",
+        "fields": {
+            "source": { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "vault_client_reseal": {
+        "summary": "has keys a rotation of a browser-held vault key re-seals",
+        "status": "internal",
+        "fields": {
+            "scope":  { "kind": "text",  "required": true },
+            "class":  { "kind": "class", "required": false },
+            "script": { "kind": "text",  "required": false }
+        }
+    },
+    "vault_client_rotation": {
+        "summary": "is told when a browser-held vault key is made, and when its rotation begins and commits",
+        "status": "internal",
+        "fields": {
+            "scope":  { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "vault_client_rotation_commit": {
+        "summary": "may refuse the commit of a browser-held vault key's rotation",
+        "status": "internal",
+        "fields": {
+            "scope":  { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "vault_deferred_work": {
+        "summary": "has work that runs while a member's vault is open",
+        "status": "internal",
+        "unique": "id",
+        "reserved": ["calendar_level", "drive_level", "joinery_direct_spool", "vault_chain_sweep"],
+        "fields": {
+            "id":         { "kind": "text",   "required": true },
+            "class":      { "kind": "class",  "required": true },
+            "has_work":   { "kind": "method", "required": true, "of": "class" },
+            "drain":      { "kind": "method", "required": true, "of": "class" },
+            "lane":       { "kind": "text",   "required": false },
+            "foreground": { "kind": "bool",   "required": false }
+        }
+    },
+    "vault_reseal": {
+        "summary": "re-seals what it keeps under a member's vault key when the key is rotated",
+        "status": "internal",
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "vault_reseal_model": {
+        "summary": "has a model whose sealed rows a key rotation re-seals",
+        "status": "internal",
+        "fields": {
+            "class": { "kind": "class", "required": true }
+        }
+    },
+    "vault_window_caps": {
+        "summary": "has a say in how long a member's vault stays open",
+        "status": "internal",
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "vault_wipe": {
+        "summary": "clears what it kept in the open when a member's vault closes",
+        "status": "internal",
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
     }
 }

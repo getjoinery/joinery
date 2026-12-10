@@ -61,12 +61,12 @@ $unmet = VaultConsumers::unmetObligations();
 check(!isset($unmet['probe']), 'the bootstrap-only plugin owes the vault nothing');
 
 // ---------------------------------------------------------------------------
-section('A consumer attributes correctly with the bootstrap in its plugin.json top level');
+section('A hook a plugin bootstrap registers in code runs, and meets no obligation');
 // ---------------------------------------------------------------------------
 $counts = VaultConsumers::registrationCounts();
 check(($counts['probe_consumer']['reseals'] ?? 0) >= 1,
 	'the consumer fixture\'s onReseal attributed to it through the loader');
-check(!isset($unmet['probe_consumer']), 'so its declared obligation reads as met');
+check(isset($unmet['probe_consumer']), 'and it meets no obligation: a plugin\'s obligations are met by its manifest entries (VaultDeclaredHooks)');
 
 // ---------------------------------------------------------------------------
 section('A declared-but-missing bootstrap is skipped, logged, and fails the caps closed');
@@ -136,18 +136,18 @@ check($caps['idle'] === VaultUnlock::HARDENED_IDLE_CAP_SECONDS
 	'and unlock windows fail closed to the hardened caps');
 
 // ---------------------------------------------------------------------------
-section('A vaultConsumer without a top-level bootstrap keeps its obligations');
+section('A vaultConsumer without a bootstrap key is not a missing load, and keeps its obligations');
 // ---------------------------------------------------------------------------
-// The fail-safe direction: a resealer that lost its load point must refuse
-// rotation, not vanish from the guard.
+// A plugin with no bootstrap is the ordinary case: nothing to load, nothing
+// missing. What it owes still stands until its manifest entries meet it.
 VaultUnlock::resetForTests();
 VaultConsumers::resetForTests();
 VaultConsumers::setPluginDeclarationsForTests(array(
 	'keyless' => array('declaration' => array('reseals' => true), 'active' => true),
 ));
 PluginBootstraps::load();
-check(in_array('keyless', PluginBootstraps::notLoaded(), true),
-	'a consumer with no bootstrap key at all is recorded as not loaded');
+check(!in_array('keyless', PluginBootstraps::notLoaded(), true),
+	'a plugin with no bootstrap key is passed over by the loader, not counted as missing');
 $unmet = VaultConsumers::unmetObligations();
 check(isset($unmet['keyless']), 'and its reseal obligation still stands');
 

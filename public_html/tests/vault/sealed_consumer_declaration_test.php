@@ -74,10 +74,33 @@ $declarations = VaultConsumers::allDeclarations();
 // bootstrap, plugin or core, and asks whether any of them takes the model on.
 // Narrowing this to core consumers would force a plugin's obligation to be
 // declared in core, which is the opposite of how consumers are meant to work.
+// A core consumer's re-seals are in its bootstrap file. A plugin's are in its
+// plugin.json (contracts.vault_reseal_model names a model outright) and in the
+// class each vault_reseal entry names.
+$resealer_text = function (array $declaration) use ($root): string {
+	if ($declaration['plugin'] === '') {
+		return is_file($declaration['path']) ? (string)file_get_contents($declaration['path']) : '';
+	}
+	$dir = rtrim($root, '/') . '/plugins/' . $declaration['plugin'];
+	$manifest = json_decode((string)@file_get_contents($dir . '/plugin.json'), true);
+	$text = '';
+	foreach ((array)($manifest['contracts']['vault_reseal_model'] ?? array()) as $entry) {
+		$text .= ' ' . (string)($entry['class'] ?? '') . ' ';
+	}
+	foreach ((array)($manifest['contracts']['vault_reseal'] ?? array()) as $entry) {
+		foreach (array('includes', 'data') as $folder) {
+			$file = $dir . '/' . $folder . '/' . (string)($entry['class'] ?? '') . '.php';
+			if (is_file($file)) {
+				$text .= (string)file_get_contents($file);
+			}
+		}
+	}
+	return $text;
+};
 $resealer_source = '';
 foreach ($declarations as $declaration) {
-	if ($declaration['reseals'] && is_file($declaration['path'])) {
-		$resealer_source .= (string)file_get_contents($declaration['path']);
+	if ($declaration['reseals']) {
+		$resealer_source .= $resealer_text($declaration);
 	}
 }
 
@@ -97,7 +120,7 @@ foreach ($sealed_models as $model) {
 		$declaration = $declarations[$model['plugin']] ?? null;
 		check($declaration !== null && $declaration['reseals'] === true,
 			$model['class'] . ' is covered by plugin "' . $model['plugin'] . '" declaring reseals: true');
-		$named_in = ($declaration !== null && is_file($declaration['path'])) ? (string)file_get_contents($declaration['path']) : '';
+		$named_in = $declaration !== null ? $resealer_text($declaration) : '';
 	}
 	check(preg_match('/\b' . preg_quote($model['class'], '/') . '\b/', $named_in) === 1,
 		$model['class'] . ' is named by a consumer declaring reseals: true');
@@ -109,11 +132,13 @@ section('The in-tree consumers register what they declared');
 VaultUnlock::loadConsumerBootstraps();
 $unmet = VaultConsumers::unmetObligations();
 check($unmet === array(),
-	'no active consumer declares an obligation it did not register: ' . json_encode($unmet));
+	'no active consumer declares an obligation it does not meet: ' . json_encode($unmet));
 
 $counts = VaultConsumers::registrationCounts();
-check(($counts['mailbox']['reseals'] ?? 0) >= 1, 'the mailbox reseal callback attributes to the mailbox consumer');
-check(($counts['mailbox']['caches'] ?? 0) >= 1, 'so does its window-wipe callback');
+if (PluginHelper::isPluginActive('mailbox')) {
+	check(VaultDeclaredHooks::meets('mailbox', 'reseals'), 'the mailbox plugin\'s manifest entries meet its reseal obligation');
+	check(VaultDeclaredHooks::meets('mailbox', 'caches'), 'and its window-wipe obligation');
+}
 check(($counts['drive_sealed']['reseals'] ?? 0) >= 1, 'a CORE consumer attributes the same way a plugin does');
 check(($counts['api_idempotency']['reseals'] ?? 0) >= 1,
 	'the API idempotency store re-seals its cached bodies, so a rotation no longer strands them');
@@ -133,7 +158,7 @@ check(strpos($log, 'already included outside') !== false,
 	'the loader names the real cause rather than letting it surface later as an unmet obligation');
 
 // ---------------------------------------------------------------------------
-section('caches: true with no onWipe logs, and never blocks a lock');
+section('caches: true with no wipe hook logs, and never blocks a lock');
 // ---------------------------------------------------------------------------
 // Deliberately asymmetric with reseals. The only moment a missing wipe callback
 // is observable is window close, and refusing to close the window would leave
@@ -150,7 +175,7 @@ $log = declaration_capture_log(function () {
 	));
 	VaultUnlock::loadConsumerBootstraps();
 });
-check(strpos($log, 'forgetful') !== false && strpos($log, 'caches: true') !== false,
+check(strpos($log, 'forgetful') !== false && strpos($log, 'no usable wipe hook') !== false,
 	'the consumer is named in the log');
 
 $locked_cleanly = true;

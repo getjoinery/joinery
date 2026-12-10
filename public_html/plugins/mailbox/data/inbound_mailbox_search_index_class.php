@@ -325,7 +325,7 @@ class InboundMailboxSearchIndex extends SystemBase {
 	 * Passive-close safety net for the /dev/shm working copies of this index
 	 * (specs/implemented/inbound_email_encryption_at_rest.md § 6.4).
 	 *
-	 * The wipe callback (plugins/mailbox/includes/bootstrap.php) already deletes
+	 * The wipe (MailboxVaultHooks::wipe()) already deletes
 	 * a user's working copy on an explicit lock or credential event. This
 	 * catches everything else that ends a window without firing that callback —
 	 * a window store idle expiry, a php-fpm restart. Worst case a working

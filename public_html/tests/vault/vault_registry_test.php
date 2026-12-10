@@ -127,12 +127,14 @@ check(($counts['twice']['reseals'] ?? 0) === 2,
 	'a consumer registering two reseal callbacks reads as two, not merely as "registered"');
 check(!isset($counts['nothing']), 'a consumer that registered nothing has no attribution at all');
 
+// A plugin's obligations are met by its manifest entries (VaultDeclaredHooks,
+// tests/vault/vault_declared_hooks_test.php), never by a call it makes in code.
 $unmet = VaultConsumers::unmetObligations();
-check(!isset($unmet['both']), 'a consumer that met both obligations is not reported');
-check(!isset($unmet['twice']), 'registering twice satisfies the obligation once');
+check(isset($unmet['both']) && isset($unmet['twice']),
+	'a plugin that registered its hooks in code and lists no entry meets nothing');
 check(isset($unmet['nothing']) && in_array('reseals', $unmet['nothing'], true)
 	&& in_array('caches', $unmet['nothing'], true),
-	'a consumer that declared both and registered neither is reported for both, by name');
+	'a consumer that declared both and has neither is reported for both, by name');
 check(!isset($unmet['drive_sealed']) || in_array('reseals', $unmet['drive_sealed'], true),
 	'core consumers are checked on the same terms as plugins');
 
@@ -154,8 +156,8 @@ VaultConsumers::noteClientReseal('acme_notes');
 VaultConsumers::endLoading();
 
 $unmet_client = VaultConsumers::unmetClientReseals('acme_notes');
-check(!isset($unmet_client['notes']), 'a consumer that registered its resealer is not reported');
-check(($unmet_client['silent'] ?? null) === false, 'an active consumer that registered nothing refuses the rotation');
+check(($unmet_client['notes'] ?? null) === false, 'a plugin that registered its resealer in code and lists no entry refuses the rotation');
+check(($unmet_client['silent'] ?? null) === false, 'so does an active consumer with nothing at all');
 check(($unmet_client['sleeping'] ?? null) === true, 'so does a switched-off one that was ever used');
 check(VaultConsumers::unmetClientReseals('other_scope') === array(), 'a scope nobody declares has nothing unmet');
 VaultConsumers::setPluginEverActivatedForTests(array());

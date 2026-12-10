@@ -15,7 +15,7 @@ one consumer can hold both: a Private mailbox's rows seal to `user`, a Fortress
 mailbox's to `mail`. The vault owns the identity and
 the lock; each consumer owns what it seals and how it presents locked state.
 
-Consumers register their hooks from a bootstrap file the vault loads lazily.
+A plugin's hooks are entries in its `plugin.json`; core's own consumers register theirs in code.
 Who consumes the vault is instance configuration, not a list in core: a plugin
 declares itself under `vaultConsumer` in its `plugin.json`, and a core consumer
 — Drive is one, since it has no plugin — in `vault_consumers.json` at the
@@ -1004,30 +1004,47 @@ A server-custody consumer never builds its own decrypt plumbing — it declares
 into one of the generic hooks and the vault (or the reader that already
 exists) does the rest.
 
-**Sealed-`File` decrypt hook** — a consumer with sealed attachments registers
-a decryptor for its `fil_source` tag once, at bootstrap:
+**Sealed-`File` decrypt hook** — a plugin with sealed attachments lists a
+decryptor for a `fil_source` tag of its own in `plugin.json`:
+
+```json
+"contracts": {
+  "file_decrypt": [
+    { "source": "email_attachment", "class": "MailboxVaultHooks", "method": "openAttachment" }
+  ]
+}
+```
 
 ```php
-File::registerDecryptHook(AttachmentByteCustody::FILE_SOURCE, function (string $ciphertext, File $file): string {
+public static function openAttachment(string $ciphertext, File $file): string {
     $key = VaultUnlock::secretKey($file->get('fil_usr_user_id'));
     if ($key === null) throw new VaultLockedException();
     // ... $crypto->openItemDek($sealed_key, $key), then the AEAD blob, return plaintext bytes
-});
+}
 ```
 
-`File::serve_from_path()` calls the registered decryptor between reading the
+The `source` must be a tag the plugin declares in its own `fileSources`. Core's
+own consumers register in code (`File::registerDecryptHook()`).
+
+`File::serve_from_path()` calls the decryptor between reading the
 stored bytes and writing the response; a `VaultLockedException` becomes a
 generic `423 Locked` response, never a raw error or ciphertext.
 
 **Streaming `File` decrypt hook** — the shape for sealed content too large to
-hold in memory, and the one that can answer a Range request honestly. A consumer
-registers an opener that returns a `FileStreamingDecryptor`:
+hold in memory, and the one that can answer a Range request honestly. A plugin
+lists an opener under `contracts.file_decrypt_stream` (same three fields); it
+returns a `FileStreamingDecryptor`. Core's Drive registers its own in code:
 
 ```php
 File::registerStreamingDecryptHook('drive', function (File $file, $size_key = null) {
     return $file->is_sealed() ? new DriveSealedStream($file, $size_key) : null;  // null = stream unchanged
 });
 ```
+
+A file is never sent as its stored bytes while who opens its tag is unknown:
+when the declared hooks cannot be read, or the plugin that owns the tag lists a
+hook that was not read or cannot be called, the answer is a `503`, and a listing
+treats the tag as one a hook opens (`File::source_opens_through_hook()`).
 
 The opener is handed the size key being served — `'original'` or an image
 variant — because a consumer's integrity checks differ between the two: a file's
@@ -1422,8 +1439,8 @@ crash-safety order:
    wrappings, and a resupplied passphrase's wrapping — each tagged
    `uew_key_generation = new_key_generation` — then flip the `uev` row
    (public key, salt, generation, updated time).
-3. **Only then** walk every registered consumer's re-seal callback
-   (`VaultUnlock::onReseal($callback)`, registration order; signature
+3. **Only then** walk every consumer's re-seal callback
+   (`VaultUnlock::resealCallbacks()`, in declared order; signature
    `function(int $user_id, VaultKey $old_key, int $old_key_generation,
    string $new_public_key, int $new_key_generation): void`) — the old
    generation's key is open to open with (`$crypto->openItemDek($sealed,
@@ -1548,64 +1565,109 @@ also return the same payload as `key_file`.
 
 ## Registering a consumer
 
-A consumer is a package that seals content under the vault. Its load point is
-its ordinary plugin bootstrap — the top-level `bootstrap` key every plugin may
-declare (docs/plugin_developer_guide.md § Bootstrap), loaded once per request
-by `PluginBootstraps` in declared order. `vaultConsumer` declares the vault
-obligations riding on that bootstrap:
+A consumer is a package that seals content under the vault. A plugin registers
+by declaring, in `plugin.json`, and runs no code to do it: what it owes the
+vault goes in `vaultConsumer`, and each hook is an entry under `contracts`
+naming a public static method.
 
 ```json
-"bootstrap": "includes/bootstrap.php",
 "vaultConsumer": {
   "order": 20,
   "reseals": true,
   "caches": true
+},
+"contracts": {
+  "vault_reseal":       [ { "class": "AcmeVaultHooks", "method": "reseal" } ],
+  "vault_reseal_model": [ { "class": "AcmeNote" } ],
+  "vault_wipe":         [ { "class": "AcmeVaultHooks", "method": "wipe" } ]
 }
 ```
 
+The ten vault contracts, read by `VaultDeclaredHooks` (all are for Joinery's own
+plugins; entries from a plugin Joinery did not build are not read):
+
+| Contract | An entry | The method |
+|---|---|---|
+| `vault_reseal` | `class`, `method` | `(int $user_id, VaultKey $old_key, int $old_key_generation, string $new_public_key, int $new_key_generation): void` |
+| `vault_reseal_model` | `class`: a model with `$sealed_fields` | none: re-sealed by `VaultUnlock::modelReseal()` |
+| `vault_wipe` | `class`, `method` | `(int $user_id, ?string $scope): void` |
+| `vault_window_caps` | `class`, `method` | `(int $user_id): array{idle:?int, absolute:?int}` |
+| `vault_client_reseal` | `scope`, and a model `class` or a `script` under the plugin's `assets/` | none |
+| `vault_client_rotation` | `scope`, `class`, `method` | `(int $user_id, string $phase): void` |
+| `vault_client_rotation_commit` | `scope`, `class`, `method` | `(int $user_id): ?string` |
+| `vault_deferred_work` | `id`, `class`, `has_work`, `drain`, optional `lane`, `foreground` | `(int $user_id): bool` and `(int $user_id, VaultKey $key, float $deadline): int` |
+| `file_decrypt` | `source`, `class`, `method` | `(string $ciphertext, File $file): string` |
+| `file_decrypt_stream` | `source`, `class`, `method` | `(File $file, $size_key = null): ?FileStreamingDecryptor` |
+
 A core consumer declares in `vault_consumers.json` at the `public_html/` root;
-having no plugin.json, each entry there carries its own `bootstrap` path
-relative to `public_html` (the string shorthand `"name":
-"includes/File.php"` declares a bootstrap and no obligations).
+each entry there carries a `bootstrap` path relative to `public_html`, a core
+file that registers the consumer's hooks in code (`VaultUnlock::onReseal()`,
+`onWipe()`, `onWindowCaps()`, `clientReseal()`, `VaultDeferredWork::register()`,
+`File::registerStreamingDecryptHook()`). `VaultUnlock::loadConsumerBootstraps()`
+loads those files once per request, in declared order.
 
-The bootstrap is where the consumer's hooks register: `File` decrypt hooks,
-`onReseal`, `onWipe`, `onWindowCaps`, `VaultDeferredWork::register`.
-
-- **`order`** — lower loads first, ties broken by consumer name; default `100`.
-  Load order is load-bearing rather than cosmetic: mail parsing must precede AI
-  judging, because an unparsed message has no fields to read. The resulting
-  order is also the order `VaultDeferredWork` drains in. A plugin with a
-  bootstrap and no `vaultConsumer` block loads at the default order.
-- **`reseals`** — this consumer stores sealed content and must register an
-  `onReseal` callback. Declared and missing **refuses key rotation**.
+- **`order`** — lower runs first, ties broken by consumer name; default `100`.
+  Core's consumers and the plugins' are merged by it. Order is load-bearing
+  rather than cosmetic: mail parsing must precede AI judging, because an
+  unparsed message has no fields to read, and it is the order `VaultDeferredWork`
+  drains in. Within one plugin, hooks run in the order the manifest lists them;
+  its `vault_reseal` entries come first and its `vault_reseal_model` entries
+  follow as one model re-seal. The re-seal list is the same list on every
+  request: the chain sweep stores a position in it.
+- **`reseals`** — this consumer stores sealed content and must list a
+  `vault_reseal` or `vault_reseal_model` entry. Unmet **refuses key rotation**.
 - **`caches`** — this consumer keeps disposable in-window plaintext outside the
-  sealed columns and must register an `onWipe` callback. Declared and missing
-  **logs**.
+  sealed columns and must list a `vault_wipe` entry. Unmet **logs**.
 - **`client_reseals`** — a list of client-custody scopes this consumer keeps
-  keys under (`["passwords"]`). It must register `VaultUnlock::clientReseal()`
-  for each; declared and missing **refuses that scope's rotation**, the way
-  `reseals` does for the server scope, including for a deactivated plugin that
-  was ever used. See [Rotating a client-custody key](#rotating-a-client-custody-key).
+  keys under (`["passwords"]`). It must list a `vault_client_reseal` entry for
+  each; unmet **refuses that scope's rotation**, the way `reseals` does for the
+  server scope, including for a deactivated plugin that was ever used. See
+  [Rotating a client-custody key](#rotating-a-client-custody-key).
+
+**What meets an obligation.** The plugin is active, lists at least one entry,
+and every entry it lists under that contract was read and names something that
+can be called. One unusable entry leaves the whole obligation unmet, by the
+plugin's name. A plugin is refused when it is switched on if a flag has no
+entry or an entry has no flag, and a sync warns of the same; nothing relies on
+that check having run, because a release replaces a manifest after activation.
+
+**When a plugin's part cannot be read**, every site takes the closed answer.
+That covers a plugin whose entry is malformed or not callable, a plugin Joinery
+did not build, an active plugin whose `plugin.json` does not parse, and the
+active plugins not being readable at all:
+
+| Site | Answer |
+|---|---|
+| Key rotation (`resealCallbacks()`, the rotation guard) | refused, nothing changed |
+| Window length (`capsForUser()`) | the hardened caps are folded in |
+| Client-custody rotation and its commit | refused |
+| Serving a file with that plugin's tag | `503`, never the stored bytes |
+| Window close | cannot refuse: logged, and every wipe that was read still runs |
+| Rotation listeners, deferred work | logged; what was read runs |
 
 The two obligations read symmetrically and deliberately do not behave
 symmetrically. Rotation is an operation the platform may refuse; locking is not.
-The only moment a missing wipe callback becomes observable is window close, and
+The only moment a missing wipe becomes observable is window close, and
 refusing to close a window would leave the vault **open** — a live unlocked
 vault traded for a stale plaintext file, which is worse than the thing being
-guarded. So `caches` is worth declaring mainly for what it makes visible: a
-reviewer reading `plugin.json` can see which consumers hold member plaintext
-outside the sealed columns without reading their code. It is not checkable the
-way `reseals` is — `$sealed_fields` is a filesystem fact, while nothing in the
-tree betrays a consumer writing plaintext to `/dev/shm` — so it catches the
+guarded. A wipe that throws is logged and the rest still run. So `caches` is
+worth declaring mainly for what it makes visible: a reviewer reading
+`plugin.json` can see which consumers hold member plaintext outside the sealed
+columns without reading their code. It is not checkable the way `reseals` is —
+`$sealed_fields` is a filesystem fact, while nothing in the tree betrays a
+consumer writing plaintext to `/dev/shm` — so it catches the
 honest-but-forgetful only.
 
-A deactivated plugin's consumer is simply absent: its hooks do not load, its
+A deactivated plugin's consumer is simply absent: its hooks are not read, its
 window caps lapse, and its sealed rows are untouched. Rotation still refuses
-while it declares `reseals`, because deactivation removes the callbacks but not
-the content. A plugin that was **never activated** on the instance does not
-refuse: with no activation there are no sealed rows (often no tables), and
-holding every member's rotation hostage to a feature nobody switched on would
-be the guard misfiring. Activation history (`plg_plugins`) draws the line, so
+while it owes `reseals`, because deactivation removes the hooks but not the
+content. What it owes is its flag or what its manifest lists: a re-seal entry
+counts with no flag beside it, and a switched-off plugin whose `plugin.json`
+does not parse counts for everything, since what it holds is unknown. A plugin
+that was **never activated** on the instance does not refuse: with no
+activation there are no sealed rows (often no tables), and holding every
+member's rotation hostage to a feature nobody switched on would be the guard
+misfiring. Activation history (`plg_plugins`) draws the line, so
 deactivated-after-use still refuses.
 
 The two core registry files are part of the tree, and a deploy that loses or
@@ -1616,19 +1678,18 @@ and the rotation guard has nothing to refuse on. The `user` scope additionally
 has a structural floor: the ceremonies hardcode it, so no edit to
 `vault_scopes.json` can remove it.
 
-Registrations are attributed to whichever consumer's bootstrap is loading, which
-is what lets a missing obligation be reported by name. That holds only while
-bootstraps load through `VaultUnlock::loadConsumerBootstraps()` and nowhere
-else; the loader checks and logs loudly if a bootstrap was included some other
-way first. So code that needs a class a bootstrap defines (Drive logic needing
-`DriveSealed`) calls `VaultUnlock::loadConsumerBootstraps()` rather than
-`require_once`-ing the bootstrap file — same classes loaded, attribution
-intact.
+A core consumer's registrations are attributed to whichever consumer's file is
+loading, which is what lets a missing obligation be reported by name. That
+holds only while those files load through `VaultUnlock::loadConsumerBootstraps()`
+and nowhere else; the loader checks and logs loudly if one was included some
+other way first. So code that needs core's hooks live (Drive logic needing
+`DriveSealed`'s) calls `VaultUnlock::loadConsumerBootstraps()` rather than
+`require_once`-ing the file.
 
 ## The consumer contract (server-custody)
 
-1. Declare a top-level `bootstrap` and a `vaultConsumer` block in your
-   `plugin.json`, with `reseals: true` if you store sealed content.
+1. Declare a `vaultConsumer` block in your `plugin.json`, with `reseals: true`
+   if you store sealed content, and list each hook under `contracts`.
 2. Declare `$sealed_fields` plus the four convention columns on your models, and
    write with ordinary `set()`/`save()`. Decide deliberately whose key each item
    seals to, including items that have no obvious owner — mail resolves the
@@ -1639,23 +1700,20 @@ intact.
    need the `VaultKey` itself (for `VaultCrypto::openItemDek()` or its
    `publicKey()`); treat a locked vault as a one-tap prompt, never an error.
 4. Reuse the File decrypt hook for sealed attachments
-   (`File::registerDecryptHook`) and the sealed-field model hook for generic
+   (`contracts.file_decrypt`) and the sealed-field model hook for generic
    reads (`$sealed_fields` + `decryptSealedField()`/`decryptSealedFieldStatic()`).
-5. Register a re-seal callback for rotation. For rows that live in models, that
-   is one line:
+5. List a re-seal for rotation. For rows that live in models, that is one
+   entry per model:
 
-   ```php
-   VaultUnlock::onReseal(VaultUnlock::modelReseal([
-       MailboxContact::class,
-       MailboxMessage::class,
-   ]));
+   ```json
+   "vault_reseal_model": [ { "class": "MailboxContact" }, { "class": "MailboxSendAttempt" } ]
    ```
 
    `SystemBase::resealRows()` does one model's pass: it re-seals exactly the
    rows on `$old_key_generation`, honors `sealedOwnerUserIdFor()`, attempts every
    row and reports failures so the caller throws. A consumer that also seals
    material outside model columns — mailbox's DKIM keys, Drive's blob keys —
-   writes its own callback and may register this one alongside. Whichever you
+   writes its own method (`contracts.vault_reseal`) and may list models alongside. Whichever you
    write, the contract is the same: re-seal exactly the items on
    `$old_key_generation`, attempt every item, and throw if any failed, because a
    swallowed failure lets the ceremony retire the only path to that content. The
@@ -1663,8 +1721,8 @@ intact.
    the mailbox callback re-seals protected-domain DKIM keys (live and
    rotation-pending) for a domain owner even when that user holds no mailbox
    grants at all.
-6. Register a wipe callback if you keep any disposable in-window cache
-   (`VaultUnlock::onWipe()`), e.g. a plaintext search index, and declare
+6. List a wipe if you keep any disposable in-window cache
+   (`contracts.vault_wipe`), e.g. a plaintext search index, and declare
    `caches: true`.
 7. Own your own levels, scope, and locked-state surfaces (list placeholders,
    a content-action unlock prompt, a native `locked` flag) — the vault
@@ -1679,37 +1737,36 @@ instead (see *Client-custody scopes*).
 ## How long a window lasts
 
 Every server-custody consumer shares one window, so its length is a fold of
-every consumer's opinion. A consumer registers a provider from its bootstrap:
+every consumer's opinion. A plugin lists a provider
+(`contracts.vault_window_caps`), a method that answers for one member:
 
 ```php
-VaultUnlock::onWindowCaps(
-    function (int $user_id): array {
-        return ['idle' => 7200, 'absolute' => 86400];
-    },
-    ['idle' => 7200, 'absolute' => 86400]   // contributed instead if the provider throws
-);
+public static function windowCaps(int $user_id): array {
+    return ['idle' => 7200, 'absolute' => 86400];
+}
 ```
 
 `capsForUser()` folds every provider by taking the **strictest** value per
 field — the minimum non-null `idle`, the minimum non-null `absolute`. One
 window cannot honor two lengths, and a member who configured a tight window on
 any consumer expressed a preference about their unlock window as a whole. A null
-field is an abstention, not a cap of zero, and with no providers registered the
-window is uncapped.
+field is an abstention, not a cap of zero, and with no providers the window is
+uncapped.
 
-The second argument is the fail-closed pair: an error resolving a policy must
-never hand an uncapped window to someone who may have configured the strictest
-one, so a provider declares what its own failure should imply. Omitting it
-means the hardened caps (`VaultUnlock::HARDENED_*_CAP_SECONDS`) — abstaining on error must be said explicitly, with
-`['idle' => null, 'absolute' => null]`, never defaulted into.
+An error resolving a policy must never hand an uncapped window to someone who
+may have configured the strictest one: a declared provider that throws
+contributes the hardened caps (`VaultUnlock::HARDENED_*_CAP_SECONDS`). A core
+consumer registering in code (`VaultUnlock::onWindowCaps()`) passes its own
+fail-closed pair as the second argument, the hardened caps by default.
 
 A borrowed window (§ Borrowed windows) is armed with the same fold. A program's checks keep it alive while it is checking, so for it the idle cap matters only when the program stops checking; the absolute cap is what ends it — 7 days, or 24 hours for a member with a hardened add-on.
 
-Fail-closed covers the load path too: a declared consumer bootstrap that is
-missing on disk (a partial deploy) never got to register its provider, so
-`capsForUser()` folds the hardened caps in whenever any declared bootstrap
-failed to load. A user already under them sees no difference; everyone else gets a
-tighter-than-usual window until the deploy is fixed.
+Fail-closed covers what could not be read too: `capsForUser()` folds the
+hardened caps in whenever a plugin lists a provider that was not read or cannot
+be called, an active plugin's manifest does not parse, the declared hooks cannot
+be read at all, or a core consumer's file did not load. A user already under
+them sees no difference; everyone else gets a tighter-than-usual window until
+the fault is fixed.
 
 ## The audit log
 
@@ -1807,17 +1864,25 @@ finds a window and `VaultUnlock::secretKey()` returns null there by
 construction. It has to run
 inside a web request carrying a live window.
 
-`includes/VaultDeferredWork.php` schedules it. A consumer registers from its
-`includes/bootstrap.php` — already loaded by `loadConsumerBootstraps()`:
+`includes/VaultDeferredWork.php` schedules it. A plugin lists a consumer in
+`plugin.json`; a core consumer registers the same three things in code
+(`VaultDeferredWork::register()`):
+
+```json
+"vault_deferred_work": [
+  { "id": "mailbox_parse", "class": "MailboxVaultHooks",
+    "has_work": "parseHasWork", "drain": "parseDrain", "foreground": true }
+]
+```
 
 ```php
-VaultDeferredWork::register(
-    'mailbox_parse',
-    fn(int $user_id) => bool,                                   // cheap, indexed, no decrypt
-    fn(int $user_id, VaultKey $key, float $deadline) => int,     // work until the deadline
-    ['foreground' => true]                                       // optional: a page may wait on this work
-);                                                               // or ['lane' => 'long']: may wait on a model
+public static function parseHasWork(int $user_id): bool { ... }                            // cheap, indexed, no decrypt
+public static function parseDrain(int $user_id, VaultKey $key, float $deadline): int { ... } // work until the deadline
 ```
+
+`"foreground": true` marks work a page may wait on; `"lane": "long"` marks work
+that may wait on a model. Consumers run in declared order (§ Registering a
+consumer).
 
 **What starts it.** `assets/js/vault-presence.js` beats `vault_heartbeat`
 every 25s from every signed-in page with an open vault. The beat also reports
@@ -2264,7 +2329,7 @@ format and whose key wraps the DEK move.
 - **The lowering** is the browser's, since only it opens the DEK.
   `JoinerySealed.changeCustody(scope, {progress, reason})` walks
   `vault_custody_rows` (`VaultCustodyChange::page()`: the caller's rows of the
-  models `clientReseal()` registered for the scope, whose hook **now** names
+  models declared for the scope's client re-seal, whose hook **now** names
   another vault, each with that vault's public key), opens each DEK with the
   scope's session, seals it to the target key and posts `vault_row_custody`.
   `SystemBase::acceptBrowserCustodyChange()` checks the row is the caller's,
@@ -2406,14 +2471,18 @@ Both `vault_client_rotate_begin` and `vault_client_rotate_commit` carry the old
 key's **vault proof** (§ Fortress facts above): the key in use approves the new
 one, and then the switch to it.
 
-What gets re-sealed is a registry. A consumer registers in its bootstrap:
+What gets re-sealed is declared. A plugin lists entries in `plugin.json`:
 
-```php
-VaultUnlock::clientReseal('acme_notes', array(AcmeNote::class));                  // models
-VaultUnlock::clientReseal('passwords', array(), array('plugins/vault/assets/js/vault-reseal.js'));  // a hook
+```json
+"vault_client_reseal": [
+  { "scope": "acme_notes", "class": "AcmeNote" },
+  { "scope": "passwords", "script": "plugins/vault/assets/js/vault-reseal.js" }
+]
 ```
 
-and declares `"client_reseals": ["acme_notes"]` in its `vaultConsumer` block. A
+a model whose rows the browser walks, or a script for keys kept elsewhere, and
+names the scope in `"client_reseals"` in its `vaultConsumer` block. A core
+consumer registers the same in code (`VaultUnlock::clientReseal()`). A
 hook script registers `JoinerySealed.onReseal(scope, async ctx => …)`, receiving
 `{oldSession, newSession, newPublicKey, progress, skip}`; it must be safe to run
 twice (a key the new session opens was moved already), and a key neither
@@ -2424,16 +2493,16 @@ manager its store key through `vault/keyring_replace` (accepted only while a
 rotation is pending; `keyring_save` stays create-only).
 
 A consumer that publishes a scope's sealing key somewhere else hears it
-through `VaultUnlock::onClientRotation($scope, fn(int $user_id, string
-$phase))`, called with `'create'` when the vault is set up and `'begin'` and
+through a `contracts.vault_client_rotation` entry (`scope`, `class`, `method`;
+the method takes `int $user_id, string $phase`), called with `'create'` when the vault is set up and `'begin'` and
 `'commit'` as a rotation stores each step; a listener that throws is logged and
 changes nothing. The mailbox uses it to push the relay routing map for `mail`,
 so a new Fortress mailbox's relay seals to the browser's key from the start.
 
 A consumer whose published key something may still be sealing to can hold the
-commit back: `VaultUnlock::onClientRotationCommit($scope, fn(int $user_id):
-?string)` returns null to allow it, or the sentence the person sees; a guard
-that throws refuses. The commit asks every guard before it retires anything.
+commit back: a `contracts.vault_client_rotation_commit` entry names a method
+(`int $user_id`, returning `?string`) that returns null to allow it, or the
+sentence the person sees; a guard that throws, or cannot be read, refuses. The commit asks every guard before it retires anything.
 The mailbox's guard waits until the relay has accepted the map that names the
 new key and a pull has since read the relay's whole listing, so no mail sealed
 to the old key is still on the relay when that key retires.

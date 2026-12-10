@@ -102,7 +102,7 @@ do, and throws `VaultLockedException` when the window it needs is closed.
 
 A change the page's batch loop does not finish (the tab closes) must still
 finish, so every consumer has a second driver: the vault's deferred work
-(`VaultDeferredWork::register()`), which runs `convergeBatch()` in the owner's
+(`VaultDeferredWork`), which runs `convergeBatch()` in the owner's
 window for each scope with a backlog. Picking the level a scope already has
 also resumes it. A
 converge that is not a level change — the vault's deferred work moving a mail

@@ -65,7 +65,7 @@ The document as sent and the finished PDF are `File` rows with `fil_source` `sig
 
 ### Upload
 
-The browser sends the PDF over the chunked upload (`upload_init`, `upload_complete`) with purpose `sign_document`, registered in `includes/bootstrap.php` with a 15 MB cap. Its `authorize` hook asks the session, `Access::permits(8, …)`, so a lowered or log-in-as session answers for what it is.
+The browser sends the PDF over the chunked upload (`upload_init`, `upload_complete`) with purpose `sign_document`, declared in `plugin.json` (`contracts.upload_purpose`) with a 15 MB cap. Its `authorize` hook asks the session, `Access::permits(8, …)`, so a lowered or log-in-as session answers for what it is.
 
 `sign/request_create` then takes the upload's file id (`SignRequests::createFromUpload()`). It accepts only the caller's own `sign_document` file, not in the trash, that no request points at. It records the upload's SHA-256, calls `PdfWriter::normalize()` and `describe()`, stores the normalized copy as the document, and puts the raw upload in the trash whatever the answer was. Only the normalized copy is ever shown or stamped, so what signers see is what gets stamped.
 

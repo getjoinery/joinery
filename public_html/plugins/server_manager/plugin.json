@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -11,7 +11,6 @@
   "requires": {
     "packages": ["sshpass"]
   },
-  "bootstrap": "includes/bootstrap.php",
   "ownContracts": {
     "incident_source": {
       "summary": "watches for a condition that needs a person",
@@ -23,6 +22,9 @@
     }
   },
   "contracts": {
+    "vault_reseal_model": [
+      { "class": "CustomerCloudProvision" }
+    ],
     "joinery_ai.usage_counter": [
       { "name": "incident_analysis", "class": "IncidentAnalyst", "method": "usage_since" }
     ],

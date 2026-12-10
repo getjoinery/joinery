@@ -109,7 +109,7 @@ class OfficeEditor {
 	}
 
 	// ------------------------------------------------------------------
-	// The Drive hook (registered from includes/bootstrap.php)
+	// The Drive hook (declared in plugin.json, contracts)
 	// ------------------------------------------------------------------
 
 	/** DriveHelper opener `url`: the editor page, or null when it cannot open now. */

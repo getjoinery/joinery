@@ -225,35 +225,25 @@ Page script is a file in your plugin's `assets/js/` (the site's policy refuses i
 
 ### Bootstrap (Declarative)
 
-A plugin whose hooks must be **registered at runtime** — a File decrypt hook
-(`File::registerDecryptHook()` / `registerStreamingDecryptHook()`), a
-window-cap provider, a deferred-work consumer — declares one load point in
-`plugin.json`:
+A plugin registers by declaring: every hook core or another plugin calls is an
+entry under `contracts` in `plugin.json` ([Declaring What a Plugin Implements](#declaring-what-a-plugin-implements)),
+the vault's among them ([Building a Vault Consumer](#building-a-vault-consumer)).
+No shipped plugin runs code to register.
+
+A top-level `bootstrap` key is still honoured:
 
 ```json
 "bootstrap": "includes/bootstrap.php"
 ```
 
-The file runs **once per request, lazily**, loaded by `PluginBootstraps` the
-first time any registry needs its callbacks live, while the plugin is active.
-It should contain registrations and requires only — no request work, no output,
-nothing that assumes a signed-in user. Static registries reset with every
-request, so registration belongs here rather than in an activate hook.
-
-Load order follows `vaultConsumer.order` for plugins that declare one (see
-[Building a Vault Consumer](#building-a-vault-consumer)); a plugin without it
-loads after every ordered consumer, sorted by plugin name. A bootstrap is never
-`require`d directly from other code — anything needing a class it defines calls
-`VaultUnlock::loadConsumerBootstraps()` and lets the loader run it, which is
-what keeps each registration attributed to its plugin.
-
-A bootstrap that throws — say it names a core constant this release no longer
-has — does not take the request down with it. The loader logs the error with
-the plugin's name, skips the rest of that bootstrap, and lists the plugin in
-`PluginBootstraps::notLoaded()`. Unlock windows then fall back to the hardened
-caps, and a key rotation is refused while a plugin that declares `reseals` is
-on that list, since it may have registered its re-seal callback and nothing
-after it.
+The file runs **once per request, lazily**, loaded by `PluginBootstraps` while
+the plugin is active. A vault hook it registers in code runs, and meets none of
+the plugin's `vaultConsumer` obligations: those are met by manifest entries
+alone. A bootstrap that throws does not take the request down. The loader logs
+the error with the plugin's name, lists the plugin in
+`PluginBootstraps::notLoaded()`, unlock windows fall back to the hardened caps,
+and a key rotation is refused while a plugin that declares `reseals` is on that
+list.
 
 **Contributing setup wizard steps.** A plugin lists its steps in `plugin.json`
 under `contracts.setup_step` (see `docs/admin_pages.md` § Setup steps for the
@@ -1494,6 +1484,7 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `email_direct_attempt` (internal, one holder) | `class`, `method` | `includes/EmailSender.php` |
 | `direct_recipients`, `direct_contact_gate`, `direct_egress` (internal, one holder each) | `class`, `method` | [Joinery Direct](joinery_direct.md) |
 | `direct_signing_identity` (internal, one holder) | `class`, `vault_owner`, `domain_owner`, `authority` | [Joinery Direct](joinery_direct.md) |
+| `vault_reseal`, `vault_reseal_model`, `vault_wipe`, `vault_window_caps`, `vault_client_reseal`, `vault_client_rotation`, `vault_client_rotation_commit`, `vault_deferred_work`, `file_decrypt`, `file_decrypt_stream` (internal) | see the table there | [Sealed Vault](sealed_vault.md#registering-a-consumer) |
 | `joinery_ai.usage_counter` (Joinery AI's, internal) | `name`, `class`, `method` | [Joinery AI](../plugins/joinery_ai/docs/overview.md) |
 | `support_desk.member_facts` (Support Desk's, internal) | `class`, `method` | [Support Desk](../plugins/support_desk/docs/overview.md) |
 | `server_manager.incident_source` (Server Manager's, internal) | found by folder | [Server Manager](../plugins/server_manager/docs/overview.md) |
@@ -1967,23 +1958,26 @@ client custody is the answer.
 
 ### Path 1 — seal it at rest
 
-Three declarations and one line of code. There is no crypto in your plugin.
+Three declarations and no registration code. There is no crypto in your plugin.
 
-**1. Declare yourself a consumer** in `plugin.json`. The load point is your
-plugin's ordinary [bootstrap](#bootstrap-declarative); `vaultConsumer` declares
-the vault obligations riding on it:
+**1. Declare yourself a consumer** in `plugin.json`. `vaultConsumer` says what
+you owe the vault, and `contracts.vault_reseal_model` names each sealed model:
 
 ```json
-"bootstrap": "includes/bootstrap.php",
 "vaultConsumer": {
   "order": 50,
   "reseals": true
+},
+"contracts": {
+  "vault_reseal_model": [ { "class": "AcmeNote" } ]
 }
 ```
 
 `reseals: true` says you store sealed content. It is not paperwork — it is what
 makes a key rotation refuse rather than quietly destroy your content if the
-callback below ever goes missing.
+entry ever goes missing. The flag and the entry must agree: a plugin with one
+and not the other is refused when it is switched on. The vault contracts are
+for Joinery's own plugins ([Sealed Vault § Registering a consumer](sealed_vault.md#registering-a-consumer)).
 
 **2. Declare which columns hold content**, plus the four convention columns, on
 your model:
@@ -2011,15 +2005,9 @@ class AcmeNote extends SystemBase {
 }
 ```
 
-**3. Register the re-seal** in your bootstrap:
-
-```php
-// plugins/acme/includes/bootstrap.php
-require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-require_once(PathHelper::getIncludePath('plugins/acme/data/acme_notes_class.php'));
-
-VaultUnlock::onReseal(VaultUnlock::modelReseal(array(AcmeNote::class)));
-```
+**3. Nothing to run.** The `vault_reseal_model` entry above is the re-seal: a
+key rotation re-seals every row of the model. Material you seal outside model
+columns takes a method of your own, listed under `contracts.vault_reseal`.
 
 That is the whole integration. Reading and writing are ordinary:
 
@@ -2052,12 +2040,12 @@ protected static function shouldSeal(array $row): bool {
 ```
 
 **If you keep a plaintext cache** — a search index, a working copy on disk —
-declare `"caches": true` and register `VaultUnlock::onWipe()` to clear it when
+declare `"caches": true` and list a `contracts.vault_wipe` method that clears it when
 the window closes. Otherwise the lock chip tells the member their content is
 locked while your copy of it sits there.
 
-**If you have an opinion about how long the window lasts**, register a provider
-with `VaultUnlock::onWindowCaps()`. Every server-custody consumer shares one
+**If you have an opinion about how long the window lasts**, list a provider
+under `contracts.vault_window_caps`. Every server-custody consumer shares one
 window and the strictest opinion wins.
 
 See [Sealed Vault § The consumer contract](sealed_vault.md#the-consumer-contract-server-custody)
@@ -2128,20 +2116,19 @@ refetches), so a reader never asks which rung a row is on. Register
 `JoinerySealed.onLock('acme_notes', fn)` to wipe what your page decrypted into
 its DOM and caches — core drops the key, the page is yours.
 
-**5. Let the key rotate.** Register your models in your bootstrap and declare the
-obligation, or rotation of the scope is refused:
-
-```php
-VaultUnlock::clientReseal('acme_notes', array(AcmeNote::class));
-```
+**5. Let the key rotate.** List your models and declare the obligation, or
+rotation of the scope is refused:
 
 ```json
-"vaultConsumer": { "client_reseals": ["acme_notes"] }
+"vaultConsumer": { "client_reseals": ["acme_notes"] },
+"contracts": {
+  "vault_client_reseal": [ { "scope": "acme_notes", "class": "AcmeNote" } ]
+}
 ```
 
-Keys you keep outside `$sealed_fields` models re-seal through a browser hook: a
-script passed as the third argument of `clientReseal()` that registers
-`JoinerySealed.onReseal('acme_notes', fn)`.
+Keys you keep outside `$sealed_fields` models re-seal through a browser hook: an
+entry naming a `script` under your plugin's `assets/` in place of a `class`; the
+script registers `JoinerySealed.onReseal('acme_notes', fn)`.
 
 The reference implementations: the [password manager](../plugins/vault/docs/overview.md)
 for storage — one store key sealed to the scope and one blob per entry, with its

@@ -149,7 +149,7 @@ class MultiInboundMessageAttachment extends SystemMultiBase {
 		}
 
 		// The manifest row backing a given File — the sealed-attachment decrypt
-		// hook's lookup (plugins/mailbox/includes/bootstrap.php).
+		// hook's lookup (MailboxVaultHooks::openAttachment()).
 		if (isset($this->options['file_id'])) {
 			$filters['ima_fil_file_id'] = array($this->options['file_id'], PDO::PARAM_INT);
 		}

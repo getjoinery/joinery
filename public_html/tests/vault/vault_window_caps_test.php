@@ -22,6 +22,8 @@ function caps_reset(): void {
 	// registers; the real consumers have their own coverage.
 	$reflect = new ReflectionProperty('PluginBootstraps', 'loaded');
 	$reflect->setValue(null, true);
+	// And no plugin declares a provider (contracts.vault_window_caps).
+	PluginContracts::useForTest(null, array());
 }
 
 // ---------------------------------------------------------------------------

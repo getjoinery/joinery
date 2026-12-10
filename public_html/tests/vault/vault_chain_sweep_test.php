@@ -5,7 +5,7 @@
  * env: dev-only
  * needs: []
  * timeout: 300
- * covers: [includes/VaultChainSweep.php, includes/VaultPreviousKeys.php, plugins/mailbox/includes/bootstrap.php]
+ * covers: [includes/VaultChainSweep.php, includes/VaultPreviousKeys.php, plugins/mailbox/includes/MailboxVaultHooks.php, includes/VaultDeclaredHooks.php]
  */
 /**
  * Content left on a retired vault key moves to the current key in its owner's

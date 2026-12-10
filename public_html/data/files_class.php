@@ -62,6 +62,8 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.29.0 - a plugin's decrypt hooks are entries in its manifest (contracts.file_decrypt, file_decrypt_stream);
+ *                    a file whose hook could not be read is answered 503, never sent as stored
  * @version 1.28.0 - prime_blobs(): a list of files reads its stored-bytes rows in one query, not one per file
  * @version 1.27.0 - resize_for_upload(): make an upload's sizes and say, in words for its sender, why none were made,
  *                a transient failure (the decoder could not start) included
@@ -1161,30 +1163,60 @@ public static function get_by_name($name, $search_deleted = false) {
 	 *                              max-age=...' for public bytes)
 	 */
 	/** @var array<string,callable> fil_source => decryptor(string $ciphertext, File $file): string
-	 *  Sealed Vault decrypt hook (docs/sealed_vault.md) - a consumer with
-	 *  sealed attachments registers its source tag here once, at bootstrap. */
+	 *  Sealed Vault decrypt hooks registered in code (docs/sealed_vault.md). A
+	 *  plugin lists its own in plugin.json (contracts.file_decrypt). */
 	private static $decrypt_hooks = array();
 
 	/**
-	 * Register the decryptor for a fil_source tag. The decryptor reads the
-	 * in-window vault secret key itself (VaultUnlock::secretKey()) and throws
-	 * VaultLockedException when the vault is locked - serve_from_path()
-	 * turns that into a generic 423 response, never a raw error.
+	 * Register the decryptor for a fil_source tag in code (core, or a test; one
+	 * registered here stands in for a declared one). A plugin lists its
+	 * decryptor in plugin.json: contracts.file_decrypt, a `source` it declares
+	 * in fileSources and a public static method of this signature. The
+	 * decryptor reads the in-window vault secret key itself
+	 * (VaultUnlock::secretKey()) and throws VaultLockedException when the
+	 * vault is locked - serve_from_path() turns that into a generic 423
+	 * response, never a raw error.
 	 */
 	public static function registerDecryptHook(string $source, callable $decryptor): void {
 		self::$decrypt_hooks[$source] = $decryptor;
 	}
 
 	private static function resolve_decrypt_hook($source) {
-		return ($source !== null && isset(self::$decrypt_hooks[$source])) ? self::$decrypt_hooks[$source] : null;
+		if ($source === null || $source === '') {
+			return null;
+		}
+		return self::$decrypt_hooks[$source] ?? (VaultDeclaredHooks::get()['decrypt'][$source] ?? null);
+	}
+
+	/** The streaming opener for a tag: one registered in code, else the declared one. */
+	private static function resolve_streaming_hook($source) {
+		if ($source === null || $source === '') {
+			return null;
+		}
+		return self::$streaming_decrypt_hooks[$source] ?? (VaultDeclaredHooks::get()['stream'][$source] ?? null);
+	}
+
+	/**
+	 * Is who opens this tag's files unknown right now (the declared hooks could
+	 * not be read, or the plugin that owns the tag lists a hook that was not
+	 * read)? Its stored bytes may be ciphertext: they are never served as they
+	 * are, and a listing treats the tag as one a hook opens. A tag with a hook
+	 * registered in code is known.
+	 */
+	private static function source_hook_unknown($source): bool {
+		if ($source === null || $source === '' || isset(self::$decrypt_hooks[$source]) || isset(self::$streaming_decrypt_hooks[$source])) {
+			return false;
+		}
+		return VaultDeclaredHooks::sourceBlocked($source);
 	}
 
 	/** @var array<string,callable> fil_source => opener(File): ?FileStreamingDecryptor */
 	private static $streaming_decrypt_hooks = array();
 
 	/**
-	 * Register a STREAMING decryptor for a fil_source tag — the shape for sealed
-	 * content that can be opened a piece at a time.
+	 * Register a STREAMING decryptor for a fil_source tag in code — the shape for
+	 * sealed content that can be opened a piece at a time. A plugin lists its
+	 * opener in plugin.json (contracts.file_decrypt_stream), same signature.
 	 *
 	 * The whole-bytes hook (registerDecryptHook) reads the entire ciphertext into
 	 * memory, so a file served through it can answer no range honestly and
@@ -1213,25 +1245,24 @@ public static function get_by_name($name, $search_deleted = false) {
 	 * consumer hold a decrypt hook (either shape) for the tag? A listing that
 	 * shows such a file must not promise a thumbnail (a variant made from the
 	 * stored bytes would be resized ciphertext) and should expect a 423 when the
-	 * owner's window is shut. Loads the consumer bootstraps first, because hooks
-	 * are registered lazily and an unloaded registry would answer "no" for every
-	 * source.
+	 * owner's window is shut. A tag whose hook could not be read answers yes:
+	 * its bytes may be ciphertext.
 	 */
 	public static function source_opens_through_hook($source): bool {
 		if ($source === null || $source === '') {
 			return false;
 		}
-		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-		VaultUnlock::loadConsumerBootstraps();
-		return isset(self::$decrypt_hooks[$source]) || isset(self::$streaming_decrypt_hooks[$source]);
+		VaultUnlock::loadConsumerBootstraps();   // core's hooks (Drive) register on the lazy load
+		return self::resolve_decrypt_hook($source) !== null || self::resolve_streaming_hook($source) !== null
+			|| self::source_hook_unknown($source);
 	}
 
 	private function resolve_streaming_decryptor($size_key = null) {
-		$source = $this->get('fil_source');
-		if ($source === null || !isset(self::$streaming_decrypt_hooks[$source])) {
+		$opener = self::resolve_streaming_hook($this->get('fil_source'));
+		if ($opener === null) {
 			return null;
 		}
-		$decryptor = call_user_func(self::$streaming_decrypt_hooks[$source], $this, $size_key);
+		$decryptor = call_user_func($opener, $this, $size_key);
 		return ($decryptor instanceof FileStreamingDecryptor) ? $decryptor : null;
 	}
 
@@ -1300,8 +1331,19 @@ public static function get_by_name($name, $search_deleted = false) {
 	 *        $path is the complete object and any Range header is resolved here.
 	 */
 	function serve_from_path($path, $cache_control, $range_info = null, $size_key = null) {
-		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php')); // declares VaultLockedException
-		VaultUnlock::loadConsumerBootstraps(); // a consumer's decrypt hook is registered lazily, at first use
+		VaultUnlock::loadConsumerBootstraps(); // core's decrypt hooks (Drive) register lazily, at first use
+
+		// Who opens this file is not known (a plugin's hook could not be read):
+		// the stored bytes may be ciphertext, and are not sent as they are.
+		if (self::source_hook_unknown($this->get('fil_source'))) {
+			error_log('File::serve_from_path: file ' . intval($this->key) . ' (' . $this->get('fil_source')
+				. ') refused: the hook that opens its tag could not be read.');
+			http_response_code(503);
+			header('Content-Type: text/plain; charset=utf-8');
+			header('Retry-After: 60');
+			echo 'This file cannot be opened right now. Try again in a minute.';
+			return;
+		}
 
 		// Sealed content that streams gets the whole serve path to itself: it can
 		// answer ranges, so it must own Content-Length, 206 and Accept-Ranges

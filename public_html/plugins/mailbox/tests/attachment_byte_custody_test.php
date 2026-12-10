@@ -598,23 +598,22 @@ $ingestor = null;
 check($read_part->invokeArgs($sender, array($ms[0], $msg_s, &$ingestor)) === $pdf,
 	'forward re-attach: the original bytes, never the container');
 
-// The File decrypt hook the bootstrap registers — the path a served attachment
-// takes when it is read whole. It resolves the message from the manifest on its
-// own, so it is checked through the registration rather than by hand.
-$whole_prop = new ReflectionProperty('File', 'decrypt_hooks');
-$whole = $whole_prop->getValue();
+// The File decrypt hook the plugin declares (contracts.file_decrypt) — the path
+// a served attachment takes when it is read whole. It resolves the message from
+// the manifest on its own, so it is checked through the declaration rather than
+// by hand.
+$whole = VaultDeclaredHooks::get()['decrypt'];
 check(isset($whole[AttachmentByteCustody::FILE_SOURCE]),
-	'the mailbox bootstrap registered a whole-bytes decrypt hook');
+	'the mailbox declares a whole-bytes decrypt hook');
 check(call_user_func($whole[AttachmentByteCustody::FILE_SOURCE],
 		$sealed_file->read_bytes('original'), $sealed_file) === $pdf,
 	'decrypt hook: returns the original bytes, never the container');
 
 // The streaming decrypt hook is what turns a closed vault into a 423 rather
-// than a 200 full of container bytes. Reach the registration itself.
-$hooks_prop = new ReflectionProperty('File', 'streaming_decrypt_hooks');
-$hooks = $hooks_prop->getValue();
+// than a 200 full of container bytes. Reach the declared opener itself.
+$hooks = VaultDeclaredHooks::get()['stream'];
 check(isset($hooks[AttachmentByteCustody::FILE_SOURCE]),
-	'a streaming decryptor is registered for mail attachments');
+	'a streaming decryptor is declared for mail attachments');
 $opener = $hooks[AttachmentByteCustody::FILE_SOURCE];
 check(call_user_func($opener, $sealed_file, 'original') instanceof DriveSealedStream,
 	'streaming: a self-sealed attachment streams through the container decryptor');

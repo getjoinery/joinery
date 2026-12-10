@@ -24,7 +24,6 @@ plugins/boards/
 │   ├── BoardsAction.php         the wrapper every API action runs inside
 │   ├── BoardsEmail.php          email-to-board and Make a card: addresses, domain, landing list, message to card
 │   ├── BoardsInboundHandler.php the mailbox plugin's handler for mail sent to a member's board address
-│   ├── bootstrap.php            the chunked-upload purpose
 │   ├── calendar_item_sources/   BoardsCalendarItemSource
 │   └── starter_boards.json      the four shipped starter boards
 ├── logic/                       one file per API action, plus boards_page_logic.php

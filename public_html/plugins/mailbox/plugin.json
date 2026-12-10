@@ -1,7 +1,7 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
@@ -23,8 +23,51 @@
         "assets/mailbox_reader.css",
         "assets/css/mailbox.css"
     ],
-    "bootstrap": "includes/bootstrap.php",
     "contracts": {
+        "vault_window_caps": [
+            { "class": "MailboxVaultHooks", "method": "windowCaps" }
+        ],
+        "file_decrypt": [
+            { "source": "email_attachment", "class": "MailboxVaultHooks", "method": "openAttachment" }
+        ],
+        "file_decrypt_stream": [
+            { "source": "email_attachment", "class": "MailboxVaultHooks", "method": "openAttachmentStream" }
+        ],
+        "vault_reseal": [
+            { "class": "MailboxVaultHooks", "method": "reseal" }
+        ],
+        "vault_reseal_model": [
+            { "class": "MailboxContact" },
+            { "class": "MailboxContactIndexKey" },
+            { "class": "MailboxSendAttempt" }
+        ],
+        "vault_client_reseal": [
+            { "scope": "mail", "class": "InboundEmailMessage" },
+            { "scope": "mail", "class": "MailboxSearchKey" },
+            { "scope": "mail", "script": "plugins/mailbox/assets/mailbox-reseal.js" }
+        ],
+        "vault_client_rotation": [
+            { "scope": "mail", "class": "MailboxVaultHooks", "method": "clientRotationChanged" }
+        ],
+        "vault_client_rotation_commit": [
+            { "scope": "mail", "class": "MailboxVaultHooks", "method": "clientRotationCommitRefusal" }
+        ],
+        "vault_wipe": [
+            { "class": "MailboxVaultHooks", "method": "wipe" }
+        ],
+        "vault_deferred_work": [
+            { "id": "mailbox_parse", "class": "MailboxVaultHooks", "has_work": "parseHasWork", "drain": "parseDrain", "foreground": true },
+            { "id": "mailbox_promoted_reseal", "class": "MailboxVaultHooks", "has_work": "promotedResealHasWork", "drain": "promotedResealDrain" },
+            { "id": "mailbox_spam_learn", "class": "MailboxVaultHooks", "has_work": "spamLearnHasWork", "drain": "spamLearnDrain" },
+            { "id": "mailbox_spam_backfill", "class": "MailboxVaultHooks", "has_work": "spamBackfillHasWork", "drain": "spamBackfillDrain" },
+            { "id": "mailbox_fortress_raise", "class": "MailboxVaultHooks", "has_work": "fortressRaiseHasWork", "drain": "fortressRaiseDrain" },
+            { "id": "mailbox_fortress_lowered", "class": "MailboxVaultHooks", "has_work": "fortressLoweredHasWork", "drain": "fortressLoweredDrain" },
+            { "id": "mailbox_contact_level", "class": "MailboxVaultHooks", "has_work": "contactLevelHasWork", "drain": "contactLevelDrain" },
+            { "id": "mailbox_export", "class": "MailboxVaultHooks", "has_work": "exportHasWork", "drain": "exportDrain" },
+            { "id": "mailbox_fts_fold", "class": "MailboxVaultHooks", "has_work": "ftsFoldHasWork", "drain": "ftsFoldDrain" },
+            { "id": "mailbox_inline_flag_backfill", "class": "MailboxVaultHooks", "has_work": "inlineFlagBackfillHasWork", "drain": "inlineFlagBackfillDrain" },
+            { "id": "mailbox_inline_backfill", "class": "MailboxVaultHooks", "has_work": "inlineBackfillHasWork", "drain": "inlineBackfillDrain" }
+        ],
         "admin_notice": [
             { "name": "mailbox_attention", "class": "MailboxAttentionNotice", "method": "render" }
         ],

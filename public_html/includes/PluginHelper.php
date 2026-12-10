@@ -5,6 +5,7 @@ require_once(__DIR__ . '/ComponentBase.php');
  * PluginHelper - Manages plugin metadata and provides helper functions
  * Extends ComponentBase for common functionality
  *
+ * @version 1.9.0 - validate() reports a vault obligation with no entry, and an entry with no obligation (VaultDeclaredHooks, specs/declared_registration.md WP6)
  * @version 1.8.0 - validate() reports what is wrong with a "contracts" block; forgetActiveSet() drops PluginContracts' entries too (specs/declared_registration.md WP1)
  * @version 1.7.0 - url() and areaPath(): links to a plugin area's pages, built from the word the site gave the area (PluginAreas)
  * @version 1.6.0 - isPluginName() and activePluginRows(): a plg_plugins row whose name is not a folder name is never active and never becomes a path (unseal_daemon.md C3)
@@ -348,6 +349,11 @@ class PluginHelper extends ComponentBase {
 
         // What the plugin implements: every contract declared, every entry well formed
         foreach (PluginContracts::errorsFor($this->name) as $error) {
+            $errors[] = $error;
+        }
+
+        // What it owes the vault and what it lists for it agree
+        foreach (VaultDeclaredHooks::errorsFor($this->name) as $error) {
             $errors[] = $error;
         }
 

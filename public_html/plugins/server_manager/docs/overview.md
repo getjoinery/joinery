@@ -1589,10 +1589,10 @@ current holder; `plane:break_glass_no_holder` (critical) is raised while the
 setting is on and the holder is unset or unfit. Both are raised on this
 management node's own node.
 
-The plugin declares `vaultConsumer.reseals`, and its bootstrap registers the
-re-seal of `CustomerCloudProvision` rows, so a rotation of the holder's key
+The plugin declares `vaultConsumer.reseals` and lists `CustomerCloudProvision`
+under `contracts.vault_reseal_model`, so a rotation of the holder's key
 re-wraps kept passwords. A key rotation refuses on a management node where
-that callback does not load.
+that entry cannot be read.
 
 **A join from a provisioned machine is checked with the provider.** The join
 records the client address this plane can vouch for (behind Cloudflare, the

@@ -26,6 +26,7 @@
  *
  * Run: php tests/deploy/bootstrap_test.php
  *
+ * @version 1.2.0 - every vault hook an active plugin declares is read and callable, and obligations agree with entries
  * @version 1.1.0 - every active plugin's bootstrap loads (PluginBootstraps::failed())
  */
 
@@ -118,6 +119,34 @@ try {
 	check($failed === array(), 'every active plugin\'s bootstrap loads', implode('; ', $lines));
 } catch (\Throwable $e) {
 	check(false, 'every active plugin\'s bootstrap loads', get_class($e) . ': ' . $e->getMessage());
+}
+
+// A plugin's vault hooks are entries in its manifest. One that cannot be read
+// or called refuses every key rotation and shortens every unlock window on
+// this site, and one whose obligations and entries disagree is a re-seal the
+// rotation guard cannot count: a release does not go out over either.
+try {
+	$hooks = VaultDeclaredHooks::get();
+	check($hooks['unreadable'] === null, 'the vault hooks the active plugins declare can be read', (string)$hooks['unreadable']);
+	$lines = array();
+	foreach ($hooks['unusable'] as $contract => $plugins) {
+		foreach ($plugins as $plugin => $why) {
+			$lines[] = $plugin . ' (' . $contract . ': ' . $why . ')';
+		}
+	}
+	check($lines === array(), 'every vault hook an active plugin declares is read and can be called', implode('; ', $lines));
+	$lines = array();
+	foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $manifest_path) {
+		$plugin = basename(dirname((string)$manifest_path));
+		foreach (VaultDeclaredHooks::errorsFor($plugin) as $error) {
+			$lines[] = $plugin . ': ' . $error;
+		}
+	}
+	check($lines === array(), 'every plugin\'s vault obligations and vault hook entries agree', implode('; ', $lines));
+	$unmet = VaultConsumers::unmetObligations();
+	check($unmet === array(), 'every active consumer meets what it owes the vault', json_encode($unmet));
+} catch (\Throwable $e) {
+	check(false, 'the vault hooks the active plugins declare can be read', get_class($e) . ': ' . $e->getMessage());
 }
 
 // ---------------------------------------------------------------------------
