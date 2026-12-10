@@ -1023,7 +1023,7 @@ public static function openAttachment(string $ciphertext, File $file): string {
 }
 ```
 
-The `source` must be a tag the plugin declares in its own `fileSources`. Core's
+The `source` must be a tag the plugin lists under its own `contracts.file_source`. Core's
 own consumers register in code (`File::registerDecryptHook()`).
 
 `File::serve_from_path()` calls the decryptor between reading the

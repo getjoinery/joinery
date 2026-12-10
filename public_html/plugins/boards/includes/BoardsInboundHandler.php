@@ -18,7 +18,7 @@
  * cannot be used to flood their notifications. A member who has lost access to the board, or
  * whose account is not active, is told nothing.
  *
- * Declared in plugin.json (`inboundHandlers`). Implements the mailbox plugin's interface, so
+ * Declared in plugin.json (contracts `mailbox.inbound_handler`). Implements the mailbox plugin's interface, so
  * it exists only while that plugin is active.
  *
  * @version 1.1.0 - the member is told why when their own email could not become a card

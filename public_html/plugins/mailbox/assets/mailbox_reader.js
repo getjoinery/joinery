@@ -3648,7 +3648,7 @@
 			menu.appendChild(print);
 		}
 
-		// Actions other plugins declare (plugin.json mailboxMessageActions), such as
+		// Actions other plugins declare (plugin.json contracts mailbox.message_action), such as
 		// Boards' "Make a card". Offered only on a message the server holds in the clear
 		// at a Standard-level mailbox: the target page reads it through the same checks,
 		// and putting decrypted text into a plugin's tables would break the promise of

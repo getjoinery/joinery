@@ -7,7 +7,7 @@
  * attached to — fil_access_provider names the consumer's AccessGateProvider,
  * fil_access_ref the entity — so a file is exactly as visible as the thing it
  * was posted on, through core's ordinary file serving. Each consumer stamps its
- * own fil_source tag (declared under fileSources in its plugin.json).
+ * own fil_source tag (declared under contracts file_source in its plugin.json).
  *
  * The attachment row is the list a page shows (name, type, size, order); the
  * File is what serves. removeAllFor() takes both away when the entity goes.

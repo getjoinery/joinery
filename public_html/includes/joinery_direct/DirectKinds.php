@@ -4,14 +4,17 @@
  *
  * Registration is declarative, the same idiom the platform already uses for
  * settings, menus and signals. Core kinds are declared in `direct_kinds.json`;
- * a plugin declares its own under `directKinds` in `plugin.json`:
+ * a plugin lists its own under `contracts.direct_kind` in `plugin.json`:
  *
- *   "directKinds": {
- *     "chat": { "handler": "includes/ChatDirectHandler.php", "gate": "contacts" }
+ *   "contracts": {
+ *     "direct_kind": [ { "kind": "chat", "class": "ChatDirectHandler", "gate": "contacts" } ]
  *   }
  *
- * The string shorthand `"chat": "includes/ChatDirectHandler.php"` is equivalent
- * and means the handler supplies its own gate.
+ * The class resolves by name and implements DirectKindHandler; with no `gate`
+ * the handler supplies its own. In direct_kinds.json a kind names a handler
+ * file instead (the string shorthand `"kind": "includes/XHandler.php"` works).
+ * A kind is one holder's: a plugin cannot take a kind core or an earlier
+ * plugin serves.
  *
  * The registry is INSTANCE CONFIGURATION, readable without loading plugin code,
  * so "does this instance serve kind X" is answerable the moment a preflight
@@ -31,6 +34,7 @@
  *                   local store (mail declines a forwarding alias and falls back
  *                   to SMTP, which runs both legs)
  *
+ * @version 1.3 - a plugin's kinds are contracts.direct_kind entries naming a class; a kind already served is not taken over
  * @version 1.2
  * @changelog 1.1 - a leading-underscore key in a registry file is a JSON
  *   comment, not a kind; left in, the served set advertised one.
@@ -60,8 +64,9 @@ class DirectKinds {
 	/**
 	 * kind => ['handler' => path, 'gate' => name|'', 'recipient' => requirement|'', 'plugin' => name|'']
 	 *
-	 * Core entries first, plugin entries after, so a plugin can deliberately
-	 * take over a kind name the same way it can override a core signal.
+	 * Core entries first, plugin entries after. A kind already held is kept:
+	 * a later plugin's entry for it is logged and left out. A plugin entry has
+	 * no handler path ('handler' => ''): its class resolves by name.
 	 */
 	public static function served(): array {
 		if (self::$registry !== null) {
@@ -86,17 +91,21 @@ class DirectKinds {
 		}
 
 		try {
-			foreach (PluginHelper::getActivePlugins() as $plugin_name => $plugin) {
-				$kinds = $plugin->get('directKinds', null);
-				if (!is_array($kinds)) {
+			foreach (PluginContracts::entries('direct_kind') as $entry) {
+				$normalized = self::normalize($entry['kind'], $entry, (string)$entry['_plugin']);
+				if ($normalized === null) {
 					continue;
 				}
-				foreach ($kinds as $kind => $declaration) {
-					$normalized = self::normalize($kind, $declaration, (string)$plugin_name);
-					if ($normalized !== null) {
-						$merged[$normalized['kind']] = $normalized;
-					}
+				if (isset($merged[$normalized['kind']])) {
+					error_log('[DirectKinds] plugin "' . $entry['_plugin'] . '" lists kind "' . $normalized['kind']
+						. '", which is already served; its entry is left out.');
+					continue;
 				}
+				$merged[$normalized['kind']] = $normalized;
+			}
+			// An entry left out at read time is a kind this site refuses.
+			foreach (PluginContracts::unusableIn('direct_kind') as $plugin_name => $why) {
+				error_log("[DirectKinds] plugin '{$plugin_name}' lists Direct kinds that could not all be read; the ones left out are not served.");
 			}
 		} catch (\Throwable $e) {
 			error_log('[DirectKinds] plugin kind registry read failed: ' . $e->getMessage());
@@ -171,22 +180,21 @@ class DirectKinds {
 			return null;
 		}
 
-		$path = $declaration['handler'];
-		$full = ($declaration['plugin'] !== '')
-			? PathHelper::getIncludePath('plugins/' . $declaration['plugin'] . '/' . ltrim($path, '/'))
-			: PathHelper::getIncludePath(ltrim($path, '/'));
-
-		if (!is_file($full)) {
-			error_log('[DirectKinds] handler file for kind "' . $kind . '" not found at ' . $full);
-			return null;
-		}
-		require_once($full);
-
 		$class = $declaration['class'];
-		if ($class === '' || !class_exists($class)) {
-			// Fall back to the filename, which is the convention every handler
-			// follows; a declaration may name the class explicitly instead.
-			$class = pathinfo($path, PATHINFO_FILENAME);
+		if ($declaration['plugin'] === '') {
+			// A core kind names its handler file.
+			$path = $declaration['handler'];
+			$full = PathHelper::getIncludePath(ltrim($path, '/'));
+			if (!is_file($full)) {
+				error_log('[DirectKinds] handler file for kind "' . $kind . '" not found at ' . $full);
+				return null;
+			}
+			require_once($full);
+			if ($class === '' || !class_exists($class)) {
+				// Fall back to the filename, which is the convention every handler
+				// follows; a declaration may name the class explicitly instead.
+				$class = pathinfo($path, PATHINFO_FILENAME);
+			}
 		}
 		if (!class_exists($class) || !in_array('DirectKindHandler', class_implements($class) ?: array(), true)) {
 			error_log('[DirectKinds] kind "' . $kind . '" declares ' . $class . ', which is not a DirectKindHandler.');
@@ -212,7 +220,7 @@ class DirectKinds {
 		if (is_string($declaration)) {
 			$declaration = array('handler' => $declaration);
 		}
-		if (!is_array($declaration) || empty($declaration['handler'])) {
+		if (!is_array($declaration) || ($plugin === '' ? empty($declaration['handler']) : empty($declaration['class']))) {
 			error_log('[DirectKinds] kind "' . $kind . '" declares no handler; skipped.');
 			return null;
 		}
@@ -226,7 +234,7 @@ class DirectKinds {
 		}
 		return array(
 			'kind'      => $kind,
-			'handler'   => (string)$declaration['handler'],
+			'handler'   => (string)($declaration['handler'] ?? ''),
 			'class'     => (string)($declaration['class'] ?? ''),
 			'gate'      => (string)($declaration['gate'] ?? ''),
 			'recipient' => $recipient,

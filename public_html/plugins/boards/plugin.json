@@ -1,6 +1,6 @@
 {
     "name": "Joinery Boards",
-    "version": "0.9.8",
+    "version": "0.9.9",
     "description": "Kanban boards, lists and cards for clubs, nonprofits and small teams, wired into the site's members, notifications, calendar and files. No seat or board limits.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -20,6 +20,15 @@
         "assets/css/boards.css"
     ],
     "contracts": {
+        "file_source": [
+            {"tag": "boards_attachment", "label": "Board attachments", "internal": false, "default_view": false}
+        ],
+        "mailbox.inbound_handler": [
+            {"key": "boards", "class": "BoardsInboundHandler", "label": "Boards"}
+        ],
+        "mailbox.message_action": [
+            {"key": "boards_make_card", "label": "Make a card", "icon": "tasks", "url": "/profile/boards/from_message"}
+        ],
         "upload_purpose": [
             { "purpose": "boards_attachment", "source": "boards_attachment", "label": "board attachment",
               "class": "BoardsUploads", "authorize": "authorizeUpload", "max_bytes": "maxUploadBytes",
@@ -34,9 +43,6 @@
         "access_gate": [
             { "key": "boards_board", "class": "BoardsAttachmentGate" }
         ]
-    },
-    "fileSources": {
-        "boards_attachment": { "label": "Board attachments", "internal": false, "default_view": false }
     },
     "profileMenu": [
         {
@@ -229,19 +235,6 @@
                 "body_template": "{summary}",
                 "link_template": "{board_url}"
             }
-        }
-    },
-    "inboundHandlers": {
-        "boards": {
-            "class": "BoardsInboundHandler",
-            "label": "Boards"
-        }
-    },
-    "mailboxMessageActions": {
-        "boards_make_card": {
-            "label": "Make a card",
-            "icon": "tasks",
-            "url": "/profile/boards/from_message"
         }
     }
 }

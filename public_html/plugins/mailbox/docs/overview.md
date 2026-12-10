@@ -949,11 +949,11 @@ detection, attachment Files, raw retention, the message timeline, sealing rules
 and retention all apply unchanged. If the handler fails, the mail is still
 readable in the mailbox.
 
-A plugin declares its handler in `plugin.json`:
+A plugin lists its handler in `plugin.json` under `contracts`, in a contract the mailbox owns:
 
 ```json
-"inboundHandlers": {
-    "boards": { "class": "BoardsInboundHandler", "label": "Boards" }
+"contracts": {
+    "mailbox.inbound_handler": [ { "key": "boards", "class": "BoardsInboundHandler", "label": "Boards" } ]
 }
 ```
 
@@ -1091,8 +1091,10 @@ Plugins add a button to a message's menu in the reader by declaring it in
 `plugin.json`:
 
 ```json
-"mailboxMessageActions": {
-    "boards_make_card": { "label": "Make a card", "icon": "tasks", "url": "/profile/boards/from_message" }
+"contracts": {
+    "mailbox.message_action": [
+        { "key": "boards_make_card", "label": "Make a card", "icon": "tasks", "url": "/profile/boards/from_message" }
+    ]
 }
 ```
 

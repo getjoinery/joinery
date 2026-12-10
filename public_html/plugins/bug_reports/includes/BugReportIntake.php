@@ -34,7 +34,7 @@
  * @version 1.4.0 - the report and its image save past the model check: the sender has no account here, and the rate buckets admitted it
  * @version 1.3.0 - a new automatic report of a muted fault is filed muted, with no email
  * @version 1.2.0 - FILE_SOURCE: the bug_report_image origin tag lives here, declared
- *   in the plugin's manifest (plugin.json "fileSources", specs/community_shared_components.md C6a).
+ *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
  * @version 1.1.0 - fingerprints; automatic reports merge into the stored one and add their count
  * @version 1.0.0
  */
@@ -50,7 +50,7 @@ class BugReportRefusal extends Exception {
 class BugReportIntake {
 
 	/** Origin tag (fil_source) on an image that arrived with a problem report
-	 *  from another site, declared under "fileSources" in plugin.json. */
+	 *  from another site, declared under contracts "file_source" in plugin.json. */
 	const FILE_SOURCE = 'bug_report_image';
 
 	const BUNDLE_MAX = 262144;

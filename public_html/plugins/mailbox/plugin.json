@@ -1,7 +1,7 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
@@ -23,7 +23,59 @@
         "assets/mailbox_reader.css",
         "assets/css/mailbox.css"
     ],
+    "ownContracts": {
+        "inbound_handler": {
+            "summary": "receives email addressed to one of its features",
+            "status": "internal",
+            "unique": "key",
+            "fields": {
+                "key":   { "kind": "text",  "required": true },
+                "class": { "kind": "class", "required": true, "implements": "InboundAddressHandler" },
+                "label": { "kind": "text",  "required": false }
+            }
+        },
+        "message_action": {
+            "summary": "puts a button on a message in the mailbox reader",
+            "status": "internal",
+            "unique": "key",
+            "fields": {
+                "key":   { "kind": "text", "required": true },
+                "label": { "kind": "text", "required": true },
+                "icon":  { "kind": "text", "required": false },
+                "url":   { "kind": "path", "required": true }
+            }
+        }
+    },
     "contracts": {
+        "direct_kind": [
+            {"kind": "mail", "class": "MailDirectHandler", "gate": "contacts", "recipient": "email_store"}
+        ],
+        "file_source": [
+            {"tag": "email_attachment", "label": "Mail attachments", "internal": false, "default_view": false},
+            {"tag": "mail_import_archive", "label": "Mail import archives", "internal": false, "default_view": false},
+            {"tag": "mailbox_search_index", "label": "Search index", "internal": true, "default_view": false}
+        ],
+        "provisioner": [
+            {"key": "inbound_mail_server", "label": "Inbound mail server", "details": "Provider-specific. For Postfix, verifies port 25 is listening locally. For webhook providers (Mailgun, etc.) this is informational — the provider's own infrastructure handles MX.", "check": {"type": "code", "call": "InboundEmailHealth::checkInboundMailServer"}, "fixed_by_installer": true},
+            {"key": "outbound_forwarding_relay", "label": "Sending route", "details": "The route forwarded mail takes: the active provider's credential, or an SMTP host. Passes while nothing forwards. Unrelated to the ingest relay.", "check": {"type": "code", "call": "InboundEmailHealth::checkForwardingRelay"}},
+            {"key": "imap_feeds_fetching", "label": "Connected mailboxes are fetching", "details": "Every enabled IMAP feed can open its mailbox. Fails naming each feed that is broken — authorization revoked or expired, or unreachable for several polls in a row — with the reason and the fix. Passes silently when there are no feeds.", "check": {"type": "code", "call": "InboundEmailHealth::checkImapFeeds"}},
+            {"key": "domain_dns_records", "label": "DNS records for inbound domains", "details": "Each enabled inbound domain needs an MX record pointing here and an SPF record.", "check": {"type": "code", "call": "InboundEmailHealth::checkDomainDns"}},
+            {"key": "sealing_mailbox_holders", "label": "Protected mailboxes have someone to seal to", "details": "A Private mailbox encrypts its mail to one member's vault as it arrives. With no member, several members, or a member who holds no vault, there is no key — so incoming mail is HELD rather than stored in the clear, and senders retry until their queues expire. Fails naming each affected mailbox.", "check": {"type": "code", "call": "InboundEmailHealth::checkSealingMailboxHolders"}},
+            {"key": "handler_alias_levels", "label": "Feature email addresses are on unprotected domains", "details": "A plugin's own address (such as the Boards address for email-to-card) hands each message it stores to that plugin. On a domain set to Private or Fortress the mail is sealed, so it is stored but never handed over and the feature is silently off. Fails naming each such address. Passes silently when no plugin has an address.", "check": {"type": "code", "call": "InboundEmailHealth::checkHandlerAliasLevels"}},
+            {"key": "search_index_engine", "label": "Sealed mailbox search index (ext-sqlite3 + FTS5)", "details": "A vault-holding mailbox's sender/subject/body columns are ciphertext at rest and cannot be searched in SQL; MailboxIndex builds a disposable, in-window-only FTS5 index instead.", "check": {"type": "code", "call": "InboundEmailHealth::checkSearchIndexEngine"}, "fixed_by_installer": true},
+            {"key": "search_index_storage", "label": "Sealed mailbox search index is one file per owner", "details": "Each mailbox owner's persisted search index is one sealed file at one path, so a second copy has no name to take. Fails naming any file record left from the shape this replaced (where every persist wrote a new one and relied on deleting the last), any copy from that shape that no file record holds any more, and any stray file in the index directory, with what the indexes occupy. The mailbox index sweep under Retention removes the stray files and the unheld copies. Reported to a management node, where a failure fails the node's health.", "check": {"type": "code", "call": "InboundEmailHealth::checkSearchIndexStorage"}, "fleet_report": true},
+            {"key": "content_spam_scanner", "label": "Spam scanner on this server", "details": "Ships with the mail stack: install_email.sh installs rspamd, a stateless milter that stamps spam headers the app reads. Where this server receives mail directly, verified wired into Postfix's milter chain and answering on 11332. A deployment fronted by a relay or a webhook provider has its mail scanned before it arrives and is not checked. The mail setup repairs drift: Run setup again on the Plugins page.", "check": {"type": "code", "call": "InboundEmailHealth::checkContentSpamScanner"}, "fixed_by_installer": true},
+            {"key": "relay_reachable", "label": "Hardened relay reachable", "details": "A relay without a shell answers one pinned, signed health ping over its own HTTPS API; the failure class (refused, unreachable, pin mismatch, signature refused) names what stopped it. No-op on colocated deployments. Fixed from the mailbox Setup tab (and, for a managed relay, Server Manager), never by a script on this server.", "check": {"type": "code", "call": "InboundEmailHealth::checkRelayReachable"}},
+            {"key": "relay_spool_draining", "label": "Relay spool draining", "details": "The main box pulls sealed mail off the relay spool every cron pass. Verifies a pull ran in the last 30 minutes so sealed mail is reaching the inbox. No-op on colocated deployments.", "check": {"type": "code", "call": "InboundEmailHealth::checkRelaySpoolDraining"}},
+            {"key": "relay_map_fresh", "label": "Relay alias map fresh", "details": "The relay validates recipients against a synced alias map. Verifies the map the relay is running matches the current domains/aliases, so a newly created alias is not bounced. No-op on colocated deployments.", "check": {"type": "code", "call": "InboundEmailHealth::checkRelayMapFresh"}},
+            {"key": "origin_hidden", "label": "Origin IP not in mail DNS", "details": "Once a relay exists, the main box IP must not appear in any hosted domain's mail DNS (a single leak defeats the hidden origin). Checks every hosted domain's MX. No-op on colocated deployments.", "check": {"type": "code", "call": "InboundEmailHealth::checkOriginHidden"}},
+            {"key": "outbound_transport_class", "label": "Sent mail leaves via an API provider", "details": "When sent mail leaves through a provider (the default), compose sends use that provider's HTTP API so the box IP never enters the Received chain. Verifies that provider submits over an API, not SMTP. No-op when sent mail leaves through the relay, or on colocated deployments.", "check": {"type": "code", "call": "InboundEmailHealth::checkOutboundTransportClass"}},
+            {"key": "outbound_origin_leak", "label": "No origin leak in sent mail", "details": "Scans the delivered headers of the most recent out-and-back origin-leak probe for the main box IP or hostname. No-op when sent mail leaves through the relay, on colocated deployments, or until a probe has been round-tripped (run one from the Relay tab).", "check": {"type": "code", "call": "InboundEmailHealth::checkOutboundOriginLeak"}}
+        ],
+        "rollout_payload": [
+            {"key": "relay", "class": "RelayRolloutPayload"},
+            {"key": "relay_shard", "class": "RelayShardRolloutPayload"}
+        ],
         "vault_window_caps": [
             { "class": "MailboxVaultHooks", "method": "windowCaps" }
         ],
@@ -104,11 +156,6 @@
               "class": "MailImportService", "status": "setupStepStatus", "active": "setupStepActive" }
         ]
     },
-    "fileSources": {
-        "email_attachment": { "label": "Mail attachments", "internal": false, "default_view": false },
-        "mail_import_archive": { "label": "Mail import archives", "internal": false, "default_view": false },
-        "mailbox_search_index": { "label": "Search index", "internal": true, "default_view": false }
-    },
     "vaultConsumer": {
         "order": 20,
         "reseals": true,
@@ -151,147 +198,6 @@
             "url": "/profile/mailbox/settings",
             "icon": "envelope",
             "order": 88
-        }
-    ],
-    "provisioners": [
-        {
-            "key": "inbound_mail_server",
-            "label": "Inbound mail server",
-            "details": "Provider-specific. For Postfix, verifies port 25 is listening locally. For webhook providers (Mailgun, etc.) this is informational — the provider's own infrastructure handles MX.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkInboundMailServer"
-            },
-            "fixed_by_installer": true
-        },
-        {
-            "key": "outbound_forwarding_relay",
-            "label": "Sending route",
-            "details": "The route forwarded mail takes: the active provider's credential, or an SMTP host. Passes while nothing forwards. Unrelated to the ingest relay.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkForwardingRelay"
-            }
-        },
-        {
-            "key": "imap_feeds_fetching",
-            "label": "Connected mailboxes are fetching",
-            "details": "Every enabled IMAP feed can open its mailbox. Fails naming each feed that is broken — authorization revoked or expired, or unreachable for several polls in a row — with the reason and the fix. Passes silently when there are no feeds.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkImapFeeds"
-            }
-        },
-        {
-            "key": "domain_dns_records",
-            "label": "DNS records for inbound domains",
-            "details": "Each enabled inbound domain needs an MX record pointing here and an SPF record.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkDomainDns"
-            }
-        },
-        {
-            "key": "sealing_mailbox_holders",
-            "label": "Protected mailboxes have someone to seal to",
-            "details": "A Private mailbox encrypts its mail to one member's vault as it arrives. With no member, several members, or a member who holds no vault, there is no key — so incoming mail is HELD rather than stored in the clear, and senders retry until their queues expire. Fails naming each affected mailbox.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkSealingMailboxHolders"
-            }
-        },
-        {
-            "key": "handler_alias_levels",
-            "label": "Feature email addresses are on unprotected domains",
-            "details": "A plugin's own address (such as the Boards address for email-to-card) hands each message it stores to that plugin. On a domain set to Private or Fortress the mail is sealed, so it is stored but never handed over and the feature is silently off. Fails naming each such address. Passes silently when no plugin has an address.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkHandlerAliasLevels"
-            }
-        },
-        {
-            "key": "search_index_engine",
-            "label": "Sealed mailbox search index (ext-sqlite3 + FTS5)",
-            "details": "A vault-holding mailbox's sender/subject/body columns are ciphertext at rest and cannot be searched in SQL; MailboxIndex builds a disposable, in-window-only FTS5 index instead.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkSearchIndexEngine"
-            },
-            "fixed_by_installer": true
-        },
-        {
-            "key": "search_index_storage",
-            "label": "Sealed mailbox search index is one file per owner",
-            "details": "Each mailbox owner's persisted search index is one sealed file at one path, so a second copy has no name to take. Fails naming any file record left from the shape this replaced (where every persist wrote a new one and relied on deleting the last), any copy from that shape that no file record holds any more, and any stray file in the index directory, with what the indexes occupy. The mailbox index sweep under Retention removes the stray files and the unheld copies. Reported to a management node, where a failure fails the node's health.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkSearchIndexStorage"
-            },
-            "fleet_report": true
-        },
-        {
-            "key": "content_spam_scanner",
-            "label": "Spam scanner on this server",
-            "details": "Ships with the mail stack: install_email.sh installs rspamd, a stateless milter that stamps spam headers the app reads. Where this server receives mail directly, verified wired into Postfix's milter chain and answering on 11332. A deployment fronted by a relay or a webhook provider has its mail scanned before it arrives and is not checked. The mail setup repairs drift: Run setup again on the Plugins page.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkContentSpamScanner"
-            },
-            "fixed_by_installer": true
-        },
-        {
-            "key": "relay_reachable",
-            "label": "Hardened relay reachable",
-            "details": "A relay without a shell answers one pinned, signed health ping over its own HTTPS API; the failure class (refused, unreachable, pin mismatch, signature refused) names what stopped it. No-op on colocated deployments. Fixed from the mailbox Setup tab (and, for a managed relay, Server Manager), never by a script on this server.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkRelayReachable"
-            }
-        },
-        {
-            "key": "relay_spool_draining",
-            "label": "Relay spool draining",
-            "details": "The main box pulls sealed mail off the relay spool every cron pass. Verifies a pull ran in the last 30 minutes so sealed mail is reaching the inbox. No-op on colocated deployments.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkRelaySpoolDraining"
-            }
-        },
-        {
-            "key": "relay_map_fresh",
-            "label": "Relay alias map fresh",
-            "details": "The relay validates recipients against a synced alias map. Verifies the map the relay is running matches the current domains/aliases, so a newly created alias is not bounced. No-op on colocated deployments.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkRelayMapFresh"
-            }
-        },
-        {
-            "key": "origin_hidden",
-            "label": "Origin IP not in mail DNS",
-            "details": "Once a relay exists, the main box IP must not appear in any hosted domain's mail DNS (a single leak defeats the hidden origin). Checks every hosted domain's MX. No-op on colocated deployments.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkOriginHidden"
-            }
-        },
-        {
-            "key": "outbound_transport_class",
-            "label": "Sent mail leaves via an API provider",
-            "details": "When sent mail leaves through a provider (the default), compose sends use that provider's HTTP API so the box IP never enters the Received chain. Verifies that provider submits over an API, not SMTP. No-op when sent mail leaves through the relay, or on colocated deployments.",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkOutboundTransportClass"
-            }
-        },
-        {
-            "key": "outbound_origin_leak",
-            "label": "No origin leak in sent mail",
-            "details": "Scans the delivered headers of the most recent out-and-back origin-leak probe for the main box IP or hostname. No-op when sent mail leaves through the relay, on colocated deployments, or until a probe has been round-tripped (run one from the Relay tab).",
-            "check": {
-                "type": "code",
-                "call": "InboundEmailHealth::checkOutboundOriginLeak"
-            }
         }
     ],
     "vaultGatedSettings": [
@@ -824,18 +730,6 @@
             "helptext": "How long the uploaded archive is kept after an import finishes, so it can be undone and re-run. 0 keeps archives indefinitely. Archives picked from a member's own Drive are never deleted, only released."
         }
     ],
-    "rolloutPayloads": {
-        "relay": "RelayRolloutPayload",
-        "relay_shard": "RelayShardRolloutPayload"
-    },
-    "directKinds": {
-        "mail": {
-            "handler": "includes/MailDirectHandler.php",
-            "class": "MailDirectHandler",
-            "gate": "contacts",
-            "recipient": "email_store"
-        }
-    },
     "signals": {
         "mail_import.scanned": {
             "label": "Mail archive ready to choose",

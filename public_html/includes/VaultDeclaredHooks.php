@@ -303,7 +303,7 @@ class VaultDeclaredHooks {
 		$orphan = !isset(FileSourceDeclarations::catalog()[$source]);
 		foreach ($unusable as $plugin => $why) {
 			// The plugin's own tags, whichever way it is unusable: a manifest
-			// whose `contracts` block is malformed still declares fileSources.
+			// whose vault entries are unusable still lists its file tags.
 			if (in_array($source, FileSourceDeclarations::tagsOf($plugin), true)) {
 				return true;
 			}
@@ -485,7 +485,7 @@ class VaultDeclaredHooks {
 			case 'file_decrypt_stream':
 				$source = $entry['source'] ?? null;
 				if (!is_string($source) || !in_array($source, FileSourceDeclarations::tagsOf($plugin), true)) {
-					return "'source' must be a tag this plugin declares in fileSources";
+					return "'source' must be a tag this plugin lists under contracts 'file_source'";
 				}
 				return null;
 		}

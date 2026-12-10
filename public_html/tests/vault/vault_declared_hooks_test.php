@@ -148,9 +148,10 @@ $dir = harness_scratch_dir('vault_declared_hooks');
 
 $manifest_a = array(
 	'name' => 'wdh_a',
-	'fileSources' => array('wdh_tag' => array('label' => 'Fixture files')),
+	// (the file tag is listed with the contracts below)
 	'vaultConsumer' => array('order' => 20, 'reseals' => true, 'caches' => true, 'client_reseals' => array('wdh_scope')),
 	'contracts' => array(
+		'file_source' => array(array('tag' => 'wdh_tag', 'label' => 'Fixture files')),
 		'vault_reseal' => array(array('class' => 'WdhHooks', 'method' => 'resealA')),
 		'vault_reseal_model' => array(array('class' => 'CalendarEntry')),
 		'vault_wipe' => array(array('class' => 'WdhHooks', 'method' => 'wipeThrows'), array('class' => 'WdhHooks', 'method' => 'wipeA')),
@@ -340,7 +341,8 @@ check(VaultDeclaredHooks::get()['unusable']['vault_window_caps'] === array() && 
 	'and with the row gone nothing is held back');
 
 // A manifest that parses and whose `contracts` block is not an object: its
-// fileSources still read, so its tag is in the catalog, and is still blocked.
+// file tags (here under the retired key, which is still read) are in the
+// catalog, and are still blocked.
 $stand_up(array('wdh_g' => array('name' => 'wdh_g', 'fileSources' => array('wdh_g_tag' => array('label' => 'G files')), 'contracts' => array('not', 'an', 'object'))));
 check((VaultDeclaredHooks::get()['unusable']['file_decrypt']['wdh_g'] ?? null) === PluginContracts::UNUSABLE_MANIFEST
 	&& isset(FileSourceDeclarations::catalog()['wdh_g_tag']) && VaultDeclaredHooks::sourceBlocked('wdh_g_tag'),
@@ -423,7 +425,7 @@ check($has('wdh_e', "vaultConsumer 'reseals' is not true") && $has('wdh_e', "vau
 check($has('wdh_f', "must be a .js file under plugins/wdh_f/assets/") && $has('wdh_f', "names a 'class' or a 'script'"),
 	'a client re-seal entry needs a model or a script of the plugin\'s own');
 check($has('wdh_f', 'both foreground and on the long lane'), 'deferred work cannot be both foreground and long');
-check($has('wdh_f', "must be a tag this plugin declares in fileSources"), 'a file hook names a tag of the plugin\'s own');
+check($has('wdh_f', "must be a tag this plugin lists under contracts 'file_source'"), 'a file hook names a tag of the plugin\'s own');
 check($has('wdh_f', 'is not a model'), 'a re-sealed model is a model');
 check(!isset(VaultDeclaredHooks::get()['decrypt'][File::SOURCE_DRIVE]) && !VaultDeclaredHooks::sourceBlocked(File::SOURCE_DRIVE),
 	'an entry naming core\'s tag is not used, and core\'s files are still served');

@@ -15,7 +15,7 @@
 
 class ForumUploads {
 
-	/** Origin tag on a forum attachment, declared under fileSources in plugin.json. */
+	/** Origin tag on a forum attachment, declared under contracts file_source in plugin.json. */
 	const FILE_SOURCE = 'forum_attachment';
 
 	/** Most files on one post. */

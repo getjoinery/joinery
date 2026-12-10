@@ -74,7 +74,7 @@ See `specs/implemented/fast_serve_uploads.md` for the full specification.
 
 Every `File` row carries an optional `fil_source` tag — a short string naming **where the file came from**, stamped by whatever code created it. It is a categorization label only: it has no bearing on access, which flows entirely through `is_viewable()` / `fil_private`.
 
-The value is opaque to `File` — it stores and filters on the string but attaches no behavior to any value. Core's tags are `File::SOURCE_*` constants declared in `File::core_source_catalog()`; a plugin declares its own under `fileSources` in `plugin.json` and keeps the constant on one of its classes (see [Drive § Origin tags](drive.md#origin-tags--where-a-file-came-from) and the [Plugin Developer Guide](plugin_developer_guide.md#file-origin-tags-declarative)).
+The value is opaque to `File` — it stores and filters on the string but attaches no behavior to any value. Core's tags are `File::SOURCE_*` constants declared in `File::core_source_catalog()`; a plugin lists its own under `contracts.file_source` in `plugin.json` and keeps the constant on one of its classes (see [Drive § Origin tags](drive.md#origin-tags--where-a-file-came-from) and the [Plugin Developer Guide](plugin_developer_guide.md#file-origin-tags-declarative)).
 
 | Source key | Constant | Set at |
 |-----------|----------|--------|

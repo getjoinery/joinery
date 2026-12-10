@@ -1,7 +1,10 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "0.9.5",
+    "version": "0.9.6",
     "contracts": {
+        "signal_subscriber": [
+            {"name": "email_lists_address_verified", "class": "EmailListSubscriptions", "method": "on_email_verified", "signals": ["account.email_verified"]}
+        ],
         "store.checkout_requirement": [
             { "class": "NewsletterSignupRequirement" }
         ],
@@ -224,16 +227,6 @@
                 "body_template": "A user subscribed to the \"{mailing_list_name}\" mailing list.",
                 "link_template": "/plugins/email_lists/admin/admin_mailing_lists"
             }
-        }
-    },
-    "signalSubscribers": {
-        "email_lists_address_verified": {
-            "file": "includes/EmailListSubscriptions.php",
-            "class": "EmailListSubscriptions",
-            "method": "on_email_verified",
-            "signals": [
-                "account.email_verified"
-            ]
         }
     }
 }

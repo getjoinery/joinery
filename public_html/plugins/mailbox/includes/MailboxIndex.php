@@ -103,7 +103,7 @@
  *   (the unseal daemon) reads as locked, not as a blob to rebuild over
  * @version 1.15 - the fold lock is a PostgreSQL advisory lock, not a world-writable /dev/shm file
  * @version 1.14 - FILE_SOURCE: the mailbox_search_index origin tag lives here, declared
- *   in the plugin's manifest (plugin.json "fileSources", specs/community_shared_components.md C6a).
+ *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
  * @version 1.13 - FORMAT 3: the persisted index is a SealedFileContainer (the
  *   platform's one chunked format); every older blob is rebuilt once, in its
  *   owner's unlock window
@@ -140,7 +140,7 @@ class MailboxIndex {
 
 	/** Origin tag (fil_source) on the sealed FTS5 blob — read server-side only,
 	 *  never streamed via serve_from_path. Declared "internal" under
-	 *  "fileSources" in plugin.json, so no browse surface lists it. */
+	 *  contracts "file_source" in plugin.json, so no browse surface lists it. */
 	const FILE_SOURCE = 'mailbox_search_index';
 
 	const SHM_DIR = '/dev/shm';

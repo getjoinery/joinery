@@ -79,7 +79,7 @@ section('Shipped manifests');
 foreach (glob(PathHelper::getAbsolutePath('plugins') . '/*/plugin.json') as $manifest_path) {
 	$m = json_decode((string)file_get_contents($manifest_path), true);
 	$name = basename(dirname($manifest_path));
-	foreach ((array)($m['provisioners'] ?? array()) as $p) {
+	foreach ((array)($m['contracts']['provisioner'] ?? array()) as $p) {
 		check(!array_key_exists('script', (array)$p), "{$name}: {$p['key']} declares no script");
 		if (!empty($p['fixed_by_installer'])) {
 			check(!empty($m['host_installer']), "{$name}: {$p['key']} is fixed_by_installer and the plugin has a host_installer");

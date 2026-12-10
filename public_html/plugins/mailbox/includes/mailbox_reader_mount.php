@@ -251,7 +251,7 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 		'maxFileBytes'      => MailboxSender::MAX_UPLOAD_BYTES,
 		'maxTotalBytes'     => MailboxSender::MAX_TOTAL_BYTES,
 		'fortress'          => !empty($opts['fortress']),
-		// Buttons other plugins add to a message (plugin.json mailboxMessageActions);
+		// Buttons other plugins add to a message (plugin.json contracts mailbox.message_action);
 		// the script offers them on Standard-level mailboxes only.
 		// A conversation another feature's link asked the reader to open (?open=N): the
 		// mailbox and thread, already checked against the viewer's grants.

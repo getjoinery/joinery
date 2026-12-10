@@ -776,7 +776,7 @@ class ProtectOptinTest {
 		check(is_array($decoded), 'plugin.json parses');
 
 		$reader_text = array();
-		foreach (($decoded['provisioners'] ?? array()) as $prov) {
+		foreach (($decoded['contracts']['provisioner'] ?? array()) as $prov) {
 			$reader_text[] = (string)($prov['label'] ?? '');
 			$reader_text[] = (string)($prov['details'] ?? '');
 		}

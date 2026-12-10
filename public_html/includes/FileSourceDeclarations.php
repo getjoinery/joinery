@@ -4,13 +4,16 @@
  *
  * Every file row carries an origin tag (`fil_source`) saying what made it, and the
  * catalog says what each tag is called and whether listings show it. Core's own
- * tags are written in File::core_source_catalog(). A plugin declares its tags in
- * its `plugin.json`:
+ * tags are written in File::core_source_catalog(). A plugin lists its tags in
+ * its `plugin.json` under contracts:
  *
- *   "fileSources": {
- *     "forum_attachment": { "label": "Forum attachments", "internal": false, "default_view": false }
+ *   "contracts": {
+ *     "file_source": [
+ *       { "tag": "forum_attachment", "label": "Forum attachments", "internal": false, "default_view": false }
+ *     ]
  *   }
  *
+ *   tag          What the file rows carry. Required.
  *   label        Human name. Listing filters and pickers show it. Required.
  *   internal     A file the system made for its own use; no browse surface lists
  *                it. Optional, default false.
@@ -19,6 +22,15 @@
  *
  * Every plugin on disk is read, active or not: an inactive plugin's files keep
  * their name, and an internal tag stays unlisted while its plugin is off.
+ * This class is the reader and the checker of the contract: it does not go
+ * through PluginContracts::entries(), which reads active plugins only, and
+ * the rule for a tag two plugins claim is the one written here.
+ *
+ * Files outlive manifests. A manifest that still has the retired top-level
+ * `fileSources` key (tag => declaration) is refused when its plugin is
+ * validated, and is still read here, for the catalog, the flags and tagsOf()
+ * alike: a plugin left behind by an upgrade keeps its internal tags unlisted
+ * and its files' owner known. A tag listed both ways takes the entry.
  *
  * A tag core owns cannot be declared by a plugin, and two plugins cannot declare
  * the same tag. Either is reported by errorsFor() (run when a plugin is
@@ -30,6 +42,7 @@
  * sbx_{plugin}, labelled by its title (sandboxTags()). No native plugin may be
  * named sbx..., so it cannot collide.
  *
+ * @version 1.5 - tags are contracts.file_source entries; the retired fileSources key is refused and still read
  * @version 1.4 - tagsOf(): the tags one plugin's manifest declares
  * @version 1.3 - each installed sandboxed plugin that takes uploads names its files' tag (spec sandboxed_plugin_uploads)
  * @version 1.2 - a tag two plugins claim goes to the active plugin installed first, not to directory order
@@ -44,10 +57,10 @@ class FileSourceDeclarations {
 	/** @var array|null tag => spec, the merged catalog */
 	private static $catalog = null;
 
-	/** @var array|null plugin => raw fileSources map from its manifest */
+	/** @var array|null plugin => tag => declaration from its manifest */
 	private static $manifests = null;
 
-	/** @var array plugin => true, for a plugin whose fileSources is not an object */
+	/** @var array plugin => true, for a plugin whose file_source list is malformed */
 	private static $malformed = array();
 
 	/** @var array tag => spec, declared at runtime by a test process */
@@ -109,7 +122,7 @@ class FileSourceDeclarations {
 	public static function errorsFor(string $plugin, ?array $against = null): array {
 		$manifests = self::manifests();
 		if (isset(self::$malformed[$plugin])) {
-			return array('fileSources must be an object of tag => declaration');
+			return array("contracts 'file_source' must be a list of entries, each an object with a tag");
 		}
 		$declared = $manifests[$plugin] ?? array();
 
@@ -117,16 +130,16 @@ class FileSourceDeclarations {
 		$errors = array();
 		foreach ($declared as $tag => $spec) {
 			foreach (self::shapeErrors($tag, $spec) as $error) {
-				$errors[] = "fileSources '{$tag}': {$error}";
+				$errors[] = "contracts 'file_source' '{$tag}': {$error}";
 			}
 			if (isset($core[$tag])) {
-				$errors[] = "fileSources '{$tag}': core already owns this tag";
+				$errors[] = "contracts 'file_source' '{$tag}': core already owns this tag";
 			}
 			foreach ($manifests as $other => $other_declared) {
 				if ($other === $plugin) continue;
 				if ($against !== null && !in_array($other, $against, true)) continue;
 				if (array_key_exists($tag, $other_declared)) {
-					$errors[] = "fileSources '{$tag}': also declared by plugin '{$other}'";
+					$errors[] = "contracts 'file_source' '{$tag}': also declared by plugin '{$other}'";
 				}
 			}
 		}
@@ -208,8 +221,9 @@ class FileSourceDeclarations {
 	// ── internals ───────────────────────────────────────────────────────────
 
 	/**
-	 * plugin => its fileSources map, every plugin on disk, in directory order.
-	 * A plugin whose fileSources is not an object is noted in $malformed instead.
+	 * plugin => tag => declaration, every plugin on disk, in directory order.
+	 * A plugin whose file_source list is not a list of entries with a tag is
+	 * noted in $malformed, and what could be read of it is still kept.
 	 */
 	/**
 	 * The tag of each installed sandboxed plugin whose manifest takes uploads:
@@ -245,13 +259,36 @@ class FileSourceDeclarations {
 		foreach ((array)glob($plugin_dir . '/*/plugin.json') as $path) {
 			$plugin = basename(dirname($path));
 			$data = json_decode((string)@file_get_contents($path), true);
-			if (!is_array($data) || !array_key_exists('fileSources', $data)) continue;
-			$declared = $data['fileSources'];
-			if (!is_array($declared) || ($declared !== array() && array_is_list($declared))) {
-				self::$malformed[$plugin] = true;
-				continue;
+			if (!is_array($data)) continue;
+			$declared = array();
+			$found = false;
+			// The retired key first, so an entry for the same tag stands over it.
+			if (array_key_exists('fileSources', $data) && is_array($data['fileSources'])
+					&& ($data['fileSources'] === array() || !array_is_list($data['fileSources']))) {
+				$declared = $data['fileSources'];
+				$found = true;
 			}
-			$out[$plugin] = $declared;
+			$block = is_array($data['contracts'] ?? null) ? $data['contracts'] : array();
+			if (array_key_exists('file_source', $block)) {
+				$entries = $block['file_source'];
+				if (!is_array($entries) || ($entries !== array() && !array_is_list($entries))) {
+					self::$malformed[$plugin] = true;
+				} else {
+					foreach ($entries as $entry) {
+						if (!is_array($entry) || !isset($entry['tag']) || !is_string($entry['tag'])) {
+							self::$malformed[$plugin] = true;
+							continue;
+						}
+						$tag = $entry['tag'];
+						unset($entry['tag']);
+						$declared[$tag] = $entry;
+					}
+					$found = true;
+				}
+			}
+			if ($found) {
+				$out[$plugin] = $declared;
+			}
 		}
 
 		self::$manifests = $out;

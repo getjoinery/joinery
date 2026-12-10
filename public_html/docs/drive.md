@@ -38,7 +38,7 @@ $file = File::createFromBytes($bytes, $display_name, $mime, $owner_id, $restrict
 Every file carries `fil_source`, a short key naming the subsystem that created it
 (NULL means a legacy row from before the tags). **Stamp one when you store a file,
 and declare it.** Core's own tags are `File::SOURCE_*` constants declared in
-`File::core_source_catalog()`. A plugin declares its tags under `fileSources` in its
+`File::core_source_catalog()`. A plugin lists its tags under `contracts.file_source` in its
 `plugin.json` and keeps the constant on one of its own classes (see the
 [Plugin Developer Guide](plugin_developer_guide.md#file-origin-tags-declarative)).
 `File::source_catalog()` merges the two and is the one place that says what each

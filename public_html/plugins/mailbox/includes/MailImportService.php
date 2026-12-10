@@ -19,7 +19,7 @@
  * @changelog 1.6 - attention(): 'unaccounted' is a finished run's entries never decided
  *   (the counters are recounted from the entries, so the old sum check could not fire) (B68)
  * @changelog 1.5 - FILE_SOURCE: the mail_import_archive origin tag lives here, declared
- *   in the plugin's manifest (plugin.json "fileSources", specs/community_shared_components.md C6a).
+ *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
  * @version 1.4
  * @changelog 1.4 - nextBatch(): when the next batch lands and how big it is,
  *   from the runner's own observed cadence — what the page's countdown shows —
@@ -43,7 +43,7 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
 class MailImportService {
 
 	/** Origin tag (fil_source) on an uploaded mbox/zip/tar held for the life of
-	 *  its import run, not a Drive item. Declared under "fileSources" in
+	 *  its import run, not a Drive item. Declared under contracts "file_source" in
 	 *  plugin.json, and NOT internal on purpose: someone uploaded it deliberately,
 	 *  and either the run cleans it up or it sits there taking space, which
 	 *  whoever pays for the space has to be able to see. */

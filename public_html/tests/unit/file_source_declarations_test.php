@@ -10,7 +10,7 @@
  * File origin tags declared by plugins.
  *
  * Core's own tags live in File::core_source_catalog(); a plugin declares its
- * tags under "fileSources" in plugin.json, and File::source_catalog() merges
+ * tags under contracts "file_source" in plugin.json, and File::source_catalog() merges
  * every plugin on disk over core. Proven against the real tree (every declared
  * tag appears, under its label) and against a stand-in plugins directory of
  * hand-made manifests: an inactive plugin's internal tag stays internal, a tag
@@ -36,7 +36,9 @@ $catalog = File::source_catalog();
 $declared_count = 0;
 foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*/plugin.json') as $path) {
 	$data = json_decode((string)file_get_contents($path), true);
-	foreach ((array)($data['fileSources'] ?? array()) as $tag => $spec) {
+	check(!array_key_exists('fileSources', (array)$data), basename(dirname($path)) . ' does not carry the retired fileSources key');
+	foreach ((array)($data['contracts']['file_source'] ?? array()) as $spec) {
+		$tag = $spec['tag'];
 		$declared_count++;
 		check(isset($catalog[$tag]) && $catalog[$tag]['label'] === $spec['label'],
 			basename(dirname($path)) . " declares '{$tag}' and the catalog carries it as '{$spec['label']}'",
@@ -80,9 +82,27 @@ $manifests = array(
 		'extra_key' => array('label' => 'Extra', 'colour' => 'red'),
 		'secret_idx' => array('label' => 'Secret index', 'internal' => true, 'note' => 'a stray key'),
 	)),
-	'fff_list'      => array('fileSources' => array(array('label' => 'A list, not an object'))),
+	// Written as an object, where a list of entries belongs.
+	'fff_list'      => array('contracts' => array('file_source' => array('a_tag' => array('label' => 'An object, not a list')))),
+	// Left behind by an upgrade: the retired top-level key, still read.
+	'ggg_old'       => array('fileSources' => array(
+		'old_upload' => array('label' => 'Old uploads'),
+		'old_index'  => array('label' => 'Old index', 'internal' => true),
+	)),
+	// Both ways for one tag: the entry stands.
+	'hhh_both'      => array('fileSources' => array('both_tag' => array('label' => 'From the old key', 'internal' => true)),
+		'contracts' => array('file_source' => array(array('tag' => 'both_tag', 'label' => 'From the entry')))),
 );
+// The fixtures above are written as tag => declaration; on disk each is an
+// entry under contracts.file_source, but for the three that say otherwise.
 foreach ($manifests as $plugin => $manifest) {
+	if (!in_array($plugin, array('fff_list', 'ggg_old', 'hhh_both'), true)) {
+		$entries = array();
+		foreach ($manifest['fileSources'] as $tag => $spec) {
+			$entries[] = array('tag' => $tag) + $spec;
+		}
+		$manifest = array('contracts' => array('file_source' => $entries));
+	}
 	mkdir("$dir/$plugin");
 	file_put_contents("$dir/$plugin/plugin.json", json_encode(array('name' => $plugin) + $manifest));
 }
@@ -134,8 +154,22 @@ check(count(FileSourceDeclarations::errorsFor('ddd_second', array('aaa_dormant')
 	&& count(FileSourceDeclarations::errorsFor('ddd_second', array('ccc_first'))) === 1,
 	'a clash is judged against the plugins named (activation names the active ones)');
 $list = FileSourceDeclarations::errorsFor('fff_list');
-check(count($list) === 1 && strpos($list[0], 'must be an object') !== false,
-	'a fileSources list (not an object) is reported', json_encode($list));
+check(count($list) === 1 && strpos($list[0], 'must be a list of entries') !== false,
+	'a file_source object (not a list) is reported', json_encode($list));
+
+// Files outlive manifests: the retired key is refused at activation and still read.
+check(isset($catalog['old_upload']) && $catalog['old_upload']['label'] === 'Old uploads',
+	'a tag under the retired fileSources key keeps its name');
+check(in_array('old_index', File::internal_sources(), true) && !File::source_is_listable('old_index'),
+	'and an internal one stays unlisted');
+check(FileSourceDeclarations::tagsOf('ggg_old') === array('old_upload', 'old_index'), 'and tagsOf() counts them as the plugin\'s own');
+check($catalog['both_tag']['label'] === 'From the entry' && $catalog['both_tag']['internal'] === false,
+	'a tag listed both ways takes the entry', json_encode($catalog['both_tag']));
+PluginContracts::useForTest($dir, array('ggg_old'));
+$retired = PluginContracts::errorsFor('ggg_old');
+check(count($retired) === 1 && strpos($retired[0], '"fileSources" key is retired') !== false && strpos($retired[0], "'file_source'") !== false,
+	'the manifest check refuses the retired key and names the contract', json_encode($retired));
+PluginContracts::resetForTests();
 check(FileSourceDeclarations::errorsFor('aaa_dormant') === array(), 'a well-formed manifest passes');
 
 // ---------------------------------------------------------------------------

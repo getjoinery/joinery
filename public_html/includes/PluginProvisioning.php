@@ -8,7 +8,7 @@
  * other resources a plugin needs at runtime. It only ever DETECTS and
  * REPORTS — it never executes a fix.
  *
- * A plugin declares its dependencies as a `provisioners` array in plugin.json.
+ * A plugin lists its dependencies under `contracts.provisioner` in plugin.json.
  * Each provisioner carries a `check` object whose `type` is either:
  *   - `code`  — invoke the plugin's own resource-acquisition routine and catch
  *               its failure (the most accurate check; sees what PHP reaches out
@@ -23,6 +23,7 @@
  * (tasks/PluginHealthReport.php) and its result recorded, so a management
  * node reads it with the rest of the node's status. See recordFleetReport().
  *
+ * @version 1.9 - provisioners are contracts.provisioner entries; errorsFor() checks each check at activation; one written wrong shows as a failed check
  * @version 1.8 - the fleet report carries core's Composer check (composerCheck: the composerAutoLoad setting
  *                accepted, and ComposerValidator finding the loaded vendor tree whole), so a node carrying a
  *                refused path or a broken vendor tree says so to its management node without a shell
@@ -51,7 +52,7 @@ class PluginProvisioning {
     const PROBE_TIMEOUT = 5;
 
     /**
-     * Read the declared `provisioners` from every ACTIVE plugin's plugin.json.
+     * Read the `contracts.provisioner` entries of every ACTIVE plugin.
      * Plugins that declare none are omitted.
      *
      * @return array [pluginName => [provisioner declaration, ...], ...]
@@ -59,12 +60,86 @@ class PluginProvisioning {
     public static function getProvisioners() {
         $result = [];
         foreach (PluginHelper::getActivePlugins() as $name => $helper) {
-            $declared = $helper->get('provisioners', []);
-            if (is_array($declared) && !empty($declared)) {
+            $declared = self::listed((string)$name);
+            if (!empty($declared)) {
                 $result[$name] = $declared;
             }
         }
         return $result;
+    }
+
+    /**
+     * What a plugin lists under contracts.provisioner, as written. Read from
+     * the manifest itself, not through PluginContracts::entries(), which
+     * leaves out an entry it cannot use: a dependency check that is written
+     * wrong must show as a failed check, never as no check. Something listed
+     * that is not a list reads as one unusable entry.
+     *
+     * @return array
+     */
+    private static function listed(string $plugin): array {
+        $manifest = PluginContracts::manifestFor($plugin);
+        $block = is_array($manifest) && is_array($manifest['contracts'] ?? null) ? $manifest['contracts'] : array();
+        if (!array_key_exists('provisioner', $block)) {
+            return array();
+        }
+        $listed = $block['provisioner'];
+        return (is_array($listed) && array_is_list($listed)) ? $listed : array($listed);
+    }
+
+    /**
+     * What is wrong with what a plugin lists under contracts.provisioner,
+     * beyond the entry's shape (PluginContracts::errorsFor() reads that):
+     * the inside of each `check`. Run when a plugin is validated and on
+     * every sync.
+     *
+     * @return string[]
+     */
+    public static function errorsFor(string $plugin): array {
+        $errors = array();
+        foreach (self::listed($plugin) as $i => $declaration) {
+            $problem = self::declarationProblem($plugin, $declaration);
+            if ($problem !== null) {
+                $name = (is_array($declaration) && is_string($declaration['key'] ?? null)) ? "'{$declaration['key']}'" : 'entry ' . ($i + 1);
+                $errors[] = "contracts 'provisioner' {$name}: {$problem}";
+            }
+        }
+        return $errors;
+    }
+
+    /** Why a listed provisioner cannot be run as written, or null. No check is run. */
+    private static function declarationProblem(string $plugin, $declaration): ?string {
+        if (!is_array($declaration) || !is_string($declaration['key'] ?? null) || trim($declaration['key']) === '') {
+            return 'an entry is an object with a key';
+        }
+        if (array_key_exists('script', $declaration)) {
+            return "'script' is not read; declare \"fixed_by_installer\": true when the plugin's host_installer fixes this check";
+        }
+        $manifest = PluginContracts::manifestFor($plugin);
+        $installer = is_array($manifest) ? ($manifest['host_installer'] ?? '') : '';
+        if (!empty($declaration['fixed_by_installer']) && !(is_string($installer) && $installer !== '')) {
+            return 'fixed_by_installer is set, but the plugin declares no host_installer to run';
+        }
+        $check = $declaration['check'] ?? null;
+        if (!is_array($check) || !is_string($check['type'] ?? null)) {
+            return "'check' needs a type";
+        }
+        if ($check['type'] === 'code') {
+            if (!is_string($check['call'] ?? null) || substr_count($check['call'], '::') !== 1) {
+                return "a code check's 'call' must be in Class::method form";
+            }
+            return null;
+        }
+        if ($check['type'] === 'probe') {
+            if (($check['probe'] ?? 'tcp') !== 'tcp') {
+                return "unsupported probe kind '" . (string)$check['probe'] . "'";
+            }
+            if (!is_string($check['host'] ?? null) || $check['host'] === '') {
+                return 'a probe needs a host';
+            }
+            return null;
+        }
+        return "unknown check type '{$check['type']}'";
     }
 
     /**
@@ -79,8 +154,14 @@ class PluginProvisioning {
         $output = [];
         foreach (self::getProvisioners() as $plugin => $provisioners) {
             $output[$plugin] = [];
-            foreach ($provisioners as $declaration) {
-                if (!is_array($declaration) || empty($declaration['key'])) {
+            foreach ($provisioners as $i => $declaration) {
+                if (!is_array($declaration) || !is_string($declaration['key'] ?? null) || trim($declaration['key']) === '') {
+                    // Written wrong: a failed check, never a missing one.
+                    $key = 'entry_' . ($i + 1);
+                    $output[$plugin][$key] = [
+                        'key' => $key, 'label' => 'Dependency check ' . ($i + 1), 'details' => '',
+                        'state' => 'error', 'reason' => 'This dependency check is not written as an object with a key, so it cannot be run.',
+                    ];
                     continue;
                 }
                 $output[$plugin][$declaration['key']] = self::runOne($plugin, $declaration);

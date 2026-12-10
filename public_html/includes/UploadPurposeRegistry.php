@@ -25,7 +25,7 @@
  *         "restrictions": "uploadRestrictions" } ] }
  *
  * source is the origin tag the File gets (the plugin's own, plugin.json
- * "fileSources"). The rest name public static methods of the class:
+ * contracts "file_source"). The rest name public static methods of the class:
  *
  *   authorize     (int $user_id, array $input): ?string   null to allow, else why not
  *   max_bytes     (): int                                 optional; 0 or absent is no cap

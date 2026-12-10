@@ -177,17 +177,19 @@ instance (a declared, tunable setting).
 
 ## Serving a kind: the plugin surface
 
-A plugin puts a payload on the pipe by declaring it in `plugin.json`:
+A plugin puts a payload on the pipe by listing it in `plugin.json` under `contracts`:
 
 ```json
-"directKinds": {
-  "chat": { "handler": "includes/ChatDirectHandler.php", "gate": "contacts", "recipient": "owner" }
+"contracts": {
+  "direct_kind": [
+    { "kind": "chat", "class": "ChatDirectHandler", "gate": "contacts", "recipient": "owner" }
+  ]
 }
 ```
 
-The string shorthand `"chat": "includes/ChatDirectHandler.php"` is equivalent and
-means the handler supplies its own `gate`; `class` names the handler class when it
-differs from the filename.
+`class` is one of the plugin's own classes, found by name, and implements
+`DirectKindHandler`. With no `gate` the handler supplies its own. A kind is one
+holder's: a kind core serves, or one an active plugin holds, is refused.
 
 **`recipient` declares who the kind can land on** — a requirement over the facts
 the address resolver reports, judged by the framework at every gate site so no
@@ -246,7 +248,7 @@ way a sealed part is ever opened.
 **Authorization is per-kind.** The contact gate — full sender address plus a
 sending domain bound to the verified instance signature, matched against
 `imc_mailbox_contacts` — is exported as a canned gate, declared as
-`"gate": "contacts"` in the `directKinds` entry; the framework then runs it and
+`"gate": "contacts"` in the `direct_kind` entry; the framework then runs it and
 never calls a handler `gate`, so such a handler implements only `ingest`. Mail uses
 it; a new kind declares it or supplies its own `gate`. Handlers receive typed
 envelope and part objects — named accessors for sender, recipient, manifest, roles,
@@ -500,7 +502,7 @@ and a mark.
   `plugins/mailbox/includes/DirectMailTransport.php` declared to `EmailSender`.
 - Receiving: the `/.well-known/joinery-direct` route (`ajax/joinery_direct.php`),
   `includes/joinery_direct/DirectReceiver.php`, and the kind registry from
-  `direct_kinds.json` plus `directKinds` declarations.
+  `direct_kinds.json` plus the `contracts.direct_kind` entries of active plugins.
 - Consent: `imc_mailbox_contacts` (see the [Mailbox plugin
   overview](../plugins/mailbox/docs/overview.md)).
 - Storage for the mail kind: `iem_inbound_email_messages` and

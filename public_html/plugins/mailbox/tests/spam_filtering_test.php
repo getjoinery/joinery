@@ -332,7 +332,7 @@ class SpamFilteringTest {
 				$k . ' is managed: machine-written, never on a form');
 		}
 		$prov = array();
-		foreach (($manifest['provisioners'] ?? array()) as $p) {
+		foreach (($manifest['contracts']['provisioner'] ?? array()) as $p) {
 			$prov[(string)($p['key'] ?? '')] = $p;
 		}
 		check(($prov['content_spam_scanner']['fixed_by_installer'] ?? null) === true

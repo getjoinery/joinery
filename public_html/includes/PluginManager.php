@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.42 - validation refuses, and sync warns of, a dependency check that cannot be run as written
  * @version 1.41 - validation refuses, and sync warns of, a vault obligation and vault hook entries that do not agree (VaultDeclaredHooks)
  * @version 1.40 - sync also names the internal contracts of a plugin Joinery did not build (PluginContracts::unreadFor)
  * @version 1.39 - sync names the contracts of an active plugin whose owner plugin is not installed (PluginContracts::uncheckedFor)
@@ -746,6 +747,12 @@ class PluginManager extends AbstractExtensionManager {
         // every key rotation, and one listed and not promised is one the
         // rotation guard cannot count while the plugin is switched off.
         foreach (VaultDeclaredHooks::errorsFor((string)$plugin_name) as $error) {
+            $results['valid'] = false;
+            $results['errors'][] = $error;
+        }
+
+        // A dependency check written wrong would never run.
+        foreach (PluginProvisioning::errorsFor((string)$plugin_name) as $error) {
             $results['valid'] = false;
             $results['errors'][] = $error;
         }
@@ -2068,6 +2075,10 @@ class PluginManager extends AbstractExtensionManager {
             // A warning here too, never a refusal: the vault's read sites fail
             // closed on their own for a plugin whose hooks do not add up.
             foreach (VaultDeclaredHooks::errorsFor($active_name) as $error) {
+                error_log("PluginManager sync: plugin '{$active_name}': {$error}");
+                $result['warnings'][] = "Plugin '{$active_name}': {$error}";
+            }
+            foreach (PluginProvisioning::errorsFor($active_name) as $error) {
                 error_log("PluginManager sync: plugin '{$active_name}': {$error}");
                 $result['warnings'][] = "Plugin '{$active_name}': {$error}";
             }

@@ -1,6 +1,6 @@
 {
     "name": "Joinery Messenger",
-    "version": "0.9.2",
+    "version": "0.9.3",
     "description": "WhatsApp-style messaging in the member area: conversations and groups with near-realtime delivery, read receipts, typing indicators, replies, reactions and attachments.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -20,6 +20,12 @@
         "assets/css/messenger.css"
     ],
     "contracts": {
+        "direct_kind": [
+            {"kind": "chat", "class": "ChatDirectHandler", "gate": "contacts", "recipient": "owner"}
+        ],
+        "file_source": [
+            {"tag": "messenger_attachment", "label": "Message attachments", "internal": false, "default_view": false}
+        ],
         "file_decrypt_stream": [
             { "source": "messenger_attachment", "class": "MessengerVaultHooks", "method": "openAttachmentStream" }
         ],
@@ -29,17 +35,6 @@
         "access_gate": [
             { "key": "messenger_conversation", "class": "MessengerAttachmentGate" }
         ]
-    },
-    "fileSources": {
-        "messenger_attachment": { "label": "Message attachments", "internal": false, "default_view": false }
-    },
-    "directKinds": {
-        "chat": {
-            "handler": "includes/ChatDirectHandler.php",
-            "class": "ChatDirectHandler",
-            "gate": "contacts",
-            "recipient": "owner"
-        }
     },
     "vaultConsumer": {
         "order": 30,

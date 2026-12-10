@@ -3,7 +3,7 @@
  * InboundAddressHandler - what a plugin implements to receive mail addressed to one
  * of its features.
  *
- * A plugin declares the handler in plugin.json (`inboundHandlers`), and a store-mode
+ * A plugin declares the handler in plugin.json (contracts `mailbox.inbound_handler`), and a store-mode
  * alias that names it (`iea_handler`) hands every new message to it after the message
  * is stored. See InboundHandlerRegistry and plugins/mailbox/docs/overview.md.
  *

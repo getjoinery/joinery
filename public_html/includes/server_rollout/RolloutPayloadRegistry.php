@@ -2,14 +2,15 @@
 /**
  * RolloutPayloadRegistry - payload key to class (specs/server_rollouts.md D2).
  *
- * Core's payloads are listed in CORE. A plugin declares its own in its
- * plugin.json:
+ * Core's payloads are listed in CORE. A plugin lists its own in its
+ * plugin.json under contracts (an internal contract, a key is one holder's):
  *
- *   "rolloutPayloads": { "relay": "RelayRolloutPayload" }
+ *   "contracts": { "rollout_payload": [ { "key": "relay", "class": "RelayRolloutPayload" } ] }
  *
  * and they resolve only while the plugin is active, so a run whose payload's
  * plugin was turned off has no payload and cannot advance or be believed.
  *
+ * @version 1.2 - a plugin's payloads are contracts.rollout_payload entries; core's keys are not taken over
  * @version 1.1 - core payload management_node (specs/server_rollouts.md D7)
  * @version 1.0
  */
@@ -37,15 +38,10 @@ class RolloutPayloadRegistry {
 		if (self::$declared === null) {
 			$found = self::CORE;
 			try {
-				foreach (PluginHelper::getActivePlugins() as $plugin_name => $plugin) {
-					$declared = $plugin->get('rolloutPayloads', null);
-					if (!is_array($declared)) {
-						continue;
-					}
-					foreach ($declared as $key => $class) {
-						if (is_string($key) && is_string($class) && preg_match('/^[a-z][a-z0-9_]{0,39}$/', $key)) {
-							$found[$key] = $class;
-						}
+				foreach (PluginContracts::entries('rollout_payload') as $entry) {
+					$key = $entry['key'];
+					if (preg_match('/^[a-z][a-z0-9_]{0,39}$/', $key) && !isset($found[$key])) {
+						$found[$key] = $entry['class'];
 					}
 				}
 			} catch (\Throwable $e) {

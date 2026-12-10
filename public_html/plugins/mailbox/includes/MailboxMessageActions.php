@@ -2,11 +2,12 @@
 /**
  * MailboxMessageActions - buttons other plugins add to a message in the reader.
  *
- * A plugin declares them in plugin.json:
+ * A plugin lists them in plugin.json under contracts, in the contract the
+ * mailbox owns (plugins/mailbox/plugin.json, ownContracts):
  *
- *   "mailboxMessageActions": {
- *       "boards_make_card": { "label": "Make a card", "icon": "tasks", "url": "/profile/boards/from_message" }
- *   }
+ *   "contracts": { "mailbox.message_action": [
+ *       { "key": "boards_make_card", "label": "Make a card", "icon": "tasks", "url": "/profile/boards/from_message" }
+ *   ] }
  *
  * The reader (mailbox_reader.js) renders each after the built-in items and opens
  * `{url}?message_id=N`. Standard-level mailboxes only: a Private-level row is decrypted for
@@ -17,6 +18,7 @@
  * access rule (MailboxViewer::canReadMessage) and the Standard-level rule, so an action never
  * widens access to a message.
  *
+ * @version 1.1 - actions are entries of the mailbox's own contract mailbox.message_action
  * @version 1.0
  */
 
@@ -30,27 +32,15 @@ class MailboxMessageActions {
 	public static function declared(): array {
 		$out = array();
 		try {
-			foreach (PluginHelper::getActivePlugins() as $plugin_name => $plugin) {
-				$actions = $plugin->get('mailboxMessageActions', null);
-				if (!is_array($actions)) {
-					continue;
-				}
-				foreach ($actions as $key => $decl) {
-					$url = is_array($decl) ? trim((string)($decl['url'] ?? '')) : '';
-					$label = is_array($decl) ? trim((string)($decl['label'] ?? '')) : '';
-					// One leading slash: a same-site path, never "//host" or a scheme.
-					if ($label === '' || !preg_match('#^/[^/\\\\]#', $url) || preg_match('#[\x00-\x1f]#', $url)) {
-						error_log('[MailboxMessageActions] ignoring malformed action "' . $key . '" in ' . $plugin_name);
-						continue;
-					}
-					$out[] = array(
-						'key'    => (string)$key,
-						'label'  => $label,
-						'icon'   => (string)($decl['icon'] ?? ''),
-						'url'    => $url,
-						'plugin' => (string)$plugin_name,
-					);
-				}
+			// The reader has already refused a url that is not a same-site path.
+			foreach (PluginContracts::entries('mailbox.message_action') as $entry) {
+				$out[] = array(
+					'key'    => (string)$entry['key'],
+					'label'  => trim((string)$entry['label']),
+					'icon'   => (string)($entry['icon'] ?? ''),
+					'url'    => trim((string)$entry['url']),
+					'plugin' => (string)$entry['_plugin'],
+				);
 			}
 		} catch (\Throwable $e) {
 			error_log('[MailboxMessageActions] reading plugin actions failed: ' . $e->getMessage());

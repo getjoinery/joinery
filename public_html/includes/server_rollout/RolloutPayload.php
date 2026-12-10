@@ -30,7 +30,7 @@
  * is done before it is called, and stays done whatever it finds or throws.
  *
  * A payload is registered by key in RolloutPayloadRegistry: core's in its
- * CORE list, a plugin's in its plugin.json under `rolloutPayloads`, which
+ * CORE list, a plugin's in its plugin.json under contracts `rollout_payload`, which
  * resolves only while that plugin is active.
  *
  * @version 1.3 - a payload's own afterDone(): its check once the run is done

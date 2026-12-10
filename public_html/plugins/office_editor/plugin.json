@@ -1,6 +1,6 @@
 {
     "name": "Office Editor",
-    "version": "0.8.2",
+    "version": "0.8.3",
     "description": "Open Word and Excel files from Drive in the browser, edit them and save them back, alone or together. The editor runs on this server, so the files never leave it. Standard-level files only.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -11,6 +11,10 @@
         "php": ">=8.0"
     },
     "contracts": {
+        "provisioner": [
+            {"key": "editor_installed", "label": "Document editor installed on this server", "details": "The installer puts the editor on this server and lets the site start it. It refuses a server with under 2 GB of memory and no swap.", "check": {"type": "code", "call": "OfficeEditorHealth::checkInstalled"}, "fixed_by_installer": true},
+            {"key": "members_may_use", "label": "Members can use the editor", "details": "At least one member has no tier, or is on a tier that leaves Edit Documents in Drive on. Otherwise Drive offers the editor to nobody.", "check": {"type": "code", "call": "OfficeEditorHealth::checkMembersMay"}}
+        ],
         "drive_opener": [
             { "key": "office_editor", "label": "Open in editor",
               "extensions": ["docx", "doc", "docm", "dotx", "dot", "dotm", "odt", "ott", "rtf", "xlsx", "xls", "xlsm", "xlsb", "xltx", "xlt", "xltm", "ods", "ots", "pptx", "ppt", "pptm", "potx", "pot", "potm", "odp", "otp"],
@@ -29,21 +33,6 @@
         "drive",
         "documents",
         "spreadsheets"
-    ],
-    "provisioners": [
-        {
-            "key": "editor_installed",
-            "label": "Document editor installed on this server",
-            "details": "The installer puts the editor on this server and lets the site start it. It refuses a server with under 2 GB of memory and no swap.",
-            "check": { "type": "code", "call": "OfficeEditorHealth::checkInstalled" },
-            "fixed_by_installer": true
-        },
-        {
-            "key": "members_may_use",
-            "label": "Members can use the editor",
-            "details": "At least one member has no tier, or is on a tier that leaves Edit Documents in Drive on. Otherwise Drive offers the editor to nobody.",
-            "check": { "type": "code", "call": "OfficeEditorHealth::checkMembersMay" }
-        }
     ],
     "settings": [
         {

@@ -1,6 +1,6 @@
 {
     "name": "Forum",
-    "version": "0.9.5",
+    "version": "0.9.6",
     "description": "A discussion forum: categories, topics and replies that members find and read months later, with public categories search engines can index.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -19,6 +19,9 @@
         "assets/css/forum.css"
     ],
     "contracts": {
+        "file_source": [
+            {"tag": "forum_attachment", "label": "Forum attachments", "internal": false, "default_view": false}
+        ],
         "space_type": [
             { "type": "forum_category", "class": "ForumCategory" }
         ],
@@ -151,13 +154,6 @@
             "helptext": "Per file. The server's own upload limit still applies on top of this."
         }
     ],
-    "fileSources": {
-        "forum_attachment": {
-            "label": "Forum attachments",
-            "internal": false,
-            "default_view": false
-        }
-    },
     "signals": {
         "forum.topic_created": {
             "label": "New topic in a category you watch",

@@ -30,6 +30,7 @@
  *   list    a list of non-empty strings, at least one
  *   map     an object whose values are strings
  *   int     a whole number
+ *   object  an object, not empty; what is inside is the contract's own reader's to check
  *
  * and may name one field as `unique` (one plugin alone may hold a value) with
  * the values core itself holds as `reserved`. A contract declared "single"
@@ -104,6 +105,7 @@
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.9.0 - the object kind; the seven retired top-level keys are refused by errorsFor(), each naming its contract
  * @version 1.8.1 - errorsFor() refuses the retired top-level bootstrap key
  * @version 1.8.0 - unusableIn(): the active plugins that list a contract and did not have every entry read, for a caller that fails closed; sole() is built on it; manifestFor() (WP6)
  * @version 1.7.0 - the `int` kind; a single contract ("single") and sole(), requireCallable() and entriesOrFail() for a caller that fails closed (WP5)
@@ -120,7 +122,21 @@ class PluginContracts {
 	const NAME_PATTERN  = '/^[a-z][a-z0-9_]{0,63}$/';
 	const CLASS_PATTERN = '/^[A-Za-z_][A-Za-z0-9_]*$/';
 	const STATUSES      = array('alpha', 'beta', 'stable', 'internal');
-	const KINDS         = array('text', 'class', 'method', 'path', 'bool', 'list', 'map', 'int');
+	const KINDS         = array('text', 'class', 'method', 'path', 'bool', 'list', 'map', 'int', 'object');
+
+	/**
+	 * Top-level plugin.json keys that are no longer read, each with the
+	 * contract its entries are listed under. errorsFor() refuses them.
+	 */
+	const RETIRED_KEYS  = array(
+		'signalSubscribers'     => 'signal_subscriber',
+		'directKinds'           => 'direct_kind',
+		'fileSources'           => 'file_source',
+		'provisioners'          => 'provisioner',
+		'rolloutPayloads'       => 'rollout_payload',
+		'inboundHandlers'       => 'mailbox.inbound_handler',
+		'mailboxMessageActions' => 'mailbox.message_action',
+	);
 	const FOLDER_PATTERN = '/^(?:includes|data)(?:\/[a-z][a-z0-9_]{0,63})+$/';
 
 	/** @var array|null contract => declaration */
@@ -559,6 +575,11 @@ class PluginContracts {
 			$errors[] = 'the "bootstrap" key is retired: no plugin file is run to register anything; '
 				. 'list what the plugin registers under "contracts" and remove the key';
 		}
+		foreach (self::RETIRED_KEYS as $key => $contract) {
+			if (array_key_exists($key, $manifest)) {
+				$errors[] = "the \"{$key}\" key is retired and not read: list its entries under \"contracts\" as '{$contract}'";
+			}
+		}
 		if (array_key_exists('ownContracts', $manifest)) {
 			$own = $manifest['ownContracts'];
 			if (!is_array($own) || ($own !== array() && array_is_list($own))) {
@@ -988,6 +1009,11 @@ class PluginContracts {
 						if (!is_string($item)) $ok = false;
 					}
 					if (!$ok) $errors[] = "'{$field}' must be an object whose values are strings";
+					break;
+				case 'object':
+					if (!is_array($value) || $value === array() || array_is_list($value)) {
+						$errors[] = "'{$field}' must be an object";
+					}
 					break;
 			}
 		}

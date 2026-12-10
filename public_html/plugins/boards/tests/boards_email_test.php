@@ -436,8 +436,8 @@ boards_refused(boards_call('boards_email', $viewer, array('op' => 'reset', 'boar
 section('Declarations');
 
 $manifest = json_decode(file_get_contents(PathHelper::getIncludePath('plugins/boards/plugin.json')), true);
-check(($manifest['inboundHandlers']['boards']['class'] ?? '') === 'BoardsInboundHandler', 'plugin.json declares the Boards handler');
-check(($manifest['mailboxMessageActions']['boards_make_card']['url'] ?? '') === '/profile/boards/from_message', 'and the Make a card reader action');
+check(($manifest['contracts']['mailbox.inbound_handler'][0] ?? null) === array('key' => 'boards', 'class' => 'BoardsInboundHandler', 'label' => 'Boards'), 'plugin.json lists the Boards handler');
+check(($manifest['contracts']['mailbox.message_action'][0]['url'] ?? '') === '/profile/boards/from_message' && ($manifest['contracts']['mailbox.message_action'][0]['key'] ?? '') === 'boards_make_card', 'and the Make a card reader action');
 check(isset($manifest['signals']['boards.email_refused']) && $manifest['signals']['boards.email_refused']['notify']['default_email'] === false,
 	'and the in-app-only "email not used" signal');
 

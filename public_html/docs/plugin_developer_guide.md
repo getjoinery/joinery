@@ -74,7 +74,7 @@ Two services are not optional. A plugin that does either job another way is unsa
 
 The parts of each listed contract that are least settled. An author building on one keeps these at arm's length.
 
-**Every contract.** A plugin registers by declaring, in a folder core reads or in `plugin.json` ([Registering](#registering-declarative)). The key a contract is declared under is not part of what is listed: seven older contracts have a top-level key of their own, and the rest are under `contracts`.
+**Every contract.** A plugin registers by declaring, in a folder core reads or in `plugin.json` ([Registering](#registering-declarative)). The key a contract is declared under is not part of what is listed.
 
 | Contract | Least settled |
 |---|---|
@@ -180,13 +180,13 @@ Before diving in, a quick reference for the four common things plugins need to r
 | Tables and columns | `$field_specifications` in a data class under `data/` — applied automatically on install and sync | [Table Creation](#table-creation-automatic) |
 | Admin menu entries | `adminMenu` key in `plugin.json` — created on activate, removed on deactivate/uninstall | [Plugin Menus](#plugin-menus-declarative) |
 | Default plugin settings | `settings` array in `plugin.json` — seeded on activate and sync | [Plugin Settings](#plugin-settings-declarative) |
-| Signals your plugin emits, or reactions to existing signals | `signals` / `signalSubscribers` keys in `plugin.json` | [Plugin Signals & Subscribers](#plugin-signals--subscribers-declarative) |
+| Signals your plugin emits, or reactions to existing signals | `signals` key in `plugin.json`, and `contracts.signal_subscriber` entries | [Plugin Signals & Subscribers](#plugin-signals--subscribers-declarative) |
 | A cloud-offload store profile (move rows' bytes to a bucket) | `storage_profiles` array in `plugin.json` — a `StorageProfile` class name | [Storage Profiles](#storage-profiles-declarative) |
 | Public pages that belong in the sitemap and the SEO inventory | `publicPaths` key in `plugin.json` — a list of same-site paths, e.g. `["/forum"]` | [SEO Metadata](seo_metadata.md#what-is-enumerated) |
-| Receiving email addressed to a feature of your plugin | `inboundHandlers` key in `plugin.json` — handler key → `InboundAddressHandler` class | [Mailbox: email handlers](../plugins/mailbox/docs/overview.md#email-handlers-and-personal-addresses) |
-| A button on a message in the mailbox reader | `mailboxMessageActions` key in `plugin.json` — action key → label, icon, same-site url | [Mailbox: buttons on a message](../plugins/mailbox/docs/overview.md#buttons-on-a-message-in-the-reader) |
-| A cross-instance payload kind on the Joinery Direct channel | `directKinds` key in `plugin.json` — kind name → handler class (`gate`/`ingest`) | [Joinery Direct](joinery_direct.md#serving-a-kind-the-plugin-surface) |
-| Something to put on a server this site creates (a relay, say) | `rolloutPayloads` key in `plugin.json` — payload key → `RolloutPayload` class | [Server Rollouts](server_rollouts.md#writing-a-payload) |
+| Receiving email addressed to a feature of your plugin | `contracts` entries under `mailbox.inbound_handler` in `plugin.json` — a key and an `InboundAddressHandler` class | [Mailbox: email handlers](../plugins/mailbox/docs/overview.md#email-handlers-and-personal-addresses) |
+| A button on a message in the mailbox reader | `contracts` entries under `mailbox.message_action` in `plugin.json` — key, label, icon, same-site url | [Mailbox: buttons on a message](../plugins/mailbox/docs/overview.md#buttons-on-a-message-in-the-reader) |
+| A cross-instance payload kind on the Joinery Direct channel | `contracts.direct_kind` entries in `plugin.json` — a kind and its handler class (`gate`/`ingest`) | [Joinery Direct](joinery_direct.md#serving-a-kind-the-plugin-surface) |
+| Something to put on a server this site creates (a relay, say) | `contracts.rollout_payload` entries in `plugin.json` — a key and a `RolloutPayload` class | [Server Rollouts](server_rollouts.md#writing-a-payload) |
 | Default content in models that open to packs (products, versions, settings) | a content pack folder in `content_packs/` — applied once per install | [Content Packs](#content-packs) |
 | Other initial data (seed rows, categories, etc.) | `.sql` file in `migrations/`, numbered for order, idempotent | [Migration System](#migration-system) |
 | Activate/deactivate logic | `activate.php`, `deactivate.php` at the plugin root, each defining `{plugin}_activate()` / `_deactivate()` | [Plugin Lifecycle](#plugin-lifecycle) |
@@ -203,10 +203,10 @@ A plugin is PHP, pages and browser script. It never needs a server program of it
 | Your page and this site | An API action, called with `joineryApi.post('{plugin}/{action}', {...})`. The visitor's session is the credential; a signed-out visitor is admitted by `allow_guest`. | [Exposing API Actions](#exposing-api-actions), [API § Browser sessions](api.md#browser-sessions-page-javascript) |
 | Your page, kept current ("near real time") | The same API action, asked again on a timer by `joineryPoll.create()` (`assets/js/joinery-poll.js`): one to three seconds while something is happening, slower when idle. | below |
 | Two visitors' browsers, live (voice, video, a shared cursor, a game) | The browser's own WebRTC. The site only passes the few setup messages between them, through two API actions and the poll above. | below |
-| A person here and a person on another Joinery site | Joinery Direct, a `directKinds` entry in `plugin.json`. Signed, consent-gated, addressed to a person. | [Joinery Direct](joinery_direct.md#serving-a-kind-the-plugin-surface) |
+| A person here and a person on another Joinery site | Joinery Direct, a `contracts.direct_kind` entry in `plugin.json`. Signed, consent-gated, addressed to a person. | [Joinery Direct](joinery_direct.md#serving-a-kind-the-plugin-surface) |
 | This site telling an outside service that something happened | A signal; the operator points a webhook at it. | [Plugin Signals & Subscribers](#plugin-signals--subscribers-declarative), [Webhooks](webhooks.md) |
 | This site calling an outside service | An ordinary HTTPS request from your logic or a scheduled task. The service is a dependency and needs the owner's approval. | [Scheduled Tasks](scheduled_tasks.md) |
-| Email arriving for a feature of your plugin | `inboundHandlers` in `plugin.json`. | [Mailbox: email handlers](../plugins/mailbox/docs/overview.md#email-handlers-and-personal-addresses) |
+| Email arriving for a feature of your plugin | A `mailbox.inbound_handler` entry under `contracts` in `plugin.json`. | [Mailbox: email handlers](../plugins/mailbox/docs/overview.md#email-handlers-and-personal-addresses) |
 | Work that takes longer than a request | A scheduled task. | [Scheduled Tasks](scheduled_tasks.md) |
 
 **Keeping a page current.** Give the page one "what changed since X" action and poll it. The poll helper never overlaps requests, backs off when the server struggles, and pauses while the tab is hidden (`pauseWhenHidden: false` keeps it going). A held connection (a WebSocket, server-sent events, a long poll) ties up one PHP worker per open tab, and a site has few. The messenger is the worked example: `plugins/messenger/logic/messenger_poll_logic.php` and `plugins/messenger/assets/js/messenger.js`.
@@ -540,8 +540,8 @@ Email templates name an area page through a variable the sender fills from the a
 > In particular, `provides` does **not** create any dependency, capability, or routing effect;
 > declaring `provides: ["widget-support"]` does not make another plugin able to `depends` on it.
 > The keys the loader actually consumes are `name`, `version`, `description`, `requires`,
-> `depends`/`conflicts`, `settings`, `adminMenu`, `profileMenu`, `provisioners`,
-> `directKinds`, `rolloutPayloads`, `inboundHandlers`, `mailboxMessageActions`, `appAccess`, `host_installer`, `host_remover`, `receives_upgrades`, `included_in_publish`,
+> `depends`/`conflicts`, `settings`, `adminMenu`, `profileMenu`, `contracts`, `ownContracts`,
+> `signals`, `appAccess`, `host_installer`, `host_remover`, `receives_upgrades`, `included_in_publish`,
 > `audience`, `status`, and `deprecated`/`superseded_by`.
 
 #### Licensing and maturity metadata
@@ -673,7 +673,7 @@ Activation also refuses when a package needs a PHP version or extension the site
 
 The runner `maintenance_scripts/install_tools/_plugin_installers_start.sh` executes every **active** plugin's declared installer at the root moments without systemd: the container `CMD` (every start), `install.sh` site builds, and `upgrade.php`. On a bare-metal site the host converger (below) runs them when the active set changes, and an admin can run one plugin's installer again from the Plugins page (see [Host setup](#host-setup-the-last-install-run-and-run-setup-again)); a managed node's detail page in Server Manager also runs every installer (Actions → Run Plugin Installers, a `run_plugin_installers` job). A machine with no site (a Docker host, a relay; the runner's `--machine` mode) has no plugins and runs no plugin installer, only its host set, so the action is not offered there. The runner is fail-safe — an installer failure logs a warning and never blocks container start. It holds one kernel lock for the whole of every run, taken before anything changes the host; a second runner started beside it (a cron tick, an agent job, an operator's `sudo`) waits for the lock, ten minutes at most, and then runs, and only a holder that outlives the wait makes it print who holds the lock and since when and exit 0 having done nothing; `--only=<core installer>` runs a single core installer under that lock and nothing else, and `--only-plugin=<plugin>` one active plugin's installer (see [Deploy and Upgrade](deploy_and_upgrade.md#who-owns-the-code-and-how-the-browser-upgrades)). The Mailbox plugin's `provisioning/install_email.sh` is the reference implementation.
 
-Activation cannot run a `host_installer` itself (web requests lack root), but the host converger — a root timer every site install leaves behind, see [Deploy and Upgrade](deploy_and_upgrade.md#who-owns-the-code-and-how-the-browser-upgrades) — runs the installers within a minute of a change in the active set, so a newly activated plugin's services arrive without a shell. Still pair the installer with `provisioners` entries (below), declared `fixed_by_installer`, so the admin UI detects missing host state and offers Run setup again; on Docker nodes a container restart runs the installer automatically.
+Activation cannot run a `host_installer` itself (web requests lack root), but the host converger — a root timer every site install leaves behind, see [Deploy and Upgrade](deploy_and_upgrade.md#who-owns-the-code-and-how-the-browser-upgrades) — runs the installers within a minute of a change in the active set, so a newly activated plugin's services arrive without a shell. Still pair the installer with `contracts.provisioner` entries (below), declared `fixed_by_installer`, so the admin UI detects missing host state and offers Run setup again; on Docker nodes a container restart runs the installer automatically.
 
 **3b. Taking it off again — `host_remover`.** A plugin whose installer puts state on the machine declares the script that takes it off beside it: `"host_remover": "provisioning/remove_myplugin.sh"`, a path inside the plugin directory. A site removal (`remove_account.sh`) runs the declared remover of **every plugin on disk, whatever its row says** — deactivation runs nothing on the host, so a deactivated plugin's state is still there — as root, before it deletes the site's folder, through the runner's `--remove-site` mode, under the removal's own lock and with the installer's four checks (path inside the plugin directory, file present, owned by the tree owner and writable by nobody else, in a package Joinery built). A plugin uninstall that leaves the site in place runs the same script through the `run_plugin_remover` root request ([Host setup](#host-setup-the-last-install-run-and-run-setup-again)). A plugin with a `host_installer` and no `host_remover` is allowed: the installer may leave nothing behind. The remover's contract is the installer's, read the other way:
 
@@ -1446,11 +1446,19 @@ Core's contracts are declared in `contracts.json` at the `public_html/` root. Ea
 | `list` | A list of non-empty strings, at least one. |
 | `map` | An object whose values are strings. |
 | `int` | A whole number. |
+| `object` | An object with at least one key. What is inside is the contract owner's to check. |
 
 A contract may name one field whose value a single plugin holds (`unique`), such as `type` above. A contract marked `"single": true` has one holder: one entry, in one plugin, and a second plugin listing it is refused. Core reads such a contract with `PluginContracts::sole()`, which gives null only when no active plugin lists it and throws when one does and it cannot be read, so a check that could not be asked is never taken for a check nobody makes.
 
 | Contract | Entry fields | Described in |
 |---|---|---|
+| `signal_subscriber` | `name`, `class`, `method`, `signals` | [Plugin Signals & Subscribers](#plugin-signals--subscribers-declarative) |
+| `direct_kind` | `kind`, `class` (a `DirectKindHandler`), optional `gate`, `recipient` | [Joinery Direct](joinery_direct.md#serving-a-kind-the-plugin-surface) |
+| `file_source` | `tag`, `label`, optional `internal`, `default_view` | [File Origin Tags](#file-origin-tags-declarative) |
+| `provisioner` | `key`, `label`, `check`, optional `details`, `fixed_by_installer`, `fleet_report` | [Declaring host provisioners](#declaration) |
+| `rollout_payload` (internal) | `key`, `class` (a `RolloutPayload`) | [Server Rollouts](server_rollouts.md#writing-a-payload) |
+| `mailbox.inbound_handler` (Mailbox's, internal) | `key`, `class` (an `InboundAddressHandler`), optional `label` | [Mailbox: email handlers](../plugins/mailbox/docs/overview.md#email-handlers-and-personal-addresses) |
+| `mailbox.message_action` (Mailbox's, internal) | `key`, `label`, `url`, optional `icon` | [Mailbox: buttons on a message](../plugins/mailbox/docs/overview.md#buttons-on-a-message-in-the-reader) |
 | `seo_entity` | `type`, `class`, `multi`, `namespace`, `admin_edit_url`, optional `og_type` | [SEO Metadata](seo_metadata.md#what-is-enumerated) |
 | `entity_photo` (internal) | `type`, `class` | [Photo System](photo_system.md) |
 | `tier_gated_content` (internal) | `label`, `class` | [Subscription Tiers](subscription_tiers.md) |
@@ -1537,17 +1545,19 @@ Nothing is listed under `contracts` for it. Every class in that folder of an act
 
 ### File Origin Tags (Declarative)
 
-Every file row carries an origin tag (`fil_source`) naming what created it, and listings (the admin Files page, Drive's "Also in your account" views, the Drive usage meter) read what each tag is called and whether to show it from `File::source_catalog()`. A plugin that stores files declares its tags in `plugin.json` under `fileSources`:
+Every file row carries an origin tag (`fil_source`) naming what created it, and listings (the admin Files page, Drive's "Also in your account" views, the Drive usage meter) read what each tag is called and whether to show it from `File::source_catalog()`. A plugin that stores files lists its tags in `plugin.json` under `contracts.file_source`:
 
 ```json
-"fileSources": {
-  "forum_attachment": { "label": "Forum attachments", "internal": false, "default_view": false }
+"contracts": {
+  "file_source": [
+    { "tag": "forum_attachment", "label": "Forum attachments", "internal": false, "default_view": false }
+  ]
 }
 ```
 
 | Key | Meaning |
 |---|---|
-| tag (the object key) | Lowercase letters, digits and underscores, starting with a letter, at most 64 characters. Stamped on the file as `fil_source`. |
+| `tag` | Required. Lowercase letters, digits and underscores, starting with a letter, at most 64 characters. Stamped on the file as `fil_source`. |
 | `label` | Required. The human name listing filters and pickers show. |
 | `internal` | Optional, default `false`. A file the system made for its own use; no browse surface lists it. Not a permission — `File::is_viewable()` alone decides who may read a file. |
 | `default_view` | Optional, default `false`. Included when a listing opens with no filter chosen. |
@@ -1599,20 +1609,17 @@ Plugins integrate with the [signal bus](signals.md) through two optional `plugin
 
 To make a plugin signal notifiable, add the `notify` block inline as above — do **not** register a separate subscriber for it; the core Notify subscriber handles any signal that carries a `notify` block.
 
-**`signalSubscribers`** — reactions to signals (yours or core's). Same shape as core `signal_subscribers.json`, with `file` relative to your plugin directory:
+**`contracts.signal_subscriber`** — reactions to signals (yours or core's), one entry per subscriber:
 
 ```json
-"signalSubscribers": {
-  "myplugin_provisioner": {
-    "file": "includes/MyProvisioner.php",
-    "class": "MyProvisioner",
-    "method": "handle_signal",
-    "signals": ["subscription.expired"]
-  }
+"contracts": {
+  "signal_subscriber": [
+    { "name": "myplugin_provisioner", "class": "MyProvisioner", "method": "handle_signal", "signals": ["subscription.expired"] }
+  ]
 }
 ```
 
-The handler is a static method `(string $signal, array $payload): void`. Keep inline work cheap (a local insert) and push slow work to a scheduled task — see the [handler cost budget](signals.md#handler-cost-budget). The file is required lazily, only when one of its signals fires.
+The class is one of the plugin's own, found by name. The handler is a public static method `(string $signal, array $payload): void`. A subscriber's `name` is one plugin's: core's subscriber names, and a name an active plugin holds, are refused. Keep inline work cheap (a local insert) and push slow work to a scheduled task — see the [handler cost budget](signals.md#handler-cost-budget). The class loads only when one of its signals fires.
 
 ### Seed Rows (`sync.php`)
 
@@ -2145,10 +2152,10 @@ A plugin can be installed and activated while one of these resources is missing 
 
 ### Declaration
 
-Declare runtime dependencies as a `provisioners` array in `plugin.json`, alongside `settings` and `adminMenu`:
+List runtime dependencies in `plugin.json` under `contracts.provisioner`:
 
 ```json
-"provisioners": [
+"contracts": { "provisioner": [
   {
     "key": "inbound_mail_server",
     "label": "Inbound mail server (Postfix) running",
@@ -2162,8 +2169,10 @@ Declare runtime dependencies as a `provisioners` array in `plugin.json`, alongsi
     "details": "Forwarded messages are relayed out through this SMTP server.",
     "check": { "type": "code", "call": "InboundEmailHealth::checkForwardingRelay" }
   }
-]
+] }
 ```
+
+A check that cannot be run as written (no `type`, a `call` that is not `Class::method`, a probe with no host, `fixed_by_installer` in a plugin with no `host_installer`) is refused when the plugin is installed or activated, and one that reaches a running site anyway shows on the Plugins page as a failed check.
 
 | Field | Required | Purpose |
 |---|---|---|
@@ -2883,7 +2892,7 @@ $routes = [
 
 A plugin that stores bytes goes through `File::createFromUpload()` /
 `File::createFromBytes()` and **stamps its own `fil_source`**, then declares that
-tag in its `plugin.json` under `fileSources`
+tag in its `plugin.json` under `contracts.file_source`
 ([File Origin Tags](#file-origin-tags-declarative)), saying whether it is a
 file people browse or one the system keeps for itself:
 

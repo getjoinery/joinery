@@ -20,7 +20,7 @@
  *
  * @version 1.4
  * @changelog 1.4 - FILE_SOURCE: the email_attachment origin tag lives here, declared
- *   in the plugin's manifest (plugin.json "fileSources", specs/community_shared_components.md C6a).
+ *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
  * @version 1.3
  * @changelog 1.3 - adoptBytes(), the string-shaped third entry point
  *   (specs/bugfix_sealed_inline_images.md): the IMAP ingest and the
@@ -37,7 +37,7 @@
 class AttachmentByteCustody {
 
 	/** Origin tag (fil_source) on every mail attachment's File, declared under
-	 *  "fileSources" in plugin.json. */
+	 *  contracts "file_source" in plugin.json. */
 	const FILE_SOURCE = 'email_attachment';
 
 	/**

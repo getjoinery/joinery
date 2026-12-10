@@ -2,9 +2,10 @@
 /**
  * InboundHandlerRegistry - the plugin handlers a mailbox alias can hand mail to.
  *
- * Plugins declare handlers in plugin.json:
+ * A plugin lists its handlers in plugin.json under contracts, in the contract
+ * the mailbox owns (plugins/mailbox/plugin.json, ownContracts):
  *
- *   "inboundHandlers": { "boards": { "class": "BoardsInboundHandler", "label": "Boards" } }
+ *   "contracts": { "mailbox.inbound_handler": [ { "key": "boards", "class": "BoardsInboundHandler", "label": "Boards" } ] }
  *
  * A handler key owns at most one alias per domain, and the alias's local part is the
  * key itself (`boards@clubA.org`). The alias is an ordinary store-mode alias that also
@@ -18,6 +19,7 @@
  * `+tag` (RelayVersion::ACCEPTS_SUBADDRESSES). eligibleDomains() is the one place that
  * is decided.
  *
+ * @version 1.1 - handlers are entries of the mailbox's own contract mailbox.inbound_handler
  * @version 1.0
  */
 
@@ -37,24 +39,17 @@ class InboundHandlerRegistry {
 		}
 		$out = array();
 		try {
-			foreach (PluginHelper::getActivePlugins() as $plugin_name => $plugin) {
-				$handlers = $plugin->get('inboundHandlers', null);
-				if (!is_array($handlers)) {
+			foreach (PluginContracts::entries('mailbox.inbound_handler') as $entry) {
+				$key = (string)$entry['key'];
+				if (!preg_match('/^[a-z0-9][a-z0-9_]{0,63}$/', $key)) {
+					error_log('[InboundHandlerRegistry] ignoring handler "' . $key . '" in ' . $entry['_plugin'] . ': not a usable key');
 					continue;
 				}
-				foreach ($handlers as $key => $decl) {
-					$key = (string)$key;
-					if (!preg_match('/^[a-z0-9][a-z0-9_]{0,63}$/', $key) || !is_array($decl)
-							|| trim((string)($decl['class'] ?? '')) === '') {
-						error_log('[InboundHandlerRegistry] ignoring malformed handler declaration "' . $key . '" in ' . $plugin_name);
-						continue;
-					}
-					$out[$key] = array(
-						'class'  => trim((string)$decl['class']),
-						'label'  => (string)($decl['label'] ?? $key),
-						'plugin' => (string)$plugin_name,
-					);
-				}
+				$out[$key] = array(
+					'class'  => $entry['class'],
+					'label'  => (string)($entry['label'] ?? $key),
+					'plugin' => (string)$entry['_plugin'],
+				);
 			}
 		} catch (\Throwable $e) {
 			error_log('[InboundHandlerRegistry] reading plugin handlers failed: ' . $e->getMessage());

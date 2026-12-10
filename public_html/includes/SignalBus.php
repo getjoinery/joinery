@@ -10,12 +10,13 @@
  *
  * Signals are declared in `signals.json` (core) and the `signals` key of plugin
  * manifests. Subscribers are registered in `signal_subscribers.json` (core) and
- * the `signalSubscribers` key of plugin manifests. The bus reads only a signal's
+ * the `contracts.signal_subscriber` entries of plugin manifests. The bus reads only a signal's
  * identity and payload schema; it never looks at the per-consumer `notify` block
  * (only Notify does).
  *
  * See docs/signals.md.
  *
+ * @version 1.1 - a plugin's subscribers are contracts.signal_subscriber entries; a subscriber name is one plugin's and never replaces core's
  * @version 1.0
  */
 
@@ -165,8 +166,8 @@ class SignalBus {
 
 	/**
 	 * Merged subscriber registry: core `signal_subscribers.json` (in file order)
-	 * then the `signalSubscribers` key of every active plugin (in load order).
-	 * Each declaration is normalized with a `_resolved_file` absolute path.
+	 * then every active plugin's `contracts.signal_subscriber` entries (in load
+	 * order). A core declaration is normalized with a `_resolved_file` absolute path.
 	 * Cached for the duration of the request.
 	 *
 	 * @return array  ordered map of subscriber_name => declaration array
@@ -193,20 +194,26 @@ class SignalBus {
 			}
 		}
 
+		// A plugin's subscribers are entries under contracts.signal_subscriber;
+		// the class resolves by name. A name is one plugin's alone, and core's
+		// names are reserved, so nothing here replaces an earlier subscriber.
 		try {
-			foreach (PluginHelper::getActivePlugins() as $plugin) {
-				$subs = $plugin->get('signalSubscribers', null);
-				if (is_array($subs)) {
-					foreach ($subs as $sub_name => $sub) {
-						if (isset($sub['file'])) {
-							// Plugin subscriber files are relative to the plugin dir.
-							$sub['_resolved_file'] = $plugin->getIncludePath($sub['file']);
-						}
-						$merged[$sub_name] = $sub;
-					}
+			foreach (PluginContracts::entries('signal_subscriber') as $entry) {
+				if (isset($merged[$entry['name']])) {
+					continue;
 				}
+				$merged[$entry['name']] = array(
+					'class'   => $entry['class'],
+					'method'  => $entry['method'],
+					'signals' => $entry['signals'],
+				);
 			}
-		} catch (Exception $e) {
+			// An entry left out at read time is a subscriber that will not be
+			// called: said once per request, here, where the list is taken.
+			foreach (PluginContracts::unusableIn('signal_subscriber') as $plugin_name => $why) {
+				error_log("[SignalBus] plugin '{$plugin_name}' lists signal subscribers that could not all be read; the ones left out are not called.");
+			}
+		} catch (Throwable $e) {
 			error_log('[SignalBus] plugin subscriber registry read failed: ' . $e->getMessage());
 		}
 

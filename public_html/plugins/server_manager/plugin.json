@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -22,6 +22,13 @@
     }
   },
   "contracts": {
+    "signal_subscriber": [
+      {"name": "hosted_trial", "class": "HostedTrialSignals", "method": "handle_signal", "signals": ["subscription.payment_failed", "subscription.payment_recovered", "subscription.cancelled"]},
+      {"name": "hosted_disputes", "class": "HostedSuspensions", "method": "handle_signal", "signals": ["order.disputed", "order.dispute_closed"]}
+    ],
+    "rollout_payload": [
+      {"key": "site", "class": "SiteRolloutPayload"}
+    ],
     "vault_reseal_model": [
       { "class": "CustomerCloudProvision" }
     ],
@@ -1201,29 +1208,5 @@
         "link_template": "/admin/server_manager"
       }
     }
-  },
-  "signalSubscribers": {
-    "hosted_trial": {
-      "file": "includes/HostedTrialSignals.php",
-      "class": "HostedTrialSignals",
-      "method": "handle_signal",
-      "signals": [
-        "subscription.payment_failed",
-        "subscription.payment_recovered",
-        "subscription.cancelled"
-      ]
-    },
-    "hosted_disputes": {
-      "file": "includes/HostedSuspensions.php",
-      "class": "HostedSuspensions",
-      "method": "handle_signal",
-      "signals": [
-        "order.disputed",
-        "order.dispute_closed"
-      ]
-    }
-  },
-  "rolloutPayloads": {
-    "site": "SiteRolloutPayload"
   }
 }

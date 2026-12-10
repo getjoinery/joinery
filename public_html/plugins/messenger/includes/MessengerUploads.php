@@ -15,7 +15,7 @@
  *
  * @version 1.2.0 - a conversation takes only the site's member file types (File::member_upload_allowed())
  * @version 1.1.0 - FILE_SOURCE: the messenger_attachment origin tag lives here, declared
- *   in the plugin's manifest (plugin.json "fileSources", specs/community_shared_components.md C6a).
+ *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
  * @version 1.0.0
  */
 
@@ -26,7 +26,7 @@ require_once(PathHelper::getIncludePath('plugins/messenger/includes/MessengerAtt
 class MessengerUploads {
 
 	/** Origin tag (fil_source) on a photo or file sent in a conversation,
-	 *  declared under "fileSources" in plugin.json. */
+	 *  declared under contracts "file_source" in plugin.json. */
 	const FILE_SOURCE = 'messenger_attachment';
 
 	/**

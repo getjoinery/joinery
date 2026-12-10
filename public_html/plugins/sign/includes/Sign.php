@@ -13,7 +13,7 @@
  */
 class Sign {
 
-	/** The origin tag of every file the plugin stores (plugin.json "fileSources"). */
+	/** The origin tag of every file the plugin stores (plugin.json contracts "file_source"). */
 	const FILE_SOURCE = 'sign_document';
 	/** The upload purpose a sender's PDF arrives under. */
 	const UPLOAD_PURPOSE = 'sign_document';

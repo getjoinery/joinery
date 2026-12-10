@@ -1,6 +1,6 @@
 {
     "name": "Joinery Sign",
-    "version": "0.8.2",
+    "version": "0.8.3",
     "description": "Send a PDF out to be signed. Signers need no account: each gets a private link, agrees to sign electronically, and signs on a phone or a desktop. Everyone receives the finished PDF with a certificate page and a seal that makes any later change detectable.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -17,14 +17,14 @@
         "documents"
     ],
     "contracts": {
+        "file_source": [
+            {"tag": "sign_document", "label": "Documents sent for signature", "internal": true, "default_view": false}
+        ],
         "upload_purpose": [
             { "purpose": "sign_document", "source": "sign_document", "label": "document to be signed",
               "class": "Sign", "authorize": "authorizeUpload", "max_bytes": "maxUploadBytes",
               "restrictions": "uploadRestrictions" }
         ]
-    },
-    "fileSources": {
-        "sign_document": { "label": "Documents sent for signature", "internal": true, "default_view": false }
     },
     "adminMenu": [
         {

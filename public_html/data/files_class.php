@@ -156,7 +156,7 @@ class File extends SystemBase {	public static $prefix = 'fil';
 	// came from, stamped by whatever code created it. NULL means "unspecified /
 	// legacy." These are core's own tags; a core creation site adds its constant
 	// here AND a row in core_source_catalog() below. A plugin declares its tags in
-	// its plugin.json under "fileSources" and keeps the constant on one of its own
+	// its plugin.json under contracts "file_source" and keeps the constant on one of its own
 	// classes (FileSourceDeclarations, docs/plugin_developer_guide.md).
 	const SOURCE_USER_UPLOAD      = 'user_upload';       // deliberate admin/user file upload
 	const SOURCE_ENTITY_PHOTO     = 'entity_photo';      // avatar / event / location / gallery photo
@@ -201,7 +201,7 @@ class File extends SystemBase {	public static $prefix = 'fil';
 	/**
 	 * What each origin tag IS — one declaration, read by every surface that lists
 	 * files. Keyed by the tag; SOURCE_UNCLASSIFIED covers NULL/legacy rows. Core's
-	 * own tags (core_source_catalog()) merged with every plugin's "fileSources"
+	 * own tags (core_source_catalog()) merged with every plugin's contracts "file_source"
 	 * declaration (FileSourceDeclarations).
 	 *
 	 *   label        Human name. Listing filters and pickers show this.
@@ -1171,7 +1171,7 @@ public static function get_by_name($name, $search_deleted = false) {
 	 * Register the decryptor for a fil_source tag in code (core, or a test; one
 	 * registered here stands in for a declared one). A plugin lists its
 	 * decryptor in plugin.json: contracts.file_decrypt, a `source` it declares
-	 * in fileSources and a public static method of this signature. The
+	 * under contracts file_source and a public static method of this signature. The
 	 * decryptor reads the in-window vault secret key itself
 	 * (VaultUnlock::secretKey()) and throws VaultLockedException when the
 	 * vault is locked - serve_from_path() turns that into a generic 423

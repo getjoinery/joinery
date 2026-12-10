@@ -774,7 +774,7 @@ The language is the constant `FullTextSearch::CONFIG` (`english`), not a setting
 
 ## Attachments on posts
 
-`EntityAttachment` (`eat_entity_attachments`) lists the files on any row a member writes, by entity type and id, with name, type, size and order. The bytes are an ordinary `File`, which the consumer gates on the entity: `fil_access_provider` names its `AccessGateProvider`, `fil_access_ref` the entity, so the file is exactly as visible as the post through core's file serving. Each consumer stamps its own origin tag (`fil_source`), declared under `fileSources` in its `plugin.json`.
+`EntityAttachment` (`eat_entity_attachments`) lists the files on any row a member writes, by entity type and id, with name, type, size and order. The bytes are an ordinary `File`, which the consumer gates on the entity: `fil_access_provider` names its `AccessGateProvider`, `fil_access_ref` the entity, so the file is exactly as visible as the post through core's file serving. Each consumer stamps its own origin tag (`fil_source`), listed under `contracts.file_source` in its `plugin.json`.
 
 ```php
 EntityAttachment::forEntities('forum_post', $post_ids);   // one query for a page

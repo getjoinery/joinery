@@ -20,8 +20,8 @@ and [Outgoing Webhooks](webhooks.md).
   pre-rendered HTML. The payload is the machine-readable record; every consumer
   reads it directly.
 - **Subscriber** — a class with a static handler `($signal, $payload)`,
-  registered in `signal_subscribers.json` (core) or a plugin's `signalSubscribers`
-  key. A subscriber matches exact signal names or `*` (everything).
+  registered in `signal_subscribers.json` (core) or a plugin's `contracts.signal_subscriber`
+  entries. A subscriber matches exact signal names or `*` (everything).
 
 ## The dispatch contract
 
@@ -148,10 +148,11 @@ An ordered map of subscriber name → declaration at the `public_html/` root:
   `method` defaults to `handle`.
 - `signals` — array of exact names or `"*"` (everything).
 
-### Plugins: `signalSubscribers` in `plugin.json`
+### Plugins: `contracts.signal_subscriber` in `plugin.json`
 
-Same shape, with `file` relative to the plugin directory. Read for active plugins
-only, merged after core. This is the plugin extension seam: a plugin reacts to a
+One entry per subscriber: `name`, `class`, `method`, `signals`. The class is one of
+the plugin's own and is found by name. Read for active plugins only, after core; a
+name core or an earlier plugin holds is not taken over. This is the plugin extension seam: a plugin reacts to a
 core signal by declaring a subscriber — no core edits. Plugins may also declare
 and dispatch their own signals.
 

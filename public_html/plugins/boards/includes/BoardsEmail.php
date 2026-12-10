@@ -21,7 +21,7 @@
 
 class BoardsEmail {
 
-	/** The handler key Boards declares (plugin.json inboundHandlers) and its alias's local part. */
+	/** The handler key Boards declares (plugin.json contracts mailbox.inbound_handler) and its alias's local part. */
 	const HANDLER = 'boards';
 
 	/** An address is always "this member, about this board". */

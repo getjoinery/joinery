@@ -24,7 +24,7 @@ class AiAttachmentException extends Exception {}
 class AiAttachment {
 
     /** Origin tag (fil_source) on a file uploaded into a chat, declared under
-     *  "fileSources" in plugin.json. */
+     *  contracts "file_source" in plugin.json. */
     const FILE_SOURCE = 'ai_chat_upload';
 
     /** Per-chat attachment modes (mirrors aic_attachment_mode). `on_demand`

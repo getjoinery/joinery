@@ -12,14 +12,14 @@
  * @version 1.3.0 - authorizeUpload(), maxUploadBytes() and uploadRestrictions(), named in plugin.json (contract upload_purpose)
  * @version 1.2.0 - a card takes only the site's member file types (File::member_upload_allowed())
  * @version 1.1.0 - FILE_SOURCE: the boards_attachment origin tag lives here, declared
- *   in the plugin's manifest (plugin.json "fileSources", specs/community_shared_components.md C6a).
+ *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
  * @version 1.0.0
  */
 
 class BoardsUploads {
 
 	/** Origin tag (fil_source) on a file attached to a card (or a board's
-	 *  background image), declared under "fileSources" in plugin.json. */
+	 *  background image), declared under contracts "file_source" in plugin.json. */
 	const FILE_SOURCE = 'boards_attachment';
 
 	/** Is this a file name a card refuses? Only the site's listed member file types attach. */

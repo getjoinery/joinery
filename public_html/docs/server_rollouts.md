@@ -168,7 +168,7 @@ Register it. A core payload goes in `RolloutPayloadRegistry::CORE`; a plugin's g
 `plugin.json`, and resolves only while the plugin is active:
 
 ```json
-"rolloutPayloads": { "relay": "RelayRolloutPayload" }
+"contracts": { "rollout_payload": [ { "key": "relay", "class": "RelayRolloutPayload" } ] }
 ```
 
 A run whose payload this site no longer has fails on its next pass and deletes nothing.
