@@ -16,6 +16,12 @@
  * stat walk when it has not, which is what a probe for a class that does not
  * exist here (an inactive plugin's) comes to.
  *
+ * @version 1.14.0 - a process running as root never reads or writes the cached map: it scans the tree itself
+ *   (skips_cache()). The cache is a file the web user writes, and it named any plugin's file for any class to
+ *   whoever read it; flush() still deletes it. Under restrictToCore() a cached map is cut down to core's
+ *   classes (core_part()) and only a file under core includes/ or data/ is required (trusted_roots()), so a
+ *   warm cache no longer hands a core-only process every plugin's classes
+ *   (specs/root_loads_no_plugin_class.md WP3); useCacheFileForTest()
  * @version 1.13.0 - a process running as root takes a core includes/ class from core, never from the theme chain
  *   (theme_aware_path()); useRootForTest() (specs/no_plugin_root.md B8, second step)
  * @version 1.12.0 - a process running as root never loads a plugin's own vendor/ (loadPluginVendor(),
@@ -122,6 +128,8 @@ class ClassAutoloader {
 	private static $vendor_test = null;
 	/** @var bool|null tests: what runs_as_root() answers (useRootForTest()), or null for the real user. */
 	private static $root_for_test = null;
+	/** @var string|null tests: the cache file to use in place of the site's (useCacheFileForTest()). */
+	private static $cache_file_for_test = null;
 
 	/**
 	 * Register the autoloader. Safe to call repeatedly.
@@ -359,6 +367,70 @@ class ClassAutoloader {
 		}
 	}
 
+	/**
+	 * Whether this process builds its map itself and leaves the cached one
+	 * alone: a process running as root. The cached map is data the web user
+	 * writes (APCu under the web server, cache/class_map.json on the command
+	 * line), and whoever reads it requires the file it names for a class.
+	 * Root must not take a file name from the web user. It writes no map
+	 * either: its file would be one the web user's processes could not
+	 * replace.
+	 */
+	private static function skips_cache() {
+		return self::runs_as_root();
+	}
+
+	/**
+	 * A cached map cut down to core: the entries whose file is under core
+	 * includes/ or data/, and the prefixes of the models that remain. What a
+	 * core-only process takes from a map built for the whole site. The check
+	 * that counts is trusted_path() when a file is required; this keeps the
+	 * map itself truthful (a plugin's class is not in it).
+	 */
+	private static function core_part(array $cached) {
+		$starts = array();
+		foreach (array('includes', 'data') as $sub) {
+			$dir = PathHelper::getIncludePath($sub);
+			$starts[rtrim($dir, '/') . '/'] = true;
+			$real = realpath($dir);
+			if ($real !== false) {
+				$starts[$real . '/'] = true;
+			}
+		}
+		$map = array();
+		foreach ($cached['map'] as $class => $path) {
+			if (!is_string($path) || strpos($path, '/../') !== false) {
+				continue;
+			}
+			foreach ($starts as $start => $unused) {
+				if (strncmp($path, $start, strlen($start)) === 0) {
+					$map[$class] = $path;
+					break;
+				}
+			}
+		}
+		$prefixes = array();
+		foreach ($cached['prefixes'] as $prefix => $classes) {
+			$kept = array_values(array_filter((array)$classes, function ($class) use ($map) {
+				return is_string($class) && isset($map[$class]);
+			}));
+			if ($kept) {
+				$prefixes[$prefix] = $kept;
+			}
+		}
+		$cached['map'] = $map;
+		$cached['prefixes'] = $prefixes;
+		return $cached;
+	}
+
+	/** Use this file as the cached map for the rest of the process, or null for the site's. CLI only. */
+	public static function useCacheFileForTest(?string $file) {
+		if (php_sapi_name() !== 'cli') {
+			throw new LogicException('ClassAutoloader::useCacheFileForTest is for test processes only.');
+		}
+		self::$cache_file_for_test = $file;
+	}
+
 	/** Answer runs_as_root() with this for the rest of the process, or null for the real user. CLI only. */
 	public static function useRootForTest(?bool $root) {
 		if (php_sapi_name() !== 'cli') {
@@ -391,9 +463,19 @@ class ClassAutoloader {
 	 * and under the parser jail the config file is not readable, so that load
 	 * is a fatal error rather than an exception. A plugin's sandbox parser is
 	 * handed to that process by file path instead.
+	 *
+	 * A core-only process that is not root still reads the cached map, cut
+	 * down to core (core_part()). That is sound only while such a process is
+	 * no more privileged than whoever writes the cache; root never reads it
+	 * (skips_cache()). From here on only core's two directories are trusted,
+	 * so allowPlugin() after this call loads nothing: its classes are refused
+	 * by trusted_path(), and each ask costs a scan. A caller that needs both
+	 * has to widen trusted_roots() for the plugin it names.
 	 */
 	public static function restrictToCore() {
 		self::$core_only = true;
+		// Only core's two directories are trusted from here on.
+		self::$trusted_roots = null;
 		self::$map = null;
 		self::$prefixes = null;
 		self::$stamp = null;
@@ -404,7 +486,8 @@ class ClassAutoloader {
 	 * Let one plugin's classes resolve before it is active, for this process,
 	 * until forgetPlugin(). The one caller is the plugin's own install: its
 	 * migrations run before activation and use its classes. Everything else
-	 * keeps the rule that an inactive plugin's classes do not resolve.
+	 * keeps the rule that an inactive plugin's classes do not resolve. Has no
+	 * effect under restrictToCore(), which trusts core's directories alone.
 	 *
 	 * @param string $plugin the plugin's directory name
 	 */
@@ -579,14 +662,16 @@ class ClassAutoloader {
 	/**
 	 * Real paths of core includes/ and data/ and of every plugin directory's
 	 * includes/ and data/, active or not: activity is the database's answer,
-	 * and the shape check must not lean on it.
+	 * and the shape check must not lean on it. A core-only process trusts
+	 * core's two alone, so a map entry naming a plugin's file is refused there
+	 * whoever wrote the map.
 	 *
 	 * @return string[]
 	 */
 	private static function trusted_roots() {
 		if (self::$trusted_roots === null) {
 			$dirs = array(PathHelper::getIncludePath('includes'), PathHelper::getIncludePath('data'));
-			foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*', GLOB_ONLYDIR) as $plugin_dir) {
+			foreach (self::$core_only ? array() : (array)glob(PathHelper::getIncludePath('plugins') . '/*', GLOB_ONLYDIR) as $plugin_dir) {
 				$dirs[] = $plugin_dir . '/includes';
 				$dirs[] = $plugin_dir . '/data';
 			}
@@ -765,7 +850,14 @@ class ClassAutoloader {
 	}
 
 	private static function entry_once() {
+		if (self::skips_cache()) {
+			self::rebuild();
+			return;
+		}
 		$cached = self::cache_read();
+		if (is_array($cached) && self::$core_only) {
+			$cached = self::core_part($cached);
+		}
 		if (is_array($cached)) {
 			self::$map = $cached['map'];
 			self::$prefixes = $cached['prefixes'];
@@ -805,7 +897,16 @@ class ClassAutoloader {
 
 		// A core-only map is never cached: it is deliberately missing its
 		// plugin half, and it belongs to a process that cannot write here.
-		if (self::$core_only) {
+		// Nor is root's: it leaves no file of its own where the web user's
+		// processes keep theirs.
+		if (self::$core_only || self::skips_cache()) {
+			// Root has no cached map to fall back on, so a set it could not
+			// read leaves it without its plugin classes: said once, since a
+			// tool that probes with class_exists() would skip a step quietly.
+			if (!$complete && !self::$core_only) {
+				error_log('[ClassAutoloader] a process running as root could not read the active plugin set; '
+					. 'its class map covers core only for this run');
+			}
 			self::$stamp = null;
 			return $map;
 		}
@@ -1087,6 +1188,9 @@ class ClassAutoloader {
 	}
 
 	private static function cache_file() {
+		if (self::$cache_file_for_test !== null) {
+			return self::$cache_file_for_test;
+		}
 		return PathHelper::getSiteRoot() . '/cache/class_map.json';
 	}
 

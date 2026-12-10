@@ -24,6 +24,8 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.16 - publish_upgrade asks core whether this site publishes (DeploymentHelper::isUpgradeServer), so root
+ *                names no plugin class to decide
  * @version 1.15 - every request runs with JOINERY_ROOT_REQUEST set to its id, so what it starts knows root's
  *                 request runner is busy with it (a publish's deploy tier waited on a request of its own)
  * @version 1.14 - publish_upgrade: republish the release this site runs, with the request's notes; refused on a
@@ -188,7 +190,7 @@ switch ($kind) {
 			exit(2);
 		}
 		$publisher = PathHelper::getIncludePath('plugins/server_manager/includes/publish_upgrade.php');
-		if (!class_exists('SmPublishing') || !SmPublishing::enabled() || !is_file($publisher)) {
+		if (!DeploymentHelper::isUpgradeServer() || !is_file($publisher)) {
 			fwrite(STDERR, "root_request: publish_upgrade refused: this site does not publish releases\n");
 			exit(2);
 		}
