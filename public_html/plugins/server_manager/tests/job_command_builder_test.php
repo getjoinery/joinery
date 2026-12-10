@@ -2348,8 +2348,8 @@ section('site_log / log_table_tail: closed choices, bounded counts, the owner\'s
 		check($threw, 'log_table_tail\'s event and hours refuse on the plane: ' . var_export($bad, true));
 	}
 	check(array_key_exists('access', JobCommandBuilder::SITE_LOG_FILES), 'the access log is on the list, as the node\'s compiled shape of each line');
-	check(count(JobCommandBuilder::SITE_LOG_FILES) === 8 && count(JobCommandBuilder::LOG_TABLES) === 9,
-		'the mirrored lists are the eight files and nine tables the specs name');
+	check(count(JobCommandBuilder::SITE_LOG_FILES) === 9 && count(JobCommandBuilder::LOG_TABLES) === 9,
+		'the mirrored lists are the nine files and nine tables the specs name');
 
 	// The error table and its kinds (agent 1.127.0): offered and sent only to
 	// an agent that has them, the kind on the error table only.
@@ -3190,6 +3190,17 @@ section('net_health, web_workers and the access log (specs/slow_request_diagnosi
 	$said = '';
 	try { JobCommandBuilder::build_site_log($sr_node, 'follow_main'); } catch (Exception $e) { $said = $e->getMessage(); }
 	check(strpos($said, '1.131.0') !== false, 'an older agent is told the version the pull log needs', $said);
+	check(!array_key_exists('root_scripts', JobCommandBuilder::site_log_files_for($fm_node)),
+		'an agent before 1.146.0 is not offered the list of unlisted root scripts');
+	$rs_node = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x0d", 32)),
+		'mgn_agent_primitives' => 'check_status,site_log',
+		'mgn_agent_log_access' => 'on',
+		'mgn_agent_version'    => '1.146.0',
+	));
+	$built = JobCommandBuilder::build_site_log($rs_node, 'root_scripts', false, 200);
+	check($built === array('primitive' => 'site_log', 'params' => array('file' => 'root_scripts', 'previous' => false, 'lines' => 200)),
+		'an agent at 1.146.0 is asked for it', var_export($built, true));
 	$said = '';
 	try { JobCommandBuilder::build_site_log($sr_old, 'access'); } catch (Exception $e) { $said = $e->getMessage(); }
 	check(strpos($said, '1.93.0') !== false, 'asking an older agent for the access log names the version it needs', $said);

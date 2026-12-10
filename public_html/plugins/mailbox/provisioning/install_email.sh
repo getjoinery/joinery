@@ -16,6 +16,8 @@
 #                directly, as a new site's does (B12): a site installed before that default kept an empty one
 # Version: 2.33 - the Postfix role is managed as postgres with root signing in by peer (_pg_admin.sh,
 #                specs/postgres_superuser_peer_auth.md); db_admin.php is not read
+# Version: 2.33 - every box gets the signing key helper (joinery-dkim-add) and a sudoers rule for it alone, so the
+#                site can give a domain its key without a root shell (provision_relay_main.sh --dkim-add-only).
 # Version: 2.32 - the relay helper converge names joinery-dkim-add too (comment only).
 # Version: 2.31 - The Postfix role is created and its attributes and password set as postgres (the pair
 #                from the root-only config/db_admin.php), since the site's own database role may not
@@ -1059,6 +1061,16 @@ if [[ -x "/usr/local/sbin/joinery-mail-listener" || -x "/usr/local/sbin/joinery-
         # Never fail the mail install over this: the mail stack is configured and
         # running by now, and the Setup tab surfaces a missing helper on its own.
         echo "WARNING: relay helper convergence failed - run 'sudo bash ${RELAY_MAIN}' manually." >&2
+    fi
+elif [[ -f "${RELAY_MAIN}" ]]; then
+    # A box that fronts no relay still gives its domains signing keys: the Setup
+    # tab's Make a signing key, and a managed domain being prepared, both run as
+    # the web user. It gets the one helper that only adds a key, and a rule for
+    # that helper alone - never the listener switch or the key remover.
+    if bash "${RELAY_MAIN}" --dkim-add-only; then
+        echo "Signing key helper installed."
+    else
+        echo "WARNING: the signing key helper was not installed - run 'sudo bash ${RELAY_MAIN} --dkim-add-only' manually." >&2
     fi
 else
     echo "No relay identity on this box - skipping relay helper convergence."

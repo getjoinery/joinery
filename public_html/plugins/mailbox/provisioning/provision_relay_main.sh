@@ -19,6 +19,9 @@
 #     ordinary signing key when it has none, so switching send protection off
 #     leaves something signing (specs/send_protection_one_press.md WP2)
 #
+# Version: 3.6 - --dkim-add-only: install joinery-dkim-add and a sudoers rule for it alone, on a box with a
+#                mail server that fronts no relay (install_email.sh runs it there), so a domain can be given
+#                its signing key by the site itself. A full run takes that rule file away: its own names all three.
 # Version: 3.5 - joinery-dkim-add: a fresh ordinary key for a domain whose key was destroyed.
 # Version: 3.4 - both helpers start #!/bin/bash and set their own PATH, so a sudoers file without
 #                secure_path cannot hand root a tool from the caller's path (shell_command_audit D8).
@@ -38,10 +41,19 @@
 #                owner removes them as root (specs/relay_without_a_shell.md,
 #                cutover step 3).
 #
-# Usage: sudo bash provision_relay_main.sh
+# Usage: sudo bash provision_relay_main.sh [--dkim-add-only]
 set -euo pipefail
 
 SUDOERS_FILE="/etc/sudoers.d/joinery-relay"
+# The rule a box that fronts no relay carries: the add helper and nothing else.
+ADD_ONLY_SUDOERS_FILE="/etc/sudoers.d/joinery-dkim-add"
+
+MODE="full"
+case "${1:-}" in
+    "") ;;
+    --dkim-add-only) MODE="add-only" ;;
+    *) echo "Usage: sudo bash $0 [--dkim-add-only]" >&2; exit 2 ;;
+esac
 
 if [[ ${EUID} -ne 0 ]]; then
     echo "ERROR: run as root (sudo bash $0)." >&2
@@ -58,6 +70,7 @@ fi
 # listener through it (specs/mailbox_listener_decommission.md). Its Decommission
 # runs 'off', its Restore runs 'on'. Idempotent verbs, machine-readable markers.
 LISTENER_HELPER="/usr/local/sbin/joinery-mail-listener"
+if [[ "${MODE}" == "full" ]]; then
 cat > "${LISTENER_HELPER}" <<'LISTENERHELPER'
 #!/bin/bash
 # Its own search path, the one stock sudo hands it (secure_path): the web user
@@ -143,12 +156,14 @@ case "${VERB}" in
 esac
 LISTENERHELPER
 chmod 755 "${LISTENER_HELPER}"
+fi
 
 # --- 2. DKIM key removal -----------------------------------------------------------
 # Once a domain's sending is locked to a vault-sealed key, its ordinary on-disk
 # signing key is destroyed through this helper
 # (specs/mailbox_relay_surface_simplification.md).
 DKIM_REMOVE_HELPER="/usr/local/sbin/joinery-dkim-remove"
+if [[ "${MODE}" == "full" ]]; then
 cat > "${DKIM_REMOVE_HELPER}" <<'DKIMREMOVEHELPER'
 #!/bin/bash
 # Its own search path, the one stock sudo hands it (secure_path): the web user
@@ -201,6 +216,7 @@ fi
 echo "DKIM_REMOVED ${DOMAIN}"
 DKIMREMOVEHELPER
 chmod 755 "${DKIM_REMOVE_HELPER}"
+fi
 
 # --- 2b. DKIM key, put back ---------------------------------------------------------
 # Switching send protection off after the ordinary key was destroyed leaves
@@ -218,8 +234,10 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; exp
 # mail.txt, then rewrites the list of domains rspamd signs for. A key already
 # there is kept, since its record may be published. Nothing is restarted.
 #                                              -> DKIM_ADDED <domain>
-# Installed by provision_relay_main.sh; invoked via sudo by the web user, which
-# validates the domain against the registered set before calling.
+# Installed by provision_relay_main.sh (on every box with a mail server, by the
+# mail installer); invoked via sudo by the web user, which validates the domain
+# against the registered set before calling. It only ever adds: the web user
+# cannot remove or replace a key through it.
 set -euo pipefail
 DOMAIN="${1:-}"
 
@@ -289,6 +307,29 @@ chmod 755 "${DKIM_ADD_HELPER}"
 # /etc/sudoers.d at all - sudo reads the directory, and a broken file there
 # breaks sudo for everyone. sudo ignores names containing a dot, so the staging
 # file is inert while it exists.
+if [[ "${MODE}" == "add-only" ]]; then
+    # A box that fronts a relay already has the full rule, which names this helper.
+    if [[ -f "${SUDOERS_FILE}" ]]; then
+        echo "joinery-dkim-add converged; ${SUDOERS_FILE} already lets ${WEB_USER} run it."
+        exit 0
+    fi
+    SUDOERS_TMP="$(mktemp /etc/sudoers.d/.joinery-dkim-add.XXXXXX)"
+    {
+        echo "# joinery-managed - the signing key helper (provision_relay_main.sh --dkim-add-only)"
+        echo "${WEB_USER} ALL=(root) NOPASSWD: ${DKIM_ADD_HELPER} *"
+    } > "${SUDOERS_TMP}"
+    chmod 440 "${SUDOERS_TMP}"
+    if ! visudo -cf "${SUDOERS_TMP}" >/dev/null; then
+        rm -f "${SUDOERS_TMP}"
+        echo "ERROR: generated sudoers rule failed validation - not installed." >&2
+        exit 1
+    fi
+    mv -f "${SUDOERS_TMP}" "${ADD_ONLY_SUDOERS_FILE}"
+    chmod 440 "${ADD_ONLY_SUDOERS_FILE}"
+    echo "sudoers: ${WEB_USER} may run ${DKIM_ADD_HELPER}"
+    exit 0
+fi
+
 SUDOERS_TMP="$(mktemp /etc/sudoers.d/.joinery-relay.XXXXXX)"
 {
     echo "# joinery-managed - the main box's relay helpers (provision_relay_main.sh)"
@@ -304,6 +345,8 @@ if ! visudo -cf "${SUDOERS_TMP}" >/dev/null; then
 fi
 mv -f "${SUDOERS_TMP}" "${SUDOERS_FILE}"
 chmod 440 "${SUDOERS_FILE}"
+# The full rule names the add helper too; the add-only file would say it twice.
+rm -f "${ADD_ONLY_SUDOERS_FILE}"
 echo "sudoers: ${WEB_USER} may run ${LISTENER_HELPER}, ${DKIM_REMOVE_HELPER} and ${DKIM_ADD_HELPER}"
 
 echo ""

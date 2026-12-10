@@ -33,6 +33,9 @@
  *
  * Usage: php plugins/mailbox/utils/managed_domain_prepare.php <domain>
  *
+ * @version 1.5 - run as the web user it makes the signing key through the add-only root helper
+ *   (joinery-dkim-add, sudo); as root it runs provision_dkim.sh as before. No key is made for a domain whose
+ *   sending is locked to a sealed key
  * @version 1.4 - a site whose mailbox plugin is off says so (reason mailbox_inactive) instead of failing on
  *   its missing tables, so the plane takes it as nothing to add rather than asking again for ever
  * @version 1.3 - a site container makes no local key (it has no rspamd; its provider signs), and a
@@ -84,18 +87,31 @@ try {
 	// container has no rspamd to make one with: its mail is signed by the
 	// sending provider, whose records the plan below carries.
 	require_once(PathHelper::getIncludePath('plugins/mailbox/includes/receive_mode.php'));
+	// A domain whose sending is locked to a sealed key has no ordinary key on
+	// purpose: one on disk would be a second way to sign as it.
 	$key_file = InboundEmailSetupCheck::localSigningKeyPath($domain);
-	if (mailbox_site_has_mail_server() && !is_readable($key_file)) {
-		$script = PathHelper::getIncludePath('plugins/mailbox/provisioning/provision_dkim.sh');
-		if (is_file($script)) {
-			$cmd = (posix_geteuid() === 0 ? '' : 'sudo -n ')
-				. 'bash ' . escapeshellarg($script) . ' ' . escapeshellarg($domain) . ' 2>&1';
-			exec($cmd, $script_output, $script_code);
-			if ($script_code !== 0) {
-				// Not fatal: the record set below is still correct and useful
-				// without DKIM, and dkim_ready reports the shortfall honestly.
-				error_log('managed_domain_prepare: provision_dkim.sh for ' . $domain
-					. ' exited ' . $script_code . ': ' . implode(' ', array_slice($script_output, -5)));
+	$domain_row = InboundEmailDomain::GetByDomain($domain);
+	$sealed = $domain_row && $domain_row->is_protected_identity();
+	if (mailbox_site_has_mail_server() && !$sealed && !is_readable($key_file)) {
+		if (posix_geteuid() === 0) {
+			$script = PathHelper::getIncludePath('plugins/mailbox/provisioning/provision_dkim.sh');
+			if (is_file($script)) {
+				exec('bash ' . escapeshellarg($script) . ' ' . escapeshellarg($domain) . ' 2>&1', $script_output, $script_code);
+				if ($script_code !== 0) {
+					// Not fatal: the record set below is still correct and useful
+					// without DKIM, and dkim_ready reports the shortfall honestly.
+					error_log('managed_domain_prepare: provision_dkim.sh for ' . $domain
+						. ' exited ' . $script_code . ': ' . implode(' ', array_slice($script_output, -5)));
+				}
+			}
+		} else {
+			// Not root: the key is under /etc, so it is asked for through the
+			// one root helper that only ever adds a key (the mail installer
+			// puts it on every box with a mail server). Not fatal either.
+			require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protect_identity.php'));
+			$made = mailbox_provision_local_signing_key($domain);
+			if (empty($made['ok'])) {
+				error_log('managed_domain_prepare: no signing key for ' . $domain . ': ' . (string)($made['message'] ?? ''));
 			}
 		}
 	}

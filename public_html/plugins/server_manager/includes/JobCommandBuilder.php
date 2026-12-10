@@ -11,6 +11,8 @@
  * @version 1.184 - build_publish_upgrade refuses any node but this management node itself: a management node
  *                 upgrades another node but does not publish for it
  * @version 1.183 - build_follow_plane_upgrade_source: a site takes its releases from this plane (agent 1.143.0)
+ * @version 1.183 - SITE_LOG_FILES reads the list of scripts root ran that are not its own tools (root_scripts,
+ *                 agent 1.146.0, a per-value floor; specs/root_loads_no_plugin_class.md WP5)
  * @version 1.182 - build_install_node, build_retire_install_password and keep_root_login_flag are gone: a server
  *                 installs itself from its first boot (SiteRolloutPayload, specs/server_rollouts.md D9); disable_root_login
  *                 is refused only for a site in a container
@@ -524,6 +526,7 @@ class JobCommandBuilder {
 		'install_executor'     => 'Install executor log',
 		'host_converger'       => 'Host converger log',
 		'follow_main'          => 'Follow-main pull log (a box that follows git main)',
+		'root_scripts'         => 'Scripts root ran that are not its own tools',
 		'postgresql'           => 'PostgreSQL cluster log',
 	];
 
@@ -553,10 +556,13 @@ class JobCommandBuilder {
 	 * Values an older agent refuses, each with the first agent that accepts it.
 	 * follow_main is the pull log dev_tools/follow_main.sh writes on a box that
 	 * follows git main; anywhere else the node answers present: false.
+	 * root_scripts is the list RootEntry keeps in root's directory for the
+	 * site: one line per script root started that is not on its list of tools.
 	 */
 	const SITE_LOG_VALUE_MIN_AGENT_VERSION = [
 		'access'      => self::SITE_LOG_ACCESS_MIN_AGENT_VERSION,
 		'follow_main' => '1.131.0',
+		'root_scripts' => '1.146.0',
 	];
 
 	/** The log tables log_table_tail may name; same mirror discipline. */

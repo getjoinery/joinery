@@ -3913,7 +3913,7 @@ class InboundEmailSetupCheck {
 		return '/usr/local/sbin/joinery-dkim-remove';
 	}
 
-	/** The root helper that makes one where a domain has none (provision_relay_main.sh). */
+	/** The root helper that makes one where a domain has none (provision_relay_main.sh; the mail installer puts it on every box with a mail server). */
 	public static function localSigningKeyAddHelper(): string {
 		return '/usr/local/sbin/joinery-dkim-add';
 	}

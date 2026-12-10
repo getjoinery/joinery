@@ -3048,12 +3048,21 @@ person pressed it.
 **Switching send protection off puts a key back.** Once the sealed key stops
 signing, the domain's ordinary key signs again, so where it was destroyed
 `mailbox_protect_lift()` makes a fresh one through the sibling helper —
-`sudo -n /usr/local/sbin/joinery-dkim-add <domain>`, installed the same way,
-which writes `mail.private` and `mail.txt` in the layout `provision_dkim.sh`
+`sudo -n /usr/local/sbin/joinery-dkim-add <domain>`, which writes `mail.private` and `mail.txt` in the layout `provision_dkim.sh`
 uses, keeps a key already there, and answers `DKIM_ADDED`. The DNS plan then
 prescribes its `mail._domainkey` record and the switch-off lands on the DNS
 difference. Where the helper is not installed, the switch-off message names the
 `provision_dkim.sh <domain>` command instead.
+
+**Every box with a mail server has the add helper.** The mail installer
+(`install_email.sh`) runs `provision_relay_main.sh --dkim-add-only`, which
+installs `joinery-dkim-add` and a sudoers rule for it alone
+(`/etc/sudoers.d/joinery-dkim-add`); a box that fronts a relay carries it in the
+relay helpers' rule. The helper only adds: a key already there is kept, so the
+web user can neither remove nor replace one through it. Its callers are the
+switch-off above, the DKIM row's **Make a signing key**, and
+`utils/managed_domain_prepare.php`, which runs as the web user and makes a
+managed domain's key this way.
 The same helper backs the DKIM row of an ordinary domain with no key on disk:
 where it is installed the row offers **Make a signing key** (`make_local_key`,
 refused for a protected domain, whose sealed key signs); elsewhere it shows the
@@ -3462,9 +3471,10 @@ registered answers ok: the removal is already done. An empty
 `tenant-set-domains` list leaves the tenant allowed nothing.
 
 The main box's half is `provisioning/provision_relay_main.sh` (root, once per
-deployment): it installs two narrow root helpers with their sudoers rule —
-`joinery-mail-listener`, the guarded local-listener switch, and
-`joinery-dkim-remove`. Nothing about a relay lives on the main box's disk: the
+deployment): it installs three narrow root helpers with their sudoers rule —
+`joinery-mail-listener`, the guarded local-listener switch,
+`joinery-dkim-remove` and `joinery-dkim-add`. With `--dkim-add-only` it installs
+the last alone, which is what a box fronting no relay gets from the mail installer. Nothing about a relay lives on the main box's disk: the
 relay client identity and the relay's pin are rows in the database.
 
 The **Server tab's Relay section** is the dashboard. It shows the relay's

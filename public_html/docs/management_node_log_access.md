@@ -39,6 +39,8 @@ The last 200 lines, and the previous day's copy:
   container `/var/lib/joinery/sites/<site>/host_converger.log`; the journal on a
   host with a data root)
 - Pull log, on a server that follows git main: `logs/follow_main.log`
+- The scripts root ran that are not its own tools, one line each:
+  `/var/lib/joinery/sites/<site>/unlisted_root_scripts.log`
 - PostgreSQL cluster log
 - The web server's access log, rebuilt as time, method, path, status, size and
   duration only: no visitor address, referrer, browser or query string, and any

@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.7 - managed_domain_prepare.php's key script call is escaped where it is used: off the list
  * @version 1.6 - install_extension.php's staging copy-out and delete run as the web user, through asWebUser()
  * @version 1.5 - DeploymentHelper::schemaAhead()'s command comes from asWebUser() (specs/no_plugin_root.md G8)
  * @version 1.4 - InstallJobExecutor and RunInstallJobs are gone (a server installs itself from its first boot)
@@ -64,7 +65,6 @@ $read = array(
 	'plugins/joinery_ai/includes/RecipeWorkerSpawner.php'           => 1,
 	'plugins/mail_apps/includes/MailAppGateway.php'                 => 1,
 	'plugins/mailbox/includes/InboundEmailSetupCheck.php'           => 1,
-	'plugins/mailbox/utils/managed_domain_prepare.php'              => 1,
 	'plugins/office_editor/includes/OfficeEditor.php'               => 1,
 	'plugins/server_manager/includes/AgentDistPublisher.php'        => 1,
 	'plugins/server_manager/includes/AgentLiveProofRun.php'         => 2,

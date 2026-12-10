@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * covers: [public_html/plugins/mailbox/provisioning/provision_relay_main.sh]
+ * covers: [public_html/plugins/mailbox/provisioning/provision_relay_main.sh, public_html/plugins/mailbox/provisioning/install_email.sh, public_html/plugins/mailbox/utils/managed_domain_prepare.php]
  */
 /**
  * Switching send protection off leaves something signing
@@ -17,6 +17,7 @@
  *    lands on the DNS difference, says the command when it cannot, and leaves an
  *    existing key alone.
  *
+ * @version 1.2 - the add-only install (a box that fronts no relay) and managed_domain_prepare.php's use of it
  * @version 1.1 - Make a signing key on the Setup row
  * @version 1.0
  */
@@ -30,6 +31,24 @@ section('joinery-dkim-add, in a sandbox');
 $main = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/provisioning/provision_relay_main.sh'));
 check(preg_match("/<<'DKIMADDHELPER'\n(.*?)\nDKIMADDHELPER\n/s", $main, $m) === 1, 'the helper is found in provision_relay_main.sh');
 check(strpos($main, 'NOPASSWD: ${DKIM_ADD_HELPER} *') !== false, 'and the web user may run it through sudo');
+
+// A box that fronts no relay gets this helper alone (--dkim-add-only): its rule
+// file names the add helper and nothing else, and the other two are not written.
+check(preg_match('/if \[\[ "\$\{MODE\}" == "add-only" \]\]; then\n(.*?)\n    exit 0\nfi\n\nSUDOERS_TMP=/s', $main, $only) === 1, 'the add-only branch is found');
+$only_rules = array();
+preg_match_all('/NOPASSWD: (\S+)/', $only[1] ?? '', $only_rules);
+check(($only_rules[1] ?? null) === array('${DKIM_ADD_HELPER}'), 'its sudoers rule names the add helper and nothing else', json_encode($only_rules[1] ?? null));
+check(strpos($only[1] ?? '', 'visudo -cf') !== false, 'and is checked before it is installed');
+foreach (array('LISTENERHELPER', 'DKIMREMOVEHELPER') as $marker) {
+	check(preg_match('/if \[\[ "\$\{MODE\}" == "full" \]\]; then\ncat > "\$\{[A-Z_]+\}" <<\'' . $marker . '\'/', $main) === 1,
+		$marker . ' is written only on a full run');
+}
+$installer = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/provisioning/install_email.sh'));
+check(strpos($installer, 'bash "${RELAY_MAIN}" --dkim-add-only') !== false, 'the mail installer installs it on a box that fronts no relay');
+$prepare = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/utils/managed_domain_prepare.php'));
+check(strpos($prepare, 'sudo') === false || strpos($prepare, "'sudo -n '") === false, 'managed_domain_prepare.php runs no script of its own through sudo');
+check(strpos($prepare, 'mailbox_provision_local_signing_key($domain)') !== false && strpos($prepare, '!$sealed') !== false,
+	'not root, it asks the add helper for the key, and never for a domain locked to a sealed key');
 $sandbox = sys_get_temp_dir() . '/dkim_add_' . bin2hex(random_bytes(4));
 mkdir($sandbox . '/bin', 0755, true);
 // The helper's own paths moved under the sandbox, and chown a stand-in: the
