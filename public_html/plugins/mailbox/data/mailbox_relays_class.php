@@ -35,6 +35,7 @@
  * coordinates the fleet service returned at enrollment. Either way this row
  * remains the deployment's ONE relay, so active() stays a singleton.
  *
+ * @version 1.20 - active() throws when the relay cannot be read; null is only no table or no enabled row
  * @version 1.19 - testHealth(): Test Relay Health in one place, for the button and for the end of a relay rollout
  * @version 1.18 - pickupSince(), pickupAlarmed(): a relay never pulled is measured from when its row was made, so a new relay
  *                 is not called stopped before it could first be reached
@@ -201,24 +202,31 @@ class MailboxRelay extends SystemBase {
 	/**
 	 * The single active (enabled, non-deleted) relay, or null on a colocated
 	 * deployment. Callers gate every relay behaviour on this being non-null.
+	 *
+	 * Null means there is no relay: no enabled row, or no table yet (before
+	 * update_database). A read that fails is not that answer and throws,
+	 * because "no relay" sends from the box's own address, which is what a
+	 * relay exists to hide.
+	 *
+	 * @throws RuntimeException when the relay cannot be read
 	 */
 	public static function active(): ?MailboxRelay {
 		try {
 			$db = DbConnector::get_instance()->get_db_link();
-			$stmt = $db->query(
+			if (!$db->query("SELECT to_regclass('mrl_mailbox_relays') IS NOT NULL")->fetchColumn()) {
+				return null;
+			}
+			$id = $db->query(
 				"SELECT mrl_mailbox_relay_id FROM mrl_mailbox_relays
 				  WHERE mrl_is_enabled = true AND mrl_delete_time IS NULL
 				  ORDER BY mrl_mailbox_relay_id ASC LIMIT 1"
-			);
-			$id = $stmt ? $stmt->fetchColumn() : false;
+			)->fetchColumn();
 			if ($id === false || $id === null) {
 				return null;
 			}
 			return new MailboxRelay(intval($id), TRUE);
 		} catch (\Throwable $e) {
-			// The table may not exist yet (before update_database), and this is
-			// called from core send/health paths that must never fatal.
-			return null;
+			throw new RuntimeException('Whether a relay fronts this deployment cannot be read: ' . $e->getMessage(), 0, $e);
 		}
 	}
 

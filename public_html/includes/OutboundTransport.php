@@ -22,6 +22,7 @@
  * `filesSent` is the PRESETS smtp_files_sent capability: true when the provider's
  * SMTP saves the sent copy itself; false when two-way sync must APPEND it.
  *
+ * @version 1.8 - a relay that cannot be read refuses the send instead of sending as though there were none
  * @version 1.7 - a site container's relay hides nothing (its address is shared and public), so its
  *                compose sends take the ordinary path (specs/multi_tenant_docker_hosts.md WP9)
  * @version 1.6 - the relay is inbound only: a hidden-origin send is allowed through an API
@@ -118,7 +119,14 @@ class OutboundTransport {
         // A site container has no mail server and its relay hides nothing: the
         // box's address is shared with its neighbours and published in their
         // DNS. Its compose sends take the ordinary path below.
-        $relay = self::activeRelay();
+        try {
+            $relay = self::activeRelay();
+        } catch (\Throwable $e) {
+            // Unread is not "no relay": that answer sends from the box itself.
+            error_log('[OutboundTransport] ' . $e->getMessage());
+            $t->error = 'This message cannot be sent right now: the mail relay settings could not be read. Try again in a moment.';
+            return $t;
+        }
         $cutover_complete = ((string)Globalvars::get_instance()
             ->get_setting('mailbox_relay_cutover_complete') === '1');
         require_once(PathHelper::getIncludePath('plugins/mailbox/includes/receive_mode.php'));
@@ -201,9 +209,10 @@ class OutboundTransport {
     }
 
     /**
-     * The active hardened ingest relay, or null on a colocated deployment. Loaded
-     * defensively — the mailbox plugin owns the class, so a core send path must not
-     * fatal if it is absent or the table does not exist yet.
+     * The active hardened ingest relay, or null on a colocated deployment (the
+     * mailbox plugin absent, its table not built, or no enabled relay).
+     *
+     * @throws RuntimeException when the relay cannot be read
      */
     private static function activeRelay() {
         $path = PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_class.php');
@@ -211,11 +220,7 @@ class OutboundTransport {
             return null;
         }
         require_once($path);
-        try {
-            return MailboxRelay::active();
-        } catch (\Throwable $e) {
-            return null;
-        }
+        return MailboxRelay::active();
     }
 }
 

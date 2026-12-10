@@ -30,6 +30,7 @@
  * caller-scoped, since unsealing needs each holder's own unlock window —
  * and mailbox_lowering_receipt_render() is the downgrade's receipt card.
  *
+ * @version 2.15 - a failed relay read throws instead of reading as not relay-fronted
  * @version 2.14 - "Open mailbox" opens the member reader
  * @version 2.13 - the lowering receipt carries what was changed (data-changes), for the question asked before the move
  * @version 2.12 - the checklist takes 'shown' (drawn visible, for a page with one target)
@@ -79,12 +80,7 @@ function mailbox_protection_facts(InboundEmailDomain $domain, int $alias_scope_i
 	$settings = Globalvars::get_instance();
 
 	require_once(PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_class.php'));
-	$fronted = false;
-	try {
-		$fronted = (MailboxRelay::active() !== null);
-	} catch (\Throwable $e) {
-		// No relay table/row — colocated.
-	}
+	$fronted = (MailboxRelay::active() !== null);
 
 	$aliases_out = array();
 	$holder_cache = array();

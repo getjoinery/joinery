@@ -20,6 +20,7 @@
  * identity (RelayClient). Nothing here adds a credential the relay could use to
  * act as this deployment.
  *
+ * @version 1.2.2 - forDeployment() lets a failed relay read throw, so the Direct send fails
  * @version 1.2.1 - comment wording: Private plus the relay-sealing and sending-lock add-ons
  * @version 1.2 - the ssh era is over: the tunnel path is gone
  * @version 1.1 - the relay API path (specs/relay_without_a_shell.md)
@@ -49,13 +50,12 @@ class DirectRelayEgress {
 	 * Null is the ordinary answer: only a relay-fronted deployment routes Direct
 	 * this way, and only when the relay is enabled and carries an identity pin.
 	 * A deployment with no relay has no origin to hide.
+	 *
+	 * @throws RuntimeException when the relay cannot be read: the send fails
+	 *                          instead of leaving from the box's own address
 	 */
 	public static function forDeployment(int $timeout = 30): ?DirectRelayEgress {
-		try {
-			$relay = MailboxRelay::active();
-		} catch (\Throwable $e) {
-			return null;
-		}
+		$relay = MailboxRelay::active();
 		if ($relay === null || !$relay->get('mrl_is_enabled')) {
 			return null;
 		}

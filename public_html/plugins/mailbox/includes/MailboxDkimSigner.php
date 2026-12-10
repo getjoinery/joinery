@@ -12,6 +12,7 @@
  * Registered into the core MailIdentityGuard at plugin bootstrap so core send
  * code (SmtpProvider, EmailSender) never names a mailbox symbol.
  *
+ * @version 1.8 - a failed relay read throws instead of reading as no relay
  * @version 1.7 - signsStandardInApp(), so the Setup tab prescribes the key it signs with
  * @version 1.6 - a relay-fronted send left unsigned tells MailSendOutcome why (key missing, unreadable, empty)
  * @version 1.5 - proveKeyMatchesRecord() and openSealedKey(), for proving the sealed key before protection goes on
@@ -167,11 +168,7 @@ class MailboxDkimSigner {
 	/** True on a relay-fronted deployment (an active MailboxRelay row exists). */
 	private static function relayActive(): bool {
 		require_once(PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_class.php'));
-		try {
-			return MailboxRelay::active() !== null;
-		} catch (\Throwable $e) {
-			return false;
-		}
+		return MailboxRelay::active() !== null;
 	}
 
 	/**

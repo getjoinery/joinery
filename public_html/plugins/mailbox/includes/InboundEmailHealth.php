@@ -20,6 +20,7 @@
  * checkRelayReachable is a pinned ping; the two provider
  * checks are no-ops. The check list always matches the chosen path.
  *
+ * @version 1.33 - a failed relay read fails the check instead of reading as no relay
  * @version 1.32 - checkRelayMapFresh() compares RelayMapSync::pushedHash(), the map as pushed to this relay
  * @version 1.31 - comments: the window lives in RamStore, not APCu (strategy/object_free_window_store.md WP4)
  * @version 1.30 - forwardingInUse(): the sending route is checked only while something forwards
@@ -252,11 +253,7 @@ class InboundEmailHealth {
     /** The active hardened ingest relay, or null on a colocated deployment. */
     private static function activeRelay() {
         require_once(PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_class.php'));
-        try {
-            return MailboxRelay::active();
-        } catch (\Throwable $e) {
-            return null;
-        }
+        return MailboxRelay::active();
     }
 
     /** The custom header a compose origin-leak probe stamps so the check can find its round-tripped copy. */
