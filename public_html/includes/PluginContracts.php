@@ -29,9 +29,11 @@
  *   bool    true or false
  *   list    a list of non-empty strings, at least one
  *   map     an object whose values are strings
+ *   int     a whole number
  *
  * and may name one field as `unique` (one plugin alone may hold a value) with
- * the values core itself holds as `reserved`.
+ * the values core itself holds as `reserved`. A contract declared "single"
+ * has one holder: one entry, in one plugin.
  *
  * A plugin may own contracts too: it declares them the same way under
  * `ownContracts` in its `plugin.json`, and another plugin implements one under
@@ -61,6 +63,12 @@
  *                        active plugin, each tagged with its plugin under
  *                        '_plugin'. Plugins in PluginHelper::getActivePlugins()
  *                        order, each plugin's entries in the order written.
+ *   sole($contract)      The one entry of a single contract, for a caller
+ *                        that must not mistake "could not read" for "nobody":
+ *                        null only when no active plugin lists the contract;
+ *                        it throws when that cannot be read or what is listed
+ *                        is not usable. requireCallable() is callableOf() that
+ *                        throws.
  *   errorsFor($plugin)   What is wrong with one plugin's block. Run when a
  *                        plugin is validated and on every sync, so a mistake is
  *                        refused before the plugin runs.
@@ -96,6 +104,7 @@
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.7.0 - the `int` kind; a single contract ("single") and sole(), requireCallable() and entriesOrFail() for a caller that fails closed (WP5)
  * @version 1.6.0 - the `list` and `map` kinds; a contract found by folder ("folder") (WP4)
  * @version 1.5.0 - an internal contract is ours alone: entries from a plugin Joinery did not build are not read; unreadFor() names them and the unchecked ones for a sync
  * @version 1.4.0 - contracts a plugin owns ("ownContracts", implemented as "plugin.contract"); "implements" may name a parent class (WP3)
@@ -109,7 +118,7 @@ class PluginContracts {
 	const NAME_PATTERN  = '/^[a-z][a-z0-9_]{0,63}$/';
 	const CLASS_PATTERN = '/^[A-Za-z_][A-Za-z0-9_]*$/';
 	const STATUSES      = array('alpha', 'beta', 'stable', 'internal');
-	const KINDS         = array('text', 'class', 'method', 'path', 'bool', 'list', 'map');
+	const KINDS         = array('text', 'class', 'method', 'path', 'bool', 'list', 'map', 'int');
 	const FOLDER_PATTERN = '/^(?:includes|data)(?:\/[a-z][a-z0-9_]{0,63})+$/';
 
 	/** @var array|null contract => declaration */
@@ -163,7 +172,7 @@ class PluginContracts {
 	/**
 	 * Every declared contract, keyed by name.
 	 *
-	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array,folder:?string}>
+	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array,folder:?string,single:bool}>
 	 */
 	public static function declared(): array {
 		if (self::$declared !== null) return self::$declared;
@@ -187,7 +196,7 @@ class PluginContracts {
 	 * The contracts one plugin owns, keyed by full name ("store.fulfillment"),
 	 * read from "ownContracts" in its manifest. Works for a plugin that is off.
 	 *
-	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array,folder:?string}>
+	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array,folder:?string,single:bool}>
 	 */
 	public static function ownedBy(string $plugin): array {
 		if (!isset(self::$owned[$plugin])) {
@@ -233,6 +242,7 @@ class PluginContracts {
 				'unique'   => $declaration['unique'] ?? null,
 				'reserved' => array_values((array)($declaration['reserved'] ?? array())),
 				'folder'   => $declaration['folder'] ?? null,
+				'single'   => ($declaration['single'] ?? false) === true,
 			);
 		}
 		return $out;
@@ -312,8 +322,12 @@ class PluginContracts {
 				$errors[] = "a contract found by folder has no 'unique' or 'reserved'";
 			}
 		}
+		if (array_key_exists('single', $declaration)
+			&& (!is_bool($declaration['single']) || array_key_exists('unique', $declaration) || array_key_exists('folder', $declaration))) {
+			$errors[] = "'single' is true or false, on a contract with no 'unique' and no 'folder'";
+		}
 		foreach (array_keys($declaration) as $key) {
-			if (!in_array($key, array('summary', 'status', 'fields', 'unique', 'reserved', 'folder'), true)) {
+			if (!in_array($key, array('summary', 'status', 'fields', 'unique', 'reserved', 'folder', 'single'), true)) {
 				$errors[] = "unknown key '{$key}'";
 			}
 		}
@@ -328,15 +342,31 @@ class PluginContracts {
 	 * @throws LogicException for a contract nobody declared
 	 */
 	public static function entries(string $contract): array {
+		try {
+			return self::entriesOrFail($contract);
+		} catch (RuntimeException $e) {
+			// Nothing is implemented, and the answer is not kept.
+			error_log('[PluginContracts] ' . $e->getMessage());
+			return array();
+		}
+	}
+
+	/**
+	 * entries(), for a caller that must tell "nothing implements this" from
+	 * "could not read": it throws where entries() answers with none.
+	 *
+	 * @return array<int,array>
+	 * @throws RuntimeException when the active plugins, or who built them, cannot be read
+	 * @throws LogicException for a contract nobody declared
+	 */
+	public static function entriesOrFail(string $contract): array {
 		if (isset(self::$entries[$contract])) return self::$entries[$contract];
 
 		try {
 			$active = self::activePlugins();
 		} catch (Throwable $e) {
-			// The active set cannot be read (no database yet): nothing is
-			// implemented, and the answer is not kept.
-			error_log('[PluginContracts] active plugins could not be read: ' . $e->getMessage());
-			return array();
+			// The active set cannot be read (no database yet).
+			throw new RuntimeException('active plugins could not be read: ' . $e->getMessage(), 0, $e);
 		}
 
 		// A contract a plugin owns exists only while that plugin is active.
@@ -356,8 +386,7 @@ class PluginContracts {
 			try {
 				$not_ours = self::notOurs();
 			} catch (Throwable $e) {
-				error_log('[PluginContracts] who built the plugins could not be read: ' . $e->getMessage());
-				return array();
+				throw new RuntimeException('who built the plugins could not be read: ' . $e->getMessage(), 0, $e);
 			}
 		}
 
@@ -376,6 +405,7 @@ class PluginContracts {
 			if (!is_array($block) || !isset($block[$contract]) || !is_array($block[$contract])) continue;
 			foreach ($block[$contract] as $entry) {
 				if (self::entryErrors($declaration, $entry) !== array()) continue;
+				if ($declaration['single'] && $out !== array()) continue;
 				if ($declaration['unique'] !== null) {
 					$value = $entry[$declaration['unique']];
 					if (isset($held[$value])) continue;
@@ -387,6 +417,55 @@ class PluginContracts {
 		}
 		self::$entries[$contract] = $out;
 		return $out;
+	}
+
+	/**
+	 * The one entry of a single contract, or null when no active plugin lists
+	 * the contract at all. For a caller whose answer with nobody there is the
+	 * permissive one ("not protected", "box custody"): a plugin that lists
+	 * the contract and cannot be read, or whose entry is not read because
+	 * Joinery did not build it, must never look like nobody.
+	 *
+	 * @throws RuntimeException when the active plugins cannot be read, or a plugin lists the contract and no entry of it is usable
+	 * @throws LogicException for a contract nobody declared, or one that is not single
+	 */
+	public static function sole(string $contract): ?array {
+		$entries = self::entriesOrFail($contract);
+		if (!(self::declarationOf($contract)['single'] ?? false)) {
+			throw new LogicException("PluginContracts: contract '{$contract}' is not declared single.");
+		}
+		if ($entries !== array()) {
+			return $entries[0];
+		}
+		$owner = self::ownerOf($contract);
+		$active = self::activePlugins();
+		if ($owner !== null && !in_array($owner, $active, true)) {
+			return null;
+		}
+		// A plugin Joinery did not build is counted here too: its entry of an
+		// internal contract is not read, and it is still not nobody.
+		foreach ($active as $plugin) {
+			$manifest = self::manifestOf($plugin);
+			if (is_array($manifest) && isset($manifest['contracts']) && is_array($manifest['contracts']) && isset($manifest['contracts'][$contract])) {
+				throw new RuntimeException("PluginContracts: plugin '{$plugin}' lists '{$contract}' and no entry of it is usable.");
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * callableOf(), for a caller that fails closed: the method an entry names,
+	 * or a throw when it cannot be called.
+	 *
+	 * @throws RuntimeException
+	 */
+	public static function requireCallable(array $entry, string $method_field = 'method', string $class_field = 'class'): callable {
+		$callable = self::callableOf($entry, $method_field, $class_field);
+		if ($callable === null) {
+			throw new RuntimeException("PluginContracts: plugin '" . ($entry['_plugin'] ?? '?') . "' declares "
+				. (string)($entry[$class_field] ?? '?') . '::' . (string)($entry[$method_field] ?? '?') . ', which cannot be called.');
+		}
+		return $callable;
 	}
 
 	/**
@@ -465,6 +544,19 @@ class PluginContracts {
 			if (!is_array($entries) || !array_is_list($entries)) {
 				$errors[] = "contracts '{$contract}': must be a list of entries";
 				continue;
+			}
+			if ($declaration['single']) {
+				if (count($entries) > 1) {
+					$errors[] = "contracts '{$contract}': takes one entry";
+				}
+				foreach ($entries === array() ? array() : $on_disk as $other) {
+					if ($other === $plugin) continue;
+					if ($against !== null && !in_array($other, $against, true)) continue;
+					$other_block = self::blockOf($other);
+					if (is_array($other_block) && isset($other_block[$contract]) && $other_block[$contract] !== array()) {
+						$errors[] = "contracts '{$contract}': has one holder, and plugin '{$other}' is it";
+					}
+				}
 			}
 			$unique = $declaration['unique'];
 			$seen = array();
@@ -558,7 +650,9 @@ class PluginContracts {
 				continue;
 			}
 			if ($outside && (self::declarationOf($contract)['status'] ?? null) === 'internal') {
-				$out[] = "contracts '{$contract}': this contract is for Joinery's own plugins and this plugin was not built by Joinery, so nothing reads these entries";
+				$out[] = "contracts '{$contract}': this contract is for Joinery's own plugins and this plugin was not built by Joinery, so nothing reads these entries"
+					. ((self::declarationOf($contract)['single'] ?? false)
+						? '; what the site asks through it is refused until this plugin is replaced by Joinery\'s own or switched off' : '');
 			}
 		}
 		return $out;
@@ -769,6 +863,9 @@ class PluginContracts {
 					break;
 				case 'bool':
 					if (!is_bool($value)) $errors[] = "'{$field}' must be true or false";
+					break;
+				case 'int':
+					if (!is_int($value)) $errors[] = "'{$field}' must be a whole number";
 					break;
 				case 'list':
 					$ok = is_array($value) && $value !== array() && array_is_list($value);

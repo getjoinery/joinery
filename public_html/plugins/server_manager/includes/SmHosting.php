@@ -15,6 +15,7 @@
  * not count. Every hosting page asks here, so they appear and disappear
  * together; the menus follow the setting.
  *
+ * @version 1.15 - landingAfterConfirm(), named in plugin.json (contract activation_landing)
  * @version 1.14 - the install's end is the site's run's (SiteRolloutPayload::installEnded)
  * @version 1.13 - awaits_address(): the Dashboard says a built site whose name is not pointed yet waits for its DNS records
  * @version 1.12 - DNS_WAIT_SECONDS is fifteen minutes: a site answers within about five, and a stuck leg held the whole list for thirty
@@ -366,5 +367,15 @@ class SmHosting {
 	/** The page a buyer asks about one site from, as the support desk records it. */
 	public static function support_route(int $provision_id): string {
 		return '/profile/server_manager/site/' . $provision_id;
+	}
+
+	/**
+	 * Where a buyer who confirms their email lands: Your Sites, where the
+	 * site they are setting up, or just bought, is. '' for anyone with no
+	 * site here (plugin.json, contract activation_landing).
+	 */
+	public static function landingAfterConfirm(User $user): string {
+		$sites = new MultiCustomerCloudProvision(array('user_id' => (int)$user->key, 'deleted' => false));
+		return $sites->count() > 0 ? '/profile/server_manager' : '';
 	}
 }

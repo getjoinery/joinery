@@ -125,16 +125,24 @@ $dom->set_security_level(InboundEmailDomain::LEVEL_PRIVATE);
 $dom->save();
 $dom->set_security_level(InboundEmailDomain::LEVEL_STANDARD);
 $dom->save();
-$resolver = new ReflectionProperty('DirectSigningIdentity', 'vault_owner_resolver');
-$saved_resolver = $resolver->getValue();
-$resolver->setValue(null, null);
+// The mailbox declares who to ask (plugin.json, contract direct_signing_identity).
+// With the active plugins unreadable it cannot be asked; with none active there is nobody.
+PluginContracts::useUnreadableActiveSetForTest(true);
 try {
 	$r = DirectSigningIdentity::ensureCustody($name, random_bytes(64));
 } finally {
-	$resolver->setValue(null, $saved_resolver);
+	PluginContracts::useUnreadableActiveSetForTest(false);
 }
 check($r === null && dkc_custody($name) === $owner_id,
 	'"could not ask" is not read as "box custody wanted"');
+PluginContracts::useForTest(null, array());
+try {
+	$r = DirectSigningIdentity::ensureCustody($name, random_bytes(64));
+} finally {
+	PluginContracts::resetForTests();
+}
+check($r === null && dkc_custody($name) === $owner_id,
+	'nor is "nobody to ask"');
 
 // ---------------------------------------------------------------------------
 section('A key held by a former owner is replaced, not left waiting');

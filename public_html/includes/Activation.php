@@ -27,22 +27,37 @@ class Activation {
 	/** Minutes after an activation link is mailed during which pressing its button also signs the person in. */
 	const SIGN_IN_MINUTES = 60;
 
-	/** @var callable[] Where a member belongs once their address is proved (registerLanding). */
+	/** @var callable[] Where a member belongs once their address is proved, named in code (registerLanding). */
 	private static $landings = array();
 
 	/**
 	 * A plugin names where a member it knows belongs once their address is
 	 * proved: fn(User): string, a local path, or '' when the member is not
-	 * its own. Registered from the plugin's bootstrap.
+	 * its own. Declared in the plugin's plugin.json, naming a public static
+	 * method:
+	 *
+	 *   "contracts": { "activation_landing": [ { "class": "SmHosting", "method": "landingFor" } ] }
+	 *
+	 * registerLanding() names one in code (a test's stand-in, asked first).
 	 */
 	static function registerLanding(callable $fn): void {
 		self::$landings[] = $fn;
 	}
 
-	/** The first registered landing that claims this member: a safe local path, or '' when none does. */
+	/** The first landing that claims this member: a safe local path, or '' when none does. */
 	static function landingFor(User $user): string {
-		PluginBootstraps::load();
-		foreach (self::$landings as $fn) {
+		$landings = self::$landings;
+		try {
+			foreach (PluginContracts::entries('activation_landing') as $entry) {
+				$fn = PluginContracts::callableOf($entry);
+				if ($fn !== null) {
+					$landings[] = $fn;
+				}
+			}
+		} catch (Throwable $e) {
+			error_log('Activation::landingFor: declared landings could not be read: ' . $e->getMessage());
+		}
+		foreach ($landings as $fn) {
 			try {
 				$path = (string)$fn($user);
 			} catch (Throwable $e) {

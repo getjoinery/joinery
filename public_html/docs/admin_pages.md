@@ -968,17 +968,30 @@ php /var/www/html/joinerytest/maintenance_scripts/dev_tools/validate_php_file.ph
 ## Setup steps (the /setup wizard registry)
 
 `SetupSteps` (`includes/SetupSteps.php`) is the registry behind the first-login
-setup wizard at `/setup`. Core registers its steps when the file loads; plugins
-register theirs from their bootstrap (see the Plugin Developer Guide). A step
-declares `title`, `scope` (`site` renders only for permission 10, `user` for
-everyone), `order`, `copy` (the two-sentence intro), `status()` (a callable
-returning `green`/`amber`/`none`, always derived live — completion is never
-stored), `render_file` (an include-path partial in a non-routable directory),
-and optionally `active()` (hide the step), `home_url` (the control's permanent
-home, linked from the final checklist), `dismiss_line` (the "Finish later"
-dialog's line), and `decision` (`user`/`site` — the step accepts a "not now"
-answer, recorded in `sud_setup_decisions`; real state always outranks the
-decision row).
+setup wizard at `/setup`. Core registers its steps when the file loads; a plugin
+lists its own in `plugin.json` under `contracts.setup_step` (see the Plugin
+Developer Guide). A step declares `key`, `title`, `scope` (`site` renders only
+for permission 10, `user` for everyone), `order` (a whole number), `copy` (the
+two-sentence intro), `status` (returning `green`/`amber`/`none`, always derived
+live — completion is never stored), `render_file` (an include-path partial in a
+non-routable directory; a plugin's is under its own `includes/`), and
+optionally `active` (hide the step), `home_url` (the control's permanent home,
+linked from the final checklist), `dismiss_line` (the "Finish later" dialog's
+line), `render_when_done`, `settings_source` with `settings_names` (the
+settings the wizard may save for the step), and `decision` (`user`/`site` — the
+step accepts a "not now" answer, recorded in `sud_setup_decisions`; real state
+always outranks the decision row). In a plugin's entry `status`, `active` and
+`dismiss_line_from` (a line worked out when asked, in place of `dismiss_line`)
+name public static methods of the entry's `class`, each taking the viewer:
+
+```json
+"contracts": { "setup_step": [
+    { "key": "mail_import", "title": "Bring your old mail", "scope": "user", "order": 50,
+      "copy": "...", "render_file": "plugins/mailbox/includes/setup_steps/mail_import.php",
+      "home_url": "/profile/mailbox/import", "decision": "user",
+      "dismiss_line": "Your old mail is not imported (optional).",
+      "class": "MailImportService", "status": "setupStepStatus", "active": "setupStepActive" } ] }
+```
 
 The login redirect lives in `SessionControl::check_permission()` alongside the
 other interstitials and fires for accounts that have never left the wizard

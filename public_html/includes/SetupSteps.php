@@ -42,6 +42,7 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.41 - a plugin's steps are declared in plugin.json (contract setup_step); no bootstrap is loaded
  * @version 1.40 - the pages a plugin keeps the login interrupt off are declared in plugin.json (contract
  *                 setup_quiet_page): a path, or one of the plugin's own area pages
  * @version 1.39 - rememberDestination() keeps only a page the browser opens as a document (destinationFrom: its
@@ -167,38 +168,82 @@ class SetupSteps {
 	private static $viewer_user = null;
 	private static $viewer_loaded = false;
 
-	/** Register a step. Idempotent (last-wins by key). */
+	/**
+	 * Register a step in code: core's own (registerCoreDefaults) and a test's
+	 * stand-in. Idempotent (last-wins by key); it holds its key over a
+	 * declared step.
+	 *
+	 * A plugin declares its steps in its plugin.json:
+	 *
+	 *   "contracts": { "setup_step": [
+	 *       { "key": "mail_import", "title": "Bring your old mail", "scope": "user", "order": 50,
+	 *         "copy": "...", "render_file": "plugins/mailbox/includes/setup_steps/mail_import.php",
+	 *         "home_url": "/profile/mailbox/import", "decision": "user",
+	 *         "dismiss_line": "Your old mail is not imported (optional).",
+	 *         "class": "MailImportSetupStep", "status": "status", "active": "active" } ] }
+	 *
+	 * status, active and dismiss_line_from name public static methods of the
+	 * class, each taking the viewer (?User): status returns one of the
+	 * STATUS_ values, active a bool, dismiss_line_from the line to show in
+	 * place of dismiss_line. render_file is a file under the plugin's own
+	 * includes/; a step naming any other file is logged and left out.
+	 */
 	public static function register(string $key, array $step): void {
 		$step['key'] = $key;
 		self::$steps[$key] = $step;
 	}
 
-	/** @var bool plugin bootstraps pulled in for this request */
-	private static $bootstraps_loaded = false;
+	/** @var array{0:int,1:array}|null the declared steps by key, with the reader's generation they were read at */
+	private static $declared_steps = null;
 
-	/**
-	 * Plugin steps register from plugin bootstraps, which the platform loads
-	 * lazily — so the registry pulls them in itself before anyone reads it.
-	 * PluginBootstraps::load() is idempotent and once-per-request.
-	 */
-	private static function ensurePluginSteps(): void {
-		if (self::$bootstraps_loaded) {
-			return;
+	/** The steps the active plugins declare, by key. Unreadable, none, and the answer is not kept. */
+	private static function declaredSteps(): array {
+		if (self::$declared_steps !== null && self::$declared_steps[0] === PluginContracts::generation()) {
+			return self::$declared_steps[1];
 		}
-		self::$bootstraps_loaded = true;
-		require_once(PathHelper::getIncludePath('includes/PluginBootstraps.php'));
 		try {
-			PluginBootstraps::load();
+			$entries = PluginContracts::entries('setup_step');
 		} catch (Throwable $e) {
-			error_log('SetupSteps: plugin bootstrap load failed: ' . $e->getMessage());
+			error_log('SetupSteps: declared steps could not be read: ' . $e->getMessage());
+			return array();
 		}
+		$steps = array();
+		foreach ($entries as $entry) {
+			$plugin = $entry['_plugin'];
+			$status = PluginContracts::callableOf($entry, 'status');
+			$active = isset($entry['active']) ? PluginContracts::callableOf($entry, 'active') : null;
+			$line = isset($entry['dismiss_line_from']) ? PluginContracts::callableOf($entry, 'dismiss_line_from') : null;
+			$own_file = (bool)preg_match('#^plugins/' . preg_quote($plugin, '#') . '/includes/[A-Za-z0-9_/]+\.php$#', $entry['render_file']);
+			if ($status === null || (isset($entry['active']) && $active === null) || (isset($entry['dismiss_line_from']) && $line === null)
+				|| !$own_file || !in_array($entry['scope'], array('user', 'site'), true)
+				|| (isset($entry['decision']) && !in_array($entry['decision'], array('user', 'site'), true))) {
+				error_log("SetupSteps: step '{$entry['key']}' of plugin '{$plugin}' is left out: a method it names cannot be called, "
+					. "its render_file is not under the plugin's includes/, or its scope or decision is not user or site.");
+				continue;
+			}
+			$step = array('key' => $entry['key'], 'status' => $status);
+			foreach (array('title', 'scope', 'order', 'copy', 'render_file', 'home_url', 'decision', 'render_when_done',
+				'settings_source', 'settings_names', 'dismiss_line') as $field) {
+				if (isset($entry[$field])) {
+					$step[$field] = $entry[$field];
+				}
+			}
+			if ($active !== null) {
+				$step['active'] = $active;
+			}
+			if ($line !== null) {
+				$step['dismiss_line'] = $line;
+			}
+			$steps[$entry['key']] = $step;
+		}
+		self::$declared_steps = array(PluginContracts::generation(), $steps);
+		return $steps;
 	}
 
-	/** All registered steps, flow order. */
+	/** All steps, flow order: those registered in code, then the declared ones. */
 	public static function steps(): array {
-		self::ensurePluginSteps();
 		$steps = array();
-		foreach (self::$steps as $step) {
+		foreach (self::$steps + self::declaredSteps() as $step) {
 			if (isset($step['order']) && is_callable($step['order'])) {
 				$step['order'] = (int)call_user_func($step['order']);
 			}
@@ -230,8 +275,7 @@ class SetupSteps {
 
 	/** A single registered step, or null. */
 	public static function get(string $key): ?array {
-		self::ensurePluginSteps(); // a plugin's step is found even before anything read the whole list
-		return self::$steps[$key] ?? null;
+		return self::$steps[$key] ?? self::declaredSteps()[$key] ?? null;
 	}
 
 	/**

@@ -69,9 +69,10 @@ A signing identity exists only for a domain the deployment is **authoritative**
 for. The mint itself refuses anything else — in particular an IMAP-source
 domain (the anchor row a connected Gmail/Outlook account creates), whose DNS
 nobody here could ever publish records under. The authority answer comes from a
-resolver the mailbox plugin registers (`DirectSigningIdentity::
-registerAuthorityResolver`, backed by `InboundEmailDomain::is_authoritative()`),
-so core never names a plugin symbol.
+method the mailbox plugin declares (`contracts.direct_signing_identity` in its
+`plugin.json`, backed by `InboundEmailDomain::is_authoritative()`), so core
+never names a plugin symbol. Where the mailbox is active and cannot be asked,
+no key is minted.
 
 Every DNS driver publishes SRV. Vendors model it three different ways and each
 driver translates: some take the whole RDATA verbatim, some split the priority
@@ -116,7 +117,7 @@ refusal is final for as long as the far side has no vault: retrying asks the sam
 instance the same question.
 
 **What a result means belongs to the calling kind, not the client.** Mail's
-transport adapter (`DirectMailTransport`, registered into `EmailSender`) maps
+transport adapter (`DirectMailTransport`, declared to `EmailSender` in the plugin's `plugin.json`) maps
 everything short of `delivered` to the ordinary provider path. The SMTP fallback
 exists only in that adapter — no other kind's failure ever produces an SMTP send.
 
@@ -496,7 +497,7 @@ and a mark.
 ## Where the pieces live
 
 - Sending: `includes/joinery_direct/JoineryDirect.php`, the mail adapter
-  `plugins/mailbox/includes/DirectMailTransport.php` registered into `EmailSender`.
+  `plugins/mailbox/includes/DirectMailTransport.php` declared to `EmailSender`.
 - Receiving: the `/.well-known/joinery-direct` route (`ajax/joinery_direct.php`),
   `includes/joinery_direct/DirectReceiver.php`, and the kind registry from
   `direct_kinds.json` plus `directKinds` declarations.
@@ -515,7 +516,7 @@ and a mark.
   (endpoint, capability lookup, state, crypto, spool artifact, egress), served by
   `relay-serve` (the `joinery-relay-serve` service) beside the signed `/relay/`
   API in `relay_*.go`.
-- The box's side of the relay path: `DirectRelayEgress` (outbound, registered
-  into `JoineryDirect`), `DirectRelayIngest` (inbound, called by
+- The box's side of the relay path: `DirectRelayEgress` (outbound, declared
+  to `JoineryDirect`), `DirectRelayIngest` (inbound, called by
   `RelaySpoolConsumer` for `.direct` entries), and the Direct block of the
   fragment `RelayMapExporter` builds.

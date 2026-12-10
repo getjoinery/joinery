@@ -23,10 +23,13 @@
  * message. There is deliberately no gate-time block lookup — that would need a
  * block index readable while locked, which the security-levels design rejects.
  *
- * Because a plugin supplies the actual contact lookup, the gate is a registered
- * callable rather than a direct reference: core never names a plugin symbol.
- * With nothing registered the gate declines, which is the safe direction.
+ * Because a plugin supplies the actual contact lookup, the gate asks a method
+ * the plugin declares in its plugin.json (contract direct_contact_gate, one
+ * holder: a class and a public static method): core never names a plugin
+ * symbol. With nothing declared, or a lookup that cannot be read or called,
+ * the gate declines, which is the safe direction.
  *
+ * @version 1.1 - the lookup is declared in plugin.json (contract direct_contact_gate); no bootstrap is loaded
  * @version 1.0
  */
 
@@ -38,7 +41,8 @@ class DirectContactGate {
 	private static $lookup = null;
 
 	/**
-	 * Register the contact lookup. It answers "is $address in this user's
+	 * Name the contact lookup in code (a test's stand-in; it stands over the
+	 * declared one). It answers "is $address in this user's
 	 * contacts for this mailbox" and must return false — never throw — when the
 	 * list cannot be read.
 	 */
@@ -48,9 +52,17 @@ class DirectContactGate {
 
 	/** Does this recipient accept this sender? */
 	public static function allows(DirectEnvelope $envelope): bool {
-		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-		VaultUnlock::loadConsumerBootstraps();
-		if (self::$lookup === null) {
+		$lookup = self::$lookup;
+		if ($lookup === null) {
+			try {
+				$entry = PluginContracts::sole('direct_contact_gate');
+				$lookup = $entry === null ? null : PluginContracts::requireCallable($entry);
+			} catch (\Throwable $e) {
+				error_log('DirectContactGate: the declared lookup could not be had: ' . $e->getMessage());
+				return false;
+			}
+		}
+		if ($lookup === null) {
 			return false;
 		}
 
@@ -70,7 +82,7 @@ class DirectContactGate {
 		}
 
 		try {
-			return (bool)call_user_func(self::$lookup, $user_id, $alias_id, $envelope->sender());
+			return (bool)call_user_func($lookup, $user_id, $alias_id, $envelope->sender());
 		} catch (\Throwable $e) {
 			error_log('DirectContactGate: contact lookup failed: ' . $e->getMessage());
 			return false;

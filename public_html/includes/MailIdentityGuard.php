@@ -5,18 +5,24 @@
  *
  * Core send code (EmailSender, SmtpProvider) must never name a mailbox symbol
  * directly — the same discipline as File::resolve_decrypt_hook(). Instead the
- * mailbox plugin registers two well-known callables here at bootstrap
- * (VaultUnlock::loadConsumerBootstraps(), guarded to the plugin being active):
+ * one plugin that holds protected identities declares two public static
+ * methods in its plugin.json (contract mail_identity, one holder):
  *
- *   - a protected-domain predicate — "is this From-domain a protected sending
- *     identity?" — read by EmailSender's ambient-send guard;
- *   - a DKIM signer resolver — "give me the in-app DKIM signer for this
- *     From-domain" — read by SmtpProvider's compose-time signing hook.
+ *   "contracts": { "mail_identity": [
+ *       { "class": "MailboxDkimSigner", "protected_domain": "isProtected", "dkim_signer": "resolveFor" } ] }
  *
- * With no plugin registered, isProtectedDomain() is always false and
+ *   - protected_domain — "is this From-domain a protected sending identity?"
+ *     — read by EmailSender's ambient-send guard;
+ *   - dkim_signer — "give me the in-app DKIM signer for this From-domain" —
+ *     read by SmtpProvider's compose-time signing hook.
+ *
+ * With no active plugin declaring it, isProtectedDomain() is always false and
  * resolveDkimSigner() always null, so core send behavior is unchanged on a
- * deployment without the mailbox plugin.
+ * deployment without the mailbox plugin. Where a plugin declares it and that
+ * cannot be read or called, both throw: "could not ask" is never "not
+ * protected". The register calls name the two in code (a test's stand-in).
  *
+ * @version 1.1 - the two hooks are declared in plugin.json (contract mail_identity); could-not-ask throws
  * @version 1.0
  */
 
@@ -29,15 +35,15 @@ class MailIdentityGuard {
 	private static $dkim_signer = null;
 
 	/**
-	 * Register the "is this domain a protected sending identity" predicate.
-	 * Called once, from the mailbox plugin bootstrap.
+	 * Name the "is this domain a protected sending identity" predicate in
+	 * code (a test's stand-in).
 	 */
 	public static function registerProtectedDomainCheck(callable $fn): void {
 		self::$protected_check = $fn;
 	}
 
 	/**
-	 * Register the DKIM signer resolver. The resolver returns an array
+	 * Name the DKIM signer resolver in code (a test's stand-in). The resolver returns an array
 	 * ['domain','selector','private_string'] for a protected, in-window domain,
 	 * null for a non-protected domain, and throws VaultLockedException for a
 	 * protected domain with no open unlock window.
@@ -53,19 +59,30 @@ class MailIdentityGuard {
 	}
 
 	/**
-	 * True when $domain is a protected sending identity. Lazily loads consumer
-	 * bootstraps so the check works from any send call site.
+	 * True when $domain is a protected sending identity.
+	 *
+	 * @throws RuntimeException when a plugin declares the check and it cannot be read or called
 	 */
 	public static function isProtectedDomain(string $domain): bool {
 		if ($domain === '') {
 			return false;
 		}
-		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-		VaultUnlock::loadConsumerBootstraps();
-		if (self::$protected_check === null) {
+		$check = self::$protected_check ?? self::declared('protected_domain');
+		if ($check === null) {
 			return false;
 		}
-		return (bool) call_user_func(self::$protected_check, $domain);
+		return (bool) call_user_func($check, $domain);
+	}
+
+	/**
+	 * The declared method for one of the two hooks, or null when no active
+	 * plugin declares the contract.
+	 *
+	 * @throws RuntimeException when one does and it cannot be read or called
+	 */
+	private static function declared(string $field): ?callable {
+		$entry = PluginContracts::sole('mail_identity');
+		return $entry === null ? null : PluginContracts::requireCallable($entry, $field);
 	}
 
 	/**
@@ -80,11 +97,10 @@ class MailIdentityGuard {
 		if ($domain === '') {
 			return null;
 		}
-		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-		VaultUnlock::loadConsumerBootstraps();
-		if (self::$dkim_signer === null) {
+		$signer = self::$dkim_signer ?? self::declared('dkim_signer');
+		if ($signer === null) {
 			return null;
 		}
-		return call_user_func(self::$dkim_signer, $domain);
+		return call_user_func($signer, $domain);
 	}
 }

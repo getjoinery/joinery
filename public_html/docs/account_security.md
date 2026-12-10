@@ -641,9 +641,9 @@ signed in by it. The code is spent as it does so, so the email is a sign-in
 once; the account's IP restriction applies, and an account that holds a second
 factor on the `every_login` cadence goes to `/verify-totp` first. A link older
 than that verifies and asks for a sign-in. Either way the member lands where
-they belong: a plugin claims its own members with
-`Activation::registerLanding(fn(User): string)` from its bootstrap (a local
-path, or `''`), and a member nobody claims lands where a sign-in does.
+they belong: a plugin claims its own members with a public static method
+`(User): string` named under `contracts.activation_landing` in its
+`plugin.json` (it returns a local path, or `''`), and a member nobody claims lands where a sign-in does.
 
 **A code is spent once, everywhere.** An activation or reset code is a bearer
 token: for as long as it resolves, it *is* the account. Consuming one

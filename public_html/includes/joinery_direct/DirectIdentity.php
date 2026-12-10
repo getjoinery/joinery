@@ -26,6 +26,7 @@
  * reference, so core never names a plugin symbol (the discipline
  * `MailIdentityGuard` already sets).
  *
+ * @version 1.3 - the three resolvers are declared in plugin.json (contract direct_signing_identity); could-not-ask throws
  * @version 1.2 - ensureCustody(): a key whose custody no longer matches its domain moves
  *   into the right one in place, keeping its key id (security_weak_spots_2026_11 WP1);
  *   rotate() erases a retired key's secret
@@ -59,27 +60,41 @@ class DirectSigningIdentity {
 	private static $cache = array();
 
 	/**
-	 * Register "whose vault seals this domain's Direct signing key". Returning
-	 * null means box custody. Called once, from the mailbox plugin bootstrap.
+	 * The three questions below are answered by the one plugin that owns
+	 * domains, through public static methods it declares in its plugin.json
+	 * (contract direct_signing_identity, one holder):
+	 *
+	 *   "contracts": { "direct_signing_identity": [
+	 *       { "class": "MailboxDirectConsumer", "vault_owner": "signingVaultOwner",
+	 *         "domain_owner": "signingDomainOwner", "authority": "signingAuthority" } ] }
+	 *
+	 * With no active plugin declaring it there is nobody to ask. Where one
+	 * declares it and that cannot be read or called, resolver() throws:
+	 * "could not ask" is never "box custody" or "allowed". Each register call
+	 * names one of the three in code (a test's stand-in).
+	 */
+
+	/**
+	 * Name "whose vault seals this domain's Direct signing key" in code.
+	 * Returning null means box custody.
 	 */
 	public static function registerVaultOwnerResolver(callable $fn): void {
 		self::$vault_owner_resolver = $fn;
 	}
 
 	/**
-	 * Register "is this deployment authoritative for $domain". Guarding here, at
+	 * Name "is this deployment authoritative for $domain" in code. Guarding here, at
 	 * the mint, is what keeps a signing identity from ever existing for a domain
 	 * this deployment merely mirrors (an IMAP-source anchor like gmail.com) —
 	 * whatever future caller asks for one (specs/imap_source_domain_boundaries.md
-	 * § 4). Same registered-callable shape as the vault-owner resolver, so core
-	 * never names a plugin symbol. Unregistered means allow.
+	 * § 4). Core never names a plugin symbol. With nobody to ask, allow.
 	 */
 	public static function registerAuthorityResolver(callable $fn): void {
 		self::$authority_resolver = $fn;
 	}
 
 	/**
-	 * Register "who owns this domain", whatever its level. ensureCustody() uses
+	 * Name "who owns this domain", whatever its level, in code. ensureCustody() uses
 	 * it to tell a lowering (the holder still owns the domain and will be back)
 	 * from a change of owner (the old holder will not, so the key is replaced).
 	 */
@@ -87,13 +102,30 @@ class DirectSigningIdentity {
 		self::$domain_owner_resolver = $fn;
 	}
 
+	/**
+	 * One of the three resolvers: the one named in code, else the declared
+	 * method; null when no active plugin declares the contract.
+	 *
+	 * @param string $which vault_owner, domain_owner or authority
+	 * @throws RuntimeException when a plugin declares it and it cannot be read or called
+	 */
+	private static function resolver(string $which): ?callable {
+		$in_code = array('vault_owner' => self::$vault_owner_resolver, 'domain_owner' => self::$domain_owner_resolver,
+			'authority' => self::$authority_resolver);
+		if ($in_code[$which] !== null) {
+			return $in_code[$which];
+		}
+		$entry = PluginContracts::sole('direct_signing_identity');
+		return $entry === null ? null : PluginContracts::requireCallable($entry, $which);
+	}
+
 	/** The owner whose vault should hold this domain's key, or null for box custody. */
 	private static function vaultOwnerFor(string $domain): ?int {
-		VaultUnlock::loadConsumerBootstraps();
-		if (self::$vault_owner_resolver === null) {
+		$resolver = self::resolver('vault_owner');
+		if ($resolver === null) {
 			return null;
 		}
-		$owner = call_user_func(self::$vault_owner_resolver, $domain);
+		$owner = call_user_func($resolver, $domain);
 		return (is_int($owner) && $owner > 0) ? $owner : null;
 	}
 
@@ -184,13 +216,21 @@ class DirectSigningIdentity {
 		if ($active === null) {
 			return null;
 		}
-		VaultUnlock::loadConsumerBootstraps();
-		if (self::$vault_owner_resolver === null) {
+		try {
+			$authority = self::resolver('authority');
+			$domain_owner_resolver = self::resolver('domain_owner');
+			$nobody = self::resolver('vault_owner') === null;
+		} catch (\Throwable $e) {
+			error_log('DirectSigningIdentity: custody of ' . $domain . ' left as it is; the declared resolvers could not be had: ' . $e->getMessage());
+			$nobody = true;
+		}
+		if ($nobody) {
 			// Nothing can say whose vault should hold the key (the mailbox is
-			// not loaded): "could not ask" must not read as "box custody".
+			// not active, or could not be asked): "could not ask" must not
+			// read as "box custody".
 			return null;
 		}
-		if (self::$authority_resolver !== null && !call_user_func(self::$authority_resolver, $domain)) {
+		if ($authority !== null && !call_user_func($authority, $domain)) {
 			return null;
 		}
 
@@ -204,11 +244,11 @@ class DirectSigningIdentity {
 		}
 
 		$replace = $vault_held && ($held_by <= 0 || self::vaultPublicKey($held_by) === null);   // its vault is gone
-		if ($vault_held && !$replace && self::$domain_owner_resolver !== null) {
+		if ($vault_held && !$replace && $domain_owner_resolver !== null) {
 			// The holder no longer owns the domain: a former owner will not be
 			// signing in to move it, so waiting for their window would leave
 			// every send falling back to SMTP for good.
-			$domain_owner = call_user_func(self::$domain_owner_resolver, $domain);
+			$domain_owner = call_user_func($domain_owner_resolver, $domain);
 			$replace = (intval($domain_owner) !== $held_by);
 		}
 		if ($replace) {
@@ -275,9 +315,11 @@ class DirectSigningIdentity {
 
 	/** Mint and store a keypair under whichever custody applies to $domain. */
 	private static function mint(string $domain): DirectIdentity {
-		VaultUnlock::loadConsumerBootstraps();
-		if (self::$authority_resolver !== null
-				&& !call_user_func(self::$authority_resolver, $domain)) {
+		// Throws when the plugin that owns domains is there and cannot be
+		// asked: no key is minted on a guess.
+		$authority = self::resolver('authority');
+		if ($authority !== null
+				&& !call_user_func($authority, $domain)) {
 			throw new RuntimeException('This deployment is not authoritative for '
 				. $domain . ', so no Joinery Direct signing identity may exist for it.');
 		}

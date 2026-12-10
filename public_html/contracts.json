@@ -1,5 +1,5 @@
 {
-    "_comment": "The contracts core declares: what a plugin may implement by listing entries under 'contracts' in its plugin.json. Read by PluginContracts without running any plugin code. Each contract: summary (plain words for the Plugins page), status (alpha, beta or stable when it is on the public list, internal when it is not), fields (each a kind: text, class (with 'implements' when the class must implement an interface), method (with 'of' naming the entry's class field), path, bool, list (of strings) or map (of strings), and whether required), unique (the field whose value one plugin alone may hold), reserved (values of that field core itself holds), folder (the contract is found by folder: every class in that folder of a plugin is an entry, and nothing is listed). See docs/plugin_developer_guide.md § Declaring what a plugin implements.",
+    "_comment": "The contracts core declares: what a plugin may implement by listing entries under 'contracts' in its plugin.json. Read by PluginContracts without running any plugin code. Each contract: summary (plain words for the Plugins page), status (alpha, beta or stable when it is on the public list, internal when it is not), fields (each a kind: text, class (with 'implements' when the class must implement an interface), method (with 'of' naming the entry's class field), path, bool, int, list (of strings) or map (of strings), and whether required), unique (the field whose value one plugin alone may hold), reserved (values of that field core itself holds), folder (the contract is found by folder: every class in that folder of a plugin is an entry, and nothing is listed), single (true: the contract has one holder, one entry in one plugin). See docs/plugin_developer_guide.md § Declaring what a plugin implements.",
     "seo_entity": {
         "summary": "describes its pages for search engines",
         "status": "alpha",
@@ -161,6 +161,14 @@
             "class": { "kind": "class", "required": true }
         }
     },
+    "activation_landing": {
+        "summary": "says where a member lands once their email is confirmed",
+        "status": "internal",
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
     "admin_notice": {
         "summary": "shows a notice above every admin page",
         "status": "internal",
@@ -170,6 +178,44 @@
             "name":   { "kind": "text",   "required": true },
             "class":  { "kind": "class",  "required": true },
             "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "direct_contact_gate": {
+        "summary": "says whether a recipient has a sender among their contacts",
+        "status": "internal",
+        "single": true,
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "direct_egress": {
+        "summary": "sends instance-to-instance traffic out through a relay",
+        "status": "internal",
+        "single": true,
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "direct_recipients": {
+        "summary": "answers for the addresses this site hosts",
+        "status": "internal",
+        "single": true,
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "direct_signing_identity": {
+        "summary": "says who holds a domain's signing key and whether this site may sign for it",
+        "status": "internal",
+        "single": true,
+        "fields": {
+            "class":        { "kind": "class",  "required": true },
+            "vault_owner":  { "kind": "method", "required": true, "of": "class" },
+            "domain_owner": { "kind": "method", "required": true, "of": "class" },
+            "authority":    { "kind": "method", "required": true, "of": "class" }
         }
     },
     "drive_creator": {
@@ -199,6 +245,15 @@
             "available":  { "kind": "method", "required": false, "of": "class" }
         }
     },
+    "email_direct_attempt": {
+        "summary": "tries the direct channel before a mail is sent the ordinary way",
+        "status": "internal",
+        "single": true,
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
     "email_template_vars": {
         "summary": "fills in links in its email templates",
         "status": "internal",
@@ -208,6 +263,16 @@
             "method":    { "kind": "method", "required": true, "of": "class" }
         }
     },
+    "mail_identity": {
+        "summary": "protects sending domains and signs their mail",
+        "status": "internal",
+        "single": true,
+        "fields": {
+            "class":            { "kind": "class",  "required": true },
+            "protected_domain": { "kind": "method", "required": true, "of": "class" },
+            "dkim_signer":      { "kind": "method", "required": true, "of": "class" }
+        }
+    },
     "setup_quiet_page": {
         "summary": "keeps the setup wizard off pages a person must finish first",
         "status": "internal",
@@ -215,6 +280,30 @@
             "path": { "kind": "path", "required": false },
             "area": { "kind": "text", "required": false },
             "page": { "kind": "text", "required": false }
+        }
+    },
+    "setup_step": {
+        "summary": "adds a step to the setup wizard",
+        "status": "internal",
+        "unique": "key",
+        "reserved": ["welcome", "beta_permissions", "https", "sealed_secrets", "post_quantum", "signin_security", "encryption_key", "mail_send", "calendar", "backups"],
+        "fields": {
+            "key":              { "kind": "text",   "required": true },
+            "title":            { "kind": "text",   "required": true },
+            "scope":            { "kind": "text",   "required": true },
+            "order":            { "kind": "int",    "required": true },
+            "copy":             { "kind": "text",   "required": true },
+            "render_file":      { "kind": "text",   "required": true },
+            "home_url":         { "kind": "path",   "required": false },
+            "decision":         { "kind": "text",   "required": false },
+            "render_when_done": { "kind": "bool",   "required": false },
+            "settings_source":  { "kind": "text",   "required": false },
+            "settings_names":   { "kind": "list",   "required": false },
+            "dismiss_line":     { "kind": "text",   "required": false },
+            "class":            { "kind": "class",  "required": true },
+            "status":           { "kind": "method", "required": true,  "of": "class" },
+            "active":           { "kind": "method", "required": false, "of": "class" },
+            "dismiss_line_from": { "kind": "method", "required": false, "of": "class" }
         }
     },
     "space_type": {
@@ -234,6 +323,22 @@
             "offers": { "kind": "method", "required": true,  "of": "class" },
             "notice": { "kind": "method", "required": false, "of": "class" },
             "live":   { "kind": "method", "required": false, "of": "class" }
+        }
+    },
+    "upload_purpose": {
+        "summary": "takes large uploads of its own kind",
+        "status": "internal",
+        "unique": "purpose",
+        "reserved": ["drive"],
+        "fields": {
+            "purpose":      { "kind": "text",   "required": true },
+            "source":       { "kind": "text",   "required": true },
+            "label":        { "kind": "text",   "required": true },
+            "class":        { "kind": "class",  "required": true },
+            "authorize":    { "kind": "method", "required": true,  "of": "class" },
+            "max_bytes":    { "kind": "method", "required": false, "of": "class" },
+            "restrictions": { "kind": "method", "required": false, "of": "class" },
+            "on_complete":  { "kind": "method", "required": false, "of": "class" }
         }
     },
     "tracking_source": {

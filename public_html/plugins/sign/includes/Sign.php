@@ -8,6 +8,7 @@
  *
  * See plugins/sign/docs/overview.md.
  *
+ * @version 1.1.0 - authorizeUpload(), maxUploadBytes() and uploadRestrictions(), named in plugin.json (contract upload_purpose)
  * @version 1.0.0
  */
 class Sign {
@@ -103,5 +104,38 @@ class Sign {
 		if ($reason === '' && empty($a['sources'])) $reason = 'an outside PDF cannot be opened here';
 		if ($reason === '' && empty($a['seal'])) $reason = 'this site has no sealing identity yet (update_database mints it)';
 		return array('ok' => false, 'problem' => 'This site cannot prepare PDFs yet: ' . $reason . '.');
+	}
+
+	// ---- What plugin.json names (contract upload_purpose) ----
+
+	/**
+	 * May this session open an upload of a document to be signed? Null to
+	 * allow, else why not. The level asked is the session's: a lowered or
+	 * log-in-as session answers for what it is now.
+	 */
+	public static function authorizeUpload(int $user_id, array $input): ?string {
+		try {
+			self::requireSender();
+		} catch (SignRefusal $e) {
+			return $e->getMessage();
+		}
+		if (strtolower(pathinfo((string)($input['name'] ?? ''), PATHINFO_EXTENSION)) !== 'pdf') {
+			return 'Only a PDF can be sent for signature.';
+		}
+		return null;
+	}
+
+	/** The most bytes a source PDF may be. */
+	public static function maxUploadBytes(): int {
+		return PdfWriter::MAX_SOURCE_BYTES;
+	}
+
+	/**
+	 * Not the platform's private flag: a private file opens for its owner at
+	 * any level and for staff from 6. With a minimum level and no private
+	 * flag, the only test is the session's level.
+	 */
+	public static function uploadRestrictions(): array {
+		return array('fil_private' => false, 'fil_min_permission' => self::SENDER_LEVEL);
 	}
 }

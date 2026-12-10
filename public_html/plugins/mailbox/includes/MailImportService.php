@@ -14,6 +14,7 @@
  *
  * See specs/mail_archive_import.md § 10.
  *
+ * @version 1.7 - authorizeUpload(), uploadRestrictions(), setupStepActive() and setupStepStatus(), named in plugin.json (contracts)
  * @version 1.6
  * @changelog 1.6 - attention(): 'unaccounted' is a finished run's entries never decided
  *   (the counters are recounted from the entries, so the old sum check could not fire) (B68)
@@ -666,6 +667,62 @@ class MailImportService {
 		}
 
 		return array_values(array_unique(array_filter($out, 'strlen')));
+	}
+
+	// ---- What plugin.json names (contracts upload_purpose and setup_step) ----
+
+	/**
+	 * May this person open an upload of a mail archive? Null to allow, else
+	 * why not. Uploading is gated on the feature being on and the caller being
+	 * signed in. Mailbox access is deliberately NOT checked here: a file can
+	 * be uploaded before its destination is chosen, and mail_import_start
+	 * checks the grant on the mailbox at the point it matters.
+	 */
+	public static function authorizeUpload(int $user_id, array $input): ?string {
+		if ($user_id <= 0) {
+			return 'Sign in required.';
+		}
+		if (!Globalvars::get_instance()->get_setting('mailbox_import_enabled')) {
+			return 'Mail archive import is switched off on this site.';
+		}
+		return null;
+	}
+
+	/**
+	 * Private, and NOT a Drive item: the archive is working material for one
+	 * import run, so it stays out of the member's Drive listing and off their
+	 * Drive quota.
+	 */
+	public static function uploadRestrictions(): array {
+		return array('fil_private' => true);
+	}
+
+	/** Whether the setup wizard's mail_import step is in this viewer's flow: import is on and they have a mailbox to import into. */
+	public static function setupStepActive(?User $viewer): bool {
+		if (!Globalvars::get_instance()->get_setting('mailbox_import_enabled')) {
+			return false;
+		}
+		if (!$viewer || !$viewer->key) {
+			return false;
+		}
+		// The viewer's own mailboxes, not the signed-in person's: the setup
+		// progress report reads this step for the site's owner from someone
+		// else's save and from a scheduled task, where there is no session.
+		$service = new MailImportService(MailboxViewer::forUser((int)$viewer->key, (int)$viewer->get('usr_permission')));
+		return count($service->targetableAliases()) > 0;
+	}
+
+	/** The mail_import step's state: green once an import finished, or the viewer said not now. */
+	public static function setupStepStatus(?User $viewer): string {
+		if (!$viewer || !$viewer->key) {
+			return SetupSteps::STATUS_NONE;
+		}
+		$runs = new MultiMailImportRun(array('user_id' => (int)$viewer->key, 'state' => MailImportRun::STATE_DONE));
+		if ($runs->count_all() > 0) {
+			return SetupSteps::STATUS_GREEN;
+		}
+		return SetupSteps::hasDecision('mail_import', (int)$viewer->key)
+			? SetupSteps::STATUS_GREEN : SetupSteps::STATUS_NONE;
 	}
 }
 ?>

@@ -6,11 +6,11 @@
  * Registrations only: no request work, no output, nothing that assumes a
  * signed-in user.
  *
- * It re-seals a kept root password when its holder's vault key rotates, and
- * says where a buyer who confirms their email lands. What else the plugin
+ * It re-seals a kept root password when its holder's vault key rotates. What else the plugin
  * plugs into is declared in plugin.json (contracts); the incident sources are
  * the classes in includes/incident_sources/.
  *
+ * @version 1.43 - where a buyer lands after confirming their email is declared in plugin.json (contracts.activation_landing)
  * @version 1.42 - the incident sources are found by folder; the token counter, the setup wizard's quiet pages and the
  *                support desk's member facts are declared in plugin.json (contracts)
  * @version 1.41 - the Tracking source, the fulfilment providers and the Incidents menu count are declared in plugin.json (contracts)
@@ -75,10 +75,3 @@
 // 3.3): a key rotation of that vault re-wraps it. plugin.json declares
 // reseals, so a rotation refuses wherever this does not load.
 VaultUnlock::onReseal(VaultUnlock::modelReseal(array(CustomerCloudProvision::class)));
-
-// ---- A buyer who confirms their email lands on Your Sites: where the site
-// they are setting up, or just bought, is ----
-Activation::registerLanding(function (User $user): string {
-	$sites = new MultiCustomerCloudProvision(array('user_id' => (int)$user->key, 'deleted' => false));
-	return $sites->count() > 0 ? '/profile/server_manager' : '';
-});

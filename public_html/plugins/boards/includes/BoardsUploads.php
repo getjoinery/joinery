@@ -9,6 +9,7 @@
  * way the finished attachment is a File gated on the board, so the people with a
  * role on the board can open it and nobody else can (BoardsAttachmentGate).
  *
+ * @version 1.3.0 - authorizeUpload(), maxUploadBytes() and uploadRestrictions(), named in plugin.json (contract upload_purpose)
  * @version 1.2.0 - a card takes only the site's member file types (File::member_upload_allowed())
  * @version 1.1.0 - FILE_SOURCE: the boards_attachment origin tag lives here, declared
  *   in the plugin's manifest (plugin.json "fileSources", specs/community_shared_components.md C6a).
@@ -189,5 +190,36 @@ class BoardsUploads {
 		$attachment->set('bat_usr_user_id', $user_id);
 		$attachment->save();
 		return $attachment;
+	}
+
+	// ---- What plugin.json names (contract upload_purpose) ----
+
+	/**
+	 * May this person open an upload of a board attachment? Null to allow,
+	 * else why not. An upload is opened against a board the person can edit;
+	 * the card is chosen when the file is claimed, so only the board is
+	 * checked here.
+	 */
+	public static function authorizeUpload(int $user_id, array $input): ?string {
+		try {
+			$user_id = Boards::requireMember();
+			Boards::boardFor($input['board_id'] ?? 0, $user_id, 'editor');
+			if (self::isBlockedName((string)($input['name'] ?? ''))) {
+				return 'That kind of file cannot be attached to a card.';
+			}
+		} catch (BoardsRefusal $e) {
+			return $e->getMessage();
+		}
+		return null;
+	}
+
+	/** The attachment limit the operator set, in bytes. */
+	public static function maxUploadBytes(): int {
+		return Boards::settingInt('boards_max_attachment_mb', 25) * 1024 * 1024;
+	}
+
+	/** Private to the uploader until boards_upload claims it onto a card. */
+	public static function uploadRestrictions(): array {
+		return array('fil_private' => true);
 	}
 }

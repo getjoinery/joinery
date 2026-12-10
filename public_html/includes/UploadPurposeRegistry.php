@@ -17,18 +17,23 @@
  * the origin tag a file carries — so a subsystem that already stamps fil_source has
  * one obvious name to register under.
  *
- * Registering a purpose:
+ * A plugin declares a purpose in its plugin.json:
  *
- *   UploadPurposeRegistry::register('mail_import_archive', array(
- *       'source'       => MailImportService::FILE_SOURCE,
- *       'label'        => 'mail archive',
- *       'max_bytes'    => 0,
- *       'authorize'    => function (int $user_id, array $input): ?string {
- *           return $ok ? null : 'Why not.';
- *       },
- *       'restrictions' => array('fil_private' => true),
- *       'on_complete'  => function (File $file, $upload, int $user_id): void { … },
- *   ));
+ *   "contracts": { "upload_purpose": [
+ *       { "purpose": "mail_import_archive", "source": "mail_import_archive", "label": "mail archive",
+ *         "class": "MailImportService", "authorize": "authorizeUpload",
+ *         "restrictions": "uploadRestrictions" } ] }
+ *
+ * source is the origin tag the File gets (the plugin's own, plugin.json
+ * "fileSources"). The rest name public static methods of the class:
+ *
+ *   authorize     (int $user_id, array $input): ?string   null to allow, else why not
+ *   max_bytes     (): int                                 optional; 0 or absent is no cap
+ *   restrictions  (): array                               optional; File restrictions, e.g. ['fil_private' => true]
+ *   on_complete   (File $file, $upload, int $user_id): void   optional
+ *
+ * register() names one in code with the same keys as callables and values
+ * (a test's stand-in; it holds its name over a declared purpose).
  *
  * DRIVE IS NOT REGISTERED HERE, deliberately. Its upload does new versions,
  * client-side encryption, per-reader key grants and encrypted thumbnails — none of
@@ -37,6 +42,7 @@
  *
  * See specs/chunked_upload_purposes.md.
  *
+ * @version 1.2 - purposes are declared in plugin.json (contract upload_purpose); no bootstrap is loaded
  * @version 1.1 - the doc example names the plugin's own origin-tag constant (plugin.json "fileSources")
  * @version 1.0
  */
@@ -48,13 +54,10 @@ class UploadPurposeRegistry {
 	/** The purpose name Drive uses. Never registered — it has its own path. */
 	const PURPOSE_DRIVE = 'drive';
 
-	/** @var array<string,array> purpose name => spec */
+	/** @var array<string,array> purpose name => spec, registered in code */
 	private static $purposes = array();
 
-	/**
-	 * Declare a purpose. Called from a plugin bootstrap or a core include; the
-	 * last registration for a name wins, so a deployment can override one.
-	 */
+	/** Name a purpose in code; the last registration for a name wins. */
 	public static function register(string $purpose, array $spec): void {
 		$purpose = trim($purpose);
 		if ($purpose === '' || $purpose === self::PURPOSE_DRIVE) {
@@ -76,14 +79,65 @@ class UploadPurposeRegistry {
 
 	/** The spec for a purpose, or null when nothing registered it. */
 	public static function get(string $purpose): ?array {
-		self::loadConsumers();
-		return self::$purposes[trim($purpose)] ?? null;
+		return self::all()[trim($purpose)] ?? null;
 	}
 
-	/** Every registered purpose name — for diagnostics and the API's error text. */
+	/** Every purpose name — for diagnostics and the API's error text. */
 	public static function names(): array {
-		self::loadConsumers();
-		return array_keys(self::$purposes);
+		return array_keys(self::all());
+	}
+
+	/**
+	 * Every purpose => spec: those registered in code, then those the active
+	 * plugins declare. A declared purpose whose authorize method cannot be
+	 * called is left out, so its uploads are refused as unknown; with the
+	 * declared ones unreadable there are only those registered in code.
+	 */
+	private static function all(): array {
+		return self::$purposes + self::declared();
+	}
+
+	/** @var array{0:int,1:array}|null the declared purposes, with the reader's generation they were built at */
+	private static $declared = null;
+
+	/** The declared purposes => spec, built once per read of the manifests. Unreadable, none, and the answer is not kept. */
+	private static function declared(): array {
+		if (self::$declared !== null && self::$declared[0] === PluginContracts::generation()) {
+			return self::$declared[1];
+		}
+		$purposes = array();
+		try {
+			$entries = PluginContracts::entries('upload_purpose');
+		} catch (Throwable $e) {
+			error_log('UploadPurposeRegistry: declared purposes could not be read: ' . $e->getMessage());
+			return $purposes;
+		}
+		foreach ($entries as $entry) {
+			try {
+				$spec = array(
+					'source'    => $entry['source'],
+					'label'     => $entry['label'],
+					'authorize' => PluginContracts::requireCallable($entry, 'authorize'),
+				);
+				if (isset($entry['max_bytes'])) {
+					$spec['max_bytes'] = (int)call_user_func(PluginContracts::requireCallable($entry, 'max_bytes'));
+				}
+				if (isset($entry['restrictions'])) {
+					$spec['restrictions'] = (array)call_user_func(PluginContracts::requireCallable($entry, 'restrictions'));
+				}
+				if (isset($entry['on_complete'])) {
+					$spec['on_complete'] = PluginContracts::requireCallable($entry, 'on_complete');
+				}
+			} catch (Throwable $e) {
+				// A purpose with a cap or a restriction it cannot state is not
+				// offered without it.
+				error_log("UploadPurposeRegistry: purpose '{$entry['purpose']}' of plugin '{$entry['_plugin']}' is left out: " . $e->getMessage());
+				continue;
+			}
+			$purposes[$entry['purpose']] = $spec;
+		}
+		self::$declared = array(PluginContracts::generation(), $purposes);
+		return $purposes;
 	}
 
 	/**
@@ -149,32 +203,6 @@ class UploadPurposeRegistry {
 	public static function label(string $purpose): string {
 		$spec = self::get($purpose);
 		return (string)($spec['label'] ?? 'file');
-	}
-
-	/**
-	 * Give every consumer a chance to register before the first lookup.
-	 *
-	 * Purposes are declared by the subsystems that own them, which are not
-	 * necessarily loaded when an upload endpoint runs — the API dispatches straight
-	 * to one logic file and includes nothing else. Active plugins are booted here so
-	 * a purpose is available without every caller knowing who provides it.
-	 */
-	private static $loaded = false;
-
-	private static function loadConsumers(): void {
-		if (self::$loaded) {
-			return;
-		}
-		self::$loaded = true; // set first: a consumer that throws must not retry forever
-		try {
-			// The same plugin bootstraps the Sealed Vault loads for its own consumer
-			// hooks. One loader, one list, one place a plugin declares itself —
-			// rather than a second mechanism that could drift out of step with it.
-			require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-			VaultUnlock::loadConsumerBootstraps();
-		} catch (Throwable $e) {
-			error_log('UploadPurposeRegistry: could not load purpose consumers — ' . $e->getMessage());
-		}
 	}
 }
 ?>

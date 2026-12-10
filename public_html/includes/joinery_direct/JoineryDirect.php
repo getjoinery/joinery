@@ -34,6 +34,7 @@
  *     live. If the sender could look up "am I allowed to send Direct to bob@you"
  *     that would be an oracle leaking the recipient's contact and block lists.
  *
+ * @version 1.4 - the relay egress is declared in plugin.json (contract direct_egress); one that cannot be had fails the send
  * @version 1.3.1 - comment wording: the sealed tier is Private; relay-fronted is a topology
  * @version 1.3
  * @changelog 1.3 - a vault-locked signing key is its own result (LOCKED), not a generic failure: nothing about the recipient or the network is wrong, so a caller with a retry queue can wait for the member instead of burning attempts nobody can make succeed
@@ -106,33 +107,38 @@ class JoineryDirect {
 	 * connection, the recipient's instance would see the address the relay
 	 * exists to conceal. The box still signs — the relay only transports.
 	 *
-	 * Registered by the mailbox plugin at bootstrap so core never names a plugin
-	 * symbol. With nothing registered, or with no relay fronting this
-	 * deployment, requests go out from the box directly, which is the ordinary
-	 * case.
+	 * Declared by the mailbox plugin in its plugin.json (contract
+	 * direct_egress, one holder: a class and a public static method) so core
+	 * never names a plugin symbol. With nothing declared, or with no relay
+	 * fronting this deployment, requests go out from the box directly, which
+	 * is the ordinary case. Where a plugin declares it and that cannot be read
+	 * or called, egress() throws and nothing is sent from the box: the
+	 * address a relay exists to conceal is not shown on a guess.
 	 */
 	private static $egress_resolver = null;
 
-	/** Register the relay egress resolver. Called once, from the plugin bootstrap. */
+	/** Name the relay egress resolver in code (a test's stand-in). */
 	public static function registerEgress(callable $fn): void {
 		self::$egress_resolver = $fn;
 	}
 
-	/** The egress transport for this deployment, or null to send from the box. */
+	/**
+	 * The egress transport for this deployment, or null to send from the box.
+	 *
+	 * @throws \Throwable when a plugin declares the resolver and it cannot be read or called, or it throws
+	 */
 	private static function egress() {
-		if (self::$egress_resolver === null) {
-			require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-			VaultUnlock::loadConsumerBootstraps();
+		$resolver = self::$egress_resolver;
+		if ($resolver === null) {
+			$entry = PluginContracts::sole('direct_egress');
+			$resolver = $entry === null ? null : PluginContracts::requireCallable($entry);
 		}
-		if (self::$egress_resolver === null) {
+		if ($resolver === null) {
 			return null;
 		}
-		try {
-			return call_user_func(self::$egress_resolver);
-		} catch (\Throwable $e) {
-			error_log('JoineryDirect: egress resolver failed: ' . $e->getMessage());
-			return null;
-		}
+		// A resolver that throws could not say whether a relay fronts this
+		// deployment: the same guess as one that could not be had.
+		return call_user_func($resolver);
 	}
 
 	/**
@@ -202,7 +208,12 @@ class JoineryDirect {
 		// box's address; everyone else connects directly through the SSRF-safe
 		// client. The steps below cannot tell which they got, which is what
 		// keeps the relay path from being a second implementation.
-		$transport = self::egress();
+		try {
+			$transport = self::egress();
+		} catch (\Throwable $e) {
+			error_log('JoineryDirect: nothing sent to ' . $recipient_domain . '; the relay egress could not be resolved: ' . $e->getMessage());
+			return new DirectSendResult(DirectSendResult::FAILED, array('detail' => 'The relay egress could not be resolved.'));
+		}
 		$client = null;
 		if ($transport === null) {
 			$client = new SafeHttpClient(array(

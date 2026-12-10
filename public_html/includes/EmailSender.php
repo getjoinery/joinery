@@ -12,6 +12,7 @@ require_once(PathHelper::getIncludePath('data/mail_send_outcomes_class.php'));
  * test-mode guards, Joinery Direct first, then the injected transport or the
  * configured service with its fallback.
  *
+ * @version 2.3 - the Direct-first attempt is declared in plugin.json (contract email_direct_attempt); no bootstrap is loaded for it
  * @version 2.2 - every outbox row says whether it is a member's own mail (equ_is_member_mail): true for a
  *                USER_COMPOSE or ACKNOWLEDGED_FORWARD send, false for every other (specs/agent_words_outbox_email_window.md B1)
  * @version 2.1 - canSendMail(): a sender address that may send and a configured provider, the one question the
@@ -255,7 +256,9 @@ class EmailSender {
     private static $direct_attempt = null;
 
     /**
-     * Register the Direct-first attempt. It returns which recipients Direct
+     * Name the Direct-first attempt in code (a test's stand-in). The mailbox
+     * plugin declares it in its plugin.json (contract email_direct_attempt, one
+     * holder: a class and a public static method). It returns which recipients Direct
      * delivered and which remain for the ordinary transport, and it must never
      * throw: a failure of the fast lane is a downgrade, never a lost message.
      */
@@ -375,7 +378,14 @@ class EmailSender {
             return $from . ' is not a valid email address.';
         }
         $domain = MailIdentityGuard::domainOf($from);
-        if (MailIdentityGuard::isProtectedDomain($domain)) {
+        try {
+            $protected = MailIdentityGuard::isProtectedDomain($domain);
+        } catch (\Throwable $e) {
+            // Pages ask this; a send would throw at the same check.
+            error_log('[EmailSender] the mail identity check could not be read: ' . $e->getMessage());
+            return 'Mail cannot be sent: the mail identity check could not be read.';
+        }
+        if ($protected) {
             return 'Automated mail from ' . $domain . ' is refused: it is a protected identity, '
                 . 'and only the session-gated mailbox compose path may send as it.';
         }
@@ -905,17 +915,19 @@ class EmailSender {
         // otherwise have taken. Recipients Direct delivered are dropped from the
         // message so the send below is never a duplicate for them; if it
         // delivered them all, there is nothing left to send.
-        // The attempt registers from a plugin bootstrap; a queue run in a fresh
-        // process has loaded none unless this asks.
-        try {
-            VaultUnlock::loadConsumerBootstraps();
-        } catch (\Throwable $e) {
-            // The fast lane failing is a downgrade, never a lost message.
-            error_log('[EmailSender] plugin bootstraps failed to load before the Direct attempt: ' . $e->getMessage());
-        }
-        if (self::$direct_attempt !== null) {
+        $direct_attempt = self::$direct_attempt;
+        if ($direct_attempt === null) {
             try {
-                $direct = call_user_func(self::$direct_attempt, $message);
+                $entry = PluginContracts::sole('email_direct_attempt');
+                $direct_attempt = $entry === null ? null : PluginContracts::requireCallable($entry);
+            } catch (\Throwable $e) {
+                // The fast lane failing is a downgrade, never a lost message.
+                error_log('[EmailSender] the declared Direct attempt could not be had: ' . $e->getMessage());
+            }
+        }
+        if ($direct_attempt !== null) {
+            try {
+                $direct = call_user_func($direct_attempt, $message);
                 if (!empty($direct['delivered'])) {
                     $this->last_send_report['direct_delivered'] = array_values($direct['delivered']);
                     $this->countSend($message, MailSendOutcome::PATH_DIRECT, 'joinery_direct');

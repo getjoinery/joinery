@@ -20,6 +20,7 @@
  *     question DKIM already asks, answered the same way, so a domain with the
  *     sending lock cannot sign in anyone's name from a locked box.
  *
+ * @version 1.5 - signingDomainOwner() and signingAuthority(), named with the other hooks in plugin.json (contracts)
  * @version 1.4 - signingVaultOwner() throws on a failed vault lookup instead of reading it as no vault
  * @version 1.3.1 - comment wording: Private plus the relay-sealing and sending-lock add-ons
  * @version 1.3 - resolveAddress() refuses IMAP-source domains — not hosted here
@@ -208,5 +209,18 @@ class MailboxDirectConsumer {
 		} catch (\Throwable $e) {
 			return null;
 		}
+	}
+
+	/** Who owns this domain, whatever its level, or null (contract direct_signing_identity, domain_owner). */
+	public static function signingDomainOwner(string $domain): ?int {
+		$row = InboundEmailDomain::GetByDomain($domain);
+		$owner = $row ? intval($row->get('ied_owner_usr_user_id')) : 0;
+		return $owner > 0 ? $owner : null;
+	}
+
+	/** Whether this deployment is authoritative for the domain (contract direct_signing_identity, authority). */
+	public static function signingAuthority(string $domain): bool {
+		$row = InboundEmailDomain::GetByDomain($domain);
+		return $row !== false && $row->is_authoritative();
 	}
 }

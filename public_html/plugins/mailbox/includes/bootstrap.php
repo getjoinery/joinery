@@ -12,16 +12,17 @@
  * registration here — it is declared directly on the model class, which is
  * already required wherever a message is read.
  *
- * It also wires the outbound send protection consumer
- * (specs/mailbox_outbound_send_protection.md): the two MailIdentityGuard
- * callables (protected-domain predicate + DKIM signer resolver) that core send
- * code reads, and the reseal of a protected domain's sealed DKIM key alongside
- * the message DEKs on a vault key rotation.
+ * It also re-seals a protected domain's sealed DKIM key alongside the message
+ * DEKs on a vault key rotation (specs/mailbox_outbound_send_protection.md).
+ * What core's mail and Direct code asks the plugin is declared in plugin.json
+ * (contracts).
  *
  * It also registers mail parsing as a deferred-work consumer
  * (specs/in_window_deferred_work.md), so a relay-sealed backlog drains anywhere the
  * owner is on the site with an open window, not only on a mailbox view.
  *
+ * @version 1.37 - the sending-identity hooks, the Direct hooks, the mail fast lane, the archive upload purpose and the
+ *                 mail_import setup step are declared in plugin.json (contracts)
  * @version 1.36 - the admin notice is declared in plugin.json (contracts.admin_notice)
  * @version 1.35 - the mail_import step asks its viewer's mailboxes, not the signed-in person's (SetupProgressReport reads it for the owner)
  * @version 1.34 - every rotation re-seal write is a compare-and-swap (MailboxReseal); contacts re-seal through modelReseal
@@ -96,16 +97,6 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mail
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxDkimSigner.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxIndex.php'));
-
-// --- Protected sending identity hooks (specs/mailbox_outbound_send_protection.md) ---
-// Core send code (EmailSender ambient guard, SmtpProvider DKIM signing) reads
-// these two well-known callables so it never names a mailbox symbol directly.
-MailIdentityGuard::registerProtectedDomainCheck(function (string $from_domain): bool {
-	return MailboxDkimSigner::isProtected($from_domain);
-});
-MailIdentityGuard::registerDkimSigner(function (string $from_domain): ?array {
-	return MailboxDkimSigner::resolveFor($from_domain);
-});
 
 // --- Unlock-window caps (specs/protection_levels_platform.md § Add-ons rule 5) ---
 // Mail's window policy, expressed as this consumer's opinion about the shared
@@ -634,129 +625,4 @@ VaultDeferredWork::register(
 		return InlineImageBackfill::drainForUser($user_id, $key, InlineImageBackfill::DEFAULT_MAX, $deadline);
 	}
 );
-
-// --- Joinery Direct consumer hooks (docs/joinery_direct.md) ---
-// The channel is core and kind-independent; who an address belongs to, whose
-// contacts authorize a delivery, and whose vault holds a domain's signing key
-// are all mailbox facts. Core reads them through these registered callables and
-// never names a mailbox symbol — the same discipline the identity hooks above
-// follow. With the plugin inactive nothing registers, so the endpoint hosts no
-// addresses and every preflight refuses at request level.
-require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectRecipients.php'));
-require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectContactGate.php'));
-require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectIdentity.php'));
-require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxDirectConsumer.php'));
-
-DirectRecipients::registerResolver(function (string $address): ?array {
-	return MailboxDirectConsumer::resolveAddress($address);
-});
-DirectContactGate::registerLookup(function (int $user_id, int $alias_id, string $address): bool {
-	return MailboxDirectConsumer::isContact($user_id, $alias_id, $address);
-});
-DirectSigningIdentity::registerVaultOwnerResolver(function (string $domain): ?int {
-	return MailboxDirectConsumer::signingVaultOwner($domain);
-});
-DirectSigningIdentity::registerDomainOwnerResolver(function (string $domain): ?int {
-	$row = InboundEmailDomain::GetByDomain($domain);
-	$owner = $row ? intval($row->get('ied_owner_usr_user_id')) : 0;
-	return $owner > 0 ? $owner : null;
-});
-DirectSigningIdentity::registerAuthorityResolver(function (string $domain): bool {
-	$row = InboundEmailDomain::GetByDomain($domain);
-	return $row !== false && $row->is_authoritative();
-});
-
-// A relay-fronted deployment sends Direct THROUGH the relay, so the recipient
-// sees the relay's address and never the box's — the same reason its MX points
-// at the relay. The box still signs; the relay only transports. With no relay
-// enabled this resolves to null and requests go out from the box directly.
-require_once(PathHelper::getIncludePath('includes/joinery_direct/JoineryDirect.php'));
-require_once(PathHelper::getIncludePath('plugins/mailbox/includes/DirectRelayEgress.php'));
-JoineryDirect::registerEgress(function () {
-	return DirectRelayEgress::forDeployment();
-});
-
-// Mail's own Direct policy: try the direct channel first, fall back to SMTP for
-// every recipient it did not deliver. This mapping is mail's alone — no other
-// kind's declined or failed result ever produces an SMTP send.
-require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
-require_once(PathHelper::getIncludePath('plugins/mailbox/includes/DirectMailTransport.php'));
-EmailSender::registerDirectAttempt(function (EmailMessage $message): array {
-	return DirectMailTransport::attempt($message);
-});
-
-// --- Chunked upload purpose (specs/chunked_upload_purposes.md) ---
-// A mail archive is routinely larger than a single web request can carry, so it
-// comes in through the platform's resumable chunked transport rather than a form
-// POST. This declares the policy around those bytes; the transport itself is
-// shared and needs to know nothing about mail.
-require_once(PathHelper::getIncludePath('includes/UploadPurposeRegistry.php'));
-UploadPurposeRegistry::register('mail_import_archive', array(
-	'source' => MailImportService::FILE_SOURCE,
-	'label'  => 'mail archive',
-
-	// Private, and NOT a Drive item: the archive is working material for one
-	// import run, so it stays out of the member's Drive listing and off their
-	// Drive quota.
-	'restrictions' => array('fil_private' => true),
-
-	// Uploading is gated on the feature being on and the caller being signed in.
-	// Mailbox access is deliberately NOT checked here — a file can be uploaded
-	// before its destination is chosen, and mail_import_start checks the grant
-	// on the mailbox at the point it actually matters.
-	'authorize' => function (int $user_id, array $input): ?string {
-		if ($user_id <= 0) {
-			return 'Sign in required.';
-		}
-		if (!Globalvars::get_instance()->get_setting('mailbox_import_enabled')) {
-			return 'Mail archive import is switched off on this site.';
-		}
-		return null;
-	},
-));
-
-// ---- Setup wizard step (specs/setup_wizard.md) ----
-// Registered here (not queried) so the wizard and the admin dashboard read
-// mail state through the same registry; predicates run only when a wizard
-// or pill actually asks. Receiving itself needs no step of its own: the core
-// Email step provisions the mailbox and its DNS, and reads receiving state
-// through this plugin's classes when they resolve.
-require_once(PathHelper::getIncludePath('includes/SetupSteps.php'));
-
-SetupSteps::register('mail_import', array(
-	'title' => 'Bring your old mail',
-	'scope' => 'user',
-	'order' => 50,
-	'copy'  => 'You can move your existing mail in — upload an export from Gmail, Outlook, or any mail app, and it lands in your new mailbox with folders intact. An import can be completely undone.',
-	'render_file' => 'plugins/mailbox/includes/setup_steps/mail_import.php',
-	'home_url' => '/profile/mailbox/import',
-	'dismiss_line' => 'Your old mail is not imported (optional).',
-	'decision' => 'user',
-	'active' => function (?User $viewer): bool {
-		if (!Globalvars::get_instance()->get_setting('mailbox_import_enabled')) {
-			return false;
-		}
-		if (!$viewer || !$viewer->key) {
-			return false;
-		}
-		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailImportService.php'));
-		// The viewer's own mailboxes, not the signed-in person's: the setup
-		// progress report reads this step for the site's owner from someone
-		// else's save and from a scheduled task, where there is no session.
-		$service = new MailImportService(MailboxViewer::forUser((int)$viewer->key, (int)$viewer->get('usr_permission')));
-		return count($service->targetableAliases()) > 0;
-	},
-	'status' => function (?User $viewer): string {
-		if (!$viewer || !$viewer->key) {
-			return SetupSteps::STATUS_NONE;
-		}
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/mail_import_runs_class.php'));
-		$runs = new MultiMailImportRun(array('user_id' => (int)$viewer->key, 'state' => MailImportRun::STATE_DONE));
-		if ($runs->count_all() > 0) {
-			return SetupSteps::STATUS_GREEN;
-		}
-		return SetupSteps::hasDecision('mail_import', (int)$viewer->key)
-			? SetupSteps::STATUS_GREEN : SetupSteps::STATUS_NONE;
-	},
-));
 ?>

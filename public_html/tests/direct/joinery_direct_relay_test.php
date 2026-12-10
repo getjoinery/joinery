@@ -187,7 +187,11 @@ $authority_prop->setValue(null, function (string $domain) use ($SENDER_DOMAIN, $
 	if ($domain === $SENDER_DOMAIN) {
 		return true;
 	}
-	return $authority_prev === null ? true : (bool)call_user_func($authority_prev, $domain);
+	if ($authority_prev !== null) {
+		return (bool)call_user_func($authority_prev, $domain);
+	}
+	// Every other domain keeps the mailbox's own answer (plugin.json, contract direct_signing_identity).
+	return class_exists('MailboxDirectConsumer') ? MailboxDirectConsumer::signingAuthority($domain) : true;
 });
 harness_defer(function () use ($authority_prop, $authority_prev) {
 	$authority_prop->setValue(null, $authority_prev);

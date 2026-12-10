@@ -8,8 +8,10 @@
  * sets: does this instance host the domain at all; does that domain seal content
  * (which decides whether the gate runs live or defers); whose consent and whose
  * vault the delivery hangs off; and the vault public key to answer the preflight
- * with. A plugin that hosts addresses registers a resolver; with none registered
- * this instance hosts nobody and every preflight refuses at request level.
+ * with. The plugin that hosts addresses declares a resolver in its plugin.json
+ * (contract direct_recipients, one holder: a class and a public static
+ * method); with none declared, or one that cannot be read or called, this
+ * instance hosts nobody and every preflight refuses at request level.
  *
  * The resolver answers about the DOMAIN even when the local part does not exist,
  * because the sealed tiers have to answer identically for a real address and a
@@ -24,6 +26,7 @@
  * one kind's deliverability into `exists` would silently unaddress the recipient
  * for every other kind.
  *
+ * @version 1.2 - the resolver is declared in plugin.json (contract direct_recipients); no bootstrap is loaded
  * @version 1.1.1 - comment wording: the sealed tier is Private; relay-fronted is a topology
  * @version 1.1
  * @changelog 1.1 - `stores_email` fact; `exists` is pure identity, per-kind
@@ -38,7 +41,8 @@ class DirectRecipients {
 	private static $resolver = null;
 
 	/**
-	 * Register the address resolver. It returns null when this instance does not
+	 * Name the address resolver in code (a test's stand-in; it stands over the
+	 * declared one). The resolver returns null when this instance does not
 	 * host the address's DOMAIN, and otherwise an array:
 	 *
 	 *   hosts_domain     bool   always true when non-null
@@ -60,9 +64,22 @@ class DirectRecipients {
 
 	/** True when some plugin is prepared to answer for hosted addresses. */
 	public static function hasResolver(): bool {
-		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-		VaultUnlock::loadConsumerBootstraps();
-		return self::$resolver !== null;
+		return self::resolver() !== null;
+	}
+
+	/** The resolver: the one named in code, else the declared one; null when there is none or it cannot be had. */
+	private static function resolver(): ?callable {
+		if (self::$resolver !== null) {
+			return self::$resolver;
+		}
+		try {
+			$entry = PluginContracts::sole('direct_recipients');
+			return $entry === null ? null : PluginContracts::requireCallable($entry);
+		} catch (\Throwable $e) {
+			// Hosting nobody is the refusing answer.
+			error_log('DirectRecipients: the declared resolver could not be had: ' . $e->getMessage());
+			return null;
+		}
 	}
 
 	/**
@@ -72,7 +89,8 @@ class DirectRecipients {
 	 * deployment rather than about any recipient.
 	 */
 	public static function resolve(string $address): ?array {
-		if (!self::hasResolver()) {
+		$resolver = self::resolver();
+		if ($resolver === null) {
 			return null;
 		}
 		$address = strtolower(trim($address));
@@ -80,7 +98,7 @@ class DirectRecipients {
 			return null;
 		}
 		try {
-			$resolved = call_user_func(self::$resolver, $address);
+			$resolved = call_user_func($resolver, $address);
 		} catch (\Throwable $e) {
 			error_log('DirectRecipients: resolver failed for ' . $address . ': ' . $e->getMessage());
 			return null;

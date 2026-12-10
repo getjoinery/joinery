@@ -1,7 +1,7 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.1",
+    "version": "1.0.3",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
@@ -27,6 +27,38 @@
     "contracts": {
         "admin_notice": [
             { "name": "mailbox_attention", "class": "MailboxAttentionNotice", "method": "render" }
+        ],
+        "mail_identity": [
+            { "class": "MailboxDkimSigner", "protected_domain": "isProtected", "dkim_signer": "resolveFor" }
+        ],
+        "direct_recipients": [
+            { "class": "MailboxDirectConsumer", "method": "resolveAddress" }
+        ],
+        "direct_contact_gate": [
+            { "class": "MailboxDirectConsumer", "method": "isContact" }
+        ],
+        "direct_signing_identity": [
+            { "class": "MailboxDirectConsumer", "vault_owner": "signingVaultOwner",
+              "domain_owner": "signingDomainOwner", "authority": "signingAuthority" }
+        ],
+        "direct_egress": [
+            { "class": "DirectRelayEgress", "method": "forDeployment" }
+        ],
+        "email_direct_attempt": [
+            { "class": "DirectMailTransport", "method": "attempt" }
+        ],
+        "upload_purpose": [
+            { "purpose": "mail_import_archive", "source": "mail_import_archive", "label": "mail archive",
+              "class": "MailImportService", "authorize": "authorizeUpload", "restrictions": "uploadRestrictions" }
+        ],
+        "setup_step": [
+            { "key": "mail_import", "title": "Bring your old mail", "scope": "user", "order": 50,
+              "copy": "You can move your existing mail in — upload an export from Gmail, Outlook, or any mail app, and it lands in your new mailbox with folders intact. An import can be completely undone.",
+              "render_file": "plugins/mailbox/includes/setup_steps/mail_import.php",
+              "home_url": "/profile/mailbox/import",
+              "dismiss_line": "Your old mail is not imported (optional).",
+              "decision": "user",
+              "class": "MailImportService", "status": "setupStepStatus", "active": "setupStepActive" }
         ]
     },
     "fileSources": {

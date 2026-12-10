@@ -933,6 +933,131 @@ check(PluginContracts::declarationErrors('thing', array('summary' => 's', 'statu
 	'class' => array('kind' => 'class', 'required' => true, 'implements' => 'X'), 'key' => array('kind' => 'text', 'required' => true)))) !== array(),
 	'refused: a folder whose one field names no interface, and a folder with a second field');
 
+section('the int kind, a contract with one holder, and the reads that fail closed');
+
+$solo = array(
+	'solo' => array('summary' => 'one holder', 'status' => 'alpha', 'single' => true, 'fields' => array(
+		'word' => array('kind' => 'text', 'required' => true))),
+	'count' => array('summary' => 'whole numbers', 'status' => 'alpha', 'fields' => array(
+		'n' => array('kind' => 'int', 'required' => true))),
+);
+$put('sgl_a', array('contracts' => array('solo' => array(array('word' => 'a')), 'count' => array(array('n' => 5), array('n' => 0)))));
+$put('sgl_b', array('contracts' => array('solo' => array(array('word' => 'b')), 'count' => array(array('n' => '5'), array('n' => 1.5), array('n' => true)))));
+$put('sgl_two', array('contracts' => array('solo' => array(array('word' => 'x'), array('word' => 'y')))));
+$put('sgl_broken', array('contracts' => array('solo' => array(array('wrd' => 'x')))));
+$put('sgl_none', array('contracts' => array('count' => array(array('n' => 2)))));
+
+PluginContracts::useForTest($own, array('sgl_a', 'sgl_b'), $solo);
+check(PluginContracts::errorsFor('sgl_a') !== array() && count(preg_grep("/has one holder, and plugin 'sgl_b' is it/", PluginContracts::errorsFor('sgl_a'))) === 1,
+	'a second plugin listing a single contract is refused, naming the holder', json_encode(PluginContracts::errorsFor('sgl_a')));
+check(PluginContracts::errorsFor('sgl_a', array('sgl_a')) === array(), 'and passes when the other holder is not among the active ones');
+check(count(preg_grep("/'n' must be a whole number/", PluginContracts::errorsFor('sgl_b', array('sgl_b')))) === 3,
+	'a string, a fraction and a bool are not whole numbers', json_encode(PluginContracts::errorsFor('sgl_b', array('sgl_b'))));
+check(count(PluginContracts::entries('count')) === 2, 'whole numbers, zero among them, are read', json_encode(PluginContracts::entries('count')));
+check(count(PluginContracts::entries('solo')) === 1 && PluginContracts::sole('solo')['_plugin'] === 'sgl_a',
+	'with two holders active, one entry is read: the first plugin\'s', json_encode(PluginContracts::entries('solo')));
+
+PluginContracts::useForTest($own, array('sgl_two'), $solo);
+check(count(preg_grep('/takes one entry/', PluginContracts::errorsFor('sgl_two'))) === 1 && PluginContracts::sole('solo')['word'] === 'x',
+	'two entries of a single contract in one plugin are refused, and the first is the one read');
+
+PluginContracts::useForTest($own, array('sgl_none'), $solo);
+check(PluginContracts::sole('solo') === null, 'sole() is null when no active plugin lists the contract');
+
+PluginContracts::useForTest($own, array('sgl_none', 'sgl_broken'), $solo);
+$threw = false;
+try { PluginContracts::sole('solo'); } catch (RuntimeException $ex) { $threw = strpos($ex->getMessage(), "'sgl_broken' lists 'solo'") !== false; }
+check($threw, 'sole() throws when a plugin lists the contract and no entry of it is usable');
+check(PluginContracts::entries('solo') === array(), 'where entries() answers with none');
+$put('sgl_malformed', array('contracts' => 'not a block'));
+PluginContracts::useForTest($own, array('sgl_none', 'sgl_malformed'), $solo);
+check(PluginContracts::sole('solo') === null, 'a plugin whose contracts block is not an object holds no entry, and is nobody to sole()');
+PluginContracts::useForTest($own, array('sgl_none', 'sgl_broken'), $solo);
+$threw = false;
+try { PluginContracts::sole('count'); } catch (LogicException $ex) { $threw = true; }
+check($threw, 'sole() refuses a contract that is not single');
+
+$solo_internal = $solo;
+$solo_internal['solo']['status'] = 'internal';
+PluginContracts::useForTest($own, array('sgl_a'), $solo_internal);
+PluginContracts::useNotOursForTest(array('sgl_a'));
+$threw = false;
+try { PluginContracts::sole('solo'); } catch (RuntimeException $ex) { $threw = true; }
+check($threw && PluginContracts::entries('solo') === array(),
+	'a plugin Joinery did not build that lists an internal single contract is not read, and sole() throws: it is not nobody');
+PluginContracts::useNotOursForTest(null);
+
+PluginContracts::useForTest($own, null, $solo);
+PluginContracts::useUnreadableActiveSetForTest(true);
+$threw = false;
+try { PluginContracts::entriesOrFail('solo'); } catch (RuntimeException $ex) { $threw = true; }
+$sole_threw = false;
+try { PluginContracts::sole('solo'); } catch (RuntimeException $ex) { $sole_threw = true; }
+check($threw && $sole_threw && PluginContracts::entries('solo') === array(),
+	'with the active plugins unreadable, entriesOrFail() and sole() throw where entries() answers with none');
+PluginContracts::useUnreadableActiveSetForTest(false);
+
+check(is_callable(PluginContracts::requireCallable(array('class' => 'PluginContracts', 'method' => 'declared', '_plugin' => 'x'))),
+	'requireCallable() gives the method an entry names');
+$threw = false;
+try { PluginContracts::requireCallable(array('class' => 'PluginContracts', 'go' => 'noSuchMethod', '_plugin' => 'sgl_a'), 'go'); }
+catch (RuntimeException $ex) { $threw = strpos($ex->getMessage(), "'sgl_a'") !== false && strpos($ex->getMessage(), 'noSuchMethod') !== false; }
+check($threw, 'and throws, naming the plugin and the method, when it cannot be called');
+
+check(PluginContracts::declarationErrors('thing', array('summary' => 's', 'status' => 'alpha', 'single' => true, 'unique' => 'word',
+		'fields' => array('word' => array('kind' => 'text', 'required' => true)))) !== array()
+	&& PluginContracts::declarationErrors('thing', array('summary' => 's', 'status' => 'alpha', 'single' => 'yes',
+		'fields' => array('word' => array('kind' => 'text', 'required' => true)))) !== array(),
+	'refused: single beside unique, and single that is not true or false');
+
+section('the real tree: the registries of WP5 read the manifests');
+
+PluginContracts::resetForTests();
+PluginContracts::useUnreadableActiveSetForTest(true);
+$blocker = EmailSender::transactionalSendBlocker('someone@no-such-domain.invalid');
+$threw = false;
+try { MailIdentityGuard::isProtectedDomain('no-such-domain.invalid'); } catch (RuntimeException $ex) { $threw = true; }
+PluginContracts::useUnreadableActiveSetForTest(false);
+PluginContracts::resetForTests();
+check($threw && $blocker === 'Mail cannot be sent: the mail identity check could not be read.',
+	'with the holder unreadable the protected-domain check throws, and a page asking whether mail can be sent is told why not', json_encode($blocker));
+foreach (array('mail_identity', 'direct_recipients', 'direct_contact_gate', 'direct_signing_identity', 'direct_egress', 'email_direct_attempt') as $one) {
+	check((PluginContracts::declared()[$one]['single'] ?? false) === true && PluginContracts::declared()[$one]['status'] === 'internal',
+		"{$one} has one holder and is ours alone");
+}
+if (PluginHelper::isPluginActive('mailbox')) {
+	check(MailIdentityGuard::isProtectedDomain('no-such-domain.invalid') === false && MailIdentityGuard::resolveDkimSigner('no-such-domain.invalid') === null,
+		'the sending-identity checks are answered through the mailbox\'s manifest');
+	check(DirectRecipients::hasResolver() && DirectRecipients::resolve('nobody@no-such-domain.invalid') === null,
+		'the mailbox answers for the addresses this site hosts');
+	$archive = UploadPurposeRegistry::get('mail_import_archive');
+	check(is_array($archive) && $archive['source'] === MailImportService::FILE_SOURCE && $archive['restrictions'] === array('fil_private' => true)
+		&& !isset($archive['max_bytes']) && UploadPurposeRegistry::authorize('mail_import_archive', 0, array('name' => 'a.mbox', 'size_bytes' => 1)) === 'Sign in required.',
+		'the mail archive upload purpose is read from the manifest, and refuses a visitor', json_encode($archive));
+	$step = SetupSteps::get('mail_import');
+	check(is_array($step) && $step['order'] === 50 && $step['scope'] === 'user' && is_callable($step['active']) && is_callable($step['status'])
+		&& is_string($step['dismiss_line']) && SetupSteps::statusFor($step, null) === SetupSteps::STATUS_NONE,
+		'the mail import setup step is read from the manifest', json_encode(array_keys((array)$step)));
+}
+foreach (array('boards' => array('boards_attachment', 'BoardsUploads'), 'sign' => array('sign_document', 'Sign')) as $plugin => $pair) {
+	if (!PluginHelper::isPluginActive($plugin)) continue;
+	$spec = UploadPurposeRegistry::get($pair[0]);
+	check(is_array($spec) && $spec['source'] === $pair[0] && $spec['max_bytes'] === call_user_func(array($pair[1], 'maxUploadBytes'))
+		&& $spec['max_bytes'] > 0 && $spec['restrictions'] === call_user_func(array($pair[1], 'uploadRestrictions')),
+		"{$plugin}'s upload purpose is read from its manifest with its cap and its restrictions", json_encode($spec));
+	check(!file_exists(PathHelper::getIncludePath("plugins/{$plugin}/includes/bootstrap.php")), "{$plugin} has no bootstrap");
+}
+if (PluginHelper::isPluginActive('joinery_ai')) {
+	$step = SetupSteps::get('ai_provider');
+	check(is_array($step) && $step['order'] === 70 && is_callable($step['dismiss_line']) && !empty($step['render_when_done'])
+		&& count($step['settings_names']) === 6 && $step['settings_source'] === 'joinery_ai',
+		'the AI assistant setup step is read from the manifest', json_encode(array_keys((array)$step)));
+}
+if (PluginHelper::isPluginActive('server_manager')) {
+	check(count(preg_grep('/^SmHosting$/', array_column(PluginContracts::entries('activation_landing'), 'class'))) === 1
+		&& SmHosting::landingAfterConfirm(new User()) === '', 'Server Manager declares where a buyer lands, and claims nobody it does not know');
+}
+
 PluginContracts::resetForTests();
 check(isset(PluginContracts::declared()['seo_entity']), 'the real contracts are read again after the test');
 

@@ -1252,9 +1252,10 @@ returns `{file: {id, name, size_bytes, mime_type, source}}` for these.
 Shipped purposes: **`mail_import_archive`** (a mail archive being imported into a
 mailbox — see the [Mailbox plugin](../plugins/mailbox/docs/overview.md)) and
 **`boards_attachment`** (a file attached to a board card — see the
-[Boards plugin](../plugins/boards/docs/overview.md)). Adding one
-is a single `UploadPurposeRegistry::register()` call from the owning subsystem's
-bootstrap; see `specs/implemented/chunked_upload_purposes.md`.
+[Boards plugin](../plugins/boards/docs/overview.md)). A plugin adds
+one with an entry under `contracts.upload_purpose` in its `plugin.json` (the
+fields are in `includes/UploadPurposeRegistry.php`); see
+`specs/implemented/chunked_upload_purposes.md`.
 
 `drive_share_sync`'s `grants` body field is a JSON **object** (grantee → role), so
 it is validated in the logic and passes through the descriptor boundary untouched.

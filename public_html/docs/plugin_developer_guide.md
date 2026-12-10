@@ -225,11 +225,10 @@ Page script is a file in your plugin's `assets/js/` (the site's policy refuses i
 
 ### Bootstrap (Declarative)
 
-A plugin whose hooks must be **registered at runtime** — an upload purpose
-(`UploadPurposeRegistry::register()`), a File decrypt hook
-(`File::registerDecryptHook()` / `registerStreamingDecryptHook()`), a policy
-callable (the `MailIdentityGuard` shape), a window-cap provider, a
-deferred-work consumer — declares one load point in `plugin.json`:
+A plugin whose hooks must be **registered at runtime** — a File decrypt hook
+(`File::registerDecryptHook()` / `registerStreamingDecryptHook()`), a
+window-cap provider, a deferred-work consumer — declares one load point in
+`plugin.json`:
 
 ```json
 "bootstrap": "includes/bootstrap.php"
@@ -256,12 +255,10 @@ caps, and a key rotation is refused while a plugin that declares `reseals` is
 on that list, since it may have registered its re-seal callback and nothing
 after it.
 
-**Contributing setup wizard steps.** A plugin registers steps into the
-`SetupSteps` registry from its bootstrap (`SetupSteps::register('key', [...])`
-— see `docs/admin_pages.md` § Setup steps for the field contract). The registry
-pulls plugin bootstraps in itself before anyone reads it, so a bootstrap-side
-registration is all a step needs to appear in `/setup`, the header pill, and
-the login gate. A page the login gate must not interrupt, such as a step of a
+**Contributing setup wizard steps.** A plugin lists its steps in `plugin.json`
+under `contracts.setup_step` (see `docs/admin_pages.md` § Setup steps for the
+fields). The entry is all a step needs to appear in `/setup`, the header pill,
+and the login gate. A page the login gate must not interrupt, such as a step of a
 purchase, is listed in `plugin.json` under `contracts.setup_quiet_page`: `{ "path": "/exact/path" }`, `{ "path": "/a/path/*" }` for every page under it, or `{ "area": "cart", "page": "checkout" }` for a page one of the plugin's own areas lists. Keep the step's `render_file` partial under the plugin's
 `includes/` (not `views/`, which would make it routable), and keep `status()`
 cheap — it runs when the wizard or pill asks, wrapped so a throw reads as
@@ -1459,8 +1456,9 @@ Core's contracts are declared in `contracts.json` at the `public_html/` root. Ea
 | `bool` | `true` or `false`. |
 | `list` | A list of non-empty strings, at least one. |
 | `map` | An object whose values are strings. |
+| `int` | A whole number. |
 
-A contract may name one field whose value a single plugin holds (`unique`), such as `type` above.
+A contract may name one field whose value a single plugin holds (`unique`), such as `type` above. A contract marked `"single": true` has one holder: one entry, in one plugin, and a second plugin listing it is refused. Core reads such a contract with `PluginContracts::sole()`, which gives null only when no active plugin lists it and throws when one does and it cannot be read, so a check that could not be asked is never taken for a check nobody makes.
 
 | Contract | Entry fields | Described in |
 |---|---|---|
@@ -1489,6 +1487,13 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `drive_creator` (internal) | `key`, `label`, `action`, `class`, optional `params`, `available` | [Drive](drive.md#opening-files-with-a-plugin) |
 | `tier_offers` (internal) | `class`, `offers`, optional `notice`, `live` | [Subscription Tiers](subscription_tiers.md) |
 | `email_template_vars` (internal) | `templates`, `class`, `method` | [Page Addresses](#page-addresses) |
+| `setup_step` (internal) | `key`, `title`, `scope`, `order`, `copy`, `render_file`, `class`, `status`, and optional ones | [Admin Pages](admin_pages.md#setup-steps-the-setup-wizard-registry) |
+| `upload_purpose` (internal) | `purpose`, `source`, `label`, `class`, `authorize`, optional `max_bytes`, `restrictions`, `on_complete` | [API](api.md), `includes/UploadPurposeRegistry.php` |
+| `activation_landing` (internal) | `class`, `method` | [Account Security](account_security.md) |
+| `mail_identity` (internal, one holder) | `class`, `protected_domain`, `dkim_signer` | `includes/MailIdentityGuard.php` |
+| `email_direct_attempt` (internal, one holder) | `class`, `method` | `includes/EmailSender.php` |
+| `direct_recipients`, `direct_contact_gate`, `direct_egress` (internal, one holder each) | `class`, `method` | [Joinery Direct](joinery_direct.md) |
+| `direct_signing_identity` (internal, one holder) | `class`, `vault_owner`, `domain_owner`, `authority` | [Joinery Direct](joinery_direct.md) |
 | `joinery_ai.usage_counter` (Joinery AI's, internal) | `name`, `class`, `method` | [Joinery AI](../plugins/joinery_ai/docs/overview.md) |
 | `support_desk.member_facts` (Support Desk's, internal) | `class`, `method` | [Support Desk](../plugins/support_desk/docs/overview.md) |
 | `server_manager.incident_source` (Server Manager's, internal) | found by folder | [Server Manager](../plugins/server_manager/docs/overview.md) |

@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -28,6 +28,9 @@
     ],
     "support_desk.member_facts": [
       { "class": "SmHosting", "method": "support_lines" }
+    ],
+    "activation_landing": [
+      { "class": "SmHosting", "method": "landingAfterConfirm" }
     ],
     "setup_quiet_page": [
       { "path": "/profile/server_manager" },

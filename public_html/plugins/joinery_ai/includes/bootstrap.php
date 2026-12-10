@@ -16,6 +16,7 @@
  * (specs/in_window_deferred_work.md): recipes whose job reads sealed mail run
  * in the owner's unlock window rather than on a schedule.
  *
+ * @version 1.10 - the AI assistant setup step is declared in plugin.json (contracts.setup_step)
  * @version 1.9 - the wizard may save the Venice API key
  * @version 1.8 - on a site with hosted AI credit, the Finish later list says the privacy level is not chosen,
  *   not that no AI assistant is configured: the assistant already works there
@@ -134,59 +135,4 @@ VaultUnlock::onWipe(function (int $user_id, ?string $scope) {
         ChatAsync::clearScratch(intval($mid));
     }
 });
-
-// ---- Setup wizard step (specs/setup_wizard.md § Step 7) ----
-require_once(PathHelper::getIncludePath('includes/SetupSteps.php'));
-
-SetupSteps::register('ai_provider', array(
-    'title' => 'AI assistant',
-    'scope' => 'site',
-    'order' => 70,
-    'copy'  => 'Joinery can use an AI assistant to triage mail, draft replies, and manage your calendar — running on your own machine if you have one, so nothing leaves your network. This is optional; everything works without it.',
-    'render_file' => 'plugins/joinery_ai/includes/setup_steps/ai_provider.php',
-    'home_url' => '/admin/admin_settings_plugins?plugin=joinery_ai',
-    // Drawn when done too: its Test button is most use once something is set
-    // up, and a hosted site's privacy level stays changeable here.
-    'render_when_done' => true,
-    // A site with hosted AI credit has a working assistant from its first day;
-    // what is left there is only the privacy choice.
-    'dismiss_line' => function (?User $viewer): string {
-        return (string)Globalvars::get_instance()->get_setting('joinery_ai_hosted_api_key') !== ''
-            ? 'The AI assistant works, using the AI credit your hosting includes; its privacy level is not chosen yet, so zero retention applies.'
-            : 'No AI assistant is configured (optional).';
-    },
-    'decision' => 'site',
-    // The wizard writes these through the generic step_settings_save handler;
-    // declaring them here keeps the allow-list with the plugin that owns them.
-    'settings_source' => 'joinery_ai',
-    'settings_names' => array(
-        'joinery_ai_local_base_url',
-        'joinery_ai_local_model',
-        'joinery_ai_anthropic_api_key',
-        'joinery_ai_fireworks_api_key',
-        'joinery_ai_venice_api_key',
-        'joinery_ai_hosted_privacy',
-    ),
-    'status' => function (?User $viewer): string {
-        require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProviderFactory.php'));
-        // A site whose hosting includes AI credit has AI from its first day,
-        // so the step's one question there is the privacy level: it is open
-        // until the owner has picked one, or said not now (zero retention
-        // applies either way until they choose).
-        $settings = Globalvars::get_instance();
-        if ((string)$settings->get_setting('joinery_ai_hosted_api_key') !== ''
-                && trim((string)$settings->get_setting('joinery_ai_hosted_privacy')) === '') {
-            return SetupSteps::hasDecision('ai_provider', NULL) ? SetupSteps::STATUS_GREEN : SetupSteps::STATUS_NONE;
-        }
-        try {
-            if (count(LlmProviderFactory::allModels()) > 0) {
-                return SetupSteps::STATUS_GREEN;
-            }
-        } catch (Throwable $e) {
-            // fall through — unconfigured is not an error state here
-        }
-        return SetupSteps::hasDecision('ai_provider', NULL)
-            ? SetupSteps::STATUS_GREEN : SetupSteps::STATUS_NONE;
-    },
-));
 ?>
