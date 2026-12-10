@@ -1,6 +1,6 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "0.9.3",
+    "version": "0.9.4",
     "contracts": {
         "seo_entity": [
             { "type": "mailing_list", "class": "MailingList", "multi": "MultiMailingList",

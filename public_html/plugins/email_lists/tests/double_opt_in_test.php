@@ -247,6 +247,16 @@ $owner->save();
 check(!in_array((int)$owner->key, array_map('intval', $a->get_subscribed_users('array')), true),
 	'an address changed without proof drops the person until the new one confirms');
 check(in_array($a->get('mlt_name'), EmailListPreferences::waiting_names(new User($owner->key, TRUE)), true), 'and their preferences page says so');
+require_once(PathHelper::getIncludePath('logic/contact_preferences_logic.php'));
+$definition = new FormWriterV2JSON('contact_preferences');
+$built = true;
+try {
+	contact_preferences_logic_form($definition, new User($owner->key, TRUE), array());
+} catch (Throwable $e) {
+	$built = false;
+}
+check($built, 'and the form definition an app fetches still builds while they wait');
+check(EmailListPreferences::unconsented_ids(new User(NULL)) === array(), 'an unsaved user waits on no list');
 
 section('Registration');
 $reg_user = make_user('DoiRegister');

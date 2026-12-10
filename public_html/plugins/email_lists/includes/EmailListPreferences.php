@@ -7,6 +7,7 @@
  * static methods named in plugin.json (contracts.contact_preferences_section,
  * contracts.signup_field).
  *
+ * @version 1.2 - no resend button in a form definition; an unsaved user waits on nothing
  * @version 1.1 - the sections are static methods named in plugin.json
  * @version 1.0 - from logic/contact_preferences_logic.php and the newsletter
  *   boxes of the registration and admin add-user forms
@@ -30,7 +31,9 @@ class EmailListPreferences {
 			'checked' => $lists['checked'],
 			'helptext' => $waiting ? 'Check your email to confirm: ' . implode(', ', $waiting) . '.' : '',
 		]);
-		if ($waiting) {
+		// A form definition carries one submit, so the resend button is the
+		// page's alone; the help text above reaches both.
+		if ($waiting && !($formwriter instanceof FormWriterV2JSON)) {
 			$formwriter->submitbutton('email_lists_resend', 'Resend the confirmation email', array('class' => 'btn btn-ghost'));
 		}
 	}
@@ -75,6 +78,9 @@ class EmailListPreferences {
 	/** Lists the member is on whose consent was given by another address. */
 	public static function unconsented_ids(User $user): array {
 		$ids = array();
+		if (!$user->key) {
+			return $ids;   // an unsaved user is on no list; a NULL id would match every row
+		}
 		foreach (new MultiMailingListRegistrant(array('deleted' => false, 'user_id' => $user->key)) as $registrant) {
 			if (strtolower((string)$registrant->get('mlr_confirm_email')) !== strtolower((string)$user->get('usr_email'))) {
 				$ids[] = (int)$registrant->get('mlr_mlt_mailing_list_id');
