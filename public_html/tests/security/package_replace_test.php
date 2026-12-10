@@ -58,6 +58,23 @@ check(strpos($installer, '$manager->isSystemExtension($staged_name)') !== false,
 check(strpos($installer, "@rename(\$dest_parent . '/' . \$replaced['kept'], \$target)") !== false,
 	'a copy that fails part way puts the set-aside copy back');
 
+section('A package that is not ours is marked on its row before its files are placed');
+
+$mark_at    = strpos($installer, '$early_row->set($early_column, $trust);');
+$restore_at = strpos($installer, '$early_mark[0]->set($early_mark[1], $early_mark[2]);');
+$back_at    = strpos($installer, "@rename(\$dest_parent . '/' . \$replaced['kept'], \$target)");
+$failed_at  = strpos($installer, 'if (!$copied) {');
+check(strpos($installer, 'if (in_array($trust, PluginContracts::NOT_OURS, true)) {') !== false && $mark_at !== false && $mark_at < $copy_at,
+	'an unsigned upload over an installed package writes the row\'s mark before the copy, so the old mark never stands for the new files');
+check(strpos($installer, '(string)$early_row->get($early_column) !== $trust') !== false,
+	'and only when the row said something else');
+check($restore_at !== false && $failed_at !== false && $failed_at < $restore_at && substr_count($installer, '$early_mark[0]->set(') === 1,
+	'a copy that fails puts the old mark back');
+$between = substr($installer, $back_at, $restore_at - $back_at);
+check($back_at !== false && $back_at < $restore_at && strpos($between, "if (\$early_mark !== null) {") !== false
+	&& preg_match('/back in place\\\\n";\s*\}\s*if \(\$early_mark !== null\) \{/', $between) === 1,
+	'whether or not the old files came back: the mark is restored outside the put-back, so a row never says unsigned over files that did not land');
+
 section('An uploaded package is a local fork, in the manifest, before the database half');
 
 $mark_at     = strpos($installer, 'install_extension_mark_fork($type, $name, $manager, $target);');

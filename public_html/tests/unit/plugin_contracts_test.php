@@ -678,9 +678,9 @@ $e = implode('|', PluginContracts::errorsFor('own_typo'));
 check(strpos($e, 'own_shpo') === false && strpos($e, "'own_absent.list': must be a list of entries") !== false
 	&& strpos($e, "'own_absent.rows' entry 1: an entry must be an object") !== false,
 	'under an owner that is not installed, the shape that needs no declaration is still held', $e);
-$u = PluginContracts::uncheckedFor('own_typo');
+$u = PluginContracts::unreadFor('own_typo');
 check(count($u) === 3 && strpos($u[0], "'own_shpo.delivery': plugin 'own_shpo' is not installed") !== false
-	&& PluginContracts::uncheckedFor('own_user') !== array() && PluginContracts::uncheckedFor('own_wrong') === array(),
+	&& PluginContracts::unreadFor('own_user') !== array() && PluginContracts::unreadFor('own_wrong') === array(),
 	'and a sync is told each contract it could not check, which is how a misspelled owner shows', json_encode($u));
 
 $entries = PluginContracts::entries('own_shop.delivery');
@@ -734,6 +734,26 @@ check(AccessGateRegistry::get('thr_good') !== null && AccessGateRegistry::get('t
 check(RecipientGroupProviderRegistry::get('thr_good') !== null && RecipientGroupProviderRegistry::get('thr_bad') === null,
 	'an audience whose key() throws is left out alone');
 Tracking::resetForTests(true);
+PluginContracts::useForTest($own, array('own_shop', 'own_user', 'own_wrong'));
+// An internal contract is ours alone.
+$put('out_side', array('contracts' => array(
+	'access_gate' => array(array('key' => 'out_gate', 'class' => "{$tag}GateGood")),
+	'email_audience' => array(array('key' => 'out_aud', 'class' => "{$tag}AudGood")),
+	'own_shop.delivery' => array(array('key' => 'cart', 'class' => "{$tag}Van")),
+)));
+PluginContracts::useForTest($own, array('own_shop', 'out_side', 'thr_keys'));
+$keys = function (string $contract): array { return array_column(PluginContracts::entries($contract), 'key'); };
+check(in_array('out_gate', $keys('access_gate'), true), 'a plugin Joinery built implements an internal contract');
+PluginContracts::useNotOursForTest(array('out_side'));
+check(!in_array('out_gate', $keys('access_gate'), true) && in_array('thr_good', $keys('access_gate'), true),
+	'the entries a plugin Joinery did not build lists under an internal contract are not read, and ours still are', json_encode($keys('access_gate')));
+check(in_array('out_aud', $keys('email_audience'), true) && $keys('own_shop.delivery') === array('cart'),
+	'its entries under a public contract, core\'s or a plugin\'s, are read as before');
+$u = PluginContracts::unreadFor('out_side');
+check(count($u) === 1 && strpos($u[0], "contracts 'access_gate': this contract is for Joinery's own plugins") !== false
+	&& PluginContracts::unreadFor('thr_keys') === array(), 'and a sync is told which of its contracts nothing reads', json_encode($u));
+PluginContracts::useNotOursForTest(null);
+check(in_array('out_gate', $keys('access_gate'), true), 'the real marks are read again after the test');
 PluginContracts::useForTest($own, array('own_shop', 'own_user', 'own_wrong'));
 $g = PluginContracts::generation();
 PluginContracts::forgetActiveSet();

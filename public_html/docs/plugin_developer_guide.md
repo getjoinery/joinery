@@ -1482,7 +1482,7 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 
 - **A block that is wrong is refused** when the plugin is installed or activated: a contract that does not exist, a missing or mistyped field, a field the contract does not have, a class the plugin does not declare or that core also declares, a class that is abstract or does not implement the contract's interface, a method its class does not declare as public and static, a unique value core holds, and a unique value an active plugin holds. Every sync reports the same for the active plugins, on the Plugins page and in `update_database`.
 - **Only an active plugin implements anything.** Entries are read in the order of the active plugins, and within a plugin in the order written (`PluginContracts::entries($contract)`, cached per request). An entry that is not usable is left out, and of two plugins holding one unique value the first keeps it.
-- A contract's status (alpha, beta, stable) is the one in [The list](#the-list). A contract marked `internal` in `contracts.json` is for Joinery's own plugins.
+- A contract's status (alpha, beta, stable) is the one in [The list](#the-list). A contract marked `internal` in `contracts.json` is for Joinery's own plugins: entries listed under one by a plugin Joinery did not build (installed unsigned, or found in the site's files) are not read, and every sync says so.
 
 **A contract a plugin owns.** A plugin declares contracts of its own under `ownContracts` in its `plugin.json`, in the shape `contracts.json` uses, and reads their entries with `PluginContracts::entries('plugin.contract')` or `instances()`:
 

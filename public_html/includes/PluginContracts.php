@@ -40,7 +40,7 @@
  *
  * Such a contract has entries only while its owner is active. Where the owner
  * is not installed, errorsFor() cannot check the entries and accepts them, and
- * uncheckedFor() names them for every sync to show.
+ * unreadFor() names them for every sync to show.
  * A class field's "implements" may name a parent class in place of an
  * interface; the install check then passes a class that extends it.
  *
@@ -72,9 +72,20 @@
  * method passes only when the named class's own file declares it (not when a
  * parent or a trait does).
  *
+ * An internal contract is ours alone. Who built a plugin is on its row
+ * (plg_trust): a plugin recorded as unsigned, unlogged or found in the site's
+ * files is not Joinery's, and entries() leaves out what it lists under a
+ * contract whose status is internal. The mark is written after an install
+ * finishes, so the install check cannot refuse it; unreadFor() names such
+ * entries for every sync to show. This says what Joinery supports; it is not
+ * a barrier. A native plugin runs its own code in the site's process and can
+ * call any registry or core class directly, which is what the warning shown
+ * before an unsigned install tells the operator.
+ *
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.5.0 - an internal contract is ours alone: entries from a plugin Joinery did not build are not read; unreadFor() names them and the unchecked ones for a sync
  * @version 1.4.0 - contracts a plugin owns ("ownContracts", implemented as "plugin.contract"); "implements" may name a parent class (WP3)
  * @version 1.3.0 - callableOf(): the method an entry names, as a callable
  * @version 1.2.0 - a class field may have to implement an interface ("implements"); instances() makes the objects (WP2)
@@ -111,6 +122,15 @@ class PluginContracts {
 
 	/** @var array plugin => class name => path, read from the plugin's files */
 	private static $plugin_classes = array();
+
+	/** The plg_trust values of a plugin Joinery did not build. */
+	const NOT_OURS = array('unsigned', 'unlogged', 'found');
+
+	/** @var array<string,true>|null the plugins on this site that Joinery did not build */
+	private static $not_ours = null;
+
+	/** @var string[]|null a test process's stand-in for the plugins Joinery did not build */
+	private static $test_not_ours = null;
 
 	/** @var string|null a test process's stand-in for the plugins directory */
 	private static $test_plugin_dir = null;
@@ -300,9 +320,22 @@ class PluginContracts {
 			throw new LogicException("PluginContracts: no contract named '{$contract}' is declared.");
 		}
 
+		// An internal contract is ours alone. Who built what cannot be read:
+		// nothing is implemented, and the answer is not kept.
+		$not_ours = array();
+		if ($declaration['status'] === 'internal') {
+			try {
+				$not_ours = self::notOurs();
+			} catch (Throwable $e) {
+				error_log('[PluginContracts] who built the plugins could not be read: ' . $e->getMessage());
+				return array();
+			}
+		}
+
 		$out = array();
 		$held = array_fill_keys($declaration['reserved'], true);
 		foreach ($active as $plugin) {
+			if (isset($not_ours[$plugin])) continue;
 			$block = self::blockOf($plugin);
 			if (!is_array($block) || !isset($block[$contract]) || !is_array($block[$contract])) continue;
 			foreach ($block[$contract] as $entry) {
@@ -363,7 +396,7 @@ class PluginContracts {
 			$owner = self::ownerOf($contract);
 			if ($owner !== null && !in_array($owner, $on_disk, true)) {
 				// Its owner is not installed here: there is no declaration to
-				// hold the entries to (uncheckedFor() says so). The shape that
+				// hold the entries to (unreadFor() says so). The shape that
 				// needs none is still held.
 				if (!is_array($entries) || !array_is_list($entries)) {
 					$errors[] = "contracts '{$contract}': must be a list of entries";
@@ -449,22 +482,35 @@ class PluginContracts {
 	}
 
 	/**
-	 * The contracts in a plugin's block that could not be checked because the
-	 * plugin their name says owns them is not installed: one line each, for a
-	 * sync to show. Such entries are never read, and a misspelled owner looks
-	 * the same as an absent one, so the operator is told every time.
+	 * The contracts in a plugin's block that nothing reads, one line each with
+	 * the reason, for a sync to show:
+	 *
+	 *   - the plugin its name says owns it is not installed, so its entries
+	 *     are not checked either (a misspelled owner looks the same as an
+	 *     absent one, so the operator is told every time);
+	 *   - the contract is internal and Joinery did not build this plugin.
 	 *
 	 * @return string[]
 	 */
-	public static function uncheckedFor(string $plugin): array {
+	public static function unreadFor(string $plugin): array {
 		$block = self::blockOf($plugin);
 		if (!is_array($block)) return array();
 		$on_disk = self::pluginsOnDisk();
+		try {
+			$outside = isset(self::notOurs()[$plugin]);
+		} catch (Throwable $e) {
+			$outside = false;   // entries() reads nothing then, and logs why
+		}
 		$out = array();
 		foreach (array_keys($block) as $contract) {
-			$owner = self::ownerOf((string)$contract);
+			$contract = (string)$contract;
+			$owner = self::ownerOf($contract);
 			if ($owner !== null && !in_array($owner, $on_disk, true)) {
 				$out[] = "contracts '{$contract}': plugin '{$owner}' is not installed, so these entries are not checked and nothing reads them";
+				continue;
+			}
+			if ($outside && (self::declarationOf($contract)['status'] ?? null) === 'internal') {
+				$out[] = "contracts '{$contract}': this contract is for Joinery's own plugins and this plugin was not built by Joinery, so nothing reads these entries";
 			}
 		}
 		return $out;
@@ -560,6 +606,7 @@ class PluginContracts {
 	/** Drop everything read (a sync, an activation or a deactivation changed it). */
 	public static function reset(): void {
 		self::$generation++;
+		self::$not_ours = null;
 		self::$instances = array();
 		self::$declared = null;
 		self::$owned = array();
@@ -571,6 +618,7 @@ class PluginContracts {
 	/** Drop the entries read for the active plugins; the active set changed. */
 	public static function forgetActiveSet(): void {
 		self::$generation++;
+		self::$not_ours = null;
 		self::$entries = array();
 		self::$instances = array();
 	}
@@ -608,8 +656,23 @@ class PluginContracts {
 		self::$entries = array();
 	}
 
+	/**
+	 * Treat these plugins as not built by Joinery for the rest of this
+	 * process; null reads the real marks again.
+	 *
+	 * @throws LogicException outside the CLI
+	 */
+	public static function useNotOursForTest(?array $plugins): void {
+		if (php_sapi_name() !== 'cli') {
+			throw new LogicException('PluginContracts::useNotOursForTest is for test processes only.');
+		}
+		self::$test_not_ours = $plugins;
+		self::forgetActiveSet();
+	}
+
 	/** reset(), and drop what a test process pointed at. */
 	public static function resetForTests(): void {
+		self::$test_not_ours = null;
 		self::$test_active_unreadable = false;
 		self::$test_plugin_dir = null;
 		self::$test_active = null;
@@ -791,6 +854,29 @@ class PluginContracts {
 		// activePluginNames() throws then, so "cannot tell" is never kept as "none".
 		PluginHelper::activePluginNames();
 		return array_keys(PluginHelper::getActivePlugins());
+	}
+
+	/**
+	 * The plugins on this site that Joinery did not build, as name => true:
+	 * those whose row is marked unsigned, unlogged or found. A plugin with no
+	 * row, or no mark, is ours (the tree a site shipped with carries none).
+	 *
+	 * @throws RuntimeException when the marks cannot be read
+	 */
+	private static function notOurs(): array {
+		if (self::$test_not_ours !== null) return array_fill_keys(self::$test_not_ours, true);
+		if (self::$test_plugin_dir !== null) return array();   // a stand-in tree has no rows
+		if (self::$not_ours === null) {
+			try {
+				$marks = implode(',', array_fill(0, count(self::NOT_OURS), '?'));
+				$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT plg_name FROM plg_plugins WHERE plg_trust IN ({$marks})");
+				$q->execute(self::NOT_OURS);
+				self::$not_ours = array_fill_keys($q->fetchAll(PDO::FETCH_COLUMN), true);
+			} catch (Throwable $e) {
+				throw new RuntimeException('Who built the plugins cannot be read: ' . $e->getMessage(), 0, $e);
+			}
+		}
+		return self::$not_ours;
 	}
 
 	/** @return string[] every plugin folder holding a plugin.json */

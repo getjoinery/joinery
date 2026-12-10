@@ -69,6 +69,7 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.21 - an unsigned package replacing an installed one is marked on its row before its files are placed
  * @version 1.20 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to;
  *   a root run neither reads nor deletes under uploads/staging: the web user packs the staged package into a
  *   stream root unpacks (install_extension_copy_out) and removes it afterwards; a staged device, pipe or socket is refused
@@ -889,6 +890,22 @@ try {
 		// EXDEV. A failure part way leaves the bytes in staging, where they can
 		// be looked at — and puts the set-aside copy back, so a failed
 		// replacement is not a missing extension.
+		// A package that is not ours replacing one already on this site: its
+		// row says so before its files can be read. The row's old mark would
+		// otherwise stand for the new files until the end of this run, and a
+		// plugin that is switched on is read by every request in between
+		// (PluginContracts leaves a not-ours plugin's internal entries out).
+		$early_mark = null;
+		if (in_array($trust, PluginContracts::NOT_OURS, true)) {
+			$early_row = $type === 'plugin' ? Plugin::get_by_plugin_name($staged_name) : Theme::get_by_theme_name($staged_name);
+			$early_column = $type === 'plugin' ? 'plg_trust' : 'thm_trust';
+			if ($early_row && (string)$early_row->get($early_column) !== $trust) {
+				$early_mark = array($early_row, $early_column, $early_row->get($early_column));
+				$early_row->set($early_column, $trust);
+				$early_row->save();
+				echo "$type $staged_name: $early_column = $trust (before its files are placed)\n";
+			}
+		}
 		$copied = install_extension_copy_tree($dir, $target);
 		// What this process read of the old copy (liveManifest()) is not what
 		// is on disk now.
@@ -898,6 +915,15 @@ try {
 			PathHelper::deleteTree($target);
 			if ($replaced !== null && @rename($dest_parent . '/' . $replaced['kept'], $target)) {
 				echo "the previous $type is back in place\n";
+			}
+			if ($early_mark !== null) {
+				// The new files did not land, so the row says what it said
+				// before, whether or not the old files came back: a row left
+				// 'unsigned' over nothing would read as an acknowledgement to
+				// the next install from disk.
+				$early_mark[0]->set($early_mark[1], $early_mark[2]);
+				$early_mark[0]->save();
+				echo "$type $staged_name: {$early_mark[1]} put back\n";
 			}
 			PathHelper::deleteTree($work);
 			exit(1);
