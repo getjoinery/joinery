@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "0.9.2",
+    "version": "0.9.3",
     "bootstrap": "includes/bootstrap.php",
     "contracts": {
         "seo_entity": [
@@ -23,6 +23,19 @@
         "profile_dashboard_section": [
             { "id": "upcoming_events", "class": "EventManagerDashboard", "method": "upcomingEvents" },
             { "id": "pending_surveys", "class": "EventManagerDashboard", "method": "pendingSurveys" }
+        ],
+        "access_gate": [
+            { "key": "event_registration", "class": "EventRegistrationGate" }
+        ],
+        "admin_user_panel": [
+            { "class": "EventsPanel" }
+        ],
+        "email_audience": [
+            { "key": "event", "class": "EventRecipientProvider" },
+            { "key": "event_waiting_list", "class": "EventWaitingListRecipientProvider" }
+        ],
+        "message_context": [
+            { "type": "event", "class": "EventMessageContext", "method": "resolve" }
         ]
     },
     "areas": {

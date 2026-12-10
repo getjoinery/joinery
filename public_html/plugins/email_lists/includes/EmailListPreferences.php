@@ -3,54 +3,58 @@
  * EmailListPreferences — the mailing-list parts of the forms core hosts:
  * the section on the member's email preferences page (ContactPreferencesRegistry,
  * spec email_lists_plugin G6) and the "add me to the list" box on the forms
- * that create an account (SignupFieldRegistry, G5). Registered from serve.php.
+ * that create an account (SignupFieldRegistry, G5). Each is a pair of public
+ * static methods named in plugin.json (contracts.contact_preferences_section,
+ * contracts.signup_field).
  *
+ * @version 1.1 - the sections are static methods named in plugin.json
  * @version 1.0 - from logic/contact_preferences_logic.php and the newsletter
  *   boxes of the registration and admin add-user forms
  */
 class EmailListPreferences {
 
-	/** The preferences-page section. */
-	public static function register_preferences_section(): void {
-		ContactPreferencesRegistry::register('mailing_lists', array(
-			'render' => function ($formwriter, User $user, array $context) {
-				$lists = self::list_choices($user, !empty($context['via_link']));
-				if (empty($lists['options'])) {
-					return;
-				}
-				// Waiting on the person: a confirmation link not yet used, or a
-				// subscription whose address changed without proof. Said in the
-				// field's help text: this form also serves the API's form
-				// definition, which only fields can reach.
-				$waiting = empty($context['via_link']) ? self::waiting_names($user) : array();
-				$formwriter->checkboxList('new_list_subscribes',
-					!empty($context['via_link']) ? 'Uncheck a list to stop receiving it:' : 'Check the box to subscribe:', [
-					'options' => $lists['options'],
-					'checked' => $lists['checked'],
-					'helptext' => $waiting ? 'Check your email to confirm: ' . implode(', ', $waiting) . '.' : '',
-				]);
-				if ($waiting) {
-					$formwriter->submitbutton('email_lists_resend', 'Resend the confirmation email', array('class' => 'btn btn-ghost'));
-				}
-			},
-			// Only the offered lists change: a private list's id posted by hand
-			// subscribes no one, and a list the page does not show is left alone.
-			// Through a footer link (via_link) a save only takes the person off
-			// lists: the link's hash never changes and travels with every forward.
-			'save' => function (User $user, array $input, array $context): array {
-				if (empty($context['via_link']) && !empty($input['email_lists_resend'])) {
-					return self::resend_for($user);
-				}
-				$lists = self::list_choices($user, !empty($context['via_link']));
-				$offered = array_keys($lists['options']);
-				$chosen = $input['new_list_subscribes'] ?? array();
-				$chosen = is_array($chosen) ? $chosen : array();
-				if (!empty($context['via_link'])) {
-					$chosen = array_values(array_intersect(array_map('strval', $chosen), array_map('strval', $lists['checked'])));
-				}
-				return EmailListSubscriptions::set_lists($user, $chosen, $offered);
-			},
-		));
+	/** The preferences-page section: its inputs. */
+	public static function preferences_render($formwriter, User $user, array $context): void {
+		$lists = self::list_choices($user, !empty($context['via_link']));
+		if (empty($lists['options'])) {
+			return;
+		}
+		// Waiting on the person: a confirmation link not yet used, or a
+		// subscription whose address changed without proof. Said in the
+		// field's help text: this form also serves the API's form
+		// definition, which only fields can reach.
+		$waiting = empty($context['via_link']) ? self::waiting_names($user) : array();
+		$formwriter->checkboxList('new_list_subscribes',
+			!empty($context['via_link']) ? 'Uncheck a list to stop receiving it:' : 'Check the box to subscribe:', [
+			'options' => $lists['options'],
+			'checked' => $lists['checked'],
+			'helptext' => $waiting ? 'Check your email to confirm: ' . implode(', ', $waiting) . '.' : '',
+		]);
+		if ($waiting) {
+			$formwriter->submitbutton('email_lists_resend', 'Resend the confirmation email', array('class' => 'btn btn-ghost'));
+		}
+	}
+
+	/**
+	 * The preferences-page section: saving it.
+	 *
+	 * Only the offered lists change: a private list's id posted by hand
+	 * subscribes no one, and a list the page does not show is left alone.
+	 * Through a footer link (via_link) a save only takes the person off
+	 * lists: the link's hash never changes and travels with every forward.
+	 */
+	public static function preferences_save(User $user, array $input, array $context): array {
+		if (empty($context['via_link']) && !empty($input['email_lists_resend'])) {
+			return self::resend_for($user);
+		}
+		$lists = self::list_choices($user, !empty($context['via_link']));
+		$offered = array_keys($lists['options']);
+		$chosen = $input['new_list_subscribes'] ?? array();
+		$chosen = is_array($chosen) ? $chosen : array();
+		if (!empty($context['via_link'])) {
+			$chosen = array_values(array_intersect(array_map('strval', $chosen), array_map('strval', $lists['checked'])));
+		}
+		return EmailListSubscriptions::set_lists($user, $chosen, $offered);
 	}
 
 	/**
@@ -98,29 +102,27 @@ class EmailListPreferences {
 	 * forms, shown only while a default list is set. The label names the list:
 	 * ticking it is the consent.
 	 */
-	public static function register_signup_field(): void {
-		SignupFieldRegistry::register('email_lists_newsletter', array(
-			'render' => function ($formwriter, string $context, array $input) {
-				$label = self::default_list_label();
-				if ($label === null) {
-					return;
-				}
-				$formwriter->checkboxinput('newsletter',
-					$context === SignupFieldRegistry::CONTEXT_ADMIN_ADD ? 'Add to ' . $label : 'Please add me to ' . $label,
-					array('value' => 'yes'));
-			},
-			'handle' => function (User $user, array $input, string $context) {
-				$default = Globalvars::get_instance()->get_setting('default_mailing_list', true, true);
-				if (empty($input['newsletter']) || !$default) {
-					return;
-				}
-				// Registration's box waits for the account's address to be verified;
-				// an admin adding someone sends them the confirmation email.
-				EmailListSubscriptions::subscribe($user, $default === 'all' ? 'all' : (int)$default,
-					$context === SignupFieldRegistry::CONTEXT_ADMIN_ADD ? EmailListSubscriptions::FROM_ADMIN : EmailListSubscriptions::FROM_REGISTER,
-					$context === SignupFieldRegistry::CONTEXT_ADMIN_ADD ? array('by_user_id' => SessionControl::get_instance()->get_user_id()) : array());
-			},
-		));
+	public static function signup_render($formwriter, string $context, array $input): void {
+		$label = self::default_list_label();
+		if ($label === null) {
+			return;
+		}
+		$formwriter->checkboxinput('newsletter',
+			$context === SignupFieldRegistry::CONTEXT_ADMIN_ADD ? 'Add to ' . $label : 'Please add me to ' . $label,
+			array('value' => 'yes'));
+	}
+
+	/** The "add me to the list" box: what a ticked box does once the account exists. */
+	public static function signup_handle(User $user, array $input, string $context): void {
+		$default = Globalvars::get_instance()->get_setting('default_mailing_list', true, true);
+		if (empty($input['newsletter']) || !$default) {
+			return;
+		}
+		// Registration's box waits for the account's address to be verified;
+		// an admin adding someone sends them the confirmation email.
+		EmailListSubscriptions::subscribe($user, $default === 'all' ? 'all' : (int)$default,
+			$context === SignupFieldRegistry::CONTEXT_ADMIN_ADD ? EmailListSubscriptions::FROM_ADMIN : EmailListSubscriptions::FROM_REGISTER,
+			$context === SignupFieldRegistry::CONTEXT_ADMIN_ADD ? array('by_user_id' => SessionControl::get_instance()->get_user_id()) : array());
 	}
 
 	/** "the Newsletter mailing list", "every mailing list", or null with no default. */

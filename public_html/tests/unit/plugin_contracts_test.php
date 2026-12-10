@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: includes/PluginContracts.php, contracts.json, data/seo_page_metadata_class.php, includes/EntityPhotoRegistry.php, includes/TierGatedContentRegistry.php, includes/ProfileDashboardRegistry.php
+ * covers: includes/PluginContracts.php, contracts.json, data/seo_page_metadata_class.php, includes/EntityPhotoRegistry.php, includes/TierGatedContentRegistry.php, includes/ProfileDashboardRegistry.php, includes/AccessGateRegistry.php, includes/AdminEntityPanelRegistry.php, includes/AdminUserPanelRegistry.php, includes/RecipientGroupProviderRegistry.php, includes/MessageContextRegistry.php, includes/ContactPreferencesRegistry.php, includes/SignupFieldRegistry.php, includes/PublicPageBase.php, includes/SiteLinkRegistry.php, includes/RequestWords.php
  */
 /**
  * What a plugin implements, declared under "contracts" in plugin.json.
@@ -82,7 +82,9 @@ foreach ($from_plugins as $type) {
 // Registries a plugin fills by declaring. A call to one of these in a plugin's
 // bootstrap or route file is a registration made by running code.
 $declared_only = array('register_entity_class', 'EntityPhotoRegistry::register', 'TierGatedContentRegistry::register',
-	'ProfileDashboardRegistry::register');
+	'ProfileDashboardRegistry::register', 'AccessGateRegistry::register', 'AdminUserPanelRegistry::register', 'AdminEntityPanelRegistry::register',
+	'RecipientGroupProviderRegistry::register', 'MessageContextRegistry::register', 'ContactPreferencesRegistry::register', 'SignupFieldRegistry::register', 'register_header_menu_provider',
+	'SiteLinkRegistry::offer', '$_GET');
 $callers = array();
 foreach (array_merge((array)glob($plugin_dir . '/*/includes/bootstrap.php'), (array)glob($plugin_dir . '/*/serve.php')) as $file) {
 	$source = (string)file_get_contents($file);
@@ -171,6 +173,135 @@ check(array_keys($providers) === $expected_order, 'sections come in the order th
 ProfileDashboardRegistry::register('test_double', function ($user) { return null; });
 check(array_keys(ProfileDashboardRegistry::providers())[0] === 'test_double', 'a test can still stand a section in by code');
 ProfileDashboardRegistry::resetCache();
+
+// ---------------------------------------------------------------------------
+section('the real tree: access gates and admin panels read the manifests');
+
+$gates = array('forum_post' => array('forum', 'ForumAttachmentGate'), 'boards_board' => array('boards', 'BoardsAttachmentGate'),
+	'messenger_conversation' => array('messenger', 'MessengerAttachmentGate'), 'event_registration' => array('event_manager', 'EventRegistrationGate'));
+foreach ($gates as $key => list($plugin, $class)) {
+	$gate = AccessGateRegistry::get($key);
+	if (PluginHelper::isPluginActive($plugin)) {
+		check($gate instanceof $class && $gate->key() === $key, "gate {$key} is known from {$plugin}'s manifest on the command line", $gate ? get_class($gate) : 'null');
+		check(AccessGateRegistry::userMayAccess($key, 2147483000, null) === false, "gate {$key} is asked, and refuses a signed-out visitor a record that does not exist");
+	} else {
+		check($gate === null && AccessGateRegistry::userMayAccess($key, 1, 1) === false, "gate {$key} is unknown while {$plugin} is off, so it denies");
+	}
+}
+check(AccessGateRegistry::userMayAccess('no_such_gate', 1, 1) === false, 'a record gated on a provider nobody declares is denied');
+check(AccessGateRegistry::userMayAccess('', 1, null) === true && AccessGateRegistry::userMayAccess(null, 1, null) === true, 'an ungated record is open');
+
+$panel_ids = function (string $type) { return array_map(function ($p) { return get_class($p); }, AdminEntityPanelRegistry::panels($type)); };
+$expect_user = array();
+foreach (array('email_lists' => array('MailingListsUserPanel'), 'event_manager' => array('EventsPanel'), 'store' => array('OrdersPanel', 'SubscriptionsPanel')) as $plugin => $classes) {
+	if (PluginHelper::isPluginActive($plugin)) $expect_user = array_merge($expect_user, $classes);
+}
+check($panel_ids('user') === $expect_user && $panel_ids('user') === array_map('get_class', AdminUserPanelRegistry::panels()),
+	'the user page gets its panels from the manifests, in the order the route files used to register them', json_encode($panel_ids('user')));
+if (PluginHelper::isPluginActive('email_lists')) {
+	check($panel_ids('group') === array('CampaignsToGroupPanel'), 'the group page gets the campaigns panel', json_encode($panel_ids('group')));
+	check($panel_ids('event') === array('CampaignsToRegistrantsPanel', 'CampaignsToWaitingListPanel'), 'the event page gets its two, in listed order', json_encode($panel_ids('event')));
+	$ids = array_map(function ($p) { return $p->id(); }, array_merge(AdminEntityPanelRegistry::panels('group'), AdminEntityPanelRegistry::panels('event')));
+	check($ids === array('campaigns_to_group', 'campaigns_to_event', 'campaigns_to_event_waiting_list'), 'each under the id it had before', json_encode($ids));
+}
+check($panel_ids('no_such_entity') === array(), 'a page nobody declared a panel for gets none');
+
+// ---------------------------------------------------------------------------
+section('the real tree: audiences, the message label, the two forms and the header read the manifests');
+
+foreach (array('mailing_list' => array('email_lists', 'MailingListRecipientProvider'), 'event' => array('event_manager', 'EventRecipientProvider'),
+	'event_waiting_list' => array('event_manager', 'EventWaitingListRecipientProvider')) as $key => list($plugin, $class)) {
+	$provider = RecipientGroupProviderRegistry::get($key);
+	check(PluginHelper::isPluginActive($plugin) ? ($provider instanceof $class) : ($provider === null),
+		"audience {$key} is known exactly while {$plugin} is on", $provider ? get_class($provider) : 'null');
+}
+check(RecipientGroupProviderRegistry::get('group') instanceof GroupRecipientProvider && RecipientGroupProviderRegistry::get('user') instanceof UserRecipientProvider,
+	"core's two audiences are still core's");
+$keys = array_map(function ($p) { return $p->key(); }, RecipientGroupProviderRegistry::all());
+check(array_slice($keys, 0, 2) === array('group', 'user') && count($keys) === count(array_unique($keys)), "core's come first and no key is listed twice", json_encode($keys));
+check(PluginContracts::declared()['email_audience']['reserved'] === array('group', 'user'), "core's two audience keys are reserved: a plugin may not declare them");
+
+if (PluginHelper::isPluginActive('event_manager')) {
+	check(MessageContextRegistry::resolve('event', 2147483000) === null, 'a message about an event that is gone gets no label, and nothing throws');
+}
+check(MessageContextRegistry::resolve('no_such_type', 1) === null, 'a context type nobody declares gets no label');
+check(PluginContracts::callableOf(array('_plugin' => 'x', 'class' => 'PluginContracts', 'method' => 'no_such_method')) === null
+	&& PluginContracts::callableOf(array('_plugin' => 'x', 'class' => 'NoSuchClassAtAll', 'method' => 'm')) === null,
+	'an entry whose method cannot be called gives no callable');
+check(PluginContracts::callableOf(array('class' => 'PluginContracts', 'method' => 'declared')) === array('PluginContracts', 'declared'), 'and one that can gives the pair');
+
+if (PluginHelper::isPluginActive('email_lists')) {
+	check(ContactPreferencesRegistry::hasSections(), 'the contact preferences page has its mailing-list section with nothing registered in code');
+	foreach (array('contact_preferences_section' => array('render', 'save'), 'signup_field' => array('render', 'handle')) as $contract => $fields) {
+		foreach (PluginContracts::entries($contract) as $entry) {
+			foreach ($fields as $field) {
+				check(PluginContracts::callableOf($entry, $field) !== null, "{$contract} {$entry['id']}: {$entry['class']}::{$entry[$field]} can be called");
+			}
+		}
+	}
+}
+if (PluginHelper::isPluginActive('store')) {
+	$cart = PluginContracts::entries('header_menu_item');
+	check(count($cart) === 1 && $cart[0]['key'] === 'cart' && PluginContracts::callableOf($cart[0]) === array('StoreHeaderMenu', 'cart'), 'the store declares the header cart');
+	$got = StoreHeaderMenu::cart(null);
+	check(is_array($got) && isset($got['count'], $got['link'], $got['has_items']), 'and it answers with what themes read', json_encode($got));
+}
+
+// ---------------------------------------------------------------------------
+section('the real tree: site links and the coupon word read the manifests');
+
+$offered = array();
+foreach (PluginContracts::entries('site_link') as $entry) {
+	$offered[] = $entry['role'] . '/' . $entry['key'];
+	check(PluginContracts::callableOf($entry) !== null, "site link {$entry['role']}/{$entry['key']}: {$entry['class']}::{$entry['method']} can be called");
+}
+$want = array();
+foreach (array('email_lists' => array('newsletter_signup/email_lists'), 'joinery_blog' => array('homepage/joinery_blog', 'suggested_page/blog'),
+	'joinery_calls' => array('call/joinery_calls'), 'joinery_pages' => array('homepage/joinery_pages', 'menu_link/joinery_pages'),
+	'store' => array('suggested_page/store_products')) as $plugin => $links) {
+	if (PluginHelper::isPluginActive($plugin)) $want = array_merge($want, $links);
+}
+sort($offered); sort($want);
+check($offered === $want, 'every link a route file used to offer is declared, under the same role and key', json_encode($offered));
+SiteLinkRegistry::forget();
+foreach (array('homepage', 'suggested_page', 'menu_link', 'newsletter_signup', 'call', 'no_such_role') as $role) {
+	$links = SiteLinkRegistry::links($role);
+	$sound = true;
+	foreach ($links as $link) { $sound = $sound && isset($link['label'], $link['url']) && $link['url'] !== ''; }
+	check($sound, "role {$role} answers on the command line with sound links (" . count($links) . ')');
+}
+check(SiteLinkRegistry::links('no_such_role') === array() && SiteLinkRegistry::link('no_such_role') === null, 'a role nobody offers has no link');
+SiteLinkRegistry::offer('suggested_page', 'blog', function () { return array('label' => 'Stand-in', 'url' => '/stand-in'); });
+$labels = array_column(SiteLinkRegistry::links('suggested_page'), 'label');
+check(in_array('Stand-in', $labels, true) && !in_array('Blog', $labels, true), 'an offer made in code holds its key over a declared one');
+SiteLinkRegistry::forget();
+
+// The word: called only when the address carries it, with its value, and never fatal.
+if (PluginHelper::isPluginActive('store')) {
+	$words = PluginContracts::entries('request_word');
+	check(count($words) === 1 && $words[0]['word'] === 'coupon' && PluginContracts::callableOf($words[0]) === array('ShoppingCart', 'capture_coupon_word'),
+		'the store declares the coupon word, and nothing else declares any');
+}
+check(PluginContracts::declared()['request_word']['unique'] === 'word', 'a word belongs to one plugin');
+$words_dir = harness_scratch_dir('words');
+mkdir("$words_dir/www_word/includes", 0770, true);
+file_put_contents("$words_dir/www_word/includes/PcWordProbe.php", "<?php\nclass PcWordProbe {\n\tpublic static \$got = array();\n"
+	. "\tpublic static function take(string \$value): void { self::\$got[] = \$value; echo 'printed'; }\n"
+	. "\tpublic static function fail(string \$value): void { throw new RuntimeException('boom'); }\n}\n");
+require_once("$words_dir/www_word/includes/PcWordProbe.php");
+file_put_contents("$words_dir/www_word/plugin.json", json_encode(array('name' => 'www_word', 'contracts' => array('request_word' => array(
+	array('word' => 'pcw_fail', 'class' => 'PcWordProbe', 'method' => 'fail'), array('word' => 'pcw', 'class' => 'PcWordProbe', 'method' => 'take'))))));
+PluginContracts::useForTest($words_dir, array('www_word'));
+check(PluginContracts::errorsFor('www_word', array()) === array() && count(PluginContracts::entries('request_word')) === 2, 'a stand-in plugin declares two words',
+	implode('|', PluginContracts::errorsFor('www_word', array())));
+$saved_get = $_GET;
+$run = function (array $get) { $_GET = $get; ob_start(); RequestWords::run(); return ob_get_clean(); };
+check($run(array()) === '' && $run(array('other' => '1')) === '' && PcWordProbe::$got === array(), 'a request that does not carry the word calls nothing');
+check($run(array('pcw' => array('x'))) === '' && PcWordProbe::$got === array(), 'a word sent as a list is not handed over');
+check($run(array('pcw_fail' => '1', 'pcw' => 'SPRING')) === '' && PcWordProbe::$got === array('SPRING'),
+	'a request that carries it gets the method called once with the value; what it prints is dropped, and another word that throws does not stop it', json_encode(PcWordProbe::$got));
+$_GET = $saved_get;
+PluginContracts::useForTest(null);
 
 // ---------------------------------------------------------------------------
 section('a stand-in plugins directory: the refusals, one by one');
@@ -306,6 +437,48 @@ check(PluginContracts::declarationErrors('m', array('summary' => 'x', 'status' =
 	&& PluginContracts::declarationErrors('m', array('summary' => 'x', 'status' => 'internal', 'fields' => array(
 		'class' => array('kind' => 'text', 'required' => true), 'method' => array('kind' => 'method', 'required' => true, 'of' => 'class')))) !== array(),
 	'a method field must say which class field it belongs to, and that field must be a class');
+
+// A class field that must implement an interface.
+$iface_contract = array('with_iface' => array('summary' => 'x', 'status' => 'internal', 'unique' => 'key', 'fields' => array(
+	'key' => array('kind' => 'text', 'required' => true),
+	'class' => array('kind' => 'class', 'required' => true, 'implements' => 'AccessGateProvider'))));
+mkdir("$dir/ppp_iface/includes", 0770, true);
+$gate_body = " {\n\tpublic function key(): string { return 'ppp'; }\n\tpublic function label(): string { return 'P'; }\n"
+	. "\tpublic function options(): array { return array(); }\n\tpublic function userMayAccess(int \$u, int \$r): bool { return false; }\n}\n";
+file_put_contents("$dir/ppp_iface/includes/PppGates.php", "<?php\nclass PppDirect implements AccessGateProvider" . $gate_body
+	. "class PppChild extends PppDirect {}\nclass PppGrandchild extends PppChild {}\n"
+	. "abstract class PppAbstract implements AccessGateProvider {}\nclass PppPlain {}\nclass PppOther implements Countable, ArrayAccess {}\n");
+file_put_contents("$dir/ppp_iface/plugin.json", json_encode(array('name' => 'ppp_iface', 'contracts' => array('with_iface' => array(
+	array('key' => 'a', 'class' => 'PppDirect'), array('key' => 'b', 'class' => 'PppChild'), array('key' => 'c', 'class' => 'PppGrandchild'),
+	array('key' => 'd', 'class' => 'PppAbstract'), array('key' => 'e', 'class' => 'PppPlain'), array('key' => 'f', 'class' => 'PppOther'),
+)))));
+PluginContracts::useForTest($dir, array('ppp_iface'), $iface_contract);
+$e = PluginContracts::errorsFor('ppp_iface', array());
+$joined = implode('|', $e);
+check(count($e) === 3, 'a class that implements the interface passes, itself or through a parent or a grandparent; the others are refused', $joined);
+check(strpos($joined, "entry 4: 'class': class 'PppAbstract' is abstract") !== false, 'an abstract class is refused: nothing could be made of it', $joined);
+check(strpos($joined, "entry 5: 'class': class 'PppPlain' does not implement AccessGateProvider") !== false
+	&& strpos($joined, "entry 6: 'class': class 'PppOther' does not implement AccessGateProvider") !== false,
+	'a class that implements nothing, or something else, is refused', $joined);
+check(PluginContracts::declarationErrors('m', array('summary' => 'x', 'status' => 'internal', 'fields' => array(
+		'a' => array('kind' => 'text', 'required' => true, 'implements' => 'AccessGateProvider')))) !== array(),
+	"only a class field may say 'implements'");
+$threw = false;
+try { PluginContracts::instances('with_iface', 'key'); } catch (LogicException $ex) { $threw = true; }
+check($threw, 'asking for objects of a field that names no interface throws');
+// The stand-in classes are not loadable (the plugin is not really active): every entry is left out, none is fatal.
+check(PluginContracts::instances('with_iface') === array(), 'a declared class that does not resolve is left out, and nothing throws');
+
+// A gate declared under a key its class does not report: left out, so both keys deny.
+if (PluginHelper::isPluginActive('forum')) {
+	mkdir("$dir/qqq_wrongkey", 0770, true);
+	file_put_contents("$dir/qqq_wrongkey/plugin.json", json_encode(array('name' => 'qqq_wrongkey', 'contracts' => array('access_gate' => array(
+		array('key' => 'someone_elses_key', 'class' => 'ForumAttachmentGate'))))));
+	PluginContracts::useForTest($dir, array('qqq_wrongkey'));
+	check(AccessGateRegistry::get('someone_elses_key') === null && AccessGateRegistry::get(ForumAttachmentGate::KEY) === null
+		&& AccessGateRegistry::userMayAccess('someone_elses_key', 1, 1) === false,
+		'a gate declared under a key its class does not report answers for neither key: a gated record stays closed');
+}
 PluginContracts::useForTest($dir, array_keys($manifests));
 
 // ---------------------------------------------------------------------------

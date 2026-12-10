@@ -1503,8 +1503,9 @@ class RouteHelper {
         $settings = Globalvars::get_instance();
         $session = SessionControl::get_instance();
 
-        // Marketing-coupon auto-apply is owned by the store plugin now — it runs
-        // ShoppingCart::capture_marketing_coupon() from its own request bootstrap.
+        // A query word a plugin declared (the store's ?coupon=CODE): its
+        // method runs only when this request's address carries the word.
+        RequestWords::run();
 
         // Build complete route array with proper priority
         $all_routes = ['static' => [], 'custom' => [], 'dynamic' => []];

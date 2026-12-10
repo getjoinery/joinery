@@ -146,11 +146,20 @@ class ShoppingCart {
 	}
 
 	/**
+	 * The ?coupon=CODE word of a page address: named in plugin.json under
+	 * contracts.request_word, so core calls it only on a request that carries
+	 * the word.
+	 */
+	public static function capture_coupon_word(string $value): void {
+		self::capture_marketing_coupon(SessionControl::get_instance());
+	}
+
+	/**
 	 * Marketing-coupon intake — reads ?coupon=CODE from the query string,
 	 * validates against CouponCode, stashes a pending code for the next cart,
 	 * and logs every attempt (valid or invalid) for attribution. Invalid codes
-	 * fail silently so stale marketing links don't surface errors. Called from
-	 * the store's request bootstrap (serve.php).
+	 * fail silently so stale marketing links don't surface errors. Reached
+	 * through capture_coupon_word() when a page address carries ?coupon=.
 	 */
 	public static function capture_marketing_coupon($session) {
 		$code = isset($_GET['coupon']) ? trim(strtolower($_GET['coupon'])) : '';

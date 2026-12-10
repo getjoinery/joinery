@@ -19,41 +19,6 @@
  * @version 1.0.0
  */
 
-// ---- Email recipient-group providers: event + event waiting list ----
-require_once(PathHelper::getIncludePath('includes/RecipientGroupProviderRegistry.php'));
-require_once(PathHelper::getIncludePath('plugins/event_manager/includes/recipient_group_providers/EventRecipientProvider.php'));
-require_once(PathHelper::getIncludePath('plugins/event_manager/includes/recipient_group_providers/EventWaitingListRecipientProvider.php'));
-RecipientGroupProviderRegistry::register(new EventRecipientProvider());
-RecipientGroupProviderRegistry::register(new EventWaitingListRecipientProvider());
-
-// ---- Content access gate: event registration (files/videos gated on registration) ----
-require_once(PathHelper::getIncludePath('includes/AccessGateRegistry.php'));
-require_once(PathHelper::getIncludePath('plugins/event_manager/includes/access_gate_providers/EventRegistrationGate.php'));
-AccessGateRegistry::register(new EventRegistrationGate());
-
-// ---- Message context resolver: event (labels entity-attached messages) ----
-require_once(PathHelper::getIncludePath('includes/MessageContextRegistry.php'));
-MessageContextRegistry::register('event', function (int $id): ?array {
-	require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
-	try {
-		$event = new Event($id, TRUE);
-	} catch (\Throwable $e) {
-		return null;
-	}
-	if (!$event->key) {
-		return null;
-	}
-	return [
-		'label' => '(' . $event->key . ') ' . $event->get('evt_name'),
-		'url'   => '/plugins/event_manager/admin/admin_event?evt_event_id=' . $event->key,
-	];
-});
-
-// ---- Admin-user detail panel: event registrations (add/remove + session visits) ----
-require_once(PathHelper::getIncludePath('includes/AdminUserPanelRegistry.php'));
-require_once(PathHelper::getIncludePath('plugins/event_manager/includes/admin_user_panels/EventsPanel.php'));
-AdminUserPanelRegistry::register(new EventsPanel());
-
 // ---- Pages: the events and my_events areas ----
 // Fixed pages and the .ics feeds come before /events/{slug}..., which would
 // otherwise take them, the .ics suffix inside {slug}. Event slugs may not be

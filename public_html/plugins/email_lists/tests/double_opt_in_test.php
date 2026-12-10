@@ -253,8 +253,6 @@ $reg_user = make_user('DoiRegister');
 $reg_user->set('usr_email_is_verified', false);
 $reg_user->save();
 harness_set_setting_mem('default_mailing_list', (string)$b->key);
-SignupFieldRegistry::resetCache();
-EmailListPreferences::register_signup_field();
 SignupFieldRegistry::handle($reg_user, array('newsletter' => 'yes'), SignupFieldRegistry::CONTEXT_REGISTER);
 $rows = $pending_rows(strtolower($reg_user->get('usr_email')));
 harness_defer(function () use ($db, $reg_user) {

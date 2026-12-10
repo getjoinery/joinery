@@ -19,7 +19,10 @@
  * A contract's declaration names the fields an entry takes, each with a kind:
  *
  *   text    a non-empty string
- *   class   the name of a class declared in the plugin's own includes/ or data/
+ *   class   the name of a class declared in the plugin's own includes/ or data/;
+ *           with "implements": "SomeInterface" in the declaration, a class
+ *           that is not abstract and implements it, which instances() makes
+ *           with no arguments
  *   method  the name of a public static method of the class another field of
  *           the entry names (the declaration says which: "of": "class")
  *   path    a same-site address: starts with one '/', no scheme, no host
@@ -50,9 +53,17 @@
  * if a sandboxed manifest is ever given contracts, entries() must make the
  * ownership check itself.
  *
+ * The install check is stricter than run time in two places, both by reading
+ * text: a class passes 'implements' only when it or a parent names the
+ * interface itself (not through another interface that extends it), and a
+ * method passes only when the named class's own file declares it (not when a
+ * parent or a trait does).
+ *
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.3.0 - callableOf(): the method an entry names, as a callable
+ * @version 1.2.0 - a class field may have to implement an interface ("implements"); instances() makes the objects (WP2)
  * @version 1.1.0 - the `method` kind: an entry names a public static method of one of its own classes (WP2)
  * @version 1.0.0 (specs/declared_registration.md WP1)
  */
@@ -71,6 +82,12 @@ class PluginContracts {
 
 	/** @var array plugin => decoded manifest, or false when it has none that parses */
 	private static $manifests = array();
+
+	/** @var array<string,?object> class => the object instances() made of it, or null when it could not */
+	private static $instances = array();
+
+	/** @var array<string,true> Class::method pairs already reported as not callable */
+	private static $uncallable = array();
 
 	/** @var array plugin => class name => path, read from the plugin's files */
 	private static $plugin_classes = array();
@@ -170,6 +187,10 @@ class PluginContracts {
 				}
 			} elseif (is_array($spec) && array_key_exists('of', $spec)) {
 				$errors[] = "field '{$field}': 'of' belongs to a method field";
+			}
+			if (is_array($spec) && array_key_exists('implements', $spec)
+				&& (($spec['kind'] ?? null) !== 'class' || !is_string($spec['implements']) || !preg_match(self::CLASS_PATTERN, $spec['implements']))) {
+				$errors[] = "field '{$field}': 'implements' names one interface, on a class field";
 			}
 		}
 		if (array_key_exists('unique', $declaration)) {
@@ -285,6 +306,9 @@ class PluginContracts {
 						continue;
 					}
 					$problem = self::classProblem($plugin, $entry[$field]);
+					if ($problem === null && isset($spec['implements'])) {
+						$problem = self::implementsProblem($plugin, $entry[$field], $spec['implements']);
+					}
 					if ($problem !== null) {
 						$errors[] = "{$where}: '{$field}': {$problem}";
 					}
@@ -330,6 +354,68 @@ class PluginContracts {
 	}
 
 	/**
+	 * One object per entry of a contract whose class field must implement an
+	 * interface (the declaration's "implements"): each entry with the object
+	 * made from its class, no arguments. An entry whose class does not
+	 * resolve, does not implement the interface or throws as it is made is
+	 * left out and logged once per process; an object is made once per class
+	 * and kept.
+	 *
+	 * @return array<int,array{entry:array,object:object}>
+	 * @throws LogicException for a contract nobody declared, or a field that names no interface
+	 */
+	public static function instances(string $contract, string $field = 'class'): array {
+		$entries = self::entries($contract);
+		$interface = self::declared()[$contract]['fields'][$field]['implements'] ?? null;
+		if (!is_string($interface)) {
+			throw new LogicException("PluginContracts: field '{$field}' of contract '{$contract}' names no interface to implement.");
+		}
+		$out = array();
+		foreach ($entries as $entry) {
+			$class = $entry[$field] ?? null;
+			if (!is_string($class)) continue;
+			if (!array_key_exists($class, self::$instances)) {
+				self::$instances[$class] = null;
+				try {
+					if (!class_exists($class) || !is_subclass_of($class, $interface)) {
+						error_log("[PluginContracts] {$contract} of plugin '{$entry['_plugin']}': class '{$class}' does not resolve or does not implement {$interface}; left out.");
+					} else {
+						self::$instances[$class] = new $class();
+					}
+				} catch (Throwable $e) {
+					error_log("[PluginContracts] {$contract} of plugin '{$entry['_plugin']}': making '{$class}' threw " . get_class($e) . ': ' . $e->getMessage() . '; left out.');
+				}
+			}
+			if (self::$instances[$class] !== null) {
+				$out[] = array('entry' => $entry, 'object' => self::$instances[$class]);
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The public static method an entry names, as a callable, or null when it
+	 * cannot be called (the class does not resolve, or has no such public
+	 * static method); a miss is logged once per process.
+	 */
+	public static function callableOf(array $entry, string $method_field = 'method', string $class_field = 'class'): ?callable {
+		$class = $entry[$class_field] ?? null;
+		$method = $entry[$method_field] ?? null;
+		if (is_string($class) && is_string($method)) {
+			$callable = array($class, $method);
+			if (is_callable($callable) && (new ReflectionMethod($class, $method))->isStatic()) {
+				return $callable;
+			}
+		}
+		$key = (string)$class . '::' . (string)$method;
+		if (!isset(self::$uncallable[$key])) {
+			self::$uncallable[$key] = true;
+			error_log("[PluginContracts] plugin '" . ($entry['_plugin'] ?? '?') . "': {$key} is not a public static method; left out.");
+		}
+		return null;
+	}
+
+	/**
 	 * One line of plain words for what a plugin implements, from its block and
 	 * the contracts' summaries: contract => summary, for each declared contract
 	 * the plugin lists at least one entry under. Works for a plugin that is off.
@@ -351,6 +437,7 @@ class PluginContracts {
 
 	/** Drop everything read (a sync, an activation or a deactivation changed it). */
 	public static function reset(): void {
+		self::$instances = array();
 		self::$declared = null;
 		self::$entries = array();
 		self::$manifests = array();
@@ -360,6 +447,7 @@ class PluginContracts {
 	/** Drop the entries read for the active plugins; the active set changed. */
 	public static function forgetActiveSet(): void {
 		self::$entries = array();
+		self::$instances = array();
 	}
 
 	/**
@@ -480,6 +568,72 @@ class PluginContracts {
 			return "class '{$class}' is also declared by active plugin '{$owner}', whose copy is the one that loads";
 		}
 		return null;
+	}
+
+	/**
+	 * Why a plugin's class cannot stand for a field that must implement an
+	 * interface, or null when it can: read as text, since the plugin may be
+	 * off. The class, or a class it extends, names the interface; a parent
+	 * inside the plugin is read the same way and a parent in core is asked
+	 * directly. An abstract class is refused: the contract's owner makes the
+	 * object with no arguments.
+	 */
+	private static function implementsProblem(string $plugin, string $class, string $interface): ?string {
+		$header = self::classHeader($plugin, $class);
+		if ($header === null) {
+			return "class '{$class}' could not be read";
+		}
+		if ($header['abstract']) {
+			return "class '{$class}' is abstract";
+		}
+		$seen = array();
+		$current = $class;
+		while ($header !== null && !isset($seen[$current])) {
+			$seen[$current] = true;
+			if (in_array($interface, $header['implements'], true)) {
+				return null;
+			}
+			$parent = $header['extends'];
+			if ($parent === null) {
+				break;
+			}
+			if (isset(self::$plugin_classes[$plugin][$parent])) {
+				$current = $parent;
+				$header = self::classHeader($plugin, $parent);
+				continue;
+			}
+			// A parent outside the plugin: core's classes load by name.
+			if (class_exists($parent) && is_subclass_of($parent, $interface)) {
+				return null;
+			}
+			break;
+		}
+		return "class '{$class}' does not implement {$interface}";
+	}
+
+	/**
+	 * What one of a plugin's classes says of itself on its declaration line.
+	 *
+	 * @return array{abstract:bool,extends:?string,implements:string[]}|null
+	 */
+	private static function classHeader(string $plugin, string $class): ?array {
+		$path = self::$plugin_classes[$plugin][$class] ?? null;
+		if ($path === null) return null;
+		$source = (string)@file_get_contents($path);
+		if (!preg_match('/^[ \t]*((?:(?:abstract|final|readonly)\s+)*)class\s+' . preg_quote($class, '/')
+			. '\b(?:\s+extends\s+\\\\?([A-Za-z_][A-Za-z0-9_]*))?(?:\s+implements\s+([^{]+))?\s*\{/mi', $source, $m)) {
+			return null;
+		}
+		$implements = array();
+		foreach (explode(',', (string)($m[3] ?? '')) as $name) {
+			$name = ltrim(trim($name), '\\');
+			if ($name !== '') $implements[] = $name;
+		}
+		return array(
+			'abstract'   => stripos((string)$m[1], 'abstract') !== false,
+			'extends'    => ($m[2] ?? '') !== '' ? $m[2] : null,
+			'implements' => $implements,
+		);
 	}
 
 	/**

@@ -223,7 +223,7 @@ check($gate->userMayAccess($uid('member'), (int)$topics['members']['post']->key)
 check(!$gate->userMayAccess(0, (int)$topics['members']['post']->key), 'a signed-out visitor does not');
 check($gate->userMayAccess(0, (int)$topics['public']['post']->key), 'a signed-out visitor does open one on a public post');
 check(!$gate->userMayAccess($uid('member'), (int)$held['post']->key), 'nobody else opens one on a held post');
-AccessGateRegistry::register($gate);   // serve.php registers it on every web request
+// The gate is declared in the plugin's manifest (contracts.access_gate): nothing registers it here.
 check(AccessGateRegistry::userMayAccess(ForumAttachmentGate::KEY, (int)$topics['public']['post']->key, null),
 	'core\'s file gate asks the forum about a signed-out visitor (as user 0) rather than refusing outright');
 $reloaded = new File((int)$file->key, TRUE);

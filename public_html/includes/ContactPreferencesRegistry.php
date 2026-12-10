@@ -22,6 +22,7 @@
  * With no sections registered the page says there is nothing to change and
  * points to notification preferences.
  *
+ * @version 1.1 - a plugin's section is declared in plugin.json (contracts.contact_preferences_section); register() is for tests
  * @version 1.0
  */
 class ContactPreferencesRegistry {
@@ -35,12 +36,31 @@ class ContactPreferencesRegistry {
 	}
 
 	public static function hasSections(): bool {
-		return !empty(self::$sections);
+		return !empty(self::sections());
+	}
+
+	/**
+	 * Every section by id: those registered in code, then those the active
+	 * plugins declare (plugin.json contracts.contact_preferences_section:
+	 * an id, a class and its public static render and save methods).
+	 */
+	private static function sections(): array {
+		$sections = self::$sections;
+		foreach (PluginContracts::entries('contact_preferences_section') as $entry) {
+			if (isset($sections[$entry['id']])) {
+				continue;
+			}
+			$sections[$entry['id']] = array(
+				'render' => PluginContracts::callableOf($entry, 'render'),
+				'save'   => PluginContracts::callableOf($entry, 'save'),
+			);
+		}
+		return $sections;
 	}
 
 	/** Each section adds its inputs to the form. */
 	public static function render($formwriter, User $user, array $context = array()): void {
-		foreach (self::$sections as $id => $def) {
+		foreach (self::sections() as $id => $def) {
 			if (isset($def['render']) && is_callable($def['render'])) {
 				call_user_func($def['render'], $formwriter, $user, $context);
 			}
@@ -55,7 +75,7 @@ class ContactPreferencesRegistry {
 	 */
 	public static function save(User $user, array $input, array $context = array()): array {
 		$messages = array();
-		foreach (self::$sections as $id => $def) {
+		foreach (self::sections() as $id => $def) {
 			if (!isset($def['save']) || !is_callable($def['save'])) {
 				continue;
 			}

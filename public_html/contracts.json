@@ -1,5 +1,5 @@
 {
-    "_comment": "The contracts core declares: what a plugin may implement by listing entries under 'contracts' in its plugin.json. Read by PluginContracts without running any plugin code. Each contract: summary (plain words for the Plugins page), status (alpha, beta or stable when it is on the public list, internal when it is not), fields (each a kind: text, class, method (with 'of' naming the entry's class field), path or bool, and whether required), unique (the field whose value one plugin alone may hold), reserved (values of that field core itself holds). See docs/plugin_developer_guide.md § Declaring what a plugin implements.",
+    "_comment": "The contracts core declares: what a plugin may implement by listing entries under 'contracts' in its plugin.json. Read by PluginContracts without running any plugin code. Each contract: summary (plain words for the Plugins page), status (alpha, beta or stable when it is on the public list, internal when it is not), fields (each a kind: text, class (with 'implements' when the class must implement an interface), method (with 'of' naming the entry's class field), path or bool, and whether required), unique (the field whose value one plugin alone may hold), reserved (values of that field core itself holds). See docs/plugin_developer_guide.md § Declaring what a plugin implements.",
     "seo_entity": {
         "summary": "describes its pages for search engines",
         "status": "alpha",
@@ -14,6 +14,51 @@
             "og_type":        { "kind": "text",  "required": false }
         }
     },
+    "access_gate": {
+        "summary": "decides who may open a gated file or video",
+        "status": "internal",
+        "unique": "key",
+        "fields": {
+            "key":   { "kind": "text",  "required": true },
+            "class": { "kind": "class", "required": true, "implements": "AccessGateProvider" }
+        }
+    },
+    "admin_user_panel": {
+        "summary": "adds a section to a user's admin page",
+        "status": "alpha",
+        "fields": {
+            "class": { "kind": "class", "required": true, "implements": "AdminUserPanel" }
+        }
+    },
+    "admin_entity_panel": {
+        "summary": "adds a section to a group's or an event's admin page",
+        "status": "alpha",
+        "fields": {
+            "entity_type": { "kind": "text",  "required": true },
+            "class":       { "kind": "class", "required": true, "implements": "AdminEntityPanel" }
+        }
+    },
+    "contact_preferences_section": {
+        "summary": "adds a section to the member's contact preferences",
+        "status": "internal",
+        "unique": "id",
+        "fields": {
+            "id":     { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "render": { "kind": "method", "required": true, "of": "class" },
+            "save":   { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "email_audience": {
+        "summary": "offers a set of people as an email audience",
+        "status": "alpha",
+        "unique": "key",
+        "reserved": ["group", "user"],
+        "fields": {
+            "key":   { "kind": "text",  "required": true },
+            "class": { "kind": "class", "required": true, "implements": "RecipientGroupProvider" }
+        }
+    },
     "entity_photo": {
         "summary": "takes photos for a kind of record",
         "status": "internal",
@@ -24,12 +69,64 @@
             "class": { "kind": "class", "required": true }
         }
     },
+    "header_menu_item": {
+        "summary": "adds an item to the public page header",
+        "status": "internal",
+        "unique": "key",
+        "fields": {
+            "key":    { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "message_context": {
+        "summary": "names the record a message is about",
+        "status": "internal",
+        "unique": "type",
+        "fields": {
+            "type":   { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
     "profile_dashboard_section": {
         "summary": "adds a section to the member dashboard",
         "status": "internal",
         "unique": "id",
         "fields": {
             "id":     { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "request_word": {
+        "summary": "acts when a page address carries a named query word",
+        "status": "internal",
+        "unique": "word",
+        "reserved": ["id", "page", "p", "q", "search", "s", "sort", "order", "action", "tab", "offset", "limit", "ref", "token", "code", "state", "user", "hash", "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content"],
+        "fields": {
+            "word":   { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "signup_field": {
+        "summary": "adds a field to the account creation forms",
+        "status": "internal",
+        "unique": "id",
+        "fields": {
+            "id":     { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "render": { "kind": "method", "required": true, "of": "class" },
+            "handle": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "site_link": {
+        "summary": "offers a link for a role core or a theme asks for by name",
+        "status": "internal",
+        "fields": {
+            "role":   { "kind": "text",   "required": true },
+            "key":    { "kind": "text",   "required": true },
             "class":  { "kind": "class",  "required": true },
             "method": { "kind": "method", "required": true, "of": "class" }
         }

@@ -10,11 +10,4 @@
  * @version 1.0.0
  */
 
-// ---- Content access gate: files attached to a board's cards ----
-// An attachment File is gated on its board, so core's ordinary /uploads/
-// serving path asks this provider whether the viewer has a role on the board.
-require_once(PathHelper::getIncludePath('includes/AccessGateRegistry.php'));
-require_once(PathHelper::getIncludePath('plugins/boards/includes/BoardsAttachmentGate.php'));
-AccessGateRegistry::register(new BoardsAttachmentGate());
-
 $routes = array();

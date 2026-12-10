@@ -6,9 +6,11 @@
  * messages; a past direct message copied into that history is left out here,
  * so nothing shows twice.
  *
- * One instance per audience: ('group', 'group'), ('event', 'event'),
- * ('event', 'event_waiting_list').
+ * One class per audience, each made with no arguments and declared in
+ * plugin.json under contracts.admin_entity_panel: CampaignsToGroupPanel,
+ * CampaignsToRegistrantsPanel and CampaignsToWaitingListPanel (this file).
  *
+ * @version 1.1 - one class per audience, declared in plugin.json
  * @version 1.0
  */
 class CampaignsToAudiencePanel implements AdminEntityPanel {
@@ -65,5 +67,26 @@ class CampaignsToAudiencePanel implements AdminEntityPanel {
 		}
 		$page->endtable();
 		return ob_get_clean();
+	}
+}
+
+/** The campaigns aimed at a group, on the group's admin page. */
+class CampaignsToGroupPanel extends CampaignsToAudiencePanel {
+	public function __construct() {
+		parent::__construct('group', 'Campaigns to this group');
+	}
+}
+
+/** The campaigns aimed at an event's registrants, on the event's admin page. */
+class CampaignsToRegistrantsPanel extends CampaignsToAudiencePanel {
+	public function __construct() {
+		parent::__construct('event', 'Campaigns to registrants');
+	}
+}
+
+/** The campaigns aimed at an event's waiting list, on the event's admin page. */
+class CampaignsToWaitingListPanel extends CampaignsToAudiencePanel {
+	public function __construct() {
+		parent::__construct('event_waiting_list', 'Campaigns to the waiting list');
 	}
 }

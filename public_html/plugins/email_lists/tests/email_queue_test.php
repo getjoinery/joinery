@@ -82,6 +82,18 @@ try {
 	check($resolved === $expected, 'resolve: A and B stay, C is removed, the unknown id is still an id', json_encode($resolved));
 	check(!in_array($idc, $resolved, true), 'the remove group subtracts C');
 
+	// An audience that cannot be found refuses the email: skipping a remove
+	// group would mail the people who were to be left out.
+	foreach (array('remove', 'add') as $how) {
+		$gone = eq_make_email('Gone' . $how);
+		$gone->add_recipient_group('harness_fake', 1);
+		$gone->add_recipient_group('hts_no_such_audience', 2, $how);
+		$refused = false;
+		try { $gone->queue(); } catch (CampaignRefusedException $e) { $refused = strpos($e->getMessage(), 'hts_no_such_audience') !== false; }
+		check($refused && (new MultiEmailRecipient(array('erc_eml_email_id' => $gone->key)))->count() === 0,
+			"an email with an unknown audience to {$how} is refused, naming it, and gets no recipients");
+	}
+
 	$n = $email->queue();
 	check($n === 2, 'queue() returns the recipients on the email', "got $n");
 	$expected = array($ida, $idb); sort($expected);

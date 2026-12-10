@@ -6,8 +6,12 @@
  * condition may view them — historically "is the user registered for event X".
  * That condition is generalized behind a provider: a gated record stores a
  * provider key + a reference id, and the provider answers whether a given user
- * may access that reference. Event_manager registers the `event_registration`
- * provider; other gate kinds (group, tier) remain separate core concerns.
+ * may access that reference. A plugin declares each provider in plugin.json
+ * under contracts.access_gate ({ "key": "event_registration", "class":
+ * "EventRegistrationGate" }), read by PluginContracts, so a gate answers in a
+ * web request, a scheduled task and on the command line alike. The declared key
+ * must be the key the provider itself reports; one that differs is left out,
+ * which denies. Other gate kinds (group, tier) remain separate core concerns.
  *
  * Fail-closed by design: a record gated to a provider that isn't registered
  * denies access. An ungated record (null/empty provider) allows access.
@@ -16,6 +20,7 @@
  * by a member and refuse 0; a gate whose content can be public (a post in a
  * public forum category) answers for 0 like anyone else.
  *
+ * @version 1.2.0 - a plugin's providers are declared in plugin.json (contracts.access_gate); register() is for tests
  * @version 1.1.0 - a signed-out visitor reaches the provider as user 0 instead of being refused here
  * @version 1.0.0
  */
@@ -33,22 +38,55 @@ interface AccessGateProvider {
 
 class AccessGateRegistry {
 
-    /** @var array<string,AccessGateProvider> keyed by provider key */
+    /** @var array<string,AccessGateProvider> keyed by provider key, registered in code */
     private static $providers = [];
 
-    /** Register a provider. Idempotent (last-wins by key). */
+    /** @var array<string,true> declared gates already reported as unusable, once per process */
+    private static $reported = [];
+
+    /**
+     * Register a provider in code: a test's stand-in. A plugin declares its
+     * providers in plugin.json and never calls this. Idempotent (last-wins by key).
+     */
     public static function register(AccessGateProvider $provider): void {
         self::$providers[$provider->key()] = $provider;
     }
 
-    /** Get a provider by key, or null. */
-    public static function get(string $key): ?AccessGateProvider {
-        return self::$providers[$key] ?? null;
+    /**
+     * Every provider by key: those registered in code, then those the active
+     * plugins declare. A declared provider whose own key() is not the key it
+     * was declared under is left out, so a record gated on either key denies.
+     *
+     * @return array<string,AccessGateProvider>
+     */
+    private static function providers(): array {
+        $providers = self::$providers;
+        foreach (PluginContracts::instances('access_gate') as $made) {
+            $key = $made['entry']['key'];
+            if (isset($providers[$key])) {
+                continue;
+            }
+            if ($made['object']->key() !== $key) {
+                if (!isset(self::$reported[$key])) {
+                    self::$reported[$key] = true;
+                    error_log("[AccessGateRegistry] plugin '{$made['entry']['_plugin']}' declares gate '{$key}' but "
+                        . get_class($made['object']) . " reports key '" . $made['object']->key() . "'; left out.");
+                }
+                continue;
+            }
+            $providers[$key] = $made['object'];
+        }
+        return $providers;
     }
 
-    /** All registered providers, registration order. */
+    /** Get a provider by key, or null. */
+    public static function get(string $key): ?AccessGateProvider {
+        return self::providers()[$key] ?? null;
+    }
+
+    /** All providers: those registered in code, then the declared ones in active-plugin order. */
     public static function all(): array {
-        return array_values(self::$providers);
+        return array_values(self::providers());
     }
 
     /**
@@ -64,7 +102,7 @@ class AccessGateRegistry {
             return true;
         }
         $user_id = $user_id === null ? 0 : $user_id;
-        $p = self::$providers[$provider] ?? null;
+        $p = self::providers()[$provider] ?? null;
         if ($p === null) {
             return false;
         }
@@ -73,13 +111,13 @@ class AccessGateRegistry {
 
     /** Register core-owned access-gate providers. */
     public static function registerCoreDefaults(): void {
-        // No core gate providers. The event_registration gate registers from
-        // event_manager's serve.php; with that plugin absent, files/videos gated
-        // on it fail closed (userMayAccess returns false for an unregistered
-        // provider), which is the intended deny-when-plugin-missing behavior.
+        // No core gate providers. The event_registration gate is declared by
+        // event_manager; with that plugin absent, files/videos gated on it fail
+        // closed (userMayAccess returns false for an unknown provider), which
+        // is the intended deny-when-plugin-missing behavior.
     }
 
-    /** Clear the registry (tests only). */
+    /** Clear what was registered in code (tests only). */
     public static function resetCache(): void {
         self::$providers = [];
     }

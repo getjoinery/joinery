@@ -63,15 +63,16 @@ abstract class PublicPageBase {
 
 	/**
 	 * Header-menu providers, keyed by the $menu_data key they populate (e.g.
-	 * 'cart'). A provider is `function(SessionControl $session): ?array` and is
-	 * registered from a plugin's request bootstrap. Returning null contributes
-	 * nothing. Last registration wins per key (idempotent).
+	 * 'cart'), registered in code: a test's stand-in. A provider is
+	 * `function(SessionControl $session): ?array`; returning null contributes
+	 * nothing. A plugin declares its provider in plugin.json under
+	 * contracts.header_menu_item (a key, a class and a public static method).
 	 *
 	 * @var array<string,callable>
 	 */
 	protected static $header_menu_providers = array();
 
-	/** Register a header-menu provider (e.g. the store's cart). */
+	/** Register a header-menu provider in code (tests). A plugin declares its own in plugin.json. */
 	public static function register_header_menu_provider(string $key, callable $provider): void {
 		self::$header_menu_providers[$key] = $provider;
 	}
@@ -618,16 +619,27 @@ abstract class PublicPageBase {
 
 		// 3. Header menu providers (cart, etc.)
 		// Plugins contribute header menu payloads (the store contributes the
-		// cart) by registering a provider from their request bootstrap. With no
-		// provider registered — e.g. store inactive — the key simply isn't set,
+		// cart) by declaring a provider in plugin.json (contracts.header_menu_item).
+		// With none declared — e.g. store inactive — the key simply isn't set,
 		// and themes fall back via isset($menu_data['cart']).
-		foreach (self::$header_menu_providers as $key => $provider) {
+		$header_menu_providers = self::$header_menu_providers;
+		try {
+			foreach (PluginContracts::entries('header_menu_item') as $entry) {
+				if (!isset($header_menu_providers[$entry['key']]) && ($callable = PluginContracts::callableOf($entry)) !== null) {
+					$header_menu_providers[$entry['key']] = $callable;
+				}
+			}
+		} catch (Throwable $e) {
+			// A declaration that cannot be read costs the header its extras, never the page.
+			error_log('[PublicPageBase] header menu items not read: ' . $e->getMessage());
+		}
+		foreach ($header_menu_providers as $key => $provider) {
 			try {
 				$data = $provider($session);
 				if ($data !== null) {
 					$menu_data[$key] = $data;
 				}
-			} catch (Exception $e) {
+			} catch (Throwable $e) {
 				// A misbehaving provider must not take down the page header.
 			}
 		}

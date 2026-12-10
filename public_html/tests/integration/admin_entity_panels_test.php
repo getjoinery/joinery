@@ -97,6 +97,9 @@ if (class_exists('Event')) {
 section('The user page is the user case');
 $user_panels_before = count(AdminUserPanelRegistry::panels());
 check($user_panels_before === count(AdminEntityPanelRegistry::panels('user')), 'AdminUserPanelRegistry reads the user panels');
-check(count(AdminEntityPanelRegistry::panels('group')) === 1, 'and holds none of the group panels');
+$group_ids = array_map(function ($p) { return $p->id(); }, AdminEntityPanelRegistry::panels('group'));
+$user_ids = array_map(function ($p) { return $p->id(); }, AdminEntityPanelRegistry::panels('user'));
+check($group_ids[0] === 'hts_group' && array_intersect($group_ids, $user_ids) === array(),
+	'and holds none of the group panels: the one registered here comes first, then the declared ones', json_encode($group_ids));
 
 harness_finish();

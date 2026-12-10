@@ -446,13 +446,19 @@ The router turns `/cart/checkout` into `/store/cart/checkout` before matching, a
 | A record's own page | `public static $url_area = ['store', 'products', ''];` on the model: `get_url()` gives `/{word}/{sub-path}/{link}`, false while the plugin is off |
 | A menu entry or `publicPaths` entry | `"{area:cart}/checkout"` — stored as `{area:store.cart}/checkout` and resolved when shown; hidden while the plugin is off |
 
-Only the plugin itself, and plugins that list it in `depends`, call `url()` with its name. Core and themes never name a plugin: where they need a link to a plugin's page, they ask a registry the plugin fills. The header cart link is one (`plugins/store/includes/header_menu_cart_provider.php`); `SiteLinkRegistry` is the general one, by role:
+Only the plugin itself, and plugins that list it in `depends`, call `url()` with its name. Core and themes never name a plugin: where they need a link to a plugin's page, they ask a registry the plugin fills. The header cart link is one (`StoreHeaderMenu::cart`, declared under `contracts.header_menu_item`); `SiteLinkRegistry` is the general one, by role. A plugin declares its offer in `plugin.json` and core calls the method when a page asks for the role:
+
+```json
+"contracts": {
+    "site_link": [ { "role": "suggested_page", "key": "store_products", "class": "StoreSiteLinks", "method": "suggestedProducts" } ]
+}
+```
 
 ```php
-// In the plugin's serve.php: a link core's 404 page suggests.
-SiteLinkRegistry::offer('suggested_page', 'products', function () {
+// The declared method: a link core's 404 page suggests, a list of links, or null for none.
+public static function suggestedProducts(): ?array {
     return array('label' => 'Products', 'url' => PluginHelper::url('store', 'products', 'products'));
-});
+}
 
 // Core or a theme: every link offered for a role, or the first one.
 foreach (SiteLinkRegistry::links('suggested_page') as $link) { ... }
@@ -1443,7 +1449,7 @@ Core's contracts are declared in `contracts.json` at the `public_html/` root. Ea
 | Kind | An entry's value |
 |---|---|
 | `text` | A non-empty string. |
-| `class` | The name of a class declared in the plugin's own `includes/` or `data/`. The contract's owner makes the object or calls the class when it needs it. |
+| `class` | The name of a class declared in the plugin's own `includes/` or `data/`. Where the contract names an interface, the class implements it (itself or through a parent), is not abstract, and is made with no arguments. |
 | `path` | A same-site address: it starts with one `/` and carries no scheme or host. |
 | `method` | The name of a public static method the entry's class itself declares. The contract's owner calls it. |
 | `bool` | `true` or `false`. |
@@ -1456,8 +1462,18 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `entity_photo` (internal) | `type`, `class` | [Photo System](photo_system.md) |
 | `tier_gated_content` (internal) | `label`, `class` | [Subscription Tiers](subscription_tiers.md) |
 | `profile_dashboard_section` (internal) | `id`, `class`, `method` | [Adding to Core Pages](#adding-to-core-pages) |
+| `email_audience` | `key`, `class` (a `RecipientGroupProvider`) | [Email System](email_system.md) |
+| `signup_field` (internal) | `id`, `class`, `render`, `handle` | [Adding to Core Pages](#adding-to-core-pages) |
+| `contact_preferences_section` (internal) | `id`, `class`, `render`, `save` | [Adding to Core Pages](#adding-to-core-pages) |
+| `message_context` (internal) | `type`, `class`, `method` | `includes/MessageContextRegistry.php` |
+| `header_menu_item` (internal) | `key`, `class`, `method` | `includes/PublicPageBase.php` |
+| `site_link` (internal) | `role`, `key`, `class`, `method` | [Page Addresses](#page-addresses) |
+| `request_word` (internal) | `word`, `class`, `method` | `includes/RequestWords.php` |
+| `admin_user_panel` | `class` (an `AdminUserPanel`) | [Adding to Core Pages](#adding-to-core-pages) |
+| `admin_entity_panel` | `entity_type`, `class` (an `AdminEntityPanel`) | [Adding to Core Pages](#adding-to-core-pages) |
+| `access_gate` (internal) | `key`, `class` (an `AccessGateProvider`) | `includes/AccessGateRegistry.php` |
 
-- **A block that is wrong is refused** when the plugin is installed or activated: a contract that does not exist, a missing or mistyped field, a field the contract does not have, a class the plugin does not declare or that core also declares, a method its class does not declare as public and static, a unique value core holds, and a unique value an active plugin holds. Every sync reports the same for the active plugins, on the Plugins page and in `update_database`.
+- **A block that is wrong is refused** when the plugin is installed or activated: a contract that does not exist, a missing or mistyped field, a field the contract does not have, a class the plugin does not declare or that core also declares, a class that is abstract or does not implement the contract's interface, a method its class does not declare as public and static, a unique value core holds, and a unique value an active plugin holds. Every sync reports the same for the active plugins, on the Plugins page and in `update_database`.
 - **Only an active plugin implements anything.** Entries are read in the order of the active plugins, and within a plugin in the order written (`PluginContracts::entries($contract)`, cached per request). An entry that is not usable is left out, and of two plugins holding one unique value the first keeps it.
 - A contract's status (alpha, beta, stable) is the one in [The list](#the-list). A contract marked `internal` in `contracts.json` is for Joinery's own plugins.
 
@@ -1569,35 +1585,37 @@ Joinery AI is the worked example: `plugins/joinery_ai/recipes.json` declares a f
 
 ### Adding to Core Pages
 
-A plugin adds to core pages through registries, called from its `serve.php` (loaded on every request while the plugin is active). Core keeps the page, who may open it, and the form; the plugin supplies its part.
+A plugin adds to core pages through registries. Some are filled by entries in `plugin.json` under `contracts` ([Declaring What a Plugin Implements](#declaring-what-a-plugin-implements)); the rest by calls from its `serve.php` (loaded on every web request while the plugin is active). Core keeps the page, who may open it, and the form; the plugin supplies its part.
 
-**Admin detail pages: `AdminEntityPanelRegistry`.** A panel is registered for an entity type: `user` (`/admin/admin_user`), `group` (`/admin/admin_group_members`), `event` (event_manager's event page), or any type a plugin's own page hosts. It implements `AdminEntityPanel`: `id()`, `render($entity, AdminPage $page, array $context): string`, `actions()` naming its POST actions, and `handle($action, $entity, $input): LogicResult`. The page renders every panel for its entity and hands a POST whose `action` a panel names to that panel before its own actions.
+**Admin detail pages: `AdminEntityPanelRegistry`.** A panel is declared for an entity type: `user` (`/admin/admin_user`), `group` (`/admin/admin_group_members`), `event` (event_manager's event page), or any type a plugin's own page hosts. It implements `AdminEntityPanel`: `id()`, `render($entity, AdminPage $page, array $context): string`, `actions()` naming its POST actions, and `handle($action, $entity, $input): LogicResult`. The page renders every panel for its entity and hands a POST whose `action` a panel names to that panel before its own actions.
 
-```php
-AdminEntityPanelRegistry::register('group', new MyGroupCampaignsPanel());
+```json
+"contracts": {
+    "admin_entity_panel": [ { "entity_type": "group", "class": "MyGroupCampaignsPanel" } ],
+    "admin_user_panel":   [ { "class": "MyUserPanel" } ]
+}
 ```
 
-`AdminUserPanelRegistry::register()` registers an `AdminUserPanel` (typed for `User`) as a `user` panel.
+The class is made with no arguments. `admin_user_panel` names an `AdminUserPanel` (typed for `User`), shown as a `user` panel. A panel id belongs to the first panel that claims it.
 
 **Account creation: `SignupFieldRegistry`.** A field on the registration form (`register`) and the admin add-user form (`admin_add`), and what to do with it once the account exists. `account.signup` carries no form input, which is why this is a registry and not a signal.
 
+Declared in `plugin.json` under `contracts.signup_field` as `{ "id": ..., "class": ..., "render": ..., "handle": ... }`, two public static methods of the class. The field shows on both forms; `$context` says which. Internal.
+
 ```php
-SignupFieldRegistry::register('my_optin', array(
-    'contexts' => array('register'),   // default: both
-    'render'   => function ($formwriter, string $context, array $input) { /* add inputs */ },
-    'handle'   => function (User $user, array $input, string $context) { /* act on them */ },
-));
+public static function signup_render($formwriter, string $context, array $input): void { /* add inputs */ }
+public static function signup_handle(User $user, array $input, string $context): void { /* act on them */ }
 ```
 
 A `handle` that throws is logged; the account is kept and the other contributors still run.
 
 **Email preferences: `ContactPreferencesRegistry`.** Sections of `/profile/contact_preferences`, the page every email footer links to. The page is for the signed-in member, or for the person a footer link names (its `user` and `hash`), and the form carries the link's user and hash so saving works signed out. A section gets `$context['via_link']`; through a link, offer only what is safe for anyone holding a forwarded email to do. With no sections the page points to notification preferences.
 
+Declared in `plugin.json` under `contracts.contact_preferences_section` as `{ "id": ..., "class": ..., "render": ..., "save": ... }`, two public static methods of the class. Internal.
+
 ```php
-ContactPreferencesRegistry::register('my_lists', array(
-    'render' => function ($formwriter, User $user, array $context) { /* inputs */ },
-    'save'   => function (User $user, array $input, array $context): array { return $messages; },
-));
+public static function preferences_render($formwriter, User $user, array $context): void { /* inputs */ }
+public static function preferences_save(User $user, array $input, array $context): array { return $messages; }
 ```
 
 **Member dashboard: `ProfileDashboardRegistry`.** A section of `/profile` and the app dashboard, declared in `plugin.json` under `contracts.profile_dashboard_section` as `{ "id": ..., "class": ..., "method": ... }`: a public static method taking the `User` and returning a `ProfileDashboardSection` or null. Internal.

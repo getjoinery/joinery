@@ -399,9 +399,9 @@ Providers are the pluggable half — `includes/RecipientGroupProviderRegistry.ph
 | `resolve(int $reference_id)` | The reference expanded to a user-id list (`[]` if unresolvable) |
 | `reference_label(int $reference_id)` | Display label for a saved targeting row |
 
-Core ships two providers (`includes/recipient_group_providers/`): `group` (a Group's members) and `user` (one person — `resolve()` is the id itself, `options()` is empty so the campaign picker does not offer it). event_manager registers `event` and `event_waiting_list`, and the email_lists plugin `mailing_list` (a list's subscribers), from their `serve.php`. A row whose provider is unregistered (e.g. its plugin is inactive) resolves to an empty group — the email simply targets no one from that row, never errors.
+Core ships two providers (`includes/recipient_group_providers/`): `group` (a Group's members) and `user` (one person — `resolve()` is the id itself, `options()` is empty so the campaign picker does not offer it). event_manager declares `event` and `event_waiting_list`, and the email_lists plugin `mailing_list` (a list's subscribers). A row whose provider is unknown (e.g. its plugin is inactive) resolves to an empty group — the email simply targets no one from that row, never errors.
 
-To add a targeting source, implement the interface and call `RecipientGroupProviderRegistry::register(new YourProvider())` — from `registerCoreDefaults()` for core, or from your plugin's `serve.php`.
+To add a targeting source from a plugin, implement the interface in a class made with no arguments and declare it in `plugin.json`: `"contracts": { "email_audience": [ { "key": "my_audience", "class": "MyAudienceProvider" } ] }`. The entry's `key` is the value the class's `key()` returns; `group` and `user` are core's. Core's own providers are named in `registerCoreDefaults()`.
 
 Campaign queueing and sending (`Email::queue()`, `CampaignSender`) are the email_lists plugin's; see [Email Lists](../plugins/email_lists/docs/overview.md).
 

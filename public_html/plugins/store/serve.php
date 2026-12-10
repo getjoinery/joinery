@@ -4,8 +4,7 @@
  *
  * Core loads this on every request for the active store plugin (inside an
  * output buffer that is discarded — only the static registrations persist).
- * It is where the store wires itself into the platform's extension points and
- * runs its per-request marketing-coupon capture, and it routes the store's
+ * It routes the store's
  * pages at their areas' internal addresses (plugin.json "areas"); visitors
  * reach them at the words the site gave the areas (/products, /cart,
  * /profile/billing). The plans page, /pricing, is core's; the store
@@ -16,35 +15,6 @@
  * @version 1.1.0 - the SEO entity registers from includes/bootstrap.php
  * @version 1.0.0
  */
-
-// ---- Header menu: the cart link + item-count badge ----
-require_once(PathHelper::getIncludePath('includes/PublicPageBase.php'));
-require_once(PathHelper::getIncludePath('plugins/store/includes/ShoppingCart.php'));
-require_once(PathHelper::getIncludePath('plugins/store/includes/header_menu_cart_provider.php'));
-PublicPageBase::register_header_menu_provider('cart', 'store_header_menu_cart_provider');
-
-// ---- Admin-user detail panels: Orders + Subscriptions ----
-// The admin user-detail page (adm/admin_user.php) iterates AdminUserPanelRegistry;
-// with the store inactive these panels are simply absent.
-require_once(PathHelper::getIncludePath('includes/AdminUserPanelRegistry.php'));
-require_once(PathHelper::getIncludePath('plugins/store/includes/admin_user_panels/OrdersPanel.php'));
-require_once(PathHelper::getIncludePath('plugins/store/includes/admin_user_panels/SubscriptionsPanel.php'));
-AdminUserPanelRegistry::register(new OrdersPanel());
-AdminUserPanelRegistry::register(new SubscriptionsPanel());
-
-// ---- Suggested pages: what the 404 page offers instead ----
-SiteLinkRegistry::offer('suggested_page', 'store_products', function () {
-	if (!Globalvars::get_instance()->get_setting('products_list_items_active')) {
-		return null;
-	}
-	return array('label' => 'Products', 'url' => PluginHelper::url('store', 'products', 'products'));
-});
-
-// ---- Marketing-coupon capture (?coupon=CODE) ----
-// Owned by the store now — moved out of SessionControl / RouteHelper.
-if (isset($_GET['coupon'])) {
-	ShoppingCart::capture_marketing_coupon(SessionControl::get_instance());
-}
 
 // ---- Pages: the products, cart and account areas ----
 // Cart pages are one visitor's, so none is cached.

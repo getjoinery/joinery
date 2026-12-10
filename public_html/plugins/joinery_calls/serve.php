@@ -17,18 +17,6 @@
  * @version 1.1 - the member's Calls page, /profile/call
  * @version 1.0
  */
-SiteLinkRegistry::offer('call', 'joinery_calls', function () {
-	if (!Globalvars::get_instance()->get_setting('joinery_calls_active')) {
-		return null;
-	}
-	$session = SessionControl::get_instance();
-	if (!Calls::mayStart($session)) {
-		return null;
-	}
-	$home = PluginHelper::url('joinery_calls', 'home', 'home');
-	return $home === null ? null : array('label' => 'Call', 'url' => $home, 'action' => 'joinery_calls/call_start');
-});
-
 $routes = array(
 	'dynamic' => array(
 		'/joinery_calls/call' => array('view' => 'views/call', 'check_setting' => 'joinery_calls_active', 'static_cache' => false),

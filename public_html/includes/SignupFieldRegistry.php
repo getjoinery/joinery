@@ -21,6 +21,7 @@
  * A failing handle() is logged and never undoes the account or stops the
  * other contributors.
  *
+ * @version 1.1 - a plugin's field is declared in plugin.json (contracts.signup_field); register() is for tests
  * @version 1.0
  */
 class SignupFieldRegistry {
@@ -38,8 +39,19 @@ class SignupFieldRegistry {
 
 	/** The contributors for a context, in registration order. */
 	private static function forContext(string $context): array {
+		$fields = self::$fields;
+		// A plugin declares its field: plugin.json contracts.signup_field (an id,
+		// a class and its public static render and handle methods), on both forms.
+		foreach (PluginContracts::entries('signup_field') as $entry) {
+			if (!isset($fields[$entry['id']])) {
+				$fields[$entry['id']] = array(
+					'render' => PluginContracts::callableOf($entry, 'render'),
+					'handle' => PluginContracts::callableOf($entry, 'handle'),
+				);
+			}
+		}
 		$out = array();
-		foreach (self::$fields as $id => $def) {
+		foreach ($fields as $id => $def) {
 			$contexts = $def['contexts'] ?? array(self::CONTEXT_REGISTER, self::CONTEXT_ADMIN_ADD);
 			if (is_array($contexts) && in_array($context, $contexts, true)) {
 				$out[$id] = $def;

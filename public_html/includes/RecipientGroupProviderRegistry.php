@@ -9,6 +9,7 @@
  * admin picker options. Core ships the `group`, `mailing_list` and `user`
  * providers; event_manager registers `event` and `event_waiting_list`.
  *
+ * @version 1.3.0 - a plugin's providers are declared in plugin.json (contracts.email_audience); register() is for tests
  * @version 1.2.0
  */
 
@@ -39,6 +40,9 @@ class RecipientGroupProviderRegistry {
      */
     private static $pending_core = [];
 
+    /** @var array<string,true> declared keys already reported as mismatched */
+    private static $reported = [];
+
     /** Register a provider. Idempotent (last-wins by key). */
     public static function register(RecipientGroupProvider $provider): void {
         self::$providers[$provider->key()] = $provider;
@@ -52,21 +56,48 @@ class RecipientGroupProviderRegistry {
         if ($key === null || $key === '') {
             return null;
         }
+        return self::providers()[$key] ?? null;
+    }
+
+    /**
+     * Every provider by key: core's and those registered in code, then those
+     * the active plugins declare (plugin.json contracts.email_audience). A
+     * declared provider whose own key() is not the key it was declared under
+     * is left out.
+     *
+     * @return array<string,RecipientGroupProvider>
+     */
+    private static function providers(): array {
         self::materializeCoreDefaults();
-        return self::$providers[$key] ?? null;
+        $providers = self::$providers;
+        foreach (PluginContracts::instances('email_audience') as $made) {
+            $key = $made['entry']['key'];
+            if (isset($providers[$key])) {
+                continue;
+            }
+            if ($made['object']->key() !== $key) {
+                if (!isset(self::$reported[$key])) {
+                    self::$reported[$key] = true;
+                    error_log("[RecipientGroupProviderRegistry] plugin '{$made['entry']['_plugin']}' declares audience '{$key}' but "
+                        . get_class($made['object']) . " answers to '" . $made['object']->key() . "'; left out.");
+                }
+                continue;
+            }
+            $providers[$key] = $made['object'];
+        }
+        return $providers;
     }
 
     /** All registered providers, registration order. */
     public static function all(): array {
-        self::materializeCoreDefaults();
-        return array_values(self::$providers);
+        return array_values(self::providers());
     }
 
     /** Name the core-owned providers; they resolve by class name when first needed. */
     public static function registerCoreDefaults(): void {
         self::$pending_core = ['GroupRecipientProvider', 'UserRecipientProvider'];
-        // The event + event_waiting_list providers register from event_manager's
-        // serve.php, and mailing_list from email_lists', when those plugins are active.
+        // The event + event_waiting_list providers are declared by event_manager,
+        // and mailing_list by email_lists (plugin.json contracts.email_audience).
     }
 
     /** Instantiate the named core providers. An explicit register() for the same key wins. */

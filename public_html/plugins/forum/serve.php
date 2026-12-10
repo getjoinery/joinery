@@ -14,10 +14,6 @@
  * @version 1.0.0
  */
 
-// ---- Content access gate: files attached to posts ----
-require_once(PathHelper::getIncludePath('includes/AccessGateRegistry.php'));
-AccessGateRegistry::register(new ForumAttachmentGate());
-
 $routes = array(
 	'dynamic' => array(
 		// Every query is a page of its own: never cached (StaticPageCache would keep one per query).

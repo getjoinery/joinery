@@ -12,12 +12,17 @@
  *
  * and any kind a plugin's own page names. A panel renders its section for
  * the entity and handles its own POST actions, which the page dispatches
- * before its own. Register from a plugin's serve.php:
+ * before its own. A plugin declares its panels in plugin.json:
  *
- *   AdminEntityPanelRegistry::register('group', new MyGroupPanel());
+ *   "contracts": {
+ *     "admin_user_panel":   [ { "class": "OrdersPanel" } ],
+ *     "admin_entity_panel": [ { "entity_type": "group", "class": "MyGroupPanel" } ]
+ *   }
  *
- * AdminUserPanelRegistry is the 'user' case and registers here.
+ * The class implements AdminUserPanel or AdminEntityPanel and is made with no
+ * arguments. AdminUserPanelRegistry is the 'user' case and reads here.
  *
+ * @version 1.1 - a plugin's panels are declared in plugin.json (PluginContracts); register() is for tests
  * @version 1.0
  */
 
@@ -41,8 +46,9 @@ class AdminEntityPanelRegistry {
 	private static $panels = array();
 
 	/**
-	 * Register a panel for an entity type. Idempotent (last wins by id). The
-	 * panel is an AdminEntityPanel, or for 'user' an AdminUserPanel.
+	 * Register a panel for an entity type in code: a test's stand-in. A plugin
+	 * declares its panels in plugin.json and never calls this. Idempotent (last
+	 * wins by id). The panel is an AdminEntityPanel, or for 'user' an AdminUserPanel.
 	 */
 	public static function register(string $entity_type, object $panel): void {
 		if (!$panel instanceof AdminEntityPanel && !$panel instanceof AdminUserPanel) {
@@ -51,9 +57,30 @@ class AdminEntityPanelRegistry {
 		self::$panels[$entity_type][$panel->id()] = $panel;
 	}
 
-	/** The panels for an entity type, in registration order. */
+	/**
+	 * The panels for an entity type: those registered in code, then the
+	 * declared ones in active-plugin order and each plugin's listed order. A
+	 * panel id is held by the first to claim it.
+	 */
 	public static function panels(string $entity_type): array {
-		return array_values(self::$panels[$entity_type] ?? array());
+		$panels = self::$panels[$entity_type] ?? array();
+		$declared = array();
+		if ($entity_type === 'user') {
+			foreach (PluginContracts::instances('admin_user_panel') as $made) {
+				$declared[] = $made['object'];
+			}
+		}
+		foreach (PluginContracts::instances('admin_entity_panel') as $made) {
+			if ($made['entry']['entity_type'] === $entity_type) {
+				$declared[] = $made['object'];
+			}
+		}
+		foreach ($declared as $panel) {
+			if (!isset($panels[$panel->id()])) {
+				$panels[$panel->id()] = $panel;
+			}
+		}
+		return array_values($panels);
 	}
 
 	/** Every panel's HTML for the entity, in registration order. */

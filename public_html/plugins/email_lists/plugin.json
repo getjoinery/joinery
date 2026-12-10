@@ -1,6 +1,6 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "0.9.2",
+    "version": "0.9.3",
     "contracts": {
         "seo_entity": [
             { "type": "mailing_list", "class": "MailingList", "multi": "MultiMailingList",
@@ -13,6 +13,26 @@
         ],
         "profile_dashboard_section": [
             { "id": "mailing_lists", "class": "EmailListDashboard", "method": "section" }
+        ],
+        "admin_user_panel": [
+            { "class": "MailingListsUserPanel" }
+        ],
+        "admin_entity_panel": [
+            { "entity_type": "group", "class": "CampaignsToGroupPanel" },
+            { "entity_type": "event", "class": "CampaignsToRegistrantsPanel" },
+            { "entity_type": "event", "class": "CampaignsToWaitingListPanel" }
+        ],
+        "email_audience": [
+            { "key": "mailing_list", "class": "MailingListRecipientProvider" }
+        ],
+        "contact_preferences_section": [
+            { "id": "mailing_lists", "class": "EmailListPreferences", "render": "preferences_render", "save": "preferences_save" }
+        ],
+        "signup_field": [
+            { "id": "email_lists_newsletter", "class": "EmailListPreferences", "render": "signup_render", "handle": "signup_handle" }
+        ],
+        "site_link": [
+            { "role": "newsletter_signup", "key": "email_lists", "class": "EmailListsSiteLinks", "method": "newsletterSignup" }
         ]
     },
     "areas": {

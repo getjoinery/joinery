@@ -6,11 +6,13 @@
  * subscriptions, event registrations — each of which belongs to a plugin. A
  * provider contributes one panel: it renders its section for a given user and
  * handles its own POST actions. Core keeps the identity/tier/groups panels
- * inline; store and event_manager register the rest from their serve.php.
+ * inline; a plugin declares the rest in plugin.json under
+ * contracts.admin_user_panel ({ "class": "OrdersPanel" }).
  *
  * The user page is the 'user' case of AdminEntityPanelRegistry, which holds
  * the panels.
  *
+ * @version 1.2.0 - a plugin's panels are declared in plugin.json; register() is for tests
  * @version 1.1.0 - panels are held by AdminEntityPanelRegistry under 'user'
  * @version 1.0.0
  */
@@ -35,12 +37,12 @@ interface AdminUserPanel {
 
 class AdminUserPanelRegistry {
 
-    /** Register a panel. Idempotent (last-wins by id). */
+    /** Register a panel in code: a test's stand-in. Idempotent (last-wins by id). */
     public static function register(AdminUserPanel $panel): void {
         AdminEntityPanelRegistry::register('user', $panel);
     }
 
-    /** All registered panels, registration order. */
+    /** All user panels: those registered in code, then the declared ones. */
     public static function panels(): array {
         return AdminEntityPanelRegistry::panels('user');
     }

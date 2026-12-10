@@ -15,22 +15,6 @@
  * @version 1.0.0
  */
 
-// ---- The blog's listing as a homepage choice ----
-SiteLinkRegistry::offer('homepage', 'joinery_blog', function () {
-	if (!Globalvars::get_instance()->get_setting('blog_active')) {
-		return null;
-	}
-	return array('label' => 'Blog homepage', 'url' => PluginHelper::url('joinery_blog', 'blog', 'blog'));
-});
-
-// ---- The 404 page's suggestions: the blog ----
-SiteLinkRegistry::offer('suggested_page', 'blog', function () {
-	if (!Globalvars::get_instance()->get_setting('blog_active')) {
-		return null;
-	}
-	return array('label' => 'Blog', 'url' => PluginHelper::url('joinery_blog', 'blog', 'blog'));
-});
-
 $routes = array(
 	'dynamic' => array(
 		'/joinery_blog/blog/post/{slug}' => array('view' => 'views/post', 'check_setting' => 'blog_active'),

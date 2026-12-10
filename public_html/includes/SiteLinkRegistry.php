@@ -9,14 +9,12 @@
  * built from its own area words. With no plugin offering a role, the caller
  * shows nothing.
  *
- * A plugin offers in its serve.php, which runs on every request while it is
- * active:
+ * A plugin offers by declaring, in plugin.json under contracts.site_link, a
+ * role, a key and a public static method:
  *
- *     SiteLinkRegistry::offer('suggested_page', 'products', function () {
- *         return array('label' => 'Products', 'url' => PluginHelper::url('store', 'products', 'products'));
- *     });
+ *     { "role": "suggested_page", "key": "store_products", "class": "StoreSiteLinks", "method": "suggestedProducts" }
  *
- * The callable runs when the link is asked for and returns
+ * The method runs when the link is asked for and returns
  * ['label' => string, 'url' => string], a list of them (one offer standing
  * for many pages, such as every published page), or null for "not now" (a
  * setting off, a url() of null).
@@ -36,6 +34,7 @@
  *
  * Any link may also carry 'action', an API action name, which is passed on.
  *
+ * @version 1.4.0 - a plugin's offers are declared in plugin.json (contracts.site_link); offer() is for core and tests
  * @version 1.3.0 - the call role; a link may carry 'action'
  * @version 1.2.0 - an offer may return a list of links; the menu_link role
  * @version 1.1.0 - the homepage role
@@ -65,8 +64,21 @@ class SiteLinkRegistry {
 	 * @return array list of ['label' => string, 'url' => string] (and 'action' where offered)
 	 */
 	public static function links(string $role): array {
+		$offers = self::$offers[$role] ?? array();
+		// A plugin declares its offers: plugin.json contracts.site_link (a role,
+		// a key, a class and a public static method that returns the link).
+		try {
+			foreach (PluginContracts::entries('site_link') as $entry) {
+				if ($entry['role'] === $role && !isset($offers[$entry['key']]) && ($link = PluginContracts::callableOf($entry)) !== null) {
+					$offers[$entry['key']] = $link;
+				}
+			}
+		} catch (Throwable $e) {
+			// A declaration that cannot be read costs the page its links, never the page.
+			error_log('[SiteLinkRegistry] declared links not read: ' . $e->getMessage());
+		}
 		$out = array();
-		foreach (self::$offers[$role] ?? array() as $key => $link) {
+		foreach ($offers as $key => $link) {
 			$got = $link();
 			if (!is_array($got)) {
 				continue;

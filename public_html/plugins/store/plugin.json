@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "bootstrap": "includes/bootstrap.php",
     "contracts": {
         "seo_entity": [
@@ -18,6 +18,19 @@
         "profile_dashboard_section": [
             { "id": "recent_orders", "class": "StoreDashboard", "method": "recentOrders" },
             { "id": "subscriptions", "class": "StoreDashboard", "method": "subscriptions" }
+        ],
+        "admin_user_panel": [
+            { "class": "OrdersPanel" },
+            { "class": "SubscriptionsPanel" }
+        ],
+        "header_menu_item": [
+            { "key": "cart", "class": "StoreHeaderMenu", "method": "cart" }
+        ],
+        "site_link": [
+            { "role": "suggested_page", "key": "store_products", "class": "StoreSiteLinks", "method": "suggestedProducts" }
+        ],
+        "request_word": [
+            { "word": "coupon", "class": "ShoppingCart", "method": "capture_coupon_word" }
         ]
     },
     "areas": {

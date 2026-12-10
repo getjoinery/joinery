@@ -121,10 +121,13 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 	 * through its provider, minus every `remove` group, de-duplicated. A
 	 * mailing-list email's audience is its list's subscribers.
 	 *
-	 * A group whose provider is not registered (its plugin is inactive)
-	 * contributes nobody, as on any read of a recipient group.
+	 * A group whose audience cannot be found (its plugin is off, or its class
+	 * does not load) refuses the whole email: an unknown group to add would
+	 * send to fewer people than chosen, and an unknown group to remove would
+	 * send to the very people who were to be left out.
 	 *
 	 * @return int[]
+	 * @throws CampaignRefusedException
 	 */
 	function resolve_recipient_user_ids() {
 		if ($this->get('eml_mlt_mailing_list_id')) {
@@ -135,25 +138,31 @@ class Email extends SystemBase {	public static $prefix = 'eml';
 
 		$added = array();
 		foreach ($this->get_recipient_groups('add') as $recipient_group) {
-			$provider = RecipientGroupProviderRegistry::get($recipient_group->get('erg_provider'));
-			if ($provider) {
-				foreach ($provider->resolve((int)$recipient_group->get('erg_reference_id')) as $uid) {
-					$added[] = (int)$uid;
-				}
+			$provider = self::audience_or_refuse((string)$recipient_group->get('erg_provider'));
+			foreach ($provider->resolve((int)$recipient_group->get('erg_reference_id')) as $uid) {
+				$added[] = (int)$uid;
 			}
 		}
 
 		$removed = array();
 		foreach ($this->get_recipient_groups('remove') as $recipient_group) {
-			$provider = RecipientGroupProviderRegistry::get($recipient_group->get('erg_provider'));
-			if ($provider) {
-				foreach ($provider->resolve((int)$recipient_group->get('erg_reference_id')) as $uid) {
-					$removed[] = (int)$uid;
-				}
+			$provider = self::audience_or_refuse((string)$recipient_group->get('erg_provider'));
+			foreach ($provider->resolve((int)$recipient_group->get('erg_reference_id')) as $uid) {
+				$removed[] = (int)$uid;
 			}
 		}
 
 		return array_values(array_diff(array_unique($added), array_unique($removed)));
+	}
+
+	/** The audience a recipient group names, or a refusal when it cannot be found. */
+	private static function audience_or_refuse(string $key): RecipientGroupProvider {
+		$provider = RecipientGroupProviderRegistry::get($key);
+		if (!$provider) {
+			throw new CampaignRefusedException("This email names an audience that is not available here ('" . $key
+				. "'). Switch its plugin back on, or remove that group from the email, then send again.");
+		}
+		return $provider;
 	}
 
 	/**

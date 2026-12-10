@@ -14,36 +14,11 @@
  * @version 1.0.0
  */
 
-// ---- Audience: a mailing list's subscribers, for campaigns ----
-RecipientGroupProviderRegistry::register(new MailingListRecipientProvider());
-
 // ---- Checkout: "Keep me updated by email", when the store is active ----
 if (class_exists('AbstractProductRequirement')) {
 	AbstractProductRequirement::register('NewsletterSignupRequirement',
 		PathHelper::getIncludePath('plugins/email_lists/includes/NewsletterSignupRequirement.php'));
 }
-
-// ---- Member email preferences: the mailing-list section (G6) ----
-EmailListPreferences::register_preferences_section();
-
-// ---- Account creation: "add me to the list" on registration and admin add-user (G5) ----
-EmailListPreferences::register_signup_field();
-
-// ---- Admin user page: the member's lists and the campaigns they got (G2, G3) ----
-AdminUserPanelRegistry::register(new MailingListsUserPanel());
-
-// ---- Group and event admin pages: the campaigns aimed at them (G4) ----
-AdminEntityPanelRegistry::register('group', new CampaignsToAudiencePanel('group', 'Campaigns to this group'));
-AdminEntityPanelRegistry::register('event', new CampaignsToAudiencePanel('event', 'Campaigns to registrants'));
-AdminEntityPanelRegistry::register('event', new CampaignsToAudiencePanel('event_waiting_list', 'Campaigns to the waiting list'));
-
-// ---- Where a theme's newsletter form posts: the lists page ----
-SiteLinkRegistry::offer('newsletter_signup', 'email_lists', function () {
-	if (!Globalvars::get_instance()->get_setting('mailing_lists_active')) {
-		return null;
-	}
-	return array('label' => 'Newsletter', 'url' => PluginHelper::url('email_lists', 'lists', 'lists'));
-});
 
 // ---- Pages: the lists area ----
 // confirm comes before {slug}; a list slug may not be 'confirm'

@@ -1,6 +1,6 @@
 {
     "name": "Joinery Blog",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "contracts": {
         "seo_entity": [
             { "type": "post", "class": "Post", "multi": "MultiPost",
@@ -13,6 +13,10 @@
         ],
         "tier_gated_content": [
             { "label": "Posts", "class": "Post" }
+        ],
+        "site_link": [
+            { "role": "homepage", "key": "joinery_blog", "class": "JoineryBlogSiteLinks", "method": "homepage" },
+            { "role": "suggested_page", "key": "blog", "class": "JoineryBlogSiteLinks", "method": "suggestedPage" }
         ]
     },
     "areas": {

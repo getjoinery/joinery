@@ -8,6 +8,7 @@
  * that owns the entity knows how to resolve it. Each owner registers a resolver
  * for its type; with no resolver the context renders as plain "{type} #{id}".
  *
+ * @version 1.1.0 - a plugin's resolver is declared in plugin.json (contracts.message_context); register() is for tests
  * @version 1.0.0
  */
 class MessageContextRegistry {
@@ -29,16 +30,23 @@ class MessageContextRegistry {
      * registered for the type or the resolver reports the entity is gone.
      */
     public static function resolve(string $type, int $id): ?array {
-        if (!isset(self::$resolvers[$type])) {
-            return null;
+        if (isset(self::$resolvers[$type])) {
+            return (self::$resolvers[$type])($id);
         }
-        return (self::$resolvers[$type])($id);
+        // A plugin declares its resolver: plugin.json contracts.message_context.
+        foreach (PluginContracts::entries('message_context') as $entry) {
+            if ($entry['type'] === $type) {
+                $resolver = PluginContracts::callableOf($entry);
+                return $resolver === null ? null : $resolver($id);
+            }
+        }
+        return null;
     }
 
     /** Register core-owned context resolvers. */
     public static function registerCoreDefaults(): void {
-        // No core context resolvers. The `event` resolver registers from
-        // event_manager's serve.php; with that plugin absent, an event-context
+        // No core context resolvers. The `event` resolver is declared by
+        // event_manager; with that plugin absent, an event-context
         // message renders as plain "event #id" text.
     }
 

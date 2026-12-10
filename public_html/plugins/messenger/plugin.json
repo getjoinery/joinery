@@ -1,6 +1,6 @@
 {
     "name": "Joinery Messenger",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "description": "WhatsApp-style messaging in the member area: conversations and groups with near-realtime delivery, read receipts, typing indicators, replies, reactions and attachments.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -20,6 +20,11 @@
         "assets/css/messenger.css"
     ],
     "bootstrap": "includes/bootstrap.php",
+    "contracts": {
+        "access_gate": [
+            { "key": "messenger_conversation", "class": "MessengerAttachmentGate" }
+        ]
+    },
     "fileSources": {
         "messenger_attachment": { "label": "Message attachments", "internal": false, "default_view": false }
     },
