@@ -37,8 +37,10 @@ check(strpos($main, 'NOPASSWD: ${DKIM_ADD_HELPER} *') !== false, 'and the web us
 check(preg_match('/if \[\[ "\$\{MODE\}" == "add-only" \]\]; then\n(.*?)\n    exit 0\nfi\n\nSUDOERS_TMP=/s', $main, $only) === 1, 'the add-only branch is found');
 $only_rules = array();
 preg_match_all('/NOPASSWD: (\S+)/', $only[1] ?? '', $only_rules);
-check(($only_rules[1] ?? null) === array('${DKIM_ADD_HELPER}'), 'its sudoers rule names the add helper and nothing else', json_encode($only_rules[1] ?? null));
+check(array_values(array_unique($only_rules[1] ?? array())) === array('${DKIM_ADD_HELPER}'), 'its sudoers rule names the add helper and nothing else', json_encode($only_rules[1] ?? null));
 check(strpos($only[1] ?? '', 'visudo -cf') !== false, 'and is checked before it is installed');
+check(strpos($only[1] ?? '', 'grep -qF "NOPASSWD: ${DKIM_ADD_HELPER} " "${SUDOERS_FILE}"') !== false,
+	'an existing relay rule file is trusted only when it names the helper');
 foreach (array('LISTENERHELPER', 'DKIMREMOVEHELPER') as $marker) {
 	check(preg_match('/if \[\[ "\$\{MODE\}" == "full" \]\]; then\ncat > "\$\{[A-Z_]+\}" <<\'' . $marker . '\'/', $main) === 1,
 		$marker . ' is written only on a full run');

@@ -19,6 +19,8 @@
 #     ordinary signing key when it has none, so switching send protection off
 #     leaves something signing (specs/send_protection_one_press.md WP2)
 #
+# Version: 3.7 - --dkim-add-only reads the relay rule file for the helper's name before trusting it: a file from
+#                before the helper existed left the box with the helper and no rule.
 # Version: 3.6 - --dkim-add-only: install joinery-dkim-add and a sudoers rule for it alone, on a box with a
 #                mail server that fronts no relay (install_email.sh runs it there), so a domain can be given
 #                its signing key by the site itself. A full run takes that rule file away: its own names all three.
@@ -309,7 +311,8 @@ chmod 755 "${DKIM_ADD_HELPER}"
 # file is inert while it exists.
 if [[ "${MODE}" == "add-only" ]]; then
     # A box that fronts a relay already has the full rule, which names this helper.
-    if [[ -f "${SUDOERS_FILE}" ]]; then
+    # Read, not assumed: a rule file from before the helper existed does not name it.
+    if [[ -f "${SUDOERS_FILE}" ]] && grep -qF "NOPASSWD: ${DKIM_ADD_HELPER} " "${SUDOERS_FILE}"; then
         echo "joinery-dkim-add converged; ${SUDOERS_FILE} already lets ${WEB_USER} run it."
         exit 0
     fi
