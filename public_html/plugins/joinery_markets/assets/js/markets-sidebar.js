@@ -20,7 +20,7 @@
  * tool; H horizontal line, J horizontal ray, V vertical line, C crossline
  * drop one where the mouse is.
  *
- * @version 1.1.0
+ * @version 1.2.0
  */
 (function (root) {
 	'use strict';
@@ -352,6 +352,7 @@
 	};
 
 	Sidebar.prototype.onKey = function (e) {
+		if (e.key === 'Escape' && this.flyout) { this.closeFlyout(); return; }
 		if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) { return; }
 		var target = e.target;
 		if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) { return; }

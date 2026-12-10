@@ -27,10 +27,12 @@
  *   - long and short positions: where a trade closes, its quantity, its
  *     starting box; the forecast's verdict; the copied bars pattern
  *   - anchored VWAP and the volume profile (point of control, value area)
+ *   - the harmonic patterns' ratios, the triangle's apex, the neckline,
+ *     Elliott wave labels by degree, cyclic lines and the sine line
  *
  * Run:  php plugins/joinery_markets/tests/markets_tools_test.php
  *
- * @version 1.1
+ * @version 1.2
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -65,7 +67,7 @@ const uprightAt = (res, i) => lines(res).some(l => near(l.a[0], g.x(i)) && near(
 const through = (l, pt) => Math.abs((l.b[0] - l.a[0]) * (pt[1] - l.a[1]) - (l.b[1] - l.a[1]) * (pt[0] - l.a[0])) / Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1]) < 1e-6;
 
 // ---- every tool ----
-const sample = [A(10, 100), A(30, 112), A(45, 94)];
+const sample = [A(10, 100), A(30, 112), A(45, 94), A(55, 108), A(62, 97), A(70, 111), A(80, 99)];
 const bad = [];
 T.ORDER.forEach(key => {
 	const tool = T.TOOLS[key];
@@ -168,6 +170,21 @@ out.long_expand = long;
 const dpr = build('datepricerange', [A(10, 100), A(20, 95)]);
 out.datepricerange = dpr.prims.filter(p => p.k === 'box')[0].lines.slice(0, 2);
 
+// ---- patterns ----
+const xabcd = [A(0, 100), A(10, 110), A(20, 104), A(30, 109), A(40, 101)];
+out.xabcd = T.ORDER && build('xabcd', xabcd).prims.filter(p => p.k === 'box').map(p => p.lines[0]);
+out.xabcd_labels = build('xabcd', xabcd).prims.filter(p => p.k === 'text').map(p => [p.text, p.base]);
+out.cypher = build('cypher', xabcd).prims.filter(p => p.k === 'box').map(p => p.lines[0]);
+out.triangle = [T.trianglePoint([A(0, 110), A(5, 100), A(20, 108), A(25, 102)]), T.trianglePoint([A(0, 110), A(5, 100), A(20, 112), A(25, 98)])];
+const hs = build('headshoulders', [A(0, 100), A(10, 105), A(15, 102), A(20, 110), A(25, 104), A(30, 106), A(40, 100)]);
+const neck = hs.prims.filter(p => p.k === 'line')[0];
+out.neckline = [neck.a, neck.b];
+out.hs_labels = hs.prims.filter(p => p.k === 'text').map(p => p.text);
+out.waves = ['cycle', 'primary', 'intermediate', 'minor', 'minute', 'minuette'].map(d => [T.waveLabel(d, 4), T.waveLabel(d, 'B')]);
+out.impulse = build('elliottimpulse', [A(0, 100), A(5, 105), A(8, 102), A(15, 112), A(18, 108), A(25, 115)], { degree: 'minor' }).prims.filter(p => p.k === 'text').map(p => [p.text, p.base]);
+out.cyclic = build('cycliclines', [A(10, 100), A(25, 100)]).prims.filter(p => p.k === 'line' && !p.nohit).map(p => p.a[0]);
+out.sine = [T.sineY(0, 0, 50, 100, 20), T.sineY(50, 0, 50, 100, 20), T.sineY(100, 0, 50, 100, 20), T.sineY(25, 0, 50, 100, 20)].map(v => Math.round(v * 1000) / 1000);
+
 console.log(JSON.stringify(out));
 JS;
 
@@ -230,5 +247,17 @@ $is('datepricerange', array('−5.00 (−5.00%)', '10 bars, 600s'), 'The date an
 section('Volume-based');
 $is('avwap', true, 'Anchored VWAP matches the typical price weighted by volume, summed longhand from the anchor');
 $is('profile', array(true, true, true, 24), 'The volume profile holds every bar\'s volume, its point of control is the busiest row, and its value area holds 70% around it');
+
+section('Patterns');
+$is('xabcd', array('0.6', '0.833', '1.6', '0.9'), 'XABCD measures AB of XA, BC of AB, CD of BC and AD of XA');
+$is('xabcd_labels', array(array('X', 'top'), array('A', 'bottom'), array('B', 'top'), array('C', 'bottom'), array('D', 'top')), 'Each point is named above a high and below a low');
+$is('cypher', array('0.6', '0.9', '0.889'), 'Cypher measures AB of XA, XC of XA and CD of XC');
+$is('triangle', array(52.5, 25), 'A triangle\'s sides run to where they meet ahead of D, or only to D when they spread apart');
+$is('neckline', array(array(100, -490), array(500, -570)), 'The head and shoulders neckline runs through the two troughs out to the first and last points');
+$is('hs_labels', array('Left Shoulder', 'Head', 'Right Shoulder'), 'Head and shoulders names its shoulders and head');
+$is('waves', array(array('IV', 'B'), array('④', 'Ⓑ'), array('(4)', '(B)'), array('4', 'B'), array('(iv)', '(b)'), array('iv', 'b')), 'Elliott labels are written in each degree\'s notation');
+$is('impulse', array(array('1', 'bottom'), array('2', 'top'), array('3', 'bottom'), array('4', 'top'), array('5', 'bottom')), 'An impulse wave numbers its five points, the start unlabelled');
+$is('cyclic', array(200, 350, 500, 650, 800, 950, 1100), 'Cyclic lines repeat the interval from the first click to the right edge');
+$is('sine', array(120, 80, 120, 100), 'The sine line peaks at the first click and troughs half a wave later');
 
 harness_finish();

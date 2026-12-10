@@ -34,9 +34,10 @@
  *
  * Tool groups and their order follow the left toolbar: the cursor group,
  * then Lines (lines, channels, pitchforks), then Fibonacci and Gann, then
- * Forecasting (forecasting, volume-based, measurers).
+ * Patterns (chart patterns, Elliott waves, cycles), then Forecasting
+ * (forecasting, volume-based, measurers).
  *
- * @version 1.1.0
+ * @version 1.2.0
  */
 (function (root) {
 	'use strict';
@@ -355,6 +356,20 @@
 		gannfixed: svg('<path d="M4 4h20v20H4zM4 24L24 4M4 24L24 14M4 24L14 4M4 14h20M14 4v20"/>' + dot(4, 24) + dot(24, 4)),
 		gannsquare: svg('<path d="M4 4h20v20H4zM4 24L24 4M4 24L24 14M4 24L14 4M4 24a20 20 0 0 1 20-20"/>' + dot(4, 24) + dot(24, 4)),
 		gannfan: svg('<path d="M4 24L24 4M4 24L24 12M4 24L24 19M4 24L12 4M4 24L18 4"/>' + dot(4, 24) + dot(24, 12)),
+		xabcd: svg('<path d="M5 22L9 7l7 10 4-10 4 15M5 22l11-5M9 7l11 0"/>' + dot(5, 22) + dot(9, 7) + dot(16, 17) + dot(20, 7) + dot(24, 22)),
+		cypher: svg('<path d="M5 22L9 7l7 10 4-12 4 17M9 7l11-2M5 22l11-5"/><path d="M11 24h3" stroke-width="1"/>' + dot(5, 22) + dot(9, 7) + dot(16, 17) + dot(20, 5) + dot(24, 22)),
+		headshoulders: svg('<path d="M3 21l4-9 3 6 4-12 4 12 3-6 4 9M3 18h22"/>' + dot(7, 12) + dot(14, 6) + dot(21, 12)),
+		abcd: svg('<path d="M5 21L10 7l8 9 5-11M5 21l13-5M10 7l13-2" stroke-dasharray="0"/>' + dot(5, 21) + dot(10, 7) + dot(18, 16) + dot(23, 5)),
+		trianglepattern: svg('<path d="M4 5l5 17 6-13 4 9M4 5l21 10M9 22l16-7"/>' + dot(4, 5) + dot(9, 22) + dot(15, 9) + dot(19, 18)),
+		threedrives: svg('<path d="M3 21l5-6 3 3 5-8 3 3 6-9"/>' + dot(8, 15) + dot(16, 10) + dot(25, 4)),
+		elliottimpulse: svg('<path d="M3 22l5-8 4 4 6-10 3 4 4-6"/><text x="7" y="9" font-size="7" stroke="none" fill="currentColor">1</text><text x="23" y="6" font-size="7" stroke="none" fill="currentColor">5</text>'),
+		elliottcorrect: svg('<path d="M4 8l7 12 5-6 8 10"/><text x="9" y="11" font-size="7" stroke="none" fill="currentColor">A</text><text x="20" y="13" font-size="7" stroke="none" fill="currentColor">C</text>'),
+		elliotttriangle: svg('<path d="M3 20l5-10 4 8 4-6 4 4 5-4"/><text x="5" y="8" font-size="7" stroke="none" fill="currentColor">A</text><text x="22" y="10" font-size="7" stroke="none" fill="currentColor">E</text>'),
+		elliottdouble: svg('<path d="M4 22l6-10 5 5 9-10"/><text x="7" y="9" font-size="7" stroke="none" fill="currentColor">W</text><text x="21" y="6" font-size="7" stroke="none" fill="currentColor">Y</text>'),
+		elliotttriple: svg('<path d="M3 22l5-8 4 4 5-7 3 3 5-7"/><text x="5" y="11" font-size="7" stroke="none" fill="currentColor">W</text><text x="22" y="6" font-size="7" stroke="none" fill="currentColor">Z</text>'),
+		cycliclines: svg('<path d="M5 4v20M11 4v20M17 4v20M23 4v20"/>' + dot(5, 14) + dot(11, 14)),
+		timecycles: svg('<path d="M2 18a4 4 0 0 1 8 0a4 4 0 0 1 8 0a4 4 0 0 1 8 0"/>' + dot(2, 18) + dot(10, 18)),
+		sineline: svg('<path d="M3 14c3-12 6-12 8 0s5 12 8 0 5-12 7-4"/>' + dot(7, 5) + dot(15, 23)),
 		long: svg('<path d="M9 6h15M9 14h15M9 22h15"/><rect x="11" y="8" width="8" height="5" rx="0.5"/><path d="M14 9v3h2.5" stroke-width="1"/>' + dot(6, 14)),
 		short: svg('<path d="M9 6h15M9 14h15M9 22h15"/><rect x="11" y="15" width="8" height="5" rx="0.5"/><path d="M16.5 16h-2.5v1.5h2.5v1.5H14" stroke-width="1"/>' + dot(6, 14)),
 		forecast: svg('<path d="M6 8v12M10 5v16M14 9v10M5 11h2M9 9h2M13 12h2"/><path d="M19 9l5 8M24 17l-.5-3.5M24 17l-3-1.5" stroke-dasharray="2 1.5"/>' + dot(19, 9)),
@@ -864,6 +879,245 @@
 		}
 	});
 
+	// ---- Patterns --------------------------------------------------------
+
+	/** Is anchor k a high (above its neighbours on average) rather than a low? */
+	function isHigh(P, k) {
+		var before = P[k - 1], after = P[k + 1];
+		var ref = before && after ? (before.p + after.p) / 2 : (before || after || P[k]).p;
+		return P[k].p >= ref;
+	}
+
+	/** Each anchor's name, above it when it is a high and below when a low. */
+	function pointLabels(P, names, color) {
+		var prims = [];
+		names.forEach(function (name, k) {
+			if (!name || !P[k]) { return; }
+			var high = isHigh(P, k);
+			prims.push(text(P[k].x, high ? P[k].y - 6 : P[k].y + 6, name, color, 'center', high ? 'bottom' : 'top'));
+		});
+		return prims;
+	}
+
+	/** A dashed line between two anchors, with a ratio written at its middle. */
+	function ratioLine(a, b, ratio, color) {
+		var m = mid(pt(a), pt(b));
+		return [
+			{ k: 'line', a: pt(a), b: pt(b), color: color, width: 1, dash: 'dash', nohit: true },
+			{ k: 'box', x: m[0], y: m[1], anchor: 'middle', center: true, bg: color, fg: '#ffffff', lines: [ratioValue(ratio)], nohit: true }
+		];
+	}
+
+	function ratioValue(v) { return isFinite(v) ? String(Math.round(v * 1000) / 1000) : '—'; }
+
+	/** How far leg c-d went, as a share of leg a-b (prices only). */
+	function legRatio(a, b, c, d) {
+		var base = Math.abs(b.p - a.p);
+		return base ? Math.abs(d.p - c.p) / base : NaN;
+	}
+
+	function zigzag(P, s) {
+		return { k: 'path', pts: P.map(pt), color: s.color, width: s.width, dash: s.dash };
+	}
+
+	/**
+	 * The ratios each harmonic pattern measures, as [from, to, ratio] on its
+	 * anchors (X A B C D = 0..4, A B C D = 0..3).
+	 */
+	var HARMONIC_RATIOS = {
+		xabcd: function (P) {
+			return [[0, 2, legRatio(P[0], P[1], P[1], P[2])], [1, 3, legRatio(P[1], P[2], P[2], P[3])],
+				[2, 4, legRatio(P[2], P[3], P[3], P[4])], [0, 4, legRatio(P[0], P[1], P[1], P[4])]];
+		},
+		cypher: function (P) {
+			return [[0, 2, legRatio(P[0], P[1], P[1], P[2])], [0, 3, legRatio(P[0], P[1], P[0], P[3])],
+				[0, 4, legRatio(P[0], P[3], P[3], P[4])]];
+		},
+		abcd: function (P) {
+			return [[0, 2, legRatio(P[0], P[1], P[1], P[2])], [1, 3, legRatio(P[1], P[2], P[2], P[3])]];
+		},
+		threedrives: function (P) {
+			return [[0, 2, legRatio(P[0], P[1], P[1], P[2])], [1, 3, legRatio(P[1], P[2], P[2], P[3])],
+				[2, 4, legRatio(P[2], P[3], P[3], P[4])], [3, 5, legRatio(P[3], P[4], P[4], P[5])]];
+		}
+	};
+
+	function buildHarmonic(kind, names, fills) {
+		return function (P, s, g) {
+			var prims = fills.map(function (f) { return fill(f.map(function (k) { return pt(P[k]); }), s.color, s); });
+			prims.push(zigzag(P, s));
+			HARMONIC_RATIOS[kind](P).forEach(function (r) {
+				prims = prims.concat(ratioLine(P[r[0]], P[r[1]], r[2], s.color));
+			});
+			return { prims: prims.concat(pointLabels(P, names, s.color)) };
+		};
+	}
+
+	var PATTERN_FILL = { fill: true };
+
+	tool('xabcd', {
+		label: 'XABCD pattern', group: 'patterns', section: 'Chart patterns', clicks: 5, defaults: PATTERN_FILL, settings: ['fill'],
+		build: buildHarmonic('xabcd', ['X', 'A', 'B', 'C', 'D'], [[0, 1, 2], [2, 3, 4]])
+	});
+	tool('cypher', {
+		label: 'Cypher pattern', group: 'patterns', section: 'Chart patterns', clicks: 5, defaults: PATTERN_FILL, settings: ['fill'],
+		build: buildHarmonic('cypher', ['X', 'A', 'B', 'C', 'D'], [[0, 1, 2], [2, 3, 4]])
+	});
+	tool('headshoulders', {
+		label: 'Head and shoulders', group: 'patterns', section: 'Chart patterns', clicks: 7, defaults: PATTERN_FILL, settings: ['fill'],
+		build: function (P, s, g) {
+			// The neckline runs through the two troughs either side of the head,
+			// out to the pattern's first and last anchors.
+			var neck = [at(g, P[0].i, priceOn(P[2], P[4], P[0].i)), at(g, P[6].i, priceOn(P[2], P[4], P[6].i))];
+			var prims = [[0, 1, 2], [2, 3, 4], [4, 5, 6]].map(function (f) { return fill(f.map(function (k) { return pt(P[k]); }), s.color, s); });
+			prims.push(zigzag(P, s));
+			prims.push(line(neck[0], neck[1], s, { nohit: true }));
+			return { prims: prims.concat(pointLabels(P, [null, 'Left Shoulder', null, 'Head', null, 'Right Shoulder'], s.color)) };
+		}
+	});
+	tool('abcd', {
+		label: 'ABCD pattern', group: 'patterns', section: 'Chart patterns', clicks: 4,
+		build: buildHarmonic('abcd', ['A', 'B', 'C', 'D'], [])
+	});
+	tool('trianglepattern', {
+		label: 'Triangle pattern', group: 'patterns', section: 'Chart patterns', clicks: 4, defaults: PATTERN_FILL, settings: ['fill'],
+		build: function (P, s, g) {
+			// The upper and lower sides through A-C and B-D, out to where they
+			// meet when that is ahead of D, else as far as the later of C and D.
+			var end = trianglePoint(P);
+			var ac = [pt(P[0]), at(g, end, priceOn(P[0], P[2], end))];
+			var bd = [pt(P[1]), at(g, end, priceOn(P[1], P[3], end))];
+			var prims = [fill([ac[0], ac[1], bd[1], bd[0]], s.color, s), zigzag(P, s),
+				line(ac[0], ac[1], s, { nohit: true }), line(bd[0], bd[1], s, { nohit: true })];
+			return { prims: prims.concat(pointLabels(P, ['A', 'B', 'C', 'D'], s.color)) };
+		}
+	});
+
+	/** The bar position a triangle's sides run to: where A-C and B-D cross, when that comes after the last anchor and within three times the pattern's width. */
+	function trianglePoint(P) {
+		var last = Math.max(P[2].i, P[3].i);
+		var first = Math.min(P[0].i, P[1].i);
+		var s1 = P[2].i !== P[0].i ? (P[2].p - P[0].p) / (P[2].i - P[0].i) : NaN;
+		var s2 = P[3].i !== P[1].i ? (P[3].p - P[1].p) / (P[3].i - P[1].i) : NaN;
+		if (!isFinite(s1) || !isFinite(s2) || s1 === s2) { return last; }
+		var i = (P[1].p - P[0].p + s1 * P[0].i - s2 * P[1].i) / (s1 - s2);
+		return i > last && i - first <= 3 * (last - first) ? i : last;
+	}
+
+	tool('threedrives', {
+		label: 'Three drives pattern', group: 'patterns', section: 'Chart patterns', clicks: 6,
+		build: buildHarmonic('threedrives', [null, 'Drive 1', 'A', 'Drive 2', 'B', 'Drive 3'], [])
+	});
+
+	// ---- Elliott waves -------------------------------------------------------
+
+	var ROMAN = ['I', 'II', 'III', 'IV', 'V'];
+	var CIRCLED = { 1: '①', 2: '②', 3: '③', 4: '④', 5: '⑤', A: 'Ⓐ', B: 'Ⓑ', C: 'Ⓒ', D: 'Ⓓ', E: 'Ⓔ', W: 'Ⓦ', X: 'Ⓧ', Y: 'Ⓨ', Z: 'Ⓩ' };
+
+	/** How a wave label is written at each degree, largest first. */
+	var DEGREES = [
+		{ v: 'cycle', label: 'Cycle', f: function (n) { return typeof n === 'number' ? ROMAN[n - 1] : n; } },
+		{ v: 'primary', label: 'Primary', f: function (n) { return CIRCLED[n]; } },
+		{ v: 'intermediate', label: 'Intermediate', f: function (n) { return '(' + n + ')'; } },
+		{ v: 'minor', label: 'Minor', f: function (n) { return String(n); } },
+		{ v: 'minute', label: 'Minute', f: function (n) { return '(' + (typeof n === 'number' ? ROMAN[n - 1] : n).toLowerCase() + ')'; } },
+		{ v: 'minuette', label: 'Minuette', f: function (n) { return (typeof n === 'number' ? ROMAN[n - 1] : n).toLowerCase(); } }
+	];
+
+	function waveLabel(degree, n) {
+		var d = DEGREES.filter(function (x) { return x.v === degree; })[0] || DEGREES[2];
+		return d.f(n);
+	}
+
+	var DEGREE_SETTING = { pick: 'degree', label: 'Degree', options: DEGREES.map(function (d) { return [d.v, d.label]; }) };
+
+	function elliott(key, label, names) {
+		tool(key, {
+			label: label, group: 'patterns', section: 'Elliott waves', clicks: names.length + 1,
+			defaults: { degree: 'intermediate' }, settings: [DEGREE_SETTING],
+			build: function (P, s) {
+				// The first anchor is where the wave starts and carries no label.
+				var labels = [null].concat(names.map(function (n) { return waveLabel(s.degree, n); }));
+				return { prims: [zigzag(P, s)].concat(pointLabels(P, labels, s.color)) };
+			}
+		});
+	}
+	elliott('elliottimpulse', 'Elliott impulse wave (1·2·3·4·5)', [1, 2, 3, 4, 5]);
+	elliott('elliottcorrect', 'Elliott correction wave (A·B·C)', ['A', 'B', 'C']);
+	elliott('elliotttriangle', 'Elliott triangle wave (A·B·C·D·E)', ['A', 'B', 'C', 'D', 'E']);
+	elliott('elliottdouble', 'Elliott double combo wave (W·X·Y)', ['W', 'X', 'Y']);
+	elliott('elliotttriple', 'Elliott triple combo wave (W·X·Y·X·Z)', ['W', 'X', 'Y', 'X', 'Z']);
+
+	// ---- Cycles --------------------------------------------------------------
+
+	/** The bar position at screen x. */
+	function indexAt(g, x) {
+		var step = g.x(1) - g.x(0);
+		return step ? (x - g.x(0)) / step : 0;
+	}
+
+	/** Bar positions start + k * step for whole k, across the visible plot (k >= 0 only when `forward`). */
+	function repeats(g, start, step, forward) {
+		step = Math.abs(step);
+		if (!(step > 0)) { return [start]; }
+		var lo = indexAt(g, 0), hi = indexAt(g, g.w);
+		var k0 = forward ? 0 : Math.ceil((lo - start) / step) - 1;
+		var k1 = Math.floor((hi - start) / step) + 1;
+		var out = [];
+		for (var k = k0; k <= k1 && out.length < 2000; k++) { out.push(start + k * step); }
+		return out;
+	}
+
+	tool('cycliclines', {
+		label: 'Cyclic lines', group: 'patterns', section: 'Cycles',
+		build: function (P, s, g) {
+			// A line at the first click, then one every interval to the right.
+			var prims = repeats(g, P[0].i, P[1].i - P[0].i, true).map(function (i) {
+				return line([g.x(i), 0], [g.x(i), g.h], s);
+			});
+			prims.push(dashed(pt(P[0]), pt(P[1])));
+			return { prims: prims };
+		}
+	});
+	tool('timecycles', {
+		label: 'Time cycles', group: 'patterns', section: 'Cycles', defaults: PATTERN_FILL, settings: ['fill'],
+		build: function (P, s, g) {
+			// Half circles between the clicks, standing on the first click's
+			// price, repeated both ways; the second click's price sets their height.
+			var d = Math.abs(P[1].i - P[0].i);
+			var rx = Math.abs(P[1].x - P[0].x) / 2;
+			var ry = Math.abs(P[1].y - P[0].y) || rx;
+			var up = P[1].y <= P[0].y;
+			var a0 = up ? Math.PI : 0, a1 = up ? 2 * Math.PI : Math.PI;
+			var prims = [];
+			repeats(g, Math.min(P[0].i, P[1].i), d, false).forEach(function (i) {
+				var cx = g.x(i + d / 2);
+				var arch = [];
+				for (var n = 0; n <= 24; n++) { var a = a0 + (a1 - a0) * n / 24; arch.push([cx + rx * Math.cos(a), P[0].y + ry * Math.sin(a)]); }
+				prims.push({ k: 'fill', pts: arch, color: s.color, alpha: s.fill === false ? 0 : 0.1 });
+				prims.push({ k: 'ellipse', cx: cx, cy: P[0].y, rx: rx, ry: ry, a0: a0, a1: a1, color: s.color, width: s.width, dash: s.dash });
+			});
+			prims.push(line([0, P[0].y], [g.w, P[0].y], s, { color: GREY, width: 1, nohit: true }));
+			return { prims: prims };
+		}
+	});
+	tool('sineline', {
+		label: 'Sine line', group: 'patterns', section: 'Cycles',
+		build: function (P, s, g) {
+			// The first click is a peak (or trough), the second the next trough
+			// (or peak): half a wave apart, carried across the whole plot.
+			var dx = P[1].x - P[0].x;
+			var midY = (P[0].y + P[1].y) / 2, amp = (P[0].y - P[1].y) / 2;
+			if (!dx) { return { prims: [line(pt(P[0]), pt(P[1]), s)] }; }
+			var pts = [];
+			for (var x = 0; x <= g.w; x += 2) { pts.push([x, sineY(x, P[0].x, dx, midY, amp)]); }
+			return { prims: [{ k: 'path', pts: pts, color: s.color, width: s.width, dash: s.dash }] };
+		}
+	});
+
+	/** The sine line's height at x: a crest at x0, the next trough at x0 + dx. */
+	function sineY(x, x0, dx, midY, amp) { return midY + amp * Math.cos(Math.PI * (x - x0) / dx); }
+
 	// ---- Forecasting -------------------------------------------------------
 
 	var GREEN_ZONE = '#089981', RED_ZONE = '#f23645';
@@ -1268,6 +1522,7 @@
 	var GROUPS = [
 		{ key: 'lines', label: 'Line tools', first: 'trend' },
 		{ key: 'fib', label: 'Fibonacci and Gann tools', first: 'fib' },
+		{ key: 'patterns', label: 'Patterns', first: 'xabcd' },
 		{ key: 'forecast', label: 'Forecasting and measuring tools', first: 'long' }
 	];
 
@@ -1320,6 +1575,11 @@
 		tradeOutcome: tradeOutcome,
 		positionQty: positionQty,
 		forecastState: forecastState,
+		legRatio: legRatio,
+		trianglePoint: trianglePoint,
+		waveLabel: waveLabel,
+		repeats: repeats,
+		sineY: sineY,
 		patternCopy: patternCopy,
 		pitchforkOrigin: pitchforkOrigin,
 		priceOn: priceOn,

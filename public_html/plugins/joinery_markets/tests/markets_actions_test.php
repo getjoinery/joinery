@@ -181,6 +181,13 @@ $pid = (int)($pos['drawing']['id'] ?? 0);
 if ($pid) { harness_register_model('MarketDrawing', $pid); }
 check(($pos['drawing']['style'] ?? null) == array('account' => 5000.0, 'risk' => 100.0, 'rows' => 5), 'Number settings are held to their limits, whole numbers rounded, and one that is not a number dropped', json_encode($pos['drawing']['style'] ?? null));
 markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'long', 'points' => array_slice($three, 0, 1))), 'A long position saved with only its entry is refused', 'not complete');
+$six = array_merge($three, $three);
+$wave = markets_ok(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'elliottimpulse', 'points' => $six, 'style' => array('degree' => 'minor'))), 'An Elliott impulse wave saves with its six anchors');
+$wid = (int)($wave['drawing']['id'] ?? 0);
+if ($wid) { harness_register_model('MarketDrawing', $wid); }
+check(($wave['drawing']['style']['degree'] ?? null) === 'minor', 'A wave keeps its degree', json_encode($wave['drawing']['style'] ?? null));
+$odd = markets_ok(markets_call('markets_drawing_save', $ann, array('id' => $wid, 'symbol' => 'QQQ', 'kind' => 'elliottimpulse', 'points' => $six, 'style' => array('degree' => 'galactic'))), 'A wave given a degree that does not exist still saves');
+check(!array_key_exists('degree', (array)($odd['drawing']['style'] ?? array())), 'A degree that does not exist is dropped', json_encode($odd['drawing']['style'] ?? null));
 
 section('One member cannot reach another\'s lines');
 
@@ -204,7 +211,7 @@ check($model_refused, 'The model itself refuses a write by someone who does not 
 
 markets_ok(markets_call('markets_drawing_delete', $ann, array('id' => $rid)), 'The owner deletes a line');
 $after = markets_ok(markets_call('markets_drawings', $ann, array('symbol' => 'QQQ')), 'The list after');
-check(array_map('intval', array_column($after['drawings'] ?? array(), 'id')) === array_values(array_filter(array($hid, $fid, $bid, $pid))), 'It is gone, and the other drawings are not', json_encode(array_column($after['drawings'] ?? array(), 'id')));
+check(array_map('intval', array_column($after['drawings'] ?? array(), 'id')) === array_values(array_filter(array($hid, $fid, $bid, $pid, $wid))), 'It is gone, and the other drawings are not', json_encode(array_column($after['drawings'] ?? array(), 'id')));
 markets_refused(markets_call('markets_drawing_delete', $ann, array('id' => $rid)), 'Deleting it twice is refused');
 
 // =====================================================================

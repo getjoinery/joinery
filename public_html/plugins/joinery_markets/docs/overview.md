@@ -7,7 +7,7 @@ Everything on the chart belongs to the member looking at it. Layout, watchlist a
 ## What the member sees
 
 - **The bar across the top** — the symbol box, the interval buttons (1m, 5m, 15m, 30m, 1h, 4h, D, W), the extended-hours switch, the Indicators menu, the time-zone switch, a jump to the newest bar, the watchlist switch, and a chip naming the price source.
-- **The drawing toolbar down the left** — the cursor, the line tools, the Fibonacci and Gann tools, the forecasting and measuring tools, the magnet, stay in drawing mode, lock all, hide all, and remove all. See [Drawings](#drawings).
+- **The drawing toolbar down the left** — the cursor, the line tools, the Fibonacci and Gann tools, the patterns, the forecasting and measuring tools, the magnet, stay in drawing mode, lock all, hide all, and remove all. See [Drawings](#drawings).
 - **The chart** — a price pane with candles, and one pane underneath for each indicator that wants its own. Wheel zooms, drag pans, dragging the price axis stretches it (double-click the axis to fit again), and the dividers between panes drag.
 - **The watchlist** — symbol, last price, change, percent change and the extended-hours move. Click a row to open it; drag rows to reorder.
 - **Demo data** — until a price source is connected the chart runs on made-up prices. A banner says so and the chart carries a DEMO watermark.
@@ -127,6 +127,9 @@ The toolbar down the left of the chart holds the drawing tools in groups. A grou
 | | Pitchforks | Pitchfork (`pitchfork`), Schiff (`schiff`), Modified Schiff (`mschiff`), Inside (`ipitchfork`), 3 each |
 | Fibonacci and Gann | Fibonacci | Fib retracement (`fib`, 2), Trend-based fib extension (`fibext`, 3), Fib channel (`fibchannel`, 3), Fib time zone (`fibtime`, 2), Fib speed resistance fan (`fibfan`, 2), Trend-based fib time (`fibtrendtime`, 3), Fib circles (`fibcircles`, 2), Fib spiral (`fibspiral`, 2), Fib speed resistance arcs (`fibarcs`, 2), Fib wedge (`fibwedge`, 3), Pitchfan (`pitchfan`, 3) |
 | | Gann | Gann box (`gannbox`, 2), Gann square fixed (`gannfixed`, 2), Gann square (`gannsquare`, 2), Gann fan (`gannfan`, 2) |
+| Patterns | Chart patterns | XABCD pattern (`xabcd`, 5), Cypher pattern (`cypher`, 5), Head and shoulders (`headshoulders`, 7), ABCD pattern (`abcd`, 4), Triangle pattern (`trianglepattern`, 4), Three drives pattern (`threedrives`, 6) |
+| | Elliott waves | Impulse (`elliottimpulse`, 6), Correction (`elliottcorrect`, 4), Triangle (`elliotttriangle`, 6), Double combo (`elliottdouble`, 4), Triple combo (`elliotttriple`, 6) |
+| | Cycles | Cyclic lines (`cycliclines`, 2), Time cycles (`timecycles`, 2), Sine line (`sineline`, 2) |
 | Forecasting | Forecasting | Long position (`long`) and Short position (`short`), one click and 3 anchors each; Position forecast (`forecast`, 2), Bars pattern (`barspattern`, 2 clicks, 3 anchors), Sector (`sector`, 3) |
 | | Volume-based | Anchored VWAP (`avwap`, 1), Fixed range volume profile (`fixedvp`, 2), Anchored volume profile (`anchoredvp`, 1) |
 | | Measurers | Price range (`pricerange`, 2), Date range (`daterange`, 2), Date and price range (`datepricerange`, 2) |
@@ -147,6 +150,10 @@ How the tools measure:
 - **Disjoint channel**: the second line starts at the third click and mirrors the first. **Flat top/bottom**: a level at the third click's price under the trendline's span.
 - **Gann box**: price and time divided at its levels. **Gann fan**: the 1x1 line through the second click, the others steeper or shallower by their ratio. **Gann square**: a grid at levels 0 to 5, fans from the first corner and arcs; the fixed square keeps the price per bar it was drawn with, so dragging changes only its size.
 
+- **Harmonic patterns**: each point is named above a high and below a low; dashed lines carry the ratios of price moves. XABCD: AB of XA, BC of AB, CD of BC, AD of XA. Cypher: AB of XA, XC of XA, CD of XC. ABCD: BC of AB, CD of BC. Three drives: each pullback of the drive before it and each drive of the pullback before it.
+- **Head and shoulders**: seven points; the neckline runs through the two troughs either side of the head, from the first point to the last. **Triangle pattern**: the sides through A-C and B-D run to where they meet, when that is ahead of D and within three widths of the pattern, else to D.
+- **Elliott waves**: the first point is the start and has no label; the rest are numbered or lettered in the degree chosen in Settings: Cycle (IV, B), Primary (④, Ⓑ), Intermediate (4), (B), the default, Minor (4, B), Minute ((iv), (b)), Minuette (iv, b).
+- **Cycles**: cyclic lines repeat the clicked interval from the first click to the right edge. Time cycles stand half-ellipses on the first click's price, one interval wide and as tall as the second click, repeated both ways. The sine line crests at the first click and troughs at the second, carried across the chart.
 - **Long and short position**: one click is the entry; the target and stop start 15% of the visible prices away and the box about 160 pixels wide. Handles move the entry, the target, the stop and the right edge. The labels show each level's distance and amount, the quantity (account size times risk percent, over the distance to the stop) and the risk/reward ratio. Over the bars inside the box, the first to reach the target or the stop closes the trade (a bar reaching both counts as stopped) and the closed P&L shows; until then it shows the open P&L at the last close.
 - **Position forecast**: an arrow from the first click to the second, with the change, bars and time. It reads Success once the price reaches the target, or Failure when the target's time passes first.
 - **Bars pattern**: the bars between the two clicks copied to a third anchor, first placed just after them; drag it anywhere. Mirrored runs the copy backwards, Flipped turns it upside down.
@@ -158,7 +165,7 @@ The Ghost feed tool from the same menu (candles sketched along any number of cli
 
 ### Adding a tool
 
-Add a `tool()` to `markets-tools.js`: its label, group and section, `clicks` (and `anchors` with an `expand()` when it stores more than are clicked), defaults (levels as `{ v, on, c }`), the `settings` its dialog shows (names, or `{ num, label, min, max, step }` for a number), an icon, and `build(P, s, g)`, which returns the shapes to draw (the list is at the top of the file). Add its kind and anchor count to `MarketDrawing::KINDS`; `markets_tools_test` fails until the two lists match. A new style key also needs a place in `Markets::cleanStyle()`.
+Add a `tool()` to `markets-tools.js`: its label, group and section, `clicks` (and `anchors` with an `expand()` when it stores more than are clicked), defaults (levels as `{ v, on, c }`), the `settings` its dialog shows (names, `{ num, label, min, max, step }` for a number, or `{ pick, label, options }` for a choice), an icon, and `build(P, s, g)`, which returns the shapes to draw (the list is at the top of the file). Add its kind and anchor count to `MarketDrawing::KINDS`; `markets_tools_test` fails until the two lists match. A new style key also needs a place in `Markets::cleanStyle()`.
 
 ## Price sources
 
@@ -200,7 +207,7 @@ The three sealed values (the app secret and the two token columns) are declared 
 |---|---|---|
 | `markets_math` | safe (needs node) | Every indicator's numbers against longhand working, the exchange clock against the server's, bar slots, rolling up |
 | `markets_sample_source` | safe | The demo source behaves like a feed |
-| `markets_tools` | safe (needs node) | Where each drawing tool puts its lines, against the rule it follows; trade outcomes, VWAP and the volume profile against longhand working; the server's kinds match the page's |
+| `markets_tools` | safe (needs node) | Where each drawing tool puts its lines, against the rule it follows; trade outcomes, VWAP and the volume profile against longhand working; pattern ratios, Elliott labels and cycles; the server's kinds match the page's |
 | `markets_actions` | test-db | Each action, per-member isolation, the OAuth provider's discovery |
 | `markets_schwab_source` | safe | What the Schwab driver asks and how it translates canned answers; each way Schwab can say no |
 | `markets_saved_bars` | test-db | Filling within a budget, holidays, a source whose history ends early, reading kept days past the reach, stepping over a gap, the task's per-member behaviour |

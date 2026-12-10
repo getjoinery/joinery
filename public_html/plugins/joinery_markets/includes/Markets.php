@@ -4,6 +4,7 @@
  * like, which price source answers for a member, and the checks on what a
  * member saves.
  *
+ * @version 1.3.2 - Elliott wave degree
  * @version 1.3.1 - number settings for the forecasting tools
  * @version 1.3.0 - drawing kinds from MarketDrawing::KINDS; levels and switches in a drawing's style
  * @version 1.2.0 - CONNECTED_SOURCE
@@ -186,6 +187,9 @@ class Markets {
 	/** Style switches a drawing may carry; each is kept as true or false. */
 	const STYLE_FLAGS = array('extend_left', 'extend_right', 'fill', 'mid', 'reverse', 'labels', 'prices', 'grid', 'fans', 'arcs', 'full', 'mirror', 'flip');
 
+	/** The Elliott wave degrees a wave's labels may be written at. */
+	const WAVE_DEGREES = array('cycle', 'primary', 'intermediate', 'minor', 'minute', 'minuette');
+
 	/** Number settings a drawing may carry, each held between its limits: [low, high, whole number]. */
 	const STYLE_NUMBERS = array(
 		'upper' => array(0.0, 10.0, false), 'lower' => array(0.0, 10.0, false), 'account' => array(0.0, 1e12, false),
@@ -240,6 +244,9 @@ class Markets {
 				}
 				$out[$key] = $levels;
 			}
+		}
+		if (isset($style['degree']) && in_array($style['degree'], self::WAVE_DEGREES, true)) {
+			$out['degree'] = $style['degree'];
 		}
 		if (isset($style['text']) && is_string($style['text']) && $style['text'] !== '') {
 			$out['text'] = mb_substr($style['text'], 0, 80);

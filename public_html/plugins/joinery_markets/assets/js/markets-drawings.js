@@ -27,7 +27,7 @@
  * and `remove` functions it was given (markets-app.js posts them), and the
  * undo list lives only as long as the page.
  *
- * @version 2.1.0
+ * @version 2.2.0
  */
 (function (root) {
 	'use strict';
@@ -734,7 +734,7 @@
 		}
 	};
 
-	/** Price and time marks for the chart's axes, for the selected drawing (as on TradingView) and lines that mark one value. */
+	/** Price and time marks for the chart's axes, for the selected drawing and lines that mark one value. */
 	Drawings.prototype.tags = function () {
 		var out = { prices: [], times: [] };
 		if (this.hidden) { return out; }
@@ -960,6 +960,20 @@
 				levelTable('levels', tool.settings.indexOf('tlevels') >= 0 ? (drawing.kind === 'gannsquare' || drawing.kind === 'gannfixed' ? 'Grid levels' : 'Price levels') : 'Levels');
 			} else if (setting === 'tlevels') {
 				levelTable('tlevels', drawing.kind === 'gannsquare' || drawing.kind === 'gannfixed' ? 'Fans (price per time against 1x1)' : 'Time levels');
+			} else if (setting && setting.pick) {
+				var prow = el('label', 'jy-markets-field');
+				prow.appendChild(document.createTextNode(setting.label));
+				var sel = el('select');
+				setting.options.forEach(function (o) {
+					var opt = el('option');
+					opt.value = o[0];
+					opt.textContent = o[1];
+					sel.appendChild(opt);
+				});
+				sel.value = String(style[setting.pick]);
+				prow.appendChild(sel);
+				dialog.appendChild(prow);
+				read.push(function (out) { out[setting.pick] = sel.value; });
 			} else if (setting && setting.num) {
 				var nrow = el('label', 'jy-markets-field');
 				nrow.appendChild(document.createTextNode(setting.label));
