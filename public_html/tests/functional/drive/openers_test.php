@@ -50,7 +50,9 @@ function opener_keys($export) {
 }
 
 DriveHelper::resetOpenersForTest();
-harness_defer(function () { DriveHelper::resetOpenersForTest(); });
+// Only what this test registers: no plugin's declared opener or creator is read.
+PluginContracts::useForTest(null, array());
+harness_defer(function () { DriveHelper::resetOpenersForTest(); PluginContracts::resetForTests(); });
 
 // ---------------------------------------------------------------------------
 section('registration and the extension match');

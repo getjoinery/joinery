@@ -16,6 +16,7 @@
  * person's reply is emailed to them with a link back to it
  * (specs/hosting_after_purchase.md H1).
  *
+ * @version 0.4.0 - what a plugin records about a member is declared in its plugin.json (contract support_desk.member_facts)
  * @version 0.3.0 - what this node records about a signed-in member reaches the assistant and the hand-off
  *                  (registerMemberFacts), with the page they asked from
  * @version 0.2.0 - a signed-in member's threads are theirs: open anywhere they are signed in, handed to a person
@@ -26,7 +27,7 @@ class SupportWidget {
 
 	const SESSION_KEY = 'support_desk_widget';
 
-	/** @var callable[] What this node records about a member (registerMemberFacts). */
+	/** @var callable[] What this node records about a member, named in code (registerMemberFacts). */
 	private static $member_facts = array();
 
 	/**
@@ -34,8 +35,12 @@ class SupportWidget {
 	 * assistant and for whoever a thread is handed to: fn(int $user_id,
 	 * string $route): string[], one plain line each (a hosting plugin: their
 	 * sites and each one's state). $route is the page the member asked from,
-	 * so the provider can mark what they were looking at. Registered from the
-	 * plugin's bootstrap.
+	 * so the provider can mark what they were looking at. Declared in the
+	 * plugin's plugin.json, naming a public static method:
+	 *
+	 *   "contracts": { "support_desk.member_facts": [ { "class": "SmHosting", "method": "support_lines" } ] }
+	 *
+	 * registerMemberFacts() names one in code (a test's stand-in).
 	 */
 	public static function registerMemberFacts(callable $fn): void {
 		self::$member_facts[] = $fn;
@@ -46,9 +51,19 @@ class SupportWidget {
 		if ($user_id <= 0) {
 			return array();
 		}
-		PluginBootstraps::load();
+		$providers = self::$member_facts;
+		try {
+			foreach (PluginContracts::entries('support_desk.member_facts') as $entry) {
+				$fn = PluginContracts::callableOf($entry);
+				if ($fn !== null) {
+					$providers[] = $fn;
+				}
+			}
+		} catch (\Throwable $e) {
+			error_log('[support_desk] declared member facts could not be read: ' . $e->getMessage());
+		}
 		$lines = array();
-		foreach (self::$member_facts as $fn) {
+		foreach ($providers as $fn) {
 			try {
 				foreach ((array)$fn($user_id, $route) as $line) {
 					$line = trim(preg_replace('/\s+/', ' ', (string)$line));

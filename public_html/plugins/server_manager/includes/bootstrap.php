@@ -6,12 +6,13 @@
  * Registrations only: no request work, no output, nothing that assumes a
  * signed-in user.
  *
- * Registers the conditions this management node watches on every node as
- * incident sources (IncidentSources), which the Reconcile Incidents task turns
- * into incidents (incident_triage.md). All read stored facts and never probe.
- * Incidents as a source of core's Tracking, the fulfilment providers and the
- * Incidents menu count are declared in plugin.json (contracts).
+ * It re-seals a kept root password when its holder's vault key rotates, and
+ * says where a buyer who confirms their email lands. What else the plugin
+ * plugs into is declared in plugin.json (contracts); the incident sources are
+ * the classes in includes/incident_sources/.
  *
+ * @version 1.42 - the incident sources are found by folder; the token counter, the setup wizard's quiet pages and the
+ *                support desk's member facts are declared in plugin.json (contracts)
  * @version 1.41 - the Tracking source, the fulfilment providers and the Incidents menu count are declared in plugin.json (contracts)
  * @version 1.40 - the plane:docker_series incident source (a newer Docker release series than a host's automatic updates take)
  * @version 1.39 - the plane:parser_jail incident source (the parser jail cannot run where the site runs)
@@ -70,39 +71,10 @@
  * @version 1.0
  */
 
-foreach (array('IncidentSourceSiteDown', 'IncidentSourceBackupFailed', 'IncidentSourceBackupsStopped', 'IncidentSourceBackupUnverified',
-	'IncidentSourceFailedUnits', 'IncidentSourceCertificate', 'IncidentSourceAgentSilent', 'IncidentSourceUnmanageable',
-	'IncidentSourceMonitoringBroken', 'IncidentSourceMachineTransfer', 'IncidentSourceReleaseLog', 'IncidentSourceReleaseLogBlind',
-	'IncidentSourceTestCloudCleanup', 'IncidentSourceAgentUpdateRefused', 'IncidentSourceAgentBundleRefused',
-	'IncidentSourceReleaseLogEntry', 'IncidentSourceReleaseLogTailBlind', 'IncidentSourceCustomerBackups',
-	'IncidentSourceDataRootLocked', 'IncidentSourceMailGateway', 'IncidentSourceSiteCodeUnverified',
-	'IncidentSourceCloudAccountKey', 'IncidentSourceDataRootStopped', 'IncidentSourceKernelWarning',
-	'IncidentSourceKernelSettings', 'IncidentSourceConnectionTable', 'IncidentSourceSiteRefresh', 'IncidentSourceTwoLayers',
-	'IncidentSourceSecurityFixPending', 'IncidentSourceOldCodeServing',
-	'IncidentSourceBreakGlassAttention', 'IncidentSourceBreakGlassNoHolder', 'IncidentSourceNeverDo',
-	'IncidentSourceUnsealDaemon', 'IncidentSourceAgentNotAdmitted', 'IncidentSourceBuyerMailFailed',
-	'IncidentSourceSiteNoRelaySlot', 'IncidentSourceSiteBuildFailed', 'IncidentSourceFixAheadOfUbuntu',
-	'IncidentSourcePackageFixUbuntuNewer', 'IncidentSourceRebootNotBack', 'IncidentSourceParserJail', 'IncidentSourceDockerSeries') as $incident_source) {
-	IncidentSources::register(new $incident_source());
-}
 // A kept root password is sealed to its holder's vault (beta_break_glass_root_access
 // 3.3): a key rotation of that vault re-wraps it. plugin.json declares
 // reseals, so a rotation refuses wherever this does not load.
 VaultUnlock::onReseal(VaultUnlock::modelReseal(array(CustomerCloudProvision::class)));
-// Incident analysis spends model tokens through joinery_ai; they count toward
-// its monthly ceiling.
-if (class_exists('CostGuard') && method_exists('CostGuard', 'registerUsageCounter')) {
-	CostGuard::registerUsageCounter('incident_analysis', array('IncidentAnalyst', 'usage_since'));
-}
-
-// ---- Setup wizard: a hosting purchase under way is not interrupted, and nor
-// is the page a buyer reads straight after paying (Your Sites: the password
-// shown once, the DNS records to add, the Linode connection) ----
-SetupSteps::quietOn('/profile/server_manager');
-SetupSteps::quietOn('/profile/server_manager/*');
-// A self-hosted site's owner, sent here by their own site to link it to their
-// account for email and backups: the link is finished before the wizard starts.
-SetupSteps::quietOn('/services/authorize');
 
 // ---- A buyer who confirms their email lands on Your Sites: where the site
 // they are setting up, or just bought, is ----
@@ -110,9 +82,3 @@ Activation::registerLanding(function (User $user): string {
 	$sites = new MultiCustomerCloudProvision(array('user_id' => (int)$user->key, 'deleted' => false));
 	return $sites->count() > 0 ? '/profile/server_manager' : '';
 });
-
-// ---- The support desk knows a signed-in buyer's sites: the assistant answers
-// about the right one, and a conversation handed to a person names them ----
-if (class_exists('SupportWidget')) {
-	SupportWidget::registerMemberFacts(array('SmHosting', 'support_lines'));
-}

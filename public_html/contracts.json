@@ -1,5 +1,5 @@
 {
-    "_comment": "The contracts core declares: what a plugin may implement by listing entries under 'contracts' in its plugin.json. Read by PluginContracts without running any plugin code. Each contract: summary (plain words for the Plugins page), status (alpha, beta or stable when it is on the public list, internal when it is not), fields (each a kind: text, class (with 'implements' when the class must implement an interface), method (with 'of' naming the entry's class field), path or bool, and whether required), unique (the field whose value one plugin alone may hold), reserved (values of that field core itself holds). See docs/plugin_developer_guide.md § Declaring what a plugin implements.",
+    "_comment": "The contracts core declares: what a plugin may implement by listing entries under 'contracts' in its plugin.json. Read by PluginContracts without running any plugin code. Each contract: summary (plain words for the Plugins page), status (alpha, beta or stable when it is on the public list, internal when it is not), fields (each a kind: text, class (with 'implements' when the class must implement an interface), method (with 'of' naming the entry's class field), path, bool, list (of strings) or map (of strings), and whether required), unique (the field whose value one plugin alone may hold), reserved (values of that field core itself holds), folder (the contract is found by folder: every class in that folder of a plugin is an entry, and nothing is listed). See docs/plugin_developer_guide.md § Declaring what a plugin implements.",
     "seo_entity": {
         "summary": "describes its pages for search engines",
         "status": "alpha",
@@ -159,6 +159,81 @@
         "fields": {
             "label": { "kind": "text",  "required": true },
             "class": { "kind": "class", "required": true }
+        }
+    },
+    "admin_notice": {
+        "summary": "shows a notice above every admin page",
+        "status": "internal",
+        "unique": "name",
+        "reserved": ["managed_domain", "hosted_plan", "second_factor", "parser_jail", "unseal_daemon", "vault_host", "secret_replacement", "host_converger", "certificates", "site_backup", "backup_objects", "outbound_transfer", "recipe_case", "agent_log_access", "tracking"],
+        "fields": {
+            "name":   { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "drive_creator": {
+        "summary": "makes a new kind of file in Drive",
+        "status": "internal",
+        "unique": "key",
+        "fields": {
+            "key":       { "kind": "text",   "required": true },
+            "label":     { "kind": "text",   "required": true },
+            "action":    { "kind": "text",   "required": true },
+            "params":    { "kind": "map",    "required": false },
+            "class":     { "kind": "class",  "required": true },
+            "available": { "kind": "method", "required": false, "of": "class" }
+        }
+    },
+    "drive_opener": {
+        "summary": "opens files kept in Drive",
+        "status": "internal",
+        "unique": "key",
+        "fields": {
+            "key":        { "kind": "text",   "required": true },
+            "label":      { "kind": "text",   "required": true },
+            "extensions": { "kind": "list",   "required": true },
+            "class":      { "kind": "class",  "required": true },
+            "url":        { "kind": "method", "required": true,  "of": "class" },
+            "explain":    { "kind": "method", "required": false, "of": "class" },
+            "available":  { "kind": "method", "required": false, "of": "class" }
+        }
+    },
+    "email_template_vars": {
+        "summary": "fills in links in its email templates",
+        "status": "internal",
+        "fields": {
+            "templates": { "kind": "list",   "required": true },
+            "class":     { "kind": "class",  "required": true },
+            "method":    { "kind": "method", "required": true, "of": "class" }
+        }
+    },
+    "setup_quiet_page": {
+        "summary": "keeps the setup wizard off pages a person must finish first",
+        "status": "internal",
+        "fields": {
+            "path": { "kind": "path", "required": false },
+            "area": { "kind": "text", "required": false },
+            "page": { "kind": "text", "required": false }
+        }
+    },
+    "space_type": {
+        "summary": "names a kind of space people post in",
+        "status": "internal",
+        "unique": "type",
+        "fields": {
+            "type":  { "kind": "text",  "required": true },
+            "class": { "kind": "class", "required": true }
+        }
+    },
+    "tier_offers": {
+        "summary": "sells the subscription tiers on the plans page",
+        "status": "internal",
+        "fields": {
+            "class":  { "kind": "class",  "required": true },
+            "offers": { "kind": "method", "required": true,  "of": "class" },
+            "notice": { "kind": "method", "required": false, "of": "class" },
+            "live":   { "kind": "method", "required": false, "of": "class" }
         }
     },
     "tracking_source": {

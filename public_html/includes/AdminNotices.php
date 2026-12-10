@@ -13,12 +13,19 @@
  * appears. Renderers run on every admin page load, so they read STORED facts
  * (a settings row, a column a task stamped) and never probe anything.
  *
- * Core notices are fixed and render first. Plugins register from their
- * bootstrap (docs/plugin_developer_guide.md § Bootstrap); the registry pulls
- * the bootstraps in itself before rendering, so a bootstrap-side registration
- * is all a plugin needs. A renderer that throws is logged and skipped — an
- * admin page never fails to render because a notice could not decide.
+ * Core notices are fixed and render first. A plugin declares its notice in
+ * its plugin.json:
  *
+ *   "contracts": { "admin_notice": [
+ *       { "name": "mailbox_attention", "class": "MailboxAttentionNotice", "method": "render" } ] }
+ *
+ * The method is public and static and takes no arguments. A renderer that
+ * throws is logged and skipped — an admin page never fails to render because
+ * a notice could not decide. register() is for a test's stand-in, which holds
+ * its name over a declared notice. The names core holds are listed as
+ * reserved in contracts.json.
+ *
+ * @version 1.14 - plugin notices are declared in plugin.json (contract admin_notice); no bootstrap is loaded
  * @version 1.13 - tracking joins the core notices (specs/issue_tracking.md WP1)
  * @version 1.12 - secret_replacement joins the core notices (specs/security_weak_spots_2026_11.md WP6)
  * @version 1.11 - vault_host joins the core notices (specs/security_weak_spots_2026_11.md WP3)
@@ -34,7 +41,7 @@
  * @version 1.1 - second_factor joins the core notices (security_inventory S4)
  */
 class AdminNotices {
-	/** @var array<string, callable> plugin renderers, by name */
+	/** @var array<string, callable> renderers registered in code, by name */
 	private static $renderers = array();
 
 	/** Core notices, in render order. Each is a callable returning HTML or ''. */
@@ -109,25 +116,45 @@ class AdminNotices {
 		self::$renderers[$name] = $renderer;
 	}
 
-	/** Names of the registered plugin renderers, in registration order. */
+	/** Names of the renderers registered in code, in registration order. */
 	public static function registered(): array {
 		return array_keys(self::$renderers);
 	}
 
+	/** The names core's own notices hold, in render order. */
+	public static function coreNames(): array {
+		return array_keys(self::coreRenderers());
+	}
+
+	/** Every notice's name, in render order: core's, those registered in code, the declared ones. */
+	public static function names(): array {
+		return array_keys(self::renderers());
+	}
+
+	/** Every renderer by name, in render order; the first to hold a name keeps it. */
+	private static function renderers(): array {
+		$renderers = self::coreRenderers() + self::$renderers;
+		try {
+			foreach (PluginContracts::entries('admin_notice') as $entry) {
+				if (isset($renderers[$entry['name']])) {
+					continue;
+				}
+				$renderer = PluginContracts::callableOf($entry);
+				if ($renderer !== null) {
+					$renderers[$entry['name']] = $renderer;
+				}
+			}
+		} catch (\Throwable $e) {
+			// Every admin page draws the notices: it draws without plugin ones.
+			error_log('[AdminNotices] declared notices could not be read: ' . $e->getMessage());
+		}
+		return $renderers;
+	}
+
 	/** Every notice with something to say, concatenated. '' when all are quiet. */
 	public static function render(): string {
-		// Plugin bootstraps are lazy; the registry pulls them in so a bootstrap-
-		// side registration is live before the first admin page asks.
-		if (class_exists('PluginBootstraps')) {
-			try {
-				PluginBootstraps::load();
-			} catch (\Throwable $e) {
-				error_log('[AdminNotices] plugin bootstraps failed to load: ' . $e->getMessage());
-			}
-		}
-
 		$out = '';
-		foreach (self::coreRenderers() + self::$renderers as $name => $renderer) {
+		foreach (self::renderers() as $name => $renderer) {
 			try {
 				$out .= (string)call_user_func($renderer);
 			} catch (\Throwable $e) {
@@ -137,7 +164,7 @@ class AdminNotices {
 		return $out;
 	}
 
-	/** Forget every plugin registration (tests only). */
+	/** Forget every registration made in code (tests only). */
 	public static function resetForTests(): void {
 		self::$renderers = array();
 	}

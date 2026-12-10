@@ -262,7 +262,7 @@ after it.
 pulls plugin bootstraps in itself before anyone reads it, so a bootstrap-side
 registration is all a step needs to appear in `/setup`, the header pill, and
 the login gate. A page the login gate must not interrupt, such as a step of a
-purchase, is named the same way: `SetupSteps::quietOn('/exact/path')`, or `SetupSteps::quietOn('/a/path/*')` for every page under it. Keep the step's `render_file` partial under the plugin's
+purchase, is listed in `plugin.json` under `contracts.setup_quiet_page`: `{ "path": "/exact/path" }`, `{ "path": "/a/path/*" }` for every page under it, or `{ "area": "cart", "page": "checkout" }` for a page one of the plugin's own areas lists. Keep the step's `render_file` partial under the plugin's
 `includes/` (not `views/`, which would make it routable), and keep `status()`
 cheap — it runs when the wizard or pill asks, wrapped so a throw reads as
 not-started rather than a fatal. The mailbox plugin's `mail_import` step is
@@ -270,10 +270,9 @@ the reference implementation.
 
 **Contributing admin-header notices.** A plugin that learns something every
 operator must know wherever they are — mail that has stopped arriving, a
-credential about to lapse — registers a renderer into the `AdminNotices`
-registry from its bootstrap (`AdminNotices::register('name', callable)`; see
-`docs/admin_pages.md` § Admin header notices). The registry pulls plugin
-bootstraps in itself before rendering. The renderer runs on every admin page
+credential about to lapse — declares a renderer in its `plugin.json` under
+`contracts.admin_notice` (a name, a class and a public static method; see
+`docs/admin_pages.md` § Admin header notices). The renderer runs on every admin page
 load, so it reads stored facts only and returns `''` unless there is something
 to do. The mailbox plugin's `MailboxAttentionNotice` is the reference
 implementation.
@@ -468,10 +467,14 @@ $signup = SiteLinkRegistry::link('newsletter_signup');   // null: show no form
 
 The roles are `suggested_page` (the 404 page's suggestions), `newsletter_signup` (where a theme's newsletter form posts), `homepage` (a page the settings page offers as the site's homepage; the homepage then renders that page at `/`, or the welcome page while the plugin or its route's `check_setting` is off), `menu_link` (pages the menu editor offers) and `call` (starting a call from elsewhere, such as the Call button in a conversation: `url` is the member's calls page and `action` the API action that starts a call and returns its link as `url`). An offer returns `['label' => ..., 'url' => ...]`, optionally with `'action' => 'plugin/action'`, or null for "not now".
 
-Email templates name an area page through a variable the sender fills from the area (`*subscriptions_url*`, `*billing_url*`), never `*web_dir*/...` The plugin supplies the variable once, for every sender of the template, from its `includes/bootstrap.php`:
+Email templates name an area page through a variable the sender fills from the area (`*subscriptions_url*`, `*billing_url*`), never `*web_dir*/...` The plugin supplies the variable once, for every sender of the template, in its `plugin.json`, naming a public static method that returns variable name => value:
 
-```php
-EmailTemplateVars::provide(array('subscription_cancelled', 'subscription_expired'), array('SubscriptionEmails', 'link_vars'));
+```json
+"contracts": {
+  "email_template_vars": [
+    { "templates": ["subscription_cancelled", "subscription_expired"], "class": "SubscriptionEmails", "method": "link_vars" }
+  ]
+}
 ```
 
 `EmailTemplateRenderer::fill_template()` merges these into every send of the named templates; a value the sender passes for the same name wins.
@@ -1454,6 +1457,8 @@ Core's contracts are declared in `contracts.json` at the `public_html/` root. Ea
 | `path` | A same-site address: it starts with one `/` and carries no scheme or host. |
 | `method` | The name of a public static method the entry's class itself declares. The contract's owner calls it. |
 | `bool` | `true` or `false`. |
+| `list` | A list of non-empty strings, at least one. |
+| `map` | An object whose values are strings. |
 
 A contract may name one field whose value a single plugin holds (`unique`), such as `type` above.
 
@@ -1477,6 +1482,16 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `content_report_handler` | `type`, `class` (a `ContentReportHandler`) | [Social Features](social_features.md) |
 | `tracking_source` | `key`, `class` (a `TrackingSource`) | [Tracking](tracking.md) |
 | `tracking_tracker` | `key`, `class` (a `TrackingTracker`) | [Tracking](tracking.md) |
+| `space_type` (internal) | `type`, `class` | [Social Features](social_features.md) |
+| `setup_quiet_page` (internal) | `path`, or `area` and `page` | [Bootstrap](#bootstrap-declarative), *Contributing setup wizard steps* |
+| `admin_notice` (internal) | `name`, `class`, `method` | [Admin Pages](admin_pages.md) |
+| `drive_opener` (internal) | `key`, `label`, `extensions`, `class`, `url`, optional `explain`, `available` | [Drive](drive.md#opening-files-with-a-plugin) |
+| `drive_creator` (internal) | `key`, `label`, `action`, `class`, optional `params`, `available` | [Drive](drive.md#opening-files-with-a-plugin) |
+| `tier_offers` (internal) | `class`, `offers`, optional `notice`, `live` | [Subscription Tiers](subscription_tiers.md) |
+| `email_template_vars` (internal) | `templates`, `class`, `method` | [Page Addresses](#page-addresses) |
+| `joinery_ai.usage_counter` (Joinery AI's, internal) | `name`, `class`, `method` | [Joinery AI](../plugins/joinery_ai/docs/overview.md) |
+| `support_desk.member_facts` (Support Desk's, internal) | `class`, `method` | [Support Desk](../plugins/support_desk/docs/overview.md) |
+| `server_manager.incident_source` (Server Manager's, internal) | found by folder | [Server Manager](../plugins/server_manager/docs/overview.md) |
 | `store.fulfillment` (Store's) | `key`, `class` (a `FulfillmentProvider`) | [Store](../plugins/store/docs/overview.md) |
 | `store.checkout_requirement` (Store's) | `class` (extends `AbstractProductRequirement`) | [Product Requirements](../plugins/store/docs/product_requirements.md) |
 
@@ -1509,6 +1524,21 @@ Another plugin implements it under the owner's name, a dot and the contract's na
 ```
 
 Such a contract has entries only while its owner is active, so the implementing plugin writes no check for whether the owner is there. Where the owner is not installed, the entries cannot be checked and are accepted; where it is installed, they are held to its declaration, switched on or off. `implements` may name a parent class of the owner's in place of an interface.
+
+**A contract found by folder.** For a thing a plugin has many of, a declaration names a `folder` under `includes/` or `data/` and one field, a class with `implements`:
+
+```json
+"ownContracts": {
+    "incident_source": {
+        "summary": "watches for a condition that needs a person",
+        "status": "internal",
+        "folder": "includes/incident_sources",
+        "fields": { "class": { "kind": "class", "required": true, "implements": "IncidentSource" } }
+    }
+}
+```
+
+Nothing is listed under `contracts` for it. Every class in that folder of an active plugin that is not abstract and implements the interface is an entry; `PluginContracts::instances()` makes the objects. A class there that does not implement the interface is passed over.
 
 ### File Origin Tags (Declarative)
 

@@ -1,7 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.4",
-    "bootstrap": "includes/bootstrap.php",
+    "version": "1.0.5",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",
@@ -49,6 +48,23 @@
         ],
         "request_word": [
             { "word": "coupon", "class": "ShoppingCart", "method": "capture_coupon_word" }
+        ],
+        "tier_offers": [
+            { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers" }
+        ],
+        "email_template_vars": [
+            { "templates": ["subscription_cancelled", "subscription_downgraded", "subscription_expired",
+                            "subscription_payment_failed", "subscription_reactivated", "subscription_upgraded",
+                            "subscription_renewal_receipt", "subscription_renewal_reminder"],
+              "class": "SubscriptionEmails", "method": "link_vars" }
+        ],
+        "setup_quiet_page": [
+            { "area": "cart", "page": "cart" },
+            { "area": "cart", "page": "checkout" },
+            { "area": "cart", "page": "charge" },
+            { "area": "cart", "page": "confirm" },
+            { "area": "account", "page": "subscriptions" },
+            { "area": "account", "page": "billing" }
         ]
     },
     "areas": {

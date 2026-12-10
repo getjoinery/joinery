@@ -221,18 +221,21 @@ Tiers themselves are **core**: the model, tier levels, group membership (`grp_ca
 
 ### The plans page and the offers registry
 
-`/pricing` is core's page. It lists every active tier, and for each one asks the registered offers provider what is on offer. Core never names the plugin that sells tiers: the store registers from its bootstrap, and only while `products_active` and `subscriptions_active` are on.
+`/pricing` is core's page. It lists every active tier, and for each one asks the offers provider what is on offer. Core never names the plugin that sells tiers: the store declares the provider in its `plugin.json`, and it is the provider only while `products_active` and `subscriptions_active` are on (its `live` method).
 
-```php
-TierOfferRegistry::register(
-    function (SubscriptionTier $tier, string $period, ?int $user_id): array { /* offers */ },
-    function (): ?string { /* optional notice above the plans, HTML */ }
-);
+```json
+"contracts": {
+  "tier_offers": [
+    { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers" }
+  ]
+}
 ```
+
+Each names a public static method of the class: `offers(SubscriptionTier $tier, string $period, ?int $user_id): array`, the optional `notice(): ?string` (HTML above the plans) and the optional `live(): bool`.
 
 Each offer is an array: `name`, `summary` (HTML), `description` (HTML), `price` (formatted, no period), `period_suffix` (e.g. `/month`), `url` and `action`. `$period` is `month` or `year` (the page's `?page=year`). The `action` depends on who is looking: a visitor, or a member with no tier subscription, gets `buy`, with `url` naming the chosen price (the product page with `?product_version_id=`). A subscriber (a paid tier subscription, one cancelled at period end included) gets `current` for their own tier and `switch` for the others, whose `url` is the store's change-tier page with `?period=`; the member chooses the new tier there.
 
-The page answers only while the core `pricing_page` setting is on and a provider is registered; otherwise it is 404. `TierOfferRegistry::plansUrl()` returns `/pricing` while the page is shown and null otherwise, for any code that wants to link it. `TierOfferRegistry::plans($period, $user_id)` returns every active tier's offers, each with `tier` and `tier_name` added, whether or not the page is shown: for another page that lists plans (scrolldaddy's home page does). A theme replaces the page with its own `views/pricing.php`, reading the same page variables (`period`, `plans`, `notice`).
+The page answers only while the core `pricing_page` setting is on and a provider is live; otherwise it is 404. `TierOfferRegistry::plansUrl()` returns `/pricing` while the page is shown and null otherwise, for any code that wants to link it. `TierOfferRegistry::plans($period, $user_id)` returns every active tier's offers, each with `tier` and `tier_name` added, whether or not the page is shown: for another page that lists plans (scrolldaddy's home page does). A theme replaces the page with its own `views/pricing.php`, reading the same page variables (`period`, `plans`, `notice`).
 
 ### Where the upgrade prompt links
 

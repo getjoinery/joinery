@@ -27,6 +27,8 @@
  *           the entry names (the declaration says which: "of": "class")
  *   path    a same-site address: starts with one '/', no scheme, no host
  *   bool    true or false
+ *   list    a list of non-empty strings, at least one
+ *   map     an object whose values are strings
  *
  * and may name one field as `unique` (one plugin alone may hold a value) with
  * the values core itself holds as `reserved`.
@@ -43,6 +45,15 @@
  * unreadFor() names them for every sync to show.
  * A class field's "implements" may name a parent class in place of an
  * interface; the install check then passes a class that extends it.
+ *
+ * A contract may be found by folder: its declaration names a "folder" inside
+ * a plugin ("includes/incident_sources") and one field, a class that must
+ * implement an interface. A plugin then lists nothing: every class its folder
+ * declares that is not abstract and implements the interface is an entry. That
+ * is decided by reading text (the class's declaration line, its parents' and
+ * its interfaces'), so a helper beside them is never loaded on their account,
+ * and a class whose name core or an earlier plugin also declares is left out,
+ * since theirs is the one that would load. errorsFor() refuses such a name.
  *
  * Two questions are answered here.
  *
@@ -67,10 +78,10 @@
  * ownership check itself.
  *
  * The install check is stricter than run time in two places, both by reading
- * text: a class passes 'implements' only when it or a parent names the
- * interface itself (not through another interface that extends it), and a
- * method passes only when the named class's own file declares it (not when a
- * parent or a trait does).
+ * text: a class passes 'implements' when it, a parent or an interface one of
+ * them names reaches the interface, each read from the plugin's own files
+ * (one outside the plugin is asked of core), and a method passes only when the
+ * named class's own file declares it (not when a parent or a trait does).
  *
  * An internal contract is ours alone. Who built a plugin is on its row
  * (plg_trust): a plugin recorded as unsigned, unlogged or found in the site's
@@ -85,6 +96,7 @@
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.6.0 - the `list` and `map` kinds; a contract found by folder ("folder") (WP4)
  * @version 1.5.0 - an internal contract is ours alone: entries from a plugin Joinery did not build are not read; unreadFor() names them and the unchecked ones for a sync
  * @version 1.4.0 - contracts a plugin owns ("ownContracts", implemented as "plugin.contract"); "implements" may name a parent class (WP3)
  * @version 1.3.0 - callableOf(): the method an entry names, as a callable
@@ -97,7 +109,8 @@ class PluginContracts {
 	const NAME_PATTERN  = '/^[a-z][a-z0-9_]{0,63}$/';
 	const CLASS_PATTERN = '/^[A-Za-z_][A-Za-z0-9_]*$/';
 	const STATUSES      = array('alpha', 'beta', 'stable', 'internal');
-	const KINDS         = array('text', 'class', 'method', 'path', 'bool');
+	const KINDS         = array('text', 'class', 'method', 'path', 'bool', 'list', 'map');
+	const FOLDER_PATTERN = '/^(?:includes|data)(?:\/[a-z][a-z0-9_]{0,63})+$/';
 
 	/** @var array|null contract => declaration */
 	private static $declared = null;
@@ -117,7 +130,10 @@ class PluginContracts {
 	/** @var array<string,?object> class => the object instances() made of it, or null when it could not */
 	private static $instances = array();
 
-	/** @var array<string,true> Class::method pairs already reported as not callable */
+	/** @var array "plugin/folder" => array{classes: array<string,string>, types: array<string,string>}, each name => path */
+	private static $folder_classes = array();
+
+	/** @var array<string,true> what was already reported once: Class::method pairs not callable, folder classes left out */
 	private static $uncallable = array();
 
 	/** @var array plugin => class name => path, read from the plugin's files */
@@ -147,7 +163,7 @@ class PluginContracts {
 	/**
 	 * Every declared contract, keyed by name.
 	 *
-	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array}>
+	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array,folder:?string}>
 	 */
 	public static function declared(): array {
 		if (self::$declared !== null) return self::$declared;
@@ -171,7 +187,7 @@ class PluginContracts {
 	 * The contracts one plugin owns, keyed by full name ("store.fulfillment"),
 	 * read from "ownContracts" in its manifest. Works for a plugin that is off.
 	 *
-	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array}>
+	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array,folder:?string}>
 	 */
 	public static function ownedBy(string $plugin): array {
 		if (!isset(self::$owned[$plugin])) {
@@ -216,6 +232,7 @@ class PluginContracts {
 				'fields'   => $declaration['fields'],
 				'unique'   => $declaration['unique'] ?? null,
 				'reserved' => array_values((array)($declaration['reserved'] ?? array())),
+				'folder'   => $declaration['folder'] ?? null,
 			);
 		}
 		return $out;
@@ -283,8 +300,20 @@ class PluginContracts {
 				$errors[] = "'reserved' is a list of values of the unique field";
 			}
 		}
+		if (array_key_exists('folder', $declaration)) {
+			if (!is_string($declaration['folder']) || !preg_match(self::FOLDER_PATTERN, $declaration['folder'])) {
+				$errors[] = "'folder' names a folder under includes/ or data/, in lowercase";
+			}
+			$only = count($fields) === 1 ? reset($fields) : null;
+			if (!is_array($only) || ($only['kind'] ?? null) !== 'class' || ($only['required'] ?? null) !== true || !isset($only['implements'])) {
+				$errors[] = "a contract found by folder has one field: a required class with 'implements'";
+			}
+			if (array_key_exists('unique', $declaration) || array_key_exists('reserved', $declaration)) {
+				$errors[] = "a contract found by folder has no 'unique' or 'reserved'";
+			}
+		}
 		foreach (array_keys($declaration) as $key) {
-			if (!in_array($key, array('summary', 'status', 'fields', 'unique', 'reserved'), true)) {
+			if (!in_array($key, array('summary', 'status', 'fields', 'unique', 'reserved', 'folder'), true)) {
 				$errors[] = "unknown key '{$key}'";
 			}
 		}
@@ -336,6 +365,13 @@ class PluginContracts {
 		$held = array_fill_keys($declaration['reserved'], true);
 		foreach ($active as $plugin) {
 			if (isset($not_ours[$plugin])) continue;
+			if ($declaration['folder'] !== null) {
+				$field = (string)array_key_first($declaration['fields']);
+				foreach (self::folderEntries($plugin, $declaration['folder'], $declaration['fields'][$field]['implements']) as $class) {
+					$out[] = array($field => $class, '_plugin' => $plugin);
+				}
+				continue;
+			}
 			$block = self::blockOf($plugin);
 			if (!is_array($block) || !isset($block[$contract]) || !is_array($block[$contract])) continue;
 			foreach ($block[$contract] as $entry) {
@@ -381,6 +417,14 @@ class PluginContracts {
 				}
 			}
 		}
+		foreach (self::folderContracts() as $contract => $declaration) {
+			foreach (array_keys(self::classesInFolder($plugin, $declaration['folder'])['classes']) as $class) {
+				$problem = self::classProblem($plugin, $class);
+				if ($problem !== null) {
+					$errors[] = "{$declaration['folder']} (contract '{$contract}'): {$problem}";
+				}
+			}
+		}
 		if (!array_key_exists('contracts', $manifest)) {
 			return $errors;
 		}
@@ -412,6 +456,10 @@ class PluginContracts {
 			$declaration = self::declarationOf($contract);
 			if ($declaration === null) {
 				$errors[] = "contracts '{$contract}': no such contract";
+				continue;
+			}
+			if ($declaration['folder'] !== null) {
+				$errors[] = "contracts '{$contract}': is found by folder ({$declaration['folder']}); nothing is listed for it";
 				continue;
 			}
 			if (!is_array($entries) || !array_is_list($entries)) {
@@ -591,12 +639,16 @@ class PluginContracts {
 	 * @return array<string,string>
 	 */
 	public static function summaryFor(string $plugin): array {
-		$block = self::blockOf($plugin);
-		if (!is_array($block)) return array();
 		$out = array();
-		foreach ($block as $contract => $entries) {
+		foreach (self::blockOf($plugin) ?? array() as $contract => $entries) {
 			$declaration = self::declarationOf((string)$contract);
 			if ($declaration !== null && is_array($entries) && $entries !== array()) {
+				$out[$contract] = $declaration['summary'];
+			}
+		}
+		foreach (self::folderContracts() as $contract => $declaration) {
+			$interface = $declaration['fields'][(string)array_key_first($declaration['fields'])]['implements'];
+			if (self::folderEntries($plugin, $declaration['folder'], $interface) !== array()) {
 				$out[$contract] = $declaration['summary'];
 			}
 		}
@@ -613,6 +665,7 @@ class PluginContracts {
 		self::$entries = array();
 		self::$manifests = array();
 		self::$plugin_classes = array();
+		self::$folder_classes = array();
 	}
 
 	/** Drop the entries read for the active plugins; the active set changed. */
@@ -717,6 +770,20 @@ class PluginContracts {
 				case 'bool':
 					if (!is_bool($value)) $errors[] = "'{$field}' must be true or false";
 					break;
+				case 'list':
+					$ok = is_array($value) && $value !== array() && array_is_list($value);
+					foreach ($ok ? $value : array() as $item) {
+						if (!is_string($item) || trim($item) === '') $ok = false;
+					}
+					if (!$ok) $errors[] = "'{$field}' must be a list of non-empty strings";
+					break;
+				case 'map':
+					$ok = is_array($value) && ($value === array() || !array_is_list($value));
+					foreach ($ok ? $value : array() as $item) {
+						if (!is_string($item)) $ok = false;
+					}
+					if (!$ok) $errors[] = "'{$field}' must be an object whose values are strings";
+					break;
 			}
 		}
 		foreach (array_keys($entry) as $key) {
@@ -731,6 +798,101 @@ class PluginContracts {
 	private static function isSameSitePath(string $value): bool {
 		return $value !== '' && $value[0] === '/' && strpos($value, '//') !== 0
 			&& strpos($value, '\\') === false && !preg_match('/[\x00-\x20]/', $value);
+	}
+
+	/**
+	 * Every contract found by folder, core's and those of each plugin on disk:
+	 * contract => declaration.
+	 */
+	private static function folderContracts(): array {
+		$all = self::declared();
+		foreach (self::pluginsOnDisk() as $owner) {
+			$all += self::ownedBy($owner);
+		}
+		return array_filter($all, function ($declaration) { return $declaration['folder'] !== null; });
+	}
+
+	/**
+	 * What a plugin's folder declares, by file name order, each file read as
+	 * text and none loaded: 'classes' the classes that are not abstract,
+	 * 'types' every class and interface, each name => its file.
+	 *
+	 * @return array{classes: array<string,string>, types: array<string,string>}
+	 */
+	private static function classesInFolder(string $plugin, string $folder): array {
+		$key = $plugin . '/' . $folder;
+		if (!isset(self::$folder_classes[$key])) {
+			$found = array('classes' => array(), 'types' => array());
+			$files = (array)glob(self::pluginDir() . '/' . $plugin . '/' . $folder . '/*.php');
+			sort($files, SORT_STRING);
+			foreach ($files as $path) {
+				$source = (string)@file_get_contents($path);
+				if (preg_match_all('/^[ \t]*((?:(?:abstract|final|readonly)\s+)*)(class|interface)\s+([A-Za-z_][A-Za-z0-9_]*)\b/mi', $source, $m, PREG_SET_ORDER)) {
+					foreach ($m as $match) {
+						$found['types'] += array($match[3] => $path);
+						if (strtolower($match[2]) === 'class' && stripos($match[1], 'abstract') === false) {
+							$found['classes'] += array($match[3] => $path);
+						}
+					}
+				}
+			}
+			self::$folder_classes[$key] = $found;
+		}
+		return self::$folder_classes[$key];
+	}
+
+	/**
+	 * The entries of a contract found by folder, for one plugin: the classes
+	 * in its folder that reach the interface, decided as text, and whose name
+	 * resolves to that file (a name core or an earlier plugin also declares
+	 * would load theirs). No class of the folder is loaded to decide.
+	 *
+	 * @return string[]
+	 */
+	private static function folderEntries(string $plugin, string $folder, string $interface): array {
+		$in_folder = self::classesInFolder($plugin, $folder);
+		$map = self::$test_plugin_dir === null ? ClassAutoloader::map() : array();
+		$path_of = function (string $name) use ($in_folder, $map): ?string {
+			return $in_folder['types'][$name] ?? $map[$name] ?? null;
+		};
+		$out = array();
+		foreach ($in_folder['classes'] as $class => $path) {
+			if (isset($map[$class]) && $map[$class] !== $path && realpath($map[$class]) !== realpath($path)) {
+				$key = $plugin . '/' . $folder . ':' . $class;
+				if (!isset(self::$uncallable[$key])) {
+					self::$uncallable[$key] = true;
+					error_log("[PluginContracts] plugin '{$plugin}': class '{$class}' in {$folder} is left out; the name loads from {$map[$class]}.");
+				}
+				continue;
+			}
+			$seen = array();
+			if (self::reaches($class, $interface, $path_of, $seen)) {
+				$out[] = $class;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Whether a class or interface is, extends or implements $interface,
+	 * followed through declaration lines read as text. $path_of gives the file
+	 * of a name that can be read; a name it does not know is asked directly,
+	 * which loads it (core's classes load by name).
+	 */
+	private static function reaches(string $name, string $interface, callable $path_of, array &$seen): bool {
+		if ($name === $interface) return true;
+		if (isset($seen[$name])) return false;
+		$seen[$name] = true;
+		$path = $path_of($name);
+		if ($path === null) {
+			return (class_exists($name) || interface_exists($name)) && is_a($name, $interface, true);
+		}
+		$header = self::headerAt($path, $name);
+		if ($header === null) return false;
+		foreach (array_merge($header['extends'] !== null ? array($header['extends']) : array(), $header['implements']) as $named) {
+			if (self::reaches($named, $interface, $path_of, $seen)) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -774,32 +936,10 @@ class PluginContracts {
 		if ($header['abstract']) {
 			return "class '{$class}' is abstract";
 		}
+		$own = self::$plugin_classes[$plugin] ?? array();
 		$seen = array();
-		$current = $class;
-		while ($header !== null && !isset($seen[$current])) {
-			$seen[$current] = true;
-			if (in_array($interface, $header['implements'], true)) {
-				return null;
-			}
-			$parent = $header['extends'];
-			if ($parent === null) {
-				break;
-			}
-			if ($parent === $interface) {
-				return null;   // "implements" named a parent class, and this extends it
-			}
-			if (isset(self::$plugin_classes[$plugin][$parent])) {
-				$current = $parent;
-				$header = self::classHeader($plugin, $parent);
-				continue;
-			}
-			// A parent outside the plugin: core's classes load by name.
-			if (class_exists($parent) && is_subclass_of($parent, $interface)) {
-				return null;
-			}
-			break;
-		}
-		return "class '{$class}' does not implement {$interface}";
+		$reaches = self::reaches($class, $interface, function (string $name) use ($own): ?string { return $own[$name] ?? null; }, $seen);
+		return $reaches ? null : "class '{$class}' does not implement {$interface}";
 	}
 
 	/**
@@ -809,22 +949,39 @@ class PluginContracts {
 	 */
 	private static function classHeader(string $plugin, string $class): ?array {
 		$path = self::$plugin_classes[$plugin][$class] ?? null;
-		if ($path === null) return null;
+		return $path === null ? null : self::headerAt($path, $class);
+	}
+
+	/**
+	 * What the class or interface $name says of itself on its declaration
+	 * line in the file at $path: for a class its parent and the interfaces it
+	 * names, for an interface the interfaces it extends (under 'implements').
+	 *
+	 * @return array{abstract:bool,extends:?string,implements:string[]}|null
+	 */
+	private static function headerAt(string $path, string $name): ?array {
 		$source = (string)@file_get_contents($path);
-		if (!preg_match('/^[ \t]*((?:(?:abstract|final|readonly)\s+)*)class\s+' . preg_quote($class, '/')
+		$quoted = preg_quote($name, '/');
+		$names = function (string $list): array {
+			$out = array();
+			foreach (explode(',', $list) as $one) {
+				$one = ltrim(trim($one), '\\');
+				if ($one !== '') $out[] = $one;
+			}
+			return $out;
+		};
+		if (preg_match('/^[ \t]*((?:(?:abstract|final|readonly)\s+)*)class\s+' . $quoted
 			. '\b(?:\s+extends\s+\\\\?([A-Za-z_][A-Za-z0-9_]*))?(?:\s+implements\s+([^{]+))?\s*\{/mi', $source, $m)) {
-			return null;
+			return array(
+				'abstract'   => stripos((string)$m[1], 'abstract') !== false,
+				'extends'    => ($m[2] ?? '') !== '' ? $m[2] : null,
+				'implements' => $names((string)($m[3] ?? '')),
+			);
 		}
-		$implements = array();
-		foreach (explode(',', (string)($m[3] ?? '')) as $name) {
-			$name = ltrim(trim($name), '\\');
-			if ($name !== '') $implements[] = $name;
+		if (preg_match('/^[ \t]*interface\s+' . $quoted . '\b(?:\s+extends\s+([^{]+))?\s*\{/mi', $source, $m)) {
+			return array('abstract' => false, 'extends' => null, 'implements' => $names((string)($m[1] ?? '')));
 		}
-		return array(
-			'abstract'   => stripos((string)$m[1], 'abstract') !== false,
-			'extends'    => ($m[2] ?? '') !== '' ? $m[2] : null,
-			'implements' => $implements,
-		);
+		return null;
 	}
 
 	/**

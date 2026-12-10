@@ -319,6 +319,72 @@ check($now === $want,
 Tracking::resetForTests(true);
 
 // ---------------------------------------------------------------------------
+section('the real tree: the registries of WP4 read the manifests');
+
+if (PluginHelper::isPluginActive('forum')) {
+	check((SpaceAccess::types()['forum_category'] ?? null) === 'ForumCategory' && SpaceAccess::resolve('forum_category:999999999') === null,
+		'the forum\'s space type is read from its manifest');
+}
+check(SetupSteps::interruptExempt('/support_desk/ask') === PluginHelper::isPluginActive('support_desk')
+	&& SetupSteps::interruptExempt('/profile/server_manager') === PluginHelper::isPluginActive('server_manager')
+	&& SetupSteps::interruptExempt('/profile/server_manager/any/page') === PluginHelper::isPluginActive('server_manager')
+	&& SetupSteps::interruptExempt('/services/authorize') === PluginHelper::isPluginActive('server_manager'),
+	'a quiet page given as a path, and one given with /*, are left alone while their plugin is active');
+if (PluginHelper::isPluginActive('store')) {
+	$store_quiet = true;
+	foreach (array(array('cart', 'cart'), array('cart', 'checkout'), array('cart', 'charge'), array('cart', 'confirm'),
+		array('account', 'subscriptions'), array('account', 'billing')) as $pair) {
+		$store_quiet = $store_quiet && SetupSteps::interruptExempt(PluginAreas::pagePath('store', $pair[0], $pair[1]));
+	}
+	check($store_quiet && !SetupSteps::interruptExempt(PluginAreas::pagePath('store', 'cart', 'clear'))
+		&& !SetupSteps::interruptExempt(PluginAreas::pagePath('store', 'account', 'orders')),
+		'a quiet page given as an area and a page is left alone at the word the site gave the area, and its neighbours are not');
+	$sells = TierBilling::sellsTiers();
+	TierOfferRegistry::forget();
+	check(TierOfferRegistry::hasProvider() === $sells, 'the store is the offers provider exactly while it sells tiers', json_encode($sells));
+	$vars = EmailTemplateVars::merge('subscription_cancelled', array());
+	check(isset($vars['subscriptions_url'], $vars['billing_url']) && EmailTemplateVars::merge('no_such_template_wp4', array()) === array()
+		&& EmailTemplateVars::merge('subscription_cancelled', array('billing_url' => 'mine'))['billing_url'] === 'mine',
+		'the subscription templates get their links from the manifest, another template gets none, and the sender\'s value wins');
+}
+check(in_array('mailbox_attention', AdminNotices::names(), true) === PluginHelper::isPluginActive('mailbox')
+	&& array_slice(AdminNotices::names(), 0, count(AdminNotices::coreNames())) === AdminNotices::coreNames(),
+	'the mailbox notice is read from its manifest, after core\'s');
+$reserved_notices = PluginContracts::declarationOf('admin_notice')['reserved'];
+check($sorted($reserved_notices) === $sorted(AdminNotices::coreNames()), 'contracts.json reserves exactly the names core\'s notices hold',
+	json_encode(array_merge(array_diff($reserved_notices, AdminNotices::coreNames()), array_diff(AdminNotices::coreNames(), $reserved_notices))));
+if (PluginHelper::isPluginActive('office_editor')) {
+	$block = json_decode(file_get_contents(PathHelper::getIncludePath('plugins/office_editor/plugin.json')), true)['contracts'];
+	check($block['drive_opener'][0]['extensions'] === OfficeEditor::EXTENSIONS, 'the opener lists exactly the extensions the editor opens',
+		json_encode(array_merge(array_diff($block['drive_opener'][0]['extensions'], OfficeEditor::EXTENSIONS), array_diff(OfficeEditor::EXTENSIONS, $block['drive_opener'][0]['extensions']))));
+	$creator_keys = array();
+	foreach (PluginContracts::entries('drive_creator') as $entry) $creator_keys[] = $entry['key'] . ':' . json_encode($entry['params'] ?? null);
+	check($creator_keys === array('office_document:{"kind":"document"}', 'office_spreadsheet:{"kind":"spreadsheet"}')
+		&& PluginContracts::callableOf(PluginContracts::entries('drive_opener')[0], 'url') === array('OfficeEditor', 'openerUrl'),
+		'Drive reads the editor\'s opener and its two creators', json_encode($creator_keys));
+}
+if (PluginHelper::isPluginActive('server_manager')) {
+	$sources = IncidentSources::all();
+	$in_folder = glob(PathHelper::getIncludePath('plugins/server_manager/includes/incident_sources') . '/*.php');
+	check(count($sources) === count($in_folder) && count($sources) >= 43 && isset($sources['plane:site_down'])
+		&& glob(PathHelper::getIncludePath('plugins/server_manager/includes') . '/IncidentSource[A-Z]*.php') !== array(),
+		'every class file in the incident sources folder is a source, and the interfaces stay outside it',
+		count($sources) . ' sources, ' . count($in_folder) . ' files');
+	$counters = array();
+	foreach (PluginContracts::entries('joinery_ai.usage_counter') as $entry) $counters[] = $entry['name'];
+	check($counters === (PluginHelper::isPluginActive('joinery_ai') ? array('incident_analysis') : array()),
+		'incident analysis counts its tokens toward the AI ceiling while Joinery AI is active', json_encode($counters));
+	$facts = array();
+	foreach (PluginContracts::entries('support_desk.member_facts') as $entry) $facts[] = $entry['class'] . '::' . $entry['method'];
+	check($facts === (PluginHelper::isPluginActive('support_desk') ? array('SmHosting::support_lines') : array()),
+		'the support desk is told a buyer\'s sites while it is active', json_encode($facts));
+}
+foreach (array('forum', 'store', 'support_desk', 'office_editor') as $no_bootstrap) {
+	check(!is_file(PathHelper::getIncludePath("plugins/{$no_bootstrap}/includes/bootstrap.php"))
+		&& !isset(json_decode(file_get_contents(PathHelper::getIncludePath("plugins/{$no_bootstrap}/plugin.json")), true)['bootstrap']),
+		"{$no_bootstrap} has no bootstrap file and names none");
+}
+
 section('the real tree: site links and the coupon word read the manifests');
 
 $offered = array();
@@ -767,6 +833,105 @@ check(PluginContracts::entries('own_shop.delivery') === array() && PluginContrac
 $threw = false;
 try { PluginContracts::useForTest($own, array('own_shop')); PluginContracts::entries('own_shop.nothing'); } catch (LogicException $ex) { $threw = true; }
 check($threw, 'asking an active owner for a contract it does not declare throws');
+
+section('the list and map kinds');
+
+$kinds = array('kinds' => array('summary' => 'lists and maps', 'status' => 'alpha', 'fields' => array(
+	'names'  => array('kind' => 'list', 'required' => true),
+	'values' => array('kind' => 'map', 'required' => false))));
+$put('knd_good', array('contracts' => array('kinds' => array(
+	array('names' => array('a', 'b'), 'values' => array('k' => 'v')),
+	array('names' => array('only')),
+	array('names' => array('c'), 'values' => array()),
+))));
+$put('knd_bad', array('contracts' => array('kinds' => array(
+	array('names' => array()),
+	array('names' => 'a'),
+	array('names' => array('a', '')),
+	array('names' => array('k' => 'a')),
+	array('names' => array('a'), 'values' => array('a', 'b')),
+	array('names' => array('a'), 'values' => array('k' => 1)),
+))));
+PluginContracts::useForTest($own, array('knd_good', 'knd_bad'), $kinds);
+check(PluginContracts::errorsFor('knd_good') === array(), 'a list of strings and an object of strings pass', json_encode(PluginContracts::errorsFor('knd_good')));
+$kind_errors = PluginContracts::errorsFor('knd_bad');
+check(count($kind_errors) === 6
+	&& count(preg_grep("/'names' must be a list of non-empty strings/", $kind_errors)) === 4
+	&& count(preg_grep("/'values' must be an object whose values are strings/", $kind_errors)) === 2,
+	'an empty list, a string, an empty item, a keyed list, a list for a map and a number in a map are each refused', json_encode($kind_errors));
+check(count(PluginContracts::entries('kinds')) === 3, 'only the usable entries are read', json_encode(PluginContracts::entries('kinds')));
+
+section('a contract found by folder');
+
+$put('fld_own', array('ownContracts' => array(
+	'thing' => array('summary' => 'is a thing in a folder', 'status' => 'alpha', 'folder' => 'includes/things', 'fields' => array(
+		'class' => array('kind' => 'class', 'required' => true, 'implements' => "{$tag}Thing"))),
+)), "interface {$tag}Thing {}\ninterface {$tag}QuietThing extends {$tag}Thing {}\n");
+mkdir("$own/fld_own/includes/things", 0770, true);
+file_put_contents("$own/fld_own/includes/things/{$tag}ThingB.php", "<?php\n/**\n * class NotThis is only words in a comment\n */\nclass {$tag}ThingB implements {$tag}QuietThing {}\n");
+file_put_contents("$own/fld_own/includes/things/{$tag}ThingA.php", "<?php\nfinal class {$tag}ThingA implements {$tag}Thing {}\n");
+file_put_contents("$own/fld_own/includes/things/{$tag}ThingBase.php", "<?php\nabstract class {$tag}ThingBase implements {$tag}Thing {}\n");
+file_put_contents("$own/fld_own/includes/things/{$tag}Helper.php", "<?php\nclass {$tag}Helper {}\ninterface {$tag}Inside {}\n");
+file_put_contents("$own/fld_own/includes/things/notes.txt", "class {$tag}NotPhp {}\n");
+file_put_contents("$own/fld_own/includes/things/{$tag}ThingD.php", "<?php\ninterface {$tag}Deep extends {$tag}QuietThing, Countable {}\nabstract class {$tag}DeepBase implements {$tag}Deep { public function count(): int { return 0; } }\nclass {$tag}ThingD extends {$tag}DeepBase {}\n");
+$put('fld_clash', array(), '');
+mkdir("$own/fld_clash/includes/things", 0770, true);
+file_put_contents("$own/fld_clash/includes/things/PathHelper.php", "<?php\nclass PathHelper implements {$tag}Thing {}\n");
+$put('fld_other', array(), '');
+mkdir("$own/fld_other/includes/things", 0770, true);
+file_put_contents("$own/fld_other/includes/things/{$tag}ThingC.php", "<?php\nclass {$tag}ThingC implements {$tag}Thing {}\n");
+$put('fld_lists', array('contracts' => array('fld_own.thing' => array(array('class' => "{$tag}ThingA")))));
+require_once "$own/fld_own/includes/classes.php";
+foreach (glob("$own/fld_o*/includes/things/{$tag}Thing?.php") as $thing_file) require_once $thing_file;
+
+PluginContracts::useForTest($own, array('fld_own', 'fld_other', 'fld_lists', 'own_user'));
+check(PluginContracts::errorsFor('fld_own') === array(), 'a declaration that names a folder passes', json_encode(PluginContracts::errorsFor('fld_own')));
+check(PluginContracts::declarationOf('fld_own.thing')['folder'] === 'includes/things', 'the declaration keeps its folder');
+$found = array();
+foreach (PluginContracts::entries('fld_own.thing') as $entry) $found[] = $entry['_plugin'] . ':' . $entry['class'];
+check($found === array("fld_own:{$tag}ThingA", "fld_own:{$tag}ThingB", "fld_own:{$tag}ThingD", "fld_other:{$tag}ThingC"),
+	'every class in the folder of every active plugin that reaches the interface is an entry, in file order; a helper, abstract classes, interfaces and other files are not',
+	json_encode($found));
+check(!class_exists("{$tag}Helper", false) && !class_exists("{$tag}ThingBase", false),
+	'the helper and the abstract class were decided as text and never loaded');
+$made = array();
+foreach (PluginContracts::instances('fld_own.thing') as $one) $made[] = get_class($one['object']);
+check($made === array("{$tag}ThingA", "{$tag}ThingB", "{$tag}ThingD", "{$tag}ThingC"),
+	'instances() makes each, one through an interface that extends the contract\'s and one through a parent and two interfaces', json_encode($made));
+check(preg_grep("/includes\/things \(contract 'fld_own.thing'\): class 'PathHelper' is also a core class/", PluginContracts::errorsFor('fld_clash')) !== array()
+	&& PluginContracts::errorsFor('fld_other') === array(),
+	'a folder class named as a core class is refused, in a plugin with no contracts block too', json_encode(PluginContracts::errorsFor('fld_clash')));
+check(preg_grep('/is found by folder \(includes\/things\); nothing is listed for it/', PluginContracts::errorsFor('fld_lists')) !== array(),
+	'a plugin that lists entries under a contract found by folder is refused', json_encode(PluginContracts::errorsFor('fld_lists')));
+check(PluginContracts::summaryFor('fld_other') === array('fld_own.thing' => 'is a thing in a folder') && PluginContracts::summaryFor('own_user') !== array()
+	&& !isset(PluginContracts::summaryFor('own_user')['fld_own.thing']),
+	'the Plugins page words name a contract a plugin has classes for, and not one it has none for', json_encode(PluginContracts::summaryFor('fld_other')));
+PluginContracts::useForTest($own, array('fld_other'));
+check(PluginContracts::entries('fld_own.thing') === array(), 'with its owner off, a contract found by folder has no entries');
+PluginContracts::useForTest($own, array('fld_own', 'fld_other'));
+PluginContracts::useNotOursForTest(array('fld_other'));
+check(count(PluginContracts::entries('fld_own.thing')) === 4, 'a public contract found by folder reads a plugin Joinery did not build');
+$put('ifc_own', array('contracts' => array('own_shop.delivery' => array(array('key' => 'sled', 'class' => "{$tag}Sled")))),
+	"interface {$tag}Cold extends {$tag}Delivery {}\nclass {$tag}Sled implements {$tag}Cold {}\n");
+PluginContracts::useForTest($own, array('own_shop', 'ifc_own'));
+check(PluginContracts::errorsFor('ifc_own') === array(), 'a listed class passes the install check through an interface of its own plugin that extends the contract\'s',
+	json_encode(PluginContracts::errorsFor('ifc_own')));
+PluginContracts::useNotOursForTest(null);
+
+foreach (array(
+	'a folder outside includes/ and data/' => array('folder' => 'views/things'),
+	'a folder that climbs out' => array('folder' => 'includes/../../x'),
+	'a unique field beside a folder' => array('folder' => 'includes/things', 'unique' => 'class'),
+) as $label => $extra) {
+	$declaration = array('summary' => 's', 'status' => 'alpha', 'fields' => array(
+		'class' => array('kind' => 'class', 'required' => true, 'implements' => 'X'))) + $extra;
+	check(PluginContracts::declarationErrors('thing', $declaration) !== array(), "refused: {$label}", json_encode(PluginContracts::declarationErrors('thing', $declaration)));
+}
+check(PluginContracts::declarationErrors('thing', array('summary' => 's', 'status' => 'alpha', 'folder' => 'includes/things', 'fields' => array(
+	'class' => array('kind' => 'class', 'required' => true)))) !== array()
+	&& PluginContracts::declarationErrors('thing', array('summary' => 's', 'status' => 'alpha', 'folder' => 'includes/things', 'fields' => array(
+	'class' => array('kind' => 'class', 'required' => true, 'implements' => 'X'), 'key' => array('kind' => 'text', 'required' => true)))) !== array(),
+	'refused: a folder whose one field names no interface, and a folder with a second field');
 
 PluginContracts::resetForTests();
 check(isset(PluginContracts::declared()['seo_entity']), 'the real contracts are read again after the test');

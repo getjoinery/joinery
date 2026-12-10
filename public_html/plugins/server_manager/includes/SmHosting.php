@@ -304,7 +304,7 @@ class SmHosting {
 	/**
 	 * What this node records about a buyer's sites, one line each, for the
 	 * support desk's assistant and whoever a conversation is handed to
-	 * (SupportWidget::registerMemberFacts). Recorded facts only: nothing is
+	 * (plugin.json, contract support_desk.member_facts). Recorded facts only: nothing is
 	 * read from a site. $route marks the site a buyer asked from
 	 * (support_route()).
 	 */

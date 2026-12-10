@@ -16,9 +16,9 @@
  *                   moderator level (see mayModerate)
  *   $space_members  optional SpaceMembers class answering the `invite` rule
  *
- * A consumer names its space types once, from its plugin bootstrap:
+ * A plugin names its space types in its plugin.json:
  *
- *   SpaceAccess::registerType('forum_category', 'ForumCategory');
+ *   "contracts": { "space_type": [ { "type": "forum_category", "class": "ForumCategory" } ] }
  *
  * so a shared surface (the mention picker) can take a reference like
  * 'forum_category:12' and find the row through resolve().
@@ -37,6 +37,7 @@
  * row) is refused everything — the public rule included — so a watch or a
  * mention can never reach, or name, an account that is gone.
  *
+ * @version 1.3.0 - a plugin's space types are declared in plugin.json (contract space_type); no bootstrap is loaded
  * @version 1.2.0 - the moderator level is the post model's write level (access_level('write'))
  * @version 1.1.0 - a non-live account is refused even public spaces; a tier rule with no level is closed
  * @version 1.0.0
@@ -60,12 +61,28 @@ class SpaceAccess {
 	/** @var array<int,array{permission:int,tier_level:int,groups:int[],active:bool}> */
 	private static $facts = array();
 
-	/** @var array<string,string> space type => model class */
+	/** @var array<string,string> space type => model class, named in code */
 	private static $types = array();
 
-	/** Name a space type, so a 'type:id' reference resolves to its model class. */
+	/** Name a space type in code (a test's stand-in); it holds its type over a declared one. */
 	public static function registerType(string $type, string $class): void {
 		self::$types[$type] = $class;
+	}
+
+	/**
+	 * Every space type => its model class: those named in code, then those the
+	 * active plugins declare. With the declared ones unreadable, the rest.
+	 */
+	public static function types(): array {
+		$types = self::$types;
+		try {
+			foreach (PluginContracts::entries('space_type') as $entry) {
+				$types += array($entry['type'] => $entry['class']);
+			}
+		} catch (\Throwable $e) {
+			error_log('[SpaceAccess] declared space types could not be read: ' . $e->getMessage());
+		}
+		return $types;
 	}
 
 	/**
@@ -76,10 +93,7 @@ class SpaceAccess {
 		if (!preg_match('/^([a-z][a-z0-9_]{0,63}):([1-9][0-9]{0,18})$/', $ref, $m)) {
 			return null;
 		}
-		if (!isset(self::$types[$m[1]]) && class_exists('PluginBootstraps')) {
-			PluginBootstraps::load();
-		}
-		$class = self::$types[$m[1]] ?? null;
+		$class = self::types()[$m[1]] ?? null;
 		if ($class === null || !class_exists($class) || !$class::check_if_exists((int)$m[2])) {
 			return null;
 		}

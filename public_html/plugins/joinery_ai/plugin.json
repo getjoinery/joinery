@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -18,6 +18,18 @@
         }
     },
     "bootstrap": "includes/bootstrap.php",
+    "ownContracts": {
+        "usage_counter": {
+            "summary": "counts model tokens it spends toward the monthly ceiling",
+            "status": "internal",
+            "unique": "name",
+            "fields": {
+                "name":   { "kind": "text",   "required": true },
+                "class":  { "kind": "class",  "required": true },
+                "method": { "kind": "method", "required": true, "of": "class" }
+            }
+        }
+    },
     "fileSources": {
         "ai_chat_upload": { "label": "AI chat uploads", "internal": false, "default_view": false }
     },

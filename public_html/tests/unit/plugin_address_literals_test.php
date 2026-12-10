@@ -121,6 +121,7 @@ $owner_of = function (string $rel): ?string {
 
 section('Links to plugin pages are built only by the plugin or one that depends on it');
 
+$own_entry_calls = array();
 $call_re = '/\b(PluginHelper|PluginAreas)::(url|pagePath|areaPath)\(\s*([^,)]*)(?:,\s*([^,)]*))?(?:,\s*([^,)]*))?/';
 $calls = 0;
 $bad = array();
@@ -148,6 +149,14 @@ foreach ($files as $rel => $path) {
 		$plugin_arg = trim($m[3][0]);
 		$area_arg = trim($m[4][0] ?? '');
 		$page_arg = trim($m[5][0] ?? '');
+		if ($caller === null && $m[2][0] === 'pagePath' && $plugin_arg === "\$entry['_plugin']") {
+			// Core building a page of the plugin whose own manifest entry it
+			// is reading (PluginContracts tags each entry with its plugin):
+			// core names nobody. The entries are held to the plugin's own
+			// areas below.
+			$own_entry_calls[] = $where;
+			continue;
+		}
 		if (!preg_match('/^([\'"])([A-Za-z0-9_-]+)\1$/', $plugin_arg, $pm)) {
 			$bad[] = "$where: the plugin is not written as a literal ($plugin_arg), so nothing can check who it names";
 			continue;
@@ -189,6 +198,21 @@ foreach ($files as $rel => $path) {
 	}
 }
 check($calls > 30, "the calls were found ($calls)");
+check(count($own_entry_calls) === 1 && strpos($own_entry_calls[0], 'includes/SetupSteps.php:') === 0,
+	'one place in core builds a plugin\'s own page from its manifest entry: the setup wizard\'s quiet pages', json_encode($own_entry_calls));
+$quiet_bad = array();
+foreach ($manifests as $name => $manifest) {
+	foreach ((array)($manifest['contracts']['setup_quiet_page'] ?? array()) as $index => $entry) {
+		$has_path = isset($entry['path']);
+		$has_page = isset($entry['area']) || isset($entry['page']);
+		if ($has_path === $has_page) {
+			$quiet_bad[] = "$name entry " . ($index + 1) . ': gives a path, or an area and a page';
+		} elseif ($has_page && !array_key_exists((string)($entry['page'] ?? ''), (array)($manifest['areas'][(string)($entry['area'] ?? '')]['pages'] ?? array()))) {
+			$quiet_bad[] = "$name entry " . ($index + 1) . ": '$name' area '" . ($entry['area'] ?? '') . "' lists no page '" . ($entry['page'] ?? '') . "'";
+		}
+	}
+}
+check($quiet_bad === array(), 'every quiet page a plugin declares by area names a page of its own areas', implode("\n", $quiet_bad));
 check(empty($bad), 'every link to a plugin page is built by a plugin allowed to name it, from declared keys',
 	implode("\n", $bad));
 

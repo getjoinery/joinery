@@ -710,10 +710,13 @@ $where = SpaceAccess::readableSql('ForumCategory', 'fcg', $user_id);
 
 An unknown rule is closed, and so is a `tier` rule with no tier level set. A user id that is not a live, enabled account (deleted, disabled, no such row) reads nothing — public spaces included — so a watch or a mention never reaches, or names, an account that is gone. For a list of people (the recipients of an alert), `SpaceAccess::readableUserIds($space, $ids)` answers the same rule in one query, using each person's stored permission. A **moderator** is a user whose permission reaches the post model's `$write_permission`; moderators read, post and moderate every space, and `staff` means moderators only. The level is declared once, on the post model, and read from there. The signed-in user's permission is the session's own; anyone else's is read from their row. A user's tier level and groups are read once per request — call `SpaceAccess::forget()` after changing a membership mid-request.
 
-A consumer names its space types from its plugin bootstrap, so a shared surface can take a reference like `forum_category:12`:
+A plugin names its space types in its `plugin.json`, so a shared surface can take a reference like `forum_category:12`:
+
+```json
+"contracts": { "space_type": [ { "type": "forum_category", "class": "ForumCategory" } ] }
+```
 
 ```php
-SpaceAccess::registerType('forum_category', 'ForumCategory');
 SpaceAccess::resolve('forum_category:12');      // the live row, or null
 ```
 

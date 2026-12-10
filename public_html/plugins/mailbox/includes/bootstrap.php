@@ -22,6 +22,7 @@
  * (specs/in_window_deferred_work.md), so a relay-sealed backlog drains anywhere the
  * owner is on the site with an open window, not only on a mailbox view.
  *
+ * @version 1.36 - the admin notice is declared in plugin.json (contracts.admin_notice)
  * @version 1.35 - the mail_import step asks its viewer's mailboxes, not the signed-in person's (SetupProgressReport reads it for the owner)
  * @version 1.34 - every rotation re-seal write is a compare-and-swap (MailboxReseal); contacts re-seal through modelReseal
  * @version 1.33 - registers the Direct domain-owner resolver (DirectSigningIdentity::ensureCustody)
@@ -758,9 +759,4 @@ SetupSteps::register('mail_import', array(
 			? SetupSteps::STATUS_GREEN : SetupSteps::STATUS_NONE;
 	},
 ));
-
-// --- Admin-header notice (AdminNotices) ---
-// Mail that has stopped arriving is said on every admin page, from facts the
-// reconcile pass and the health poll stamped on the relay row — never a probe.
-AdminNotices::register('mailbox_attention', array('MailboxAttentionNotice', 'render'));
 ?>

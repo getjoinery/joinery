@@ -4,7 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
- * covers: [plugins/server_manager/includes/RebootWhenQuietRunner.php, plugins/server_manager/includes/IncidentSourceRebootNotBack.php, plugins/server_manager/tasks/RebootWhenQuiet.php]
+ * covers: [plugins/server_manager/includes/RebootWhenQuietRunner.php, plugins/server_manager/includes/incident_sources/IncidentSourceRebootNotBack.php, plugins/server_manager/tasks/RebootWhenQuiet.php]
  */
 /**
  * Reboot When Quiet (specs/automatic_reboot_when_quiet.md WP1-WP3), from

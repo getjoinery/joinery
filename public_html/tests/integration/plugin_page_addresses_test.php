@@ -362,9 +362,9 @@ if (PluginHelper::isPluginActive('store')) {
 }
 
 section('The offers registry: one provider, buy / switch / current');
-// Bootstraps load once per process; load them first, so the store's
-// registration cannot land after the forget() below.
-PluginBootstraps::load();
+// The store is the declared provider only while it sells tiers: with
+// subscriptions off there is none.
+ppa_setting('subscriptions_active', '0');
 TierOfferRegistry::forget();
 $fake_tier = new SubscriptionTier(null);
 $fake_tier->set('sbt_name', 'fake');

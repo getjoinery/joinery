@@ -1,6 +1,6 @@
 {
     "name": "Forum",
-    "version": "0.9.4",
+    "version": "0.9.5",
     "description": "A discussion forum: categories, topics and replies that members find and read months later, with public categories search engines can index.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -18,8 +18,10 @@
     "styles": [
         "assets/css/forum.css"
     ],
-    "bootstrap": "includes/bootstrap.php",
     "contracts": {
+        "space_type": [
+            { "type": "forum_category", "class": "ForumCategory" }
+        ],
         "content_report_handler": [
             { "type": "forum_post", "class": "ForumReportHandler" }
         ],

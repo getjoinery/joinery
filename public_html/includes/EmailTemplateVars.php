@@ -9,10 +9,14 @@
  * variable here, once, fills it for every sender of the template, so a new
  * sender cannot forget it and ship a dead link. Values the sender passes win.
  *
- * A plugin registers from its includes/bootstrap.php, which is loaded on the
+ * A plugin declares them in its plugin.json, so they are filled on the
  * command line as well as in a web request:
  *
- *     EmailTemplateVars::provide(array('subscription_cancelled', ...), array('SubscriptionEmails', 'link_vars'));
+ *     "contracts": { "email_template_vars": [
+ *         { "templates": ["subscription_cancelled", ...], "class": "SubscriptionEmails", "method": "link_vars" } ] }
+ *
+ * The method is public and static, takes no arguments and returns an array
+ * of variable name => value.
  *
  * Only values anyone may see belong here (a page's address): a token or a
  * signed link is the sender's to pass, for its own recipient.
@@ -20,15 +24,17 @@
  * EmailTemplateRenderer::fill_template() merges them in, on the site (a
  * sandboxed plugin's fill is asked of the site, so it is merged there too).
  *
+ * @version 1.1.0 - a plugin's variables are declared in plugin.json (contract email_template_vars); no bootstrap is loaded
  * @version 1.0.0
  */
 class EmailTemplateVars {
 
-	/** template name => list of callables returning name => value */
+	/** template name => list of callables returning name => value, named in code */
 	private static $providers = array();
 
 	/**
-	 * Supply variables to every send of these templates.
+	 * Supply variables to every send of these templates, in code (a test's
+	 * stand-in; its values come before the declared ones).
 	 *
 	 * @param string[] $templates Template names (emt_name)
 	 * @param callable $vars      Returns an array of variable name => value
@@ -44,11 +50,25 @@ class EmailTemplateVars {
 	 * (a sender's value for the same name wins).
 	 */
 	public static function merge(string $template, array $values): array {
-		if (class_exists('PluginBootstraps')) {
-			PluginBootstraps::load();
-		}
 		foreach (self::$providers[$template] ?? array() as $vars) {
 			$values += (array)$vars();
+		}
+		try {
+			$entries = PluginContracts::entries('email_template_vars');
+		} catch (\Throwable $e) {
+			error_log('[EmailTemplateVars] the declared variables could not be read: ' . $e->getMessage());
+			$entries = array();
+		}
+		// A provider that throws is the send's to hear: a mail is not sent
+		// with its link left empty.
+		foreach ($entries as $entry) {
+			if (!in_array($template, $entry['templates'], true)) {
+				continue;
+			}
+			$vars = PluginContracts::callableOf($entry);
+			if ($vars !== null) {
+				$values += (array)call_user_func($vars);
+			}
 		}
 		return $values;
 	}

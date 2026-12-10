@@ -14,6 +14,7 @@
  * Stripe/PayPal/App Store/Play webhooks, and the mobile claim actions) are all
  * store-side.
  *
+ * @version 1.4.0 - sellsTiers() and tierNotice(), named with tierOffers() in plugin.json (contract tier_offers)
  * @version 1.3.0 - tierOffers(): the offers core's plans page lists (TierOfferRegistry); getUpgradeOptions() is gone; a subscriber is one change-tier acts on (cancelled at period end included)
  * @version 1.2.0 - every reading of 'the user's subscription' here is a tier subscription (grants_tier);
  *                a hosting or service subscription ending never revokes the tier (hosting_paid_launch B10)
@@ -200,6 +201,20 @@ class TierBilling {
 
             SubscriptionTier::clearUserCache($user_id);
         }
+    }
+
+    /**
+     * Whether the store sells tiers right now: products and subscriptions are
+     * both on. Core's plans page is a page only while it does.
+     */
+    public static function sellsTiers(): bool {
+        $settings = Globalvars::get_instance();
+        return (bool)$settings->get_setting('products_active') && (bool)$settings->get_setting('subscriptions_active');
+    }
+
+    /** The notice above the plans (HTML): a coupon waiting to be used, or null. */
+    public static function tierNotice() {
+        return ShoppingCart::pending_coupon_flash();
     }
 
     /**

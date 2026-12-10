@@ -42,6 +42,8 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.40 - the pages a plugin keeps the login interrupt off are declared in plugin.json (contract
+ *                 setup_quiet_page): a path, or one of the plugin's own area pages
  * @version 1.39 - rememberDestination() keeps only a page the browser opens as a document (destinationFrom: its
  *   Sec-Fetch-Dest, or over plain http an Accept naming text/html): the favicon fetched beside the interrupted page
  *   sent Finish later to /favicon.ico
@@ -381,8 +383,19 @@ class SetupSteps {
 	 * A plugin names a page the login interrupt leaves alone: a purchase under
 	 * way (the cart, the checkout, the hosting configure page). Someone who
 	 * signed up to buy something pays first; the wizard waits for the next page
-	 * that is not one of these. Called from a plugin bootstrap. A path is exact;
-	 * one ending in /* names every page under it (and not the page above it).
+	 * that is not one of these. Declared in the plugin's plugin.json:
+	 *
+	 *   "contracts": { "setup_quiet_page": [
+	 *       { "path": "/services/authorize" },
+	 *       { "path": "/profile/server_manager/*" },
+	 *       { "area": "cart", "page": "checkout" } ] }
+	 *
+	 * A path is exact; one ending in /* names every page under it (and not the
+	 * page above it). "area" and "page" name a page one of the plugin's own
+	 * areas lists, at the word the site gave the area. An entry gives a path,
+	 * or an area and a page; any other is logged and left out.
+	 *
+	 * quietOn() names one in code (a test's stand-in).
 	 */
 	public static function quietOn(string $path): void {
 		if (substr($path, -2) === '/*') {
@@ -390,6 +403,47 @@ class SetupSteps {
 			return;
 		}
 		self::$quiet_paths[$path] = true;
+	}
+
+	/** @var array{0:int,1:array,2:array}|null the declared quiet pages, with the reader's generation they were read at */
+	private static $declared_quiet = null;
+
+	/**
+	 * The quiet pages the active plugins declare: [exact paths, prefixes],
+	 * each as path => true. Unreadable, none, and the answer is not kept.
+	 */
+	private static function declaredQuiet(): array {
+		if (self::$declared_quiet !== null && self::$declared_quiet[0] === PluginContracts::generation()) {
+			return array(self::$declared_quiet[1], self::$declared_quiet[2]);
+		}
+		$paths = array();
+		$prefixes = array();
+		try {
+			$entries = PluginContracts::entries('setup_quiet_page');
+		} catch (Throwable $e) {
+			error_log('SetupSteps: declared quiet pages could not be read: ' . $e->getMessage());
+			return array(array(), array());
+		}
+		foreach ($entries as $entry) {
+			$has_path = isset($entry['path']);
+			$has_page = isset($entry['area']) || isset($entry['page']);
+			try {
+				if ($has_path === $has_page || ($has_page && !isset($entry['area'], $entry['page']))) {
+					throw new InvalidArgumentException('an entry gives a path, or an area and a page');
+				}
+				$path = $has_path ? $entry['path'] : PluginAreas::pagePath($entry['_plugin'], $entry['area'], $entry['page']);
+			} catch (Throwable $e) {
+				error_log("SetupSteps: a quiet page of plugin '{$entry['_plugin']}' is left out: " . $e->getMessage());
+				continue;
+			}
+			if (substr($path, -2) === '/*') {
+				$prefixes[substr($path, 0, -1)] = true;
+			} else {
+				$paths[$path] = true;
+			}
+		}
+		self::$declared_quiet = array(PluginContracts::generation(), $paths, $prefixes);
+		return array($paths, $prefixes);
 	}
 
 	public static function interruptExempt(string $path): bool {
@@ -415,12 +469,11 @@ class SetupSteps {
 		if ($path === '/admin/admin_management_node') {
 			return true;
 		}
-		// Quiet pages register from plugin bootstraps, which load lazily.
-		self::ensurePluginSteps();
-		if (isset(self::$quiet_paths[$path])) {
+		list($declared_paths, $declared_prefixes) = self::declaredQuiet();
+		if (isset(self::$quiet_paths[$path]) || isset($declared_paths[$path])) {
 			return true;
 		}
-		foreach (self::$quiet_prefixes as $prefix => $on) {
+		foreach (self::$quiet_prefixes + $declared_prefixes as $prefix => $on) {
 			if (strpos($path, $prefix) === 0) {
 				return true;
 			}

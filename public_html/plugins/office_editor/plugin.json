@@ -1,6 +1,6 @@
 {
     "name": "Office Editor",
-    "version": "0.8.0",
+    "version": "0.8.1",
     "description": "Open Word and Excel files from Drive in the browser, edit them and save them back, alone or together. The editor runs on this server, so the files never leave it. Standard-level files only.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -10,7 +10,19 @@
     "requires": {
         "php": ">=8.0"
     },
-    "bootstrap": "includes/bootstrap.php",
+    "contracts": {
+        "drive_opener": [
+            { "key": "office_editor", "label": "Open in editor",
+              "extensions": ["docx", "doc", "docm", "dotx", "dot", "dotm", "odt", "ott", "rtf", "xlsx", "xls", "xlsm", "xlsb", "xltx", "xlt", "xltm", "ods", "ots", "pptx", "ppt", "pptm", "potx", "pot", "potm", "odp", "otp"],
+              "class": "OfficeEditor", "url": "openerUrl", "explain": "openerExplain", "available": "openerAvailable" }
+        ],
+        "drive_creator": [
+            { "key": "office_document", "label": "Document", "action": "office_editor/office_editor_create",
+              "params": { "kind": "document" }, "class": "OfficeEditor", "available": "creatorAvailable" },
+            { "key": "office_spreadsheet", "label": "Spreadsheet", "action": "office_editor/office_editor_create",
+              "params": { "kind": "spreadsheet" }, "class": "OfficeEditor", "available": "creatorAvailable" }
+        ]
+    },
     "host_installer": "provisioning/install_office_editor.sh",
     "host_remover": "provisioning/remove_office_editor.sh",
     "tags": [

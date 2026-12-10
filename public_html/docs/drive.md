@@ -459,23 +459,31 @@ See [Drive Encryption](drive_encryption.md).
 ## Opening files with a plugin
 
 Drive never names an editor or viewer. A plugin that can open some kinds of
-file registers itself from its bootstrap, and Drive asks it about each file:
+file says so in its `plugin.json`, and Drive asks it about each file:
 
-```php
-DriveHelper::registerOpener('office_editor', array(
-	'label'      => 'Open in editor',
-	'extensions' => array('docx', 'xlsx'),
-	'url'        => array('OfficeEditor', 'openerUrl'),     // ($file, $user_id) => page URL, or null
-	'explain'    => array('OfficeEditor', 'openerExplain'), // optional: why url() said null
-	'available'  => array('OfficeEditor', 'openerAvailable'), // optional: ($user_id) => true, a reason, or null
-));
-DriveHelper::registerCreator('office_document', array(
-	'label'     => 'Document',
-	'action'    => 'office_editor/office_editor_create',   // posted {folder_id, name} + params, answers {url}
-	'params'    => array('kind' => 'document'),
-	'available' => array('OfficeEditor', 'creatorAvailable'), // optional: ($folder|null, $user_id) => true or a reason
-));
+```json
+"contracts": {
+  "drive_opener": [
+    { "key": "office_editor", "label": "Open in editor", "extensions": ["docx", "xlsx"],
+      "class": "OfficeEditor", "url": "openerUrl", "explain": "openerExplain", "available": "openerAvailable" }
+  ],
+  "drive_creator": [
+    { "key": "office_document", "label": "Document", "action": "office_editor/office_editor_create",
+      "params": { "kind": "document" }, "class": "OfficeEditor", "available": "creatorAvailable" }
+  ]
+}
 ```
+
+`url`, `explain` and `available` each name a public static method of `class`:
+
+| Field | Method | Answers |
+|---|---|---|
+| opener `url` | `($file, $user_id)` | the page that opens the file, or null |
+| opener `explain` (optional) | `($file, $user_id)` | one line saying why `url` said null |
+| opener `available` (optional) | `($user_id)` | true, a reason the member cannot, or null |
+| creator `available` (optional) | `($folder_or_null, $user_id)` | true, or a reason it cannot create here |
+
+A creator's `action` is the API action posted `{folder_id, name}` plus `params`; it answers `{url}`.
 
 `DriveHelper::file_export()` adds `open_with` to a file — a list of
 `{key, label, url}`, or `{key, label, explain}` when the opener cannot open it

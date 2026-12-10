@@ -4,13 +4,17 @@
  * core's pricing page (/pricing), from the one plugin that sells tiers.
  *
  * Core lists the tiers; the provider says, for each, what is on offer and
- * where to go for it. Core never names the plugin that sells them. The store
- * registers from its bootstrap while subscriptions are on.
+ * where to go for it. Core never names the plugin that sells them. The plugin
+ * declares the provider in its plugin.json:
  *
- *     TierOfferRegistry::register(
- *         function (SubscriptionTier $tier, string $period, ?int $user_id): array { ... },
- *         function (): ?string { ... }   // optional: a notice above the plans (HTML)
- *     );
+ *     "contracts": { "tier_offers": [
+ *         { "class": "TierBilling", "offers": "tierOffers", "notice": "tierNotice", "live": "sellsTiers" } ] }
+ *
+ * Each names a public static method of the class:
+ *     offers  (SubscriptionTier $tier, string $period, ?int $user_id): array
+ *     notice  (): ?string   optional: a notice above the plans (HTML)
+ *     live    (): bool      optional: whether the plugin sells tiers right now;
+ *                           without it, it does whenever it is active
  *
  * Each offer:
  *     name          string  the plan's name
@@ -25,8 +29,10 @@
  * subscription, every offer is 'buy'. For a subscriber, the current tier's
  * offer is 'current' and the others are 'switch'.
  *
- * One provider at a time: a second register() replaces the first.
+ * One provider at a time: the first declared one that is live. register() is
+ * for a test's stand-in, which is the provider while it is registered.
  *
+ * @version 1.2.0 - the provider is declared in plugin.json (contract tier_offers); no bootstrap is loaded
  * @version 1.1.0 - plans(): every active tier's offers, for any page that lists them
  * @version 1.0.0
  */
@@ -43,12 +49,50 @@ class TierOfferRegistry {
 		self::$notice = $notice;
 	}
 
-	/** Whether a plugin offers tiers (it registers only while it sells them). */
+	/** @var array{0:int,1:?callable,2:?callable}|null the declared provider found, with the reader's generation it was read at */
+	private static $declared = null;
+
+	/** Whether a plugin offers tiers right now. */
 	public static function hasProvider(): bool {
-		if (class_exists('PluginBootstraps')) {
-			PluginBootstraps::load();
+		return self::provider()[0] !== null;
+	}
+
+	/**
+	 * The provider: [offers, notice]. The one registered in code, else the
+	 * first declared one that says it is live.
+	 *
+	 * @return array{0:?callable,1:?callable}
+	 */
+	private static function provider(): array {
+		if (self::$offers !== null) {
+			return array(self::$offers, self::$notice);
 		}
-		return self::$offers !== null;
+		if (self::$declared !== null && self::$declared[0] === PluginContracts::generation()) {
+			return array(self::$declared[1], self::$declared[2]);
+		}
+		$found = array(null, null);
+		try {
+			foreach (PluginContracts::entries('tier_offers') as $entry) {
+				$offers = PluginContracts::callableOf($entry, 'offers');
+				if ($offers === null) {
+					continue;
+				}
+				if (isset($entry['live'])) {
+					$live = PluginContracts::callableOf($entry, 'live');
+					if ($live === null || !call_user_func($live)) {
+						continue;
+					}
+				}
+				$found = array($offers, isset($entry['notice']) ? PluginContracts::callableOf($entry, 'notice') : null);
+				break;
+			}
+		} catch (\Throwable $e) {
+			// The plans page is not a page, and nothing links to it.
+			error_log('[TierOfferRegistry] the declared provider could not be read: ' . $e->getMessage());
+			return array(null, null);
+		}
+		self::$declared = array(PluginContracts::generation(), $found[0], $found[1]);
+		return $found;
 	}
 
 	/** Whether /pricing is a page: the pricing_page setting is on and a provider registered. */
@@ -67,11 +111,12 @@ class TierOfferRegistry {
 	 * @return array list of offers (see the class comment); empty with no provider
 	 */
 	public static function offers(SubscriptionTier $tier, string $period, ?int $user_id): array {
-		if (!self::hasProvider()) {
+		$offers = self::provider()[0];
+		if ($offers === null) {
 			return array();
 		}
 		$period = $period === 'year' ? 'year' : 'month';
-		return array_values((array)call_user_func(self::$offers, $tier, $period, $user_id));
+		return array_values((array)call_user_func($offers, $tier, $period, $user_id));
 	}
 
 	/**
@@ -96,16 +141,18 @@ class TierOfferRegistry {
 
 	/** The provider's notice above the plans (HTML), or null. */
 	public static function notice(): ?string {
-		if (!self::hasProvider() || self::$notice === null) {
+		$provider = self::provider();
+		if ($provider[0] === null || $provider[1] === null) {
 			return null;
 		}
-		$notice = call_user_func(self::$notice);
+		$notice = call_user_func($provider[1]);
 		return is_string($notice) && $notice !== '' ? $notice : null;
 	}
 
-	/** Forget the provider (tests). */
+	/** Forget the provider registered in code and the declared one found (tests). */
 	public static function forget(): void {
 		self::$offers = null;
 		self::$notice = null;
+		self::$declared = null;
 	}
 }

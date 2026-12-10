@@ -42,8 +42,14 @@ class CostGuard {
      * plugin-wide monthly ceiling: name => fn(string $month_start_utc): int,
      * returning the cost-bearing tokens spent since then. Another plugin that
      * calls a model through the resolver (Server Manager's incident analysis)
-     * registers one from its bootstrap, so the ceiling holds whichever surface
-     * spent the tokens.
+     * declares one in its plugin.json, so the ceiling holds whichever surface
+     * spent the tokens:
+     *
+     *   "contracts": { "joinery_ai.usage_counter": [
+     *       { "name": "incident_analysis", "class": "IncidentAnalyst", "method": "usage_since" } ] }
+     *
+     * registerUsageCounter() names one in code (a test's stand-in; it holds
+     * its name over a declared counter).
      *
      * @var array<string, callable>
      */
@@ -164,17 +170,8 @@ class CostGuard {
             error_log('[joinery_ai CostGuard] chat token sum skipped: ' . $e->getMessage());
         }
 
-        // Counters register from plugin bootstraps, which load lazily; pull
-        // them in so a counter is never missed for want of an admin page.
-        if (class_exists('PluginBootstraps')) {
-            try {
-                PluginBootstraps::load();
-            } catch (Throwable $e) {
-                error_log('[joinery_ai CostGuard] plugin bootstraps failed to load: ' . $e->getMessage());
-            }
-        }
         $other_used = 0;
-        foreach (self::$usage_counters as $name => $counter) {
+        foreach (self::usageCounters() as $name => $counter) {
             try {
                 $other_used += (int)call_user_func($counter, $month_start);
             } catch (Throwable $e) {
@@ -183,6 +180,27 @@ class CostGuard {
         }
 
         return $recipe_used + $chat_used + $other_used;
+    }
+
+    /**
+     * Every usage counter by name: those registered in code, then those the
+     * active plugins declare. A declared counter that cannot be called is
+     * logged and left out, and with the active plugins unreadable there are
+     * none, so the total can run low; only a contract that is not declared
+     * throws.
+     *
+     * @return array<string, callable>
+     */
+    private static function usageCounters(): array {
+        $counters = self::$usage_counters;
+        foreach (PluginContracts::entries('joinery_ai.usage_counter') as $entry) {
+            if (isset($counters[$entry['name']])) continue;
+            $counter = PluginContracts::callableOf($entry);
+            if ($counter !== null) {
+                $counters[$entry['name']] = $counter;
+            }
+        }
+        return $counters;
     }
 
     private static function tokensUsedSince(string $since_utc, ?int $recipe_id): int {

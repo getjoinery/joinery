@@ -9,7 +9,7 @@
  * source about every node on every tick. It knows only its own condition; the
  * reconciler owns opening, refreshing, clearing, reopening and notifying.
  *
- * Register one from a plugin bootstrap: IncidentSources::register($source).
+ * A class in includes/incident_sources/ that implements this is a source (IncidentSources).
  *
  * @version 1.0
  */

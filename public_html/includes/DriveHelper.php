@@ -950,15 +950,23 @@ class DriveHelper {
 	// Openers and creators — where a plugin says "I can open these files"
 	// ------------------------------------------------------------------
 
-	/** @var array<string,array> registered openers, by key */
+	/** @var array<string,array> openers registered in code, by key */
 	private static $openers = array();
 
-	/** @var array<string,array> registered creators, by key */
+	/** @var array<string,array> creators registered in code, by key */
 	private static $creators = array();
 
 	/**
-	 * Register something that opens files of the given extensions — called from
-	 * a plugin's bootstrap. $spec:
+	 * Something that opens files of the given extensions. A plugin declares
+	 * one in its plugin.json, naming public static methods of one class:
+	 *
+	 *   "contracts": { "drive_opener": [
+	 *       { "key": "office_editor", "label": "Open in editor", "extensions": ["docx", "xlsx"],
+	 *         "class": "OfficeEditor", "url": "openerUrl", "explain": "openerExplain",
+	 *         "available": "openerAvailable" } ] }
+	 *
+	 * registerOpener() names one in code (a test's stand-in; it holds its key
+	 * over a declared opener). $spec:
 	 *   - label:      the menu text, e.g. "Open in editor"
 	 *   - extensions: lowercase extensions it opens, e.g. ['docx', 'xlsx']
 	 *   - url:        callable($file, $user_id) => the page that opens this file
@@ -988,8 +996,14 @@ class DriveHelper {
 	}
 
 	/**
-	 * Register something that makes a new file in a folder — called from a
-	 * plugin's bootstrap. $spec:
+	 * Something that makes a new file in a folder. A plugin declares one in
+	 * its plugin.json ("available" a public static method of "class"):
+	 *
+	 *   "contracts": { "drive_creator": [
+	 *       { "key": "office_document", "label": "Document", "action": "office_editor/office_editor_create",
+	 *         "params": { "kind": "document" }, "class": "OfficeEditor", "available": "creatorAvailable" } ] }
+	 *
+	 * registerCreator() names one in code (a test's stand-in). $spec:
 	 *   - label:     the New menu text, e.g. "Document"
 	 *   - action:    the API action that creates the file and returns
 	 *                `{url}`, the page that opens it; it is posted
@@ -1013,15 +1027,62 @@ class DriveHelper {
 		self::$creators = array();
 	}
 
-	/** Plugin bootstraps register openers; make sure they have run. */
-	private static function load_registrations() {
-		if (class_exists('PluginBootstraps')) {
-			try {
-				PluginBootstraps::load();
-			} catch (Throwable $e) {
-				error_log('DriveHelper: plugin bootstraps failed to load: ' . $e->getMessage());
+	/**
+	 * Every opener by key: those registered in code, then those the active
+	 * plugins declare. With the declared ones unreadable, the rest.
+	 */
+	private static function openers() {
+		$openers = self::$openers;
+		try {
+			foreach (PluginContracts::entries('drive_opener') as $entry) {
+				$url = PluginContracts::callableOf($entry, 'url');
+				if (isset($openers[$entry['key']]) || $url === null) {
+					continue;
+				}
+				$exts = array();
+				foreach ($entry['extensions'] as $ext) {
+					$exts[] = strtolower(ltrim((string)$ext, '.'));
+				}
+				$openers[$entry['key']] = array(
+					'label'      => $entry['label'],
+					'extensions' => $exts,
+					'url'        => $url,
+					'explain'    => isset($entry['explain']) ? PluginContracts::callableOf($entry, 'explain') : null,
+					'available'  => isset($entry['available']) ? PluginContracts::callableOf($entry, 'available') : null,
+				);
 			}
+		} catch (Throwable $e) {
+			error_log('DriveHelper: declared openers could not be read: ' . $e->getMessage());
 		}
+		return $openers;
+	}
+
+	/** Every creator by key: those registered in code, then those the active plugins declare. */
+	private static function creators() {
+		$creators = self::$creators;
+		try {
+			foreach (PluginContracts::entries('drive_creator') as $entry) {
+				if (isset($creators[$entry['key']])) {
+					continue;
+				}
+				$available = null;
+				if (isset($entry['available'])) {
+					$available = PluginContracts::callableOf($entry, 'available');
+					if ($available === null) {
+						continue;   // it cannot say whether it may create here: not offered
+					}
+				}
+				$creators[$entry['key']] = array(
+					'label'     => $entry['label'],
+					'action'    => $entry['action'],
+					'params'    => (array)($entry['params'] ?? array()),
+					'available' => $available,
+				);
+			}
+		} catch (Throwable $e) {
+			error_log('DriveHelper: declared creators could not be read: ' . $e->getMessage());
+		}
+		return $creators;
 	}
 
 	/**
@@ -1036,8 +1097,8 @@ class DriveHelper {
 		if ($file->get('fil_delete_time') !== null && $file->get('fil_delete_time') !== '') {
 			return array();
 		}
-		self::load_registrations();
-		if (empty(self::$openers)) {
+		$openers = self::openers();
+		if (empty($openers)) {
 			return array();
 		}
 		$ext = strtolower(pathinfo((string)$file->get('fil_title'), PATHINFO_EXTENSION));
@@ -1045,7 +1106,7 @@ class DriveHelper {
 			return array();
 		}
 		$out = array();
-		foreach (self::$openers as $key => $op) {
+		foreach ($openers as $key => $op) {
 			if (!in_array($ext, $op['extensions'], true)) {
 				continue;
 			}
@@ -1079,9 +1140,8 @@ class DriveHelper {
 		if (!Globalvars::get_instance()->get_setting('drive_active')) {
 			return array();
 		}
-		self::load_registrations();
 		$out = array();
-		foreach (self::$openers as $key => $op) {
+		foreach (self::openers() as $key => $op) {
 			if (!$op['available']) {
 				continue;
 			}
@@ -1107,9 +1167,8 @@ class DriveHelper {
 	 * creator says it cannot make anything here.
 	 */
 	public static function create_options_for($folder, $user_id) {
-		self::load_registrations();
 		$out = array();
-		foreach (self::$creators as $key => $cr) {
+		foreach (self::creators() as $key => $cr) {
 			try {
 				$ok = $cr['available'] ? call_user_func($cr['available'], $folder, (int)$user_id) : true;
 			} catch (Throwable $e) {

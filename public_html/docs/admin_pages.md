@@ -225,10 +225,15 @@ one thing an operator must know wherever they are in the admin — the hosting
 arrangement (`HostedPlanNotice`), a domain about to lapse
 (`ManagedDomainNotice`), mail that has stopped arriving (the mailbox plugin's
 `MailboxAttentionNotice`). Core notices are fixed and render first; a plugin
-registers its own from its bootstrap:
+declares its own in its `plugin.json`, naming a public static method that takes
+no arguments and returns HTML, or `''` when it has nothing to say:
 
-```php
-AdminNotices::register('mailbox_attention', array('MailboxAttentionNotice', 'render'));
+```json
+"contracts": {
+  "admin_notice": [
+    { "name": "mailbox_attention", "class": "MailboxAttentionNotice", "method": "render" }
+  ]
+}
 ```
 
 A count of things that wait for a person to settle them (reports, incidents) is
@@ -995,8 +1000,8 @@ the encryption step sends a user to add a passkey that can derive a key),
 the step-up ceremony, the pages an emailed link opens (`/verify-email`, `/login`,
 `/recovery-verify`, so a signed-in person can confirm an address), the return from the wizard's own Connect
 button (`/services_connected`), the Management Node page a management node sends an admin to
-(`/admin/admin_management_node`), and every page a plugin names with `SetupSteps::quietOn()`
-from its bootstrap: a purchase under way (the store's cart and checkout pages,
+(`/admin/admin_management_node`), and every page a plugin lists under `setup_quiet_page`
+in its `plugin.json`: a purchase under way (the store's cart and checkout pages,
 the hosting configure page, a buyer's Your Sites pages), so someone who signs up
 to buy pays, and reads what they bought, before the wizard starts. A quiet path
 is exact; one ending in `/*` names every page under it. The interrupt takes

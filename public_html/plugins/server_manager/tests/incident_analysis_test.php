@@ -187,8 +187,8 @@ check(IncidentAnalyst::usage_since($since) === $before + 1000, 'Tokens that cost
 $e2->set('ine_data', array_merge($e2->data(), array('cost' => 0)));
 $e2->save();
 check(IncidentAnalyst::usage_since($since) === $before, 'Tokens on a free (local) model do not');
-PluginBootstraps::load();
-$counters = new ReflectionProperty('CostGuard', 'usage_counters');
-check(isset($counters->getValue()['incident_analysis']), 'The counter is registered with CostGuard');
+$counters = new ReflectionMethod('CostGuard', 'usageCounters');
+check(($counters->invoke(null)['incident_analysis'] ?? null) === array('IncidentAnalyst', 'usage_since'),
+	'The counter is declared to CostGuard (plugin.json, contract joinery_ai.usage_counter)');
 
 harness_finish();

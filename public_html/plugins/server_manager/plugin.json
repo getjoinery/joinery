@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.4",
+  "version": "1.0.6",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -12,7 +12,28 @@
     "packages": ["sshpass"]
   },
   "bootstrap": "includes/bootstrap.php",
+  "ownContracts": {
+    "incident_source": {
+      "summary": "watches for a condition that needs a person",
+      "status": "internal",
+      "folder": "includes/incident_sources",
+      "fields": {
+        "class": { "kind": "class", "required": true, "implements": "IncidentSource" }
+      }
+    }
+  },
   "contracts": {
+    "joinery_ai.usage_counter": [
+      { "name": "incident_analysis", "class": "IncidentAnalyst", "method": "usage_since" }
+    ],
+    "support_desk.member_facts": [
+      { "class": "SmHosting", "method": "support_lines" }
+    ],
+    "setup_quiet_page": [
+      { "path": "/profile/server_manager" },
+      { "path": "/profile/server_manager/*" },
+      { "path": "/services/authorize" }
+    ],
     "tracking_source": [
       { "key": "server_manager.incident", "class": "IncidentTrackingSource" }
     ],
