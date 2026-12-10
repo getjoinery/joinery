@@ -110,6 +110,40 @@ class DriveHelper {
 	}
 
 	/**
+	 * load_folder() for a list of ids in one query: id => Folder for each that
+	 * exists, trashed ones included, as load_folder() does.
+	 */
+	public static function load_folders(array $ids) {
+		self::require_classes();
+		$ids = array_values(array_unique(array_filter(array_map('intval', $ids), function ($id) { return $id > 0; })));
+		$out = array();
+		if (empty($ids)) {
+			return $out;
+		}
+		foreach (new MultiFolder(array('fol_folder_id' => $ids)) as $folder) {
+			$out[(int)$folder->key] = $folder;
+		}
+		return $out;
+	}
+
+	/**
+	 * load_file() for a list of ids in one query: id => File for each Drive
+	 * file that exists, trashed ones included, as load_file() does.
+	 */
+	public static function load_files(array $ids) {
+		self::require_classes();
+		$ids = array_values(array_unique(array_filter(array_map('intval', $ids), function ($id) { return $id > 0; })));
+		$out = array();
+		if (empty($ids)) {
+			return $out;
+		}
+		foreach (new MultiFile(array('file_ids' => $ids, 'source' => File::SOURCE_DRIVE)) as $file) {
+			$out[(int)$file->key] = $file;
+		}
+		return $out;
+	}
+
+	/**
 	 * The folder an item stands in now, read from its row (0 for the top), for
 	 * a caller holding the owner's write lock. Throws DriveMovedSinceException
 	 * when that is neither `$expected` (null asks nothing) nor `$destination`:

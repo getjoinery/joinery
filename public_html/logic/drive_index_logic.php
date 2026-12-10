@@ -111,8 +111,13 @@ function drive_index_logic(array $input): LogicResult {
 	$items = array();
 	$last_token = _drive_index_token($phase, $cursor);
 
+	// Each page's rows are read in one query per kind; the loops keep the
+	// keyset order of the id lists.
+	$folders_by_id = DriveHelper::load_folders($folder_ids);
+	$files_by_id   = DriveHelper::load_files($file_ids);
+
 	foreach ($folder_ids as $fid) {
-		$folder = DriveHelper::load_folder($fid);
+		$folder = isset($folders_by_id[(int)$fid]) ? $folders_by_id[(int)$fid] : null;
 		if (!$folder) {
 			continue;
 		}
@@ -125,7 +130,7 @@ function drive_index_logic(array $input): LogicResult {
 	}
 
 	foreach ($file_ids as $fid) {
-		$file = DriveHelper::load_file($fid);
+		$file = isset($files_by_id[(int)$fid]) ? $files_by_id[(int)$fid] : null;
 		if (!$file) {
 			continue;
 		}

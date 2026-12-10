@@ -15,9 +15,11 @@
 #
 # These are the parts that decide whether somebody's file gets deleted, and
 # they are written as pure functions precisely so they can be exercised
-# exhaustively without a network, a disk, or a clock. Everything here runs in
-# milliseconds, which is why it belongs in the safe tier rather than behind a
-# live gate.
+# exhaustively without a network, a disk, or a clock. Each test runs in
+# milliseconds once built, which is why it belongs in the safe tier rather than
+# behind a live gate. The daemon's tests that wait on a real clock (back-off and
+# poll pacing against a down or refusing server) are marked ignored here and
+# run by sync_daemon_pacing_gate.sh.
 # Shell-gate contract: exit 0 = pass, non-zero = fail.
 
 set -euo pipefail

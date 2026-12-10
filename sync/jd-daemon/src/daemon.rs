@@ -1915,6 +1915,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "real clock, tens of seconds: run by tests/functional/sync/sync_daemon_pacing_gate.sh"]
     fn a_server_outage_after_a_retry_came_due_is_paced_by_the_poll() {
         // A due time that outlives the pass answering it has a pass run on
         // every tick of the loop while the server is down: twice a second, for
@@ -1937,6 +1938,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "real clock, tens of seconds: run by tests/functional/sync/sync_daemon_pacing_gate.sh"]
     fn a_download_waiting_out_its_backoff_leaves_the_server_and_the_disk_alone() {
         let drive = Drive::start();
         drive.slow.store(false, Ordering::SeqCst);
@@ -1963,6 +1965,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "real clock, tens of seconds: run by tests/functional/sync/sync_daemon_pacing_gate.sh"]
     fn a_revoked_device_stops_asking_and_comes_back_when_asked_to() {
         let drive = Drive::start();
         for n in 0..20 {
@@ -1998,6 +2001,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "real clock, tens of seconds: run by tests/functional/sync/sync_daemon_pacing_gate.sh"]
     fn a_sync_now_asks_again_for_what_a_refusal_is_holding() {
         // Room made by a limit raised on the server: nothing on the feed says
         // so, and the person who raised it should not wait out the hour.
