@@ -5,6 +5,7 @@
  * Manages entity photo associations (upload, delete, reorder, update_caption).
  * Does not load or know about entity models — only manages eph_entity_photos rows.
  *
+ * @version 1.3.0 - a record type nobody registered (EntityPhotoRegistry) is refused, for every action
  * @version 1.2.2 - the warning also covers sizes not made just then (the image decoder could not start): File::resize_for_upload()
  * @version 1.2.1 - the photo is named for its detected type (photo.jpg), never the browser's name: a picture named
  *                  x.pdf was kept public as a PDF
@@ -35,6 +36,13 @@ $entity_id = isset($_POST['entity_id']) ? intval($_POST['entity_id']) : 0;
 if (!$entity_type || !$entity_id) {
 	http_response_code(400);
 	echo json_encode(['error' => 'entity_type and entity_id are required']);
+	exit;
+}
+
+// Photos attach only to a record type core or an active plugin registered.
+if (!EntityPhotoRegistry::has($entity_type)) {
+	http_response_code(400);
+	echo json_encode(['error' => 'Unknown entity_type']);
 	exit;
 }
 
@@ -151,10 +159,9 @@ switch ($action) {
 			// If first photo, set as primary via entity model (syncs primary-photo FK).
 			// Which entity types map to which model is contributed by the active
 			// plugins: core registers user/mailing_list/post/page, store registers
-			// product, event_manager registers event/location. Unregistered types
-			// skip the sync (the photo row is still created).
+			// product, event_manager registers event/location. The type is
+			// registered: an unregistered one was refused above.
 			if ($is_first_photo) {
-				require_once(PathHelper::getIncludePath('includes/EntityPhotoRegistry.php'));
 				$map = EntityPhotoRegistry::get($entity_type);
 				if ($map) {
 					require_once(PathHelper::getIncludePath($map['file']));

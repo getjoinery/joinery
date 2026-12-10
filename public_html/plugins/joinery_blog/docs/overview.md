@@ -42,7 +42,7 @@ Posts and the feed once answered at `/post/{slug}` and `/rss20_feed`. When the p
 | 404 page suggestions | `SiteLinkRegistry` (`suggested_page`) | `serve.php` |
 | Tier-gated content | `TierGatedContentRegistry` (`Posts`) | `serve.php` |
 | Photos | `EntityPhotoRegistry` (`post`) | `serve.php` |
-| SEO and the sitemap | `SeoPageMetadata::register_entity_class('post', ...)` | `includes/bootstrap.php`, so the type is known on the command line too |
+| SEO and the sitemap | The `post` entry under `contracts.seo_entity` | `plugin.json`, so the type is known on the command line too |
 | Site directory | lists the blog while `MultiPost` exists and `blog_active` is on | core `views/site-directory.php` |
 
 Each offer is null while `blog_active` is off. A homepage set to the blog renders the listing at `/`; with the plugin off or `blog_active` off, `/` is the welcome page.

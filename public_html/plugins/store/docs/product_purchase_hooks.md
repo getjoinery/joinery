@@ -5,8 +5,8 @@ When a product is purchased, the system calls any hook functions registered agai
 ## How it works
 
 1. `cart_charge_logic.php` calls `$product->run_product_scripts($user, $order_item, $order)` after a successful charge.
-2. `run_product_scripts()` requires all hook library files — the core file and every installed plugin's hook file — loading their functions into scope.
-3. It then calls each function name stored in `pro_product_scripts` on the product, passing the purchase context.
+2. `run_product_scripts()` requires the hook library files — the core file and each active plugin's hook file (`Product::product_script_files()`) — loading their functions into scope. A plugin that is switched off contributes none.
+3. It then calls each function name stored in `pro_product_scripts` on the product, passing the purchase context. A stored name is called only when it is one of `Product::available_product_scripts()`: a function those files define whose name ends in `_product_script`. Any other name is logged and skipped.
 
 ## Hook library locations
 
@@ -15,7 +15,7 @@ When a product is purchased, the system calls any hook functions registered agai
 | Core | `public_html/hooks/product_purchase.php` |
 | Plugin | `plugins/{plugin_name}/hooks/product_purchase.php` |
 
-Both files are loaded on every purchase. Functions from either file can be assigned to any product.
+Core's file and every active plugin's are loaded on every purchase. A function from any of them can be assigned to any product.
 
 ## Writing a hook function
 
@@ -48,7 +48,7 @@ function provision_account_product_script($user, $product, $order_item, $order) 
 
 ## Assigning hooks to products
 
-The admin product edit page lists all discovered `_product_script` functions in a checkbox UI. Select the functions that should run when a given product is purchased; the names are stored in `pro_product_scripts` as a comma-separated list.
+The admin product edit page lists all discovered `_product_script` functions in a checkbox UI. Select the functions that should run when a given product is purchased; the names are stored in `pro_product_scripts` as a comma-separated list. Saving keeps only names from that list.
 
 ## When to use hooks
 

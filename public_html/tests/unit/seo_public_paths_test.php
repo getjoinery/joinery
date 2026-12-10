@@ -85,13 +85,12 @@ $listed_none('mailing_list', 'mlt_mailing_lists', 'mlt_mailing_list_id', 'mlt_is
 section('every entity type states its public rule and is known on the command line');
 $types = SeoPageMetadata::entity_classes();
 foreach ($types as $type => $info) {
-	require_once(PathHelper::getIncludePath($info['file']));
 	check(method_exists($info['class'], 'seo_public_records'), "$type states which rows a visitor may see (seo_public_records)");
 }
 foreach (array('event_manager' => array('event', 'location'), 'store' => array('product'), 'email_lists' => array('mailing_list'), 'joinery_blog' => array('post')) as $plugin => $plugin_types) {
 	if (!PluginHelper::isPluginActive($plugin)) continue;
 	foreach ($plugin_types as $type) {
-		check(isset($types[$type]), "$type is registered from $plugin's bootstrap, so a command-line sweep lists it");
+		check(isset($types[$type]), "$type is declared in $plugin's plugin.json, so a command-line sweep lists it");
 	}
 }
 check(SeoPageMetadata::public_link_records('Page', '', array('no_such_setting_' . getmypid())) === array(),

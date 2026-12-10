@@ -1,7 +1,14 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "0.9.0",
-    "bootstrap": "includes/bootstrap.php",
+    "version": "0.9.1",
+    "contracts": {
+        "seo_entity": [
+            { "type": "mailing_list", "class": "MailingList", "multi": "MultiMailingList",
+              "namespace": "{area:email_lists.lists}",
+              "admin_edit_url": "/plugins/email_lists/admin/admin_mailing_list_edit?mlt_mailing_list_id=",
+              "og_type": "website" }
+        ]
+    },
     "areas": {
         "lists": {
             "word": "lists",

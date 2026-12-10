@@ -1,0 +1,17 @@
+{
+    "_comment": "The contracts core declares: what a plugin may implement by listing entries under 'contracts' in its plugin.json. Read by PluginContracts without running any plugin code. Each contract: summary (plain words for the Plugins page), status (alpha, beta or stable when it is on the public list, internal when it is not), fields (each a kind: text, class, path or bool, and whether required), unique (the field whose value one plugin alone may hold), reserved (values of that field core itself holds). See docs/plugin_developer_guide.md § Declaring what a plugin implements.",
+    "seo_entity": {
+        "summary": "describes its pages for search engines",
+        "status": "alpha",
+        "unique": "type",
+        "reserved": ["video"],
+        "fields": {
+            "type":           { "kind": "text",  "required": true },
+            "class":          { "kind": "class", "required": true },
+            "multi":          { "kind": "class", "required": true },
+            "namespace":      { "kind": "text",  "required": true },
+            "admin_edit_url": { "kind": "path",  "required": true },
+            "og_type":        { "kind": "text",  "required": false }
+        }
+    }
+}

@@ -119,7 +119,22 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
 
   A page in one of the plugin's areas is written with its area, not its word, since the area may answer at its fallback or internal address: `"publicPaths": ["{area:cart}"]` is listed at the area's current address, and not at all while the plugin is off ([Plugin Developer Guide](plugin_developer_guide.md#areas-and-words)).
 
-- **Entities** — every type registered with `SeoPageMetadata::register_entity_class($type, $class, $multi, $file, $namespace, $admin_edit_url, $og_type)`; core registers its own; a plugin registers its types from its bootstrap (`plugin.json` `"bootstrap"`), which `entity_classes()` loads first, so they are known on the command line as well as in a web request. An entity's records are the rows a visitor may see, by the same rule its page applies before showing one, at `/{namespace}/{slug}`. The model states that rule in a static `seo_public_records()` returning `[['id' => …, 'link' => …, 'modify_time' => …], …]`, each `link` the path under the namespace. Most are one call to `SeoPageMetadata::public_link_records($class, $public_where, $settings)`: the live rows with a `{prefix}_link`, narrowed by a condition on the row's own columns, and none at all while any of the named feature switches is off:
+- **Entities** — every type `SeoPageMetadata::entity_classes()` lists. Core registers its own in code. A plugin declares each of its types in `plugin.json` under `contracts.seo_entity`, which is read from the manifest, so a type is known on the command line and in a scheduled task as well as in a web request:
+
+  ```json
+  "contracts": {
+      "seo_entity": [
+          { "type": "post", "class": "Post", "multi": "MultiPost",
+            "namespace": "{area:joinery_blog.blog}/post",
+            "admin_edit_url": "/plugins/joinery_blog/admin/admin_post_edit?pst_post_id=",
+            "og_type": "article" }
+      ]
+  }
+  ```
+
+  `type` is the name stored on each SEO row, and one plugin holds it. `class` and `multi` are the model and its collection, declared in the plugin's own `data/` or `includes/`. `namespace` is the first segment the pages sit under, or a plugin area token (`{area:PLUGIN.LABEL}`, optionally `/sub` after it) that follows the word the site gave the area. `admin_edit_url` is a same-site address the row's id is appended to. `og_type` is optional and defaults to `website`. A block that breaks any of this is refused when the plugin is installed or switched on ([Plugin Developer Guide](plugin_developer_guide.md#declaring-what-a-plugin-implements)).
+
+  An entity's records are the rows a visitor may see, by the same rule its page applies before showing one, at `/{namespace}/{slug}`. The model states that rule in a static `seo_public_records()` returning `[['id' => …, 'link' => …, 'modify_time' => …], …]`, each `link` the path under the namespace. Most are one call to `SeoPageMetadata::public_link_records($class, $public_where, $settings)`: the live rows with a `{prefix}_link`, narrowed by a condition on the row's own columns, and none at all while any of the named feature switches is off:
 
   ```php
   public static function seo_public_records(): array {
@@ -149,7 +164,6 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
 - **New entities lag the SEO list** until the next pageview (admin preview counts) or the next enumeration run (`update_database`, `upgrade.php`, or "Scan now").
 - **Slug changes propagate at enumeration time.** Between an entity's slug change and the next enumeration run, visitors to the new path see entity-content fallback (no row override) instead of the previously-set custom SEO. The row itself isn't lost — it follows the entity to its new path on the next sync.
 - **Static-path orphans persist** until admin removes them via "Find orphans". The trade is: auto-cleanup never deletes a real route just because enumeration missed it.
-- **A type registered from a plugin's `serve.php` (not its bootstrap) is known only in web requests**, so a command-line `update_database` sweep skips it. Every type in the tree registers from its plugin's bootstrap; a new one does the same.
 - **A path that already has an untyped row** (made lazily by a pageview before its entity type was registered) is adopted by the sweep: the row takes the entity's type and id, and keeps its SEO copy.
 
 ## Admin UI

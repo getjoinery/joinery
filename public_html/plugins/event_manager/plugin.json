@@ -1,7 +1,19 @@
 {
     "name": "Event Manager",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "bootstrap": "includes/bootstrap.php",
+    "contracts": {
+        "seo_entity": [
+            { "type": "event", "class": "Event", "multi": "MultiEvent",
+              "namespace": "{area:event_manager.events}",
+              "admin_edit_url": "/plugins/event_manager/admin/admin_event_edit?evt_event_id=",
+              "og_type": "article" },
+            { "type": "location", "class": "Location", "multi": "MultiLocation",
+              "namespace": "{area:event_manager.events}/location",
+              "admin_edit_url": "/plugins/event_manager/admin/admin_location_edit?loc_location_id=",
+              "og_type": "website" }
+        ]
+    },
     "areas": {
         "events": {
             "word": "events",

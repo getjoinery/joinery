@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: plugins/joinery_pages/serve.php, plugins/joinery_pages/includes/bootstrap.php, plugins/joinery_pages/data/pages_class.php, includes/PluginAddressMoves.php, includes/SiteLinkRegistry.php, includes/CoreSettingOptions.php, includes/core_routes.php, includes/ComponentRenderer.php
+ * covers: plugins/joinery_pages/serve.php, plugins/joinery_pages/plugin.json, plugins/joinery_pages/data/pages_class.php, includes/PluginAddressMoves.php, includes/SiteLinkRegistry.php, includes/CoreSettingOptions.php, includes/core_routes.php, includes/ComponentRenderer.php
  */
 /**
  * Pages live in the Joinery Pages plugin (specs/pages_plugin.md §2-§4, §7):
@@ -177,7 +177,7 @@ check($page->get_url() === '/page/pw-slug', 'a page\'s address is under the page
 
 RouteHelper::loadPluginRoutes();   // runs the plugin's serve.php registrations
 $seo = SeoPageMetadata::entity_classes();
-check(($seo['page']['file'] ?? '') === 'plugins/joinery_pages/data/pages_class.php'
+check(($seo['page']['class'] ?? '') === 'Page'
 	&& strpos((string)($seo['page']['admin_edit_url'] ?? ''), '/plugins/joinery_pages/admin/admin_page_edit') === 0,
 	'the SEO registry knows pages, from the plugin', json_encode($seo['page'] ?? null));
 check(in_array('Pages', array_column(TierGatedContentRegistry::all(), 'label'), true), 'the tier-gate registry knows pages');

@@ -16,6 +16,8 @@
  * stat walk when it has not, which is what a probe for a class that does not
  * exist here (an inactive plugin's) comes to.
  *
+ * @version 1.15.0 - classesUnder(): the classes declared under given directories, read as text, for a caller
+ *   that must know what a plugin declares before the plugin is active (PluginContracts, specs/declared_registration.md WP1)
  * @version 1.14.0 - a process running as root never reads or writes the cached map: it scans the tree itself
  *   (skips_cache()). The cache is a file the web user writes, and it named any plugin's file for any class to
  *   whoever read it; flush() still deletes it. Under restrictToCore() a cached map is cut down to core's
@@ -813,6 +815,25 @@ class ClassAutoloader {
 			self::entry();
 		}
 		return self::$map ?? array();
+	}
+
+	/**
+	 * Every class, interface, trait and enum declared under the given
+	 * directories, name => path, first declaration winning. Files are
+	 * tokenized, never executed, and nothing is cached or added to the map: a
+	 * caller asks this about a plugin that is not active, whose classes the
+	 * map deliberately leaves out.
+	 *
+	 * @param string[] $directories
+	 * @return array name => path
+	 */
+	public static function classesUnder(array $directories) {
+		$found = array();
+		$prefixes = array();
+		foreach ($directories as $directory) {
+			self::scan_directory((string)$directory, $found, $prefixes);
+		}
+		return $found;
 	}
 
 	/**

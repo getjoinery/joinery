@@ -1,7 +1,15 @@
 {
     "name": "Store",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "bootstrap": "includes/bootstrap.php",
+    "contracts": {
+        "seo_entity": [
+            { "type": "product", "class": "Product", "multi": "MultiProduct",
+              "namespace": "{area:store.products}",
+              "admin_edit_url": "/plugins/store/admin/admin_product_edit?pro_product_id=",
+              "og_type": "product" }
+        ]
+    },
     "areas": {
         "products": {
             "word": "products",

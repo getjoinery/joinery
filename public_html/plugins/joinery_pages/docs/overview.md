@@ -48,7 +48,7 @@ A site that has pages and `page_contents_active` on, but not the plugin, has it 
 | Menu editor, "Link existing page" | `SiteLinkRegistry` (`menu_link`): every page with an address | `serve.php` |
 | Tier-gated content | `TierGatedContentRegistry` (`Pages`) | `serve.php` |
 | Photos | `EntityPhotoRegistry` (`page`) | `serve.php` |
-| SEO and the sitemap | `SeoPageMetadata::register_entity_class('page', ...)` | `includes/bootstrap.php`, so the type is known on the command line too |
+| SEO and the sitemap | The `page` entry under `contracts.seo_entity` | `plugin.json`, so the type is known on the command line too |
 | Site directory | lists pages while `MultiPage` exists and `page_contents_active` is on | core `views/site-directory.php` |
 
 Each offer is empty while `page_contents_active` is off. A homepage set to a page renders it at `/`. With the plugin off or `page_contents_active` off, `/` is the welcome page, and so it is on a site that does not have the plugin at all (`PluginAddressMoves::absentPluginWord()`).

@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: plugins/joinery_blog/serve.php, plugins/joinery_blog/includes/bootstrap.php, plugins/joinery_blog/data/posts_class.php, includes/RouteHelper.php, includes/core_routes.php
+ * covers: plugins/joinery_blog/serve.php, plugins/joinery_blog/plugin.json, plugins/joinery_blog/data/posts_class.php, includes/RouteHelper.php, includes/core_routes.php
  */
 /**
  * The blog lives in the Joinery Blog plugin (specs/blog_plugin.md §2, §3, §7):
@@ -167,7 +167,7 @@ check(Post::tagUrl('a b') === $base . '/tag/a%20b', 'a tag\'s listing is too', P
 
 RouteHelper::loadPluginRoutes();   // runs the plugin's serve.php registrations
 $seo = SeoPageMetadata::entity_classes();
-check(($seo['post']['file'] ?? '') === 'plugins/joinery_blog/data/posts_class.php'
+check(($seo['post']['class'] ?? '') === 'Post'
 	&& strpos((string)($seo['post']['admin_edit_url'] ?? ''), '/plugins/joinery_blog/admin/admin_post_edit') === 0,
 	'the SEO registry knows posts, from the plugin', json_encode($seo['post'] ?? null));
 check(in_array('Posts', array_column(TierGatedContentRegistry::all(), 'label'), true), 'the tier-gate registry knows posts');

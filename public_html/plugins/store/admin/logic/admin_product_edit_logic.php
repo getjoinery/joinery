@@ -142,9 +142,14 @@ function admin_product_edit_logic(array $input): LogicResult {
 		}
 
 		//STORE THE PRODUCT SCRIPTS
+		// Only a script the hook files define is kept: the stored name is
+		// called as a function at purchase.
 		$product->set('pro_product_scripts', NULL);
 		if(is_array($input['product_scripts'] ?? null)){
-			$product->set('pro_product_scripts', implode(',', $input['product_scripts']));
+			$chosen_scripts = array_values(array_intersect(Product::available_product_scripts(), array_map('strval', $input['product_scripts'])));
+			if($chosen_scripts){
+				$product->set('pro_product_scripts', implode(',', $chosen_scripts));
+			}
 		}
 
 		// OWNERSHIP. The operator picks a meaning, not a string; the tag is
@@ -305,24 +310,9 @@ function admin_product_edit_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('plugins/store/includes/requirements/AbstractProductRequirement.php'));
 	$grouped_requirements = AbstractProductRequirement::getGrouped();
 
-	// Build product scripts options
-	$product_scripts_optionvals = array();
-	$product_scripts_optionvals = array_merge($product_scripts_optionvals, LibraryFunctions::getFunctionNamesFromFile(PathHelper::getIncludePath('hooks/product_purchase.php')));
-
-	$plugins = LibraryFunctions::list_plugins();
-	foreach($plugins as $plugin){
-		// Check for hooks in the correct location: hooks/product_purchase.php
-		$product_script_file = PathHelper::getRootDir().'/plugins/'.$plugin.'/hooks/product_purchase.php';
-		if(file_exists($product_script_file)){
-			$product_scripts_optionvals = array_merge($product_scripts_optionvals, LibraryFunctions::getFunctionNamesFromFile($product_script_file));
-		}
-	}
-
-	// A hook file may also hold plain helpers. Only the _product_script naming
-	// convention marks something the operator can attach to a purchase.
-	$product_scripts_optionvals = array_values(array_filter($product_scripts_optionvals, function($fn){
-		return substr($fn, -15) === '_product_script';
-	}));
+	// The scripts an operator can attach to a purchase: the _product_script
+	// functions of core's hook file and each active plugin's.
+	$product_scripts_optionvals = Product::available_product_scripts();
 
 	// Ownership control state: which of the meanings the stored tag
 	// carries, plus the shared tags already in use for the suggestion list.

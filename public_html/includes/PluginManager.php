@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.38 - a plugin's "contracts" block is checked when it is validated, and reported for every active plugin on sync (PluginContracts, specs/declared_registration.md WP1)
  * @version 1.37 - status accepts 'development' (a version below 0.8)
  * @version 1.36 - sync() uninstalls a plugin that is off and whose folder is gone; uninstall() works from the row's
  *                stored manifest when the folder is gone
@@ -724,6 +725,15 @@ class PluginManager extends AbstractExtensionManager {
         FileSourceDeclarations::reset();
         $active_others = array_values(array_diff(array_keys(PluginHelper::getActivePlugins()), array($plugin_name)));
         foreach (FileSourceDeclarations::errorsFor($plugin_name, $active_others) as $error) {
+            $results['valid'] = false;
+            $results['errors'][] = $error;
+        }
+
+        // What the plugin implements ("contracts"): a contract nobody declared,
+        // a missing or mistyped field, a class the plugin does not have, or a
+        // name an active plugin already holds is refused before the plugin runs.
+        PluginContracts::reset();
+        foreach (PluginContracts::errorsFor((string)$plugin_name, $active_others) as $error) {
             $results['valid'] = false;
             $results['errors'][] = $error;
         }
@@ -2030,6 +2040,16 @@ class PluginManager extends AbstractExtensionManager {
         $active_names = array_keys(PluginHelper::getActivePlugins());
         foreach ($active_names as $active_name) {
             foreach (FileSourceDeclarations::errorsFor($active_name, $active_names) as $error) {
+                error_log("PluginManager sync: plugin '{$active_name}': {$error}");
+                $result['warnings'][] = "Plugin '{$active_name}': {$error}";
+            }
+        }
+
+        // The same for what each active plugin implements: an entry that is
+        // not usable is left out by the reader, and the operator must see why.
+        PluginContracts::reset();
+        foreach ($active_names as $active_name) {
+            foreach (PluginContracts::errorsFor($active_name, $active_names) as $error) {
                 error_log("PluginManager sync: plugin '{$active_name}': {$error}");
                 $result['warnings'][] = "Plugin '{$active_name}': {$error}";
             }

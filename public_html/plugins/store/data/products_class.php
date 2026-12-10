@@ -28,6 +28,9 @@ class BasicProductRequirementException extends SystemBaseException {}
  * this site does not register, and an ownership tag on a product with a subscription version. Every
  * writer that calls it keeps those rules: the admin form, the REST create and update, content packs.
  *
+ * @version 1.15 - purchase scripts: only core's hook file and ACTIVE plugins' are loaded, and only a
+ *                 _product_script function one of them defines is run (product_script_files(),
+ *                 available_product_scripts()); a name that is neither is logged and skipped
  * @version 1.14 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.13 - get_readable_price() shows a user-priced version's range ('$5 to $500'), not the stored
  *                price the buyer never pays; a product with several versions spans their ranges
@@ -251,22 +254,62 @@ public function get_requirement_info($output='text') {
 		return $pri_lists;
 	}
 	
-	function run_product_scripts($user, $order_item, $order = null){
-		//REQUIRE ALL OF THE PRODUCT SCRIPTS, THE MAIN ONE AND ALL OF THE PLUGINS
-		require_once(PathHelper::getIncludePath('hooks/product_purchase.php'));
-
-		$plugins = LibraryFunctions::list_plugins();
-		foreach($plugins as $plugin){
-			$product_script_file = PathHelper::getRootDir().'/plugins/'.$plugin.'/hooks/product_purchase.php';
-			if(file_exists($product_script_file)){
-				require_once($product_script_file);
+	/**
+	 * The purchase hook files: core's, then each ACTIVE plugin's. A plugin that
+	 * is on disk but switched off contributes nothing: its code does not run.
+	 *
+	 * @return string[] absolute paths that exist
+	 */
+	public static function product_script_files(): array {
+		$files = array();
+		$core = PathHelper::getIncludePath('hooks/product_purchase.php');
+		if (file_exists($core)) {
+			$files[] = $core;
+		}
+		foreach (PluginHelper::activePluginNames() as $plugin) {
+			$file = PathHelper::getIncludePath('plugins/' . $plugin . '/hooks/product_purchase.php');
+			if (file_exists($file)) {
+				$files[] = $file;
 			}
+		}
+		return $files;
+	}
+
+	/**
+	 * The scripts an operator may attach to a product, and the only ones a
+	 * purchase runs: functions the hook files define whose name ends in
+	 * _product_script. A hook file's plain helpers are not among them.
+	 *
+	 * @return string[]
+	 */
+	public static function available_product_scripts(): array {
+		$names = array();
+		foreach (self::product_script_files() as $file) {
+			foreach (LibraryFunctions::getFunctionNamesFromFile($file) as $name) {
+				if (substr($name, -15) === '_product_script') {
+					$names[$name] = true;
+				}
+			}
+		}
+		return array_keys($names);
+	}
+
+	function run_product_scripts($user, $order_item, $order = null){
+		foreach (self::product_script_files() as $file) {
+			require_once($file);
 		}
 
 		//RUN THE PRODUCT SCRIPTS
 		if($product_scripts_list = $this->get('pro_product_scripts')){
-			$product_scripts = explode(',', $product_scripts_list);
-			foreach($product_scripts as $product_script){
+			$available = self::available_product_scripts();
+			foreach(array_filter(array_map('trim', explode(',', $product_scripts_list))) as $product_script){
+				// The stored name is called as a function, so it is only ever one
+				// of the hook functions: a name left by a plugin since switched
+				// off, or any other name, is skipped.
+				if (!in_array($product_script, $available, true) || !function_exists($product_script)) {
+					error_log("run_product_scripts: product {$this->key} names '{$product_script}', which no active hook file defines; skipped");
+					continue;
+				}
 				$product_script($user, $this, $order_item, $order);
 			}
 		}

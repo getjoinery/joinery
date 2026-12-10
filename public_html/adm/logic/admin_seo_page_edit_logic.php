@@ -54,8 +54,7 @@ function admin_seo_page_edit_logic(array $input): LogicResult {
 		$type = $spm->get('spm_entity_type');
 		$id   = (int)$spm->get('spm_entity_id');
 		$entity_info = SeoPageMetadata::entity_classes()[$type] ?? null;
-		if ($entity_info && file_exists(PathHelper::getIncludePath($entity_info['file']))) {
-			require_once(PathHelper::getIncludePath($entity_info['file']));
+		if ($entity_info) {
 			$class = $entity_info['class'];
 			if (class_exists($class)) {
 				try {

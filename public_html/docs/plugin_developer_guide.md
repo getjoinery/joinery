@@ -10,6 +10,110 @@ This guide outlines the current plugin and theme architecture after implementing
 
 It covers native plugins: PHP with a `plugin.json`. A folder holding only a `manifest.json` and a `src/` directory is a sandboxed plugin instead, which native loading skips. That kind is experimental, under active development and switched off by default: use it for experiments only. See [Sandboxed Plugins](sandboxed_plugins.md).
 
+## Public Contracts
+
+A plugin builds on Joinery through the contracts in this section. **Only what is listed here is public.** Every other class, table, registry and file in core or in another plugin is internal: it changes without notice, and a plugin that leans on it breaks without warning.
+
+### Reaching core and other plugins
+
+A plugin never names another plugin's classes, reads its tables, or includes its files. It reaches another plugin the same way it reaches core, through a listed contract:
+
+- **To add something to a feature** (an item on the calendar, a block for the page builder, a question at checkout), implement that feature's contract.
+- **To react to something that happened** (a purchase completed, an address was verified), subscribe to its signal.
+- **To offer something to callers outside the site** (an app, a page's script, another program), expose an API action.
+
+Where no listed contract does what the plugin needs, the answer is a new contract, requested from the owner, and not a reach into the other side's models.
+
+### What a status promises
+
+Each contract carries one status.
+
+| Status | What a plugin author may rely on |
+|---|---|
+| **Stable** | It changes only with notice in the release notes and a period in which the old and new forms both work. |
+| **Beta** | It is public and may be built on. It may change between releases; the release notes say when it does. |
+| **Alpha** | It is listed so authors know it is intended to be public. Nothing about it is promised: it may change or be withdrawn in any release. |
+
+A contract starts at alpha and moves up only after its open questions have been worked through.
+
+### The list
+
+| A plugin may | Status | Where it is described |
+|---|---|---|
+| Run something on a schedule | Alpha | [Scheduled Tasks](scheduled_tasks.md) |
+| Expose its logic as API actions, for callers outside the site | Alpha | [API](api.md). The status is for what a plugin writes: the action and its descriptor. What a client of `/api/v1` may rely on is set out in [API § Contract](api.md#contract) |
+| Put items on the calendar | Alpha | `includes/calendar/CalendarItemSource.php` |
+| Add a section to an admin page for a user, a group or an event | Alpha | [Adding to Core Pages](#adding-to-core-pages) |
+| Offer a set of people as an email audience | Alpha | [Email System](email_system.md) |
+| Let members report its content to moderators | Alpha | [Social Features](social_features.md#content-reports) |
+| Receive a kind of message from another Joinery site | Alpha | [Joinery Direct](joinery_direct.md) |
+| Announce that something happened, or react when it does | Alpha | [Signals](signals.md). The mechanism is listed; each named signal carries its own status, and none is promised yet |
+| Offer things to follow, or follow them | Alpha | [Tracking](tracking.md) |
+| Deliver what a customer bought | Alpha | [Store](../plugins/store/docs/overview.md), `FulfillmentProvider` |
+| Ask the buyer for something at checkout | Alpha | [Product Requirements](../plugins/store/docs/product_requirements.md) |
+| Seal data in a member's vault | Alpha | [Building a Vault Consumer](#building-a-vault-consumer) |
+| Describe its pages for search engines | Alpha | [SEO Metadata](seo_metadata.md) |
+| Name the files it stores | Alpha | [File Origin Tags](#file-origin-tags-declarative) |
+| Show a count beside its admin menu entry | Alpha | `includes/AdminMenuCounts.php` |
+| Connect to a member's outside account | Alpha | [OAuth2](oauth2.md) |
+| Ask a member to confirm it is really them | Alpha | [Account Security](account_security.md#step-up-confirmation) |
+| Have a member sign a statement with a passkey | Alpha | [Passkeys](passkeys.md#signing-a-statement) |
+| Offer blocks to the page builder | Alpha | [Component System](component_system.md) |
+| Say what it depends on and report whether it is working | Alpha | [Declaring Host Provisioners](#declaring-host-provisioners) |
+
+### What a plugin must use
+
+Two services are not optional. A plugin that does either job another way is unsafe.
+
+| When a plugin | It uses | Status |
+|---|---|---|
+| Opens a file or bytes that came from outside | The parser jail: [Parsing Outside Bytes](#parsing-outside-bytes) | Alpha |
+| Fetches a web address a user or a remote party supplied | `SafeHttpClient` (`includes/SafeHttpClient.php`) | Alpha |
+
+### Open points per contract
+
+The parts of each listed contract that are least settled. An author building on one keeps these at arm's length.
+
+**Every contract.** How a plugin registers is not settled for any of them. A folder, a block in `plugin.json`, a call in the bootstrap file and a call in the route file are all in use, and which one a contract uses is not part of what is listed.
+
+| Contract | Least settled |
+|---|---|
+| Run something on a schedule | Retention windows and `run_on_success` in the task file. |
+| Expose API actions | The full set of descriptor keys is not gathered in one place. An action's output shape is declared nowhere but its documentation. There is no supported way to call an action from PHP inside the site: actions serve callers outside it. |
+| Put items on the calendar | The optional `priority()` method is not part of the declared interface. The fields of `CalendarItem` and `CalendarSubject`. A source carries no name, colour or on/off of its own. |
+| Add a section to an admin page | Two interfaces do one job: `AdminUserPanel` for a user, `AdminEntityPanel` for the rest. The `$context` keys differ per host page and are not listed. A panel returns HTML it builds with `AdminPage`. |
+| Offer an email audience | `resolve()` returns every person at once. The contract carries no statement of consent: the plugin answers for whether these people may be mailed. |
+| Let members report content | One implementation exists, the forum's. |
+| Receive a message from another site | A kind's payload passes between sites on different versions. Kind names are shared by every plugin. Only receiving is listed; sending is not. |
+| Signals | No named signal or payload field is promised. A subscriber runs inside the request that dispatched the signal. Subscribers from different plugins run in no promised order. |
+| Tracking | A source or tracker is an array of named callables; an entry with a misspelled name is ignored. The set of events. |
+| Deliver what a customer bought | The provider is handed the store's product, order, order line and buyer objects, whose shape is not part of what is listed. The keys of the array `fulfill()` returns. All seven methods are required. |
+| Ask the buyer for something at checkout | `get_modified_price()` and `extra_cart_lines()`, the two methods that change what a buyer pays. The requirement is handed the store's own objects. |
+| Seal data in a member's vault | The hooks a consumer registers (re-seal, wipe, window caps, key rotation). The two custody paths are separate promises. |
+| Describe its pages for search engines | The fields of a `seo_entity` entry. The model's `seo_public_records()`, which decides what the sitemap lists, is required and is not checked for. |
+| Name the files it stores | None recorded. |
+| Show a count beside its admin menu entry | The counter runs on every admin page load and reads stored facts only. |
+| Connect to a member's outside account | The consumer stores the token it is handed. Purpose names are shared by every plugin. |
+| Ask a member to confirm it is really them | An account with no second factor enrolled passes without a confirmation. |
+| Have a member sign a statement | One consumer exists, Joinery Sign. |
+| Offer blocks to the page builder | Block type names are shared by core and every plugin. A block's `css_framework`. |
+| Say what it depends on | A `probe` check's `host` other than `host-gateway`. A `code` check runs each time the Plugins page opens. |
+| The parser jail | What a parse returns on a site where the jail is not installed. |
+| `SafeHttpClient` | None recorded. |
+
+### Not public
+
+These exist in the tree and are for Joinery's own plugins. An outside plugin uses the alternative named.
+
+| Internal | Use this |
+|---|---|
+| Incident sources on a management node | A signal, or a Tracking source |
+| Tools handed to the AI assistant | An API action marked with `ai_agent` |
+| A notice above every admin page | Tracking, or a count beside the menu entry |
+| Purchase hook functions | A fulfilment provider where the product delivers something; the purchase signal otherwise |
+| Setup that runs as root | Not available to an outside plugin |
+| Member dashboard cards, photos on a plugin's records, large uploads, setup wizard steps, DNS record plans | In development; not yet listed |
+
 ## Current Architecture
 
 ### Plugin Architecture
@@ -1318,6 +1422,40 @@ Validation failures throw. On `activate()` the plugin does not activate; on `syn
 **Blank defaults:** `default: ""` creates a row with an empty value. Use this for things that have no meaningful factory default but should still be present (API keys, SMTP hosts, a webhook URL). `get_setting()` returns `''` for anything unset (and logs a notice — pass the `$fail_silently` flag to suppress it), so supply a floor in code: `intval(...) ?: 100`.
 
 **Uninstall:** On uninstall, PluginManager deletes rows matching the names in the current manifest. Settings declared in an earlier version but dropped from the current manifest are left in place.
+
+### Declaring What a Plugin Implements
+
+A plugin says which contracts it implements in `plugin.json` under `contracts`: one list of entries per contract. Core reads the block from the manifest and runs none of the plugin's code to do it, so what a plugin implements is the same in a web request, a scheduled task and on the command line.
+
+```json
+"contracts": {
+    "seo_entity": [
+        { "type": "post", "class": "Post", "multi": "MultiPost",
+          "namespace": "{area:joinery_blog.blog}/post",
+          "admin_edit_url": "/plugins/joinery_blog/admin/admin_post_edit?pst_post_id=",
+          "og_type": "article" }
+    ]
+}
+```
+
+Core's contracts are declared in `contracts.json` at the `public_html/` root. Each names its fields, and each field has a kind:
+
+| Kind | An entry's value |
+|---|---|
+| `text` | A non-empty string. |
+| `class` | The name of a class declared in the plugin's own `includes/` or `data/`. The contract's owner makes the object or calls the class when it needs it. |
+| `path` | A same-site address: it starts with one `/` and carries no scheme or host. |
+| `bool` | `true` or `false`. |
+
+A contract may name one field whose value a single plugin holds (`unique`), such as `type` above.
+
+| Contract | Entry fields | Described in |
+|---|---|---|
+| `seo_entity` | `type`, `class`, `multi`, `namespace`, `admin_edit_url`, optional `og_type` | [SEO Metadata](seo_metadata.md#what-is-enumerated) |
+
+- **A block that is wrong is refused** when the plugin is installed or activated: a contract that does not exist, a missing or mistyped field, a field the contract does not have, a class the plugin does not declare or that core also declares, a unique value core holds, and a unique value an active plugin holds. Every sync reports the same for the active plugins, on the Plugins page and in `update_database`.
+- **Only an active plugin implements anything.** Entries are read in the order of the active plugins, and within a plugin in the order written (`PluginContracts::entries($contract)`, cached per request). An entry that is not usable is left out, and of two plugins holding one unique value the first keeps it.
+- A contract's status (alpha, beta, stable) is the one in [The list](#the-list). A contract marked `internal` in `contracts.json` is for Joinery's own plugins.
 
 ### File Origin Tags (Declarative)
 
@@ -2669,7 +2807,8 @@ $routes = [
 
 A plugin that stores bytes goes through `File::createFromUpload()` /
 `File::createFromBytes()` and **stamps its own `fil_source`**, then declares that
-tag in `File::source_catalog()` (`data/files_class.php`) saying whether it is a
+tag in its `plugin.json` under `fileSources`
+([File Origin Tags](#file-origin-tags-declarative)), saying whether it is a
 file people browse or one the system keeps for itself:
 
 ```php

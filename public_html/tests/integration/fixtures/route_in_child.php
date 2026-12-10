@@ -9,6 +9,11 @@
  *   php route_in_child.php route PATH [SETTING=VALUE ...]
  *   php route_in_child.php handler PATTERN HANDLER [SETTING=VALUE ...]
  *
+ * The page cache is pointed at an empty directory of the child's own, removed
+ * when it ends: a setting changed in memory flushes nothing, so the site's
+ * cached copy of the page would answer for it, and a page built under a changed
+ * setting must never be stored for visitors.
+ *
  * Writes the page to stdout and "CHILD_STATUS=<code>" to stderr when it ends
  * (200 when no code was set).
  */
@@ -30,7 +35,14 @@ foreach ($rest as $arg) {
 	}
 }
 
-register_shutdown_function(function () {
+$cache_dir = sys_get_temp_dir() . '/route_in_child_' . getmypid() . '_' . bin2hex(random_bytes(4));
+StaticPageCache::setCacheDirForTests($cache_dir);
+
+register_shutdown_function(function () use ($cache_dir) {
+	foreach ((array)glob($cache_dir . '/{,.}[!.]*', GLOB_BRACE) as $left) {
+		@unlink($left);
+	}
+	@rmdir($cache_dir);
 	$code = http_response_code();
 	fwrite(STDERR, "\nCHILD_STATUS=" . ($code ?: 200) . "\n");
 });

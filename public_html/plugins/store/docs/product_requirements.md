@@ -49,8 +49,6 @@ For `SurveyRequirement`, `config` must contain `survey_id` (and optionally `even
 ## Reading existing requirements
 
 ```php
-require_once(PathHelper::getIncludePath('includes/requirements/AbstractProductRequirement.php'));
-
 // Returns ordered AbstractProductRequirement[] for a product
 $requirements = AbstractProductRequirement::getProductRequirements($product_id);
 
@@ -67,8 +65,6 @@ If a product is linked to an event (`pro_evt_event_id`) and that event has `evt_
 Subclass `AbstractProductRequirement`, implement the methods you need, and register at the bottom of your file:
 
 ```php
-require_once(PathHelper::getIncludePath('includes/requirements/AbstractProductRequirement.php'));
-
 class MyCustomRequirement extends AbstractProductRequirement {
 
     const LABEL = 'My Custom Field';

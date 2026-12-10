@@ -1,0 +1,507 @@
+<?php
+/**
+ * What each plugin implements, read from its manifest without running it.
+ *
+ * A contract is a named way of plugging into core: "describes its pages for
+ * search engines". Core declares its contracts in `contracts.json` at the
+ * public_html/ root. A plugin implements one by listing entries under
+ * `contracts` in its `plugin.json`:
+ *
+ *   "contracts": {
+ *     "seo_entity": [
+ *       { "type": "post", "class": "Post", "multi": "MultiPost",
+ *         "namespace": "{area:joinery_blog.blog}/post",
+ *         "admin_edit_url": "/plugins/joinery_blog/admin/admin_post_edit?pst_post_id=",
+ *         "og_type": "article" }
+ *     ]
+ *   }
+ *
+ * A contract's declaration names the fields an entry takes, each with a kind:
+ *
+ *   text    a non-empty string
+ *   class   the name of a class declared in the plugin's own includes/ or data/
+ *   path    a same-site address: starts with one '/', no scheme, no host
+ *   bool    true or false
+ *
+ * and may name one field as `unique` (one plugin alone may hold a value) with
+ * the values core itself holds as `reserved`.
+ *
+ * Two questions are answered here.
+ *
+ *   entries($contract)   What implements this contract: the entries of every
+ *                        active plugin, each tagged with its plugin under
+ *                        '_plugin'. Plugins in PluginHelper::getActivePlugins()
+ *                        order, each plugin's entries in the order written.
+ *   errorsFor($plugin)   What is wrong with one plugin's block. Run when a
+ *                        plugin is validated and on every sync, so a mistake is
+ *                        refused before the plugin runs.
+ *
+ * entries() never trusts that errorsFor() was run: an entry that is not usable
+ * (a required field missing, a field of the wrong kind) is left out, and of two
+ * active plugins holding one unique value the first keeps it. Whether a named
+ * class exists is the registry's question at the moment it needs the class;
+ * errorsFor() answers it ahead of time by reading the plugin's files as text.
+ *
+ * entries() does NOT check that a named class is the plugin's own; only
+ * errorsFor() does. That is no new power for a native plugin, which runs its
+ * own code. Sandboxed plugins are not read here (they have no plugin.json);
+ * if a sandboxed manifest is ever given contracts, entries() must make the
+ * ownership check itself.
+ *
+ * errorsFor() with no $against compares unique values with every plugin on
+ * disk, switched on or off; install, activation and sync name the active ones.
+ *
+ * @version 1.0.0 (specs/declared_registration.md WP1)
+ */
+class PluginContracts {
+
+	const NAME_PATTERN  = '/^[a-z][a-z0-9_]{0,63}$/';
+	const CLASS_PATTERN = '/^[A-Za-z_][A-Za-z0-9_]*$/';
+	const STATUSES      = array('alpha', 'beta', 'stable', 'internal');
+	const KINDS         = array('text', 'class', 'path', 'bool');
+
+	/** @var array|null contract => declaration */
+	private static $declared = null;
+
+	/** @var array contract => entries, for the active plugins */
+	private static $entries = array();
+
+	/** @var array plugin => decoded manifest, or false when it has none that parses */
+	private static $manifests = array();
+
+	/** @var array plugin => class name => path, read from the plugin's files */
+	private static $plugin_classes = array();
+
+	/** @var string|null a test process's stand-in for the plugins directory */
+	private static $test_plugin_dir = null;
+
+	/** @var string[]|null a test process's stand-in for the active plugins */
+	private static $test_active = null;
+
+	/** @var bool a test process says the active set cannot be read */
+	private static $test_active_unreadable = false;
+
+	/** @var array|null a test process's stand-in for contracts.json */
+	private static $test_declared = null;
+
+	/**
+	 * Every declared contract, keyed by name.
+	 *
+	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array}>
+	 */
+	public static function declared(): array {
+		if (self::$declared !== null) return self::$declared;
+
+		if (self::$test_declared !== null) {
+			$raw = self::$test_declared;
+		} else {
+			$file = PathHelper::getIncludePath('contracts.json');
+			$raw = is_file($file) ? json_decode((string)file_get_contents($file), true) : null;
+			if (!is_array($raw)) {
+				error_log('[PluginContracts] contracts.json is missing or is not valid JSON.');
+				$raw = array();
+			}
+		}
+
+		$out = array();
+		foreach ($raw as $name => $declaration) {
+			if (!is_string($name) || $name === '' || $name[0] === '_') continue;
+			$problems = self::declarationErrors($name, $declaration);
+			if ($problems !== array()) {
+				error_log("[PluginContracts] contract '{$name}' is not usable: " . implode('; ', $problems));
+				continue;
+			}
+			$out[$name] = array(
+				'summary'  => (string)$declaration['summary'],
+				'status'   => (string)$declaration['status'],
+				'fields'   => $declaration['fields'],
+				'unique'   => $declaration['unique'] ?? null,
+				'reserved' => array_values((array)($declaration['reserved'] ?? array())),
+			);
+		}
+		self::$declared = $out;
+		return $out;
+	}
+
+	/**
+	 * What is wrong with one contract's declaration. Empty when nothing is.
+	 * Public so a test can hold contracts.json to it.
+	 *
+	 * @return string[]
+	 */
+	public static function declarationErrors($name, $declaration): array {
+		$errors = array();
+		if (!is_string($name) || !preg_match(self::NAME_PATTERN, $name)) {
+			$errors[] = 'a contract name is lowercase letters, digits and underscores, starting with a letter';
+		}
+		if (!is_array($declaration)) {
+			$errors[] = 'the declaration must be an object';
+			return $errors;
+		}
+		if (!isset($declaration['summary']) || !is_string($declaration['summary']) || trim($declaration['summary']) === '') {
+			$errors[] = "'summary' is required";
+		}
+		if (!isset($declaration['status']) || !in_array($declaration['status'], self::STATUSES, true)) {
+			$errors[] = "'status' must be one of: " . implode(', ', self::STATUSES);
+		}
+		$fields = $declaration['fields'] ?? null;
+		if (!is_array($fields) || $fields === array() || array_is_list($fields)) {
+			$errors[] = "'fields' must be an object of field => { kind, required }";
+			$fields = array();
+		}
+		foreach ($fields as $field => $spec) {
+			if (!is_string($field) || !preg_match(self::NAME_PATTERN, $field)) {
+				$errors[] = "field '{$field}': a field name is lowercase letters, digits and underscores";
+			}
+			if (!is_array($spec) || !in_array($spec['kind'] ?? null, self::KINDS, true)) {
+				$errors[] = "field '{$field}': 'kind' must be one of: " . implode(', ', self::KINDS);
+			}
+			if (!is_array($spec) || !is_bool($spec['required'] ?? null)) {
+				$errors[] = "field '{$field}': 'required' must be true or false";
+			}
+		}
+		if (array_key_exists('unique', $declaration)) {
+			$unique = $declaration['unique'];
+			if (!is_string($unique) || !isset($fields[$unique])
+				|| ($fields[$unique]['kind'] ?? null) !== 'text' || ($fields[$unique]['required'] ?? null) !== true) {
+				$errors[] = "'unique' must name a required text field";
+			}
+		}
+		if (array_key_exists('reserved', $declaration)) {
+			if (!isset($declaration['unique']) || !is_array($declaration['reserved'])) {
+				$errors[] = "'reserved' is a list of values of the unique field";
+			}
+		}
+		foreach (array_keys($declaration) as $key) {
+			if (!in_array($key, array('summary', 'status', 'fields', 'unique', 'reserved'), true)) {
+				$errors[] = "unknown key '{$key}'";
+			}
+		}
+		return $errors;
+	}
+
+	/**
+	 * The entries the active plugins list under one contract, each with the
+	 * declaring plugin under '_plugin'. Read once per request.
+	 *
+	 * @return array<int,array>
+	 * @throws LogicException for a contract nobody declared
+	 */
+	public static function entries(string $contract): array {
+		if (isset(self::$entries[$contract])) return self::$entries[$contract];
+
+		$declared = self::declared();
+		if (!isset($declared[$contract])) {
+			throw new LogicException("PluginContracts: no contract named '{$contract}' is declared.");
+		}
+		$declaration = $declared[$contract];
+
+		try {
+			$active = self::activePlugins();
+		} catch (Throwable $e) {
+			// The active set cannot be read (no database yet): nothing is
+			// implemented, and the answer is not kept.
+			error_log('[PluginContracts] active plugins could not be read: ' . $e->getMessage());
+			return array();
+		}
+
+		$out = array();
+		$held = array_fill_keys($declaration['reserved'], true);
+		foreach ($active as $plugin) {
+			$block = self::blockOf($plugin);
+			if (!is_array($block) || !isset($block[$contract]) || !is_array($block[$contract])) continue;
+			foreach ($block[$contract] as $entry) {
+				if (self::entryErrors($declaration, $entry) !== array()) continue;
+				if ($declaration['unique'] !== null) {
+					$value = $entry[$declaration['unique']];
+					if (isset($held[$value])) continue;
+					$held[$value] = true;
+				}
+				$entry['_plugin'] = $plugin;
+				$out[] = $entry;
+			}
+		}
+		self::$entries[$contract] = $out;
+		return $out;
+	}
+
+	/**
+	 * What is wrong with one plugin's `contracts` block: a contract nobody
+	 * declared, a missing or mistyped field, a class the plugin does not have,
+	 * a unique value core holds, or one another plugin holds — any plugin on
+	 * disk, or only those named in $against (activation names the active ones,
+	 * so the newcomer is refused, not the plugin that already holds the value).
+	 * Empty when nothing is.
+	 *
+	 * @return string[]
+	 */
+	public static function errorsFor(string $plugin, ?array $against = null): array {
+		$manifest = self::manifestOf($plugin);
+		if (!is_array($manifest) || !array_key_exists('contracts', $manifest)) {
+			return array();
+		}
+		$block = $manifest['contracts'];
+		if (!is_array($block) || ($block !== array() && array_is_list($block))) {
+			return array('contracts must be an object of contract => list of entries');
+		}
+
+		$declared = self::declared();
+		$errors = array();
+		foreach ($block as $contract => $entries) {
+			if (!isset($declared[$contract])) {
+				$errors[] = "contracts '{$contract}': no such contract";
+				continue;
+			}
+			$declaration = $declared[$contract];
+			if (!is_array($entries) || !array_is_list($entries)) {
+				$errors[] = "contracts '{$contract}': must be a list of entries";
+				continue;
+			}
+			$unique = $declaration['unique'];
+			$seen = array();
+			foreach ($entries as $index => $entry) {
+				$where = "contracts '{$contract}' entry " . ($index + 1);
+				$shape = self::entryErrors($declaration, $entry);
+				foreach ($shape as $error) {
+					$errors[] = "{$where}: {$error}";
+				}
+				if (!is_array($entry)) continue;
+
+				foreach ($declaration['fields'] as $field => $spec) {
+					if ($spec['kind'] !== 'class' || !isset($entry[$field]) || !is_string($entry[$field])
+						|| !preg_match(self::CLASS_PATTERN, $entry[$field])) {
+						continue;
+					}
+					$problem = self::classProblem($plugin, $entry[$field]);
+					if ($problem !== null) {
+						$errors[] = "{$where}: '{$field}': {$problem}";
+					}
+				}
+
+				if ($unique === null || !isset($entry[$unique]) || !is_string($entry[$unique])) continue;
+				$value = $entry[$unique];
+				if (isset($seen[$value])) {
+					$errors[] = "{$where}: '{$unique}' '{$value}' is listed twice";
+				}
+				$seen[$value] = true;
+				if (in_array($value, $declaration['reserved'], true)) {
+					$errors[] = "{$where}: core already holds '{$unique}' '{$value}'";
+				}
+				foreach (self::pluginsOnDisk() as $other) {
+					if ($other === $plugin) continue;
+					if ($against !== null && !in_array($other, $against, true)) continue;
+					$other_block = self::blockOf($other);
+					if (!is_array($other_block) || !isset($other_block[$contract]) || !is_array($other_block[$contract])) continue;
+					foreach ($other_block[$contract] as $other_entry) {
+						if (is_array($other_entry) && ($other_entry[$unique] ?? null) === $value) {
+							$errors[] = "{$where}: '{$unique}' '{$value}' is also declared by plugin '{$other}'";
+							break;
+						}
+					}
+				}
+			}
+		}
+		return $errors;
+	}
+
+	/**
+	 * One line of plain words for what a plugin implements, from its block and
+	 * the contracts' summaries: contract => summary, for each declared contract
+	 * the plugin lists at least one entry under. Works for a plugin that is off.
+	 *
+	 * @return array<string,string>
+	 */
+	public static function summaryFor(string $plugin): array {
+		$block = self::blockOf($plugin);
+		if (!is_array($block)) return array();
+		$declared = self::declared();
+		$out = array();
+		foreach ($block as $contract => $entries) {
+			if (isset($declared[$contract]) && is_array($entries) && $entries !== array()) {
+				$out[$contract] = $declared[$contract]['summary'];
+			}
+		}
+		return $out;
+	}
+
+	/** Drop everything read (a sync, an activation or a deactivation changed it). */
+	public static function reset(): void {
+		self::$declared = null;
+		self::$entries = array();
+		self::$manifests = array();
+		self::$plugin_classes = array();
+	}
+
+	/** Drop the entries read for the active plugins; the active set changed. */
+	public static function forgetActiveSet(): void {
+		self::$entries = array();
+	}
+
+	/**
+	 * Read plugin manifests from $dir, treat $active as the active plugins and
+	 * $declared as contracts.json, for the rest of this process. Any left null
+	 * reads the real thing. Tests use it to stand up broken and colliding
+	 * manifests without touching the tree.
+	 *
+	 * @throws LogicException outside the CLI
+	 */
+	public static function useForTest(?string $dir, ?array $active = null, ?array $declared = null): void {
+		if (php_sapi_name() !== 'cli') {
+			throw new LogicException('PluginContracts::useForTest is for test processes only.');
+		}
+		self::$test_plugin_dir = $dir;
+		self::$test_active = $active;
+		self::$test_declared = $declared;
+		self::reset();
+	}
+
+	/**
+	 * Make the active set unreadable (or readable again) for this process, as
+	 * when the database does not answer.
+	 *
+	 * @throws LogicException outside the CLI
+	 */
+	public static function useUnreadableActiveSetForTest(bool $unreadable): void {
+		if (php_sapi_name() !== 'cli') {
+			throw new LogicException('PluginContracts::useUnreadableActiveSetForTest is for test processes only.');
+		}
+		self::$test_active_unreadable = $unreadable;
+		self::$test_active = null;
+		self::$entries = array();
+	}
+
+	/** reset(), and drop what a test process pointed at. */
+	public static function resetForTests(): void {
+		self::$test_active_unreadable = false;
+		self::$test_plugin_dir = null;
+		self::$test_active = null;
+		self::$test_declared = null;
+		self::reset();
+	}
+
+	// ── internals ───────────────────────────────────────────────────────────
+
+	/**
+	 * What is wrong with one entry's shape under a contract: read from the
+	 * entry alone, no file is opened.
+	 *
+	 * @return string[]
+	 */
+	private static function entryErrors(array $declaration, $entry): array {
+		if (!is_array($entry) || ($entry !== array() && array_is_list($entry))) {
+			return array('an entry must be an object');
+		}
+		$errors = array();
+		foreach ($declaration['fields'] as $field => $spec) {
+			if (!array_key_exists($field, $entry)) {
+				if ($spec['required']) $errors[] = "'{$field}' is required";
+				continue;
+			}
+			$value = $entry[$field];
+			switch ($spec['kind']) {
+				case 'text':
+					if (!is_string($value) || trim($value) === '') $errors[] = "'{$field}' must be a non-empty string";
+					break;
+				case 'class':
+					if (!is_string($value) || !preg_match(self::CLASS_PATTERN, $value)) $errors[] = "'{$field}' must be a class name";
+					break;
+				case 'path':
+					if (!is_string($value) || !self::isSameSitePath($value)) {
+						$errors[] = "'{$field}' must be a same-site address starting with /";
+					}
+					break;
+				case 'bool':
+					if (!is_bool($value)) $errors[] = "'{$field}' must be true or false";
+					break;
+			}
+		}
+		foreach (array_keys($entry) as $key) {
+			if (!isset($declaration['fields'][$key])) {
+				$errors[] = "unknown field '{$key}'";
+			}
+		}
+		return $errors;
+	}
+
+	/** One leading slash, no scheme, no host, no backslash or control character. */
+	private static function isSameSitePath(string $value): bool {
+		return $value !== '' && $value[0] === '/' && strpos($value, '//') !== 0
+			&& strpos($value, '\\') === false && !preg_match('/[\x00-\x20]/', $value);
+	}
+
+	/**
+	 * Why a plugin may not name this class, or null when it may: the class is
+	 * declared in the plugin's own includes/ or data/, and neither core nor
+	 * another active plugin holds the name (theirs would be the one that loads).
+	 */
+	private static function classProblem(string $plugin, string $class): ?string {
+		if (!isset(self::$plugin_classes[$plugin])) {
+			$root = self::pluginDir() . '/' . $plugin;
+			self::$plugin_classes[$plugin] = ClassAutoloader::classesUnder(array($root . '/includes', $root . '/data'));
+		}
+		if (!isset(self::$plugin_classes[$plugin][$class])) {
+			return "class '{$class}' is not declared in this plugin's includes/ or data/";
+		}
+		$mapped = ClassAutoloader::map()[$class] ?? null;
+		$plugins_root = PathHelper::getIncludePath('plugins') . '/';
+		if ($mapped !== null && strpos($mapped, $plugins_root) !== 0) {
+			return "class '{$class}' is also a core class, and core's is the one that loads";
+		}
+		if ($mapped !== null && strpos($mapped, $plugins_root . $plugin . '/') !== 0) {
+			$owner = explode('/', substr($mapped, strlen($plugins_root)))[0];
+			return "class '{$class}' is also declared by active plugin '{$owner}', whose copy is the one that loads";
+		}
+		return null;
+	}
+
+	/**
+	 * @return string[] the active plugins, in the order entries are returned
+	 * @throws RuntimeException when the active set cannot be read
+	 */
+	private static function activePlugins(): array {
+		if (self::$test_active !== null) return self::$test_active;
+		if (self::$test_active_unreadable) {
+			throw new RuntimeException('The active plugins cannot be read (test).');
+		}
+		// getActivePlugins() answers "none" when the database cannot be read;
+		// activePluginNames() throws then, so "cannot tell" is never kept as "none".
+		PluginHelper::activePluginNames();
+		return array_keys(PluginHelper::getActivePlugins());
+	}
+
+	/** @return string[] every plugin folder holding a plugin.json */
+	private static function pluginsOnDisk(): array {
+		$out = array();
+		foreach ((array)glob(self::pluginDir() . '/*/plugin.json') as $path) {
+			$out[] = basename(dirname($path));
+		}
+		return $out;
+	}
+
+	private static function pluginDir(): string {
+		return self::$test_plugin_dir ?? PathHelper::getIncludePath('plugins');
+	}
+
+	/** A plugin's decoded manifest, or false when it has none that parses. */
+	private static function manifestOf(string $plugin) {
+		if (!array_key_exists($plugin, self::$manifests)) {
+			$data = false;
+			if (preg_match('/^[A-Za-z0-9_\-]+$/', $plugin)) {
+				$path = self::pluginDir() . '/' . $plugin . '/plugin.json';
+				$decoded = is_file($path) ? json_decode((string)@file_get_contents($path), true) : null;
+				if (is_array($decoded)) $data = $decoded;
+			}
+			self::$manifests[$plugin] = $data;
+		}
+		return self::$manifests[$plugin];
+	}
+
+	/** A plugin's `contracts` block when it is an object, else null. */
+	private static function blockOf(string $plugin): ?array {
+		$manifest = self::manifestOf($plugin);
+		if (!is_array($manifest) || !isset($manifest['contracts'])) return null;
+		$block = $manifest['contracts'];
+		if (!is_array($block) || ($block !== array() && array_is_list($block))) return null;
+		return $block;
+	}
+}

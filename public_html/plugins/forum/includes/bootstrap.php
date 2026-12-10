@@ -5,30 +5,15 @@
  * whenever a registry needs the plugin's callbacks live.
  *
  * It names the forum's space type, so the shared mention picker can take
- * 'forum_category:{id}'; registers topics and categories as SEO entities
- * (here rather than in serve.php, so the command-line sitemap and SEO sweep
- * know them too); and counts the posts waiting for approval beside their
- * admin menu entry.
+ * 'forum_category:{id}', and counts the posts waiting for approval beside
+ * their admin menu entry. Topics and categories are declared as SEO entities
+ * in plugin.json (contracts.seo_entity).
  *
+ * @version 1.1.0 - topics and categories are declared as SEO entities in plugin.json
  * @version 1.0.0
  */
 
 SpaceAccess::registerType('forum_category', 'ForumCategory');
-
-// ---- SEO: public topics get the single emitter's tags and a sitemap entry ----
-// Only topics in public categories, live and approved (ForumTopic::seo_public_records).
-require_once(PathHelper::getIncludePath('data/seo_page_metadata_class.php'));
-SeoPageMetadata::register_entity_class(
-	'forum_topic', 'ForumTopic', 'MultiForumTopic',
-	'plugins/forum/data/forum_topics_class.php', 'forum/t',
-	'/plugins/forum/admin/admin_forum_topics?ftp_forum_topic_id=', 'article'
-);
-
-SeoPageMetadata::register_entity_class(
-	'forum_category', 'ForumCategory', 'MultiForumCategory',
-	'plugins/forum/data/forum_categories_class.php', 'forum',
-	'/plugins/forum/admin/admin_forum_category?fcg_forum_category_id=', 'website'
-);
 
 
 if (class_exists('ContentReportRegistry')) {

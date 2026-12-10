@@ -1,6 +1,6 @@
 {
     "name": "Forum",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "description": "A discussion forum: categories, topics and replies that members find and read months later, with public categories search engines can index.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -19,6 +19,18 @@
         "assets/css/forum.css"
     ],
     "bootstrap": "includes/bootstrap.php",
+    "contracts": {
+        "seo_entity": [
+            { "type": "forum_topic", "class": "ForumTopic", "multi": "MultiForumTopic",
+              "namespace": "forum/t",
+              "admin_edit_url": "/plugins/forum/admin/admin_forum_topics?ftp_forum_topic_id=",
+              "og_type": "article" },
+            { "type": "forum_category", "class": "ForumCategory", "multi": "MultiForumCategory",
+              "namespace": "forum",
+              "admin_edit_url": "/plugins/forum/admin/admin_forum_category?fcg_forum_category_id=",
+              "og_type": "website" }
+        ]
+    },
     "publicPaths": [
         "/forum"
     ],

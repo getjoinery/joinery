@@ -1,7 +1,14 @@
 {
     "name": "Joinery Pages",
-    "version": "1.0.0",
-    "bootstrap": "includes/bootstrap.php",
+    "version": "1.0.1",
+    "contracts": {
+        "seo_entity": [
+            { "type": "page", "class": "Page", "multi": "MultiPage",
+              "namespace": "{area:joinery_pages.page}",
+              "admin_edit_url": "/plugins/joinery_pages/admin/admin_page_edit?pag_page_id=",
+              "og_type": "website" }
+        ]
+    },
     "areas": {
         "page": {
             "word": "page"

@@ -7,8 +7,9 @@
  * mark it as that entity's primary photo, which means loading the entity's model
  * class. The type→class map is no longer hard-coded: core registers its own
  * types, the store registers `product`, event_manager registers `event`/`location`.
- * Unregistered types are simply not synced (the photo row is still created).
+ * The photo endpoint refuses a type nobody registered.
  *
+ * @version 1.0.3 - comment: an unregistered type is refused by ajax/entity_photos_ajax.php
  * @version 1.0.2 - page registers from the Joinery Pages plugin
  * @version 1.0.1 - post registers from the Joinery Blog plugin
  * @version 1.0.0

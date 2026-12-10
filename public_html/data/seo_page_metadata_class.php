@@ -35,18 +35,17 @@ class SeoPageMetadata extends SystemBase {
 	const TITLE_FORMAT = '{title} | {site_name}';
 
 	// Which entity types have public, indexable pages (used by the sitemap,
-	// public-path enumeration, and the admin SEO pages) is contributed by the
-	// active plugins: core registers video, store
-	// registers product, event_manager event/location, email_lists
-	// mailing_list, the forum its topics and categories, joinery_blog
-	// post, joinery_pages page, each from its plugin bootstrap. Each
-	// registration carries the model class + Multi class, the file that defines
-	// them, the URL namespace, the admin edit-URL prefix (id appended), and the
-	// Open Graph type.
+	// public-path enumeration, and the admin SEO pages): core's own, registered
+	// below, and those each active plugin declares in its plugin.json under
+	// contracts.seo_entity (PluginContracts). A type carries the model class +
+	// Multi class, the URL namespace, the admin edit-URL prefix (id appended),
+	// and the Open Graph type.
 	private static $entity_classes = array();
 
 	/**
-	 * Register a public entity type. Idempotent (last-wins by type).
+	 * Register a public entity type in code: core's own types, and a test's
+	 * stand-in. A plugin declares its types in plugin.json and never calls
+	 * this. Idempotent (last-wins by type).
 	 *
 	 * @param string $namespace      the first segment the pages sit under ('video' for /video/{link}), or for a
 	 *                               plugin area {area:PLUGIN.LABEL} (optionally /sub after it), which follows the
@@ -54,22 +53,22 @@ class SeoPageMetadata extends SystemBase {
 	 * @param string $admin_edit_url id-append prefix, e.g. '/admin/admin_video_edit?vid_video_id='
 	 * @param string $og_type        Open Graph type for the entity's pages
 	 */
-	public static function register_entity_class(string $type, string $class, string $multi, string $file, string $namespace, string $admin_edit_url, string $og_type = 'website'): void {
+	public static function register_entity_class(string $type, string $class, string $multi, string $namespace, string $admin_edit_url, string $og_type = 'website'): void {
+		// A caller written for the seven-argument form (a file path after the
+		// Multi class) would be accepted with every later fact shifted by one.
+		if (func_num_args() > 6 || substr($namespace, -4) === '.php') {
+			throw new LogicException("SeoPageMetadata::register_entity_class('{$type}'): a plugin declares its SEO types in plugin.json "
+				. "under contracts.seo_entity and does not call this; remove the call and add the entry (docs/seo_metadata.md).");
+		}
 		self::$entity_classes[$type] = array(
 			'class'         => $class,
 			'multi'         => $multi,
-			'file'          => $file,
 			'namespace'     => $namespace,
 			'admin_edit_url'=> $admin_edit_url,
 			'og_type'       => $og_type,
 		);
 	}
 
-	/**
-	 * All registered entity types, keyed by type. Plugin bootstraps are loaded
-	 * first, so a type a plugin registers there is known everywhere — on the
-	 * command line (update_database) as well as in a web request.
-	 */
 	/**
 	 * The address an entity type's pages sit under: '/' . namespace, or for a
 	 * plugin area token ({area:PLUGIN.LABEL}, optionally followed by /sub) the
@@ -85,19 +84,32 @@ class SeoPageMetadata extends SystemBase {
 		return '/' . trim($namespace, '/');
 	}
 
+	/**
+	 * All entity types, keyed by type: those registered in code, then those
+	 * the active plugins declare (plugin.json contracts.seo_entity). Read from
+	 * manifests, so the answer is the same in a web request, a scheduled task
+	 * and on the command line. A type registered in code keeps its name.
+	 */
 	public static function entity_classes(): array {
-		if (class_exists('PluginBootstraps')) {
-			PluginBootstraps::load();
+		$types = self::$entity_classes;
+		foreach (PluginContracts::entries('seo_entity') as $entry) {
+			if (isset($types[$entry['type']])) {
+				continue;
+			}
+			$types[$entry['type']] = array(
+				'class'          => $entry['class'],
+				'multi'          => $entry['multi'],
+				'namespace'      => $entry['namespace'],
+				'admin_edit_url' => $entry['admin_edit_url'],
+				'og_type'        => $entry['og_type'] ?? 'website',
+			);
 		}
-		return self::$entity_classes;
+		return $types;
 	}
 
 	/** Register the core-owned public entity types. */
 	public static function register_core_entity_classes(): void {
-		self::register_entity_class('video',        'Video',       'MultiVideo',       'data/videos_class.php',        'video', '/admin/admin_video_edit?vid_video_id=', 'article');
-		// event + location are registered from event_manager's serve.php;
-		// product from the store's serve.php; mailing_list from email_lists';
-		// page from joinery_pages' bootstrap.
+		self::register_entity_class('video', 'Video', 'MultiVideo', 'video', '/admin/admin_video_edit?vid_video_id=', 'article');
 	}
 
 	private static $per_request_lookup_cache = array();
@@ -575,10 +587,6 @@ class SeoPageMetadata extends SystemBase {
 
 	private static function enumerate_entity_records($type_key, $info) {
 		$records = array();
-		if (!file_exists(PathHelper::getIncludePath($info['file']))) {
-			return $records;
-		}
-		require_once(PathHelper::getIncludePath($info['file']));
 		$class = $info['class'];
 		$multi_class = $info['multi'];
 		if (!class_exists($class) || !class_exists($multi_class)) {
