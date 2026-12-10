@@ -1,6 +1,6 @@
 {
     "name": "Forum",
-    "version": "0.9.3",
+    "version": "0.9.4",
     "description": "A discussion forum: categories, topics and replies that members find and read months later, with public categories search engines can index.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -20,6 +20,12 @@
     ],
     "bootstrap": "includes/bootstrap.php",
     "contracts": {
+        "content_report_handler": [
+            { "type": "forum_post", "class": "ForumReportHandler" }
+        ],
+        "admin_menu_count": [
+            { "slug": "forum-admin-held", "class": "Forum", "method": "heldCount" }
+        ],
         "seo_entity": [
             { "type": "forum_topic", "class": "ForumTopic", "multi": "MultiForumTopic",
               "namespace": "forum/t",

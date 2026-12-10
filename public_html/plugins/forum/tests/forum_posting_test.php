@@ -226,7 +226,6 @@ check(ForumMaintenance::reconcile() >= 1 && (int)$reload($t)->get('ftp_reply_cou
 // =====================================================================
 section('reports reach the moderators and their actions work');
 
-ContentReportRegistry::register(new ForumReportHandler());
 $bad = forum_ok(forum_call('forum_post_create', $member, array('topic_id' => (int)$t->key, 'body' => 'Buy cheap things')), 'a spammy reply');
 $handler = ContentReportRegistry::get('forum_post');
 check($handler instanceof ForumReportHandler, 'the forum registers its report handler');

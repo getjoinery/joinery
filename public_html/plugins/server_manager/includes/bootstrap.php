@@ -6,13 +6,13 @@
  * Registrations only: no request work, no output, nothing that assumes a
  * signed-in user.
  *
- * Registers incidents with core's Tracking (IncidentTracking: the admin
- * header's sentence about incidents, the inbox's rows, and following an
- * incident to done), the count beside the Incidents menu entry (AdminMenuCounts),
- * and the conditions this management node watches on every node as incident
- * sources (IncidentSources), which the Reconcile Incidents task turns into
- * incidents (incident_triage.md). All read stored facts and never probe.
+ * Registers the conditions this management node watches on every node as
+ * incident sources (IncidentSources), which the Reconcile Incidents task turns
+ * into incidents (incident_triage.md). All read stored facts and never probe.
+ * Incidents as a source of core's Tracking, the fulfilment providers and the
+ * Incidents menu count are declared in plugin.json (contracts).
  *
+ * @version 1.41 - the Tracking source, the fulfilment providers and the Incidents menu count are declared in plugin.json (contracts)
  * @version 1.40 - the plane:docker_series incident source (a newer Docker release series than a host's automatic updates take)
  * @version 1.39 - the plane:parser_jail incident source (the parser jail cannot run where the site runs)
  * @version 1.38 - the plane:connection_table incident source (a connection table nearly full, or connections dropped)
@@ -70,9 +70,6 @@
  * @version 1.0
  */
 
-// Incidents are followed to done, and counted in the admin header's one line, through core's Tracking.
-IncidentTracking::register();
-AdminMenuCounts::register('server-manager-incidents', array('IncidentNotice', 'menu_count'));
 foreach (array('IncidentSourceSiteDown', 'IncidentSourceBackupFailed', 'IncidentSourceBackupsStopped', 'IncidentSourceBackupUnverified',
 	'IncidentSourceFailedUnits', 'IncidentSourceCertificate', 'IncidentSourceAgentSilent', 'IncidentSourceUnmanageable',
 	'IncidentSourceMonitoringBroken', 'IncidentSourceMachineTransfer', 'IncidentSourceReleaseLog', 'IncidentSourceReleaseLogBlind',
@@ -96,24 +93,6 @@ VaultUnlock::onReseal(VaultUnlock::modelReseal(array(CustomerCloudProvision::cla
 // its monthly ceiling.
 if (class_exists('CostGuard') && method_exists('CostGuard', 'registerUsageCounter')) {
 	CostGuard::registerUsageCounter('incident_analysis', array('IncidentAnalyst', 'usage_since'));
-}
-
-// Product fulfilment: customer-cloud server (the store and server_manager
-// seam), when the store plugin is active. Picking it on a product is the
-// entire product-side setup for cloud hosting: the provider contributes the
-// one requirement its line carries (ManagedSiteRequirement, the site the
-// buyer configured on /profile/server_manager/configure).
-if (class_exists('FulfillmentRegistry')) {
-	require_once(PathHelper::getIncludePath('plugins/server_manager/includes/fulfillment_providers/CustomerCloudFulfillment.php'));
-	FulfillmentRegistry::register(new CustomerCloudFulfillment());
-	// getjoinery services for a self-hosted site: a plan number on the
-	// product, the site's row id on the line, a paid-through date at payment.
-	require_once(PathHelper::getIncludePath('plugins/server_manager/includes/fulfillment_providers/JoineryServicesFulfillment.php'));
-	FulfillmentRegistry::register(new JoineryServicesFulfillment());
-	// AI credit for one of the buyer's sites: the amount they typed, less the
-	// markup, added to that site's TrustedRouter cap (specs/hosted_ai_credit.md).
-	require_once(PathHelper::getIncludePath('plugins/server_manager/includes/fulfillment_providers/HostedAiCreditFulfillment.php'));
-	FulfillmentRegistry::register(new HostedAiCreditFulfillment());
 }
 
 // ---- Setup wizard: a hosting purchase under way is not interrupted, and nor

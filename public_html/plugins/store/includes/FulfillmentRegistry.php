@@ -7,12 +7,24 @@
  * generalized so the store never has to know events exist: a product stores a
  * fulfillment provider key + a reference id, and the provider supplies the
  * admin picker, any extra purchase-time requirements, and the fulfill() action
- * run on successful purchase. Event_manager registers the `event_registration`
- * provider from its plugin bootstrap.
+ * run on successful purchase.
+ *
+ * A plugin offers a provider by declaring it in its plugin.json, under the
+ * contract the store owns:
+ *
+ *   "contracts": { "store.fulfillment": [
+ *       { "key": "event_registration", "class": "EventRegistrationFulfillment" } ] }
+ *
+ * The class implements FulfillmentProvider, takes no constructor arguments and
+ * answers key() with the declared key; one that answers another key is left
+ * out. Read from the manifests, so a page, a scheduled task and a command-line
+ * run all know the same providers. register() is for a test's stand-in, which
+ * holds its key over a declared provider.
  *
  * Store-owned registry. Fail soft: a product with no fulfillment provider simply
  * has nothing to fulfill.
  *
+ * @version 1.8.0 - providers are declared in plugin.json (contract store.fulfillment); no bootstrap is loaded
  * @version 1.7.0 - FulfillmentTellsBuyer: a provider that tells a subscription's buyer of its cancel and ending itself
  * @version 1.6.0 - fulfill() may return 'after_purchase_message', the provider's own word for the line on the
  *                  confirmation page and receipt
@@ -102,27 +114,64 @@ interface FulfillmentTellsBuyer {
 
 class FulfillmentRegistry {
 
-    /** @var array<string,FulfillmentProvider> keyed by provider key */
+    const CONTRACT = 'store.fulfillment';
+
+    /** @var array<string,FulfillmentProvider> registered in code, keyed by provider key */
     private static $providers = [];
 
-    /** Register a provider. Idempotent (last-wins by key). */
+    /** @var array<string,true> declared providers already reported as unusable, once per process */
+    private static $reported = [];
+
+    /** Register a provider in code (a test's stand-in). Idempotent (last-wins by key). */
     public static function register(FulfillmentProvider $provider): void {
-        // The plugins' own providers first, so one registered later (a test
-        // double) replaces them rather than being replaced.
-        self::loadBootstraps();
         self::$providers[$provider->key()] = $provider;
     }
 
     /** Get a provider by key, or null. */
     public static function get(string $key): ?FulfillmentProvider {
-        self::loadBootstraps();
-        return self::$providers[$key] ?? null;
+        return self::providers()[$key] ?? null;
     }
 
-    /** All registered providers, registration order. */
+    /** All providers: those registered in code, then the declared ones in active-plugin order. */
     public static function all(): array {
-        self::loadBootstraps();
-        return array_values(self::$providers);
+        return array_values(self::providers());
+    }
+
+    /**
+     * Every provider by key. A declared provider that cannot be read is
+     * logged and missing, as a provider whose plugin is off is: the checkout
+     * does not go down for it.
+     */
+    private static function providers(): array {
+        $providers = self::$providers;
+        try {
+            $declared = PluginContracts::instances(self::CONTRACT);
+        } catch (\Throwable $e) {
+            error_log('[FulfillmentRegistry] declared providers could not be read: ' . $e->getMessage());
+            return $providers;
+        }
+        foreach ($declared as $made) {
+            $key = $made['entry']['key'];
+            if (isset($providers[$key])) {
+                continue;
+            }
+            // One provider that throws or answers another key is left out alone.
+            try {
+                $answers = $made['object']->key();
+            } catch (\Throwable $e) {
+                $answers = '(threw ' . get_class($e) . ')';
+            }
+            if ($answers !== $key) {
+                if (!isset(self::$reported[$key])) {
+                    self::$reported[$key] = true;
+                    error_log("[FulfillmentRegistry] plugin '{$made['entry']['_plugin']}' declares provider '{$key}' but "
+                        . get_class($made['object']) . " reports key '{$answers}'; left out.");
+                }
+                continue;
+            }
+            $providers[$key] = $made['object'];
+        }
+        return $providers;
     }
 
     /**
@@ -166,32 +215,8 @@ class FulfillmentRegistry {
         return null;
     }
 
-    /** Register core-visible fulfillment providers. */
-    public static function registerCoreDefaults(): void {
-        // No core fulfillment providers. Plugins register theirs from their
-        // bootstrap, which loadBootstraps() pulls in before any lookup.
-    }
-
-    /**
-     * Each active plugin's bootstrap, where providers register: once per
-     * request or command (PluginBootstraps::load() is idempotent), so a page,
-     * a cron task and a product save all see the same providers.
-     */
-    private static function loadBootstraps(): void {
-        if (class_exists('PluginBootstraps')) {
-            try {
-                PluginBootstraps::load();
-            } catch (\Throwable $e) {
-                error_log('[FulfillmentRegistry] plugin bootstraps failed to load: ' . $e->getMessage());
-            }
-        }
-    }
-
-    /** Clear the registry (tests only). */
+    /** Clear what was registered in code (tests only). */
     public static function resetCache(): void {
         self::$providers = [];
     }
 }
-
-// Register core-visible providers when this file is loaded.
-FulfillmentRegistry::registerCoreDefaults();

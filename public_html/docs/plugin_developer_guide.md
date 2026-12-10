@@ -279,9 +279,10 @@ to do. The mailbox plugin's `MailboxAttentionNotice` is the reference
 implementation.
 
 **Counting what waits on a menu entry.** A plugin page where things wait for a
-person can show how many beside its admin menu entry: register a counter for
-the entry's slug from the bootstrap (`AdminMenuCounts::register('slug',
-callable)`). The counter returns an int and runs on every admin page load, so
+person can show how many beside its admin menu entry: declare a counter for
+the entry's slug in `plugin.json` under `contracts.admin_menu_count`
+(`{ "slug": ..., "class": ..., "method": ... }`, a public static method that
+takes no arguments). The counter returns an int and runs on every admin page load, so
 it reads stored facts only; 0 shows nothing, and a counter that throws is
 logged and shows nothing. A section shows the sum of its entries' counts, so a
 collapsed section still says something waits inside. Server Manager's
@@ -1472,10 +1473,42 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `admin_user_panel` | `class` (an `AdminUserPanel`) | [Adding to Core Pages](#adding-to-core-pages) |
 | `admin_entity_panel` | `entity_type`, `class` (an `AdminEntityPanel`) | [Adding to Core Pages](#adding-to-core-pages) |
 | `access_gate` (internal) | `key`, `class` (an `AccessGateProvider`) | `includes/AccessGateRegistry.php` |
+| `admin_menu_count` | `slug`, `class`, `method` | [Bootstrap](#bootstrap-declarative), *Counting what waits on a menu entry* |
+| `content_report_handler` | `type`, `class` (a `ContentReportHandler`) | [Social Features](social_features.md) |
+| `tracking_source` | `key`, `class` (a `TrackingSource`) | [Tracking](tracking.md) |
+| `tracking_tracker` | `key`, `class` (a `TrackingTracker`) | [Tracking](tracking.md) |
+| `store.fulfillment` (Store's) | `key`, `class` (a `FulfillmentProvider`) | [Store](../plugins/store/docs/overview.md) |
+| `store.checkout_requirement` (Store's) | `class` (extends `AbstractProductRequirement`) | [Product Requirements](../plugins/store/docs/product_requirements.md) |
 
 - **A block that is wrong is refused** when the plugin is installed or activated: a contract that does not exist, a missing or mistyped field, a field the contract does not have, a class the plugin does not declare or that core also declares, a class that is abstract or does not implement the contract's interface, a method its class does not declare as public and static, a unique value core holds, and a unique value an active plugin holds. Every sync reports the same for the active plugins, on the Plugins page and in `update_database`.
 - **Only an active plugin implements anything.** Entries are read in the order of the active plugins, and within a plugin in the order written (`PluginContracts::entries($contract)`, cached per request). An entry that is not usable is left out, and of two plugins holding one unique value the first keeps it.
 - A contract's status (alpha, beta, stable) is the one in [The list](#the-list). A contract marked `internal` in `contracts.json` is for Joinery's own plugins.
+
+**A contract a plugin owns.** A plugin declares contracts of its own under `ownContracts` in its `plugin.json`, in the shape `contracts.json` uses, and reads their entries with `PluginContracts::entries('plugin.contract')` or `instances()`:
+
+```json
+"ownContracts": {
+    "fulfillment": {
+        "summary": "delivers what a customer bought",
+        "status": "alpha",
+        "unique": "key",
+        "fields": {
+            "key":   { "kind": "text",  "required": true },
+            "class": { "kind": "class", "required": true, "implements": "FulfillmentProvider" }
+        }
+    }
+}
+```
+
+Another plugin implements it under the owner's name, a dot and the contract's name:
+
+```json
+"contracts": {
+    "store.fulfillment": [ { "key": "event_registration", "class": "EventRegistrationFulfillment" } ]
+}
+```
+
+Such a contract has entries only while its owner is active, so the implementing plugin writes no check for whether the owner is there. Where the owner is not installed, the entries cannot be checked and are accepted; where it is installed, they are held to its declaration, switched on or off. `implements` may name a parent class of the owner's in place of an interface.
 
 ### File Origin Tags (Declarative)
 

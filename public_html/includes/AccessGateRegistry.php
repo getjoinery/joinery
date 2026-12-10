@@ -20,6 +20,7 @@
  * by a member and refuse 0; a gate whose content can be public (a post in a
  * public forum category) answers for 0 like anyone else.
  *
+ * @version 1.2.1 - a declared provider whose key() throws is left out alone
  * @version 1.2.0 - a plugin's providers are declared in plugin.json (contracts.access_gate); register() is for tests
  * @version 1.1.0 - a signed-out visitor reaches the provider as user 0 instead of being refused here
  * @version 1.0.0
@@ -66,11 +67,17 @@ class AccessGateRegistry {
             if (isset($providers[$key])) {
                 continue;
             }
-            if ($made['object']->key() !== $key) {
+            // One provider that throws or answers another key is left out alone.
+            try {
+                $answers = $made['object']->key();
+            } catch (\Throwable $e) {
+                $answers = '(threw ' . get_class($e) . ')';
+            }
+            if ($answers !== $key) {
                 if (!isset(self::$reported[$key])) {
                     self::$reported[$key] = true;
                     error_log("[AccessGateRegistry] plugin '{$made['entry']['_plugin']}' declares gate '{$key}' but "
-                        . get_class($made['object']) . " reports key '" . $made['object']->key() . "'; left out.");
+                        . get_class($made['object']) . " reports key '{$answers}'; left out.");
                 }
                 continue;
             }

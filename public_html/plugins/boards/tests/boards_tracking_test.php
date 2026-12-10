@@ -106,7 +106,7 @@ function boards_tracking_card(int $card_id): BoardCard {
 }
 
 section('Boards is a tracker');
-check(isset(Tracking::trackers()[BoardsTracking::TRACKER]), 'boards.card is registered by the plugin\'s bootstrap');
+check(isset(Tracking::trackers()[BoardsTracking::TRACKER]), 'boards.card is declared by the plugin');
 $buttons = Tracking::start_links($src, 'f1');
 check(strpos($buttons, 'Make a card') !== false && strpos($buttons, '/profile/boards/track?source=') !== false, 'a source\'s page gets a Make a card link', $buttons);
 
@@ -243,7 +243,7 @@ check($heard === array('dropped:f4') && Tracking::link_for($src, 'f4') === null,
 section('A feature that is switched off');
 Tracking::link($src, 'f5', BoardsTracking::TRACKER, (string)$card_id, $owner);
 Tracking::resetForTests();
-BoardsTracking::register();
+Tracking::add(new BoardsCardTracker());
 $tickets = boards_tracking_detail($card_id, $owner)['tickets'];
 check(count($tickets) === 1 && $tickets[0]['state'] === 'away', 'its ticket shows as from a part of the site that is not on');
 $register();

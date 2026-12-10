@@ -1,8 +1,10 @@
 {
     "name": "Event Manager",
-    "version": "0.9.3",
-    "bootstrap": "includes/bootstrap.php",
+    "version": "0.9.4",
     "contracts": {
+        "store.fulfillment": [
+            { "key": "event_registration", "class": "EventRegistrationFulfillment" }
+        ],
         "seo_entity": [
             { "type": "event", "class": "Event", "multi": "MultiEvent",
               "namespace": "{area:event_manager.events}",

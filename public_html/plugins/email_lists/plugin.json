@@ -1,7 +1,10 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "0.9.4",
+    "version": "0.9.5",
     "contracts": {
+        "store.checkout_requirement": [
+            { "class": "NewsletterSignupRequirement" }
+        ],
         "seo_entity": [
             { "type": "mailing_list", "class": "MailingList", "multi": "MultiMailingList",
               "namespace": "{area:email_lists.lists}",

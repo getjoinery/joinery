@@ -618,12 +618,16 @@ deleted-user value, so the queue keeps its history.
 ### Writing a handler
 
 Implement `ContentReportHandler` (`includes/ContentReportHandler.php`) for each
-kind of content, and register it from the plugin's bootstrap:
+kind of content, and declare it in the plugin's `plugin.json`:
 
-```php
-// plugins/forum/includes/bootstrap.php
-ContentReportRegistry::register(new ForumReportHandler());
+```json
+"contracts": {
+    "content_report_handler": [ { "type": "forum_post", "class": "ForumReportHandler" } ]
+}
 ```
+
+The class takes no constructor arguments, and `entityType()` answers the
+declared `type`.
 
 ```php
 class ForumReportHandler implements ContentReportHandler {
@@ -650,8 +654,8 @@ class ForumReportHandler implements ContentReportHandler {
 }
 ```
 
-`ContentReportRegistry::get($type)` and `all()` pull plugin bootstraps in
-first, so callers never load them. `preview()`'s `url` must be a same-site path;
+`ContentReportRegistry::get($type)` and `all()` read the declared handlers of
+the active plugins. `preview()`'s `url` must be a same-site path;
 the queue links nothing else. A type whose plugin is inactive has no handler: its
 reports stay listed and can only be dismissed.
 

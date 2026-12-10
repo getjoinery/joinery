@@ -1,6 +1,6 @@
 {
     "name": "Joinery Boards",
-    "version": "0.9.3",
+    "version": "0.9.4",
     "description": "Kanban boards, lists and cards for clubs, nonprofits and small teams, wired into the site's members, notifications, calendar and files. No seat or board limits.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -21,6 +21,9 @@
     ],
     "bootstrap": "includes/bootstrap.php",
     "contracts": {
+        "tracking_tracker": [
+            { "key": "boards.card", "class": "BoardsCardTracker" }
+        ],
         "profile_dashboard_section": [
             { "id": "boards_cards_due", "class": "BoardsDashboard", "method": "cardsDue" }
         ],

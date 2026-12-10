@@ -297,7 +297,7 @@ check(strpos($line(['needs_you' => 3, 'active' => 0, 'critical' => 0]), 'alert-w
 	&& strpos($line(['needs_you' => 3, 'active' => 0, 'critical' => 0]), '3 incidents need you.') !== false,
 	'Amber when incidents need you and none is critical; no "still happening" when all cleared');
 check(strpos($line(['needs_you' => 1, 'active' => 1, 'critical' => 0]), '1 incident needs you, 1 still happening.') !== false, 'Singulars read right');
-check(isset(Tracking::sources()[IncidentTracking::SOURCE]), 'Server Manager registers incidents with Tracking from its bootstrap');
+check(isset(Tracking::sources()[IncidentTracking::SOURCE]), 'Server Manager declares incidents as a Tracking source');
 $session = SessionControl::get_instance();
 $session->clear_api_user();
 check(IncidentTracking::count($session)['needs_you'] === 0 && IncidentTracking::items($session, 10) === array(),

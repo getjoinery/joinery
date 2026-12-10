@@ -9,6 +9,7 @@
  * private File; the boards_upload action then claims it onto a card, which
  * re-points it at the board so everyone on the board can open it.
  *
+ * @version 1.0.2 - the card tracker is declared in plugin.json (contracts.tracking_tracker)
  * @version 1.0.1 - the plugin's file origin tag is its own constant, declared in plugin.json "fileSources"
  * @version 1.0.0
  */
@@ -41,7 +42,3 @@ UploadPurposeRegistry::register('boards_attachment', array(
 		return null;
 	},
 ));
-
-// A card is a place another feature's item can be followed to done
-// (docs/tracking.md): "Make a card" appears on that feature's pages.
-BoardsTracking::register();

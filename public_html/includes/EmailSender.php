@@ -905,6 +905,14 @@ class EmailSender {
         // otherwise have taken. Recipients Direct delivered are dropped from the
         // message so the send below is never a duplicate for them; if it
         // delivered them all, there is nothing left to send.
+        // The attempt registers from a plugin bootstrap; a queue run in a fresh
+        // process has loaded none unless this asks.
+        try {
+            VaultUnlock::loadConsumerBootstraps();
+        } catch (\Throwable $e) {
+            // The fast lane failing is a downgrade, never a lost message.
+            error_log('[EmailSender] plugin bootstraps failed to load before the Direct attempt: ' . $e->getMessage());
+        }
         if (self::$direct_attempt !== null) {
             try {
                 $direct = call_user_func(self::$direct_attempt, $message);

@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.39 - sync names the contracts of an active plugin whose owner plugin is not installed (PluginContracts::uncheckedFor)
  * @version 1.38 - a plugin's "contracts" block is checked when it is validated, and reported for every active plugin on sync (PluginContracts, specs/declared_registration.md WP1)
  * @version 1.37 - status accepts 'development' (a version below 0.8)
  * @version 1.36 - sync() uninstalls a plugin that is off and whose folder is gone; uninstall() works from the row's
@@ -2052,6 +2053,11 @@ class PluginManager extends AbstractExtensionManager {
             foreach (PluginContracts::errorsFor($active_name, $active_names) as $error) {
                 error_log("PluginManager sync: plugin '{$active_name}': {$error}");
                 $result['warnings'][] = "Plugin '{$active_name}': {$error}";
+            }
+            // Entries under a contract whose owner is not installed are
+            // accepted unchecked; a misspelled owner looks the same, so say so.
+            foreach (PluginContracts::uncheckedFor($active_name) as $notice) {
+                $result['warnings'][] = "Plugin '{$active_name}': {$notice}";
             }
         }
 

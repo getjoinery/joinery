@@ -21,7 +21,7 @@ See also: [Questions & Surveys](questions_surveys.md) — the underlying questio
 | `DOBRequirement` | Date of Birth | Date of birth |
 | `AddressRequirement` | Address | Street / city / state / zip / country |
 | `UserPriceRequirement` | User Chooses Price | An amount the buyer types, which prices the line (and adds the optional donation product) |
-| `NewsletterSignupRequirement` | Newsletter Signup | Optional email opt-in checkbox; registered by the email_lists plugin while it is active |
+| `NewsletterSignupRequirement` | Newsletter Signup | Optional email opt-in checkbox; declared by the email_lists plugin, known while it is active |
 | `QuestionRequirement` | Question | Any single `Question` (all types supported) |
 | `SurveyRequirement` | Survey | All questions in a `Survey`, saves `SurveyAnswer` records on purchase |
 | `ManagedSiteRequirement` | Managed site | One hidden answer: the id of the site the buyer configured on Server Manager's configure page before paying. Renders no fields; refuses anything but the signed-in buyer's own frozen draft; adds the one-year domain line from the quote frozen on that draft. Contributed by the `customer_cloud` fulfillment provider, never attached as a `pri_` row — see [Server Manager](../../server_manager/docs/overview.md#the-buyer-configures-first-then-pays-payment-activates) |
@@ -62,7 +62,7 @@ If a product is linked to an event (`pro_evt_event_id`) and that event has `evt_
 
 ## Writing a custom requirement (plugin use)
 
-Subclass `AbstractProductRequirement`, implement the methods you need, and register at the bottom of your file:
+Subclass `AbstractProductRequirement`, implement the methods you need, and declare the class in your plugin's `plugin.json`:
 
 ```php
 class MyCustomRequirement extends AbstractProductRequirement {
@@ -91,8 +91,17 @@ class MyCustomRequirement extends AbstractProductRequirement {
     }
 }
 
-AbstractProductRequirement::register('MyCustomRequirement', __FILE__);
 ```
+
+A requirement class in another plugin is declared in that plugin's `plugin.json`, under the contract the store owns; the class lives in the plugin's `includes/` and resolves by name:
+
+```json
+"contracts": {
+    "store.checkout_requirement": [ { "class": "MyCustomRequirement" } ]
+}
+```
+
+A requirement class inside the store registers itself at the foot of its own file: `AbstractProductRequirement::register('MyCustomRequirement', __FILE__);`.
 
 ### AbstractProductRequirement interface summary
 

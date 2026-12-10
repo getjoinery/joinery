@@ -1,13 +1,18 @@
 {
     "name": "Bug Reports",
-    "version": "0.8.1",
+    "version": "0.8.2",
     "description": "Receives problem reports from the sites that upgrade from this one: files each report, groups the same error across sites, checks that the sender is a Joinery site, and shows the reports to administrators. Install it on an upgrade source only.",
     "author": "System Developer",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "experimental",
     "receives_upgrades": true,
     "included_in_publish": true,
-    "bootstrap": "includes/bootstrap.php",
+    "contracts": {
+        "tracking_source": [
+            { "key": "bug_reports.fault", "class": "BugReportFaultSource" },
+            { "key": "bug_reports.report", "class": "BugReportMessageSource" }
+        ]
+    },
     "fileSources": {
         "bug_report_image": { "label": "Received bug report images", "internal": false, "default_view": false }
     },

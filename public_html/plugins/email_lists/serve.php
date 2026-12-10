@@ -14,12 +14,6 @@
  * @version 1.0.0
  */
 
-// ---- Checkout: "Keep me updated by email", when the store is active ----
-if (class_exists('AbstractProductRequirement')) {
-	AbstractProductRequirement::register('NewsletterSignupRequirement',
-		PathHelper::getIncludePath('plugins/email_lists/includes/NewsletterSignupRequirement.php'));
-}
-
 // ---- Pages: the lists area ----
 // confirm comes before {slug}; a list slug may not be 'confirm'
 // (MailingList::RESERVED_SLUGS). One person's confirmation link names their

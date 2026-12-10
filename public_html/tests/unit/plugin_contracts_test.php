@@ -84,7 +84,9 @@ foreach ($from_plugins as $type) {
 $declared_only = array('register_entity_class', 'EntityPhotoRegistry::register', 'TierGatedContentRegistry::register',
 	'ProfileDashboardRegistry::register', 'AccessGateRegistry::register', 'AdminUserPanelRegistry::register', 'AdminEntityPanelRegistry::register',
 	'RecipientGroupProviderRegistry::register', 'MessageContextRegistry::register', 'ContactPreferencesRegistry::register', 'SignupFieldRegistry::register', 'register_header_menu_provider',
-	'SiteLinkRegistry::offer', '$_GET');
+	'SiteLinkRegistry::offer', '$_GET',
+	'FulfillmentRegistry::register', 'ContentReportRegistry::register', 'AdminMenuCounts::register', 'AbstractProductRequirement::register',
+	'Tracking::register', 'Tracking::source', 'Tracking::tracker', 'Tracking::add');
 $callers = array();
 foreach (array_merge((array)glob($plugin_dir . '/*/includes/bootstrap.php'), (array)glob($plugin_dir . '/*/serve.php')) as $file) {
 	$source = (string)file_get_contents($file);
@@ -246,6 +248,75 @@ if (PluginHelper::isPluginActive('store')) {
 	$got = StoreHeaderMenu::cart(null);
 	check(is_array($got) && isset($got['count'], $got['link'], $got['has_items']), 'and it answers with what themes read', json_encode($got));
 }
+
+// ---------------------------------------------------------------------------
+section('the real tree: fulfilment, reports, menu counts, tracking and checkout requirements read the manifests');
+
+$active = function (array $by_plugin): array {
+	$out = array();
+	foreach ($by_plugin as $plugin => $values) {
+		if (PluginHelper::isPluginActive($plugin)) $out = array_merge($out, $values);
+	}
+	sort($out);
+	return $out;
+};
+$sorted = function (array $values): array { sort($values); return $values; };
+
+if (PluginHelper::isPluginActive('store')) {
+	check(isset(PluginContracts::ownedBy('store')['store.fulfillment']) && PluginContracts::declarationOf('store.checkout_requirement') !== null,
+		'the store declares the contracts it owns in its own plugin.json');
+	$keys = array();
+	foreach (FulfillmentRegistry::all() as $provider) $keys[] = $provider->key();
+	check($sorted($keys) === $active(array('event_manager' => array('event_registration'),
+		'server_manager' => array('customer_cloud', 'joinery_services', 'hosted_ai_credit'))),
+		'every declared fulfilment provider is read, under the key it answers', json_encode($keys));
+	check(AbstractProductRequirement::has('NewsletterSignupRequirement') === PluginHelper::isPluginActive('email_lists')
+		&& AbstractProductRequirement::has('FullNameRequirement') && !AbstractProductRequirement::has('PathHelper'),
+		'a checkout requirement another plugin declares is known beside the store\'s own');
+	if (PluginHelper::isPluginActive('email_lists')) {
+		check(AbstractProductRequirement::createInstance('NewsletterSignupRequirement', array()) instanceof NewsletterSignupRequirement,
+			'and is made by name, with no file path given');
+		// The product edit page draws its checkboxes from this list, and a save
+		// removes every requirement that was not offered.
+		$offered = AbstractProductRequirement::getGrouped()['system'];
+		check(isset($offered['NewsletterSignupRequirement']) && isset($offered['FullNameRequirement']) && !isset($offered['QuestionRequirement']),
+			'and is offered on the product edit page beside the store\'s own', json_encode(array_keys($offered)));
+	}
+} else {
+	check(PluginContracts::entries('store.fulfillment') === array(), 'with the store off, nothing implements its contracts');
+}
+
+check(array_keys(ContentReportRegistry::all()) === $active(array('forum' => array('forum_post'))),
+	'every declared report handler is read, under the type it answers', json_encode(array_keys(ContentReportRegistry::all())));
+
+$slugs = array();
+foreach (PluginContracts::entries('admin_menu_count') as $entry) {
+	$slugs[] = $entry['slug'];
+	$counter = PluginContracts::callableOf($entry);
+	check($counter !== null && is_int($counter()), "menu count {$entry['slug']}: {$entry['class']}::{$entry['method']} answers a number");
+}
+check($sorted($slugs) === $active(array('forum' => array('forum-admin-held'), 'server_manager' => array('server-manager-incidents'),
+	'support_desk' => array('support-desk'))), 'every declared menu count is read', json_encode($slugs));
+AdminMenuCounts::register('harness-declared-test', function () { return 4; });
+check((AdminMenuCounts::all()['harness-declared-test'] ?? null) === 4, 'a counter registered in code is still counted');
+AdminMenuCounts::resetForTests();
+
+Tracking::resetForTests(true);
+check($sorted(array_keys(Tracking::sources())) === $active(array('bug_reports' => array('bug_reports.fault', 'bug_reports.report'),
+	'server_manager' => array('server_manager.incident'))), 'every declared tracking source is read', json_encode(Tracking::sources()));
+check(array_keys(Tracking::trackers()) === $active(array('boards' => array('boards.card'))), 'every declared tracker is read', json_encode(Tracking::trackers()));
+Tracking::resetForTests();
+check(Tracking::sources() === array() && Tracking::trackers() === array(), 'a test that resets Tracking sees only what it stands up');
+Tracking::resetForTests(true);
+$before = Tracking::sources();
+Tracking::source('harness.pc_made_up', array('label' => 'Made up'));
+PluginHelper::forgetActiveSet();
+$now = Tracking::sources();
+$want = $before + array('harness.pc_made_up' => 'Made up');
+ksort($now); ksort($want);
+check($now === $want,
+	'when the active plugins change, the declared ones are read again and what code registered stays', json_encode(Tracking::sources()));
+Tracking::resetForTests(true);
 
 // ---------------------------------------------------------------------------
 section('the real tree: site links and the coupon word read the manifests');
@@ -545,6 +616,137 @@ foreach ($bad as $name => $declaration) {
 }
 PluginContracts::useForTest($dir, array(), $bad);
 check(array_keys(PluginContracts::declared()) === array('fine'), 'only a usable declaration reaches the reader', json_encode(array_keys(PluginContracts::declared())));
+
+// ---------------------------------------------------------------------------
+section('a contract a plugin owns');
+
+$own = harness_scratch_dir('plugin_contracts') . '/' . bin2hex(random_bytes(4));
+$tag = 'Pco' . bin2hex(random_bytes(3));
+$put = function (string $plugin, array $manifest, string $php = '') use ($own) {
+	mkdir("$own/$plugin/includes", 0770, true);
+	file_put_contents("$own/$plugin/plugin.json", json_encode(array('name' => $plugin) + $manifest));
+	if ($php !== '') file_put_contents("$own/$plugin/includes/classes.php", "<?php\n" . $php);
+};
+$put('own_shop', array('ownContracts' => array(
+	'delivery' => array('summary' => 'delivers a thing', 'status' => 'alpha', 'unique' => 'key', 'fields' => array(
+		'key' => array('kind' => 'text', 'required' => true),
+		'class' => array('kind' => 'class', 'required' => true, 'implements' => "{$tag}Delivery"))),
+	'ask' => array('summary' => 'asks a thing', 'status' => 'alpha', 'fields' => array(
+		'class' => array('kind' => 'class', 'required' => true, 'implements' => "{$tag}Ask"))),
+)), "interface {$tag}Delivery {}\nabstract class {$tag}Ask {}\n");
+$put('own_user', array('contracts' => array(
+	'own_shop.delivery' => array(array('key' => 'van', 'class' => "{$tag}Van")),
+	'own_shop.ask' => array(array('class' => "{$tag}Name")),
+	'own_absent.thing' => array(array('anything' => 'goes')),
+)), "class {$tag}Van implements {$tag}Delivery {}\nclass {$tag}Name extends {$tag}Ask {}\n");
+$put('own_wrong', array('contracts' => array(
+	'own_shop.nothing' => array(array('a' => 'b')),
+	'own_shop.delivery' => array(array('key' => 'van', 'class' => "{$tag}Plain"), array('key' => 'bike')),
+	'own_shop.ask' => array(array('class' => "{$tag}Plain")),
+)), "class {$tag}Plain {}\n");
+$put('own_typo', array('contracts' => array(
+	'own_shpo.delivery' => array(array('key' => 'van', 'class' => "{$tag}Van")),
+	'own_absent.list' => 'not a list',
+	'own_absent.rows' => array('not an object'),
+)));
+$put('own_throws', array('contracts' => array('own_shop.delivery' => array(array('key' => 'boat', 'class' => "{$tag}Boat")))),
+	"class {$tag}Boat implements {$tag}Delivery { public function __construct() { throw new RuntimeException('no'); } }\n");
+$put('own_bad', array('ownContracts' => array('Bad-Name' => array('summary' => 'x'))));
+$put('own_list', array('ownContracts' => array('not', 'an', 'object')));
+
+PluginContracts::useForTest($own, array('own_shop', 'own_user', 'own_wrong'));
+check(array_keys(PluginContracts::ownedBy('own_shop')) === array('own_shop.delivery', 'own_shop.ask')
+	&& PluginContracts::declarationOf('own_shop.delivery')['unique'] === 'key' && PluginContracts::ownerOf('own_shop.delivery') === 'own_shop'
+	&& PluginContracts::ownerOf('seo_entity') === null && !isset(PluginContracts::declared()['own_shop.delivery']),
+	'a plugin\'s contracts are named plugin.contract and are not among core\'s');
+check(PluginContracts::errorsFor('own_shop') === array(), 'a well-formed ownContracts block passes', json_encode(PluginContracts::errorsFor('own_shop')));
+check(PluginContracts::errorsFor('own_user', array('own_shop')) === array(),
+	'entries under an owned contract pass: an interface implemented, a parent class extended, and a contract whose owner is not installed',
+	json_encode(PluginContracts::errorsFor('own_user', array('own_shop'))));
+$e = implode('|', PluginContracts::errorsFor('own_wrong', array('own_shop', 'own_user')));
+check(strpos($e, "'own_shop.nothing': no such contract") !== false, 'a contract its owner does not declare is refused', $e);
+check(strpos($e, "'own_shop.delivery' entry 1: 'key' 'van' is also declared by plugin 'own_user'") !== false
+	&& strpos($e, "'own_shop.delivery' entry 1: 'class': class '{$tag}Plain' does not implement {$tag}Delivery") !== false
+	&& strpos($e, "'own_shop.delivery' entry 2: 'class' is required") !== false
+	&& strpos($e, "'own_shop.ask' entry 1: 'class': class '{$tag}Plain' does not implement {$tag}Ask") !== false,
+	'and an entry is held to the owner\'s declaration: unique value, interface, parent class, required field', $e);
+$e = implode('|', PluginContracts::errorsFor('own_bad'));
+check(strpos($e, "ownContracts 'Bad-Name':") !== false && strpos($e, "'status' must be one of") !== false, 'a declaration that is not usable is refused where it is declared', $e);
+check(PluginContracts::errorsFor('own_list') === array('ownContracts must be an object of contract => declaration'), 'and so is a block that is a list');
+
+$e = implode('|', PluginContracts::errorsFor('own_typo'));
+check(strpos($e, 'own_shpo') === false && strpos($e, "'own_absent.list': must be a list of entries") !== false
+	&& strpos($e, "'own_absent.rows' entry 1: an entry must be an object") !== false,
+	'under an owner that is not installed, the shape that needs no declaration is still held', $e);
+$u = PluginContracts::uncheckedFor('own_typo');
+check(count($u) === 3 && strpos($u[0], "'own_shpo.delivery': plugin 'own_shpo' is not installed") !== false
+	&& PluginContracts::uncheckedFor('own_user') !== array() && PluginContracts::uncheckedFor('own_wrong') === array(),
+	'and a sync is told each contract it could not check, which is how a misspelled owner shows', json_encode($u));
+
+$entries = PluginContracts::entries('own_shop.delivery');
+check(count($entries) === 1 && $entries[0]['_plugin'] === 'own_user' && $entries[0]['key'] === 'van',
+	'the entries of an owned contract are read like core\'s: first holder keeps a unique value, an unusable entry is left out', json_encode($entries));
+require_once("$own/own_shop/includes/classes.php");
+require_once("$own/own_user/includes/classes.php");
+$made = PluginContracts::instances('own_shop.delivery');
+check(count($made) === 1 && get_class($made[0]['object']) === "{$tag}Van", 'and its objects are made the same way');
+require_once("$own/own_throws/includes/classes.php");
+PluginContracts::useForTest($own, array('own_shop', 'own_throws', 'own_user'));
+$made = PluginContracts::instances('own_shop.delivery');
+check(count($made) === 1 && get_class($made[0]['object']) === "{$tag}Van", 'a class that throws as it is made is left out alone');
+PluginContracts::useForTest($own, array('own_shop', 'own_user', 'own_wrong'));
+$body = 'public function count($s): ?array { return null; } public function items($s, int $l): array { return array(); }'
+	. ' public function describe(string $r, $s): ?array { return null; } public function triageOptions(): array { return array(); }'
+	. ' public function triage(string $r, string $d, $s): void {} public function on(string $e, string $r, array $l): void {}';
+$put('trk_a', array('contracts' => array('tracking_source' => array(array('key' => 'trk_a.thing', 'class' => "{$tag}TrkA")))),
+	"class {$tag}TrkA implements TrackingSource { public function key(): string { return 'trk_a.thing'; }"
+	. " public function label(): string { throw new RuntimeException('no label'); } {$body} }\n");
+$put('trk_b', array('contracts' => array('tracking_source' => array(array('key' => 'trk_b.thing', 'class' => "{$tag}TrkB"),
+	array('key' => 'trk_b.other', 'class' => "{$tag}TrkB")))),
+	"class {$tag}TrkB implements TrackingSource { public function key(): string { return 'trk_b.thing'; }"
+	. " public function label(): string { return 'B things'; } {$body} }\n");
+require_once("$own/trk_a/includes/classes.php");
+require_once("$own/trk_b/includes/classes.php");
+PluginContracts::useForTest($own, array('trk_a', 'trk_b'));
+Tracking::resetForTests(true);
+check(Tracking::sources() === array('trk_b.thing' => 'B things'),
+	'a tracking source that throws as it is read, or is declared under a key it does not answer, is left out alone', json_encode(Tracking::sources()));
+Tracking::source('trk_b.thing', array('label' => 'From code'));
+PluginContracts::forgetActiveSet();
+check(Tracking::sources() === array('trk_b.thing' => 'From code'), 'a key registered in code after the declared read stays code\'s when they are read again', json_encode(Tracking::sources()));
+Tracking::resetForTests(true);
+
+$gate = 'public function label(): string { return \'x\'; } public function options(): array { return array(); }'
+	. ' public function userMayAccess(int $u, int $r): bool { return true; }';
+$aud = 'public function label(): string { return \'x\'; } public function options(): array { return array(); }'
+	. ' public function resolve(int $r): array { return array(); } public function reference_label(int $r): string { return \'\'; }';
+$put('thr_keys', array('contracts' => array(
+	'access_gate' => array(array('key' => 'thr_bad', 'class' => "{$tag}GateBad"), array('key' => 'thr_good', 'class' => "{$tag}GateGood")),
+	'email_audience' => array(array('key' => 'thr_bad', 'class' => "{$tag}AudBad"), array('key' => 'thr_good', 'class' => "{$tag}AudGood")),
+)), "class {$tag}GateBad implements AccessGateProvider { public function key(): string { throw new RuntimeException('no'); } {$gate} }\n"
+	. "class {$tag}GateGood implements AccessGateProvider { public function key(): string { return 'thr_good'; } {$gate} }\n"
+	. "class {$tag}AudBad implements RecipientGroupProvider { public function key(): string { throw new RuntimeException('no'); } {$aud} }\n"
+	. "class {$tag}AudGood implements RecipientGroupProvider { public function key(): string { return 'thr_good'; } {$aud} }\n");
+require_once("$own/thr_keys/includes/classes.php");
+PluginContracts::useForTest($own, array('thr_keys'));
+check(AccessGateRegistry::get('thr_good') !== null && AccessGateRegistry::get('thr_bad') === null && AccessGateRegistry::userMayAccess('thr_bad', 1, 1) === false,
+	'an access gate whose key() throws is left out alone, and its files stay closed');
+check(RecipientGroupProviderRegistry::get('thr_good') !== null && RecipientGroupProviderRegistry::get('thr_bad') === null,
+	'an audience whose key() throws is left out alone');
+Tracking::resetForTests(true);
+PluginContracts::useForTest($own, array('own_shop', 'own_user', 'own_wrong'));
+$g = PluginContracts::generation();
+PluginContracts::forgetActiveSet();
+check(PluginContracts::generation() > $g, 'the generation number changes when the active set is forgotten');
+check(PluginContracts::summaryFor('own_user') === array('own_shop.delivery' => 'delivers a thing', 'own_shop.ask' => 'asks a thing'),
+	'the Plugins page words come from the owner\'s declaration', json_encode(PluginContracts::summaryFor('own_user')));
+
+PluginContracts::useForTest($own, array('own_user', 'own_wrong'));
+check(PluginContracts::entries('own_shop.delivery') === array() && PluginContracts::entries('own_absent.thing') === array(),
+	'while its owner is off or absent, an owned contract has no entries, and asking is not an error');
+$threw = false;
+try { PluginContracts::useForTest($own, array('own_shop')); PluginContracts::entries('own_shop.nothing'); } catch (LogicException $ex) { $threw = true; }
+check($threw, 'asking an active owner for a contract it does not declare throws');
 
 PluginContracts::resetForTests();
 check(isset(PluginContracts::declared()['seo_entity']), 'the real contracts are read again after the test');

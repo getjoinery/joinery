@@ -9,6 +9,7 @@
  * admin picker options. Core ships the `group`, `mailing_list` and `user`
  * providers; event_manager registers `event` and `event_waiting_list`.
  *
+ * @version 1.3.1 - a declared provider whose key() throws is left out alone
  * @version 1.3.0 - a plugin's providers are declared in plugin.json (contracts.email_audience); register() is for tests
  * @version 1.2.0
  */
@@ -75,11 +76,17 @@ class RecipientGroupProviderRegistry {
             if (isset($providers[$key])) {
                 continue;
             }
-            if ($made['object']->key() !== $key) {
+            // One provider that throws or answers another key is left out alone.
+            try {
+                $answers = $made['object']->key();
+            } catch (\Throwable $e) {
+                $answers = '(threw ' . get_class($e) . ')';
+            }
+            if ($answers !== $key) {
                 if (!isset(self::$reported[$key])) {
                     self::$reported[$key] = true;
                     error_log("[RecipientGroupProviderRegistry] plugin '{$made['entry']['_plugin']}' declares audience '{$key}' but "
-                        . get_class($made['object']) . " answers to '" . $made['object']->key() . "'; left out.");
+                        . get_class($made['object']) . " answers to '{$answers}'; left out.");
                 }
                 continue;
             }

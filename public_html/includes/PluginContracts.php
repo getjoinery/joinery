@@ -31,6 +31,19 @@
  * and may name one field as `unique` (one plugin alone may hold a value) with
  * the values core itself holds as `reserved`.
  *
+ * A plugin may own contracts too: it declares them the same way under
+ * `ownContracts` in its `plugin.json`, and another plugin implements one under
+ * the owner's name and a dot:
+ *
+ *   store's plugin.json           "ownContracts": { "fulfillment": { ... } }
+ *   event_manager's plugin.json   "contracts": { "store.fulfillment": [ ... ] }
+ *
+ * Such a contract has entries only while its owner is active. Where the owner
+ * is not installed, errorsFor() cannot check the entries and accepts them, and
+ * uncheckedFor() names them for every sync to show.
+ * A class field's "implements" may name a parent class in place of an
+ * interface; the install check then passes a class that extends it.
+ *
  * Two questions are answered here.
  *
  *   entries($contract)   What implements this contract: the entries of every
@@ -62,6 +75,7 @@
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.4.0 - contracts a plugin owns ("ownContracts", implemented as "plugin.contract"); "implements" may name a parent class (WP3)
  * @version 1.3.0 - callableOf(): the method an entry names, as a callable
  * @version 1.2.0 - a class field may have to implement an interface ("implements"); instances() makes the objects (WP2)
  * @version 1.1.0 - the `method` kind: an entry names a public static method of one of its own classes (WP2)
@@ -76,6 +90,12 @@ class PluginContracts {
 
 	/** @var array|null contract => declaration */
 	private static $declared = null;
+
+	/** @var array plugin => contract => declaration, read from the plugin's "ownContracts" */
+	private static $owned = array();
+
+	/** @var int raised whenever what was read is dropped; a reader that keeps its own copy compares it */
+	private static $generation = 0;
 
 	/** @var array contract => entries, for the active plugins */
 	private static $entries = array();
@@ -123,15 +143,54 @@ class PluginContracts {
 			}
 		}
 
+		self::$declared = self::usable($raw, '');
+		return self::$declared;
+	}
+
+	/**
+	 * The contracts one plugin owns, keyed by full name ("store.fulfillment"),
+	 * read from "ownContracts" in its manifest. Works for a plugin that is off.
+	 *
+	 * @return array<string,array{summary:string,status:string,fields:array,unique:?string,reserved:array}>
+	 */
+	public static function ownedBy(string $plugin): array {
+		if (!isset(self::$owned[$plugin])) {
+			$manifest = self::manifestOf($plugin);
+			$raw = is_array($manifest) ? ($manifest['ownContracts'] ?? null) : null;
+			self::$owned[$plugin] = (is_array($raw) && !array_is_list($raw)) ? self::usable($raw, $plugin . '.') : array();
+		}
+		return self::$owned[$plugin];
+	}
+
+	/**
+	 * One contract's declaration: core's by its bare name, a plugin's by
+	 * "plugin.contract". Null when nobody declared it.
+	 */
+	public static function declarationOf(string $contract): ?array {
+		$owner = self::ownerOf($contract);
+		if ($owner === null) {
+			return self::declared()[$contract] ?? null;
+		}
+		return self::ownedBy($owner)[$contract] ?? null;
+	}
+
+	/** The plugin a contract's name says owns it, or null for one of core's. */
+	public static function ownerOf(string $contract): ?string {
+		$dot = strpos($contract, '.');
+		return $dot === false ? null : substr($contract, 0, $dot);
+	}
+
+	/** The usable declarations of a decoded list, each name given $prefix; the others are logged. */
+	private static function usable(array $raw, string $prefix): array {
 		$out = array();
 		foreach ($raw as $name => $declaration) {
 			if (!is_string($name) || $name === '' || $name[0] === '_') continue;
 			$problems = self::declarationErrors($name, $declaration);
 			if ($problems !== array()) {
-				error_log("[PluginContracts] contract '{$name}' is not usable: " . implode('; ', $problems));
+				error_log("[PluginContracts] contract '{$prefix}{$name}' is not usable: " . implode('; ', $problems));
 				continue;
 			}
-			$out[$name] = array(
+			$out[$prefix . $name] = array(
 				'summary'  => (string)$declaration['summary'],
 				'status'   => (string)$declaration['status'],
 				'fields'   => $declaration['fields'],
@@ -139,7 +198,6 @@ class PluginContracts {
 				'reserved' => array_values((array)($declaration['reserved'] ?? array())),
 			);
 		}
-		self::$declared = $out;
 		return $out;
 	}
 
@@ -223,12 +281,6 @@ class PluginContracts {
 	public static function entries(string $contract): array {
 		if (isset(self::$entries[$contract])) return self::$entries[$contract];
 
-		$declared = self::declared();
-		if (!isset($declared[$contract])) {
-			throw new LogicException("PluginContracts: no contract named '{$contract}' is declared.");
-		}
-		$declaration = $declared[$contract];
-
 		try {
 			$active = self::activePlugins();
 		} catch (Throwable $e) {
@@ -236,6 +288,16 @@ class PluginContracts {
 			// implemented, and the answer is not kept.
 			error_log('[PluginContracts] active plugins could not be read: ' . $e->getMessage());
 			return array();
+		}
+
+		// A contract a plugin owns exists only while that plugin is active.
+		$owner = self::ownerOf($contract);
+		if ($owner !== null && !in_array($owner, $active, true)) {
+			return self::$entries[$contract] = array();
+		}
+		$declaration = self::declarationOf($contract);
+		if ($declaration === null) {
+			throw new LogicException("PluginContracts: no contract named '{$contract}' is declared.");
 		}
 
 		$out = array();
@@ -270,22 +332,55 @@ class PluginContracts {
 	 */
 	public static function errorsFor(string $plugin, ?array $against = null): array {
 		$manifest = self::manifestOf($plugin);
-		if (!is_array($manifest) || !array_key_exists('contracts', $manifest)) {
+		if (!is_array($manifest)) {
 			return array();
+		}
+		$errors = array();
+		if (array_key_exists('ownContracts', $manifest)) {
+			$own = $manifest['ownContracts'];
+			if (!is_array($own) || ($own !== array() && array_is_list($own))) {
+				$errors[] = 'ownContracts must be an object of contract => declaration';
+			} else {
+				foreach ($own as $name => $declaration) {
+					foreach (self::declarationErrors($name, $declaration) as $error) {
+						$errors[] = "ownContracts '{$name}': {$error}";
+					}
+				}
+			}
+		}
+		if (!array_key_exists('contracts', $manifest)) {
+			return $errors;
 		}
 		$block = $manifest['contracts'];
 		if (!is_array($block) || ($block !== array() && array_is_list($block))) {
-			return array('contracts must be an object of contract => list of entries');
+			$errors[] = 'contracts must be an object of contract => list of entries';
+			return $errors;
 		}
 
-		$declared = self::declared();
-		$errors = array();
+		$on_disk = self::pluginsOnDisk();
 		foreach ($block as $contract => $entries) {
-			if (!isset($declared[$contract])) {
+			$contract = (string)$contract;
+			$owner = self::ownerOf($contract);
+			if ($owner !== null && !in_array($owner, $on_disk, true)) {
+				// Its owner is not installed here: there is no declaration to
+				// hold the entries to (uncheckedFor() says so). The shape that
+				// needs none is still held.
+				if (!is_array($entries) || !array_is_list($entries)) {
+					$errors[] = "contracts '{$contract}': must be a list of entries";
+					continue;
+				}
+				foreach ($entries as $index => $entry) {
+					if (!is_array($entry) || ($entry !== array() && array_is_list($entry))) {
+						$errors[] = "contracts '{$contract}' entry " . ($index + 1) . ': an entry must be an object';
+					}
+				}
+				continue;
+			}
+			$declaration = self::declarationOf($contract);
+			if ($declaration === null) {
 				$errors[] = "contracts '{$contract}': no such contract";
 				continue;
 			}
-			$declaration = $declared[$contract];
 			if (!is_array($entries) || !array_is_list($entries)) {
 				$errors[] = "contracts '{$contract}': must be a list of entries";
 				continue;
@@ -336,7 +431,7 @@ class PluginContracts {
 				if (in_array($value, $declaration['reserved'], true)) {
 					$errors[] = "{$where}: core already holds '{$unique}' '{$value}'";
 				}
-				foreach (self::pluginsOnDisk() as $other) {
+				foreach ($on_disk as $other) {
 					if ($other === $plugin) continue;
 					if ($against !== null && !in_array($other, $against, true)) continue;
 					$other_block = self::blockOf($other);
@@ -354,6 +449,33 @@ class PluginContracts {
 	}
 
 	/**
+	 * The contracts in a plugin's block that could not be checked because the
+	 * plugin their name says owns them is not installed: one line each, for a
+	 * sync to show. Such entries are never read, and a misspelled owner looks
+	 * the same as an absent one, so the operator is told every time.
+	 *
+	 * @return string[]
+	 */
+	public static function uncheckedFor(string $plugin): array {
+		$block = self::blockOf($plugin);
+		if (!is_array($block)) return array();
+		$on_disk = self::pluginsOnDisk();
+		$out = array();
+		foreach (array_keys($block) as $contract) {
+			$owner = self::ownerOf((string)$contract);
+			if ($owner !== null && !in_array($owner, $on_disk, true)) {
+				$out[] = "contracts '{$contract}': plugin '{$owner}' is not installed, so these entries are not checked and nothing reads them";
+			}
+		}
+		return $out;
+	}
+
+	/** A number that changes whenever what was read here is dropped. */
+	public static function generation(): int {
+		return self::$generation;
+	}
+
+	/**
 	 * One object per entry of a contract whose class field must implement an
 	 * interface (the declaration's "implements"): each entry with the object
 	 * made from its class, no arguments. An entry whose class does not
@@ -366,7 +488,7 @@ class PluginContracts {
 	 */
 	public static function instances(string $contract, string $field = 'class'): array {
 		$entries = self::entries($contract);
-		$interface = self::declared()[$contract]['fields'][$field]['implements'] ?? null;
+		$interface = (self::declarationOf($contract) ?? array())['fields'][$field]['implements'] ?? null;
 		if (!is_string($interface)) {
 			throw new LogicException("PluginContracts: field '{$field}' of contract '{$contract}' names no interface to implement.");
 		}
@@ -425,11 +547,11 @@ class PluginContracts {
 	public static function summaryFor(string $plugin): array {
 		$block = self::blockOf($plugin);
 		if (!is_array($block)) return array();
-		$declared = self::declared();
 		$out = array();
 		foreach ($block as $contract => $entries) {
-			if (isset($declared[$contract]) && is_array($entries) && $entries !== array()) {
-				$out[$contract] = $declared[$contract]['summary'];
+			$declaration = self::declarationOf((string)$contract);
+			if ($declaration !== null && is_array($entries) && $entries !== array()) {
+				$out[$contract] = $declaration['summary'];
 			}
 		}
 		return $out;
@@ -437,8 +559,10 @@ class PluginContracts {
 
 	/** Drop everything read (a sync, an activation or a deactivation changed it). */
 	public static function reset(): void {
+		self::$generation++;
 		self::$instances = array();
 		self::$declared = null;
+		self::$owned = array();
 		self::$entries = array();
 		self::$manifests = array();
 		self::$plugin_classes = array();
@@ -446,6 +570,7 @@ class PluginContracts {
 
 	/** Drop the entries read for the active plugins; the active set changed. */
 	public static function forgetActiveSet(): void {
+		self::$generation++;
 		self::$entries = array();
 		self::$instances = array();
 	}
@@ -596,6 +721,9 @@ class PluginContracts {
 			$parent = $header['extends'];
 			if ($parent === null) {
 				break;
+			}
+			if ($parent === $interface) {
+				return null;   // "implements" named a parent class, and this extends it
 			}
 			if (isset(self::$plugin_classes[$plugin][$parent])) {
 				$current = $parent;

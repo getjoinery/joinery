@@ -20,6 +20,7 @@
  *
  * A tracked fault is decided where it is followed, so triage refuses one.
  *
+ * @version 1.1.0 - each source is a declared class (BugReportFaultSource, BugReportMessageSource); nothing registers from the bootstrap
  * @version 1.0.0
  */
 class BugReportTracking {
@@ -28,33 +29,6 @@ class BugReportTracking {
 
 	const LIST_URL = '/plugins/bug_reports/admin/admin_bug_reports';
 	const REPORT_URL = '/plugins/bug_reports/admin/admin_bug_report';
-
-	/** Register both sources. Called from the plugin's bootstrap. */
-	public static function register(): void {
-		foreach (array(self::FAULT, self::REPORT) as $source) {
-			$event = function (string $event) use ($source) {
-				return function (string $ref, array $link) use ($source, $event) {
-					self::on($source, $event, $ref, $link);
-				};
-			};
-			$spec = array(
-				'label'          => $source === self::FAULT ? 'Problem reports from sites' : 'Messages from sites',
-				'items'          => function ($session, int $limit) use ($source) { return self::items($source, $session, $limit); },
-				'describe'       => function (string $ref, $session) use ($source) { return self::describe($source, $ref, $session); },
-				// Everything in the inbox already needs someone, so Reopen is not offered there.
-				'triage_options' => array_diff_key(ReceivedBugReport::do_options(), array(ReceivedBugReport::STATUS_NEW => true)),
-				'triage'         => function (string $ref, string $do, $session) use ($source) { self::triage($source, $ref, $do, $session); },
-			);
-			foreach (Tracking::EVENTS as $name) {
-				$spec[$name] = $event($name);
-			}
-			// One sentence for both: the header line counts reports, not kinds.
-			if ($source === self::FAULT) {
-				$spec['count'] = array(__CLASS__, 'count');
-			}
-			Tracking::source($source, $spec);
-		}
-	}
 
 	/** May this viewer read received reports? */
 	private static function may_read($session): bool {
@@ -288,4 +262,36 @@ class BugReportTracking {
 				break;
 		}
 	}
+}
+
+/**
+ * One of this plugin's sources, as core's Tracking reads it. Each kind is a
+ * class of its own with no constructor arguments, declared in plugin.json
+ * (contracts.tracking_source); all of them answer through BugReportTracking.
+ */
+abstract class BugReportSource implements TrackingSource {
+	/** Null: the header line has one sentence for every kind, and the fault source says it. */
+	public function count($session): ?array { return null; }
+	public function items($session, int $limit): array { return BugReportTracking::items($this->key(), $session, $limit); }
+	public function describe(string $ref, $session): ?array { return BugReportTracking::describe($this->key(), $ref, $session); }
+	/** Everything in the inbox already needs someone, so Reopen is not offered there. */
+	public function triageOptions(): array {
+		return array_diff_key(ReceivedBugReport::do_options(), array(ReceivedBugReport::STATUS_NEW => true));
+	}
+	public function triage(string $ref, string $do, $session): void { BugReportTracking::triage($this->key(), $ref, $do, $session); }
+	public function on(string $event, string $ref, array $link): void { BugReportTracking::on($this->key(), $event, $ref, $link); }
+}
+
+/** Faults: reports that recorded the same error, followed as one. */
+class BugReportFaultSource extends BugReportSource {
+	public function key(): string { return BugReportTracking::FAULT; }
+	public function label(): string { return 'Problem reports from sites'; }
+	/** One sentence for both kinds: the header line counts reports, not kinds. */
+	public function count($session): ?array { return BugReportTracking::count($session); }
+}
+
+/** Reports that recorded no error, each followed by its own id. */
+class BugReportMessageSource extends BugReportSource {
+	public function key(): string { return BugReportTracking::REPORT; }
+	public function label(): string { return 'Messages from sites'; }
 }

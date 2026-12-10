@@ -5,9 +5,13 @@
  * Base class for all product requirements. Subclasses override the methods they need.
  * Also serves as the registry — maintains a static map of class_name => file_path.
  *
- * Core classes are registered at the bottom of this file.
- * Plugin classes register themselves via AbstractProductRequirement::register().
+ * The store's own classes are registered at the bottom of this file and of
+ * their own files. Another plugin offers a requirement by declaring its class
+ * in its plugin.json, under the contract the store owns:
  *
+ *   "contracts": { "store.checkout_requirement": [ { "class": "NewsletterSignupRequirement" } ] }
+ *
+ * @version 2.4 - another plugin's requirement class is declared in plugin.json (contract store.checkout_requirement)
  * @version 2.3 - get_script_files() names the files a requirement's fields need; get_javascript() (inline) is gone
  * @version 2.2 - purchase_path_heading(): a requirement may put a heading above the cart and checkout
  * @version 2.1 - extra_cart_lines(): a requirement may contribute a server-priced companion line
@@ -25,10 +29,42 @@ abstract class AbstractProductRequirement {
     /** @var array Map of class_name => file_path */
     private static $registry = [];
 
+    const CONTRACT = 'store.checkout_requirement';
+
+    /** @var array<string,bool> declared class => whether it can stand as a requirement, asked once per process */
+    private static $usable = [];
+
     /**
-     * Register a requirement class.
-     * Called at the bottom of this file for core classes.
-     * Plugins call this from their requirement files.
+     * The requirement classes other plugins declare: class_name => null (the
+     * class resolves by name). One that does not extend this class is left out.
+     */
+    private static function declared(): array {
+        $out = [];
+        try {
+            foreach (PluginContracts::entries(self::CONTRACT) as $entry) {
+                $class = $entry['class'];
+                if (!isset(self::$usable[$class])) {
+                    // Asked once per class: a subclass of this one that can be made.
+                    self::$usable[$class] = class_exists($class) && is_subclass_of($class, __CLASS__)
+                        && (new \ReflectionClass($class))->isInstantiable();
+                    if (!self::$usable[$class]) {
+                        error_log("[AbstractProductRequirement] plugin '{$entry['_plugin']}': '{$class}' is not a requirement class that can be made; left out.");
+                    }
+                }
+                if (self::$usable[$class]) {
+                    $out[$class] = null;
+                }
+            }
+        } catch (\Throwable $e) {
+            // A checkout page reads this: it goes on with the store's own.
+            error_log('[AbstractProductRequirement] declared requirements could not be read: ' . $e->getMessage());
+        }
+        return $out;
+    }
+
+    /**
+     * Register a requirement class in code.
+     * Called at the bottom of this file and of the store's own requirement files.
      *
      * @param string $class_name
      * @param string $file_path Absolute path to the class file
@@ -41,15 +77,15 @@ abstract class AbstractProductRequirement {
      * Check if a requirement class is registered.
      */
     public static function has($class_name) {
-        return isset(self::$registry[$class_name]);
+        return isset(self::$registry[$class_name]) || array_key_exists($class_name, self::declared());
     }
 
     /**
-     * Get all registered requirement class names.
-     * @return array Map of class_name => file_path
+     * Get all requirement class names: those registered in code, then the declared ones.
+     * @return array Map of class_name => file_path (null for a declared class, which resolves by name)
      */
     public static function getAll() {
-        return self::$registry;
+        return self::$registry + self::declared();
     }
 
     /**
@@ -60,11 +96,11 @@ abstract class AbstractProductRequirement {
      * @return AbstractProductRequirement
      */
     public static function createInstance($class_name, array $config = []) {
-        if (!isset(self::$registry[$class_name])) {
+        if (!self::has($class_name)) {
             throw new Exception("Requirement class '$class_name' not found in registry.");
         }
 
-        if (!class_exists($class_name, false)) {
+        if (isset(self::$registry[$class_name]) && !class_exists($class_name, false)) {
             require_once(self::$registry[$class_name]);
         }
 
@@ -111,12 +147,13 @@ abstract class AbstractProductRequirement {
         $system = [];
         $questions = [];
 
-        foreach (self::$registry as $class_name => $file_path) {
+        foreach (self::getAll() as $class_name => $file_path) {
             if ($class_name === 'QuestionRequirement') {
                 continue;
             }
 
-            if (!class_exists($class_name, false)) {
+            // A declared class has no path: it resolves by name.
+            if ($file_path !== null && !class_exists($class_name, false)) {
                 require_once($file_path);
             }
             $system[$class_name] = defined("$class_name::LABEL") ? $class_name::LABEL : $class_name;

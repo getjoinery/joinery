@@ -18,33 +18,42 @@ Tracking defines no meaning. Only the source decides what "finished" does to its
 
 ## Registering
 
-Both are registered from the plugin's bootstrap file, as a header notice is. Keys are `plugin.thing`, lowercase.
+Each is a class the plugin declares in its `plugin.json`. Keys are `plugin.thing`, lowercase.
 
-```php
-Tracking::source('bug_reports.fault', array(
-    'label'          => 'Problem reports from sites',
-    'count'          => fn($session) => array(...),          // what waits, for the header line
-    'items'          => fn($session, int $limit) => array(...), // the inbox's rows
-    'describe'       => fn(string $ref, $session) => array(...) /* or null */,
-    'triage_options' => array('resolved' => 'Resolve', ...),
-    'triage'         => fn(string $ref, string $do, $session) => ...,
-    'linked'         => fn(string $ref, array $link) => ...,
-    'finished'       => fn(string $ref, array $link) => ...,
-    'reopened'       => fn(string $ref, array $link) => ...,
-    'released'       => fn(string $ref, array $link) => ...,
-    'dropped'        => fn(string $ref, array $link) => ...,
-));
-
-Tracking::tracker('boards.card', array(
-    'label'    => 'Make a card',
-    'start'    => fn(string $source, string $ref) => '/profile/boards/track?...',
-    'describe' => fn(string $ref, $session) => array('label' => 'Card 412, in Building', 'url' => '...') /* or null */,
-    'note'     => fn(string $ref, string $text) => ...,
-    'released' => fn(string $ref, string $detail) => ...,
-));
+```json
+"contracts": {
+    "tracking_source":  [ { "key": "bug_reports.fault", "class": "BugReportFaultSource" } ],
+    "tracking_tracker": [ { "key": "boards.card", "class": "BoardsCardTracker" } ]
+}
 ```
 
-Every source entry but `label` is optional. The full shape of each entry is in the class's header comment. A callable that throws is logged (`[Tracking]`) and skipped, and the caller's own action stands: a card still moves when a source could not react.
+A source class implements `TrackingSource` (`includes/TrackingSource.php`) and a tracker class `TrackingTracker` (`includes/TrackingTracker.php`). Each takes no constructor arguments, and `key()` answers the declared key.
+
+```php
+class BugReportFaultSource implements TrackingSource {
+    public function key(): string { return 'bug_reports.fault'; }
+    public function label(): string { return 'Problem reports from sites'; }
+    public function count($session): ?array { ... }               // what waits, for the header line; null to add nothing
+    public function items($session, int $limit): array { ... }    // the inbox's rows
+    public function describe(string $ref, $session): ?array { ... }
+    public function triageOptions(): array { return array('resolved' => 'Resolve'); }   // empty: the inbox offers none
+    public function triage(string $ref, string $do, $session): void { ... }
+    public function on(string $event, string $ref, array $link): void { ... }   // linked, finished, reopened, released, dropped
+}
+
+class BoardsCardTracker implements TrackingTracker {
+    public function key(): string { return 'boards.card'; }
+    public function label(): string { return 'Make a card'; }
+    public function start(string $source, string $ref): string { return '/profile/boards/track?...'; }
+    public function describe(string $ref, $session): ?array { ... }   // label, url; or null
+    public function note(string $ref, string $text): void { ... }
+    public function released(string $ref, string $detail): void { ... }
+}
+```
+
+`on()`, `note()` and `released()` may be called with no one signed in (a scheduled task, a report arriving). A method that throws is logged (`[Tracking]`) and skipped, and the caller's own action stands: a card still moves when a source could not react.
+
+A test stands a made-up source or tracker up in code: `Tracking::add($object)`, or `Tracking::source($key, $spec)` and `Tracking::tracker($key, $spec)` with an array of functions (the shape is in the class's header comment). `Tracking::resetForTests()` forgets everything, the declared ones included.
 
 ## What a source does
 
@@ -76,6 +85,10 @@ Tracking::released('boards.card', (string)$card_id, '0.8.750');
 ```
 
 `Tracking::links_of($tracker, $ref)` lists what a thing follows, for showing on it.
+
+## A release tells what it finished
+
+A commit names the cards it finishes in a body bullet of its own, `- Card 412`. On the site that publishes, the publisher stores the numbers named since the last release on the release row (`upg_tracked_refs`), and Server Manager's hourly **Tell Released Cards** task calls `Tracking::released()` for each with the version. The tracker told is the setting `server_manager_release_tracker` (`boards.card`; empty tells nobody). See [Server Manager](../plugins/server_manager/docs/overview.md).
 
 ## Links
 

@@ -3,8 +3,10 @@
  * Tracking — the meeting point between things that may need following and the
  * places they can be followed.
  *
- * Two roles, registered from plugin bootstraps the way a header notice is
- * (AdminNotices). No plugin names another: each talks to this class.
+ * Two roles, each a class a plugin declares in its plugin.json (contracts
+ * tracking_source and tracking_tracker; the interfaces TrackingSource and
+ * TrackingTracker say what each answers). No plugin names another: each talks
+ * to this class.
  *
  *   A SOURCE has things that may need following: a received fault, an
  *   incident. It offers each as a titled thing with a link and a ticket, the
@@ -22,6 +24,11 @@
  *
  * A callable that throws is logged and skipped, and the caller's own action
  * stands: a card still moves when a source could not react to it.
+ *
+ * A test stands a made-up source or tracker up in code, as an object
+ * (Tracking::add()) or as an array of functions (Tracking::source(),
+ * Tracking::tracker()); one registered in code holds its key over a declared
+ * one.
  *
  * Source spec (Tracking::source($key, $spec)); every entry but label is
  * optional:
@@ -51,6 +58,7 @@
  *
  * See docs/tracking.md.
  *
+ * @version 1.1.0 - sources and trackers are declared classes (TrackingSource, TrackingTracker); no bootstrap is loaded
  * @version 1.0.0
  */
 
@@ -67,6 +75,12 @@ class Tracking {
 	private static $sources = array();
 	/** @var array<string, array> */
 	private static $trackers = array();
+	/** @var int|null the PluginContracts generation the declared ones were read at */
+	private static $booted = null;
+	/** @var array{sources:array<string,true>,trackers:array<string,true>} the keys that came from declarations */
+	private static $declared = array('sources' => array(), 'trackers' => array());
+	/** @var bool a test said to leave the declared ones out */
+	private static $skip_declared = false;
 
 	// ------------------------------------------------------------------
 	// Registration
@@ -75,13 +89,54 @@ class Tracking {
 	public static function source(string $key, array $spec): void {
 		if (self::is_key($key)) {
 			self::$sources[$key] = $spec;
+			unset(self::$declared['sources'][$key]);   // registered in code now: a re-read leaves it
 		}
 	}
 
 	public static function tracker(string $key, array $spec): void {
 		if (self::is_key($key)) {
 			self::$trackers[$key] = $spec;
+			unset(self::$declared['trackers'][$key]);
 		}
+	}
+
+	/** Register a source or a tracker object in code, under its own key. */
+	public static function add(object $thing): void {
+		if ($thing instanceof TrackingSource) {
+			self::source($thing->key(), self::source_spec($thing));
+		}
+		if ($thing instanceof TrackingTracker) {
+			self::tracker($thing->key(), self::tracker_spec($thing));
+		}
+	}
+
+	/** A source object as the spec the rest of this class reads. */
+	private static function source_spec(TrackingSource $source): array {
+		$spec = array(
+			'label'          => $source->label(),
+			'count'          => array($source, 'count'),
+			'items'          => array($source, 'items'),
+			'describe'       => array($source, 'describe'),
+			'triage_options' => $source->triageOptions(),
+			'triage'         => array($source, 'triage'),
+		);
+		foreach (self::EVENTS as $event) {
+			$spec[$event] = function (string $ref, array $link) use ($source, $event) {
+				$source->on($event, $ref, $link);
+			};
+		}
+		return $spec;
+	}
+
+	/** A tracker object as the spec the rest of this class reads. */
+	private static function tracker_spec(TrackingTracker $tracker): array {
+		return array(
+			'label'    => $tracker->label(),
+			'start'    => array($tracker, 'start'),
+			'describe' => array($tracker, 'describe'),
+			'note'     => array($tracker, 'note'),
+			'released' => array($tracker, 'released'),
+		);
 	}
 
 	/** A key is "{plugin}.{thing}": lowercase letters, digits and underscores each side. */
@@ -94,13 +149,49 @@ class Tracking {
 		return $ref !== '' && mb_strlen($ref) <= TrackingLink::REF_MAX;
 	}
 
-	/** Plugin bootstraps are lazy; pull them in before anything reads the registries. */
+	/**
+	 * Read the declared sources and trackers: each a class of an active
+	 * plugin, made with no arguments. Read once, and again when the set of
+	 * active plugins changed in this process. One whose key is registered in
+	 * code is left out; one whose key is not a key, differs from what the
+	 * object answers, or that throws as it is read is logged and left out
+	 * alone, so the others and the pages that follow things still work.
+	 */
 	private static function boot(): void {
-		if (class_exists('PluginBootstraps')) {
+		if (self::$skip_declared) {
+			return;
+		}
+		$generation = PluginContracts::generation();
+		if (self::$booted === $generation) {
+			return;
+		}
+		self::$booted = $generation;
+		foreach (array('tracking_source' => 'sources', 'tracking_tracker' => 'trackers') as $contract => $side) {
+			foreach (self::$declared[$side] as $key => $unused) {
+				unset(self::${$side}[$key]);
+			}
+			self::$declared[$side] = array();
 			try {
-				PluginBootstraps::load();
+				$made_all = PluginContracts::instances($contract);
 			} catch (\Throwable $e) {
-				error_log('[Tracking] plugin bootstraps failed to load: ' . $e->getMessage());
+				error_log('[Tracking] declared ' . $contract . ' entries could not be read: ' . $e->getMessage());
+				continue;
+			}
+			foreach ($made_all as $made) {
+				$key = $made['entry']['key'];
+				if (isset(self::${$side}[$key])) {
+					continue;
+				}
+				try {
+					if (!self::is_key($key) || $made['object']->key() !== $key) {
+						throw new \RuntimeException('that is not a key, or not the key the class answers');
+					}
+					self::${$side}[$key] = $side === 'sources' ? self::source_spec($made['object']) : self::tracker_spec($made['object']);
+					self::$declared[$side][$key] = true;
+				} catch (\Throwable $e) {
+					error_log("[Tracking] plugin '{$made['entry']['_plugin']}' declares {$contract} '{$key}' (" . get_class($made['object'])
+						. '): ' . $e->getMessage() . '; left out.');
+				}
 			}
 		}
 	}
@@ -125,10 +216,17 @@ class Tracking {
 		return $out;
 	}
 
-	/** Forget every registration (tests only). */
-	public static function resetForTests(): void {
+	/**
+	 * Forget every source and tracker (tests only). The declared ones stay
+	 * forgotten, so a test sees only what it stands up; pass true to have
+	 * them read again.
+	 */
+	public static function resetForTests(bool $read_declared = false): void {
 		self::$sources = array();
 		self::$trackers = array();
+		self::$declared = array('sources' => array(), 'trackers' => array());
+		self::$booted = null;
+		self::$skip_declared = !$read_declared;
 	}
 
 	/**

@@ -23,6 +23,17 @@
             "class": { "kind": "class", "required": true, "implements": "AccessGateProvider" }
         }
     },
+    "admin_menu_count": {
+        "summary": "shows a number beside one of its admin menu entries",
+        "status": "alpha",
+        "unique": "slug",
+        "reserved": ["content-reports", "tracking-inbox"],
+        "fields": {
+            "slug":   { "kind": "text",   "required": true },
+            "class":  { "kind": "class",  "required": true },
+            "method": { "kind": "method", "required": true, "of": "class" }
+        }
+    },
     "admin_user_panel": {
         "summary": "adds a section to a user's admin page",
         "status": "alpha",
@@ -36,6 +47,15 @@
         "fields": {
             "entity_type": { "kind": "text",  "required": true },
             "class":       { "kind": "class", "required": true, "implements": "AdminEntityPanel" }
+        }
+    },
+    "content_report_handler": {
+        "summary": "has content members can report to the admins",
+        "status": "alpha",
+        "unique": "type",
+        "fields": {
+            "type":  { "kind": "text",  "required": true },
+            "class": { "kind": "class", "required": true, "implements": "ContentReportHandler" }
         }
     },
     "contact_preferences_section": {
@@ -139,6 +159,24 @@
         "fields": {
             "label": { "kind": "text",  "required": true },
             "class": { "kind": "class", "required": true }
+        }
+    },
+    "tracking_source": {
+        "summary": "has things that may need following to done",
+        "status": "alpha",
+        "unique": "key",
+        "fields": {
+            "key":   { "kind": "text",  "required": true },
+            "class": { "kind": "class", "required": true, "implements": "TrackingSource" }
+        }
+    },
+    "tracking_tracker": {
+        "summary": "is a place where a thing can be followed to done",
+        "status": "alpha",
+        "unique": "key",
+        "fields": {
+            "key":   { "kind": "text",  "required": true },
+            "class": { "kind": "class", "required": true, "implements": "TrackingTracker" }
         }
     }
 }

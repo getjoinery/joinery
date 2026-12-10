@@ -8,6 +8,7 @@
  * only by its author and the moderators. A moderator is SpaceAccess's: a user at
  * ForumPost::$write_permission.
  *
+ * @version 1.1.0 - heldCount(): the admin menu's count of posts held for approval
  * @version 1.0.0
  */
 
@@ -21,6 +22,15 @@ class Forum {
 	// ------------------------------------------------------------------
 	// Session and settings
 	// ------------------------------------------------------------------
+
+	/** Posts waiting for approval, in live topics: the number beside the admin menu entry. */
+	public static function heldCount(): int {
+		$q = DbConnector::GetPreparedStatement('SELECT COUNT(*) FROM fpo_forum_posts fpo
+			JOIN ftp_forum_topics ftp ON ftp.ftp_forum_topic_id = fpo.fpo_ftp_forum_topic_id AND ftp.ftp_delete_time IS NULL
+			WHERE fpo.fpo_is_approved = FALSE AND fpo.fpo_delete_time IS NULL');
+		$q->execute();
+		return (int)$q->fetchColumn();
+	}
 
 	/** The signed-in member, or a refusal. */
 	public static function requireMember(): int {

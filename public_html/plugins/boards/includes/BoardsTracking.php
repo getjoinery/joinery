@@ -5,7 +5,8 @@
  * Core's Tracking (docs/tracking.md) lets a feature that has things needing
  * work (a received fault, an incident on a server) hand one over as a ticket:
  * a title, some text, a link back and a ref only that feature understands.
- * Boards registers here as a tracker, so the ticket becomes a card. Boards
+ * Boards is a tracker (BoardsCardTracker at the foot of this file, declared
+ * in plugin.json under contracts.tracking_tracker), so the ticket becomes a card. Boards
  * never learns what a ticket is. It keeps the ticket on the card, shows it as
  * its source describes it to each viewer, and says when the card is finished.
  *
@@ -17,6 +18,7 @@
  * Archiving or deleting a card that is not finished lets its tickets go, so
  * each returns to its source's own list of things that need a person.
  *
+ * @version 1.1.0 - the tracker is a declared class (BoardsCardTracker); nothing registers from the bootstrap
  * @version 1.0.0
  */
 class BoardsTracking {
@@ -26,17 +28,6 @@ class BoardsTracking {
 	const VERB_LINKED = 'tracked.linked';
 	const VERB_UNLINKED = 'tracked.unlinked';
 	const VERB_RELEASED = 'tracked.released';
-
-	/** Register the tracker. Called from the plugin's bootstrap. */
-	public static function register(): void {
-		Tracking::tracker(self::TRACKER, array(
-			'label'    => 'Make a card',
-			'start'    => array(__CLASS__, 'startUrl'),
-			'describe' => array(__CLASS__, 'describe'),
-			'note'     => array(__CLASS__, 'note'),
-			'released' => array(__CLASS__, 'released'),
-		));
-	}
 
 	/** The page that makes a card for a ticket, or adds the ticket to a card. */
 	public static function startUrl(string $source, string $ref): string {
@@ -273,4 +264,14 @@ class BoardsTracking {
 		Tracking::unlink($source, $ref);
 		Boards::log((int)$board->key, (int)$card->key, $user_id, self::VERB_UNLINKED, array());
 	}
+}
+
+/** A card, as core's Tracking reads it: declared in plugin.json (contracts.tracking_tracker). */
+class BoardsCardTracker implements TrackingTracker {
+	public function key(): string { return BoardsTracking::TRACKER; }
+	public function label(): string { return 'Make a card'; }
+	public function start(string $source, string $ref): string { return BoardsTracking::startUrl($source, $ref); }
+	public function describe(string $ref, $session): ?array { return BoardsTracking::describe($ref, $session); }
+	public function note(string $ref, string $text): void { BoardsTracking::note($ref, $text); }
+	public function released(string $ref, string $detail): void { BoardsTracking::released($ref, $detail); }
 }

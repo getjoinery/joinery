@@ -1,7 +1,25 @@
 {
     "name": "Store",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "bootstrap": "includes/bootstrap.php",
+    "ownContracts": {
+        "fulfillment": {
+            "summary": "delivers what a customer bought",
+            "status": "alpha",
+            "unique": "key",
+            "fields": {
+                "key":   { "kind": "text",  "required": true },
+                "class": { "kind": "class", "required": true, "implements": "FulfillmentProvider" }
+            }
+        },
+        "checkout_requirement": {
+            "summary": "asks the buyer for something at checkout",
+            "status": "alpha",
+            "fields": {
+                "class": { "kind": "class", "required": true, "implements": "AbstractProductRequirement" }
+            }
+        }
+    },
     "contracts": {
         "seo_entity": [
             { "type": "product", "class": "Product", "multi": "MultiProduct",

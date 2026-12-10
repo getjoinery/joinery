@@ -27,7 +27,7 @@ Core keeps everyday sending and the **direct message** (an admin's message to on
 | Registration and admin add-user forms | `contracts.signup_field` | `EmailListPreferences::signup_render()` and `signup_handle()`: "add me to the list", its label naming the default list |
 | Email preferences page | `contracts.contact_preferences_section` | `EmailListPreferences::preferences_render()` and `preferences_save()` |
 | Campaign audiences | `contracts.email_audience` (`mailing_list`) | `MailingListRecipientProvider` |
-| Checkout | `AbstractProductRequirement::register()` | `NewsletterSignupRequirement`, while the store is active |
+| Checkout | `contracts` `store.checkout_requirement` | `NewsletterSignupRequirement`, while the store is active |
 | SEO and photos | `contracts.seo_entity` and `contracts.entity_photo` (`mailing_list`) | `plugin.json` |
 | Tasks of other plugins | `requires_plugins` | event_manager's `WeeklyEventsDigest` queues through `CampaignSender::queue_to_list()` |
 

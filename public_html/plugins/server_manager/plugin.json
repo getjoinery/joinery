@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -13,6 +13,17 @@
   },
   "bootstrap": "includes/bootstrap.php",
   "contracts": {
+    "tracking_source": [
+      { "key": "server_manager.incident", "class": "IncidentTrackingSource" }
+    ],
+    "store.fulfillment": [
+      { "key": "customer_cloud", "class": "CustomerCloudFulfillment" },
+      { "key": "joinery_services", "class": "JoineryServicesFulfillment" },
+      { "key": "hosted_ai_credit", "class": "HostedAiCreditFulfillment" }
+    ],
+    "admin_menu_count": [
+      { "slug": "server-manager-incidents", "class": "IncidentNotice", "method": "menu_count" }
+    ],
     "profile_dashboard_section": [
       { "id": "your_sites", "class": "SmHosting", "method": "dashboard_section" }
     ]
@@ -693,6 +704,19 @@
       "default": "",
       "managed": true,
       "helptext": "The test-account cleanup's last outcome, as JSON. Written by the Delete Old Test Servers task; read by Provisioning Setup and the test-cloud-cleanup incident."
+    },
+    {
+      "name": "server_manager_release_tracker",
+      "default": "boards.card",
+      "label": "Where a release tells its cards",
+      "type": "text",
+      "helptext": "Where a release tells the cards it finished: the key of a tracker registered with Tracking. Empty tells nobody."
+    },
+    {
+      "name": "server_manager_release_tracked_upto",
+      "default": "",
+      "managed": true,
+      "helptext": "The id of the last release whose cards were told it shipped. Written by the Tell Released Cards task."
     },
     {
       "name": "server_manager_release_log_watch",

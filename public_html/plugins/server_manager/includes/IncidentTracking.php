@@ -2,9 +2,11 @@
 /**
  * IncidentTracking — incidents as things that can be followed to done.
  *
- * Registers one source with core's Tracking (docs/tracking.md), so an
- * incident can be followed wherever the site follows work (a card on a
- * board) without this plugin knowing what that place is:
+ * One source of core's Tracking (docs/tracking.md), so an incident can be
+ * followed wherever the site follows work (a card on a board) without this
+ * plugin knowing what that place is. The source is the class
+ * IncidentTrackingSource at the foot of this file, declared in plugin.json
+ * (contracts.tracking_source):
  *
  *   server_manager.incident   one incident, by its id
  *
@@ -24,29 +26,11 @@
  * A tracked incident that clears is resolved by the reconciler, and one that
  * comes back while it is still followed is Tracked again, not New.
  *
+ * @version 1.1 - the source is a declared class (IncidentTrackingSource); nothing registers from the bootstrap
  * @version 1.0
  */
 class IncidentTracking {
 	const SOURCE = 'server_manager.incident';
-
-	/** Register the source. Called from the plugin's bootstrap. */
-	public static function register(): void {
-		$spec = array(
-			'label'          => 'Incidents',
-			'count'          => array(__CLASS__, 'count'),
-			'items'          => array(__CLASS__, 'items'),
-			'describe'       => array(__CLASS__, 'describe'),
-			// Everything in the inbox already needs someone, so Reopen is not offered there.
-			'triage_options' => array_diff_key(IncidentTriage::do_options(), array(IncidentRecord::TRIAGE_NEW => true)),
-			'triage'         => array(__CLASS__, 'triage'),
-		);
-		foreach (Tracking::EVENTS as $event) {
-			$spec[$event] = function (string $ref, array $link) use ($event) {
-				self::on($event, $ref, $link);
-			};
-		}
-		Tracking::source(self::SOURCE, $spec);
-	}
 
 	private static function may($session): bool {
 		return Access::permits(10, $session);
@@ -174,4 +158,19 @@ class IncidentTracking {
 				break;
 		}
 	}
+}
+
+/** Incidents, as core's Tracking reads them: declared in plugin.json (contracts.tracking_source). */
+class IncidentTrackingSource implements TrackingSource {
+	public function key(): string { return IncidentTracking::SOURCE; }
+	public function label(): string { return 'Incidents'; }
+	public function count($session): ?array { return IncidentTracking::count($session); }
+	public function items($session, int $limit): array { return IncidentTracking::items($session, $limit); }
+	public function describe(string $ref, $session): ?array { return IncidentTracking::describe($ref, $session); }
+	/** Everything in the inbox already needs someone, so Reopen is not offered there. */
+	public function triageOptions(): array {
+		return array_diff_key(IncidentTriage::do_options(), array(IncidentRecord::TRIAGE_NEW => true));
+	}
+	public function triage(string $ref, string $do, $session): void { IncidentTracking::triage($ref, $do, $session); }
+	public function on(string $event, string $ref, array $link): void { IncidentTracking::on($event, $ref, $link); }
 }
