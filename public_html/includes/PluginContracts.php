@@ -20,6 +20,8 @@
  *
  *   text    a non-empty string
  *   class   the name of a class declared in the plugin's own includes/ or data/
+ *   method  the name of a public static method of the class another field of
+ *           the entry names (the declaration says which: "of": "class")
  *   path    a same-site address: starts with one '/', no scheme, no host
  *   bool    true or false
  *
@@ -51,6 +53,7 @@
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.1.0 - the `method` kind: an entry names a public static method of one of its own classes (WP2)
  * @version 1.0.0 (specs/declared_registration.md WP1)
  */
 class PluginContracts {
@@ -58,7 +61,7 @@ class PluginContracts {
 	const NAME_PATTERN  = '/^[a-z][a-z0-9_]{0,63}$/';
 	const CLASS_PATTERN = '/^[A-Za-z_][A-Za-z0-9_]*$/';
 	const STATUSES      = array('alpha', 'beta', 'stable', 'internal');
-	const KINDS         = array('text', 'class', 'path', 'bool');
+	const KINDS         = array('text', 'class', 'method', 'path', 'bool');
 
 	/** @var array|null contract => declaration */
 	private static $declared = null;
@@ -158,6 +161,15 @@ class PluginContracts {
 			}
 			if (!is_array($spec) || !is_bool($spec['required'] ?? null)) {
 				$errors[] = "field '{$field}': 'required' must be true or false";
+			}
+			if (is_array($spec) && ($spec['kind'] ?? null) === 'method') {
+				$of = $spec['of'] ?? null;
+				if (!is_string($of) || !is_array($fields[$of] ?? null) || ($fields[$of]['kind'] ?? null) !== 'class'
+					|| ($fields[$of]['required'] ?? null) !== true) {
+					$errors[] = "field '{$field}': a method field names, under 'of', a required class field of the same entry";
+				}
+			} elseif (is_array($spec) && array_key_exists('of', $spec)) {
+				$errors[] = "field '{$field}': 'of' belongs to a method field";
 			}
 		}
 		if (array_key_exists('unique', $declaration)) {
@@ -275,6 +287,19 @@ class PluginContracts {
 					$problem = self::classProblem($plugin, $entry[$field]);
 					if ($problem !== null) {
 						$errors[] = "{$where}: '{$field}': {$problem}";
+					}
+				}
+				foreach ($declaration['fields'] as $field => $spec) {
+					if ($spec['kind'] !== 'method' || !isset($entry[$field]) || !is_string($entry[$field])
+						|| !preg_match(self::CLASS_PATTERN, $entry[$field])) {
+						continue;
+					}
+					$class = $entry[$spec['of']] ?? null;
+					if (!is_string($class) || !isset(self::$plugin_classes[$plugin][$class])) {
+						continue;   // the class field's own error says why
+					}
+					if (!self::declaresStaticMethod(self::$plugin_classes[$plugin][$class], $entry[$field])) {
+						$errors[] = "{$where}: '{$field}': '{$class}' declares no public static method '{$entry[$field]}'";
 					}
 				}
 
@@ -405,6 +430,9 @@ class PluginContracts {
 				case 'class':
 					if (!is_string($value) || !preg_match(self::CLASS_PATTERN, $value)) $errors[] = "'{$field}' must be a class name";
 					break;
+				case 'method':
+					if (!is_string($value) || !preg_match(self::CLASS_PATTERN, $value)) $errors[] = "'{$field}' must be a method name";
+					break;
 				case 'path':
 					if (!is_string($value) || !self::isSameSitePath($value)) {
 						$errors[] = "'{$field}' must be a same-site address starting with /";
@@ -452,6 +480,20 @@ class PluginContracts {
 			return "class '{$class}' is also declared by active plugin '{$owner}', whose copy is the one that loads";
 		}
 		return null;
+	}
+
+	/**
+	 * Whether a class file declares a public static method by this name, read
+	 * as text (the plugin may be off, and its file is never run to ask). A
+	 * method the class inherits is not found: the entry names a method the
+	 * class itself writes. A file holding several classes is read as one, so
+	 * this is a check for mistakes, and the caller of the method still asks
+	 * is_callable() before it calls.
+	 */
+	private static function declaresStaticMethod(string $path, string $method): bool {
+		$source = (string)@file_get_contents($path);
+		$name = preg_quote($method, '/');
+		return (bool)preg_match('/\b(?:public\s+static|static\s+public)\s+function\s+&?\s*' . $name . '\s*\(/i', $source);
 	}
 
 	/**

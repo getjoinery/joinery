@@ -19,15 +19,6 @@
  * @version 1.0.0
  */
 
-// ---- Tier gated-content summary: Events (moved out of core defaults) ----
-require_once(PathHelper::getIncludePath('includes/TierGatedContentRegistry.php'));
-TierGatedContentRegistry::register('Events', 'evt_events', 'evt_tier_min_level', 'evt_delete_time');
-
-// ---- Entity photos: event + location (moved out of core EntityPhotoRegistry defaults) ----
-require_once(PathHelper::getIncludePath('includes/EntityPhotoRegistry.php'));
-EntityPhotoRegistry::register('event', 'Event', 'plugins/event_manager/data/events_class.php');
-EntityPhotoRegistry::register('location', 'Location', 'plugins/event_manager/data/locations_class.php');
-
 // ---- Email recipient-group providers: event + event waiting list ----
 require_once(PathHelper::getIncludePath('includes/RecipientGroupProviderRegistry.php'));
 require_once(PathHelper::getIncludePath('plugins/event_manager/includes/recipient_group_providers/EventRecipientProvider.php'));
@@ -57,14 +48,6 @@ MessageContextRegistry::register('event', function (int $id): ?array {
 		'url'   => '/plugins/event_manager/admin/admin_event?evt_event_id=' . $event->key,
 	];
 });
-
-// ---- Profile dashboard sections: upcoming events + pending surveys ----
-// The web profile and the native-app dashboard summary iterate this registry;
-// with event_manager inactive nothing is contributed and the sections are absent.
-require_once(PathHelper::getIncludePath('includes/ProfileDashboardRegistry.php'));
-require_once(PathHelper::getIncludePath('plugins/event_manager/includes/profile_dashboard_provider.php'));
-ProfileDashboardRegistry::register('upcoming_events', 'event_manager_dashboard_upcoming_events');
-ProfileDashboardRegistry::register('pending_surveys', 'event_manager_dashboard_pending_surveys');
 
 // ---- Admin-user detail panel: event registrations (add/remove + session visits) ----
 require_once(PathHelper::getIncludePath('includes/AdminUserPanelRegistry.php'));

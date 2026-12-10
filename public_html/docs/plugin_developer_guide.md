@@ -1445,6 +1445,7 @@ Core's contracts are declared in `contracts.json` at the `public_html/` root. Ea
 | `text` | A non-empty string. |
 | `class` | The name of a class declared in the plugin's own `includes/` or `data/`. The contract's owner makes the object or calls the class when it needs it. |
 | `path` | A same-site address: it starts with one `/` and carries no scheme or host. |
+| `method` | The name of a public static method the entry's class itself declares. The contract's owner calls it. |
 | `bool` | `true` or `false`. |
 
 A contract may name one field whose value a single plugin holds (`unique`), such as `type` above.
@@ -1452,8 +1453,11 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | Contract | Entry fields | Described in |
 |---|---|---|
 | `seo_entity` | `type`, `class`, `multi`, `namespace`, `admin_edit_url`, optional `og_type` | [SEO Metadata](seo_metadata.md#what-is-enumerated) |
+| `entity_photo` (internal) | `type`, `class` | [Photo System](photo_system.md) |
+| `tier_gated_content` (internal) | `label`, `class` | [Subscription Tiers](subscription_tiers.md) |
+| `profile_dashboard_section` (internal) | `id`, `class`, `method` | [Adding to Core Pages](#adding-to-core-pages) |
 
-- **A block that is wrong is refused** when the plugin is installed or activated: a contract that does not exist, a missing or mistyped field, a field the contract does not have, a class the plugin does not declare or that core also declares, a unique value core holds, and a unique value an active plugin holds. Every sync reports the same for the active plugins, on the Plugins page and in `update_database`.
+- **A block that is wrong is refused** when the plugin is installed or activated: a contract that does not exist, a missing or mistyped field, a field the contract does not have, a class the plugin does not declare or that core also declares, a method its class does not declare as public and static, a unique value core holds, and a unique value an active plugin holds. Every sync reports the same for the active plugins, on the Plugins page and in `update_database`.
 - **Only an active plugin implements anything.** Entries are read in the order of the active plugins, and within a plugin in the order written (`PluginContracts::entries($contract)`, cached per request). An entry that is not usable is left out, and of two plugins holding one unique value the first keeps it.
 - A contract's status (alpha, beta, stable) is the one in [The list](#the-list). A contract marked `internal` in `contracts.json` is for Joinery's own plugins.
 
@@ -1596,7 +1600,7 @@ ContactPreferencesRegistry::register('my_lists', array(
 ));
 ```
 
-**Member dashboard: `ProfileDashboardRegistry`.** A section of `/profile` and the app dashboard: `register($id, function (User $user): ?ProfileDashboardSection)`.
+**Member dashboard: `ProfileDashboardRegistry`.** A section of `/profile` and the app dashboard, declared in `plugin.json` under `contracts.profile_dashboard_section` as `{ "id": ..., "class": ..., "method": ... }`: a public static method taking the `User` and returning a `ProfileDashboardSection` or null. Internal.
 
 **Address proved: the `account.email_verified` signal.** Fired when a member proves their address (the activation button, a password reset, a confirmed address change) or an admin marks it verified; `method` says which. Subscribe to it to act on a proof (see [Plugin Signals & Subscribers](#plugin-signals--subscribers-declarative)).
 

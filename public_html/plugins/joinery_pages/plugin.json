@@ -1,12 +1,18 @@
 {
     "name": "Joinery Pages",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "contracts": {
         "seo_entity": [
             { "type": "page", "class": "Page", "multi": "MultiPage",
               "namespace": "{area:joinery_pages.page}",
               "admin_edit_url": "/plugins/joinery_pages/admin/admin_page_edit?pag_page_id=",
               "og_type": "website" }
+        ],
+        "entity_photo": [
+            { "type": "page", "class": "Page" }
+        ],
+        "tier_gated_content": [
+            { "label": "Pages", "class": "Page" }
         ]
     },
     "areas": {

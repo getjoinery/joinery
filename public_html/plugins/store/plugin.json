@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "bootstrap": "includes/bootstrap.php",
     "contracts": {
         "seo_entity": [
@@ -8,6 +8,16 @@
               "namespace": "{area:store.products}",
               "admin_edit_url": "/plugins/store/admin/admin_product_edit?pro_product_id=",
               "og_type": "product" }
+        ],
+        "entity_photo": [
+            { "type": "product", "class": "Product" }
+        ],
+        "tier_gated_content": [
+            { "label": "Products", "class": "Product" }
+        ],
+        "profile_dashboard_section": [
+            { "id": "recent_orders", "class": "StoreDashboard", "method": "recentOrders" },
+            { "id": "subscriptions", "class": "StoreDashboard", "method": "subscriptions" }
         ]
     },
     "areas": {

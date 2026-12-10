@@ -40,8 +40,8 @@ Posts and the feed once answered at `/post/{slug}` and `/rss20_feed`. When the p
 |---|---|---|
 | Homepage choice | `SiteLinkRegistry` (`homepage`): "Blog homepage" | `serve.php` |
 | 404 page suggestions | `SiteLinkRegistry` (`suggested_page`) | `serve.php` |
-| Tier-gated content | `TierGatedContentRegistry` (`Posts`) | `serve.php` |
-| Photos | `EntityPhotoRegistry` (`post`) | `serve.php` |
+| Tier-gated content | `contracts.tier_gated_content` (`Posts`) | `plugin.json` |
+| Photos | `contracts.entity_photo` (`post`) | `plugin.json` |
 | SEO and the sitemap | The `post` entry under `contracts.seo_entity` | `plugin.json`, so the type is known on the command line too |
 | Site directory | lists the blog while `MultiPost` exists and `blog_active` is on | core `views/site-directory.php` |
 

@@ -119,18 +119,15 @@ check(in_array('All-day card', array_column($week['cards'], 'title'), true) && !
 // =====================================================================
 section('the member dashboard');
 
-// serve.php loads the provider on a web request.
-require_once(PathHelper::getIncludePath('plugins/boards/includes/profile_dashboard_provider.php'));
-
-$section = boards_dashboard_cards_due($w['editor']);
+$section = BoardsDashboard::cardsDue($w['editor']);
 check($section instanceof ProfileDashboardSection && $section->id === 'boards_cards_due' && $section->title === 'My cards due this week',
 	'contributes "My cards due this week"');
 check($section->stat->count >= 1 && count($section->items) >= 1, 'with a count and its items');
 check($section->items[0]->url === '/profile/boards/board?id=' . $board->key . '&card=' . $all_day->key
 	|| strpos($section->items[0]->url, '/profile/boards/board?id=') === 0, 'each linking to its card');
-check(boards_dashboard_cards_due($w['viewer']) === null, 'a person with nothing due gets no section');
+check(BoardsDashboard::cardsDue($w['viewer']) === null, 'a person with nothing due gets no section');
 harness_set_setting_mem('boards_active', '0');
-check(boards_dashboard_cards_due($w['editor']) === null, 'and with Boards off, none');
+check(BoardsDashboard::cardsDue($w['editor']) === null, 'and with Boards off, none');
 harness_set_setting_mem('boards_active', '1');
 
 // =====================================================================

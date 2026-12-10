@@ -344,13 +344,17 @@ from a request, so never load the photo by id alone.
 
 ### 2. Register the entity type
 
-`ajax/entity_photos_ajax.php` only serves registered entity types — an unregistered type is rejected. Core types register in `EntityPhotoRegistry::registerCoreDefaults()` (bottom of `includes/EntityPhotoRegistry.php`); a plugin's types register from its `serve.php`:
+`ajax/entity_photos_ajax.php` only serves registered entity types — an unregistered type is rejected. Core types register in `EntityPhotoRegistry::registerCoreDefaults()` (bottom of `includes/EntityPhotoRegistry.php`); a plugin declares its types in `plugin.json` under `contracts.entity_photo`:
 
-```php
-EntityPhotoRegistry::register('event', 'Event', 'plugins/event_manager/data/events_class.php');
+```json
+"contracts": {
+    "entity_photo": [
+        { "type": "event", "class": "Event" }
+    ]
+}
 ```
 
-The arguments are the entity type string, the model class name, and the class file path (used to lazy-load the model when syncing primary photos).
+`type` is the entity type string and `class` the model class in the plugin's own `data/` or `includes/`, used when syncing primary photos. The contract is internal: it is for Joinery's own plugins ([Plugin Developer Guide](plugin_developer_guide.md#declaring-what-a-plugin-implements)).
 
 ### 3. Add set_primary POST handler to the page's logic file
 

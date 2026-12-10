@@ -1,12 +1,18 @@
 {
     "name": "Joinery Blog",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "contracts": {
         "seo_entity": [
             { "type": "post", "class": "Post", "multi": "MultiPost",
               "namespace": "{area:joinery_blog.blog}/post",
               "admin_edit_url": "/plugins/joinery_blog/admin/admin_post_edit?pst_post_id=",
               "og_type": "article" }
+        ],
+        "entity_photo": [
+            { "type": "post", "class": "Post" }
+        ],
+        "tier_gated_content": [
+            { "label": "Posts", "class": "Post" }
         ]
     },
     "areas": {

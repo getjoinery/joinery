@@ -453,10 +453,15 @@ $formwriter->dropinput('{prefix}_tier_min_level', 'Minimum Tier Required', [
 ]);
 ```
 
-6. Register the entity so the tier admin page's gated-content summary counts it. Core entity types register in `TierGatedContentRegistry::registerCoreDefaults()` (bottom of `includes/TierGatedContentRegistry.php`); a plugin's types register from its `serve.php`:
-```php
-TierGatedContentRegistry::register('Events', 'evt_events', 'evt_tier_min_level', 'evt_delete_time');
+6. Register the entity so the tier admin page's gated-content summary counts it. Core entity types register in `TierGatedContentRegistry::registerCoreDefaults()` (bottom of `includes/TierGatedContentRegistry.php`); a plugin declares its types in `plugin.json` under `contracts.tier_gated_content`:
+```json
+"contracts": {
+    "tier_gated_content": [
+        { "label": "Events", "class": "Event" }
+    ]
+}
 ```
+`label` is the name the summary shows and `class` the model. The summary reads the model's own table, its `{prefix}_tier_min_level` column and its `{prefix}_delete_time` column, so the model declares both. The contract is internal: it is for Joinery's own plugins ([Plugin Developer Guide](plugin_developer_guide.md#declaring-what-a-plugin-implements)).
 
 ### Gate Prompt Component
 

@@ -1,6 +1,6 @@
 {
     "name": "Forum",
-    "version": "0.9.1",
+    "version": "0.9.2",
     "description": "A discussion forum: categories, topics and replies that members find and read months later, with public categories search engines can index.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -29,6 +29,9 @@
               "namespace": "forum",
               "admin_edit_url": "/plugins/forum/admin/admin_forum_category?fcg_forum_category_id=",
               "og_type": "website" }
+        ],
+        "tier_gated_content": [
+            { "label": "Forum categories", "class": "ForumCategory" }
         ]
     },
     "publicPaths": [

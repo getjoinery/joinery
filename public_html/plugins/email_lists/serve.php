@@ -14,9 +14,6 @@
  * @version 1.0.0
  */
 
-// ---- Entity photo: a mailing list's image ----
-EntityPhotoRegistry::register('mailing_list', 'MailingList', 'plugins/email_lists/data/mailing_lists_class.php');
-
 // ---- Audience: a mailing list's subscribers, for campaigns ----
 RecipientGroupProviderRegistry::register(new MailingListRecipientProvider());
 
@@ -31,9 +28,6 @@ EmailListPreferences::register_preferences_section();
 
 // ---- Account creation: "add me to the list" on registration and admin add-user (G5) ----
 EmailListPreferences::register_signup_field();
-
-// ---- Member dashboard: the lists the member is on (G1) ----
-ProfileDashboardRegistry::register('mailing_lists', array('EmailListDashboard', 'section'));
 
 // ---- Admin user page: the member's lists and the campaigns they got (G2, G3) ----
 AdminUserPanelRegistry::register(new MailingListsUserPanel());

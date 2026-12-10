@@ -21,14 +21,14 @@ Core keeps everyday sending and the **direct message** (an admin's message to on
 
 | Core page or moment | Extension point | Plugin class |
 |---|---|---|
-| Member profile and app dashboard | `ProfileDashboardRegistry` (`mailing_lists`) | `EmailListDashboard` |
+| Member profile and app dashboard | `contracts.profile_dashboard_section` (`mailing_lists`) | `EmailListDashboard` |
 | Admin user page | `AdminUserPanelRegistry` | `MailingListsUserPanel`: the member's lists (editable) and the campaigns they were sent |
 | Group and event admin pages | `AdminEntityPanelRegistry` (`group`, `event`) | `CampaignsToAudiencePanel` |
 | Registration and admin add-user forms | `SignupFieldRegistry` | `EmailListPreferences::register_signup_field()`: "add me to the list", its label naming the default list |
 | Email preferences page | `ContactPreferencesRegistry` | `EmailListPreferences::register_preferences_section()` |
 | Campaign audiences | `RecipientGroupProviderRegistry` (`mailing_list`) | `MailingListRecipientProvider` |
 | Checkout | `AbstractProductRequirement::register()` | `NewsletterSignupRequirement`, while the store is active |
-| SEO and photos | `SeoPageMetadata`, `EntityPhotoRegistry` (`mailing_list`) | from `serve.php` |
+| SEO and photos | `contracts.seo_entity` and `contracts.entity_photo` (`mailing_list`) | `plugin.json` |
 | Tasks of other plugins | `requires_plugins` | event_manager's `WeeklyEventsDigest` queues through `CampaignSender::queue_to_list()` |
 
 ## Subscriptions

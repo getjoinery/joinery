@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "0.9.1",
+    "version": "0.9.2",
     "bootstrap": "includes/bootstrap.php",
     "contracts": {
         "seo_entity": [
@@ -12,6 +12,17 @@
               "namespace": "{area:event_manager.events}/location",
               "admin_edit_url": "/plugins/event_manager/admin/admin_location_edit?loc_location_id=",
               "og_type": "website" }
+        ],
+        "entity_photo": [
+            { "type": "event", "class": "Event" },
+            { "type": "location", "class": "Location" }
+        ],
+        "tier_gated_content": [
+            { "label": "Events", "class": "Event" }
+        ],
+        "profile_dashboard_section": [
+            { "id": "upcoming_events", "class": "EventManagerDashboard", "method": "upcomingEvents" },
+            { "id": "pending_surveys", "class": "EventManagerDashboard", "method": "pendingSurveys" }
         ]
     },
     "areas": {

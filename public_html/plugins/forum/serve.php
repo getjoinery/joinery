@@ -14,10 +14,6 @@
  * @version 1.0.0
  */
 
-// ---- Tier gated-content summary: tier-gated categories ----
-require_once(PathHelper::getIncludePath('includes/TierGatedContentRegistry.php'));
-TierGatedContentRegistry::register('Forum categories', 'fcg_forum_categories', 'fcg_tier_min_level', 'fcg_delete_time');
-
 // ---- Content access gate: files attached to posts ----
 require_once(PathHelper::getIncludePath('includes/AccessGateRegistry.php'));
 AccessGateRegistry::register(new ForumAttachmentGate());

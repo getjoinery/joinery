@@ -76,26 +76,15 @@ $headers = array('ID', 'Level', 'Name', 'Display Name', 'Members', 'Actions');
         </div>
         <div class="card-body">
             <?php
-            $dbconnector = DbConnector::get_instance();
-            $dblink = $dbconnector->get_db_link();
-
             $has_gated_content = false;
             foreach ($tiers as $tier) {
                 $level = $tier->get('sbt_tier_level');
                 $counts = [];
 
-                // Which content types can be tier-gated is contributed by the active
-                // plugins: core registers posts/pages/files/videos, store adds
-                // products, event_manager adds events. See TierGatedContentRegistry.
-                require_once(PathHelper::getIncludePath('includes/TierGatedContentRegistry.php'));
-                foreach (TierGatedContentRegistry::all() as $info) {
-                    $sql = "SELECT count(1) as cnt FROM {$info['table']} WHERE {$info['level_column']} = ? AND {$info['delete_column']} IS NULL";
-                    $q = $dblink->prepare($sql);
-                    $q->execute([$level]);
-                    $row = $q->fetch(PDO::FETCH_ASSOC);
-                    if ($row['cnt'] > 0) {
-                        $counts[] = $row['cnt'] . ' ' . strtolower($info['label']);
-                    }
+                // Which content types can be tier-gated: core's files and videos,
+                // and those each active plugin declares. See TierGatedContentRegistry.
+                foreach (TierGatedContentRegistry::countAt((int)$level) as $label => $count) {
+                    $counts[] = $count . ' ' . strtolower($label);
                 }
 
                 if (!empty($counts)) {

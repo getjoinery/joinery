@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -12,6 +12,11 @@
     "packages": ["sshpass"]
   },
   "bootstrap": "includes/bootstrap.php",
+  "contracts": {
+    "profile_dashboard_section": [
+      { "id": "your_sites", "class": "SmHosting", "method": "dashboard_section" }
+    ]
+  },
   "vaultConsumer": {
     "reseals": true
   },

@@ -17,27 +17,11 @@
  * @version 1.0.0
  */
 
-// ---- Tier gated-content summary: Products (moved out of core defaults) ----
-require_once(PathHelper::getIncludePath('includes/TierGatedContentRegistry.php'));
-TierGatedContentRegistry::register('Products', 'pro_products', 'pro_tier_min_level', 'pro_delete_time');
-
-// ---- Entity photos: product (moved out of core EntityPhotoRegistry defaults) ----
-require_once(PathHelper::getIncludePath('includes/EntityPhotoRegistry.php'));
-EntityPhotoRegistry::register('product', 'Product', 'plugins/store/data/products_class.php');
-
 // ---- Header menu: the cart link + item-count badge ----
 require_once(PathHelper::getIncludePath('includes/PublicPageBase.php'));
 require_once(PathHelper::getIncludePath('plugins/store/includes/ShoppingCart.php'));
 require_once(PathHelper::getIncludePath('plugins/store/includes/header_menu_cart_provider.php'));
 PublicPageBase::register_header_menu_provider('cart', 'store_header_menu_cart_provider');
-
-// ---- Profile dashboard sections: recent orders + active subscriptions ----
-// The native-app dashboard summary (profile_dashboard_logic) iterates this
-// registry; with the store inactive nothing is contributed.
-require_once(PathHelper::getIncludePath('includes/ProfileDashboardRegistry.php'));
-require_once(PathHelper::getIncludePath('plugins/store/includes/profile_dashboard_provider.php'));
-ProfileDashboardRegistry::register('recent_orders', 'store_dashboard_recent_orders');
-ProfileDashboardRegistry::register('subscriptions', 'store_dashboard_subscriptions');
 
 // ---- Admin-user detail panels: Orders + Subscriptions ----
 // The admin user-detail page (adm/admin_user.php) iterates AdminUserPanelRegistry;

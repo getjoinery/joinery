@@ -157,14 +157,12 @@ switch ($action) {
 			$photo->save();
 
 			// If first photo, set as primary via entity model (syncs primary-photo FK).
-			// Which entity types map to which model is contributed by the active
-			// plugins: core registers user/mailing_list/post/page, store registers
-			// product, event_manager registers event/location. The type is
+			// Which entity types map to which model: core registers user, and each
+			// active plugin declares its own (EntityPhotoRegistry). The type is
 			// registered: an unregistered one was refused above.
 			if ($is_first_photo) {
 				$map = EntityPhotoRegistry::get($entity_type);
-				if ($map) {
-					require_once(PathHelper::getIncludePath($map['file']));
+				if ($map && class_exists($map['class'])) {
 					$entity = new $map['class']($entity_id, TRUE);
 					if (method_exists($entity, 'set_primary_photo')) {
 						$entity->set_primary_photo($photo->key);

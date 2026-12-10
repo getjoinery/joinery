@@ -46,8 +46,8 @@ A site that has pages and `page_contents_active` on, but not the plugin, has it 
 |---|---|---|
 | Homepage choices | `SiteLinkRegistry` (`homepage`): every published page with an address | `serve.php` |
 | Menu editor, "Link existing page" | `SiteLinkRegistry` (`menu_link`): every page with an address | `serve.php` |
-| Tier-gated content | `TierGatedContentRegistry` (`Pages`) | `serve.php` |
-| Photos | `EntityPhotoRegistry` (`page`) | `serve.php` |
+| Tier-gated content | `contracts.tier_gated_content` (`Pages`) | `plugin.json` |
+| Photos | `contracts.entity_photo` (`page`) | `plugin.json` |
 | SEO and the sitemap | The `page` entry under `contracts.seo_entity` | `plugin.json`, so the type is known on the command line too |
 | Site directory | lists pages while `MultiPage` exists and `page_contents_active` is on | core `views/site-directory.php` |
 

@@ -5,11 +5,15 @@
  * The member profile page and the native-app dashboard summary show sections
  * like recent orders, active subscriptions, upcoming events, and pending
  * surveys. Which sections exist depends on which plugins are active, so each
- * contributor registers a provider that, given the user, returns a section (or
- * null to contribute nothing this request). The web profile view and the
+ * contributor names a provider that, given the user, returns a section (or
+ * null to contribute nothing this request). A plugin declares each provider in
+ * plugin.json under contracts.profile_dashboard_section
+ * ({ "id": "recent_orders", "class": "StoreDashboard", "method": "recentOrders" }):
+ * a public static method taking the User. The web profile view and the
  * dashboard API both iterate the registry; core keeps building the user card,
  * conversations, mailing lists and notifications directly.
  *
+ * @version 1.2.0 - a plugin's providers are declared in plugin.json (PluginContracts); register() is for tests
  * @version 1.0.0
  * @version 1.1.0 - an item's native payload may be a plain string
  */
@@ -79,22 +83,55 @@ class ProfileDashboardSection {
 
 class ProfileDashboardRegistry {
 
-    /** @var array<string,callable> id => function(User $user): ?ProfileDashboardSection */
+    /** @var array<string,callable> id => function(User $user): ?ProfileDashboardSection, registered in code */
     private static $providers = [];
 
-    /** Register a section provider. Idempotent (last-wins by id). */
+    /** @var array<string,true> declared providers already reported as not callable, once per process */
+    private static $reported = [];
+
+    /**
+     * Register a section provider in code: a test's stand-in. A plugin
+     * declares its providers in plugin.json and never calls this.
+     * Idempotent (last-wins by id).
+     */
     public static function register(string $id, callable $provider): void {
         self::$providers[$id] = $provider;
     }
 
     /**
-     * All non-null sections for a user, in registration order.
+     * Every provider by id: those registered in code, then those the active
+     * plugins declare, in active-plugin order and each plugin's listed order.
+     *
+     * @return array<string,callable>
+     */
+    public static function providers(): array {
+        $providers = self::$providers;
+        foreach (PluginContracts::entries('profile_dashboard_section') as $entry) {
+            if (isset($providers[$entry['id']])) {
+                continue;
+            }
+            $callable = [$entry['class'], $entry['method']];
+            if (!is_callable($callable)) {
+                $key = $entry['class'] . '::' . $entry['method'];
+                if (!isset(self::$reported[$key])) {
+                    self::$reported[$key] = true;
+                    error_log("[ProfileDashboardRegistry] section '{$entry['id']}' of plugin '{$entry['_plugin']}': {$key} is not a public static method; left out.");
+                }
+                continue;
+            }
+            $providers[$entry['id']] = $callable;
+        }
+        return $providers;
+    }
+
+    /**
+     * All non-null sections for a user, in provider order.
      *
      * @return ProfileDashboardSection[]
      */
     public static function sections(User $user): array {
         $out = [];
-        foreach (self::$providers as $provider) {
+        foreach (self::providers() as $provider) {
             $section = $provider($user);
             if ($section !== null) {
                 $out[] = $section;
@@ -103,7 +140,7 @@ class ProfileDashboardRegistry {
         return $out;
     }
 
-    /** Clear the registry (tests only). */
+    /** Clear what was registered in code (tests only). */
     public static function resetCache(): void {
         self::$providers = [];
     }

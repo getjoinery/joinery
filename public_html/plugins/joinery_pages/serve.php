@@ -10,12 +10,6 @@
  * @version 1.0.0
  */
 
-// ---- Tier gated-content summary: tier-gated pages ----
-TierGatedContentRegistry::register('Pages', 'pag_pages', 'pag_tier_min_level', 'pag_delete_time');
-
-// ---- Entity photo: a page's images ----
-EntityPhotoRegistry::register('page', 'Page', 'plugins/joinery_pages/data/pages_class.php');
-
 // ---- Pages as links: homepage choices (published) and the menu editor (all) ----
 $joinery_pages_links = function (bool $published_only, string $prefix) {
 	if (!Globalvars::get_instance()->get_setting('page_contents_active')) {

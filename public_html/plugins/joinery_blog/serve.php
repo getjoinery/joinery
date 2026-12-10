@@ -15,12 +15,6 @@
  * @version 1.0.0
  */
 
-// ---- Tier gated-content summary: tier-gated posts ----
-TierGatedContentRegistry::register('Posts', 'pst_posts', 'pst_tier_min_level', 'pst_delete_time');
-
-// ---- Entity photo: a post's images ----
-EntityPhotoRegistry::register('post', 'Post', 'plugins/joinery_blog/data/posts_class.php');
-
 // ---- The blog's listing as a homepage choice ----
 SiteLinkRegistry::offer('homepage', 'joinery_blog', function () {
 	if (!Globalvars::get_instance()->get_setting('blog_active')) {

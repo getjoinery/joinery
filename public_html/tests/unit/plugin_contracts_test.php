@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: includes/PluginContracts.php, contracts.json, data/seo_page_metadata_class.php
+ * covers: includes/PluginContracts.php, contracts.json, data/seo_page_metadata_class.php, includes/EntityPhotoRegistry.php, includes/TierGatedContentRegistry.php, includes/ProfileDashboardRegistry.php
  */
 /**
  * What a plugin implements, declared under "contracts" in plugin.json.
@@ -38,6 +38,8 @@ foreach ((array)$raw as $name => $declaration) {
 	check($problems === array(), "contract '{$name}' is well formed", json_encode($problems));
 	check(isset($declared[$name]), "contract '{$name}' is declared to the reader");
 }
+check(($declared['entity_photo']['status'] ?? '') === 'internal' && ($declared['tier_gated_content']['status'] ?? '') === 'internal',
+	'photo types and tier-gated content are contracts for our own plugins');
 check(isset($declared['seo_entity']) && $declared['seo_entity']['status'] === 'alpha'
 	&& $declared['seo_entity']['unique'] === 'type', 'search metadata is a contract, alpha, one plugin per type');
 
@@ -77,13 +79,98 @@ foreach ($from_plugins as $type) {
 	check(isset($declared_types[$type]), "{$type} comes from a manifest, not from running code");
 }
 
+// Registries a plugin fills by declaring. A call to one of these in a plugin's
+// bootstrap or route file is a registration made by running code.
+$declared_only = array('register_entity_class', 'EntityPhotoRegistry::register', 'TierGatedContentRegistry::register',
+	'ProfileDashboardRegistry::register');
 $callers = array();
 foreach (array_merge((array)glob($plugin_dir . '/*/includes/bootstrap.php'), (array)glob($plugin_dir . '/*/serve.php')) as $file) {
-	if (strpos((string)file_get_contents($file), 'register_entity_class') !== false) {
-		$callers[] = substr($file, strlen($plugin_dir) + 1);
+	$source = (string)file_get_contents($file);
+	foreach ($declared_only as $call) {
+		if (strpos($source, $call) !== false) {
+			$callers[] = substr($file, strlen($plugin_dir) + 1) . ': ' . $call;
+		}
 	}
 }
-check($callers === array(), 'no plugin bootstrap or route file registers a search metadata type', json_encode($callers));
+check($callers === array(), 'no plugin bootstrap or route file registers a search metadata type, a photo type or gated content by running code', json_encode($callers));
+
+// ---------------------------------------------------------------------------
+section('the real tree: photo types and tier-gated content read the manifests');
+
+$photo_types = array('mailing_list' => array('email_lists', 'MailingList'), 'post' => array('joinery_blog', 'Post'),
+	'product' => array('store', 'Product'), 'event' => array('event_manager', 'Event'),
+	'location' => array('event_manager', 'Location'), 'page' => array('joinery_pages', 'Page'));
+check(EntityPhotoRegistry::get('user') === array('class' => 'User'), "core's own photo type is registered in code");
+foreach ($photo_types as $type => list($plugin, $class)) {
+	if (PluginHelper::isPluginActive($plugin)) {
+		check(EntityPhotoRegistry::get($type) === array('class' => $class) && class_exists($class),
+			"photo type {$type} is known from {$plugin}'s manifest on the command line", json_encode(EntityPhotoRegistry::get($type)));
+	} else {
+		check(!EntityPhotoRegistry::has($type), "photo type {$type} is not known while {$plugin} is off");
+	}
+}
+check(!EntityPhotoRegistry::has('no_such_type'), 'a type nobody registered is not known');
+
+// What each plugin handed the registry as strings before; the model now names the same.
+$gated = array('Forum categories' => array('forum', 'fcg_forum_categories', 'fcg_tier_min_level', 'fcg_delete_time'),
+	'Posts' => array('joinery_blog', 'pst_posts', 'pst_tier_min_level', 'pst_delete_time'),
+	'Products' => array('store', 'pro_products', 'pro_tier_min_level', 'pro_delete_time'),
+	'Events' => array('event_manager', 'evt_events', 'evt_tier_min_level', 'evt_delete_time'),
+	'Pages' => array('joinery_pages', 'pag_pages', 'pag_tier_min_level', 'pag_delete_time'));
+$by_label = array();
+foreach (TierGatedContentRegistry::all() as $info) $by_label[$info['label']] = $info;
+check(($by_label['Files']['table'] ?? '') === 'fil_files' && ($by_label['Files']['level_column'] ?? '') === 'fil_tier_min_level'
+	&& ($by_label['Videos']['table'] ?? '') === 'vid_videos' && ($by_label['Videos']['delete_column'] ?? '') === 'vid_delete_time',
+	"core's files and videos are gated content, their table and columns read from the model", json_encode(array_keys($by_label)));
+foreach ($gated as $label => list($plugin, $table, $level_column, $delete_column)) {
+	if (PluginHelper::isPluginActive($plugin)) {
+		$info = $by_label[$label] ?? array();
+		check(($info['table'] ?? '') === $table && ($info['level_column'] ?? '') === $level_column && ($info['delete_column'] ?? '') === $delete_column,
+			"{$label}: the model names the table and columns {$plugin} used to hand over", json_encode($info));
+	} else {
+		check(!isset($by_label[$label]), "{$label} is not gated content while {$plugin} is off");
+	}
+}
+$counts = TierGatedContentRegistry::countAt(2147483000);
+check($counts === array(), 'the count runs against every type and finds nothing at a level no tier has', json_encode($counts));
+
+TierGatedContentRegistry::register('Not a model', 'PathHelper');
+TierGatedContentRegistry::register('No such class', 'NoSuchClass' . getmypid());
+TierGatedContentRegistry::register('No tier column', 'User');
+$labels = array_column(TierGatedContentRegistry::all(), 'label');
+check(!in_array('Not a model', $labels, true) && !in_array('No such class', $labels, true) && !in_array('No tier column', $labels, true)
+	&& in_array('Files', $labels, true),
+	'a class that is not a model, does not exist or has no tier column is left out; the rest stay', json_encode($labels));
+TierGatedContentRegistry::resetCache();
+TierGatedContentRegistry::registerCoreDefaults();
+
+$threw = 0;
+try { TierGatedContentRegistry::register('Old form', 'usr_users', 'usr_permission', 'usr_delete_time'); } catch (LogicException $ex) { $threw++; }
+try { EntityPhotoRegistry::register('old_form', 'Old', 'plugins/old/data/olds_class.php'); } catch (LogicException $ex) { $threw++; }
+check($threw === 2 && !EntityPhotoRegistry::has('old_form') && !in_array('Old form', array_column(TierGatedContentRegistry::all(), 'label'), true),
+	'the call an older plugin makes, with table and column names or a file path, is refused');
+
+// ---------------------------------------------------------------------------
+section('the real tree: member dashboard sections read the manifests');
+
+$sections = array('boards_cards_due' => 'boards', 'mailing_lists' => 'email_lists', 'upcoming_events' => 'event_manager',
+	'pending_surveys' => 'event_manager', 'your_sites' => 'server_manager', 'recent_orders' => 'store', 'subscriptions' => 'store');
+$providers = ProfileDashboardRegistry::providers();
+$expected_order = array();
+foreach ($sections as $id => $plugin) {
+	if (PluginHelper::isPluginActive($plugin)) {
+		$expected_order[] = $id;
+		check(isset($providers[$id]) && is_callable($providers[$id]), "section {$id} is known from {$plugin}'s manifest on the command line, and can be called",
+			json_encode($providers[$id] ?? null));
+	} else {
+		check(!isset($providers[$id]), "section {$id} is not known while {$plugin} is off");
+	}
+}
+check(array_keys($providers) === $expected_order, 'sections come in the order the route files used to register them: by plugin, then as listed',
+	json_encode(array_keys($providers)));
+ProfileDashboardRegistry::register('test_double', function ($user) { return null; });
+check(array_keys(ProfileDashboardRegistry::providers())[0] === 'test_double', 'a test can still stand a section in by code');
+ProfileDashboardRegistry::resetCache();
 
 // ---------------------------------------------------------------------------
 section('a stand-in plugins directory: the refusals, one by one');
@@ -185,6 +272,41 @@ $e = PluginContracts::errorsFor('kkk_list');
 check(count($e) === 1 && strpos($e[0], 'contracts must be an object') !== false, 'a contracts list (not an object) is refused', json_encode($e));
 $e = PluginContracts::errorsFor('lll_notlist');
 check(count($e) === 1 && strpos($e[0], 'must be a list of entries') !== false, 'a contract whose value is not a list is refused', json_encode($e));
+
+// A field that names a method.
+$method_contract = array('with_method' => array('summary' => 'x', 'status' => 'internal', 'unique' => 'id', 'fields' => array(
+	'id' => array('kind' => 'text', 'required' => true), 'class' => array('kind' => 'class', 'required' => true),
+	'method' => array('kind' => 'method', 'required' => true, 'of' => 'class'))));
+mkdir("$dir/ooo_methods/includes", 0770, true);
+file_put_contents("$dir/ooo_methods/includes/OooThing.php",
+	"<?php\nclass OooThing {\n\tpublic static function good(\$u) {}\n\tstatic public function alsoGood(\$u) {}\n"
+	. "\tpublic function notStatic(\$u) {}\n\tprivate static function hidden(\$u) {}\n}\n");
+file_put_contents("$dir/ooo_methods/plugin.json", json_encode(array('name' => 'ooo_methods', 'contracts' => array('with_method' => array(
+	array('id' => 'a', 'class' => 'OooThing', 'method' => 'good'),
+	array('id' => 'b', 'class' => 'OooThing', 'method' => 'alsoGood'),
+	array('id' => 'c', 'class' => 'OooThing', 'method' => 'notStatic'),
+	array('id' => 'd', 'class' => 'OooThing', 'method' => 'hidden'),
+	array('id' => 'e', 'class' => 'OooThing', 'method' => 'missing'),
+	array('id' => 'f', 'class' => 'OooThing', 'method' => 'not a name'),
+	array('id' => 'g', 'class' => 'OooMissing', 'method' => 'good'),
+)))));
+PluginContracts::useForTest($dir, array('ooo_methods'), $method_contract);
+$e = PluginContracts::errorsFor('ooo_methods', array());
+check(count($e) === 5, 'a public static method passes, written either way round; each other entry is refused once', json_encode($e));
+$joined = implode('|', $e);
+check(strpos($joined, "entry 3: 'method': 'OooThing' declares no public static method 'notStatic'") !== false
+	&& strpos($joined, "entry 4: 'method': 'OooThing' declares no public static method 'hidden'") !== false
+	&& strpos($joined, "entry 5: 'method': 'OooThing' declares no public static method 'missing'") !== false,
+	'a method that is not static, not public or not there is refused', $joined);
+check(strpos($joined, "entry 6: 'method' must be a method name") !== false, 'a method field that is not a name is refused', $joined);
+check(strpos($joined, "entry 7: 'class': class 'OooMissing' is not declared") !== false && strpos($joined, 'entry 7: \'method\'') === false,
+	'a method of a class the plugin does not have is reported once, as the missing class', $joined);
+check(PluginContracts::declarationErrors('m', array('summary' => 'x', 'status' => 'internal', 'fields' => array(
+		'method' => array('kind' => 'method', 'required' => true)))) !== array()
+	&& PluginContracts::declarationErrors('m', array('summary' => 'x', 'status' => 'internal', 'fields' => array(
+		'class' => array('kind' => 'text', 'required' => true), 'method' => array('kind' => 'method', 'required' => true, 'of' => 'class')))) !== array(),
+	'a method field must say which class field it belongs to, and that field must be a class');
+PluginContracts::useForTest($dir, array_keys($manifests));
 
 // ---------------------------------------------------------------------------
 section('the reader: what implements a contract');
