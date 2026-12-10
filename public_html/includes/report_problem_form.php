@@ -9,6 +9,7 @@
  * to the page instead (before its script runs, or with none), the page's logic
  * sends it through the same action.
  *
+ * @version 1.1.0 - with no error to report, the form asks whether this is a problem or a suggestion
  * @version 1.0.0
  */
 
@@ -32,8 +33,8 @@ function report_problem_render_body($page, array $page_vars, string $action): vo
 	<?php endif; ?>
 
 	<div class="jy-panel" id="report-problem-form-panel"<?php echo $page_vars['submit_message'] !== null ? ' hidden' : ''; ?>>
-		<h2>What went wrong?</h2>
-		<p class="jy-muted">Say what you were trying to do and the steps that led to the problem, what you expected to happen, and what happened instead. Name the page you were on, and say whether it happens every time or only sometimes.</p>
+		<h2>What went wrong, or what do you suggest?</h2>
+		<p class="jy-muted">For a problem, say what you were trying to do and the steps that led to the problem, what you expected to happen, and what happened instead. Name the page you were on, and say whether it happens every time or only sometimes. For a suggestion, say what you would like and what it would let you do.</p>
 		<?php
 		$formwriter = $page->getFormWriter('report_problem_form', [
 			'action'  => $action,
@@ -45,7 +46,18 @@ function report_problem_render_body($page, array $page_vars, string $action): vo
 		}
 		$formwriter->hiddeninput('from', '', ['value' => $inputs['from']]);
 		$formwriter->hiddeninput('msg', '', ['value' => $inputs['msg']]);
-		$formwriter->textarea('comment', 'Describe the problem', [
+		// With no error to report, the same form takes an idea for the software's maker.
+		if ($inputs['ref'] === null && $inputs['msg'] === '') {
+			$formwriter->radioinput('kind', 'This is', [
+				'options'  => [
+					ProblemReportBundle::KIND_PROBLEM    => 'A problem: something went wrong',
+					ProblemReportBundle::KIND_SUGGESTION => 'A suggestion: an idea for making this software better',
+				],
+				'value'    => $inputs['kind'],
+				'helptext' => 'A suggestion is sent without the Error and Recent errors sections below.',
+			]);
+		}
+		$formwriter->textarea('comment', 'Describe it', [
 			'rows'        => 8,
 			'placeholder' => 'For example: On my profile I changed my time zone and pressed Save. I expected it to save, but I got an error page instead. It happens every time.',
 			'helptext'    => 'Up to ' . number_format($page_vars['comment_max']) . ' characters. This is sent as you write it.',

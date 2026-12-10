@@ -111,6 +111,19 @@ check($stolen['error']['id'] === null && $stolen['error']['message'] === 'what I
 	'a member cannot attach another member\'s error: the report falls back to what they saw');
 check(strpos(json_encode($stolen), 'Another member') === false, 'the other member\'s error text appears nowhere');
 
+section('A suggestion carries no error');
+
+check($op_bundle['kind'] === 'problem' && $member_bundle['kind'] === 'problem', 'a report says it is a problem');
+$idea = ProblemReportBundle::build((int)$operator->key, 10, false, (int)$own_error->key, '/profile', 'what I saw', ProblemReportBundle::KIND_SUGGESTION);
+check($idea['kind'] === 'suggestion', 'a suggestion says it is one');
+check(!array_key_exists('error', $idea) && !array_key_exists('recent_errors', $idea), 'it carries no error and no recent errors');
+check(isset($idea['site']['version'], $idea['runtime'], $idea['plugins']), 'an administrator\'s still carries the site and its versions');
+$idea_inputs = ProblemReport::inputs(array('ref' => (string)$own_error->key, 'from' => '/profile', 'msg' => 'x', 'kind' => 'suggestion'));
+check($idea_inputs === array('ref' => null, 'from' => '/profile', 'msg' => '', 'kind' => 'suggestion'), 'its inputs keep neither the error nor the message', json_encode($idea_inputs));
+check(ProblemReport::inputs(array('kind' => 'anything'))['kind'] === 'problem' && ProblemReport::inputs(array())['kind'] === 'problem', 'any other kind is a problem');
+$rows = ProblemReportBundle::displayRows($idea);
+check($rows[0][0] === 'Kind' && $rows[0][1][0][1] === 'suggestion', 'the page shows the kind first', json_encode($rows[0]));
+
 section('Nothing private is in the JSON');
 
 $json = json_encode($op_bundle, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -224,6 +237,71 @@ harness_register_row('prr_problem_reports', 'prr_problem_report_id', $kept->key)
 check($kept->get('prr_status') === ProblemReport::STATUS_KEPT && count($client->calls) === $calls_before,
 	'with sending switched off, a report is kept here and nothing is sent');
 harness_set_setting_mem('problem_reports_send', '1');
+
+// ------------------------------------------------- hearing how it stands
+
+section('The upgrade source\'s answer reaches the reporter');
+
+$client->status = 200;
+$client->body = '{"api_version":"1.0","data":{"report_id":4001,"status_token":"' . str_repeat('ab', 16) . '"}}';
+$asked_about = ProblemReport::submit($reporter, $inputs, 'It broke again.', null);
+harness_register_row('prr_problem_reports', 'prr_problem_report_id', $asked_about->key);
+check($asked_about->get('prr_remote_token') === str_repeat('ab', 16), 'the token the upgrade source answered is kept');
+check($asked_about->remote_label() === '', 'nothing is said of it before it has been asked about');
+
+$status_calls = function () use ($client) {
+	return array_values(array_filter($client->calls, function ($c) { return substr($c['url'], -strlen(ProblemReport::STATUS_PATH)) === ProblemReport::STATUS_PATH; }));
+};
+$notes_for = function ($user_id) {
+	$q = DbConnector::GetPreparedStatement("SELECT ntf_notification_id FROM ntf_notifications WHERE ntf_usr_user_id = ? AND ntf_title LIKE 'The problem you reported%'");
+	$q->execute(array((int)$user_id));
+	return $q->fetchAll(PDO::FETCH_COLUMN);
+};
+
+$client->body = '{"api_version":"1.0","data":{"reports":[{"id":4001,"state":"tracked","fixed_in":null},{"id":999999,"state":"fixed","fixed_in":"0.0.1"},{"id":777,"state":"nonsense"}]}}';
+$r = ProblemReport::askStatus();
+$calls = $status_calls();
+parse_str($calls ? $calls[count($calls) - 1]['body'] : '', $posted);
+$pairs = json_decode((string)($posted['reports'] ?? ''), true);
+check(count($calls) === 1 && is_array($pairs) && in_array(array('id' => 4001, 'token' => str_repeat('ab', 16)), $pairs, true),
+	'it asks the status action about the report, with its token', json_encode($pairs));
+check(!in_array(777, array_map('intval', array_column((array)$pairs, 'id')), true), 'a report sent before tokens is not asked about');
+$row = new ProblemReport($asked_about->key, TRUE);
+check($row->get('prr_remote_state') === 'tracked' && $row->remote_label() === 'Being worked on', 'the answer is kept', (string)$row->get('prr_remote_state'));
+check($r['answered'] === 1, 'an answer about a report not asked about, or with an unknown state, is dropped', json_encode($r));
+check(ProblemReport::tellFixed() === 0 && $notes_for($member->key) === array(), 'nobody is told while it is being worked on');
+
+$ahead = '999.0.0';
+$client->body = '{"api_version":"1.0","data":{"reports":[{"id":4001,"state":"fixed","fixed_in":"' . $ahead . '"}]}}';
+ProblemReport::askStatus();
+$row = new ProblemReport($asked_about->key, TRUE);
+check($row->get('prr_remote_state') === 'fixed' && $row->get('prr_fixed_in') === $ahead && $row->remote_label() === 'Fixed in ' . $ahead, 'fixed, with the version');
+check(ProblemReport::tellFixed() === 0 && $notes_for($member->key) === array(), 'the member is not told while this site runs an older version');
+$before = count($status_calls());
+ProblemReport::askStatus();
+check(count($status_calls()) === $before, 'a fixed report is not asked about again');
+
+$row->set('prr_fixed_in', '0.0.1');
+$row->save();
+check(ProblemReport::tellFixed() === 1, 'once this site runs the fixed version, the reporter is told');
+$notes = $notes_for($member->key);
+foreach ($notes as $note_id) { harness_register_row('ntf_notifications', 'ntf_notification_id', $note_id); }
+check(count($notes) === 1, 'one notification, to the member who reported it', (string)count($notes));
+check((new ProblemReport($asked_about->key, TRUE))->get('prr_reporter_told_time') !== null && ProblemReport::tellFixed() === 0, 'and only once');
+
+$client->status = 404;
+$client->body = '{"error":"no such action"}';
+$older = ProblemReport::submit($reporter, $inputs, 'Another one.', null);
+harness_register_row('prr_problem_reports', 'prr_problem_report_id', $older->key);
+$older = new ProblemReport($older->key, TRUE);
+$older->set('prr_status', ProblemReport::STATUS_SENT);
+$older->set('prr_remote_report_id', '4002');
+$older->set('prr_remote_token', str_repeat('cd', 16));
+$older->save();
+$r = ProblemReport::askStatus();
+check($r['error'] !== null && strpos($r['error'], 'HTTP 404') !== false && (new ProblemReport($older->key, TRUE))->get('prr_remote_state') === null,
+	'an upgrade source that does not answer the question changes nothing', (string)$r['error']);
+$client->status = 200;
 
 // ------------------------------------------------------- automatic reports
 

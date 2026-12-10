@@ -23,6 +23,7 @@
  * sealed. Building a bundle opens no sealed content: settings are compared as
  * stored, never decrypted.
  *
+ * @version 1.4 - kind: a suggestion is a bundle with no error (KIND_SUGGESTION)
  * @version 1.3 - a secret setting counts as set only when it opens
  * @version 1.2 - clean() also drops the directory the install lives in, so a log line cut short mid-path does not show it
  * @version 1.1.0 - automatic(): the bundle a site sends on its own; fingerprint(): the same-fault key
@@ -32,6 +33,15 @@ class ProblemReportBundle {
 
 	/** Bundle shape version, for the receiver. */
 	const FORMAT = 1;
+
+	/** What a person's report is: something that went wrong, or an idea for the software's maker. */
+	const KIND_PROBLEM = 'problem';
+	const KIND_SUGGESTION = 'suggestion';
+
+	/** The kind a request or a received bundle names, or KIND_PROBLEM for anything else. */
+	public static function kind($value): string {
+		return $value === self::KIND_SUGGESTION ? self::KIND_SUGGESTION : self::KIND_PROBLEM;
+	}
 
 	/** Permission level whose reports carry the site-wide sections. */
 	const OPERATOR_PERMISSION = 9;
@@ -47,6 +57,7 @@ class ProblemReportBundle {
 
 	/** Section keys, in display order, with the heading the page shows. */
 	const SECTIONS = array(
+		'kind'          => 'Kind',
 		'site'          => 'Site',
 		'request'       => 'Request',
 		'who'           => 'Who is reporting',
@@ -67,14 +78,17 @@ class ProblemReportBundle {
 	 * @param int|null    $error_id     the err_general_errors row reported, if any
 	 * @param string      $from         the path and query where the problem showed
 	 * @param string      $message      the message the reporter saw, when there is no row
+	 * @param string      $kind         KIND_PROBLEM, or KIND_SUGGESTION: an idea, which carries no error
 	 * @return array the bundle; only JSON-safe scalars and arrays
 	 */
-	public static function build(int $user_id, int $permission, bool $logged_in_as, ?int $error_id, string $from, string $message): array {
+	public static function build(int $user_id, int $permission, bool $logged_in_as, ?int $error_id, string $from, string $message, string $kind = self::KIND_PROBLEM): array {
 		$operator = Access::allows(self::OPERATOR_PERMISSION, (int)$permission);
-		$error_row = self::errorRowFor($error_id, $user_id, $operator);
+		$suggestion = $kind === self::KIND_SUGGESTION;
+		$error_row = $suggestion ? null : self::errorRowFor($error_id, $user_id, $operator);
 
 		$bundle = array(
 			'format'  => self::FORMAT,
+			'kind'    => $suggestion ? self::KIND_SUGGESTION : self::KIND_PROBLEM,
 			'created' => gmdate('Y-m-d\TH:i:s\Z'),
 			'scope'   => $operator ? 'operator' : 'member',
 			'site'    => self::site(),
@@ -86,9 +100,15 @@ class ProblemReportBundle {
 			),
 			'error'   => $error_row ? self::errorFromRow($error_row) : self::errorFromMessage($message),
 		);
+		// An idea is about no error, so it carries none.
+		if ($suggestion) {
+			unset($bundle['error']);
+		}
 
 		if ($operator) {
-			$bundle['recent_errors'] = self::recentErrors($error_row);
+			if (!$suggestion) {
+				$bundle['recent_errors'] = self::recentErrors($error_row);
+			}
 			$bundle['runtime']       = self::runtime();
 			$bundle['plugins']       = self::plugins();
 			$bundle['settings']      = self::settings();

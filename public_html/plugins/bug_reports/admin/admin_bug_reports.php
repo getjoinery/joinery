@@ -17,6 +17,7 @@
  * Tracked: it shows where, and is settled there, so the only choice here is
  * Unlink.
  *
+ * @version 1.5.0 - a suggestion says so in the list of every report
  * @version 1.4.0 - Tracked: follow a fault to done (Tracking), see where, Unlink; fixed in a version
  * @version 1.3.0 - Resolve, Ignore, Snooze and Reopen on the ticked faults, with an incident list's tabs;
  *                  Mute, Unmute and Mark all seen are gone
@@ -116,7 +117,7 @@ if ($view === 'grouped') {
 			array('title' => ReceivedBugReport::GROUP_VIEWS[$state]));
 		foreach ($groups as $g) {
 			$hash = (string)$g['hash'];
-			$label = $hash === '' ? 'No recorded error (message only)' : ($g['kind'] ?: 'Error');
+			$label = $hash === '' ? 'No recorded error (messages and suggestions)' : ($g['kind'] ?: 'Error');
 			// Reports with no recorded error are each their own: triaged one by one, on their pages.
 			// A fault being followed is settled where it is followed: no tick, and Unlink in place of the button.
 			$is_fault = ReceivedBugReport::is_group_key($hash);
@@ -191,7 +192,7 @@ if ($view === 'grouped') {
 			'<a href="?view=all&amp;host=' . urlencode((string)$r->get('rbr_claimed_host')) . '">' . $e($r->get('rbr_claimed_host')) . '</a>',
 			'<a href="?view=all&amp;version=' . urlencode((string)$r->get('rbr_claimed_version')) . '">' . $e($r->get('rbr_claimed_version')) . '</a>',
 			$e($verdicts[$r->get('rbr_verdict')] ?? (string)$r->get('rbr_verdict')),
-			'<small>' . $e(mb_substr((string)($r->get('rbr_error_location') ?: $r->get('rbr_error_message')), 0, 80)) . '</small>',
+			'<small>' . ($r->is_suggestion() ? 'Suggestion' : $e(mb_substr((string)($r->get('rbr_error_location') ?: $r->get('rbr_error_message')), 0, 80))) . '</small>',
 			(int)$r->get('rbr_occurrences') . ((bool)$r->get('rbr_automatic') ? ' (automatic)' : ''),
 			$e(ReceivedBugReport::state_words($r->status(), $r->get('rbr_snooze_until'), $r->get('rbr_ignored_through'), $tz, $r->get('rbr_fixed_in'))),
 		));

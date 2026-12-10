@@ -157,5 +157,24 @@
             "owner_user_id": "Uploader user id",
             "source_user_id": "Acting user id (the uploader)"
         }
+    },
+    "problem_report.fixed": {
+        "label": "A problem you reported is fixed",
+        "description": "The software's maker fixed a problem a member reported, and this site now runs the version with the fix. Told once, to the member who reported it.",
+        "personal_data": "The member who reported the problem (the recipient).",
+        "category": "System",
+        "payload": {
+            "report_id": "This site's problem report id",
+            "reported_on": "The day it was reported, in words",
+            "fixed_in": "The version the fix shipped in",
+            "recipients": "The member who reported it"
+        },
+        "notify": {
+            "ntf_type": "system",
+            "supports_topic": false,
+            "default_email": true,
+            "title_template": "The problem you reported on {reported_on} is fixed",
+            "body_template": "Thank you for reporting it. The fix is in version {fixed_in}, which this site now runs."
+        }
     }
 }

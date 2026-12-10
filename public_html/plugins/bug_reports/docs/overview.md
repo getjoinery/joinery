@@ -20,12 +20,23 @@ count; the same fault from the same site and version is filed once and its count
 
 | Field | Contents |
 |---|---|
-| `bundle` | The report as JSON, at most 256 KiB. Must be an object whose `site` section names a `host` and a `version`. |
+| `bundle` | The report as JSON, at most 256 KiB. Must be an object whose `site` section names a `host` and a `version`. Its `kind` is `problem` (also what a missing or unknown kind means) or `suggestion`. |
 | `comment` | The reporter's words, at most 5,000 characters. Required unless the bundle's `scope` is `automatic`. |
 | `image` | Optional. PNG, JPEG, WebP or GIF, at most 5 MB, judged by its bytes. |
 
 The action is sessionless (`requires_session => false`): the sending site has no
-account here. It answers `{"report_id": N}`, which the sender keeps.
+account here. It answers `{"report_id": N}`, which the sender keeps, and for a person's
+report a random `status_token` (`rbr_status_token`).
+
+**How a report stands.** `POST /api/v1/action/bug_reports/report_status`, also sessionless
+and counted in the same rate bucket, takes `reports`: a JSON list of up to 50
+`{"id": N, "token": "..."}` pairs. For each pair whose token is the stored one it answers
+`{id, state, fixed_in}` (`ReceivedBugReport::statuses()`): `open` (new or snoozed),
+`tracked`, `fixed` (resolved; `fixed_in` is the version when a release carried the fix)
+or `closed` (ignored). A wrong token, an unknown id and a report with no token are left
+out of the answer alike, so it never says which ids exist. The sending site asks hourly
+and tells its member once it runs the fixed version
+([Error Handling](../../../docs/error_handling.md)).
 
 In order, `BugReportIntake::receive()`:
 
@@ -89,6 +100,7 @@ the callback only.
   **Tracked**: it shows where, takes no triage choice, and offers **Unlink**.
 
   Reports with no recorded error are each their own and are triaged on their pages.
+  A **suggestion** (a person's report whose bundle says `kind: suggestion`) is one of these whatever error section came with it: it is filed with no error, belongs to no fault, and its title, its page and the list of every report say it is a suggestion. An automatic report is never one.
   **Every report** lists them singly with their counts and filters by host, version,
   verdict, status and group.
 - **One report** (`/plugins/bug_reports/admin/admin_bug_report`). Who sent it (a member, or the site
@@ -124,7 +136,7 @@ it was followed is told the fix did not hold.
 `rbr_received_bug_reports` (`ReceivedBugReport`): received time, sender address (the one
 personal datum kept, for abuse handling), claimed host and version, verdict and reason,
 error hash, fingerprint, kind, place and message, comment, bundle, image, whether it
-came automatically, times seen and when last, and status (`new | snoozed | resolved |
+came automatically, whether it is a problem or a suggestion (`rbr_kind`), the token its sender asks about it with (`rbr_status_token`), times seen and when last, and status (`new | snoozed | resolved |
 ignored | tracked`) with who resolved it and when, the end of a snooze, the version an
 ignore covers, and the version its fix shipped in (`rbr_fixed_in`).
 

@@ -3,7 +3,8 @@
  * API action: report_problem_submit — save a problem report and send it.
  *
  * POST /api/v1/action/report_problem_submit as multipart form data: comment
- * (required), ref, from and msg (what the report page was opened with), and
+ * (required), ref, from and msg (what the report page was opened with), kind
+ * (problem, the default, or suggestion: an idea, sent with no error), and
  * an optional `image` file. The bundle is rebuilt here from the same inputs
  * the page showed, saved with the comment and image, and sent once to the
  * upgrade source. The answer says what happened: sent, queued for another
@@ -11,6 +12,7 @@
  *
  * See specs/implemented/bug_reports.md.
  *
+ * @version 1.1.0 - kind: a suggestion is sent as one, with no error attached
  * @version 1.0.0
  */
 
@@ -61,6 +63,7 @@ function report_problem_submit_logic_descriptor(): array {
 			'ref'     => array('type' => 'int', 'label' => 'Error reference'),
 			'from'    => array('type' => 'string', 'label' => 'Page', 'max_length' => 2000),
 			'msg'     => array('type' => 'string', 'label' => 'Message', 'max_length' => 300),
+			'kind'    => array('type' => 'string', 'label' => 'Kind', 'enum' => array('problem', 'suggestion')),
 		),
 	);
 }

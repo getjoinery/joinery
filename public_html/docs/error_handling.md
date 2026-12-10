@@ -121,6 +121,10 @@ The page shows, top to bottom:
 2. **The form**: a description (required, up to 5,000 characters) and an optional
    screenshot (PNG, JPEG, WebP or GIF, up to 5 MB). A line above the description asks for
    the steps, what was expected and what happened, the page, and how often it happens.
+   When the page was opened with no error (`ref` and `msg` both empty), the form first
+   asks whether this is **a problem** or **a suggestion**, an idea for the software's
+   maker (`kind`; `/report_problem?kind=suggestion` opens with it chosen). A suggestion's
+   bundle says `kind: suggestion` and carries no `error` and no `recent_errors` section.
 3. **What will be sent**: the bundle, built live for this member and this error, shown in
    full. The reporter reads what leaves before deciding to send it.
 
@@ -187,6 +191,25 @@ tries in all, and sends automatic reports and their counts. **System › Problem
 lists every report with its status and reason (automatic ones with how often the error
 happened), opens one to its full bundle, and has a
 **Send now** button for one that has not gone through.
+
+### Hearing back
+
+With a person's report the upgrade source answers a `status_token`, kept as
+`prr_remote_token`. Each hour the same task asks it how those reports stand
+(`ProblemReport::askStatus()`: a POST of up to 50 `{id, token}` pairs to
+`bug_reports/report_status`, ten questions a pass at most), for reports that are sent, hold
+a token, went to the current upgrade source, are under a year old and are not yet fixed
+or closed. The answer is kept on the row: `prr_remote_state` (`open`, `tracked`, `fixed`
+or `closed`) and, when a release carried the fix, `prr_fixed_in`. System › Problem Reports
+shows it as **Their answer**. An upgrade source that does not answer the question
+changes nothing.
+
+**Telling the member.** When a report is `fixed` in a named version and this site runs
+that version or a later one, its reporter gets one notification, "The problem you
+reported on DATE is fixed" (`ProblemReport::tellFixed()`, signal `problem_report.fixed`,
+`prr_reporter_told_time`). Until the site is upgraded nothing is said, since the member
+would still meet the problem. A report settled with no version named tells nobody.
+Automatic reports have no reporter and are never asked about.
 
 ### Automatic reports
 

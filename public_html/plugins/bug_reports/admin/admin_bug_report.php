@@ -10,6 +10,7 @@
  * A fault being followed somewhere (Tracked, core's Tracking) shows where and
  * is settled there: this page then offers only Unlink.
  *
+ * @version 1.5.0 - a suggestion says so
  * @version 1.4.0 - Tracked: follow the fault to done, see where, Unlink; fixed in a version
  * @version 1.3.0 - Resolve, Ignore, Snooze and Reopen on the fault; Mark seen, Mark closed and Unmute are gone
  * @version 1.2.1 - a missing report answers 404 through assert_found(), not a raw status line
@@ -79,7 +80,8 @@ $rows = array(
 	'Check'    => htmlspecialchars($verdicts[$report->get('rbr_verdict')] ?? (string)$report->get('rbr_verdict'))
 		. ': ' . htmlspecialchars((string)$report->get('rbr_verdict_reason')),
 	'Sent from' => htmlspecialchars((string)$report->get('rbr_sender_ip')),
-	'Sent by'   => (bool)$report->get('rbr_automatic') ? 'The site, automatically, when the error happened' : 'A member',
+	'Sent by'   => (bool)$report->get('rbr_automatic') ? 'The site, automatically, when the error happened'
+		: ($report->is_suggestion() ? 'A member, as a suggestion' : 'A member'),
 	'Times seen' => (int)$report->get('rbr_occurrences')
 		. ($report->get('rbr_last_seen_time')
 			? ', last ' . htmlspecialchars(LibraryFunctions::convert_time($report->get('rbr_last_seen_time'), 'UTC', $tz, 'M j, Y g:i A'))

@@ -492,6 +492,64 @@ check($state_of($lone->key) === 'tracked', 'linking sets it tracked');
 Tracking::finished($trk, '902');
 check($state_of($lone->key) === 'resolved', 'finishing resolves it');
 
+section('A suggestion');
+
+$sug_error = array('id' => 5, 'kind' => 'Exception', 'file' => 'logic/y_logic.php', 'line' => '7', 'message' => 'Should not group', 'hash' => str_repeat('c', 32));
+$sug = BugReportIntake::receive(json_encode(array('format' => 1, 'kind' => 'suggestion', 'scope' => 'member',
+	'site' => array('host' => $trk_host, 'version' => '0.8.700'), 'error' => $sug_error)), 'Let me sort events by place.', null, '198.51.100.42');
+harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $sug->key);
+$sug = new ReceivedBugReport($sug->key, TRUE);
+check($sug->is_suggestion() && $sug->get('rbr_kind') === 'suggestion', 'it is stored as a suggestion');
+check($sug->get('rbr_fingerprint') === null && $sug->get('rbr_error_hash') === null && $sug->get('rbr_error_message') === null,
+	'whatever error section came with it is not filed: it belongs to no fault');
+check(BugReportTracking::ticket_of($sug) === array(BugReportTracking::REPORT, (string)(int)$sug->key), 'it is one item on its own');
+check($state_of($sug->key) === 'new', 'it arrives needing someone');
+$session->set_api_user($admin->key);
+$d = Tracking::describe(BugReportTracking::REPORT, (string)(int)$sug->key, $session);
+$session->clear_api_user();
+check($d !== null && $d['title'] === 'Suggestion: Let me sort events by place.', 'its title says it is a suggestion', (string)($d['title'] ?? ''));
+
+$odd = BugReportIntake::receive(json_encode(array('format' => 1, 'kind' => 'praise', 'site' => array('host' => $trk_host, 'version' => '0.8.700'))), 'Nice.', null, '198.51.100.42');
+harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $odd->key);
+check((new ReceivedBugReport($odd->key, TRUE))->get('rbr_kind') === 'problem', 'any other kind is filed as a problem');
+check($lone->get('rbr_kind') === 'problem' || (new ReceivedBugReport($lone->key, TRUE))->get('rbr_kind') === 'problem', 'a bundle with no kind (an older sender) is a problem');
+
+$auto_sug = json_decode($trk_bundle('0.8.701'), true);
+$auto_sug['kind'] = 'suggestion';
+$auto_row = BugReportIntake::receive(json_encode($auto_sug), '', null, '198.51.100.42');
+harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $auto_row->key);
+check((new ReceivedBugReport($auto_row->key, TRUE))->get('rbr_kind') === 'problem', 'an automatic report is never a suggestion');
+
+section('A sender asks how its report stands');
+
+$tok = (string)(new ReceivedBugReport($sug->key, TRUE))->get('rbr_status_token');
+check((bool)preg_match('/^[0-9a-f]{32}$/', $tok), 'a person\'s report is given a token');
+check((new ReceivedBugReport($auto_row->key, TRUE))->get('rbr_status_token') === null, 'an automatic report is given none');
+$ask = function (array $pairs) { return ReceivedBugReport::statuses($pairs); };
+check($ask(array(array('id' => (int)$sug->key, 'token' => $tok))) === array(array('id' => (int)$sug->key, 'state' => 'open', 'fixed_in' => null)), 'new is open');
+check($ask(array(array('id' => (int)$sug->key, 'token' => str_repeat('0', 32)))) === array(), 'a wrong token answers as an unknown id');
+check($ask(array(array('id' => (int)$auto_row->key, 'token' => str_repeat('0', 32)), array('id' => 'x', 'token' => $tok), 'junk', array('id' => (int)$sug->key))) === array(),
+	'a report with no token, and anything that is not a pair, answer nothing');
+Tracking::link(BugReportTracking::REPORT, (string)(int)$sug->key, $trk, '903', (int)$admin->key);
+check($ask(array(array('id' => (string)(int)$sug->key, 'token' => $tok)))[0]['state'] === 'tracked', 'followed is tracked');
+Tracking::released($trk, '903', '0.8.760');
+check($ask(array(array('id' => (int)$sug->key, 'token' => $tok))) === array(array('id' => (int)$sug->key, 'state' => 'fixed', 'fixed_in' => '0.8.760')), 'released is fixed, with the version');
+$session->set_api_user($admin->key);
+(new ReceivedBugReport($odd->key, TRUE))->triage('ignored', (int)$admin->key);
+$session->clear_api_user();
+$odd_tok = (string)(new ReceivedBugReport($odd->key, TRUE))->get('rbr_status_token');
+check($ask(array(array('id' => (int)$odd->key, 'token' => $odd_tok)))[0]['state'] === 'closed', 'ignored is closed');
+$many = array();
+for ($i = 0; $i < 60; $i++) { $many[] = array('id' => 900000000 + $i, 'token' => str_repeat('0', 32)); }
+$many[] = array('id' => (int)$sug->key, 'token' => $tok);
+check($ask($many) === array(), 'only the first ' . ReceivedBugReport::STATUS_ASK_MAX . ' pairs of a question are read');
+
+require_once(PathHelper::getIncludePath('plugins/bug_reports/logic/report_status_logic.php'));
+$_SERVER['REMOTE_ADDR'] = '198.51.100.42';
+$res = report_status_logic(array('reports' => json_encode(array(array('id' => (int)$sug->key, 'token' => $tok)))));
+check($res->error === null && ($res->data['reports'][0]['state'] ?? '') === 'fixed', 'the action answers the same', json_encode($res->data));
+check(report_status_logic(array('reports' => 'not json'))->error !== null, 'and refuses what is not a list');
+
 $bri_cleanup_links();
 BugReportIntake::useClient(null);
 harness_finish();

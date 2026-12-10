@@ -20,6 +20,7 @@
  *
  * A tracked fault is decided where it is followed, so triage refuses one.
  *
+ * @version 1.2.0 - a suggestion's title says so
  * @version 1.1.0 - each source is a declared class (BugReportFaultSource, BugReportMessageSource); nothing registers from the bootstrap
  * @version 1.0.0
  */
@@ -122,7 +123,8 @@ class BugReportTracking {
 
 	private static function report_title(ReceivedBugReport $r): string {
 		$words = trim(preg_replace('/\s+/', ' ', (string)$r->get('rbr_comment')));
-		return mb_substr($words !== '' ? $words : 'A message from ' . $r->get('rbr_claimed_host'), 0, 200);
+		$words = $words !== '' ? $words : 'A message from ' . $r->get('rbr_claimed_host');
+		return mb_substr(($r->is_suggestion() ? 'Suggestion: ' : '') . $words, 0, 200);
 	}
 
 	/**

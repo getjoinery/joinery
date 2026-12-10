@@ -28,6 +28,7 @@
  * claimed host is used for exactly one thing, the callback, and that goes
  * through SafeHttpClient, which refuses private and internal addresses.
  *
+ * @version 1.7.0 - a suggestion (bundle kind) is stored as one, with no error and no fault to group under
  * @version 1.6.0 - a report of a followed fault is filed tracked and tells where it is followed; one from a version older than the fix stays resolved (rbr_fixed_in)
  * @version 1.5.0 - a report of a snoozed or ignored fault is filed as the fault stands (ReceivedBugReport 1.4.0)
  * @version 1.4.0 - the report and its image save past the model check: the sender has no account here, and the rate buckets admitted it
@@ -111,7 +112,10 @@ class BugReportIntake {
 			throw new BugReportRefusal('Too many reports from this address could not be traced to a Joinery site. Try again in an hour.', 429);
 		}
 
-		$error = is_array($bundle['error'] ?? null) ? $bundle['error'] : array();
+		// An idea for the software's maker: a person's, about no error, so it
+		// is one item on its own whatever error section came with it.
+		$kind = $automatic ? ProblemReportBundle::KIND_PROBLEM : ProblemReportBundle::kind($bundle['kind'] ?? null);
+		$error = ($kind === ProblemReportBundle::KIND_PROBLEM && is_array($bundle['error'] ?? null)) ? $bundle['error'] : array();
 		$fingerprint = ProblemReportBundle::fingerprint($error);
 		$occurrences = self::occurrences($bundle);
 		if ($automatic && $fingerprint !== null) {
@@ -170,6 +174,9 @@ class BugReportIntake {
 		$report->set('rbr_fixed_in', $standing['fixed_in']);
 		$report->set('rbr_fingerprint', $fingerprint);
 		$report->set('rbr_automatic', $automatic);
+		$report->set('rbr_kind', $kind);
+		// A person's report can be asked about later by whoever holds this.
+		$report->set('rbr_status_token', $automatic ? null : bin2hex(random_bytes(16)));
 		$report->set('rbr_occurrences', $automatic ? $occurrences : 1);
 		$report->set('rbr_last_seen_time', gmdate('Y-m-d H:i:s'));
 		// An owner-less row a sessionless site sends: admitted by the rate

@@ -3,6 +3,7 @@
 /**
  * Admin: Problem Reports. See adm/logic/admin_problem_reports_logic.php.
  *
+ * @version 1.2.0 - what the upgrade source answered about each report, and when its reporter was told
  * @version 1.1.0 - automatic reports: no reporter, and how often the error happened
  * @version 1.0.0
  */
@@ -45,6 +46,8 @@ if ($report) {
 		'Reason'   => htmlspecialchars((string)$report->get('prr_last_reason')),
 		'Sent to'  => htmlspecialchars((string)$report->get('prr_destination')),
 		'Their id' => htmlspecialchars((string)$report->get('prr_remote_report_id')),
+		'Their answer' => htmlspecialchars($report->remote_label() !== '' ? $report->remote_label() : 'None yet')
+			. ($report->get('prr_reporter_told_time') ? '. The reporter was told ' . htmlspecialchars(LibraryFunctions::convert_time($report->get('prr_reporter_told_time'), 'UTC', $tz, 'M j, Y')) : ''),
 		'Tries'    => (int)$report->get('prr_attempts'),
 		'Reporter' => $reporter === null
 			? 'Automatic: sent by this site when the error happened'
@@ -94,7 +97,7 @@ if ($report) {
 	$page->end_box();
 } else {
 	$pager = new Pager(array('numrecords' => $page_vars['numrecords'], 'numperpage' => $page_vars['numperpage']));
-	$page->tableheader(array('Report', 'Made', 'Reporter', 'Error', 'Status', 'Reason'), array(
+	$page->tableheader(array('Report', 'Made', 'Reporter', 'Error', 'Status', 'Their answer', 'Reason'), array(
 		'title'         => 'Problem reports',
 		'filteroptions' => array(
 			'Waiting to send' => ProblemReport::STATUS_QUEUED,
@@ -115,6 +118,7 @@ if ($report) {
 				: 'User ' . (int)$r->get('prr_usr_user_id'),
 			'<small>' . htmlspecialchars(mb_substr((string)$where, 0, 80)) . '</small>',
 			htmlspecialchars($r->status_label()),
+			htmlspecialchars($r->remote_label()),
 			'<small>' . htmlspecialchars(mb_substr((string)$r->get('prr_last_reason'), 0, 120)) . '</small>',
 		));
 	}

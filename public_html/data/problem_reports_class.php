@@ -35,6 +35,8 @@
  *
  * See specs/implemented/bug_reports.md.
  *
+ * @version 1.5.0 - the upgrade source's answer: prr_remote_token/state/fixed_in, askStatus(), tellFixed()
+ * @version 1.4.0 - inputs() carries the kind; a suggestion keeps neither the error nor the message
  * @version 1.3.4 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.3.3 - up to 50 new faults a day start automatic reports (was 20)
  * @version 1.3.2 - code typed at the command line (php -r, stdin) counts as an outside script
@@ -59,6 +61,24 @@ class ProblemReport extends SystemBase {
 	const STATUS_SENT   = 'sent';
 	const STATUS_FAILED = 'failed';
 	const STATUS_KEPT   = 'kept';
+
+	/** How the upgrade source says a sent report stands. */
+	const REMOTE_OPEN = 'open';
+	const REMOTE_TRACKED = 'tracked';
+	const REMOTE_FIXED = 'fixed';
+	const REMOTE_CLOSED = 'closed';
+	const REMOTE_STATES = array(self::REMOTE_OPEN, self::REMOTE_TRACKED, self::REMOTE_FIXED, self::REMOTE_CLOSED);
+
+	/** Where a site asks how its reports stand, and how many it names in one question. */
+	const STATUS_PATH = '/api/v1/action/bug_reports/report_status';
+	const STATUS_BATCH = 50;
+	/** Questions one hourly pass asks at most. */
+	const STATUS_BATCHES = 10;
+	/** A report older than this is no longer asked about. */
+	const STATUS_ASK_DAYS = 365;
+
+	/** The signal that tells a member their report is fixed on this site. */
+	const SIGNAL_FIXED = 'problem_report.fixed';
 
 	/** Tries before a report is left as failed. */
 	const MAX_ATTEMPTS = 5;
@@ -117,6 +137,14 @@ class ProblemReport extends SystemBase {
 		// Where it was sent (the upgrade source's host) and the id it answered.
 		'prr_destination'          => array('type' => 'varchar(255)', 'is_nullable' => true),
 		'prr_remote_report_id'     => array('type' => 'varchar(64)', 'is_nullable' => true),
+		// What the upgrade source answered with a person's report, to ask later
+		// how it stands; then its answers: open, tracked, fixed or closed, and
+		// the version the fix shipped in. The reporter is told once, when this
+		// site runs that version.
+		'prr_remote_token'         => array('type' => 'varchar(64)', 'is_nullable' => true),
+		'prr_remote_state'         => array('type' => 'varchar(16)', 'is_nullable' => true),
+		'prr_fixed_in'             => array('type' => 'varchar(64)', 'is_nullable' => true),
+		'prr_reporter_told_time'   => array('type' => 'timestamp(6)', 'is_nullable' => true),
 		'prr_create_time'          => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
 		// Automatic reports: one row per fault and version, and how often the
 		// fault happened. occurrences_sent is how many the receiver has heard.
@@ -180,13 +208,27 @@ class ProblemReport extends SystemBase {
 		return (string)$this->get('prr_status');
 	}
 
+	/** What the upgrade source last said of this report, in words; '' before it has said anything. */
+	public function remote_label(): string {
+		$fixed_in = trim((string)$this->get('prr_fixed_in'));
+		switch ((string)$this->get('prr_remote_state')) {
+			case self::REMOTE_OPEN:    return 'Waiting to be looked at';
+			case self::REMOTE_TRACKED: return 'Being worked on';
+			case self::REMOTE_FIXED:   return $fixed_in !== '' ? 'Fixed in ' . $fixed_in : 'Settled';
+			case self::REMOTE_CLOSED:  return 'Closed with no change';
+		}
+		return '';
+	}
+
 	// ------------------------------------------------------------ making one
 
 	/**
 	 * The report's inputs, cleaned: the error row id, the page it happened on
 	 * (a local path only) and the message the reporter saw.
 	 *
-	 * @return array{ref: ?int, from: string, msg: string}
+	 * A suggestion is about no error, so it keeps neither ref nor msg.
+	 *
+	 * @return array{ref: ?int, from: string, msg: string, kind: string}
 	 */
 	public static function inputs(array $input): array {
 		$ref = isset($input['ref']) && preg_match('/^\d{1,18}$/', (string)$input['ref']) ? (int)$input['ref'] : null;
@@ -198,7 +240,12 @@ class ProblemReport extends SystemBase {
 		}
 		$from = mb_substr($from, 0, 2000);
 		$msg = mb_substr(trim((string)($input['msg'] ?? '')), 0, ErrorReference::MESSAGE_CAP);
-		return array('ref' => $ref, 'from' => $from, 'msg' => $msg);
+		$kind = ProblemReportBundle::kind($input['kind'] ?? null);
+		if ($kind === ProblemReportBundle::KIND_SUGGESTION) {
+			$ref = null;
+			$msg = '';
+		}
+		return array('ref' => $ref, 'from' => $from, 'msg' => $msg, 'kind' => $kind);
 	}
 
 	/** The signed-in reporter: id, permission, and whether an admin is acting as them. */
@@ -215,7 +262,7 @@ class ProblemReport extends SystemBase {
 	/** The bundle for these inputs and this reporter. */
 	public static function buildBundle(array $reporter, array $inputs): array {
 		return ProblemReportBundle::build($reporter['user_id'], $reporter['permission'], $reporter['logged_in_as'],
-			$inputs['ref'], $inputs['from'], $inputs['msg']);
+			$inputs['ref'], $inputs['from'], $inputs['msg'], $inputs['kind'] ?? ProblemReportBundle::KIND_PROBLEM);
 	}
 
 	/** Whether this site sends reports (the operator's switch). */
@@ -249,7 +296,8 @@ class ProblemReport extends SystemBase {
 	public static function submit(array $reporter, array $inputs, string $comment, ?array $upload): ProblemReport {
 		$comment = trim($comment);
 		if ($comment === '') {
-			throw new ProblemReportException('Say in a few words what went wrong.');
+			throw new ProblemReportException(($inputs['kind'] ?? '') === ProblemReportBundle::KIND_SUGGESTION
+				? 'Say in a few words what you suggest.' : 'Say in a few words what went wrong.');
 		}
 		if (mb_strlen($comment) > self::COMMENT_MAX) {
 			throw new ProblemReportException('Keep the description under ' . number_format(self::COMMENT_MAX) . ' characters.');
@@ -541,6 +589,10 @@ class ProblemReport extends SystemBase {
 			$remote = is_array($env) ? ($env['data']['report_id'] ?? null) : null;
 			$this->set('prr_status', self::STATUS_SENT);
 			$this->set('prr_remote_report_id', $remote !== null ? mb_substr((string)$remote, 0, 64) : null);
+			$token = is_array($env) ? ($env['data']['status_token'] ?? null) : null;
+			if (is_string($token) && preg_match('/^[0-9a-f]{32,64}$/', $token)) {
+				$this->set('prr_remote_token', $token);
+			}
 			$this->set('prr_last_reason', null);
 			$this->set('prr_attempts', 0);
 			// Recurrences counted while this send was in flight stay unsent.
@@ -567,6 +619,98 @@ class ProblemReport extends SystemBase {
 			}
 		}
 		return array($sent, $failed);
+	}
+
+	// ------------------------------------------------- hearing how it stands
+
+	/**
+	 * Ask the upgrade source how this site's reports stand: the ones a person
+	 * sent there, that it gave a token for, that are not yet fixed or closed
+	 * and are under a year old. Each answer is kept on its row.
+	 *
+	 * @return array{asked: int, answered: int, error: ?string}
+	 */
+	public static function askStatus(): array {
+		$out = array('asked' => 0, 'answered' => 0, 'error' => null);
+		$after = 0;
+		for ($batch = 0; $batch < self::STATUS_BATCHES; $batch++) {
+			$rows = array();
+			foreach (new MultiProblemReport(array('ask_due' => true, 'after_id' => $after), array('prr_problem_report_id' => 'ASC'), self::STATUS_BATCH) as $report) {
+				$rows[(string)$report->get('prr_remote_report_id')] = $report;
+				$after = (int)$report->key;
+			}
+			if (!$rows) {
+				break;
+			}
+			$pairs = array();
+			foreach ($rows as $remote_id => $report) {
+				$pairs[] = array('id' => $remote_id, 'token' => (string)$report->get('prr_remote_token'));
+			}
+			$out['asked'] += count($pairs);
+			try {
+				$client = self::$client ?: new SafeHttpClient(array(
+					'timeout'            => self::SEND_TIMEOUT,
+					'max_response_bytes' => self::SEND_RESPONSE_CAP,
+					'user_agent'         => 'Joinery/' . LibraryFunctions::get_joinery_version() . ' problem-report',
+				));
+				$response = $client->post(self::destinationUrl() . self::STATUS_PATH, http_build_query(array('reports' => json_encode($pairs))),
+					array('Content-Type' => 'application/x-www-form-urlencoded', 'Accept' => 'application/json'));
+			} catch (\Throwable $e) {
+				$out['error'] = 'Could not reach ' . self::destinationHost() . ': ' . $e->getMessage();
+				break;
+			}
+			if ($response->status < 200 || $response->status >= 300) {
+				// An upgrade source from before it answered this says 404; not a fault here.
+				$out['error'] = self::destinationHost() . ' answered HTTP ' . $response->status;
+				break;
+			}
+			$env = json_decode($response->body, true);
+			$answers = is_array($env) && is_array($env['data']['reports'] ?? null) ? $env['data']['reports'] : array();
+			foreach ($answers as $answer) {
+				$id = is_array($answer) && is_scalar($answer['id'] ?? null) ? (string)$answer['id'] : '';
+				$state = is_array($answer) ? ($answer['state'] ?? null) : null;
+				if (!isset($rows[$id]) || !in_array($state, self::REMOTE_STATES, true)) {
+					continue;
+				}
+				$fixed_in = $answer['fixed_in'] ?? null;
+				$fixed_in = is_string($fixed_in) && preg_match('/^[0-9A-Za-z][0-9A-Za-z.+\-]{0,63}$/', $fixed_in) ? $fixed_in : null;
+				$rows[$id]->set('prr_remote_state', $state);
+				$rows[$id]->set('prr_fixed_in', $state === self::REMOTE_FIXED ? $fixed_in : null);
+				$rows[$id]->save();
+				$out['answered']++;
+			}
+			if (count($rows) < self::STATUS_BATCH) {
+				break;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * Tell each reporter whose report is fixed, once, when this site runs the
+	 * version the fix shipped in. Until the site is upgraded nothing is said:
+	 * the member would still meet the problem.
+	 *
+	 * @return int how many were told
+	 */
+	public static function tellFixed(int $limit = 200): int {
+		$running = LibraryFunctions::get_joinery_version();
+		$told = 0;
+		foreach (new MultiProblemReport(array('tell_due' => true), array('prr_problem_report_id' => 'ASC'), $limit) as $report) {
+			if (version_compare($running, (string)$report->get('prr_fixed_in'), '<')) {
+				continue;
+			}
+			$report->set('prr_reporter_told_time', gmdate('Y-m-d H:i:s'));
+			$report->save();
+			SignalBus::dispatch(self::SIGNAL_FIXED, array(
+				'report_id'   => (int)$report->key,
+				'reported_on' => gmdate('F j, Y', strtotime((string)$report->get('prr_create_time') . ' UTC')),
+				'fixed_in'    => (string)$report->get('prr_fixed_in'),
+				'recipients'  => array((int)$report->get('prr_usr_user_id')),
+			));
+			$told++;
+		}
+		return $told;
 	}
 
 	private function mark_failed(string $reason): bool {
@@ -688,6 +832,20 @@ class MultiProblemReport extends SystemMultiBase {
 		}
 		if (isset($this->options['automatic'])) {
 			$filters['prr_automatic'] = $this->options['automatic'] ? '= true' : '= false';
+		}
+		if (!empty($this->options['ask_due'])) {
+			// A person's report the current upgrade source holds and gave a token
+			// for, not yet fixed or closed there, and under a year old.
+			$filters['(prr_remote_token'] = SqlCondition::bind(
+				"IS NOT NULL AND prr_remote_report_id IS NOT NULL AND prr_status = 'sent' AND NOT prr_automatic AND (prr_remote_state IS NULL OR prr_remote_state NOT IN ('fixed', 'closed')) AND prr_destination = ? AND prr_create_time > ?)",
+				ProblemReport::destinationHost(), gmdate('Y-m-d H:i:s', time() - ProblemReport::STATUS_ASK_DAYS * 86400));
+		}
+		if (isset($this->options['after_id'])) {
+			$filters['prr_problem_report_id'] = SqlCondition::bind('> ?', (int)$this->options['after_id']);
+		}
+		if (!empty($this->options['tell_due'])) {
+			// Fixed in a named version, its reporter not yet told.
+			$filters['(prr_remote_state'] = "= 'fixed' AND prr_fixed_in IS NOT NULL AND prr_reporter_told_time IS NULL AND prr_usr_user_id IS NOT NULL AND NOT prr_automatic)";
 		}
 
 		return $this->_get_resultsv2('prr_problem_reports', $filters, $this->order_by, $only_count, $debug);

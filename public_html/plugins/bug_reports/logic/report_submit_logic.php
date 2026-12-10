@@ -9,10 +9,12 @@
  * Its own rate bucket applies first (bug_reports_rate_limit_requests per hour
  * per address, on top of the general API bucket); BugReportIntake does the
  * rest and says why when it refuses. Answers {report_id}, which the sender
- * keeps as the remote id.
+ * keeps as the remote id, and for a person's report {status_token}, which
+ * the sender shows to bug_reports/report_status to ask how it stands.
  *
  * See specs/implemented/bug_reports.md and plugins/bug_reports/docs/overview.md.
  *
+ * @version 1.3.0 - answers a status_token with a person's report
  * @version 1.2.0 - reports are counted by network (an IPv6 /64), and the refusal says so
  * @version 1.1.0 - comment optional here: an automatic report has none
  * @version 1.0.0
@@ -53,7 +55,11 @@ function report_submit_logic(array $input): LogicResult {
 	}
 
 	RequestLogger::log('bug_reports', 'report_submit', true, array('status_code' => 200, 'note' => 'report ' . (int)$report->key));
-	return LogicResult::render(array('report_id' => (int)$report->key));
+	$answer = array('report_id' => (int)$report->key);
+	if ((string)$report->get('rbr_status_token') !== '') {
+		$answer['status_token'] = (string)$report->get('rbr_status_token');
+	}
+	return LogicResult::render($answer);
 }
 
 function report_submit_logic_descriptor(): array {

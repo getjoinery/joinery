@@ -41,6 +41,8 @@
  * version then adds to its count and stays resolved; one from that version or
  * newer makes the fault new.
  *
+ * @version 1.6.0 - rbr_kind: a person's report is a problem or a suggestion; rbr_status_token and statuses():
+ *                  a sender asks how its reports stand
  * @version 1.5.0 - tracked, and rbr_fixed_in: a resolved fault stays quiet for sites not yet on the fix;
  *                  the admin notice is gone (the count is BugReportTracking's, for core's one header line)
  * @version 1.4.1 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -129,6 +131,10 @@ class ReceivedBugReport extends SystemBase {
 		// Sent by the site on its own, and how many times the fault happened
 		// there on that version (the report itself and every count update).
 		'rbr_automatic'              => array('type' => 'bool', 'is_nullable' => false, 'default' => 'false'),
+		// What the sender shows to ask how its report stands (report_status); a person's report only.
+		'rbr_status_token'           => array('type' => 'varchar(64)', 'is_nullable' => true),
+		// What a person's report is: 'problem', or 'suggestion' (an idea, with no error).
+		'rbr_kind'                   => array('type' => 'varchar(16)', 'is_nullable' => false, 'default' => 'problem'),
 		'rbr_occurrences'            => array('type' => 'int4', 'is_nullable' => false, 'default' => 1),
 		'rbr_last_seen_time'         => array('type' => 'timestamp(6)', 'is_nullable' => true),
 	);
@@ -157,6 +163,69 @@ class ReceivedBugReport extends SystemBase {
 	public function bundle(): array {
 		$decoded = json_decode((string)$this->get('rbr_bundle'), true);
 		return is_array($decoded) ? $decoded : array();
+	}
+
+	/** How a report stands, as its sender is told (bug_reports/report_status). */
+	const REMOTE_OPEN = 'open';
+	const REMOTE_TRACKED = 'tracked';
+	const REMOTE_FIXED = 'fixed';
+	const REMOTE_CLOSED = 'closed';
+
+	/**
+	 * What this report's sender is told: open (new or snoozed), tracked,
+	 * fixed (resolved, with the version when a release carried the fix) or
+	 * closed (ignored).
+	 *
+	 * @return array{state: string, fixed_in: ?string}
+	 */
+	public function remote_state(): array {
+		$status = (string)$this->get('rbr_status');
+		$fixed_in = trim((string)$this->get('rbr_fixed_in'));
+		if ($status === self::STATUS_RESOLVED) {
+			return array('state' => self::REMOTE_FIXED, 'fixed_in' => $fixed_in !== '' ? $fixed_in : null);
+		}
+		if ($status === self::STATUS_IGNORED) {
+			return array('state' => self::REMOTE_CLOSED, 'fixed_in' => null);
+		}
+		return array('state' => $status === self::STATUS_TRACKED ? self::REMOTE_TRACKED : self::REMOTE_OPEN, 'fixed_in' => null);
+	}
+
+	/**
+	 * Answer a sender's question about its reports: for each {id, token}
+	 * pair whose token is the stored one, how the report stands. A wrong
+	 * token, an unknown id and a report with no token are all left out, so
+	 * the answer never says which ids exist.
+	 *
+	 * @param array $pairs list of ['id' => ..., 'token' => ...]; the first STATUS_ASK_MAX are read
+	 * @return array list of ['id' => int, 'state' => string, 'fixed_in' => ?string]
+	 */
+	public static function statuses(array $pairs): array {
+		$asked = array();
+		foreach (array_slice($pairs, 0, self::STATUS_ASK_MAX) as $pair) {
+			if (is_array($pair) && isset($pair['id'], $pair['token']) && is_scalar($pair['id']) && is_string($pair['token'])
+					&& preg_match('/^\d{1,18}$/', (string)$pair['id']) && preg_match('/^[0-9a-f]{32,64}$/', $pair['token'])) {
+				$asked[(int)$pair['id']] = $pair['token'];
+			}
+		}
+		$out = array();
+		if (!$asked) {
+			return $out;
+		}
+		foreach (new MultiReceivedBugReport(array('ids' => array_keys($asked))) as $report) {
+			$stored = (string)$report->get('rbr_status_token');
+			if ($stored !== '' && hash_equals($stored, $asked[(int)$report->key])) {
+				$out[] = array('id' => (int)$report->key) + $report->remote_state();
+			}
+		}
+		return $out;
+	}
+
+	/** The most reports one status question may name. */
+	const STATUS_ASK_MAX = 50;
+
+	/** Whether this is an idea for the software's maker, not something that went wrong. */
+	public function is_suggestion(): bool {
+		return $this->get('rbr_kind') === ProblemReportBundle::KIND_SUGGESTION;
 	}
 
 	/** The status as a person reads it: a snooze that ended is new. */
@@ -521,6 +590,9 @@ class MultiReceivedBugReport extends SystemMultiBase {
 		}
 		if (isset($this->options['version'])) {
 			$filters['rbr_claimed_version'] = array($this->options['version'], PDO::PARAM_STR);
+		}
+		if (isset($this->options['ids'])) {
+			$filters['rbr_received_bug_report_id'] = SqlCondition::bind('IN (?)', array_map('intval', (array)$this->options['ids']));
 		}
 		if (isset($this->options['verdict'])) {
 			$filters['rbr_verdict'] = array($this->options['verdict'], PDO::PARAM_STR);
