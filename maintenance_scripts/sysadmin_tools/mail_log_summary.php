@@ -20,6 +20,13 @@
  * switch. Prints one JSON object; exit 0 on an answer (a refusal is an
  * answer), 1 on an error, 2 on bad usage.
  *
+ * Root runs core's code only here (the class loader is cut to core), so it
+ * never loads the mailbox plugin. The one thing it needs from the site, the
+ * list of its mail domains, it asks of a second run of this file as the site's
+ * web user (--site-domains), which loads the site and prints the list as JSON.
+ * Root reads that answer as data: a list of names, each checked against the
+ * domain pattern. No journal line ever reaches the web user's run.
+ *
  * Counting rules (specs/mailbox_diagnosis_words.md WP3):
  *   - inbound: a message whose smtpd client= line names a non-loopback client;
  *   - one outcome per recipient, its last status inside the window;
@@ -30,6 +37,8 @@
  *     deferred = waiting for a retry at the end of the window;
  *   - a refusal before a queue id is one outcome per rejected recipient line.
  *
+ * @version 1.3.1 - the domain pattern ends at the end of the string (a trailing newline passed it); the web user's run is read with a limit on size and time
+ * @version 1.3.0 - root is core-only: the site's mail domains come from a web-user run of this file (--site-domains), read as checked data; a run that cannot get them is an error, never 'no postfix'
  * @version 1.2.0 - a blocklist refusal says which check fired (matched) and the verified sender server's registrable domain (client_domain); a line with a second '; from=<' tail has no fields
  * @version 1.1.1 - a mailbox pulled over IMAP is not one of the site's domains
  * @version 1.1.0 - covers_from from the journal's own first entry (covers_window); expired; forwarding subdomains are the site's
@@ -53,7 +62,17 @@ const MLS_LOOKBACK_HOURS = 6;
 
 const MLS_REFUSAL_REASONS = array('blocklist', 'relay_denied', 'unknown_recipient', 'lookup_failure', 'tls', 'other');
 
-const MLS_DOMAIN_PATTERN = '/^[a-z0-9.-]+\.[a-z]{2,}$/';
+const MLS_DOMAIN_PATTERN = '/^[a-z0-9.-]+\.[a-z]{2,}\z/';
+
+/** The argument that makes this file print the site's mail domains and nothing else. */
+const MLS_SITE_DOMAINS_ARG = '--site-domains';
+
+/** More domains than this in the web user's answer is not an answer. */
+const MLS_MAX_SITE_DOMAINS = 5000;
+
+/** The web user's run may print this much and take this long; past either it is not an answer. */
+const MLS_SITE_DOMAINS_MAX_BYTES = 2097152;
+const MLS_SITE_DOMAINS_MAX_SECONDS = 60;
 
 /** A blocklist reply's class words (Postfix's rbl_class) and the word each answers as. */
 const MLS_BLOCKLIST_CLASSES = array('Client host' => 'client', 'Helo command' => 'helo', 'Sender address' => 'sender');
@@ -75,7 +94,14 @@ if (count($argv) > 2) {
 	fwrite(STDERR, "Usage: php mail_log_summary.php [HOURS]\n");
 	exit(2);
 }
-$hours_arg = isset($argv[1]) ? trim($argv[1]) : '';
+$site_domains_run = isset($argv[1]) && $argv[1] === MLS_SITE_DOMAINS_ARG;
+$is_root = function_exists('posix_geteuid') && posix_geteuid() === 0;
+if ($site_domains_run && $is_root) {
+	// This run loads the site, and with it the mailbox plugin: never as root.
+	fwrite(STDERR, "mail_log_summary: " . MLS_SITE_DOMAINS_ARG . " runs as the site's web user, not root\n");
+	exit(2);
+}
+$hours_arg = isset($argv[1]) && !$site_domains_run ? trim($argv[1]) : '';
 if ($hours_arg === '') {
 	$hours = 24;
 } elseif (preg_match('/^[0-9]{1,3}$/', $hours_arg) && (int)$hours_arg >= 1 && (int)$hours_arg <= 168) {
@@ -86,6 +112,104 @@ if ($hours_arg === '') {
 }
 
 require_once(__DIR__ . '/../../public_html/includes/PathHelper.php');
+if (!$site_domains_run) {
+	// The run that reads the journal names core's classes only. As root that
+	// is the rule; as anyone else it keeps the two runs the same.
+	ClassAutoloader::restrictToCore();
+}
+
+/**
+ * The web-user run: is the mailbox here, and which domains are the site's.
+ * One JSON object on stdout.
+ */
+function mls_print_site_domains(): void {
+	if (!class_exists('MultiInboundEmailDomain')) {
+		echo json_encode(array('mailbox' => false, 'domains' => array())) . "\n";
+		return;
+	}
+	echo json_encode(array('mailbox' => true,
+		'domains' => mls_hosted_domains(new MultiInboundEmailDomain(array('deleted' => false))))) . "\n";
+}
+
+/**
+ * Read the web-user run's answer as data. It comes from an account root does
+ * not trust, so anything that is not exactly the expected shape is no answer:
+ * an object with a yes/no and a list of at most MLS_MAX_SITE_DOMAINS plain
+ * domain names. Null when it is not that.
+ *
+ * @return array{mailbox:bool, domains:string[]}|null
+ */
+function mls_parse_site_domains(string $output): ?array {
+	$lines = preg_split('/\R/', trim($output));
+	$j = json_decode((string)end($lines), true);
+	if (!is_array($j) || !isset($j['mailbox'], $j['domains']) || !is_bool($j['mailbox']) || !is_array($j['domains'])
+			|| !array_is_list($j['domains']) || count($j['domains']) > MLS_MAX_SITE_DOMAINS) {
+		return null;
+	}
+	$domains = array();
+	foreach ($j['domains'] as $d) {
+		if (!is_string($d) || strlen($d) > 253 || !preg_match(MLS_DOMAIN_PATTERN, $d) || strpos($d, '..') !== false) {
+			return null;
+		}
+		$domains[$d] = true;
+	}
+	return array('mailbox' => $j['mailbox'], 'domains' => array_keys($domains));
+}
+
+/**
+ * Ask a run of this file as the site's web user for the site's mail domains.
+ * Null when it could not be asked or did not answer in the expected shape.
+ *
+ * @return array{mailbox:bool, domains:string[]}|null
+ */
+function mls_site_domains(): ?array {
+	$as_web = DeploymentHelper::asWebUser('/usr/bin/php ' . escapeshellarg(__FILE__) . ' ' . MLS_SITE_DOMAINS_ARG, '/');
+	if ($as_web['refused'] !== '') {
+		return null;
+	}
+	// Read with a limit on size and time: the other run is an account root
+	// does not trust, and one that printed without end would grow this process.
+	$proc = @proc_open($as_web['command'], array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
+	if (!is_resource($proc)) {
+		return null;
+	}
+	stream_set_blocking($pipes[1], false);
+	$out = '';
+	$deadline = time() + MLS_SITE_DOMAINS_MAX_SECONDS;
+	$over = false;
+	while (!feof($pipes[1])) {
+		$read = array($pipes[1]); $write = null; $except = null;
+		if (time() >= $deadline || strlen($out) > MLS_SITE_DOMAINS_MAX_BYTES) {
+			$over = true;
+			break;
+		}
+		if (@stream_select($read, $write, $except, 1) > 0) {
+			$out .= (string)fread($pipes[1], 65536);
+		}
+	}
+	fclose($pipes[1]);
+	// A run that closed its output and went on running is held to the same
+	// deadline: proc_close() would wait for it without end.
+	$status = proc_get_status($proc);
+	while (!$over && $status['running']) {
+		if (time() >= $deadline) {
+			$over = true;
+			break;
+		}
+		usleep(100000);
+		$status = proc_get_status($proc);
+	}
+	if ($over) {
+		// This ends the shell the run was started under. The run itself is the
+		// web user's process and may outlive it; it holds nothing of root's.
+		proc_terminate($proc, 9);
+		proc_close($proc);
+		return null;
+	}
+	$code = $status['running'] ? proc_close($proc) : (int)$status['exitcode'];
+	if ($status['running'] === false) { proc_close($proc); }
+	return $code === 0 ? mls_parse_site_domains($out) : null;
+}
 
 /** The domain part of an address, lowercased, or null when it is not a plain ASCII domain. */
 function mls_domain(?string $address): ?string {
@@ -531,11 +655,17 @@ function mls_read_journal(int $hours, ?bool &$truncated): ?array {
 	return $entries;
 }
 
-try {
-	if (!class_exists('MultiInboundEmailDomain')) {
-		echo json_encode(array('hours' => $hours, 'refused' => 'no_postfix')) . "\n";
-		exit(0);
+if ($site_domains_run) {
+	try {
+		mls_print_site_domains();
+	} catch (\Throwable $e) {
+		echo 'ERROR: the site\'s mail domains could not be read: ' . get_class($e) . "\n";
+		exit(1);
 	}
+	exit(0);
+}
+
+try {
 	// This machine's Postfix receives the site's mail only when it carries the
 	// joinery pipe (install_email.sh); a site whose mail comes through the relay has none.
 	$master = @file_get_contents('/etc/postfix/master.cf');
@@ -544,7 +674,18 @@ try {
 		exit(0);
 	}
 
-	$hosted = mls_hosted_domains(new MultiInboundEmailDomain(array('deleted' => false)));
+	// Not having the answer is an error, said so: 'no postfix' is only what
+	// the site itself reports when its mailbox is off.
+	$site = mls_site_domains();
+	if ($site === null) {
+		echo "ERROR: the mail log could not be summarised: the site's mail domains could not be read\n";
+		exit(1);
+	}
+	if (!$site['mailbox']) {
+		echo json_encode(array('hours' => $hours, 'refused' => 'no_postfix')) . "\n";
+		exit(0);
+	}
+	$hosted = $site['domains'];
 
 	$truncated = false;
 	$entries = mls_read_journal($hours, $truncated);

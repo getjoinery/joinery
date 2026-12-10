@@ -14,7 +14,7 @@
  * @version 1.1 - reconnect(): rebuild the current mode's link, for a long-running CLI process
  *                whose connection died under it
  */
-require_once('Globalvars.php');
+require_once(__DIR__ . '/Globalvars.php');
 require_once(__DIR__ . '/GuardedPdo.php');
 
 //class SystemDatabaseException extends PDOException {}

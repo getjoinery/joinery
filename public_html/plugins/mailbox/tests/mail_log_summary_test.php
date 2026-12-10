@@ -4,6 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
+ * covers: [../maintenance_scripts/sysadmin_tools/mail_log_summary.php]
  */
 
 /**
@@ -13,6 +14,7 @@
  * counting rule, and that nothing a remote server or Postfix wrote — no IP,
  * hostname, local part, Message-ID or queue id — reaches the answer.
  *
+ * @version 1.4 - the site's mail domains come from a web-user run, read as checked data (mail_log_summary.php 1.3.0)
  * @version 1.3 - a blocklist refusal's matched word and client_domain; a hostile greeting
  * @version 1.2 - a mailbox pulled over IMAP is not one of the site's domains
  * @version 1.1 - covers_from from the journal's first entry; expired; a forwarding subdomain is the site's
@@ -268,5 +270,49 @@ foreach (array('0', '169', '-1', '24h', '1e2') as $bad_hours) {
 	check($run(array($bad_hours)) === 2, 'hours ' . $bad_hours . ' is bad usage');
 }
 check($run(array('24', 'x')) === 2, 'a second argument is bad usage');
+check($run(array('--site-domains', 'x')) === 2, 'the site-domains run takes nothing after it');
+
+section('Root reads the web user\'s answer as data');
+
+// The run that reads the journal is root and core-only; the site's mail
+// domains come from a second run as the web user. What that run prints is
+// taken only in exactly the expected shape.
+$ok = mls_parse_site_domains("a stray warning line\n" . json_encode(array('mailbox' => true, 'domains' => array('home.example.org', 'fwd.home.example.org', 'home.example.org'))));
+check($ok === array('mailbox' => true, 'domains' => array('home.example.org', 'fwd.home.example.org')), 'the last line is the answer, each domain once', json_encode($ok));
+check(mls_parse_site_domains(json_encode(array('mailbox' => false, 'domains' => array()))) === array('mailbox' => false, 'domains' => array()), 'a site with the mailbox off says so');
+$not_answers = array(
+	'nothing at all'                  => '',
+	'text that is not JSON'           => 'PHP Fatal error: something',
+	'no mailbox word'                 => json_encode(array('domains' => array())),
+	'a mailbox word that is not a yes/no' => json_encode(array('mailbox' => 1, 'domains' => array())),
+	'domains that are not a list'     => json_encode(array('mailbox' => true, 'domains' => array('a' => 'home.example.org'))),
+	'a domain that is not a string'   => json_encode(array('mailbox' => true, 'domains' => array(array('x')))),
+	'a name with a slash'             => json_encode(array('mailbox' => true, 'domains' => array('home.example.org/../x'))),
+	'a name with a capital'           => json_encode(array('mailbox' => true, 'domains' => array('Home.example.org'))),
+	'a name with a newline after it'  => json_encode(array('mailbox' => true, 'domains' => array("home.example.org\n"))),
+	'a name with two dots together'   => json_encode(array('mailbox' => true, 'domains' => array('home..example.org'))),
+	'more names than the limit'       => json_encode(array('mailbox' => true, 'domains' => array_map(function ($i) { return 'd' . $i . '.example.org'; }, range(0, MLS_MAX_SITE_DOMAINS)))),
+);
+foreach ($not_answers as $what => $text) {
+	check(mls_parse_site_domains($text) === null, $what . ' is not an answer');
+}
+
+$source = (string)file_get_contents($script);
+check(strpos($source, "class_exists('MultiInboundEmailDomain')") < strpos($source, 'function mls_parse_site_domains')
+	&& substr_count($source, 'MultiInboundEmailDomain') === 2, 'the mailbox model is named only in the web user\'s run');
+check(preg_match('/if \(!\$site_domains_run\) \{.*?ClassAutoloader::restrictToCore\(\);/s', $source) === 1, 'the run that reads the journal is cut to core');
+check(strpos($source, "\$site === null") !== false && strpos($source, "the site's mail domains could not be read") !== false,
+	'no answer from the web user is an error, never no_postfix');
+
+// Not root here, so the second run is this account: the two runs still agree.
+if (!(function_exists('posix_geteuid') && posix_geteuid() === 0)) {
+	$proc = proc_open(array(PHP_BINARY, $script, '--site-domains'), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
+	$printed = stream_get_contents($pipes[1]); stream_get_contents($pipes[2]);
+	fclose($pipes[1]); fclose($pipes[2]);
+	$code = proc_close($proc);
+	$parsed = mls_parse_site_domains((string)$printed);
+	check($code === 0 && $parsed !== null && $parsed['mailbox'] === class_exists('MultiInboundEmailDomain'),
+		'the site-domains run prints an answer the other run accepts', substr((string)$printed, 0, 200));
+}
 
 harness_finish();

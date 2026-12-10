@@ -19,6 +19,11 @@
 #     ordinary signing key when it has none, so switching send protection off
 #     leaves something signing (specs/send_protection_one_press.md WP2)
 #
+# Version: 3.8 - the two key helpers (review of 2026-12-10): a name that is the signing list's own (signing.map...)
+#                is refused, where it made the list a directory and ended signing on the box; the list is renamed
+#                in with mv -T and a list found as a directory is put right; LC_ALL=C, so the name check does not
+#                follow the caller's locale; one lock, so two asks for one domain cannot mix a key and a record;
+#                the add-only check of the relay rule file wants the web user's own line.
 # Version: 3.7 - --dkim-add-only reads the relay rule file for the helper's name before trusting it: a file from
 #                before the helper existed left the box with the helper and no rule.
 # Version: 3.6 - --dkim-add-only: install joinery-dkim-add and a sudoers rule for it alone, on a box with a
@@ -78,6 +83,8 @@ cat > "${LISTENER_HELPER}" <<'LISTENERHELPER'
 # Its own search path, the one stock sudo hands it (secure_path): the web user
 # runs this as root, so no tool it calls by name is looked up where the caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
+# And its own locale: sudo passes the caller's, and [a-z] in a name check follows it.
+LC_ALL=C; export LC_ALL
 # joinery-mail-listener off|on|status
 # off:    stop+disable postfix, close 25/tcp at the firewall -> LISTENER_OFF
 # on:     enable+start it, reopen 25/tcp                     -> LISTENER_ON
@@ -171,6 +178,8 @@ cat > "${DKIM_REMOVE_HELPER}" <<'DKIMREMOVEHELPER'
 # Its own search path, the one stock sudo hands it (secure_path): the web user
 # runs this as root, so no tool it calls by name is looked up where the caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
+# And its own locale: sudo passes the caller's, and [a-z] in a name check follows it.
+LC_ALL=C; export LC_ALL
 # joinery-dkim-remove <domain>
 # Deletes <domain>'s signing key directory and rewrites the list of domains
 # rspamd signs for, which is whatever still has a key (the same list
@@ -188,10 +197,25 @@ if [[ ! "${DOMAIN}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ ]]; then
     exit 2
 fi
 DOMAIN="$(echo "${DOMAIN}" | tr '[:upper:]' '[:lower:]')"
+# The key folder also holds the list of signing domains and its temporary
+# files: a name that is one of those is not a domain.
+if [[ "${DOMAIN}" == signing.map || "${DOMAIN}" == signing.map.joinery-* ]]; then
+    echo "joinery-dkim-remove: refusing malformed domain" >&2
+    exit 2
+fi
 
 KEY_ROOT="/etc/rspamd/dkim"
 KEY_DIR="${KEY_ROOT:?}/${DOMAIN:?}"
 SIGNING_MAP="${KEY_ROOT}/signing.map"
+
+# One writer of the key folder at a time.
+if [[ -d "${KEY_ROOT}" ]]; then
+    exec 9>"${KEY_ROOT}/.joinery-dkim.lock"
+    if ! flock -w 60 9; then
+        echo "joinery-dkim-remove: another signing key change has held the key folder for a minute" >&2
+        exit 5
+    fi
+fi
 
 if [[ -d "${KEY_DIR}" ]]; then
     rm -rf "${KEY_DIR}"
@@ -207,13 +231,17 @@ if [[ -d "${KEY_DIR}" ]]; then
     exit 4
 fi
 if [[ -d "${KEY_ROOT}" ]]; then
+    # The list is a file. Found as a directory it is damage, put right before
+    # the keys are listed, so nothing inside it is taken for a domain.
+    if [[ -d "${SIGNING_MAP}" && ! -L "${SIGNING_MAP}" ]]; then rm -rf "${SIGNING_MAP:?}"; fi
     MAP_TMP="$(mktemp "${SIGNING_MAP}.joinery-XXXXXX")"
     for key in "${KEY_ROOT}"/*/mail.private; do
         [[ -f "${key}" ]] || continue
         printf '%s %s\n' "$(basename "$(dirname "${key}")")" "${key}"
     done | LC_ALL=C sort > "${MAP_TMP}"
     chmod 644 "${MAP_TMP}"
-    mv -f "${MAP_TMP}" "${SIGNING_MAP}"
+    # -T so the rename can never land inside a directory.
+    mv -fT "${MAP_TMP}" "${SIGNING_MAP}"
 fi
 echo "DKIM_REMOVED ${DOMAIN}"
 DKIMREMOVEHELPER
@@ -230,6 +258,8 @@ cat > "${DKIM_ADD_HELPER}" <<'DKIMADDHELPER'
 # Its own search path, the one stock sudo hands it (secure_path): the web user
 # runs this as root, so no tool it calls by name is looked up where the caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
+# And its own locale: sudo passes the caller's, and [a-z] in a name check follows it.
+LC_ALL=C; export LC_ALL
 # joinery-dkim-add <domain>
 # Gives <domain> an ordinary signing key when it has none: a 2048-bit RSA key at
 # /etc/rspamd/dkim/<domain>/mail.private with its DNS record beside it in
@@ -250,6 +280,13 @@ if [[ ! "${DOMAIN}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ || "${DOMAIN}" 
     exit 2
 fi
 DOMAIN="$(echo "${DOMAIN}" | tr '[:upper:]' '[:lower:]')"
+# The key folder also holds the list of signing domains and its temporary
+# files: a name that is one of those is not a domain. Taken as one, it made
+# the list a directory, and nothing on the box signed again.
+if [[ "${DOMAIN}" == signing.map || "${DOMAIN}" == signing.map.joinery-* ]]; then
+    echo "joinery-dkim-add: refusing malformed domain" >&2
+    exit 2
+fi
 
 KEY_ROOT="/etc/rspamd/dkim"
 KEY_DIR="${KEY_ROOT:?}/${DOMAIN:?}"
@@ -263,6 +300,14 @@ getent group "${WEB_GROUP}" >/dev/null 2>&1 || WEB_GROUP="apache"
 KEY_OWNER="_rspamd"
 id "${KEY_OWNER}" >/dev/null 2>&1 || KEY_OWNER="root"
 
+mkdir -p "${KEY_ROOT}"
+# One writer of the key folder at a time: two asks for the same new domain
+# would otherwise leave one run's record beside the other's key.
+exec 9>"${KEY_ROOT}/.joinery-dkim.lock"
+if ! flock -w 60 9; then
+    echo "joinery-dkim-add: another signing key change has held the key folder for a minute" >&2
+    exit 5
+fi
 mkdir -p "${KEY_DIR}"
 chown root:root "${KEY_ROOT}" "${KEY_DIR}"
 chmod 755 "${KEY_ROOT}" "${KEY_DIR}"
@@ -293,18 +338,25 @@ if [[ ! -s "${TXT_FILE}" ]]; then
     echo "joinery-dkim-add: ${PRIVATE_KEY} has no record file beside it" >&2
     exit 4
 fi
+# The list is a file. Found as a directory it is damage, put right before the
+# keys are listed, so nothing inside it is taken for a domain.
+if [[ -d "${SIGNING_MAP}" && ! -L "${SIGNING_MAP}" ]]; then rm -rf "${SIGNING_MAP:?}"; fi
 MAP_TMP="$(mktemp "${SIGNING_MAP}.joinery-XXXXXX")"
 for key in "${KEY_ROOT}"/*/mail.private; do
     [[ -f "${key}" ]] || continue
     printf '%s %s\n' "$(basename "$(dirname "${key}")")" "${key}"
 done | LC_ALL=C sort > "${MAP_TMP}"
 chmod 644 "${MAP_TMP}"
-mv -f "${MAP_TMP}" "${SIGNING_MAP}"
+# -T so the rename can never land inside a directory.
+mv -fT "${MAP_TMP}" "${SIGNING_MAP}"
 echo "DKIM_ADDED ${DOMAIN}"
 DKIMADDHELPER
 chmod 755 "${DKIM_ADD_HELPER}"
 
 # --- 3. sudoers: the web user may run exactly these three helpers ---------------
+# The * after a key helper allows any arguments, not one domain: the rule says
+# which program, and the program's own check of its first argument is what
+# holds. Each helper reads $1 only and takes no options.
 # Validated before it is installed: a rule that fails visudo must never sit in
 # /etc/sudoers.d at all - sudo reads the directory, and a broken file there
 # breaks sudo for everyone. sudo ignores names containing a dot, so the staging
@@ -312,7 +364,7 @@ chmod 755 "${DKIM_ADD_HELPER}"
 if [[ "${MODE}" == "add-only" ]]; then
     # A box that fronts a relay already has the full rule, which names this helper.
     # Read, not assumed: a rule file from before the helper existed does not name it.
-    if [[ -f "${SUDOERS_FILE}" ]] && grep -qF "NOPASSWD: ${DKIM_ADD_HELPER} " "${SUDOERS_FILE}"; then
+    if [[ -f "${SUDOERS_FILE}" ]] && grep -q "^${WEB_USER} .*NOPASSWD: ${DKIM_ADD_HELPER} " "${SUDOERS_FILE}"; then
         echo "joinery-dkim-add converged; ${SUDOERS_FILE} already lets ${WEB_USER} run it."
         exit 0
     fi

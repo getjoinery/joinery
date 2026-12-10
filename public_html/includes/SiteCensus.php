@@ -43,6 +43,7 @@
  *   - the rows a backup run writes on the source after its dump
  *     (bkh_backup_history).
  *
+ * @version 1.10 - files(): an entry deleted while it was being counted is left out, not a failed census
  * @version 1.9 - files(): an entry its folder lists and that cannot be looked at (a folder that can be read and not
  *                entered), or a file whose size cannot be read, fails the census. It ran as root and never met
  *                one; it runs as the web user (specs/root_loads_no_plugin_class.md WP6)
@@ -255,11 +256,13 @@ class SiteCensus {
 						throw new RuntimeException('SiteCensus: cannot read the size of ' . $full);
 					}
 					$count($group, $path, 'f ' . $path . ' ' . $size, 'files', $size);
-				} elseif (@lstat($full) === false) {
-					// Listed by its directory and not there to look at: the
-					// directory can be read and not entered (or the entry went
-					// while it was being counted). Leaving it out would be an
-					// undercount nobody hears about, so the census fails.
+				} elseif (@lstat($full) === false && !is_executable($dir)) {
+					// Listed by its directory and not there to look at, in a
+					// directory that can be read and not entered. Leaving it
+					// out would be an undercount nobody hears about, so the
+					// census fails. In a directory that can be entered, the
+					// entry was deleted while it was being counted (a live
+					// site's upload): it is gone, and not counted.
 					throw new RuntimeException('SiteCensus: cannot look at ' . $full);
 				}
 				// A socket or a fifo is not in any archive: not counted.

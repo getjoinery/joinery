@@ -2,6 +2,8 @@
 #
 # provision_dkim.sh - generate and wire one domain's DKIM signing key.
 #
+# Version: 2.2 - a name that is the signing list's own (signing.map...) is refused; the list is renamed in with
+#                mv -T and one found as a directory is put right; LC_ALL=C for the name check; the helpers' lock.
 # Version: 2.1 - --remove also deletes the copy opendkim signed with, where one is still
 #                on the box; a failed key generation cleans up after itself.
 # Version: 2.0 - rspamd signs (mail_checking_in_rspamd.md). The key lives at
@@ -58,6 +60,8 @@
 #         sudo bash provision_dkim.sh --remove <domain>
 #
 set -euo pipefail
+# The name check below reads [a-z] in the C locale, whatever the caller's is.
+LC_ALL=C; export LC_ALL
 
 # --- preconditions -----------------------------------------------------------
 if [[ "${EUID}" -ne 0 ]]; then
@@ -87,6 +91,12 @@ if [[ ! "${DOMAIN}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ || "${DOMAIN}" 
     exit 1
 fi
 DOMAIN="$(printf '%s' "${DOMAIN}" | tr 'A-Z' 'a-z')"
+# The key folder also holds the list of signing domains and its temporary
+# files: a name that is one of those is not a domain.
+if [[ "${DOMAIN}" == signing.map || "${DOMAIN}" == signing.map.joinery-* ]]; then
+    echo "ERROR: '${DOMAIN}' is not a valid domain name." >&2
+    exit 1
+fi
 
 # Where keys live, the list rspamd reads, and the helpers that write it.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -105,11 +115,22 @@ KEY_NAME="${SELECTOR}._domainkey.${DOMAIN}"
 write_signing_map() {
     local tmp
     mkdir -p "${KEY_ROOT}"
+    # The list is a file. Found as a directory it is damage, put right here.
+    if [[ -d "${RSPAMD_DKIM_MAP}" && ! -L "${RSPAMD_DKIM_MAP}" ]]; then rm -rf "${RSPAMD_DKIM_MAP:?}"; fi
     tmp="$(mktemp "${RSPAMD_DKIM_MAP}.joinery-XXXXXX")"
     rspamd_dkim_render_map > "${tmp}"
     chmod 644 "${tmp}"
-    mv -f "${tmp}" "${RSPAMD_DKIM_MAP}"
+    mv -fT "${tmp}" "${RSPAMD_DKIM_MAP}"
 }
+
+# One writer of the key folder at a time, the lock the installed helpers
+# (joinery-dkim-add, joinery-dkim-remove) take.
+mkdir -p "${KEY_ROOT}"
+exec 9>"${KEY_ROOT}/.joinery-dkim.lock"
+if ! flock -w 60 9; then
+    echo "ERROR: another signing key change has held ${KEY_ROOT} for a minute." >&2
+    exit 1
+fi
 
 # --- removal mode ------------------------------------------------------------
 # Stop rspamd signing this domain: destroy the on-disk key and take the domain

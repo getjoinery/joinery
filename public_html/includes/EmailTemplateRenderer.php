@@ -1,9 +1,9 @@
 <?php
-require_once('PathHelper.php');
-require_once('Globalvars.php');
-require_once('LibraryFunctions.php');
-require_once('EmailMessage.php');
-require_once('EmailSender.php');
+require_once(__DIR__ . '/PathHelper.php');
+require_once(__DIR__ . '/Globalvars.php');
+require_once(__DIR__ . '/LibraryFunctions.php');
+require_once(__DIR__ . '/EmailMessage.php');
+require_once(__DIR__ . '/EmailSender.php');
 
 require_once(PathHelper::getIncludePath('data/email_templates_class.php'));
 require_once(PathHelper::getIncludePath('data/users_class.php'));

@@ -1,6 +1,17 @@
 <?php
-require_once('ThemeHelper.php');
-require_once('PluginHelper.php');
+// Before any file is asked for by a bare name. PHP looks for require('X.php')
+// along include_path first, and its default starts with '.', the directory the
+// process was started in: a tool run from a folder someone else writes would
+// load that folder's X.php in place of core's. Only entries that are whole
+// paths are kept ('.', '', and any relative one all start at that directory);
+// a bare name is then looked for beside the file that asks for it. Core's own
+// requires name their file by __DIR__ and do not rely on this.
+set_include_path(implode(PATH_SEPARATOR, array_values(array_filter(
+	explode(PATH_SEPARATOR, (string)get_include_path()),
+	function ($dir) { return $dir !== '' && $dir[0] === '/'; }
+))));
+require_once(__DIR__ . '/ThemeHelper.php');
+require_once(__DIR__ . '/PluginHelper.php');
 require_once(__DIR__ . '/Globalvars.php');
 
 class PathHelper {

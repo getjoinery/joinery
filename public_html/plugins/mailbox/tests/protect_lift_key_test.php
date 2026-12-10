@@ -17,6 +17,7 @@
  *    lands on the DNS difference, says the command when it cannot, and leaves an
  *    existing key alone.
  *
+ * @version 1.3 - the list's own name refused, the locale, a damaged list put right, three asks at once
  * @version 1.2 - the add-only install (a box that fronts no relay) and managed_domain_prepare.php's use of it
  * @version 1.1 - Make a signing key on the Setup row
  * @version 1.0
@@ -39,8 +40,8 @@ $only_rules = array();
 preg_match_all('/NOPASSWD: (\S+)/', $only[1] ?? '', $only_rules);
 check(array_values(array_unique($only_rules[1] ?? array())) === array('${DKIM_ADD_HELPER}'), 'its sudoers rule names the add helper and nothing else', json_encode($only_rules[1] ?? null));
 check(strpos($only[1] ?? '', 'visudo -cf') !== false, 'and is checked before it is installed');
-check(strpos($only[1] ?? '', 'grep -qF "NOPASSWD: ${DKIM_ADD_HELPER} " "${SUDOERS_FILE}"') !== false,
-	'an existing relay rule file is trusted only when it names the helper');
+check(strpos($only[1] ?? '', 'grep -q "^${WEB_USER} .*NOPASSWD: ${DKIM_ADD_HELPER} " "${SUDOERS_FILE}"') !== false,
+	'an existing relay rule file is trusted only when the web user\'s own line names the helper');
 foreach (array('LISTENERHELPER', 'DKIMREMOVEHELPER') as $marker) {
 	check(preg_match('/if \[\[ "\$\{MODE\}" == "full" \]\]; then\ncat > "\$\{[A-Z_]+\}" <<\'' . $marker . '\'/', $main) === 1,
 		$marker . ' is written only on a full run');
@@ -97,6 +98,47 @@ try {
 		check($code === 2, 'a malformed name is refused: \'' . $bad . '\'');
 	}
 	check(!is_dir($sandbox . '/etc') && count(glob($sandbox . '/dkim/*', GLOB_ONLYDIR)) === 1, 'and touched nothing');
+
+	// The key folder holds the list of signing domains too. Its name, and its
+	// temporary files' names, are not domains: taken as one, the list became a
+	// directory and every later list was moved inside it.
+	foreach (array('signing.map', 'SIGNING.MAP', 'signing.map.joinery-abc123') as $bad) {
+		list($code, ) = $run($bad);
+		check($code === 2, 'the list\'s own name is refused: \'' . $bad . '\'');
+	}
+	check(is_file($sandbox . '/dkim/signing.map') && count(glob($sandbox . '/dkim/*', GLOB_ONLYDIR)) === 1, 'and the list is still a file');
+
+	// The name check reads letters in the C locale whatever the caller's is.
+	$out = array(); $code = 1;
+	exec('LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8 bash ' . escapeshellarg($sandbox . '/helper') . ' ' . escapeshellarg("\xc3\xa9.example") . ' 2>&1', $out, $code);
+	check($code === 2 && count(glob($sandbox . '/dkim/*', GLOB_ONLYDIR)) === 1, 'a name with a letter outside a-z is refused under any locale', implode(' ', $out));
+
+	// A list already damaged into a directory is put right by the next run.
+	unlink($sandbox . '/dkim/signing.map');
+	mkdir($sandbox . '/dkim/signing.map');
+	file_put_contents($sandbox . '/dkim/signing.map/mail.private', 'x');
+	list($code, $out) = $run('lift-key.example');
+	check($code === 0 && is_file($sandbox . '/dkim/signing.map')
+			&& trim((string)file_get_contents($sandbox . '/dkim/signing.map')) === 'lift-key.example ' . $sandbox . '/dkim/lift-key.example/mail.private',
+		'a list found as a directory is a file again, holding the real domains', $out);
+
+	// Two asks for one new domain at once: the key and the record beside it
+	// are one run's, never one of each.
+	$pair_ok = true; $pair_said = '';
+	for ($i = 0; $i < 6 && $pair_ok; $i++) {
+		$d = 'pair' . $i . '.example';
+		$cmd = 'bash ' . escapeshellarg($sandbox . '/helper') . ' ' . $d . ' >/dev/null 2>&1';
+		exec('(' . $cmd . ' & ' . $cmd . ' & ' . $cmd . ' & wait)');
+		$k = (string)@file_get_contents($sandbox . '/dkim/' . $d . '/mail.private');
+		$r = (string)$read->invoke(new InboundEmailSetupCheck(), $sandbox . '/dkim/' . $d . '/mail.txt');
+		$why = $k === '' ? 'no key' : MailboxDkimSigner::proveKeyMatchesRecord($k, $r);
+		if ($why !== null) { $pair_ok = false; $pair_said = $d . ': ' . $why; }
+	}
+	check($pair_ok, 'three asks at once for a new domain leave a key and a record that match', $pair_said);
+	list($code, ) = $run('signing.maps.example');
+	check($code === 0, 'a real domain that only begins with those letters is not refused');
+	check(strpos($helper, 'flock -w 60 9') !== false && strpos($helper, 'mv -fT "${MAP_TMP}" "${SIGNING_MAP}"') !== false && strpos($helper, 'LC_ALL=C; export LC_ALL') !== false,
+		'the helper takes the lock, renames the list with -T, and sets its own locale');
 } finally {
 	exec('rm -rf ' . escapeshellarg($sandbox));
 }

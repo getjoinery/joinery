@@ -3,9 +3,9 @@
 CHECKS FOR THE NEEDED PERMISSIONS TO VIEW THE PAGE AND REDIRECTS
 TO A LOGIN PAGE IF NOT
 ***************************************/
-require_once ('PathHelper.php');
-require_once ('DbConnector.php');
-require_once ('LibraryFunctions.php');
+require_once(__DIR__ . '/PathHelper.php');
+require_once(__DIR__ . '/DbConnector.php');
+require_once(__DIR__ . '/LibraryFunctions.php');
 
 require_once(PathHelper::getIncludePath('data/logins_class.php'));
 

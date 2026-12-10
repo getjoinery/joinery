@@ -5,6 +5,7 @@
 #
 # Version: 1.3 - the lookup roles are dropped as postgres with root signing in by peer (_pg_admin.sh,
 #                specs/postgres_superuser_peer_auth.md); db_admin.php is not read
+# Version: 1.4 - the signing list is renamed in with mv -T, so it can never land inside a directory of its name.
 # Version: 1.3 - takes off the add helper's own sudoers rule (/etc/sudoers.d/joinery-dkim-add) too.
 # Version: 1.2 - joinery-dkim-add is one of the relay helpers it takes off.
 # Version: 1.1 - a postconf that fails counts as left, and the map files stay while any Postfix setting
@@ -333,7 +334,7 @@ write_signing_map() {
     tmp="$(mktemp "${RSPAMD_DKIM_MAP}.joinery-XXXXXX")" || return 1
     rspamd_dkim_render_map > "${tmp}"
     chmod 644 "${tmp}"
-    mv -f "${tmp}" "${RSPAMD_DKIM_MAP}"
+    mv -fT "${tmp}" "${RSPAMD_DKIM_MAP}"
 }
 DOMAINS=""
 DOMAINS_READ=0

@@ -1,6 +1,6 @@
 <?php
-require_once('PathHelper.php');
-require_once('EmailTemplateRenderer.php');
+require_once(__DIR__ . '/PathHelper.php');
+require_once(__DIR__ . '/EmailTemplateRenderer.php');
 
 /**
  * EmailMessage - one outgoing message, composed fluently and sent by EmailSender.

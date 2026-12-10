@@ -1,5 +1,5 @@
 <?php
-require_once('PathHelper.php');
+require_once(__DIR__ . '/PathHelper.php');
 
 class Globalvars {
 	private static $instance_map = array();

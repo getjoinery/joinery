@@ -1,5 +1,5 @@
 <?php
-require_once('PathHelper.php');
+require_once(__DIR__ . '/PathHelper.php');
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 
 
@@ -5861,12 +5861,12 @@ class SystemMultiBaseIncremental implements Iterator {
 // Since SystemBase is the base of everything, it needs to be defined before
 // we setup the default exception handler.  Thus in this case it is OK for us to
 // require_once things not at the top of the file!
-require_once('SessionControl.php');
+require_once(__DIR__ . '/SessionControl.php');
 require_once(PathHelper::getIncludePath('data/general_errors_class.php'));
 
 if (!defined('SKIP_DEFAULT_EXCEPTION_HANDLER')) { 
     // Initialize new error handling system
-    require_once('ErrorHandler.php');
+    require_once(__DIR__ . '/ErrorHandler.php');
     ErrorManager::getInstance()->register();
 }
 

@@ -1,10 +1,10 @@
 <?php
-require_once('PathHelper.php');
-require_once('SystemBase.php');
-require_once('ThemeHelper.php');
-require_once('PluginHelper.php');
-require_once('DnsResolver.php');
-require_once('CurrencyHelper.php');
+require_once(__DIR__ . '/PathHelper.php');
+require_once(__DIR__ . '/SystemBase.php');
+require_once(__DIR__ . '/ThemeHelper.php');
+require_once(__DIR__ . '/PluginHelper.php');
+require_once(__DIR__ . '/DnsResolver.php');
+require_once(__DIR__ . '/CurrencyHelper.php');
 
 class LibraryFunctions {
 

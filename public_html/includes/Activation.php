@@ -1,6 +1,6 @@
 <?php
 
-require_once('PathHelper.php');
+require_once(__DIR__ . '/PathHelper.php');
 require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 
 require_once(PathHelper::getIncludePath('includes/DbConnector.php'));
