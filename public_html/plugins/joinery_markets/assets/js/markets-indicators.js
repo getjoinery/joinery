@@ -19,7 +19,7 @@
  *
  * No page access here: the file loads under node for tests.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 (function (root) {
 	'use strict';
@@ -394,6 +394,8 @@
 			timezone: saved.timezone === 'local' ? 'local' : 'exchange',
 			watchlistOpen: saved.watchlistOpen !== false,
 			indicators: [],
+			// The drawing toolbar's choices; markets-sidebar.js reads them.
+			tools: saved.tools && typeof saved.tools === 'object' && !Array.isArray(saved.tools) ? saved.tools : {},
 			// An empty object comes back from storage as an empty list.
 			panes: saved.panes && typeof saved.panes === 'object' && !Array.isArray(saved.panes) ? saved.panes : {}
 		};

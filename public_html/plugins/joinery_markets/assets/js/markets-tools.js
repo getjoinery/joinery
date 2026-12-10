@@ -1,0 +1,915 @@
+/**
+ * Joinery Markets — the drawing tools: what each one is and what it draws.
+ *
+ * Every tool is a list of anchors the member clicks (a time and a price
+ * each) and a build() that turns those anchors into shapes on screen. The
+ * engine in markets-drawings.js places, selects, moves, styles, saves and
+ * hit-tests drawings without knowing any one tool: it hands build() the
+ * anchors already placed on screen and paints and hit-tests what comes back.
+ *
+ * build(P, s, g) is given
+ *   P  the anchors: [{ i, p, x, y, t }]   i is the bar position, p the price
+ *   s  the drawing's style, the tool's defaults filled in
+ *   g  the chart: x(i), y(p), price(y), w, h (plot size), bars, fmt(price),
+ *      span(t1, t2) (a time span as text), ppb (the price per bar that
+ *      draws a square on screen)
+ * and returns { prims: [...], handles: [[x, y], ...] (default: the anchors) }.
+ *
+ * The shapes (prims):
+ *   line     a: [x, y], b: [x, y], color, width, dash
+ *   path     pts: [[x, y], ...], closed, color, width, dash
+ *   fill     pts: [[x, y], ...], color, alpha          (a filled polygon)
+ *   ellipse  cx, cy, rx, ry, a0, a1, color, width, dash (an arc, radians)
+ *   text     x, y, text, color, align, base
+ *   box      x, y, lines[], color                       (a note with a frame)
+ * A shape with `nohit` is not picked by the mouse.
+ *
+ * Levels (Fibonacci ratios, Gann divisions) are stored on the drawing as
+ * style.levels (and style.tlevels for a tool with a second, time-wise set),
+ * each { v, on, c }: the ratio, whether it is drawn, its colour.
+ *
+ * Tool groups and their order follow the left toolbar: the cursor group,
+ * then Lines (lines, channels, pitchforks), then Fibonacci and Gann.
+ *
+ * @version 1.0.0
+ */
+(function (root) {
+	'use strict';
+
+	var JM = root.JoineryMarkets = root.JoineryMarkets || {};
+
+	var FAR = 100000;
+	var BLUE = '#2962ff';
+	var GREY = '#787b86';
+	var PHI = (1 + Math.sqrt(5)) / 2;
+
+	// ------------------------------------------------------------------
+	// Level sets
+	// ------------------------------------------------------------------
+
+	function levels(list) {
+		return list.map(function (l) { return { v: l[0], c: l[1], on: l[2] !== 0 }; });
+	}
+
+	var FIB = [
+		[0, GREY], [0.236, '#f23645'], [0.382, '#ff9800'], [0.5, '#4caf50'], [0.618, '#089981'],
+		[0.786, '#00bcd4'], [1, GREY], [1.618, BLUE], [2.618, '#f23645'], [3.618, '#9c27b0'], [4.236, '#e91e63'],
+		[1.272, '#ff9800', 0], [1.414, '#f23645', 0], [2, '#089981', 0], [2.272, '#ff9800', 0], [2.414, '#4caf50', 0],
+		[3, '#00bcd4', 0], [3.272, GREY, 0], [3.414, BLUE, 0], [4, '#f23645', 0], [4.272, '#9c27b0', 0],
+		[4.414, '#e91e63', 0], [4.618, '#ff9800', 0], [4.764, '#089981', 0]
+	];
+	var FIB_TIMEZONE = [
+		[0, BLUE], [1, BLUE], [2, BLUE], [3, BLUE], [5, BLUE], [8, BLUE], [13, BLUE], [21, BLUE], [34, BLUE], [55, BLUE], [89, BLUE]
+	];
+	var FIB_TREND_TIME = [
+		[0, GREY], [0.382, '#f23645'], [0.5, '#81c784'], [0.618, '#4caf50'], [1, '#089981'], [1.382, '#00bcd4'],
+		[1.618, GREY], [2, BLUE], [2.382, '#f23645'], [2.618, '#9c27b0'], [3, '#e91e63'], [3.618, '#ff9800', 0], [4.236, '#4caf50', 0]
+	];
+	var SPEED = [[0, GREY], [0.25, '#f23645'], [0.382, '#ff9800'], [0.5, '#4caf50'], [0.618, '#089981'], [0.75, '#00bcd4'], [1, GREY]];
+	var FIB_ROUND = [
+		[0.236, '#f23645'], [0.382, '#ff9800'], [0.5, '#4caf50'], [0.618, '#089981'], [0.786, '#00bcd4'], [1, GREY],
+		[1.618, BLUE], [2.618, '#f23645'], [3.618, '#9c27b0'], [4.236, '#e91e63']
+	];
+	var WEDGE = [[0.236, '#f23645'], [0.382, '#ff9800'], [0.5, '#4caf50'], [0.618, '#089981'], [0.786, '#00bcd4'], [1, GREY]];
+	var PITCHFORK = [
+		[0.25, '#ffb74d', 0], [0.382, '#81c784', 0], [0.5, '#089981'], [0.618, '#089981', 0], [0.75, '#00bcd4', 0],
+		[1, BLUE], [1.5, '#9575cd', 0], [1.75, '#ba68c8', 0], [2, '#f06292', 0]
+	];
+	var PITCHFAN = [[0.25, '#ffb74d'], [0.382, '#81c784'], [0.5, '#089981'], [0.618, '#089981'], [0.75, '#00bcd4'], [1, BLUE]];
+	var GANN_BOX = [[0, GREY], [0.25, '#ff9800'], [0.382, '#00bcd4'], [0.5, '#4caf50'], [0.618, '#089981'], [0.75, BLUE], [1, GREY]];
+	// A fan's ratio is price over time against the 1x1 line: 8 is 8x1, 0.125 is 1x8.
+	var GANN_FAN = [
+		[8, '#ff9800'], [4, '#4caf50'], [3, '#00bcd4'], [2, '#089981'], [1, BLUE],
+		[0.5, '#9c27b0'], [1 / 3, '#e91e63'], [0.25, '#f23645'], [0.125, GREY]
+	];
+	var GANN_SQUARE = [[0, GREY], [1, '#ff9800'], [2, '#00bcd4'], [3, '#4caf50'], [4, '#089981'], [5, GREY]];
+	// An arc a x b has the radius of the grid point a units along and b units up.
+	var GANN_ARCS = [[1, 0], [1, 1], [1.5, 0], [2, 0], [2, 1], [3, 0], [3, 1], [4, 0], [4, 1], [5, 0], [5, 1]];
+
+	/** The levels a drawing shows, smallest ratio first. */
+	function shown(list) {
+		return (list || []).filter(function (l) { return l && l.on && isFinite(l.v); })
+			.slice().sort(function (a, b) { return a.v - b.v; });
+	}
+
+	function ratioText(v) {
+		if (v >= 1) { return (Math.round(v * 1000) / 1000) + '/1'; }
+		return '1/' + Math.round(1 / v);
+	}
+
+	function levelText(v) { return String(Math.round(v * 1000) / 1000); }
+
+	// ------------------------------------------------------------------
+	// Shape helpers
+	// ------------------------------------------------------------------
+
+	function pt(P) { return [P.x, P.y]; }
+	function mid(a, b) { return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }
+
+	/** A segment a-b carried out to the edges as asked. */
+	function extend(a, b, left, right) {
+		var dx = b[0] - a[0], dy = b[1] - a[1];
+		var len = Math.sqrt(dx * dx + dy * dy);
+		if (!len) { return [a, b]; }
+		// "Left" and "right" are by time: whichever end is earlier is the left one.
+		var aLeft = a[0] <= b[0];
+		var extA = aLeft ? left : right;
+		var extB = aLeft ? right : left;
+		return [
+			extA ? [a[0] - dx / len * FAR, a[1] - dy / len * FAR] : a,
+			extB ? [b[0] + dx / len * FAR, b[1] + dy / len * FAR] : b
+		];
+	}
+
+	function ray(a, through) { return extend(a, through, false, true)[1]; }
+
+	function line(a, b, s, extra) {
+		return Object.assign({ k: 'line', a: a, b: b, color: s.color, width: s.width, dash: s.dash }, extra || {});
+	}
+
+	function dashed(a, b) { return { k: 'line', a: a, b: b, color: GREY, width: 1, dash: 'dash', nohit: true }; }
+
+	function fill(pts, color, s) {
+		return { k: 'fill', pts: pts, color: color, alpha: s.fill === false ? 0 : 0.12 };
+	}
+
+	function text(x, y, value, color, align, base) {
+		return { k: 'text', x: x, y: y, text: value, color: color, align: align || 'left', base: base || 'bottom' };
+	}
+
+	/** The price a line through a and b (in bar and price terms) has at bar i. */
+	function priceOn(a, b, i) {
+		if (b.i === a.i) { return a.p; }
+		return a.p + (b.p - a.p) * (i - a.i) / (b.i - a.i);
+	}
+
+	/** Point at bar i and price p, on screen. */
+	function at(g, i, p) { return [g.x(i), g.y(p)]; }
+
+	// ------------------------------------------------------------------
+	// Builders shared by several tools
+	// ------------------------------------------------------------------
+
+	function buildLine(P, s, g) {
+		var a = pt(P[0]), b = pt(P[1]);
+		var e = extend(a, b, s.extend_left, s.extend_right);
+		var prims = [line(e[0], e[1], s)];
+		if (s.text) { prims.push(text(b[0] + 6, b[1] - 4, s.text, s.color)); }
+		return { prims: prims };
+	}
+
+	/** Horizontal lines at the given prices from x1 to x2, labelled and filled band to band. */
+	function horizontalLevels(list, priceOf, x1, x2, s, g) {
+		var prims = [];
+		var lv = shown(list);
+		var xl = Math.min(x1, x2), xr = Math.max(x1, x2);
+		if (s.extend_left) { xl = -FAR; }
+		if (s.extend_right) { xr = FAR; }
+		lv.forEach(function (l, n) {
+			var y = g.y(priceOf(l.v));
+			if (n > 0) {
+				var yPrev = g.y(priceOf(lv[n - 1].v));
+				prims.push(fill([[xl, yPrev], [xr, yPrev], [xr, y], [xl, y]], l.c, s));
+			}
+		});
+		lv.forEach(function (l) {
+			var price = priceOf(l.v);
+			var y = g.y(price);
+			prims.push(line([xl, y], [xr, y], s, { color: l.c }));
+			if (s.labels !== false) {
+				var label = levelText(l.v) + (s.prices !== false ? ' (' + g.fmt(price) + ')' : '');
+				prims.push(text(Math.max(xl, 0) + 4, y - 2, label, l.c));
+			}
+		});
+		return prims;
+	}
+
+	/** Parallel copies of the line a-b, moved by `offset(v)` in price, from bar a.i to b.i. */
+	function parallelLevels(list, a, b, offset, s, g) {
+		var prims = [];
+		var lv = shown(list);
+		var ends = lv.map(function (l) {
+			var d = offset(l.v);
+			return extend(at(g, a.i, a.p + d), at(g, b.i, b.p + d), s.extend_left, s.extend_right);
+		});
+		lv.forEach(function (l, n) {
+			if (n > 0) {
+				prims.push(fill([ends[n - 1][0], ends[n - 1][1], ends[n][1], ends[n][0]], l.c, s));
+			}
+		});
+		lv.forEach(function (l, n) {
+			prims.push(line(ends[n][0], ends[n][1], s, { color: l.c }));
+			if (s.labels !== false) {
+				var left = a.i <= b.i ? at(g, a.i, a.p + offset(l.v)) : at(g, b.i, b.p + offset(l.v));
+				prims.push(text(left[0] - 4, left[1], levelText(l.v), l.c, 'right', 'middle'));
+			}
+		});
+		return prims;
+	}
+
+	/** Vertical lines at the given bar positions, full height, numbered along the bottom. */
+	function verticalLevels(list, indexOf, s, g) {
+		var prims = [];
+		shown(list).forEach(function (l) {
+			var x = g.x(indexOf(l.v));
+			prims.push(line([x, 0], [x, g.h], s, { color: l.c }));
+			if (s.labels !== false) { prims.push(text(x + 3, g.h - 4, levelText(l.v), l.c)); }
+		});
+		return prims;
+	}
+
+	/** Pitchfork origin by style. */
+	function pitchforkOrigin(kind, P) {
+		if (kind === 'schiff') { return { i: P[0].i, p: (P[0].p + P[1].p) / 2 }; }
+		if (kind === 'mschiff' || kind === 'ipitchfork') { return { i: (P[0].i + P[1].i) / 2, p: (P[0].p + P[1].p) / 2 }; }
+		return { i: P[0].i, p: P[0].p };
+	}
+
+	function buildPitchfork(kind) {
+		return function (P, s, g) {
+			var O = pitchforkOrigin(kind, P);
+			var M = { i: (P[1].i + P[2].i) / 2, p: (P[1].p + P[2].p) / 2 };
+			var o = at(g, O.i, O.p), m = at(g, M.i, M.p);
+			var dir = [m[0] - o[0], m[1] - o[1]];
+			var len = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1]) || 1;
+			var far = function (start) { return [start[0] + dir[0] / len * FAR, start[1] + dir[1] / len * FAR]; };
+			var prims = [];
+			// Tines: through the point at ratio v from the middle of the chord to each end.
+			var tine = function (v, side) {
+				var end = side > 0 ? P[1] : P[2];
+				return at(g, M.i + (end.i - M.i) * v, M.p + (end.p - M.p) * v);
+			};
+			var lv = shown(s.levels);
+			var prevUp = m, prevDown = m;
+			lv.forEach(function (l) {
+				var up = tine(l.v, 1), down = tine(l.v, -1);
+				prims.push(fill([prevUp, far(prevUp), far(up), up], l.c, s));
+				prims.push(fill([prevDown, far(prevDown), far(down), down], l.c, s));
+				prevUp = up;
+				prevDown = down;
+			});
+			prims.push(line(o, far(o), s));
+			lv.forEach(function (l) {
+				[1, -1].forEach(function (side) {
+					var start = tine(l.v, side);
+					prims.push(line(start, far(start), s, { color: l.c }));
+				});
+			});
+			prims.push(line(pt(P[1]), pt(P[2]), s));
+			if (kind !== 'pitchfork') { prims.push(dashed(pt(P[0]), pt(P[1]))); }
+			return { prims: prims };
+		};
+	}
+
+	/** A Gann grid in a box from a to b, divided as the levels say (levels run 0 to `top`). */
+	function gannSquare(P, s, g, a, b) {
+		var prims = [];
+		var lv = shown(s.levels);
+		var top = lv.length ? Math.max.apply(null, lv.map(function (l) { return l.v; })) : 5;
+		top = top || 5;
+		var dx = b[0] - a[0], dy = b[1] - a[1];
+		var gx = function (u) { return a[0] + dx * u / top; };
+		var gy = function (u) { return a[1] + dy * u / top; };
+		if (s.grid !== false) {
+			lv.forEach(function (l) {
+				prims.push(line([gx(l.v), a[1]], [gx(l.v), b[1]], s, { color: l.c }));
+				prims.push(line([a[0], gy(l.v)], [b[0], gy(l.v)], s, { color: l.c }));
+				if (s.labels !== false) {
+					prims.push(text(gx(l.v), Math.max(a[1], b[1]) + 12, levelText(l.v), l.c, 'center'));
+					prims.push(text(Math.min(a[0], b[0]) - 4, gy(l.v), levelText(l.v), l.c, 'right', 'middle'));
+				}
+			});
+		}
+		if (s.fans !== false) {
+			shown(s.tlevels).forEach(function (l) {
+				// A unit of time against `ratio` units of price, from the corner.
+				var through = [a[0] + dx / top, a[1] + dy / top * l.v];
+				var end = ray(a, through);
+				prims.push(line(a, end, s, { color: l.c }));
+				var label = l.v >= 1 ? [a[0] + dx / l.v, b[1]] : [b[0], a[1] + dy * l.v];
+				if (s.labels !== false) { prims.push(text(label[0] + 3, label[1] - 3, ratioText(l.v), l.c)); }
+			});
+		}
+		if (s.arcs !== false) {
+			var ux = dx / top, uy = dy / top;
+			GANN_ARCS.forEach(function (arc, n) {
+				var r = Math.sqrt(arc[0] * arc[0] + arc[1] * arc[1]);
+				var color = GANN_SQUARE[(n % (GANN_SQUARE.length - 1)) + 1][1];
+				var a0 = dy < 0 ? -Math.PI / 2 : 0, a1 = dy < 0 ? 0 : Math.PI / 2;
+				if (dx < 0) { a0 = dy < 0 ? Math.PI : Math.PI / 2; a1 = dy < 0 ? Math.PI * 1.5 : Math.PI; }
+				prims.push({ k: 'ellipse', cx: a[0], cy: a[1], rx: Math.abs(ux) * r, ry: Math.abs(uy) * r, a0: a0, a1: a1, color: color, width: 1 });
+			});
+		}
+		prims.push({ k: 'path', pts: [a, [b[0], a[1]], b, [a[0], b[1]]], closed: true, color: s.color, width: s.width, dash: s.dash });
+		return prims;
+	}
+
+	// ------------------------------------------------------------------
+	// Icons: 28 by 28, drawn in the current colour
+	// ------------------------------------------------------------------
+
+	function svg(body) {
+		return '<svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true">' + body + '</svg>';
+	}
+	function dot(x, y) { return '<circle cx="' + x + '" cy="' + y + '" r="2" fill="#fff"/>'; }
+
+	var ICON = {
+		cross: svg('<path d="M14 4v8M14 16v8M4 14h8M16 14h8"/>'),
+		dot: svg('<circle cx="14" cy="14" r="2.5" fill="currentColor"/>'),
+		arrow: svg('<path d="M9 5l11 11h-6l3 7-2.5 1-3-7-4 4z" stroke-linejoin="round"/>'),
+		eraser: svg('<path d="M6 19l9-11 7 6-8 9H9zM10 23h13M11 14l6 5"/>'),
+		trend: svg('<path d="M7.5 20.5l13-13"/>' + dot(6, 22) + dot(22, 6)),
+		ray: svg('<path d="M7.5 20.5L25 3"/>' + dot(6, 22) + dot(15, 13)),
+		info: svg('<path d="M7.5 15.5l11-11"/>' + dot(6, 17) + dot(20, 3) + '<rect x="14" y="18" width="9" height="6" rx="1"/>'),
+		extended: svg('<path d="M2 26L26 2"/>' + dot(9, 19) + dot(19, 9)),
+		angle: svg('<path d="M6 21l14-12M6 21h17M14 21a8 8 0 0 0-2-5"/>' + dot(6, 21) + dot(20, 9)),
+		hline: svg('<path d="M3 14h8.5M16.5 14H25"/>' + dot(14, 14)),
+		hray: svg('<path d="M8.5 14H25"/>' + dot(6, 14)),
+		vline: svg('<path d="M14 3v8.5M14 16.5V25"/>' + dot(14, 14)),
+		cross_line: svg('<path d="M14 3v8.5M14 16.5V25M3 14h8.5M16.5 14H25"/>' + dot(14, 14)),
+		channel: svg('<path d="M5 17L17 5M11 23L23 11"/>' + dot(5, 17) + dot(17, 5) + dot(17, 17)),
+		regression: svg('<path d="M4 15L22 5M6 23L24 13" /><path d="M4 15l2 8M22 5l2 8" stroke-dasharray="2 2"/>' + dot(5, 19) + dot(23, 9)),
+		flat: svg('<path d="M7 11l14-6M7 21h14"/>' + dot(5, 12) + dot(23, 4) + dot(5, 21) + dot(23, 21)),
+		disjoint: svg('<path d="M7 11l15-7M7 17l15 7"/>' + dot(5, 12) + dot(23, 4) + dot(5, 16) + dot(23, 24)),
+		pitchfork: svg('<path d="M4 23l9-9M9 9l15 15M13 14l11-5M9 9l5-5M18 18l6-3"/>' + dot(4, 23) + dot(9, 9) + dot(18, 18)),
+		schiff: svg('<path d="M4 20h7M11 20l13-6M9 8l15 15M9 8l5-5M18 17l6-3"/>' + dot(4, 20) + dot(9, 8) + dot(18, 17)),
+		mschiff: svg('<path d="M4 23l4-6M8 17l16-5M9 8l15 15M9 8l5-5M18 18l6-3"/>' + dot(4, 23) + dot(9, 8) + dot(18, 18)),
+		ipitchfork: svg('<path d="M6 22l3-5M9 17l15-7M10 7l14 16M10 7l4-4M17 15l7-3"/>' + dot(6, 22) + dot(10, 7) + dot(17, 15) + '<path d="M9 23V6" stroke-dasharray="2 2"/>'),
+		fib: svg('<path d="M3 6h22M3 11h22M3 16h22M3 22h22"/>' + dot(5, 22) + dot(23, 6)),
+		fibext: svg('<path d="M3 15h22M3 19h22M3 23h22M5 10l7-6 4 4"/>' + dot(5, 10) + dot(12, 4) + dot(16, 8)),
+		fibchannel: svg('<path d="M3 15L23 4M3 20L23 9M3 25l20-11"/>' + dot(5, 14) + dot(21, 5)),
+		fibtime: svg('<path d="M5 4v20M10 4v20M13 4v20M18 4v20M24 4v20"/>' + dot(5, 14) + dot(10, 20)),
+		fibfan: svg('<path d="M4 24L24 4M4 24L24 12M4 24L24 18M4 24L12 4M4 24L18 4M4 4v20h20"/>' + dot(4, 24) + dot(24, 4)),
+		fibtrendtime: svg('<path d="M15 4v20M19 4v20M24 4v20M4 6l3 14 6-6"/>' + dot(4, 6) + dot(7, 20) + dot(13, 14)),
+		fibcircles: svg('<circle cx="14" cy="14" r="10"/><circle cx="14" cy="14" r="6.5"/><circle cx="14" cy="14" r="3.5"/>'),
+		fibspiral: svg('<path d="M13 15a2 2 0 1 1 3 0 5 5 0 0 1-7-5 8 8 0 0 1 14 7 11 11 0 0 1-13 8"/><path d="M14 15L24 5"/>' + dot(24, 5)),
+		fibarcs: svg('<path d="M2 23a12 12 0 0 1 24 0M6 23a8 8 0 0 1 16 0M10 23a4 4 0 0 1 8 0"/>' + dot(14, 23) + dot(14, 11)),
+		fibwedge: svg('<path d="M5 23L5 5M5 23h18M5 13a10 10 0 0 1 10 10M5 8a15 15 0 0 1 15 15M5 23l13-13"/>' + dot(5, 23)),
+		pitchfan: svg('<path d="M4 22L24 4M4 22l20-8M4 22l20-2M4 22L14 4M20 4l4 16"/>' + dot(4, 22)),
+		gannbox: svg('<path d="M4 4h20v20H4zM4 11h20M4 17h20M11 4v20M17 4v20"/>'),
+		gannfixed: svg('<path d="M4 4h20v20H4zM4 24L24 4M4 24L24 14M4 24L14 4M4 14h20M14 4v20"/>' + dot(4, 24) + dot(24, 4)),
+		gannsquare: svg('<path d="M4 4h20v20H4zM4 24L24 4M4 24L24 14M4 24L14 4M4 24a20 20 0 0 1 20-20"/>' + dot(4, 24) + dot(24, 4)),
+		gannfan: svg('<path d="M4 24L24 4M4 24L24 12M4 24L24 19M4 24L12 4M4 24L18 4"/>' + dot(4, 24) + dot(24, 12)),
+		magnet: svg('<path d="M8 4v10a6 6 0 0 0 12 0V4h-4v10a2 2 0 0 1-4 0V4zM8 8h4M16 8h4"/>'),
+		magnet_strong: svg('<path d="M8 4v10a6 6 0 0 0 12 0V4h-4v10a2 2 0 0 1-4 0V4z" fill="currentColor" fill-opacity=".25"/><path d="M8 8h4M16 8h4"/>'),
+		stay: svg('<path d="M6 21l3 1 12-12-4-4L5 18zM15 8l4 4"/><rect x="17" y="18" width="7" height="6" rx="1"/><path d="M18.5 18v-2a2 2 0 0 1 4 0v2"/>'),
+		lock: svg('<rect x="8" y="13" width="12" height="10" rx="1.5"/><path d="M10.5 13V9.5a3.5 3.5 0 0 1 7 0V13"/>'),
+		unlock: svg('<rect x="8" y="13" width="12" height="10" rx="1.5"/><path d="M10.5 13V9.5a3.5 3.5 0 0 1 7-1"/>'),
+		eye: svg('<path d="M3 14s4-7 11-7 11 7 11 7-4 7-11 7S3 14 3 14z"/><circle cx="14" cy="14" r="3"/>'),
+		eye_off: svg('<path d="M3 14s4-7 11-7 11 7 11 7-4 7-11 7S3 14 3 14z"/><circle cx="14" cy="14" r="3"/><path d="M5 23L23 5"/>'),
+		trash: svg('<path d="M6 8h16M11 8V5h6v3M8 8l1 16h10l1-16M12 12v8M16 12v8"/>'),
+		star: '<svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M9 2l2.1 4.4 4.8.6-3.5 3.3.9 4.8L9 12.8l-4.3 2.3.9-4.8L2.1 7l4.8-.6z" stroke-linejoin="round"/></svg>'
+	};
+
+	// ------------------------------------------------------------------
+	// The tools
+	// ------------------------------------------------------------------
+
+	var TOOLS = {};
+	var ORDER = [];
+
+	function tool(key, spec) {
+		spec.key = key;
+		spec.kind = spec.kind || key;
+		spec.clicks = spec.clicks || 2;
+		spec.icon = ICON[spec.iconKey || key];
+		spec.defaults = Object.assign({ color: BLUE, width: 1, dash: 'solid' }, spec.defaults || {});
+		TOOLS[key] = spec;
+		ORDER.push(key);
+	}
+
+	// ---- Lines -----------------------------------------------------------
+
+	tool('trend', {
+		kind: 'line', label: 'Trendline', group: 'lines', section: 'Lines', shortcut: 'Alt+T',
+		settings: ['extend', 'text'], build: buildLine
+	});
+	tool('ray', {
+		kind: 'line', label: 'Ray', group: 'lines', section: 'Lines',
+		defaults: { extend_right: true }, settings: ['extend', 'text'], build: buildLine
+	});
+	tool('info', {
+		label: 'Info line', group: 'lines', section: 'Lines', settings: ['extend', 'text'],
+		build: function (P, s, g) {
+			var out = buildLine(P, s, g);
+			var dp = P[1].p - P[0].p;
+			var pct = P[0].p ? dp / Math.abs(P[0].p) * 100 : 0;
+			var bars = Math.round(P[1].i - P[0].i);
+			var deg = Math.atan2(-(P[1].y - P[0].y), P[1].x - P[0].x) * 180 / Math.PI;
+			var sign = dp >= 0 ? '+' : '−';
+			out.prims.push({
+				k: 'box', x: P[1].x + 10, y: P[1].y + 8, color: s.color,
+				lines: [
+					sign + g.fmt(Math.abs(dp)) + ' (' + sign + Math.abs(pct).toFixed(2) + '%)',
+					bars + (Math.abs(bars) === 1 ? ' bar' : ' bars') + ', ' + g.span(P[0].t, P[1].t),
+					'∠ ' + deg.toFixed(2) + '°'
+				]
+			});
+			return out;
+		}
+	});
+	tool('extended', {
+		kind: 'line', label: 'Extended line', group: 'lines', section: 'Lines',
+		defaults: { extend_left: true, extend_right: true }, settings: ['extend', 'text'], build: buildLine
+	});
+	tool('angle', {
+		label: 'Trend angle', group: 'lines', section: 'Lines', settings: ['extend', 'text'],
+		build: function (P, s, g) {
+			var out = buildLine(P, s, g);
+			var dx = P[1].x - P[0].x, dy = P[1].y - P[0].y;
+			var len = Math.sqrt(dx * dx + dy * dy);
+			var theta = Math.atan2(-dy, dx);
+			var r = Math.min(40, len * 0.6);
+			var dir = dx >= 0 ? 1 : -1;
+			out.prims.push({ k: 'line', a: pt(P[0]), b: [P[0].x + dir * Math.max(len, 50), P[0].y], color: s.color, width: 1, dash: 'dash', nohit: true });
+			// The arc runs the short way between the line and the level reference, in canvas angles.
+			var a = Math.atan2(dy, dx);
+			var ref = 0;
+			if (dir < 0) { ref = Math.PI; if (a < 0) { a += 2 * Math.PI; } }
+			out.prims.push({ k: 'ellipse', cx: P[0].x, cy: P[0].y, rx: r, ry: r, a0: Math.min(a, ref), a1: Math.max(a, ref), color: s.color, width: 1, nohit: true });
+			out.prims.push(text(P[0].x + dir * (r + 6), P[0].y + (dy < 0 ? -4 : 14), (theta * 180 / Math.PI).toFixed(2) + '°', s.color, dir > 0 ? 'left' : 'right'));
+			return out;
+		}
+	});
+	tool('hline', {
+		label: 'Horizontal line', group: 'lines', section: 'Lines', shortcut: 'Alt+H', clicks: 1, priceOnly: true,
+		settings: ['text'],
+		build: function (P, s, g) {
+			var y = P[0].y;
+			return {
+				prims: [line([0, y], [g.w, y], s), text(g.w - 6, y - 3, (s.text ? s.text + '  ' : '') + g.fmt(P[0].p), s.color, 'right')],
+				handles: [[g.w / 2, y]],
+				priceTag: P[0].p
+			};
+		}
+	});
+	tool('hray', {
+		label: 'Horizontal ray', group: 'lines', section: 'Lines', shortcut: 'Alt+J', clicks: 1, settings: ['text'],
+		build: function (P, s, g) {
+			var y = P[0].y;
+			return {
+				prims: [line([P[0].x, y], [FAR, y], s), text(g.w - 6, y - 3, (s.text ? s.text + '  ' : '') + g.fmt(P[0].p), s.color, 'right')],
+				priceTag: P[0].p
+			};
+		}
+	});
+	tool('vline', {
+		label: 'Vertical line', group: 'lines', section: 'Lines', shortcut: 'Alt+V', clicks: 1, settings: ['text'],
+		build: function (P, s, g) {
+			var x = P[0].x;
+			var prims = [line([x, -FAR], [x, FAR], s)];
+			if (s.text) { prims.push(text(x + 4, 16, s.text, s.color)); }
+			return { prims: prims, handles: [[x, g.h / 2]], timeTag: P[0].t };
+		}
+	});
+	tool('cross', {
+		label: 'Crossline', group: 'lines', section: 'Lines', shortcut: 'Alt+C', clicks: 1, iconKey: 'cross_line', settings: ['text'],
+		build: function (P, s, g) {
+			var x = P[0].x, y = P[0].y;
+			var prims = [line([x, -FAR], [x, FAR], s), line([-FAR, y], [FAR, y], s)];
+			if (s.text) { prims.push(text(x + 4, y - 4, s.text, s.color)); }
+			return { prims: prims, priceTag: P[0].p, timeTag: P[0].t };
+		}
+	});
+
+	// ---- Channels ----------------------------------------------------------
+
+	tool('channel', {
+		label: 'Parallel channel', group: 'lines', section: 'Channels', clicks: 3,
+		defaults: { fill: true, mid: true }, settings: ['extend', 'fill', 'mid', 'text'],
+		build: function (P, s, g) {
+			var d = P[2].p - priceOn(P[0], P[1], P[2].i);
+			var base = extend(pt(P[0]), pt(P[1]), s.extend_left, s.extend_right);
+			var a2 = at(g, P[0].i, P[0].p + d), b2 = at(g, P[1].i, P[1].p + d);
+			var top = extend(a2, b2, s.extend_left, s.extend_right);
+			var prims = [fill([base[0], base[1], top[1], top[0]], s.color, s), line(base[0], base[1], s), line(top[0], top[1], s)];
+			if (s.mid !== false) {
+				var m = extend(at(g, P[0].i, P[0].p + d / 2), at(g, P[1].i, P[1].p + d / 2), s.extend_left, s.extend_right);
+				prims.push(line(m[0], m[1], s, { dash: 'dash', width: 1 }));
+			}
+			if (s.text) { prims.push(text(P[1].x + 6, P[1].y - 4, s.text, s.color)); }
+			return { prims: prims, handles: [pt(P[0]), pt(P[1]), a2, b2] };
+		},
+		// The last two handles are the far line's ends; dragging either moves the far line.
+		dragHandle: function (points, k, point, chart) {
+			if (k < 2) { points[k] = point; return; }
+			points[2] = point;
+		}
+	});
+	tool('regression', {
+		label: 'Regression trend', group: 'lines', section: 'Channels',
+		defaults: { upper: 2, lower: 2, fill: true }, settings: ['extend', 'deviation', 'fill'],
+		build: function (P, s, g) {
+			var from = Math.max(0, Math.round(Math.min(P[0].i, P[1].i)));
+			var to = Math.min(g.bars.length - 1, Math.round(Math.max(P[0].i, P[1].i)));
+			var fit = JM.tools.regression(g.bars, from, to);
+			if (!fit) { return { prims: [line(pt(P[0]), pt(P[1]), s)] }; }
+			var at2 = function (i, k) { return at(g, i, fit.a + fit.b * i + k * fit.sd); };
+			var mk = function (k) { return extend(at2(from, k), at2(to, k), s.extend_left, s.extend_right); };
+			var midL = mk(0), up = mk(s.upper), dn = mk(-s.lower);
+			var prims = [
+				fill([up[0], up[1], midL[1], midL[0]], BLUE, s),
+				fill([midL[0], midL[1], dn[1], dn[0]], '#f23645', s),
+				line(midL[0], midL[1], s, { color: '#f23645', dash: 'dash' }),
+				line(up[0], up[1], s, { color: BLUE }),
+				line(dn[0], dn[1], s, { color: BLUE }),
+				text(midL[0][0] < -1000 ? 4 : at2(from, 0)[0], at2(from, -s.lower)[1] + 14, 'R ' + fit.r.toFixed(4), GREY, 'left')
+			];
+			var h0 = at2(from, 0), h1 = at2(to, 0);
+			return { prims: prims, handles: P[0].i <= P[1].i ? [h0, h1] : [h1, h0] };
+		}
+	});
+	tool('flat', {
+		label: 'Flat top/bottom', group: 'lines', section: 'Channels', clicks: 3,
+		defaults: { fill: true }, settings: ['extend', 'fill', 'text'],
+		build: function (P, s, g) {
+			var base = extend(pt(P[0]), pt(P[1]), s.extend_left, s.extend_right);
+			var flat = extend(at(g, P[0].i, P[2].p), at(g, P[1].i, P[2].p), s.extend_left, s.extend_right);
+			return {
+				prims: [fill([base[0], base[1], flat[1], flat[0]], s.color, s), line(base[0], base[1], s), line(flat[0], flat[1], s)],
+				handles: [pt(P[0]), pt(P[1]), at(g, P[0].i, P[2].p), at(g, P[1].i, P[2].p)]
+			};
+		},
+		dragHandle: function (points, k, point) {
+			if (k < 2) { points[k] = point; return; }
+			points[2] = point;
+		}
+	});
+	tool('disjoint', {
+		label: 'Disjoint channel', group: 'lines', section: 'Channels', clicks: 3,
+		defaults: { fill: true }, settings: ['extend', 'fill', 'text'],
+		build: function (P, s, g) {
+			// The second line starts at the third click and mirrors the first.
+			var rise = P[1].p - P[0].p;
+			var a2 = at(g, P[0].i, P[2].p), b2 = at(g, P[1].i, P[2].p - rise);
+			var one = extend(pt(P[0]), pt(P[1]), s.extend_left, s.extend_right);
+			var two = extend(a2, b2, s.extend_left, s.extend_right);
+			return {
+				prims: [fill([one[0], one[1], two[1], two[0]], s.color, s), line(one[0], one[1], s), line(two[0], two[1], s)],
+				handles: [pt(P[0]), pt(P[1]), a2, b2]
+			};
+		},
+		dragHandle: function (points, k, point) {
+			if (k < 2) { points[k] = point; return; }
+			if (k === 2) { points[2] = point; return; }
+			// The far end of the second line sets how far it sits from the first.
+			points[2] = { t: points[2].t, p: point.p + (points[1].p - points[0].p) };
+		}
+	});
+
+	// ---- Pitchforks -------------------------------------------------------
+
+	[['pitchfork', 'Pitchfork'], ['schiff', 'Schiff pitchfork'], ['mschiff', 'Modified Schiff pitchfork'], ['ipitchfork', 'Inside pitchfork']]
+		.forEach(function (spec) {
+			tool(spec[0], {
+				label: spec[1], group: 'lines', section: 'Pitchforks', clicks: 3,
+				defaults: { fill: true, levels: levels(PITCHFORK) }, settings: ['levels', 'fill'],
+				build: buildPitchfork(spec[0])
+			});
+		});
+
+	// ---- Fibonacci ---------------------------------------------------------
+
+	tool('fib', {
+		label: 'Fib retracement', group: 'fib', section: 'Fibonacci', shortcut: 'Alt+F',
+		defaults: { color: GREY, fill: true, levels: levels(FIB) }, settings: ['levels', 'extend', 'reverse', 'labels', 'prices', 'fill'],
+		build: function (P, s, g) {
+			var from = s.reverse ? P[1].p : P[0].p, to = s.reverse ? P[0].p : P[1].p;
+			// Level 0 sits on the second click, level 1 on the first.
+			var prims = horizontalLevels(s.levels, function (v) { return to + (from - to) * v; }, P[0].x, P[1].x, s, g);
+			prims.push(dashed(pt(P[0]), pt(P[1])));
+			return { prims: prims };
+		}
+	});
+	tool('fibext', {
+		label: 'Trend-based fib extension', group: 'fib', section: 'Fibonacci', clicks: 3,
+		defaults: { color: GREY, fill: true, levels: levels(FIB) }, settings: ['levels', 'extend', 'reverse', 'labels', 'prices', 'fill'],
+		build: function (P, s, g) {
+			var move = (P[1].p - P[0].p) * (s.reverse ? -1 : 1);
+			var width = Math.max(Math.abs(P[1].x - P[0].x), 40);
+			var prims = horizontalLevels(s.levels, function (v) { return P[2].p + move * v; }, P[2].x, P[2].x + width, s, g);
+			prims.push(dashed(pt(P[0]), pt(P[1])), dashed(pt(P[1]), pt(P[2])));
+			return { prims: prims };
+		}
+	});
+	tool('fibchannel', {
+		label: 'Fib channel', group: 'fib', section: 'Fibonacci', clicks: 3,
+		defaults: { color: GREY, fill: true, levels: levels(FIB) }, settings: ['levels', 'extend', 'labels', 'fill'],
+		build: function (P, s, g) {
+			var d = P[2].p - priceOn(P[0], P[1], P[2].i);
+			return { prims: parallelLevels(s.levels, P[0], P[1], function (v) { return d * v; }, s, g) };
+		}
+	});
+	tool('fibtime', {
+		label: 'Fib time zone', group: 'fib', section: 'Fibonacci',
+		defaults: { levels: levels(FIB_TIMEZONE) }, settings: ['levels', 'labels'],
+		build: function (P, s, g) {
+			var unit = P[1].i - P[0].i;
+			var prims = verticalLevels(s.levels, function (v) { return P[0].i + unit * v; }, s, g);
+			prims.push(dashed(pt(P[0]), pt(P[1])));
+			return { prims: prims };
+		}
+	});
+	tool('fibfan', {
+		label: 'Fib speed resistance fan', group: 'fib', section: 'Fibonacci',
+		defaults: { color: GREY, fill: true, grid: true, levels: levels(SPEED), tlevels: levels(SPEED) },
+		settings: ['levels', 'tlevels', 'grid', 'labels', 'reverse', 'fill'],
+		build: function (P, s, g) {
+			var a = pt(P[0]), b = pt(P[1]);
+			if (s.reverse) { a = [P[0].x, P[1].y]; b = [P[1].x, P[0].y]; }
+			var dx = b[0] - a[0], dy = b[1] - a[1];
+			var prims = [];
+			var priceRays = shown(s.levels).map(function (l) { return { l: l, to: [b[0], a[1] + dy * l.v] }; });
+			var timeRays = shown(s.tlevels).map(function (l) { return { l: l, to: [a[0] + dx * l.v, b[1]] }; });
+			priceRays.forEach(function (r, n) {
+				if (n > 0) { prims.push(fill([a, ray(a, priceRays[n - 1].to), ray(a, r.to)], r.l.c, s)); }
+			});
+			if (s.grid !== false) {
+				priceRays.forEach(function (r) { prims.push(line([a[0], r.to[1]], [b[0], r.to[1]], s, { color: r.l.c, nohit: true })); });
+				timeRays.forEach(function (r) { prims.push(line([r.to[0], a[1]], [r.to[0], b[1]], s, { color: r.l.c, nohit: true })); });
+			}
+			priceRays.concat(timeRays).forEach(function (r) {
+				if (r.to[0] === a[0] && r.to[1] === a[1]) { return; }
+				prims.push(line(a, ray(a, r.to), s, { color: r.l.c }));
+			});
+			if (s.labels !== false) {
+				priceRays.forEach(function (r) { prims.push(text(a[0] - 4, r.to[1], levelText(r.l.v), r.l.c, 'right', 'middle')); });
+				timeRays.forEach(function (r) { prims.push(text(r.to[0], a[1] + (dy < 0 ? 12 : -4), levelText(r.l.v), r.l.c, 'center')); });
+			}
+			return { prims: prims };
+		}
+	});
+	tool('fibtrendtime', {
+		label: 'Trend-based fib time', group: 'fib', section: 'Fibonacci', clicks: 3,
+		defaults: { levels: levels(FIB_TREND_TIME) }, settings: ['levels', 'labels'],
+		build: function (P, s, g) {
+			var unit = P[1].i - P[0].i;
+			var prims = verticalLevels(s.levels, function (v) { return P[2].i + unit * v; }, s, g);
+			prims.push(dashed(pt(P[0]), pt(P[1])), dashed(pt(P[1]), pt(P[2])));
+			return { prims: prims };
+		}
+	});
+	tool('fibcircles', {
+		label: 'Fib circles', group: 'fib', section: 'Fibonacci',
+		defaults: { fill: true, levels: levels(FIB_ROUND) }, settings: ['levels', 'labels', 'fill'],
+		build: function (P, s, g) {
+			// The two clicks span the level-1 circle's diameter.
+			var c = mid(pt(P[0]), pt(P[1]));
+			var r1 = Math.sqrt(Math.pow(P[1].x - P[0].x, 2) + Math.pow(P[1].y - P[0].y, 2)) / 2;
+			var prims = [];
+			shown(s.levels).forEach(function (l) {
+				var r = r1 * l.v;
+				prims.push({ k: 'ellipse', cx: c[0], cy: c[1], rx: r, ry: r, a0: 0, a1: Math.PI * 2, color: l.c, width: s.width, fillAlpha: s.fill === false ? 0 : 0.04 });
+				if (s.labels !== false) { prims.push(text(c[0], c[1] - r - 2, levelText(l.v), l.c, 'center')); }
+			});
+			prims.push(dashed(pt(P[0]), pt(P[1])));
+			return { prims: prims };
+		}
+	});
+	tool('fibspiral', {
+		label: 'Fib spiral', group: 'fib', section: 'Fibonacci', settings: ['reverse'],
+		defaults: { color: '#f23645' },
+		build: function (P, s, g) {
+			// A golden spiral round the first click, through the second: the radius
+			// grows by the golden ratio every quarter turn.
+			var c = pt(P[0]);
+			var dx = P[1].x - c[0], dy = P[1].y - c[1];
+			var r0 = Math.sqrt(dx * dx + dy * dy) || 1;
+			var start = Math.atan2(dy, dx);
+			var turn = s.reverse ? -1 : 1;
+			var pts = [];
+			for (var th = -6 * Math.PI; th <= 4 * Math.PI; th += Math.PI / 48) {
+				var r = r0 * Math.pow(PHI, th / (Math.PI / 2));
+				if (r > 20000) { break; }
+				pts.push([c[0] + r * Math.cos(start - turn * th), c[1] + r * Math.sin(start - turn * th)]);
+			}
+			return { prims: [{ k: 'path', pts: pts, color: s.color, width: s.width, dash: s.dash }, line(c, ray(c, pt(P[1])), s)] };
+		}
+	});
+	tool('fibarcs', {
+		label: 'Fib speed resistance arcs', group: 'fib', section: 'Fibonacci',
+		defaults: { fill: true, levels: levels(FIB_ROUND) }, settings: ['levels', 'labels', 'fill', 'full'],
+		build: function (P, s, g) {
+			// Arcs round the first click, the level-1 arc through the second,
+			// opening the way the move went.
+			var c = pt(P[0]);
+			var r1 = Math.sqrt(Math.pow(P[1].x - c[0], 2) + Math.pow(P[1].y - c[1], 2));
+			var up = P[1].y <= c[1];
+			var a0 = s.full ? 0 : (up ? Math.PI : 0), a1 = s.full ? Math.PI * 2 : (up ? Math.PI * 2 : Math.PI);
+			var prims = [];
+			shown(s.levels).forEach(function (l) {
+				var r = r1 * l.v;
+				prims.push({ k: 'ellipse', cx: c[0], cy: c[1], rx: r, ry: r, a0: a0, a1: a1, color: l.c, width: s.width, fillAlpha: s.fill === false ? 0 : 0.04 });
+				if (s.labels !== false) { prims.push(text(c[0], c[1] + (up ? -r - 2 : r + 12), levelText(l.v), l.c, 'center')); }
+			});
+			prims.push(dashed(c, pt(P[1])));
+			return { prims: prims };
+		}
+	});
+	tool('fibwedge', {
+		label: 'Fib wedge', group: 'fib', section: 'Fibonacci', clicks: 3,
+		defaults: { fill: true, levels: levels(WEDGE) }, settings: ['levels', 'labels', 'fill'],
+		build: function (P, s, g) {
+			var c = pt(P[0]);
+			var r1 = Math.sqrt(Math.pow(P[1].x - c[0], 2) + Math.pow(P[1].y - c[1], 2));
+			var aB = Math.atan2(P[1].y - c[1], P[1].x - c[0]);
+			var aC = Math.atan2(P[2].y - c[1], P[2].x - c[0]);
+			var sweep = aC - aB;
+			while (sweep > Math.PI) { sweep -= 2 * Math.PI; }
+			while (sweep < -Math.PI) { sweep += 2 * Math.PI; }
+			var a0 = sweep >= 0 ? aB : aB + sweep, a1 = sweep >= 0 ? aB + sweep : aB;
+			var lv = shown(s.levels);
+			var maxR = r1 * (lv.length ? lv[lv.length - 1].v : 1);
+			var prims = [];
+			lv.forEach(function (l, n) {
+				var r = r1 * l.v;
+				var rPrev = n > 0 ? r1 * lv[n - 1].v : 0;
+				prims.push({ k: 'sector', cx: c[0], cy: c[1], r0: rPrev, r1: r, a0: a0, a1: a1, color: l.c, alpha: s.fill === false ? 0 : 0.12 });
+				prims.push({ k: 'ellipse', cx: c[0], cy: c[1], rx: r, ry: r, a0: a0, a1: a1, color: l.c, width: s.width });
+				if (s.labels !== false) { prims.push(text(c[0] + r * Math.cos(a1) + 3, c[1] + r * Math.sin(a1), levelText(l.v), l.c, 'left', 'middle')); }
+			});
+			prims.push(line(c, [c[0] + maxR * Math.cos(aB), c[1] + maxR * Math.sin(aB)], s, { color: GREY }));
+			prims.push(line(c, [c[0] + maxR * Math.cos(aB + sweep), c[1] + maxR * Math.sin(aB + sweep)], s, { color: GREY }));
+			return { prims: prims };
+		}
+	});
+	tool('pitchfan', {
+		label: 'Pitchfan', group: 'fib', section: 'Fibonacci', clicks: 3,
+		defaults: { fill: true, levels: levels(PITCHFAN) }, settings: ['levels', 'fill'],
+		build: function (P, s, g) {
+			// Rays from the first click through points on the line joining the
+			// other two: its middle, and each ratio of the way out to either end.
+			var o = pt(P[0]);
+			var m = mid(pt(P[1]), pt(P[2]));
+			var along = function (v, end) { return [m[0] + (end.x - m[0]) * v, m[1] + (end.y - m[1]) * v]; };
+			var prims = [];
+			var lv = shown(s.levels);
+			var prevUp = m, prevDown = m;
+			lv.forEach(function (l) {
+				var up = along(l.v, P[1]), down = along(l.v, P[2]);
+				prims.push(fill([o, ray(o, prevUp), ray(o, up)], l.c, s));
+				prims.push(fill([o, ray(o, prevDown), ray(o, down)], l.c, s));
+				prevUp = up;
+				prevDown = down;
+			});
+			prims.push(line(o, ray(o, m), s));
+			lv.forEach(function (l) {
+				prims.push(line(o, ray(o, along(l.v, P[1])), s, { color: l.c }));
+				prims.push(line(o, ray(o, along(l.v, P[2])), s, { color: l.c }));
+			});
+			prims.push(line(pt(P[1]), pt(P[2]), s));
+			return { prims: prims };
+		}
+	});
+
+	// ---- Gann --------------------------------------------------------------
+
+	tool('gannbox', {
+		label: 'Gann box', group: 'fib', section: 'Gann',
+		defaults: { color: GREY, fill: true, levels: levels(GANN_BOX), tlevels: levels(GANN_BOX) },
+		settings: ['levels', 'tlevels', 'labels', 'reverse', 'fill'],
+		build: function (P, s, g) {
+			var a = pt(P[0]), b = pt(P[1]);
+			var prims = [];
+			var pl = shown(s.levels), tl = shown(s.tlevels);
+			var yOf = function (v) { return s.reverse ? b[1] + (a[1] - b[1]) * v : a[1] + (b[1] - a[1]) * v; };
+			var xOf = function (v) { return s.reverse ? b[0] + (a[0] - b[0]) * v : a[0] + (b[0] - a[0]) * v; };
+			pl.forEach(function (l, n) {
+				if (n > 0) { prims.push(fill([[a[0], yOf(pl[n - 1].v)], [b[0], yOf(pl[n - 1].v)], [b[0], yOf(l.v)], [a[0], yOf(l.v)]], l.c, s)); }
+			});
+			pl.forEach(function (l) {
+				prims.push(line([a[0], yOf(l.v)], [b[0], yOf(l.v)], s, { color: l.c }));
+				if (s.labels !== false) {
+					prims.push(text(Math.min(a[0], b[0]) - 4, yOf(l.v), levelText(l.v), l.c, 'right', 'middle'));
+					prims.push(text(Math.max(a[0], b[0]) + 4, yOf(l.v), levelText(l.v), l.c, 'left', 'middle'));
+				}
+			});
+			tl.forEach(function (l) {
+				prims.push(line([xOf(l.v), a[1]], [xOf(l.v), b[1]], s, { color: l.c }));
+				if (s.labels !== false) {
+					prims.push(text(xOf(l.v), Math.min(a[1], b[1]) - 4, levelText(l.v), l.c, 'center'));
+					prims.push(text(xOf(l.v), Math.max(a[1], b[1]) + 12, levelText(l.v), l.c, 'center'));
+				}
+			});
+			return { prims: prims, handles: [a, b, [a[0], b[1]], [b[0], a[1]]] };
+		},
+		dragHandle: function (points, k, point) {
+			if (k < 2) { points[k] = point; return; }
+			// The other two corners each move one coordinate of each anchor.
+			if (k === 2) { points[0] = { t: point.t, p: points[0].p }; points[1] = { t: points[1].t, p: point.p }; return; }
+			points[1] = { t: point.t, p: points[1].p };
+			points[0] = { t: points[0].t, p: point.p };
+		}
+	});
+	tool('gannfixed', {
+		label: 'Gann square fixed', group: 'fib', section: 'Gann',
+		defaults: { color: GREY, levels: levels(GANN_SQUARE), tlevels: levels(GANN_FAN) },
+		settings: ['levels', 'tlevels', 'grid', 'fans', 'arcs', 'labels'],
+		build: function (P, s, g) { return { prims: gannSquare(P, s, g, pt(P[0]), pt(P[1])) }; },
+		// The square keeps the price-per-bar it was drawn with; only its size and corner move.
+		constrain: function (points, s, chart) {
+			if (!(s.ratio > 0)) { s.ratio = chart.ppb(); }
+			var a = points[0], b = points[1];
+			var bars = chart.indexOfTime(b.t) - chart.indexOfTime(a.t);
+			var sign = b.p >= a.p ? 1 : -1;
+			points[1] = { t: b.t, p: a.p + sign * Math.abs(bars) * s.ratio };
+		}
+	});
+	tool('gannsquare', {
+		label: 'Gann square', group: 'fib', section: 'Gann',
+		defaults: { color: GREY, levels: levels(GANN_SQUARE), tlevels: levels(GANN_FAN) },
+		settings: ['levels', 'tlevels', 'grid', 'fans', 'arcs', 'labels'],
+		build: function (P, s, g) { return { prims: gannSquare(P, s, g, pt(P[0]), pt(P[1])) }; }
+	});
+	tool('gannfan', {
+		label: 'Gann fan', group: 'fib', section: 'Gann',
+		defaults: { fill: true, levels: levels(GANN_FAN) }, settings: ['levels', 'labels', 'fill'],
+		build: function (P, s, g) {
+			// The 1x1 line runs through the second click; the others are steeper or
+			// shallower by their ratio.
+			var a = pt(P[0]);
+			var dx = P[1].x - a[0], dy = P[1].y - a[1];
+			var lv = shown(s.levels);
+			var through = function (v) { return [a[0] + dx, a[1] + dy * v]; };
+			var prims = [];
+			lv.forEach(function (l, n) {
+				if (n > 0) { prims.push(fill([a, ray(a, through(lv[n - 1].v)), ray(a, through(l.v))], l.c, s)); }
+			});
+			lv.forEach(function (l) {
+				prims.push(line(a, ray(a, through(l.v)), s, { color: l.c }));
+				if (s.labels !== false) {
+					var end = v1(a, through(l.v), Math.sqrt(dx * dx + dy * dy) * 1.2);
+					prims.push(text(end[0] + 3, end[1], ratioText(l.v), l.c, 'left', 'middle'));
+				}
+			});
+			return { prims: prims };
+		}
+	});
+
+	function v1(a, b, len) {
+		var dx = b[0] - a[0], dy = b[1] - a[1];
+		var l = Math.sqrt(dx * dx + dy * dy) || 1;
+		return [a[0] + dx / l * len, a[1] + dy / l * len];
+	}
+
+	// ------------------------------------------------------------------
+	// The toolbar's groups
+	// ------------------------------------------------------------------
+
+	var GROUPS = [
+		{ key: 'lines', label: 'Line tools', first: 'trend' },
+		{ key: 'fib', label: 'Fibonacci and Gann tools', first: 'fib' }
+	];
+
+	var CURSORS = [
+		{ key: 'cross', label: 'Cross' },
+		{ key: 'dot', label: 'Dot' },
+		{ key: 'arrow', label: 'Arrow' },
+		{ key: 'eraser', label: 'Eraser' }
+	];
+
+	// ------------------------------------------------------------------
+	// Arithmetic the tests pin
+	// ------------------------------------------------------------------
+
+	/**
+	 * A least-squares line through the closes of bars from..to: price = a + b * i,
+	 * the standard deviation of the closes about it, and Pearson's r.
+	 */
+	function regression(bars, from, to) {
+		var n = to - from + 1;
+		if (!(n >= 2)) { return null; }
+		var sx = 0, sy = 0, sxx = 0, sxy = 0, syy = 0;
+		for (var i = from; i <= to; i++) {
+			var y = bars[i][4];
+			sx += i; sy += y; sxx += i * i; sxy += i * y; syy += y * y;
+		}
+		var den = n * sxx - sx * sx;
+		if (!den) { return null; }
+		var b = (n * sxy - sx * sy) / den;
+		var a = (sy - b * sx) / n;
+		var ss = 0;
+		for (i = from; i <= to; i++) {
+			var e = bars[i][4] - (a + b * i);
+			ss += e * e;
+		}
+		var vy = n * syy - sy * sy;
+		var r = vy > 0 ? (n * sxy - sx * sy) / Math.sqrt(den * vy) : 0;
+		return { a: a, b: b, sd: Math.sqrt(ss / n), r: r };
+	}
+
+	JM.tools = {
+		TOOLS: TOOLS,
+		ORDER: ORDER,
+		GROUPS: GROUPS,
+		CURSORS: CURSORS,
+		ICON: ICON,
+		regression: regression,
+		pitchforkOrigin: pitchforkOrigin,
+		priceOn: priceOn,
+		shown: shown
+	};
+	if (typeof module !== 'undefined' && module.exports) {
+		module.exports = JM.tools;
+	}
+})(typeof window !== 'undefined' ? window : globalThis);

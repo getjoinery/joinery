@@ -4,6 +4,7 @@
  * like, which price source answers for a member, and the checks on what a
  * member saves.
  *
+ * @version 1.3.0 - drawing kinds from MarketDrawing::KINDS; levels and switches in a drawing's style
  * @version 1.2.0 - CONNECTED_SOURCE
  * @version 1.1.0
  */
@@ -154,38 +155,44 @@ class Markets {
 	}
 
 	/**
-	 * A drawing's anchors: one price for a horizontal line, two time-and-price
-	 * points for a line.
+	 * A drawing's anchors: as many as its kind takes (MarketDrawing::KINDS),
+	 * each a time and a price, except the horizontal line's one price.
 	 *
 	 * @throws MarketsRefusal
 	 */
 	public static function cleanPoints(string $kind, $points): array {
-		$need = $kind === 'hline' ? 1 : 2;
-		if (!is_array($points) || count($points) !== $need) {
+		$need = MarketDrawing::KINDS[$kind] ?? null;
+		if ($need === null || !is_array($points) || count($points) !== $need) {
 			throw new MarketsRefusal('That drawing is not complete.');
 		}
 		$out = array();
 		foreach (array_values($points) as $point) {
-			if (!is_array($point) || !isset($point['p']) || !is_numeric($point['p'])) {
+			if (!is_array($point) || !isset($point['p']) || !is_numeric($point['p']) || !is_finite((float)$point['p'])) {
 				throw new MarketsRefusal('That drawing is not complete.');
 			}
-			$clean = array('p' => (float)$point['p']);
-			if ($kind === 'line') {
-				if (!isset($point['t']) || !is_numeric($point['t']) || (int)$point['t'] <= 0) {
-					throw new MarketsRefusal('That drawing is not complete.');
-				}
-				$clean = array('t' => (int)$point['t'], 'p' => (float)$point['p']);
+			if ($kind === 'hline') {
+				$out[] = array('p' => (float)$point['p']);
+				continue;
 			}
-			$out[] = $clean;
+			if (!isset($point['t']) || !is_numeric($point['t']) || (int)$point['t'] <= 0) {
+				throw new MarketsRefusal('That drawing is not complete.');
+			}
+			$out[] = array('t' => (int)$point['t'], 'p' => (float)$point['p']);
 		}
 		return $out;
 	}
+
+	/** Style switches a drawing may carry; each is kept as true or false. */
+	const STYLE_FLAGS = array('extend_left', 'extend_right', 'fill', 'mid', 'reverse', 'labels', 'prices', 'grid', 'fans', 'arcs', 'full');
+
+	/** The most levels one list may hold. */
+	const MAX_LEVELS = 30;
 
 	/** A drawing's style, reduced to the keys and values the page understands. */
 	public static function cleanStyle($style): array {
 		$style = is_array($style) ? $style : array();
 		$out = array();
-		if (isset($style['color']) && preg_match('/^#[0-9a-fA-F]{3,8}$/', (string)$style['color'])) {
+		if (isset($style['color']) && self::isColor($style['color'])) {
 			$out['color'] = (string)$style['color'];
 		}
 		if (isset($style['width']) && is_numeric($style['width'])) {
@@ -194,15 +201,46 @@ class Markets {
 		if (isset($style['dash']) && in_array($style['dash'], array('solid', 'dash', 'dot'), true)) {
 			$out['dash'] = $style['dash'];
 		}
-		foreach (array('extend_left', 'extend_right') as $flag) {
+		foreach (self::STYLE_FLAGS as $flag) {
 			if (isset($style[$flag])) {
 				$out[$flag] = filter_var($style[$flag], FILTER_VALIDATE_BOOLEAN);
+			}
+		}
+		foreach (array('upper', 'lower') as $key) {
+			if (isset($style[$key]) && is_numeric($style[$key])) {
+				$out[$key] = max(0.0, min(10.0, (float)$style[$key]));
+			}
+		}
+		if (isset($style['ratio']) && is_numeric($style['ratio']) && (float)$style['ratio'] > 0 && is_finite((float)$style['ratio'])) {
+			$out['ratio'] = (float)$style['ratio'];
+		}
+		foreach (array('levels', 'tlevels') as $key) {
+			if (isset($style[$key]) && is_array($style[$key])) {
+				$levels = array();
+				foreach (array_values($style[$key]) as $level) {
+					if (count($levels) >= self::MAX_LEVELS) {
+						break;
+					}
+					if (!is_array($level) || !isset($level['v']) || !is_numeric($level['v']) || !is_finite((float)$level['v'])) {
+						continue;
+					}
+					$levels[] = array(
+						'v'  => max(-100.0, min(100.0, (float)$level['v'])),
+						'on' => filter_var($level['on'] ?? false, FILTER_VALIDATE_BOOLEAN),
+						'c'  => isset($level['c']) && self::isColor($level['c']) ? (string)$level['c'] : '#787b86',
+					);
+				}
+				$out[$key] = $levels;
 			}
 		}
 		if (isset($style['text']) && is_string($style['text']) && $style['text'] !== '') {
 			$out['text'] = mb_substr($style['text'], 0, 80);
 		}
 		return $out;
+	}
+
+	private static function isColor($value): bool {
+		return is_string($value) && preg_match('/^#[0-9a-fA-F]{3,8}$/', $value) === 1;
 	}
 
 	/** A member's own drawing, or a refusal that reads the same as "no such drawing". @throws MarketsRefusal */

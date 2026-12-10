@@ -1,12 +1,13 @@
 # Joinery Markets
 
-A live price chart on a member's own site: candles, a watchlist, lines the member draws, and a fixed set of built-in indicators. The page is `/profile/joinery_markets`.
+A live price chart on a member's own site: candles, a watchlist, drawings the member makes, and a fixed set of built-in indicators. The page is `/profile/joinery_markets`.
 
 Everything on the chart belongs to the member looking at it. Layout, watchlist and lines are saved per member, and no member can read or change another's.
 
 ## What the member sees
 
-- **The bar across the top** — the symbol box, the interval buttons (1m, 5m, 15m, 30m, 1h, 4h, D, W), the extended-hours switch, the four line tools, the Indicators menu, the time-zone switch, a jump to the newest bar, the watchlist switch, and a chip naming the price source.
+- **The bar across the top** — the symbol box, the interval buttons (1m, 5m, 15m, 30m, 1h, 4h, D, W), the extended-hours switch, the Indicators menu, the time-zone switch, a jump to the newest bar, the watchlist switch, and a chip naming the price source.
+- **The drawing toolbar down the left** — the cursor, the line tools, the Fibonacci and Gann tools, the magnet, stay in drawing mode, lock all, hide all, and remove all. See [Drawings](#drawings).
 - **The chart** — a price pane with candles, and one pane underneath for each indicator that wants its own. Wheel zooms, drag pans, dragging the price axis stretches it (double-click the axis to fit again), and the dividers between panes drag.
 - **The watchlist** — symbol, last price, change, percent change and the extended-hours move. Click a row to open it; drag rows to reorder.
 - **Demo data** — until a price source is connected the chart runs on made-up prices. A banner says so and the chart carries a DEMO watermark.
@@ -19,7 +20,9 @@ Everything on the chart belongs to the member looking at it. Layout, watchlist a
 | `assets/js/markets-math.js` | The arithmetic: the exchange clock, bar slots, every indicator's numbers. Pure functions; runs under node in the tests |
 | `assets/js/markets-indicators.js` | The indicator list: each one's name, settings, numbers and what to draw; the default layout |
 | `assets/js/markets-chart.js` | The canvas chart: panes, scales, candles, crosshair, zoom and pan |
-| `assets/js/markets-drawings.js` | Lines: the tools, selecting, moving, styling, undo |
+| `assets/js/markets-tools.js` | The drawing tools: each one's anchors, defaults, levels, settings, icon, and the shapes it draws |
+| `assets/js/markets-drawings.js` | The drawing engine every tool shares: placing, selecting, moving, the magnet, the style bar and settings dialog, undo, saving |
+| `assets/js/markets-sidebar.js` | The toolbar down the left: groups, their menus, favourites, shortcuts |
 | `assets/js/markets-app.js` | The page shell: the only file that talks to the server |
 | `assets/css/markets.css` | Styles, scoped under `.jy-ui.jy-markets` |
 | `includes/Markets.php` | Shared rules: who is asking, what a symbol is, cleaning what the page sends |
@@ -41,7 +44,7 @@ The scripts are plain files loaded in order, each adding to one `JoineryMarkets`
 | Table | Holds |
 |---|---|
 | `mkw_market_workspaces` | One row per member: `mkw_layout` (symbol, interval, indicators and their settings, pane heights) and `mkw_watchlist`, both JSON |
-| `mkd_market_drawings` | One row per line: member, symbol, `mkd_kind`, `mkd_points`, `mkd_style`. A line shows on every interval of its symbol |
+| `mkd_market_drawings` | One row per drawing: member, symbol, `mkd_kind`, `mkd_points`, `mkd_style`. A drawing shows on every interval of its symbol |
 | `mkc_market_connections` | One row per member and source: status (`active`, `reconnect_needed`, `disconnected`), when they connected, and the sealed tokens |
 | `mkb_market_bar_days` | One row per member, source, symbol, interval and exchange day: that day's bars as JSON (`mkb_bars`, every session) and `mkb_bar_count`, 0 for a holiday. Written by the `MarketsSaveBars` task only |
 
@@ -112,18 +115,38 @@ A member who has saved nothing starts with: MA 50, VWAP with one band, 5-day and
 
 Add an entry to `defs` in `markets-indicators.js`. `pane` is `'price'` or `'own'`; `params` lists the settings (the settings dialog is built from it); `compute(ctx, params)` returns the numbers; `plots(params, out)` returns a list of things to draw, from the kinds listed at the top of `markets-chart.js` (`line`, `band`, `histogram`, `level`, `background`, `zone`, `guides`, `tag`, `volume`); `values(params, out, i)` returns the legend numbers at bar `i`. Put the arithmetic in `markets-math.js` and pin it in `markets_math_test.php`.
 
-## Lines
+## Drawings
 
-Two kinds of drawing cover four tools:
+The toolbar down the left of the chart holds the drawing tools in groups. A group's button shows the tool last picked from it and a click arms that tool; the narrow arrow on its right opens the group's menu, by section, with each tool's keyboard shortcut and a star that puts the tool on the favourites bar floating over the bottom of the chart.
 
-| Tool | Stored as |
-|---|---|
-| Horizontal line | `hline`, points `[{p}]` |
-| Trend line | `line`, points `[{t,p},{t,p}]` |
-| Ray | `line` with `style.extend_right` |
-| Extended line | `line` with `style.extend_left` and `style.extend_right` |
+| Group | Section | Tools (stored kind, anchors) |
+|---|---|---|
+| Cursor | | Cross, Dot, Arrow, Eraser (a click removes the drawing under it) |
+| Lines | Lines | Trendline, Ray, Extended line (`line`, 2; told apart by `style.extend_left` / `extend_right`), Info line (`info`, 2), Trend angle (`angle`, 2), Horizontal line (`hline`, 1 price), Horizontal ray (`hray`, 1), Vertical line (`vline`, 1), Crossline (`cross`, 1) |
+| | Channels | Parallel channel (`channel`, 3), Regression trend (`regression`, 2), Flat top/bottom (`flat`, 3), Disjoint channel (`disjoint`, 3) |
+| | Pitchforks | Pitchfork (`pitchfork`), Schiff (`schiff`), Modified Schiff (`mschiff`), Inside (`ipitchfork`), 3 each |
+| Fibonacci and Gann | Fibonacci | Fib retracement (`fib`, 2), Trend-based fib extension (`fibext`, 3), Fib channel (`fibchannel`, 3), Fib time zone (`fibtime`, 2), Fib speed resistance fan (`fibfan`, 2), Trend-based fib time (`fibtrendtime`, 3), Fib circles (`fibcircles`, 2), Fib spiral (`fibspiral`, 2), Fib speed resistance arcs (`fibarcs`, 2), Fib wedge (`fibwedge`, 3), Pitchfan (`pitchfan`, 3) |
+| | Gann | Gann box (`gannbox`, 2), Gann square fixed (`gannfixed`, 2), Gann square (`gannsquare`, 2), Gann fan (`gannfan`, 2) |
 
-A line's price between and beyond its anchors is read by bar count, so it stays straight across nights and weekends. Click a line to select it, drag it or an anchor to move it, and use the bar that appears to change colour, width, dash, extension and label. Delete or Backspace removes the selected line, Ctrl+Z and Ctrl+Y undo and redo, Esc drops the tool. Every change saves when the mouse is released.
+Below the groups: the magnet (weak pulls an anchor to a bar's open, high, low or close when it is within 30 pixels; strong always does), stay in drawing mode (the tool stays armed after a drawing is finished), lock all drawings, hide all drawings, and remove all drawings (one step, which Ctrl+Z undoes). The member's choices live in `layout.tools`.
+
+Shortcuts, with Alt (Option on a Mac): T trendline and F Fib retracement arm the tool; H horizontal line, J horizontal ray, V vertical line and C crossline drop one where the mouse is.
+
+A drawing is placed click by click, or by pressing and dragging out its first two anchors. An anchor is a time and a price (the horizontal line's is a price alone); it sits on the bar that contains its time, and everything between and beyond anchors is worked out by bar count, so drawings keep their shape across nights and weekends. Click a drawing to select it: its handles show, its anchors are marked on both axes, and a bar offers colour, width, dash, **Settings…** and Delete. The settings dialog holds what the tool lists: extension, text, background, middle line, deviations, reverse, labels, prices, grid, fans, arcs and the level table (each level a ratio, on or off, and a colour). Delete or Backspace removes the selected drawing, Ctrl+Z and Ctrl+Y undo and redo, Esc drops the tool. Every change saves when the mouse is released.
+
+How the tools measure:
+
+- **Fib retracement**: level 0 on the second click, 1 on the first; Reverse swaps them. **Trend-based extension**: the first move, times each level, out from the third click. **Fib channel**: parallels to the first two clicks at ratios of the third click's distance.
+- **Fib time zone**: vertical lines at Fibonacci multiples (0, 1, 2, 3, 5, 8, …) of the bars between the two clicks. **Trend-based fib time**: ratios of the first span, counted from the third click.
+- **Speed resistance fan**: rays from the first click through each price ratio on the far side of the box and each time ratio along its far edge. **Circles**: the two clicks span the level-1 circle's diameter. **Arcs**: round the first click, the level-1 arc through the second, opening the way the move went. **Spiral**: a golden spiral round the first click through the second. **Wedge**: arcs at each ratio of the first two clicks' distance, between the rays to the second and third. **Pitchfan**: rays from the first click through the middle of the other two and each ratio out towards them.
+- **Pitchforks**: the median line runs from the origin through the middle of the second and third clicks, and the tines start at those clicks (and each level's ratio of the way out) parallel to it. The origin is the first click (Pitchfork), the first click's time halfway up to the second click's price (Schiff), or halfway between the first two clicks in time and price (Modified Schiff and Inside).
+- **Regression trend**: a least-squares line through the closes between the two clicks, with lines the set number of standard deviations above and below, and Pearson's R.
+- **Disjoint channel**: the second line starts at the third click and mirrors the first. **Flat top/bottom**: a level at the third click's price under the trendline's span.
+- **Gann box**: price and time divided at its levels. **Gann fan**: the 1x1 line through the second click, the others steeper or shallower by their ratio. **Gann square**: a grid at levels 0 to 5, fans from the first corner and arcs; the fixed square keeps the price per bar it was drawn with, so dragging changes only its size.
+
+### Adding a tool
+
+Add a `tool()` to `markets-tools.js`: its label, group and section, `clicks`, defaults (levels as `{ v, on, c }`), the `settings` its dialog shows, an icon, and `build(P, s, g)`, which returns the shapes to draw (the list is at the top of the file). Add its kind and anchor count to `MarketDrawing::KINDS`; `markets_tools_test` fails until the two lists match. A new style key also needs a place in `Markets::cleanStyle()`.
 
 ## Price sources
 
@@ -165,6 +188,7 @@ The three sealed values (the app secret and the two token columns) are declared 
 |---|---|---|
 | `markets_math` | safe (needs node) | Every indicator's numbers against longhand working, the exchange clock against the server's, bar slots, rolling up |
 | `markets_sample_source` | safe | The demo source behaves like a feed |
+| `markets_tools` | safe (needs node) | Where each drawing tool puts its lines, against the rule it follows; the server's kinds match the page's |
 | `markets_actions` | test-db | Each action, per-member isolation, the OAuth provider's discovery |
 | `markets_schwab_source` | safe | What the Schwab driver asks and how it translates canned answers; each way Schwab can say no |
 | `markets_saved_bars` | test-db | Filling within a budget, holidays, a source whose history ends early, reading kept days past the reach, stepping over a gap, the task's per-member behaviour |

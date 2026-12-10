@@ -1,23 +1,34 @@
 <?php
 /**
- * MarketDrawing — one line a member drew on a symbol's chart.
+ * MarketDrawing — one thing a member drew on a symbol's chart.
  *
  * A drawing belongs to a member and a symbol and shows on every interval.
  *
- *   mkd_kind    hline   one anchor, a price          points: [{p}]
- *               line    two anchors, time and price  points: [{t, p}, {t, p}]
- *   mkd_style   { color, width, dash, extend_left, extend_right, text }
+ *   mkd_kind    which tool drew it (KINDS, with how many anchors each takes).
+ *               hline's one anchor is a price alone, {p}; every other anchor
+ *               is a time and a price, {t, p}. The trendline, ray and
+ *               extended line are all `line`, told apart by their style.
+ *   mkd_style   what Markets::cleanStyle() keeps: colour, width, dash, the
+ *               tool's switches, its levels, its text
  *
  * A time is epoch seconds UTC. A member deletes their own drawing as a soft
  * delete (mkd_delete_time); the page's undo puts one back by saving it again
  * as a new row.
  *
- * @version 1.1.0
+ * @version 1.2.0
  */
 
 class MarketDrawing extends SystemBase {
 
-	const KINDS = array('hline', 'line');
+	/** Every kind of drawing, and how many anchors it has. Matches markets-tools.js. */
+	const KINDS = array(
+		'line' => 2, 'info' => 2, 'angle' => 2, 'hline' => 1, 'hray' => 1, 'vline' => 1, 'cross' => 1,
+		'channel' => 3, 'regression' => 2, 'flat' => 3, 'disjoint' => 3,
+		'pitchfork' => 3, 'schiff' => 3, 'mschiff' => 3, 'ipitchfork' => 3,
+		'fib' => 2, 'fibext' => 3, 'fibchannel' => 3, 'fibtime' => 2, 'fibfan' => 2, 'fibtrendtime' => 3,
+		'fibcircles' => 2, 'fibspiral' => 2, 'fibarcs' => 2, 'fibwedge' => 3, 'pitchfan' => 3,
+		'gannbox' => 2, 'gannfixed' => 2, 'gannsquare' => 2, 'gannfan' => 2,
+	);
 
 	public static $prefix = 'mkd';
 	public static $tablename = 'mkd_market_drawings';

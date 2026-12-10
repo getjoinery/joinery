@@ -19,12 +19,14 @@
  *   - the layout and watchlist save and come back when the page opens
  *   - a line can be drawn, moved, restyled and deleted by its owner, and by
  *     nobody else; what is stored is only what the page understands
+ *   - every kind of drawing takes its own number of anchors; levels are kept
+ *     clean and capped
  *   - nobody signed in gets nothing
  *   - the plugin's brokerage sign-in is offered by the site's OAuth registry
  *
  * Run: php tests/run.php test-db --filter=markets_actions
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -157,6 +159,22 @@ markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQ
 markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'line', 'points' => array(array('p' => 1.0), array('p' => 2.0)))), 'A line whose anchors have no time is refused', 'not complete');
 markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'circle', 'points' => array(array('p' => 1.0)))), 'A kind of drawing that does not exist is refused', 'unknown kind');
 
+$three = array(array('t' => $t1, 'p' => 400.0), array('t' => $t1 + 600, 'p' => 404.0), array('t' => $t1 + 1200, 'p' => 398.0));
+$fork = markets_ok(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'pitchfork', 'points' => $three, 'style' => array('fill' => 'false'))), 'A pitchfork saves with its three anchors');
+$fid = (int)($fork['drawing']['id'] ?? 0);
+if ($fid) { harness_register_model('MarketDrawing', $fid); }
+check(count($fork['drawing']['points'] ?? array()) === 3 && ($fork['drawing']['style']['fill'] ?? null) === false, 'All three anchors and its switch come back', json_encode($fork['drawing'] ?? null));
+markets_refused(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'channel', 'points' => array_slice($three, 0, 2))), 'A parallel channel with two anchors is refused', 'not complete');
+
+$levels = array(array('v' => 0.618, 'on' => true, 'c' => '#089981'), array('v' => 'x', 'on' => true), array('v' => 1.5, 'on' => 'false', 'c' => 'red;'));
+for ($k = 0; $k < 40; $k++) { $levels[] = array('v' => $k, 'on' => true, 'c' => '#000000'); }
+$fib = markets_ok(markets_call('markets_drawing_save', $ann, array('symbol' => 'QQQ', 'kind' => 'fib', 'points' => array_slice($three, 0, 2), 'style' => array('levels' => $levels, 'reverse' => 1))), 'A Fib retracement saves');
+$bid = (int)($fib['drawing']['id'] ?? 0);
+if ($bid) { harness_register_model('MarketDrawing', $bid); }
+$kept = $fib['drawing']['style']['levels'] ?? array();
+check(count($kept) === Markets::MAX_LEVELS && ($kept[0] ?? null) == array('v' => 0.618, 'on' => true, 'c' => '#089981'), 'Its levels are kept, cut to the most one list may hold', json_encode(array_slice($kept, 0, 2)));
+check(($kept[1] ?? null) == array('v' => 1.5, 'on' => false, 'c' => '#787b86') && ($fib['drawing']['style']['reverse'] ?? null) === true, 'A level that is not a number is dropped, a bad colour becomes grey, and switches read as yes or no', json_encode(array($kept[1] ?? null, $fib['drawing']['style']['reverse'] ?? null)));
+
 // =====================================================================
 section('One member cannot reach another\'s lines');
 
@@ -180,7 +198,7 @@ check($model_refused, 'The model itself refuses a write by someone who does not 
 
 markets_ok(markets_call('markets_drawing_delete', $ann, array('id' => $rid)), 'The owner deletes a line');
 $after = markets_ok(markets_call('markets_drawings', $ann, array('symbol' => 'QQQ')), 'The list after');
-check(array_map('intval', array_column($after['drawings'] ?? array(), 'id')) === array($hid), 'It is gone, and the other line is not', json_encode(array_column($after['drawings'] ?? array(), 'id')));
+check(array_map('intval', array_column($after['drawings'] ?? array(), 'id')) === array_values(array_filter(array($hid, $fid, $bid))), 'It is gone, and the other drawings are not', json_encode(array_column($after['drawings'] ?? array(), 'id')));
 markets_refused(markets_call('markets_drawing_delete', $ann, array('id' => $rid)), 'Deleting it twice is refused');
 
 // =====================================================================

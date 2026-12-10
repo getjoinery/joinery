@@ -6,7 +6,7 @@
  * JSON so it paints with no round trip; the markets-*.js files draw everything
  * and talk to the markets_* API actions.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -49,7 +49,7 @@ $poll_path = PathHelper::getIncludePath('assets/js/joinery-poll.js');
 		json_encode($boot, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 ?></script>
 <script src="/assets/js/joinery-poll.js?v=<?php echo is_file($poll_path) ? filemtime($poll_path) : '1'; ?>"></script>
-<?php foreach (array('markets-math.js', 'markets-indicators.js', 'markets-chart.js', 'markets-drawings.js', 'markets-app.js') as $script) { ?>
+<?php foreach (array('markets-math.js', 'markets-indicators.js', 'markets-chart.js', 'markets-tools.js', 'markets-drawings.js', 'markets-sidebar.js', 'markets-app.js') as $script) { ?>
 <script src="<?php echo htmlspecialchars($asset('js/' . $script), ENT_QUOTES, 'UTF-8'); ?>"></script>
 <?php } ?>
 <?php

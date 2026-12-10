@@ -28,7 +28,7 @@
  *   guides      levels[{ value, color, dash }]
  *   tag         value, text, color      (a label at the right edge)
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 (function (root) {
 	'use strict';
@@ -76,6 +76,8 @@
 		this.cross = null;
 		this.layers = [];
 		this.mouseHandlers = [];
+		this.tagSources = [];
+		this.cursorMode = 'cross';
 		this.future = [];
 		this.title = { symbol: '', name: '' };
 		this.watermark = null;
@@ -202,6 +204,25 @@
 
 	/** { down(info), move(info), up(info), cursor(info) }: offered the price pane's mouse before the chart uses it. */
 	Chart.prototype.addMouseHandler = function (handler) { this.mouseHandlers.push(handler); };
+
+	/** fn() -> { prices: [{ value, color }], times: [{ t, color }] }: marks the price and time axes carry. */
+	Chart.prototype.addTagSource = function (fn) { this.tagSources.push(fn); };
+
+	/** How the mouse shows over the chart: 'cross' (crosshair lines), 'dot', 'arrow' (no crosshair) or 'eraser'. */
+	Chart.prototype.setCursorMode = function (mode) {
+		this.cursorMode = { cross: 1, dot: 1, arrow: 1, eraser: 1 }[mode] ? mode : 'cross';
+		this.draw();
+	};
+
+	Chart.prototype.collectTags = function () {
+		var out = { prices: [], times: [] };
+		this.tagSources.forEach(function (fn) {
+			var got = fn() || {};
+			out.prices = out.prices.concat(got.prices || []);
+			out.times = out.times.concat(got.times || []);
+		});
+		return out;
+	};
 
 	Chart.prototype.draw = function () {
 		if (this.drawQueued) { return; }
@@ -756,7 +777,13 @@
 		}
 
 		// Crosshair.
-		if (this.cross) {
+		if (this.cross && this.cursorMode === 'dot' && this.cross.pane === pane) {
+			ctx.fillStyle = c.cross;
+			ctx.beginPath();
+			ctx.arc(x(this.cross.index), this.cross.y, 3, 0, Math.PI * 2);
+			ctx.fill();
+		}
+		if (this.cross && (this.cursorMode === 'cross' || this.cursorMode === 'eraser')) {
 			ctx.strokeStyle = c.cross;
 			ctx.setLineDash([4, 4]);
 			ctx.beginPath();
@@ -800,6 +827,11 @@
 			if (plot.kind === 'level' && !isNaN(plot.value)) { tag(plot.value, self.formatPrice(plot.value), plot.color); }
 			if (plot.kind === 'tag' && !isNaN(plot.value)) { tag(plot.value, plot.text, plot.color); }
 		});
+		if (pane.kind === 'main') {
+			this.collectTags().prices.forEach(function (mark) {
+				if (isFinite(mark.value)) { tag(mark.value, self.formatPrice(mark.value), mark.color); }
+			});
+		}
 		if (pane.kind === 'main' && this.bars.length) {
 			var newest = this.bars[this.bars.length - 1];
 			tag(newest[4], this.formatPrice(newest[4]), newest[4] >= newest[1] ? c.up : c.down, this.countdown());
@@ -1032,6 +1064,15 @@
 		});
 		ctx.font = c.font;
 
+		this.collectTags().times.forEach(function (mark) {
+			var label = self.formatFull(mark.t);
+			var lw = ctx.measureText(label).width + 16;
+			var lx = clamp(self.xOfIndex(self.indexOfTime(mark.t)), lw / 2, plotW - lw / 2);
+			ctx.fillStyle = mark.color;
+			ctx.fillRect(lx - lw / 2, 2, lw, TIME_H - 4);
+			ctx.fillStyle = '#ffffff';
+			ctx.fillText(label, lx, TIME_H / 2);
+		});
 		if (this.cross) {
 			var text = this.formatFull(this.timeOfIndex(this.cross.index));
 			var w = ctx.measureText(text).width + 16;
@@ -1151,7 +1192,8 @@
 			if (self.drag) { return; }
 			var info = self.info(pane, e);
 			self.cross = info.inPlot ? { index: info.index, y: info.y, pane: pane } : null;
-			var cursor = info.inPlot ? 'crosshair' : 'ns-resize';
+			var cursor = !info.inPlot ? 'ns-resize'
+				: ({ cross: 'crosshair', dot: 'none', arrow: 'default', eraser: 'default' })[self.cursorMode];
 			if (pane.kind === 'main' && info.inPlot) {
 				self.mouseHandlers.forEach(function (handler) {
 					if (handler.move) { handler.move(info); }

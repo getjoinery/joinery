@@ -1,0 +1,183 @@
+<?php
+/** @joinery-test
+ * name: markets_tools
+ * tier: safe
+ * parallel: true
+ * env: any
+ * needs: [node]
+ * covers: [plugins/joinery_markets/assets/js/markets-tools.js, plugins/joinery_markets/data/market_drawings_class.php]
+ */
+/**
+ * PURPOSE: Pins where the drawing tools put their lines, by running the
+ * page's own markets-tools.js under node on a chart whose screen mapping is
+ * known (bar i at x = 100 + 10i, price p at y = 500 - 10p).
+ *
+ * A wrong drawing tool does not crash; it draws a believable level in the
+ * wrong place. So each tool's defining arithmetic is checked against the
+ * rule it is meant to follow:
+ *
+ *   - every tool builds from its anchors and draws only finite coordinates,
+ *     and the server's list of kinds and anchor counts matches the page's
+ *   - Fib retracement: level 0 on the second click, 1 on the first, reverse
+ *   - trend-based extension, Fib channel, Fib time zone, trend-based Fib time
+ *   - pitchfork origins (Andrews, Schiff, modified Schiff) and the median line
+ *   - the regression channel against a least-squares fit done longhand
+ *   - the disjoint channel's mirrored second line, the Gann fan's ratios, the
+ *     fixed Gann square holding its price per bar, the info line's numbers
+ *
+ * Run:  php plugins/joinery_markets/tests/markets_tools_test.php
+ *
+ * @version 1.0
+ */
+
+require_once(__DIR__ . '/../../../tests/lib/harness.php');
+harness_boot();
+
+$js_dir = PathHelper::getIncludePath('plugins/joinery_markets/assets/js');
+
+$driver = <<<'JS'
+const path = require('path');
+const fs = require('fs');
+const T = require(path.join(process.argv[2], 'markets-tools.js'));
+const kinds = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const out = {};
+const near = (a, b, eps) => Math.abs(a - b) <= (eps || 1e-6);
+
+// A random walk for the bars: [t, o, h, l, c, v].
+let seed = 7;
+const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+const bars = []; let v = 100;
+for (let i = 0; i < 200; i++) { const o = v; v += (rnd() - 0.5) * 2; bars.push([60 * (i + 1), o, Math.max(o, v) + 0.3, Math.min(o, v) - 0.3, v, 1000]); }
+
+const g = {
+	x: i => 100 + 10 * i, y: p => 500 - 10 * p, w: 1000, h: 600, bars,
+	fmt: p => p.toFixed(2), span: (a, b) => Math.abs(b - a) + 's'
+};
+const A = (i, p) => ({ i, p, t: 60 * (i + 1), x: g.x(i), y: g.y(p) });
+const style = (key, extra) => Object.assign(JSON.parse(JSON.stringify(T.TOOLS[key].defaults)), extra || {});
+const build = (key, P, extra) => T.TOOLS[key].build(P, style(key, extra), g);
+const lines = res => res.prims.filter(p => p.k === 'line');
+const flatAt = (res, price) => lines(res).some(l => near(l.a[1], g.y(price)) && near(l.b[1], g.y(price)));
+const uprightAt = (res, i) => lines(res).some(l => near(l.a[0], g.x(i)) && near(l.b[0], g.x(i)));
+const through = (l, pt) => Math.abs((l.b[0] - l.a[0]) * (pt[1] - l.a[1]) - (l.b[1] - l.a[1]) * (pt[0] - l.a[0])) / Math.hypot(l.b[0] - l.a[0], l.b[1] - l.a[1]) < 1e-6;
+
+// ---- every tool ----
+const sample = [A(10, 100), A(30, 112), A(45, 104)];
+const bad = [];
+T.ORDER.forEach(key => {
+	const tool = T.TOOLS[key];
+	try {
+		const res = tool.build(sample.slice(0, tool.clicks), style(key, { text: 'x' }), g);
+		const nums = [];
+		res.prims.forEach(p => ['a', 'b'].forEach(k => p[k] && nums.push(...p[k])));
+		res.prims.forEach(p => p.pts && p.pts.forEach(q => nums.push(...q)));
+		res.prims.forEach(p => ['x', 'y', 'cx', 'cy', 'rx', 'ry'].forEach(k => p[k] !== undefined && nums.push(p[k])));
+		if (!res.prims.length || nums.some(n => !Number.isFinite(n))) { bad.push(key); }
+	} catch (e) { bad.push(key + ': ' + e.message); }
+});
+out.all_build = bad;
+const pageKinds = {};
+T.ORDER.forEach(key => { pageKinds[T.TOOLS[key].kind] = T.TOOLS[key].clicks; });
+out.kinds_match = JSON.stringify(Object.keys(pageKinds).sort().map(k => [k, pageKinds[k]])) === JSON.stringify(Object.keys(kinds).sort().map(k => [k, kinds[k]]));
+
+// ---- Fibonacci ----
+const fib = build('fib', [A(0, 100), A(10, 110)]);
+out.fib = [flatAt(fib, 110), flatAt(fib, 100), flatAt(fib, 110 - 10 * 0.618), flatAt(fib, 110 + 10 * 0.618)];
+const fibR = build('fib', [A(0, 100), A(10, 110)], { reverse: true });
+out.fib_reverse = [flatAt(fibR, 100), flatAt(fibR, 100 + 10 * 0.618)];
+const fibAll = build('fib', [A(0, 100), A(10, 110)], { levels: [{ v: 0.5, on: true, c: '#000000' }, { v: 0.25, on: false, c: '#000000' }] });
+out.fib_only_shown = [flatAt(fibAll, 105), flatAt(fibAll, 107.5), lines(fibAll).filter(l => !l.nohit).length];
+const ext = build('fibext', [A(0, 100), A(10, 110), A(15, 105)]);
+out.fibext = [flatAt(ext, 105), flatAt(ext, 115), flatAt(ext, 105 + 16.18)];
+const ch = build('fibchannel', [A(0, 100), A(10, 110), A(5, 95)]);
+// The base runs 100 -> 110; the third click sits 10 below it, so level 1 runs 90 -> 100.
+out.fibchannel = [lines(ch).some(l => near(l.a[1], g.y(90)) && near(l.b[1], g.y(100))), lines(ch).some(l => near(l.a[1], g.y(100 - 6.18)) && near(l.b[1], g.y(110 - 6.18)))];
+const tz = build('fibtime', [A(10, 100), A(13, 100)]);
+out.fibtime = [0, 1, 2, 3, 5, 8, 13].map(n => uprightAt(tz, 10 + 3 * n));
+const tt = build('fibtrendtime', [A(0, 100), A(10, 110), A(20, 105)]);
+out.fibtrendtime = [uprightAt(tt, 20), uprightAt(tt, 26.18), uprightAt(tt, 30), uprightAt(tt, 40)];
+
+// ---- pitchforks ----
+const P3 = [A(0, 100), A(10, 120), A(20, 90)];
+out.origins = ['pitchfork', 'schiff', 'mschiff'].map(k => { const o = T.pitchforkOrigin(k, P3); return [o.i, o.p]; });
+const pf = build('pitchfork', P3);
+const median = lines(pf)[0];
+out.median_through_middle = through(median, [g.x(15), g.y(105)]) && near(median.a[0], g.x(0)) && near(median.a[1], g.y(100));
+const sch = build('schiff', P3);
+out.schiff_median = through(lines(sch)[0], [g.x(15), g.y(105)]) && near(lines(sch)[0].a[1], g.y(110));
+// The level-1 tines run through the second and third clicks, parallel to the median.
+out.tines = lines(pf).filter(l => near(l.a[0], g.x(10)) && near(l.a[1], g.y(120)) || near(l.a[0], g.x(20)) && near(l.a[1], g.y(90))).length >= 2;
+
+// ---- channels ----
+let n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+for (let i = 20; i <= 80; i++) { n++; sx += i; sy += bars[i][4]; sxx += i * i; sxy += i * bars[i][4]; }
+const b = (n * sxy - sx * sy) / (n * sxx - sx * sx), a = (sy - b * sx) / n;
+const fit = T.regression(bars, 20, 80);
+out.regression = near(fit.a, a, 1e-9) && near(fit.b, b, 1e-9) && fit.sd > 0 && fit.r >= -1 && fit.r <= 1;
+const reg = build('regression', [A(20, 0), A(80, 0)]);
+out.regression_lines = lines(reg).some(l => near(l.a[1], g.y(a + b * 20)) && near(l.b[1], g.y(a + b * 80)))
+	&& lines(reg).some(l => near(l.a[1], g.y(a + b * 20 + 2 * fit.sd)));
+const dj = build('disjoint', [A(0, 100), A(10, 110), A(0, 90)]);
+out.disjoint = near(dj.handles[3][0], g.x(10)) && near(dj.handles[3][1], g.y(80));
+const par = build('channel', [A(0, 100), A(10, 110), A(5, 115)]);
+out.channel = lines(par).some(l => near(l.a[1], g.y(110)) && near(l.b[1], g.y(120)));
+
+// ---- Gann ----
+const fan = build('gannfan', [A(0, 100), A(10, 110)]);
+out.gannfan = [1, 2, 0.5].map(k => lines(fan).some(l => through(l, [g.x(10), g.y(100 + 10 * k)]) && near(l.a[0], g.x(0))));
+const pts = [{ t: 60, p: 100 }, { t: 60 * 11, p: 103 }];
+const st = { ratio: 0.5 };
+T.TOOLS.gannfixed.constrain(pts, st, { indexOfTime: t => t / 60 - 1, ppb: () => 9 });
+out.gannfixed = pts[1].p;
+
+// ---- info line ----
+const info = build('info', [A(0, 100), A(10, 110)]);
+out.info = info.prims.filter(p => p.k === 'box')[0].lines.slice(0, 2);
+
+console.log(JSON.stringify(out));
+JS;
+
+$dir = harness_scratch_dir('markets_tools');
+file_put_contents("$dir/driver.js", $driver);
+file_put_contents("$dir/kinds.json", json_encode(MarketDrawing::KINDS));
+$raw = (string)shell_exec('node ' . escapeshellarg("$dir/driver.js") . ' ' . escapeshellarg($js_dir) . ' ' . escapeshellarg("$dir/kinds.json") . ' 2>&1');
+$r = json_decode($raw, true);
+
+section('The tool list runs under node');
+check(is_array($r), 'markets-tools.js loads and the driver finishes', substr($raw, 0, 2000));
+$r = is_array($r) ? $r : array();
+$is = function (string $key, $want, string $label) use ($r) {
+	$got = $r[$key] ?? null;
+	check($got === $want, $label, $key . ' = ' . json_encode($got) . ', wanted ' . json_encode($want));
+};
+
+$is('all_build', array(), 'Every tool draws from its anchors, in finite coordinates');
+$is('kinds_match', true, 'The server accepts exactly the page\'s kinds, each with the same number of anchors');
+
+section('Fibonacci');
+$is('fib', array(true, true, true, false), 'Retracement: level 0 on the second click, 1 on the first, 0.618 measured back from the second; 1.618 is off by default');
+$is('fib_reverse', array(true, true), 'Reverse measures from the first click instead');
+$is('fib_only_shown', array(true, false, 1), 'Only the levels switched on are drawn');
+$is('fibext', array(true, true, true), 'Trend-based extension: the first move measured out from the third click');
+$is('fibchannel', array(true, true), 'Fib channel: parallels at ratios of the third click\'s distance from the base');
+$is('fibtime', array(true, true, true, true, true, true, true), 'Fib time zone: lines at Fibonacci multiples of the first span');
+$is('fibtrendtime', array(true, true, true, true), 'Trend-based Fib time: ratios of the first span from the third click');
+
+section('Pitchforks');
+$is('origins', array(array(0, 100), array(0, 110), array(5, 110)), 'Andrews starts at the first click, Schiff halfway up to the second, modified Schiff halfway in time and price');
+$is('median_through_middle', true, 'The median line runs from the origin through the middle of the second and third clicks');
+$is('schiff_median', true, 'Schiff\'s median aims at the same middle point from its own origin');
+$is('tines', true, 'The outer lines start at the second and third clicks');
+
+section('Channels');
+$is('regression', true, 'The regression line matches a least-squares fit of the closes done longhand');
+$is('regression_lines', true, 'and is drawn with its band two deviations out');
+$is('disjoint', true, 'The disjoint channel\'s second line mirrors the first');
+$is('channel', true, 'The parallel channel\'s far line goes through the third click');
+
+section('Gann and the info line');
+$is('gannfan', array(true, true, true), 'Gann fan: 1x1 through the second click, 2x1 twice as steep, 1x2 half');
+check(abs(($r['gannfixed'] ?? 0) - 105.0) < 1e-9, 'The fixed Gann square keeps the price per bar it was drawn with', json_encode($r['gannfixed'] ?? null));
+$is('info', array('+10.00 (+10.00%)', '10 bars, 600s'), 'The info line shows the change, its percent, the bars and the time between');
+
+harness_finish();

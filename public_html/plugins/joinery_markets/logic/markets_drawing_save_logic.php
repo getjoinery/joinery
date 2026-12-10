@@ -7,13 +7,13 @@
  * Params:
  *   id      the drawing to change; absent adds a new one
  *   symbol  the chart it is on (a new drawing only; a drawing never changes symbol)
- *   kind    hline | line (a new drawing only)
- *   points  hline: [{p}]   line: [{t, p}, {t, p}]
- *   style   { color, width, dash, extend_left, extend_right, text }
+ *   kind    one of MarketDrawing::KINDS (a new drawing only)
+ *   points  as many anchors as the kind takes: hline [{p}], every other {t, p}
+ *   style   colour, width, dash, the tool's switches and levels, text (Markets::cleanStyle)
  *
  * Answers { drawing } as stored.
  *
- * @version 1.0.0
+ * @version 1.1.0
  */
 
 function markets_drawing_save_logic(array $input): LogicResult {
@@ -24,7 +24,7 @@ function markets_drawing_save_logic(array $input): LogicResult {
 		} else {
 			$symbol = Markets::symbol($input['symbol'] ?? '');
 			$kind = (string)($input['kind'] ?? '');
-			if (!in_array($kind, MarketDrawing::KINDS, true)) {
+			if (!array_key_exists($kind, MarketDrawing::KINDS)) {
 				throw new MarketsRefusal('Unknown kind of drawing.');
 			}
 			$existing = new MultiMarketDrawing(array('mkd_usr_user_id' => $user_id, 'mkd_symbol' => $symbol, 'deleted' => FALSE));
@@ -47,15 +47,15 @@ function markets_drawing_save_logic(array $input): LogicResult {
 
 function markets_drawing_save_logic_descriptor(): array {
 	return array(
-		'description'      => 'Add a line to one of the calling member\'s charts, or move or restyle one.',
+		'description'      => 'Add a drawing to one of the calling member\'s charts, or move or restyle one.',
 		'requires_session' => true,
 		'requires_setting' => 'joinery_markets_active',
 		'mutates'          => true,
 		'input'            => array(
 			'id'     => array('type' => 'int', 'required' => false, 'label' => 'Drawing'),
 			'symbol' => array('type' => 'string', 'required' => false, 'max_length' => 32, 'label' => 'Symbol'),
-			'kind'   => array('type' => 'string', 'required' => false, 'enum' => array('hline', 'line'), 'label' => 'Kind'),
-			'points' => array('type' => 'array', 'required' => true, 'max_items' => 2, 'label' => 'Anchors',
+			'kind'   => array('type' => 'string', 'required' => false, 'enum' => array_keys(MarketDrawing::KINDS), 'label' => 'Kind'),
+			'points' => array('type' => 'array', 'required' => true, 'max_items' => max(MarketDrawing::KINDS), 'label' => 'Anchors',
 				'items' => array(
 					't' => array('type' => 'int', 'required' => false, 'label' => 'Time'),
 					'p' => array('type' => 'float', 'required' => true, 'label' => 'Price'),

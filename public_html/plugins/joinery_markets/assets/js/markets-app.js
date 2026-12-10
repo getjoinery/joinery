@@ -11,7 +11,7 @@
  * closes, the newest few bars are fetched again so what stays on the chart is
  * the source's own bar, not this page's approximation of it.
  *
- * @version 1.1.0
+ * @version 1.2.0
  */
 (function () {
 	'use strict';
@@ -69,13 +69,22 @@
 	var banner = el('div', 'jy-markets-banner');
 	banner.setAttribute('role', 'status');
 	var body = el('div', 'jy-markets-body');
+	var toolNav = el('nav', 'jy-markets-tools');
+	var chartWrap = el('div', 'jy-markets-chartwrap');
 	var chartBox = el('div');
+	var favBar = el('div', 'jy-markets-favorites');
+	favBar.setAttribute('role', 'toolbar');
+	favBar.setAttribute('aria-label', 'Favourite drawing tools');
+	favBar.hidden = true;
+	chartWrap.appendChild(chartBox);
+	chartWrap.appendChild(favBar);
 	var side = el('aside', 'jy-markets-watch');
 	side.setAttribute('aria-label', 'Watchlist');
 	var notice = el('div', 'jy-markets-notice');
 	notice.setAttribute('role', 'alert');
 	notice.hidden = true;
-	body.appendChild(chartBox);
+	body.appendChild(toolNav);
+	body.appendChild(chartWrap);
 	body.appendChild(side);
 	root.appendChild(bar);
 	root.appendChild(banner);
@@ -135,19 +144,6 @@
 		loadBars();
 	});
 	bar.appendChild(extButton);
-
-	var toolGroup = el('div', 'jy-markets-group');
-	toolGroup.setAttribute('role', 'group');
-	toolGroup.setAttribute('aria-label', 'Drawing tools');
-	var toolButtons = {};
-	[['hline', '―'], ['ray', '╱→'], ['trend', '╱'], ['extended', '←╱→']].forEach(function (spec) {
-		var label = JM.Drawings.TOOLS[spec[0]].label;
-		toolButtons[spec[0]] = button('jy-markets-btn jy-markets-tool', spec[1] + ' ' + label, label, function () {
-			drawings.setTool(drawings.tool === spec[0] ? null : spec[0]);
-		});
-		toolGroup.appendChild(toolButtons[spec[0]]);
-	});
-	bar.appendChild(toolGroup);
 
 	var menuWrap = el('div', 'jy-markets-menuwrap');
 	var menuButton = button('jy-markets-btn', 'Indicators ▾', 'Add an indicator', function (e) {
@@ -261,13 +257,19 @@
 			return api('markets_drawing_save', drawing).then(function (data) { return data.drawing; });
 		},
 		remove: function (id) { return api('markets_drawing_delete', { id: id }); },
-		onToolChange: function (tool) {
-			Object.keys(toolButtons).forEach(function (key) {
-				toolButtons[key].classList.toggle('is-on', key === tool);
-				toolButtons[key].setAttribute('aria-pressed', key === tool ? 'true' : 'false');
-			});
+		onToolChange: function () {
+			if (sidebar) { sidebar.paint(); }
 		},
-		onError: failed('That line was not saved')
+		onError: failed('That drawing was not saved')
+	});
+
+	state.layout.tools = JM.Sidebar.normalize(state.layout.tools);
+	var sidebar = null;
+	sidebar = new JM.Sidebar(toolNav, favBar, {
+		drawings: drawings,
+		chart: chart,
+		tools: state.layout.tools,
+		onSave: function () { saveLayout(); }
 	});
 
 	document.addEventListener('keydown', function (e) {
