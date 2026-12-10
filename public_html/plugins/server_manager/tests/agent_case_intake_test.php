@@ -383,13 +383,10 @@ if ($shown !== null) {
 	check(preg_match('#href="/admin/server_manager/incident\?id=' . (int)$shown->key . '"#', $html) === 1,
 		'The row links to the incident\'s own page by id');
 
-	$notice = IncidentNotice::line_for(['needs_you' => 2, 'active' => 1, 'critical' => 0], 0);
+	$notice = Tracking::notice_for(array(IncidentTracking::count_for(['needs_you' => 2, 'active' => 1, 'critical' => 0])));
 	check(strpos($notice, '2 incidents need you, 1 still happening.') !== false && strpos($notice, 'alert-warning') !== false
 		&& strpos($notice, 'href="/admin/server_manager/incidents"') !== false,
 		'The incident line counts, is amber with nothing critical, and links the Incidents page');
-
-	check(IncidentNotice::line_for(['needs_you' => 0, 'active' => 0, 'critical' => 0], 0) === '',
-		'The incident line is silent with nothing to say');
 
 	$mail = RecipeCaseNotice::mail_body([
 		'id' => 9, 'source' => 'recipe:fail2ban', 'recipe' => 'fail2ban', 'status' => 'open',

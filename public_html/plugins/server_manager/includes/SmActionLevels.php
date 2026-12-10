@@ -97,7 +97,7 @@ final class SmActionLevels {
 			'publish_upgrade' => 8, 'toggle_keep' => 8, 'delete_upgrade' => 10, 'prune_archives' => 10,
 			'start_rollout' => 8, 'stop_rollout' => 8,
 		),
-		'incident' => array('triage' => 8, 'analyze' => 8, 'note' => 8),
+		'incident' => array('triage' => 8, 'analyze' => 8, 'note' => 8, 'unlink' => 8),
 		'incidents' => array('triage' => 8),
 		'fleet_security' => array('start_run' => 8, 'stop_run' => 8, 'withdraw_fix' => 8, 'retry_fix' => 8),
 	);

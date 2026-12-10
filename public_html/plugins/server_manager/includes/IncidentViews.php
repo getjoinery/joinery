@@ -92,6 +92,7 @@ class IncidentViews {
 			IncidentRecord::TRIAGE_SNOOZED  => 'bg-secondary',
 			IncidentRecord::TRIAGE_RESOLVED => $inc->awaiting_proof() ? 'bg-info' : 'bg-success',
 			IncidentRecord::TRIAGE_IGNORED  => 'bg-light text-dark',
+			IncidentRecord::TRIAGE_TRACKED  => 'bg-info',
 		);
 		$label = IncidentTriage::label($inc);
 		if ($t === IncidentRecord::TRIAGE_SNOOZED) {
@@ -190,8 +191,10 @@ class IncidentViews {
 		foreach ($incidents as $inc) {
 			$id = (int)$inc->key;
 			$html .= '<tr>';
+			// A tracked incident is settled where it is followed: no tick, and where is shown.
+			$tracked = $inc->triage() === IncidentRecord::TRIAGE_TRACKED;
 			if ($form !== '') {
-				$html .= '<td><input type="checkbox" name="ids[]" value="' . $id . '" form="' . self::e($form) . '" aria-label="Select incident ' . $id . '"></td>';
+				$html .= '<td>' . ($tracked ? '' : '<input type="checkbox" name="ids[]" value="' . $id . '" form="' . self::e($form) . '" aria-label="Select incident ' . $id . '">') . '</td>';
 			}
 			$html .= '<td>' . self::severity_badge($inc) . ' <a href="' . self::e(self::url($id)) . '"><strong>' . self::e(self::localize_times($inc->title())) . '</strong></a>';
 			$under = array();
@@ -210,7 +213,9 @@ class IncidentViews {
 			$html .= '<td class="text-nowrap">' . self::e(self::when($inc->get('inc_opened_time') ?: $inc->get('inc_create_time'))) . '</td>';
 			$by = self::person((int)$inc->get('inc_triage_usr_user_id'));
 			$html .= '<td><div class="d-flex flex-wrap gap-1">' . self::condition_badge($inc) . self::triage_badge($inc) . '</div>'
-				. ($by !== '' && $inc->triage() !== IncidentRecord::TRIAGE_NEW ? '<div class="small text-muted">by ' . self::e($by) . '</div>' : '') . '</td>';
+				. ($by !== '' && $inc->triage() !== IncidentRecord::TRIAGE_NEW ? '<div class="small text-muted">by ' . self::e($by) . '</div>' : '');
+			$where = Tracking::where_html(IncidentTracking::SOURCE, (string)$id);
+			$html .= ($where !== '' ? '<div class="small">' . $where . '</div>' : '') . '</td>';
 			$html .= '</tr>';
 		}
 		$html .= '</tbody></table></div>';

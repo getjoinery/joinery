@@ -188,21 +188,16 @@ foreach (array('<script>alert(1)', '<script>alert(3)', '<img src=x onerror') as 
 check(strpos($html, '&lt;script&gt;alert(3)') !== false, 'the comment is shown, escaped');
 check(strpos($list_html, 'RENDER FAILED') === false, 'the grouped list renders');
 
-section('Notice');
+section('What waits is counted for the header line');
 
 $reader = make_user('bri_reader', 9);
 $session->set_api_user($reader->key);
-check(strpos(ReceivedBugReport::admin_notice(), 'need you') !== false, 'an admin is told reports need them');
+$count = BugReportTracking::count($session);
+check($count['needs_you'] > 0 && strpos($count['sentence'], 'need') !== false && $count['url'] === BugReportTracking::LIST_URL,
+	'an admin who can read reports is counted for', (string)($count['sentence'] ?? ''));
+check(isset(Tracking::counts($session)[BugReportTracking::FAULT]), 'core\'s header line carries the sentence');
 $session->clear_api_user();
-$session->set_api_user($admin->key);
-if (class_exists('IncidentNotice')) {
-	// A management node's incident line counts them for its superadmins.
-	check(ReceivedBugReport::admin_notice() === '', 'a superadmin on a management node reads the count in the incident line instead');
-} else {
-	check(strpos(ReceivedBugReport::admin_notice(), 'need you') !== false, 'a superadmin is told reports need them');
-}
-$session->clear_api_user();
-check(ReceivedBugReport::admin_notice() === '', 'no one below permission 9 is told');
+check(BugReportTracking::count($session)['needs_you'] === 0, 'no one below the reports\' read level is counted for');
 
 section('Automatic reports: one per fault, site and version, with a count');
 
@@ -360,5 +355,143 @@ check(strpos($list_html, 'RENDER FAILED') === false && strpos($list_html, 'With 
 		&& strpos($list_html, 'value="' . $fp . '"') !== false && strpos($list_html, 'Mute') === false,
 	'the list ticks faults for one choice, and says nothing of Mute');
 
+section('Following a fault: tracked');
+
+// A made-up tracker stands in for wherever the site follows work.
+$trk = 'britest.t' . substr(md5(uniqid('', true)), 0, 6);
+$trk_notes = array();
+Tracking::tracker($trk, array(
+	'label'    => 'Follow it',
+	'start'    => function ($source, $ref) { return '/profile/x/track?source=' . rawurlencode($source) . '&ref=' . rawurlencode($ref); },
+	'describe' => function ($ref, $session) { return array('label' => 'Thing ' . $ref, 'url' => '/profile/x?c=' . $ref); },
+	'note'     => function ($ref, $text) use (&$trk_notes) { $trk_notes[] = $text; },
+));
+$bri_cleanup_links = function () {
+	foreach (array(BugReportTracking::FAULT, BugReportTracking::REPORT) as $source) {
+		foreach (new MultiTrackingLink(array('trl_source' => $source)) as $link) {
+			if (strpos((string)$link->get('trl_tracker'), 'britest.') === 0) {
+				$link->permanent_delete();
+			}
+		}
+	}
+};
+$bri_cleanup_links();   // anything an earlier run that crashed left behind
+register_shutdown_function($bri_cleanup_links);
+
+$trk_host = 'trk-' . substr(md5(uniqid('', true)), 0, 8) . '.example.org';
+// A file name of this run's own, so the fault's fingerprint is too.
+$trk_file = 'includes/Tracked' . substr(md5(uniqid('', true)), 0, 8) . '.php';
+$trk_error = array('kind' => 'Exception', 'file' => $trk_file, 'line' => '7', 'message' => 'Tracked fault',
+	'trace' => array('#0 ' . $trk_file . '(3): Tracked->run()'));
+$trk_bundle = function ($version, $automatic = true, $host = null) use ($trk_host, $trk_error) {
+	$b = array('format' => 1, 'occurrences' => 1, 'site' => array('host' => $host ?: $trk_host, 'version' => $version), 'error' => $trk_error);
+	if ($automatic) { $b['scope'] = 'automatic'; }
+	return json_encode($b);
+};
+$trk_receive = function ($bundle_json, $comment = '') {
+	$r = BugReportIntake::receive($bundle_json, $comment, null, '198.51.100.41');
+	harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $r->key);
+	return $r;
+};
+$client->version = '0.8.700';
+$t1 = $trk_receive($trk_bundle('0.8.700'));
+$tfp = (string)$t1->get('rbr_fingerprint');
+$state_of = function ($id) { return (string)(new ReceivedBugReport($id, TRUE))->get('rbr_status'); };
+
+$session->set_api_user($admin->key);
+$d = Tracking::describe(BugReportTracking::FAULT, $tfp, $session);
+check($d !== null && strpos($d['title'], 'Tracked fault') !== false && strpos($d['text'], $trk_file . ':7') !== false && $d['state'] === 'Needs you',
+	'a reader gets the fault described: title, where, how it stands', json_encode($d));
+$inbox = array_filter(Tracking::inbox($session, 500), function ($r) use ($tfp) { return $r['ref'] === $tfp; });
+check(count($inbox) === 1, 'the fault is in the inbox while it needs someone');
+$session->clear_api_user();
+check(Tracking::describe(BugReportTracking::FAULT, $tfp, $session) === null, 'someone who cannot read reports gets nothing');
+
+Tracking::link(BugReportTracking::FAULT, $tfp, $trk, '900', (int)$admin->key);
+check($state_of($t1->key) === 'tracked', 'linking sets the fault tracked');
+$session->set_api_user($admin->key);
+$inbox = array_filter(Tracking::inbox($session, 500), function ($r) use ($tfp) { return $r['ref'] === $tfp; });
+check(count($inbox) === 0, 'a tracked fault is out of the inbox');
+$refusal = '';
+try { Tracking::triage(BugReportTracking::FAULT, $tfp, 'resolved', $session); } catch (TrackingException $e) { $refusal = $e->getMessage(); }
+check($refusal !== '' && $state_of($t1->key) === 'tracked', 'a tracked fault cannot be settled from the inbox', $refusal);
+check(ReceivedBugReport::triage_group($tfp, 'resolved', (int)$admin->key) === 0 && $state_of($t1->key) === 'tracked', 'nor by a triage choice on its own page');
+
+$_GET = array('rbr_received_bug_report_id' => (string)$t1->key);
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$html = bri_render('plugins/bug_reports/admin/admin_bug_report.php');
+check(strpos($html, 'RENDER FAILED') === false && strpos($html, '>Unlink<') !== false && strpos($html, 'Followed on') !== false
+		&& strpos($html, '>Resolve<') === false && strpos($html, 'Snooze for') === false,
+	'its page says where it is followed and offers only Unlink', substr(strip_tags($html), 0, 300));
+$_GET = array('view' => 'grouped', 'state' => 'tracked');
+$list_html = bri_render('plugins/bug_reports/admin/admin_bug_reports.php');
+check(strpos($list_html, 'RENDER FAILED') === false && strpos($list_html, 'Thing 900') !== false && strpos($list_html, '>Unlink<') !== false
+		&& strpos($list_html, 'name="groups[]" value="' . $tfp . '"') === false,
+	'the Tracked tab lists it with where and Unlink, and no tick');
+$session->clear_api_user();
+
+$t2 = $trk_receive($trk_bundle('0.8.701'));
+check((string)$t2->get('rbr_status') === 'tracked', 'an automatic report of a tracked fault is filed tracked');
+$trk_notes = array();
+$t3 = $trk_receive($trk_bundle('0.8.700', false), 'It broke for me too.');
+check((string)$t3->get('rbr_status') === 'tracked', 'a person\'s report of a tracked fault is filed tracked');
+check(count($trk_notes) === 1 && strpos($trk_notes[0], 'It broke for me too.') !== false && strpos($trk_notes[0], $trk_host) !== false,
+	'and their words go where the fault is followed', implode(' | ', $trk_notes));
+
+section('Fixed in a release');
+
+Tracking::released($trk, '900', '0.8.705');
+$r1 = new ReceivedBugReport($t1->key, TRUE);
+check((string)$r1->get('rbr_status') === 'resolved' && (string)$r1->get('rbr_fixed_in') === '0.8.705', 'a release resolves the fault, fixed in that version');
+$session->set_api_user($admin->key);
+$d = Tracking::describe(BugReportTracking::FAULT, $tfp, $session);
+$session->clear_api_user();
+check($d !== null && $d['state'] === 'Resolved, fixed in 0.8.705', 'and says so', (string)($d['state'] ?? ''));
+
+$before = (int)$r1->get('rbr_occurrences');
+$trk_receive($trk_bundle('0.8.700'));
+$r1 = new ReceivedBugReport($t1->key, TRUE);
+check((string)$r1->get('rbr_status') === 'resolved' && (int)$r1->get('rbr_occurrences') === $before + 1,
+	'the same site, still on the old version, adds to the count and stays resolved');
+$other_old = $trk_receive($trk_bundle('0.8.702', true, 'other-' . $trk_host));
+check((string)$other_old->get('rbr_status') === 'resolved' && (string)$other_old->get('rbr_fixed_in') === '0.8.705',
+	'another site on an older version is filed resolved, with the fix\'s version');
+$trk_notes = array();
+$newer = $trk_receive($trk_bundle('0.8.706'));
+check((string)$newer->get('rbr_status') === 'new', 'a report from a version that has the fix makes the fault new');
+check(count($trk_notes) === 1 && strpos($trk_notes[0], 'after the fix in 0.8.705') !== false, 'and where it was followed hears the fix did not hold', implode(' | ', $trk_notes));
+
+section('Finished, reopened, unlinked');
+
+$f_error = $trk_error;
+$f_error['file'] = str_replace('Tracked', 'Second', $trk_file);
+$f_error['trace'] = array('#0 ' . $f_error['file'] . '(3): Second->run()');
+$f1 = $trk_receive(json_encode(array('format' => 1, 'scope' => 'automatic', 'occurrences' => 1,
+	'site' => array('host' => $trk_host, 'version' => '0.8.700'), 'error' => $f_error)));
+$ffp = (string)$f1->get('rbr_fingerprint');
+Tracking::link(BugReportTracking::FAULT, $ffp, $trk, '901', (int)$admin->key);
+Tracking::finished($trk, '901');
+$r = new ReceivedBugReport($f1->key, TRUE);
+check((string)$r->get('rbr_status') === 'resolved' && $r->get('rbr_fixed_in') === null, 'finishing with no release resolves the fault, as a person\'s Resolve does');
+Tracking::reopened($trk, '901');
+check($state_of($f1->key) === 'tracked', 'reopening where it is followed makes it tracked again');
+Tracking::unlink(BugReportTracking::FAULT, $ffp);
+check($state_of($f1->key) === 'new', 'unlinking puts it back in Needs you');
+
+section('A message with no recorded error is its own ticket');
+
+$lone = BugReportIntake::receive(json_encode(array('format' => 1, 'site' => array('host' => $trk_host, 'version' => '0.8.700'))), 'The events page confuses me.', null, '198.51.100.41');
+harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $lone->key);
+check(BugReportTracking::ticket_of($lone) === array(BugReportTracking::REPORT, (string)(int)$lone->key), 'it is followed by its own id');
+$session->set_api_user($admin->key);
+$d = Tracking::describe(BugReportTracking::REPORT, (string)(int)$lone->key, $session);
+$session->clear_api_user();
+check($d !== null && $d['title'] === 'The events page confuses me.', 'described by the member\'s words');
+Tracking::link(BugReportTracking::REPORT, (string)(int)$lone->key, $trk, '902', (int)$admin->key);
+check($state_of($lone->key) === 'tracked', 'linking sets it tracked');
+Tracking::finished($trk, '902');
+check($state_of($lone->key) === 'resolved', 'finishing resolves it');
+
+$bri_cleanup_links();
 BugReportIntake::useClient(null);
 harness_finish();

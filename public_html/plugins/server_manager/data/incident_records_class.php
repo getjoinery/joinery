@@ -58,7 +58,9 @@ class IncidentRecord extends SystemBase {
 	const TRIAGE_SNOOZED  = 'snoozed';
 	const TRIAGE_RESOLVED = 'resolved';
 	const TRIAGE_IGNORED  = 'ignored';
-	const TRIAGE_STATES = array(self::TRIAGE_NEW, self::TRIAGE_SNOOZED, self::TRIAGE_RESOLVED, self::TRIAGE_IGNORED);
+	/** Being followed somewhere (core's Tracking, IncidentTracking). Set only by linking. */
+	const TRIAGE_TRACKED  = 'tracked';
+	const TRIAGE_STATES = array(self::TRIAGE_NEW, self::TRIAGE_SNOOZED, self::TRIAGE_RESOLVED, self::TRIAGE_IGNORED, self::TRIAGE_TRACKED);
 
 	/** Critical: visitors or data are at risk now. Warning: everything else. */
 	const SEVERITY_CRITICAL = 'critical';
@@ -259,7 +261,7 @@ class MultiIncidentRecord extends SystemMultiBase {
 		// 'new' includes those ended snoozes, and 'snoozed' only the ones still
 		// running. 'waiting' is resolved and still happening, 'resolved' is
 		// resolved and cleared. So every incident is in exactly one of new,
-		// snoozed, waiting, resolved and ignored.
+		// snoozed, tracked, waiting, resolved and ignored.
 		if (isset($this->options['view'])) {
 			switch ($this->options['view']) {
 				case 'needs_you':
@@ -277,6 +279,7 @@ class MultiIncidentRecord extends SystemMultiBase {
 				case 'resolved':
 					$filters['(inc_triage'] = "= 'resolved' AND inc_status = 'closed')";
 					break;
+				case 'tracked':
 				case 'ignored':
 					$filters['inc_triage'] = [$this->options['view'], PDO::PARAM_STR];
 					break;

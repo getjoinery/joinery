@@ -41,3 +41,7 @@ UploadPurposeRegistry::register('boards_attachment', array(
 		return null;
 	},
 ));
+
+// A card is a place another feature's item can be followed to done
+// (docs/tracking.md): "Make a card" appears on that feature's pages.
+BoardsTracking::register();

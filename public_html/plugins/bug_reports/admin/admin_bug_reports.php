@@ -12,6 +12,12 @@
  * Reopen or a snooze to every report of each (POST). Every report lists them
  * one by one, filtered by host, version, verification or status.
  *
+ * A fault can be followed to done wherever the site follows work (core's
+ * Tracking: a card on a board, where Boards is on). A fault being followed is
+ * Tracked: it shows where, and is settled there, so the only choice here is
+ * Unlink.
+ *
+ * @version 1.4.0 - Tracked: follow a fault to done (Tracking), see where, Unlink; fixed in a version
  * @version 1.3.0 - Resolve, Ignore, Snooze and Reopen on the ticked faults, with an incident list's tabs;
  *                  Mute, Unmute and Mark all seen are gone
  * @version 1.2.0 - Mute and Unmute on a group
@@ -33,6 +39,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '')
 	} catch (ReceivedBugReportException $e) {
 		// A value the form never offers: nothing changed.
 	}
+	$back = (string)($_POST['back'] ?? '');
+	header('Location: ' . (strpos($back, $self_url) === 0 ? $back : $self_url));
+	exit;
+}
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'unlink') {
+	// Stop following a fault: it goes back to needing someone.
+	Access::demand(ReceivedBugReport::access_level('write'), $session);
+	Tracking::unlink(BugReportTracking::FAULT, (string)($_POST['group'] ?? ''));
 	$back = (string)($_POST['back'] ?? '');
 	header('Location: ' . (strpos($back, $self_url) === 0 ? $back : $self_url));
 	exit;
@@ -97,15 +112,32 @@ if ($view === 'grouped') {
 		$fw->end_form();
 		echo '</div>';
 
-		$page->tableheader(array('', 'Error', 'Where', 'Sites', 'Reports', 'Times seen', 'Need you', 'Newest version', 'First', 'Last', 'Status'),
+		$page->tableheader(array('', 'Error', 'Where', 'Sites', 'Reports', 'Times seen', 'Need you', 'Newest version', 'First', 'Last', 'Status', 'Follow it'),
 			array('title' => ReceivedBugReport::GROUP_VIEWS[$state]));
 		foreach ($groups as $g) {
 			$hash = (string)$g['hash'];
 			$label = $hash === '' ? 'No recorded error (message only)' : ($g['kind'] ?: 'Error');
 			// Reports with no recorded error are each their own: triaged one by one, on their pages.
-			$pick = ReceivedBugReport::is_group_key($hash)
+			// A fault being followed is settled where it is followed: no tick, and Unlink in place of the button.
+			$is_fault = ReceivedBugReport::is_group_key($hash);
+			$tracked = (string)$g['state'] === ReceivedBugReport::STATUS_TRACKED;
+			$pick = $is_fault && !$tracked
 				? '<input type="checkbox" name="groups[]" value="' . $e($hash) . '" form="report_bulk" aria-label="Select this error">'
 				: '';
+			$where = $is_fault ? Tracking::where_html(BugReportTracking::FAULT, $hash, $session) : '';
+			$status = $e(ReceivedBugReport::state_words((string)$g['state'], $g['snooze_until'], $g['ignored_through'], $tz, $g['fixed_in']));
+			if ($where !== '') {
+				$status = $tracked ? $where : $status . '<br><small>' . $where . '</small>';
+			}
+			$follow = '';
+			if ($is_fault && $tracked) {
+				$follow = AdminPage::action_button('Unlink', $self_url, array(
+					'hidden'  => array('action' => 'unlink', 'group' => $hash, 'back' => $self_url . '?view=grouped&state=' . $state),
+					'confirm' => 'Stop following this error? It goes back to needing you.',
+				));
+			} elseif ($is_fault) {
+				$follow = Tracking::start_links(BugReportTracking::FAULT, $hash);
+			}
 			$page->disprow(array(
 				$pick,
 				'<a href="?view=all&amp;group=' . urlencode($hash) . '">' . $e($label) . '</a><br><small>'
@@ -118,7 +150,8 @@ if ($view === 'grouped') {
 				$e($g['newest_version']),
 				$e(LibraryFunctions::convert_time($g['first_time'], 'UTC', $tz, 'M j, Y')),
 				$e(LibraryFunctions::convert_time($g['last_time'], 'UTC', $tz, 'M j, Y g:i A')),
-				$e(ReceivedBugReport::state_words((string)$g['state'], $g['snooze_until'], $g['ignored_through'], $tz)),
+				$status,
+				$follow,
 			));
 		}
 		$page->endtable();
@@ -128,6 +161,8 @@ if ($view === 'grouped') {
 		. '<strong>Ignore</strong> one you have decided to live with: its reports keep counting but stay quiet while it happens on the versions '
 		. 'already reported; the first report from a newer version brings it back. <strong>Snooze</strong> puts it back in Needs you when it ends. '
 		. '<strong>Reopen</strong> puts it back now. Each applies to every report of the error, from every site. '
+		. 'An error being <strong>followed</strong> somewhere (Tracked) is settled there: finishing it resolves the error here, '
+		. 'and a release that names it marks it fixed in that version, after which sites still on older versions no longer bring it back. '
 		. 'A member\'s own report always arrives needing you.</p>';
 } else {
 	$options = array();
@@ -158,7 +193,7 @@ if ($view === 'grouped') {
 			$e($verdicts[$r->get('rbr_verdict')] ?? (string)$r->get('rbr_verdict')),
 			'<small>' . $e(mb_substr((string)($r->get('rbr_error_location') ?: $r->get('rbr_error_message')), 0, 80)) . '</small>',
 			(int)$r->get('rbr_occurrences') . ((bool)$r->get('rbr_automatic') ? ' (automatic)' : ''),
-			$e(ReceivedBugReport::state_words($r->status(), $r->get('rbr_snooze_until'), $r->get('rbr_ignored_through'), $tz)),
+			$e(ReceivedBugReport::state_words($r->status(), $r->get('rbr_snooze_until'), $r->get('rbr_ignored_through'), $tz, $r->get('rbr_fixed_in'))),
 		));
 	}
 	$page->endtable($pager);

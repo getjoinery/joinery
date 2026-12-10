@@ -720,6 +720,14 @@
 			title.addEventListener('keydown', function (e) { if (e.key === 'Enter') { renameListInline(title, l); } });
 		}
 		append(node._head, [title, el('span', { class: 'jy-boards-list-count', text: String(count) })]);
+		var roleWords = { done: 'Done', shipped: 'Released' };
+		if (isAdmin() && !S.board.archived) {
+			node._head.appendChild(el('button', { type: 'button', class: 'jy-boards-list-role' + (l.role ? ' is-set' : ''),
+				title: 'What this list means', 'aria-label': 'What the list ' + l.name + ' means',
+				text: roleWords[l.role] || 'Meaning…', on: { click: function () { listRoleDialog(l); } } }));
+		} else if (l.role) {
+			node._head.appendChild(el('span', { class: 'jy-boards-list-role is-set', text: roleWords[l.role] }));
+		}
 		if (canEdit()) {
 			node._head.appendChild(el('button', { type: 'button', class: 'jy-boards-iconbtn', title: 'Archive this list', 'aria-label': 'Archive list ' + l.name,
 				on: { click: function () {
@@ -728,6 +736,23 @@
 					});
 				} } }, [icon('close', 14)]));
 		}
+	}
+
+	/** What a list means: nothing, done (cards dropped here are ticked done), or where released cards land. */
+	function listRoleDialog(l) {
+		var d = openDialog({ title: 'What “' + l.name + '” means', cls: 'jy-boards-dialog--small' });
+		var sel = select([
+			['', 'Nothing special'],
+			['done', 'Cards here are done'],
+			['shipped', 'Released cards land here']
+		], l.role || '');
+		d.body.appendChild(el('label', { class: 'jy-boards-field' }, [el('span', { text: 'This list' }), sel]));
+		d.body.appendChild(el('p', { class: 'jy-boards-muted', text: 'A card dropped on a done list is ticked done, and whatever it was following for another part of the site is told it is dealt with. A board has one list for released cards.' }));
+		d.foot.appendChild(button('Cancel', 'btn-secondary', d.close));
+		d.foot.appendChild(button('Save', 'btn-primary', function () {
+			d.close();
+			run(api_('boards_list_save', { op: 'set_role', list_id: l.id, role: sel.value })).then(function (r) { if (r) { S.lists = r.lists; syncLists(); } });
+		}));
 	}
 
 	function renameListInline(title, l) {
@@ -1436,6 +1461,44 @@
 			: 'From an email in a mailbox you can\'t open.' });
 	}
 
+	/** How many things the card is still following for other parts of the site. */
+	function openTickets(dt) {
+		return (dt.tickets || []).filter(function (t) { return !t.done; }).length;
+	}
+	function letGoWords(n) {
+		return (n === 1 ? 'The item it is following goes' : 'The ' + n + ' items it is following go') + ' back to needing someone.';
+	}
+
+	/** What the card is following for other parts of the site, each as this viewer may be told. */
+	function renderTickets(dt, editor) {
+		var list = el('ul', { class: 'jy-boards-tickets' });
+		dt.tickets.forEach(function (t) {
+			var what;
+			if (t.state === 'open') {
+				what = [t.kind ? t.kind + ': ' : '', t.url ? el('a', { href: t.url, target: '_blank', rel: 'noopener', text: t.title || 'Open it' }) : (t.title || 'An item')];
+				if (t.words) { what.push(el('span', { class: 'jy-boards-muted', text: ' · ' + t.words })); }
+			} else if (t.state === 'closed') {
+				what = [(t.kind ? t.kind + ': ' : '') + 'an item you can\'t open, or that is no longer there.'];
+			} else {
+				what = ['An item from a part of the site that is not switched on.'];
+			}
+			if (t.detail) { what.push(el('span', { class: 'jy-boards-muted', text: ' · released in ' + t.detail })); }
+			if (t.done) { what.push(el('span', { class: 'jy-boards-muted', text: ' · told it is done' })); }
+			var row = el('li', {}, what);
+			if (editor) {
+				row.appendChild(el('button', { type: 'button', class: 'btn btn-secondary btn-sm jy-boards-ticket-unlink', text: 'Unlink',
+					on: { click: function () {
+						confirmDialog('Stop following this on the card?' + (t.done ? '' : ' It goes back to needing someone.'), 'Unlink', function () {
+							cardOp({ op: 'unlink_ticket', source: t.source, ref: t.ref });
+						});
+					} } }));
+			}
+			list.appendChild(row);
+		});
+		return sectionEl('Following', [list,
+			el('p', { class: 'jy-boards-muted', text: 'Marking this card done tells each of these it is dealt with.' })]);
+	}
+
 	function renderCardBack() {
 		if (!CB || !CB.detail) { return; }
 		var dt = CB.detail, card = dt.card;
@@ -1474,7 +1537,7 @@
 			el('div', { class: 'jy-boards-cb-headtext' }, [
 				title,
 				el('p', { class: 'jy-boards-muted' }, [
-					'in list ', el('strong', { text: card.list_name }),
+					'Card ' + card.id + ' · in list ', el('strong', { text: card.list_name }),
 					card.is_template ? ' · Template card' : ''
 				]),
 				sourceEmailLine(dt.source_email)
@@ -1518,6 +1581,7 @@
 		}
 		if (meta.children.length) { main.appendChild(meta); }
 
+		if (dt.tickets && dt.tickets.length) { main.appendChild(renderTickets(dt, editor)); }
 		main.appendChild(renderDescription(dt, editor));
 		dt.checklists.forEach(function (c) { main.appendChild(renderChecklist(c, editor)); });
 		if (dt.attachments.length) { main.appendChild(renderAttachments(dt, editor)); }
@@ -1542,11 +1606,16 @@
 		if (card.archived && (editor || dt.role === 'editor' || admin)) {
 			sideBtn('Restore', function () { cardOp({ op: 'restore' }); }, 'btn-primary');
 		} else if (editor) {
-			sideBtn('Archive', function () { cardOp({ op: 'archive' }).then(function (d) { if (d) { toast('Card archived.'); } }); });
+			sideBtn('Archive', function () {
+				var go = function () { cardOp({ op: 'archive' }).then(function (d) { if (d) { toast('Card archived.'); } }); };
+				var open = openTickets(dt);
+				if (open && !card.is_done) { confirmDialog('Archive this card? ' + letGoWords(open), 'Archive card', go); } else { go(); }
+			});
 		}
 		if (admin) {
 			sideBtn('Delete', function () {
-				confirmDialog('Delete this card? It disappears for everyone. A site admin can still remove it for good.', 'Delete card', function () { cardOp({ op: 'delete' }); }, true);
+				var open = openTickets(dt);
+				confirmDialog('Delete this card? It disappears for everyone. A site admin can still remove it for good.' + (open ? ' ' + letGoWords(open) : ''), 'Delete card', function () { cardOp({ op: 'delete' }); }, true);
 			}, 'btn-danger-soft');
 		}
 
@@ -1840,6 +1909,10 @@
 			case 'checklist.item_done': return (d.is_done ? 'completed' : 'reopened') + ' “' + (d.text || '') + '”' + (d.checklist ? ' in ' + d.checklist : '');
 			case 'comment.added': return 'commented';
 			case 'attachment.added': return 'attached “' + (d.name || '') + '”';
+			case 'tracked.linked': return 'started following “' + (d.title || 'an item') + '” on this card';
+			case 'tracked.unlinked': return 'stopped following an item on this card';
+			case 'tracked.note': return 'noted: ' + (d.text || '');
+			case 'tracked.released': return 'released this' + (d.detail ? ' in ' + d.detail : '');
 			default: return a.verb;
 		}
 	}
@@ -1848,7 +1921,7 @@
 		var list = el('ul', { class: 'jy-boards-activity' });
 		dt.activity.forEach(function (a) {
 			list.appendChild(el('li', {}, [
-				el('strong', { text: a.user ? a.user.name : 'Someone' }), ' ' + activityText(a),
+				el('strong', { text: a.user ? a.user.name : 'The site' }), ' ' + activityText(a),
 				el('small', { class: 'jy-boards-muted', text: ' · ' + fmtStamp(a.created) })
 			]));
 		});
@@ -2554,11 +2627,14 @@
 		}
 		if (key === 'c' || key === 'C') {
 			e.preventDefault();
-			run(api_('boards_card_save', { op: 'archive', card_id: id })).then(function (r) {
-				if (!r) { return; }
-				delete S.cards[id]; syncAllCards(); if (CB && CB.id === id) { closeCard(); }
-				toast('Card archived.');
-			});
+			var archiveNow = function () {
+				run(api_('boards_card_save', { op: 'archive', card_id: id })).then(function (r) {
+					if (!r) { return; }
+					delete S.cards[id]; syncAllCards(); if (CB && CB.id === id) { closeCard(); }
+					toast('Card archived.');
+				});
+			};
+			if (c.tickets && !c.is_done) { confirmDialog('Archive this card? ' + letGoWords(c.tickets), 'Archive card', archiveNow); } else { archiveNow(); }
 		}
 	}
 

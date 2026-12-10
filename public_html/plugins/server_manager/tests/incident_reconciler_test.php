@@ -397,7 +397,12 @@ $main->query('SELECT pg_advisory_unlock(' . IncidentReconciler::LOCK_KEY . ')');
 $settings = Globalvars::get_instance();
 $other = new PDO('pgsql:host=localhost port=5432 dbname=' . $settings->get_setting('dbname'),
 	$settings->get_setting('dbusername'), $settings->get_setting('dbpassword'));
-$held = (bool)$other->query('SELECT pg_try_advisory_lock(' . IncidentReconciler::LOCK_KEY . ')')->fetchColumn();
+// Waits for the lock: the site's own scheduled pass may hold it for a moment
+// between this test letting go and the other connection asking.
+$other->query('SELECT pg_advisory_lock(' . IncidentReconciler::LOCK_KEY . ')');
+$held = (int)$main->query('SELECT count(*) FROM pg_locks WHERE locktype = \'advisory\' AND granted'
+	. ' AND ((classid::bigint << 32) | objid::bigint) = ' . IncidentReconciler::LOCK_KEY
+	. ' AND pid <> pg_backend_pid()')->fetchColumn() === 1;
 check($held, 'Setup: another connection holds the lock');
 $c = $pass();
 check($c['busy'] === true, 'A pass while another holds the lock does nothing', json_encode($c));

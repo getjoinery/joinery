@@ -7,6 +7,10 @@
  * report of its fault (this report alone when it recorded no error).
  * Everything shown came from another machine and is escaped.
  *
+ * A fault being followed somewhere (Tracked, core's Tracking) shows where and
+ * is settled there: this page then offers only Unlink.
+ *
+ * @version 1.4.0 - Tracked: follow the fault to done, see where, Unlink; fixed in a version
  * @version 1.3.0 - Resolve, Ignore, Snooze and Reopen on the fault; Mark seen, Mark closed and Unmute are gone
  * @version 1.2.1 - a missing report answers 404 through assert_found(), not a raw status line
  *                  the error page then tried to set again (a warning on PHP 8.5)
@@ -33,6 +37,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '')
 	exit;
 }
 
+list($ticket_source, $ticket_ref) = BugReportTracking::ticket_of($report);
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && ($_POST['action'] ?? '') === 'unlink') {
+	// Stop following the fault: it goes back to needing someone.
+	Access::demand(ReceivedBugReport::access_level('write'), $session);
+	Tracking::unlink($ticket_source, $ticket_ref);
+	header('Location: /plugins/bug_reports/admin/admin_bug_report?rbr_received_bug_report_id=' . (int)$report->key);
+	exit;
+}
+$tracked = $report->status() === ReceivedBugReport::STATUS_TRACKED;
+$where = Tracking::where_html($ticket_source, $ticket_ref, $session);
+
 $tz = $session->get_timezone();
 $page = new AdminPage();
 $page->admin_header(array(
@@ -54,9 +69,10 @@ $hidden = array('rbr_received_bug_report_id' => (int)$report->key);
 $page->begin_box(array('title' => 'Report ' . (int)$report->key));
 echo '<table class="data"><tbody>';
 $rows = array(
-	'Status'   => htmlspecialchars(ReceivedBugReport::state_words($report->status(), $report->get('rbr_snooze_until'), $report->get('rbr_ignored_through'), $tz))
+	'Status'   => htmlspecialchars(ReceivedBugReport::state_words($report->status(), $report->get('rbr_snooze_until'), $report->get('rbr_ignored_through'), $tz, $report->get('rbr_fixed_in')))
 		. ($report->status() === ReceivedBugReport::STATUS_RESOLVED && $report->get('rbr_closed_time')
-			? ', ' . htmlspecialchars(LibraryFunctions::convert_time($report->get('rbr_closed_time'), 'UTC', $tz, 'M j, Y')) : ''),
+			? ', ' . htmlspecialchars(LibraryFunctions::convert_time($report->get('rbr_closed_time'), 'UTC', $tz, 'M j, Y')) : '')
+		. ($where !== '' ? '. ' . $where : ''),
 	'Received' => htmlspecialchars(LibraryFunctions::convert_time($report->get('rbr_received_time'), 'UTC', $tz, 'M j, Y g:i A')),
 	'Site'     => htmlspecialchars((string)$report->get('rbr_claimed_host')),
 	'Version'  => htmlspecialchars((string)$report->get('rbr_claimed_version')),
@@ -74,6 +90,17 @@ foreach ($rows as $label => $value) {
 }
 echo '</tbody></table>';
 echo '<div class="d-flex flex-wrap align-items-end gap-2 mb-2">';
+if ($tracked) {
+	// Settled where it is followed: the one choice here is to stop following it.
+	echo AdminPage::action_button('Unlink', $base, array(
+		'hidden'  => $hidden + array('action' => 'unlink'),
+		'confirm' => 'Stop following this? It goes back to needing you.',
+	));
+	echo '</div><p class="small text-muted">This is being followed, so it is settled there: finishing it resolves '
+		. 'the reports here. Unlink puts them back in Needs you.</p>';
+	$page->end_box();
+} else {
+echo Tracking::start_links($ticket_source, $ticket_ref);
 foreach (ReceivedBugReport::VERBS as $state => $verb) {
 	if ($state === $report->status()) {
 		continue;
@@ -103,6 +130,7 @@ echo '<p class="small text-muted">' . ($in_group > 1
 	. ' Resolve: if it happens again it needs you again. Ignore: quiet while it happens on the versions already reported. '
 	. 'Snooze: back in Needs you when it ends. Reopen: back now.</p>';
 $page->end_box();
+}
 
 $page->begin_box(array('title' => (bool)$report->get('rbr_automatic') ? 'Description' : 'What the member wrote'));
 echo '<p style="white-space: pre-wrap">' . htmlspecialchars((string)$report->get('rbr_comment') !== '' ? (string)$report->get('rbr_comment') : '(none: sent automatically)') . '</p>';

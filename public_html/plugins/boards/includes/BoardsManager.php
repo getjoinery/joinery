@@ -394,6 +394,26 @@ class BoardsManager {
 		});
 	}
 
+	/**
+	 * Say what a list means: nothing, done, or shipped. A board has at most
+	 * one shipped list, so choosing it takes the role from any other.
+	 */
+	public static function setListRole(Board $board, BoardList $list, int $user_id, string $role): void {
+		if (!isset(BoardList::ROLES[$role])) {
+			throw new BoardsRefusal('That is not something a list can mean.');
+		}
+		Boards::transaction(function () use ($board, $list, $user_id, $role) {
+			if ($role === BoardList::ROLE_SHIPPED) {
+				$q = DbConnector::GetPreparedStatement('UPDATE bls_lists SET bls_role = NULL WHERE bls_bbd_board_id = ? AND bls_role = ? AND bls_list_id <> ?');
+				$q->execute(array((int)$board->key, BoardList::ROLE_SHIPPED, (int)$list->key));
+			}
+			$list->set('bls_role', $role === BoardList::ROLE_NONE ? null : $role);
+			$list->save();
+			$list->load();
+			Boards::log((int)$board->key, null, $user_id, 'list.moved', array('quiet' => true, 'list_id' => (int)$list->key));
+		});
+	}
+
 	public static function archiveList(Board $board, BoardList $list, int $user_id): void {
 		Boards::transaction(function () use ($board, $list, $user_id) {
 			$list->set('bls_archived_time', 'now()');

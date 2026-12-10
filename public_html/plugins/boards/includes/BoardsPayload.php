@@ -97,6 +97,7 @@ class BoardsPayload {
 			'name'     => (string)$row['bls_name'],
 			'position' => (float)$row['bls_position'],
 			'archived' => !empty($row['bls_archived_time']),
+			'role'     => (string)($row['bls_role'] ?? ''),
 		);
 	}
 
@@ -214,6 +215,12 @@ class BoardsPayload {
 			'SELECT bat_bcd_card_id, COUNT(*) FROM bat_attachments WHERE bat_bcd_card_id = ANY(?::bigint[]) GROUP BY bat_bcd_card_id',
 			function (&$out, $r) { $out[(int)$r[0]] = (int)$r[1]; });
 
+		// How many things each card is still following for other features (BoardsTracking).
+		$tickets = $by_card(
+			"SELECT trl_tracker_ref, COUNT(*) FROM trl_tracking_links
+			  WHERE trl_tracker = '" . BoardsTracking::TRACKER . "' AND trl_state = 'open' AND trl_tracker_ref = ANY(?::text[]) GROUP BY trl_tracker_ref",
+			function (&$out, $r) { $out[(int)$r[0]] = (int)$r[1]; });
+
 		$out = array();
 		foreach ($rows as $row) {
 			$id = (int)$row['bcd_card_id'];
@@ -229,6 +236,7 @@ class BoardsPayload {
 				'checklist'       => $checklists[$id] ?? array('total' => 0, 'done' => 0),
 				'comments'        => $comments[$id] ?? 0,
 				'attachments'     => $attachments[$id] ?? 0,
+				'tickets'         => $tickets[$id] ?? 0,
 				'cover'           => self::coverUrl($row['bcd_cover_fil_file_id']),
 				'has_description' => trim((string)$row['bcd_description']) !== '',
 				'is_template'     => self::bool($row['bcd_is_template']),
@@ -328,6 +336,9 @@ class BoardsPayload {
 			// The email this card was made from, as this viewer may see it: a link when they
 			// can open its mailbox, otherwise a sentence that says why not.
 			'source_email' => BoardsEmail::sourceEmail($card, $user_id),
+			// What this card is following for other features (a received fault, an
+			// incident), each as its source describes it to this viewer.
+			'tickets'      => BoardsTracking::tickets($card_id, SessionControl::get_instance()),
 		);
 	}
 

@@ -6,9 +6,9 @@
  * Registrations only: no request work, no output, nothing that assumes a
  * signed-in user.
  *
- * Registers the one admin-header line that says what needs a person
- * (IncidentNotice: how many incidents need you, and problem reports that need you, from
- * sites), the same count beside the Incidents menu entry (AdminMenuCounts),
+ * Registers incidents with core's Tracking (IncidentTracking: the admin
+ * header's sentence about incidents, the inbox's rows, and following an
+ * incident to done), the count beside the Incidents menu entry (AdminMenuCounts),
  * and the conditions this management node watches on every node as incident
  * sources (IncidentSources), which the Reconcile Incidents task turns into
  * incidents (incident_triage.md). All read stored facts and never probe.
@@ -57,6 +57,8 @@
  * @version 1.9 - plane:test_cloud_cleanup (specs/test_cloud_account_and_prod_management.md WP3)
  * @version 1.8 - plane:release_log and plane:release_log_blind (spec release_transparency, O6)
  * @version 1.7 - plane:machine_transfer (specs/node_outbound_and_transfer.md WP1)
+ * @version 1.7 - incidents register with core's Tracking (IncidentTracking); the fleet_incidents notice is gone,
+ *                its sentence being Tracking's
  * @version 1.6 - incident analysis registers its token spend with joinery_ai's CostGuard
  * @version 1.5 - every plane source (backups three ways, failed units, certificates, agent silent,
  *                unmanageable, monitoring broken); the fleet_failed_units, fleet_failing_recipes and
@@ -68,7 +70,8 @@
  * @version 1.0
  */
 
-AdminNotices::register('fleet_incidents', array('IncidentNotice', 'render'));
+// Incidents are followed to done, and counted in the admin header's one line, through core's Tracking.
+IncidentTracking::register();
 AdminMenuCounts::register('server-manager-incidents', array('IncidentNotice', 'menu_count'));
 foreach (array('IncidentSourceSiteDown', 'IncidentSourceBackupFailed', 'IncidentSourceBackupsStopped', 'IncidentSourceBackupUnverified',
 	'IncidentSourceFailedUnits', 'IncidentSourceCertificate', 'IncidentSourceAgentSilent', 'IncidentSourceUnmanageable',

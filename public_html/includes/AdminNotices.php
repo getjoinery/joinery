@@ -19,6 +19,7 @@
  * is all a plugin needs. A renderer that throws is logged and skipped — an
  * admin page never fails to render because a notice could not decide.
  *
+ * @version 1.13 - tracking joins the core notices (specs/issue_tracking.md WP1)
  * @version 1.12 - secret_replacement joins the core notices (specs/security_weak_spots_2026_11.md WP6)
  * @version 1.11 - vault_host joins the core notices (specs/security_weak_spots_2026_11.md WP3)
  * @version 1.10 - unseal_daemon joins the core notices (specs/unseal_daemon.md WP3)
@@ -93,6 +94,10 @@ class AdminNotices {
 			// log excerpts, and here is the switch. Silent once acknowledged,
 			// and never shown on a node connected after the switch existed.
 			'agent_log_access' => array('AgentLogAccessNotice', 'render'),
+			// What waits for a person, from every source that has things to
+			// follow (received faults, incidents): one line, however many
+			// sources speak. Silent while nothing waits.
+			'tracking'       => array('Tracking', 'notice'),
 		);
 	}
 

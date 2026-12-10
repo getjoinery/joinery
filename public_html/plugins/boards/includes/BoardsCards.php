@@ -137,8 +137,9 @@ class BoardsCards {
 		$told = array();       // people a more specific message already reached
 		$activity = array();   // [summary] for the watchers, in order
 		$mention_ids = array();
+		$done_now = null;      // the done tick's new value, when it changed
 
-		Boards::transaction(function () use ($card, $board_id, $card_id, $user_id, $changes, $mentions, &$activity, &$mention_ids) {
+		Boards::transaction(function () use ($card, $board_id, $card_id, $user_id, $changes, $mentions, &$activity, &$mention_ids, &$done_now) {
 			Boards::lockAndReload($card);
 			$actor = Boards::person($user_id)['name'];
 
@@ -177,6 +178,7 @@ class BoardsCards {
 				$new = (bool)$changes['is_done'];
 				if ($new !== $old) {
 					$card->set('bcd_is_done', $new);
+					$done_now = $new;
 					Boards::log($board_id, $card_id, $user_id, 'card.done', array('is_done' => $new));
 					$activity[] = $actor . ' marked this card ' . ($new ? 'done' : 'not done') . '.';
 				}
@@ -192,6 +194,10 @@ class BoardsCards {
 		}
 		foreach ($activity as $summary) {
 			BoardsNotifier::activity($board, $card, $user_id, $summary, $told);
+		}
+		// What the card follows for other features hears finished or reopened.
+		if ($done_now !== null) {
+			BoardsTracking::doneChanged($card, $done_now);
 		}
 		return $card;
 	}
@@ -233,13 +239,16 @@ class BoardsCards {
 		$to_list_id = (int)$target->key;
 		$changed_list = false;
 		$from_name = '';
+		$from_role = BoardList::ROLE_NONE;
 
-		Boards::transaction(function () use ($card, $board, $target, $user_id, $prev_id, $next_id, $to_list_id, &$changed_list, &$from_name) {
+		Boards::transaction(function () use ($card, $board, $target, $user_id, $prev_id, $next_id, $to_list_id, &$changed_list, &$from_name, &$from_role) {
 			Boards::lockAndReload($card);
 			$from_list_id = (int)$card->get('bcd_bls_list_id');
 			$changed_list = $from_list_id !== $to_list_id;
 			if ($changed_list && BoardList::check_if_exists($from_list_id)) {
-				$from_name = (string)(new BoardList($from_list_id, TRUE))->get('bls_name');
+				$from = new BoardList($from_list_id, TRUE);
+				$from_name = (string)$from->get('bls_name');
+				$from_role = $from->role();
 			}
 			$position = Boards::computePosition('card', $to_list_id, $prev_id, $next_id, (int)$card->key);
 			$card->set('bcd_bls_list_id', $to_list_id);
@@ -255,6 +264,8 @@ class BoardsCards {
 		if ($changed_list) {
 			BoardsNotifier::activity($board, $card, $user_id,
 				Boards::person($user_id)['name'] . ' moved this card from ' . $from_name . ' to ' . $target->get('bls_name') . '.');
+			// A list that means done ticks the card; leaving one unticks it.
+			BoardsTracking::applyListRole($card, $board, $from_role, $target->role(), $user_id);
 		}
 		return $card;
 	}
@@ -278,6 +289,8 @@ class BoardsCards {
 		self::checkCapacity($to);
 
 		$card_id = (int)$card->key;
+		$from_list_id = (int)$card->get('bcd_bls_list_id');
+		$from_role = BoardList::check_if_exists($from_list_id) ? (new BoardList($from_list_id, TRUE))->role() : BoardList::ROLE_NONE;
 
 		Boards::transaction(function () use ($card, $card_id, $from, $to, $target, $user_id, $prev_id, $next_id) {
 			$db = DbConnector::get_instance()->get_db_link();
@@ -341,6 +354,8 @@ class BoardsCards {
 			Boards::log((int)$to->key, $card_id, $user_id, 'card.moved', array(
 				'arrived_from_another_board' => true, 'to_list_id' => (int)$target->key, 'to' => (string)$target->get('bls_name')));
 		});
+		// The card keeps what it follows; the list it lands in still says whether it is done.
+		BoardsTracking::applyListRole($card, $to, $from_role, $target->role(), $user_id);
 		return $card;
 	}
 
@@ -428,6 +443,8 @@ class BoardsCards {
 			$card->load();
 			Boards::log((int)$board->key, (int)$card->key, $user_id, 'card.archived', array());
 		});
+		// An unfinished card's tickets go back to where they came from.
+		BoardsTracking::cardGone($card, false);
 	}
 
 	/** Bring an archived card back to the bottom of its list (or the first live list if its own is archived). */
@@ -465,6 +482,7 @@ class BoardsCards {
 			// The poll learns a card is gone from the activity on it.
 			Boards::log((int)$board->key, (int)$card->key, $user_id, 'card.archived', array('deleted' => true, 'quiet' => true));
 		});
+		BoardsTracking::cardGone($card, true);
 	}
 
 	// ------------------------------------------------------------------

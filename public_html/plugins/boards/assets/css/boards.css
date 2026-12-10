@@ -540,3 +540,14 @@ body.jy-boards-dragging { cursor: grabbing; -webkit-user-select: none; user-sele
 .jy-boards-row > .jy-boards-input { flex: 1 1 14rem; min-width: 0; }
 .jy-boards-menusec h4 { margin: 14px 0 4px; font-size: 0.9rem; }
 .jy-boards-frompage { max-width: 36rem; }
+
+/* What a list means (done, released): a quiet button for a board admin, a tag for everyone else. */
+.jy-boards-list-role { border: 0; background: none; padding: 0 var(--jy-space-1, 4px); color: var(--jy-color-text-muted); font-size: var(--jy-text-xs); cursor: pointer; white-space: nowrap; }
+span.jy-boards-list-role { cursor: default; }
+.jy-boards-list-role.is-set { font-weight: 600; }
+button.jy-boards-list-role:hover, button.jy-boards-list-role:focus-visible { text-decoration: underline; }
+
+/* What a card is following for other parts of the site. */
+.jy-boards-tickets { list-style: none; margin: 0 0 var(--jy-space-2, 8px); padding: 0; }
+.jy-boards-tickets li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; padding: 4px 0; }
+.jy-boards-ticket-unlink { margin-left: auto; }

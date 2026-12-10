@@ -62,6 +62,9 @@ if ($_POST) {
 		} elseif ($action === 'analyze') {
 			IncidentAnalyst::request($inc, (int)$session->get_user_id());
 			$flash('Analysis started. It shows here when it is done.', true);
+		} elseif ($action === 'unlink') {
+			Tracking::unlink(IncidentTracking::SOURCE, (string)$id);
+			$flash('No longer followed. It needs you again.', true);
 		} elseif ($action === 'note') {
 			IncidentTriage::note($inc, (string)($_POST['note'] ?? ''), (int)$session->get_user_id());
 			$flash('Note added.', true);
@@ -115,12 +118,27 @@ if ($by !== '') {
 	$facts['Triage'] = $e(IncidentTriage::label($inc)) . ', set by ' . $e($by) . ' ' . $e(IncidentViews::when($inc->get('inc_triage_time')));
 }
 echo '<div class="mb-3">' . IncidentViews::facts($facts) . '</div>';
+$where = Tracking::where_html(IncidentTracking::SOURCE, (string)$id, $session);
+if ($where !== '') {
+	echo '<p class="mb-2">' . $where . '</p>';
+}
+if ($inc->triage() === IncidentRecord::TRIAGE_TRACKED) {
+	// Settled where it is followed: the one choice here is to stop following it.
+	echo AdminPage::action_button('Unlink', $self_url, array(
+		'hidden'  => array('action' => 'unlink', 'id' => $id, SmAdminCsrf::FIELD => $csrf),
+		'confirm' => 'Stop following this incident? It goes back to needing you.',
+	));
+	echo '<p class="small text-muted mt-2 mb-0">This incident is being followed, so it is settled there: finishing it resolves the incident, '
+		. 'and it is resolved here on its own if it clears. Unlink puts it back in Needs you.</p>';
+} else {
+echo '<div class="mb-2">' . Tracking::start_links(IncidentTracking::SOURCE, (string)$id) . '</div>';
 echo IncidentViews::triage_buttons($self_url, $inc, $csrf);
 echo IncidentViews::resolve_note_script();
 echo '<div class="mt-2">' . IncidentViews::do_form('incident_snooze', $self_url, $csrf, array('id' => $id), true, 'Snooze') . '</div>';
 echo '<p class="small text-muted mt-2 mb-0">Resolve when it is dealt with, or when it cleared and needs nothing more. Resolved while it is '
 	. 'still happening waits for proof: it comes back as New if it has not cleared 24 hours later. Ignore when it needs nothing '
 	. 'from anyone; the next time it happens is news again. A snooze puts it back in Needs you when it ends. Reopen puts it back now.</p>';
+}
 $page->end_box();
 
 // ── A never-do incident clears only when a person marks its alarm safe ──

@@ -8,15 +8,17 @@
  *   rename    list_id, name
  *   archive   list_id   — hides the list; its cards stay in it
  *   restore   list_id   — back at the end of the board
+ *   set_role  list_id, role ('' | done | shipped)   — what the list means; board admin
  *
  * Needs an editor. Returns the list and the board's lists in order.
  *
+ * @version 1.1.0 - set_role
  * @version 1.0.0
  */
 
 function boards_list_save_logic(array $input): LogicResult {
 	return BoardsAction::run(function (int $user_id) use ($input) {
-		$op = BoardsAction::oneOf($input['op'] ?? '', array('create', 'rename', 'archive', 'restore'), 'operation');
+		$op = BoardsAction::oneOf($input['op'] ?? '', array('create', 'rename', 'archive', 'restore', 'set_role'), 'operation');
 
 		if ($op === 'create') {
 			$board = Boards::boardFor($input['board_id'] ?? 0, $user_id, 'editor');
@@ -30,8 +32,11 @@ function boards_list_save_logic(array $input): LogicResult {
 				throw new BoardsRefusal('List not found.');
 			}
 			$list = new BoardList($list_id, TRUE);
-			$board = Boards::boardFor($list->get('bls_bbd_board_id'), $user_id, 'editor');
+			$board = Boards::boardFor($list->get('bls_bbd_board_id'), $user_id, $op === 'set_role' ? 'admin' : 'editor');
 			switch ($op) {
+				case 'set_role':
+					BoardsManager::setListRole($board, $list, $user_id, (string)($input['role'] ?? ''));
+					break;
 				case 'rename':
 					BoardsManager::renameList($board, $list, $user_id, (string)($input['name'] ?? ''));
 					break;
@@ -59,12 +64,13 @@ function boards_list_save_logic(array $input): LogicResult {
 
 function boards_list_save_logic_descriptor(): array {
 	return array(
-		'description'      => 'Add a list to a board, rename it, archive it or restore it.',
+		'description'      => 'Add a list to a board, rename it, archive it or restore it, or say what it means (done, shipped).',
 		'requires_session' => true,
 		'requires_setting' => 'boards_active',
 		'mutates'          => true,
 		'input'            => array(
-			'op'       => array('type' => 'string', 'required' => true, 'label' => 'Operation', 'enum' => array('create', 'rename', 'archive', 'restore')),
+			'op'       => array('type' => 'string', 'required' => true, 'label' => 'Operation', 'enum' => array('create', 'rename', 'archive', 'restore', 'set_role')),
+			'role'     => array('type' => 'string', 'required' => false, 'max_length' => 16, 'label' => 'What the list means (empty, done or shipped)'),
 			'board_id' => array('type' => 'int', 'required' => false, 'label' => 'Board'),
 			'list_id'  => array('type' => 'int', 'required' => false, 'label' => 'List'),
 			'name'     => array('type' => 'string', 'required' => false, 'max_length' => 255, 'label' => 'Name'),

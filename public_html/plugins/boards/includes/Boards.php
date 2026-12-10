@@ -599,7 +599,7 @@ class Boards {
 				'INSERT INTO bac_activity (bac_bbd_board_id, bac_bcd_card_id, bac_usr_user_id, bac_verb, bac_data)
 				 VALUES (?, ?, ?, ?, ?::jsonb) RETURNING bac_activity_id');
 			$q->execute(array(
-				$board_id, $card_id, $user_id, $verb,
+				$board_id, $card_id, $user_id ?: null, $verb,
 				$data ? json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null,
 			));
 			return (int)$q->fetchColumn();
@@ -651,7 +651,8 @@ class Boards {
 		if (isset(self::$people[$user_id])) {
 			return self::$people[$user_id];
 		}
-		$out = array('id' => $user_id, 'name' => 'Unknown', 'avatar' => '/assets/images/blank-avatar.png');
+		// Nobody: the site itself acted (a release moved the card).
+		$out = array('id' => $user_id, 'name' => $user_id === 0 ? 'The site' : 'Unknown', 'avatar' => '/assets/images/blank-avatar.png');
 		try {
 			if (User::check_if_exists($user_id)) {
 				$user = new User($user_id, TRUE);

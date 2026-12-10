@@ -36,6 +36,7 @@ class IncidentTriage {
 		IncidentRecord::TRIAGE_SNOOZED  => 'Snoozed',
 		IncidentRecord::TRIAGE_RESOLVED => 'Resolved',
 		IncidentRecord::TRIAGE_IGNORED  => 'Ignored',
+		IncidentRecord::TRIAGE_TRACKED  => 'Tracked',
 	);
 	const VERBS = array(
 		IncidentRecord::TRIAGE_NEW      => 'Reopen',
@@ -81,7 +82,8 @@ class IncidentTriage {
 		if (preg_match('/^snooze_(\d+)$/', $do, $m) && isset(self::SNOOZES[(int)$m[1]])) {
 			return array(IncidentRecord::TRIAGE_SNOOZED, (int)$m[1]);
 		}
-		if (in_array($do, IncidentRecord::TRIAGE_STATES, true) && $do !== IncidentRecord::TRIAGE_SNOOZED) {
+		// Tracked is set only by following the incident somewhere, never chosen.
+		if (in_array($do, IncidentRecord::TRIAGE_STATES, true) && $do !== IncidentRecord::TRIAGE_SNOOZED && $do !== IncidentRecord::TRIAGE_TRACKED) {
 			return array($do, 0);
 		}
 		throw new IncidentTriageException('That is not something an incident can be set to.');
@@ -97,8 +99,11 @@ class IncidentTriage {
 	 * @throws IncidentTriageException for a state or snooze that is not offered
 	 */
 	public static function set(IncidentRecord $inc, string $state, int $user_id, int $snooze_hours = 0): bool {
-		if (!in_array($state, IncidentRecord::TRIAGE_STATES, true)) {
+		if (!in_array($state, IncidentRecord::TRIAGE_STATES, true) || $state === IncidentRecord::TRIAGE_TRACKED) {
 			throw new IncidentTriageException('That is not a triage state.');
+		}
+		if ($inc->triage() === IncidentRecord::TRIAGE_TRACKED) {
+			throw new IncidentTriageException(self::TRACKED_REFUSAL);
 		}
 		$until = null;
 		if ($state === IncidentRecord::TRIAGE_SNOOZED) {
@@ -127,10 +132,30 @@ class IncidentTriage {
 		return true;
 	}
 
+	/** Why a tracked incident takes no triage choice. */
+	const TRACKED_REFUSAL = 'That incident is being followed, so it is settled where it is followed. Unlink it first to settle it here.';
+
+	/**
+	 * Set an incident's triage because of where it is followed (core's
+	 * Tracking, IncidentTracking): tracked when linked, new when let go,
+	 * resolved when finished. By no person, with a timeline line saying why.
+	 */
+	public static function follow(IncidentRecord $inc, string $state, string $text): void {
+		$from = (string)$inc->get('inc_triage');
+		$now = gmdate('Y-m-d H:i:s');
+		$inc->set('inc_triage', $state);
+		$inc->set('inc_triage_time', $now);
+		$inc->set('inc_triage_usr_user_id', null);
+		$inc->set('inc_snooze_until', null);
+		$inc->save();
+		IncidentEvent::record((int)$inc->key, IncidentEvent::KIND_TRIAGE, $now, null, $text, array('from' => $from, 'to' => $state));
+	}
+
 	/**
 	 * Apply one "do" value to several incidents by id. Returns
-	 * ['changed' => n, 'missing' => n]: an id that is no live incident is
-	 * counted, never created or guessed at. A non-empty note (say, what fixed
+	 * ['changed' => n, 'missing' => n, 'tracked' => n]: an id that is no live
+	 * incident is counted, never created or guessed at, and a tracked incident
+	 * is left alone and counted. A non-empty note (say, what fixed
 	 * it) is added to every live incident in the selection, after its triage.
 	 *
 	 * @throws IncidentTriageException for a "do" value that is not offered
@@ -139,10 +164,15 @@ class IncidentTriage {
 		list($state, $hours) = self::parse_do($do);
 		$changed = 0;
 		$missing = 0;
+		$tracked = 0;
 		foreach (array_unique(array_map('intval', $ids)) as $id) {
 			$inc = self::load($id);
 			if ($inc === null) {
 				$missing++;
+				continue;
+			}
+			if ($inc->triage() === IncidentRecord::TRIAGE_TRACKED) {
+				$tracked++;
 				continue;
 			}
 			if (self::set($inc, $state, $user_id, $hours)) {
@@ -152,7 +182,7 @@ class IncidentTriage {
 				self::note($inc, $note, $user_id);
 			}
 		}
-		return array('changed' => $changed, 'missing' => $missing);
+		return array('changed' => $changed, 'missing' => $missing, 'tracked' => $tracked);
 	}
 
 	/**

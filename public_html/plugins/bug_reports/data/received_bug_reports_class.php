@@ -33,7 +33,16 @@
  *   ignored   quiet while it recurs on the versions already reported
  *             (rbr_ignored_through, the newest at the time); the first report
  *             from a newer version makes the fault new again. Kept by the sweep
+ *   tracked   being followed somewhere (a card), through core's Tracking
+ *             (BugReportTracking). Set only by linking, never by a triage
+ *             choice: while tracked, the fault is decided where it is followed
  *
+ * A fault fixed in a release carries rbr_fixed_in. A report from an older
+ * version then adds to its count and stays resolved; one from that version or
+ * newer makes the fault new.
+ *
+ * @version 1.5.0 - tracked, and rbr_fixed_in: a resolved fault stays quiet for sites not yet on the fix;
+ *                  the admin notice is gone (the count is BugReportTracking's, for core's one header line)
  * @version 1.4.1 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.4.0 - Resolve, Ignore, Snooze and Reopen on a fault, as an incident offers; seen, closed and muted
  *                  are gone (seen became new, closed resolved, muted ignored, migration br_001)
@@ -60,8 +69,9 @@ class ReceivedBugReport extends SystemBase {
 	const STATUS_SNOOZED  = 'snoozed';
 	const STATUS_RESOLVED = 'resolved';
 	const STATUS_IGNORED  = 'ignored';
+	const STATUS_TRACKED  = 'tracked';
 
-	const STATUSES = array(self::STATUS_NEW, self::STATUS_SNOOZED, self::STATUS_RESOLVED, self::STATUS_IGNORED);
+	const STATUSES = array(self::STATUS_NEW, self::STATUS_SNOOZED, self::STATUS_RESOLVED, self::STATUS_IGNORED, self::STATUS_TRACKED);
 
 	/** The snoozes a person picks from, in hours, with their words: an incident's. */
 	const SNOOZES = array(
@@ -111,6 +121,9 @@ class ReceivedBugReport extends SystemBase {
 		// Ignored: the newest version reported when it was ignored. A report
 		// from a newer version makes the fault new again.
 		'rbr_ignored_through'        => array('type' => 'varchar(64)', 'is_nullable' => true),
+		// Resolved by a release: the version the fix shipped in. A report from
+		// an older version adds its count and leaves the fault resolved.
+		'rbr_fixed_in'               => array('type' => 'varchar(64)', 'is_nullable' => true),
 		// The same-fault key, computed here from the bundle's error section.
 		'rbr_fingerprint'            => array('type' => 'varchar(32)', 'is_nullable' => true, 'index' => true),
 		// Sent by the site on its own, and how many times the fault happened
@@ -215,15 +228,18 @@ class ReceivedBugReport extends SystemBase {
 		return self::write_triage(self::GROUP_KEY . ' = ?', array($group), $do, $user_id, $stmt->fetchAll(PDO::FETCH_COLUMN));
 	}
 
-	/** One UPDATE setting the rows $where picks to $do; $versions are the versions they name. */
+	/**
+	 * One UPDATE setting the rows $where picks to $do; $versions are the versions they name.
+	 * A tracked row is left alone: it is decided where it is followed.
+	 */
 	private static function write_triage(string $where, array $bind, string $do, int $user_id, array $versions): int {
 		list($state, $hours) = self::parse_do($do);
 		$resolved = $state === self::STATUS_RESOLVED;
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
 			"UPDATE rbr_received_bug_reports
 			    SET rbr_status = ?, rbr_snooze_until = ?, rbr_ignored_through = ?,
-			        rbr_closed_usr_user_id = ?, rbr_closed_time = ?
-			  WHERE " . $where);
+			        rbr_closed_usr_user_id = ?, rbr_closed_time = ?, rbr_fixed_in = NULL
+			  WHERE (" . $where . ") AND rbr_status <> 'tracked'");
 		$stmt->execute(array_merge(array(
 			$state,
 			$state === self::STATUS_SNOOZED ? gmdate('Y-m-d H:i:s', time() + $hours * 3600) : null,
@@ -253,10 +269,15 @@ class ReceivedBugReport extends SystemBase {
 	 * whole fault new again, here. A person's report is always new; the caller
 	 * decides that.
 	 *
-	 * @return array{status: string, snooze_until: ?string, ignored_through: ?string}
+	 * A tracked fault files the report tracked. A fault fixed in a release
+	 * files a report from an older version resolved, with the fix's version;
+	 * one from that version or newer is new, and recurred_after says which
+	 * fix it outlived.
+	 *
+	 * @return array{status: string, snooze_until: ?string, ignored_through: ?string, fixed_in: ?string, recurred_after: ?string}
 	 */
 	public static function arriving_status(string $group, string $version): array {
-		$new = array('status' => self::STATUS_NEW, 'snooze_until' => null, 'ignored_through' => null);
+		$new = array('status' => self::STATUS_NEW, 'snooze_until' => null, 'ignored_through' => null, 'fixed_in' => null, 'recurred_after' => null);
 		if (!self::is_group_key($group)) {
 			return $new;
 		}
@@ -264,15 +285,19 @@ class ReceivedBugReport extends SystemBase {
 		$stmt = $db->prepare(
 			"SELECT BOOL_OR(" . self::NEEDS_YOU_SQL . ") AS needs_you,
 			        MAX(CASE WHEN " . self::SNOOZING_SQL . " THEN rbr_snooze_until END) AS snooze_until,
-			        BOOL_OR(rbr_status = 'ignored') AS ignored
+			        BOOL_OR(rbr_status = 'ignored') AS ignored,
+			        BOOL_OR(rbr_status = 'tracked') AS tracked
 			   FROM rbr_received_bug_reports WHERE " . self::GROUP_KEY . " = ?");
 		$stmt->execute(array($group));
 		$row = $stmt->fetch(PDO::FETCH_ASSOC) ?: array();
 		if (!empty($row['needs_you'])) {
 			return $new;
 		}
+		if (!empty($row['tracked'])) {
+			return array('status' => self::STATUS_TRACKED) + $new;
+		}
 		if (!empty($row['snooze_until'])) {
-			return array('status' => self::STATUS_SNOOZED, 'snooze_until' => (string)$row['snooze_until'], 'ignored_through' => null);
+			return array('status' => self::STATUS_SNOOZED, 'snooze_until' => (string)$row['snooze_until']) + $new;
 		}
 		if (!empty($row['ignored'])) {
 			$stmt = $db->prepare("SELECT DISTINCT rbr_ignored_through FROM rbr_received_bug_reports
@@ -280,26 +305,49 @@ class ReceivedBugReport extends SystemBase {
 			$stmt->execute(array($group));
 			$through = self::newest_version($stmt->fetchAll(PDO::FETCH_COLUMN));
 			if ($through !== '' && !version_compare($version, $through, '>')) {
-				return array('status' => self::STATUS_IGNORED, 'snooze_until' => null, 'ignored_through' => $through);
+				return array('status' => self::STATUS_IGNORED, 'ignored_through' => $through) + $new;
 			}
 			// A newer release still has it: the fault is news again.
 			$db->prepare("UPDATE rbr_received_bug_reports SET rbr_status = 'new', rbr_ignored_through = NULL
 				WHERE " . self::GROUP_KEY . " = ? AND rbr_status = 'ignored'")->execute(array($group));
+			return $new;
+		}
+		// Resolved by a release: quiet for a site not yet on the fix.
+		$fixed_in = self::fixed_in($group);
+		if ($fixed_in !== '') {
+			if (version_compare($version, $fixed_in, '<')) {
+				return array('status' => self::STATUS_RESOLVED, 'fixed_in' => $fixed_in) + $new;
+			}
+			return array('recurred_after' => $fixed_in) + $new;
 		}
 		return $new;
 	}
 
+	/** The version a fault's fix shipped in: the newest its resolved reports carry, or ''. */
+	public static function fixed_in(string $group): string {
+		if (!self::is_group_key($group)) {
+			return '';
+		}
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT DISTINCT rbr_fixed_in FROM rbr_received_bug_reports
+			  WHERE " . self::GROUP_KEY . " = ? AND rbr_status = 'resolved' AND rbr_fixed_in IS NOT NULL");
+		$stmt->execute(array($group));
+		return self::newest_version($stmt->fetchAll(PDO::FETCH_COLUMN));
+	}
+
 	/**
-	 * How a fault or report stands, in words: Needs you, Snoozed until a
-	 * time, Resolved, or Ignored through a version. $state is a status or a
+	 * How a fault or report stands, in words: Needs you, Tracked, Snoozed
+	 * until a time, Resolved (fixed in a version), or Ignored through a version. $state is a status or a
 	 * GROUP_VIEWS key; times are stored UTC and shown in $tz.
 	 */
-	public static function state_words(string $state, ?string $snooze_until, ?string $ignored_through, string $tz): string {
+	public static function state_words(string $state, ?string $snooze_until, ?string $ignored_through, string $tz, ?string $fixed_in = null): string {
 		switch ($state) {
+			case self::STATUS_TRACKED:
+				return 'Tracked';
 			case self::STATUS_SNOOZED:
 				return 'Snoozed until ' . LibraryFunctions::convert_time($snooze_until, 'UTC', $tz, 'M j, g:i A');
 			case self::STATUS_RESOLVED:
-				return 'Resolved';
+				return 'Resolved' . ((string)$fixed_in !== '' ? ', fixed in ' . $fixed_in : '');
 			case self::STATUS_IGNORED:
 				return 'Ignored' . ((string)$ignored_through !== '' ? ' through ' . $ignored_through : '');
 			default:
@@ -366,14 +414,16 @@ class ReceivedBugReport extends SystemBase {
 	/** The views of the grouped list, by how a fault stands, with their words. */
 	const GROUP_VIEWS = array(
 		'needs_you' => 'Needs you',
+		'tracked'   => 'Tracked',
 		'snoozed'   => 'Snoozed',
 		'resolved'  => 'Resolved',
 		'ignored'   => 'Ignored',
 		'all'       => 'All',
 	);
 
-	/** How a group stands, as SQL over its rows: needs you, else snoozed, else ignored, else resolved. */
+	/** How a group stands, as SQL over its rows: needs you, else tracked, else snoozed, else ignored, else resolved. */
 	const GROUP_STATE_SQL = "CASE WHEN BOOL_OR(" . self::NEEDS_YOU_SQL . ") THEN 'needs_you'
+		WHEN BOOL_OR(rbr_status = 'tracked') THEN 'tracked'
 		WHEN BOOL_OR(" . self::SNOOZING_SQL . ") THEN 'snoozed'
 		WHEN BOOL_OR(rbr_status = 'ignored') THEN 'ignored'
 		ELSE 'resolved' END";
@@ -386,8 +436,10 @@ class ReceivedBugReport extends SystemBase {
 	 * end and the version an ignore covers). $view is a GROUP_VIEWS key.
 	 * Newest first.
 	 */
-	public static function groups(string $view = 'all', int $limit = 100): array {
+	public static function groups(string $view = 'all', int $limit = 100, ?string $only = null): array {
 		$having = isset(self::GROUP_VIEWS[$view]) && $view !== 'all' ? ' HAVING ' . self::GROUP_STATE_SQL . ' = :view' : '';
+		// $only narrows to one fault, by its group key.
+		$where = $only !== null ? ' WHERE ' . self::GROUP_KEY . ' = :only' : '';
 		$db = DbConnector::get_instance()->get_db_link();
 		$stmt = $db->prepare(
 			"SELECT " . self::GROUP_KEY . " AS hash,
@@ -401,15 +453,19 @@ class ReceivedBugReport extends SystemBase {
 			        " . self::GROUP_STATE_SQL . " AS state,
 			        MAX(CASE WHEN " . self::SNOOZING_SQL . " THEN rbr_snooze_until END) AS snooze_until,
 			        MAX(rbr_ignored_through) AS ignored_through,
+			        MAX(rbr_fixed_in) AS fixed_in,
 			        MAX(rbr_claimed_version) AS newest_version,
 			        MIN(rbr_received_time) AS first_time,
 			        MAX(COALESCE(rbr_last_seen_time, rbr_received_time)) AS last_time
-			   FROM rbr_received_bug_reports
+			   FROM rbr_received_bug_reports" . $where . "
 			  GROUP BY " . self::GROUP_KEY . $having . "
 			  ORDER BY MAX(COALESCE(rbr_last_seen_time, rbr_received_time)) DESC
 			  LIMIT :limit");
 		if ($having !== '') {
 			$stmt->bindValue(':view', $view);
+		}
+		if ($only !== null) {
+			$stmt->bindValue(':only', $only);
 		}
 		$stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
 		$stmt->execute();
@@ -435,37 +491,6 @@ class ReceivedBugReport extends SystemBase {
 			$out['all'] += (int)$n;
 		}
 		return $out;
-	}
-
-	/**
-	 * The admin notice: "N problem reports need you" above every admin page
-	 * while any report is new or out of its snooze. Silent otherwise. Shown to the
-	 * admins who can read the reports (their read level). Registered by the
-	 * plugin's bootstrap.
-	 */
-	public static function admin_notice(): string {
-		try {
-			$session = SessionControl::get_instance();
-			if (!Access::permits(self::access_level('read'), $session)) {
-				return '';
-			}
-			// On a management node, the incident line counts new reports for
-			// superadmins beside the fleet's incidents: one line, not two.
-			if (class_exists('IncidentNotice') && Access::permits(10, $session)) {
-				return '';
-			}
-			$new = self::needs_you_count();
-		} catch (\Throwable $e) {
-			// The table is not built yet: nothing to say.
-			return '';
-		}
-		if ($new === 0) {
-			return '';
-		}
-		return '<div class="alert alert-info" role="alert">'
-			. $new . ' problem report' . ($new === 1 ? ' needs' : 's need') . ' you, from sites that upgrade from this one. '
-			. '<a href="/plugins/bug_reports/admin/admin_bug_reports">Read them</a>'
-			. '</div>';
 	}
 }
 

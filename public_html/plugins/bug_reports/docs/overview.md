@@ -30,7 +30,7 @@ account here. It answers `{"report_id": N}`, which the sender keeps.
 In order, `BugReportIntake::receive()`:
 
 1. **Rate limit.** Its own bucket, `bug_reports_rate_limit_requests` reports per hour
-   per address (default 20), on top of the general API bucket. Over it: 429, nothing
+   per address (default 60), on top of the general API bucket. Over it: 429, nothing
    stored.
 2. **Shape.** The bundle must parse as a JSON object naming a host and a version, or
    the request is refused with 422.
@@ -75,14 +75,18 @@ the callback only.
   by fingerprint by default (reports filed before fingerprints group by their error
   hash): how many sites and reports, **times seen** (the sum of the counts), how many
   need you, the newest version seen, when first and last seen, and how the fault stands.
-  Its tabs are an incident list's: **Needs you**, **Snoozed**, **Resolved**, **Ignored**
-  and **All**. Tick faults and apply one choice to every report of each:
+  Its tabs are an incident list's: **Needs you**, **Tracked**, **Snoozed**, **Resolved**,
+  **Ignored** and **All**. Tick faults and apply one choice to every report of each:
   - **Resolve**: dealt with. A recurrence needs you again.
   - **Ignore**: a fault to live with. Its reports keep counting but stay quiet while it
     recurs on the versions already reported (the newest of them is kept as
     `rbr_ignored_through`); the first report from a newer version makes it `new`.
   - **Snooze** for 4 hours, 1 day, 3 days or 1 week: back in Needs you when it ends.
   - **Reopen**: back in Needs you now.
+
+  A fault can instead be **followed to done** wherever the site follows work (a card,
+  where Boards is on): each fault has the trackers' buttons. A fault being followed is
+  **Tracked**: it shows where, takes no triage choice, and offers **Unlink**.
 
   Reports with no recorded error are each their own and are triaged on their pages.
   **Every report** lists them singly with their counts and filters by host, version,
@@ -93,8 +97,27 @@ the callback only.
   **Snooze** apply to every report of its fault (to this report alone when it recorded
   no error).
 
-A notice above every admin page says how many reports need you (`new`, or out of a
-snooze), for admins at permission 9.
+## Following a fault to done
+
+`BugReportTracking` registers received reports with core's Tracking
+([Tracking](../../../docs/tracking.md)) as two sources: `bug_reports.fault` (every report
+of one error, by its group key) and `bug_reports.report` (one report that recorded no
+error, by its id). Through it the admin header's one line says how many reports need you
+(`new`, or out of a snooze) to admins who may read them, and the Needs You inbox lists
+them.
+
+| Where it is followed | What happens to the fault |
+|---|---|
+| Linked | `tracked`: out of Needs you. New reports of it are filed `tracked` and keep counting; a member's own words are added where it is followed |
+| Finished | `resolved` |
+| A release names it | `resolved`, with the release's version in `rbr_fixed_in` |
+| Reopened | `tracked` again |
+| Let go unfinished, or unlinked | `new` |
+
+**Fixed in a version.** A fault resolved by a release stays quiet for sites that do not
+have the fix yet: a report from a version older than `rbr_fixed_in` adds to the count and
+is filed `resolved`. A report from that version or newer makes the fault `new`, and where
+it was followed is told the fix did not hold.
 
 ## Data
 
@@ -102,8 +125,8 @@ snooze), for admins at permission 9.
 personal datum kept, for abuse handling), claimed host and version, verdict and reason,
 error hash, fingerprint, kind, place and message, comment, bundle, image, whether it
 came automatically, times seen and when last, and status (`new | snoozed | resolved |
-ignored`) with who resolved it and when, the end of a snooze, and the version an ignore
-covers.
+ignored | tracked`) with who resolved it and when, the end of a snooze, the version an
+ignore covers, and the version its fix shipped in (`rbr_fixed_in`).
 
 Resolved reports older than `bug_reports_retention_days` (default 365) are deleted with
 their images by the daily retention sweep. Others are kept.

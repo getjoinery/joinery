@@ -15,6 +15,7 @@
  * Core's own counters are fixed (coreCounters()); a plugin's come from its
  * bootstrap.
  *
+ * @version 1.2 - core counters: the tracking inbox
  * @version 1.1 - core counters: open content reports
  * @version 1.0
  */
@@ -27,6 +28,9 @@ class AdminMenuCounts {
 		return array(
 			// Content members reported, waiting for an admin to look.
 			'content-reports' => array('ContentReport', 'open_count'),
+			// Everything that waits for a person, across the sources that
+			// have things to follow.
+			'tracking-inbox'  => array('Tracking', 'menu_count'),
 		);
 	}
 

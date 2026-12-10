@@ -86,7 +86,7 @@ class Board extends SystemBase {
 	 * can tell the cards this delete took from cards deleted on their own.
 	 */
 	function soft_delete() {
-		return Boards::transaction(function () {
+		$done = Boards::transaction(function () {
 			// The base class goes first: it refuses a GET before anything is
 			// written. now() is the transaction's start time, so the board and
 			// its cards are stamped with the identical value.
@@ -96,6 +96,9 @@ class Board extends SystemBase {
 			$q->execute(array($this->key));
 			return true;
 		});
+		// Whatever the board's cards were following for other features is let go.
+		BoardsTracking::boardGone((int)$this->key);
+		return $done;
 	}
 
 	/** Bring the board back, with exactly the cards its delete took. */

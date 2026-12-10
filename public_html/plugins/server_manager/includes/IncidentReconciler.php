@@ -210,14 +210,15 @@ class IncidentReconciler {
 	}
 
 	/**
-	 * Resolve every cleared incident still new or snoozed, with no person and a
-	 * timeline line. Reopening within the hour still makes it new again.
+	 * Resolve every cleared incident still new, snoozed or tracked, with no
+	 * person and a timeline line. A tracked one keeps its link, so where it is
+	 * followed still shows what it fixes. Reopening within the hour still makes it new again.
 	 * $node_ids narrows it (tests). Returns how many.
 	 */
 	public static function settle_cleared(?array $node_ids = null): int {
 		$ids = DbConnector::get_instance()->get_db_link()->query(
 			"SELECT inc_incident_record_id, inc_mgn_managed_node_id FROM inc_incident_records
-			 WHERE inc_status = 'closed' AND inc_triage IN ('new', 'snoozed') AND inc_delete_time IS NULL")->fetchAll(PDO::FETCH_ASSOC);
+			 WHERE inc_status = 'closed' AND inc_triage IN ('new', 'snoozed', 'tracked') AND inc_delete_time IS NULL")->fetchAll(PDO::FETCH_ASSOC);
 		$settled = 0;
 		foreach ($ids as $row) {
 			if ($node_ids !== null && !in_array((int)$row['inc_mgn_managed_node_id'], $node_ids, true)) {
@@ -296,16 +297,22 @@ class IncidentReconciler {
 			$recent->set('inc_closed_time', null);
 			$recent->set('inc_close_reason', null);
 			self::apply_verdict($recent, $verdict);
-			// It is news again, unless a person said it never is.
+			// It is news again, unless a person said it never is. Still being
+			// followed (core's Tracking), it is tracked again instead, and
+			// where it is followed is told.
+			$followed = Tracking::open_link_for(IncidentTracking::SOURCE, (string)(int)$recent->key) !== null;
 			if ($was !== IncidentRecord::TRIAGE_IGNORED) {
-				$recent->set('inc_triage', IncidentRecord::TRIAGE_NEW);
+				$recent->set('inc_triage', $followed ? IncidentRecord::TRIAGE_TRACKED : IncidentRecord::TRIAGE_NEW);
 				$recent->set('inc_snooze_until', null);
 			}
 			$recent->set('inc_last_seen_time', $now);
 			$recent->save();
 			IncidentEvent::record((int)$recent->key, IncidentEvent::KIND_REOPENED, $now, null,
 				'It came back within an hour of clearing.', array('triage_was' => $was));
-			if ($was !== IncidentRecord::TRIAGE_IGNORED) {
+			if ($followed) {
+				Tracking::note(IncidentTracking::SOURCE, (string)(int)$recent->key,
+					'It came back on ' . self::node_label($node) . ' at ' . gmdate('H:i') . ' UTC, within an hour of clearing.');
+			} elseif ($was !== IncidentRecord::TRIAGE_IGNORED) {
 				self::notify($recent, $node, 'It came back on ' . self::node_label($node) . ' at ' . gmdate('H:i') . ' UTC.');
 			}
 			return 'reopened';

@@ -190,7 +190,7 @@ check(IncidentTriage::VERBS[IncidentRecord::TRIAGE_NEW] === 'Reopen', 'Setting a
 check(IncidentTriage::parse_do('snooze_168') === [IncidentRecord::TRIAGE_SNOOZED, 168] && IncidentTriage::parse_do('resolved') === [IncidentRecord::TRIAGE_RESOLVED, 0],
 	'The offered values parse');
 $r = IncidentTriage::apply([0, -3, 999999999], 'resolved', $uid);
-check($r === ['changed' => 0, 'missing' => 3], 'Ids that are no incident are counted, never created', json_encode($r));
+check($r === ['changed' => 0, 'missing' => 3, 'tracked' => 0], 'Ids that are no incident are counted, never created', json_encode($r));
 check(IncidentTriage::load(999999999) === null, 'Loading a missing incident is null');
 if ($svc !== null) {
 	$bad = '';
@@ -290,18 +290,107 @@ if ($svc !== null) {
 	$c = IncidentRecord::needs_you_counts($node_id);
 	check($c['critical'] === 1, 'A critical one still happening is counted as critical');
 }
-check(strpos(IncidentNotice::line_for(['needs_you' => 3, 'active' => 1, 'critical' => 1], 0), 'alert-danger') !== false,
+$line = function (array $counts) { return Tracking::notice_for(array(IncidentTracking::count_for($counts))); };
+check(strpos($line(['needs_you' => 3, 'active' => 1, 'critical' => 1]), 'alert-danger') !== false,
 	'Red when a critical incident that needs you is still happening');
-check(strpos(IncidentNotice::line_for(['needs_you' => 3, 'active' => 0, 'critical' => 0], 0), 'alert-warning') !== false
-	&& strpos(IncidentNotice::line_for(['needs_you' => 3, 'active' => 0, 'critical' => 0], 0), '3 incidents need you.') !== false,
+check(strpos($line(['needs_you' => 3, 'active' => 0, 'critical' => 0]), 'alert-warning') !== false
+	&& strpos($line(['needs_you' => 3, 'active' => 0, 'critical' => 0]), '3 incidents need you.') !== false,
 	'Amber when incidents need you and none is critical; no "still happening" when all cleared');
-$only_reports = IncidentNotice::line_for(['needs_you' => 0, 'active' => 0, 'critical' => 0], 2);
-check(strpos($only_reports, 'alert-info') !== false && strpos($only_reports, '2 problem reports from sites need you.') !== false
-	&& strpos($only_reports, 'href="/plugins/bug_reports/admin/admin_bug_reports"') !== false,
-	'Blue with only problem reports waiting, linked to their own page');
-$one = IncidentNotice::line_for(['needs_you' => 1, 'active' => 1, 'critical' => 0], 1);
-check(strpos($one, '1 incident needs you, 1 still happening. 1 problem report from sites needs you.') !== false, 'Singulars read right', $one);
-check(IncidentNotice::line_for(['needs_you' => 0, 'active' => 0, 'critical' => 0], 0) === '', 'Absent when nothing needs you');
+check(strpos($line(['needs_you' => 1, 'active' => 1, 'critical' => 0]), '1 incident needs you, 1 still happening.') !== false, 'Singulars read right');
+check(isset(Tracking::sources()[IncidentTracking::SOURCE]), 'Server Manager registers incidents with Tracking from its bootstrap');
+$session = SessionControl::get_instance();
+$session->clear_api_user();
+check(IncidentTracking::count($session)['needs_you'] === 0 && IncidentTracking::items($session, 10) === array(),
+	'No one but a superadmin is counted for, or shown rows');
+
+// ---------------------------------------------------------------------------
+section('Following an incident: tracked');
+
+if ($svc !== null) {
+	// A made-up tracker stands in for wherever the site follows work.
+	$trk = 'inctest.t' . bin2hex(random_bytes(3));
+	$trk_notes = array();
+	Tracking::tracker($trk, array(
+		'label'    => 'Follow it',
+		'start'    => function ($source, $ref) { return '/profile/x/track?source=' . rawurlencode($source) . '&ref=' . rawurlencode($ref); },
+		'describe' => function ($ref, $session) { return array('label' => 'Thing ' . $ref, 'url' => '/profile/x?c=' . $ref); },
+		'note'     => function ($ref, $text) use (&$trk_notes) { $trk_notes[] = $text; },
+	));
+	$inc_links_gone = function () {
+		foreach (new MultiTrackingLink(array('trl_source' => IncidentTracking::SOURCE)) as $link) {
+			if (strpos((string)$link->get('trl_tracker'), 'inctest.') === 0) {
+				$link->permanent_delete();
+			}
+		}
+	};
+	$inc_links_gone();
+	register_shutdown_function($inc_links_gone);
+	$ref = (string)(int)$svc->key;
+	$svc->set('inc_status', IncidentRecord::STATUS_OPEN);
+	$svc->set('inc_closed_time', null);
+	$svc->save();
+	IncidentTriage::set($svc, IncidentRecord::TRIAGE_SNOOZED, $uid, 4);
+	IncidentTriage::set($svc, IncidentRecord::TRIAGE_NEW, $uid);
+
+	$session->set_api_user($uid);
+	$d = Tracking::describe(IncidentTracking::SOURCE, $ref, $session);
+	check($d !== null && $d['title'] === $svc->title() && strpos($d['url'], '/admin/server_manager/incident?id=' . $ref) !== false,
+		'A superadmin gets the incident described', json_encode($d));
+	$rows = array_filter(Tracking::inbox($session, 500), function ($r) use ($ref) { return $r['source'] === IncidentTracking::SOURCE && $r['ref'] === $ref; });
+	check(count($rows) === 1, 'It is in the inbox while it needs someone');
+
+	Tracking::link(IncidentTracking::SOURCE, $ref, $trk, '70', $uid);
+	$svc->load();
+	check($svc->triage() === IncidentRecord::TRIAGE_TRACKED && !$svc->needs_you() && IncidentTriage::label($svc) === 'Tracked',
+		'Linking sets it Tracked: it no longer needs you');
+	$ev = IncidentEvent::for_incident((int)$svc->key);
+	check((string)end($ev)->get('ine_text') === 'Being followed to done.', 'Its timeline says so');
+	$refused = '';
+	try { IncidentTriage::set($svc, IncidentRecord::TRIAGE_RESOLVED, $uid); } catch (IncidentTriageException $e) { $refused = $e->getMessage(); }
+	check($refused === IncidentTriage::TRACKED_REFUSAL, 'A tracked incident takes no triage choice', $refused);
+	$r = IncidentTriage::apply(array((int)$svc->key), 'resolved', $uid);
+	check($r['changed'] === 0 && $r['tracked'] === 1, 'In a selection it is left alone and counted', json_encode($r));
+	$bad = '';
+	try { IncidentTriage::parse_do('tracked'); } catch (IncidentTriageException $e) { $bad = $e->getMessage(); }
+	check($bad !== '', 'Tracked is never a choice a person makes');
+	$html = IncidentViews::table(array($svc), array('select' => 'f'));
+	check(strpos($html, 'Thing 70') !== false && strpos($html, 'name="ids[]"') === false, 'The list shows where it is followed, with no tick');
+	$tracked_view = 0;
+	foreach (new MultiIncidentRecord(array('view' => 'tracked', 'node_id' => $node_id, 'deleted' => false)) as $row) { $tracked_view++; }
+	check($tracked_view === 1, 'It is in the Tracked view');
+
+	Tracking::released($trk, '70', '0.8.750');
+	$svc->load();
+	$ev = IncidentEvent::for_incident((int)$svc->key);
+	check($svc->triage() === IncidentRecord::TRIAGE_TRACKED && strpos((string)end($ev)->get('ine_text'), 'Fix released in 0.8.750') === 0,
+		'A release adds a timeline line and leaves the triage: the node has the fix once it upgrades');
+
+	// It clears on its own: resolved here, the link kept.
+	$svc->set('inc_status', IncidentRecord::STATUS_CLOSED);
+	$svc->set('inc_closed_time', gmdate('Y-m-d H:i:s'));
+	$svc->save();
+	check(IncidentReconciler::settle_cleared([$node_id]) === 1, 'A tracked incident that clears is settled');
+	$svc->load();
+	check($svc->triage() === IncidentRecord::TRIAGE_RESOLVED && Tracking::open_link_for(IncidentTracking::SOURCE, $ref) !== null,
+		'It is resolved, and still shows where it is followed');
+
+	// Finished while still happening: resolved, waiting for its proof.
+	$svc->set('inc_status', IncidentRecord::STATUS_OPEN);
+	$svc->set('inc_closed_time', null);
+	$svc->save();
+	IncidentTriage::follow($svc, IncidentRecord::TRIAGE_TRACKED, 'Setup.');
+	Tracking::finished($trk, '70');
+	$svc->load();
+	check($svc->triage() === IncidentRecord::TRIAGE_RESOLVED && $svc->awaiting_proof(), 'Finishing it resolves the incident, which waits for its proof');
+	Tracking::reopened($trk, '70');
+	$svc->load();
+	check($svc->triage() === IncidentRecord::TRIAGE_TRACKED, 'Reopening where it is followed makes it Tracked again');
+	Tracking::unlink(IncidentTracking::SOURCE, $ref);
+	$svc->load();
+	check($svc->triage() === IncidentRecord::TRIAGE_NEW && $svc->needs_you(), 'Unlinking puts it back in Needs you');
+	$session->clear_api_user();
+	$inc_links_gone();
+}
 
 // ---------------------------------------------------------------------------
 section('The menu count registry');

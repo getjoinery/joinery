@@ -151,16 +151,22 @@ class BugReportIntake {
 		$report->set('rbr_bundle', $bundle_json);
 		$report->set('rbr_fil_file_id', $file ? (int)$file->key : null);
 		$report->set('rbr_image_note', $image_note);
-		// As the fault stands: snoozed or ignored, or new. A newer version
-		// than an ignore covers makes the whole fault new. A person's report
-		// always arrives new: their words are worth reading.
-		$standing = ReceivedBugReport::arriving_status((string)($fingerprint ?: ($hash ?: '')), $version);
-		if (!$automatic) {
-			$standing = array('status' => ReceivedBugReport::STATUS_NEW, 'snooze_until' => null, 'ignored_through' => null);
+		// As the fault stands: tracked, snoozed, ignored, resolved by a fix
+		// this site does not have yet, or new. A newer version than an ignore
+		// covers makes the whole fault new. A person's report arrives new,
+		// their words being worth reading, unless the fault is being
+		// followed: then it is filed tracked and its words go where the
+		// fault is followed.
+		$group = (string)($fingerprint ?: ($hash ?: ''));
+		$standing = ReceivedBugReport::arriving_status($group, $version);
+		if (!$automatic && $standing['status'] !== ReceivedBugReport::STATUS_TRACKED) {
+			$standing = array('status' => ReceivedBugReport::STATUS_NEW, 'snooze_until' => null, 'ignored_through' => null,
+				'fixed_in' => null, 'recurred_after' => null);
 		}
 		$report->set('rbr_status', $standing['status']);
 		$report->set('rbr_snooze_until', $standing['snooze_until']);
 		$report->set('rbr_ignored_through', $standing['ignored_through']);
+		$report->set('rbr_fixed_in', $standing['fixed_in']);
 		$report->set('rbr_fingerprint', $fingerprint);
 		$report->set('rbr_automatic', $automatic);
 		$report->set('rbr_occurrences', $automatic ? $occurrences : 1);
@@ -171,6 +177,13 @@ class BugReportIntake {
 
 		if ($standing['status'] === ReceivedBugReport::STATUS_NEW) {
 			self::notify($report);
+		}
+		// Where the fault is followed hears what a person wrote about it, and
+		// that a fix did not hold.
+		if (!$automatic && $standing['status'] === ReceivedBugReport::STATUS_TRACKED) {
+			Tracking::note(BugReportTracking::FAULT, $group, 'Reported by a member of ' . $host . ' on ' . $version . ': ' . mb_substr($comment, 0, 1500));
+		} elseif ($standing['recurred_after'] !== null) {
+			self::noteRecurred($group, $host, $version, (string)$standing['recurred_after']);
 		}
 		return $report;
 	}
@@ -184,19 +197,38 @@ class BugReportIntake {
 		return max(1, min(self::OCCURRENCES_MAX, (int)$n));
 	}
 
+	/** Tell where a fault is followed that it happened again on a version that has its fix. */
+	private static function noteRecurred(string $group, string $host, string $version, string $fixed_in): void {
+		Tracking::note(BugReportTracking::FAULT, $group, 'Reported again by ' . $host . ' on ' . $version . ', after the fix in ' . $fixed_in . '.');
+	}
+
 	/**
 	 * Add $occurrences to the stored automatic report of this fault from this
-	 * site and version, and make it new if it was resolved (snoozed and ignored stay). One UPDATE, so two
+	 * site and version, and make it new if it was resolved (tracked, snoozed
+	 * and ignored stay). A report resolved by a fix newer than its own version
+	 * stays resolved: its site does not have the fix yet. One UPDATE, so two
 	 * count updates arriving together both land. NULL when there is none.
 	 */
 	public static function addToStored(string $fingerprint, string $host, string $version, int $occurrences): ?ReceivedBugReport {
+		// The stored report's fix, if a release resolved it. The same site and
+		// version always compare the same way, so this is decided before the UPDATE.
+		$fixed = DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT rbr_fixed_in FROM rbr_received_bug_reports
+			  WHERE rbr_automatic AND rbr_fingerprint = ? AND rbr_claimed_host = ? AND rbr_claimed_version = ? AND rbr_status = 'resolved'
+			  ORDER BY rbr_received_bug_report_id ASC LIMIT 1");
+		$fixed->execute(array($fingerprint, $host, $version));
+		$fixed_in = (string)$fixed->fetchColumn();
+		$quiet = $fixed_in !== '' && version_compare($version, $fixed_in, '<');
+
+		// A resolved report becomes new, unless its fix is newer than its site.
+		$flips = $quiet ? "FALSE" : "rbr_status = 'resolved'";
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
 			"UPDATE rbr_received_bug_reports
 			    SET rbr_occurrences = LEAST(rbr_occurrences::int8 + :n, 2147483647),
 			        rbr_last_seen_time = now(),
-			        rbr_status = CASE WHEN rbr_status = 'resolved' THEN 'new' ELSE rbr_status END,
-			        rbr_closed_usr_user_id = CASE WHEN rbr_status = 'resolved' THEN NULL ELSE rbr_closed_usr_user_id END,
-			        rbr_closed_time = CASE WHEN rbr_status = 'resolved' THEN NULL ELSE rbr_closed_time END
+			        rbr_status = CASE WHEN " . $flips . " THEN 'new' ELSE rbr_status END,
+			        rbr_closed_usr_user_id = CASE WHEN " . $flips . " THEN NULL ELSE rbr_closed_usr_user_id END,
+			        rbr_closed_time = CASE WHEN " . $flips . " THEN NULL ELSE rbr_closed_time END
 			  WHERE rbr_received_bug_report_id = (
 			        SELECT rbr_received_bug_report_id FROM rbr_received_bug_reports
 			         WHERE rbr_automatic AND rbr_fingerprint = :fp AND rbr_claimed_host = :host AND rbr_claimed_version = :version
@@ -208,6 +240,9 @@ class BugReportIntake {
 		$stmt->bindValue(':version', $version);
 		$stmt->execute();
 		$id = $stmt->fetchColumn();
+		if ($id !== false && $fixed_in !== '' && !$quiet) {
+			self::noteRecurred($fingerprint, $host, $version, $fixed_in);
+		}
 		return $id === false ? null : new ReceivedBugReport((int)$id, TRUE);
 	}
 

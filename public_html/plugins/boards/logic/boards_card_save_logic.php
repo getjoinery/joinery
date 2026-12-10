@@ -25,6 +25,7 @@
  *   set_cover      card_id, attachment_id      — 0 clears the cover
  *   add_link       card_id, url [name]
  *   remove_attachment  card_id, attachment_id
+ *   unlink_ticket  card_id, source, ref        — stop following something another feature handed over
  *
  * Returns the card as the board draws it; with `detail`, the whole card back too.
  *
@@ -36,7 +37,7 @@ function boards_card_save_logic(array $input): LogicResult {
 		$op = BoardsAction::oneOf($input['op'] ?? '', array(
 			'create', 'update', 'archive', 'restore', 'delete', 'copy', 'set_template',
 			'add_member', 'remove_member', 'add_label', 'remove_label', 'watch', 'unwatch',
-			'set_cover', 'add_link', 'remove_attachment',
+			'set_cover', 'add_link', 'remove_attachment', 'unlink_ticket',
 		), 'operation');
 		$want_detail = !empty($input['detail']);
 
@@ -154,6 +155,9 @@ function boards_card_save_logic(array $input): LogicResult {
 			case 'add_link':
 				BoardsCards::attachLink($card, $board, $user_id, (string)($input['url'] ?? ''), $input['name'] ?? null);
 				break;
+			case 'unlink_ticket':
+				BoardsTracking::removeTicket($card, $board, $user_id, (string)($input['source'] ?? ''), (string)($input['ref'] ?? ''));
+				break;
 			case 'remove_attachment':
 				BoardsCards::removeAttachment(BoardsCards::attachmentOn($card, $input['attachment_id'] ?? 0), $card, $board, $user_id);
 				break;
@@ -182,7 +186,9 @@ function boards_card_save_logic_descriptor(): array {
 			'op'            => array('type' => 'string', 'required' => true, 'label' => 'Operation', 'enum' => array(
 				'create', 'update', 'archive', 'restore', 'delete', 'copy', 'set_template',
 				'add_member', 'remove_member', 'add_label', 'remove_label', 'watch', 'unwatch',
-				'set_cover', 'add_link', 'remove_attachment')),
+				'set_cover', 'add_link', 'remove_attachment', 'unlink_ticket')),
+			'source'        => array('type' => 'string', 'required' => false, 'max_length' => 64, 'label' => 'The feature a followed item came from'),
+			'ref'           => array('type' => 'string', 'required' => false, 'max_length' => 255, 'label' => 'The followed item'),
 			'card_id'       => array('type' => 'int', 'required' => false, 'label' => 'Card'),
 			'list_id'       => array('type' => 'int', 'required' => false, 'label' => 'List'),
 			'title'         => array('type' => 'string', 'required' => false, 'max_length' => 1000, 'label' => 'Title'),

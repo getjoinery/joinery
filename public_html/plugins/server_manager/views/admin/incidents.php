@@ -30,6 +30,7 @@ $views = array(
 	'needs_you' => 'Needs you',
 	'new'       => 'New',
 	'snoozed'   => 'Snoozed',
+	'tracked'   => 'Tracked',
 	'waiting'   => 'Waiting for proof',
 	'resolved'  => 'Resolved',
 	'ignored'   => 'Ignored',
@@ -73,7 +74,8 @@ if ($_POST) {
 				$note = (string)($_POST['note'] ?? '');
 				$r = IncidentTriage::apply($ids, (string)($_POST['do'] ?? ''), $uid, $note);
 				$flash($r['changed'] . ' incident' . ($r['changed'] === 1 ? '' : 's') . ' changed'
-					. ($r['missing'] > 0 ? '; ' . $r['missing'] . ' no longer exist' . ($r['missing'] === 1 ? 's' : '') : '') . '.'
+					. ($r['missing'] > 0 ? '; ' . $r['missing'] . ' no longer exist' . ($r['missing'] === 1 ? 's' : '') : '')
+					. ($r['tracked'] > 0 ? '; ' . $r['tracked'] . ' being followed, settled where ' . ($r['tracked'] === 1 ? 'it is' : 'they are') . ' followed' : '') . '.'
 					. (trim($note) !== '' ? ' Note added.' : ''), true);
 			}
 		}
@@ -121,6 +123,7 @@ $q = $db->prepare("SELECT
 		count(*) FILTER (WHERE " . IncidentRecord::NEEDS_YOU_SQL . ") AS needs_you,
 		count(*) FILTER (WHERE inc_triage = 'new' OR ($snooze_over)) AS new,
 		count(*) FILTER (WHERE inc_triage = 'snoozed' AND NOT ($snooze_over)) AS snoozed,
+		count(*) FILTER (WHERE inc_triage = 'tracked') AS tracked,
 		count(*) FILTER (WHERE inc_triage = 'resolved' AND inc_status = 'open') AS waiting,
 		count(*) FILTER (WHERE inc_triage = 'resolved' AND inc_status = 'closed') AS resolved,
 		count(*) FILTER (WHERE inc_triage = 'ignored') AS ignored,
@@ -161,6 +164,10 @@ $fw->end_form();
 
 // ── The list ──
 $page->begin_box(['title' => $views[$view]]);
+if ($view === 'tracked') {
+	echo '<p class="small text-muted">Being followed to done somewhere, and settled there: finishing it resolves the incident, '
+		. 'and one that clears on its own is resolved here. Unlink is on the incident\'s page.</p>';
+}
 if ($view === 'waiting') {
 	echo '<p class="small text-muted">Resolved while still happening. Each one becomes Resolved when the problem clears, '
 		. 'or goes back to New if it is still happening 24 hours after it was resolved.</p>';

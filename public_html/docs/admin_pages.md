@@ -231,6 +231,10 @@ registers its own from its bootstrap:
 AdminNotices::register('mailbox_attention', array('MailboxAttentionNotice', 'render'));
 ```
 
+A count of things that wait for a person to settle them (reports, incidents) is
+not its own notice: the plugin registers as a source with `Tracking`, and core
+joins every source's sentence into one line. See [Tracking](tracking.md).
+
 A renderer returns HTML, or `''` when it has nothing to say. Two rules keep
 the header honest:
 

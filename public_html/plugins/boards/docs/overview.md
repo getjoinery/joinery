@@ -45,7 +45,7 @@ Tables come from `$field_specifications`; there are no migrations. Foreign-key c
 | `Board` / `bbd_boards` | A board: name, description, `bbd_visibility` (`invite_only` / `all_members`), `bbd_background` (a colour token, or `file:{id}` for an uploaded image), `bbd_is_template`, owner, archived and deleted times, and its email settings: `bbd_ied_inbound_email_domain_id` (the mail domain its addresses use; NULL is the default), `bbd_email_bls_list_id` and `bbd_email_position` (where a card made by email lands) |
 | `BoardMember` / `bbm_board_members` | A person **or** a whole group on a board, with a role (`admin` / `editor` / `viewer`). Exactly one of `bbm_usr_user_id` and `bbm_grp_group_id`. |
 | `BoardWatcher` / `bbw_board_watchers` | "Tell me about every new card on this board". Separate from membership, so it works for someone on the board only through a group. |
-| `BoardList` / `bls_lists` | A column. Archived, never soft-deleted. |
+| `BoardList` / `bls_lists` | A column. Archived, never soft-deleted. `bls_role` is what the list means: empty, `done` or `shipped` (shown as Released). |
 | `BoardCard` / `bcd_cards` | A card. `bcd_bbd_board_id` is held on the card as well as its list, for one-query board loads and access checks; `prepare()` refuses a list from another board. `bcd_iem_message_id` is the stored mailbox message a card was made from: no database constraint across plugins, an explicit `null` deletion rule with `source_table`, and a partial unique index so one live card exists per message. |
 | `BoardCardMember`, `BoardCardWatcher` | People on a card; explicit watch / unwatch (`bcw_muted`) |
 | `BoardLabel`, `BoardCardLabel` | Labels (one of ten colour tokens, optional name) and their use |
@@ -156,10 +156,24 @@ An attachment is a private-store `File` with `fil_source = boards_attachment` an
 ## Joinery integration
 
 - **Calendar:** `BoardsCalendarItemSource` shows not-done cards the person is on, and checklist items assigned to them, that have a due date: all-day when the due time is local midnight, timed otherwise, never blocking availability.
-- **Member dashboard:** "My cards due this week" (`ProfileDashboardRegistry`).
+- **Member dashboard:** "My cards due this week" (`BoardsDashboard::cardsDue`, declared under `contracts.profile_dashboard_section`).
 - **Mobile apps:** the `profileMenu` entry puts Boards in the native apps as a web view.
 - **Joinery AI:** works with cards through the `boards_*` actions, which declare `ai_agent` and check the board role on every call. The models are deliberately not offered as AI-queryable tables: the AI read path queries a table directly without calling `authenticate_read()`, so a site admin (5–9) could read cards on boards they cannot open, and a direct write would skip the activity log the poll depends on.
 - **Admin:** `/plugins/boards/admin/admin_boards` (superadmins): every board with owner, access, card count and last activity; archive, restore, delete, undelete and remove for good (all POST buttons).
+
+## Following other things to done
+
+Boards is a tracker in core's Tracking ([Tracking](../../../docs/tracking.md)), registered as `boards.card` by `BoardsTracking`: anything a source offers (a problem report, an incident) can become a card, or be added to a card that exists, without either plugin naming the other.
+
+- **Make a card** (`/profile/boards/track?source=…&ref=…`) is where a source's button leads. It shows the item, takes a list the person can edit and a title, or the number of an existing card, and links the item to the card. The card gets the item's text as its description.
+- **The card back** has a **Following** section: each item as its source describes it to this viewer (a title and link for someone allowed to open it, "something you cannot open" otherwise), how it stands, and **Unlink** (the `unlink_ticket` op of `boards_card_save`). The card front counts items still open.
+- **Finished is the card's done tick.** Ticking it tells every item it is dealt with; unticking tells them it is reopened.
+- **What a list means.** A board admin gives a list a meaning (`bls_role`, the `set_role` op of `boards_list_save`): **Done** ticks a card moved into it and unticks one moved out; **Released** is where a card goes when a release names it but work remains on its checklist. One list per board holds each meaning.
+- **Letting go.** Archiving or deleting a card that is not done, or deleting its board, tells its items they are no longer followed; the confirmation says how many.
+- **A release that names a card** (`BoardsTracking::released()`) records the version on the card's activity and moves it to the Released list when a checklist item is unchecked, otherwise marks it done.
+- Activity lines for these have no person and read as "The site".
+
+Tests: `boards_tracking`.
 
 ## Import
 
