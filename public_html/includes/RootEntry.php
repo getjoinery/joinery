@@ -1,0 +1,227 @@
+<?php
+/**
+ * RootEntry - which PHP scripts root may run as root, and a note of every other one it does.
+ *
+ * A PHP process that loads the site runs the site's code: core's, and through
+ * registries, signals and rows in the database, plugins' too. So the rule the
+ * platform is moving to is that such a process is the web user unless its
+ * entry script is one of root's own tools, listed in ROOT_TOOLS
+ * (specs/root_loads_no_plugin_class.md D1, D2).
+ *
+ * This class is the report that comes before the rule (D8). A script started
+ * as root that is not on the list is noted, one line per script, in root's
+ * own directory for the site (RootState), and carries on as root exactly as
+ * before. The lines are the inventory of what the rule would move: each is a
+ * script to list here or to run as the web user.
+ *
+ * The note goes to root's directory, never the site's logs/: that folder is
+ * the web user's, and a file root appends to there could be swapped for a
+ * link. Where root has no directory for the site (a scratch site, a box no
+ * converger has run on) nothing is written.
+ *
+ * PathHelper calls check() once, after the class loader is registered, in a
+ * command-line process whose effective user is root. Nothing here may stop
+ * or slow a tool: every failure is swallowed, here and at the call, and a
+ * busy file is not waited for.
+ *
+ * @version 1.0
+ */
+final class RootEntry {
+
+	/**
+	 * Root's own tools, by path under the site root. A listed tool stays root.
+	 * The last two are the publishing tools, the one named exception that
+	 * loads a plugin as root (D5).
+	 */
+	const ROOT_TOOLS = array(
+		'public_html/utils/upgrade.php',
+		'public_html/utils/root_request.php',
+		'public_html/utils/verify_release.php',
+		'public_html/utils/install_extension.php',
+		'public_html/utils/install_dns_credential.php',
+		'public_html/utils/install_backup_target.php',
+		'public_html/utils/composer_install_if_needed.php',
+		'maintenance_scripts/sysadmin_tools/install_bundle.php',
+		'maintenance_scripts/sysadmin_tools/mail_log_summary.php',
+		'public_html/plugins/server_manager/includes/publish_upgrade.php',
+		'public_html/plugins/server_manager/utils/write_commit_map.php',
+	);
+
+	/** Where the agent keeps the signed copy of a script it runs in place of an edited one, mirroring the tree. */
+	const SIGNED_COPIES = '/var/lib/joinery-agent/signed-copies';
+
+	/** The file of notes, in root's directory for the site. */
+	const NOTES_FILE = 'unlisted_root_scripts.log';
+
+	/** No more notes than this: the file is an inventory, not a log. */
+	const MAX_NOTES = 300;
+
+	/**
+	 * Of those, at most this many for scripts outside the site, which are
+	 * named by full path: something that writes a script under a new name
+	 * each run must not use up the room for the tree's own.
+	 */
+	const MAX_OUTSIDE_NOTES = 50;
+
+	/**
+	 * Note this process's entry script when root started it and it is not one
+	 * of root's tools. Fails open on purpose: this is the report. The rule,
+	 * when it acts, is a method of its own with the opposite failure rule.
+	 */
+	public static function check(): void {
+		try {
+			if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+				return;
+			}
+			$script = self::entryScript();
+			$site_root = PathHelper::getSiteRoot();
+			if (self::listed($script, $site_root)) {
+				return;
+			}
+			$dir = RootState::dir();
+			// Root's directory, as root made it: nobody else can put a link
+			// under the file's name between the look and the write.
+			if ($dir === null || @fileowner($dir) !== 0 || (((int)@fileperms($dir)) & 0022) !== 0) {
+				return;
+			}
+			self::note(self::label($script, $site_root), $dir);
+		} catch (Throwable $e) {
+			// A report must never be why a tool failed.
+		}
+	}
+
+	/**
+	 * The file PHP itself opened to start this process, or '' when there is
+	 * none (php -r, standard input). The absolute path PHP used, not the path
+	 * as typed: a tool started by a relative path may have changed directory
+	 * since.
+	 */
+	public static function entryScript(): string {
+		if ((string)($_SERVER['SCRIPT_FILENAME'] ?? '') === '') {
+			return '';
+		}
+		return (string)(get_included_files()[0] ?? '');
+	}
+
+	/**
+	 * Whether an entry script is one of root's own tools: its real path is a
+	 * ROOT_TOOLS path under this site's root, or under the agent's signed
+	 * copies, which mirror the tree.
+	 */
+	public static function listed(string $script, string $site_root): bool {
+		$relative = self::relative($script, $site_root);
+		return $relative !== null && in_array($relative, self::ROOT_TOOLS, true);
+	}
+
+	/**
+	 * The name a note gives an entry script. A script under the site root, or
+	 * the agent's signed copy of one, is named by its path under the site
+	 * root; test scripts once per tests/ folder; anything else by its full
+	 * path; a process with no script file as '(no entry script)'.
+	 */
+	public static function label(string $script, string $site_root): string {
+		$real = $script !== '' ? realpath($script) : false;
+		if ($real === false || !is_file($real)) {
+			return '(no entry script)';
+		}
+		$relative = self::relative($script, $site_root);
+		if ($relative === null) {
+			return self::clean($real);
+		}
+		if (preg_match('#^(.*?/)?tests/#', $relative, $m)) {
+			return self::clean($m[0] . '*');
+		}
+		return self::clean($relative);
+	}
+
+	/** A script's path under the site root or under the signed copies, or null when it is under neither. */
+	private static function relative(string $script, string $site_root): ?string {
+		$real = $script !== '' ? realpath($script) : false;
+		if ($real === false || !is_file($real)) {
+			return null;
+		}
+		$root = realpath($site_root);
+		foreach (array($root === false ? null : $root, self::SIGNED_COPIES) as $base) {
+			if ($base !== null && strncmp($real, $base . '/', strlen($base) + 1) === 0) {
+				return substr($real, strlen($base) + 1);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Add one line for $label to the notes in $dir unless it is there already.
+	 * Returns whether a line was written.
+	 */
+	public static function note(string $label, string $dir): bool {
+		$file = rtrim($dir, '/') . '/' . self::NOTES_FILE;
+		if (!is_dir($dir) || is_link($file)) {
+			return false;
+		}
+		$handle = @fopen($file, 'c+');
+		if ($handle === false) {
+			return false;
+		}
+		$wrote = false;
+		try {
+			// Never waits: a busy file is noted by the next run.
+			if (!flock($handle, LOCK_EX | LOCK_NB)) {
+				return false;
+			}
+			$lines = 0;
+			$outside = 0;
+			while (($line = fgets($handle)) !== false) {
+				$lines++;
+				$parts = explode("\t", rtrim($line, "\n"), 2);
+				if (($parts[1] ?? null) === $label) {
+					return false;
+				}
+				if ((($parts[1] ?? '')[0] ?? '') === '/') {
+					$outside++;
+				}
+			}
+			if ($lines >= self::MAX_NOTES || ($label[0] === '/' && $outside >= self::MAX_OUTSIDE_NOTES)) {
+				return false;
+			}
+			fseek($handle, 0, SEEK_END);
+			$wrote = fwrite($handle, gmdate('Y-m-d H:i:s') . "\t" . $label . "\n") !== false;
+			fflush($handle);
+		} finally {
+			flock($handle, LOCK_UN);
+			fclose($handle);
+		}
+		// Root's directory is read by the site through its group.
+		@chmod($file, 0640);
+		$group = @filegroup($dir);
+		if ($group !== false) {
+			@chgrp($file, $group);
+		}
+		return $wrote;
+	}
+
+	/**
+	 * The scripts noted so far for this site, oldest first, as
+	 * [['time' => 'Y-m-d H:i:s', 'script' => label], ...]. Empty when root has
+	 * no directory here or has noted nothing.
+	 */
+	public static function noted(?string $dir = null): array {
+		$dir = $dir ?? RootState::dir();
+		$file = $dir === null ? null : rtrim($dir, '/') . '/' . self::NOTES_FILE;
+		if ($file === null || !is_file($file) || is_link($file)) {
+			return array();
+		}
+		$out = array();
+		foreach ((array)@file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+			$parts = explode("\t", (string)$line, 2);
+			if (count($parts) === 2) {
+				$out[] = array('time' => $parts[0], 'script' => $parts[1]);
+			}
+		}
+		return $out;
+	}
+
+	/** A label is one line of printable text. */
+	private static function clean(string $label): string {
+		return substr((string)preg_replace('/[^\x20-\x7E]/', '?', $label), 0, 300);
+	}
+}
