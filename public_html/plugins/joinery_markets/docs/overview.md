@@ -7,7 +7,7 @@ Everything on the chart belongs to the member looking at it. Layout, watchlist a
 ## What the member sees
 
 - **The bar across the top** — the symbol box, the interval buttons (1m, 5m, 15m, 30m, 1h, 4h, D, W), the extended-hours switch, the Indicators menu, the time-zone switch, a jump to the newest bar, the watchlist switch, and a chip naming the price source.
-- **The drawing toolbar down the left** — the cursor, the line tools, the Fibonacci and Gann tools, the patterns, the forecasting and measuring tools, the magnet, stay in drawing mode, lock all, hide all, and remove all. See [Drawings](#drawings).
+- **The drawing toolbar down the left** — the cursor, the line tools, the Fibonacci and Gann tools, the patterns, the forecasting and measuring tools, the measure tool, the magnet, stay in drawing mode, lock all, hide all, and remove all. See [Drawings](#drawings).
 - **The chart** — a price pane with candles, and one pane underneath for each indicator that wants its own. Wheel zooms, drag pans, dragging the price axis stretches it (double-click the axis to fit again), and the dividers between panes drag.
 - **The watchlist** — symbol, last price, change, percent change and the extended-hours move. Click a row to open it; drag rows to reorder.
 - **Demo data** — until a price source is connected the chart runs on made-up prices. A banner says so and the chart carries a DEMO watermark.
@@ -160,6 +160,7 @@ How the tools measure:
 - **Sector**: round the first click, out to the second, ending at the third's angle.
 - **Anchored VWAP**: the volume-weighted typical price from the clicked bar to the newest. **Volume profiles**: the volume between two clicks (fixed) or from the clicked bar to the newest (anchored), in rows from the lowest low to the highest high, each bar's volume spread evenly over the rows it touched and split into up and down volume; the busiest row is the point of control and the value area grows from it until it holds the set share (70% unless changed).
 - **Measurers**: price range, date range (bars, time and volume), or both, blue going up or forward and red going down or back.
+- **Measure** (the ruler button, or Shift and a click anywhere on the chart): the date and price range box, never saved. The first click starts it and it follows the mouse; the second holds it; the next click, Escape or the cursor button puts it away. Pressing, dragging and letting go measures in one stroke.
 
 The Ghost feed tool from the same menu (candles sketched along any number of clicks) is not built: the engine holds drawings with a fixed number of anchors.
 

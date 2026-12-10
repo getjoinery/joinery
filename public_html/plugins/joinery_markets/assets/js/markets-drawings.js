@@ -27,7 +27,7 @@
  * and `remove` functions it was given (markets-app.js posts them), and the
  * undo list lives only as long as the page.
  *
- * @version 2.2.0
+ * @version 2.3.0
  */
 (function (root) {
 	'use strict';
@@ -82,6 +82,10 @@
 		this.locked = false;
 		this.hidden = false;
 		this.eraser = false;
+		// The measure tool, never saved: null, or { points: [start, end?] }
+		// (armed: no points yet; one point: following the mouse; two: held
+		// until the next click).
+		this.measuring = null;
 
 		var self = this;
 		chart.addLayer(function (ctx) { self.paint(ctx); });
@@ -119,6 +123,7 @@
 	Drawings.prototype.setTool = function (key) {
 		this.tool = T.TOOLS[key] ? key : null;
 		this.placing = null;
+		if (this.tool) { this.measuring = null; }
 		if (this.tool) { this.select(null); this.eraser = false; }
 		if (this.opts.onToolChange) { this.opts.onToolChange(this.tool); }
 		this.chart.draw();
@@ -140,8 +145,17 @@
 		this.chart.draw();
 	};
 
-	/** Esc: drop the half-placed drawing and the tool, or the selection. */
+	/** Arm the measure tool (on) or put it away. Shift and a click on the chart starts one too. */
+	Drawings.prototype.setMeasure = function (on) {
+		if (on) { this.setTool(null); this.eraser = false; this.select(null); }
+		this.measuring = on ? { points: [] } : null;
+		if (this.opts.onToolChange) { this.opts.onToolChange(this.tool); }
+		this.chart.draw();
+	};
+
+	/** Esc: drop the measure, the half-placed drawing and the tool, or the selection. */
 	Drawings.prototype.cancel = function () {
+		if (this.measuring) { this.setMeasure(false); return true; }
 		if (this.placing || this.tool) { this.setTool(null); return true; }
 		if (this.selected) { this.select(null); this.chart.draw(); return true; }
 		return false;
@@ -471,6 +485,9 @@
 	};
 
 	Drawings.prototype.onDown = function (info) {
+		if (this.measuring || (!this.tool && info.event && info.event.shiftKey)) {
+			return this.measureDown(info);
+		}
 		if (this.hidden) { return false; }
 		if (this.tool) {
 			var tool = T.TOOLS[this.tool];
@@ -512,6 +529,24 @@
 		return true;
 	};
 
+	/** A click while measuring: start it, hold it, or (once held) put it away. */
+	Drawings.prototype.measureDown = function (info) {
+		var m = this.measuring;
+		var at = { t: info.time, p: this.snap(info).price };
+		if (!m || m.points.length === 0) {
+			this.measuring = { points: [at], down: { x: info.x, y: info.y } };
+			this.select(null);
+		} else if (m.points.length === 1) {
+			m.points.push(at);
+		} else {
+			this.setMeasure(false);
+			return true;
+		}
+		if (this.opts.onToolChange) { this.opts.onToolChange(this.tool); }
+		this.chart.draw();
+		return true;
+	};
+
 	Drawings.prototype.finishPlacing = function () {
 		var key = this.tool;
 		var points = this.placing.points;
@@ -522,6 +557,7 @@
 
 	Drawings.prototype.onMove = function (info, dragging) {
 		this.hover = info;
+		if (this.measuring) { return; }
 		if (this.tool) {
 			this.hover = this.snap(info);
 			return;
@@ -556,6 +592,16 @@
 	};
 
 	Drawings.prototype.onUp = function (info) {
+		var m = this.measuring;
+		if (m) {
+			// Pressing, dragging and letting go measures in one stroke.
+			if (m.points.length === 1 && m.down && info && Math.abs(info.x - m.down.x) + Math.abs(info.y - m.down.y) > DRAG_PLACE) {
+				m.points.push({ t: info.time, p: this.snap(info).price });
+			}
+			m.down = null;
+			this.chart.draw();
+			return;
+		}
 		if (this.tool && this.placing && info) {
 			// Pressing, dragging and letting go places the next anchor where the mouse was let go.
 			var down = this.placing.down;
@@ -716,6 +762,13 @@
 				shape.handles.forEach(function (h) { paintHandle(ctx, h, color); });
 			}
 		});
+
+		// The measure: from its start to its end, or to the mouse until it has one.
+		var m = this.measuring;
+		if (m && m.points.length && (m.points.length > 1 || this.hover)) {
+			var ends = m.points.length > 1 ? m.points : [m.points[0], { t: this.hover.time, p: this.snap(this.hover).price }];
+			paintShape(T.measure(this.anchors(ends), {}, g));
+		}
 
 		// What the armed tool would draw if the next click landed here.
 		if (this.tool && this.hover) {

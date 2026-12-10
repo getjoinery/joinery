@@ -2,8 +2,8 @@
  * Joinery Markets — the drawing toolbar down the left of the chart.
  *
  * From the top: the cursor (cross, dot, arrow, eraser), the line tools
- * (lines, channels, pitchforks), the Fibonacci and Gann tools, the forecasting
- * and measuring tools; then the
+ * (lines, channels, pitchforks), the Fibonacci and Gann tools, the patterns,
+ * the forecasting and measuring tools; then the measure tool; then the
  * magnet, stay in drawing mode, lock all drawings, hide all drawings; then
  * remove all drawings.
  *
@@ -20,7 +20,7 @@
  * tool; H horizontal line, J horizontal ray, V vertical line, C crossline
  * drop one where the mouse is.
  *
- * @version 1.2.0
+ * @version 1.3.0
  */
 (function (root) {
 	'use strict';
@@ -113,6 +113,14 @@
 				self.drawings.setTool(self.drawings.tool === key ? null : key);
 			}, function (anchor) { self.openToolMenu(group, anchor); });
 		});
+
+		nav.appendChild(el('hr', 'jy-markets-tools-rule'));
+
+		this.buttons.measure = iconButton('jy-markets-toolbtn', T.ICON.measure, 'Measure (Shift and click)', function (e) {
+			e.stopPropagation();
+			self.drawings.setMeasure(!self.drawings.measuring);
+		});
+		nav.appendChild(this.buttons.measure);
 
 		nav.appendChild(el('hr', 'jy-markets-tools-rule'));
 
@@ -281,6 +289,7 @@
 
 	Sidebar.prototype.pickCursor = function (key) {
 		this.drawings.setTool(null);
+		if (this.drawings.measuring) { this.drawings.setMeasure(false); }
 		this.eraser = key === 'eraser';
 		if (!this.eraser) { this.state.cursor = key; this.save(); }
 		this.apply();
@@ -315,7 +324,8 @@
 			button.setAttribute('aria-pressed', yes ? 'true' : 'false');
 		};
 		this.buttons.cursor.innerHTML = T.ICON[this.eraser ? 'eraser' : s.cursor];
-		on(this.buttons.cursor, !armed);
+		on(this.buttons.cursor, !armed && !this.drawings.measuring);
+		on(this.buttons.measure, !!this.drawings.measuring);
 		var self = this;
 		T.GROUPS.forEach(function (group) {
 			var shownKey = armed && T.TOOLS[armed].group === group.key ? armed : s[group.key];

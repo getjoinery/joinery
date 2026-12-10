@@ -381,6 +381,7 @@
 		pricerange: svg('<path d="M6 4h16M14 7v17M11 10l3-3 3 3M6 24h16"/>' + dot(6, 4) + dot(22, 24)),
 		daterange: svg('<path d="M4 6v16M24 6v16M7 14h17M21 11l3 3-3 3"/>' + dot(4, 6) + dot(24, 22)),
 		datepricerange: svg('<rect x="4" y="4" width="20" height="20"/><path d="M14 8v12M8 14h12M11 11l3-3 3 3M17 11l3 3-3 3"/>' + dot(4, 4) + dot(24, 24)),
+		measure: svg('<path d="M4 18l14-14 6 6-14 14z"/><path d="M8 14l2 2M11 11l3 3M14 8l2 2M17 5l3 3"/>'),
 		magnet: svg('<path d="M8 4v10a6 6 0 0 0 12 0V4h-4v10a2 2 0 0 1-4 0V4zM8 8h4M16 8h4"/>'),
 		magnet_strong: svg('<path d="M8 4v10a6 6 0 0 0 12 0V4h-4v10a2 2 0 0 1-4 0V4z" fill="currentColor" fill-opacity=".25"/><path d="M8 8h4M16 8h4"/>'),
 		stay: svg('<path d="M6 21l3 1 12-12-4-4L5 18zM15 8l4 4"/><rect x="17" y="18" width="7" height="6" rx="1"/><path d="M18.5 18v-2a2 2 0 0 1 4 0v2"/>'),
@@ -1509,6 +1510,9 @@
 	tool('daterange', { label: 'Date range', group: 'forecast', section: 'Measurers', build: buildRange(false, true) });
 	tool('datepricerange', { label: 'Date and price range', group: 'forecast', section: 'Measurers', build: buildRange(true, true) });
 
+	/** The measure tool's box: a date and price range that is never saved. */
+	var measure = buildRange(true, true);
+
 	function v1(a, b, len) {
 		var dx = b[0] - a[0], dy = b[1] - a[1];
 		var l = Math.sqrt(dx * dx + dy * dy) || 1;
@@ -1573,6 +1577,7 @@
 		volumeProfile: volumeProfile,
 		anchoredVwap: anchoredVwap,
 		tradeOutcome: tradeOutcome,
+		measure: measure,
 		positionQty: positionQty,
 		forecastState: forecastState,
 		legRatio: legRatio,
