@@ -43,6 +43,9 @@
  *   - the rows a backup run writes on the source after its dump
  *     (bkh_backup_history).
  *
+ * @version 1.9 - files(): an entry its folder lists and that cannot be looked at (a folder that can be read and not
+ *                entered), or a file whose size cannot be read, fails the census. It ran as root and never met
+ *                one; it runs as the web user (specs/root_loads_no_plugin_class.md WP6)
  * @version 1.8 - config/db_admin.php and config/admin_credentials.txt are the machine's own (no archive carries them;
  *                _restore_guard.sh 1.3 keeps them), so they are never a difference
  * @version 1.7 - release archives in static_files/ are left out, as backup_files.sh 1.7.0 leaves them out
@@ -247,8 +250,17 @@ class SiteCensus {
 					$count($group, $path, 'd ' . $path, 'dirs', 0);
 					$walk($path);
 				} elseif (is_file($full)) {
-					$size = (int)@filesize($full);
+					$size = @filesize($full);
+					if ($size === false) {
+						throw new RuntimeException('SiteCensus: cannot read the size of ' . $full);
+					}
 					$count($group, $path, 'f ' . $path . ' ' . $size, 'files', $size);
+				} elseif (@lstat($full) === false) {
+					// Listed by its directory and not there to look at: the
+					// directory can be read and not entered (or the entry went
+					// while it was being counted). Leaving it out would be an
+					// undercount nobody hears about, so the census fails.
+					throw new RuntimeException('SiteCensus: cannot look at ' . $full);
 				}
 				// A socket or a fifo is not in any archive: not counted.
 			}

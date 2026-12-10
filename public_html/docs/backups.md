@@ -868,8 +868,10 @@ with the recovery key, as above.
 
 A restore onto another machine is checked by counting what each side holds and
 comparing the counts. `maintenance_scripts/sysadmin_tools/site_census.php` (no
-arguments, run as root so it can read every directory) prints one `CENSUS=`
-line with a JSON object:
+arguments, run as the site's web user, the account backups run as) prints one
+`CENSUS=` line with a JSON object. A directory that account cannot read, or can
+list and not enter, fails the census with the place named; it never counts less.
+The object holds:
 
 - `tables`: the rows in every table (a table outside `public` is named
   `schema.table`);

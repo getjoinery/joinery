@@ -11,11 +11,12 @@
  * site_census agent word runs it (specs/site_copy.md, step 5), and so can
  * anyone checking a restore by hand:
  *
- *   sudo php maintenance_scripts/sysadmin_tools/site_census.php
+ *   sudo -u www-data php maintenance_scripts/sysadmin_tools/site_census.php
  *
- * It reads and never writes. Run it as root, or as an account that can read
- * every file of the site: a directory it cannot read fails the census rather
- * than undercounting it.
+ * It reads and never writes. Run it as the site's web user, as the agent does:
+ * it loads the site, and root runs only its own listed tools. A directory that
+ * account cannot read, or can list and not enter, fails the census with the
+ * place named rather than undercounting it.
  *
  * It lives in sysadmin_tools/, outside the web root, as set_recovery_key.php
  * does; the CLI check below is the second line.
@@ -26,6 +27,7 @@
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 1.1 - run as the site's web user (specs/root_loads_no_plugin_class.md WP6)
  * @version 1.0
  */
 

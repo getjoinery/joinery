@@ -24,6 +24,9 @@
  *     does not open blocks even while the source is live.
  *   * It writes nothing.
  *
+ *   * A folder it cannot read, or can list and not enter, fails the census
+ *     with the place named: it runs as the web user, and must never count less.
+ *
  * Run: php tests/backups/site_census_test.php
  */
 
@@ -268,6 +271,37 @@ check($diff($r, 'offloaded files') && $r['blocking'] === 1, 'a different number 
 $other = $census($fs); $other['version'] = 99;
 $r = SiteCensus::compare($census($fs), $other, false);
 check($r['blocking'] === 1 && $diff($r, 'census format'), 'two census formats do not compare', json_encode($r));
+
+// ---------------------------------------------------------------- what it cannot read
+
+section('A folder it cannot read fails the census, never a smaller count');
+
+// The census runs as the site's web user. Anything that account cannot read
+// must stop the count: the same number as an account that can, or a failure
+// that says where, and never a count that quietly leaves the folder out.
+if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+	harness_skip('running as root', 'root reads every folder, so no folder can be closed to it');
+} else {
+	$closed = $tmp . '/closed';
+	sc_tree($closed, array('public_html/index.php' => '<?php', 'uploads/in/a.jpg' => 'aaa', 'uploads/in/b.jpg' => 'bb'));
+	$whole = SiteCensus::files($closed);
+	check($whole['uploads']['files'] === 2 && $whole['uploads']['bytes'] === 5, 'readable, the folder holds two files', json_encode($whole['uploads']));
+	$modes = array(
+		'0000' => 'a folder that cannot be listed',
+		'0444' => 'a folder that can be listed and not entered',
+	);
+	foreach ($modes as $mode => $what) {
+		chmod($closed . '/uploads/in', octdec($mode));
+		clearstatcache();
+		$said = null; $got = null;
+		try { $got = SiteCensus::files($closed); } catch (RuntimeException $e) { $said = $e->getMessage(); }
+		chmod($closed . '/uploads/in', 0755);
+		clearstatcache();
+		check($got === null && $said !== null, $what . ' fails the census', json_encode($got['uploads'] ?? null));
+		check($said !== null && strpos($said, $closed . '/uploads/in') !== false, 'and the failure names the place', (string)$said);
+	}
+	check(SiteCensus::files($closed) == $whole, 'opened again, the count is what it was');
+}
 
 // ---------------------------------------------------------------- this site
 
