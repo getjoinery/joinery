@@ -1,10 +1,10 @@
 {
     "name": "Items Management",
-    "version": "1.0.18",
+    "version": "0.5.0",
     "description": "Item tracking and relationship management system",
     "author": "System Developer",
     "license": "PolyForm-Noncommercial-1.0.0",
-    "status": "experimental",
+    "status": "development",
     "receives_upgrades": true,
     "included_in_publish": true,
     "audience": ["dev.getjoinery.com"],

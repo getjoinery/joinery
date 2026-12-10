@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.7 - an In development badge for a theme whose status is development; a theme whose status is deprecated shows the Deprecated badge
 // @version 1.6 - a full-width bar above the list leads to the Marketplace (AdminPage::marketplace_bar)
 // @version 1.5 - each action is a single-button POST form (no javascript: links, no inline script)
 // @version 1.4 - the Edited since install badge naming the first changed file, and Keep my changes in place of Disable upgrade for an edited theme (specs/local_edits_detected.md)
@@ -186,14 +187,17 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 // Maturity badge from the manifest status field. Labels only —
                                 // an experimental theme installs and activates like a stable one.
                                 $maturity_badges = array(
+                                    'development' => '<span class="badge bg-warning">In development</span>',
                                     'experimental' => '<span class="badge bg-warning">Experimental</span>',
                                     'beta' => '<span class="badge bg-info">Beta</span>',
+                                    'deprecated' => '<span class="badge bg-dark">Deprecated</span>',
                                 );
                                 $maturity = $theme_data['status'] ?? 'stable';
 
                                 // Get type badge - System and Preserved-on-deploy can co-appear.
                                 $badges = array();
-                                if (isset($maturity_badges[$maturity])) {
+                                if (isset($maturity_badges[$maturity])
+                                    && !($maturity === 'deprecated' && $is_deprecated)) {
                                     $badges[] = $maturity_badges[$maturity];
                                 }
                                 // Audience-scoped themes are absent from other sites'

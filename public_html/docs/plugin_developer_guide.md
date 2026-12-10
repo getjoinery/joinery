@@ -462,8 +462,9 @@ whose directory does not carry a Joinery Commercial Plugin License, so a
 carry a business-use notice pointing at `LICENSE-BUSINESS.md`, so a commercial
 reader is never left at a licence with no path to purchase.
 
-**`status`** is an honest maturity label: one of `experimental`, `beta`,
-`stable`, or `deprecated`. Absent means `stable`. It renders as a badge
+**`status`** is an honest maturity label: one of `development`,
+`experimental`, `beta`, `stable`, or `deprecated`. Absent means `stable`. It
+always agrees with the version (see [Component Versioning](#component-versioning)). It renders as a badge
 wherever the extension is listed — the admin Plugins and Themes pages, and
 the Marketplace cards, which badge every catalog item so a stable extension
 says so rather than saying nothing. The distribution catalog publishes the
@@ -481,13 +482,29 @@ grant.
 
 #### Component Versioning
 
-The `version` field is the source of truth for a component's released identity, and it carries through to its archive filename (`{name}-{version}.tar.gz`). Versioning is governed by three rules:
+The `version` field is the source of truth for a component's released identity, and it carries through to its archive filename (`{name}-{version}.tar.gz`). Core (`VERSION`), every plugin and every theme follow one policy.
 
-- **Authors bump minor/major for meaningful releases.** A new feature or behavior change is a minor (or major) bump you make in the manifest and commit.
+**A version is three numbers.** The first two say how finished the component is; the third counts changes.
+
+| First two numbers | Stage | `status` |
+|---|---|---|
+| 1.0 and up | Stable | `stable` |
+| 0.9 | Beta | `beta` |
+| 0.8 | Alpha, experimental | `experimental` |
+| below 0.8 | Under development | `development` |
+
+- **The first and second numbers belong to the owner.** Neither changes without the owner's explicit instruction naming the component and the number. A new component starts at the number the owner gives it.
+- **Every change raises the third number**, unless the owner says otherwise. It has no upper limit: `1.0.314` is a stable component 314 changes on.
+- **`status` agrees with the number.** A component moved to another stage has both changed together.
+
+`tests/unit/component_versions_test.php` holds all of this: it lists the first two numbers of every component as the owner set them, and fails on a manifest that differs, on a version that is not three numbers, on a `status` that disagrees with its version, and on a `depends` floor its dependency's version does not meet. Moving a component to another stage is an edit to its manifest and to its line in that test, on the owner's instruction.
+
+Two more rules govern how a version is used:
+
 - **Publish auto-bumps the patch when content changed without a bump.** At publish time, each component's working tree is content-hashed and compared against the last release's snapshot. If the files changed but the version did not, the publisher patch-bumps the manifest automatically and lists it in the publish summary for you to commit. This keeps archive filenames honest even when a content change ships without a manual bump. (See [Deploy and Upgrade](deploy_and_upgrade.md) for the full decision rule.)
 - **Activation is gated on `requires`** for plugins *and* themes. A component whose `requires.joinery` / `requires.php` / `requires.extensions` are not satisfied is refused activation with the specific failure reported. The gate runs only on activation, so an already-active component that newly fails requirements keeps running.
 
-**Dependency version constraints** (`depends`) are evaluated against the dependency's **live manifest** version, read from its `plugin.json` on disk — not a cached copy. A constraint like `"depends": {"mailbox": ">=1.10.0"}` is satisfied whenever the installed `mailbox` manifest reports a version that meets it.
+**Dependency version constraints** (`depends`) are evaluated against the dependency's **live manifest** version, read from its `plugin.json` on disk — not a cached copy. A constraint like `"depends": {"mailbox": ">=1.0.0"}` is satisfied whenever the installed `mailbox` manifest reports a version that meets it.
 
 **A plugin others depend on stays on.** Deactivating it is refused while an active plugin's `depends` names it, and uninstalling it is refused while any installed plugin's does. Both read each plugin's live `plugin.json`, so a `depends` an upgrade adds holds from that upgrade on.
 

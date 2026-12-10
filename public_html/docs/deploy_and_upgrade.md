@@ -748,11 +748,11 @@ The `tree_hash` is a deterministic, git-independent SHA-256 of the component's w
 Per component, before archiving, the publisher applies a four-way decision against the baseline entry:
 
 1. **No baseline entry** — first publish of this component: record as-is, no bump.
-2. **Manifest version higher** — author bumped deliberately: respect and record.
+2. **Manifest version higher** — raised in the manifest already: respect and record.
 3. **Manifest version lower** — record and archive as-is, with a warning line in the publish summary naming the component and both versions. Not aborted: a backward component version has no destructive effect at publish time, and any resulting `depends` violation is caught fail-closed at activation.
 4. **Manifest version equal** — compare hashes. Equal → unchanged, carry the entry forward. Differ → **auto patch-bump** the manifest's `version` (targeted string edit, no reformatting) and archive under the new version.
 
-Auto-bumped manifests are ordinary working-copy edits — the publish summary lists them so the maintainer can commit the change, the same workflow as the core `VERSION` file. Authors still bump minor/major for meaningful releases; auto patch-bump is the floor that keeps archive filenames honest when a content change ships without one.
+Auto-bumped manifests are ordinary working-copy edits — the publish summary lists them so the maintainer can commit the change, the same workflow as the core `VERSION` file. The first two numbers of a version move only on the owner's instruction (see [Component Versioning](plugin_developer_guide.md#component-versioning)); auto patch-bump is the floor that keeps archive filenames honest when a content change ships without a raised third number.
 
 **Publish log:**
 

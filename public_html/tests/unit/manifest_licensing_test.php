@@ -29,6 +29,7 @@
  *
  * Run: php tests/unit/manifest_licensing_test.php
  *
+ * @version 1.5.0 - development is a status
  * @version 1.4.0 - every first-party plugin is free noncommercial: none requires entitlement
  * @version 1.3.0 - server_manager is a free plugin: boards, forum and store are the ones that require entitlement
  * @version 1.2.0 - themes must declare a maturity status too
@@ -42,7 +43,7 @@ harness_boot();
 
 require_once(PathHelper::getIncludePath('includes/PluginManager.php'));
 
-$STATUS_ENUM = array('experimental', 'beta', 'stable', 'deprecated');
+$STATUS_ENUM = array('development', 'experimental', 'beta', 'stable', 'deprecated');
 $COMMERCIAL_LICENSE = 'Joinery-Commercial';
 $NONCOMMERCIAL_LICENSE = 'PolyForm-Noncommercial-1.0.0';
 

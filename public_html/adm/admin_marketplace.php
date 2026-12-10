@@ -1,6 +1,7 @@
 <?php
 /** @joinery-admin class=config */
 // PathHelper, Globalvars, SessionControl are pre-loaded by the front controller.
+// @version 1.3 - an In development badge for an item whose status is development; an unknown status shows as itself, not as Stable
 // @version 1.2 - no menu entry of its own: reached from Add New on Plugins and Themes, so the sidebar shows Plugins
 // @version 1.1 - shows the root request panel for a queued install (specs/package_signing.md WP4)
 
@@ -46,21 +47,24 @@ $page->begin_box(array('altlinks' => $altlinks));
 
 /**
  * Maturity badge for a catalog item. Every item gets exactly one, so a card
- * always answers "how finished is this?" — an unmarked item is stable.
+ * always answers "how finished is this?" — an unmarked item is stable, and
+ * a status this release does not know shows as the word itself.
  * Labels only: an experimental extension installs like a stable one.
  */
 function marketplace_maturity_badge(array $item): string {
 	$badges = array(
+		'development'  => array('In development', 'badge-warning'),
 		'experimental' => array('Experimental', 'badge-warning'),
 		'beta'         => array('Beta', 'badge-info'),
 		'deprecated'   => array('Deprecated', 'badge-secondary'),
 		'stable'       => array('Stable', 'badge-subtle-secondary'),
 	);
-	$status = strtolower(trim((string)($item['status'] ?? 'stable')));
-	if (!isset($badges[$status])) {
+	$status = strtolower(trim((string)($item['status'] ?? '')));
+	if ($status === '') {
 		$status = 'stable';
 	}
-	list($label, $class) = $badges[$status];
+	// A word this release does not know is shown as itself, never as Stable.
+	list($label, $class) = $badges[$status] ?? array(ucfirst($status), 'badge-secondary');
 	return '<span class="badge ' . $class . '">' . htmlspecialchars($label) . '</span>';
 }
 

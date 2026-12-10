@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.37 - status accepts 'development' (a version below 0.8)
  * @version 1.36 - sync() uninstalls a plugin that is off and whose folder is gone; uninstall() works from the row's
  *                stored manifest when the folder is gone
  * @version 1.35 - activation refuses a required extension that is not loaded and that host_apps.json does not
@@ -744,9 +745,9 @@ class PluginManager extends AbstractExtensionManager {
         // Maturity status is honest labeling only and gates nothing, but an
         // unknown value is a manifest error, not a silently ignored string.
         if (isset($manifest['status'])
-            && !in_array($manifest['status'], array('experimental', 'beta', 'stable', 'deprecated'), true)) {
+            && !in_array($manifest['status'], array('development', 'experimental', 'beta', 'stable', 'deprecated'), true)) {
             $results['valid'] = false;
-            $results['errors'][] = "Unknown status '" . $manifest['status'] . "' — must be one of: experimental, beta, stable, deprecated";
+            $results['errors'][] = "Unknown status '" . $manifest['status'] . "' — must be one of: development, experimental, beta, stable, deprecated";
         }
 
         // An audience is a list of site domains. A string or object here would

@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.22 - an In development badge for a plugin whose status is development
 // @version 1.21 - a plugin the upgrade source does not publish has no Updates switch and no Local fork badge
 // @version 1.20 - Download and Replace with upload in each row's Actions; updates from Joinery are an on/off switch in the row
 // @version 1.19 - areas show why one is not at its word; no Addresses link
@@ -247,6 +248,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                 // Maturity badge from the manifest status field. Labels only —
                 // an experimental plugin installs and updates like a stable one.
                 $maturity_badges = array(
+                    'development' => '<span class="badge bg-warning">In development</span>',
                     'experimental' => '<span class="badge bg-warning">Experimental</span>',
                     'beta' => '<span class="badge bg-info">Beta</span>',
                     'deprecated' => '<span class="badge bg-dark">Deprecated</span>',

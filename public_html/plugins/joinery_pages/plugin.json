@@ -1,6 +1,6 @@
 {
     "name": "Joinery Pages",
-    "version": "1.0.2",
+    "version": "1.0.0",
     "bootstrap": "includes/bootstrap.php",
     "areas": {
         "page": {

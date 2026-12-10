@@ -5,6 +5,7 @@ require_once(__DIR__ . '/ComponentBase.php');
  * ThemeHelper - Manages theme metadata and provides helper functions
  * Extends ComponentBase for common functionality
  *
+ * @version 1.3 - status accepts 'development' (a version below 0.8)
  * @version 1.2 - scripts(): the script files a page theme's theme.json declares
  * @version 1.1 - styleThemeRefusal(): a theme with nothing the platform can
  *                execute or render is a style theme, and the one method that
@@ -277,8 +278,8 @@ class ThemeHelper extends ComponentBase {
         // Maturity status is honest labeling only and gates nothing, but an
         // unknown value is a manifest error, not a silently ignored string.
         if (isset($this->manifestData['status'])
-            && !in_array($this->manifestData['status'], array('experimental', 'beta', 'stable', 'deprecated'), true)) {
-            $errors[] = "Unknown status '" . $this->manifestData['status'] . "' — must be one of: experimental, beta, stable, deprecated";
+            && !in_array($this->manifestData['status'], array('development', 'experimental', 'beta', 'stable', 'deprecated'), true)) {
+            $errors[] = "Unknown status '" . $this->manifestData['status'] . "' — must be one of: development, experimental, beta, stable, deprecated";
         }
         
         // An audience is a list of site domains. A string or object here would
