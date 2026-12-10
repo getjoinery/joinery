@@ -202,10 +202,11 @@ $vault_id = (int)$fx['vault']->key;
 $generation_before = (int)(new UserEncryptionVault($vault_id, TRUE))->get('uev_key_generation');
 $wrappings_before  = count(vault_live_wrappings($vault_id));
 
-$rotate_with = function (array $plugin_declarations) use ($fx, $vault_id) {
+$rotate_with = function (array $plugin_declarations, array $core_consumers = array()) use ($fx, $vault_id) {
 	VaultUnlock::resetForTests();
 	VaultConsumers::resetForTests();
 	VaultConsumers::setPluginDeclarationsForTests($plugin_declarations);
+	VaultConsumers::addCoreConsumersForTests($core_consumers);
 	$vault = new UserEncryptionVault($vault_id, TRUE);
 	try {
 		$set = vault_fixture_code_set($fx['root_salt'], 5);
@@ -258,19 +259,25 @@ check((int)$after->get('uev_key_generation') === $generation_before, 'again, not
 // ---------------------------------------------------------------------------
 section('A resealer whose bootstrap threw refuses the rotation, even with its callback registered');
 // ---------------------------------------------------------------------------
-// A plugin left behind by a newer core can register its reseal callback and
-// die on the next line. Its obligation reads met; the rest of its load point
-// never ran.
-$message = $rotate_with(array(
-	'halfway' => array(
-		'declaration' => array('reseals' => true),
-		'active'      => true,
-		'bootstrap'   => 'includes/bootstrap.php',
-		'path'        => PathHelper::getIncludePath('tests/vault/fixtures/throwing_consumer_bootstrap.php'),
-	),
+// A consumer file can register its reseal callback and die on the next line.
+// Its obligation reads met; the rest of the file never ran.
+$message = $rotate_with(array(), array(
+	'halfway' => array('bootstrap' => 'tests/vault/fixtures/throwing_consumer_bootstrap.php', 'reseals' => true),
 ));
 check($message !== null && strpos($message, 'halfway') !== false,
 	'the rotation is refused and the refusal names the consumer');
+$after = new UserEncryptionVault($vault_id, TRUE);
+check((int)$after->get('uev_key_generation') === $generation_before, 'nothing was minted');
+
+// ---------------------------------------------------------------------------
+section('An active plugin that carries the retired bootstrap key refuses the rotation');
+// ---------------------------------------------------------------------------
+// Its file is not run, so whatever it registered there does not exist.
+$message = $rotate_with(array(
+	'oldstyle' => array('declaration' => null, 'active' => true, 'bootstrap' => 'includes/bootstrap.php'),
+));
+check($message !== null && strpos($message, 'oldstyle') !== false,
+	'the rotation is refused and the refusal names the plugin');
 $after = new UserEncryptionVault($vault_id, TRUE);
 check((int)$after->get('uev_key_generation') === $generation_before, 'nothing was minted');
 

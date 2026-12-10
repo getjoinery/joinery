@@ -74,7 +74,7 @@ Two services are not optional. A plugin that does either job another way is unsa
 
 The parts of each listed contract that are least settled. An author building on one keeps these at arm's length.
 
-**Every contract.** How a plugin registers is not settled for any of them. A folder, a block in `plugin.json`, a call in the bootstrap file and a call in the route file are all in use, and which one a contract uses is not part of what is listed.
+**Every contract.** A plugin registers by declaring, in a folder core reads or in `plugin.json` ([Registering](#registering-declarative)). The key a contract is declared under is not part of what is listed: seven older contracts have a top-level key of their own, and the rest are under `contracts`.
 
 | Contract | Least settled |
 |---|---|
@@ -176,7 +176,7 @@ Before diving in, a quick reference for the four common things plugins need to r
 
 | What you're adding | Where it goes | Section |
 |---|---|---|
-| Runtime hook registrations (upload purposes, File decrypt hooks, policy callables, window caps, deferred work) | a bootstrap file named by the top-level `bootstrap` key in `plugin.json` | [Bootstrap](#bootstrap-declarative) |
+| Hooks core or another plugin calls (upload purposes, File decrypt hooks, policy callables, window caps, deferred work) | entries under `contracts` in `plugin.json` | [Registering](#registering-declarative) |
 | Tables and columns | `$field_specifications` in a data class under `data/` — applied automatically on install and sync | [Table Creation](#table-creation-automatic) |
 | Admin menu entries | `adminMenu` key in `plugin.json` — created on activate, removed on deactivate/uninstall | [Plugin Menus](#plugin-menus-declarative) |
 | Default plugin settings | `settings` array in `plugin.json` — seeded on activate and sync | [Plugin Settings](#plugin-settings-declarative) |
@@ -223,27 +223,26 @@ Page script is a file in your plugin's `assets/js/` (the site's policy refuses i
 
 **What a plugin cannot do.** It cannot run a background program, open a port, add a web-server proxy rule, or have root install software for it beyond what `host_apps.json` approves ([Declaring Dependencies](#declaring-dependencies)). A design that needs one of these is not a plugin design; raise it with the platform's maintainers before building around it.
 
-### Bootstrap (Declarative)
+### Registering (Declarative)
 
-A plugin registers by declaring: every hook core or another plugin calls is an
+A plugin registers by declaring. Every hook core or another plugin calls is an
 entry under `contracts` in `plugin.json` ([Declaring What a Plugin Implements](#declaring-what-a-plugin-implements)),
 the vault's among them ([Building a Vault Consumer](#building-a-vault-consumer)).
-No shipped plugin runs code to register.
+An entry names a class and a public static method, or plain values; core reads
+the manifest and calls the method when it needs it.
 
-A top-level `bootstrap` key is still honoured:
+No plugin code runs to register anything:
 
-```json
-"bootstrap": "includes/bootstrap.php"
-```
+- There is no bootstrap file. A top-level `bootstrap` key in `plugin.json` is
+  refused when the plugin is switched on. Where an active plugin carries one
+  anyway, the file is not run, unlock windows take the hardened caps and a key
+  rotation is refused, until the key is removed.
+- A route file (`serve.php`) holds the `$routes` array and nothing else.
+- No plugin calls a registry's registration method (`SomeRegistry::register()`,
+  `VaultUnlock::onReseal()`, ...). A registry a plugin defines itself is its own.
 
-The file runs **once per request, lazily**, loaded by `PluginBootstraps` while
-the plugin is active. A vault hook it registers in code runs, and meets none of
-the plugin's `vaultConsumer` obligations: those are met by manifest entries
-alone. A bootstrap that throws does not take the request down. The loader logs
-the error with the plugin's name, lists the plugin in
-`PluginBootstraps::notLoaded()`, unlock windows fall back to the hardened caps,
-and a key rotation is refused while a plugin that declares `reseals` is on that
-list.
+`tests/unit/plugin_registers_by_declaring_test.php` reads every plugin for all
+three.
 
 **Contributing setup wizard steps.** A plugin lists its steps in `plugin.json`
 under `contracts.setup_step` (see `docs/admin_pages.md` § Setup steps for the
@@ -1466,12 +1465,12 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `admin_user_panel` | `class` (an `AdminUserPanel`) | [Adding to Core Pages](#adding-to-core-pages) |
 | `admin_entity_panel` | `entity_type`, `class` (an `AdminEntityPanel`) | [Adding to Core Pages](#adding-to-core-pages) |
 | `access_gate` (internal) | `key`, `class` (an `AccessGateProvider`) | `includes/AccessGateRegistry.php` |
-| `admin_menu_count` | `slug`, `class`, `method` | [Bootstrap](#bootstrap-declarative), *Counting what waits on a menu entry* |
+| `admin_menu_count` | `slug`, `class`, `method` | [Registering](#registering-declarative), *Counting what waits on a menu entry* |
 | `content_report_handler` | `type`, `class` (a `ContentReportHandler`) | [Social Features](social_features.md) |
 | `tracking_source` | `key`, `class` (a `TrackingSource`) | [Tracking](tracking.md) |
 | `tracking_tracker` | `key`, `class` (a `TrackingTracker`) | [Tracking](tracking.md) |
 | `space_type` (internal) | `type`, `class` | [Social Features](social_features.md) |
-| `setup_quiet_page` (internal) | `path`, or `area` and `page` | [Bootstrap](#bootstrap-declarative), *Contributing setup wizard steps* |
+| `setup_quiet_page` (internal) | `path`, or `area` and `page` | [Registering](#registering-declarative), *Contributing setup wizard steps* |
 | `admin_notice` (internal) | `name`, `class`, `method` | [Admin Pages](admin_pages.md) |
 | `drive_opener` (internal) | `key`, `label`, `extensions`, `class`, `url`, optional `explain`, `available` | [Drive](drive.md#opening-files-with-a-plugin) |
 | `drive_creator` (internal) | `key`, `label`, `action`, `class`, optional `params`, `available` | [Drive](drive.md#opening-files-with-a-plugin) |

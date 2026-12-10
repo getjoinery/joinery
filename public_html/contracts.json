@@ -450,5 +450,6 @@
             "class":  { "kind": "class",  "required": true },
             "method": { "kind": "method", "required": true, "of": "class" }
         }
-    }
+    },
+    "reaction_entity_type": {"summary": "says who may see an entity of its own type, so the reaction actions answer for it", "status": "internal", "unique": "type", "reserved": ["file"], "fields": {"type": {"kind": "text", "required": true}, "class": {"kind": "class", "required": true}, "method": {"kind": "method", "required": true, "of": "class"}}}
 }

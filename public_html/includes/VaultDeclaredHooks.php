@@ -49,9 +49,13 @@
  * entries: meets(). No read site relies on the activation check (errorsFor())
  * having run, because a release replaces a manifest after activation.
  *
+ * @version 1.1 - an active plugin carrying the retired bootstrap key is unusable for every vault contract
  * @version 1.0
  */
 class VaultDeclaredHooks {
+
+	/** Why a plugin is unusable: its manifest carries the retired top-level `bootstrap` key. */
+	const UNUSABLE_BOOTSTRAP = 'bootstrap';
 
 	const CONTRACTS = array(
 		'vault_reseal', 'vault_reseal_model', 'vault_wipe', 'vault_window_caps',
@@ -100,6 +104,16 @@ class VaultDeclaredHooks {
 			foreach (self::CONTRACTS as $contract) {
 				$read[$contract] = PluginContracts::entriesOrFail($contract);
 				$built['unusable'][$contract] = PluginContracts::unusableIn($contract);
+			}
+			// An active plugin that carries the retired `bootstrap` key expected
+			// that file to register its hooks. It is not run, so what the plugin
+			// holds is not known: unusable for every contract here.
+			foreach (VaultConsumers::registered() as $entry) {
+				if (!empty($entry['retired_bootstrap'])) {
+					foreach (self::CONTRACTS as $contract) {
+						$built['unusable'][$contract][$entry['plugin']] = self::UNUSABLE_BOOTSTRAP;
+					}
+				}
 			}
 			self::build($built, $read);
 		} catch (Throwable $e) {
@@ -273,6 +287,8 @@ class VaultDeclaredHooks {
 	 * bytes may be ciphertext, and are never served as they are.
 	 */
 	public static function sourceBlocked($source): bool {
+		// (A plugin carrying the retired bootstrap key is unusable for the file
+		// contracts too, so its own tags are refused by the rule below.)
 		if (!is_string($source) || $source === '' || isset(File::core_source_catalog()[$source])) {
 			return false;
 		}

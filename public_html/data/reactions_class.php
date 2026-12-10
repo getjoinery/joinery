@@ -6,6 +6,7 @@
  * Supports likes, favorites, bookmarks, passes, and any other reaction type.
  * Uses entity_type + entity_id pattern (same as EntityPhoto, ChangeTracking).
  *
+ * @version 1.4 - a plugin's entity type is declared (contracts.reaction_entity_type), not registered by running code
  * @version 1.3 - the reaction actions answer only for a registered entity type whose entity the
  *                viewer can see (register_entity_type(), viewer_can_see()); 'file' is core's
  * @version 1.2 - the reaction button script is assets/js/reactions.js (no inline script)
@@ -47,26 +48,17 @@ class Reaction extends SystemBase {
 		'rct_delete_time'  => array('type'=>'timestamp(6)'),
 	);
 
-	/** @var array<string, callable> what the reaction actions answer for: entity type => may this viewer see it */
-	private static $entity_types = array();
-
-	/**
-	 * Let the reaction actions (reaction_toggle, reaction_status,
-	 * reaction_count) answer for an entity type. A feature registers from its
-	 * plugin bootstrap; the answer says whether the viewer can see the entity,
-	 * and is false for an id that is not there.
-	 *
-	 * @param callable $viewer_can_see function (int $entity_id, SessionControl $session): bool
-	 */
-	public static function register_entity_type(string $entity_type, callable $viewer_can_see): void {
-		self::$entity_types[$entity_type] = $viewer_can_see;
-	}
-
 	/**
 	 * May this viewer react to, and read the reaction count of, this entity?
-	 * False for a type nothing registered, an entity that does not exist and
+	 * False for a type nothing declares, an entity that does not exist and
 	 * one the viewer cannot see, alike. Code that calls toggle() or get_count()
 	 * itself (the forum's like action) makes its own check instead.
+	 *
+	 * Core answers for `file`. A plugin declares its own type in plugin.json
+	 * under contracts.reaction_entity_type: a public static method
+	 * (int $entity_id, SessionControl $session): bool that says whether the
+	 * viewer can see the entity, false for an id that is not there. A type
+	 * whose entry cannot be read or called is refused.
 	 */
 	public static function viewer_can_see(string $entity_type, int $entity_id, $session): bool {
 		if ($entity_id <= 0) {
@@ -78,17 +70,16 @@ class Reaction extends SystemBase {
 			}
 			return (bool)(new File($entity_id, TRUE))->is_viewable($session);
 		}
-		if (class_exists('PluginBootstraps')) {
-			try {
-				PluginBootstraps::load();
-			} catch (\Throwable $e) {
-				error_log('[Reaction] plugin bootstraps failed to load: ' . $e->getMessage());
+		try {
+			foreach (PluginContracts::entriesOrFail('reaction_entity_type') as $entry) {
+				if ($entry['type'] === $entity_type) {
+					return (bool)call_user_func(PluginContracts::requireCallable($entry), $entity_id, $session);
+				}
 			}
+		} catch (\Throwable $e) {
+			error_log('[Reaction] entity type ' . json_encode($entity_type) . ' could not be answered for: ' . $e->getMessage());
 		}
-		if (!isset(self::$entity_types[$entity_type])) {
-			return false;
-		}
-		return (bool)call_user_func(self::$entity_types[$entity_type], $entity_id, $session);
+		return false;
 	}
 
 	/**

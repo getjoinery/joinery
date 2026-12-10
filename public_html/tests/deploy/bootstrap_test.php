@@ -27,6 +27,7 @@
  * Run: php tests/deploy/bootstrap_test.php
  *
  * @version 1.2.0 - every vault hook an active plugin declares is read and callable, and obligations agree with entries
+ * @version 1.3.0 - no consumer is left not loaded; the plugin bootstrap key is retired
  * @version 1.1.0 - every active plugin's bootstrap loads (PluginBootstraps::failed())
  */
 
@@ -116,9 +117,13 @@ try {
 	foreach ($failed as $consumer => $error) {
 		$lines[] = $consumer . ': ' . $error;
 	}
-	check($failed === array(), 'every active plugin\'s bootstrap loads', implode('; ', $lines));
+	check($failed === array(), 'every core vault consumer file loads', implode('; ', $lines));
+	// A consumer file missing on disk, or an active plugin that carries the
+	// retired bootstrap key: either hardens every unlock window on the site.
+	check(PluginBootstraps::notLoaded() === array(), 'no vault consumer is left not loaded, and no active plugin carries a bootstrap key',
+		implode(', ', PluginBootstraps::notLoaded()));
 } catch (\Throwable $e) {
-	check(false, 'every active plugin\'s bootstrap loads', get_class($e) . ': ' . $e->getMessage());
+	check(false, 'every core vault consumer file loads', get_class($e) . ': ' . $e->getMessage());
 }
 
 // A plugin's vault hooks are entries in its manifest. One that cannot be read

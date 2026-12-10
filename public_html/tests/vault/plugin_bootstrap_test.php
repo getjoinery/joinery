@@ -5,111 +5,64 @@
  * env: dev-only
  * needs: []
  * timeout: 120
+ * covers: [includes/PluginBootstraps.php, includes/VaultConsumers.php]
  *
- * The plugin bootstrap key: every plugin gets a load point, not just vault
- * consumers. A plugin declares a top-level `bootstrap` in plugin.json;
- * PluginBootstraps loads it once per request, attributed, in consumer order —
- * and a plugin with no vaultConsumer block can register an upload purpose, a
- * File hook, a policy callable, without owing the vault anything.
+ * The loader of core's vault consumer files (PluginBootstraps), and the
+ * retired plugin `bootstrap` key: no plugin file is run, and an active
+ * plugin that still carries the key counts as not loaded, so the unlock
+ * window takes the hardened caps and a rotation is refused by name.
+ *
+ * The fixture files stand in for a core consumer's file: they are added to
+ * vault_consumers.json's entries through VaultConsumers::addCoreConsumersForTests().
  */
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
-require_once(PathHelper::getIncludePath('includes/VaultConsumers.php'));
-require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
-require_once(PathHelper::getIncludePath('includes/PluginBootstraps.php'));
-require_once(PathHelper::getIncludePath('includes/UploadPurposeRegistry.php'));
 
-// The fixture bootstraps stand in for plugins/{name}/includes/bootstrap.php;
-// the seam's 'path' override points them into the test tree.
-$probe_bootstrap          = PathHelper::getIncludePath('tests/vault/fixtures/probe_bootstrap.php');
-$probe_consumer_bootstrap = PathHelper::getIncludePath('tests/vault/fixtures/probe_consumer_bootstrap.php');
+$hardened = function (): bool {
+	$caps = VaultUnlock::capsForUser(1);
+	return $caps['idle'] === VaultUnlock::HARDENED_IDLE_CAP_SECONDS
+		&& $caps['absolute'] === VaultUnlock::HARDENED_ABSOLUTE_CAP_SECONDS;
+};
+$fresh = function (): void {
+	VaultUnlock::resetForTests();
+	VaultConsumers::resetForTests();
+	VaultConsumers::setPluginDeclarationsForTests(array());
+};
 
 // ---------------------------------------------------------------------------
-section('A bootstrap-only plugin loads and can register an upload purpose');
+section('A core consumer file loads through the loader and its registrations attribute to it');
 // ---------------------------------------------------------------------------
-VaultUnlock::resetForTests();
-VaultConsumers::resetForTests();
-VaultConsumers::setPluginDeclarationsForTests(array(
-	'probe' => array(
-		'declaration' => null,
-		'active'      => true,
-		'bootstrap'   => 'includes/bootstrap.php',
-		'path'        => $probe_bootstrap,
-	),
-	'probe_consumer' => array(
-		'declaration' => array('order' => 30, 'reseals' => true),
-		'active'      => true,
-		'bootstrap'   => 'includes/bootstrap.php',
-		'path'        => $probe_consumer_bootstrap,
-	),
+$fresh();
+VaultConsumers::addCoreConsumersForTests(array(
+	'probe_consumer' => array('bootstrap' => 'tests/vault/fixtures/probe_consumer_bootstrap.php', 'order' => 30, 'reseals' => true),
 ));
-
-$registered = VaultConsumers::registered();
-check(isset($registered['probe']), 'the bootstrap-only plugin is a registered load point');
-check($registered['probe']['reseals'] === false && $registered['probe']['caches'] === false,
-	'with no vault obligations — consumership was never the price of a load point');
-check($registered['probe']['order'] === VaultConsumers::DEFAULT_ORDER,
-	'and the default order, after every consumer that declared one');
-
 PluginBootstraps::load();
-
-$spec = UploadPurposeRegistry::get('harness_probe_purpose');
-check($spec !== null, 'its bootstrap ran and the upload purpose is registered');
-check(($spec['label'] ?? '') === 'harness probe upload', 'with the spec the bootstrap declared');
-
-$unmet = VaultConsumers::unmetObligations();
-check(!isset($unmet['probe']), 'the bootstrap-only plugin owes the vault nothing');
+check(!in_array('probe_consumer', PluginBootstraps::notLoaded(), true), 'the file ran');
+check((VaultConsumers::registrationCounts()['probe_consumer']['reseals'] ?? 0) >= 1, 'its onReseal is attributed to it');
+check(!isset(VaultConsumers::unmetObligations()['probe_consumer']), 'which meets a core consumer\'s reseal obligation');
 
 // ---------------------------------------------------------------------------
-section('A hook a plugin bootstrap registers in code runs, and meets no obligation');
+section('A declared-but-missing file is skipped, logged, and fails the caps closed');
 // ---------------------------------------------------------------------------
-$counts = VaultConsumers::registrationCounts();
-check(($counts['probe_consumer']['reseals'] ?? 0) >= 1,
-	'the consumer fixture\'s onReseal attributed to it through the loader');
-check(isset($unmet['probe_consumer']), 'and it meets no obligation: a plugin\'s obligations are met by its manifest entries (VaultDeclaredHooks)');
-
-// ---------------------------------------------------------------------------
-section('A declared-but-missing bootstrap is skipped, logged, and fails the caps closed');
-// ---------------------------------------------------------------------------
-VaultUnlock::resetForTests();
-VaultConsumers::resetForTests();
-VaultConsumers::setPluginDeclarationsForTests(array(
-	'ghostly' => array(
-		'declaration' => array('reseals' => true),
-		'active'      => true,
-		'bootstrap'   => 'includes/nothing.php',
-	),
+$fresh();
+VaultConsumers::addCoreConsumersForTests(array(
+	'ghostly' => array('bootstrap' => 'tests/vault/fixtures/nothing_here.php', 'reseals' => true),
 ));
-
 PluginBootstraps::load();
-check(in_array('ghostly', PluginBootstraps::notLoaded(), true),
-	'the consumer whose bootstrap never ran is recorded');
-check(!isset(PluginBootstraps::failed()['ghostly']), 'a missing bootstrap is not counted as one that failed');
-$unmet = VaultConsumers::unmetObligations();
-check(isset($unmet['ghostly']), 'its reseal obligation reads unmet, so a rotation would refuse');
-
-$caps = VaultUnlock::capsForUser(1);
-check($caps['idle'] === VaultUnlock::HARDENED_IDLE_CAP_SECONDS
-		&& $caps['absolute'] === VaultUnlock::HARDENED_ABSOLUTE_CAP_SECONDS,
-	'and unlock windows fail closed to the hardened caps while it is missing');
+check(in_array('ghostly', PluginBootstraps::notLoaded(), true), 'the consumer whose file never ran is recorded');
+check(!isset(PluginBootstraps::failed()['ghostly']), 'a missing file is not counted as one that failed');
+check(isset(VaultConsumers::unmetObligations()['ghostly']), 'its reseal obligation reads unmet, so a rotation would refuse');
+check($hardened(), 'and unlock windows fail closed to the hardened caps while it is missing');
 
 // ---------------------------------------------------------------------------
-section('A bootstrap that throws is skipped, logged, and fails the caps closed');
+section('A file that throws is skipped, logged, and fails the caps closed');
 // ---------------------------------------------------------------------------
-// A plugin left behind by a newer core dies on a name core no longer has. That
-// must not take down the request that loaded it — vault unlock among them —
+// It must not take down the request that loaded it, vault unlock among them,
 // and must not pass for loaded either.
-VaultUnlock::resetForTests();
-VaultConsumers::resetForTests();
-VaultConsumers::setPluginDeclarationsForTests(array(
-	'halfway' => array(
-		'declaration' => array('reseals' => true),
-		'active'      => true,
-		'bootstrap'   => 'includes/bootstrap.php',
-		'path'        => PathHelper::getIncludePath('tests/vault/fixtures/throwing_consumer_bootstrap.php'),
-	),
+$fresh();
+VaultConsumers::addCoreConsumersForTests(array(
+	'halfway' => array('bootstrap' => 'tests/vault/fixtures/throwing_consumer_bootstrap.php', 'reseals' => true),
 ));
-
 $log_path = tempnam(sys_get_temp_dir(), 'bootlog');
 $previous_log = ini_get('error_log');
 ini_set('error_log', $log_path);
@@ -124,59 +77,75 @@ try {
 $logged = (string)@file_get_contents($log_path);
 @unlink($log_path);
 
-check($thrown === null, 'loading bootstraps does not throw' . ($thrown ? ': ' . $thrown->getMessage() : ''));
-check(in_array('halfway', PluginBootstraps::notLoaded(), true), 'the consumer whose bootstrap threw is recorded as not loaded');
+check($thrown === null, 'loading does not throw' . ($thrown ? ': ' . $thrown->getMessage() : ''));
+check(in_array('halfway', PluginBootstraps::notLoaded(), true), 'the consumer whose file threw is recorded as not loaded');
 check(isset(PluginBootstraps::failed()['halfway']) && strpos(PluginBootstraps::failed()['halfway'], 'SOURCE_NO_SUCH_TAG') !== false,
 	'and as failed, with its error, which is what the deploy tier refuses a release on');
 check(strpos($logged, 'halfway') !== false && strpos($logged, 'SOURCE_NO_SUCH_TAG') !== false,
 	'and the log names the consumer and the error');
-$caps = VaultUnlock::capsForUser(1);
-check($caps['idle'] === VaultUnlock::HARDENED_IDLE_CAP_SECONDS
-		&& $caps['absolute'] === VaultUnlock::HARDENED_ABSOLUTE_CAP_SECONDS,
-	'and unlock windows fail closed to the hardened caps');
+check($hardened(), 'and unlock windows fail closed to the hardened caps');
 
 // ---------------------------------------------------------------------------
-section('A vaultConsumer without a bootstrap key is not a missing load, and keeps its obligations');
+section('A plugin has no file to load');
 // ---------------------------------------------------------------------------
-// A plugin with no bootstrap is the ordinary case: nothing to load, nothing
-// missing. What it owes still stands until its manifest entries meet it.
-VaultUnlock::resetForTests();
-VaultConsumers::resetForTests();
+$fresh();
 VaultConsumers::setPluginDeclarationsForTests(array(
 	'keyless' => array('declaration' => array('reseals' => true), 'active' => true),
 ));
 PluginBootstraps::load();
-check(!in_array('keyless', PluginBootstraps::notLoaded(), true),
-	'a plugin with no bootstrap key is passed over by the loader, not counted as missing');
-$unmet = VaultConsumers::unmetObligations();
-check(isset($unmet['keyless']), 'and its reseal obligation still stands');
+check(!in_array('keyless', PluginBootstraps::notLoaded(), true), 'a plugin is passed over by the loader, not counted as missing');
+check(VaultConsumers::registered()['keyless']['path'] === '', 'and has no path');
+check(isset(VaultConsumers::unmetObligations()['keyless']), 'what it owes still stands until its manifest entries meet it');
 
 // ---------------------------------------------------------------------------
-section('A plugin activated after the bootstraps loaded gets its own loaded');
+section('The retired bootstrap key: the file is not run, and the plugin counts as not loaded');
 // ---------------------------------------------------------------------------
-// PluginManager::activate() then applies the plugin's content packs, which may
-// save rows naming what its bootstrap registers (a fulfilment provider).
-$late_bootstrap = PathHelper::getIncludePath('tests/vault/fixtures/late_bootstrap.php');
-$late_entry = function (bool $active) use ($late_bootstrap) {
-	return array('declaration' => null, 'active' => $active, 'bootstrap' => 'includes/bootstrap.php', 'path' => $late_bootstrap);
-};
-$probe_entry = array('declaration' => null, 'active' => true, 'bootstrap' => 'includes/bootstrap.php', 'path' => $probe_bootstrap);
-VaultUnlock::resetForTests();
-VaultConsumers::resetForTests();
-PluginBootstraps::resetForTests();
-VaultConsumers::setPluginDeclarationsForTests(array('probe' => $probe_entry, 'late' => $late_entry(false)));
+// The file named is a real one that registers a re-seal; were it run, the
+// count below would not be zero.
+$fresh();
+VaultConsumers::setPluginDeclarationsForTests(array(
+	'oldstyle'  => array('declaration' => null, 'active' => true, 'bootstrap' => '../../tests/vault/fixtures/probe_consumer_bootstrap.php'),
+	'oldasleep' => array('declaration' => null, 'active' => false, 'bootstrap' => 'includes/bootstrap.php'),
+));
+$log_path = tempnam(sys_get_temp_dir(), 'bootlog');
+$previous_log = ini_get('error_log');
+ini_set('error_log', $log_path);
 PluginBootstraps::load();
-check(UploadPurposeRegistry::get('harness_late_purpose') === null, 'an inactive plugin\'s bootstrap does not load');
-VaultConsumers::setPluginDeclarationsForTests(array('probe' => $probe_entry, 'late' => $late_entry(true)));
 PluginBootstraps::loadAfterActivation();
-check(UploadPurposeRegistry::get('harness_late_purpose') !== null, 'once it is activated, loadAfterActivation() loads it');
+ini_set('error_log', $previous_log === false ? '' : $previous_log);
+$logged = (string)@file_get_contents($log_path);
+@unlink($log_path);
+
+check(VaultConsumers::registered()['oldstyle']['path'] === '' && VaultConsumers::registered()['oldstyle']['retired_bootstrap'] === true,
+	'the key gives the plugin no path');
+check((VaultConsumers::registrationCounts()['oldstyle']['reseals'] ?? 0) === 0 && count(VaultConsumers::registrationCounts()) === 0,
+	'nothing it names was run');
+check(PluginBootstraps::notLoaded() === array('oldstyle'), 'it counts as not loaded, once however many passes run; a switched-off one does not',
+	json_encode(PluginBootstraps::notLoaded()));
+check(substr_count($logged, '"oldstyle" carries a "bootstrap" key') === 1, 'the log says why, once');
+check($hardened(), 'so unlock windows take the hardened caps until the key is removed');
+
+$fixtures = harness_scratch_dir('plugin_bootstrap_retired');
+@mkdir($fixtures . '/pbt_old', 0755, true);
+file_put_contents($fixtures . '/pbt_old/plugin.json', json_encode(array('name' => 'pbt_old', 'bootstrap' => 'includes/bootstrap.php')));
+@mkdir($fixtures . '/pbt_new', 0755, true);
+file_put_contents($fixtures . '/pbt_new/plugin.json', json_encode(array('name' => 'pbt_new')));
+PluginContracts::useForTest($fixtures, array('pbt_old', 'pbt_new'));
+$errors = PluginContracts::errorsFor('pbt_old');
+check(count($errors) === 1 && strpos($errors[0], '"bootstrap" key is retired') !== false,
+	'a manifest that carries the key is refused when the plugin is switched on', json_encode($errors));
+check(PluginContracts::errorsFor('pbt_new') === array(), 'one without it is not');
+PluginContracts::resetForTests();
+
+// ---------------------------------------------------------------------------
+section('Activation reads the active set again before the content packs');
+// ---------------------------------------------------------------------------
 $src = (string)file_get_contents(PathHelper::getIncludePath('includes/PluginManager.php'));
 check(strpos($src, 'PluginBootstraps::loadAfterActivation();') !== false
 	&& strpos($src, 'PluginBootstraps::loadAfterActivation();') < strpos($src, 'PluginContentPacks::apply_pending($name)'),
-	'PluginManager::activate() calls it before applying the content packs');
+	'PluginManager::activate() calls loadAfterActivation() before applying the content packs');
 
 VaultUnlock::resetForTests();
 VaultConsumers::resetForTests();
 
 harness_finish();
-?>

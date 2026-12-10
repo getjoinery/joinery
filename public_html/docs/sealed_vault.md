@@ -1604,7 +1604,10 @@ each entry there carries a `bootstrap` path relative to `public_html`, a core
 file that registers the consumer's hooks in code (`VaultUnlock::onReseal()`,
 `onWipe()`, `onWindowCaps()`, `clientReseal()`, `VaultDeferredWork::register()`,
 `File::registerStreamingDecryptHook()`). `VaultUnlock::loadConsumerBootstraps()`
-loads those files once per request, in declared order.
+loads those files once per request, in declared order. No plugin file is loaded:
+an active plugin whose `plugin.json` carries a top-level `bootstrap` key counts
+as a consumer that did not load, so unlock windows take the hardened caps and a
+key rotation is refused until the key is removed.
 
 - **`order`** — lower runs first, ties broken by consumer name; default `100`.
   Core's consumers and the plugins' are merged by it. Order is load-bearing

@@ -104,6 +104,7 @@
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.8.1 - errorsFor() refuses the retired top-level bootstrap key
  * @version 1.8.0 - unusableIn(): the active plugins that list a contract and did not have every entry read, for a caller that fails closed; sole() is built on it; manifestFor() (WP6)
  * @version 1.7.0 - the `int` kind; a single contract ("single") and sole(), requireCallable() and entriesOrFail() for a caller that fails closed (WP5)
  * @version 1.6.0 - the `list` and `map` kinds; a contract found by folder ("folder") (WP4)
@@ -554,6 +555,10 @@ class PluginContracts {
 			return array();
 		}
 		$errors = array();
+		if (array_key_exists('bootstrap', $manifest)) {
+			$errors[] = 'the "bootstrap" key is retired: no plugin file is run to register anything; '
+				. 'list what the plugin registers under "contracts" and remove the key';
+		}
 		if (array_key_exists('ownContracts', $manifest)) {
 			$own = $manifest['ownContracts'];
 			if (!is_array($own) || ($own !== array() && array_is_list($own))) {

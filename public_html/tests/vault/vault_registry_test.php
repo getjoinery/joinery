@@ -41,9 +41,9 @@ check(is_file($core['drive_sealed']['path']), "a core consumer's bootstrap path 
 
 VaultConsumers::resetForTests();
 VaultConsumers::setPluginDeclarationsForTests(array(
-	'zed'   => array('declaration' => array('order' => 5), 'active' => true, 'bootstrap' => 'includes/bootstrap.php'),
-	'alpha' => array('declaration' => array('order' => 5), 'active' => true, 'bootstrap' => 'includes/bootstrap.php'),
-	'later' => array('declaration' => array('order' => 90), 'active' => true, 'bootstrap' => 'includes/bootstrap.php'),
+	'zed'   => array('declaration' => array('order' => 5), 'active' => true),
+	'alpha' => array('declaration' => array('order' => 5), 'active' => true),
+	'later' => array('declaration' => array('order' => 90), 'active' => true),
 ));
 $names = array_keys(VaultConsumers::registered());
 $alpha_at = array_search('alpha', $names, true);
@@ -66,21 +66,21 @@ VaultConsumers::setPluginDeclarationsForTests(array(
 ));
 $merged = VaultConsumers::registered();
 check(isset($merged['nobootstrap']) && $merged['nobootstrap']['path'] === '',
-	'a vaultConsumer with no top-level bootstrap key keeps its obligations with no load path');
+	'a plugin keeps its obligations and has no load path');
 check($merged['nobootstrap']['reseals'] === true,
-	'so a resealer that lost its load point still refuses rotation instead of vanishing from the guard');
+	'so a resealer still refuses rotation instead of vanishing from the guard');
 check(!isset($merged['bogus']), 'a consumer whose declaration is not an object is skipped');
-check(isset($merged['loadpoint']), 'a plugin declaring only the top-level bootstrap key is a load point');
-check($merged['loadpoint']['order'] === VaultConsumers::DEFAULT_ORDER,
-	'at the default order, after every consumer that declared one');
-check($merged['loadpoint']['reseals'] === false && $merged['loadpoint']['caches'] === false,
-	'with no vault obligations');
+check(isset($merged['loadpoint']) && $merged['loadpoint']['path'] === '' && $merged['loadpoint']['retired_bootstrap'] === true,
+	'a plugin carrying the retired top-level bootstrap key is listed, with no file to load');
+check($merged['loadpoint']['order'] === VaultConsumers::DEFAULT_ORDER, 'at the default order');
+check($merged['loadpoint']['reseals'] === true && $merged['loadpoint']['caches'] === false,
+	'and owes a re-seal while active: what its file registered is not run and not known');
 check(isset($merged['drive_sealed']), 'a broken plugin declaration leaves the core entries intact');
 
 // A plugin cannot take over a core consumer's name.
 VaultConsumers::resetForTests();
 VaultConsumers::setPluginDeclarationsForTests(array(
-	'drive_sealed' => array('declaration' => array('reseals' => true), 'active' => true, 'bootstrap' => 'includes/hijack.php'),
+	'drive_sealed' => array('declaration' => array('reseals' => true), 'active' => true),
 ));
 $merged = VaultConsumers::registered();
 check($merged['drive_sealed']['plugin'] === '', 'a plugin redeclaring a core consumer name is refused; core keeps the slot');
@@ -90,8 +90,8 @@ section('Consumer registry: a deactivated plugin leaves the runtime set');
 // ---------------------------------------------------------------------------
 VaultConsumers::resetForTests();
 VaultConsumers::setPluginDeclarationsForTests(array(
-	'sleeping' => array('declaration' => array('reseals' => true), 'active' => false, 'bootstrap' => 'includes/bootstrap.php'),
-	'awake'    => array('declaration' => array('reseals' => true), 'active' => true, 'bootstrap' => 'includes/bootstrap.php'),
+	'sleeping' => array('declaration' => array('reseals' => true), 'active' => false),
+	'awake'    => array('declaration' => array('reseals' => true), 'active' => true),
 ));
 check(!isset(VaultConsumers::registered()['sleeping']), 'a deactivated plugin does not load and does not cap windows');
 check(isset(VaultConsumers::registered()['awake']), 'an active plugin does');
@@ -103,9 +103,9 @@ section('Consumer registry: attribution and unmet obligations');
 // ---------------------------------------------------------------------------
 VaultConsumers::resetForTests();
 VaultConsumers::setPluginDeclarationsForTests(array(
-	'both'    => array('declaration' => array('reseals' => true, 'caches' => true), 'active' => true, 'bootstrap' => 'b.php'),
-	'twice'   => array('declaration' => array('reseals' => true), 'active' => true, 'bootstrap' => 'b.php'),
-	'nothing' => array('declaration' => array('reseals' => true, 'caches' => true), 'active' => true, 'bootstrap' => 'b.php'),
+	'both'    => array('declaration' => array('reseals' => true, 'caches' => true), 'active' => true),
+	'twice'   => array('declaration' => array('reseals' => true), 'active' => true),
+	'nothing' => array('declaration' => array('reseals' => true, 'caches' => true), 'active' => true),
 ));
 
 VaultConsumers::beginLoading('both');
@@ -143,9 +143,9 @@ section('Consumer registry: client-custody resealers');
 // ---------------------------------------------------------------------------
 VaultConsumers::resetForTests();
 VaultConsumers::setPluginDeclarationsForTests(array(
-	'notes'    => array('declaration' => array('client_reseals' => array('acme_notes', 'Bad Scope!')), 'active' => true, 'bootstrap' => 'b.php'),
-	'silent'   => array('declaration' => array('client_reseals' => array('acme_notes')), 'active' => true, 'bootstrap' => 'b.php'),
-	'sleeping' => array('declaration' => array('client_reseals' => array('acme_notes')), 'active' => false, 'bootstrap' => 'b.php'),
+	'notes'    => array('declaration' => array('client_reseals' => array('acme_notes', 'Bad Scope!')), 'active' => true),
+	'silent'   => array('declaration' => array('client_reseals' => array('acme_notes')), 'active' => true),
+	'sleeping' => array('declaration' => array('client_reseals' => array('acme_notes')), 'active' => false),
 ));
 VaultConsumers::setPluginEverActivatedForTests(array('sleeping' => true));
 check(VaultConsumers::allDeclarations()['notes']['client_reseals'] === array('acme_notes'),

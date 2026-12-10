@@ -79,24 +79,7 @@ foreach ($from_plugins as $type) {
 	check(isset($declared_types[$type]), "{$type} comes from a manifest, not from running code");
 }
 
-// Registries a plugin fills by declaring. A call to one of these in a plugin's
-// bootstrap or route file is a registration made by running code.
-$declared_only = array('register_entity_class', 'EntityPhotoRegistry::register', 'TierGatedContentRegistry::register',
-	'ProfileDashboardRegistry::register', 'AccessGateRegistry::register', 'AdminUserPanelRegistry::register', 'AdminEntityPanelRegistry::register',
-	'RecipientGroupProviderRegistry::register', 'MessageContextRegistry::register', 'ContactPreferencesRegistry::register', 'SignupFieldRegistry::register', 'register_header_menu_provider',
-	'SiteLinkRegistry::offer', '$_GET',
-	'FulfillmentRegistry::register', 'ContentReportRegistry::register', 'AdminMenuCounts::register', 'AbstractProductRequirement::register',
-	'Tracking::register', 'Tracking::source', 'Tracking::tracker', 'Tracking::add');
-$callers = array();
-foreach (array_merge((array)glob($plugin_dir . '/*/includes/bootstrap.php'), (array)glob($plugin_dir . '/*/serve.php')) as $file) {
-	$source = (string)file_get_contents($file);
-	foreach ($declared_only as $call) {
-		if (strpos($source, $call) !== false) {
-			$callers[] = substr($file, strlen($plugin_dir) + 1) . ': ' . $call;
-		}
-	}
-}
-check($callers === array(), 'no plugin bootstrap or route file registers a search metadata type, a photo type or gated content by running code', json_encode($callers));
+// That no plugin registers one by running code is tests/unit/plugin_registers_by_declaring_test.php.
 
 // ---------------------------------------------------------------------------
 section('the real tree: photo types and tier-gated content read the manifests');

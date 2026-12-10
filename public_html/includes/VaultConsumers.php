@@ -16,9 +16,11 @@
  *     "client_reseals": ["mail"]
  *   }
  *
- * A plugin that still carries a top-level `bootstrap` key has that file
- * loaded (PluginBootstraps); a hook it registers in code runs, and meets no
- * obligation.
+ * No plugin file is run to register anything. A plugin whose manifest still
+ * carries the retired top-level `bootstrap` key is refused when it is switched
+ * on; where one is active anyway its file is not run and it counts as not
+ * loaded (PluginBootstraps::notLoaded()), so the unlock window takes the
+ * hardened caps and a key rotation is refused until the key is gone.
  *
  * The registry is INSTANCE CONFIGURATION, readable without loading any consumer
  * code, which is what lets the rotation ceremony ask "does anything on this box
@@ -56,6 +58,7 @@
  * get_included_files() so a violation logs its real cause rather than surfacing
  * later as a rotation refused for the wrong reason.
  *
+ * @version 1.7 - the plugin `bootstrap` key is retired: the file is never run, and an active plugin that carries the key counts as not loaded
  * @version 1.6 - when the plugins' declarations cannot be read the answer is not kept and both rotation guards refuse
  * @version 1.5 - a plugin's obligations are met by its manifest entries (VaultDeclaredHooks); a plugin needs no bootstrap;
  *                a switched-off plugin owes what its entries imply, and one whose manifest does not parse owes everything
@@ -171,7 +174,7 @@ class VaultConsumers {
 				. ' — the deploy is incomplete. Restore the file from the release archive.');
 			throw new RuntimeException('The vault consumer registry (vault_consumers.json) ' . $problem . '.');
 		}
-		foreach ($decoded as $name => $declaration) {
+		foreach (array_merge($decoded, self::$core_extra_for_tests) as $name => $declaration) {
 			$normalized = self::normalize($name, $declaration, '', true);
 			if ($normalized !== null) {
 				$merged[$normalized['name']] = $normalized;
@@ -182,23 +185,19 @@ class VaultConsumers {
 			foreach (self::pluginDeclarations() as $plugin_name => $entry) {
 				$bootstrap = isset($entry['bootstrap']) && is_string($entry['bootstrap'])
 					? trim($entry['bootstrap']) : '';
-				// Test-seam only: an entry may carry a resolved 'path', so a fixture
-				// bootstrap can live outside plugins/{name}/. The real plugin scan
-				// never sets it.
-				$path_override = isset($entry['path']) && is_string($entry['path']) ? $entry['path'] : null;
 				$normalized = null;
 				if ($entry['declaration'] !== null) {
 					$normalized = self::normalize((string)$plugin_name, $entry['declaration'],
-						(string)$plugin_name, !empty($entry['active']), $bootstrap, $path_override);
+						(string)$plugin_name, !empty($entry['active']), $bootstrap);
 				}
 				$lists = isset($entry['lists']) && is_array($entry['lists']) ? $entry['lists'] : null;
 				$owes = $lists !== null && ($lists['unreadable'] || $lists['reseals'] || $lists['caches'] || $lists['client_reseals']);
 				if ($normalized === null && ($bootstrap !== '' || $owes)) {
-					// A load point with no vault obligations — the plugin declared
-					// only `bootstrap` (or its vaultConsumer block was unusable) —
-					// or a plugin whose entries imply obligations it did not flag.
+					// A plugin whose entries imply obligations it did not flag, or
+					// one that carries the retired `bootstrap` key (or whose
+					// vaultConsumer block was unusable).
 					$normalized = self::bootstrapOnlyEntry((string)$plugin_name, $bootstrap,
-						!empty($entry['active']), $path_override);
+						!empty($entry['active']));
 				}
 				if ($normalized === null) {
 					continue;
@@ -212,6 +211,12 @@ class VaultConsumers {
 					$normalized['caches'] = $normalized['caches'] || $lists['caches'];
 					$normalized['client_reseals'] = array_values(array_unique(array_merge(
 						$normalized['client_reseals'], self::scopeList($lists['client_reseals']))));
+				}
+				if (!empty($normalized['retired_bootstrap']) && $normalized['active']) {
+					// What its file registered is not known and does not run: it
+					// may have re-sealed rows, so it owes a re-seal until the key
+					// is gone and its manifest says what it holds.
+					$normalized['reseals'] = true;
 				}
 				if (isset($merged[$normalized['name']])) {
 					// A plugin cannot take over a core consumer's name: the two
@@ -447,16 +452,19 @@ class VaultConsumers {
 		$declarations = array();
 		foreach (PluginHelper::getAvailablePlugins() as $plugin_name => $plugin) {
 			$declaration = $plugin->get('vaultConsumer', null);
-			$bootstrap = $plugin->get('bootstrap', null);
+			// The retired key, whatever its value: PluginContracts::errorsFor()
+			// refuses the key itself, and this agrees with it.
+			$manifest = PluginContracts::manifestFor((string)$plugin_name);
+			$bootstrap = (is_array($manifest) && array_key_exists('bootstrap', $manifest)) ? 'bootstrap' : null;
 			$lists = VaultDeclaredHooks::manifestLists((string)$plugin_name);
-			if ($declaration === null && ($bootstrap === null || $bootstrap === '')
+			if ($declaration === null && $bootstrap === null
 					&& !$lists['unreadable'] && !$lists['reseals'] && !$lists['caches'] && !$lists['client_reseals']) {
 				continue;
 			}
 			$declarations[(string)$plugin_name] = array(
 				'declaration' => $declaration,
 				'active'      => PluginHelper::isPluginActive((string)$plugin_name),
-				'bootstrap'   => is_string($bootstrap) ? $bootstrap : null,
+				'bootstrap'   => $bootstrap,
 				'lists'       => $lists,
 			);
 		}
@@ -478,6 +486,25 @@ class VaultConsumers {
 		return $declarations;
 	}
 
+	/** @var array<string,mixed> core consumers a test adds to vault_consumers.json's */
+	private static $core_extra_for_tests = array();
+
+	/**
+	 * Add core consumers to the ones vault_consumers.json declares, as name =>
+	 * declaration in that file's form, so a test can load a fixture bootstrap
+	 * through the loader. An empty array removes them.
+	 *
+	 * @throws LogicException outside the CLI
+	 */
+	public static function addCoreConsumersForTests(array $by_name): void {
+		if (php_sapi_name() !== 'cli') {
+			throw new LogicException('VaultConsumers::addCoreConsumersForTests is for test processes only.');
+		}
+		self::$core_extra_for_tests = $by_name;
+		self::$registry = null;
+		self::$all_declarations = null;
+	}
+
 	/**
 	 * Stand in for the plugin scan so a test can exercise the merge, the ordering
 	 * and the obligation checks without installing plugins. Pass null to go back
@@ -494,12 +521,12 @@ class VaultConsumers {
 	 * never fatal — a broken consumer declaration must not take the site down).
 	 *
 	 * A CORE entry carries its own bootstrap (string shorthand allowed). A
-	 * PLUGIN entry carries its obligations and its order; its path is empty
-	 * unless the plugin still has a top-level `bootstrap` key, passed in as
-	 * $plugin_bootstrap, and the loader passes over an empty one.
+	 * PLUGIN entry carries its obligations and its order and has no file to
+	 * load: its path is empty. $plugin_bootstrap is its retired top-level
+	 * `bootstrap` key, kept only so the loader can say it was not run.
 	 */
 	private static function normalize($name, $declaration, string $plugin, bool $active,
-			string $plugin_bootstrap = '', ?string $path_override = null): ?array {
+			string $plugin_bootstrap = ''): ?array {
 		$name = self::normalizeName((string)$name);
 		if ($name === '') {
 			error_log('[VaultConsumers] a consumer declares an unusable name; skipped.');
@@ -518,18 +545,15 @@ class VaultConsumers {
 		} else {
 			if (is_string($declaration)) {
 				error_log('[VaultConsumers] plugin "' . $plugin . '" declares vaultConsumer as a string; '
-					. 'a plugin\'s load point is the top-level "bootstrap" key in plugin.json, and '
 					. 'vaultConsumer carries only order/reseals/caches/client_reseals. The block is ignored.');
-				return null;   // the top-level bootstrap key, if any, still yields a load point
+				return null;
 			}
 			if (!is_array($declaration)) {
 				error_log('[VaultConsumers] consumer "' . $name . '" has an unusable declaration; skipped.');
 				return null;
 			}
 			$bootstrap = ltrim($plugin_bootstrap, '/');
-			$path = ($bootstrap === '')
-				? ''
-				: ($path_override ?? PathHelper::getIncludePath('plugins/' . $plugin . '/' . $bootstrap));
+			$path = '';
 		}
 
 		$order = isset($declaration['order']) && is_numeric($declaration['order'])
@@ -539,6 +563,7 @@ class VaultConsumers {
 			'name'      => $name,
 			'bootstrap' => $bootstrap,
 			'path'      => $path,
+			'retired_bootstrap' => ($plugin !== '' && $bootstrap !== ''),
 			'order'     => $order,
 			'reseals'   => !empty($declaration[self::OBLIGATION_RESEAL]),
 			'caches'    => !empty($declaration[self::OBLIGATION_CACHES]),
@@ -560,12 +585,11 @@ class VaultConsumers {
 	}
 
 	/**
-	 * The registry entry for a plugin that declares a load point and no vault
-	 * obligations — the plain `bootstrap` key. Default order, so it loads after
-	 * every consumer that declared one.
+	 * The registry entry for a plugin with no usable vaultConsumer block: one
+	 * whose manifest entries imply what it owes, or one that carries the
+	 * retired `bootstrap` key. Default order.
 	 */
-	private static function bootstrapOnlyEntry(string $plugin, string $bootstrap, bool $active,
-			?string $path_override = null): ?array {
+	private static function bootstrapOnlyEntry(string $plugin, string $bootstrap, bool $active): ?array {
 		$name = self::normalizeName($plugin);
 		if ($name === '') {
 			error_log('[VaultConsumers] a plugin bootstrap declares an unusable name; skipped.');
@@ -575,7 +599,8 @@ class VaultConsumers {
 		return array(
 			'name'      => $name,
 			'bootstrap' => $bootstrap,
-			'path'      => $bootstrap === '' ? '' : ($path_override ?? PathHelper::getIncludePath('plugins/' . $plugin . '/' . $bootstrap)),
+			'path'      => '',
+			'retired_bootstrap' => ($bootstrap !== ''),
 			'order'     => self::DEFAULT_ORDER,
 			'reseals'   => false,
 			'caches'    => false,
@@ -607,6 +632,7 @@ class VaultConsumers {
 		self::$registrations = array();
 		self::$plugin_declarations_for_tests = null;
 		self::$ever_activated_for_tests = null;
+		self::$core_extra_for_tests = array();
 	}
 }
 ?>

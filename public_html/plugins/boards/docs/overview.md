@@ -150,7 +150,7 @@ Email is the mailbox plugin's machinery (handler aliases, personal addresses, re
 
 ## Files
 
-An attachment is a private-store `File` with `fil_source = boards_attachment` and the content gate `boards_board` pointing at the board, so anyone with a role on the board can open it and nobody else can; thumbnails, range requests and cloud offload come with the platform's file serving. A file up to the request limit arrives with `boards_upload`. A larger one travels over the platform's resumable chunked upload (`upload_init` / `upload_complete`, which work with Drive off) with purpose `boards_attachment` (registered in `includes/bootstrap.php`; opened against a board the person can edit) and is claimed onto a card with `boards_upload { card_id, file_id }`. Moving a card to another board re-gates its attachments on the new board.
+An attachment is a private-store `File` with `fil_source = boards_attachment` and the content gate `boards_board` pointing at the board, so anyone with a role on the board can open it and nobody else can; thumbnails, range requests and cloud offload come with the platform's file serving. A file up to the request limit arrives with `boards_upload`. A larger one travels over the platform's resumable chunked upload (`upload_init` / `upload_complete`, which work with Drive off) with purpose `boards_attachment` (declared in `plugin.json`, `contracts.upload_purpose`; opened against a board the person can edit) and is claimed onto a card with `boards_upload { card_id, file_id }`. Moving a card to another board re-gates its attachments on the new board.
 
 ## Joinery integration
 

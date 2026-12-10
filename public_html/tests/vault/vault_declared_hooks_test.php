@@ -347,6 +347,26 @@ check((VaultDeclaredHooks::get()['unusable']['file_decrypt']['wdh_g'] ?? null) =
 	'a plugin with a malformed contracts block has its own tags blocked, though they are in the catalog');
 
 // ---------------------------------------------------------------------------
+section('an active plugin that carries the retired bootstrap key is unusable for every vault contract');
+// ---------------------------------------------------------------------------
+$stand_up(array('wdh_a' => $manifest_a));
+check(!VaultDeclaredHooks::sourceBlocked('wdh_tag') && !wdh_rotation_refuses(), 'before: its files are served and a rotation runs');
+VaultConsumers::setPluginDeclarationsForTests(array('wdh_a' => array(
+	'declaration' => $manifest_a['vaultConsumer'], 'active' => true, 'bootstrap' => 'bootstrap',
+	'lists' => VaultDeclaredHooks::manifestLists('wdh_a'))));
+VaultUnlock::resetForTests();
+VaultDeclaredHooks::resetForTests();
+check((VaultDeclaredHooks::get()['unusable']['file_decrypt']['wdh_a'] ?? null) === VaultDeclaredHooks::UNUSABLE_BOOTSTRAP,
+	'it is unusable, though every entry it lists reads');
+check(VaultDeclaredHooks::sourceBlocked('wdh_tag'), 'its own files are not served as stored bytes');
+check(wdh_rotation_refuses(), 'a rotation is refused');
+$caps = VaultUnlock::capsForUser(1);
+check($caps['idle'] !== null && $caps['idle'] <= VaultUnlock::HARDENED_IDLE_CAP_SECONDS && $caps['absolute'] <= VaultUnlock::HARDENED_ABSOLUTE_CAP_SECONDS,
+	'the window is no longer than the hardened caps (the fixture\'s own stricter provider still counts)', json_encode($caps));
+check(is_string(VaultUnlock::clientRotationCommitRefusal(1, 'wdh_scope')), 'a commit is refused');
+check(isset(VaultConsumers::unmetObligations()['wdh_a']), 'and its obligations read unmet');
+
+// ---------------------------------------------------------------------------
 section('the plugins\' declarations cannot be read: both rotation guards refuse');
 // ---------------------------------------------------------------------------
 $stand_up(array('wdh_b' => $manifest_b));

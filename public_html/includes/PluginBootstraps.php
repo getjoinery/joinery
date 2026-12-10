@@ -1,40 +1,38 @@
 <?php
 /**
- * PluginBootstraps - the one loader for every plugin's load point
- * (docs/plugin_developer_guide.md § Bootstrap).
+ * PluginBootstraps - the one loader for core's vault consumer files
+ * (docs/sealed_vault.md § Registering a consumer).
  *
- * A plugin declares a top-level `bootstrap` key in plugin.json; the file runs
- * once per request, lazily, the first time any code path needs registered
- * hooks live — a File decrypt hook, an upload purpose, a window-cap or policy
- * callable, a deferred-work consumer, a rotation callback. Static registries
- * reset at the start of every request (a fresh PHP execution context even
- * under php-fpm worker reuse), so every registry's read side calls load()
- * (usually through VaultUnlock::loadConsumerBootstraps(), which delegates
- * here) before consulting its callbacks.
+ * Each core consumer in vault_consumers.json names a `bootstrap` file that
+ * registers its hooks in code. The files run once per request, lazily, the
+ * first time any code path needs registered hooks live, in declared order.
+ * Static registries reset at the start of every request, so every registry's
+ * read side calls load() (usually through
+ * VaultUnlock::loadConsumerBootstraps(), which delegates here) before
+ * consulting its callbacks.
  *
- * Core consumers (vault_consumers.json entries, which have no plugin.json)
- * load through the same loop, interleaved with plugins by their declared
- * `order` — mail parsing must precede AI judging, and declaration order is
- * the one deterministic contract. A plugin with no `vaultConsumer` block
- * carries the default order and so loads after every consumer that declared
- * one.
+ * No plugin file is loaded here or anywhere: a plugin registers by declaring
+ * under `contracts` in plugin.json, and its vault hooks are read by
+ * VaultDeclaredHooks. A plugin's entry in VaultConsumers::registered() is
+ * passed over. One that still carries the retired top-level `bootstrap` key
+ * lands in notLoaded() without being run: what that file registered does not
+ * exist, so the caps fail closed and a key rotation is refused, by name.
  *
- * THE INVARIANT: plugin bootstraps load through here and nowhere else. Each
- * load is wrapped in VaultConsumers::beginLoading()/endLoading(), so the
- * registrations a bootstrap makes attribute to it — which is what lets a
- * missing vault obligation be reported by name, and refused by the rotation
- * guard, instead of surfacing later as silent data loss. A bootstrap pulled
- * in by some other require_once registers under no consumer; the
- * already-included check below makes that failure name its actual cause. (A
- * plugin without a `vaultConsumer` block simply accrues no obligations from
- * the attribution.)
+ * THE INVARIANT: core consumer files load through here and nowhere else.
+ * Each load is wrapped in VaultConsumers::beginLoading()/endLoading(), so
+ * the registrations a file makes attribute to its consumer, which is what
+ * lets a missing vault obligation be reported by name, and refused by the
+ * rotation guard, instead of surfacing later as silent data loss. A file
+ * pulled in by some other require_once registers under no consumer; the
+ * already-included check below makes that failure name its actual cause.
  *
- * A declared bootstrap that cannot load — missing on disk, or throwing as
- * it runs — is never fatal, but it is never silent either: the error is
- * logged and the consumer lands in notLoaded(), which
- * VaultUnlock::capsForUser() treats as "the strictest window policy may be
- * missing" and fails CLOSED to the hardened caps.
+ * A declared file that cannot load, missing on disk or throwing as it runs,
+ * is never fatal, but it is never silent either: the error is logged and the
+ * consumer lands in notLoaded(), which VaultUnlock::capsForUser() treats as
+ * "the strictest window policy may be missing" and fails CLOSED to the
+ * hardened caps.
  *
+ * @version 1.7 - the plugin `bootstrap` key is retired: no plugin file is run, and an active plugin that carries the key counts as not loaded
  * @version 1.6 - a plugin with no bootstrap key is passed over: its vault hooks are manifest entries (VaultDeclaredHooks)
  * @version 1.5 - loadAfterActivation(): a plugin activated in this process gets its bootstrap loaded; notLoaded() names each once
  * @version 1.4 - failed(): the bootstraps that threw, with their errors, for the deploy tier
@@ -72,9 +70,17 @@ class PluginBootstraps {
 
 		foreach (VaultConsumers::registered() as $name => $entry) {
 			$path = (string)$entry['path'];
-			if ($path === '' && $entry['plugin'] !== '') {
-				// A plugin with no bootstrap key: its hooks are in its manifest
-				// (VaultDeclaredHooks). Nothing to load, and nothing missing.
+			if ($entry['plugin'] !== '') {
+				// A plugin has no file to load: its hooks are in its manifest
+				// (VaultDeclaredHooks). One that still carries the retired
+				// `bootstrap` key expected that file to run, and whatever it
+				// registered there does not exist: it counts as not loaded.
+				if (!empty($entry['retired_bootstrap']) && !in_array($name, self::$not_loaded, true)) {
+					error_log('[VaultConsumers] plugin "' . $name . '" carries a "bootstrap" key in plugin.json; '
+						. 'that file is not run, a plugin registers by declaring under "contracts" — '
+						. 'unlock windows fail closed to the hardened caps until the key is removed.');
+					self::$not_loaded[] = $name;
+				}
 				continue;
 			}
 			if ($path === '' || !file_exists($path)) {
@@ -170,10 +176,10 @@ class PluginBootstraps {
 	}
 
 	/**
-	 * After a plugin is activated in this process: load the bootstraps of
-	 * whatever is active now, so the newly active plugin's registrations (a
-	 * fulfilment provider, say) exist before anything the activation goes on
-	 * to save asks for them. Bootstraps already loaded do not run again.
+	 * After a plugin is activated in this process: read the active set again,
+	 * so the newly active plugin's declarations are known before anything the
+	 * activation goes on to save asks for them. Files already loaded do not
+	 * run again.
 	 */
 	public static function loadAfterActivation(): void {
 		PluginHelper::forgetActiveSet();

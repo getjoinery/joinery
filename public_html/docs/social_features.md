@@ -103,13 +103,23 @@ envelope's `data`. Logged-in only, and only for an entity the caller can see (se
 
 Any entity with a primary key can carry reactions: `Reaction::toggle()`, `has_reacted()` and `get_count()` take any type, and code that calls them checks first that its viewer may see the entity (the forum's like action does).
 
-The three API actions answer only for a type that says who may see its entities, and only for an entity the caller can see. A missing entity, a hidden one and an unregistered type are refused alike. Core registers `file` (a file the caller may view, which is what a Drive star is). A plugin registers its own type from its bootstrap:
+The three API actions answer only for a type that says who may see its entities, and only for an entity the caller can see. A missing entity, a hidden one and an unregistered type are refused alike. Core answers for `file` (a file the caller may view, which is what a Drive star is). A plugin declares its own type in `plugin.json` under `contracts.reaction_entity_type`, naming a public static method that says whether the viewer can see the entity:
+
+```json
+"contracts": {
+    "reaction_entity_type": [
+        { "type": "recipe", "class": "RecipeReactions", "method": "viewerCanSee" }
+    ]
+}
+```
 
 ```php
-Reaction::register_entity_type('recipe', function (int $entity_id, $session): bool {
+public static function viewerCanSee(int $entity_id, $session): bool {
     return Recipe::check_if_exists($entity_id) && (new Recipe($entity_id, TRUE))->can_read($session);
-});
+}
 ```
+
+The contract is internal: it is read only from plugins Joinery built.
 
 Plugins introduce new entity types and reaction types without schema changes.
 
