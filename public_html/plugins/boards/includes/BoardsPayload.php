@@ -9,7 +9,8 @@
  * of Markdown is rendered here with the restricted profile (text other people
  * wrote), so the browser can set it as HTML without sanitising it again.
  *
- * @version 1.0.0
+ * @version 1.0.1
+ * @changelog 1.0.1 - a list carries its role; a card carries what it follows
  */
 
 class BoardsPayload {

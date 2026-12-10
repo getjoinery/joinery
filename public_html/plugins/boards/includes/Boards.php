@@ -18,7 +18,8 @@
  * below MIN_POSITION_GAP the whole list is renumbered 1024, 2048, … in the same
  * transaction.
  *
- * @version 1.0.1
+ * @version 1.0.2
+ * @changelog 1.0.2 - activity by nobody (a release moved the card) reads as the site
  * @changelog 1.0.1 - deleteFile() runs under rule_checked_write() behind its callers' board role
  */
 

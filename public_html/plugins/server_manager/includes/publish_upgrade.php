@@ -1599,6 +1599,19 @@
 		// Persist the accumulated component snapshot onto this release row. Done
 		// in one update after both loops so an aborted publish leaves the row
 		// snapshot-less and the baseline rule skips it on the next run.
+		// The cards this release finishes, for the Tell Released Cards task. Set
+		// only here, on a publish that completed. Never a reason to fail one.
+		try {
+			$tracked = ReleaseTrackedRefs::forRelease($full_site_dir, $release_commits['core'], (int)$upgrade->key);
+			if ($tracked['refs']) {
+				$upgrade->set('upg_tracked_refs', implode(',', $tracked['refs']));
+				publish_output('Cards this release finishes: ' . implode(', ', $tracked['refs']));
+			} elseif ($tracked['note'] !== '') {
+				publish_output('Cards this release finishes: not read, ' . $tracked['note'] . '.');
+			}
+		} catch (Throwable $e) {
+			publish_output('Warning: could not read the cards this release finishes: ' . $e->getMessage());
+		}
 		$upgrade->set('upg_component_state', json_encode($new_state));
 		$upgrade->save();
 

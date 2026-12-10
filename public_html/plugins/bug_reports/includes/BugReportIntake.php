@@ -28,6 +28,7 @@
  * claimed host is used for exactly one thing, the callback, and that goes
  * through SafeHttpClient, which refuses private and internal addresses.
  *
+ * @version 1.6.0 - a report of a followed fault is filed tracked and tells where it is followed; one from a version older than the fix stays resolved (rbr_fixed_in)
  * @version 1.5.0 - a report of a snoozed or ignored fault is filed as the fault stands (ReceivedBugReport 1.4.0)
  * @version 1.4.0 - the report and its image save past the model check: the sender has no account here, and the rate buckets admitted it
  * @version 1.3.0 - a new automatic report of a muted fault is filed muted, with no email

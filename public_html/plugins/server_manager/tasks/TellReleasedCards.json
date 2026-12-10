@@ -1,0 +1,7 @@
+{
+  "name": "Tell Released Cards",
+  "description": "On the site that publishes releases, tells each card a release finished that it shipped, and in which version. A commit names the cards it finishes ('- Card 412' in its message), publishing records the numbers on the release, and this task passes them on: the card moves to its board's Released list, and whatever it was following (a problem report, an incident) hears the version.",
+  "activate_on_install": true,
+  "default_frequency": "hourly",
+  "config_fields": {}
+}

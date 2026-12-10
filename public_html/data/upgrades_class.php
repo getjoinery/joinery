@@ -46,6 +46,10 @@ class Upgrade extends SystemBase {	public static $prefix = 'upg';
 	    // logged, and on a republished release, which carries the one it received.
 	    // The newest row holding one is what nodes hold now, for the next publish.
 	    'upg_release_statement' => array('type'=>'text', 'is_nullable'=>true),
+	    // The cards this release finishes, as the commits since the last release
+	    // name them ('- Card 412'): numbers, comma separated. Written when the
+	    // publish completes; null when it names none (spec issue_tracking, WP5).
+	    'upg_tracked_refs' => array('type'=>'text', 'is_nullable'=>true),
 	    'upg_keep' => array('type'=>'bool', 'default'=>false),
 	    'upg_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);

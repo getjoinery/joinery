@@ -47,6 +47,7 @@
  * whose alerts are off (ManagedNode::sends_alerts()) sends neither: its
  * incidents open and wait in the inbox.
  *
+ * @version 1.13 - a followed (tracked) incident that clears is settled; one that returns stays tracked and tells where it is followed
  * @version 1.12 - a source that is an IncidentSourceQuiet tells nobody: its incidents wait in the inbox
  * @version 1.11 - a source that is an IncidentSourceEveryOccurrenceNew is never reopened: each occurrence opens anew
  * @version 1.10 - the notification carries the incident's evidence (detail), so the email says what was seen

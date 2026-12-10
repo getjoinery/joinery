@@ -29,7 +29,8 @@
  *
  * Returns the card as the board draws it; with `detail`, the whole card back too.
  *
- * @version 1.0.0
+ * @version 1.0.1
+ * @changelog 1.0.1 - the unlink_ticket op: stop following one item from the card back
  */
 
 function boards_card_save_logic(array $input): LogicResult {

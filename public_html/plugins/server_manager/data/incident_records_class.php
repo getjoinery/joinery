@@ -29,6 +29,7 @@
  * escaped again wherever it is shown. Nothing stored here is ever a shell
  * argument, a template, a link or a mail subject.
  *
+ * @version 1.4 - tracked: a triage of its own, and its view, for an incident followed to done elsewhere (IncidentTracking)
  * @version 1.3 - Looking is gone (one person triages; it read the same as New); awaiting_proof(), and
  *                the waiting view beside resolved, so each incident is in exactly one view
  * @version 1.2 - deleting a node permanently deletes its incidents through the model, so each one's

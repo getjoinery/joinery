@@ -12,6 +12,7 @@
  * Superadmin only. Every write is a POST carrying the admin CSRF token, and
  * goes through IncidentTriage.
  *
+ * @version 1.5 - the Tracked view; a triage of several says how many followed incidents it left alone
  * @version 1.4 - saved messages are shown once, by the admin header (they were shown twice)
  * @version 1.3 - Resolve all cleared is gone: the reconciler resolves what clears before anyone looks
  * @version 1.2 - Waiting for proof (resolved, still happening) beside Resolved (resolved, cleared); Looking is gone

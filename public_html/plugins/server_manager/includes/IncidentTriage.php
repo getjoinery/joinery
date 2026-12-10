@@ -12,6 +12,7 @@
  * the incident_triage API action. Each checks the superadmin floor itself
  * before calling; this class trusts the user id it is handed.
  *
+ * @version 1.4 - tracked: set() and apply() leave a followed incident alone; follow() is the one writer for a triage Tracking sets
  * @version 1.3 - resolve_all_cleared() removed: IncidentReconciler settles what clears before anyone looks
  * @version 1.2 - Looking is gone; New's button is Reopen; label() names a fix awaiting its proof
  * @version 1.1 - a triage can carry a note (what fixed it), written on each incident it reaches

@@ -12,7 +12,8 @@
  * their own. permanent_delete() removes every row under the board and the
  * Files its attachments hold.
  *
- * @version 1.0.2
+ * @version 1.0.3
+ * @changelog 1.0.3 - deleting a board lets go of what its unfinished cards follow (BoardsTracking)
  * @changelog 1.0.1 - the owner column is bbd_usr_user_id_owner; board admins write the board
  */
 

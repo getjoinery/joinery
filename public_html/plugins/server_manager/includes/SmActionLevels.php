@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.24 - unlink (stop following an incident) is level 8, as triage
  * @version 1.23 - follow_plane_upgrade_source (Take releases from here) is level 8, as apply_update
  * @version 1.22 - start_rollout and stop_rollout are the Upgrades page's (publish_upgrade): the Staged rollout page is merged into it
  * @version 1.21 - use_reported_site_domain (Update the address) is level 8, as save_node, which it is a part of

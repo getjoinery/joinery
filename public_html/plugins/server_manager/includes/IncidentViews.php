@@ -13,6 +13,7 @@
  * nothing a node or a note said becomes a link. The only links here are the
  * plane's own pages by id.
  *
+ * @version 1.7 - a tracked incident has no tick in the table and says where it is followed
  * @version 1.6 - the resolve note's script is assets/js/resolve-note.js (no inline script)
  * @version 1.5 - every time shows in the viewer's zone, named: when() adds the zone to a clock time, and
  *                localize_times() turns the UTC times a source wrote into it (titles and details)

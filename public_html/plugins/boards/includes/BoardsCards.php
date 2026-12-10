@@ -12,7 +12,8 @@
  * they can know (the list belongs to the board, the person being added can open
  * it, the card ceiling).
  *
- * @version 1.0.1
+ * @version 1.0.2
+ * @changelog 1.0.2 - the done tick, a list that means done, archive and delete tell what the card follows (BoardsTracking)
  * @changelog 1.0.1 - deletes the caller's board role admitted run under rule_checked_write()
  */
 

@@ -9,7 +9,8 @@
  * member, that a group is a user group, that a change would not leave the board
  * with nobody to run it.
  *
- * @version 1.0.1
+ * @version 1.0.2
+ * @changelog 1.0.2 - a list can mean done or released (bls_role)
  * @changelog 1.0.1 - deletes the caller's board role admitted run under rule_checked_write()
  */
 

@@ -14,6 +14,7 @@
  * goes through IncidentTriage, or IncidentAnalyst for Analyze (shown only
  * where the Joinery AI plugin is active).
  *
+ * @version 1.10 - Make a card and Unlink: an incident followed elsewhere says where and offers only Unlink
  * @version 1.9 - saved messages are shown once, by the admin header (they were shown twice)
  * @version 1.8 - the reload is data-jy-reload-after (no inline script)
  * @version 1.7 - the title's UTC times show in the viewer's zone (IncidentViews::localize_times)
