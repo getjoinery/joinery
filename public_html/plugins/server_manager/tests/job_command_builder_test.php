@@ -2884,6 +2884,26 @@ if (!$cp_target) {
 	$cp_copy->set('mgn_agent_version', $cp_copy_agent);
 }
 
+// Release notes are measured as the node measures them: in bytes.
+$notes_fit = str_repeat('a', JobCommandBuilder::PUBLISH_NOTES_MAX_BYTES);
+$threw = '';
+try { JobCommandBuilder::assert_publish_notes_fit($notes_fit); } catch (Exception $e) { $threw = $e->getMessage(); }
+check($threw === '', 'release notes of exactly the limit are taken', $threw);
+$notes_long = str_repeat('a', JobCommandBuilder::PUBLISH_NOTES_MAX_BYTES - 61) . str_repeat("\u{2014}", 40);   // 3980 characters, 4059 bytes
+$threw = '';
+try { JobCommandBuilder::assert_publish_notes_fit($notes_long); } catch (Exception $e) { $threw = $e->getMessage(); }
+check(mb_strlen($notes_long) < JobCommandBuilder::PUBLISH_NOTES_MAX_BYTES && strpos($threw, '4059 bytes') !== false
+	&& strpos($threw, 'by 59 or more') !== false && strpos($threw, 'Nothing was started') !== false,
+	'notes under the limit in characters and over it in bytes are refused, saying by how much', $threw);
+$threw = '';
+try { JobCommandBuilder::build_publish_upgrade_primitive(null, array('major' => 0, 'minor' => 8, 'patch' => 1, 'release_notes' => $notes_long)); }
+catch (Exception $e) { $threw = $e->getMessage(); }
+check(strpos($threw, '4059 bytes') !== false, 'and no publish job is built for them', $threw);
+$notes_cut = JobCommandBuilder::fit_publish_notes(str_repeat("- a line with a dash \u{2014} in it\n", 200));
+check(strlen($notes_cut) <= JobCommandBuilder::PUBLISH_NOTES_MAX_BYTES && mb_check_encoding($notes_cut, 'UTF-8')
+	&& substr($notes_cut, -5) === 'in it' && JobCommandBuilder::fit_publish_notes('short') === 'short',
+	'a draft is cut to the limit at a whole line, never through a character', strlen($notes_cut) . ' bytes');
+
 $cp_orphan = jcb_node(array('mgn_install_state' => 'copy', 'mgn_agent_public_key' => base64_encode(str_repeat("\x09", 32))));
 $threw = '';
 try { JobCommandBuilder::build_copy_stage($cp_orphan, array('chain_id' => 'chain-20260930_010203')); }

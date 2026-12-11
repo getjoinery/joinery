@@ -19,6 +19,7 @@
  * publish job, or 'refused' with the reason. The AdvanceStagedRollouts task
  * advances it every run.
  *
+ * @version 1.5 - request() refuses release notes too long for the publish before the apply is queued
  * @version 1.4 - this management node's own release only: request() refuses another node before the apply is
  *                queued (JobCommandBuilder::build_publish_upgrade() refuses its publish), since a management node
  *                upgrades another node but does not publish for it
@@ -126,6 +127,8 @@ class ApplyAndPublish {
 		if ($notes === '') {
 			throw new Exception('A publish carries release notes.');
 		}
+		// The publish that follows would be refused for these; refused before the apply.
+		JobCommandBuilder::assert_publish_notes_fit($notes);
 		if (!preg_match('/^\d+\.\d+\.\d+$/', $target)) {
 			throw new Exception('Which version the apply brings in is not known, so it cannot be followed by a publish.');
 		}

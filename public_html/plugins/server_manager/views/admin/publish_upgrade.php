@@ -238,9 +238,7 @@ if ($_POST && ($_POST['action'] ?? '') === 'publish_upgrade') {
 		// Managed elsewhere, so its agent takes no job from here: root
 		// republishes what this site runs (RootRequest kind publish_upgrade).
 		try {
-			if (mb_strlen($release_notes) > 4000) {
-				throw new Exception('Release notes are limited to 4000 characters.');
-			}
+			JobCommandBuilder::assert_publish_notes_fit($release_notes);
 			if (ApplyAndPublish::publishedHere(LibraryFunctions::get_joinery_version())) {
 				throw new Exception(LibraryFunctions::get_joinery_version() . ' is already published here.');
 			}

@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.186 - release notes are measured in bytes, as the node measures them (PUBLISH_NOTES_MAX_BYTES):
+ *                  assert_publish_notes_fit refuses longer ones before a job is made; fit_publish_notes cuts a draft
  * @version 1.185 - build_copy_stage, and build_site_quiet on, refuse an agent older than
  *                  QUIET_TRANSFER_MIN_AGENT_VERSION: a quiet site's firewall refuses its web user, and only an agent
  *                  from that version carries the transfer itself, so an older one's download or final backup fails
@@ -4680,10 +4682,39 @@ class JobCommandBuilder {
 		if ($notes === '') {
 			throw new Exception('A publish carries release notes.');
 		}
+		self::assert_publish_notes_fit($notes);
 		return ['primitive' => 'publish_upgrade', 'params' => [
 			'version' => intval($params['major']) . '.' . intval($params['minor']) . '.' . intval($params['patch']),
 			'notes'   => $notes,
 		]];
+	}
+
+	/**
+	 * The most release notes a publish carries, in bytes: the agent's bound on
+	 * publish_upgrade's notes (publishNotesMaxLen). Bytes, not characters: a
+	 * dash or a curly quote is three.
+	 */
+	const PUBLISH_NOTES_MAX_BYTES = 4000;
+
+	/** Refuses notes the node would refuse, before any job is made, saying by how much. */
+	public static function assert_publish_notes_fit($notes) {
+		$bytes = strlen((string)$notes);
+		if ($bytes > self::PUBLISH_NOTES_MAX_BYTES) {
+			throw new Exception('The release notes are ' . $bytes . ' bytes and a publish carries '
+				. self::PUBLISH_NOTES_MAX_BYTES . ' at most. Shorten them by ' . ($bytes - self::PUBLISH_NOTES_MAX_BYTES)
+				. ' or more (a dash or a curly quote counts as three). Nothing was started.');
+		}
+	}
+
+	/** $notes cut to what a publish carries, at the last whole line that fits. */
+	public static function fit_publish_notes($notes) {
+		$notes = (string)$notes;
+		if (strlen($notes) <= self::PUBLISH_NOTES_MAX_BYTES) {
+			return $notes;
+		}
+		$cut = mb_strcut($notes, 0, self::PUBLISH_NOTES_MAX_BYTES, 'UTF-8');
+		$line = strrpos($cut, "\n");
+		return rtrim($line !== false && $line > self::PUBLISH_NOTES_MAX_BYTES / 2 ? substr($cut, 0, $line) : $cut);
 	}
 
 	// ── Backup target helpers ──

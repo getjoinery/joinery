@@ -22,6 +22,8 @@
  * site's selection policy), under joinery_ai's monthly token ceiling. Without
  * joinery_ai active, available() is false and the form offers no button.
  *
+ * @version 1.6 - a draft is cut to what a publish carries in bytes, at a whole line (it was cut by characters,
+ *                and a draft with dashes or curly quotes was refused by the node)
  * @version 1.5 - another node's publish drafts too ($node_id): the notes of the releases after the newest one
  *                that node serves through the version it runs, read from this site or its upgrade source
  * @version 1.4 - the Auto-notes button's script is assets/js/release-notes-draft.js
@@ -134,7 +136,7 @@ class ReleaseNotesDrafter {
 		if ($text === '') {
 			throw new ReleaseNotesDrafterException('The model returned no notes. Try again, or write them by hand.');
 		}
-		return array('notes' => mb_substr($text, 0, 4000), 'source' => $material['source'], 'model' => $model_label);
+		return array('notes' => JobCommandBuilder::fit_publish_notes($text), 'source' => $material['source'], 'model' => $model_label);
 	}
 
 	// ── What is summarized ──
