@@ -1108,6 +1108,22 @@ class RouteHelper {
     }
 
     /**
+     * A plugin's view file as its admin page, a clean path relative to
+     * public_html (plugins/{plugin}/views/admin/...), or null when it is not
+     * one. The second opinion to the address: a file the address does not
+     * place in views/admin/ but which really lies there. A null here never
+     * removes a gate the address asked for.
+     */
+    private static function pluginAdminViewRel($plugin_name, $plugin_rel) {
+        $real = realpath(PathHelper::getAbsolutePath($plugin_rel));
+        $admin_dir = realpath(PathHelper::getAbsolutePath('plugins/' . $plugin_name . '/views/admin'));
+        if ($real === false || $admin_dir === false || strpos($real, $admin_dir . DIRECTORY_SEPARATOR) !== 0) {
+            return null;
+        }
+        return 'plugins/' . $plugin_name . '/views/admin/' . substr($real, strlen($admin_dir) + 1);
+    }
+
+    /**
      * Validate route configuration for common mistakes
      * ONLY runs in debug mode to avoid performance impact
      * @param array $routes Routes array to validate
@@ -1731,7 +1747,11 @@ class RouteHelper {
         // where {plugin} is an active plugin name resolve via the plugin's views directory.
         $view_full_path = null;
         $admin_view_checked = false;
-        $segments = array_values(array_filter(explode('/', trim($request_path, '/'))));
+        // A '.' names no directory: dropped here, so the path built from the
+        // address below is the clean one (the door already refused every '..').
+        $segments = array_values(array_filter(explode('/', trim($request_path, '/')), function ($segment) {
+            return $segment !== '' && $segment !== '.';
+        }));
         $plugin_ns = null;
 
         if (!empty($segments)) {
@@ -1768,10 +1788,19 @@ class RouteHelper {
                     // asked here as well as at the admin gate (enforceAdminPage).
                     // A theme's copy of the page ($found) runs at the level the
                     // plugin's own file declares, as the gate reads it.
-                    if ($view_subdir === 'admin' && !self::$match_only_mode) {
-                        $session->check_permission(AdminPageAccess::levelForFile('plugins/' . $plugin_name . '/' . $plugin_view_file));
+                    // Which file was found decides, never the shape of the
+                    // address: /{plugin}/admin/{page} reaches the same file as
+                    // /admin/{plugin}/{page} and is asked the same level.
+                    // It is an admin page when the address names views/admin/
+                    // or the file really lies there; either says so alone, and
+                    // neither can take the gate away.
+                    $admin_rel = (strpos($plugin_view_file, 'views/admin/') === 0)
+                        ? 'plugins/' . $plugin_name . '/' . $plugin_view_file
+                        : self::pluginAdminViewRel($plugin_name, 'plugins/' . $plugin_name . '/' . $plugin_view_file);
+                    if ($admin_rel !== null && !self::$match_only_mode) {
+                        $session->check_permission(AdminPageAccess::levelForFile($admin_rel));
                     }
-                    $admin_view_checked = ($view_subdir === 'admin');
+                    $admin_view_checked = ($admin_rel !== null);
                     $view_full_path = $found;
                 }
             }

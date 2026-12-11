@@ -64,6 +64,30 @@ try {
 			'status ' . $r['status'] . ' → ' . $r['redirect_url']);
 	}
 
+	section("A plugin's admin page is gated at every address that reaches its file");
+	// /{plugin}/admin/{page} resolves to the same views/admin/ file as
+	// /admin/{plugin}/{page}. The spellings are ones that arrive as written:
+	// libcurl and Apache both work out ./ and ../ before the router sees them.
+	$gated = 0;
+	$probed = 0;
+	foreach (array_keys(PluginHelper::getActivePlugins()) as $plugin) {
+		$pages = glob(PathHelper::getAbsolutePath("plugins/$plugin/views/admin") . '/*.php') ?: array();
+		foreach (array_slice($pages, 0, 3) as $file) {
+			$name = basename($file, '.php');
+			foreach (array("/$plugin/admin/$name", "/$plugin//admin/$name", "/$plugin/admin//$name", "/$plugin/admin/$name/") as $path) {
+				$r = harness_request('GET', $path, array('accept' => null, 'follow' => false));
+				$to_login = ($r['status'] === 302 || $r['status'] === 301) && preg_match('#/login#', $r['redirect_url']);
+				// 404: a page an explicit route serves answers only there.
+				check($to_login || $r['status'] === 404, "anonymous $path → /login or 404",
+					'status ' . $r['status'] . ' → ' . $r['redirect_url']);
+				$probed++;
+				if ($to_login) $gated++;
+			}
+		}
+	}
+	check($probed > 0, 'at least one plugin admin page was probed', 'no active plugin has views/admin pages');
+	check($probed === 0 || $gated > 0, 'at least one probe reached a page and was sent to sign in', "$probed probes, none redirected");
+
 	section('Permission gate for authenticated-but-underprivileged users');
 	// A permission-0 member and a permission-6 staff user, each logged into a
 	// real web session; then probe a route above each one's level and one at or

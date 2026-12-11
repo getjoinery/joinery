@@ -257,6 +257,30 @@ class LibraryFunctions {
 	// This provides proper theme and plugin override support.
 	
 	/**
+	 * The Strict-Transport-Security value this site sends on a page reached
+	 * over HTTPS, or '' when it sends none: none on an HTTP-only site or with
+	 * enable_hsts off. It covers this domain; hsts_include_subdomains adds the
+	 * operator's other subdomains. Whether a request is one to send it on is
+	 * isSecure()'s answer, asked by the caller.
+	 */
+	static function hsts_policy($settings = null) {
+		$settings = $settings ?: Globalvars::get_instance();
+		return self::hsts_value(
+			$settings->get_setting('protocol_mode', false, true),
+			$settings->get_setting('enable_hsts', false, true),
+			$settings->get_setting('hsts_include_subdomains', false, true)
+		);
+	}
+
+	/** hsts_policy() for given settings values. */
+	static function hsts_value($protocol_mode, $enabled, $include_subdomains) {
+		if ($protocol_mode === 'http' || !$enabled) {
+			return '';
+		}
+		return 'max-age=31536000' . ($include_subdomains ? '; includeSubDomains' : '');
+	}
+
+	/**
 	 * Whether the request arrived over https. What the server itself knows
 	 * (HTTPS, port 443, REQUEST_SCHEME) is always believed; a proxy's word for
 	 * it (X-Forwarded-Proto, -Ssl, -Port, Forwarded proto=) only when

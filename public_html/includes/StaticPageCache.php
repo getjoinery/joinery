@@ -6,6 +6,10 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.7 - Strict-Transport-Security is decided per request: an entry records the site's value ('hsts')
+ *                and serve() sends it to a request that came over HTTPS, whichever way the saved copy was
+ *                built; an entry without it is built afresh. A plugin's admin page at /{plugin}/admin/{page}
+ *                is an excluded path.
  * @version 2.6 - a page's security headers are kept once per distinct set (HEADERS_KEY) and an entry names its
  *                set, so an entry is a few lines, not a few kilobytes; every change to the index is made
  *                under a lock on a fresh read (changeIndex()), so two requests saving at once keep both
@@ -555,6 +559,15 @@ class StaticPageCache {
                 return true;
             }
         }
+        // A plugin's admin page at the plugin's own address,
+        // /{plugin}/admin/{page}: the same file /admin/{plugin}/{page} serves,
+        // and as little a page for everyone. Any segment named admin below the
+        // first counts, so no spelling of the address keeps a saved copy.
+        foreach (array_slice(explode('/', trim((string)$request_path, '/')), 1) as $segment) {
+            if (strtolower(rawurldecode($segment)) === 'admin') {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -631,11 +644,13 @@ class StaticPageCache {
      * the ones PublicPageBase::send_transport_headers() sets. A cache hit is
      * answered before any page object exists, so these are recorded with the
      * page when it is saved and sent again from the index (serve()).
+     * Strict-Transport-Security is not one: it depends on how this request
+     * arrived, so the site's value is recorded ('hsts') and serve() sends it
+     * to a request that came over HTTPS.
      */
     const TRANSPORT_HEADERS = [
         'content-security-policy',
         'content-security-policy-report-only',
-        'strict-transport-security',
         'x-content-type-options',
         'x-permitted-cross-domain-policies',
         'x-frame-options',
@@ -649,7 +664,10 @@ class StaticPageCache {
      * never be served from the cache over plain HTTP, which the full page
      * would have redirected).
      *
-     * @return array{headers: string[], https_redirect: bool}
+     * 'hsts' is the Strict-Transport-Security value the site sends over
+     * HTTPS ('' for none), whichever way this request arrived.
+     *
+     * @return array{headers: string[], https_redirect: bool, hsts: string}
      */
     public static function currentTransport(): array {
         $headers = array();
@@ -659,30 +677,32 @@ class StaticPageCache {
                 $headers[] = $line;
             }
         }
-        $mode = class_exists('Globalvars', false)
-            ? Globalvars::get_instance()->get_setting('protocol_mode', false, true)
-            : null;
-        return array('headers' => $headers, 'https_redirect' => ($mode === 'https_redirect'));
+        $settings = class_exists('Globalvars', false) ? Globalvars::get_instance() : null;
+        $mode = $settings ? $settings->get_setting('protocol_mode', false, true) : null;
+        return array(
+            'headers' => $headers,
+            'https_redirect' => ($mode === 'https_redirect'),
+            'hsts' => $settings ? LibraryFunctions::hsts_policy($settings) : '',
+        );
     }
 
     /**
      * Answer this request from a cached file, with the headers the page was
      * built with. Returns false, having sent nothing, when the page must be
-     * built instead: an entry saved before headers were recorded (it is
-     * dropped, so the build replaces it), or a plain-HTTP visit to a site
-     * that redirects to HTTPS.
+     * built instead: an entry saved before headers or the site's HSTS value
+     * were recorded (it is dropped, so the build replaces it), or a plain-HTTP
+     * visit to a site that redirects to HTTPS. No setting is read here: a
+     * cached page is answered without the database.
      */
     public static function serve(string $cache_file, $url, $params = []): bool {
         $entry = self::getCacheMetadata($url, $params);
-        if (!$entry || !isset($entry['headers']) || !is_array($entry['headers'])) {
+        if (!$entry || !isset($entry['headers']) || !is_array($entry['headers']) || !isset($entry['hsts'])) {
             self::invalidateUrl($url, $params);
             return false;
         }
-        if (!empty($entry['https_redirect'])) {
-            require_once(__DIR__ . '/LibraryFunctions.php');
-            if (!LibraryFunctions::isSecure()) {
-                return false;
-            }
+        $secure = LibraryFunctions::isSecure();
+        if (!empty($entry['https_redirect']) && !$secure) {
+            return false;
         }
         $body = (string)file_get_contents($cache_file);
         $headers = array_map('strval', $entry['headers']);
@@ -692,6 +712,9 @@ class StaticPageCache {
                 // Not replacing: two CSP headers of one name are two policies.
                 header($line, false);
             }
+        }
+        if ($secure && (string)$entry['hsts'] !== '') {
+            header('Strict-Transport-Security: ' . $entry['hsts']);
         }
         header('Content-Type: text/html; charset=utf-8');
         header('X-Cache: HIT');
@@ -801,6 +824,7 @@ class StaticPageCache {
                 'extension' => $extension,
                 'headers' => array_values(array_map('strval', (array)($transport['headers'] ?? array()))),
                 'https_redirect' => !empty($transport['https_redirect']),
+                'hsts' => (string)($transport['hsts'] ?? ''),
             ];
             self::changeIndex(function (array $index) use ($hash, $entry) {
                 $index[$hash] = $entry;

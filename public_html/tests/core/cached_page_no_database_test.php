@@ -29,6 +29,7 @@
  *
  * Run: php tests/run.php --only=tests/core/cached_page_no_database_test.php
  *
+ * @version 1.6 - Strict-Transport-Security goes to a cached request that came over HTTPS, from a copy built over HTTP
  * @version 1.5 - the cache carries no nonce (WP10): the nonce swap checks are replaced by one that none is saved or served
  * @version 1.4 - the URL in the cached page's comment cannot close it
  * @version 1.3 - a page already holding the nonce placeholder is never cached
@@ -214,12 +215,13 @@ if (!is_resource($proc)) {
 }
 
 $jar = $dir . '/cookies.txt';
-$get = function (string $path) use ($port, $jar, $log) {
+$get = function (string $path, array $send = array()) use ($port, $jar, $log) {
 	$ch = curl_init('http://127.0.0.1:' . $port . $path);
 	curl_setopt_array($ch, array(
 		CURLOPT_RETURNTRANSFER => true,
 		CURLOPT_HEADER => true,
 		CURLOPT_TIMEOUT => 60,
+		CURLOPT_HTTPHEADER => $send,
 		CURLOPT_COOKIEJAR => $jar,
 		CURLOPT_COOKIEFILE => $jar,
 		CURLOPT_USERAGENT => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36',
@@ -228,8 +230,12 @@ $get = function (string $path) use ($port, $jar, $log) {
 	$status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
 	$head = substr($raw, 0, (int)curl_getinfo($ch, CURLINFO_HEADER_SIZE));
 	$security = array();
+	$hsts = null;
 	foreach (preg_split('/\r?\n/', $head) as $line) {
 		$name = strtolower(trim((string)strtok($line, ':')));
+		if ($name === 'strict-transport-security') {
+			$hsts = trim((string)substr($line, strlen($name) + 1));
+		}
 		if (in_array($name, StaticPageCache::TRANSPORT_HEADERS, true)) {
 			$security[] = trim($line);
 		}
@@ -237,7 +243,7 @@ $get = function (string $path) use ($port, $jar, $log) {
 	sort($security);
 	$lines = is_file($log) ? file($log, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) : array();
 	$last = $lines ? json_decode((string)end($lines), true) : null;
-	return array('status' => $status, 'log' => is_array($last) ? $last : array(), 'security' => $security);
+	return array('status' => $status, 'log' => is_array($last) ? $last : array(), 'security' => $security, 'hsts' => $hsts);
 };
 
 // The first public page the cache will hold. One in a hundred cached
@@ -255,7 +261,8 @@ foreach (array('/pricing', '/', '/blog', '/events', '/login') as $candidate) {
 		$again = $get($candidate);
 		if (!empty($again['log']['hit'])) {
 			$served = array('path' => $candidate, 'log' => $again['log'],
-				'built' => $first['security'], 'cached' => $again['security']);
+				'built' => $first['security'], 'cached' => $again['security'],
+				'built_hsts' => $first['hsts'], 'cached_hsts' => $again['hsts']);
 			break 2;
 		}
 	}
@@ -276,6 +283,37 @@ if ($served === null) {
 		'none of ' . implode(', ', StaticPageCache::TRANSPORT_HEADERS));
 	check($served['cached'] === $served['built'], $served['path'] . ': the cached page sends exactly the same ones',
 		'built: ' . json_encode($served['built']) . ' cached: ' . json_encode($served['cached']));
+
+	section('Strict-Transport-Security goes to a request that came over HTTPS, built or cached');
+	// The copy above was built over plain HTTP, so it was saved by a request
+	// that got no such header. The local process is reached from loopback,
+	// whose word that the visitor is on HTTPS is believed.
+	$policy = LibraryFunctions::hsts_policy();
+	check($served['built_hsts'] === null && $served['cached_hsts'] === null,
+		$served['path'] . ': over plain HTTP neither the built page nor the cached one sends it',
+		'built: ' . json_encode($served['built_hsts']) . ' cached: ' . json_encode($served['cached_hsts']));
+	$built_secure = $get('/login', array('X-Forwarded-Proto: https'));
+	check($built_secure['hsts'] === ($policy === '' ? null : $policy) && empty($built_secure['log']['hit']),
+		'/login, built for a request over HTTPS, sends ' . ($policy === '' ? 'none, as this site is set' : 'the site\'s value'),
+		'sent: ' . json_encode($built_secure['hsts']) . ' wanted: ' . json_encode($policy));
+	$default = LibraryFunctions::hsts_value('auto', '1', '');
+	check($default === 'max-age=31536000', 'by default that value is a year for this domain, with no includeSubDomains', $default);
+	$secure_hit = null;
+	for ($i = 0; $i < 4 && $secure_hit === null; $i++) {
+		$again = $get($served['path'], array('X-Forwarded-Proto: https'));
+		if (!empty($again['log']['hit'])) {
+			$secure_hit = $again;
+		}
+	}
+	if ($secure_hit === null) {
+		harness_skip($served['path'] . ' was not served from the cache over HTTPS');
+	} elseif ($policy === '') {
+		check($secure_hit['hsts'] === null, 'this site sends none (HTTP only, or enable_hsts off), and the cached page sends none');
+	} else {
+		check($secure_hit['hsts'] === $policy, $served['path'] . ': the cached page sends the site\'s value over HTTPS',
+			'sent: ' . json_encode($secure_hit['hsts']) . ' wanted: ' . $policy);
+		check(($secure_hit['log']['connected'] ?? true) === false, 'and still opened no database link');
+	}
 }
 
 harness_finish();

@@ -676,11 +676,11 @@ identifier and is almost never changed after setup.
 
 ## Transport security headers
 
-Every page sent through `PublicPageBase` (public views and, through `PublicPage`, the admin) carries a set of response headers that tell the browser what it may do with the page. They are emitted by `PublicPageBase::send_transport_headers()`, and most are switchable in the **protocol** settings group. A page the static page cache answers carries the same headers: the cache records them with the page (`StaticPageCache::TRANSPORT_HEADERS`) and sends them again on every serve, and each of these settings declares `clearsPages: ["/"]`, so changing one empties the cache. Under `protocol_mode = https_redirect` a plain-HTTP visit is never answered from the cache; the page is built, and redirects.
+Every page sent through `PublicPageBase` (public views and, through `PublicPage`, the admin) carries a set of response headers that tell the browser what it may do with the page. They are emitted by `PublicPageBase::send_transport_headers()`, and most are switchable in the **protocol** settings group. A page the static page cache answers carries the same headers: the cache records them with the page (`StaticPageCache::TRANSPORT_HEADERS`) and sends them again on every serve, and each of these settings declares `clearsPages: ["/"]`, so changing one empties the cache. Under `protocol_mode = https_redirect` a plain-HTTP visit is never answered from the cache; the page is built, and redirects. `Strict-Transport-Security` is the one header decided per request: the cache records the site's value with the page and sends it only to a request that arrived over HTTPS, whichever way the saved copy was built.
 
 | Header | Setting | Default |
 |---|---|---|
-| `Strict-Transport-Security` | `enable_hsts` (only under `protocol_mode = https_redirect`) | off |
+| `Strict-Transport-Security` | `enable_hsts` (on every page reached over HTTPS, unless `protocol_mode = http`); `hsts_include_subdomains` adds `includeSubDomains` | on, this domain only |
 | `X-Content-Type-Options: nosniff` | always sent | — |
 | `X-Permitted-Cross-Domain-Policies: none` | always sent | — |
 | `X-Frame-Options: SAMEORIGIN` | `enable_x_frame_options` | on |

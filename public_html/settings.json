@@ -298,7 +298,16 @@
       "group": "protocol",
       "label": "Send Strict-Transport-Security",
       "type": "checkbox",
-      "helptext": "Tells browsers to reach this domain over HTTPS only, for a year. Leave off where plain HTTP is still needed."
+      "helptext": "Tells browsers to reach this domain over HTTPS only, for a year. Sent on every page reached over HTTPS. Leave off where plain HTTP is still needed."
+    },
+    {
+      "name": "hsts_include_subdomains",
+      "clearsPages": ["/"],
+      "default": "0",
+      "group": "protocol",
+      "label": "Strict-Transport-Security covers every subdomain",
+      "type": "checkbox",
+      "helptext": "Also tells browsers to reach every subdomain of this domain over HTTPS only, for a year. Turn on only when every subdomain, including ones this site does not run, has a working certificate: a browser that has seen this cannot open a plain-HTTP subdomain until the year runs out."
     },
     {
       "name": "files_active",

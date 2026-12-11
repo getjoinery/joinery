@@ -49,6 +49,23 @@ check(
     StaticPageCache::isExcludedPath('/uploads/anything.txt'),
     'the uploads path is excluded outright'
 );
+check(
+    LibraryFunctions::hsts_value('auto', '1', '') === 'max-age=31536000'
+        && LibraryFunctions::hsts_value('https_redirect', '1', '1') === 'max-age=31536000; includeSubDomains'
+        && LibraryFunctions::hsts_value('http', '1', '1') === ''
+        && LibraryFunctions::hsts_value('auto', '', '1') === ''
+        && LibraryFunctions::hsts_value('auto', false, false) === '',
+    'Strict-Transport-Security covers this domain, subdomains only when asked, and is not sent by an HTTP-only site or with the setting off'
+);
+check(
+    StaticPageCache::isExcludedPath('/server_manager/admin/index')
+        && StaticPageCache::isExcludedPath('/joinery_ai//admin/index')
+        && StaticPageCache::isExcludedPath('/joinery_ai/./%61dmin')
+        && StaticPageCache::isExcludedPath('/0/joinery_ai/admin/index')
+        && !StaticPageCache::isExcludedPath('/blog/administration')
+        && !StaticPageCache::isExcludedPath('/blog'),
+    "a plugin's admin page at /{plugin}/admin/{page} is excluded, in any spelling"
+);
 
 section('and it is not written down as uncacheable either');
 

@@ -1314,11 +1314,13 @@ abstract class PublicPageBase {
 				header('Location: ' . $location);
 				exit;
 			}
-
-			// Only set HSTS if explicitly enabled in settings
-			if ($settings->get_setting('enable_hsts', false, true)) {
-				header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
-			}
+		}
+		// HSTS on every page reached over HTTPS, whatever the mode, unless the
+		// site is HTTP only (LibraryFunctions::hsts_policy()). A page the cache
+		// answers is sent the same line by StaticPageCache::serve().
+		$hsts = LibraryFunctions::hsts_policy($settings);
+		if ($hsts !== '' && LibraryFunctions::isSecure()) {
+			header('Strict-Transport-Security: ' . $hsts);
 		}
 		// X-Content-Type-Options is always sent (prevents MIME sniffing)
 		header('X-Content-Type-Options: nosniff');
