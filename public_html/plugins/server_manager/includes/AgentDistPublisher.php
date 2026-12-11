@@ -26,6 +26,8 @@
  * happen, which publish_upgrade.php treats as a reason to refuse the release
  * rather than ship a bundle it already knows is stale.
  *
+ * @version 2.15 - a root publish compiles as the repository's owner: the build is GoBinaryPublisher::goBuild()
+ *                 (specs/root_loads_no_plugin_class.md WP8a part 2)
  * @version 2.14 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 2.13 - the build cache is GoBinaryPublisher::privateCacheRoot(), this user's own directory, never
  *                 /var/tmp (specs/shell_command_audit.md C5)
@@ -128,6 +130,9 @@ class AgentDistPublisher {
 	 */
 	public static function publish($full_site_dir, $out = null, $source = null) {
 		$say = function ($msg) use ($out) { if ($out) { call_user_func($out, $msg); } };
+		// A root publish compiles as the repository's owner (GoBinaryPublisher::buildAccount(),
+		// asked where a build is owed: it refuses a repository whose owner it cannot use).
+		$account = null;
 
 		$result = function ($status, $message, $source_version = null, $bundled_version = null) {
 			return array(
@@ -225,7 +230,8 @@ class AgentDistPublisher {
 				$head = $source_commit;
 				if ($head !== null && ($manifest['source_commit'] ?? null) !== $head) {
 					$rebuild_required = true;
-					$changed = self::rebuildDiffers($src, $agent_version, $manifest, $dist_dir . '.check');
+					$account = GoBinaryPublisher::buildAccount($full_site_dir);
+					$changed = self::rebuildDiffers($src, $agent_version, $manifest, $dist_dir . '.check', $account);
 					if ($changed !== array()) {
 						throw new Exception('the agent source at ' . substr($head, 0, 12) . ' builds a different binary for '
 							. implode(', ', $changed) . " than the bundled v{$agent_version}, and the version did not change. "
@@ -252,10 +258,11 @@ class AgentDistPublisher {
 			// A box holding agent source newer than the bundle is a publishing
 			// management node; a missing toolchain there is a broken box, not a
 			// reason to ship the old agent.
-			$official = self::officialGo($src);
+			$account = GoBinaryPublisher::buildAccount($full_site_dir);
+			$official = self::officialGo($src, $account);
 			$go = $official['go'];
 			$go_toolchain = $official['toolchain'];
-			$say("Agent artifact: toolchain {$go_toolchain} (official, checksum-verified)");
+			$say("Agent artifact: toolchain {$go_toolchain} (official, checksum-verified)" . GoBinaryPublisher::compiledAs($account));
 
 			$staging = $dist_dir . '.staging';
 			PathHelper::deleteTree($staging);
@@ -266,7 +273,7 @@ class AgentDistPublisher {
 			$binaries = array();
 			foreach (self::ARCHES as $arch) {
 				$raw_path = $staging . '/joinery-agent-linux-' . $arch;
-				self::buildBinary($go, $src, $arch, $agent_version, implode(',', $key_lists['release_keys']), $key_lists, $raw_path);
+				self::buildBinary($go, $src, $arch, $agent_version, implode(',', $key_lists['release_keys']), $key_lists, $raw_path, $account);
 
 				$raw = file_get_contents($raw_path);
 				if ($raw === false || strlen($raw) < 1024 * 1024) {
@@ -637,9 +644,9 @@ class AgentDistPublisher {
 	}
 
 	/** The official toolchain the agent's go.mod pins (GoBinaryPublisher::officialGo), fetched into the build cache. */
-	private static function officialGo($src) {
-		$cache_root = GoBinaryPublisher::privateCacheRoot(self::BUILD_CACHE);
-		return GoBinaryPublisher::officialGo(self::findGo(), $src, $cache_root . '/gomodcache', $cache_root);
+	private static function officialGo($src, $account = null) {
+		$cache_root = GoBinaryPublisher::privateCacheRoot(self::BUILD_CACHE, $account);
+		return GoBinaryPublisher::officialGo(self::findGo(), $src, $cache_root . '/gomodcache', $cache_root, $account);
 	}
 
 	/** Locate the Go that fetches the official toolchain. */
@@ -686,8 +693,8 @@ class AgentDistPublisher {
 	 * signing key and baked keys) and return the platforms whose binary is not
 	 * the bundled one. Empty when the source still builds the bundle's bytes.
 	 */
-	private static function rebuildDiffers($src, $version, array $manifest, $scratch) {
-		$go = self::officialGo($src)['go'];
+	private static function rebuildDiffers($src, $version, array $manifest, $scratch, $account = null) {
+		$go = self::officialGo($src, $account)['go'];
 		PathHelper::deleteTree($scratch);
 		if (!mkdir($scratch, 0755, true)) {
 			throw new Exception("cannot create {$scratch}");
@@ -697,7 +704,7 @@ class AgentDistPublisher {
 			foreach ($manifest['binaries'] ?? array() as $platform => $bin) {
 				$out = $scratch . '/' . $platform;
 				self::buildBinary($go, $src, substr($platform, strlen('linux-')), $version,
-					implode(',', self::bakedReleaseKeys($manifest)), (array)($manifest['baked_keys'] ?? array()), $out);
+					implode(',', self::bakedReleaseKeys($manifest)), (array)($manifest['baked_keys'] ?? array()), $out, $account);
 				if (hash_file('sha256', $out) !== ($bin['sha256'] ?? null)) {
 					$changed[] = $platform;
 				}
@@ -709,31 +716,11 @@ class AgentDistPublisher {
 	}
 
 	/** Cross-compile one arch with the version, the release keys (comma-separated) and release-log keys baked in. */
-	private static function buildBinary($go, $src, $arch, $version, $public_b64, array $key_lists, $out_path) {
-		// Persistent caches so repeat publishes are fast and root/user1 runs
-		// do not depend on either account's home directory.
-		$cache_root = GoBinaryPublisher::privateCacheRoot(self::BUILD_CACHE);
-		@mkdir($cache_root . '/gocache', 0700, true);
-		@mkdir($cache_root . '/gomodcache', 0700, true);
-
+	private static function buildBinary($go, $src, $arch, $version, $public_b64, array $key_lists, $out_path, $account = null) {
 		$baked = self::bakedKeyFlags($key_lists);
 		$ldflags = sprintf('-X main.version=%s -X main.updatePubKeyB64=%s -X main.releaseStatementKeysB64=%s -X main.releaseLogKeysB64=%s',
 			$version, $public_b64, $baked['statement'], $baked['log']);
-		$cmd = sprintf(
-			'cd %s && env HOME=%s GOCACHE=%s GOMODCACHE=%s GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=%s %s build -buildvcs=false -trimpath -ldflags %s -o %s . 2>&1',
-			escapeshellarg($src),
-			escapeshellarg($cache_root),
-			escapeshellarg($cache_root . '/gocache'),
-			escapeshellarg($cache_root . '/gomodcache'),
-			escapeshellarg($arch),
-			escapeshellarg($go),
-			escapeshellarg($ldflags),
-			escapeshellarg($out_path)
-		);
-		exec($cmd, $output, $exit_code);
-		if ($exit_code !== 0) {
-			throw new Exception("go build for {$arch} failed: " . implode(' | ', array_slice($output, -5)));
-		}
+		GoBinaryPublisher::goBuild($go, $src, $arch, $ldflags, $out_path, GoBinaryPublisher::privateCacheRoot(self::BUILD_CACHE, $account), $account);
 	}
 
 	/** Recursively remove a directory if it exists. */

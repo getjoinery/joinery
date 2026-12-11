@@ -31,6 +31,9 @@
  * publish() never throws — a broken build must not abort an unrelated platform
  * publish by exception; it reports a status and the caller decides.
  *
+ * @version 1.8 - a root publish compiles as the repository's owner, in that account's own cache, and root copies
+ *                the binary back: buildAccount(), asAccount(), goBuild(), takeBack()
+ *                (specs/root_loads_no_plugin_class.md WP8a part 2)
  * @version 1.7 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.6 - privateCacheRoot(): the build cache is this user's own directory (/var/lib/joinery/build as root,
  *                ~/.cache/joinery otherwise), owner- and mode-checked, never /var/tmp (specs/shell_command_audit.md C5)
@@ -74,11 +77,37 @@ abstract class GoBinaryPublisher {
 	 * poisoned object away from signing it (specs/shell_command_audit.md C5).
 	 * Refused unless it is a real directory owned by this user with no group or
 	 * other write bit.
+	 *
+	 * With $account (buildAccount()) it is that account's cache instead, under
+	 * its home, made by a command run as that account and checked against its
+	 * uid: root creates nothing in a directory another account can write.
 	 */
-	public static function privateCacheRoot($name) {
+	public static function privateCacheRoot($name, $account = null) {
 		$name = basename((string)$name);
 		if ($name === '' || $name === '.' || $name === '..') {
 			throw new Exception('a build cache needs a name');
+		}
+		if ($account !== null) {
+			$pw = function_exists('posix_getpwnam') ? posix_getpwnam($account) : false;
+			if (!is_array($pw) || (string)($pw['dir'] ?? '') === '' || !is_dir($pw['dir'])) {
+				throw new Exception("the account {$account} has no home directory to keep a build cache in");
+			}
+			$uid = (int)$pw['uid'];
+			$home = rtrim($pw['dir'], '/');
+			$root = $home . '/.cache/joinery/' . $name;
+			if (!is_dir($root)) {
+				exec(static::asAccount($account, 'umask 077 && mkdir -p ' . escapeshellarg($root)) . ' 2>&1');
+			}
+			// The folders above it too: one another account can write lets that
+			// account put a different cache in place after the check.
+			foreach (array($home, $home . '/.cache', $home . '/.cache/joinery') as $above) {
+				clearstatcache(true, $above);
+				$st = @lstat($above);
+				if ($st === false || ($st['mode'] & 0170000) !== 0040000 || !in_array($st['uid'], array(0, $uid), true) || ($st['mode'] & 0022) !== 0) {
+					throw new Exception("{$above}, above the build cache, is not a directory only {$account} can write; refusing to build under it");
+				}
+			}
+			return static::checkedCacheRoot($root, $uid);
 		}
 		$uid = function_exists('posix_geteuid') ? posix_geteuid() : null;
 		if ($uid === 0) {
@@ -95,17 +124,171 @@ abstract class GoBinaryPublisher {
 			@mkdir($root, 0700, true);
 			umask($old);
 		}
+		return static::checkedCacheRoot($root, $uid);
+	}
+
+	/** $root, once it is a real directory owned by uid $uid that no other account can write. */
+	protected static function checkedCacheRoot($root, $uid) {
 		clearstatcache(true, $root);
 		if (is_link($root) || !is_dir($root)) {
 			throw new Exception("build cache {$root} is not a directory");
 		}
 		if ($uid !== null && fileowner($root) !== $uid) {
-			throw new Exception("build cache {$root} is not owned by this user (uid {$uid}); refusing to build in it");
+			throw new Exception("build cache {$root} is not owned by the account that builds in it (uid {$uid}); refusing to build in it");
 		}
 		if ((fileperms($root) & 0022) !== 0) {
 			throw new Exception("build cache {$root} is writable by others; refusing to build in it");
 		}
 		return $root;
+	}
+
+	/**
+	 * The account a publish compiles as. Root does not run the compiler or the
+	 * Go that fetches it: a root publish builds as the owner of the repository
+	 * at $full_site_dir (ReleaseCommit::repoOwner(), the account git already
+	 * runs as there), whose commits are what is being built. Null means this
+	 * process's own account: it is not root, or root owns the repository.
+	 *
+	 * A repository whose owner cannot be told is refused, never built as root
+	 * for want of an answer. So is one the web user owns: that account's cache
+	 * would decide what root signs (specs/shell_command_audit.md C5).
+	 */
+	public static function buildAccount($full_site_dir) {
+		if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+			return null;
+		}
+		$owner = ReleaseCommit::repoOwner($full_site_dir);
+		if ($owner === null) {
+			$index = rtrim($full_site_dir, '/') . '/.git/index';
+			clearstatcache(true, $index);
+			if (@fileowner($index) === 0) {
+				return null;
+			}
+			throw new Exception('cannot tell which account owns the repository at ' . $full_site_dir
+				. ' (its .git/index), and the build is not run as root for want of an answer');
+		}
+		if ($owner === DeploymentHelper::WEB_USER) {
+			throw new Exception('the repository at ' . $full_site_dir . ' is owned by the web user (' . $owner
+				. '), and a release is not compiled in a cache the web user can write');
+		}
+		return $owner;
+	}
+
+	/** How a toolchain line ends, saying who compiles when the publish is root. */
+	public static function compiledAs($account) {
+		if ($account !== null) {
+			return ', compiled as ' . $account;
+		}
+		return (function_exists('posix_geteuid') && posix_geteuid() === 0) ? ', compiled as root (root owns the repository)' : '';
+	}
+
+	/** The environment a command run as the build account starts with: none of root's. */
+	const ACCOUNT_ENV = '/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8';
+
+	/**
+	 * $command (shell text) as $account, with none of this process's
+	 * environment. Unchanged when $account is null. Where the switch cannot be
+	 * made it throws: the command is never run as root instead.
+	 */
+	public static function asAccount($account, $command) {
+		if ($account === null) {
+			return $command;
+		}
+		if (!preg_match('/^[a-z_][a-z0-9_-]*$/', (string)$account)) {
+			throw new Exception('not an account name: ' . $account);
+		}
+		if (!is_executable('/usr/sbin/runuser') || !is_executable('/usr/bin/setsid')) {
+			throw new Exception("runuser and setsid are not both here to build as {$account}, and the build is not run as root instead");
+		}
+		// In a session of its own with no input: the command is not left on the
+		// terminal of whoever started the publish.
+		return '/usr/sbin/runuser -u ' . escapeshellarg($account) . ' -- ' . self::ACCOUNT_ENV . ' /usr/bin/setsid -w /bin/sh -c '
+			. escapeshellarg($command) . ' </dev/null';
+	}
+
+	/**
+	 * One static, cross-compiled build of $src into $out_path, with no VCS
+	 * stamping, caches under $cache_root (privateCacheRoot()).
+	 *
+	 * With $account the compiler runs as that account and writes into its own
+	 * cache; this process then copies the file to $out_path (takeBack()), which
+	 * must not exist yet.
+	 */
+	public static function goBuild($go, $src, $goarch, $ldflags, $out_path, $cache_root, $account = null) {
+		$to = $account === null ? $out_path : $cache_root . '/out/' . bin2hex(random_bytes(8));
+		$cmd = sprintf(
+			'cd %s && env HOME=%s GOCACHE=%s GOMODCACHE=%s GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=%s %s build -buildvcs=false -trimpath -ldflags %s -o %s . 2>&1',
+			escapeshellarg($src),
+			escapeshellarg($cache_root),
+			escapeshellarg($cache_root . '/gocache'),
+			escapeshellarg($cache_root . '/gomodcache'),
+			escapeshellarg($goarch),
+			escapeshellarg($go),
+			escapeshellarg($ldflags),
+			escapeshellarg($to)
+		);
+		$output = array();
+		$exit_code = 0;
+		if ($account === null) {
+			@mkdir($cache_root . '/gocache', 0700, true);
+			@mkdir($cache_root . '/gomodcache', 0700, true);
+			exec($cmd, $output, $exit_code);
+		} else {
+			$dirs = '';
+			foreach (array('gocache', 'gomodcache', 'out') as $dir) {
+				$dirs .= ' ' . escapeshellarg($cache_root . '/' . $dir);
+			}
+			exec(static::asAccount($account, 'umask 077 && mkdir -p' . $dirs . ' && ' . $cmd), $output, $exit_code);
+		}
+		// The account removes its own file: this process deletes nothing under
+		// a folder another account controls.
+		$remove = function () use ($account, $to) {
+			exec(static::asAccount($account, 'rm -f -- ' . escapeshellarg($to)) . ' 2>&1');
+		};
+		if ($exit_code !== 0) {
+			if ($account !== null) { $remove(); }
+			throw new Exception("go build for {$goarch} failed: " . implode(' | ', array_slice($output, -5)));
+		}
+		if ($account !== null) {
+			try {
+				static::takeBack($to, $out_path, (int)posix_getpwnam($account)['uid']);
+			} finally {
+				$remove();
+			}
+		}
+	}
+
+	/**
+	 * Copy a file another account built to $to. Only its bytes come across:
+	 * $from must be a plain file of that account's with one name, and the file
+	 * opened must be the one that was looked at, so a link left in its place
+	 * cannot make this process copy a file only it can read. $to is created
+	 * here and must not exist.
+	 */
+	public static function takeBack($from, $to, $uid) {
+		clearstatcache(true, $from);
+		$seen = @lstat($from);
+		if ($seen === false || ($seen['mode'] & 0170000) !== 0100000 || $seen['uid'] !== (int)$uid || $seen['nlink'] !== 1) {
+			throw new Exception("the build left no plain file of its own at {$from}");
+		}
+		$in = @fopen($from, 'rb');
+		$open = $in ? fstat($in) : false;
+		if ($open === false || $open['dev'] !== $seen['dev'] || $open['ino'] !== $seen['ino']) {
+			if ($in) { fclose($in); }
+			throw new Exception("{$from} changed while it was being read");
+		}
+		$out = @fopen($to, 'xb');
+		if ($out === false) {
+			fclose($in);
+			throw new Exception("cannot create {$to}");
+		}
+		$copied = stream_copy_to_stream($in, $out);
+		fclose($in);
+		$closed = fclose($out);
+		if ($copied === false || $copied !== $open['size'] || !$closed) {
+			@unlink($to);
+			throw new Exception("{$from} was not copied whole to {$to}");
+		}
 	}
 
 	/**
@@ -233,10 +416,12 @@ abstract class GoBinaryPublisher {
 			// A box publishing a release owns the source it ships. A missing
 			// toolchain here is a broken publishing box, not a reason to ship a
 			// consumer with nothing to run.
-			$cache_root = static::privateCacheRoot(static::CACHE_ROOT);
-			$official = static::officialGo(static::findGo(), $src, $cache_root . '/gomodcache', $cache_root);
+			$account = static::buildAccount($full_site_dir);
+			$cache_root = static::privateCacheRoot(static::CACHE_ROOT, $account);
+			$official = static::officialGo(static::findGo(), $src, $cache_root . '/gomodcache', $cache_root, $account);
 			$go = $official['go'];
-			$say($label . ': toolchain ' . $official['toolchain'] . ' (official, checksum-verified)');
+			$say($label . ': toolchain ' . $official['toolchain'] . ' (official, checksum-verified)'
+				. static::compiledAs($account));
 
 			$staging = $bin . '.staging';
 			PathHelper::deleteTree($staging);
@@ -246,7 +431,7 @@ abstract class GoBinaryPublisher {
 
 			foreach (static::ARCHES as $machine => $goarch) {
 				$out_path = $staging . '/' . static::BINARY . '-' . $machine;
-				static::buildBinary($go, $src, $goarch, $out_path);
+				static::buildBinary($go, $src, $goarch, $out_path, $account);
 				static::assertUsable($out_path, $machine);
 				// Not executable in the tree: nothing runs a binary from here. Each
 				// installer copies it into place and sets the mode it needs (the
@@ -371,9 +556,12 @@ abstract class GoBinaryPublisher {
 	 * come from, so a GOROOT anywhere else - a downloader that is itself the
 	 * pinned version, which Go then uses as it is - is refused.
 	 *
+	 * With $account (buildAccount()) the fetch runs as that account, into its
+	 * cache; this process only reads what it reports.
+	 *
 	 * @return array{go:string, toolchain:string} the go binary and the version, e.g. "go1.27.2"
 	 */
-	public static function officialGo($downloader, $src, $modcache, $home) {
+	public static function officialGo($downloader, $src, $modcache, $home, $account = null) {
 		$pinned = static::pinnedToolchain($src);
 		if ($pinned === null) {
 			throw new Exception('go.mod in ' . $src . ' has no toolchain line; add "toolchain goX.Y.Z" so the build is reproducible');
@@ -381,7 +569,9 @@ abstract class GoBinaryPublisher {
 		if ($downloader === null || $downloader === '') {
 			throw new Exception("no Go found to fetch {$pinned} with (any Go 1.21 or later can)");
 		}
-		@mkdir($modcache, 0700, true);
+		if ($account === null) {
+			@mkdir($modcache, 0700, true);
+		}
 		// The checksum database is named here, not inherited: a caller whose
 		// environment turned it off (GOSUMDB=off, GONOSUMDB=golang.org, a
 		// GOPROXY that is not Go's) would otherwise fetch an unverified
@@ -389,6 +579,9 @@ abstract class GoBinaryPublisher {
 		$cmd = sprintf('cd %s && env HOME=%s GOMODCACHE=%s GOFLAGS=-modcacherw GOSUMDB=sum.golang.org GONOSUMDB= '
 			. 'GOPRIVATE= GONOPROXY= GOINSECURE= GOPROXY=https://proxy.golang.org GOTOOLCHAIN=%s %s env GOROOT GOVERSION 2>&1',
 			escapeshellarg($src), escapeshellarg($home), escapeshellarg($modcache), escapeshellarg($pinned), escapeshellarg($downloader));
+		if ($account !== null) {
+			$cmd = static::asAccount($account, 'umask 077 && mkdir -p ' . escapeshellarg($modcache) . ' && ' . $cmd);
+		}
 		exec($cmd, $out, $code);
 		$goroot = (string)($out[count($out) - 2] ?? '');
 		$version = (string)($out[count($out) - 1] ?? '');
@@ -445,33 +638,11 @@ abstract class GoBinaryPublisher {
 	}
 
 	/** Cross-compile one architecture, statically, with no VCS stamping. */
-	protected static function buildBinary($go, $src, $goarch, $out_path) {
-		// Persistent caches so repeat publishes are fast and a root or user1 run
-		// does not depend on either account's home directory. -buildvcs=false for
-		// the reason AgentDistPublisher records: VCS stamping fails whenever the
-		// publish runs as a user other than the repo's owner (git reports
-		// "dubious ownership" and exits 128).
-		$cache_root = static::privateCacheRoot(static::CACHE_ROOT);
-		@mkdir($cache_root . '/gocache', 0700, true);
-		@mkdir($cache_root . '/gomodcache', 0700, true);
-
-		$cmd = sprintf(
-			'cd %s && env HOME=%s GOCACHE=%s GOMODCACHE=%s GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=%s %s build -buildvcs=false -trimpath -ldflags %s -o %s . 2>&1',
-			escapeshellarg($src),
-			escapeshellarg($cache_root),
-			escapeshellarg($cache_root . '/gocache'),
-			escapeshellarg($cache_root . '/gomodcache'),
-			escapeshellarg($goarch),
-			escapeshellarg($go),
-			escapeshellarg('-s -w'),
-			escapeshellarg($out_path)
-		);
-		$output = array();
-		$exit_code = 0;
-		exec($cmd, $output, $exit_code);
-		if ($exit_code !== 0) {
-			throw new Exception("go build for {$goarch} failed: " . implode(' | ', array_slice($output, -5)));
-		}
+	protected static function buildBinary($go, $src, $goarch, $out_path, $account = null) {
+		// Persistent caches so repeat publishes are fast. -buildvcs=false for
+		// the reason AgentDistPublisher records: the version is not read from
+		// git, and VCS stamping fails wherever git refuses the directory.
+		static::goBuild($go, $src, $goarch, '-s -w', $out_path, static::privateCacheRoot(static::CACHE_ROOT, $account), $account);
 	}
 
 }

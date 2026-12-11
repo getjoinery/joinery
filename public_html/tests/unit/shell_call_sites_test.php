@@ -56,7 +56,12 @@ $read = array(
 	// with a fixed script whose only inserted value is an integer, the program and its arguments
 	// following as separate arguments.
 	'includes/DocumentText.php'                                     => 2,
-	'includes/GoBinaryPublisher.php'                                => 2,
+	// 5 read 2026-12-11 (specs/root_loads_no_plugin_class.md WP8a part 2): officialGo()'s fetch and
+	// goBuild()'s build, each every value escapeshellarg'd, alone or as the one escaped word asAccount()
+	// hands /bin/sh behind a fixed runuser and env -i prefix (the account name pattern-checked), and
+	// privateCacheRoot()'s mkdir and goBuild()'s rm of an escaped path, the same way. AgentDistPublisher's
+	// build moved here.
+	'includes/GoBinaryPublisher.php'                                => 5,
 	'includes/ReleaseCommit.php'                                    => 2,
 	'includes/ReleaseVerifier.php'                                  => 8,
 	// proc_open of an argv array (no shell): the launcher and PHP by fixed path, the plugin's name checked by NAME_PATTERN.
@@ -68,7 +73,6 @@ $read = array(
 	'plugins/mail_apps/includes/MailAppGateway.php'                 => 1,
 	'plugins/mailbox/includes/InboundEmailSetupCheck.php'           => 1,
 	'plugins/office_editor/includes/OfficeEditor.php'               => 1,
-	'plugins/server_manager/includes/AgentDistPublisher.php'        => 1,
 	'plugins/server_manager/includes/AgentLiveProofRun.php'         => 2,
 	'plugins/server_manager/includes/NodeMonitorHealth.php'         => 2,
 	'plugins/server_manager/includes/PublishTestGate.php'           => 1,
