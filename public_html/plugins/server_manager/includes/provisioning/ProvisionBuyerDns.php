@@ -26,6 +26,7 @@
  * the buyer is shown the plane's records and the site is not asked again
  * every few minutes for ever.
  *
+ * @version 1.7 - a dormant copy is not asked what its domain needs: it refused the word every pass until it took over
  * @version 1.6 - overdue() reads the install's end from the site's run (SiteRolloutPayload::installEnded)
  * @version 1.5 - a starter host's own row has no buyer list: it is no site (it was asked every pass, and refused)
  * @version 1.4 - a site whose mailbox plugin is off (mailbox_inactive) is answered for too, not re-asked every 5 minutes
@@ -237,8 +238,14 @@ class ProvisionBuyerDns {
 			return 0;
 		}
 		$node = new ManagedNode($node_id, TRUE);
+		// A dormant copy is not the site yet: it runs only read-only words and
+		// the copy's own, and it has no buyer to show a list to. It is asked
+		// once it has taken over, when this row names a working site.
+		if (trim((string)$node->get('mgn_install_state')) === 'copy') {
+			return 0;
+		}
 		$domain = strtolower(trim((string)$provision->get('cvp_domain')));
-		$overdue = self::overdue($node_id);
+		$overdue = static::overdue($node_id);
 		if (!$overdue && !self::others_settled($provision)) {
 			return 0;   // the sending or inbound records are still on their way
 		}

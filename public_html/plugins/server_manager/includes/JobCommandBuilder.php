@@ -8,6 +8,10 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.188 - build_managed_domain_prepare refuses a dormant copy here, not at the node
+ * @version 1.187 - the agents that cannot move a quiet site's backup data are a range (1.117.0 up to 1.148.0), not
+ *                  everything below 1.148.0: quiet_transfer_agent_ok(); QUIET_TRANSFER_FIXED_RELEASE names the first
+ *                  release that carries a fixed agent
  * @version 1.186 - release notes are measured in bytes, as the node measures them (PUBLISH_NOTES_MAX_BYTES):
  *                  assert_publish_notes_fit refuses longer ones before a job is made; fit_publish_notes cuts a draft
  * @version 1.185 - build_copy_stage, and build_site_quiet on, refuse an agent older than
@@ -781,14 +785,30 @@ class JobCommandBuilder {
 	 */
 	const FORWARD_MIN_AGENT_VERSION = '1.84.0';
 	/**
-	 * The first agent that carries a quiet site's backup transfers itself, as
-	 * a proxy on loopback for as long as the step runs. A quiet site's
-	 * firewall refuses every connection its web user opens, and these steps
-	 * run as the web user: under an older agent a copy's download and a
-	 * frozen source's final backup fail with a connection error that names
-	 * nothing.
+	 * The agents that cannot move a quiet site's backup data: from the first
+	 * that ran those steps as the web user (1.117.0, which a quiet site's
+	 * firewall refuses) up to the first that carries the transfer itself, as a
+	 * proxy on loopback (1.148.0). An older agent ran them as root and a newer
+	 * one carries them. Under one in between, a copy's download and a frozen
+	 * source's final backup fail with a connection error that names nothing.
+	 *
+	 * An agent comes with its site's release, and a copy installs its source's
+	 * release, so a copy's agent is its source's: QUIET_TRANSFER_FIXED_RELEASE
+	 * is the first release that carries a fixed one.
 	 */
+	const QUIET_TRANSFER_BROKEN_FROM_AGENT_VERSION = '1.117.0';
 	const QUIET_TRANSFER_MIN_AGENT_VERSION = '1.148.0';
+	const QUIET_TRANSFER_FIXED_RELEASE = '0.8.750';
+
+	/** Whether an agent of this version can move a quiet site's backup data. An unknown version cannot be vouched for. */
+	public static function quiet_transfer_agent_ok($version): bool {
+		$version = trim((string)$version);
+		if ($version === '') {
+			return false;
+		}
+		return version_compare($version, self::QUIET_TRANSFER_BROKEN_FROM_AGENT_VERSION, '<')
+			|| version_compare($version, self::QUIET_TRANSFER_MIN_AGENT_VERSION, '>=');
+	}
 	/** The first agent that knows copy_probes. */
 	const COPY_PROBES_MIN_AGENT_VERSION = '1.84.2';
 
@@ -3697,11 +3717,13 @@ class JobCommandBuilder {
 	 */
 	private static function assert_quiet_transfer_agent($node, $doing) {
 		$agent = trim((string)$node->get('mgn_agent_version'));
-		if ($agent === '' || version_compare($agent, self::QUIET_TRANSFER_MIN_AGENT_VERSION, '<')) {
+		if (!self::quiet_transfer_agent_ok($agent)) {
 			throw new Exception(
 				"Node '{$node->get('mgn_slug')}' cannot " . $doing . ': its agent is '
-				. ($agent === '' ? 'of no known version' : $agent) . ', and a quiet site reaches backup storage only from '
-				. self::QUIET_TRANSFER_MIN_AGENT_VERSION . ' or newer. Update its agent.');
+				. ($agent === '' ? 'of no known version' : $agent) . ', and agents from '
+				. self::QUIET_TRANSFER_BROKEN_FROM_AGENT_VERSION . ' up to ' . self::QUIET_TRANSFER_MIN_AGENT_VERSION
+				. ' cannot move a quiet site\'s backup data. An agent comes with its site\'s release: release '
+				. self::QUIET_TRANSFER_FIXED_RELEASE . ' or newer carries one that can.');
 		}
 	}
 
@@ -6301,6 +6323,11 @@ class JobCommandBuilder {
 	 * JobResultProcessor::process_managed_domain_prepare parses onto the job.
 	 */
 	public static function build_managed_domain_prepare($node, $params) {
+		if (trim((string)$node->get('mgn_install_state')) === 'copy') {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' is a dormant copy, which runs only read-only words and the copy's own. "
+				. 'It is prepared for mail once it has taken over as the site.');
+		}
 		if (!self::has_primitive($node, 'managed_domain_prepare')) {
 			throw new Exception(
 				"Node '{$node->get('mgn_slug')}' cannot prepare a managed domain for mail: its agent "

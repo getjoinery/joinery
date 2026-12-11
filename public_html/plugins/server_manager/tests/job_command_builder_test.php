@@ -2841,9 +2841,22 @@ if (!$cp_target) {
 	$threw = '';
 	try { JobCommandBuilder::build_copy_stage($cp_copy, array('chain_id' => 'chain-20260930_010203')); }
 	catch (Exception $e) { $threw = $e->getMessage(); }
-	check(strpos($threw, 'a quiet site reaches backup storage only from ' . JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION) !== false
-		&& strpos($threw, '1.147.0') !== false,
+	check(strpos($threw, 'agents from 1.117.0 up to ' . JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION) !== false
+		&& strpos($threw, '1.147.0') !== false && strpos($threw, 'release ' . JobCommandBuilder::QUIET_TRANSFER_FIXED_RELEASE) !== false,
 		'a copy whose agent cannot carry the transfer is not sent a download its firewall would refuse', $threw);
+	// The broken agents are a range: an older one ran the step as root, which the firewall never stopped.
+	$ok = array();
+	foreach (array('1.116.1', '1.117.0', '1.146.0', '1.147.9', '1.148.0', '1.200.0', '') as $v) {
+		$ok[] = ($v === '' ? 'none' : $v) . '=' . (JobCommandBuilder::quiet_transfer_agent_ok($v) ? 'yes' : 'no');
+	}
+	check($ok === array('1.116.1=yes', '1.117.0=no', '1.146.0=no', '1.147.9=no', '1.148.0=yes', '1.200.0=yes', 'none=no'),
+		'agents from 1.117.0 up to 1.148.0 cannot move a quiet site\'s backup data; older and newer ones can', implode(' ', $ok));
+	$cp_copy->set('mgn_agent_version', '1.116.1');
+	$threw = '';
+	try { JobCommandBuilder::build_copy_stage($cp_copy, array('chain_id' => 'chain-20260930_010203')); }
+	catch (Exception $e) { $threw = $e->getMessage(); }
+	check($threw === '', 'a copy at a release from before the range still downloads', $threw);
+	$cp_copy->set('mgn_agent_version', '1.147.0');
 	$threw = '';
 	try { JobCommandBuilder::build_site_quiet($cp_copy, 'on'); }
 	catch (Exception $e) { $threw = $e->getMessage(); }

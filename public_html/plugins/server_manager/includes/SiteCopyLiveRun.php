@@ -83,6 +83,8 @@ class SiteCopyLiveRun {
 			if (!preg_match('/joinery-core-(\d+\.\d+\.\d+)\.tar\.gz$/', $f, $m)) { continue; }
 			$v = $m[1];
 			if (version_compare($v, JobCommandBuilder::COPY_SOURCE_MIN_VERSION, '<') || !ReleaseStream::serves_releases($v)) { continue; }
+			// A release whose agent cannot move a quiet copy's backup is refused by the Copy tab.
+			if (version_compare($v, JobCommandBuilder::QUIET_TRANSFER_FIXED_RELEASE, '<')) { continue; }
 			if ($best === null || version_compare($v, $best, '<')) { $best = $v; }
 		}
 		return $best;
@@ -313,7 +315,7 @@ class SiteCopyLiveRun {
 		$pub = base64_encode((new XWing())->publicKey($recovery_seed));
 		$challenge = (string)(self::source($server, $site, 'copy_live_source.php', array('recovery-key', $pub))['CHALLENGE'] ?? '');
 		try {
-			$opened = SealedBox::openV2((string)base64_decode($challenge, true), $recovery_seed);
+			$opened = SealedBox::openV2((string)base64_decode($challenge, true), $recovery_seed, BackupRecoveryKey::CLI_INFO);
 		} catch (RuntimeException $e) {
 			throw new Exception('the site\'s possession challenge does not open with the run\'s key');
 		}
@@ -473,7 +475,9 @@ class SiteCopyLiveRun {
 		curl_setopt_array($ch, $opts);
 		$body = curl_exec($ch);
 		$code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		return array('ok' => $code === 200 && $body === copy_seed_value((string)$seed['id'], 'marker'), 'code' => $code);
+		// No answer at all is reported as why, not as a bare 0.
+		return array('ok' => $code === 200 && $body === copy_seed_value((string)$seed['id'], 'marker'),
+			'code' => $code !== 0 ? $code : '0 ' . curl_error($ch));
 	}
 
 	/** Every seed's marker, until each reads right or $seconds pass: [id => code]; empty when all read right. */

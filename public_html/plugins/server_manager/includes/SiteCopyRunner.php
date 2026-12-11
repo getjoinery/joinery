@@ -509,6 +509,17 @@ class SiteCopyRunner {
 			$why[] = "It runs release {$version}. A copy" . ($backups ? ' from backups' : '') . " needs {$floor}"
 				. ' or newer, because the copy installs the source\'s own release. Update it first.';
 		}
+		// The copy installs this site's release, and its agent with it. Said
+		// here, before a server is made, not at the download.
+		$agent = trim((string)$source->get('mgn_agent_version'));
+		if ($agent !== '' && !JobCommandBuilder::quiet_transfer_agent_ok($agent)) {
+			$why[] = "Its release carries agent {$agent}, and the copy installs the same release. Agents from "
+				. JobCommandBuilder::QUIET_TRANSFER_BROKEN_FROM_AGENT_VERSION . ' up to '
+				. JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION . ' cannot download a copy\'s backup. '
+				. ($backups
+					? 'A site at such a release cannot be copied from its backups.'
+					: 'Update it to release ' . JobCommandBuilder::QUIET_TRANSFER_FIXED_RELEASE . ' or newer first.');
+		}
 		if (!$backups && !$on_host) {
 			$missing = array();
 			foreach (self::SOURCE_WORDS as $word) {

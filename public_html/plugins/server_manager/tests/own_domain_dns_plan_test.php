@@ -92,7 +92,10 @@ section('The site is asked what its domain needs, and its answer completes the l
 /** The leg with the node's answer supplied, so no agent is needed. */
 class OdpBuyerDns extends ProvisionBuyerDns {
 	public $job = null;
+	/** Set to say the install ended long ago, without waiting for it. */
+	public static $late = null;
 	protected function latest_job(int $node_id, string $domain): ?array { return $this->job; }
+	public static function overdue(int $node_id): bool { return self::$late ?? parent::overdue($node_id); }
 }
 $provision->save();
 $leg = new OdpBuyerDns();
@@ -154,6 +157,34 @@ $leg->run(array('provision_id' => (int)$provision->key));
 $provision->load();
 check(!ProvisionBuyerDns::listed($provision) || ProvisionBuyerDns::site_records($provision) === null,
 	'any other failure is not an answer');
+// A dormant copy is not the site yet: nothing is asked of it, and its list is not closed.
+$odp_jobs = function () use ($node) {
+	$q = DbConnector::get_instance()->get_db_link()->prepare(
+		'SELECT count(*) FROM mjb_management_jobs WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = ?');
+	$q->execute(array((int)$node->key, ProvisionBuyerDns::JOB_TYPE));
+	return (int)$q->fetchColumn();
+};
+$was_state = $node->get('mgn_install_state');
+$node->set('mgn_install_state', 'copy');
+$node->save();
+$provision->set('cvp_site_dns_records', null);
+$provision->set('cvp_site_dns_time', null);
+$provision->save();
+$leg->job = null;
+// However long ago its install ended: an overdue list is closed without the site's records, and a copy's is not.
+OdpBuyerDns::$late = true;
+$before = $odp_jobs();
+$ran = $leg->run(array('provision_id' => (int)$provision->key));
+OdpBuyerDns::$late = null;
+$provision->load();
+check($odp_jobs() === $before && !ProvisionBuyerDns::listed($provision) && $ran['status'] === 'success',
+	'a dormant copy is not asked what its domain needs, and its list stays open for when it takes over', json_encode($ran));
+$threw = '';
+try { JobCommandBuilder::build_managed_domain_prepare($node, array('domain' => $domain)); }
+catch (Exception $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'is a dormant copy') !== false, 'and the builder refuses it here, not at the node', $threw);
+$node->set('mgn_install_state', $was_state);
+$node->save();
 $provision->set('cvp_site_dns_records', $kept);
 $provision->set('cvp_site_dns_time', gmdate('Y-m-d H:i:s'));
 $provision->save();

@@ -303,6 +303,8 @@ foreach (array(
 	// A running container site copies too (D4); its host, which freezes it, must be known.
 	'a container site with no host on record' => array('mgn_container_name', 'scpsite', 'placement record'),
 	'an old release'     => array('mgn_joinery_version', '0.8.496', 'needs ' . JobCommandBuilder::COPY_SOURCE_MIN_VERSION),
+	'a release whose agent cannot download a copy\'s backup' => array('mgn_agent_version', '1.146.0',
+		'Update it to release ' . JobCommandBuilder::QUIET_TRANSFER_FIXED_RELEASE),
 	'an older agent'     => array('mgn_agent_primitives', 'check_status', 'update'),
 	'an unproven key'    => array('mgn_last_status_data', json_encode(array('backup_recovery_state' => 'unproven')), 'cannot run'),
 	'a management node'  => array('mgn_agent_server_manager', 'active', 'management node'),
