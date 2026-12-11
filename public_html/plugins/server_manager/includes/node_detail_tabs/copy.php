@@ -18,6 +18,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.40 - the look at a copy on its own server is one link at the copy's address; the hosts-file line is the
+ *                 second way, for a passkey sign-in, and stays the only way for a copy on a shared host
  * @version 1.39 - the start of a copy says only what a choice needs: reasons and refused ways sit behind a disclosure
  * @version 1.38 - whether a hand copy's install.sh keeps root login is read from its release against KEEP_ROOT_LOGIN_MIN_VERSION
  * @version 1.37 - names the variables node_detail.php sets; the switch-over wording flags start false
@@ -724,12 +726,31 @@ if ($census) {
 
 if ($site_copy->get('scp_look_path') && $copy_node && in_array($copy_status, array(SiteCopy::STATUS_DORMANT, SiteCopy::STATUS_HALTED), true)) {
 	$domain = SiteCopyRunner::site_domain($node);
-	echo '<div class="alert alert-light border"><strong>Look at the copy.</strong> Point your computer at it with one hosts-file line, '
-		. '<code>' . $copy_h($copy_node->get('mgn_host') . ' ' . $domain) . '</code>, then '
-		. '<a href="' . $copy_h('https://' . $domain . $site_copy->get('scp_look_path')) . '" target="_blank" rel="noopener">open the copy</a>. '
-		. 'Everyone else gets a 503 from the copy. '
-		. 'Anything you change there is undone at the next copy run. A browser that already has a connection open to this site '
-		. 'keeps using it: close the browser, or flush its sockets (chrome://net-internals/#sockets), after editing the hosts file.</div>';
+	$look_ip = (string)$copy_node->get('mgn_host');
+	$hosts_line = '<code>' . $copy_h($look_ip . ' ' . $domain) . '</code>';
+	$by_name = '<a href="' . $copy_h('https://' . $domain . $site_copy->get('scp_look_path')) . '" target="_blank" rel="noopener">';
+	$stale = 'A browser that already has a connection open to this site keeps using it: close the browser, or flush its sockets '
+		. '(chrome://net-internals/#sockets), after editing the hosts file.';
+	$undone = 'Everyone else gets a 503 from the copy. Anything you change there is undone at the next copy run.';
+	if ($site_copy->on_host() || filter_var($look_ip, FILTER_VALIDATE_IP) === false) {
+		// A shared host answers by name only, so its copy is reached at the
+		// site's name, pointed at the host by one hosts-file line.
+		echo '<div class="alert alert-light border"><strong>Look at the copy.</strong> Point your computer at it with one hosts-file line, '
+			. $hosts_line . ', then ' . $by_name . 'open the copy</a>. ' . $undone . ' ' . $stale . '</div>';
+	} else {
+		// A copy on a server of its own answers at its address, the look
+		// link's cookie included: nothing to set up on the owner's computer.
+		$look_ip_host = filter_var($look_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? '[' . $look_ip . ']' : $look_ip;
+		echo '<div class="alert alert-light border"><strong>Look at the copy.</strong> '
+			. '<a href="' . $copy_h('https://' . $look_ip_host . $site_copy->get('scp_look_path')) . '" target="_blank" rel="noopener">Open the copy</a> '
+			. 'at its own address, ' . $copy_h($look_ip) . ', and accept the certificate warning: its certificate is for '
+			. $copy_h($domain) . ', not for the address. ' . $undone
+			. ' A link there that names ' . $copy_h($domain) . ' in full leads to the live site, so watch the address bar.'
+			. '<details class="mt-2"><summary>Sign in with a passkey, or see it under its own name</summary>'
+			. '<div class="mt-1">A passkey works only at the site\'s name. Point your computer at the copy with one hosts-file line, '
+			. $hosts_line . ', then ' . $by_name . 'open the copy at its name</a>. ' . $stale
+			. ' Take the line out once you are done.</div></details></div>';
+	}
 }
 
 // Actions
