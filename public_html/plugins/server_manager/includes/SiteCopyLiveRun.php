@@ -49,8 +49,11 @@ class SiteCopyLiveRun {
 	/** The token scoped to that zone alone, outside every site's config (never printed). */
 	const TOKEN_FILE = '.config/joinery-test/cloudflare_test_token';
 
-	/** The source's server, and the copy's: a site and its database want more than the smallest. */
-	const SERVER_TYPE = 'g6-standard-1';
+	/**
+	 * The source's server, and the copy's: the 1 GB plan, the largest the test
+	 * account makes (TestCloudCleanup::refuse_oversized_server).
+	 */
+	const SERVER_TYPE = 'g6-nanode-1';
 
 	/** Where the copy is made. */
 	const REGION = 'us-east';
