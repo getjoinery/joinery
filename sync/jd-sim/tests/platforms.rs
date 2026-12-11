@@ -826,3 +826,135 @@ fn a_download_open_when_its_name_becomes_a_case_twin_of_a_held_file_never_takes_
     assert!(!server.iter().any(|n| n.contains("conflicted copy")), "and the Mac set nothing aside: {server:?}");
     assert!(paths(&world, "mac").contains(&"Report.txt".to_string()), "the Mac still holds Report.txt: {:?}", paths(&world, "mac"));
 }
+
+/// A synced file and a new one trade names on a disk, and the next look reads
+/// the newcomer at the synced file's name: a save that kept a backup, or a
+/// swap. The synced file's record, with what each name holds afterwards, the
+/// histories on the server, and the notices raised.
+fn a_synced_file_traded_with_a_new_one(platform: Platform) -> (Vec<(String, Vec<String>)>, Vec<String>, Vec<(i64, String, String)>) {
+    let world = World::of(31, &[("d", platform)]);
+    let d = world.device("d");
+    d.fs.user_write("a.txt", b"body zero of a");
+    assert!(world.settle().is_some());
+    d.fs.user_write("b.txt", b"body ten of b, new");
+    d.fs.user_trade_names("a.txt", "b.txt", ".swap.tmp");
+    assert!(world.settle().is_some());
+    let versions = world.server.all_versions();
+    let mut histories: Vec<(String, Vec<String>)> = world
+        .server
+        .files()
+        .into_iter()
+        .filter(|f| !f.trashed)
+        .map(|f| {
+            let bodies = versions
+                .iter()
+                .filter(|v| v.file_id == f.id)
+                .map(|v| String::from_utf8_lossy(&world.server.blob(&v.sha256).unwrap_or_default()).to_string())
+                .collect();
+            (f.name.clone(), bodies)
+        })
+        .collect();
+    histories.sort();
+    let told = d
+        .store
+        .open_issues()
+        .unwrap()
+        .into_iter()
+        .filter(|i| i.kind == "names_may_have_swapped")
+        .map(|i| i.detail)
+        .collect();
+    (histories, told, d.store.swap_reports().unwrap())
+}
+
+/// On Windows NTFS, whose births follow the names, the trade reads as the
+/// save: the synced file's history takes the newcomer's bytes. It is said, the
+/// file named with the one renamed aside, and the pair is kept beside it
+/// (owner decision Q3, 2026-11-12).
+#[test]
+fn a_trade_a_windows_disk_cannot_tell_from_a_save_is_read_as_one_and_said() {
+    let (histories, told, reports) = a_synced_file_traded_with_a_new_one(Platform::Windows);
+    assert_eq!(
+        histories,
+        vec![
+            ("a.txt".to_string(), vec!["body zero of a".to_string(), "body ten of b, new".to_string()]),
+            ("b.txt".to_string(), vec!["body zero of a".to_string()]),
+        ],
+        "read as the save"
+    );
+    assert_eq!(told.len(), 1, "said once: {told:?}");
+    assert!(told[0].contains("a.txt") && told[0].contains("b.txt"), "both files named: {told:?}");
+    let (lo, hi) = {
+        let (x, y) = (jd_sim::sha256_hex(b"body zero of a"), jd_sim::sha256_hex(b"body ten of b, new"));
+        if x <= y { (x, y) } else { (y, x) }
+    };
+    assert_eq!(reports.into_iter().map(|(_, a, b)| (a, b)).collect::<Vec<_>>(), vec![(lo, hi)], "the pair told is kept");
+}
+
+/// ...and a disk that tells a save from a swap follows each file, and says
+/// nothing.
+#[test]
+fn a_trade_a_disk_can_tell_from_a_save_is_followed_and_not_said() {
+    let (histories, told, reports) = a_synced_file_traded_with_a_new_one(Platform::Linux);
+    assert_eq!(
+        histories,
+        vec![
+            ("a.txt".to_string(), vec!["body ten of b, new".to_string()]),
+            ("b.txt".to_string(), vec!["body zero of a".to_string()]),
+        ],
+        "each file keeps its own history"
+    );
+    assert!(told.is_empty() && reports.is_empty(), "nothing said: {told:?} {reports:?}");
+}
+
+/// ...and on Windows a save that keeps no backup, or an edit in place, is not
+/// said: only a save beside the original renamed aside is a guess.
+#[test]
+fn a_windows_save_without_a_backup_beside_it_is_not_said() {
+    let world = World::of(32, &[("d", Platform::Windows)]);
+    let d = world.device("d");
+    d.fs.user_write("a.txt", b"first");
+    assert!(world.settle().is_some());
+    d.fs.user_write("a.txt", b"edited in place");
+    assert!(world.settle().is_some());
+    d.fs.user_write("a.txt.tmp", b"saved by rename");
+    d.fs.user_rename("a.txt.tmp", "a.txt");
+    assert!(world.settle().is_some());
+    let told: Vec<_> = d.store.open_issues().unwrap().into_iter().filter(|i| i.kind == "names_may_have_swapped").collect();
+    assert!(told.is_empty(), "nothing said: {told:?}");
+    let a = world.server.files().into_iter().find(|f| f.name == "a.txt").expect("a.txt").id;
+    assert_eq!(world.server.all_versions().into_iter().filter(|v| v.file_id == a).count(), 3, "one history, three versions");
+}
+
+/// ...and where the disk can tell, a save that keeps a backup is the save and
+/// is not said: the newcomer was made after the original was renamed aside.
+#[test]
+fn a_save_that_keeps_a_backup_on_a_disk_that_can_tell_is_not_said() {
+    let world = World::of(33, &[("d", Platform::Linux)]);
+    let d = world.device("d");
+    d.fs.user_write("a.txt", b"the first version");
+    assert!(world.settle().is_some());
+    d.fs.user_rename("a.txt", "a.txt.bak");
+    d.fs.user_write("a.txt", b"the second version");
+    assert!(world.settle().is_some());
+    let told: Vec<_> = d.store.open_issues().unwrap().into_iter().filter(|i| i.kind == "names_may_have_swapped").collect();
+    assert!(told.is_empty(), "nothing said: {told:?}");
+    let a = world.server.files().into_iter().find(|f| f.name == "a.txt").expect("a.txt").id;
+    assert_eq!(world.server.all_versions().into_iter().filter(|v| v.file_id == a).count(), 2, "read as the save");
+}
+
+/// ...and a newcomer holding the bytes the record already has mixes nothing
+/// on a disk that cannot tell, and is not said: a save of unchanged bytes
+/// beside a backup, or a trade of two files with the same bytes.
+#[test]
+fn a_windows_save_beside_a_backup_with_the_same_bytes_is_not_said() {
+    let world = World::of(34, &[("d", Platform::Windows)]);
+    let d = world.device("d");
+    d.fs.user_write("a.txt", b"the same bytes");
+    assert!(world.settle().is_some());
+    d.fs.user_rename("a.txt", "a.txt.bak");
+    d.fs.user_write("a.txt", b"the same bytes");
+    assert!(world.settle().is_some());
+    let told: Vec<_> = d.store.open_issues().unwrap().into_iter().filter(|i| i.kind == "names_may_have_swapped").collect();
+    assert!(told.is_empty(), "nothing said: {told:?}");
+    assert!(d.store.swap_reports().unwrap().is_empty(), "nothing kept");
+}

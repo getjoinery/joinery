@@ -455,6 +455,7 @@ pub fn run_pass(
     note_what_each_record_saw(env, &known, &observed, &scan)?;
     note_the_tie_breaks_each_record_saw(env, &known, &observed, &scan)?;
     say_where_two_files_may_have_swapped(env, &known, &scan)?;
+    say_where_a_save_may_have_been_a_swap(env, &scan)?;
 
     // Anything on disk that nothing is tracking gets an identity now, so that
     // the loop below can treat it like any other entry. Folders first: a new
@@ -4827,6 +4828,34 @@ fn say_where_two_files_may_have_swapped(env: &ExecEnv, known: &[KnownLocal], sca
                 env.store.record_swap_report(id, a_now, b_now)?;
             }
         }
+    }
+    Ok(())
+}
+
+/// A save read where the volume could not tell it from a swap
+/// (`scan::UnprovenSave`): the record took the file at its name as its next
+/// version, beside its own file renamed aside. If the two traded names, the
+/// record's history now holds the other file's bytes. The sync goes ahead
+/// and the user is told which two files, once for each pair of names while
+/// the notice stands; what was told is kept beside it, as for two records
+/// read as each other's edit.
+fn say_where_a_save_may_have_been_a_swap(env: &ExecEnv, scan: &ScanOutcome) -> Result<(), ExecError> {
+    if scan.unproven_saves.is_empty() {
+        return Ok(());
+    }
+    let told: Vec<_> = env.store.open_issues()?.into_iter().filter(|i| i.kind == NAMES_MAY_HAVE_SWAPPED).collect();
+    for save in &scan.unproven_saves {
+        let Some(was) = save.was.as_deref() else { continue };
+        let detail = format!(
+            "{} was read as saved over, with {} as a new file, in a way this drive gave no way to tell \
+             from the two files swapping names. If they swapped, their version histories are now mixed; \
+             check {} before restoring an older version.",
+            save.path, save.aside, save.path
+        );
+        if !told.iter().any(|t| t.entity == Some(save.record) && t.detail == detail) {
+            env.store.raise_issue(Some(save.record), NAMES_MAY_HAVE_SWAPPED, &detail, (env.now_ms)() as i64)?;
+        }
+        env.store.record_swap_report(save.record, was, &save.now)?;
     }
     Ok(())
 }

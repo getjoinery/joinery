@@ -541,7 +541,17 @@ fn swap_mixes(world: &World, seed: u64, custody: Option<&Custody>) -> SwapMixes 
     let mut reported: std::collections::BTreeSet<(i64, String, String)> = Default::default();
     for d in &world.devices {
         let p = jd_vfs::Vfs::personality(&d.fs);
-        if !(p.positional_file_ids && p.id_tie_break == jd_vfs::IdTieBreak::None) {
+        // And on a drive whose file ids hold but which cannot tell a save from
+        // a swap (owner decision Q3, 2026-11-12: NTFS under Windows, and any
+        // such volume without the two stamps): a save read beside the
+        // original renamed aside is said the same way, per event
+        // (`pass::say_where_a_save_may_have_been_a_swap`). A drive with
+        // positional ids is judged by the rule above alone: on one with a
+        // tie-break id, a Linux stick, a mix stays a defect whatever was said
+        // (a5's C2).
+        let fat_told = p.positional_file_ids && p.id_tie_break == jd_vfs::IdTieBreak::None;
+        let cannot_tell = !p.positional_file_ids && !p.tells_saves_from_swaps();
+        if !(fat_told || cannot_tell) {
             continue;
         }
         let told: std::collections::BTreeSet<i64> = d
@@ -8781,4 +8791,27 @@ fn frozen_an_edit_rescued_as_a_new_file_is_not_held_as_deleted_seed() {
             Names::Ordinary,
         );
     });
+}
+
+/// Winname-kill 124484 and 124275, killplat-hostile-mixed 81944: on the
+/// Windows disk a synced file and a file not yet sent traded names, and the
+/// scan read the newcomer at the synced file's name as its save, the original
+/// renamed aside beside it as a new file: NTFS gives nothing to tell that from
+/// a save that kept a backup. Read so and said so (owner decision Q3,
+/// 2026-11-12), as FAT says two files read as each other's edit. Every
+/// oracle, as the arms run them.
+#[test]
+fn frozen_a_trade_a_windows_disk_cannot_tell_from_a_save_is_said_seed() {
+    for seed in [124_484, 124_275] {
+        workload_core(seed, 40, &[("box", Platform::Linux), ("pc", Platform::Windows)], true, Vault::None, true, Names::WindowsHostile);
+    }
+    workload_core(
+        81_944,
+        30,
+        &[("mac", Platform::MacOs), ("pc", Platform::Windows), ("box", Platform::Linux)],
+        true,
+        Vault::None,
+        true,
+        Names::Ordinary,
+    );
 }

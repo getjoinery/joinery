@@ -81,9 +81,17 @@ pub struct ObservedFile {
 /// That costs a version chain and no bytes; read the other way, a swap put
 /// two files' bytes in one history.
 pub fn newcomer_was_already_there(newcomer: &ObservedFile, own_file_now: &ObservedFile) -> bool {
-    let born = newcomer.fingerprint.birth_ns;
-    let moved = own_file_now.change_ns;
-    newcomer.change_ns != 0 && born != 0 && moved != 0 && born < moved
+    newcomer_can_be_judged(newcomer, own_file_now) && newcomer.fingerprint.birth_ns < own_file_now.change_ns
+}
+
+/// Does the volume give both stamps `newcomer_was_already_there` reads? Where
+/// it does not (NTFS under Windows, whose births follow the names; FAT and
+/// exFAT; a volume with no births, or whose renames leave the change time),
+/// the answer no is a guess: the reading stays the save, and a swap of the two
+/// names reads the same (owner decision Q3, 2026-11-12: as on FAT, read it and
+/// say so).
+pub fn newcomer_can_be_judged(newcomer: &ObservedFile, own_file_now: &ObservedFile) -> bool {
+    newcomer.change_ns != 0 && newcomer.fingerprint.birth_ns != 0 && own_file_now.change_ns != 0
 }
 
 /// What the engine last recorded about a file it is tracking.
@@ -171,6 +179,26 @@ pub struct ScanOutcome {
     /// record it was renamed over (`pair_files` step 2): they were never a
     /// file of their own, and the pass forgets them.
     pub superseded: Vec<EntityId>,
+    /// Saves read where the volume could not tell them from a swap
+    /// (`newcomer_can_be_judged`): the record took a newcomer at its path as
+    /// its next version while its own file stood renamed aside beside it.
+    /// A swap of those two names reads the same, and the pass says so.
+    pub unproven_saves: Vec<UnprovenSave>,
+}
+
+/// A record that took the file at its path as its save, beside its own file
+/// renamed aside, on a volume that gave nothing to tell that from the two
+/// files trading names (`ScanOutcome::unproven_saves`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnprovenSave {
+    pub record: EntityId,
+    /// The record's path, where it took the newcomer.
+    pub path: String,
+    /// Where its own file stands now, renamed aside.
+    pub aside: String,
+    /// The bytes the record last agreed, and the newcomer's.
+    pub was: Option<String>,
+    pub now: String,
 }
 
 impl ScanOutcome {
@@ -1084,6 +1112,15 @@ fn pair_by<K: Clone + Eq + std::hash::Hash>(
                 .filter(|o| !claimed[**o] && !owned(**o) && !at_home_there(**o))
                 .filter(|o| !newcomer_was_already_there(&observed[**o], &observed[c]))
             {
+                if !newcomer_can_be_judged(&observed[o], &observed[c]) && k.sha256.as_deref() != Some(observed[o].sha256.as_str()) {
+                    out.unproven_saves.push(UnprovenSave {
+                        record: k.id,
+                        path: k.path.clone(),
+                        aside: observed[c].path.clone(),
+                        was: k.sha256.clone(),
+                        now: observed[o].sha256.clone(),
+                    });
+                }
                 claimed[o] = true;
                 settled[n] = true;
                 out.bound.extend(bind(&observed[o]).map(|id| (k.id, id)));

@@ -144,7 +144,9 @@ the file to another record.
   Where the volume cannot tell — volumes whose births follow the names (NTFS
   under Windows); FAT and exFAT; a volume that shows no birth, or whose change
   time a rename does not move — such a swap reads as the save, and the
-  record's history takes the newcomer's bytes.
+  record's history takes the newcomer's bytes. Each such reading is said
+  (`names_may_have_swapped`), naming the file and the one renamed aside
+  beside it, as a FAT drive names two files read as each other's edit.
 - **The executor acts only on the file it planned for.** On a strong volume a
   move, a park, a trash or a conflict copy of a file stands down
   (`Overtaken`) when the file at the path is not the record's own, and the
