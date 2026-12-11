@@ -73,6 +73,8 @@
 	 *                (RelayMapExporter::relayTakes); a same-version run reports a reinstall, not an upgrade
 	 * @version 1.33 - a site whose mail relay is older than 3.16 refuses the upgrade before anything is staged
 	 *                (upgrade_relay_ready; specs/post_quantum_sealing.md Q8)
+	 * @version 1.34 - the kept release archive is written by server_manager's own tool as the web user, the archive
+	 *                on its standard input: this process no longer loads UpgradeRetention (root runs core only)
 	 * @version 1.32 - the static page cache flush keeps the cache's index, which holds whether the cache is on:
 	 *                deleting it turned a cache its operator had turned off back on at every upgrade
 	 * @version 1.31 - the re-run after a self-update knows where its parent downloaded the core archive, so a
@@ -177,6 +179,39 @@
 	// deploy volume), which the web user walks. Give each its parent's owner and
 	// group, so a root-run upgrade leaves nothing root-only behind. A non-root
 	// run owns the directory already and the chown is a harmless no-op.
+	/**
+	 * Open a file of this process's own for reading, in a folder another
+	 * account may write, and return the handle only when what was opened is
+	 * that file: a regular file, not a link, the same file the path names
+	 * (device and inode of the open handle against the path's own), with one
+	 * name, and, when this process is root, owned by root. Everything after
+	 * uses the handle, never the path again. Null when it is anything else.
+	 *
+	 * @return resource|null
+	 */
+	function upgrade_open_own_file($path) {
+		if (!is_string($path) || $path === '') {
+			return null;
+		}
+		$handle = @fopen($path, 'rb');
+		if ($handle === false) {
+			return null;
+		}
+		clearstatcache(true, $path);
+		$open = fstat($handle);
+		$named = @lstat($path);
+		$is_root = function_exists('posix_geteuid') && posix_geteuid() === 0;
+		if ($open === false || $named === false
+				|| ($named['mode'] & 0170000) !== 0100000 || ($open['mode'] & 0170000) !== 0100000
+				|| $open['dev'] !== $named['dev'] || $open['ino'] !== $named['ino']
+				|| $open['nlink'] !== 1
+				|| ($is_root && $open['uid'] !== 0)) {
+			fclose($handle);
+			return null;
+		}
+		return $handle;
+	}
+
 	function upgrade_stage_dir_match_parent($dir) {
 		$dir = rtrim($dir, '/');
 		$parent = dirname($dir);
@@ -2166,20 +2201,54 @@
 			}
 
 			// A management node keeps the core archive it just applied, signed as
-			// received, for copies of its sites onto a host (UpgradeRetention).
-			// Its classes resolve only where server_manager is active.
-			if (isset($file_download_location) && class_exists('UpgradeRetention')) {
-				try {
-					$kept_archive = UpgradeRetention::keep_applied_archive($file_download_location,
-						(string)upgrade_read_version(__DIR__ . '/../VERSION'));
-					if ($kept_archive !== '') {
-						if ($verbose) upgrade_echo('Kept the release archive ' . htmlspecialchars(basename($kept_archive))
-							. ' for copies of its sites onto a host<br>');
-						UpgradeRetention::prune_kept();
+			// received, for copies of its sites onto a host. Which archives stay
+			// is server_manager's to decide, and this process (root) runs core's
+			// code only: the plugin's own tool does it as the web user, with the
+			// archive on its standard input. The tool reads nothing where the
+			// plugin is not active. Never fatal.
+			//
+			// The download folder is the web user's to write, so the path is not
+			// trusted twice: the file is opened once, the open handle is checked
+			// (upgrade_open_own_file), and that handle is what the tool is given.
+			// A link swapped in at the path cannot make root open another file
+			// for it.
+			$keep_tool = $live_directory . '/plugins/server_manager/utils/keep_applied_archive.php';
+			$applied_version = (string)upgrade_read_version(__DIR__ . '/../VERSION');
+			$keep_handle = (isset($file_download_location) && is_file($keep_tool) && preg_match('/^\d+\.\d+\.\d+$/', $applied_version))
+				? upgrade_open_own_file($file_download_location) : null;
+			if ($keep_handle !== null) {
+				// What the tool must have received before it keeps anything.
+				$keep_hash_ctx = hash_init('sha256');
+				hash_update_stream($keep_hash_ctx, $keep_handle);
+				$keep_sha256 = hash_final($keep_hash_ctx);
+				rewind($keep_handle);
+				$keep_cmd = DeploymentHelper::asWebUser('/usr/bin/php ' . escapeshellarg($keep_tool) . ' ' . escapeshellarg($applied_version)
+					. ' ' . escapeshellarg($keep_sha256), $live_directory);
+				if ($keep_cmd['refused'] !== '') {
+					if ($verbose) upgrade_echo('Could not keep the release archive: ' . htmlspecialchars($keep_cmd['refused']) . '<br>');
+				} else {
+					$keep_output = array();
+					$keep_return = 1;
+					$keep_proc = @proc_open($keep_cmd['command'] . ' 2>&1', array(0 => $keep_handle, 1 => array('pipe', 'w')), $keep_pipes);
+					if (is_resource($keep_proc)) {
+						$keep_output = preg_split('/\R/', trim((string)stream_get_contents($keep_pipes[1], 65536)));
+						fclose($keep_pipes[1]);
+						$keep_return = proc_close($keep_proc);
 					}
-				} catch (Throwable $e) {
-					if ($verbose) upgrade_echo('Could not keep the release archive: ' . htmlspecialchars($e->getMessage()) . '<br>');
+					$kept_name = '';
+					foreach ($keep_output as $keep_line) {
+						if (preg_match('/^KEPT=(joinery-core-\d+\.\d+\.\d+\.tar\.gz)$/', $keep_line, $keep_m)) {
+							$kept_name = $keep_m[1];
+						}
+					}
+					if ($kept_name !== '') {
+						if ($verbose) upgrade_echo('Kept the release archive ' . htmlspecialchars($kept_name)
+							. ' for copies of its sites onto a host<br>');
+					} elseif ($keep_return !== 0 && $verbose) {
+						upgrade_echo('Could not keep the release archive: ' . htmlspecialchars(implode(' ', array_slice($keep_output, -2))) . '<br>');
+					}
 				}
+				fclose($keep_handle);
 			}
 
 			// Empty the archive directory. The deploy has succeeded and staging is

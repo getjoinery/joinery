@@ -837,7 +837,8 @@ If ANY of steps 1-12 fails → Automatic rollback of the whole previous release 
 ├── upgrade_archives/         # The downloaded archives, emptied by a successful upgrade
 └── static_files/             # Published upgrade packages; on a management node, also the core archive of each
                               # release it upgrades to, kept for copies of its sites onto a host and pruned by
-                              # the same retention (UpgradeRetention::keep_applied_archive, prune_kept)
+                              # the same retention (server_manager's utils/keep_applied_archive.php, run by the upgrade as
+                              # the web user with the archive on its standard input; UpgradeRetention)
     ├── joinery-core-X.X.X.tar.gz
     ├── themes/THEMENAME-X.X.X.tar.gz
     └── plugins/PLUGINNAME-X.X.X.tar.gz

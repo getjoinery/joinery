@@ -15,8 +15,10 @@
  *   - it is the version this management node is itself running
  *
  * A management node also keeps the archive of each release it upgrades to
- * (keep_applied_archive), pruned by the same rules (prune_kept).
+ * (keep_applied_stream), pruned by the same rules (prune_kept).
  *
+ * @version 1.3 - keep_applied_stream in place of keep_applied_archive: the archive arrives on an open stream, so the upgrade (root) hands it to a
+ *                web-user run and never loads this class itself
  * @version 1.2 - prune_kept counts the newest N across every archive on disk, published or kept: kept ones
  *                had a newest N of their own beside the published ones, so a management node held twice
  *                its setting (getjoinery: 19 archives, keep 10)
@@ -194,27 +196,57 @@ class UpgradeRetention {
 		return $report;
 	}
 
+	/** A kept archive is never larger than this; a stream that runs past it is not kept. */
+	const KEPT_ARCHIVE_MAX_BYTES = 2147483648;
+
 	/**
-	 * A management node keeps the signed core archive of each release it
-	 * upgrades to, as received, where it keeps the ones it publishes: a copy
-	 * of one of its sites onto a host installs that site's own release from
-	 * here (SiteCopyRunner::release_carries, ReleaseManifestSource), and a
-	 * management node that does not publish holds no other. A publisher holds
-	 * the archive under that name already and keeps its own.
-	 *
-	 * @return string the path kept, or '' when nothing was kept
+	 * Whether keep_applied_stream() would keep this release: a well-formed
+	 * version this management node holds no archive for. Asked before the
+	 * stream is read, so a release already kept costs nothing.
 	 */
-	public static function keep_applied_archive(string $downloaded, string $version): string {
-		if (!preg_match('/^\d+\.\d+\.\d+$/', $version) || !is_file($downloaded) || is_link($downloaded)) {
+	public static function wants_applied_archive(string $version): bool {
+		return preg_match('/^\d+\.\d+\.\d+$/', $version) === 1
+			&& !file_exists(self::getArchiveDir() . '/joinery-core-' . $version . '.tar.gz');
+	}
+
+	/**
+	 * Keep the core archive of a release this management node just applied,
+	 * under the name a published one has, so a copy of one of its sites onto a
+	 * host can install that release. An archive already there (a publisher's
+	 * own) is never replaced. The archive arrives on an open stream: the
+	 * upgrade runs as root and hands the file it downloaded to a run of this
+	 * site's web user (utils/keep_applied_archive.php), which cannot read
+	 * root's download directory and does not need to. Empty, oversized or
+	 * not-gzip input keeps nothing, and neither does input whose SHA-256 is
+	 * not the one the sender took.
+	 *
+	 * @param resource $stream
+	 * @return string the kept archive's path, or '' when nothing was kept
+	 */
+	public static function keep_applied_stream($stream, string $version, string $sha256): string {
+		if (!is_resource($stream) || !self::wants_applied_archive($version)) {
 			return '';
 		}
 		$dir = self::getArchiveDir();
 		$dest = $dir . '/joinery-core-' . $version . '.tar.gz';
-		if (file_exists($dest) || (!is_dir($dir) && !@mkdir($dir, 0755, true))) {
+		if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
 			return '';
 		}
 		$part = $dest . '.part';
-		if (!@copy($downloaded, $part) || !@chmod($part, 0644) || !@rename($part, $dest)) {
+		$out = @fopen($part, 'wb');
+		if ($out === false) {
+			return '';
+		}
+		$copied = stream_copy_to_stream($stream, $out, self::KEPT_ARCHIVE_MAX_BYTES + 1);
+		$closed = fclose($out);
+		// A gzip file starts 1f 8b; anything else is not the archive. And it is
+		// kept only whole: the hash the sender took of what it sent. One that
+		// arrived meanwhile (a publish of the same release) is not replaced.
+		$magic = (string)@file_get_contents($part, false, null, 0, 2);
+		if ($copied === false || !$closed || $copied < 1 || $copied > self::KEPT_ARCHIVE_MAX_BYTES || $magic !== "\x1f\x8b"
+				|| !hash_equals(strtolower($sha256), (string)@hash_file('sha256', $part))
+				|| file_exists($dest)
+				|| !@chmod($part, 0644) || !@rename($part, $dest)) {
 			@unlink($part);
 			return '';
 		}
@@ -222,7 +254,7 @@ class UpgradeRetention {
 	}
 
 	/**
-	 * Remove kept archives (keep_applied_archive) by the rules published ones
+	 * Remove kept archives (keep_applied_stream) by the rules published ones
 	 * follow: the newest N stay, and so does any release this management node
 	 * or one of its nodes runs. The newest N are counted across every archive
 	 * on disk, published or kept, so the two kinds share one allowance. An

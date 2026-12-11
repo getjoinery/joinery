@@ -23,6 +23,8 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.8 - upgrade.php's keep-archive tool: the command comes from asWebUser() with every argument escaped,
+ *                and the archive is an open handle, not a path (specs/root_loads_no_plugin_class.md WP8)
  * @version 1.7 - managed_domain_prepare.php's key script call is escaped where it is used: off the list
  * @version 1.6 - install_extension.php's staging copy-out and delete run as the web user, through asWebUser()
  * @version 1.5 - DeploymentHelper::schemaAhead()'s command comes from asWebUser() (specs/no_plugin_root.md G8)
@@ -83,7 +85,7 @@ $read = array(
 	'utils/root_request.php'                                        => 5,
 	// +3 read 2026-11-22 (email_provider_sdk_removal WP8): upgrade_reload_web_php()'s two calls,
 	// whose $prefix is '' or the run's 'sudo -n ', and the prune script's run.
-	'utils/upgrade.php'                                             => 18,
+	'utils/upgrade.php'                                             => 19,
 );
 
 /** The class the classifier gives the one call in $php, placed in a scratch tree. */
