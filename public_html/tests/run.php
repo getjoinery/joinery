@@ -254,6 +254,12 @@ function harness_unmet_needs(array $needs) {
 					$store = CloudStorageDriverFactory::currentTarget();
 					$cache[$need] = $store !== null && $store->get('bkt_provider') === 'b2';
 					break;
+				case 'root':
+					// The suite does root's own work (it drops to the web user
+					// itself to ask what the pool can do). Every other suite of
+					// a root run is started as the web user (run_one_start()).
+					$cache[$need] = runner_is_root();
+					break;
 				case 'host-converger':
 					// The root actor. Without one, a root request is never
 					// carried out and the read-only tree gate would fail on a
@@ -855,6 +861,32 @@ function run_one($d, $root, $timeout_s) {
 	return run_one_finish(run_one_start($d, $root, $timeout_s));
 }
 
+/** Whether this runner is root. Only the deploy tier ever is. */
+function runner_is_root() {
+	return (function_exists('posix_geteuid') ? posix_geteuid() : (int)trim((string)shell_exec('id -u'))) === 0;
+}
+
+/**
+ * The command that starts one suite, given the suite's own command line.
+ *
+ * A root runner (the deploy tier inside an upgrade or a publish) starts a
+ * suite as the web user, with none of root's environment: a suite loads the
+ * site, every active plugin's start-up file with it, and root runs no plugin
+ * code. The one exception is a suite that declares `needs: [root]`. Where the
+ * switch cannot be made the suite is not run as root: its command becomes one
+ * that says why and fails.
+ */
+function runner_suite_command($d, $root, $command) {
+	if (!runner_is_root() || in_array('root', $d['meta']['needs'] ?? array(), true)) {
+		return 'exec ' . $command;
+	}
+	$as = DeploymentHelper::asWebUser($command, $root);
+	if ($as['refused'] !== '') {
+		return 'echo ' . escapeshellarg('Not run: ' . $as['refused']) . ' >&2; exit 1';
+	}
+	return $as['command'];
+}
+
 /** Start one suite's subprocess and return the handle run_one_finish() reads. */
 function run_one_start($d, $root, $timeout_s) {
 	$path = $d['path'];
@@ -879,8 +911,9 @@ function run_one_start($d, $root, $timeout_s) {
 	for ($fd = 3; $fd <= 31; $fd++) { $closes .= ' ' . $fd . '>&-'; }
 	// The suite's name rides along, so a change the git guard refuses names it.
 	$cmd = 'bash -c ' . escapeshellarg(
-		'exec' . $closes . '; exec env ' . REPO_GUARD_SUITE_ENV . '=' . escapeshellarg(preg_replace('/[^A-Za-z0-9_.:-]/', '_', (string)$d['meta']['name']))
-		. ' timeout -k 5s ' . (int)$timeout_s . 's ' . $inner);
+		'exec' . $closes . '; ' . runner_suite_command($d, $root,
+			'env ' . REPO_GUARD_SUITE_ENV . '=' . escapeshellarg(preg_replace('/[^A-Za-z0-9_.:-]/', '_', (string)$d['meta']['name']))
+			. ' timeout -k 5s ' . (int)$timeout_s . 's ' . $inner));
 
 	// Capture stdout/stderr to temp files, not pipes: a child that writes more
 	// than the ~64KB pipe buffer to one stream before we drain it would deadlock.
@@ -960,6 +993,10 @@ function run_one_finish_raw(array $h, $exit = null) {
 	} else {
 		$status = 'fail';
 		$note = 'no result contract emitted' . ($exit !== 0 ? '; exit=' . $exit : '');
+		// A suite the root runner would not start says why on its first line.
+		if (preg_match('/^Not run: [^\n]*/', ltrim($stderr), $nr)) {
+			$note = $nr[0];
+		}
 	}
 	$tail = trim(substr($stderr !== '' ? $stderr : $stdout, -400));
 	// A shell gate names each failed check on a "FAIL:" line. Carried with the

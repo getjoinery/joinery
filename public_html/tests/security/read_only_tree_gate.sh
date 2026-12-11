@@ -3,7 +3,7 @@
 # name: read_only_tree
 # tier: deploy
 # env: any
-# needs: [host-converger]
+# needs: [host-converger, root]
 # timeout: 180
 #
 # The read-only tree from the outside (specs/read_only_tree.md).

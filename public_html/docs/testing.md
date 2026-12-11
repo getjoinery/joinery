@@ -412,6 +412,16 @@ the real operation on the machine running the suite. `tests/run.php` refuses any
 tier other than `deploy` when its effective user is root, and says so. Run the
 development tiers as the site's user.
 
+**A root runner starts each suite as the web user.** A suite loads the site,
+and with it every active plugin's start-up file; root runs no plugin code. So
+under a root run (an upgrade, a publish) the runner stays root and each suite
+is started as `www-data` with none of root's environment
+(`DeploymentHelper::asWebUser()`). A suite that does root's own work declares
+`needs: [root]`: it runs as root under a root runner and is a reported SKIP
+under any other. `tests/security/read_only_tree_gate.sh` is the one such suite.
+Where the switch to the web user cannot be made, the suite fails and says why;
+it is never run as root in its place.
+
 See [Deploy and Upgrade](deploy_and_upgrade.md#the-deploy-tier) for what it
 currently checks.
 
@@ -471,7 +481,7 @@ test simply does not run until its header is corrected. `env` fails closed the
 same way, defaulting to `dev-only`.
 
 A test's `needs` are enforced: before running, the runner probes each declared
-dependency (`macmini`, `node`, `rust`, `curl`, `chrome`, `psalm`, `stripe-test-keys`, `mailgun`, `b2`, …). An unmet
+dependency (`macmini`, `node`, `rust`, `curl`, `chrome`, `psalm`, `stripe-test-keys`, `mailgun`, `b2`, `root`, …). An unmet
 need makes the test a reported **SKIP** with its reason — never a silent pass and
 never a hard failure — so a box without the dependency stays green honestly. An
 unrecognized need name is treated as met (it never blindly skips).

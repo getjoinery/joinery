@@ -1570,10 +1570,11 @@ So `deploy` asks the only question that means anything on a node: **does the cod
 | `deploy_bootstrap` | Core classes load, the database is reachable, every core vault consumer's file loads (`PluginBootstraps::failed()` is empty), every vault hook an active plugin declares is read and can be called and its obligations agree with its entries (`VaultDeclaredHooks`), `settings.json` / `admin_menus.json` / `install_bundles.json` parse, the licence shipped. Catches a class that moved between core and a plugin, a require pointing at a path the release removed, or a plugin the release does not replace (a local fork, one the upgrade source does not publish) whose code names something the new core no longer has. |
 | `deploy_site_responds` | The homepage and sign-in page come back without a 5xx, through Apache and the theme. The only check that exercises the web SAPI. |
 
-Three rules for anything added to it, all of them learned the hard way:
+Four rules for anything added to it:
 
 - **No assumption of a repository.** Not the plugin set, not the theme set, not a git checkout, not a sibling directory.
 - **Reads only.** It runs on production, after a swap, with a rollback hanging on the result.
+- **A suite runs as the web user.** The upgrade and the publish that start the tier are root; the runner starts each suite as `www-data`, because a suite loads the site and its plugins. A suite that does root's own work declares `needs: [root]` ([Testing](testing.md#deploy-is-not-a-development-tier)).
 - **An unreachable dependency is a SKIP, not a failure.** Reverting a working release because a socket would not open is worse than the thing being guarded against.
 
 The sweep compiles rather than lints: `opcache_compile_file()` parses without executing, doing the whole tree in about a second where `php -l` per file takes over a minute. One process shares one symbol table, so two files that legitimately declare the same function name collide — anything that fails the fast pass is re-checked with an isolated `php -l` before it counts.
