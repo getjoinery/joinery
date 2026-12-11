@@ -24,6 +24,8 @@
  * The same answer for an existing copy (SiteCopyRunner::switch_methods) uses
  * the servers on record instead of the target chosen.
  *
+ * @version 1.1 - the proxy way is refused before the press when the site's name answers with its own server's
+ *                address: its record is not proxied, which only the press, with a token, used to find
  * @version 1.0
  */
 
@@ -46,6 +48,16 @@ class SiteCopyMethods {
 	public static $dns_host = null;
 
 	/**
+	 * A name's public addresses: fn(string $domain): string[]. Null asks the
+	 * resolver, unless $dns_host stands in for DNS, when it is the whole of
+	 * DNS a test has and a name has no addresses. A variable only so a test
+	 * can stand in; nothing in production sets it.
+	 *
+	 * @var callable|null
+	 */
+	public static $name_addresses = null;
+
+	/**
 	 * The ways the address could move for a copy of $source onto $target:
 	 * [method => reasons it cannot, empty when it can].
 	 *
@@ -57,7 +69,7 @@ class SiteCopyMethods {
 		$host_key = $domain !== '' ? self::dns_host_key($domain) : '';
 		$host_class = $host_key !== '' ? DnsDriverRegistry::get($host_key) : null;
 		return array(
-			SiteCopyRunner::METHOD_PROXIED => self::proxy_refusals($domain, $host_class),
+			SiteCopyRunner::METHOD_PROXIED => self::proxy_refusals($domain, $host_class, $source),
 			SiteCopyRunner::METHOD_IP_SWAP => self::swap_refusals($source, $target),
 			SiteCopyRunner::METHOD_DNS     => self::dns_refusals($domain, $host_class),
 			SiteCopyRunner::METHOD_MANUAL  => array(),
@@ -72,14 +84,47 @@ class SiteCopyMethods {
 		return (string)DnsDriverRegistry::identifyHost(DnsPublishBox::liveNameservers($domain));
 	}
 
-	private static function proxy_refusals(string $domain, ?string $host_class): array {
+	private static function proxy_refusals(string $domain, ?string $host_class, ManagedNode $source): array {
 		if ($domain === '') {
 			return array('The site has no https address on record.');
 		}
 		if (!$host_class || !is_subclass_of($host_class, 'DnsProxiedOrigin')) {
 			return array($domain . '\'s DNS is not at a host that proxies (Cloudflare).');
 		}
+		// A proxied name answers with the proxy's addresses. One that answers
+		// with the site's own server is not behind the proxy, and no token is
+		// needed to see it. A name that answers nothing is left to the press.
+		$own = self::own_addresses_answered($domain, $source);
+		if ($own) {
+			return array($domain . ' is not behind the proxy: the name answers with this server\'s own address ('
+				. implode(', ', $own) . '). Turn the proxy on for its records at the DNS host first, or move the address '
+				. 'another way.');
+		}
 		return array();
+	}
+
+	/** The name's public addresses that are the source machine's own, IPv4 or IPv6, compared as addresses. */
+	private static function own_addresses_answered(string $domain, ManagedNode $source): array {
+		if (self::$name_addresses) {
+			$answered = (array)(self::$name_addresses)($domain);
+		} elseif (self::$dns_host) {
+			return array();
+		} else {
+			$answered = MachineTransferWatch::resolve($domain);
+		}
+		$machine = ProxiedOriginMove::machine_addresses($source);
+		$mine = array();
+		foreach (array_merge($machine[4], $machine[6]) as $a) {
+			$mine[(string)inet_pton($a)] = true;
+		}
+		$out = array();
+		foreach ($answered as $a) {
+			$packed = @inet_pton(trim((string)$a));
+			if ($packed !== false && isset($mine[$packed]) && !in_array(trim((string)$a), $out, true)) {
+				$out[] = trim((string)$a);
+			}
+		}
+		return $out;
 	}
 
 	private static function dns_refusals(string $domain, ?string $host_class): array {

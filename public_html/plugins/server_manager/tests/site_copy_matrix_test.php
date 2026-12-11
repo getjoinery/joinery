@@ -158,6 +158,24 @@ check($m[SiteCopyRunner::METHOD_PROXIED] && $m[SiteCopyRunner::METHOD_DNS] && $m
 	'a domain at a host with no driver: by hand only, every target');
 SiteCopyMethods::$dns_host = function ($d) { return 'cloudflare'; };
 
+// A name that answers with the site's own server is not behind the proxy: said before the press, with no token.
+harness_defer(function () { SiteCopyMethods::$name_addresses = null; });
+$own_ip = (string)$own->get('mgn_host');
+SiteCopyMethods::$name_addresses = function ($d) use ($own_ip) { return array($own_ip); };
+$m = SiteCopyMethods::for_target($own, $targets['a brought server']);
+check(count($m[SiteCopyRunner::METHOD_PROXIED]) === 1 && strpos($m[SiteCopyRunner::METHOD_PROXIED][0], 'is not behind the proxy') !== false
+	&& strpos($m[SiteCopyRunner::METHOD_PROXIED][0], $own_ip) !== false && $m[SiteCopyRunner::METHOD_DNS] === array(),
+	'a name that answers with its own server\'s address: the proxy way is refused up front, the DNS way stays open',
+	json_encode($m[SiteCopyRunner::METHOD_PROXIED]));
+SiteCopyMethods::$name_addresses = function ($d) { return array('104.16.0.1', '2606:4700::6810:1'); };
+$m = SiteCopyMethods::for_target($own, $targets['a brought server']);
+check($m[SiteCopyRunner::METHOD_PROXIED] === array(), 'a name that answers with other addresses (the proxy\'s) keeps the proxy way',
+	json_encode($m[SiteCopyRunner::METHOD_PROXIED]));
+SiteCopyMethods::$name_addresses = function ($d) { return array(); };
+$m = SiteCopyMethods::for_target($own, $targets['a brought server']);
+check($m[SiteCopyRunner::METHOD_PROXIED] === array(), 'a name that answers nothing is left to the press');
+SiteCopyMethods::$name_addresses = null;
+
 // ---------------------------------------------------------------------------
 section('Alive or dead is the source\'s, whatever the target');
 
