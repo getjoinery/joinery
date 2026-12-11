@@ -4,7 +4,7 @@
  * Signatures - every document sent out to be signed, and the place a new one
  * starts.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -54,7 +54,7 @@ $page->tableheader($headers, array('title' => 'Requests'), $pager);
 
 $tz = $session->get_timezone();
 $when = function ($utc) use ($tz) {
-	return $utc ? htmlspecialchars(LibraryFunctions::convert_time($utc, 'UTC', $tz, 'M j, Y g:i A')) : '&mdash;';
+	return $utc ? LibraryFunctions::convert_time($utc, 'UTC', $tz, 'M j, Y g:i A') : '—';
 };
 foreach ($requests as $row) {
 	$id = (int)$row['snr_sign_request_id'];
@@ -62,15 +62,15 @@ foreach ($requests as $row) {
 	$url = ($status === SignRequest::DRAFT && !$row['snr_delete_time'])
 		? '/plugins/sign/admin/admin_sign_edit?id=' . $id
 		: '/plugins/sign/admin/admin_sign_view?id=' . $id;
-	$status_words = htmlspecialchars($labels[$status] ?? $status);
+	$status_words = $labels[$status] ?? $status;
 	if ($status === SignRequest::FINISHING && $row['snr_finish_error'] !== null && $row['snr_finish_error'] !== '') {
-		$status_words = '<strong>Everyone has signed, but the finished PDF could not be made</strong><br><small>'
-			. htmlspecialchars((string)$row['snr_finish_error']) . '</small>';
+		$status_words = Markup::format('<strong>Everyone has signed, but the finished PDF could not be made</strong><br><small>%s</small>',
+			(string)$row['snr_finish_error']);
 	}
 
 	$rowvalues = array();
-	$rowvalues[] = '<a href="' . $url . '">' . htmlspecialchars((string)$row['snr_title']) . '</a>';
-	$rowvalues[] = htmlspecialchars($senders[(int)$row['snr_usr_user_id']] ?? '');
+	$rowvalues[] = Markup::format('<a href="%s">%s</a>', $url, (string)$row['snr_title']);
+	$rowvalues[] = $senders[(int)$row['snr_usr_user_id']] ?? '';
 	$rowvalues[] = $status_words;
 	$rowvalues[] = (int)$row['signed_count'] . ' of ' . (int)$row['signer_count'];
 	$rowvalues[] = $when($row['snr_sent_time']);

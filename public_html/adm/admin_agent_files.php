@@ -76,58 +76,58 @@ $page->tableheader($headers, $table_options, $pager);
 foreach ($agent_files as $agent_file) {
 	$rowvalues = array();
 
-	$name_link = "<a href='/admin/admin_agent_file_edit?agf_agent_file_id=" . (int)$agent_file->key . "'>"
-		. htmlspecialchars($agent_file->get('agf_name') ?? '(unnamed)') . "</a>";
+	$name_link = Markup::format("<a href='/admin/admin_agent_file_edit?agf_agent_file_id=%d'>%s</a>",
+		(int)$agent_file->key, $agent_file->get('agf_name') ?? '(unnamed)');
 	$rowvalues[] = $name_link;
 
 	$targets = $agent_file->get_target_filenames_array();
 	$rowvalues[] = empty($targets)
-		? '<em>none</em>'
-		: htmlspecialchars(implode(', ', $targets));
+		? Markup::of('<em>none</em>')
+		: implode(', ', $targets);
 
 	$last_written = $agent_file->get('agf_last_written_time');
 	$rowvalues[] = $last_written
-		? htmlspecialchars(LibraryFunctions::convert_time($last_written, 'UTC', $session->get_timezone(), 'M j, Y g:i A T'))
-		: '<em>never</em>';
+		? LibraryFunctions::convert_time($last_written, 'UTC', $session->get_timezone(), 'M j, Y g:i A T')
+		: Markup::of('<em>never</em>');
 
 	$status = $agent_file->disk_sync_status();
 	$status_labels = array(
-		'matches' => '<span style="color:#2a8a2a;">✓ in sync</span>',
-		'differs' => '<span style="color:#b8860b;">⚠ differs</span>',
-		'missing' => '<span style="color:#a00;">✗ missing on disk</span>',
-		'never'   => '<span style="color:#888;">— never written</span>',
+		'matches' => Markup::of('<span style="color:#2a8a2a;">✓ in sync</span>'),
+		'differs' => Markup::of('<span style="color:#b8860b;">⚠ differs</span>'),
+		'missing' => Markup::of('<span style="color:#a00;">✗ missing on disk</span>'),
+		'never'   => Markup::of('<span style="color:#888;">— never written</span>'),
 	);
-	$rowvalues[] = $status_labels[$status] ?? htmlspecialchars($status);
+	$rowvalues[] = $status_labels[$status] ?? $status;
 
 	// Template Status column: baseline-hash state + candidate availability.
 	$baseline_hash = $agent_file->get('agf_template_baseline_hash');
 	$candidate     = $agent_file->current_candidate();
 	$is_candidate  = $agent_file->get('agf_candidate_for') !== null;
 	if ($is_candidate) {
-		$template_cell = '<span class="badge bg-info text-dark">Candidate for #' . (int)$agent_file->get('agf_candidate_for') . '</span>';
+		$template_cell = Markup::format('<span class="badge bg-info text-dark">Candidate for #%d</span>', (int)$agent_file->get('agf_candidate_for'));
 	} elseif (!$baseline_hash) {
-		$template_cell = '<span style="color:#888;">—</span>';
+		$template_cell = Markup::of('<span style="color:#888;">—</span>');
 	} elseif ($agent_file->is_unmodified_from_baseline()) {
 		$template_cell = $candidate
-			? '<span class="badge bg-secondary">In sync</span>'
-			: '<span class="badge bg-secondary">In sync</span>';
+			? Markup::of('<span class="badge bg-secondary">In sync</span>')
+			: Markup::of('<span class="badge bg-secondary">In sync</span>');
 	} else {
 		$template_cell = $candidate
-			? '<span class="badge bg-warning text-dark">Edited &middot; Update available</span>'
-			: '<span class="badge bg-warning text-dark">Edited</span>';
+			? Markup::of('<span class="badge bg-warning text-dark">Edited &middot; Update available</span>')
+			: Markup::of('<span class="badge bg-warning text-dark">Edited</span>');
 	}
 	$rowvalues[] = $template_cell;
 
-	$actions = '';
+	$actions = array();
 	if (!empty($targets)) {
-		$actions .= '<form method="POST" action="/admin/admin_agent_files" style="display:inline; margin-right: 6px;">'
+		$actions[] = Markup::format('<form method="POST" action="/admin/admin_agent_files" style="display:inline; margin-right: 6px;">'
 			. '<input type="hidden" name="action" value="write_to_disk">'
-			. '<input type="hidden" name="agf_agent_file_id" value="' . (int)$agent_file->key . '">'
+			. '<input type="hidden" name="agf_agent_file_id" value="%d">'
 			. '<button type="submit" class="btn btn-sm btn-primary">Write to disk</button>'
-			. '</form>';
+			. '</form>', (int)$agent_file->key);
 	}
-	$actions .= '<a class="btn btn-sm btn-secondary" href="/admin/admin_agent_file_edit?agf_agent_file_id=' . (int)$agent_file->key . '">Edit</a>';
-	$rowvalues[] = $actions;
+	$actions[] = Markup::format('<a class="btn btn-sm btn-secondary" href="/admin/admin_agent_file_edit?agf_agent_file_id=%d">Edit</a>', (int)$agent_file->key);
+	$rowvalues[] = Markup::join($actions);
 
 	$page->disprow($rowvalues);
 

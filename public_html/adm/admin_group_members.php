@@ -59,11 +59,11 @@
 */
 		array_push($rowvalues, $user->display_name());
 
-		$delform = AdminPage::action_button('Remove', '/admin/admin_user', [
+		$delform = Markup::of(AdminPage::action_button('Remove', '/admin/admin_user', [
 			'hidden'  => ['action' => 'remove_from_group', 'grm_group_member_id' => $group_member->key, 'usr_user_id' => $user->key],
 			'confirm' => 'Remove this user from the group?',
 			'model'   => $group_member, 'verb' => 'soft_delete',
-		]);
+		]));
 
 		array_push($rowvalues, $delform);
 

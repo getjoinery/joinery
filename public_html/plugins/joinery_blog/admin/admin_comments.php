@@ -40,7 +40,7 @@ foreach ($comments as $comment){
 	}
 
 	$rowvalues = array();
-	array_push($rowvalues, "($comment->key) <a href='/plugins/joinery_blog/admin/admin_comment?cmt_comment_id=$comment->key'>".substr($comment->get('cmt_body'), 0,40)."</a>");
+	array_push($rowvalues, Markup::format("(%d) <a href='/plugins/joinery_blog/admin/admin_comment?cmt_comment_id=%d'>%s</a>", $comment->key, $comment->key, substr($comment->get('cmt_body'), 0,40)));
 	array_push($rowvalues, $comment->get('cmt_author_name'));
 	array_push($rowvalues, $comment->get_local('cmt_create_time'));
 
@@ -68,7 +68,7 @@ foreach ($comments as $comment){
 		$formwriter->hiddeninput('cmt_comment_id', '', ['value' => $comment->key]);
 		$formwriter->submitbutton('btn_submit', 'Undelete', ['class' => 'btn btn-secondary']);
 		$formwriter->end_form();
-		$delform = $formwriter->getFieldsHTML();
+		$delform = Markup::of($formwriter->getFieldsHTML());
 	}
 	else{
 		$formwriter = $page->getFormWriter('del_form_' . $comment->key, [
@@ -81,7 +81,7 @@ foreach ($comments as $comment){
 		$formwriter->hiddeninput('cmt_comment_id', '', ['value' => $comment->key]);
 		$formwriter->submitbutton('btn_submit', 'Delete', ['class' => 'btn btn-secondary']);
 		$formwriter->end_form();
-		$delform = $formwriter->getFieldsHTML();
+		$delform = Markup::of($formwriter->getFieldsHTML());
 	}
 	array_push($rowvalues, $delform);
 
@@ -96,7 +96,7 @@ foreach ($comments as $comment){
 		$formwriter->hiddeninput('cmt_comment_id', '', ['value' => $comment->key]);
 		$formwriter->submitbutton('btn_submit', 'Unapprove', ['class' => 'btn btn-secondary']);
 		$formwriter->end_form();
-		$delform = $formwriter->getFieldsHTML();
+		$delform = Markup::of($formwriter->getFieldsHTML());
 	}
 	else{
 		$formwriter = $page->getFormWriter('approve_form_' . $comment->key, [
@@ -109,7 +109,7 @@ foreach ($comments as $comment){
 		$formwriter->hiddeninput('cmt_comment_id', '', ['value' => $comment->key]);
 		$formwriter->submitbutton('btn_submit', 'Approve', ['class' => 'btn btn-secondary']);
 		$formwriter->end_form();
-		$delform = $formwriter->getFieldsHTML();
+		$delform = Markup::of($formwriter->getFieldsHTML());
 	}
 	array_push($rowvalues, $delform);
 

@@ -6,6 +6,8 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.8 - a path holding anything but letters, digits, hyphens and slashes carries its hash in the
+ *                cache key, so /a/b and /a_b are two entries
  * @version 2.7 - Strict-Transport-Security is decided per request: an entry records the site's value ('hsts')
  *                and serve() sends it to a request that came over HTTPS, whichever way the saved copy was
  *                built; an entry without it is built afresh. A plugin's admin page at /{plugin}/admin/{page}
@@ -462,11 +464,19 @@ class StaticPageCache {
             $safe_name = 'index';
         } else {
             // Remove leading/trailing slashes and replace path separators
-            $safe_name = trim($url, '/');
+            $path = trim($url, '/');
             // Replace slashes with underscores for filesystem safety
-            $safe_name = str_replace('/', '_', $safe_name);
+            $safe_name = str_replace('/', '_', $path);
             // Replace other problematic characters
             $safe_name = preg_replace('/[^a-zA-Z0-9_\-]/', '-', $safe_name);
+            // Replacing can make two paths one name (/a/b and /a_b, /a.b and
+            // /a-b); the real path's hash keeps them apart. A path of letters,
+            // digits, hyphens and slashes maps to a name nothing else maps to.
+            if (preg_match('/[^a-zA-Z0-9\-\/]/', $path)) {
+                // Joined with a dot, which no plain name holds, so no other
+                // path can spell this key.
+                $safe_name .= '.' . substr(hash('sha256', $path), 0, 12);
+            }
         }
 
         // Handle query parameters if present

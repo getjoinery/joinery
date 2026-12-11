@@ -55,7 +55,10 @@ function post_logic(array $input): LogicResult {
 			'source_user_id'  => $new_comment->get('cmt_usr_user_id'),
 		));
 
-		return LogicResult::redirect($_SERVER['REQUEST_URI']);
+		// Back to the post as it was asked for, when that is a path on this
+		// site: an address is served at more than one spelling.
+		$back = (string)($_SERVER['REQUEST_URI'] ?? '');
+		return LogicResult::redirect(SessionControl::is_local_path($back) ? $back : $post->get_url());
 	}
 	
 	// Load top-level comments

@@ -453,6 +453,7 @@ class PasskeyService {
 		}
 
 		SessionControl::get_instance()->store_session_variables($user);
+		SessionControl::get_instance()->mark_known_device($user);
 		return $user;
 	}
 

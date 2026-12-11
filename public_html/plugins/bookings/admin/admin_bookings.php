@@ -57,15 +57,15 @@ foreach ($bookings as $booking) {
 	$type_name = '—';
 	if ($booking->get('bkn_bty_booking_type_id')) {
 		$bt = new BookingType($booking->get('bkn_bty_booking_type_id'), TRUE);
-		if ($bt->key) { $type_name = htmlspecialchars($bt->get('bty_name')); }
+		if ($bt->key) { $type_name = $bt->get('bty_name'); }
 	}
 	$status = $status_labels[(int)$booking->get('bkn_status')] ?? 'Unknown';
 	if ($booking->get('bkn_is_no_show')) { $status .= ' · No-show'; }
 
 	$rowvalues = array();
-	$rowvalues[] = '<a href="/plugins/bookings/admin/admin_booking?bkn_booking_id=' . $booking->key . '">' . htmlspecialchars($client->display_name()) . '</a>';
+	$rowvalues[] = Markup::format('<a href="/plugins/bookings/admin/admin_booking?bkn_booking_id=%d">%s</a>', $booking->key, $client->display_name());
 	$rowvalues[] = $type_name;
-	$rowvalues[] = htmlspecialchars($host->display_name());
+	$rowvalues[] = $host->display_name();
 	$rowvalues[] = $booking->get_local('bkn_start_time', 'M j, Y g:i A T');
 	$rowvalues[] = $status;
 	$page->disprow($rowvalues);

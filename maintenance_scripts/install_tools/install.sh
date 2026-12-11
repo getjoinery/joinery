@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.70 - Apache's Server header is the one word Apache: no version, no operating system
+#          (host_files_write_apache_banner, conf zz-joinery-banner)
 #VERSION 3.69 - server and docker turn swap on (compressed memory, host_swap.sh) before anything is installed,
 #               not only in housekeeping at the end: the install is when a small machine is shortest of
 #               memory (81 MB left of 939 measured, with no swap). A machine under 1 GB is warned, not
@@ -4358,6 +4360,10 @@ EOF
     # One definition, shared with host_housekeeping.sh (_host_files.sh).
     . "$SCRIPT_DIR/_host_files.sh"
     host_files_write_mpm_event /etc/apache2/mods-available/mpm_event.conf
+
+    # The Server header names Apache and nothing more (no version, no OS).
+    host_files_write_apache_banner /etc/apache2/conf-available/zz-joinery-banner.conf
+    a2enconf -q zz-joinery-banner
 
     print_success "Apache configured"
 

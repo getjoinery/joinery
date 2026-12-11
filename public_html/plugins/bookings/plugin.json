@@ -1,6 +1,6 @@
 {
     "name": "Bookings Management",
-    "version": "0.8.0",
+    "version": "0.8.1",
     "depends": { "store": ">=1.0.0" },
     "areas": {
         "book": {

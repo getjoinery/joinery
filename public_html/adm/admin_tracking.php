@@ -12,7 +12,7 @@
  *
  * See docs/tracking.md.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 $session = SessionControl::get_instance();
 $session->set_return();
@@ -70,10 +70,12 @@ if (!$rows) {
 
 $page->tableheader(array('What', 'From', 'When', 'Follow it', 'Or settle it'), array('title' => 'Needs you'));
 foreach ($rows as $i => $row) {
-	$title = $e($row['title'] !== '' ? $row['title'] : 'Untitled');
-	$what = ($row['url'] !== '' ? '<a href="' . $e($row['url']) . '">' . $title . '</a>' : $title)
-		. ($row['urgent'] ? ' <span class="badge bg-danger">Urgent</span>' : '')
-		. ($row['detail'] !== '' ? '<br><small>' . $e(mb_substr($row['detail'], 0, 240)) . '</small>' : '');
+	$title = $row['title'] !== '' ? $row['title'] : 'Untitled';
+	$what = Markup::join(array(
+		$row['url'] !== '' ? Markup::format('<a href="%s">%s</a>', $row['url'], $title) : $title,
+		$row['urgent'] ? Markup::of(' <span class="badge bg-danger">Urgent</span>') : '',
+		$row['detail'] !== '' ? Markup::format('<br><small>%s</small>', mb_substr($row['detail'], 0, 240)) : '',
+	));
 
 	$settle = '';
 	if ($row['triage_options']) {
@@ -86,14 +88,14 @@ foreach ($rows as $i => $row) {
 		$fw->dropinput('do', '', array('options' => $row['triage_options']));
 		$fw->submitbutton('btn_tracking_triage_' . $i, 'Apply', array('class' => 'btn btn-sm btn-outline-primary'));
 		$fw->end_form();
-		$settle = ob_get_clean();
+		$settle = Markup::of(ob_get_clean());
 	}
 
 	$page->disprow(array(
 		$what,
-		$e($row['source_label']),
-		$row['when'] !== '' ? $e(LibraryFunctions::convert_time($row['when'], 'UTC', $tz, 'M j, g:i A')) : '',
-		Tracking::start_links($row['source'], $row['ref']),
+		$row['source_label'],
+		$row['when'] !== '' ? LibraryFunctions::convert_time($row['when'], 'UTC', $tz, 'M j, g:i A') : '',
+		Markup::of(Tracking::start_links($row['source'], $row['ref'])),
 		$settle,
 	));
 }

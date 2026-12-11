@@ -462,17 +462,8 @@ class WebErrorHandler implements ErrorHandlerInterface {
         if (!is_array($parts) || $host === '' || strcasecmp((string)($parts['host'] ?? '') . (isset($parts['port']) ? ':' . $parts['port'] : ''), $host) !== 0) {
             return '';
         }
-        $path = (string)($parts['path'] ?? '/');
-        if ($path === '' || $path[0] !== '/' || (isset($path[1]) && ($path[1] === '/' || $path[1] === '\\'))) {
-            return '';
-        }
-        $to = $path . (isset($parts['query']) ? '?' . $parts['query'] : '');
-        // A browser drops tabs and line breaks from an address and reads a
-        // backslash as "/", so none of those, nor spaces or control characters.
-        if (preg_match('/[\x00-\x20\x7f\\\\]/', $to)) {
-            return '';
-        }
-        return $to;
+        $to = (string)($parts['path'] ?? '/') . (isset($parts['query']) ? '?' . $parts['query'] : '');
+        return \SessionControl::is_local_path($to) ? $to : '';
     }
 
     protected function renderActions(\Throwable $exception, ErrorContext $context): string {

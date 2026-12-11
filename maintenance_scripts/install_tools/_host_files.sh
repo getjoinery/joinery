@@ -3,6 +3,7 @@
 # converge, and the repair of reclaim_managed_file). Functions only; sourcing
 # it runs nothing.
 #
+# Version: 1.9 - host_files_write_apache_banner(): the Server header is the one word Apache (install.sh)
 # Version: 1.8 - host_files_tune_php_ini() sets session.gc_maxlifetime = 7200 (never lowering a longer
 #                one), and host_files_ensure_session_lifetime() is the step housekeeping re-asserts: Ubuntu's
 #                phpsessionclean deletes session files by php.ini's value (1440 s), not by the 7200 s
@@ -49,6 +50,19 @@ ThreadsPerChild         25
 MaxRequestWorkers       50
 MaxConnectionsPerChild  2000
 MPM
+    chmod 644 "$1"
+}
+
+# What Apache says about itself: the Server header is the one word "Apache"
+# (no version, no operating system), and its own error pages carry no
+# signature line. The file loads after Ubuntu's security.conf (conf-enabled
+# is read in name order), so its values are the ones in force.
+host_files_write_apache_banner() {
+    cat > "$1" << 'BANNER'
+# joinery: Apache names itself and nothing more
+ServerTokens Prod
+ServerSignature Off
+BANNER
     chmod 644 "$1"
 }
 

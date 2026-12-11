@@ -136,7 +136,7 @@
 							<tr>
 								<td class="p-1" style="width: 35%;">Event URL:</td>
 								<td class="p-1 text-600">
-									<a href="<?php echo $event->get_url(); ?>" target="_blank"><?php echo $event->get_url('short'); ?></a>
+									<a href="<?php echo htmlspecialchars((string)$event->get_url(), ENT_QUOTES, 'UTF-8'); ?>" target="_blank"><?php echo htmlspecialchars((string)$event->get_url('short'), ENT_QUOTES, 'UTF-8'); ?></a>
 									<span class="fas fa-external-link-alt ms-1 fs-11"></span>
 								</td>
 							</tr>
@@ -487,7 +487,7 @@
 		$registrant = new User($event_registrant->get('evr_usr_user_id'), TRUE);
 
 		$rowvalues=array();
-		array_push($rowvalues, PublicPageBase::admin_user_link($registrant));
+		array_push($rowvalues, Markup::of(PublicPageBase::admin_user_link($registrant)));
 		array_push($rowvalues, $event_registrant->get_local('evr_create_time'));
 		//array_push($rowvalues, LibraryFunctions::bool_to_english($registrant->get('evr_is_default'), "Default", " dsasd"));
 
@@ -498,18 +498,16 @@
 		$order_items = new MultiOrderItem(array('registrant_id' => $event_registrant->key));
 		$order_items->load();
 
-		$row = '';
+		$row = array();
 		$total_paid = 0;
 		foreach ($order_items as $order_item){
-			$row .= '<a href="/plugins/store/admin/admin_order?ord_order_id=' . $order_item->get('odi_ord_order_id') . '">Order# '.$order_item->get('odi_ord_order_id').'</a> ($'. $order_item->get('odi_price'). ')';
 			//ADD AN ASTERISK IF THE ORDER HAS A REFUND
 			$order = $order_item->get_order();
-			if($order->get('ord_refund_amount')){
-				$row .= '*';
-			}
-			$row .= '<br>';
+			$row[] = Markup::format('<a href="/plugins/store/admin/admin_order?ord_order_id=%s">Order# %s</a> ($%s)%s<br>',
+				(string)$order_item->get('odi_ord_order_id'), (string)$order_item->get('odi_ord_order_id'), (string)$order_item->get('odi_price'),
+				$order->get('ord_refund_amount') ? '*' : '');
 		}
-		array_push($rowvalues, $row);
+		array_push($rowvalues, Markup::join($row));
 
 		$evr_verified = LibraryFunctions::bool_to_english($registrant->get('usr_email_is_verified'),"Verified", "Unverified");
 		array_push($rowvalues, $evr_verified);
@@ -520,11 +518,11 @@
 		else{
 			array_push($rowvalues, $event_registrant->get_local('evr_expires_time'));
 		}
-		$delform = AdminPage::action_button('Remove', '/plugins/event_manager/admin/admin_event', [
+		$delform = Markup::of(AdminPage::action_button('Remove', '/plugins/event_manager/admin/admin_event', [
 			'hidden'  => ['action' => 'remove_from_event', 'evr_event_registrant_id' => $event_registrant->key, 'evt_event_id' => $event->key],
 			'confirm' => 'Remove this registrant from the event?',
 			'model'   => $event_registrant, 'verb' => 'soft_delete',
-		]);
+		]));
 		array_push($rowvalues, $delform);
 
         $page->disprow($rowvalues);
@@ -554,14 +552,14 @@
 			$registrant = new User($waiting_list->get('ewl_usr_user_id'), TRUE);
 
 			$rowvalues=array();
-			array_push($rowvalues, PublicPageBase::admin_user_link($registrant));
+			array_push($rowvalues, Markup::of(PublicPageBase::admin_user_link($registrant)));
 			array_push($rowvalues, $waiting_list->get_local('ewl_create_time'));
 
-			$delform = AdminPage::action_button('Remove', '/plugins/event_manager/admin/admin_event', [
+			$delform = Markup::of(AdminPage::action_button('Remove', '/plugins/event_manager/admin/admin_event', [
 				'hidden'  => ['action' => 'remove_from_waiting_list', 'ewl_waiting_list_id' => $waiting_list->key, 'evt_event_id' => $event->key],
 				'confirm' => 'Remove from waiting list?',
 				'model'   => $waiting_list, 'verb' => 'soft_delete',
-			]);
+			]));
 			array_push($rowvalues, $delform);
 
 			$page->disprow($rowvalues);
@@ -593,9 +591,8 @@
 		array_push($rowvalues, $event_session->get('evs_session_number') ? $event_session->get('evs_session_number') : '—');
 
 		// Title with link
-		$title_link = '<a href="/plugins/event_manager/admin/admin_event_session_edit?evs_event_session_id='.$event_session->key.'">'
-			. htmlspecialchars($event_session->get('evs_title'))
-			. '</a>';
+		$title_link = Markup::format('<a href="/plugins/event_manager/admin/admin_event_session_edit?evs_event_session_id=%d">%s</a>',
+			$event_session->key, (string)$event_session->get('evs_title'));
 		array_push($rowvalues, $title_link);
 
 		// Start time
@@ -625,14 +622,13 @@
 		}
 
 		// Action
-		$action_link = '<a href="/plugins/event_manager/admin/admin_event_session_edit?evs_event_session_id='.$event_session->key.'" class="btn btn-sm btn-soft-default">Edit</a> ';
-		$action_link .= AdminPage::action_button('Delete', '/plugins/event_manager/admin/admin_event_session_edit', array(
+		$action_link = Markup::format('<a href="/plugins/event_manager/admin/admin_event_session_edit?evs_event_session_id=%d" class="btn btn-sm btn-soft-default">Edit</a> %s', $event_session->key, Markup::of(AdminPage::action_button('Delete', '/plugins/event_manager/admin/admin_event_session_edit', array(
 			'hidden'  => array('action' => 'delete', 'evs_event_session_id' => $event_session->key),
 			'model'   => $event_session,
 			'verb'    => 'permanent_delete',
 			'class'   => 'btn btn-sm btn-soft-danger',
 			'confirm' => 'Delete this session?',
-		));
+		))));
 		array_push($rowvalues, $action_link);
 
 		$page->disprow($rowvalues);

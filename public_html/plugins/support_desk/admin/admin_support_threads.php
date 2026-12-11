@@ -19,6 +19,7 @@
  *
  * Everything shown that a site sent is untrusted text, escaped here.
  *
+ * @version 0.1.2 - a table cell is text unless it is marked as HTML
  * @version 0.1.1 - the index note names a one-line map and the FAQ questions
  * @version 0.1.0
  */
@@ -88,17 +89,17 @@ if ($view === 'threads') {
 	$row = function (SupportThread $t, array $thumbs) use ($page, $h, $when) {
 		$th = $thumbs[(int)$t->key] ?? array(0, 0);
 		$page->disprow(array(
-			'<a href="/plugins/support_desk/admin/admin_support_thread?sth_support_thread_id=' . (int)$t->key . '">#' . (int)$t->key . ' '
-				. $h(mb_substr((string)$t->get('sth_title'), 0, 70)) . '</a>',
-			$t->get('sth_surface') === SupportThread::SURFACE_WIDGET ? 'public widget' : $h($t->get('sth_host')),
-			$h($t->get('sth_version')),
+			Markup::format('<a href="/plugins/support_desk/admin/admin_support_thread?sth_support_thread_id=%d">#%d %s</a>', (int)$t->key, (int)$t->key,
+				mb_substr((string)$t->get('sth_title'), 0, 70)),
+			$t->get('sth_surface') === SupportThread::SURFACE_WIDGET ? 'public widget' : $t->get('sth_host'),
+			$t->get('sth_version'),
 			$t->isJoined() ? 'yes' : '',
 			$t->isConnected() ? 'yes' : '',
 			($th[0] || $th[1]) ? $th[0] . ' up / ' . $th[1] . ' down' : '',
 			$t->nodeReadsToday() ?: '',
 			number_format((int)$t->get('sth_input_tokens') + (int)$t->get('sth_output_tokens')),
-			$h($t->stateLabel()) . ((int)$t->get('sth_pinned_user_id') ? ' (taken)' : ''),
-			$h($when($t->get('sth_last_activity_time'))),
+			$t->stateLabel() . ((int)$t->get('sth_pinned_user_id') ? ' (taken)' : ''),
+			$when($t->get('sth_last_activity_time')),
 		));
 	};
 	$ids = function ($multi) { $out = array(); foreach ($multi as $t) { $out[] = (int)$t->key; } return $out; };
@@ -134,20 +135,20 @@ if ($view === 'threads') {
 		$fw->textinput('gap_note', 'What answers it now', array('required' => true, 'maxlength' => 500, 'placeholder' => 'doc commit, agent word, FAQ entry'));
 		$fw->submitbutton('btn_close_' . $thread_id, 'Close');
 		$fw->end_form();
-		return '<details style="margin-top:0.35rem"><summary>Close</summary>' . ob_get_clean() . '</details>';
+		return Markup::format('<details style="margin-top:0.35rem"><summary>Close</summary>%s</details>', Markup::of(ob_get_clean()));
 	};
 	$page->tableheader(array('Question', 'Searches the model ran', 'Release', 'Site', 'Why', 'When', ''), array('title' => 'Questions the docs could not answer'));
 	foreach (SupportGaps::unanswered() as $g) {
 		$page->disprow(array(
-			'<a href="/plugins/support_desk/admin/admin_support_thread?sth_support_thread_id=' . $g['thread_id'] . '">#' . $g['thread_id'] . '</a> '
-				. $h(mb_substr($g['question'], 0, 200)),
-			$g['queries'] ? '<small>' . $h(implode(' | ', $g['queries'])) . '</small>' : '<small>none</small>',
-			$h($g['release']),
-			$h($g['host']),
-			$h($g['reason']),
-			$h($when($g['time'])),
-			'<a class="btn btn-outline-secondary btn-sm" href="/plugins/support_desk/admin/admin_support_faq_edit?sth_support_thread_id='
-				. $g['thread_id'] . '">Answer once</a>' . $close_form($g['thread_id']),
+			Markup::format('<a href="/plugins/support_desk/admin/admin_support_thread?sth_support_thread_id=%d">#%d</a> %s', $g['thread_id'], $g['thread_id'],
+				mb_substr($g['question'], 0, 200)),
+			$g['queries'] ? Markup::format('<small>%s</small>', implode(' | ', $g['queries'])) : Markup::of('<small>none</small>'),
+			$g['release'],
+			$g['host'],
+			$g['reason'],
+			$when($g['time']),
+			Markup::format('<a class="btn btn-outline-secondary btn-sm" href="/plugins/support_desk/admin/admin_support_faq_edit?sth_support_thread_id=%d">Answer once</a>%s',
+				$g['thread_id'], $close_form($g['thread_id'])),
 		));
 	}
 	$page->endtable();
@@ -156,8 +157,8 @@ if ($view === 'threads') {
 		. 'A word asked for often on an old agent says the version floor should rise; one asked for on every agent says it belongs in the agent\'s vocabulary.</p>';
 	$page->tableheader(array('Word', 'Agent version', 'Times', 'First', 'Last'), array('title' => 'Words the site could not read'));
 	foreach (new MultiSupportWordGap(array(), array('swg_count' => 'DESC')) as $w) {
-		$page->disprow(array($h($w->get('swg_word')), $h($w->get('swg_agent_version')), (int)$w->get('swg_count'),
-			$h($when($w->get('swg_first_time'), 'M j, Y')), $h($when($w->get('swg_last_time')))));
+		$page->disprow(array($w->get('swg_word'), $w->get('swg_agent_version'), (int)$w->get('swg_count'),
+			$when($w->get('swg_first_time'), 'M j, Y'), $when($w->get('swg_last_time'))));
 	}
 	$page->endtable();
 } elseif ($view === 'faq') {
@@ -169,12 +170,12 @@ if ($view === 'threads') {
 	foreach (new MultiSupportFaqEntry(array('deleted' => false), array('sfq_create_time' => 'ASC')) as $e) {
 		$tid = (int)$e->get('sfq_sth_support_thread_id');
 		$page->disprow(array(
-			'<a href="/plugins/support_desk/admin/admin_support_faq_edit?sfq_faq_entry_id=' . (int)$e->key . '">' . $h($e->get('sfq_question')) . '</a>',
-			$h($e->get('sfq_topic')),
-			$h($e->get('sfq_release')) . ' <small>' . $h($when($e->get('sfq_create_time'), 'M j, Y')) . '</small>',
-			$tid ? '<a href="/plugins/support_desk/admin/admin_support_thread?sth_support_thread_id=' . $tid . '">#' . $tid . '</a>' : '',
+			Markup::format('<a href="/plugins/support_desk/admin/admin_support_faq_edit?sfq_faq_entry_id=%d">%s</a>', (int)$e->key, $e->get('sfq_question')),
+			$e->get('sfq_topic'),
+			Markup::format('%s <small>%s</small>', $e->get('sfq_release'), $when($e->get('sfq_create_time'), 'M j, Y')),
+			$tid ? Markup::format('<a href="/plugins/support_desk/admin/admin_support_thread?sth_support_thread_id=%d">#%d</a>', $tid, $tid) : '',
 			(int)$e->get('sfq_cited_count'),
-			$h($when($e->get('sfq_update_time'), 'M j, Y')),
+			$when($e->get('sfq_update_time'), 'M j, Y'),
 		));
 	}
 	$page->endtable();
@@ -198,8 +199,8 @@ if ($view === 'threads') {
 				$cost = '';
 			}
 		}
-		$page->disprow(array($h($r->get('sdr_release')), $h($r->get('sdr_source')), number_format((int)$r->get('sdr_sections')),
-			number_format($tokens) . ' tokens', $h($cost !== '' ? $cost : 'set the model to see'), $h($when($r->get('sdr_built_time')))));
+		$page->disprow(array($r->get('sdr_release'), $r->get('sdr_source'), number_format((int)$r->get('sdr_sections')),
+			number_format($tokens) . ' tokens', $cost !== '' ? $cost : 'set the model to see', $when($r->get('sdr_built_time'))));
 	}
 	$page->endtable();
 }

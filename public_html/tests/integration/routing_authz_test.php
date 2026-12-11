@@ -88,6 +88,57 @@ try {
 	check($probed > 0, 'at least one plugin admin page was probed', 'no active plugin has views/admin pages');
 	check($probed === 0 || $gated > 0, 'at least one probe reached a page and was sent to sign in', "$probed probes, none redirected");
 
+	section('An address has one spelling');
+	// //login is served as /login, and a page stores and redirects to the
+	// address it was asked for: a browser is sent to the clean one, and any
+	// other client is answered as before.
+	$r = harness_request('GET', '//login', array('accept' => 'text/html', 'follow' => false));
+	check($r['status'] === 301 && preg_match('#^(https?://[^/]+)?/login$#', (string)$r['redirect_url']),
+		'a browser asking for //login is sent to /login', 'status ' . $r['status'] . ' → ' . $r['redirect_url']);
+	check(stripos($r['header_string'], 'cache-control: no-store') !== false,
+		'the redirect is not kept by the browser');
+	$r = harness_request('GET', '//login', array('accept' => null, 'follow' => false));
+	check($r['status'] === 200, 'another client asking for //login is answered', 'status ' . $r['status']);
+	$r = harness_request('GET', '/login', array('accept' => 'text/html', 'follow' => false));
+	check($r['status'] === 200, 'the clean address is not redirected', 'status ' . $r['status'] . ' → ' . $r['redirect_url']);
+
+	section('Switches a visitor may not flip');
+	// Route debugging is for a signed-in superadmin. A visitor who asks for it
+	// gets the page, undebugged.
+	$r = harness_request('GET', '/login?debug_routes=1', array('follow' => false));
+	check($r['status'] === 200, 'a visitor asking for ?debug_routes=1 gets the page', 'status ' . $r['status']);
+	$r = harness_request('GET', '/login', array('follow' => false, 'headers' => array('X-Debug-Routes: 1')));
+	check($r['status'] === 200, 'a visitor sending X-Debug-Routes gets the page', 'status ' . $r['status']);
+
+	// A session id the server did not issue is not adopted (strict mode): the
+	// visitor is given a fresh one, so nobody can plant an id in advance.
+	$planted = 'planted' . bin2hex(random_bytes(10));
+	$r = harness_request('GET', '/login', array('follow' => false, 'headers' => array('Cookie: PHPSESSID=' . $planted)));
+	$issued = preg_match('/^set-cookie:\s*PHPSESSID=([^;\s]+)/mi', $r['header_string'], $m) ? $m[1] : '';
+	check($issued !== '' && $issued !== $planted, 'a planted session id is replaced by one the server issued',
+		$issued === '' ? 'no session cookie was set' : 'the planted id was kept');
+	$r = harness_request('GET', '/login', array('follow' => false, 'headers' => array('Cookie: PHPSESSID=' . $issued)));
+	check(stripos($r['header_string'], 'set-cookie: PHPSESSID=') === false, 'an id the server issued is kept', $r['header_string']);
+
+	// A page's background request that arrives on an id the server no longer
+	// has (the id was replaced at sign-in a moment before) is answered with no
+	// session cookie: a late one would overwrite the signed-in cookie.
+	foreach (array('Sec-Fetch-Dest: empty' => 'a fetch', 'X-Requested-With: XMLHttpRequest' => 'an XHR') as $header => $what) {
+		$stale = 'stale' . bin2hex(random_bytes(10));
+		$r = harness_request('GET', '/login', array('follow' => false, 'headers' => array('Cookie: PHPSESSID=' . $stale, $header)));
+		check($r['status'] === 200 && stripos($r['header_string'], 'set-cookie: PHPSESSID=') === false,
+			"$what on a session id the server does not have is sent no session cookie", 'status ' . $r['status']);
+	}
+
+	// The code-only password reset gives one answer to every refusal.
+	$r = harness_request('POST', '/password-reset-totp', array('follow' => false, 'encode' => 'form',
+		'body' => array('email' => 'nobody-' . $run_id . '@example.invalid', 'totp_code' => '000000')));
+	check(strpos($r['body'], 'combination was not recognized') !== false && strpos($r['body'], 'reset with your passkey') !== false,
+		'an unknown name gets the one answer, passkey hint included', 'status ' . $r['status'] . ' ' . substr(trim(strip_tags($r['body'])), 0, 300));
+	$reset_src = (string)file_get_contents(PathHelper::getIncludePath('logic/password_reset_totp_logic.php'));
+	check(substr_count($reset_src, "\$page_vars['error'] = ") === 3 && substr_count($reset_src, "\$page_vars['error'] = \$generic;") === 2,
+		'the reset logic has no answer of its own for a kind of account');
+
 	section('Permission gate for authenticated-but-underprivileged users');
 	// A permission-0 member and a permission-6 staff user, each logged into a
 	// real web session; then probe a route above each one's level and one at or

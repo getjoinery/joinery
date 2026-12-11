@@ -66,12 +66,12 @@
 		}
 
 		$rowvalues = array();
-		array_push($rowvalues, "<a href='/admin/admin_video?vid_video_id=$video->key'>".$video->get('vid_title')."</a> ".$deleted);
+		array_push($rowvalues, Markup::format("<a href='/admin/admin_video?vid_video_id=%d'>%s</a> %s", $video->key, $video->get('vid_title'), $deleted));
 		array_push($rowvalues, $video->get_source());
 
 		array_push($rowvalues, $video->get_local('vid_create_time'));
 
-		array_push($rowvalues, PublicPageBase::admin_user_link($user) . ' ');
+		array_push($rowvalues, Markup::format('%s ', Markup::of(PublicPageBase::admin_user_link($user))));
 
 		$page->disprow($rowvalues);
 	}

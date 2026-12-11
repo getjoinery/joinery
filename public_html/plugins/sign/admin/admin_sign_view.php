@@ -7,7 +7,7 @@
  * Every action is a button that calls an API action
  * (plugins/sign/assets/js/sign-view.js) and reloads the page.
  *
- * @version 1.1.0
+ * @version 1.1.1
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -104,17 +104,17 @@ foreach ($people as $person) {
 	}
 	$actions = '';
 	if (!$deleted && $status === SignRequest::SENT && $person->isSigner() && $person->get('sns_status') !== SignSigner::SIGNED) {
-		$actions = $button('Correct the email', 'request_email', array('signer' => $pid,
-			'ask' => 'The right email address for ' . $person->get('sns_name') . '. Their earlier links stop working.', 'ask-name' => 'email'));
+		$actions = Markup::of($button('Correct the email', 'request_email', array('signer' => $pid,
+			'ask' => 'The right email address for ' . $person->get('sns_name') . '. Their earlier links stop working.', 'ask-name' => 'email')));
 	}
 	$page->disprow(array(
-		$e($person->get('sns_name')),
-		$e($person->get('sns_email')),
+		$person->get('sns_name'),
+		$person->get('sns_email'),
 		$person->isSigner() ? 'Signer' . ($request->get('snr_in_order') ? ', group ' . (int)$person->get('sns_order') : '')
 			. ($person->needsPasskey() ? ', with a passkey' : '') : 'Copy',
-		$e($stands) . ($person->get('sns_decline_reason') ? '<br><small>' . $e($person->get('sns_decline_reason')) . '</small>' : ''),
-		$when($person->get('sns_viewed_time')),
-		$when($person->get('sns_signed_time')),
+		Markup::format('%s%s', $stands, $person->get('sns_decline_reason') ? Markup::format('<br><small>%s</small>', $person->get('sns_decline_reason')) : ''),
+		Markup::of($when($person->get('sns_viewed_time'))),
+		Markup::of($when($person->get('sns_signed_time'))),
 		$actions,
 	));
 }
@@ -125,9 +125,9 @@ foreach ($events as $event) {
 	$signer_id = (int)$event->get('sne_sns_sign_signer_id');
 	$from = (string)$event->get('sne_ip');
 	$page->disprow(array(
-		$when($event->get('sne_time')),
-		$e(SignWords::event((string)$event->get('sne_kind'), $event->detail(), $signer_id ? ($names[$signer_id] ?? '') : '')),
-		$from !== '' ? $e($from) . '<br><small>' . $e(mb_substr((string)$event->get('sne_agent'), 0, 90)) . '</small>' : '&mdash;',
+		Markup::of($when($event->get('sne_time'))),
+		SignWords::event((string)$event->get('sne_kind'), $event->detail(), $signer_id ? ($names[$signer_id] ?? '') : ''),
+		$from !== '' ? Markup::format('%s<br><small>%s</small>', $from, mb_substr((string)$event->get('sne_agent'), 0, 90)) : '—',
 	));
 }
 $page->endtable();

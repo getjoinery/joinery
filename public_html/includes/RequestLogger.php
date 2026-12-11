@@ -275,6 +275,16 @@ class RequestLogger {
 		return 'user:' . substr(hash('sha256', strtolower(trim($username))), 0, 32);
 	}
 
+	/**
+	 * The key wrong passwords are counted under when they come from a browser
+	 * that has signed in to the account before (SessionControl::
+	 * has_known_device_cookie()): apart from the count a stranger's guesses
+	 * fill, so those cannot lock the owner out of the owner's own browser.
+	 */
+	public static function known_device_key($user_id): string {
+		return 'known:' . (int)$user_id;
+	}
+
 	/** The count behind every limit: rows for $feature matching $key_sql (one ? per value in $key) within the window. */
 	private static function count_state($feature, $max_requests, $window_seconds, $success_filter, string $key_sql, $key): array {
 		$db = DbConnector::get_instance()->get_db_link();

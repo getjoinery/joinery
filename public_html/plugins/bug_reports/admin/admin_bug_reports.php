@@ -17,6 +17,7 @@
  * Tracked: it shows where, and is settled there, so the only choice here is
  * Unlink.
  *
+ * @version 1.5.1 - table cells that are HTML are built with Markup; text cells are handed over plain
  * @version 1.5.0 - a suggestion says so in the list of every report
  * @version 1.4.0 - Tracked: follow a fault to done (Tracking), see where, Unlink; fixed in a version
  * @version 1.3.0 - Resolve, Ignore, Snooze and Reopen on the ticked faults, with an incident list's tabs;
@@ -123,34 +124,34 @@ if ($view === 'grouped') {
 			$is_fault = ReceivedBugReport::is_group_key($hash);
 			$tracked = (string)$g['state'] === ReceivedBugReport::STATUS_TRACKED;
 			$pick = $is_fault && !$tracked
-				? '<input type="checkbox" name="groups[]" value="' . $e($hash) . '" form="report_bulk" aria-label="Select this error">'
+				? Markup::format('<input type="checkbox" name="groups[]" value="%s" form="report_bulk" aria-label="Select this error">', $hash)
 				: '';
-			$where = $is_fault ? Tracking::where_html(BugReportTracking::FAULT, $hash, $session) : '';
-			$status = $e(ReceivedBugReport::state_words((string)$g['state'], $g['snooze_until'], $g['ignored_through'], $tz, $g['fixed_in']));
-			if ($where !== '') {
-				$status = $tracked ? $where : $status . '<br><small>' . $where . '</small>';
+			$where = $is_fault ? Markup::of(Tracking::where_html(BugReportTracking::FAULT, $hash, $session)) : '';
+			$status = ReceivedBugReport::state_words((string)$g['state'], $g['snooze_until'], $g['ignored_through'], $tz, $g['fixed_in']);
+			if ((string)$where !== '') {
+				$status = $tracked ? $where : Markup::format('%s<br><small>%s</small>', $status, $where);
 			}
 			$follow = '';
 			if ($is_fault && $tracked) {
-				$follow = AdminPage::action_button('Unlink', $self_url, array(
+				$follow = Markup::of(AdminPage::action_button('Unlink', $self_url, array(
 					'hidden'  => array('action' => 'unlink', 'group' => $hash, 'back' => $self_url . '?view=grouped&state=' . $state),
 					'confirm' => 'Stop following this error? It goes back to needing you.',
-				));
+				)));
 			} elseif ($is_fault) {
-				$follow = Tracking::start_links(BugReportTracking::FAULT, $hash);
+				$follow = Markup::of(Tracking::start_links(BugReportTracking::FAULT, $hash));
 			}
 			$page->disprow(array(
 				$pick,
-				'<a href="?view=all&amp;group=' . urlencode($hash) . '">' . $e($label) . '</a><br><small>'
-					. $e(mb_substr((string)$g['message'], 0, 120)) . '</small>',
-				'<small>' . $e($g['location']) . '</small>',
+				Markup::format('<a href="?view=all&amp;group=%s">%s</a><br><small>%s</small>',
+					urlencode($hash), (string)$label, mb_substr((string)$g['message'], 0, 120)),
+				Markup::format('<small>%s</small>', (string)$g['location']),
 				(int)$g['sites'],
 				(int)$g['reports'],
 				(int)$g['occurrences'],
 				(int)$g['needs_you'],
-				$e($g['newest_version']),
-				$e(LibraryFunctions::convert_time($g['first_time'], 'UTC', $tz, 'M j, Y')),
-				$e(LibraryFunctions::convert_time($g['last_time'], 'UTC', $tz, 'M j, Y g:i A')),
+				$g['newest_version'],
+				LibraryFunctions::convert_time($g['first_time'], 'UTC', $tz, 'M j, Y'),
+				LibraryFunctions::convert_time($g['last_time'], 'UTC', $tz, 'M j, Y g:i A'),
 				$status,
 				$follow,
 			));
@@ -187,14 +188,14 @@ if ($view === 'grouped') {
 		array('title' => 'Every report'), $pager);
 	foreach ($reports as $r) {
 		$page->disprow(array(
-			'<a href="/plugins/bug_reports/admin/admin_bug_report?rbr_received_bug_report_id=' . (int)$r->key . '">Report ' . (int)$r->key . '</a>',
-			$e(LibraryFunctions::convert_time($r->get('rbr_received_time'), 'UTC', $tz, 'M j, g:i A')),
-			'<a href="?view=all&amp;host=' . urlencode((string)$r->get('rbr_claimed_host')) . '">' . $e($r->get('rbr_claimed_host')) . '</a>',
-			'<a href="?view=all&amp;version=' . urlencode((string)$r->get('rbr_claimed_version')) . '">' . $e($r->get('rbr_claimed_version')) . '</a>',
-			$e($verdicts[$r->get('rbr_verdict')] ?? (string)$r->get('rbr_verdict')),
-			'<small>' . ($r->is_suggestion() ? 'Suggestion' : $e(mb_substr((string)($r->get('rbr_error_location') ?: $r->get('rbr_error_message')), 0, 80))) . '</small>',
+			Markup::format('<a href="/plugins/bug_reports/admin/admin_bug_report?rbr_received_bug_report_id=%d">Report %d</a>', (int)$r->key, (int)$r->key),
+			LibraryFunctions::convert_time($r->get('rbr_received_time'), 'UTC', $tz, 'M j, g:i A'),
+			Markup::format('<a href="?view=all&amp;host=%s">%s</a>', urlencode((string)$r->get('rbr_claimed_host')), (string)$r->get('rbr_claimed_host')),
+			Markup::format('<a href="?view=all&amp;version=%s">%s</a>', urlencode((string)$r->get('rbr_claimed_version')), (string)$r->get('rbr_claimed_version')),
+			$verdicts[$r->get('rbr_verdict')] ?? (string)$r->get('rbr_verdict'),
+			Markup::format('<small>%s</small>', $r->is_suggestion() ? 'Suggestion' : mb_substr((string)($r->get('rbr_error_location') ?: $r->get('rbr_error_message')), 0, 80)),
 			(int)$r->get('rbr_occurrences') . ((bool)$r->get('rbr_automatic') ? ' (automatic)' : ''),
-			$e(ReceivedBugReport::state_words($r->status(), $r->get('rbr_snooze_until'), $r->get('rbr_ignored_through'), $tz, $r->get('rbr_fixed_in'))),
+			ReceivedBugReport::state_words($r->status(), $r->get('rbr_snooze_until'), $r->get('rbr_ignored_through'), $tz, $r->get('rbr_fixed_in')),
 		));
 	}
 	$page->endtable($pager);

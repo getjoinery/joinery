@@ -133,4 +133,28 @@ ok('collapses repeated slashes', $norm === 'foo/bar/baz', var_export($norm, true
 $trim = RouteHelper::validatePath('/leading/and/trailing/');
 ok('trims leading+trailing slashes', $trim === 'leading/and/trailing', var_export($trim, true));
 
+section('one spelling of a request address');
+foreach (array('/', '/login', '/login/', '/blog/a-post?x=//y&z=/./', '/files/a%2Fb.txt', '/x/..y/z', '/caf%C3%A9', 'https://site.test/x', '') as $clean) {
+	ok('already clean: ' . var_export($clean, true), RouteHelper::cleanRequestUri($clean) === null, var_export(RouteHelper::cleanRequestUri($clean), true));
+}
+foreach (array(
+	'//login' => '/login',
+	'//evil.example/x?y=1' => '/evil.example/x?y=1',
+	'/./login' => '/login',
+	'/login/.' => '/login',
+	'/login//' => '/login/',
+	'/a//b/./c/?q=//k' => '/a/b/c/?q=//k',
+	'/%2e/login' => '/login',
+	'/%252e/login' => '/login',
+	'///' => '/',
+) as $typed => $want) {
+	$got = RouteHelper::cleanRequestUri($typed);
+	ok("$typed becomes $want", $got === $want, var_export($got, true));
+	ok("and $want is clean when asked again", RouteHelper::cleanRequestUri($want) === null);
+	ok("and it is a path on this site", SessionControl::is_local_path($want));
+}
+foreach (array('//evil.example/../login', '/a/../b', '/a/%2e%2e/b', '/a/%252e%252e/b', '/..') as $refused) {
+	ok("$refused is refused", RouteHelper::cleanRequestUri($refused) === false, var_export(RouteHelper::cleanRequestUri($refused), true));
+}
+
 harness_finish();

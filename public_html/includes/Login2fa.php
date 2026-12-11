@@ -43,6 +43,7 @@ class Login2fa {
 			$_SESSION['totp_pending_from_cookie']);
 
 		$session->store_session_variables($user);
+		$session->mark_known_device($user);
 		Login::record($user->key, Login::LOGIN_FORM);
 
 		// The key both cookies below are signed with, minted once on this object

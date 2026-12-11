@@ -210,7 +210,7 @@
 			$deleted = 'DELETED';
 		}
 		elseif(!$file->bytes_present()){
-			$deleted = '<span class="badge badge-warning" title="The record has no stored bytes: open it to upload again or delete">Missing</span>';
+			$deleted = Markup::of('<span class="badge badge-warning" title="The record has no stored bytes: open it to upload again or delete">Missing</span>');
 		}
 		// Not every file has an owner: legacy rows predate the column being filled,
 		// and loading a User with no key throws. Ask before constructing — an
@@ -224,13 +224,13 @@
 		$rowvalues = array();
 		// One call decides thumbnail-or-icon, and degrades to the icon if the
 		// thumbnail turns out not to load — see File::thumbnail_html().
-		array_push($rowvalues, $file->thumbnail_html('avatar', 'jy-file-thumb'));
-		array_push($rowvalues, '<a href="/admin/admin_file?fil_file_id='.$file->key.'">'.htmlspecialchars($file->get('fil_title')).'</a> '. $deleted);
+		array_push($rowvalues, Markup::of($file->thumbnail_html('avatar', 'jy-file-thumb')));
+		array_push($rowvalues, Markup::format('<a href="/admin/admin_file?fil_file_id=%d">%s</a> %s', (int)$file->key, $file->get('fil_title'), $deleted));
 		array_push($rowvalues, $file->get('fil_type'));
 
 		array_push($rowvalues,  LibraryFunctions::convert_time($file->get('fil_create_time'), "UTC", $session->get_timezone()));
 		
-		array_push($rowvalues, htmlspecialchars($owner_name));
+		array_push($rowvalues, $owner_name);
 		$page->disprow($rowvalues);
 	}
 		

@@ -1,6 +1,6 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "0.9.6",
+    "version": "0.9.7",
     "contracts": {
         "signal_subscriber": [
             {"name": "email_lists_address_verified", "class": "EmailListSubscriptions", "method": "on_email_verified", "signals": ["account.email_verified"]}

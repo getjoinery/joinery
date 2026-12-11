@@ -3,7 +3,7 @@
 /**
  * Admin: Webhooks — the list. See adm/logic/admin_webhooks_logic.php.
  *
- * @version 1.0
+ * @version 1.1
  */
 require_once(PathHelper::getIncludePath('adm/logic/admin_webhooks_logic.php'));
 
@@ -34,13 +34,12 @@ foreach ($page_vars['receivers'] as $receiver) {
 	$signals = $receiver->wants_all_signals() ? 'All' : (string)count($receiver->signals());
 
 	$page->disprow(array(
-		'<a href="/admin/admin_webhook?sgr_signal_receiver_id=' . $id . '">'
-			. htmlspecialchars((string)$receiver->get('sgr_name')) . '</a>',
-		htmlspecialchars($host),
+		Markup::format('<a href="/admin/admin_webhook?sgr_signal_receiver_id=%d">%s</a>', $id, (string)$receiver->get('sgr_name')),
+		$host,
 		$signals,
 		$receiver->get('sgr_is_active') ? 'Active' : 'Paused',
 		$summary['last_delivered']
-			? htmlspecialchars(LibraryFunctions::convert_time($summary['last_delivered'], 'UTC', $tz, 'M j, g:i A'))
+			? LibraryFunctions::convert_time($summary['last_delivered'], 'UTC', $tz, 'M j, g:i A')
 			: 'Never',
 		(string)$summary['waiting'],
 		(string)$summary['given_up'],

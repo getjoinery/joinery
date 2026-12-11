@@ -104,7 +104,7 @@ $box_vars =	array(
 	'title' => 'Email Content',
 );
 $page->tableheader($headers, $box_vars);
-$rowtotals = array("<b>Totals</b>", 0);
+$rowtotals = array(Markup::of("<b>Totals</b>"), 0);
 foreach ($email_content_stats as $email_stats => $values){
 
 	$rowvalues = array();
@@ -147,7 +147,7 @@ $box_vars =	array(
 	'title' => 'Email Mediums',
 );
 $page->tableheader($headers, $box_vars);
-$rowtotals = array("<b>Totals</b>", 0);
+$rowtotals = array(Markup::of("<b>Totals</b>"), 0);
 foreach ($email_medium_stats as $email_stats => $values){
 
 	$rowvalues = array();
@@ -191,7 +191,7 @@ $box_vars =	array(
 	'title' => 'Email Campaigns',
 );
 $page->tableheader($headers, $box_vars);
-$rowtotals = array("<b>Totals</b>", 0);
+$rowtotals = array(Markup::of("<b>Totals</b>"), 0);
 foreach ($email_campaign_stats as $email_stats => $values){
 
 	$rowvalues = array();
@@ -234,7 +234,7 @@ $box_vars =	array(
 	'title' => 'Email Sources',
 );
 $page->tableheader($headers, $box_vars);
-$rowtotals = array("<b>Totals</b>", 0);
+$rowtotals = array(Markup::of("<b>Totals</b>"), 0);
 foreach ($email_source_stats as $email_stats => $values){
 
 	$rowvalues = array();

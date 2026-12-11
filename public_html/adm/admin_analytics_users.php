@@ -86,14 +86,14 @@ foreach ($page_vars['domaincounts'] as $domain => $values)
 }
 
 $rowtotals = array();
-array_push($rowtotals, '<b>Totals</b>');
+array_push($rowtotals, Markup::of('<b>Totals</b>'));
 array_push($rowtotals, number_format($grandtotal));
 array_push($rowtotals, number_format($grandtotalv));
 array_push($rowtotals, $percent($grandtotalv, $grandtotal));
 $page->disprow($rowtotals);
 
 $rowtotals = array();
-array_push($rowtotals, '<b>Totals (Excluding Domains Under Minimum)</b>');
+array_push($rowtotals, Markup::of('<b>Totals (Excluding Domains Under Minimum)</b>'));
 array_push($rowtotals, number_format($grandtotalf));
 array_push($rowtotals, number_format($grandtotalvf));
 array_push($rowtotals, $percent($grandtotalvf, $grandtotalf));

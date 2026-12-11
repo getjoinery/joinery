@@ -9,6 +9,7 @@
  * from somewhere else (spec release_transparency, D7). Anything not signed by
  * Joinery is listed apart, said plainly as not logged.
  *
+ * @version 1.3 - table cells are text unless marked as HTML (Markup)
  * @version 1.2 - a managed site gets Update now too, under a line naming its management node
  * @version 1.1 - the list of packages our key did not sign is titled Not signed by Joinery: it also holds
  *                packages found in the site's files, which nobody installed with Install anyway
@@ -147,10 +148,10 @@ $page->end_box();
 
 // ---- Install history -------------------------------------------------------
 $outcome_words = array(
-	ReleaseInstall::INSTALLED   => '<span class="badge bg-success">Installed</span>',
-	ReleaseInstall::REFUSED     => '<span class="badge bg-danger">Refused</span>',
-	ReleaseInstall::ROLLED_BACK => '<span class="badge bg-warning">Rolled back</span>',
-	ReleaseInstall::STOPPED     => '<span class="badge bg-secondary">Stopped</span>',
+	ReleaseInstall::INSTALLED   => Markup::of('<span class="badge bg-success">Installed</span>'),
+	ReleaseInstall::REFUSED     => Markup::of('<span class="badge bg-danger">Refused</span>'),
+	ReleaseInstall::ROLLED_BACK => Markup::of('<span class="badge bg-warning">Rolled back</span>'),
+	ReleaseInstall::STOPPED     => Markup::of('<span class="badge bg-secondary">Stopped</span>'),
 );
 if (count($history) === 0) {
 	$page->begin_box(array('title' => 'Install history'));
@@ -163,19 +164,20 @@ if (count($history) === 0) {
 		$outcome = (string)$row->get('rin_outcome');
 		if ($outcome === ReleaseInstall::INSTALLED) {
 			$details = $row->get('rin_core_commit')
-				? 'Commit ' . admin_updates_commit_link(ReleaseProvenance::CORE_REPO, (string)$row->get('rin_core_commit'))
-					. ($row->get('rin_log_index') !== null
-						? ', log entry <code>' . (int)$row->get('rin_log_index') . '</code>'
+				? Markup::format('Commit %s%s',
+					Markup::of(admin_updates_commit_link(ReleaseProvenance::CORE_REPO, (string)$row->get('rin_core_commit'))),
+					$row->get('rin_log_index') !== null
+						? Markup::format(', log entry <code>%d</code>', (int)$row->get('rin_log_index'))
 						: '')
-				: '<span class="text-muted">A release from before releases were logged.</span>';
+				: Markup::of('<span class="text-muted">A release from before releases were logged.</span>');
 		} else {
-			$details = htmlspecialchars((string)$row->get('rin_detail'));
+			$details = Markup::format('%s', (string)$row->get('rin_detail'));
 		}
 		$page->disprow(array(
-			htmlspecialchars($row->get_local('rin_create_time')),
-			htmlspecialchars((string)$row->get('rin_from_version')),
-			htmlspecialchars((string)$row->get('rin_to_version')),
-			$outcome_words[$outcome] ?? htmlspecialchars($outcome),
+			$row->get_local('rin_create_time'),
+			(string)$row->get('rin_from_version'),
+			(string)$row->get('rin_to_version'),
+			$outcome_words[$outcome] ?? $outcome,
 			$details,
 		));
 	}
@@ -192,14 +194,14 @@ if ($sideloaded === array()) {
 		array('title' => 'Not signed by Joinery'));
 	foreach ($sideloaded as $item) {
 		$page->disprow(array(
-			htmlspecialchars($item['name']),
-			htmlspecialchars(ucfirst($item['type'])),
-			htmlspecialchars($item['version']),
+			$item['name'],
+			ucfirst($item['type']),
+			$item['version'],
 			$item['trust'] === 'unlogged' ? 'Signed by Joinery, but not in the public log'
 				: ($item['trust'] === 'sandboxed' ? 'Not verified as Joinery\'s (a sandboxed plugin)'
 					: ($item['trust'] === AbstractExtensionManager::TRUST_FOUND ? 'Not signed by Joinery; found in the site\'s files' : 'Not signed by Joinery')),
-			htmlspecialchars($item['approval']['who'] ?? 'not recorded'),
-			htmlspecialchars($item['approval']['when'] ?? ''),
+			$item['approval']['who'] ?? 'not recorded',
+			$item['approval']['when'] ?? '',
 		));
 	}
 	$page->endtable();
@@ -212,10 +214,10 @@ if ($forks !== array()) {
 	$page->tableheader(array('Name', 'Type', 'Version here', 'Version Joinery ships'), array('title' => 'Kept out of updates'));
 	foreach ($forks as $fork) {
 		$page->disprow(array(
-			htmlspecialchars($fork['name']),
-			htmlspecialchars(ucfirst($fork['type'])),
-			htmlspecialchars($fork['version']),
-			htmlspecialchars($fork['shipped'] !== '' ? $fork['shipped'] : 'unknown'),
+			$fork['name'],
+			ucfirst($fork['type']),
+			$fork['version'],
+			$fork['shipped'] !== '' ? $fork['shipped'] : 'unknown',
 		));
 	}
 	$page->endtable();

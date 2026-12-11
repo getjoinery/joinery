@@ -3,7 +3,7 @@
 /**
  * Admin conversation list
  *
- * @version 1.1
+ * @version 1.2
  * @changelog 1.1 - a Kind column: group name where there is one, and the
  *   protection level where it is above Standard.
  */
@@ -85,7 +85,7 @@ foreach ($conversations as $cnv) {
 	foreach ($participants as $p) {
 		$participant_user_id = (int)$p->get('cnp_usr_user_id');
 		$participant_names[] = isset($participant_users[$participant_user_id])
-			? PublicPageBase::admin_user_link($participant_users[$participant_user_id])
+			? Markup::of(PublicPageBase::admin_user_link($participant_users[$participant_user_id]))
 			: 'User #' . $participant_user_id;
 	}
 
@@ -96,7 +96,7 @@ foreach ($conversations as $cnv) {
 	if (isset($latest_message_of[(int)$cnv->key])) {
 		$latest = $latest_message_of[(int)$cnv->key];
 		try {
-			$latest_preview = htmlspecialchars(substr(strip_tags((string)$latest->get('msg_body')), 0, 50), ENT_QUOTES, 'UTF-8');
+			$latest_preview = substr(strip_tags((string)$latest->get('msg_body')), 0, 50);
 		} catch (VaultLockedException $e) {
 			// A protected conversation shows a preview to nobody, here included.
 			$latest_preview = 'Protected';
@@ -109,25 +109,25 @@ foreach ($conversations as $cnv) {
 	// A named thread, or one with more than two people in it, is a group; the
 	// name is what the members see, so it is what an administrator should see.
 	$kind = $cnv->get('cnv_subject')
-		? 'Group: ' . htmlspecialchars($cnv->get('cnv_subject'), ENT_QUOTES, 'UTF-8')
+		? 'Group: ' . $cnv->get('cnv_subject')
 		: (count($participants) > 2 ? 'Group' : 'Direct');
 	$level = $cnv->protection_level();
 	if ($level !== ProtectionLevel::STANDARD) {
 		// The level as members' chip shows it; hover names the add-ons.
 		$addons = $cnv->sealed_exits_only() ? array(ProtectionLevelPicker::ADDON_SEALED_EXITS_ONLY) : array();
-		$kind .= ' &middot; <span title="' . htmlspecialchars(ProtectionLevelPicker::summaryTitle($level, $addons), ENT_QUOTES, 'UTF-8') . '">'
-			. htmlspecialchars(ProtectionLevelPicker::summary($level, $addons), ENT_QUOTES, 'UTF-8') . '</span>';
+		$kind = Markup::format('%s &middot; <span title="%s">%s</span>', $kind,
+			ProtectionLevelPicker::summaryTitle($level, $addons), ProtectionLevelPicker::summary($level, $addons));
 	}
 
 	$rowvalues = array();
 	$rowvalues[] = $cnv->key;
 	$rowvalues[] = $kind;
-	$rowvalues[] = implode(', ', $participant_names);
+	$rowvalues[] = Markup::join($participant_names, ', ');
 	$rowvalues[] = $message_count;
 	$rowvalues[] = $latest_preview ? '"' . $latest_preview . '..."' : '-';
 	$rowvalues[] = $latest_time ?: '-';
 	$rowvalues[] = $status;
-	$rowvalues[] = '<a href="/admin/admin_conversation?cnv_conversation_id=' . (int)$cnv->key . '">View</a>';
+	$rowvalues[] = Markup::format('<a href="/admin/admin_conversation?cnv_conversation_id=%d">View</a>', (int)$cnv->key);
 
 	$page->disprow($rowvalues);
 }

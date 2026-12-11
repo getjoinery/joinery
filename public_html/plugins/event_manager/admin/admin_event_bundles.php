@@ -54,19 +54,19 @@
 
 		$rowvalues = array();
 
-		array_push($rowvalues, "<a href='/plugins/event_manager/admin/admin_event_bundle?grp_group_id=$group->key'>".$group->get('grp_name')."</a> ");
+		array_push($rowvalues, Markup::format("<a href='/plugins/event_manager/admin/admin_event_bundle?grp_group_id=%d'>%s</a> ", $group->key, (string)$group->get('grp_name')));
 
 		$num = (string)$group->get_member_count();
 		array_push($rowvalues, $num);
 
 		array_push($rowvalues, LibraryFunctions::convert_time($group->get('grp_update_time'), "UTC", $session->get_timezone(), 'M j, Y'));
 
-		$delform = AdminPage::action_button('Delete', '/admin/admin_group_permanent_delete', [
+		$delform = Markup::of(AdminPage::action_button('Delete', '/admin/admin_group_permanent_delete', [
 			'hidden'  => ['action' => 'remove', 'grp_group_id' => $group->key],
 			'model'   => $group,
 			'verb'    => 'permanent_delete',
 			'confirm' => 'Are you sure you want to delete this bundle?',
-		]);
+		]));
 
 		array_push($rowvalues, $delform);
 

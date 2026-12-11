@@ -35,5 +35,83 @@ check(SessionControl::is_safe_return('/profile?a=1') && !SessionControl::is_safe
 check(strpos((string)SessionControl::stepup_redirect("/\t/evil.com")->redirect, rawurlencode('/profile')) !== false,
 	'stepup_redirect sends a bad return to /profile too');
 
+section('The stored return is a path on this site or nothing');
+// A page is served at more than one spelling of its address, and the stored
+// return is the address as it was typed: //other.site/../admin/admin_users is
+// this site's page and another site's address.
+$session = SessionControl::get_instance();
+$kept_uri = $_SERVER['REQUEST_URI'] ?? null;
+$kept_return = $_SESSION['returnurl'] ?? null;
+$session->set_return('/admin/admin_users?page=2');
+check($session->get_return() === '/admin/admin_users?page=2', 'a local path is stored and read back');
+foreach (array('//evil.example/../admin/admin_users' => 'two leading slashes', "/\\evil.example/x" => 'slash-backslash',
+		'https://evil.example/' => 'absolute') as $bad => $why) {
+	$_SERVER['REQUEST_URI'] = $bad;
+	$session->set_return();
+	// A backslash in the request address is stored encoded, which a browser
+	// reads as a plain character: no longer another site's address.
+	$stored = $session->get_return();
+	check($stored === false || ($stored[1] !== '/' && strpos($stored, '\\') === false),
+		'the request address is not stored as another site\'s: ' . $why, json_encode($stored));
+	$session->set_return('/profile');
+	$session->set_return($bad);
+	check($session->get_return() === false, 'nor is it when handed in: ' . $why, json_encode($session->get_return()));
+	$_SESSION['returnurl'] = $bad;
+	check($session->get_return() === false, 'and one already in a session is not read back: ' . $why);
+}
+$_SERVER['REQUEST_URI'] = '/admin/admin_users?searchterm=a\\b';
+$session->set_return();
+check($session->get_return() === '/admin/admin_users?searchterm=a%5Cb',
+	'a backslash a browser left in the query string is encoded, and the page still has a way back', json_encode($session->get_return()));
+if ($kept_uri === null) { unset($_SERVER['REQUEST_URI']); } else { $_SERVER['REQUEST_URI'] = $kept_uri; }
+$_SESSION['returnurl'] = $kept_return;
+
+section('Every page that takes a return address asks the one test');
+// A hand-rolled check is how a tab got through: these files are the ones that
+// take a return or redirect address from a request, and each must ask
+// SessionControl (is_local_path, is_safe_return or same_site_return).
+foreach (array('logic/test_mode_logic.php', 'logic/oauth_callback_logic.php', 'adm/logic/admin_oauth_providers_logic.php',
+		'includes/AdminPage.php', 'includes/ErrorClasses.php', 'includes/ApiAuthEndpoint.php',
+		'plugins/joinery_pages/data/ab_tests_class.php') as $rel) {
+	$src = (string)file_get_contents(PathHelper::getIncludePath($rel));
+	check(strpos($src, 'SessionControl::is_local_path(') !== false, $rel . ' asks SessionControl::is_local_path()');
+	check(!preg_match('/\[1\]\s*(!==|===|!=|==)\s*[\'"]\/[\'"]/', $src), $rel . ' has no second-character test of its own');
+}
+$hand_rolled = array();
+foreach (array('logic', 'adm', 'views', 'includes', 'data', 'ajax', 'api', 'plugins') as $dir) {
+	$walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getIncludePath($dir), FilesystemIterator::SKIP_DOTS));
+	foreach ($walk as $file) {
+		$path = $file->getPathname();
+		if ($file->getExtension() !== 'php' || strpos($path, '/tests/') !== false || strpos($path, '/vendor/') !== false) { continue; }
+		if (preg_match('/\$\w+\[1\]\s*(!==|===|!=|==)\s*[\'"]\/[\'"]/', (string)file_get_contents($path))) {
+			$hand_rolled[] = substr($path, strlen(rtrim(PathHelper::getIncludePath(''), '/')) + 1);
+		}
+	}
+}
+// The opposite walk: a redirect fed straight from the address as typed, or
+// from the referring page, with no is_local_path() in the same statement or
+// the three lines before it.
+$raw_redirects = array();
+foreach (array('logic', 'adm', 'views', 'includes', 'data', 'ajax', 'api', 'plugins') as $dir) {
+	$walk = new RecursiveIteratorIterator(new RecursiveDirectoryIterator(PathHelper::getIncludePath($dir), FilesystemIterator::SKIP_DOTS));
+	foreach ($walk as $file) {
+		$path = $file->getPathname();
+		if ($file->getExtension() !== 'php' || strpos($path, '/tests/') !== false || strpos($path, '/vendor/') !== false) { continue; }
+		$lines = file($path);
+		foreach ($lines as $n => $line) {
+			if (!preg_match('/(::redirect\(|Location:)[^;]*\$_SERVER\[[\'"](REQUEST_URI|HTTP_REFERER)/', $line)) { continue; }
+			// Handed to the step-up page as its return, which checks it (same_site_return), or anchored to this site's host.
+			if (strpos($line, '/profile/verify-stepup?return=') !== false || strpos($line, "\$_SERVER['HTTP_HOST']") !== false) { continue; }
+			if (strpos(implode('', array_slice($lines, max(0, $n - 3), 4)), 'is_local_path(') !== false) { continue; }
+			$raw_redirects[] = substr($path, strlen(rtrim(PathHelper::getIncludePath(''), '/')) + 1) . ':' . ($n + 1);
+		}
+	}
+}
+check($raw_redirects === array(), 'no redirect is fed from the address as typed without the test', implode(', ', $raw_redirects));
+sort($hand_rolled);
+// The helper itself, and PageOutline, which reads an HTML closing tag.
+check($hand_rolled === array('includes/PageOutline.php', 'includes/SessionControl.php'),
+	'no other file tests an address by its second character', implode(', ', $hand_rolled));
+
 harness_finish();
 ?>

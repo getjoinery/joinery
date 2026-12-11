@@ -5,7 +5,7 @@
  * restore or remove for good. Day-to-day moderation (pin, lock, move, remove)
  * happens on the topic page itself, under Moderate.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -38,24 +38,25 @@ foreach ($topics as $topic) {
 	if ($topic->get('ftp_is_pinned')) $flags[] = 'pinned';
 	if ($topic->get('ftp_is_locked')) $flags[] = 'locked';
 	if (!$topic->get('ftp_is_approved')) $flags[] = 'awaiting approval';
-	$title = htmlspecialchars((string)$topic->get('ftp_title')) . ($flags ? ' <small class="text-muted">(' . implode(', ', $flags) . ')</small>' : '');
+	$title = Markup::format('%s%s', (string)$topic->get('ftp_title'), $flags ? Markup::format(' <small class="text-muted">(%s)</small>', implode(', ', $flags)) : '');
 	$hidden = array('ftp_forum_topic_id' => $id);
 	$actions = '';
 	if ($show === 'deleted') {
-		$actions = AdminPage::action_button('Restore', '/plugins/forum/admin/admin_forum_topics', array('hidden' => $hidden + array('action' => 'restore')))
-			. ' ' . AdminPage::action_button('Remove for good', '/plugins/forum/admin/admin_forum_topics', array(
+		$actions = Markup::format('%s %s',
+			Markup::of(AdminPage::action_button('Restore', '/plugins/forum/admin/admin_forum_topics', array('hidden' => $hidden + array('action' => 'restore')))),
+			Markup::of(AdminPage::action_button('Remove for good', '/plugins/forum/admin/admin_forum_topics', array(
 				'hidden'        => $hidden + array('action' => 'purge'),
 				'confirm'       => 'Remove "' . $topic->get('ftp_title') . '" and every post, like and attachment in it for good? This cannot be undone.',
 				'confirm_typed' => 'remove',
 				'class'         => 'btn btn-danger btn-sm',
-			));
+			))));
 	}
 	$page->disprow(array(
-		$show === 'deleted' ? $title : '<a href="' . htmlspecialchars($topic->url()) . '">' . $title . '</a>',
-		$category ? htmlspecialchars((string)$category->get('fcg_name')) : '—',
-		htmlspecialchars(Forum::person($topic->get('ftp_usr_user_id'))['name']),
+		$show === 'deleted' ? $title : Markup::format('<a href="%s">%s</a>', $topic->url(), $title),
+		$category ? (string)$category->get('fcg_name') : '—',
+		Forum::person($topic->get('ftp_usr_user_id'))['name'],
 		(int)$topic->get('ftp_reply_count'),
-		htmlspecialchars((string)LibraryFunctions::convert_time($topic->get('ftp_last_post_time'), 'UTC', $tz, 'M j, Y g:i A')),
+		(string)LibraryFunctions::convert_time($topic->get('ftp_last_post_time'), 'UTC', $tz, 'M j, Y g:i A'),
 		$actions,
 	));
 }

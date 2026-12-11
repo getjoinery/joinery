@@ -35,7 +35,7 @@ $page->tableheader($headers, $table_options, $pager);
 foreach ($contact_types as $contact_type){
 
 	$rowvalues = array();
-	array_push($rowvalues, '<a href="/admin/admin_contact_type?ctt_contact_type_id='.$contact_type->key.'">'.$contact_type->get('ctt_name').'</a>');
+	array_push($rowvalues, Markup::format('<a href="/admin/admin_contact_type?ctt_contact_type_id=%d">%s</a>', (int)$contact_type->key, $contact_type->get('ctt_name')));
 	array_push($rowvalues, $contact_type->get('ctt_description'));
 
 	$status = 'Active';

@@ -583,7 +583,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                                     <td>
                                         <ul class="mb-0 ps-3">
                                             <?php foreach ($diagnosis['reasons'] as $reason): ?>
-                                                <li style="font-size: 0.9rem;"><?= $reason ?></li>
+                                                <li style="font-size: 0.9rem;"><?= htmlspecialchars((string)$reason, ENT_QUOTES, 'UTF-8') ?></li>
                                             <?php endforeach; ?>
                                         </ul>
                                     </td>
@@ -655,21 +655,20 @@ $page->begin_box(array('altlinks' => $altlinks));
             // URL column with link
             if (strpos($item['url'], 'non-cacheable') !== false) {
                 // This is our summary row for nostatic entries
-                array_push($rowvalues, '<em>' . htmlspecialchars($item['url']) . '</em>');
+                array_push($rowvalues, Markup::format('<em>%s</em>', $item['url']));
             } else {
-                $url_html = '<a href="' . htmlspecialchars($item['url']) . '" target="_blank">' .
-                           htmlspecialchars($item['url']) . '</a>';
+                $url_html = Markup::format('<a href="%s" target="_blank">%s</a>', $item['url'], $item['url']);
                 array_push($rowvalues, $url_html);
             }
 
             // Status column
             $status_badge = '';
             if ($item['status'] === 'cached') {
-                $status_badge = '<span class="badge bg-success text-white">Cached</span>';
+                $status_badge = Markup::of('<span class="badge bg-success text-white">Cached</span>');
             } elseif ($item['status'] === 'nostatic') {
-                $status_badge = '<span class="badge bg-warning text-dark">Not Cacheable</span>';
+                $status_badge = Markup::of('<span class="badge bg-warning text-dark">Not Cacheable</span>');
             } else {
-                $status_badge = '<span class="badge bg-secondary text-white">' . htmlspecialchars($item['status']) . '</span>';
+                $status_badge = Markup::format('<span class="badge bg-secondary text-white">%s</span>', $item['status']);
             }
             array_push($rowvalues, $status_badge);
 
@@ -685,19 +684,18 @@ $page->begin_box(array('altlinks' => $altlinks));
 
             // Actions column
             if ($item['status'] === 'cached') {
-                $action_form = AdminPage::action_button('Invalidate', '/admin/admin_static_cache', [
+                $action_form = Markup::format('%s %s', Markup::of(AdminPage::action_button('Invalidate', '/admin/admin_static_cache', [
                                    'hidden' => ['action' => 'invalidate_url', 'url' => $item['url']],
-                               ]);
-                $action_form .= ' ' . AdminPage::action_button('Delete', '/admin/admin_static_cache', [
+                               ])), Markup::of(AdminPage::action_button('Delete', '/admin/admin_static_cache', [
                                    'hidden'  => ['action' => 'delete_from_index', 'url' => $item['url']],
                                    'confirm' => 'Delete this URL from the cache index?',
-                               ]);
+                               ])));
                 array_push($rowvalues, $action_form);
             } elseif ($item['status'] === 'nostatic') {
-                $action_form = AdminPage::action_button('Delete', '/admin/admin_static_cache', [
+                $action_form = Markup::of(AdminPage::action_button('Delete', '/admin/admin_static_cache', [
                                    'hidden'  => ['action' => 'delete_from_index', 'url' => $item['url']],
                                    'confirm' => 'Delete this URL from the cache index?',
-                               ]);
+                               ]));
                 array_push($rowvalues, $action_form);
             } else {
                 array_push($rowvalues, '-');

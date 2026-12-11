@@ -47,9 +47,9 @@ foreach ($mappings as $mapping){
 	}
 
 	$rowvalues = array();
-	array_push($rowvalues, "<a href='/plugins/store/admin/admin_store_product_mapping_edit?msp_mobile_store_product_id=$mapping->key'>".htmlspecialchars($mapping->get('msp_store_product_id'))."</a>");
+	array_push($rowvalues, Markup::format("<a href='/plugins/store/admin/admin_store_product_mapping_edit?msp_mobile_store_product_id=%d'>%s</a>", $mapping->key, $mapping->get('msp_store_product_id')));
 	array_push($rowvalues, $store_labels[$mapping->get('msp_store')] ?? $mapping->get('msp_store'));
-	array_push($rowvalues, htmlspecialchars($product_label));
+	array_push($rowvalues, $product_label);
 	array_push($rowvalues, $mapping->get('msp_is_active') ? 'Active' : 'Inactive');
 
 	$page->disprow($rowvalues);

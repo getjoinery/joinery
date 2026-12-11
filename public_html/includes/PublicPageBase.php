@@ -2251,7 +2251,13 @@ abstract class PublicPageBase {
 		}
 		$i = 0;
 		foreach ($dataarray as $value) {
-			if ($value == "") {
+			// A cell is text, escaped here, unless the page built it as Markup
+			// (Markup::format(), Markup::of()), which is printed as built.
+			if (!($value instanceof Markup)) {
+				$value = htmlspecialchars((string)$value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+			}
+			$value = (string)$value;
+			if ($value === '') {
 				$value = "&nbsp";
 			}
 			// The header is HTML; the label is its text, escaped once.

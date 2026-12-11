@@ -470,7 +470,12 @@ class AbTestVersionsPanel {
 			$_SESSION['abtest_flash_error'] = $e->getMessage();
 		}
 
-		$redirect = $_SERVER['REQUEST_URI'] ?? '/plugins/joinery_pages/admin/admin_ab_tests';
+		// Back to the page as it was asked for, when that is a path on this
+		// site: an address is served at more than one spelling.
+		$redirect = (string)($_SERVER['REQUEST_URI'] ?? '');
+		if (!SessionControl::is_local_path($redirect)) {
+			$redirect = '/plugins/joinery_pages/admin/admin_ab_tests';
+		}
 		header('Location: ' . $redirect);
 		exit();
 	}

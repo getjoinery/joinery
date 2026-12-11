@@ -90,37 +90,37 @@ foreach ($rows as $row) {
 	$rowvalues = array();
 
 	$edit_url = '/admin/admin_seo_page_edit?spm_id=' . (int)$row->key;
-	$rowvalues[] = '<a href="' . $edit_url . '"><code>' . htmlspecialchars($row->get('spm_path')) . '</code></a>';
+	$rowvalues[] = Markup::format('<a href="%s"><code>%s</code></a>', $edit_url, $row->get('spm_path'));
 
 	$ent_type = $row->get('spm_entity_type');
 	$ent_id   = $row->get('spm_entity_id');
 	$ent_disp = $ent_type
-		? htmlspecialchars($ent_type) . ($ent_id ? ' #' . (int)$ent_id : '')
-		: '<em>static</em>';
+		? $ent_type . ($ent_id ? ' #' . (int)$ent_id : '')
+		: Markup::of('<em>static</em>');
 	$rowvalues[] = $ent_disp;
 
 	$title = $row->get('spm_title');
 	if ($title) {
-		$rowvalues[] = htmlspecialchars(mb_substr($title, 0, 60));
+		$rowvalues[] = mb_substr($title, 0, 60);
 	} else {
-		$rowvalues[] = '<em style="color:#888;">default</em>';
+		$rowvalues[] = Markup::of('<em style="color:#888;">default</em>');
 	}
 
 	$desc = $row->get('spm_meta_description');
 	if ($desc) {
-		$rowvalues[] = htmlspecialchars(mb_substr($desc, 0, 80));
+		$rowvalues[] = mb_substr($desc, 0, 80);
 	} else {
-		$rowvalues[] = '<em style="color:#888;">default</em>';
+		$rowvalues[] = Markup::of('<em style="color:#888;">default</em>');
 	}
 
-	$rowvalues[] = $row->get('spm_noindex') ? '<span style="color:#a00;">noindex</span>' : '';
+	$rowvalues[] = $row->get('spm_noindex') ? Markup::of('<span style="color:#a00;">noindex</span>') : '';
 
 	$mtime = $row->get('spm_update_time') ?: $row->get('spm_create_time');
 	$rowvalues[] = $mtime
-		? htmlspecialchars(LibraryFunctions::convert_time($mtime, 'UTC', $session->get_timezone(), 'M j, Y'))
+		? LibraryFunctions::convert_time($mtime, 'UTC', $session->get_timezone(), 'M j, Y')
 		: '';
 
-	$rowvalues[] = '<a class="btn btn-sm btn-secondary" href="' . $edit_url . '">Edit</a>';
+	$rowvalues[] = Markup::format('<a class="btn btn-sm btn-secondary" href="%s">Edit</a>', $edit_url);
 
 	$page->disprow($rowvalues);
 }

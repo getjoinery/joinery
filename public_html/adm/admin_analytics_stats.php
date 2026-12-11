@@ -71,7 +71,7 @@ $box_vars =	array(
 );
 $page->tableheader($headers, $box_vars);
 
-$rowtotals = array("<b>Totals</b>", 0);
+$rowtotals = array(Markup::of("<b>Totals</b>"), 0);
 
 foreach ($page_vars['page_visitors'] as $page_visitor => $values)
 {
@@ -99,7 +99,7 @@ $box_vars =	array(
 );
 $page->tableheader($headers, $box_vars);
 
-$rowtotals = array("<b>Totals</b>", 0);
+$rowtotals = array(Markup::of("<b>Totals</b>"), 0);
 
 foreach ($page_vars['t404_pages'] as $t404_page => $values)
 {

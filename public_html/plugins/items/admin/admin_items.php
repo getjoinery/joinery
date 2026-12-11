@@ -69,10 +69,10 @@
 		}
 		
 		$rowvalues = array();
-		array_push($rowvalues, "<a href='/plugins/items/admin/admin_item?itm_item_id=$item->key'>".$title."</a>". $deleted);	
+		array_push($rowvalues, Markup::format("<a href='/plugins/items/admin/admin_item?itm_item_id=%s'>%s</a>%s", $item->key, $title, $deleted));	
 		array_push($rowvalues, $item->get_local('itm_create_time'));
 		array_push($rowvalues, $item->get_local('itm_published_time'));
-		array_push($rowvalues, PublicPageBase::admin_user_link($user) . ' ');
+		array_push($rowvalues, Markup::format('%s ', Markup::of(PublicPageBase::admin_user_link($user))));
 
 		if($item->get('itm_delete_time')) {
 			$status = 'Deleted';

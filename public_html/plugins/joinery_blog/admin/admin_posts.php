@@ -43,10 +43,10 @@
 		}
 
 		$rowvalues = array();
-		array_push($rowvalues, "<a href='/plugins/joinery_blog/admin/admin_post?pst_post_id=$post->key'>".$title."</a>". $deleted);
+		array_push($rowvalues, Markup::format("<a href='/plugins/joinery_blog/admin/admin_post?pst_post_id=%d'>%s</a>%s", $post->key, $title, $deleted));
 		array_push($rowvalues, $post->get_local('pst_create_time'));
 		array_push($rowvalues, $post->get_local('pst_published_time'));
-		array_push($rowvalues, PublicPageBase::admin_user_link($user) . ' ');
+		array_push($rowvalues, Markup::format('%s ', Markup::of(PublicPageBase::admin_user_link($user))));
 
 		if($post->get('pst_delete_time')) {
 			$status = 'Deleted';

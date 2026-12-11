@@ -819,9 +819,24 @@ carries both the typed text's key and the account. The typed text's count is
 kept whether or not an account has it, and every refusal reads the same, so the
 limit says nothing about which accounts exist. Nor does the time a
 refusal takes: a sign-in naming no account still spends a password check's time
-(`User::spend_password_check()`), on the website and on `auth/login`. Someone who knows an
-account's email can hold its password sign-in refused by failing on purpose;
-passkey sign-in keeps its own count and still works.
+(`User::spend_password_check()`), on the website and on `auth/login`.
+
+Someone who knows an account's email can fill its count by failing on purpose.
+That does not keep the owner out of a browser the owner has used: a browser
+that signs in to an account (password, second factor or passkey) is given the
+`kd` cookie, signed with the account's device-trust key and good for 180 days
+(`SessionControl::mark_known_device()`). The website's sign-in form counts a
+known browser's wrong passwords on a count of its own, ten in fifteen minutes
+across all of the account's known browsers
+(`RequestLogger::known_device_key()`), and does not hold it to the account's
+or the typed text's count. The cookie opens nothing and skips no factor; it
+survives sign-out, and rotating the device-trust key forgets every browser. A
+password change does not forget a browser: one that signed in before keeps its
+separate count and nothing else. A known browser's wrong password is logged
+under the known browsers' key and carries no account id, so a query of failed
+sign-ins by account does not include it. A
+browser the account has never seen, and `auth/login`, are held to the
+account's count; passkey sign-in keeps its own count and still works.
 
 Every other limit that guards an account — second factor, step-up, password
 reset, sign-up, passkey sign-in, vault unlock, recovery checks, device-link

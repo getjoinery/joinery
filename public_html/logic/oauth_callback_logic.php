@@ -30,20 +30,11 @@ require_once(PathHelper::getIncludePath('includes/oauth/OAuth2ConsumerRegistry.p
 require_once(PathHelper::getIncludePath('includes/oauth/OAuth2Exception.php'));
 
 /**
- * Return $url if it is a safe same-site path (leading single slash, no scheme,
- * host, or backslash), otherwise null.
+ * Return $url if it is a path on this site (SessionControl::is_local_path()),
+ * otherwise null.
  */
 function oauth_callback_safe_path($url): ?string {
-    if (!is_string($url) || $url === '' || $url[0] !== '/') {
-        return null;
-    }
-    if (isset($url[1]) && $url[1] === '/') {
-        return null; // protocol-relative //evil.com
-    }
-    if (strpos($url, "\\") !== false) {
-        return null;
-    }
-    return $url;
+    return (is_string($url) && SessionControl::is_local_path($url)) ? $url : null;
 }
 
 /** Append a query param to a same-site path, respecting any existing query. */

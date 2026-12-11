@@ -110,6 +110,13 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.43 - a browser that signed in to an account is known to it (kd cookie: mark_known_device(),
+ *   has_known_device_cookie()); the sign-in form counts its wrong passwords apart from a stranger's
+ * @version 1.42 - a visitor event records a page only at an address a browser could have sent
+ *   (is_recordable_page()); the unused is_valid_page() is gone. A campaign tag that is an array, broken
+ *   UTF-8 or over 255 characters no longer fails the page.
+ * @version 1.41 - the stored return (set_return(), get_return()) is a path on this site or nothing; is_local_path()
+ *                is public, the one test for a redirect address a request supplied
  * @version 1.40 - the remember-me sign-in reads the account's address list (usr_allowed_ips), as the form does;
  *                is_safe_return() is same_site_return()'s test, so a backslash or control character is refused
  * @version 1.39 - no navigation gate applies to a page_probe viewer (the admin second-factor gate turned every admin probe away)
@@ -541,44 +548,19 @@ class SessionControl{
 		return false;
 	}
 	
-	public static function is_valid_page($page){
-		$page_parts = pathinfo($page);
-		
-		switch($page_parts['extension']){
-			
-			case 'gif':
-			return false;
+	/**
+	 * Whether a request address is recorded as a page in visitor statistics.
+	 * A browser sends a path as printable ASCII with markup characters and
+	 * spaces percent-encoded, so a path holding anything else was typed by a
+	 * program and is not a page anyone visited.
+	 */
+	public static function is_recordable_page($path): bool {
+		return is_string($path)
+			&& strlen($path) <= 254
+			&& (bool)preg_match('#^/[\x21-\x7E]*$#', $path)
+			&& strpbrk($path, '<>"`') === false;
+	}
 
-			case 'jpg':
-			return false;
-
-			case 'jpeg':
-			return false;
-
-			case 'png':
-			return false;
-
-			case 'css':
-			return false;
-
-			case 'js':
-			return false;		
-
-			case 'js':
-			return false;
-
-			case 'xml':
-			return false;
-
-			case 'ico':
-			return false;
-		
-		}
-		
-		return true;
-	}	
-	
-	
 	//TYPES:  1= WEB HIT, 3..8 = conversion/diagnostic events — see VisitorEvent::TYPE_* constants
 	/** Whether the site records built-in visitor statistics (the visitor_statistics setting). */
 	public static function visitor_statistics_on(): bool {
@@ -603,31 +585,13 @@ class SessionControl{
 		if($is_404){
 			return false;
 		}		
-		/*
-		if(!SessionControl::is_valid_page($_SERVER["REQUEST_URI"])){
+		// The address as the front door left it (RouteHelper: one spelling),
+		// without its query, and only one a browser could have sent. An event
+		// recorded outside a request (a scheduled task) has no address.
+		$page = (string)strtok((string)($_SERVER["REQUEST_URI"] ?? ''), '?');
+		if($page !== '' && !self::is_recordable_page($page)){
 			return false;
 		}
-		
-		if (!filter_var('http://fillerurl.com'.$_SERVER["REQUEST_URI"], FILTER_VALIDATE_URL)) {
-			return false;
-		}
-
-		//REMOVE INVALID URL
-		$page = strtok($_SERVER["REQUEST_URI"],'?');
-		if($page == '/api'){
-			return false;
-		}
-		
-		//REMOVE UNSAFE ENCODING
-		if(strpos($_SERVER["REQUEST_URI"], '%')){
-			return false;
-		}
-		*/
-		
-		//DROP URLS THAT ARE TOO LONG
-		if(strlen($_SERVER["REQUEST_URI"]) > 254){
-			return false;
-		}	
 		
 		
 		$source = NULL;
@@ -637,6 +601,12 @@ class SessionControl{
 		if(!empty($_SERVER['QUERY_STRING'])){
 			parse_str($_SERVER['QUERY_STRING'], $qvars);
 			foreach ($qvars as $qvar=>$qval){
+				// A tag is text that fits its column: not an array (utm_source[]=x),
+				// not broken UTF-8, and at most 255 characters.
+				if(!is_string($qval) || !mb_check_encoding($qval, 'UTF-8')){
+					continue;
+				}
+				$qval = mb_substr($qval, 0, 255, 'UTF-8');
 				if($qvar == 'vs' || $qvar == 'utm_source'){
 					$source = $qval;
 				}
@@ -692,13 +662,13 @@ class SessionControl{
 
 		// Observation: what was viewed, recorded on whatever request it was,
 		// views included. So are the A/B counters below.
-		SystemBase::server_initiated_write(function () use ($dbhelper, $dblink, $sql, $type, $referer, $source, $campaign, $medium, $content, $is_404, $ref_type, $ref_id, $meta, $visitor_id) {
+		SystemBase::server_initiated_write(function () use ($dbhelper, $dblink, $sql, $type, $page, $referer, $source, $campaign, $medium, $content, $is_404, $ref_type, $ref_id, $meta, $visitor_id) {
 		try{
 			$q = $dblink->prepare($sql);
 			$q->bindValue(':vse_visitor_id', ($visitor_id !== NULL && $visitor_id !== '') ? (string)$visitor_id : $_SESSION['uniqid'], PDO::PARAM_STR);
 			$q->bindValue(':vse_usr_user_id', $this->get_user_id(), PDO::PARAM_INT);
 			$q->bindValue(':vse_type', $type, PDO::PARAM_INT);
-			$q->bindValue(':vse_page', strtok($_SERVER["REQUEST_URI"],'?'), PDO::PARAM_STR);
+			$q->bindValue(':vse_page', $page, PDO::PARAM_STR);
 			$q->bindValue(':vse_referrer', $referer, PDO::PARAM_STR);
 			$q->bindValue(':vse_source', $source, PDO::PARAM_STR);
 			$q->bindValue(':vse_campaign', $campaign, PDO::PARAM_STR);
@@ -1004,6 +974,50 @@ class SessionControl{
 
 	public function delete_trusted_device_cookie() {
 		$this->delete_cookie('sf_trusted');
+	}
+
+	/** How long a browser that signed in to an account stays known to it. */
+	const KNOWN_DEVICE_DAYS = 180;
+
+	private function known_device_proof($user, int $expiry): ?string {
+		$key = $user->second_factor_hmac_key();
+		if (empty($key)) {
+			return null;
+		}
+		return hash_hmac('sha256', 'known-device:' . (int)$user->key . ':' . $expiry, $key);
+	}
+
+	/**
+	 * Whether this browser has signed in to the account before (the kd
+	 * cookie, signed with the account's own key). It opens nothing: it only
+	 * decides which count a wrong password goes on (login_logic), so a
+	 * stranger guessing at a username cannot lock its owner out of the
+	 * owner's own browser. Rotating the account's key forgets every browser.
+	 */
+	public function has_known_device_cookie($user): bool {
+		if (empty($_COOKIE['kd']) || !is_string($_COOKIE['kd'])) return false;
+		$parts = explode(';', $_COOKIE['kd']);
+		if (count($parts) !== 3) return false;
+		[$cookie_user_id, $expiry, $sig] = $parts;
+		if ((int)$cookie_user_id !== (int)$user->key) return false;
+		if ((int)$expiry < time()) return false;
+		if (!ctype_xdigit($sig) || strlen($sig) !== 64) return false;
+		$expected = $this->known_device_proof($user, (int)$expiry);
+		return $expected !== null && hash_equals($expected, $sig);
+	}
+
+	/** Remember this browser as one that signed in to the account. Called where a credential was proved. */
+	public function mark_known_device($user): void {
+		if (PHP_SAPI === 'cli' || headers_sent()) {
+			return;
+		}
+		$user->ensure_second_factor_hmac_key();
+		$expiry = time() + self::KNOWN_DEVICE_DAYS * 86400;
+		$sig = $this->known_device_proof($user, $expiry);
+		if ($sig === null) {
+			return;
+		}
+		$this->set_secure_cookie('kd', (int)$user->key . ';' . $expiry . ';' . $sig, $expiry);
 	}
 
 	public static function get_instance(){
@@ -1821,9 +1835,11 @@ class SessionControl{
 	 * Whether a string is a path on this site and nothing a browser reads as
 	 * another: it starts with one slash, not two, and holds no backslash
 	 * (a browser reads '/\host' as '//host'), space or control character.
-	 * The one test behind same_site_return() and is_safe_return().
+	 * The one test for every address the site redirects to that a request
+	 * supplied: same_site_return(), is_safe_return(), the stored return
+	 * (set_return(), get_return()) and each page's own return parameter.
 	 */
-	private static function is_local_path(string $url): bool {
+	public static function is_local_path(string $url): bool {
 		return $url !== '' && $url[0] === '/'
 			&& !(isset($url[1]) && $url[1] === '/')
 			&& !preg_match('/[\x00-\x20\x7f\\\\]/', $url);
@@ -2424,18 +2440,21 @@ class SessionControl{
 	//SETS THE SESSION VARIABLES FOR WHERE A USER IS REDIRECTED AFTER AN ACTION
 	function set_return($returnlocation=""){
 		if(!$returnlocation){
-			$_SESSION['returnurl'] = $_SERVER['REQUEST_URI'] ?? ''; // none on the command line (a task, the test harness)
-		} else {
-			$_SESSION['returnurl'] = $returnlocation;
+			// None on the command line (a task, the test harness). A browser
+			// sends a backslash in a query string as it is; encoded, it is a
+			// plain character wherever it sits, so a search for a\b still
+			// has a way back.
+			$returnlocation = str_replace('\\', '%5C', (string)($_SERVER['REQUEST_URI'] ?? ''));
 		}
-
-		if(strstr($_SESSION['returnurl'], '/admin/')) {
-			$_SESSION['admin_last_url'] = $_SESSION['returnurl'];
-		}
+		// The address as it was typed, and a page is served at more than one
+		// spelling: //other.site/../admin/admin_users is this site's page and
+		// another site's address. Only a path on this site is kept
+		// (is_local_path()); anything else stores no return.
+		$_SESSION['returnurl'] = self::is_local_path((string)$returnlocation) ? (string)$returnlocation : '';
 	}
 
 	function get_return() {
-		if(isset($_SESSION['returnurl']) && strlen($_SESSION['returnurl']) > 0){
+		if(isset($_SESSION['returnurl']) && self::is_local_path((string)$_SESSION['returnurl'])){
 			return $_SESSION['returnurl'];
 		}
 		return FALSE;

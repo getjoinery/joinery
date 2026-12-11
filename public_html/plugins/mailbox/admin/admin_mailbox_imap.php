@@ -8,7 +8,7 @@
  * OAuth accounts) "Connect". Superadmin-only — these rows hold full-mailbox
  * credentials.
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -52,60 +52,60 @@ foreach ($accounts as $acct) {
 	$mailbox = $alias_labels[$aid] ?? '(unbound)';
 
 	$enabled = $acct->get('iia_is_enabled')
-		? '<span class="badge bg-success">Enabled</span>'
-		: '<span class="badge bg-secondary">Disabled</span>';
+		? Markup::of('<span class="badge bg-success">Enabled</span>')
+		: Markup::of('<span class="badge bg-secondary">Disabled</span>');
 
 	$last_poll = $acct->get('iia_last_poll_time')
-		? htmlspecialchars($acct->get_local('iia_last_poll_time', 'M j, g:i A T'))
-		: '<span class="text-muted">never</span>';
+		? $acct->get_local('iia_last_poll_time', 'M j, g:i A T')
+		: Markup::of('<span class="text-muted">never</span>');
 
-	$status = $acct->get('iia_last_status') ? htmlspecialchars($acct->get('iia_last_status')) : '<span class="text-muted">-</span>';
+	$status = $acct->get('iia_last_status') ? $acct->get('iia_last_status') : Markup::of('<span class="text-muted">-</span>');
 
 	// OAuth connection state
 	$needs_connect = $acct->isOAuth() && !$acct->hasOAuthToken();
 	if ($acct->isOAuth()) {
 		$conn = $acct->hasOAuthToken()
-			? ' <span class="badge bg-success">Connected</span>'
-			: ' <span class="badge bg-warning text-dark">Not connected</span>';
-		$provider_label .= $conn;
+			? Markup::of(' <span class="badge bg-success">Connected</span>')
+			: Markup::of(' <span class="badge bg-warning text-dark">Not connected</span>');
+		$provider_label = Markup::join(array($provider_label, $conn));
 	}
 
-	$actions = '<a href="' . $edit_base . '?iia_inbound_imap_account_id=' . $acct->key . '" class="btn btn-sm btn-outline-primary">Edit</a> ';
+	$actions = array(Markup::format('<a href="%s?iia_inbound_imap_account_id=%d" class="btn btn-sm btn-outline-primary">Edit</a> ', $edit_base, $acct->key));
 
 	if ($acct->isOAuth()) {
 		$connect_label = $needs_connect ? 'Connect' : 'Reconnect';
-		$actions .= PublicPageBase::action_button($connect_label, $base, array(
+		$actions[] = Markup::format('%s ', Markup::of(PublicPageBase::action_button($connect_label, $base, array(
 			'hidden' => array('action' => 'connect', 'iia_inbound_imap_account_id' => $acct->key),
 			'class' => 'btn btn-sm ' . ($needs_connect ? 'btn-warning' : 'btn-outline-secondary'),
-		)) . ' ';
+		))));
 	}
 
-	$actions .= PublicPageBase::action_button('Test', $base, array(
+	$actions[] = Markup::format('%s ', Markup::of(PublicPageBase::action_button('Test', $base, array(
 		'hidden' => array('action' => 'test', 'iia_inbound_imap_account_id' => $acct->key),
 		'class' => 'btn btn-sm btn-outline-secondary',
-	)) . ' ';
+	))));
 
-	$actions .= PublicPageBase::action_button('Poll now', $base, array(
+	$actions[] = Markup::format('%s ', Markup::of(PublicPageBase::action_button('Poll now', $base, array(
 		'hidden' => array('action' => 'poll_now', 'iia_inbound_imap_account_id' => $acct->key),
 		'class' => 'btn btn-sm btn-outline-secondary',
-	)) . ' ';
+	))));
 
-	$actions .= PublicPageBase::action_button('Delete', $base, array(
+	$actions[] = Markup::of(PublicPageBase::action_button('Delete', $base, array(
 		'hidden' => array('action' => 'delete', 'iia_inbound_imap_account_id' => $acct->key),
 		'model' => $acct,
 		'verb' => 'soft_delete',
 		'confirm' => 'Delete this IMAP account? Already-ingested mail is kept.',
 		'class' => 'btn btn-sm btn-outline-danger',
-	));
+	)));
 
 	$page->disprow(array(
-		htmlspecialchars($acct->get('iia_label') ?: $acct->get('iia_username') ?: '(unnamed)'),
+		$acct->get('iia_label') ?: $acct->get('iia_username') ?: '(unnamed)',
 		$provider_label,
-		htmlspecialchars($mailbox),
+		$mailbox,
 		$enabled,
 		$last_poll,
 		$status,
-		$actions,
+		Markup::join($actions),
 	));
 }
 

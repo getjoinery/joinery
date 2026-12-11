@@ -191,13 +191,18 @@ StaticPageCache::setEnabled(false);
 $migrated = json_decode((string)file_get_contents($dir . '/index.json'), true);
 check(isset($migrated[StaticPageCache::CONFIG_KEY]) && !isset($migrated['_config']),
     'and the next save writes it under the new key', json_encode(array_keys($migrated)));
+$config_page_key_of = new ReflectionMethod('StaticPageCache', 'generateCacheKey');
+$config_page_key_of->setAccessible(true);
+$config_page_key = $config_page_key_of->invoke(null, '/_config', array());
+check($config_page_key !== StaticPageCache::LEGACY_CONFIG_KEY && $config_page_key !== StaticPageCache::CONFIG_KEY,
+    'the page /_config has a key of its own, not the config\'s old one', $config_page_key);
 file_put_contents($dir . '/index.json', json_encode(array(
     StaticPageCache::CONFIG_KEY => array('enabled' => true),
-    '_config' => array('status' => 'nostatic', 'url' => '/_config', 'time' => 1),
+    $config_page_key => array('status' => 'nostatic', 'url' => '/_config', 'time' => 1),
 )));
 StaticPageCache::setCacheDirForTests($dir);
 check(StaticPageCache::getCacheStats()['enabled'] === true && StaticPageCache::checkCache('/_config', []) === 'nostatic',
-    'a page entry under _config is a page entry, and the config is untouched');
+    'the page /_config is a page entry, and the config is untouched');
 
 section('an unreadable index turns the cache off for the request, once in the log');
 
@@ -487,5 +492,21 @@ if (PluginHelper::isPluginActive('email_lists')) {
 		&& ($lc_match['config']['static_cache'] ?? null) === false,
 		"$lc_path (the list confirmation) is a route that is never cached", json_encode($lc_match));
 }
+
+section('Two paths never share a cache key');
+$key_of = new ReflectionMethod('StaticPageCache', 'generateCacheKey');
+$key_of->setAccessible(true);
+$k = function ($url, $params = array()) use ($key_of) { return $key_of->invoke(null, $url, $params); };
+check($k('/blog/a-post') === 'blog_a-post', 'a path of letters, digits, hyphens and slashes keeps its plain name', $k('/blog/a-post'));
+check($k('/a/b') !== $k('/a_b'), '/a/b and /a_b are two entries');
+check($k('/a.b') !== $k('/a-b'), '/a.b and /a-b are two entries');
+check($k('/a/b') !== $k('/a', array('b' => '')), 'a path and a query are two entries');
+check($k('/a_b') === $k('/a_b'), 'the same path gives the same key');
+// The hash is joined with a character no plain name holds, so the path that
+// spells out another path's key does not get it.
+$hashed = $k('/a_b');
+check($k('/' . str_replace(array('_', '.'), '/', $hashed)) !== $hashed && $k('/' . str_replace('.', '/', $hashed)) !== $hashed,
+	'a path written to look like another path\'s key is a different entry', $hashed);
+check(strpos($k('/blog/a-post'), '.') === false && strpos($hashed, '.') !== false, 'only a hashed key holds a dot');
 
 harness_finish();

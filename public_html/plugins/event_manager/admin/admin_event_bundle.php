@@ -76,11 +76,11 @@
 		$rowvalues = array();
 		array_push($rowvalues, $event->get('evt_name'));
 
-		$delform = AdminPage::action_button('Remove', '/plugins/event_manager/admin/admin_event_bundle', [
+		$delform = Markup::of(AdminPage::action_button('Remove', '/plugins/event_manager/admin/admin_event_bundle', [
 			'hidden'  => ['action' => 'remove', 'grm_group_member_id' => $group_member->key, 'grp_group_id' => $group->key],
 			'confirm' => 'Remove this event from the bundle?',
 			'model'   => $group_member, 'verb' => 'soft_delete',
-		]);
+		]));
 		array_push($rowvalues, $delform);
 
 		$page->disprow($rowvalues);

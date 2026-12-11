@@ -46,6 +46,9 @@ $table_options = array(
 );
 $page->tableheader($headers, $table_options, $pager);
 
+// The symbol arrives as HTML (&euro;); the cells below take it as text.
+$currency_symbol = html_entity_decode((string)$page_vars['currency_symbol'], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
 foreach($page_vars['results'] as $result){
 	if($result['total'] > 0){
 		$rowvalues = array();
@@ -55,14 +58,14 @@ foreach($page_vars['results'] as $result){
 			$rowvalues = array();
 			array_push($rowvalues, '');
 			array_push($rowvalues, $product['name']);
-			array_push($rowvalues, $page_vars['currency_symbol'].$product['amount']);
+			array_push($rowvalues, $currency_symbol.$product['amount']);
 			$page->disprow($rowvalues);
 		}
 
 		$rowvalues = array();
 		array_push($rowvalues, '');
-		array_push($rowvalues, '<b>Total:</b>');
-		array_push($rowvalues, '<b>'.$page_vars['currency_symbol'].$result['total'].'</b>');
+		array_push($rowvalues, Markup::of('<b>Total:</b>'));
+		array_push($rowvalues, Markup::format('<b>%s%s</b>', $currency_symbol, $result['total']));
 		$page->disprow($rowvalues);
 	}
 }

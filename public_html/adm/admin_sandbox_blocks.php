@@ -6,7 +6,7 @@
  * its own level there: the links at the Plugins page's, the rows at their
  * model's permanent delete level.
  *
- * @version 1.0
+ * @version 1.1
  */
 require_once(PathHelper::getIncludePath('adm/logic/admin_sandbox_blocks_logic.php'));
 
@@ -79,13 +79,13 @@ foreach ($page_vars['rows'] as $row) {
 	$values = array();
 	foreach ($shown as $column) {
 		$value = $row->get($column);
-		$values[] = $e(mb_substr(is_scalar($value) || $value === null ? (string)$value : json_encode($value), 0, 120));
+		$values[] = mb_substr(is_scalar($value) || $value === null ? (string)$value : json_encode($value), 0, 120);
 	}
-	$values[] = AdminPage::action_button('Delete permanently', $page_vars['here'], array(
+	$values[] = Markup::of(AdminPage::action_button('Delete permanently', $page_vars['here'], array(
 		'hidden'  => array('action' => 'delete', 'row' => (string)$row->key),
 		'confirm' => 'Delete this row of ' . $page_vars['title'] . ' permanently? It cannot be undone.',
 		'class'   => 'btn btn-soft-danger btn-sm',
-	));
+	)));
 	$page->disprow($values);
 }
 $page->endtable();

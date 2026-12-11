@@ -5,7 +5,7 @@
  * its topic count and its place in the list. Create and edit on the category
  * page; delete and undelete here, as POST buttons.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -40,19 +40,19 @@ foreach ($rows as $row) {
 	$id = (int)$category->key;
 	$hidden = array('fcg_forum_category_id' => $id);
 	if ($show_deleted) {
-		$actions = AdminPage::action_button('Undelete', '/plugins/forum/admin/admin_forum_categories', array('hidden' => $hidden + array('action' => 'undelete')));
+		$actions = Markup::of(AdminPage::action_button('Undelete', '/plugins/forum/admin/admin_forum_categories', array('hidden' => $hidden + array('action' => 'undelete'))));
 	} else {
-		$actions = '<a class="btn btn-sm btn-secondary" href="/plugins/forum/admin/admin_forum_category?fcg_forum_category_id=' . $id . '">Edit</a> '
-			. AdminPage::action_button('Delete', '/plugins/forum/admin/admin_forum_categories', array(
+		$actions = Markup::format('<a class="btn btn-sm btn-secondary" href="/plugins/forum/admin/admin_forum_category?fcg_forum_category_id=%d">Edit</a> %s', $id,
+			Markup::of(AdminPage::action_button('Delete', '/plugins/forum/admin/admin_forum_categories', array(
 				'hidden'  => $hidden + array('action' => 'delete'),
 				'confirm' => 'Delete "' . $category->get('fcg_name') . '"? Its topics disappear for everyone with it. It can be undeleted.',
-			));
+			))));
 	}
-	$name = htmlspecialchars((string)$category->get('fcg_name'));
+	$name = (string)$category->get('fcg_name');
 	$page->disprow(array(
-		$show_deleted ? $name : '<a href="' . htmlspecialchars($category->url()) . '">' . $name . '</a><br><small class="text-muted">/forum/' . htmlspecialchars((string)$category->get('fcg_slug')) . '</small>',
-		htmlspecialchars($rules[$category->get('fcg_read_rule')] ?? (string)$category->get('fcg_read_rule')),
-		htmlspecialchars($rules[$category->get('fcg_post_rule')] ?? (string)$category->get('fcg_post_rule')),
+		$show_deleted ? $name : Markup::format('<a href="%s">%s</a><br><small class="text-muted">/forum/%s</small>', $category->url(), $name, (string)$category->get('fcg_slug')),
+		$rules[$category->get('fcg_read_rule')] ?? (string)$category->get('fcg_read_rule'),
+		$rules[$category->get('fcg_post_rule')] ?? (string)$category->get('fcg_post_rule'),
 		(int)$row['topics'],
 		(int)$category->get('fcg_sort_order'),
 		$actions,

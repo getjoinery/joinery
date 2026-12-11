@@ -4,7 +4,7 @@
  * One direct message: what it said, who it went to, and whether each copy
  * went. Linked from the history on the group, event and user pages.
  *
- * @version 1.0
+ * @version 1.1
  */
 
 	require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -64,15 +64,15 @@
 
 	$page->tableheader(array('Recipient', 'Email', 'Status', 'Sent'), array('title' => 'Recipients'), $pager);
 	foreach ($recipients as $recipient) {
-		$name = htmlspecialchars((string)$recipient->get('dmr_name'));
+		$name = (string)$recipient->get('dmr_name');
 		if ($recipient->get('dmr_usr_user_id')) {
-			$name = '<a href="/admin/admin_user?usr_user_id=' . (int)$recipient->get('dmr_usr_user_id') . '">' . $name . '</a>';
+			$name = Markup::format('<a href="/admin/admin_user?usr_user_id=%d">%s</a>', (int)$recipient->get('dmr_usr_user_id'), $name);
 		}
 		$page->disprow(array(
 			$name,
-			htmlspecialchars((string)$recipient->get('dmr_email')),
-			htmlspecialchars($recipient->get_status_text()),
-			$recipient->get('dmr_sent_time') ? htmlspecialchars(LibraryFunctions::convert_time($recipient->get('dmr_sent_time'), 'UTC', $session->get_timezone())) : '',
+			(string)$recipient->get('dmr_email'),
+			$recipient->get_status_text(),
+			$recipient->get('dmr_sent_time') ? LibraryFunctions::convert_time($recipient->get('dmr_sent_time'), 'UTC', $session->get_timezone()) : '',
 		));
 	}
 	$page->endtable($pager);

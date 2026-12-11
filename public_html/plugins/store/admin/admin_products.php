@@ -55,7 +55,7 @@
 			if($product->get('pro_fulfillment_provider')){
 				$fp = FulfillmentRegistry::get($product->get('pro_fulfillment_provider'));
 				if($fp){
-					$event_name = $fp->displayReference((int)$product->get('pro_fulfillment_ref'));
+					$event_name = Markup::of($fp->displayReference((int)$product->get('pro_fulfillment_ref')));
 				}
 			}
 
@@ -77,17 +77,17 @@
 			}
 
 			if($product->can_write(SessionControl::get_instance())){
-				$editlink = '<a href="/plugins/store/admin/admin_product?pro_product_id=' . $product->get('pro_product_id') . '">'.$product->get('pro_name').'</a>';
+				$editlink = Markup::format('<a href="/plugins/store/admin/admin_product?pro_product_id=%d">%s</a>', $product->get('pro_product_id'), $product->get('pro_name'));
 			}
 			else{
 				$editlink = $product->get('pro_name');
 			}
 
 			$page->disprow(array(
-				$editlink. $deleted_status ,
+				Markup::join(array($editlink, $deleted_status)) ,
 				$event_name,
 				$active,
-				$product_order_count ?: '<strong>0</strong>',
+				$product_order_count ?: Markup::of('<strong>0</strong>'),
 				'$' . $product_rev ?: '0'
 			));
 			//$total_orders += $product_order_count;

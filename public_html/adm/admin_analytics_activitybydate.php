@@ -59,7 +59,7 @@ echo '<br />';
 	);
 	$page->tableheader($headers, $box_vars);
 
-$rowtotals = array("<b>Totals</b>", 0, 0, 0);
+$rowtotals = array(Markup::of("<b>Totals</b>"), 0, 0, 0);
 
 foreach ($intervals as $interval => $values)
 {

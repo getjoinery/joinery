@@ -3,7 +3,7 @@
 /**
  * Admin: one webhook. See adm/logic/admin_webhook_logic.php.
  *
- * @version 1.0
+ * @version 1.1
  */
 require_once(PathHelper::getIncludePath('adm/logic/admin_webhook_logic.php'));
 
@@ -77,44 +77,45 @@ $page->tableheader(array('Signal', 'Raised', 'Status', 'Attempts', 'Last result'
 foreach ($page_vars['deliveries'] as $delivery) {
 	$status = (string)$delivery->get('sgd_status');
 
-	$signal_html = htmlspecialchars((string)$delivery->get('sgd_signal'));
+	$signal_html = Markup::format('%s', (string)$delivery->get('sgd_signal'));
 	if ($status !== SignalDelivery::STATUS_WITHHELD) {
 		$payload = $delivery->get_json_decoded('sgd_payload');
-		$signal_html = '<details><summary>' . $signal_html . '</summary><pre style="white-space: pre-wrap">'
-			. htmlspecialchars(json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE))
-			. '</pre></details>';
+		$signal_html = Markup::format('<details><summary>%s</summary><pre style="white-space: pre-wrap">%s</pre></details>',
+			$signal_html,
+			json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 	}
 
-	$status_html = htmlspecialchars(SignalDelivery::status_label($status));
+	$status_html = Markup::format('%s', SignalDelivery::status_label($status));
 	if ($status === SignalDelivery::STATUS_DELIVERED && $delivery->get('sgd_delivered_time')) {
-		$status_html .= '<br><small>' . htmlspecialchars(LibraryFunctions::convert_time($delivery->get('sgd_delivered_time'), 'UTC', $tz, 'M j, g:i A')) . '</small>';
+		$status_html = Markup::format('%s<br><small>%s</small>', $status_html, LibraryFunctions::convert_time($delivery->get('sgd_delivered_time'), 'UTC', $tz, 'M j, g:i A'));
 	} elseif ($status === SignalDelivery::STATUS_WITHHELD) {
-		$status_html .= '<br><small>Raised while sealed content was open, so it was not recorded or sent.</small>';
+		$status_html = Markup::format('%s<br><small>Raised while sealed content was open, so it was not recorded or sent.</small>', $status_html);
 	} elseif ($status === SignalDelivery::STATUS_FAILED) {
-		$status_html .= '<br>' . AdminPage::action_button('Send again', $here, array(
+		$status_html = Markup::format('%s<br>%s', $status_html, Markup::of(AdminPage::action_button('Send again', $here, array(
 			'hidden' => array('action' => 'retry', 'sgd_signal_delivery_id' => (int)$delivery->key),
-		));
+		))));
 	}
 
 	$result = '';
 	if ($delivery->get('sgd_last_attempt_time')) {
 		$code = $delivery->get('sgd_last_response_code');
 		$error = (string)$delivery->get('sgd_last_error');
-		$result = $error !== '' ? htmlspecialchars($error) : 'HTTP ' . (int)$code;
-		$result .= '<br><small>' . htmlspecialchars(LibraryFunctions::convert_time($delivery->get('sgd_last_attempt_time'), 'UTC', $tz, 'M j, g:i A')) . '</small>';
+		$result = Markup::format('%s<br><small>%s</small>',
+			$error !== '' ? $error : 'HTTP ' . (int)$code,
+			LibraryFunctions::convert_time($delivery->get('sgd_last_attempt_time'), 'UTC', $tz, 'M j, g:i A'));
 	}
 
 	$next = '';
 	if ($status === SignalDelivery::STATUS_PENDING && $delivery->get('sgd_next_attempt_time')) {
-		$next = htmlspecialchars(LibraryFunctions::convert_time($delivery->get('sgd_next_attempt_time'), 'UTC', $tz, 'M j, g:i A'));
+		$next = Markup::format('%s', LibraryFunctions::convert_time($delivery->get('sgd_next_attempt_time'), 'UTC', $tz, 'M j, g:i A'));
 		if (!$active) {
-			$next .= '<br><small>Held while paused</small>';
+			$next = Markup::format('%s<br><small>Held while paused</small>', $next);
 		}
 	}
 
 	$page->disprow(array(
 		$signal_html,
-		htmlspecialchars(LibraryFunctions::convert_time($delivery->get('sgd_create_time'), 'UTC', $tz, 'M j, g:i A')),
+		LibraryFunctions::convert_time($delivery->get('sgd_create_time'), 'UTC', $tz, 'M j, g:i A'),
 		$status_html,
 		(int)$delivery->get('sgd_attempts') . ' of ' . SignalDelivery::max_attempts(),
 		$result,

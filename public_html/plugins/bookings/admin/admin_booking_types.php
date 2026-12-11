@@ -35,13 +35,13 @@ foreach ($types as $type) {
 	$host = '—';
 	if ($type->get('bty_usr_user_id')) {
 		$h = new User($type->get('bty_usr_user_id'), TRUE);
-		if ($h->key) { $host = htmlspecialchars($h->display_name()); }
+		if ($h->key) { $host = $h->display_name(); }
 	}
 	$status = $type->is_active() ? 'Active' : 'Inactive';
-	$slug = $type->get('bty_slug') ? htmlspecialchars((string)$type->page_url()) : '—';
+	$slug = $type->get('bty_slug') ? (string)$type->page_url() : '—';
 
 	$rowvalues = array();
-	$rowvalues[] = '<a href="/plugins/bookings/admin/admin_booking_type_edit?bty_booking_type_id=' . $type->key . '">' . htmlspecialchars($type->get('bty_name')) . '</a>';
+	$rowvalues[] = Markup::format('<a href="/plugins/bookings/admin/admin_booking_type_edit?bty_booking_type_id=%d">%s</a>', $type->key, $type->get('bty_name'));
 	$rowvalues[] = $host;
 	$rowvalues[] = $slug;
 	$rowvalues[] = $status;

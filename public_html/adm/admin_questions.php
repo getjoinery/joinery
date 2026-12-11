@@ -35,7 +35,7 @@ $page->tableheader($headers, $table_options, $pager);
 
 foreach ($questions as $question){
 	$rowvalues = array();
-	array_push($rowvalues, "Question ".$question->key.": ".$question->get('qst_question')." <a href='/admin/admin_question?qst_question_id=$question->key'> [edit]</a>");
+	array_push($rowvalues, Markup::format("Question %s: %s <a href='/admin/admin_question?qst_question_id=%d'> [edit]</a>", $question->key, $question->get('qst_question'), (int)$question->key));
 	array_push($rowvalues, $question->get('qst_type'));
 	array_push($rowvalues, $question->get_local('qst_create_time'));
 	array_push($rowvalues, $question->get_local('qst_published_time'));

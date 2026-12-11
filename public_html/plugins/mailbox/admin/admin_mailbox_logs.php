@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Logs
  *
+ * @version 1.5 - text cells go to the row helper unescaped, the status badge as Markup
  * @version 1.4 - a report_filed line links to the deliverability reports page
  * @version 1.3
  */
@@ -110,19 +111,19 @@ foreach ($logs as $log) {
 
 	$rowvalues = array();
 	array_push($rowvalues, $log->get_local('iel_create_time', 'M j g:i A'));
-	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_from_address'), 0, 50)));
-	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_to_address'), 0, 50)));
-	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_subject'), 0, 60)));
-	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_destinations') ?: '-', 0, 50)));
-	$badge = '<span class="badge ' . $status_class . '">' . htmlspecialchars($status) . '</span>';
+	array_push($rowvalues, substr($log->get('iel_from_address'), 0, 50));
+	array_push($rowvalues, substr($log->get('iel_to_address'), 0, 50));
+	array_push($rowvalues, substr($log->get('iel_subject'), 0, 60));
+	array_push($rowvalues, substr($log->get('iel_destinations') ?: '-', 0, 50));
+	$badge = Markup::format('<span class="badge %s">%s</span>', $status_class, $status);
 	// A filed report is read on the reports page, not here: the line links there.
 	if ($status === InboundEmailLog::STATUS_REPORT_FILED) {
 		$domain_id = (int)$log->get('iel_ied_inbound_email_domain_id');
-		$badge = '<a href="/plugins/mailbox/admin/admin_mailbox_reports' . ($domain_id > 0 ? '?domain_id=' . $domain_id : '')
-			. '" title="Open the deliverability reports">' . $badge . '</a>';
+		$badge = Markup::format('<a href="/plugins/mailbox/admin/admin_mailbox_reports%s" title="Open the deliverability reports">%s</a>',
+			$domain_id > 0 ? '?domain_id=' . $domain_id : '', $badge);
 	}
 	array_push($rowvalues, $badge);
-	array_push($rowvalues, htmlspecialchars(substr($log->get('iel_error_message') ?: '', 0, 80)));
+	array_push($rowvalues, substr($log->get('iel_error_message') ?: '', 0, 80));
 
 	$page->disprow($rowvalues);
 }

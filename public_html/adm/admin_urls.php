@@ -63,7 +63,7 @@
 		}
 
 		$rowvalues = array();
-		array_push($rowvalues, "<a href='/admin/admin_url?url_url_id=$url->key'>".$url->get('url_incoming')."</a>". $deleted);
+		array_push($rowvalues, Markup::format("<a href='/admin/admin_url?url_url_id=%d'>%s</a>%s", $url->key, $url->get('url_incoming'), $deleted));
 		if($url->get('url_redirect_url')){
 			array_push($rowvalues, $url->get('url_redirect_url'));
 		}

@@ -9,6 +9,8 @@
  * cleanly, marking the run cancelled. Pending rows that haven't been
  * picked up yet are also cancelled directly so the dispatcher doesn't
  * spawn a worker for them.
+ *
+ * @version 1.1 - a POST only, and the run's write level is asked here before the SQL update
  */
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -16,13 +18,29 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipe_runs_cla
 
 $session = SessionControl::get_instance();
 
-$run_id = (int)LibraryFunctions::fetch_variable_local($_REQUEST, 'rcr_recipe_run_id', 0);
-$recipe_id = (int)LibraryFunctions::fetch_variable_local($_REQUEST, 'rcp_recipe_id', 0);
+// Stopping is the Stop button's POST; opening the URL stops nothing.
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    header('Location: /admin/joinery_ai');
+    exit;
+}
+
+$run_id = (int)LibraryFunctions::fetch_variable_local($_POST, 'rcr_recipe_run_id', 0);
+$recipe_id = (int)LibraryFunctions::fetch_variable_local($_POST, 'rcp_recipe_id', 0);
 
 if ($run_id <= 0) {
     header('Location: /admin/joinery_ai');
     exit;
 }
+
+// The update below is written in SQL so the status test and the change are one
+// statement, which the model's own save check never sees: the run's class is
+// asked here, as a save would ask it.
+$run = new RecipeRun($run_id, TRUE);
+if (!$run->key) {
+    header('Location: /admin/joinery_ai');
+    exit;
+}
+$run->assert_can_write($session);
 
 $db = DbConnector::get_instance()->get_db_link();
 

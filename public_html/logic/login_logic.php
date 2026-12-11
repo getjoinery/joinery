@@ -74,7 +74,17 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$password = empty($input['password']) ? $input['lbx_password'] : $input['password'];
 		$account_key = RequestLogger::username_key((string)$email);
 		$user = User::GetByLogin($email);
-		if (!RequestLogger::rate_limit_state('login', 10, 900, false, null, $account_key)['allowed']
+		// A browser that has signed in to this account before is counted on its
+		// own: a stranger's wrong guesses at the username fill the account's
+		// count, and would otherwise lock the owner out for as long as the
+		// stranger keeps guessing. Guessing stays capped either way, at 10 per
+		// 15 minutes on each count, and per network above.
+		$known_device = $user && SessionControl::get_instance()->has_known_device_cookie($user);
+		if ($known_device) {
+			if (!RequestLogger::rate_limit_state('login', 10, 900, false, null, RequestLogger::known_device_key($user->key))['allowed']) {
+				return $too_many_attempts();
+			}
+		} elseif (!RequestLogger::rate_limit_state('login', 10, 900, false, null, $account_key)['allowed']
 				|| ($user && !RequestLogger::rate_limit_state('login', 10, 900, false, $user->key)['allowed'])) {
 			return $too_many_attempts();
 		}
@@ -89,7 +99,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				'note' => 'Failed login for: ' . $email,
 				'key'  => $account_key,
 			);
-			if ($user) {
+			if ($known_device) {
+				// On the known browsers' count, and on neither of a stranger's.
+				$failure['key'] = RequestLogger::known_device_key($user->key);
+			} elseif ($user) {
 				$failure['user_id'] = $user->key;
 			}
 			RequestLogger::log('login', 'login_attempt', false, $failure);
@@ -173,6 +186,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 
 		// Save their session
 		$session->store_session_variables($user);
+		$session->mark_known_device($user);
 		Login::record($user->key, Login::LOGIN_FORM);
 
 		// Potentially save a cookie if they set "Remember Me"

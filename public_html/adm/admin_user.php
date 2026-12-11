@@ -400,8 +400,8 @@ array(
 							foreach($tier_changes as $change): ?>
 								<?php
 									$change_time = $change->get_local('cht_change_time');
-									$old_value = $change->get('cht_old_value') ? 'Level ' . $change->get('cht_old_value') : 'Free';
-									$new_value = $change->get('cht_new_value') ? 'Level ' . $change->get('cht_new_value') : 'Free';
+									$old_value = $change->get('cht_old_value') ? 'Level ' . htmlspecialchars((string)$change->get('cht_old_value'), ENT_QUOTES, 'UTF-8') : 'Free';
+									$new_value = $change->get('cht_new_value') ? 'Level ' . htmlspecialchars((string)$change->get('cht_new_value'), ENT_QUOTES, 'UTF-8') : 'Free';
 									$reason = $change->get('cht_change_reason');
 
 									if ($change->get('cht_entity_id')) {

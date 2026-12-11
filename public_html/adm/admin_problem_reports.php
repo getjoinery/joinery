@@ -3,6 +3,7 @@
 /**
  * Admin: Problem Reports. See adm/logic/admin_problem_reports_logic.php.
  *
+ * @version 1.2.1 - list cells that are HTML are handed to disprow as Markup
  * @version 1.2.0 - what the upgrade source answered about each report, and when its reporter was told
  * @version 1.1.0 - automatic reports: no reporter, and how often the error happened
  * @version 1.0.0
@@ -111,15 +112,15 @@ if ($report) {
 		$error = $bundle['error'] ?? array();
 		$where = isset($error['file']) ? $error['file'] . ':' . ($error['line'] ?? '') : ($error['message'] ?? '');
 		$page->disprow(array(
-			'<a href="/admin/admin_problem_reports?prr_problem_report_id=' . (int)$r->key . '">Report ' . (int)$r->key . '</a>',
-			htmlspecialchars(LibraryFunctions::convert_time($r->get('prr_create_time'), 'UTC', $tz, 'M j, g:i A')),
+			Markup::format('<a href="/admin/admin_problem_reports?prr_problem_report_id=%d">Report %d</a>', (int)$r->key, (int)$r->key),
+			LibraryFunctions::convert_time($r->get('prr_create_time'), 'UTC', $tz, 'M j, g:i A'),
 			(bool)$r->get('prr_automatic')
 				? 'Automatic (' . (int)$r->get('prr_occurrences') . ' ' . ((int)$r->get('prr_occurrences') === 1 ? 'time' : 'times') . ')'
 				: 'User ' . (int)$r->get('prr_usr_user_id'),
-			'<small>' . htmlspecialchars(mb_substr((string)$where, 0, 80)) . '</small>',
-			htmlspecialchars($r->status_label()),
-			htmlspecialchars($r->remote_label()),
-			'<small>' . htmlspecialchars(mb_substr((string)$r->get('prr_last_reason'), 0, 120)) . '</small>',
+			Markup::format('<small>%s</small>', mb_substr((string)$where, 0, 80)),
+			$r->status_label(),
+			$r->remote_label(),
+			Markup::format('<small>%s</small>', mb_substr((string)$r->get('prr_last_reason'), 0, 120)),
 		));
 	}
 	$page->endtable($pager);

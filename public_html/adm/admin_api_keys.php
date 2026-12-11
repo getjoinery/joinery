@@ -46,7 +46,7 @@ foreach ($api_keys as $api_key){
 	$now_utc = gmdate('Y-m-d H:i:s');
 	$rowvalues = array();
 
-	array_push($rowvalues,  " <a href='/admin/admin_api_key?apk_api_key_id=$api_key->key'>".$api_key->get('apk_name')."</a>");
+	array_push($rowvalues,  Markup::format(" <a href='/admin/admin_api_key?apk_api_key_id=%d'>%s</a>", (int)$api_key->key, $api_key->get('apk_name')));
 
 	array_push($rowvalues, $api_key->get('apk_public_key'));
 	array_push($rowvalues, $owner->display_name());
@@ -59,19 +59,19 @@ foreach ($api_keys as $api_key){
 		: 'Never');
 
 	if($api_key->get('apk_delete_time')){
-		array_push($rowvalues, '<b>Deleted</b>');
+		array_push($rowvalues, Markup::of('<b>Deleted</b>'));
 	}
 	else if(!$api_key->get('apk_is_active')){
-		array_push($rowvalues, '<b>Inactive</b>');
+		array_push($rowvalues, Markup::of('<b>Inactive</b>'));
 	}
 	else if($api_key->get('apk_expires_time') && $api_key->get('apk_expires_time') < $now_utc){
-		array_push($rowvalues, '<b>Expired</b>');
+		array_push($rowvalues, Markup::of('<b>Expired</b>'));
 	}
 	else if($api_key->get('apk_start_time') && $api_key->get('apk_start_time') > $now_utc){
-		array_push($rowvalues, '<b>Scheduled</b>');
+		array_push($rowvalues, Markup::of('<b>Scheduled</b>'));
 	}
 	else{
-		array_push($rowvalues, '<b>Active</b>');
+		array_push($rowvalues, Markup::of('<b>Active</b>'));
 	}
 
 	$page->disprow($rowvalues);

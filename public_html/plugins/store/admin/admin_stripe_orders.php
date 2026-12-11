@@ -167,21 +167,22 @@
 				foreach($order_items as $order_item) {
 					$product_data = $order_item->get_data();
 					if(!empty($product_data['comment'])){
-						$description .= '<br /><b> (Note: '.$product_data['comment'].')</b>';
+						// get_data() hands back each string already escaped; this is its text.
+						$description = Markup::format('%s<br /><b> (Note: %s)</b>', $description, html_entity_decode((string)$product_data['comment'], ENT_QUOTES | ENT_HTML401, 'UTF-8'));
 					}
 				}
 			}
 			
 			if($charge->metadata['ord_order_id']){
-				array_push($rowvalues, '<a href="/plugins/store/admin/admin_order?ord_order_id='.$charge->metadata['ord_order_id'].'">Order '.$charge->metadata['ord_order_id'].'</a> - ' . $description);
+				array_push($rowvalues, Markup::format('<a href="/plugins/store/admin/admin_order?ord_order_id=%s">Order %s</a> - %s', urlencode((string)$charge->metadata['ord_order_id']), $charge->metadata['ord_order_id'], $description));
 			}
 			else if($charge->payment_intent){
 				$order = Order::GetByStripePaymentIntent($charge->payment_intent); 
 				if($order){
-					array_push($rowvalues, '<a href="/plugins/store/admin/admin_order?ord_order_id='.$order->key.'">Order '.$order->key.'</a> - ' . $description);
+					array_push($rowvalues, Markup::format('<a href="/plugins/store/admin/admin_order?ord_order_id=%d">Order %d</a> - %s', $order->key, $order->key, $description));
 				}
 				else{
-					array_push($rowvalues, $description.' <span class="text-muted">(No matching order — PI: '.htmlspecialchars(substr($charge->payment_intent, 0, 25)).'...)</span>');
+					array_push($rowvalues, Markup::format('%s <span class="text-muted">(No matching order — PI: %s...)</span>', $description, substr($charge->payment_intent, 0, 25)));
 				}			
 			}
 			else{

@@ -83,23 +83,35 @@ if ($page_vars['view'] === 'database') {
 		}
 
 		$rowvalues = array();
-		$delete_string = AdminPage::action_button('Delete', '/admin/admin_errors_delete', [
+		$delete_string = Markup::of(AdminPage::action_button('Delete', '/admin/admin_errors_delete', [
 			'hidden' => ['message' => base64_encode($error->get('err_message')), 'file' => $error->get('err_file'), 'line' => $error->get('err_line')],
 			'confirm' => 'Delete this error record?',
-		]);
+		]));
 
 		array_push($rowvalues, $delete_string);
 		array_push($rowvalues, $user_name);
 		array_push($rowvalues, $error->get('err_level'));
 		array_push($rowvalues, LibraryFunctions::convert_time($error->get('err_create_time'), "UTC", $session->get_timezone(), 'M j, h:ia'));
-		array_push($rowvalues, htmlspecialchars((string)$error->get('err_message'), ENT_QUOTES, 'UTF-8'));
+		array_push($rowvalues, (string)$error->get('err_message'));
 		// Break up long file paths every 3 slashes
 		$file_path = $error->get('err_file');
-		$file_display = preg_replace('/(\/[^\/]*\/[^\/]*\/[^\/]*)/', '$1<wbr>', htmlspecialchars($file_path));
-		$file_display = '<small class="text-monospace" style="max-width: 250px; display: inline-block;">' . $file_display . '</small>';
+		$file_pieces = array();
+		foreach (preg_split('/(\/[^\/]*\/[^\/]*\/[^\/]*)/', (string)$file_path, -1, PREG_SPLIT_DELIM_CAPTURE) as $piece_index => $file_piece) {
+			$file_pieces[] = $file_piece;
+			if ($piece_index % 2 === 1) {
+				$file_pieces[] = Markup::of('<wbr>');
+			}
+		}
+		$file_display = Markup::format('<small class="text-monospace" style="max-width: 250px; display: inline-block;">%s</small>', Markup::join($file_pieces));
 		array_push($rowvalues, $file_display);
 		array_push($rowvalues, $error->get('err_line'));
-		array_push($rowvalues, $error->get('err_context'));
+		// The context is stored as <pre> around its escaped text (GeneralError);
+		// take the text back out and let the table escape what it shows.
+		$context_text = (string)$error->get('err_context');
+		if (preg_match('#^<pre>(.*)</pre>$#s', $context_text, $context_match)) {
+			$context_text = html_entity_decode($context_match[1], ENT_QUOTES | ENT_HTML401, 'UTF-8');
+		}
+		array_push($rowvalues, Markup::format('<pre>%s</pre>', $context_text));
 
 		$page->disprow($rowvalues);
 	}
@@ -109,7 +121,7 @@ if ($page_vars['view'] === 'database') {
 		$rowvalues = array();
 
 		// Count badge - use inline styles to ensure visibility
-		$count_html = '<span class="badge" style="background-color: #dc3545; color: white; padding: 3px 8px;">' . $error['count'] . '</span>';
+		$count_html = Markup::format('<span class="badge" style="background-color: #dc3545; color: white; padding: 3px 8px;">%s</span>', $error['count']);
 		array_push($rowvalues, $count_html);
 
 		// Level badge - use inline styles with different colors for each level
@@ -121,20 +133,20 @@ if ($page_vars['view'] === 'database') {
 			case 'INFO': $levelColor = '#17a2b8'; break;     // teal/info color
 			case 'SECURITY': $levelColor = '#212529'; break; // dark
 		}
-		$level_html = '<span class="badge" style="background-color: ' . $levelColor . '; color: white; padding: 3px 8px;">' . $error['level'] . '</span>';
+		$level_html = Markup::format('<span class="badge" style="background-color: %s; color: white; padding: 3px 8px;">%s</span>', $levelColor, $error['level']);
 		array_push($rowvalues, $level_html);
 
 		// Type
-		array_push($rowvalues, htmlspecialchars($error['type']));
+		array_push($rowvalues, $error['type']);
 
 		// Message (truncated)
-		$message = htmlspecialchars(substr($error['message'], 0, 100));
+		$message = substr($error['message'], 0, 100);
 		if (strlen($error['message']) > 100) $message .= '...';
 		array_push($rowvalues, $message);
 
 		// Location
-		$location = htmlspecialchars(basename($error['file'])) . ':' . $error['line'];
-		array_push($rowvalues, '<small class="text-monospace">' . $location . '</small>');
+		$location = basename($error['file']) . ':' . $error['line'];
+		array_push($rowvalues, Markup::format('<small class="text-monospace">%s</small>', $location));
 
 		// Last seen
 		array_push($rowvalues, LibraryFunctions::convert_time(
@@ -145,37 +157,38 @@ if ($page_vars['view'] === 'database') {
 		));
 
 		// Details expandable
-		$details_html = '<details><summary>View</summary>';
-		$details_html .= '<div style="padding: 10px; background: #f8f9fa; margin-top: 10px;">';
-		$details_html .= '<strong>Full Path:</strong> ' . htmlspecialchars($error['file']) . '<br>';
-		$details_html .= '<strong>First Seen:</strong> ' . $error['first_seen'] . '<br>';
-		$details_html .= '<strong>Last Seen:</strong> ' . $error['last_seen'] . '<br>';
+		$details_pieces = array();
+		$details_pieces[] = Markup::of('<details><summary>View</summary>');
+		$details_pieces[] = Markup::of('<div style="padding: 10px; background: #f8f9fa; margin-top: 10px;">');
+		$details_pieces[] = Markup::format('<strong>Full Path:</strong> %s<br>', $error['file']);
+		$details_pieces[] = Markup::format('<strong>First Seen:</strong> %s<br>', $error['first_seen']);
+		$details_pieces[] = Markup::format('<strong>Last Seen:</strong> %s<br>', $error['last_seen']);
 
 		if (!empty($error['user_ids'])) {
-			$details_html .= '<strong>Affected Users:</strong> ' . implode(', ', $error['user_ids']) . '<br>';
+			$details_pieces[] = Markup::format('<strong>Affected Users:</strong> %s<br>', implode(', ', $error['user_ids']));
 		}
 
 		if (!empty($error['request_uris'])) {
-			$details_html .= '<strong>Sample URIs:</strong><br>';
+			$details_pieces[] = Markup::of('<strong>Sample URIs:</strong><br>');
 			foreach (array_slice($error['request_uris'], 0, 3) as $uri) {
-				$details_html .= '&nbsp;&nbsp;• ' . htmlspecialchars($uri) . '<br>';
+				$details_pieces[] = Markup::format('&nbsp;&nbsp;• %s<br>', $uri);
 			}
 		}
 
 		if (!empty($error['sample_trace'])) {
-			$details_html .= '<strong>Stack Trace:</strong><pre style="font-size: 0.8rem; max-height: 200px; overflow-y: auto;">';
+			$details_pieces[] = Markup::of('<strong>Stack Trace:</strong><pre style="font-size: 0.8rem; max-height: 200px; overflow-y: auto;">');
 			foreach ($error['sample_trace'] as $i => $frame) {
-				$details_html .= '#' . $i . ' ' . htmlspecialchars($frame['file'] ?? 'unknown') . ':' . ($frame['line'] ?? '?');
+				$details_pieces[] = '#' . $i . ' ' . ($frame['file'] ?? 'unknown') . ':' . ($frame['line'] ?? '?');
 				if (!empty($frame['function'])) {
-					$details_html .= ' ' . htmlspecialchars($frame['function']) . '()';
+					$details_pieces[] = ' ' . $frame['function'] . '()';
 				}
-				$details_html .= "\n";
+				$details_pieces[] = "\n";
 			}
-			$details_html .= '</pre>';
+			$details_pieces[] = Markup::of('</pre>');
 		}
 
-		$details_html .= '</div></details>';
-		array_push($rowvalues, $details_html);
+		$details_pieces[] = Markup::of('</div></details>');
+		array_push($rowvalues, Markup::join($details_pieces));
 
 		$page->disprow($rowvalues);
 	}
@@ -207,18 +220,18 @@ if ($page_vars['view'] === 'database') {
 			case 'INFO': $levelColor = '#17a2b8'; break;     // teal/info color
 			case 'SECURITY': $levelColor = '#212529'; break; // dark
 		}
-		$level_html = '<span class="badge" style="background-color: ' . $levelColor . '; color: white; padding: 3px 8px;">' . $error['level'] . '</span>';
+		$level_html = Markup::format('<span class="badge" style="background-color: %s; color: white; padding: 3px 8px;">%s</span>', $levelColor, $error['level']);
 		array_push($rowvalues, $level_html);
 
 		// Type
-		array_push($rowvalues, htmlspecialchars($error['type']));
+		array_push($rowvalues, $error['type']);
 
 		// Message
-		array_push($rowvalues, htmlspecialchars($error['message']));
+		array_push($rowvalues, $error['message']);
 
 		// Location
-		$location = htmlspecialchars(basename($error['file'])) . ':' . $error['line'];
-		array_push($rowvalues, '<small class="text-monospace">' . $location . '</small>');
+		$location = basename($error['file']) . ':' . $error['line'];
+		array_push($rowvalues, Markup::format('<small class="text-monospace">%s</small>', $location));
 
 		// User
 		if ($error['user_id']) {
@@ -231,7 +244,7 @@ if ($page_vars['view'] === 'database') {
 			}
 			array_push($rowvalues, $user_display);
 		} else {
-			array_push($rowvalues, '<span class="text-muted">Guest</span>');
+			array_push($rowvalues, Markup::of('<span class="text-muted">Guest</span>'));
 		}
 
 		$page->disprow($rowvalues);

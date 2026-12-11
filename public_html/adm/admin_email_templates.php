@@ -56,8 +56,8 @@
 	foreach($email_templates as $email_template) {
 		
 		$rowvalues = array();
-		array_push($rowvalues, '<a href="/admin/admin_email_template?emt_email_template_id='.$email_template->key.'">'.$email_template->get('emt_name').'</a>');
-		array_push($rowvalues, htmlspecialchars($email_template->get('emt_subject')));
+		array_push($rowvalues, Markup::format('<a href="/admin/admin_email_template?emt_email_template_id=%d">%s</a>', (int)$email_template->key, $email_template->get('emt_name')));
+		array_push($rowvalues, $email_template->get('emt_subject'));
 
 		if($email_template->get('emt_type') == EmailTemplate::TEMPLATE_TYPE_OUTER){
 			array_push($rowvalues, 'Outer template');
@@ -101,7 +101,7 @@
 	foreach($email_templates as $email_template) {
 		
 		$rowvalues = array();
-		array_push($rowvalues, '<a href="/admin/admin_email_template?emt_email_template_id='.$email_template->key.'">'.$email_template->get('emt_name').'</a>');
+		array_push($rowvalues, Markup::format('<a href="/admin/admin_email_template?emt_email_template_id=%d">%s</a>', (int)$email_template->key, $email_template->get('emt_name')));
 
 		if($email_template->get('emt_type') == EmailTemplate::TEMPLATE_TYPE_OUTER){
 			array_push($rowvalues, 'Outer template');
@@ -145,7 +145,7 @@
 	foreach($email_templates as $email_template) {
 		
 		$rowvalues = array();
-		array_push($rowvalues, '<a href="/admin/admin_email_template?emt_email_template_id='.$email_template->key.'">'.$email_template->get('emt_name').'</a>');
+		array_push($rowvalues, Markup::format('<a href="/admin/admin_email_template?emt_email_template_id=%d">%s</a>', (int)$email_template->key, $email_template->get('emt_name')));
 
 		if($email_template->get('emt_type') == EmailTemplate::TEMPLATE_TYPE_OUTER){
 			array_push($rowvalues, 'Outer template');

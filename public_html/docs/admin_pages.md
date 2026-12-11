@@ -168,9 +168,9 @@ $table_options = array('title' => 'Items', 'search_on' => TRUE);
 $page->tableheader($headers, $table_options, $pager);
 foreach ($items as $item) {
     $row = array();
-    array_push($row, htmlspecialchars($item->get('name')));
+    array_push($row, $item->get('name'));
     array_push($row, LibraryFunctions::convert_time($item->get('created'), 'UTC', $session->get_timezone()));
-    array_push($row, '<a href="/admin/admin_item_edit?id=' . $item->key . '">Edit</a>');
+    array_push($row, Markup::of('<a href="/admin/admin_item_edit?id=' . (int)$item->key . '">Edit</a>'));
     $page->disprow($row);
 }
 $page->endtable($pager);
@@ -178,6 +178,23 @@ $page->endtable($pager);
 $page->admin_footer();
 ?>
 ```
+
+### Table cells are text unless marked as HTML
+
+`disprow()` escapes every cell it is handed, so a stored value goes in as it is:
+`$item->get('name')`, never `htmlspecialchars($item->get('name'))` (that would be
+escaped twice). A cell that is HTML on purpose (a link, a button, a badge) is wrapped
+in `Markup::of(...)` and printed as built; the code that builds it escapes each value
+it puts inside:
+
+```php
+array_push($row, Markup::of('<a href="/admin/admin_user?usr_user_id=' . (int)$user->key . '">'
+    . htmlspecialchars($user->display_name()) . '</a>'));
+array_push($row, Markup::of(AdminPage::action_button('Delete', '/admin/admin_item', array(...))));
+```
+
+Headers given to `tableheader()` are HTML written by the page. `tests/unit/admin_table_cells_test.php`
+fails on a cell written with a tag that is not `Markup`, and on a cell that is only an escaping call.
 
 ### Mobile rendering of list tables
 
@@ -339,8 +356,8 @@ $page->tableheader(
 
 foreach ($users as $user) {
     $row = array();
-    array_push($row, '<a href="/admin/admin_user?usr_user_id=' . $user->key . '">' . $user->display_name() . '</a>');
-    array_push($row, htmlspecialchars($user->get('usr_email')));
+    array_push($row, Markup::of('<a href="/admin/admin_user?usr_user_id=' . (int)$user->key . '">' . htmlspecialchars($user->display_name()) . '</a>'));
+    array_push($row, $user->get('usr_email'));
     array_push($row, LibraryFunctions::convert_time($user->get('usr_signup_date'), 'UTC', $session->get_timezone(), 'M j, Y'));
     $page->disprow($row);
 }

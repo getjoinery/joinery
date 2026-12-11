@@ -49,13 +49,13 @@ $page->tableheader($headers, [
 
 foreach ($notes as $note) {
     $row = [];
-    $row[] = '<a href="/admin/joinery_ai/note?rcn_note_id=' . (int)$note->key . '">'
-           . htmlspecialchars($note->get('rcn_title')) . '</a>';
+    $row[] = Markup::format('<a href="/admin/joinery_ai/note?rcn_note_id=%d">%s</a>',
+           (int)$note->key, $note->get('rcn_title'));
 
     $when = $note->get('rcn_update_time')
         ? $note->get_local('rcn_update_time', 'M j, Y g:i A')
         : 'never';
-    $row[] = htmlspecialchars($when);
+    $row[] = $when;
 
     $tags = $note->get('rcn_tags');
     if (is_string($tags)) {
@@ -63,10 +63,10 @@ foreach ($notes as $note) {
         $tags = is_array($decoded) ? $decoded : [];
     }
     if (!is_array($tags)) $tags = [];
-    $row[] = $tags ? htmlspecialchars(implode(', ', $tags)) : '<em class="text-muted">—</em>';
+    $row[] = $tags ? implode(', ', $tags) : Markup::of('<em class="text-muted">—</em>');
 
-    $row[] = '<a class="btn btn-sm btn-outline-primary" href="/admin/joinery_ai/note?rcn_note_id='
-           . (int)$note->key . '">Edit</a>';
+    $row[] = Markup::format('<a class="btn btn-sm btn-outline-primary" href="/admin/joinery_ai/note?rcn_note_id=%d">Edit</a>',
+           (int)$note->key);
 
     $page->disprow($row);
 }

@@ -45,22 +45,22 @@ foreach ($conversations as $conversation) {
     $row = [];
 
     $owner = new User((int)$conversation->get('aic_owner_user_id'), TRUE);
-    $row[] = $owner->key ? htmlspecialchars($owner->display_name()) : '<em class="text-muted">unknown</em>';
+    $row[] = $owner->key ? $owner->display_name() : Markup::of('<em class="text-muted">unknown</em>');
 
     // A sealed title is another user's protected content — get() would try to
     // decrypt with the OWNER's vault window (never open in an admin's session)
     // and throw VaultLockedException. Show a placeholder, never the content.
     $row[] = $conversation->get('aic_content_sealed')
-        ? '<em class="text-muted">Protected chat (sealed)</em>'
-        : htmlspecialchars($conversation->get('aic_title') ?: '(untitled)');
+        ? Markup::of('<em class="text-muted">Protected chat (sealed)</em>')
+        : ($conversation->get('aic_title') ?: '(untitled)');
 
     $when = $conversation->get('aic_delete_time')
         ? $conversation->get_local('aic_delete_time', 'M j, Y g:i A')
         : '-';
-    $row[] = htmlspecialchars($when);
+    $row[] = $when;
 
-    $row[] = '<a class="btn btn-sm btn-outline-danger" href="/admin/joinery_ai/deleted_conversation_purge?aic_conversation_id='
-           . (int)$conversation->key . '">Purge</a>';
+    $row[] = Markup::format('<a class="btn btn-sm btn-outline-danger" href="/admin/joinery_ai/deleted_conversation_purge?aic_conversation_id=%d">Purge</a>',
+           (int)$conversation->key);
 
     $page->disprow($row);
 }

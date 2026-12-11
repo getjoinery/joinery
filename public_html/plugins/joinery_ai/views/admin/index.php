@@ -109,8 +109,8 @@ $page->tableheader($headers, $table_options, $pager);
 foreach ($recipes as $recipe) {
     $row = [];
 
-    $row[] = '<a href="/admin/joinery_ai/edit?rcp_recipe_id=' . (int)$recipe->key . '">'
-           . htmlspecialchars($recipe->get('rcp_name')) . '</a>';
+    $row[] = Markup::format('<a href="/admin/joinery_ai/edit?rcp_recipe_id=%d">%s</a>',
+           (int)$recipe->key, $recipe->get('rcp_name'));
 
     // Owner column. Active = user exists, not deleted, permission >= 10.
     // Inactive (deleted/demoted/missing) is the visible signal that the
@@ -119,10 +119,10 @@ foreach ($recipes as $recipe) {
     if ($oid > 0 && isset($owner_names[$oid])) {
         $stat = $owner_status[$oid];
         $badge = $stat === 'active' ? 'success' : 'danger';
-        $row[] = htmlspecialchars($owner_names[$oid])
-               . ' <span class="badge bg-' . $badge . '">' . $stat . '</span>';
+        $row[] = Markup::format('%s <span class="badge bg-%s">%s</span>',
+               $owner_names[$oid], $badge, $stat);
     } else {
-        $row[] = '<span class="badge bg-danger">no owner</span>';
+        $row[] = Markup::of('<span class="badge bg-danger">no owner</span>');
     }
 
     // The recipe's Runs setting, in the same words the edit page uses. A recipe
@@ -158,15 +158,15 @@ foreach ($recipes as $recipe) {
             $sched_label .= ' ' . $local;
         }
     }
-    $row[] = htmlspecialchars($sched_label);
+    $row[] = $sched_label;
 
     // A pin is now the rare case: normally a recipe states what it needs and
     // the model is chosen when it runs. "Automatic" is the healthy answer here,
     // not a gap — the recipe's own page says what that resolves to today.
     $model_label = (string)$recipe->get('rcp_model');
     $row[] = $model_label !== ''
-        ? 'Pinned: ' . htmlspecialchars($model_label)
-        : '<em class="text-muted">Automatic</em>';
+        ? 'Pinned: ' . $model_label
+        : Markup::of('<em class="text-muted">Automatic</em>');
 
     $latest = $latest_runs[$recipe->key] ?? null;
     if ($latest) {
@@ -181,10 +181,10 @@ foreach ($recipes as $recipe) {
         elseif (in_array($status, ['failed', 'timeout']))   $badge = 'danger';
         elseif ($status === 'incomplete')                   $badge = 'warning';
         elseif ($status === 'cancelled')                    $badge = 'dark';
-        $row[] = '<span class="badge bg-' . $badge . '">' . htmlspecialchars($status) . '</span> '
-               . htmlspecialchars($when);
+        $row[] = Markup::format('<span class="badge bg-%s">%s</span> %s',
+               $badge, $status, $when);
     } else {
-        $row[] = '<em class="text-muted">never</em>';
+        $row[] = Markup::of('<em class="text-muted">never</em>');
     }
 
     // "Shipped with your install, not set up yet" and "a recipe someone turned
@@ -193,30 +193,31 @@ foreach ($recipes as $recipe) {
         && !$recipe->get('rcp_enabled')
         && empty(Recipe::decodeSourceConfig($recipe));
     if ($recipe->get('rcp_enabled')) {
-        $row[] = '<span class="badge bg-success">Yes</span>';
+        $row[] = Markup::of('<span class="badge bg-success">Yes</span>');
     } elseif ($awaiting_setup) {
-        $row[] = '<span class="badge bg-info text-dark">Awaiting setup</span>';
+        $row[] = Markup::of('<span class="badge bg-info text-dark">Awaiting setup</span>');
     } else {
-        $row[] = '<span class="badge bg-secondary">No</span>';
+        $row[] = Markup::of('<span class="badge bg-secondary">No</span>');
     }
 
-    $actions = '<a class="btn btn-sm btn-outline-primary" href="/admin/joinery_ai/edit?rcp_recipe_id='
-             . (int)$recipe->key . '">Edit</a> '
+    $actions = Markup::format('<a class="btn btn-sm btn-outline-primary" href="/admin/joinery_ai/edit?rcp_recipe_id=%d">Edit</a> '
              . '<form method="post" action="/admin/joinery_ai/run_now" class="d-inline">'
-             . '<input type="hidden" name="rcp_recipe_id" value="' . (int)$recipe->key . '">'
+             . '<input type="hidden" name="rcp_recipe_id" value="%d">'
              . '<button type="submit" class="btn btn-sm btn-outline-success" data-jy-busy="Running…">'
-             . 'Run Now</button></form>';
+             . 'Run Now</button></form>',
+             (int)$recipe->key, (int)$recipe->key);
 
     // Stop button — shown only when the latest run is in-flight. Sets
     // rcr_kill_requested so the runner exits at the next iteration boundary
     // (or, for pending rows, marks them cancelled directly).
     if ($latest && in_array($latest['rcr_status'], ['pending', 'running'], true)) {
-        $actions .= ' <form method="post" action="/admin/joinery_ai/stop_run" class="d-inline">'
-                  . '<input type="hidden" name="rcr_recipe_run_id" value="' . (int)$latest['rcr_recipe_run_id'] . '">'
-                  . '<input type="hidden" name="rcp_recipe_id" value="' . (int)$recipe->key . '">'
+        $actions = Markup::format('%s <form method="post" action="/admin/joinery_ai/stop_run" class="d-inline">'
+                  . '<input type="hidden" name="rcr_recipe_run_id" value="%d">'
+                  . '<input type="hidden" name="rcp_recipe_id" value="%d">'
                   . '<button type="button" class="btn btn-sm btn-outline-danger" '
                   . 'data-jy-confirm="Stop this run?" data-jy-submit="" data-jy-submit-self>Stop</button>'
-                  . '</form>';
+                  . '</form>',
+                  $actions, (int)$latest['rcr_recipe_run_id'], (int)$recipe->key);
     }
 
     $row[] = $actions;

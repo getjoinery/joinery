@@ -38,7 +38,7 @@ $page->tableheader($headers, $table_options, $pager);
 foreach ($locations as $location){
 
 	$rowvalues = array();
-	array_push($rowvalues, '<a href="/plugins/event_manager/admin/admin_location?loc_location_id='.$location->key.'">'.$location->get('loc_name').'</a>');
+	array_push($rowvalues, Markup::format('<a href="/plugins/event_manager/admin/admin_location?loc_location_id=%s">%s</a>', $location->key, $location->get('loc_name')));
 
 	if($location->get('loc_delete_time')) {
 		$status = 'Deleted';

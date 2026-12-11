@@ -50,10 +50,10 @@
 			if(trim($line) === '') continue;
 			$rowvalues = array();
 			if(strpos($line, '[php7:error]') !== false || strpos($line, '[php:error]') !== false){
-				array_push($rowvalues, '<span style="color: #a80000">'.htmlspecialchars($line).'</span>');
+				array_push($rowvalues, Markup::format('<span style="color: #a80000">%s</span>', $line));
 			}
 			else{
-				array_push($rowvalues, htmlspecialchars($line));
+				array_push($rowvalues, $line);
 			}
 
 			$page->disprow($rowvalues);

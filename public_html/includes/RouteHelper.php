@@ -89,19 +89,17 @@ class RouteHelper {
      * Call this to enable debugging based on query parameters or other conditions
      */
     public static function autoEnableDebug() {
-        // Enable debugging if ?debug_routes=1 is in URL
-        if (isset($_GET['debug_routes']) && $_GET['debug_routes'] == '1') {
-            self::enableDebug();
-            return true;
+        // ?debug_routes=1 or an X-Debug-Routes header asks for it; only a
+        // signed-in superadmin gets it. Debugging writes every route decision
+        // to the error log and checks the whole route table, which is not
+        // something a visitor may switch on.
+        $asked = (isset($_GET['debug_routes']) && $_GET['debug_routes'] == '1')
+            || isset($_SERVER['HTTP_X_DEBUG_ROUTES']);
+        if (!$asked || SessionControl::get_instance()->get_permission() < 10) {
+            return false;
         }
-        
-        // Enable debugging if X-Debug-Routes header is present
-        if (isset($_SERVER['HTTP_X_DEBUG_ROUTES'])) {
-            self::enableDebug();
-            return true;
-        }
-        
-        return false;
+        self::enableDebug();
+        return true;
     }
     
     /**
@@ -1108,6 +1106,43 @@ class RouteHelper {
     }
 
     /**
+     * The clean spelling of a request address (path and query as the client
+     * sent them): no empty segment and no '.' segment, so one leading slash.
+     * Returns null when the address is already clean or is not a path
+     * (a proxy's absolute form), the clean address when it is not, and false
+     * for one no client has reason to send: a '..' segment, plain or encoded,
+     * which Apache had to work out before the path could be served.
+     * Encoding is left as it was sent, so the result is clean when asked again.
+     *
+     * @param string $uri REQUEST_URI
+     * @return string|null|false
+     */
+    public static function cleanRequestUri($uri) {
+        $uri = (string)$uri;
+        if ($uri === '' || $uri[0] !== '/') {
+            return null;
+        }
+        $query_at = strpos($uri, '?');
+        $path = $query_at === false ? $uri : substr($uri, 0, $query_at);
+        $query = $query_at === false ? '' : substr($uri, $query_at);
+        $kept = array();
+        foreach (explode('/', $path) as $segment) {
+            $decoded = $segment;
+            for ($i = 0; $i < 3 && strpos($decoded, '%') !== false; $i++) {
+                $decoded = rawurldecode($decoded);
+            }
+            if ($decoded === '..') {
+                return false;
+            }
+            if ($segment !== '' && $decoded !== '.') {
+                $kept[] = $segment;
+            }
+        }
+        $clean = '/' . implode('/', $kept) . (($kept && substr($path, -1) === '/') ? '/' : '');
+        return $clean === $path ? null : $clean . $query;
+    }
+
+    /**
      * A plugin's view file as its admin page, a clean path relative to
      * public_html (plugins/{plugin}/views/admin/...), or null when it is not
      * one. The second opinion to the address: a file the address does not
@@ -1156,12 +1191,12 @@ class RouteHelper {
                         );
                     }
 
-                    // Check for missing required fields
-                    if (!isset($config['view'])) {
+                    // A dynamic route answers with a view or with a handler file.
+                    if (!isset($config['view']) && !isset($config['handler'])) {
                         throw new Exception(
                             "Route validation error in {$source}:\n" .
                             "  Route: {$pattern}\n" .
-                            "  Problem: Dynamic route must specify 'view'\n" .
+                            "  Problem: Dynamic route must specify 'view' or 'handler'\n" .
                             "  Solution: Add 'view' => 'template_name' to the route configuration"
                         );
                     }
@@ -1237,12 +1272,6 @@ class RouteHelper {
         // $request_path, so strip it from the request superglobals at dispatch entry.
         unset($_GET['__route'], $_POST['__route'], $_REQUEST['__route']);
 
-        // Auto-enable debugging if requested via URL parameter or header
-        $debug_enabled = self::autoEnableDebug();
-        if ($debug_enabled) {
-            error_log("[ROUTE_DEBUG] Debugging enabled for this request");
-        }
-        
         // Initialize global variables
         global $is_valid_page;
         if (!isset($is_valid_page)) {
@@ -1291,19 +1320,37 @@ class RouteHelper {
             exit();
         }
         
+        // One spelling of an address. Apache works out '//' and '/./' before
+        // the path arrives here, so /login is also served at //login and
+        // /./login, while REQUEST_URI stays as it was typed: that string is
+        // what pages store as the way back, record as the page viewed and
+        // redirect to, and '//host/...' read as an address is another site.
+        // From here on REQUEST_URI is the clean spelling; a browser asking for
+        // a page is sent to it, so the address bar agrees.
+        if (!self::$match_only_mode && isset($_SERVER['REQUEST_URI'])) {
+            $clean_uri = self::cleanRequestUri((string)$_SERVER['REQUEST_URI']);
+            if ($clean_uri === false) {
+                http_response_code(404);
+                header('Content-Type: text/plain; charset=utf-8');
+                echo "404 Not Found\n";
+                exit();
+            }
+            if ($clean_uri !== null) {
+                $_SERVER['REQUEST_URI'] = $clean_uri;
+                if (in_array($_SERVER['REQUEST_METHOD'] ?? '', array('GET', 'HEAD'), true)
+                        && stripos((string)($_SERVER['HTTP_ACCEPT'] ?? ''), 'text/html') !== false) {
+                    header('Cache-Control: no-store');
+                    header('Location: ' . $clean_uri, true, 301);
+                    exit();
+                }
+            }
+        }
+
         // Parse request parameters internally
         $params = explode("/", $request_path);
         $full_path = $request_path;
         $static_routes_path = rtrim($request_path, '/');
         $static_routes_path = ltrim($static_routes_path, '/');
-        
-        self::debugLog('request_parsing', "Request parsing completed", [
-            'original_request_path' => $request_path,
-            'normalized_full_path' => $full_path,
-            'static_routes_path' => $static_routes_path,
-            'params_array' => $params,
-            'params_count' => count($params)
-        ]);
         
         // The one stylesheet that carries every active plugin's declared
         // styles is built, not a file in the tree (PluginStyleBundle). A
@@ -1358,6 +1405,20 @@ class RouteHelper {
         require_once(__DIR__ . '/Globalvars.php');
         require_once(__DIR__ . '/SessionControl.php');
         require_once(__DIR__ . '/CurrencyHelper.php');
+
+        // Route debugging, for a superadmin who asked. It starts here, where
+        // the session can be read; a static file is served before this and
+        // is never debugged.
+        if (self::autoEnableDebug()) {
+            error_log("[ROUTE_DEBUG] Debugging enabled for this request");
+            self::debugLog('request_parsing', "Request parsing completed", [
+                'original_request_path' => $request_path,
+                'normalized_full_path' => $full_path,
+                'static_routes_path' => $static_routes_path,
+                'params_array' => $params,
+                'params_count' => count($params)
+            ]);
+        }
 
         // Register ErrorManager for comprehensive error handling (exceptions + fatal errors)
         require_once(PathHelper::getIncludePath('includes/ErrorHandler.php'));

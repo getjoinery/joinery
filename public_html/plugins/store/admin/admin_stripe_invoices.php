@@ -65,7 +65,7 @@
 		
 		if($stripe_invoice->get('siv_usr_user_id')){
 			$user = new User($stripe_invoice->get('siv_usr_user_id'), TRUE);
-			array_push($rowvalues, PublicPageBase::admin_user_link($user));
+			array_push($rowvalues, Markup::of(PublicPageBase::admin_user_link($user)));
 		}
 		else{
 			$user = new User(NULL);

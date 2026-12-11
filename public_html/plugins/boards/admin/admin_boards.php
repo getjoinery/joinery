@@ -6,7 +6,7 @@
  * Open, archive, restore, delete and remove boards; the plugin's settings are one
  * link away. Every action is a POST button.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -45,41 +45,41 @@ foreach ($boards as $row) {
 
 	$owner = '—';
 	if ($row['bbd_usr_user_id_owner']) {
-		$owner = htmlspecialchars(Boards::person((int)$row['bbd_usr_user_id_owner'])['name']);
+		$owner = Boards::person((int)$row['bbd_usr_user_id_owner'])['name'];
 	}
 	$access = ($row['bbd_visibility'] === Board::VISIBILITY_ALL_MEMBERS ? 'Open to all members' : 'Invite only')
 		. ' · ' . (int)$row['member_rows'] . ' on the list';
 	$last = $row['last_activity'] ? LibraryFunctions::convert_time($row['last_activity'], 'UTC', $tz, 'M j, Y g:i A') : '—';
 
-	$actions = '';
+	$actions = array();
 	$hidden = array('bbd_board_id' => $id);
 	if ($deleted) {
-		$actions .= AdminPage::action_button('Undelete', '/plugins/boards/admin/admin_boards', array('hidden' => $hidden + array('action' => 'undelete')));
-		$actions .= ' ' . AdminPage::action_button('Remove for good', '/plugins/boards/admin/admin_boards', array(
+		$actions[] = Markup::of(AdminPage::action_button('Undelete', '/plugins/boards/admin/admin_boards', array('hidden' => $hidden + array('action' => 'undelete'))));
+		$actions[] = Markup::of(AdminPage::action_button('Remove for good', '/plugins/boards/admin/admin_boards', array(
 			'hidden' => $hidden + array('action' => 'purge'),
 			'confirm' => 'Remove "' . $row['bbd_name'] . '" and every card, comment and attachment on it for good? This cannot be undone.',
 			'confirm_typed' => 'remove',
 			'class' => 'btn btn-danger btn-sm',
-		));
+		)));
 	} else {
-		$actions .= $archived
-			? AdminPage::action_button('Restore', '/plugins/boards/admin/admin_boards', array('hidden' => $hidden + array('action' => 'restore')))
-			: AdminPage::action_button('Archive', '/plugins/boards/admin/admin_boards', array('hidden' => $hidden + array('action' => 'archive')));
-		$actions .= ' ' . AdminPage::action_button('Delete', '/plugins/boards/admin/admin_boards', array(
+		$actions[] = $archived
+			? Markup::of(AdminPage::action_button('Restore', '/plugins/boards/admin/admin_boards', array('hidden' => $hidden + array('action' => 'restore'))))
+			: Markup::of(AdminPage::action_button('Archive', '/plugins/boards/admin/admin_boards', array('hidden' => $hidden + array('action' => 'archive'))));
+		$actions[] = Markup::of(AdminPage::action_button('Delete', '/plugins/boards/admin/admin_boards', array(
 			'hidden' => $hidden + array('action' => 'delete'),
 			'confirm' => 'Delete "' . $row['bbd_name'] . '"? The board and its cards disappear for everyone. It can be undeleted from the Deleted tab.',
-		));
+		)));
 	}
 
 	$rowvalues = array();
 	$rowvalues[] = $deleted
-		? htmlspecialchars($row['bbd_name'])
-		: '<a href="/profile/boards/board?id=' . $id . '">' . htmlspecialchars($row['bbd_name']) . '</a>';
+		? $row['bbd_name']
+		: Markup::format('<a href="/profile/boards/board?id=%d">%s</a>', $id, $row['bbd_name']);
 	$rowvalues[] = $owner;
-	$rowvalues[] = htmlspecialchars($access);
+	$rowvalues[] = $access;
 	$rowvalues[] = (int)$row['card_count'];
 	$rowvalues[] = $last;
-	$rowvalues[] = $actions;
+	$rowvalues[] = Markup::join($actions, ' ');
 	$page->disprow($rowvalues);
 }
 

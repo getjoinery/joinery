@@ -108,12 +108,12 @@
 				array_push($rowvalues, 'Users to exclude: '. $num_total);
 			}
 
-			$delform = AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_email_recipients_modify', [
+			$delform = Markup::of(AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_email_recipients_modify', [
 				'hidden'  => ['action' => 'remove', 'erg_email_recipient_group_id' => $recipient_group->key, 'eml_email_id' => $email->key],
 				'model'   => $email,
 				'verb'    => 'write',
 				'confirm' => 'Remove this recipient group?',
-			]);
+			]));
 			array_push($rowvalues, $delform);
 
 			$page->disprow($rowvalues);

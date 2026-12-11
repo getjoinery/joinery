@@ -3,7 +3,7 @@
 /**
  * Admin: Content Reports. See adm/logic/admin_content_reports_logic.php.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 require_once(PathHelper::getIncludePath('adm/logic/admin_content_reports_logic.php'));
 
@@ -39,62 +39,65 @@ foreach ($page_vars['rows'] as $row) {
 	if ($preview !== null) {
 		// A same-site path only: the handler names where the content lives here.
 		$url = (string)($preview['url'] ?? '');
-		$title = htmlspecialchars((string)($preview['title'] ?? '') !== '' ? (string)$preview['title'] : 'Open');
-		$content = '<strong>' . htmlspecialchars($row['label']) . ':</strong> '
-			. (preg_match('~^/(?![/\\\\])~', $url)
-				? '<a href="' . htmlspecialchars($url) . '" target="_blank" rel="noopener">' . $title . '</a>'
-				: $title);
+		$title = (string)($preview['title'] ?? '') !== '' ? (string)$preview['title'] : 'Open';
+		$content_parts = array(Markup::format('<strong>%s:</strong> %s', $row['label'],
+			preg_match('~^/(?![/\\\\])~', $url)
+				? Markup::format('<a href="%s" target="_blank" rel="noopener">%s</a>', $url, $title)
+				: $title));
 		if ((string)$preview['excerpt'] !== '') {
-			$content .= '<br><small>' . htmlspecialchars(mb_substr((string)$preview['excerpt'], 0, 240)) . '</small>';
+			$content_parts[] = Markup::format('<small>%s</small>', mb_substr((string)$preview['excerpt'], 0, 240));
 		}
 		if (!empty($preview['author_user_id'])) {
 			$author = new User((int)$preview['author_user_id'], TRUE);
-			$content .= '<br><small>By ' . PublicPageBase::admin_user_link($author) . '</small>';
+			$content_parts[] = Markup::format('<small>By %s</small>', Markup::of(PublicPageBase::admin_user_link($author)));
 		}
+		$content = Markup::join($content_parts, Markup::of('<br>'));
 	} elseif (!$row['active']) {
-		$content = '<strong>' . htmlspecialchars($row['label']) . ' #' . (int)$report->get('rpt_entity_id') . '</strong>'
-			. '<br><small>The feature this belongs to is not active.</small>';
+		$content = Markup::format('<strong>%s #%d</strong>'
+			. '<br><small>The feature this belongs to is not active.</small>', $row['label'], (int)$report->get('rpt_entity_id'));
 	} else {
-		$content = '<strong>' . htmlspecialchars($row['label']) . ' #' . (int)$report->get('rpt_entity_id') . '</strong>'
-			. '<br><small>No longer there.</small>';
+		$content = Markup::format('<strong>%s #%d</strong>'
+			. '<br><small>No longer there.</small>', $row['label'], (int)$report->get('rpt_entity_id'));
 	}
 
-	$reason = htmlspecialchars($report->reason_label());
+	$reason_parts = array($report->reason_label());
 	if ((string)$report->get('rpt_note') !== '') {
-		$reason .= '<br><small style="white-space: pre-wrap">' . htmlspecialchars((string)$report->get('rpt_note')) . '</small>';
+		$reason_parts[] = Markup::format('<small style="white-space: pre-wrap">%s</small>', (string)$report->get('rpt_note'));
 	}
+	$reason = Markup::join($reason_parts, Markup::of('<br>'));
 
 	$reporter = $row['reporter'];
-	$reported = htmlspecialchars(LibraryFunctions::convert_time($report->get('rpt_create_time'), 'UTC', $tz, 'M j, g:i A'));
+	$reported_parts = array(LibraryFunctions::convert_time($report->get('rpt_create_time'), 'UTC', $tz, 'M j, g:i A'));
 	if ($reporter && $reporter->key) {
-		$reported .= '<br><small>by ' . PublicPageBase::admin_user_link($reporter) . '</small>';
+		$reported_parts[] = Markup::format('<small>by %s</small>', Markup::of(PublicPageBase::admin_user_link($reporter)));
 	}
+	$reported = Markup::join($reported_parts, Markup::of('<br>'));
 
-	$status = htmlspecialchars($report->status_label());
+	$status = $report->status_label();
 	if (!$report->is_open()) {
 		$who = $row['handler'];
-		$status .= '<br><small>' . htmlspecialchars((string)$report->get('rpt_outcome'));
+		$handled = array((string)$report->get('rpt_outcome'));
 		if ($who && $who->key) {
-			$status .= ', ' . htmlspecialchars($who->display_name());
+			$handled[] = $who->display_name();
 		}
-		$status .= ', ' . htmlspecialchars(LibraryFunctions::convert_time($report->get('rpt_handled_time'), 'UTC', $tz, 'M j, g:i A'))
-			. '</small>';
+		$handled[] = LibraryFunctions::convert_time($report->get('rpt_handled_time'), 'UTC', $tz, 'M j, g:i A');
+		$status = Markup::format('%s<br><small>%s</small>', $status, implode(', ', $handled));
 	}
 
-	$buttons = '';
+	$buttons = array();
 	if ($report->is_open()) {
 		foreach ($row['actions'] as $action_key => $action_label) {
-			$buttons .= AdminPage::action_button($action_label, $back, array(
+			$buttons[] = Markup::of(AdminPage::action_button($action_label, $back, array(
 				'hidden'  => array('action' => 'act', 'rpt_content_report_id' => $id, 'report_action' => $action_key),
 				'confirm' => $action_label . '?',
-			)) . ' ';
+			)));
 		}
-		$buttons .= AdminPage::action_button('Dismiss', $back, array(
+		$buttons[] = Markup::of(AdminPage::action_button('Dismiss', $back, array(
 			'hidden' => array('action' => 'dismiss', 'rpt_content_report_id' => $id),
-		));
+		)));
 	}
 
-	$page->disprow(array($content, $reason, $reported, $status, $buttons));
+	$page->disprow(array($content, $reason, $reported, $status, Markup::join($buttons, ' ')));
 }
 $page->endtable($pager);
 

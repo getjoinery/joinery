@@ -12,6 +12,7 @@
  * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * @version 1.0.4 - table cells are text or Markup for the escaping row helper
  * @version 1.0.3 - a Windows PC beside a Mac: the requirements for both, the graphics card in its row
  * @version 1.0.2 - the download button (AiHostProfiles::downloadHtml)
  * @version 1.0.1 - a name typed before the confirmation step is kept (?name=)
@@ -88,8 +89,8 @@ foreach ($hosts as $host) {
 	$hw = array_filter(array((string)$host->get('aih_chip'),
 		$host->get('aih_memory_gb') ? (int)$host->get('aih_memory_gb') . ' GB' : '',
 		$gpu !== '' ? $gpu . ($host->get('aih_gpu_memory_gb') ? ' (' . (int)$host->get('aih_gpu_memory_gb') . ' GB)' : '') : ''));
-	$cell = '<strong>' . htmlspecialchars((string)$host->get('aih_name')) . '</strong>';
-	if ($hw) $cell .= '<br><small class="text-muted">' . htmlspecialchars(implode(', ', $hw)) . '</small>';
+	$cell = Markup::format('<strong>%s</strong>', (string)$host->get('aih_name'));
+	if ($hw) $cell = Markup::format('%s<br><small class="text-muted">%s</small>', $cell, implode(', ', $hw));
 	$row = array($cell);
 
 	if (!$live) {
@@ -102,24 +103,24 @@ foreach ($hosts as $host) {
 		$state = array(AiHost::STATE_READY => 'Ready', AiHost::STATE_PREPARING => 'Getting ready',
 			AiHost::STATE_PROBLEM => 'Needs attention')[(string)$host->get('aih_state')] ?? 'Getting ready';
 	}
-	$state = htmlspecialchars($state);
+	$state = array($state);
 	$detail = (string)$host->get('aih_state_detail');
-	if ($live && $fresh && $detail !== '') $state .= '<br><small>' . htmlspecialchars($detail) . '</small>';
+	if ($live && $fresh && $detail !== '') $state[] = Markup::format('<small>%s</small>', $detail);
 	if ($live && $fresh && $host->get('aih_on_ac') === false) {
-		$state .= '<br><small class="text-muted">On battery: it may sleep.</small>';
+		$state[] = Markup::of('<small class="text-muted">On battery: it may sleep.</small>');
 	}
-	$row[] = $state;
+	$row[] = Markup::join($state, Markup::of('<br>'));
 
 	$models = array_column($host->models(), 'id');
-	$row[] = $models ? htmlspecialchars(implode(', ', $models)) : '<em class="text-muted">none yet</em>';
-	$row[] = $age === null ? 'never' : htmlspecialchars($host->get_local('aih_last_poll_time', 'M j, Y g:i A'));
-	$row[] = AdminPage::action_button('Remove', '/admin/joinery_ai/computers', array(
+	$row[] = $models ? implode(', ', $models) : Markup::of('<em class="text-muted">none yet</em>');
+	$row[] = $age === null ? 'never' : $host->get_local('aih_last_poll_time', 'M j, Y g:i A');
+	$row[] = Markup::of(AdminPage::action_button('Remove', '/admin/joinery_ai/computers', array(
 		'hidden'        => array('action' => 'remove', 'host_id' => (int)$host->key),
 		'confirm'       => 'Remove ' . $host->get('aih_name') . '? It stops running AI for this site at once; pairing it again needs a new code.',
 		'confirm_label' => 'Remove',
 		'confirm_style' => 'danger',
 		'class'         => 'btn btn-soft-danger btn-sm',
-	));
+	)));
 	$page->disprow($row);
 }
 if (!count($hosts)) {

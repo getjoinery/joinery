@@ -85,14 +85,14 @@ foreach ($tests as $test) {
 		if ($entity->key) {
 			$title_field = $entity_class::$prefix . '_title';
 			$title = $entity->get($title_field) ?: $entity_label;
-			$entity_label = $title . ' <small class="text-muted">(' . $entity_class . ' #' . $entity_id . ')</small>';
+			$entity_label = Markup::format('%s <small class="text-muted">(%s #%d)</small>', $title, $entity_class, $entity_id);
 		}
 	}
 	$entity_cell = $link
-		? '<a href="' . htmlspecialchars($link) . '">' . $entity_label . '</a>'
-		: $entity_label;
+		? Markup::format('<a href="%s">%s</a>', $link, $entity_label)
+		: Markup::format('%s', $entity_label);
 	if (!empty($dup_set[$dup_key])) {
-		$entity_cell .= ' <span class="badge bg-danger">DUPLICATE</span>';
+		$entity_cell = Markup::format('%s <span class="badge bg-danger">DUPLICATE</span>', $entity_cell);
 	}
 
 	// Leaderboard figures
@@ -114,11 +114,11 @@ foreach ($tests as $test) {
 		}
 	}
 
-	$leader_cell = $leader ? htmlspecialchars($leader->get('abv_name')) : '<span class="text-muted">—</span>';
-	$rate_cell = $leader ? number_format($leader_rate * 100, 2) . '%' : '<span class="text-muted">—</span>';
+	$leader_cell = $leader ? $leader->get('abv_name') : Markup::of('<span class="text-muted">—</span>');
+	$rate_cell = $leader ? number_format($leader_rate * 100, 2) . '%' : Markup::of('<span class="text-muted">—</span>');
 
 	$status = $test->get('abx_status');
-	$status_badge = '<span class="badge bg-' . ab_status_color($status) . '">' . htmlspecialchars($status) . '</span>';
+	$status_badge = Markup::format('<span class="badge bg-%s">%s</span>', ab_status_color($status), $status);
 
 	$started = $test->get('abx_create_time');
 	$started_cell = $started ? LibraryFunctions::convert_time($started, 'UTC', $session->get_timezone(), 'M j, Y') : '';

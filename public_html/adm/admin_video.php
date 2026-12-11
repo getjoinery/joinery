@@ -147,7 +147,7 @@
 					</table>
 					<div class="alert alert-info mt-3 mb-0" style="font-size: 0.875rem;">
 						<i class="bi bi-info-circle me-2"></i>
-						<?php echo $permission_text; ?>
+						<?php echo htmlspecialchars((string)$permission_text, ENT_QUOTES, 'UTF-8'); ?>
 					</div>
 				</div>
 			</div>

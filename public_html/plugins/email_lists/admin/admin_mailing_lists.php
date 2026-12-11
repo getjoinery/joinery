@@ -50,7 +50,7 @@ foreach ($mailing_lists as $mailing_list){
 	}
 
 	$rowvalues = array();
-	array_push($rowvalues, '<a href="/plugins/email_lists/admin/admin_mailing_list?mlt_mailing_list_id='.$mailing_list->key.'">'.$mailing_list->get('mlt_name').'</a>' . $deleted);
+	array_push($rowvalues, Markup::format('<a href="/plugins/email_lists/admin/admin_mailing_list?mlt_mailing_list_id=%d">%s</a>%s', $mailing_list->key, (string)$mailing_list->get('mlt_name'), $deleted));
 	array_push($rowvalues, $mailing_list->get('mlt_description'));
 
 	$numusers = $mailing_list->count_subscribed_users();

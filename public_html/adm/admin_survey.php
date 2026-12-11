@@ -166,7 +166,7 @@ foreach ($survey_questions as $survey_question) {
     $question = new Question($survey_question->get('srq_qst_question_id'), TRUE);
 
     $rowvalues = array();
-    $rowvalues[] = '<a href="/admin/admin_question?qst_question_id=' . $survey_question->get('srq_qst_question_id') . '">' . htmlspecialchars($question->get('qst_question')) . '</a>';
+    $rowvalues[] = Markup::format('<a href="/admin/admin_question?qst_question_id=%d">%s</a>', $survey_question->get('srq_qst_question_id'), $question->get('qst_question'));
 
     // Create form with deferred output
     $form_id = 'remove_form_' . $survey_question->key;
@@ -183,7 +183,7 @@ foreach ($survey_questions as $survey_question) {
     $formwriter->end_form();
 
     $remove_forms[] = $formwriter->getFieldsHTML();
-    $rowvalues[] = '<div id="' . $form_id . '"></div>';
+    $rowvalues[] = Markup::format('<div id="%s"></div>', $form_id);
 
     $page->disprow($rowvalues);
 }

@@ -82,11 +82,11 @@ $page->tableheader($headers, [
 foreach ($runs as $run) {
     $row = [];
     $rid = (int)$run->key;
-    $row[] = '<a href="/admin/joinery_ai/run?rcr_recipe_run_id=' . $rid . '">#' . $rid . '</a>';
+    $row[] = Markup::format('<a href="/admin/joinery_ai/run?rcr_recipe_run_id=%d">#%d</a>', $rid, $rid);
 
     $rcp_relay_cloud_provision_id = (int)$run->get('rcr_rcp_recipe_id');
     $rname = $recipe_names[$rcp_relay_cloud_provision_id] ?? '(deleted)';
-    $row[] = htmlspecialchars($rname);
+    $row[] = $rname;
 
     $status = $run->get('rcr_status');
     $badge = 'secondary';
@@ -94,11 +94,11 @@ foreach ($runs as $run) {
     elseif ($status === 'running')  $badge = 'info';
     elseif ($status === 'pending')  $badge = 'warning';
     elseif (in_array($status, ['failed', 'timeout', 'skipped'])) $badge = 'danger';
-    $row[] = '<span class="badge bg-' . $badge . '">' . htmlspecialchars($status) . '</span>';
+    $row[] = Markup::format('<span class="badge bg-%s">%s</span>', $badge, $status);
 
-    $row[] = htmlspecialchars($run->get('rcr_trigger') ?: '');
+    $row[] = $run->get('rcr_trigger') ?: '';
 
-    $row[] = htmlspecialchars($run->get_local('rcr_started_time', 'M j g:i A'));
+    $row[] = $run->get_local('rcr_started_time', 'M j g:i A');
 
     $duration = '';
     if ($run->get('rcr_completed_time')) {
@@ -106,7 +106,7 @@ foreach ($runs as $run) {
         $b = strtotime($run->get('rcr_completed_time'));
         if ($a && $b && $b >= $a) $duration = ($b - $a) . 's';
     }
-    $row[] = htmlspecialchars($duration);
+    $row[] = $duration;
 
     // Which model actually ran this. Recipes state what they need rather than
     // naming a model, so without this "which model ran this?" would be
@@ -115,9 +115,9 @@ foreach ($runs as $run) {
     // column: they genuinely do not know, and a guess would be worse.
     $ran_on = trim((string)$run->get('rcr_model'));
     $row[] = $ran_on !== ''
-        ? '<span title="' . htmlspecialchars((string)$run->get('rcr_endpoint')) . '">'
-          . htmlspecialchars(AgentLoop::modelShortLabel($ran_on)) . '</span>'
-        : '<span class="text-muted">—</span>';
+        ? Markup::format('<span title="%s">%s</span>',
+          (string)$run->get('rcr_endpoint'), AgentLoop::modelShortLabel($ran_on))
+        : Markup::of('<span class="text-muted">—</span>');
 
     $row[] = (int)$run->get('rcr_input_tokens') . ' / ' . (int)$run->get('rcr_output_tokens');
 

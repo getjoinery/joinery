@@ -60,12 +60,12 @@
 			}
 			array_push($rowvalues, $menu['order']);
 
-			$delform = AdminPage::action_button('Delete', '/admin/admin_public_menu', [
+			$delform = Markup::of(AdminPage::action_button('Delete', '/admin/admin_public_menu', [
 				'hidden'  => ['action' => 'remove', 'pmu_public_menu_id' => $menu['id']],
 				'requires' => PublicMenu::access_level('permanent_delete'),
 				'confirm' => 'Delete this menu item?',
-			]);
-				$delform .= ' <a href="/admin/admin_public_menu_edit?pmu_public_menu_id='.$menu['id'].'">edit</a>';
+			]));
+				$delform = Markup::format('%s <a href="/admin/admin_public_menu_edit?pmu_public_menu_id=%d">edit</a>', $delform, (int)$menu['id']);
 			array_push($rowvalues, $delform);
 			$page->disprow($rowvalues);
 
@@ -76,12 +76,12 @@
 					array_push($rowvalues, '-------->');
 					array_push($rowvalues, $submenu['name']);
 					array_push($rowvalues, $submenu['order']);
-					$delform = AdminPage::action_button('Delete', '/admin/admin_public_menu', [
+					$delform = Markup::of(AdminPage::action_button('Delete', '/admin/admin_public_menu', [
 						'hidden'  => ['action' => 'remove', 'pmu_public_menu_id' => $submenu['id']],
 						'requires' => PublicMenu::access_level('permanent_delete'),
 						'confirm' => 'Delete this menu item?',
-					]);
-					$delform .= ' <a href="/admin/admin_public_menu_edit?pmu_public_menu_id='.$submenu['id'].'">edit</a>';
+					]));
+					$delform = Markup::format('%s <a href="/admin/admin_public_menu_edit?pmu_public_menu_id=%d">edit</a>', $delform, (int)$submenu['id']);
 					array_push($rowvalues, $delform);
 					$page->disprow($rowvalues);
 

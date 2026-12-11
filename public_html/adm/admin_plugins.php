@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.23 - table cells that are HTML are built with Markup and handed to disprow as they are
 // @version 1.22 - an In development badge for a plugin whose status is development
 // @version 1.21 - a plugin the upgrade source does not publish has no Updates switch and no Local fork badge
 // @version 1.20 - Download and Replace with upload in each row's Actions; updates from Joinery are an on/off switch in the row
@@ -217,53 +218,56 @@ $page->begin_box(array('altlinks' => $altlinks));
                 $rowvalues = array();
 
                 // Plugin name column
-                $plugin_cell = '<strong>' . htmlspecialchars($plugin['display_name']) . '</strong>';
+                $plugin_cell = Markup::format('<strong>%s</strong>', $plugin['display_name']);
                 if ($plugin['display_name'] !== $plugin['name']) {
-                    $plugin_cell .= '<br><small class="text-muted">' . htmlspecialchars($plugin['name']) . '</small>';
+                    $plugin_cell = Markup::format('%s<br><small class="text-muted">%s</small>', $plugin_cell, $plugin['name']);
                 }
                 if ($plugin['author']) {
-                    $plugin_cell .= '<br><small class="text-muted">by ' . htmlspecialchars($plugin['author']) . '</small>';
+                    $plugin_cell = Markup::format('%s<br><small class="text-muted">by %s</small>', $plugin_cell, $plugin['author']);
                 }
                 array_push($rowvalues, $plugin_cell);
 
                 // Description column
                 if ($plugin['description']) {
-                    array_push($rowvalues, htmlspecialchars($plugin['description']));
+                    array_push($rowvalues, $plugin['description']);
                 } else {
-                    array_push($rowvalues, '<em class="text-muted">No description available</em>');
+                    array_push($rowvalues, Markup::of('<em class="text-muted">No description available</em>'));
                 }
 
                 // Version column
                 $version_cell = '';
                 if ($plugin['version']) {
-                    $version_cell = '<code>' . htmlspecialchars($plugin['version']) . '</code>';
+                    $version_cell = Markup::format('<code>%s</code>', $plugin['version']);
                 } else {
-                    $version_cell = '<em class="text-muted">Unknown</em>';
+                    $version_cell = Markup::of('<em class="text-muted">Unknown</em>');
                 }
                 array_push($rowvalues, $version_cell);
 
                 // Status column
-                $status_cell = $plugin['status_badge'];
+                // The badge MultiPlugin::get_all_plugins_with_status() puts in status_badge.
+                $status_parts = array($plugin['plugin']
+                    ? Markup::of($plugin['plugin']->get_status_badge())
+                    : Markup::of('<span class="badge bg-info">Not Installed</span>'));
 
                 // Maturity badge from the manifest status field. Labels only —
                 // an experimental plugin installs and updates like a stable one.
                 $maturity_badges = array(
-                    'development' => '<span class="badge bg-warning">In development</span>',
-                    'experimental' => '<span class="badge bg-warning">Experimental</span>',
-                    'beta' => '<span class="badge bg-info">Beta</span>',
-                    'deprecated' => '<span class="badge bg-dark">Deprecated</span>',
+                    'development' => Markup::of('<span class="badge bg-warning">In development</span>'),
+                    'experimental' => Markup::of('<span class="badge bg-warning">Experimental</span>'),
+                    'beta' => Markup::of('<span class="badge bg-info">Beta</span>'),
+                    'deprecated' => Markup::of('<span class="badge bg-dark">Deprecated</span>'),
                 );
                 $maturity = $plugin['maturity'] ?? null;
                 if ($maturity && isset($maturity_badges[$maturity])
                     && !($maturity === 'deprecated' && !empty($plugin['deprecated']))) {
-                    $status_cell .= ' ' . $maturity_badges[$maturity];
+                    $status_parts[] = Markup::format(' %s', $maturity_badges[$maturity]);
                 }
 
                 // Audience-scoped plugins are absent from other sites' marketplaces,
                 // so the operator is told here instead.
                 if (!empty($plugin['audience'])) {
-                    $status_cell .= ' <span class="badge bg-info" title="Listed only for: '
-                        . htmlspecialchars(implode(', ', $plugin['audience'])) . '">Unlisted</span>';
+                    $status_parts[] = Markup::format(' <span class="badge bg-info" title="Listed only for: %s">Unlisted</span>',
+                        implode(', ', $plugin['audience']));
                 }
 
                 // A sandboxed plugin: never shipped by a release, so never a
@@ -275,7 +279,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                     : ($plugin['plugin'] && !empty(json_decode((string)$plugin['plugin']->get('plg_metadata'), true)['sandboxed']));
                 $waits_on_approval = false;
                 if ($is_sandboxed) {
-                    $status_cell .= ' <span class="badge bg-info" title="A plugin that reaches the site only in the ways an admin approved.">Sandboxed</span>';
+                    $status_parts[] = Markup::of(' <span class="badge bg-info" title="A plugin that reaches the site only in the ways an admin approved.">Sandboxed</span>');
                     if ($plugin['directory_exists'] && $plugin['plugin'] && !$plugin['plugin']->is_uninstalled()) {
                         try {
                             $waits_on_approval = SandboxConsent::needsApproval($plugin['name']);
@@ -288,7 +292,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                             $wait_reason = ($install !== null && $install->get('sbi_consent_time') && SandboxConsent::approver($install) === null)
                                 ? 'The admin who approved it can no longer give approval (demoted, disabled or deleted), so its access is off until an admin approves it again.'
                                 : 'A newer version asks for more than was approved; until it is approved it keeps only what was.';
-                            $status_cell .= ' <span class="badge bg-warning" title="' . htmlspecialchars($wait_reason) . '">Waiting for approval</span>';
+                            $status_parts[] = Markup::format(' <span class="badge bg-warning" title="%s">Waiting for approval</span>', $wait_reason);
                         }
                         // Pages its own view draws are shown only under the
                         // strict script policy (SandboxPages::NO_STRICT_POLICY).
@@ -299,8 +303,8 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 $draws_pages = $draws_pages || SandboxPages::isPluginDrawn($sbx_page);
                             }
                             if ($draws_pages && !SandboxPages::strictScriptsEnforced()) {
-                                $status_cell .= ' <span class="badge bg-warning" title="' . htmlspecialchars(SandboxPages::NO_STRICT_POLICY
-                                    . ' Turn on the strict script policy (enforce) under Settings to show them.') . '">Its pages are not shown</span>';
+                                $status_parts[] = Markup::format(' <span class="badge bg-warning" title="%s">Its pages are not shown</span>', SandboxPages::NO_STRICT_POLICY
+                                    . ' Turn on the strict script policy (enforce) under Settings to show them.');
                             }
                         } catch (SandboxManifestException $e) {
                         }
@@ -317,16 +321,16 @@ $page->begin_box(array('altlinks' => $altlinks));
                     && PluginManager::getInstance()->isShipped($plugin['name']);
                 if ($plugin['plugin'] && !$is_sandboxed) {
                     if (!$plugin['plugin']->receives_upgrades() && ($is_shipped || !$plugin['directory_exists'])) {
-                        $status_cell .= ' <span class="badge bg-warning" title="' . htmlspecialchars($fork_help) . '">Local fork</span>';
+                        $status_parts[] = Markup::format(' <span class="badge bg-warning" title="%s">Local fork</span>', $fork_help);
                         $shipped = is_array($fork_versions) ? (string)($fork_versions[$plugin['name']] ?? '') : '';
                         if ($shipped !== '' && $shipped !== (string)$plugin['version']) {
-                            $status_cell .= '<br><small class="text-muted">shipped version is ' . htmlspecialchars($shipped) . '</small>';
+                            $status_parts[] = Markup::format('<br><small class="text-muted">shipped version is %s</small>', $shipped);
                         }
                     }
                     // Shipped by Joinery and changed here since: the next deploy
                     // replaces it unless the operator keeps the changes.
                     if (isset($edited[$plugin['name']])) {
-                        $status_cell .= ' <span class="badge bg-warning" title="' . htmlspecialchars(sprintf($edited_help, $edited[$plugin['name']])) . '">Edited since install</span>';
+                        $status_parts[] = Markup::format(' <span class="badge bg-warning" title="%s">Edited since install</span>', sprintf($edited_help, $edited[$plugin['name']]));
                     }
                     // Whether deploys replace it, as a switch: on is the shipped
                     // copy kept current, off is a local fork. Turning it on ends
@@ -341,17 +345,17 @@ $page->begin_box(array('altlinks' => $altlinks));
                             $switch_opts['confirm'] = 'The next deploy will replace your copy of ' . $plugin['name'] . ' with the version Joinery ships. Your copy is not kept.';
                             $switch_opts['confirm_label'] = 'Turn on updates';
                         }
-                        $status_cell .= '<div>' . AdminPage::action_button('Updates from Joinery', '/admin/admin_plugins', $switch_opts) . '</div>';
+                        $status_parts[] = Markup::format('<div>%s</div>', Markup::of(AdminPage::action_button('Updates from Joinery', '/admin/admin_plugins', $switch_opts)));
                     }
                     // Installed on the owner's acknowledgement of the warning:
                     // not built by Joinery, its host installer never runs, and
                     // the badge stays for as long as the row does.
                     if ((string)$plugin['plugin']->get('plg_trust') === 'unsigned') {
-                        $status_cell .= ' <span class="badge bg-danger" title="Not built by Joinery; installed on a superadmin\'s acknowledgement of the warning. Its host installer is never run as root.">Unsigned</span>';
+                        $status_parts[] = Markup::of(' <span class="badge bg-danger" title="Not built by Joinery; installed on a superadmin\'s acknowledgement of the warning. Its host installer is never run as root.">Unsigned</span>');
                     } elseif ((string)$plugin['plugin']->get('plg_trust') === AbstractExtensionManager::TRUST_FOUND) {
-                        $status_cell .= ' <span class="badge bg-danger" title="Not built by Joinery; found in the site\'s files, not installed through this page. Nobody answered the warning for it, and its host installer is never run as root.">Unsigned</span>';
+                        $status_parts[] = Markup::of(' <span class="badge bg-danger" title="Not built by Joinery; found in the site\'s files, not installed through this page. Nobody answered the warning for it, and its host installer is never run as root.">Unsigned</span>');
                     } elseif ((string)$plugin['plugin']->get('plg_trust') === 'unlogged') {
-                        $status_cell .= ' <span class="badge bg-danger" title="Signed by Joinery but not in the public release log; installed on a superadmin\'s acknowledgement of the warning. Its host installer is never run as root.">Unlogged</span>';
+                        $status_parts[] = Markup::of(' <span class="badge bg-danger" title="Signed by Joinery but not in the public release log; installed on a superadmin\'s acknowledgement of the warning. Its host installer is never run as root.">Unlogged</span>');
                     }
 
                     // Check if this is the active theme provider
@@ -359,7 +363,7 @@ $page->begin_box(array('altlinks' => $altlinks));
 
                         $plugin_helper = PluginHelper::getInstance($plugin['name']);
                         if ($plugin_helper->isActiveThemeProvider()) {
-                            $status_cell .= ' <span class="badge bg-primary">Active Theme Provider</span>';
+                            $status_parts[] = Markup::of(' <span class="badge bg-primary">Active Theme Provider</span>');
                         }
                     } catch (Exception $e) {
                         // Plugin helper not available - skip theme provider check
@@ -367,9 +371,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                 }
 
                 if (!empty($plugin['deprecated'])) {
-                    $status_cell .= ' <span class="badge bg-dark">Deprecated</span>';
+                    $status_parts[] = Markup::of(' <span class="badge bg-dark">Deprecated</span>');
                     if (!empty($plugin['superseded_by'])) {
-                        $status_cell .= '<br><small class="text-muted">Replaced by ' . htmlspecialchars($plugin['superseded_by']) . '</small>';
+                        $status_parts[] = Markup::format('<br><small class="text-muted">Replaced by %s</small>', $plugin['superseded_by']);
                     }
                 }
 
@@ -383,7 +387,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                     if (preg_match('/^([><=]+)(.+)$/', $req, $rm)) { $op = $rm[1]; $ver = $rm[2]; }
                     $req_ok = ($jv !== '' && version_compare($jv, $ver, $op));
                     if (!$req_ok) {
-                        $status_cell .= '<br><span class="badge bg-danger">Requires Joinery ' . htmlspecialchars($req) . ' — this site is ' . htmlspecialchars($jv ?: 'unknown') . '</span>';
+                        $status_parts[] = Markup::format('<br><span class="badge bg-danger">Requires Joinery %s — this site is %s</span>', $req, $jv ?: 'unknown');
                     }
                 }
 
@@ -408,44 +412,44 @@ $page->begin_box(array('altlinks' => $altlinks));
                         $files_back = $remove_state !== null && $remove_state['state'] === 'done';
                     }
                     if ($files_back) {
-                        $status_cell .= '<br><small class="text-muted">Data removed; its files were put back after the removal</small>';
+                        $status_parts[] = Markup::of('<br><small class="text-muted">Data removed; its files were put back after the removal</small>');
                     } elseif ($plugin['directory_exists']) {
-                        $status_cell .= '<br><small class="text-muted">Data removed; '
-                            . ($removal_kind === 'run_plugin_remover'
+                        $status_parts[] = Markup::format('<br><small class="text-muted">Data removed; %s',
+                            $removal_kind === 'run_plugin_remover'
                                 ? 'its machine state and files being removed by the host'
                                 : 'files being removed by the host');
                         if ($remove_state !== null) {
-                            $status_cell .= ' (request ' . htmlspecialchars($remove_state['state']);
+                            $status_parts[] = ' (request ' . $remove_state['state'];
                             if ($remove_state['state'] === 'failed') {
-                                $status_cell .= ', exit ' . (int)$remove_state['exit_code'];
+                                $status_parts[] = ', exit ' . (int)$remove_state['exit_code'];
                             }
                             if ($remove_state['state'] !== 'unknown') {
-                                $status_cell .= '; <a href="/admin/admin_plugins?installer_request=' . rawurlencode($remove_id) . '">transcript</a>';
+                                $status_parts[] = Markup::format('; <a href="/admin/admin_plugins?installer_request=%s">transcript</a>', rawurlencode($remove_id));
                             }
-                            $status_cell .= ')';
+                            $status_parts[] = Markup::of(')');
                         }
-                        $status_cell .= '</small>';
+                        $status_parts[] = Markup::of('</small>');
                         // The remover is idempotent: once the cause is fixed, a
                         // fresh request finishes the job.
                         if ($can_run_installer && $remove_state !== null && $remove_state['state'] === 'failed'
                             && !empty($remover_declared[$plugin['name']])) {
-                            $status_cell .= ' <button type="button" class="btn btn-sm btn-outline-secondary plugin-run-remover"'
-                                . ' data-run-remover="' . htmlspecialchars($plugin['name']) . '">Run removal again</button>';
+                            $status_parts[] = Markup::format(' <button type="button" class="btn btn-sm btn-outline-secondary plugin-run-remover"'
+                                . ' data-run-remover="%s">Run removal again</button>', $plugin['name']);
                         }
                     } else {
-                        $status_cell .= '<br><small class="text-muted">Data and files removed</small>';
+                        $status_parts[] = Markup::of('<br><small class="text-muted">Data and files removed</small>');
                     }
                 } elseif (!$plugin['directory_exists']) {
-                    $status_cell .= '<br><small class="text-warning"><i class="fas fa-exclamation-triangle"></i> Directory missing</small>';
+                    $status_parts[] = Markup::of('<br><small class="text-warning"><i class="fas fa-exclamation-triangle"></i> Directory missing</small>');
                 }
 
                 // Show install error if any
                 if ($plugin['plugin'] && $plugin['plugin']->get('plg_install_error')) {
-                    $error_msg = htmlspecialchars($plugin['plugin']->get('plg_install_error'));
-                    $status_cell .= '<br><div class="alert alert-danger alert-sm p-1 mt-1 mb-0" style="font-size: 0.8em;">';
-                    $status_cell .= '<i class="fas fa-exclamation-circle"></i> <strong>Error:</strong><br>';
-                    $status_cell .= '<span class="text-wrap" style="word-break: break-word;">' . $error_msg . '</span>';
-                    $status_cell .= '</div>';
+                    $error_msg = $plugin['plugin']->get('plg_install_error');
+                    $status_parts[] = Markup::of('<br><div class="alert alert-danger alert-sm p-1 mt-1 mb-0" style="font-size: 0.8em;">');
+                    $status_parts[] = Markup::of('<i class="fas fa-exclamation-circle"></i> <strong>Error:</strong><br>');
+                    $status_parts[] = Markup::format('<span class="text-wrap" style="word-break: break-word;">%s</span>', $error_msg);
+                    $status_parts[] = Markup::of('</div>');
                 }
 
                 // Host setup: what the plugin's installer did last time on this
@@ -453,23 +457,23 @@ $page->begin_box(array('altlinks' => $altlinks));
                 if (array_key_exists($plugin['name'], $installer_status)) {
                     $record = $installer_status[$plugin['name']];
                     $failed = $record !== null && PluginInstallerStatus::isFailure($record['outcome']);
-                    $status_cell .= '<div class="plugin-host-setup' . ($failed ? ' plugin-host-setup-failed' : '') . '">';
-                    $status_cell .= htmlspecialchars(PluginInstallerStatus::statusLine($record));
+                    $status_parts[] = Markup::format('<div class="plugin-host-setup%s">', $failed ? ' plugin-host-setup-failed' : '');
+                    $status_parts[] = PluginInstallerStatus::statusLine($record);
                     if ($record === null) {
-                        $status_cell .= ' &mdash; ' . htmlspecialchars($installer_next);
+                        $status_parts[] = Markup::format(' &mdash; %s', $installer_next);
                     }
                     // Whether a site removal or an uninstall has a script to
                     // take the plugin's machine state off again.
-                    $status_cell .= ' &middot; ' . (!empty($remover_declared[$plugin['name']])
+                    $status_parts[] = Markup::format(' &middot; %s', !empty($remover_declared[$plugin['name']])
                         ? 'declares a host remover' : 'declares no host remover');
                     if ($can_run_installer) {
-                        $status_cell .= ' <button type="button" class="btn btn-sm btn-outline-secondary plugin-run-installer"'
-                            . ' data-run-installer="' . htmlspecialchars($plugin['name']) . '">Run setup again</button>';
+                        $status_parts[] = Markup::format(' <button type="button" class="btn btn-sm btn-outline-secondary plugin-run-installer"'
+                            . ' data-run-installer="%s">Run setup again</button>', $plugin['name']);
                     }
                     if ($failed && $record['tail'] !== '') {
-                        $status_cell .= '<pre class="plugin-host-setup-log">' . htmlspecialchars($record['tail']) . '</pre>';
+                        $status_parts[] = Markup::format('<pre class="plugin-host-setup-log">%s</pre>', $record['tail']);
                     }
-                    $status_cell .= '</div>';
+                    $status_parts[] = Markup::of('</div>');
                 }
 
                 // Addresses: where each of the plugin's areas answers, and why
@@ -479,23 +483,23 @@ $page->begin_box(array('altlinks' => $altlinks));
                     if (!empty($area_status)) {
                         $parts = array();
                         foreach ($area_status as $label => $area) {
-                            $parts[] = htmlspecialchars($label) . ' <code>' . htmlspecialchars($area['address']) . '</code>'
-                                . ($area['reason'] !== null ? ' <span class="text-muted">(' . htmlspecialchars($area['reason']) . ')</span>' : '');
+                            $parts[] = Markup::format('%s <code>%s</code>%s', $label, $area['address'],
+                                $area['reason'] !== null ? Markup::format(' <span class="text-muted">(%s)</span>', $area['reason']) : '');
                         }
-                        $status_cell .= '<div class="plugin-addresses"><small>Addresses: ' . implode(', ', $parts) . '</small></div>';
+                        $status_parts[] = Markup::format('<div class="plugin-addresses"><small>Addresses: %s</small></div>', Markup::join($parts, ', '));
                     }
                 }
 
                 // Provisioning setup indicator — resolved asynchronously by
                 // the script at the bottom of the page.
                 if (in_array($plugin['name'], $provisioning_plugins, true)) {
-                    $status_cell .= '<div class="plugin-provisioning" data-provisioning-plugin="'
-                        . htmlspecialchars($plugin['name']) . '">';
-                    $status_cell .= '<span class="prov-badge prov-unknown">Checking setup&hellip;</span>';
-                    $status_cell .= '</div>';
+                    $status_parts[] = Markup::format('<div class="plugin-provisioning" data-provisioning-plugin="%s">',
+                        $plugin['name']);
+                    $status_parts[] = Markup::of('<span class="prov-badge prov-unknown">Checking setup&hellip;</span>');
+                    $status_parts[] = Markup::of('</div>');
                 }
 
-                array_push($rowvalues, $status_cell);
+                array_push($rowvalues, Markup::join($status_parts));
 
                 // Actions column
                 if ($plugin['directory_exists']) {
@@ -509,10 +513,10 @@ $page->begin_box(array('altlinks' => $altlinks));
                         if ($confirm !== '') {
                             $opts['confirm'] = $confirm;
                         }
-                        return AdminPage::action_button($label, '/admin/admin_plugins', $opts);
+                        return Markup::of(AdminPage::action_button($label, '/admin/admin_plugins', $opts));
                     };
                     $go = function ($label, $url) {
-                        return '<a href="' . htmlspecialchars($url) . '" class="dropdown-item">' . htmlspecialchars($label) . '</a>';
+                        return Markup::format('<a href="%s" class="dropdown-item">%s</a>', $url, $label);
                     };
 
                     // Check if this plugin is the active theme provider
@@ -597,24 +601,25 @@ $page->begin_box(array('altlinks' => $altlinks));
                     }
 
                     if ($plugin_status === Plugin::STATUS_UNINSTALLED && !$files_back) {
-                        $action_cell = '<span class="text-muted">Files being removed</span>';
+                        $action_cell = Markup::of('<span class="text-muted">Files being removed</span>');
                     } elseif (!empty($actions)) {
-                        $action_cell = '<div class="dropdown">';
-                        $action_cell .= '<button class="btn btn-soft-default dropdown-toggle" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">Actions</button>';
-                        $action_cell .= '<div class="dropdown-menu dropdown-menu-end py-0">';
+                        $action_parts = array(Markup::of('<div class="dropdown">'));
+                        $action_parts[] = Markup::of('<button class="btn btn-soft-default dropdown-toggle" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">Actions</button>');
+                        $action_parts[] = Markup::of('<div class="dropdown-menu dropdown-menu-end py-0">');
                         foreach ($actions as $action) {
-                            $action_cell .= $action;
+                            $action_parts[] = $action;
                         }
                         // Add disabled uninstall option with explanation for active theme providers
                         if ($is_active_theme_provider && $plugin['plugin'] && !$plugin['plugin']->is_active()) {
-                            $action_cell .= '<span class="dropdown-item disabled" aria-disabled="true" title="Cannot uninstall active theme provider">';
-                            $action_cell .= '<span class="text-muted">Uninstall (Active Theme)</span>';
-                            $action_cell .= '</span>';
+                            $action_parts[] = Markup::of('<span class="dropdown-item disabled" aria-disabled="true" title="Cannot uninstall active theme provider">');
+                            $action_parts[] = Markup::of('<span class="text-muted">Uninstall (Active Theme)</span>');
+                            $action_parts[] = Markup::of('</span>');
                         }
-                        $action_cell .= '</div>';
-                        $action_cell .= '</div>';
+                        $action_parts[] = Markup::of('</div>');
+                        $action_parts[] = Markup::of('</div>');
+                        $action_cell = Markup::join($action_parts);
                     } else {
-                        $action_cell = '<span class="text-muted">No actions</span>';
+                        $action_cell = Markup::of('<span class="text-muted">No actions</span>');
                     }
 
                     array_push($rowvalues, $action_cell);
@@ -624,20 +629,21 @@ $page->begin_box(array('altlinks' => $altlinks));
                     // only while the source publishes the plugin.
                     $plugin_name = htmlspecialchars($plugin['name']);
                     if ($published_plugins === null || in_array($plugin['name'], $published_plugins, true)) {
-                        $action_cell = '<div class="dropdown">';
-                        $action_cell .= '<button class="btn btn-soft-default dropdown-toggle" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">Actions</button>';
-                        $action_cell .= '<div class="dropdown-menu dropdown-menu-end py-0">';
-                        $action_cell .= AdminPage::action_button('Install', '/admin/admin_plugins', array(
+                        $action_parts = array(Markup::of('<div class="dropdown">'));
+                        $action_parts[] = Markup::of('<button class="btn btn-soft-default dropdown-toggle" type="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">Actions</button>');
+                        $action_parts[] = Markup::of('<div class="dropdown-menu dropdown-menu-end py-0">');
+                        $action_parts[] = Markup::of(AdminPage::action_button('Install', '/admin/admin_plugins', array(
                             'hidden' => array('action' => 'install', 'plugin_name' => (string)$plugin['name']),
                             'class'  => 'dropdown-item',
-                        ));
-                        $action_cell .= '</div></div>';
+                        )));
+                        $action_parts[] = Markup::of('</div></div>');
+                        $action_cell = Markup::join($action_parts);
                     } else {
-                        $action_cell = '<span class="text-muted">Not published by the upgrade source</span>';
+                        $action_cell = Markup::of('<span class="text-muted">Not published by the upgrade source</span>');
                     }
                     array_push($rowvalues, $action_cell);
                 } else {
-                    array_push($rowvalues, '<em class="text-muted">N/A</em>');
+                    array_push($rowvalues, Markup::of('<em class="text-muted">N/A</em>'));
                 }
 
                 // Display the row

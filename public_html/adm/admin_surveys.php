@@ -42,22 +42,22 @@ foreach ($surveys as $survey){
 
 	$rowvalues = array();
 
-	array_push($rowvalues, $survey->get('svy_name') ." <a href='/admin/admin_survey?svy_survey_id=$survey->key'>[edit]</a>");
+	array_push($rowvalues, Markup::format("%s <a href='/admin/admin_survey?svy_survey_id=%d'>[edit]</a>", $survey->get('svy_name'), $survey->key));
 
-	array_push($rowvalues, $num_questions." questions</a> ");
+	array_push($rowvalues, $num_questions." questions ");
 
-	array_push($rowvalues, '<a href="/admin/admin_survey_users?svy_survey_id='.$survey->key.'">'.$survey->get_num_users_who_answered().' answers</a>');
+	array_push($rowvalues, Markup::format('<a href="/admin/admin_survey_users?svy_survey_id=%d">%d answers</a>', $survey->key, $survey->get_num_users_who_answered()));
 
 	if($survey->get('svy_delete_time')){
-		array_push($rowvalues, '<b>Deleted</b>');
+		array_push($rowvalues, Markup::of('<b>Deleted</b>'));
 	}
 	else{
-		$delform = AdminPage::action_button('Delete', '/admin/admin_survey', [
+		$delform = Markup::of(AdminPage::action_button('Delete', '/admin/admin_survey', [
 			'hidden'  => ['action' => 'removesurvey', 'svy_survey_id' => $survey->key],
 			'model'   => $survey,
 			'verb'    => 'permanent_delete',
 			'confirm' => 'Are you sure you want to delete this survey?',
-		]);
+		]));
 		array_push($rowvalues, $delform);
 	}
 

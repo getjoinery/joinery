@@ -17,6 +17,7 @@
  * (DeliverabilityReportDownload): an Admin action, recorded, served as an
  * attachment (specs/agent_words_outbox_email_window.md WP5).
  *
+ * @version 1.2 - text cells go to the row helper unescaped, HTML cells as Markup
  * @version 1.1 - unread reason and part shape shown (escaped); Download original button
  * @version 1.0
  */
@@ -124,27 +125,27 @@ $sources = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $headers = array('Source IP', 'Messages', 'Reports', 'Authorised', 'Claimed From', 'Dispositions', 'First seen', 'Last seen');
 $page->tableheader($headers, array('title' => 'Who is sending as ' . htmlspecialchars($domains[$domain_id]->get('ied_domain'))));
 if (count($sources) === 0) {
-	$page->disprow(array('<em>No sources reported in this window.</em>', '', '', '', '', '', '', ''));
+	$page->disprow(array(Markup::of('<em>No sources reported in this window.</em>'), '', '', '', '', '', '', ''));
 }
 foreach ($sources as $s) {
 	$always = ($s['always_aligned'] === true || $s['always_aligned'] === 't');
 	$ever   = ($s['ever_aligned'] === true || $s['ever_aligned'] === 't');
 	if ($always) {
-		$verdict = '<span class="badge bg-success">yes</span>';
+		$verdict = Markup::of('<span class="badge bg-success">yes</span>');
 	} elseif ($ever) {
-		$verdict = '<span class="badge bg-warning text-dark">sometimes</span>';
+		$verdict = Markup::of('<span class="badge bg-warning text-dark">sometimes</span>');
 	} else {
-		$verdict = '<span class="badge bg-danger">no</span>';
+		$verdict = Markup::of('<span class="badge bg-danger">no</span>');
 	}
 	$page->disprow(array(
-		'<code>' . htmlspecialchars($s['dvs_source_ip']) . '</code>',
+		Markup::format('<code>%s</code>', $s['dvs_source_ip']),
 		(int)$s['messages'],
 		(int)$s['reports'],
 		$verdict,
-		htmlspecialchars((string)$s['header_from']),
-		htmlspecialchars((string)$s['dispositions']),
-		htmlspecialchars(substr((string)$s['first_seen'], 0, 10)),
-		htmlspecialchars(substr((string)$s['last_seen'], 0, 10)),
+		(string)$s['header_from'],
+		(string)$s['dispositions'],
+		substr((string)$s['first_seen'], 0, 10),
+		substr((string)$s['last_seen'], 0, 10),
 	));
 }
 $page->endtable();
@@ -167,9 +168,9 @@ foreach ($reports as $r) {
 	$status = $r->get('dvr_parse_status');
 	$status_class = $status === DeliverabilityReport::PARSE_PARSED ? 'bg-success'
 		: ($status === DeliverabilityReport::PARSE_FAILED ? 'bg-danger' : 'bg-warning text-dark');
-	$badge = '<span class="badge ' . $status_class . '">' . htmlspecialchars($status) . '</span>';
+	$badge = array(Markup::format('<span class="badge %s">%s</span>', $status_class, $status));
 	if ($status !== DeliverabilityReport::PARSE_PARSED && $r->get('dvr_parse_error')) {
-		$badge .= ' <span class="small text-muted">' . htmlspecialchars(mb_substr((string)$r->get('dvr_parse_error'), 0, 120)) . '</span>';
+		$badge[] = Markup::format(' <span class="small text-muted">%s</span>', mb_substr((string)$r->get('dvr_parse_error'), 0, 120));
 	}
 	if ($status !== DeliverabilityReport::PARSE_PARSED) {
 		// A stranger wrote the name, type and sender: escaped, every one.
@@ -183,17 +184,17 @@ foreach ($reports as $r) {
 		}
 		if ($r->get('dvr_payload_magic')) { $shape[] = 'starts ' . (string)$r->get('dvr_payload_magic'); }
 		if ($shape) {
-			$badge .= '<br><span class="small text-muted">' . htmlspecialchars(implode(' · ', $shape)) . '</span>';
+			$badge[] = Markup::format('<br><span class="small text-muted">%s</span>', implode(' · ', $shape));
 		}
 		if ((string)$r->get('dvr_raw_report') !== '') {
-			$badge .= '<br>' . AdminPage::action_button('Download original', '/plugins/mailbox/admin/admin_mailbox_reports', array(
+			$badge[] = Markup::format('<br>%s', Markup::of(AdminPage::action_button('Download original', '/plugins/mailbox/admin/admin_mailbox_reports', array(
 				'hidden' => array('action' => DeliverabilityReportDownload::ACTION, 'dvr_deliverability_report_id' => (int)$r->key),
 				'requires' => DeliverabilityReportDownload::REQUIRES,
 				'confirm' => 'This file is the message the report arrived in. It may contain someone\'s email, not only '
 					. 'figures. Download it?',
-			));
+			))));
 			if ($r->get('dvr_raw_cut')) {
-				$badge .= ' <span class="small text-muted">Cut at 4 MB: its attachment is broken.</span>';
+				$badge[] = Markup::of(' <span class="small text-muted">Cut at 4 MB: its attachment is broken.</span>');
 			}
 		}
 	}
@@ -203,16 +204,16 @@ foreach ($reports as $r) {
 	}
 	$page->disprow(array(
 		$r->get_local('dvr_create_time', 'M j g:i A'),
-		htmlspecialchars($r->get('dvr_kind')),
-		htmlspecialchars($r->get('dvr_org_name') ?: '(unknown)'),
+		$r->get('dvr_kind'),
+		$r->get('dvr_org_name') ?: '(unknown)',
 		$window,
 		(int)$r->get('dvr_source_count'),
 		(int)$r->get('dvr_message_count'),
-		$badge,
+		Markup::join($badge),
 	));
 }
 if (!$any) {
-	$page->disprow(array('<em>No reports in this window.</em>', '', '', '', '', '', ''));
+	$page->disprow(array(Markup::of('<em>No reports in this window.</em>'), '', '', '', '', '', ''));
 }
 $page->endtable();
 

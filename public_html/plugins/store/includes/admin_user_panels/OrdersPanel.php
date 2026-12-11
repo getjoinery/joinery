@@ -62,29 +62,29 @@ class OrdersPanel implements AdminUserPanel {
 					$PRODUCT_ID_TO_NAME_CACHE[$product->key] = $title;
 				}
 
-				$this_out = htmlspecialchars($title) . ' ($' . number_format($order_item->get('odi_price'), 2) . ')';
+				$this_out = Markup::format('%s ($%s)', $title, number_format($order_item->get('odi_price'), 2));
 
 				if ($order_item->get('odi_subscription_cancelled_time')) {
 					$status_words = $order_item->get('odi_subscription_status') ? $order_item->get('odi_subscription_status') : 'canceled';
-					$this_out .= '<br><span class="fs-11 text-600">' . htmlspecialchars($status_words) . ' at ' . $order_item->get_local('odi_subscription_cancelled_time') . '</span>';
+					$this_out = Markup::format('%s<br><span class="fs-11 text-600">%s at %s</span>', $this_out, $status_words, $order_item->get_local('odi_subscription_cancelled_time'));
 				} else if ($order_item->get('odi_subscription_status')) {
-					$this_out .= '<br><span class="fs-11 text-600">STATUS: ' . htmlspecialchars($order_item->get('odi_subscription_status')) . '</span>';
+					$this_out = Markup::format('%s<br><span class="fs-11 text-600">STATUS: %s</span>', $this_out, $order_item->get('odi_subscription_status'));
 				}
 
 				$order_items_out[] = $this_out;
 			endforeach;
 
-			$order_id_cell = '<a href="/plugins/store/admin/admin_order?ord_order_id=' . $order->key . '">Order ' . $order->key . '</a>';
+			$order_id_cell = Markup::format('<a href="/plugins/store/admin/admin_order?ord_order_id=%d">Order %d</a>', $order->key, $order->key);
 			$order_time_cell = LibraryFunctions::convert_time($order->get('ord_timestamp'), "UTC", $session->get_timezone());
-			$products_cell = implode('<br>', $order_items_out);
+			$products_cell = Markup::join($order_items_out, Markup::of('<br>'));
 
 			$status_cell = '';
 			if ($order->get('ord_status') == Order::STATUS_UNPAID) {
-				$status_cell = '<span class="badge badge-subtle-warning">Unpaid</span>';
+				$status_cell = Markup::of('<span class="badge badge-subtle-warning">Unpaid</span>');
 			} elseif ($order->get('ord_status') == Order::STATUS_PAID) {
-				$status_cell = '<span class="badge badge-subtle-success">Paid</span>';
+				$status_cell = Markup::of('<span class="badge badge-subtle-success">Paid</span>');
 			} elseif ($order->get('ord_status') == Order::STATUS_ERROR) {
-				$status_cell = '<span class="badge badge-subtle-danger">Error</span>';
+				$status_cell = Markup::of('<span class="badge badge-subtle-danger">Error</span>');
 			}
 
 			$total_cell = '$' . number_format($order->get('ord_total_cost'), 2);

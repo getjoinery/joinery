@@ -21,6 +21,8 @@
  * fails on a bare session_start() in production code
  * (tests/security/stored_object_guards_test.php).
  *
+ * @version 1.3 - sessions start in strict mode: an id this server did not issue gets a fresh one
+ *   (GuardedSessionHandler::validateId)
  * @version 1.2 - start() starts nothing during a page_probe request: a form built on the probed page raised two
  *                "headers already sent" warnings, and one built before any output would have set a cookie
  *                (home.demona.org, /admin/admin_settings, 2026-12-01)
@@ -32,6 +34,8 @@ final class SessionGuard {
 	const ALLOWED_CLASSES = array('DisplayMessage');
 
 	private static $installed = false;
+
+	private static $stores_in_files = false;
 
 	/**
 	 * Start the session with the guard installed. Takes session_start()'s
@@ -46,6 +50,19 @@ final class SessionGuard {
 		}
 		self::install();
 		self::dropMalformedCookie();
+		// Only an id this server issued names a session: a cookie holding an
+		// id someone else chose gets a fresh one, so nobody can hand a visitor
+		// a session id in advance.
+		ini_set('session.use_strict_mode', '1');
+		// The site replaces a session id at sign-in and deletes the old one. A
+		// background request the browser sent just before it learned the new
+		// id arrives on the old one; answering it with a fresh session cookie
+		// would overwrite the signed-in cookie and sign the member out. Such a
+		// request runs on a session of its own and is sent no cookie.
+		$name = session_name();
+		if (session_id() === '' && isset($_COOKIE[$name]) && !self::isPageNavigation() && !self::issued((string)$_COOKIE[$name])) {
+			$options['use_cookies'] = 0;
+		}
 		return session_start($options);
 	}
 
@@ -72,6 +89,50 @@ final class SessionGuard {
 	}
 
 	/** Put the guarded handler in front of PHP's own, once per process. */
+	/** Whether PHP's own handler, which the guarded one wraps, keeps sessions in files. */
+	public static function storesInFiles(): bool {
+		return self::$stores_in_files;
+	}
+
+	/**
+	 * Whether this server issued a session id: a session file is there for
+	 * it. Only PHP's files handler is known here; with another one every id
+	 * counts as issued (it is not checked).
+	 */
+	public static function issued(string $id): bool {
+		if (!self::$stores_in_files) {
+			return true;
+		}
+		if (!self::isWellFormedId($id)) {
+			return false;
+		}
+		// session.save_path is "path" or "depth;[mode;]path"; with a depth the
+		// file sits that many directories down, one per leading character.
+		$parts = explode(';', (string)session_save_path());
+		$dir = rtrim((string)end($parts), '/');
+		if ($dir === '') {
+			$dir = sys_get_temp_dir();
+		}
+		$depth = count($parts) > 1 ? (int)$parts[0] : 0;
+		for ($i = 0; $i < $depth && $i < strlen($id); $i++) {
+			$dir .= '/' . $id[$i];
+		}
+		return is_file($dir . '/sess_' . $id);
+	}
+
+	/**
+	 * Whether the request is a browser opening a page, as opposed to a page's
+	 * own background request (a poll, an API call, an image). A browser says
+	 * which with Sec-Fetch-Dest; a client that does not say counts as a page.
+	 */
+	private static function isPageNavigation(): bool {
+		$dest = strtolower((string)($_SERVER['HTTP_SEC_FETCH_DEST'] ?? ''));
+		if ($dest !== '') {
+			return $dest === 'document';
+		}
+		return strtolower((string)($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) !== 'xmlhttprequest';
+	}
+
 	public static function install(): void {
 		if (self::$installed || session_status() === PHP_SESSION_ACTIVE) {
 			return;
@@ -83,6 +144,8 @@ final class SessionGuard {
 			self::$installed = true;
 			return;
 		}
+		// Read before the guarded handler goes in: PHP names it 'user' after.
+		self::$stores_in_files = ini_get('session.save_handler') === 'files';
 		session_set_save_handler(new GuardedSessionHandler(), true);
 		self::$installed = true;
 	}
@@ -219,7 +282,21 @@ final class SessionGuard {
  * PHP's own session handler (files on every box), with each read checked by
  * SessionGuard::mayDecode() before PHP decodes it.
  */
-class GuardedSessionHandler extends SessionHandler {
+class GuardedSessionHandler extends SessionHandler implements SessionUpdateTimestampHandlerInterface {
+	/**
+	 * Whether this server issued the id (session.use_strict_mode asks): a
+	 * session file is there for it. PHP then gives any other id a fresh one.
+	 * Only the files handler is known here; another one is not checked.
+	 */
+	public function validateId(string $id): bool {
+		return SessionGuard::issued($id);
+	}
+
+	/** A session read and left unchanged is kept alive by writing it again. */
+	public function updateTimestamp(string $id, string $data): bool {
+		return (bool)$this->write($id, $data);
+	}
+
 	#[\ReturnTypeWillChange]
 	public function read($id) {
 		$data = parent::read($id);

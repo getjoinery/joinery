@@ -12,7 +12,7 @@
 	$session->set_return();
 	
 	$settings = Globalvars::get_instance();
-	$currency_symbol = CurrencyHelper::symbol($settings->get_setting('site_currency'));
+	$currency_symbol = Markup::of(CurrencyHelper::symbol($settings->get_setting('site_currency')));
 
 	$numperpage = 60;
 	$offset = LibraryFunctions::fetch_variable('offset', 0, 0, '');
@@ -136,19 +136,20 @@
 			}
 			
 			if($order_item->get('odi_usr_user_id')){
-				$this_out = $title . ' - ' . PublicPageBase::admin_user_link($order_item_user);
+				$this_out = Markup::format('%s - %s', $title, Markup::of(PublicPageBase::admin_user_link($order_item_user)));
 				if($address_id){
 					$address = new Address($address_id, TRUE);
-					$this_out .= ' '.$address->get('usa_city') . ', '.$address->get('usa_zip_code_id'). ' ' . Address::GetCountryAbbrFromCountryCode($address->get('usa_cco_country_code_id'));
+					$this_out = Markup::format('%s %s, %s %s', $this_out, $address->get('usa_city'), $address->get('usa_zip_code_id'), Address::GetCountryAbbrFromCountryCode($address->get('usa_cco_country_code_id')));
 				}
-				$this_out .= ' ('.$currency_symbol. $order_item->get('odi_price') .')';
+				$this_out = Markup::format('%s (%s%s)', $this_out, $currency_symbol, $order_item->get('odi_price'));
 			}
 			else{
-				$this_out = $title . ' ('.$currency_symbol. $order_item->get('odi_price') .')';
+				$this_out = Markup::format('%s (%s%s)', $title, $currency_symbol, $order_item->get('odi_price'));
 			}
 			
 			if(!empty($product_data['comment'])){
-				$this_out .= '<br /><b> (Note: '.$product_data['comment'].')</b>';
+				// get_data() hands back each string already escaped; this is its text.
+				$this_out = Markup::format('%s<br /><b> (Note: %s)</b>', $this_out, html_entity_decode((string)$product_data['comment'], ENT_QUOTES | ENT_HTML401, 'UTF-8'));
 			}
 
 			$order_items_out[] = $this_out;
@@ -156,29 +157,29 @@
 		}
 		
 		if($order->get('ord_error')){
-			$order_items_out[] = '<b>ERROR - '.$order->get('ord_error').'</b>';
+			$order_items_out[] = Markup::format('<b>ERROR - %s</b>', $order->get('ord_error'));
 		}
 		else if($order->get('ord_test_mode')){
-			$order_items_out[] = '<b>TEST TRANSACTION</b>';
+			$order_items_out[] = Markup::of('<b>TEST TRANSACTION</b>');
 		}
 
-		array_push($rowvalues,'<a href="/plugins/store/admin/admin_order?ord_order_id='.$order->key.'">Order '.$order->key.'</a>');
+		array_push($rowvalues, Markup::format('<a href="/plugins/store/admin/admin_order?ord_order_id=%d">Order %d</a>', $order->key, $order->key));
 
-		array_push($rowvalues, PublicPageBase::admin_user_link($order_user));
+		array_push($rowvalues, Markup::of(PublicPageBase::admin_user_link($order_user)));
 
 		array_push($rowvalues,  LibraryFunctions::convert_time($order->get('ord_timestamp'), "UTC", $session->get_timezone(), 'M j, Y'));
-		array_push($rowvalues, implode('<br>',$order_items_out));
+		array_push($rowvalues, Markup::join($order_items_out, Markup::of('<br>')));
 		
 		$refund_text = '';
 		if($order->get('ord_refund_amount')){
-			$refund_text = ' *'.$currency_symbol.$order->get('ord_refund_amount') .' refunded*';
+			$refund_text = Markup::format(' *%s%s refunded*', $currency_symbol, $order->get('ord_refund_amount'));
 		}
 		
 		if($order->get('ord_status') == 1){
 			array_push($rowvalues, 'NOT BILLED');
 		}
 		else{
-			array_push($rowvalues, $currency_symbol.$order->get('ord_total_cost') .$refund_text);
+			array_push($rowvalues, Markup::format('%s%s%s', $currency_symbol, $order->get('ord_total_cost'), $refund_text));
 		}
 		
 		$page->disprow($rowvalues);

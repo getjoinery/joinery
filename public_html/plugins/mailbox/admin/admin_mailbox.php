@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Aliases List
  *
+ * @version 1.3 - text cells go to the row helper unescaped, HTML cells as Markup
  * @version 1.2 - Download: a superadmin's link to the mailbox download page
  * @version 1.1
  */
@@ -81,31 +82,31 @@ foreach ($aliases as $alias) {
 	elseif ($mode === 'forward_and_store') { $mode_label = 'Forward + Store'; $mode_class = 'bg-success'; }
 
 	$rowvalues = array();
-	array_push($rowvalues, '<a href="/plugins/mailbox/admin/admin_mailbox_alias?iea_inbound_email_alias_id=' . $alias->key . '">' . htmlspecialchars($full_address) . '</a>');
-	array_push($rowvalues, '<span class="badge ' . $mode_class . '">' . htmlspecialchars($mode_label) . '</span>');
-	array_push($rowvalues, htmlspecialchars($alias->get('iea_destinations') ?: '-'));
-	array_push($rowvalues, htmlspecialchars($alias->get('iea_description')));
-	array_push($rowvalues, $alias->get('iea_is_enabled') ? '<span class="badge bg-success">Yes</span>' : '<span class="badge bg-secondary">No</span>');
+	array_push($rowvalues, Markup::format('<a href="/plugins/mailbox/admin/admin_mailbox_alias?iea_inbound_email_alias_id=%d">%s</a>', $alias->key, $full_address));
+	array_push($rowvalues, Markup::format('<span class="badge %s">%s</span>', $mode_class, $mode_label));
+	array_push($rowvalues, $alias->get('iea_destinations') ?: '-');
+	array_push($rowvalues, $alias->get('iea_description'));
+	array_push($rowvalues, $alias->get('iea_is_enabled') ? Markup::of('<span class="badge bg-success">Yes</span>') : Markup::of('<span class="badge bg-secondary">No</span>'));
 	array_push($rowvalues, intval($alias->get('iea_forward_count')));
 
 	$last_forward = $alias->get('iea_last_forward_time');
 	array_push($rowvalues, $last_forward ? LibraryFunctions::convert_time($last_forward, 'UTC', $session->get_timezone(), 'M j, Y g:i A') : '-');
 
-	$actions = '<form method="post" class="iem-inline-form">'
+	$actions = Markup::format('<form method="post" class="iem-inline-form">'
 		. '<input type="hidden" name="action" value="toggle_enabled">'
-		. '<input type="hidden" name="iea_inbound_email_alias_id" value="' . $alias->key . '">'
-		. '<button type="submit" class="btn btn-sm btn-outline-secondary">' . ($alias->get('iea_is_enabled') ? 'Disable' : 'Enable') . '</button>'
+		. '<input type="hidden" name="iea_inbound_email_alias_id" value="%d">'
+		. '<button type="submit" class="btn btn-sm btn-outline-secondary">%s</button>'
 		. '</form> '
 		. '<form method="post" class="iem-inline-form" data-jy-confirm="Delete this alias?">'
 		. '<input type="hidden" name="action" value="delete">'
-		. '<input type="hidden" name="iea_inbound_email_alias_id" value="' . $alias->key . '">'
+		. '<input type="hidden" name="iea_inbound_email_alias_id" value="%d">'
 		. '<button type="submit" class="btn btn-sm btn-outline-danger">Delete</button>'
-		. '</form>';
+		. '</form>', $alias->key, $alias->get('iea_is_enabled') ? 'Disable' : 'Enable', $alias->key);
 	// A superadmin reads every mailbox, so can download any it may read (the
 	// export page and its API decide what that is: a protected mailbox only
 	// by its owner).
 	if (Access::permits(10, $session)) {
-		$actions .= ' <a class="btn btn-sm btn-outline-secondary" href="/profile/mailbox/export?mailbox=' . intval($alias->key) . '">Download</a>';
+		$actions = Markup::format('%s <a class="btn btn-sm btn-outline-secondary" href="/profile/mailbox/export?mailbox=%d">Download</a>', $actions, intval($alias->key));
 	}
 	array_push($rowvalues, $actions);
 

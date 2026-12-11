@@ -76,19 +76,19 @@ $page->tableheader($headers, [
 foreach ($memories as $memory) {
     $row = [];
     $mtitle = trim((string)$memory->get('mem_title'));
-    $row[] = '<a href="/admin/joinery_ai/memory_edit?mem_memory_id=' . (int)$memory->key . '">'
-           . ($mtitle !== '' ? htmlspecialchars($mtitle) : '<em>(untitled)</em>') . '</a>';
+    $row[] = Markup::format('<a href="/admin/joinery_ai/memory_edit?mem_memory_id=%d">%s</a>',
+           (int)$memory->key, $mtitle !== '' ? $mtitle : Markup::of('<em>(untitled)</em>'));
 
     $preview = trim((string)preg_replace('/\s+/', ' ', (string)$memory->get('mem_content')));
     if (mb_strlen($preview) > 90) $preview = mb_substr($preview, 0, 90) . '…';
-    $row[] = htmlspecialchars($preview);
+    $row[] = $preview;
 
-    $row[] = htmlspecialchars(strtoupper((string)$memory->get('mem_source')));
-    $row[] = '<small>' . htmlspecialchars((string)$memory->get('mem_provenance')) . '</small>';
+    $row[] = strtoupper((string)$memory->get('mem_source'));
+    $row[] = Markup::format('<small>%s</small>', (string)$memory->get('mem_provenance'));
 
     $when = $memory->get('mem_update_time') ?: $memory->get('mem_create_time');
     $row[] = $when
-        ? htmlspecialchars(LibraryFunctions::convert_time($when, 'UTC', $session->get_timezone(), 'M j, Y g:i A'))
+        ? LibraryFunctions::convert_time($when, 'UTC', $session->get_timezone(), 'M j, Y g:i A')
         : '';
 
     $tags = $memory->get('mem_tags');
@@ -97,10 +97,10 @@ foreach ($memories as $memory) {
         $tags = is_array($decoded) ? $decoded : [];
     }
     if (!is_array($tags)) $tags = [];
-    $row[] = $tags ? htmlspecialchars(implode(', ', $tags)) : '<em class="text-muted">—</em>';
+    $row[] = $tags ? implode(', ', $tags) : Markup::of('<em class="text-muted">—</em>');
 
-    $row[] = '<a class="btn btn-sm btn-outline-primary" href="/admin/joinery_ai/memory_edit?mem_memory_id='
-           . (int)$memory->key . '">Edit</a>';
+    $row[] = Markup::format('<a class="btn btn-sm btn-outline-primary" href="/admin/joinery_ai/memory_edit?mem_memory_id=%d">Edit</a>',
+           (int)$memory->key);
 
     $page->disprow($row);
 }

@@ -10,7 +10,7 @@ $page_vars = process_logic(admin_analytics_attribution_logic(array_merge($_GET, 
 
 $settings = Globalvars::get_instance();
 $currency = $settings->get_setting('site_currency');
-$currency_symbol = CurrencyHelper::symbol($currency);
+$currency_symbol = Markup::of(CurrencyHelper::symbol($currency));
 
 $page = new AdminPage();
 $page->admin_header(array(
@@ -52,14 +52,14 @@ foreach ($page_vars['channels'] as $ch) {
 		$conv_rate = round(($ch->purchases / $ch->visits) * 100, 2) . '%';
 	}
 	$row = array(
-		htmlspecialchars($ch->src, ENT_QUOTES, 'UTF-8'),
+		$ch->src,
 		(int)$ch->visits,
 		(int)$ch->signups,
 		(int)$ch->list_signups,
 		(int)$ch->cart_adds,
 		(int)$ch->checkouts,
 		(int)$ch->purchases,
-		$currency_symbol . number_format((float)$ch->revenue, 2, '.', ','),
+		Markup::format('%s%s', $currency_symbol, number_format((float)$ch->revenue, 2, '.', ',')),
 		$conv_rate,
 	);
 	$page->disprow($row);
@@ -105,8 +105,8 @@ $headers = array('Source', 'Campaign', 'Visits', 'Signups', 'List Signups', 'Car
 $page->tableheader($headers, array('title' => 'Campaign Drilldown'));
 foreach ($page_vars['campaigns'] as $c) {
 	$row = array(
-		htmlspecialchars($c->src, ENT_QUOTES, 'UTF-8'),
-		htmlspecialchars($c->campaign, ENT_QUOTES, 'UTF-8'),
+		$c->src,
+		$c->campaign,
 		(int)$c->visits,
 		(int)$c->signups,
 		(int)$c->list_signups,

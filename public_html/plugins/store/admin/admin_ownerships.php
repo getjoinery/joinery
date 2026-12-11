@@ -7,7 +7,7 @@
  * lists those ownerships, lets you revoke one (which re-opens purchase, the
  * companion to a refund) and lets you grant one by hand for comps and support.
  *
- * @version 1.1.0
+ * @version 1.1.1
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -89,18 +89,18 @@ foreach ($ownerships as $ownership) {
 
 	$owner = new User($ownership->get('own_usr_user_id'), TRUE);
 	$rowvalues[] = $owner->key
-		? PublicPageBase::admin_user_link($owner)
+		? Markup::of(PublicPageBase::admin_user_link($owner))
 		: 'Unknown user';
 
 	$tag = $ownership->get('own_tag');
-	$tag_label = '<code>' . htmlspecialchars($tag) . '</code>' . (Ownership::covers_all($tag) ? ' (all-access)' : '');
-	$rowvalues[] = '<a href="/plugins/store/admin/admin_ownership_edit?own_ownership_id='
-		. $ownership->key . '">' . $tag_label . '</a>';
+	$tag_label = Markup::format('<code>%s</code>%s', $tag, Ownership::covers_all($tag) ? ' (all-access)' : '');
+	$rowvalues[] = Markup::format('<a href="/plugins/store/admin/admin_ownership_edit?own_ownership_id=%d">%s</a>',
+		$ownership->key, $tag_label);
 
 	$rowvalues[] = $ownership->get('own_ord_order_id')
-		? '<a href="/plugins/store/admin/admin_order?ord_order_id=' . $ownership->get('own_ord_order_id') . '">#'
-			. $ownership->get('own_ord_order_id') . '</a>'
-		: '<span class="muted">Granted by hand</span>';
+		? Markup::format('<a href="/plugins/store/admin/admin_order?ord_order_id=%d">#%d</a>',
+			$ownership->get('own_ord_order_id'), $ownership->get('own_ord_order_id'))
+		: Markup::of('<span class="muted">Granted by hand</span>');
 
 	$rowvalues[] = $ownership->get_local('own_create_time', 'M j, Y');
 
@@ -110,18 +110,18 @@ foreach ($ownerships as $ownership) {
 		: 'Active';
 
 	if ($revoked) {
-		$rowvalues[] = AdminPage::action_button('Un-revoke', $self, array(
+		$rowvalues[] = Markup::of(AdminPage::action_button('Un-revoke', $self, array(
 			'hidden' => array('action' => 'unrevoke', 'own_ownership_id' => $ownership->key),
-			'confirm' => 'Restore this ownership? ' . htmlspecialchars($owner->display_name())
+			'confirm' => 'Restore this ownership? ' . $owner->display_name()
 				. ' will own this again and will not be able to purchase it.',
-		));
+		)));
 	}
 	else {
-		$rowvalues[] = AdminPage::action_button('Revoke', $self, array(
+		$rowvalues[] = Markup::of(AdminPage::action_button('Revoke', $self, array(
 			'hidden' => array('action' => 'revoke', 'own_ownership_id' => $ownership->key),
-			'confirm' => 'Revoke this ownership? ' . htmlspecialchars($owner->display_name())
+			'confirm' => 'Revoke this ownership? ' . $owner->display_name()
 				. ' will be able to purchase this tag again.',
-		));
+		)));
 	}
 
 	$page->disprow($rowvalues);

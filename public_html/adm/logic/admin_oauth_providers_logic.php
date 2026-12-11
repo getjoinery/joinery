@@ -49,11 +49,5 @@ function admin_oauth_providers_logic(array $input): LogicResult {
  */
 function _oauth_providers_return_url($raw): string {
     $raw = trim((string)$raw);
-    if ($raw === '' || $raw[0] !== '/' || strpos($raw, '//') === 0) {
-        return '';
-    }
-    if (strpos($raw, "\n") !== false || strpos($raw, "\r") !== false) {
-        return '';
-    }
-    return $raw;
+    return SessionControl::is_local_path($raw) ? $raw : '';
 }

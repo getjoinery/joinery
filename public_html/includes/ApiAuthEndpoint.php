@@ -701,13 +701,7 @@ class ApiAuthEndpoint {
 		if (!is_string($target) || $target === '' || strlen($target) > 512) {
 			return false;
 		}
-		if ($target[0] !== '/') {
-			return false;
-		}
-		if (isset($target[1]) && ($target[1] === '/' || $target[1] === '\\')) {
-			return false;
-		}
-		if (strpos($target, '\\') !== false || preg_match('/[\x00-\x20]/', $target)) {
+		if (!SessionControl::is_local_path($target)) {
 			return false;
 		}
 		$parts = parse_url($target);

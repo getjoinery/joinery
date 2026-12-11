@@ -48,8 +48,8 @@
 
 		$rowvalues = array();
 
-		array_push($rowvalues, PublicPageBase::admin_user_link($user) . ' '.$deleted_status);
-		array_push($rowvalues, htmlspecialchars($user->login_label()));
+		array_push($rowvalues, Markup::format('%s %s', Markup::of(PublicPageBase::admin_user_link($user)), $deleted_status));
+		array_push($rowvalues, $user->login_label());
 		array_push($rowvalues, LibraryFunctions::convert_time($user->get('usr_signup_date'), "UTC", $session->get_timezone(), 'M j, Y'));
 
 		if(!$user->get('usr_email')) {

@@ -36,9 +36,9 @@ foreach ($<?= $plural ?> as $<?= $entity_snake ?>) {
 	$rowvalues = array();
 <?php foreach ($display_fields as $i => $df): ?>
 <?php if ($i === 0 && $surface_on['admin_edit']): ?>
-	array_push($rowvalues, '<a href="/admin/admin_<?= $entity_snake ?>_edit?<?= $pkey ?>=' . $<?= $entity_snake ?>->key . '">' . htmlspecialchars((string)$<?= $entity_snake ?>->get('<?= $df['col'] ?>')) . '</a>');
+	array_push($rowvalues, Markup::format('<a href="/admin/admin_<?= $entity_snake ?>_edit?<?= $pkey ?>=%d">%s</a>', $<?= $entity_snake ?>->key, (string)$<?= $entity_snake ?>->get('<?= $df['col'] ?>')));
 <?php else: ?>
-	array_push($rowvalues, htmlspecialchars((string)$<?= $entity_snake ?>->get('<?= $df['col'] ?>')));
+	array_push($rowvalues, (string)$<?= $entity_snake ?>->get('<?= $df['col'] ?>'));
 <?php endif; ?>
 <?php endforeach; ?>
 <?php if ($soft_delete): ?>

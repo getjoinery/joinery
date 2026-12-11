@@ -6,7 +6,7 @@
  * it (specs/email_outbox.md §6). Read-only. The body is never shown, and once
  * an email is sent it is not kept.
  *
- * @version 1.0
+ * @version 1.1
  */
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 require_once(PathHelper::getIncludePath('adm/logic/admin_outbox_logic.php'));
@@ -70,28 +70,28 @@ foreach ($page_vars['emails'] as $email) {
 	if (is_array($recipients)) {
 		foreach (array('to' => '', 'cc' => 'Cc ', 'bcc' => 'Bcc ') as $list => $label) {
 			foreach ((array)($recipients[$list] ?? array()) as $r) {
-				$to[] = $label . $h($r['email'] ?? '');
+				$to[] = $label . (string)($r['email'] ?? '');
 			}
 		}
 	}
 	if (!$to) {
-		$to[] = $h($email->get('equ_to'));
+		$to[] = (string)$email->get('equ_to');
 	}
 	$when = $email->get('equ_sent_time') ?: $email->get('equ_timestamp');
 	$about = $email->get('equ_entity_type')
-		? $h($email->get('equ_entity_type')) . ' #' . (int)$email->get('equ_entity_id')
-			. ($email->get('equ_once_key') ? '<br><small class="muted">once: ' . $h($email->get('equ_once_key')) . '</small>' : '')
+		? Markup::format('%s #%d%s', $email->get('equ_entity_type'), (int)$email->get('equ_entity_id'),
+			$email->get('equ_once_key') ? Markup::format('<br><small class="muted">once: %s</small>', $email->get('equ_once_key')) : '')
 		: '';
 	$page->disprow(array(
 		LibraryFunctions::convert_time($when, 'UTC', $session->get_timezone(), 'M j, Y g:i a'),
-		implode('<br>', $to),
-		$h($email->get('equ_subject')),
-		$h($email->get('equ_template')),
+		Markup::join($to, Markup::of('<br>')),
+		(string)$email->get('equ_subject'),
+		(string)$email->get('equ_template'),
 		$about,
-		$h($email->get_status()) . ((int)$email->get('equ_retry_count') > 0
-			? '<br><small class="muted">' . (int)$email->get('equ_retry_count') . ' retr' . ((int)$email->get('equ_retry_count') === 1 ? 'y' : 'ies') . '</small>' : ''),
-		$h($email->get('equ_service')),
-		$h($email->get('equ_error')),
+		Markup::format('%s%s', $email->get_status(), (int)$email->get('equ_retry_count') > 0
+			? Markup::format('<br><small class="muted">%d retr%s</small>', (int)$email->get('equ_retry_count'), (int)$email->get('equ_retry_count') === 1 ? 'y' : 'ies') : ''),
+		(string)$email->get('equ_service'),
+		(string)$email->get('equ_error'),
 	));
 }
 

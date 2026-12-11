@@ -85,7 +85,7 @@
 		}
 
 		$rowvalues = array();
-		array_push($rowvalues, '<a href="/plugins/email_lists/admin/admin_email?eml_email_id='.$email->key.'">Email '.$email->key.' - '.$email->get('eml_subject').'</a>');
+		array_push($rowvalues, Markup::format('<a href="/plugins/email_lists/admin/admin_email?eml_email_id=%d">Email %d - %s</a>', $email->key, $email->key, (string)$email->get('eml_subject')));
 		array_push($rowvalues, $email->get('eml_subject'));
 		array_push($rowvalues, $author_name);
 		

@@ -13,6 +13,7 @@ if (!class_exists('PublicPage', false)) {
 /**
  * AdminPage — the admin interface's page object.
  *
+ * @version 1.9 - email_audience_table() hands its link cell to the table as Markup, the rest as text
  * @version 1.8 - marketplace_bar(): the full-width Add bar on the Plugins and Themes pages
  * @version 1.7 - admin_header takes no menu-id (the tier edit page warned)
  * @version 1.6 - the root request panel's poller is assets/js/root-request.js (no inline script)
@@ -120,8 +121,7 @@ class AdminPage extends PublicPage {
 		$unverified_url = (string)$unverified_url;
 		// Same-site relative only, never an open redirect: a browser drops
 		// tabs and line breaks and reads "\" as "/", so none of those either.
-		if ($unverified_url !== '' && ($unverified_url[0] !== '/' || (isset($unverified_url[1]) && $unverified_url[1] === '/')
-				|| preg_match('/[\x00-\x20\x7f\\\\]/', $unverified_url))) {
+		if ($unverified_url !== '' && !SessionControl::is_local_path($unverified_url)) {
 			$unverified_url = '';
 		}
 		$safe_unverified = htmlspecialchars($unverified_url, ENT_QUOTES, 'UTF-8');
@@ -297,8 +297,8 @@ HTML;
 			}
 			$when = $message->get('dmg_sent_time') ?: $message->get('dmg_create_time');
 			$this->disprow(array(
-				'<a href="/admin/admin_direct_message?dmg_direct_message_id=' . $message->key . '">' . htmlspecialchars((string)$message->get('dmg_subject')) . '</a>',
-				$author && $author->key ? htmlspecialchars($author->display_name()) : '(System)',
+				Markup::format('<a href="/admin/admin_direct_message?dmg_direct_message_id=%d">%s</a>', $message->key, (string)$message->get('dmg_subject')),
+				$author && $author->key ? $author->display_name() : '(System)',
 				$message->get_status_text(),
 				$delivery,
 				$when ? LibraryFunctions::convert_time($when, 'UTC', $session->get_timezone()) : '',

@@ -104,19 +104,19 @@ class EventsPanel implements AdminUserPanel {
 			$event = new Event($event_registration->get('evr_evt_event_id'), TRUE);
 			$event_ids_for_user[] = $event->key;
 
-			$event_cell = '<a href="/plugins/event_manager/admin/admin_event?evt_event_id=' . $event->key . '">' .
-				LibraryFunctions::convert_time($event->get('evt_start_time'), "UTC", "UTC", 'M j, Y') . ' ' .
-				'<strong>' . htmlspecialchars($event->getString('evt_name', 50)) . '</strong> ' .
-				htmlspecialchars($event->get('evt_location')) .
-				'</a>';
+			$event_cell = Markup::format('<a href="/plugins/event_manager/admin/admin_event?evt_event_id=%s">%s <strong>%s</strong> %s</a>',
+				$event->key,
+				LibraryFunctions::convert_time($event->get('evt_start_time'), "UTC", "UTC", 'M j, Y'),
+				$event->getString('evt_name', 50),
+				$event->get('evt_location'));
 
 			$added_cell = $event_registration->get_local('evr_create_time', 'M j');
 			$expires_cell = $event_registration->get_local('evr_expires_time', 'M j');
 
-			$action_cell = AdminPage::action_button('Remove', '/admin/admin_user', array(
+			$action_cell = Markup::of(AdminPage::action_button('Remove', '/admin/admin_user', array(
 				'hidden'  => array('action' => 'remove_from_event', 'evt_event_id' => $event->key, 'usr_user_id' => $user->key),
 				'confirm' => 'Remove user from this event?',
-			));
+			)));
 
 			$page->disprow(array($event_cell, $added_cell, $expires_cell, $action_cell));
 		endforeach;

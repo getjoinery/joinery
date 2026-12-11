@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.26 - a location word the node's scan reports outside the known three is escaped where it prints
  * @version 1.25 - no inline script or handlers: buttons name a tab function in data-sm-do, the code is
  *                 assets/js/node-backups.js with #node-backups-config
  * @version 1.24 - Backup Files is Other backup files, below the backups, saying what belongs in it; ledger
@@ -439,7 +440,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			echo '<td><small>' . $fn . '</small></td>';
 			echo '<td>' . htmlspecialchars($f['size'] ?? '-') . '</td>';
 			echo '<td>' . htmlspecialchars($f['date'] ?? '-') . '</td>';
-			echo '<td><span class="badge bg-' . $loc_class . '">' . $loc . '</span></td>';
+			echo '<td><span class="badge bg-' . $loc_class . '">' . htmlspecialchars((string)$loc, ENT_QUOTES, 'UTF-8') . '</span></td>';
 			echo '<td>';
 
 			$local_path = $f['local_path'] ?? '';
@@ -460,7 +461,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			$restore_type = BackupNaming::restore_type($f['filename']);
 
 			if ($restore_type) {
-				echo '<button type="button" class="btn btn-outline-warning btn-sm me-1"' . $sm_do('openRestoreModal', array($restore_type, $fn, $local_path, $cloud_path)) . '>Restore</button>';
+				echo '<button type="button" class="btn btn-outline-warning btn-sm me-1"' . $sm_do('openRestoreModal', array($restore_type, (string)$f['filename'], $local_path, $cloud_path)) . '>Restore</button>';
 			}
 
 			// A backup that exists ONLY in the cloud cannot be restored — the
@@ -471,18 +472,18 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			// object is signed here and the node checks what arrives against its
 			// own upload ledger before it lands.
 			if ($has_cloud && !$has_local) {
-				echo '<button type="button" class="btn btn-outline-primary btn-sm me-1"' . $sm_do('downloadBackup', array($fn, $cloud_path), true) . '>Bring back to node</button>';
+				echo '<button type="button" class="btn btn-outline-primary btn-sm me-1"' . $sm_do('downloadBackup', array((string)$f['filename'], $cloud_path), true) . '>Bring back to node</button>';
 			}
 
 			// A backup that exists only on the node is one disk failure from gone —
 			// which is the state an upload interrupted by a transient provider error
 			// leaves behind. Offer the push whenever there is somewhere to push to.
 			if ($has_local && !$has_cloud && $cloud_target) {
-				echo '<button type="button" class="btn btn-outline-primary btn-sm me-1"' . $sm_do('uploadBackup', array($fn, $local_path), true) . '>Upload to cloud</button>';
+				echo '<button type="button" class="btn btn-outline-primary btn-sm me-1"' . $sm_do('uploadBackup', array((string)$f['filename'], $local_path), true) . '>Upload to cloud</button>';
 			}
 
 			if ($target) {
-				echo '<button type="button" class="btn btn-outline-danger btn-sm"' . $sm_do('deleteBackup', array($target, $fn, $local_path, $cloud_path)) . '>Delete</button>';
+				echo '<button type="button" class="btn btn-outline-danger btn-sm"' . $sm_do('deleteBackup', array($target, (string)$f['filename'], $local_path, $cloud_path)) . '>Delete</button>';
 			}
 
 			echo '</td>';

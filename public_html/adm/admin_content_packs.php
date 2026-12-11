@@ -2,6 +2,7 @@
 /** @joinery-admin level=10 */
 // Content packs: upload a pack, read what it would change, tick and apply.
 // specs/content_pack_feature.md.
+// @version 1.3 - table cells that are HTML are handed to the table as Markup; it escapes the rest
 // @version 1.2 - a plugin pack's source is shown without its install id (PluginContentPacks::shown())
 // @version 1.1 - a summary of the plan, found rows in one list, records already right folded
 //                together, and a note naming the new records an item or line waits for
@@ -87,12 +88,12 @@ if (!$apply) {
 	$page->tableheader($headers, array('title' => 'Checked and applied'));
 	foreach ($page_vars['history'] as $row) {
 		$page->disprow(array(
-			'<a href="/admin/admin_content_packs?cpa_id=' . (int)$row['apply_id'] . '">' . $e($row['pack']) . '</a>',
-			$e($row['version']),
-			$e(strpos((string)$row['source'], 'plugin:') === 0 ? 'Plugin ' . PluginContentPacks::shown((string)$row['source']) : 'Upload'),
-			$e($row['status']),
-			$e(LibraryFunctions::convert_time($row['checked'], 'UTC', $session->get_timezone())),
-			$row['applied'] ? $e(LibraryFunctions::convert_time($row['applied'], 'UTC', $session->get_timezone())) : '',
+			Markup::format('<a href="/admin/admin_content_packs?cpa_id=%d">%s</a>', (int)$row['apply_id'], $row['pack']),
+			$row['version'],
+			strpos((string)$row['source'], 'plugin:') === 0 ? 'Plugin ' . PluginContentPacks::shown((string)$row['source']) : 'Upload',
+			$row['status'],
+			LibraryFunctions::convert_time($row['checked'], 'UTC', $session->get_timezone()),
+			$row['applied'] ? LibraryFunctions::convert_time($row['applied'], 'UTC', $session->get_timezone()) : '',
 		));
 	}
 	$page->endtable();
@@ -140,8 +141,8 @@ if ($status === ContentPackApply::STATUS_APPLIED) {
 		$page->tableheader(array('Field', 'Before', 'After'), array('title' => $row['label'] . ($row['created'] ? ' (created)' : '')));
 		foreach ($row['after'] as $field => $after) {
 			$before = $row['before'][$field] ?? null;
-			$page->disprow(array('<code>' . $e($field) . '</code>',
-				$row['created'] ? '' : $show_value($before, $after, 'current'), $show_value($before, $after, 'new')));
+			$page->disprow(array(Markup::format('<code>%s</code>', $field),
+				$row['created'] ? '' : Markup::of($show_value($before, $after, 'current')), Markup::of($show_value($before, $after, 'new'))));
 		}
 		$page->endtable();
 	}
@@ -246,11 +247,11 @@ foreach ($plan['items'] as $item) {
 		}
 		$page->tableheader(array('Field', 'State', 'On this site', 'In the pack'), array('title' => $item['label']));
 		foreach ($item['lines'] as $line) {
-			$label = '<code>' . $e($line['field']) . '</code>' . ($line['part'] === 'on_create' ? ' <em>(only when created)</em>' : '')
-				. (!empty($line['needs']) ? ' <em>(' . $e($waits_for($line['needs'])) . ')</em>' : '');
-			$page->disprow(array($label, $state_badge($line['state']),
-				$item['key'] === null ? '' : $show_value($line['current'], $line['new'], 'current'),
-				$show_value($line['current'], $line['new'], 'new')));
+			$label = Markup::format('<code>%s</code>%s%s', $line['field'], $line['part'] === 'on_create' ? Markup::of(' <em>(only when created)</em>') : '',
+				!empty($line['needs']) ? Markup::format(' <em>(%s)</em>', $waits_for($line['needs'])) : '');
+			$page->disprow(array($label, Markup::of($state_badge($line['state'])),
+				$item['key'] === null ? '' : Markup::of($show_value($line['current'], $line['new'], 'current')),
+				Markup::of($show_value($line['current'], $line['new'], 'new'))));
 			if (!empty($line['tick'])) {
 				$options[$line['tick']] = $line['field'] . ' (' . ($line['state'] === ContentPack::STATE_EDITED ? 'edited here' : $line['state']) . ')';
 				if (!empty($line['default'])) {
@@ -273,8 +274,8 @@ foreach ($plan['items'] as $item) {
 		$page->tableheader(array('Row', 'Field', 'On this site', 'In the pack'), array('title' => $item['label']));
 		foreach ($item['records'] as $record) {
 			foreach ($record['lines'] as $line) {
-				$page->disprow(array($e($record['label']), '<code>' . $e($line['field']) . '</code>',
-					$show_value($line['current'], $line['new'], 'current'), $show_value($line['current'], $line['new'], 'new')));
+				$page->disprow(array($record['label'], Markup::format('<code>%s</code>', $line['field']),
+					Markup::of($show_value($line['current'], $line['new'], 'current')), Markup::of($show_value($line['current'], $line['new'], 'new'))));
 			}
 			$options[$record['tick']] = 'Change ' . $record['label'];
 			$checked_ticks[] = $record['tick'];
@@ -285,8 +286,8 @@ foreach ($plan['items'] as $item) {
 			echo '<p class="mb-1"><em>' . $e(implode(' ', $notes)) . '</em></p>';
 		}
 		$page->tableheader(array('Setting', 'State', 'On this site', 'In the pack'), array('title' => $item['label']));
-		$page->disprow(array('<code>' . $e($item['name']) . '</code>', $state_badge($item['state']),
-			$show_value($item['current'], $item['new'], 'current'), $show_value($item['current'], $item['new'], 'new')));
+		$page->disprow(array(Markup::format('<code>%s</code>', $item['name']), Markup::of($state_badge($item['state'])),
+			Markup::of($show_value($item['current'], $item['new'], 'current')), Markup::of($show_value($item['current'], $item['new'], 'new'))));
 		$page->endtable();
 		if (!empty($item['tick'])) {
 			$options[$item['tick']] = $item['name'];

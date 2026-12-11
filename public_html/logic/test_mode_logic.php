@@ -9,6 +9,7 @@
  * The /test_mode page runs the same function for its form and the banner's
  * Turn off button.
  *
+ * @version 1.1 - the return address is checked by SessionControl::is_local_path(): a tab or backslash is refused
  * @version 1.0
  */
 
@@ -27,7 +28,7 @@ function test_mode_logic(array $input): LogicResult {
 		$message = 'Test mode is off in this browser.';
 		// The banner's button goes back to the page it was pressed on.
 		$return = (string)($input['return'] ?? '');
-		if ($return !== '' && $return[0] === '/' && (strlen($return) < 2 || ($return[1] !== '/' && $return[1] !== '\\'))) {
+		if (SessionControl::is_local_path($return)) {
 			return LogicResult::redirect($return);
 		}
 	} elseif ($action !== '') {

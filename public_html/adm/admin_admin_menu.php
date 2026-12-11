@@ -114,20 +114,20 @@
 
 			$disablednote = '';
 			if($menu_obj->get('amu_disable')){
-				$disablednote = '<b>disabled</b>';
+				$disablednote = Markup::of('<b>disabled</b>');
 			}
 
 			$rowvalues = array();
-			array_push($rowvalues, htmlspecialchars($menu_info['display']) . ' ' . $disablednote);
-			array_push($rowvalues, htmlspecialchars($menu_info['defaultpage']));
-			array_push($rowvalues, htmlspecialchars($menu_info['icon'] ?? ''));
+			array_push($rowvalues, Markup::format('%s %s', $menu_info['display'], $disablednote));
+			array_push($rowvalues, $menu_info['defaultpage']);
+			array_push($rowvalues, $menu_info['icon'] ?? '');
 			array_push($rowvalues, (int)$menu_obj->get('amu_order'));
 			if ($show_visibility_column) {
-				array_push($rowvalues, htmlspecialchars($menu_obj->get('amu_visibility') ?? ''));
+				array_push($rowvalues, $menu_obj->get('amu_visibility') ?? '');
 			}
 			$slug = $menu_obj->get('amu_slug');
-			array_push($rowvalues, htmlspecialchars($owner_for_slug($slug)));
-			$delform = '<a href="/admin/admin_admin_menu_edit?amu_admin_menu_id='.$menu_id.'">edit</a>';
+			array_push($rowvalues, $owner_for_slug($slug));
+			$delform = Markup::format('<a href="/admin/admin_admin_menu_edit?amu_admin_menu_id=%d">edit</a>', (int)$menu_id);
 			array_push($rowvalues, $delform);
 			$page->disprow($rowvalues);
 		}
@@ -139,20 +139,20 @@
 
 					$disablednote = '';
 					if($child_obj->get('amu_disable')){
-						$disablednote = '<b>disabled</b>';
+						$disablednote = Markup::of('<b>disabled</b>');
 					}
 
 					$rowvalues = array();
-					array_push($rowvalues, '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;'.htmlspecialchars($iterate_menu_info['display']) . ' ' . $disablednote);
-					array_push($rowvalues, htmlspecialchars($iterate_menu_info['defaultpage']));
-					array_push($rowvalues, htmlspecialchars($iterate_menu_info['icon'] ?? ''));
+					array_push($rowvalues, Markup::format('&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;%s %s', $iterate_menu_info['display'], $disablednote));
+					array_push($rowvalues, $iterate_menu_info['defaultpage']);
+					array_push($rowvalues, $iterate_menu_info['icon'] ?? '');
 					array_push($rowvalues, (int)$child_obj->get('amu_order'));
 					if ($show_visibility_column) {
-						array_push($rowvalues, htmlspecialchars($child_obj->get('amu_visibility') ?? ''));
+						array_push($rowvalues, $child_obj->get('amu_visibility') ?? '');
 					}
 					$child_slug = $child_obj->get('amu_slug');
-					array_push($rowvalues, htmlspecialchars($owner_for_slug($child_slug)));
-					$delform = '<a href="/admin/admin_admin_menu_edit?amu_admin_menu_id='.$iterate_menu_id.'">edit</a>';
+					array_push($rowvalues, $owner_for_slug($child_slug));
+					$delform = Markup::format('<a href="/admin/admin_admin_menu_edit?amu_admin_menu_id=%d">edit</a>', (int)$iterate_menu_id);
 					array_push($rowvalues, $delform);
 					$page->disprow($rowvalues);
 				}

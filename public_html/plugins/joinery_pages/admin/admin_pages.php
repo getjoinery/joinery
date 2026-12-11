@@ -44,15 +44,15 @@
 		}
 
 		$rowvalues = array();
-		array_push($rowvalues, "<a href='/plugins/joinery_pages/admin/admin_page?pag_page_id=$page->key'>".htmlspecialchars($title)."</a>" . $deleted);
-		array_push($rowvalues, $page->get('pag_link') ? htmlspecialchars((string)$page->get_url()) : '—');
+		array_push($rowvalues, Markup::format("<a href='/plugins/joinery_pages/admin/admin_page?pag_page_id=%d'>%s</a>%s", $page->key, $title, $deleted));
+		array_push($rowvalues, $page->get('pag_link') ? (string)$page->get_url() : '—');
 		array_push($rowvalues, $page->get_local('pag_create_time'));
 		array_push($rowvalues, $page->get_local('pag_published_time'));
 
 		$user_id = $page->get('pag_usr_user_id');
 		if ($user_id) {
 			$user = new User($user_id, TRUE);
-			array_push($rowvalues, PublicPageBase::admin_user_link($user) . ' ');
+			array_push($rowvalues, Markup::format('%s ', Markup::of(PublicPageBase::admin_user_link($user))));
 		} else {
 			array_push($rowvalues, '—');
 		}

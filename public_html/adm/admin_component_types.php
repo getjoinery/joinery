@@ -64,13 +64,13 @@ foreach ($components as $component) {
 
 	// Title (linked to detail view)
 	$title = $component->get('com_title');
-	$title_link = '<a href="/admin/admin_component_type?com_component_id=' . $component->key . '">' . htmlspecialchars($title) . '</a>';
+	$title_link = Markup::format('<a href="/admin/admin_component_type?com_component_id=%d">%s</a>', (int)$component->key, $title);
 	array_push($rowvalues, $title_link);
 
 	// Category
 	$category = $component->get('com_category');
 	$category_label = isset($categories[$category]) ? $categories[$category] : $category;
-	array_push($rowvalues, htmlspecialchars($category_label ?: '-'));
+	array_push($rowvalues, $category_label ?: '-');
 
 	// Theme/Compatibility (derived from template path and css_framework)
 	$template = $component->get('com_template_file');
@@ -78,13 +78,13 @@ foreach ($components as $component) {
 
 	if ($template && preg_match('#^theme/([^/]+)/#', $template, $matches)) {
 		// Theme-specific component
-		$theme_display = '<span class="badge bg-info">' . htmlspecialchars($matches[1]) . '</span>';
+		$theme_display = Markup::format('<span class="badge bg-info">%s</span>', $matches[1]);
 	} elseif ($css_framework) {
 		// Framework-specific
-		$theme_display = '<span class="badge bg-primary">' . htmlspecialchars(ucfirst($css_framework)) . '</span>';
+		$theme_display = Markup::format('<span class="badge bg-primary">%s</span>', ucfirst($css_framework));
 	} else {
 		// Plain HTML - works with all themes
-		$theme_display = '<span class="badge bg-secondary">All</span>';
+		$theme_display = Markup::of('<span class="badge bg-secondary">All</span>');
 	}
 	array_push($rowvalues, $theme_display);
 

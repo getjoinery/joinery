@@ -4,7 +4,7 @@
  * Posts awaiting approval — the posts held while their authors are new.
  * Nobody but the author and the moderators sees them until they are approved.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -37,17 +37,19 @@ foreach ($rows as $row) {
 	$hidden = array('fpo_forum_post_id' => $id);
 	$what = $post->get('fpo_is_first') ? 'New topic: ' : 'Reply in: ';
 	$page->disprow(array(
-		'<strong>' . htmlspecialchars($what . $row['topic']->get('ftp_title')) . '</strong><br>'
-			. htmlspecialchars(Forum::plainExcerpt((string)$post->get('fpo_body'), 300))
-			. '<br><a href="' . htmlspecialchars(ForumPages::postUrl($row['topic'], $post)) . '">See it in the topic</a>',
-		htmlspecialchars(Forum::person($post->get('fpo_usr_user_id'))['name']),
-		htmlspecialchars((string)$row['category']->get('fcg_name')),
-		htmlspecialchars((string)LibraryFunctions::convert_time($post->get('fpo_create_time'), 'UTC', $tz, 'M j, Y g:i A')),
-		AdminPage::action_button('Approve', '/plugins/forum/admin/admin_forum_held', array('hidden' => $hidden + array('action' => 'approve'), 'class' => 'btn btn-primary btn-sm'))
-			. ' ' . AdminPage::action_button('Turn down', '/plugins/forum/admin/admin_forum_held', array(
+		Markup::format('<strong>%s</strong><br>%s<br><a href="%s">See it in the topic</a>',
+			$what . $row['topic']->get('ftp_title'),
+			Forum::plainExcerpt((string)$post->get('fpo_body'), 300),
+			ForumPages::postUrl($row['topic'], $post)),
+		Forum::person($post->get('fpo_usr_user_id'))['name'],
+		(string)$row['category']->get('fcg_name'),
+		(string)LibraryFunctions::convert_time($post->get('fpo_create_time'), 'UTC', $tz, 'M j, Y g:i A'),
+		Markup::format('%s %s',
+			Markup::of(AdminPage::action_button('Approve', '/plugins/forum/admin/admin_forum_held', array('hidden' => $hidden + array('action' => 'approve'), 'class' => 'btn btn-primary btn-sm'))),
+			Markup::of(AdminPage::action_button('Turn down', '/plugins/forum/admin/admin_forum_held', array(
 				'hidden'  => $hidden + array('action' => 'reject'),
 				'confirm' => 'Turn this post down? It will be removed' . ($post->get('fpo_is_first') ? ', with its topic' : '') . '.',
-			)),
+			)))),
 	));
 }
 $page->endtable($pager);

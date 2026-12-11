@@ -51,14 +51,14 @@ $headers = array('ID', 'Level', 'Name', 'Display Name', 'Members', 'Actions');
         $members = $group->get_member_list();
         $member_count = count($members);
 
-        $actions_html = '<a href="/admin/admin_subscription_tier_edit?id=' . $tier->key . '" class="btn btn-sm btn-primary">Edit</a> ';
-        $actions_html .= '<a href="/admin/admin_group_members?grp_group_id=' . (int)$tier->get('sbt_grp_group_id') . '" class="btn btn-sm btn-info">View Members</a>';
+        $actions_html = Markup::format('<a href="/admin/admin_subscription_tier_edit?id=%d" class="btn btn-sm btn-primary">Edit</a> '
+            . '<a href="/admin/admin_group_members?grp_group_id=%d" class="btn btn-sm btn-info">View Members</a>', $tier->key, (int)$tier->get('sbt_grp_group_id'));
 
         $row = array(
             $tier->key,
             $tier->get('sbt_tier_level'),
-            htmlspecialchars($tier->get('sbt_name')),
-            htmlspecialchars($tier->get('sbt_display_name')),
+            $tier->get('sbt_name'),
+            $tier->get('sbt_display_name'),
             $member_count,
             $actions_html
         );

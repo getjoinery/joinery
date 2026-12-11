@@ -115,12 +115,12 @@
 					array_push($rowvalues, 'Users to exclude: '. $num_total);
 				}
 
-				$delform = AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_email', [
+				$delform = Markup::of(AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_email', [
 					'hidden'  => ['action' => 'remove', 'erg_email_recipient_group_id' => $recipient_group->key, 'eml_email_id' => $email->key],
 					'model'   => $email,
 					'verb'    => 'write',
 					'confirm' => 'Remove this recipient group?',
-				]);
+				]));
 				array_push($rowvalues, $delform);
 
 				$page->disprow($rowvalues);
@@ -173,7 +173,7 @@
 			$recipient_user = new User($recipient->get('erc_usr_user_id'), TRUE);
 
 			$rowvalues=array();
-			array_push($rowvalues, '<a href="/admin/user?usr_user_id='.$recipient_user->key.'">'.$recipient->get('erc_name').'</a>');
+			array_push($rowvalues, Markup::format('<a href="/admin/user?usr_user_id=%s">%s</a>', (string)$recipient_user->key, (string)$recipient->get('erc_name')));
 			array_push($rowvalues, $recipient->get('erc_email'));
 			$status = 'Queued';
 			if($recipient->get('erc_status') == EmailRecipient::EMAIL_SENT){

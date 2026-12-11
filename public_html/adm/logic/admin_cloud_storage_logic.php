@@ -13,6 +13,7 @@
  * carries them across. Offload itself runs through one platform task
  * (CloudOffloadRun).
  *
+ * @version 4.2 - Retry is a POST only, and the blob's write level is asked before the SQL update
  * @version 4.1 - an older store's key is replaced from its own row (edit_store): it still serves its files
  * @version 4.0 - the file store is a target row (specs/storage_targets.md WP6): save and edit go through
  *                BackupTargetForm and CloudStorageLifecycle::saveStore(); a key is replaced by editing the
@@ -159,9 +160,16 @@ function admin_cloud_storage_logic(array $input): LogicResult {
 			}
 		}
 		elseif ($action === 'retry_stuck' && isset($input['fbb_file_blob_id'])) {
-			$dblink = DbConnector::get_instance()->get_db_link();
-			$q = $dblink->prepare("UPDATE fbb_file_blobs SET fbb_sync_failed_count = 0, fbb_sync_last_error = NULL WHERE fbb_file_blob_id = ?");
-			$q->execute([(int)$input['fbb_file_blob_id']]);
+			// Retry is the button's POST; opening the address changes nothing.
+			// The update is written in SQL, which the model's save check
+			// never sees: the blob's class is asked here, as a save would.
+			$blob = new FileBlob((int)$input['fbb_file_blob_id'], TRUE);
+			if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && $blob->key) {
+				$blob->assert_can_write($session);
+				$dblink = DbConnector::get_instance()->get_db_link();
+				$q = $dblink->prepare("UPDATE fbb_file_blobs SET fbb_sync_failed_count = 0, fbb_sync_last_error = NULL WHERE fbb_file_blob_id = ?");
+				$q->execute([(int)$blob->key]);
+			}
 			return LogicResult::redirect('/admin/admin_cloud_storage');
 		}
 	}

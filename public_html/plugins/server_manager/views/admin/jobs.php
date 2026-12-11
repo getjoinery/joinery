@@ -4,6 +4,7 @@
  * Server Manager - Job History
  * URL: /admin/server_manager/jobs
  *
+ * @version 1.4 - text cells go to the row helper unescaped, HTML cells as Markup
  * @version 1.3 - completed routine jobs (ManagementJob::ROUTINE_TYPES) are left out unless their type is picked
  * @version 1.2 - a hidden site's jobs are left out unless ?show_all=1 (or the site is picked)
  * @version 1.1
@@ -153,10 +154,10 @@ foreach ($jobs as $job) {
 	}
 
 	$rowvalues = [];
-	array_push($rowvalues, '<a href="/admin/server_manager/job_detail?job_id=' . $job->key . '">#' . $job->key . '</a>');
-	array_push($rowvalues, htmlspecialchars($node_name));
-	array_push($rowvalues, htmlspecialchars(str_replace('_', ' ', $job->get('mjb_job_type'))));
-	array_push($rowvalues, '<span class="badge bg-' . $status_class . '">' . htmlspecialchars($job->get('mjb_status')) . '</span>');
+	array_push($rowvalues, Markup::format('<a href="/admin/server_manager/job_detail?job_id=%d">#%d</a>', $job->key, $job->key));
+	array_push($rowvalues, $node_name);
+	array_push($rowvalues, str_replace('_', ' ', $job->get('mjb_job_type')));
+	array_push($rowvalues, Markup::format('<span class="badge bg-%s">%s</span>', $status_class, $job->get('mjb_status')));
 	array_push($rowvalues, $progress);
 	array_push($rowvalues, $job->get_local('mjb_create_time', 'M j, g:i A'));
 	array_push($rowvalues, $duration);

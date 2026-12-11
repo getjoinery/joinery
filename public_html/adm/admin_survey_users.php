@@ -56,7 +56,7 @@
 
 		$rowvalues = array();
 		array_push($rowvalues, $user->display_name());
-		array_push($rowvalues, '<a href="/admin/admin_survey_user_answers?svy_survey_id='.$survey->key.'&usr_user_id='.$user->key.'">Answered '. $userrow->count . ' questions</a>');
+		array_push($rowvalues, Markup::format('<a href="/admin/admin_survey_user_answers?svy_survey_id=%d&usr_user_id=%d">Answered %d questions</a>', $survey->key, $user->key, $userrow->count));
 		$page->disprow($rowvalues);
 	}
 	$page->endtable($pager);

@@ -10,6 +10,7 @@
  * plugin.json under contracts.admin_entity_panel: CampaignsToGroupPanel,
  * CampaignsToRegistrantsPanel and CampaignsToWaitingListPanel (this file).
  *
+ * @version 1.2 - table cells that are HTML are built with Markup; text cells are handed over plain
  * @version 1.1 - one class per audience, declared in plugin.json
  * @version 1.0
  */
@@ -50,10 +51,10 @@ class CampaignsToAudiencePanel implements AdminEntityPanel {
 			$total = count(new MultiEmailRecipient(array('email_id' => $email->key)));
 			$when = $email->get('eml_sent_time') ?: $email->get('eml_scheduled_time');
 			$rows[] = array(
-				'<a href="/plugins/email_lists/admin/admin_email?eml_email_id=' . (int)$email->key . '">' . htmlspecialchars((string)$email->get('eml_subject')) . '</a>',
-				htmlspecialchars((string)$email->get_status_text()),
+				Markup::format('<a href="/plugins/email_lists/admin/admin_email?eml_email_id=%d">%s</a>', (int)$email->key, (string)$email->get('eml_subject')),
+				(string)$email->get_status_text(),
 				$sent . ' of ' . $total . ' sent',
-				$when ? htmlspecialchars(LibraryFunctions::convert_time($when, 'UTC', $session->get_timezone())) : '',
+				$when ? LibraryFunctions::convert_time($when, 'UTC', $session->get_timezone()) : '',
 			);
 		}
 		if (!$rows) {

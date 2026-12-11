@@ -4,6 +4,7 @@
  * Admin: a sandboxed plugin's page, drawn from its manifest.
  * See adm/logic/admin_sandbox_page_logic.php.
  *
+ * @version 1.4 - a table's cells are text, or Markup where they are HTML
  * @version 1.3 - a table's cells by its model's own columns and their types (spec sandboxed_plugin_model_files)
  * @version 1.2 - a framed page: its frame and core's bridge, frame-src naming the framed route alone
  * @version 1.1 - a page drawn by the plugin's view: its cleaned body under the provenance line
@@ -38,7 +39,7 @@ $page->admin_header(array(
 	'session'        => $session,
 ));
 
-/** One stored value, as text for a table cell. */
+/** One stored value for a table cell: text, or Markup where it is HTML. */
 $cell = function ($value, ?array $field) use ($tz) {
 	$type = strtolower((string)($field['type'] ?? ''));
 	if ($value === null || $value === '') {
@@ -49,14 +50,14 @@ $cell = function ($value, ?array $field) use ($tz) {
 	}
 	if ($type === 'json' || $type === 'jsonb') {
 		$decoded = is_string($value) ? json_decode($value, true) : $value;
-		return '<code>' . htmlspecialchars(mb_substr(json_encode($decoded, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 0, 300)) . '</code>';
+		return Markup::format('<code>%s</code>', mb_substr(json_encode($decoded, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), 0, 300));
 	}
 	if (strpos($type, 'timestamp') === 0) {
 		if (is_string($value) && preg_match('~^\d{4}-\d\d-\d\d \d\d:\d\d~', $value)) {
-			return htmlspecialchars(LibraryFunctions::convert_time($value, 'UTC', $tz, 'M j, Y g:i A'));
+			return LibraryFunctions::convert_time($value, 'UTC', $tz, 'M j, Y g:i A');
 		}
 	}
-	return nl2br(htmlspecialchars(mb_substr((string)$value, 0, 500)));
+	return Markup::join(preg_split('/\r\n|\n|\r/', mb_substr((string)$value, 0, 500)), Markup::of("<br />\n"));
 };
 
 // A framed page: the plugin's own document, in a sealed frame.

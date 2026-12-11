@@ -78,7 +78,7 @@ if (!$dry_run['can_delete']) {
         echo '<tr>';
         echo '<td>' . htmlspecialchars($dep['table']) . '</td>';
         echo '<td>' . htmlspecialchars($dep['column']) . '</td>';
-        echo '<td><span class="badge ' . $badge_class . '">' . $badge_label . '</span></td>';
+        echo '<td><span class="badge ' . $badge_class . '">' . htmlspecialchars((string)$badge_label, ENT_QUOTES, 'UTF-8') . '</span></td>';
         echo '<td>' . intval($dep['count']) . '</td>';
         echo '<td>';
         if ($dep['action'] === 'set_value') {

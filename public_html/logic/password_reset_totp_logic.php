@@ -11,6 +11,7 @@
  * passkey path closes. Rate-limited; the completion path notifies like every
  * reset.
  *
+ * @version 1.3 - every refusal gives one answer; a vault holder's account is no longer told apart
  * @version 1.2 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.1
  */
@@ -40,20 +41,22 @@ function password_reset_totp_logic(array $input): LogicResult {
 	$submitted = isset($input['totp_code']) ? trim((string)$input['totp_code']) : '';
 	$canonical = strtoupper(preg_replace('/[\s-]+/', '', $submitted));
 
-	$generic = 'That email or username and code combination was not recognized.';
+	// One answer for every refusal, so the page says nothing about an account:
+	// not that it exists, not that it has a code, not that it protects sealed
+	// mail. The passkey hint is for the vault holder and is shown to everyone.
+	$generic = 'That email or username and code combination was not recognized. '
+		. 'An account that protects sealed mail cannot be reset with a code: '
+		. '<a href="/password-reset-1">reset with your passkey</a> instead.';
 
 	$user = $email !== '' ? User::GetByLogin($email) : null;
 
 	// A vault holder is not eligible for TOTP-alone reset — steer to the passkey
 	// path. Checked BEFORE verifying the code so a denied reset never consumes a
-	// finite backup code (verify_backup_code burns the code on match). This does
-	// not leak anything new: passkey_login_options already reveals vault status by
-	// email. The generic-error branch below still masks whether a non-vault email
-	// exists or has 2FA.
+	// finite backup code (verify_backup_code burns the code on match). The
+	// answer is the same one every refusal gets.
 	if ($user && $user->key && $user->has_active_vault()) {
 		RequestLogger::log('password_reset', 'totp_reset_refused_vault', false, ['user_id' => (int)$user->key]);
-		$page_vars['error'] = 'This account protects sealed mail, so it cannot be reset with an authenticator code alone. '
-			. 'Use <a href="/password-reset-1">Reset with your passkey</a> instead.';
+		$page_vars['error'] = $generic;
 		return LogicResult::render($page_vars);
 	}
 

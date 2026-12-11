@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.2 - text cells go to the row helper unescaped, HTML cells as Markup
  * @version 1.1 - completed routine jobs (ManagementJob::ROUTINE_TYPES) are left out unless their type is picked
  * @version 1.0
  */
@@ -99,9 +100,9 @@
 		}
 
 		$rowvalues = [];
-		$rowvalues[] = '<a href="/admin/server_manager/job_detail?job_id=' . $job->key . '">#' . $job->key . '</a>';
-		$rowvalues[] = htmlspecialchars(str_replace('_', ' ', $job->get('mjb_job_type')));
-		$rowvalues[] = '<span class="badge bg-' . $status_class . '">' . htmlspecialchars($job->get('mjb_status')) . '</span>';
+		$rowvalues[] = Markup::format('<a href="/admin/server_manager/job_detail?job_id=%d">#%d</a>', $job->key, $job->key);
+		$rowvalues[] = str_replace('_', ' ', $job->get('mjb_job_type'));
+		$rowvalues[] = Markup::format('<span class="badge bg-%s">%s</span>', $status_class, $job->get('mjb_status'));
 		$rowvalues[] = $progress;
 		$rowvalues[] = $job->get_local('mjb_create_time', 'M j, g:i A');
 		$rowvalues[] = $duration;

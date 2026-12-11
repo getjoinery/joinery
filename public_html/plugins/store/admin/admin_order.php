@@ -93,7 +93,7 @@
 							<tr>
 								<td class="p-1" style="width: 35%;">Billing Address:</td>
 								<td class="p-1 text-600">
-									<?php echo $billing_address; ?>
+									<?php echo str_replace('&lt;br&gt;', '<br>', htmlspecialchars((string)$billing_address, ENT_QUOTES, 'UTF-8')); ?>
 								</td>
 							</tr>
 							<?php endif; ?>

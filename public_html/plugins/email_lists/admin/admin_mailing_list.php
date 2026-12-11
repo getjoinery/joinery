@@ -161,25 +161,28 @@
 		$rowvalues=array();
 		// A member deleted while the plugin was off leaves the row behind.
 		if (!$user->key) {
-			$page->disprow(array('<span class="text-muted">(deleted account)</span>', ''));
+			$page->disprow(array(Markup::of('<span class="text-muted">(deleted account)</span>'), ''));
 			continue;
 		}
 
-		$consent = $registrant->get('mlr_confirm_source') ? ' <small class="text-muted">(' . htmlspecialchars((string)$registrant->get('mlr_confirm_source'))
-			. ($registrant->get('mlr_confirm_by_usr_user_id') ? ' by user ' . (int)$registrant->get('mlr_confirm_by_usr_user_id') : '') . ')</small>' : '';
+		$consent = array($user->display_name());
+		if ($registrant->get('mlr_confirm_source')) {
+			$consent[] = Markup::format('<small class="text-muted">(%s%s)</small>', (string)$registrant->get('mlr_confirm_source'),
+				$registrant->get('mlr_confirm_by_usr_user_id') ? ' by user ' . (int)$registrant->get('mlr_confirm_by_usr_user_id') : '');
+		}
 		// Consent follows the address: changed without proof, nothing is sent
 		// until the new address confirms.
 		if (!$mailing_list->is_consented($user->key)) {
-			$consent .= ' <small class="text-warning">address changed, waiting to confirm</small>';
+			$consent[] = Markup::of('<small class="text-warning">address changed, waiting to confirm</small>');
 		}
-		array_push($rowvalues, htmlspecialchars($user->display_name()) . $consent);
+		array_push($rowvalues, Markup::join($consent, ' '));
 
-		$delform = AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_mailing_list', [
+		$delform = Markup::of(AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_mailing_list', [
 			'hidden'  => ['action' => 'removeregistrant', 'mlr_mailing_list_registrant_id' => $registrant->key, 'mlt_mailing_list_id' => $mailing_list->key],
 			'model'   => $registrant,
 			'verb'    => 'soft_delete',
 			'confirm' => 'Remove this subscriber?',
-		]);
+		]));
 		array_push($rowvalues, $delform);
 
 		$page->disprow($rowvalues);
@@ -195,16 +198,18 @@
 	));
 	foreach ($page_vars['pending'] as $row) {
 		$hidden = array('mlt_mailing_list_id' => $mailing_list->key, 'mlp_mailing_list_pending_id' => $row->key);
-		$actions = AdminPage::action_button('Resend', '/plugins/email_lists/admin/admin_mailing_list', array('hidden' => $hidden + array('action' => 'pending_resend')))
-			. ' ' . AdminPage::action_button('Mark confirmed', '/plugins/email_lists/admin/admin_mailing_list', array(
+		$actions = Markup::join(array(
+			Markup::of(AdminPage::action_button('Resend', '/plugins/email_lists/admin/admin_mailing_list', array('hidden' => $hidden + array('action' => 'pending_resend')))),
+			Markup::of(AdminPage::action_button('Mark confirmed', '/plugins/email_lists/admin/admin_mailing_list', array(
 				'hidden' => $hidden + array('action' => 'pending_confirm'),
-				'confirm' => 'Mark this person confirmed? Do this only for consent they gave you another way (a signed form, say); it is recorded under your name.'))
-			. ' ' . AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_mailing_list', array(
-				'hidden' => $hidden + array('action' => 'pending_delete'), 'confirm' => 'Delete this request?'));
+				'confirm' => 'Mark this person confirmed? Do this only for consent they gave you another way (a signed form, say); it is recorded under your name.'))),
+			Markup::of(AdminPage::action_button('Delete', '/plugins/email_lists/admin/admin_mailing_list', array(
+				'hidden' => $hidden + array('action' => 'pending_delete'), 'confirm' => 'Delete this request?'))),
+		), ' ');
 		$page->disprow(array(
-			htmlspecialchars((string)$row->get('mlp_email')),
-			htmlspecialchars(LibraryFunctions::convert_time($row->get('mlp_request_time'), 'UTC', $session->get_timezone())),
-			htmlspecialchars((string)$row->get('mlp_source')),
+			(string)$row->get('mlp_email'),
+			LibraryFunctions::convert_time($row->get('mlp_request_time'), 'UTC', $session->get_timezone()),
+			(string)$row->get('mlp_source'),
 			$actions,
 		));
 	}

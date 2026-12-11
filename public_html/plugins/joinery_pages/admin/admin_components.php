@@ -76,34 +76,34 @@ foreach ($contents as $content) {
 
 	// Slug
 	$slug = $content->get('pac_location_name');
-	array_push($rowvalues, '<code>' . htmlspecialchars((string)$slug) . '</code>');
+	array_push($rowvalues, Markup::format('<code>%s</code>', (string)$slug));
 
 	// Title
 	$title = $content->get('pac_title') ?: '(no title)';
-	array_push($rowvalues, htmlspecialchars($title));
+	array_push($rowvalues, $title);
 
 	// Component Type
 	$component_type = $content->get_component_type();
 	if ($component_type) {
 		$type_name = $component_type->get('com_title');
 		$type_key = $component_type->get('com_type_key');
-		array_push($rowvalues, htmlspecialchars($type_name) . ' <small class="text-muted">(' . htmlspecialchars($type_key) . ')</small>');
+		array_push($rowvalues, Markup::format('%s <small class="text-muted">(%s)</small>', $type_name, $type_key));
 	} else {
-		array_push($rowvalues, '<span class="text-muted">Unknown</span>');
+		array_push($rowvalues, Markup::of('<span class="text-muted">Unknown</span>'));
 	}
 
 	// Actions
-	$edit_link = '<a href="/plugins/joinery_pages/admin/admin_component_edit?pac_page_content_id=' . $content->key . '" class="btn btn-sm btn-outline-primary me-1">Edit</a>';
+	$edit_link = Markup::format('<a href="/plugins/joinery_pages/admin/admin_component_edit?pac_page_content_id=%d" class="btn btn-sm btn-outline-primary me-1">Edit</a>', $content->key);
 
-	$delete_form = AdminPage::action_button('Delete', '', [
+	$delete_form = Markup::of(AdminPage::action_button('Delete', '', [
 		'hidden'  => ['action' => 'delete', 'pac_page_content_id' => $content->key],
 		'model'   => $content,
 		'verb'    => 'soft_delete',
 		'confirm' => 'Are you sure you want to delete this component?',
 		'class'   => 'btn btn-sm btn-outline-danger',
-	]);
+	]));
 
-	array_push($rowvalues, $edit_link . $delete_form);
+	array_push($rowvalues, Markup::join(array($edit_link, $delete_form)));
 
 	$page->disprow($rowvalues);
 }

@@ -3,7 +3,7 @@
 /**
  * Admin: a sandboxed plugin's call log. See adm/logic/admin_sandbox_log_logic.php.
  *
- * @version 1.0
+ * @version 1.1
  */
 require_once(PathHelper::getIncludePath('adm/logic/admin_sandbox_log_logic.php'));
 
@@ -44,28 +44,28 @@ $page->end_box();
 
 $page->tableheader(array('When', 'What', 'Outcome', 'Took', 'What it reached'), array('title' => 'Calls'));
 foreach ($page_vars['logs'] as $log) {
-	$what = $e($log->get('sbl_kind')) . ' <strong>' . $e($log->get('sbl_name')) . '</strong>';
+	$what = Markup::format('%s <strong>%s</strong>', $log->get('sbl_kind'), $log->get('sbl_name'));
 	if ($log->get('sbl_usr_user_id')) {
-		$what .= '<br><small>for user ' . (int)$log->get('sbl_usr_user_id') . '</small>';
+		$what = Markup::format('%s<br><small>for user %d</small>', $what, (int)$log->get('sbl_usr_user_id'));
 	}
-	$outcome = $e($log->get('sbl_status'));
+	$outcome = (string)$log->get('sbl_status');
 	if ($log->get('sbl_message')) {
-		$outcome .= '<br><small>' . $e($log->get('sbl_message')) . '</small>';
+		$outcome = Markup::format('%s<br><small>%s</small>', $outcome, $log->get('sbl_message'));
 	}
 	$reached = array();
 	foreach ((array)$log->get_json_decoded('sbl_calls') as $call) {
 		if (!is_array($call)) {
 			continue;
 		}
-		$reached[] = $e($call['door'] ?? '') . ' ' . $e($call['target'] ?? '') . ': <strong>' . $e($call['status'] ?? '') . '</strong>'
-			. (($call['detail'] ?? '') !== '' ? ' — ' . $e($call['detail']) : '');
+		$reached[] = Markup::format('%s %s: <strong>%s</strong>%s', $call['door'] ?? '', $call['target'] ?? '', $call['status'] ?? '',
+			($call['detail'] ?? '') !== '' ? ' — ' . $call['detail'] : '');
 	}
 	$page->disprow(array(
-		$e(LibraryFunctions::convert_time((string)$log->get('sbl_create_time'), 'UTC', $tz, 'M j, g:i:s A')),
+		LibraryFunctions::convert_time((string)$log->get('sbl_create_time'), 'UTC', $tz, 'M j, g:i:s A'),
 		$what,
 		$outcome,
 		$log->get('sbl_duration_ms') !== null ? (int)$log->get('sbl_duration_ms') . ' ms' : '',
-		$reached ? implode('<br>', $reached) : '<span class="text-muted">nothing</span>',
+		$reached ? Markup::join($reached, Markup::of('<br>')) : Markup::of('<span class="text-muted">nothing</span>'),
 	));
 }
 $page->endtable();

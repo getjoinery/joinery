@@ -10,6 +10,7 @@
  * request — a round trip with a throwaway app password (sign in, open INBOX,
  * sign out, revoke).
  *
+ * @version 1.6.1 - status rows are text, or Markup built with format() and join()
  * @version 1.6.0 - in a container: the Mail name form (a name of its own under the web name, for a web name behind
  *                  Cloudflare); it takes effect at Allow, or Switch while mail apps are on
  * @version 1.5.0 - through a relay: the relay's own view (whether this server answers it on each port, what it last
@@ -90,21 +91,23 @@ $why_not = MailAppGateway::cannotTurnOn();
 $state = array(
 	'Allowed'          => $enabled ? 'Yes' : 'No',
 	'Programs connect to' => ($enabled || MailAppGateway::mailHostname() !== null)
-		? '<code>' . $esc(MailAppGateway::servedName()) . '</code>'
+		? Markup::format('<code>%s</code>', MailAppGateway::servedName())
 		: 'No mail host name is set',
 	'IMAP (993)'       => $imap ? 'Answering' : 'Not answering',
 	'Submission (465)' => $smtp ? 'Answering' : 'Not answering',
 );
 if ($cert !== null) {
-	$state['Certificate'] = ($cert['error'] !== null && !$cert['covers']) ? $esc($cert['error'])
-		: (($cert['covers'] ? 'Covers this name' : '<strong>Does not cover this name</strong>')
-			. ($cert['error'] !== null ? ' — <strong>' . $esc($cert['error']) . '</strong>' : '')
-			. ($cert['expires'] ? ', valid until ' . $esc(LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $cert['expires']), 'UTC', $tz, 'M j, Y')) : ''));
+	$state['Certificate'] = ($cert['error'] !== null && !$cert['covers']) ? $cert['error']
+		: Markup::join(array(
+			$cert['covers'] ? 'Covers this name' : Markup::of('<strong>Does not cover this name</strong>'),
+			$cert['error'] !== null ? Markup::format(' — <strong>%s</strong>', $cert['error']) : '',
+			$cert['expires'] ? ', valid until ' . LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $cert['expires']), 'UTC', $tz, 'M j, Y') : '',
+		));
 }
 $relay_report = MailAppGateway::relayReport();
 if ($relay_report !== null) {
-	$at = function ($t) use ($esc, $tz) {
-		return $esc(LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $t), 'UTC', $tz, 'M j, g:i a'));
+	$at = function ($t) use ($tz) {
+		return LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $t), 'UTC', $tz, 'M j, g:i a');
 	};
 	$labels = array('993' => 'IMAP (993)', '465' => 'Submission (465)');
 	if ($relay_report['reaches'] === null) {
@@ -119,44 +122,46 @@ if ($relay_report !== null) {
 			}
 			$r = $relay_report['reaches'][$role];
 			if ($r['answers']) {
-				$lines[] = $esc($label) . ': yes, on port ' . $r['port'];
+				$lines[] = $label . ': yes, on port ' . $r['port'];
 			} else {
 				$blocked = true;
-				$lines[] = '<strong>' . $esc($label) . ': no answer on port ' . $r['port'] . '</strong>';
+				$lines[] = Markup::format('<strong>%s: no answer on port %d</strong>', $label, $r['port']);
 			}
 		}
-		$state['The relay reaches this server'] = implode('<br>', $lines)
-			. ($relay_report['checked'] !== null ? '<br><small>Checked by the relay ' . $at($relay_report['checked']) . '</small>' : '')
-			. ($blocked ? '<br>Programs cannot use that port through the relay. The mail gateway here is not listening on '
+		$state['The relay reaches this server'] = Markup::join(array(
+			Markup::join($lines, Markup::of('<br>')),
+			$relay_report['checked'] !== null ? Markup::format('<br><small>Checked by the relay %s</small>', $at($relay_report['checked'])) : '',
+			$blocked ? Markup::format('<br>%s', 'Programs cannot use that port through the relay. The mail gateway here is not listening on '
 				. 'the port the relay dials, or this server\'s firewall does not let the relay in. Stopping and allowing mail '
-				. 'apps again sets both.' : '');
+				. 'apps again sets both.') : '',
+		));
 	}
-	$passed = $relay_report['passed_1h'] . ' passed through, ' . $relay_report['refused_1h'] . ' refused in the last hour';
+	$passed = array($relay_report['passed_1h'] . ' passed through, ' . $relay_report['refused_1h'] . ' refused in the last hour');
 	if ($relay_report['last_refusal'] !== null) {
-		$passed .= '<br>Last refused: ' . $esc($relay_report['last_refusal'])
-			. ($relay_report['last_refusal_time'] !== null ? ' (' . $at($relay_report['last_refusal_time']) . ')' : '');
+		$passed[] = Markup::format('<br>Last refused: %s%s', $relay_report['last_refusal'],
+			$relay_report['last_refusal_time'] !== null ? ' (' . $at($relay_report['last_refusal_time']) . ')' : '');
 	}
 	if ($relay_report['report_time'] !== null) {
-		$passed .= '<br><small>As the relay reported it ' . $at($relay_report['report_time']) . '</small>';
+		$passed[] = Markup::format('<br><small>As the relay reported it %s</small>', $at($relay_report['report_time']));
 	}
-	$state['Connections at the relay'] = $passed;
+	$state['Connections at the relay'] = Markup::join($passed);
 }
 if (MailAppGateway::inContainer()) {
 	$state['Where it runs'] = 'On this site\'s server (its Docker host), which applies a change within a minute';
 	$answer = MailAppGateway::hostAnswer();
 	$when = ($answer !== null && $answer['time'] !== null)
-		? ' (' . $esc(LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $answer['time']), 'UTC', $tz, 'M j, g:i a')) . ')' : '';
+		? ' (' . LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $answer['time']), 'UTC', $tz, 'M j, g:i a') . ')' : '';
 	$state['The server\'s answer'] = $answer === null ? ($enabled ? 'None yet' : 'None')
-		: ($answer['state'] === 'on' ? 'Serving <code>' . $esc((string)$answer['name']) . '</code>' . $when
+		: ($answer['state'] === 'on' ? Markup::format('Serving <code>%s</code>%s', (string)$answer['name'], $when)
 			: ($answer['state'] === 'off' ? 'Not serving this site' . $when
-				: '<strong>Could not serve it:</strong> ' . $esc((string)$answer['error']) . $when));
+				: Markup::format('<strong>Could not serve it:</strong> %s%s', (string)$answer['error'], $when)));
 } elseif (!MailAppGateway::helperInstalled()) {
 	$state['Gateway installed'] = 'Not yet — the host installer puts it in place within minutes of the plugin being switched on';
 }
 
 $page->tableheader(array('', ''), array('title' => 'Status'));
 foreach ($state as $label => $value) {
-	$page->disprow(array($esc($label), $value));
+	$page->disprow(array($label, $value));
 }
 $page->endtable();
 
