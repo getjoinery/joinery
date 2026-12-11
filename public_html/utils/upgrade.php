@@ -34,6 +34,10 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.50 - a run that downloads starts with a newly made, empty archive directory, and creates the core
+	 *                archive with an exclusive open: nothing left under an archive's name is written through
+	 * @version 1.49 - the kept release archive is written by server_manager's own tool as the web user, the archive
+	 *                on its standard input: this process no longer loads UpgradeRetention (root runs core only)
 	 * @version 1.48 - the running tree's ADOPT list is read only where the class exists (a pre-swap file names only classes every site has)
 	 * @version 1.47 - a plugin a site uses but lacks (PluginAddressMoves::ADOPT, read from the staged release) is downloaded with the rest, as root
 	 * @version 1.46 - the database update and the theme and plugin sync run as the web user when this run is root
@@ -73,8 +77,6 @@
 	 *                (RelayMapExporter::relayTakes); a same-version run reports a reinstall, not an upgrade
 	 * @version 1.33 - a site whose mail relay is older than 3.16 refuses the upgrade before anything is staged
 	 *                (upgrade_relay_ready; specs/post_quantum_sealing.md Q8)
-	 * @version 1.34 - the kept release archive is written by server_manager's own tool as the web user, the archive
-	 *                on its standard input: this process no longer loads UpgradeRetention (root runs core only)
 	 * @version 1.32 - the static page cache flush keeps the cache's index, which holds whether the cache is on:
 	 *                deleting it turned a cache its operator had turned off back on at every upgrade
 	 * @version 1.31 - the re-run after a self-update knows where its parent downloaded the core archive, so a
@@ -1438,15 +1440,33 @@
 		upgrade_echo('Downloading core archive: ' . htmlspecialchars($sourceFile) . '<br>');
 		flush();
 
-		if (!is_dir($archive_location) && !@mkdir($archive_location, 0770, true)) {
+		// The archive directory starts empty and newly made on every run that
+		// downloads, as staging does below: nothing an earlier run, an earlier
+		// release or an earlier owner of the directory left in it is there when
+		// the download is opened. The purge after a deploy steps over links, so
+		// one left under an archive's name would otherwise wait for that
+		// release. A link in the directory's own place is removed, not followed.
+		$archive_dir = rtrim($archive_location, '/');
+		if (file_exists($archive_dir) || is_link($archive_dir)) {
+			exec('rm -rf -- ' . escapeshellarg($archive_dir) . ' 2>&1', $archive_clear_out, $archive_clear_exit);
+			clearstatcache();
+			if (file_exists($archive_dir) || is_link($archive_dir)) {
+				upgrade_abort('File Error', 'Cannot clear the archive directory ' . htmlspecialchars($archive_location)
+					. (!empty($archive_clear_out) ? ': ' . htmlspecialchars(implode(' | ', $archive_clear_out)) : ''), false);
+			}
+		}
+		if (!@mkdir($archive_dir, 0770, true)) {
 			upgrade_abort('File Error', 'Cannot create the archive directory ' . htmlspecialchars($archive_location), false);
 		}
 		upgrade_stage_dir_match_parent($archive_location);
 
-		// Download core archive
-		$new_file = fopen($file_download_location, "w");
+		// Download core archive. Mode x: the file is made here or the open
+		// fails; a name already there, a link among them, is never written through.
+		$new_file = @fopen($file_download_location, 'x');
 		if (!$new_file) {
-			upgrade_abort('File Error', 'Cannot create download file at ' . htmlspecialchars($file_download_location), false);
+			upgrade_abort('File Error', 'Cannot create download file at ' . htmlspecialchars($file_download_location)
+				. (file_exists($file_download_location) || is_link($file_download_location)
+					? ': a file of that name appeared in the archive directory this run had just made. Nothing of this upgrade puts one there; find out what did.' : ''), false);
 		}
 
 		$cd = curl_init();

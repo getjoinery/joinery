@@ -834,7 +834,7 @@ If ANY of steps 1-12 fails → Automatic rollback of the whole previous release 
 ├── public_html_last/         # The previous code, during an upgrade (for rollback)
 ├── public_html_failed_*/     # The most recent failed deployment (timestamped)
 ├── upgrades/                 # Staging: the downloaded release, extracted
-├── upgrade_archives/         # The downloaded archives, emptied by a successful upgrade
+├── upgrade_archives/         # The downloaded archives: made new and empty by each upgrade that downloads, emptied by a successful one
 └── static_files/             # Published upgrade packages; on a management node, also the core archive of each
                               # release it upgrades to, kept for copies of its sites onto a host and pruned by
                               # the same retention (server_manager's utils/keep_applied_archive.php, run by the upgrade as
