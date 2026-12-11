@@ -17,6 +17,8 @@
  *
  * See specs/joinery_ai_local_model_autodetect.md.
  *
+ * @version 1.1 - lastRefreshAnswered(): whether the last refresh heard the server, so a caller can
+ *   tell a kept list from a fresh one
  * @version 1.0
  */
 class AiLocalModels {
@@ -27,6 +29,9 @@ class AiLocalModels {
 
     /** @var array|null per-request memo of the stored snapshot */
     private static $snapshot = null;
+
+    /** @var bool did the last refresh() get a model list from the server */
+    private static $answered = false;
 
     /** @var callable|null test substitute for HTTP: fn(string $method, string $url, array $opts): ?array */
     private static $transport = null;
@@ -120,6 +125,7 @@ class AiLocalModels {
      * has ever answered. Never throws.
      */
     public static function refresh(): ?array {
+        self::$answered = false;
         try {
             return self::doRefresh();
         } catch (Throwable $e) {
@@ -162,7 +168,14 @@ class AiLocalModels {
         $models = self::order($models);
         $models = array_slice($models, 0, self::MAX_MODELS);
         self::store(['base_url' => $base, 'source' => $source, 'models' => $models]);
+        self::$answered = true;
         return self::current();
+    }
+
+    /** Did the last refresh() get a model list from the server? False when it
+     *  kept the list it had (no answer, or an answer that was not a list). */
+    public static function lastRefreshAnswered(): bool {
+        return self::$answered;
     }
 
     /** The list under $key in a 2xx JSON answer, or null when it is not one. */

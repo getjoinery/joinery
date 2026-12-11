@@ -9,6 +9,7 @@
  *
  * See specs/joinery_ai_local_model_autodetect.md.
  *
+ * @version 1.1 - a refresh the server did not answer reports skipped, naming the kept list
  * @version 1.0
  */
 class RefreshLocalModels implements ScheduledTaskInterface {
@@ -19,7 +20,11 @@ class RefreshLocalModels implements ScheduledTaskInterface {
         }
         $snap = AiLocalModels::refresh();
         $n = count((array)($snap['models'] ?? []));
-        return ['status' => 'success',
-            'message' => $snap === null ? 'No answer from the server yet.' : "$n model(s), from " . (string)$snap['source'] . '.'];
+        if (!AiLocalModels::lastRefreshAnswered()) {
+            return ['status' => 'skipped', 'message' => $snap === null
+                ? 'No answer from the server yet.'
+                : "No answer from the server; kept the last list of $n model(s)."];
+        }
+        return ['status' => 'success', 'message' => "$n model(s), from " . (string)$snap['source'] . '.'];
     }
 }
