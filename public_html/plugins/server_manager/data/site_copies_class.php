@@ -64,6 +64,8 @@
  * source or dead (runs_from_backups()); a living source is still frozen and
  * copied once more at the switch.
  *
+ * @version 1.6 - scp_dns_credential: the DNS token typed to start a switch-over, sealed, held until the
+ *                switch-over is kept or gone back from, or DNS_CREDENTIAL_HOURS pass, so it is typed once
  * @version 1.5 - the settling status: a DNS move that has settled lets go of the old server's forward
  * @version 1.4 - scp_from says whether the source is alive, for every target; runs_from_backups(): how a run gets
  *                its data (specs/site_copy_anything_to_anything.md D5)
@@ -152,6 +154,7 @@ class SiteCopy extends SystemBase {
 		'scp_halt_reason'        => array('type'=>'text'),
 		// The switch-over's record (see the header).
 		'scp_switch'             => array('type'=>'jsonb'),
+		'scp_dns_credential'     => array('type'=>'text'),
 		'scp_run_started_time'   => array('type'=>'timestamp(6)'),
 		'scp_last_copied_time'   => array('type'=>'timestamp(6)'),
 		'scp_created_by'         => array('type'=>'int8'),
@@ -201,6 +204,70 @@ class SiteCopy extends SystemBase {
 
 	public function set_switch_record(array $record): void {
 		$this->set('scp_switch', $record);
+	}
+
+	/** How long a switch-over's DNS token is held at most. */
+	const DNS_CREDENTIAL_HOURS = 72;
+
+	/**
+	 * Hold the DNS token typed to start a switch-over, so its later presses
+	 * (move the address, go back, keep) do not ask again. Sealed with this
+	 * site's secret key, in a column of its own and never in scp_switch, which
+	 * pages and reports print. Where this install has no secret key nothing
+	 * is held, and every press asks: a token is never stored readable.
+	 *
+	 * @return bool whether it is held
+	 */
+	public function hold_dns_credential(string $driver_class, array $credential): bool {
+		try {
+			$box = new SecretBox();
+		} catch (\Throwable $e) {
+			return false;
+		}
+		try {
+			$sealed = $box->seal('scp_site_copies.scp_dns_credential',
+				json_encode(array('class' => $driver_class, 'credential' => $credential, 'held' => time())));
+		} catch (\Throwable $e) {
+			// The press this follows has already worked: not holding the token
+			// costs a second entry, and must not read as the press failing.
+			error_log('[site_copy] the DNS token for copy ' . (int)$this->key . ' was not held: ' . $e->getMessage());
+			return false;
+		}
+		$this->set('scp_dns_credential', $sealed);
+		$this->save();
+		return true;
+	}
+
+	/**
+	 * The held token, for the driver class asked: array(class, credential,
+	 * held) or null. One that is past its hours, cannot be opened, or is for
+	 * another DNS host is no token.
+	 */
+	public function held_dns_credential(string $driver_class = ''): ?array {
+		$stored = trim((string)$this->get('scp_dns_credential'));
+		if ($stored === '' || !SecretBox::looksEncrypted($stored)) {
+			return null;
+		}
+		try {
+			$opened = (new SecretBox())->open($stored);
+		} catch (\Throwable $e) {
+			return null;
+		}
+		$held = $opened['value'] !== null ? json_decode($opened['value'], true) : null;
+		if (!is_array($held) || !is_array($held['credential'] ?? null) || empty($held['class'])
+				|| time() - (int)($held['held'] ?? 0) > self::DNS_CREDENTIAL_HOURS * 3600
+				|| ($driver_class !== '' && $held['class'] !== $driver_class)) {
+			return null;
+		}
+		return $held;
+	}
+
+	/** Erase the held token. */
+	public function drop_dns_credential(): void {
+		if (trim((string)$this->get('scp_dns_credential')) !== '') {
+			$this->set('scp_dns_credential', null);
+			$this->save();
+		}
 	}
 
 	/** Is this a copy installed on a host as a container (D9)? */

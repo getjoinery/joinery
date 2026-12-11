@@ -19,6 +19,8 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.108 - a switch-over's DNS token is typed once: held sealed from the first press, used by the presses
+ *                  after it, erased when the switch-over is kept or gone back from
  * @version 1.107 - follow_plane_upgrade_source: Take releases from here on the Updates tab
  * @version 1.106 - switching a node's Joinery checks on gives it its backup folder where it has none
  * @version 1.105 - Retry Install re-images the server with a new first boot (ProvisionCustomerCloud::retry_install); no install job
@@ -1414,9 +1416,10 @@ class NodeDetailActions {
 					SiteCopyRunner::copy_again($site_copy, $uid);
 					return $copy_url;
 				}
-				// The switch-over (specs/site_copy.md WP7a, WP12, WP10). A DNS
-				// token lives for this request: the driver is built from the
-				// form and goes out of scope with it.
+				// The switch-over (specs/site_copy.md WP7a, WP12, WP10). The DNS
+				// token is typed at the first press and held, sealed, until
+				// the switch-over is kept or gone back from (SiteCopy
+				// hold_dns_credential); a press with none held asks for it.
 				if ($action === 'copy_switch') {
 					if (empty($_POST['copy_confirm'])) {
 						self::fail($session, $page_regex, 'The switch-over was not confirmed; nothing was done.');
@@ -1425,6 +1428,7 @@ class NodeDetailActions {
 					$method = (string)($_POST['copy_method'] ?? '');
 					$driver = self::takes_dns_token($method) ? self::copy_dns_driver($node, true, $method) : null;
 					SiteCopyRunner::begin_switch($site_copy, $method, $driver, $uid);
+					self::hold_typed_dns($site_copy);
 					// A copy ready at once (from backups, nothing to power off)
 					// moves its address in this same request, with the token
 					// already typed: nothing waits between the check and the move.
@@ -1442,7 +1446,8 @@ class NodeDetailActions {
 				if ($action === 'copy_move') {
 					$method = (string)($site_copy->switch_record()['method'] ?? SiteCopyRunner::METHOD_PROXIED);
 					SiteCopyRunner::move_address($site_copy,
-						self::takes_dns_token($method) ? self::copy_dns_driver($node, true, $method) : null, $uid);
+						self::takes_dns_token($method) ? self::copy_dns_driver($node, true, $method, $site_copy) : null, $uid);
+					self::hold_typed_dns($site_copy);
 					self::ok($session, $page_regex, $method === SiteCopyRunner::METHOD_PROXIED
 						? 'The address points at the copy, and the proxy reaches it. The copy is taking over as the site.'
 						: ($method === SiteCopyRunner::METHOD_DNS || $method === SiteCopyRunner::METHOD_MANUAL
@@ -1467,14 +1472,19 @@ class NodeDetailActions {
 						return $copy_url;
 					}
 					$method = (string)($site_copy->switch_record()['method'] ?? SiteCopyRunner::METHOD_PROXIED);
-					SiteCopyRunner::go_back($site_copy, self::takes_dns_token($method) ? self::copy_dns_driver($node, false, $method) : null);
+					SiteCopyRunner::go_back($site_copy, self::takes_dns_token($method) ? self::copy_dns_driver($node, false, $method, $site_copy) : null);
+					// Going back has put the records back: the token's work is done.
+					$site_copy->load();
+					$site_copy->drop_dns_credential();
 					self::ok($session, $page_regex, 'Going back: the site starts again on its own server.');
 					return $copy_url;
 				}
 				if ($action === 'copy_finish') {
 					$method = (string)($site_copy->switch_record()['method'] ?? '');
 					$server = SiteCopyRunner::finish($site_copy,
-						$method === SiteCopyRunner::METHOD_DNS ? self::copy_dns_driver($node, true, $method) : null);
+						$method === SiteCopyRunner::METHOD_DNS ? self::copy_dns_driver($node, true, $method, $site_copy) : null);
+					$site_copy->load();
+					$site_copy->drop_dns_credential();
 					self::ok($session, $page_regex, 'The switch-over is kept, and the way back is closed.' . ($server !== ''
 						? ' Delete the old server at its provider: ' . $server . '.' : ''));
 					return $copy_url;
@@ -1847,7 +1857,9 @@ class NodeDetailActions {
 	 * the proxy, any this management node has a driver for to change the
 	 * records. Null when $required is false and no token was given.
 	 */
-	private static function copy_dns_driver(ManagedNode $node, bool $required, string $method = SiteCopyRunner::METHOD_PROXIED): ?DnsProvider {
+	private static function copy_dns_driver(ManagedNode $node, bool $required, string $method = SiteCopyRunner::METHOD_PROXIED,
+			?SiteCopy $site_copy = null): ?DnsProvider {
+		self::$copy_dns_typed = null;
 		$domain = SiteCopyRunner::site_domain($node);
 		if ($method === SiteCopyRunner::METHOD_DNS) {
 			$key = $domain !== '' ? SiteCopyMethods::dns_host_key($domain) : '';
@@ -1869,6 +1881,14 @@ class NodeDetailActions {
 			}
 			$credential[$field] = $value;
 		}
+		// Nothing typed: the token held since this switch-over's first press,
+		// where there is one for this DNS host.
+		if (!$given && $class && $site_copy) {
+			$held = $site_copy->held_dns_credential($class);
+			if ($held !== null) {
+				return new $class($held['credential']);
+			}
+		}
 		if (!$given && !$required) {
 			return null;
 		}
@@ -1880,8 +1900,26 @@ class NodeDetailActions {
 		if ($missing) {
 			throw new SiteCopyException('Enter the ' . implode(', ', $missing) . '.');
 		}
+		self::$copy_dns_typed = array('class' => $class, 'credential' => $credential);
 		return new $class($credential);
 	}
+
+	/** The DNS token typed into this request, for hold_typed_dns(); null when the driver came from a held one. */
+	private static $copy_dns_typed = null;
+
+	/**
+	 * Hold the token typed for this press until the switch-over ends, so the
+	 * presses after it do not ask again. Called only once the press it was
+	 * typed for has worked.
+	 */
+	private static function hold_typed_dns(SiteCopy $site_copy): void {
+		if (self::$copy_dns_typed !== null) {
+			$site_copy->load();
+			$site_copy->hold_dns_credential(self::$copy_dns_typed['class'], self::$copy_dns_typed['credential']);
+			self::$copy_dns_typed = null;
+		}
+	}
+
 	/** Load a live, still-pending join request, or fail with a message and return null. */
 	private static function load_join_request(int $ajr_agent_join_request_id, $session, $page_regex) {
 		if ($ajr_agent_join_request_id <= 0) {

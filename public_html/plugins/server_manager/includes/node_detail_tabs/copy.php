@@ -18,6 +18,9 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.42 - a switch-over shows its three stages, which one this is and whether it waits on a press, above the
+ *                 steps and in its box; the frozen line is not shown once the address names the copy and it is
+ *                 starting; a press after the first uses the DNS token held for the switch-over and asks for none
  * @version 1.41 - a dormant copy's tab says only what a press needs: finished steps fold away, the ways not open
  *                 fold into one line, what will still name the old address folds under each way, and every
  *                 paragraph is cut to its facts; the agent key shows only while a join or an export needs it
@@ -623,6 +626,33 @@ if ($copy_status === SiteCopy::STATUS_WAITING) {
 	}
 }
 
+// A switch-over is three stages, each with its own list of steps. Which one
+// this is, and whether it waits on a press, is said above the steps and in
+// the Switch-over box: without it a new stage's list reads as starting over.
+$copy_stage = 0;
+$copy_stage_state = '';
+if (SiteCopyRunner::in_switch_over($site_copy) || in_array($copy_status, array(SiteCopy::STATUS_SWITCHED, SiteCopy::STATUS_SETTLING), true)) {
+	$copy_stage_phase = (string)($site_copy->switch_record()['phase'] ?? '');
+	if ($copy_status === SiteCopy::STATUS_FREEZING) {
+		list($copy_stage, $copy_stage_state) = array(1, 'running');
+	} elseif ($copy_status === SiteCopy::STATUS_READY) {
+		list($copy_stage, $copy_stage_state) = array(2, 'waits for you');
+	} elseif ($copy_status === SiteCopy::STATUS_STARTING) {
+		list($copy_stage, $copy_stage_state) = array(2, 'running');
+	} elseif ($copy_status === SiteCopy::STATUS_SWITCHED) {
+		list($copy_stage, $copy_stage_state) = array(3, 'waits for you');
+	} elseif ($copy_status === SiteCopy::STATUS_SETTLING) {
+		list($copy_stage, $copy_stage_state) = array(3, 'running');
+	} elseif ($copy_status === SiteCopy::STATUS_HALTED) {
+		list($copy_stage, $copy_stage_state) = array($copy_stage_phase === 'settle' ? 3 : ($copy_stage_phase === 'start' ? 2 : 1), 'stopped');
+	}
+}
+$copy_stage_names = array(
+	1 => $site_copy->from_backups() && !$site_copy->on_host() ? 'Check the copy' : 'Freeze the site and copy it one last time',
+	2 => 'Move the address and start the copy',
+	3 => 'Keep the switch-over',
+);
+
 $copy_steps = $site_copy->steps();
 // A finished run needs no reading: its steps fold away. One under way, stopped or with a step not passed stays open.
 $copy_steps_fold = $copy_steps && $copy_status === SiteCopy::STATUS_DORMANT && !SiteCopyRunner::in_switch_over($site_copy)
@@ -630,6 +660,14 @@ $copy_steps_fold = $copy_steps && $copy_status === SiteCopy::STATUS_DORMANT && !
 if ($copy_steps) {
 	if ($copy_steps_fold) {
 		echo '<details class="mb-2"><summary>All ' . count($copy_steps) . ' steps passed</summary>';
+	}
+	if ($copy_stage > 0) {
+		// The steps listed are the last stage that ran: the one before, while
+		// the next waits on a press.
+		$copy_steps_stage = $copy_stage_state === 'waits for you' ? $copy_stage - 1 : $copy_stage;
+		echo '<p class="mb-1"><strong>Stage ' . $copy_steps_stage . ' of 3: ' . $copy_h(lcfirst($copy_stage_names[$copy_steps_stage])) . '.</strong>'
+			. ($copy_stage_state === 'waits for you' ? ' <span class="text-muted">Finished. Stage ' . $copy_stage . ' waits for you, below.</span>' : '')
+			. '</p>';
 	}
 	echo '<table class="table table-sm"><thead><tr><th>Step</th><th>Job</th><th>State</th><th></th></tr></thead><tbody>';
 	foreach ($copy_steps as $s) {
@@ -813,7 +851,7 @@ $copy_method_names[SiteCopyRunner::METHOD_IP_SWAP] = 'by swapping the two server
 // One form per press. A DNS token, where one is asked, is the driver's own
 // fields, typed for that press and never kept.
 $copy_press_form = function ($action, $button, $btn_class, $confirm_label = '', $hidden = array(), $token = false)
-		use ($page, $base_url, $copy_dns_class, $copy_record_class) {
+		use ($page, $base_url, $copy_dns_class, $copy_record_class, $site_copy) {
 	// $token: true for the proxy's host, 'records' for the site's own zone.
 	$token_class = $token === 'records' ? $copy_record_class : ($token ? $copy_dns_class : null);
 	$fw = $page->getFormWriter('copy_' . $action . '_' . md5(json_encode($hidden)) . '_form', ['action' => $base_url . '&tab=copy']);
@@ -823,11 +861,19 @@ $copy_press_form = function ($action, $button, $btn_class, $confirm_label = '', 
 		$fw->hiddeninput($k, ['value' => $v]);
 	}
 	echo SmAdminCsrf::field();
-	if ($token_class) {
+	// The token typed at the switch-over's first press is held until it ends:
+	// a press after it asks for nothing.
+	$held = ($token_class && $action !== 'copy_switch') ? $site_copy->held_dns_credential($token_class) : null;
+	if ($held !== null) {
+		echo '<p class="small text-muted mb-1">Uses the DNS token entered at ' . htmlspecialchars(gmdate('M j, H:i', (int)$held['held']))
+			. ' UTC. It is erased when the switch-over is kept or gone back from.</p>';
+	} elseif ($token_class) {
 		$guide = $token_class::credentialGuide();
 		foreach ($token_class::credentialFields() as $field => $spec) {
 			$opts = ['autocomplete' => 'off', 'required' => true, 'help_modal' => $guide,
-				'helptext' => 'Used for this press only, and not kept.'];
+				'helptext' => in_array($action, array('copy_switch', 'copy_move'), true)
+					? 'Entered once. Held until the switch-over is kept or gone back from, then erased.'
+					: 'Used for this press only, and not kept.'];
 			$guide = null;
 			if (!empty($spec['secret'])) {
 				$fw->passwordinput('dns_cred_' . $field, $spec['label'] ?? $field, $opts);
@@ -915,11 +961,12 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 				: '<strong>Turn the old server off first.</strong> '))
 			. 'Browsers warn until the copy has its certificate. You can go back until the copy takes over, not after.</p>';
 	} elseif ($site_copy->on_host()) {
-		echo '<p>This site is frozen, a final backup is copied across and checked, then the address moves and the old container '
-			. 'is stopped. Visitors see a maintenance page meanwhile. You can go back until you keep the switch-over.</p>';
+		echo '<p>Three stages, each started by you: this site is frozen and copied one last time; the address moves, the copy '
+			. 'starts and the old container is stopped; you keep it. Visitors see a maintenance page between the first and the '
+			. 'second. You can go back until you keep it.</p>';
 	} else {
-		echo '<p>This site is frozen, a final backup is copied across and checked, then the address moves. Visitors see a '
-			. 'maintenance page meanwhile. You can go back until you keep the switch-over.</p>';
+		echo '<p>Three stages, each started by you: this site is frozen and copied one last time; the address moves and the copy '
+			. 'starts; you keep it. Visitors see a maintenance page between the first and the second. You can go back until you keep it.</p>';
 	}
 	$why = SiteCopyRunner::switch_refusals($site_copy);
 	if ($why) {
@@ -948,14 +995,14 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 			$any = true;
 			if ($method === SiteCopyRunner::METHOD_PROXIED) {
 				echo '<p class="small">Visitors follow within seconds. If this server\'s firewall lets only the proxy in, give the new '
-					. 'server the same rule first. Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, asked again at each step.</p>';
+					. 'server the same rule first. Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, entered once and erased when the switch-over ends.</p>';
 				$copy_press_form('copy_switch', 'Check the records and start', 'btn-warning', $confirm,
 					array('copy_method' => $method), true);
 			} elseif ($method === SiteCopyRunner::METHOD_DNS) {
 				echo '<p class="small">This management node changes the site\'s A and AAAA records. '
 					. ($copy_dead_source ? 'Visitors still sent to the old server fail until DNS catches up.'
 						: 'Visitors still sent to the old server are forwarded to the copy.')
-					. ' Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, asked again at each step.</p>';
+					. ' Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, entered once and erased when the switch-over ends.</p>';
 				$copy_press_form('copy_switch', 'Check the records and start', 'btn-warning', $confirm,
 					array('copy_method' => $method), 'records');
 			} elseif ($method === SiteCopyRunner::METHOD_IP_SWAP) {
@@ -986,9 +1033,25 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 	$page->end_box();
 } elseif ($in_switch || in_array($copy_status, array(SiteCopy::STATUS_SWITCHED, SiteCopy::STATUS_RETURNING), true)) {
 	$page->begin_box(['title' => 'Switch-over']);
-	if (!$copy_dead_source && !empty($copy_switch['frozen_time']) && !in_array($copy_status, array(SiteCopy::STATUS_SWITCHED, SiteCopy::STATUS_RETURNING), true)) {
+	if ($copy_stage > 0) {
+		echo '<ol class="mb-3">';
+		foreach ($copy_stage_names as $n => $name) {
+			$mark = $n < $copy_stage ? '<span class="badge bg-success">done</span>'
+				: ($n === $copy_stage ? '<span class="badge bg-' . ($copy_stage_state === 'running' ? 'primary' : 'warning') . '">'
+					. $copy_h($copy_stage_state) . '</span>' : '<span class="badge bg-secondary">to come</span>');
+			echo '<li' . ($n === $copy_stage ? ' class="fw-bold"' : '') . '>' . $copy_h($name) . ' ' . $mark . '</li>';
+		}
+		echo '</ol>';
+	}
+	// Frozen is said only while it is true for visitors: once the address
+	// names the copy and the copy is starting, they are on their way there.
+	$copy_serving_soon = $copy_address_at_copy && $copy_status === SiteCopy::STATUS_STARTING;
+	if (!$copy_dead_source && !empty($copy_switch['frozen_time']) && !$copy_serving_soon
+			&& !in_array($copy_status, array(SiteCopy::STATUS_SWITCHED, SiteCopy::STATUS_RETURNING), true)) {
 		echo '<p><strong>This site has been frozen since ' . $copy_h($copy_switch['frozen_time']) . ' UTC.</strong> Visitors see the '
 			. 'maintenance page.</p>';
+	} elseif ($copy_serving_soon) {
+		echo '<p><strong>The address has moved to the copy.</strong> Visitors reach the site again as soon as the copy has started.</p>';
 	}
 	echo '<p>The address moves ' . $copy_h($copy_method_names[$copy_method] ?? $copy_method) . '. It is at <strong>'
 		. ($copy_address_at_copy ? 'the copy' : 'this site\'s own server') . '</strong>';
@@ -1021,7 +1084,7 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 		} elseif ($copy_method === SiteCopyRunner::METHOD_IP_SWAP) {
 			$copy_press_form('copy_move', 'Swap the addresses now', 'btn-primary');
 		} elseif ($copy_method === SiteCopyRunner::METHOD_DNS) {
-			echo '<p>The records above change to the copy\'s addresses once the copy answers at its own address under the site\'s name.</p>';
+			echo '<p>The records change to the copy\'s addresses.</p>';
 			$copy_press_form('copy_move', 'Change the records to the copy', 'btn-primary', '', array(), 'records');
 		} else {
 			$to = (array)($copy_switch['to'] ?? array());
@@ -1054,7 +1117,7 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 		if (($copy_watch['state'] ?? '') === 'watching') {
 			echo '<p class="small text-muted">Keep the switch-over once the move has settled.</p>';
 		} elseif ($copy_method === SiteCopyRunner::METHOD_DNS) {
-			echo '<p class="small">Keeping it puts the records\' TTLs back: enter the DNS token.</p>';
+			echo '<p class="small">Keeping it puts the records\' timing back to normal.</p>';
 			$copy_press_form('copy_finish', 'Keep the switch-over', 'btn-success', '', array(), 'records');
 		} else {
 			$copy_plain_form('copy_finish', 'Keep the switch-over', 'btn-success');
@@ -1105,10 +1168,10 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 		}
 		$confirm = $copy_swapped ? 'Go back to this server. What was written on the new server since it started is lost.' : '';
 		if ($copy_method === SiteCopyRunner::METHOD_PROXIED && $copy_address_at_copy) {
-			echo '<p>The address points at the copy, so going back moves it back: enter the DNS token.</p>';
+			echo '<p>The address points at the copy, so going back moves it back.</p>';
 			$copy_press_form('copy_go_back', 'Go back', 'btn-outline-danger', $confirm, array(), true);
 		} elseif ($copy_method === SiteCopyRunner::METHOD_DNS && $copy_address_at_copy) {
-			echo '<p>The records name the copy, so going back changes them back: enter the DNS token.</p>';
+			echo '<p>The records name the copy, so going back changes them back.</p>';
 			$copy_press_form('copy_go_back', 'Go back', 'btn-outline-danger', $confirm, array(), 'records');
 		} elseif ($copy_method === SiteCopyRunner::METHOD_MANUAL && $copy_address_at_copy) {
 			// Only the owner moves the records back; going back without them

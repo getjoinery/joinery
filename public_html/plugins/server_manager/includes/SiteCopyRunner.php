@@ -1681,8 +1681,31 @@ class SiteCopyRunner {
 	}
 
 	/** Move every live copy along. What the scheduled task calls. */
+	/**
+	 * Erase every held DNS token whose switch-over is over or that is past
+	 * its hours: a copy that went back to dormant, was kept or discarded, or
+	 * whose owner walked away. The presses that end a switch-over erase it
+	 * themselves; this is for the endings no press makes.
+	 */
+	public static function drop_stale_dns_credentials(): int {
+		$dropped = 0;
+		$q = DbConnector::get_instance()->get_db_link()->query(
+			"SELECT scp_site_copy_id FROM scp_site_copies WHERE scp_dns_credential IS NOT NULL AND scp_dns_credential <> ''");
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) {
+			$copy = new SiteCopy((int)$id, TRUE);
+			$open = !$copy->get('scp_delete_time') && (self::in_switch_over($copy)
+				|| in_array($copy->status(), array(SiteCopy::STATUS_SWITCHED, SiteCopy::STATUS_SETTLING), true));
+			if (!$open || $copy->held_dns_credential() === null) {
+				$copy->drop_dns_credential();
+				$dropped++;
+			}
+		}
+		return $dropped;
+	}
+
 	public static function advance_all(): int {
 		$moved = 0;
+		self::drop_stale_dns_credentials();
 		foreach (array_merge(array(SiteCopy::STATUS_WAITING), SiteCopy::MOVING_STATUSES) as $status) {
 			foreach (new MultiSiteCopy(array('status' => $status, 'deleted' => false)) as $copy) {
 				self::advance($copy);

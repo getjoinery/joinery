@@ -841,5 +841,55 @@ DnsResolver::setBackend(new FakeDnsBackend($zone));
 check(SiteCopyRunner::went_back_notes($went) === array(), 'a lookup that fails names nothing either way');
 DnsResolver::clearBackend();
 
+// ---------------------------------------------------------------------------
+section('The DNS token is typed once and held, sealed, for the switch-over');
+$tk = new SiteCopy(NULL);
+foreach (array('scp_source_node_id' => 0, 'scp_release' => JobCommandBuilder::COPY_SOURCE_MIN_VERSION,
+		'scp_status' => SiteCopy::STATUS_SWITCHED) as $k => $v) {
+	$tk->set($k, $v);
+}
+$tk->save();
+harness_register_row('scp_site_copies', 'scp_site_copy_id', $tk->key);
+$secret = 'tok-' . bin2hex(random_bytes(8));
+$can_seal = true;
+try { new SecretBox(); } catch (Throwable $e) { $can_seal = false; }
+if (!$can_seal) {
+	check($tk->hold_dns_credential('CloudflareDnsProvider', array('api_token' => $secret)) === false
+		&& trim((string)$tk->get('scp_dns_credential')) === '', 'an install with no secret key holds nothing: every press asks');
+} else {
+	check($tk->hold_dns_credential('CloudflareDnsProvider', array('api_token' => $secret)) === true, 'the token typed at the first press is held');
+	$tk->load();
+	$stored = (string)$tk->get('scp_dns_credential');
+	check(SecretBox::looksEncrypted($stored) && strpos($stored, $secret) === false && strpos(json_encode($tk->switch_record()), $secret) === false,
+		'it is stored sealed, in a column of its own, and never in the switch record');
+	$held = $tk->held_dns_credential('CloudflareDnsProvider');
+	check(is_array($held) && ($held['credential']['api_token'] ?? '') === $secret, 'a later press gets it back for the same DNS host');
+	check($tk->held_dns_credential('SomeOtherDnsProvider') === null, 'it is no token for another DNS host');
+	check(SiteCopyRunner::drop_stale_dns_credentials() >= 0 && $tk->load() === null && trim((string)$tk->get('scp_dns_credential')) !== '',
+		'the sweep leaves a switch-over still open its token');
+	// Past its hours: sealed again with an old time, as an abandoned switch-over's would be.
+	$tk->set('scp_dns_credential', (new SecretBox())->seal('scp_site_copies.scp_dns_credential', json_encode(array(
+		'class' => 'CloudflareDnsProvider', 'credential' => array('api_token' => $secret),
+		'held' => time() - (SiteCopy::DNS_CREDENTIAL_HOURS * 3600 + 60)))));
+	$tk->save();
+	check($tk->held_dns_credential('CloudflareDnsProvider') === null, 'past its hours it is no token');
+	SiteCopyRunner::drop_stale_dns_credentials();
+	$tk->load();
+	check(trim((string)$tk->get('scp_dns_credential')) === '', 'and the sweep erases it');
+	$tk->hold_dns_credential('CloudflareDnsProvider', array('api_token' => $secret));
+	$tk->set('scp_status', SiteCopy::STATUS_FINISHED);
+	$tk->save();
+	SiteCopyRunner::drop_stale_dns_credentials();
+	$tk->load();
+	check(trim((string)$tk->get('scp_dns_credential')) === '', 'a switch-over that ended without its press has its token erased by the sweep');
+	$tk->hold_dns_credential('CloudflareDnsProvider', array('api_token' => $secret));
+	$tk->drop_dns_credential();
+	$tk->load();
+	check(trim((string)$tk->get('scp_dns_credential')) === '' && $tk->held_dns_credential() === null, 'keeping or going back erases it');
+}
+$logic_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/logic/node_detail_actions_logic.php'));
+check(substr_count($logic_src, 'self::hold_typed_dns($site_copy);') === 2 && substr_count($logic_src, '$site_copy->drop_dns_credential();') === 2,
+	'the presses that start and move hold it; the presses that keep and go back erase it');
+
 DbConnector::get_instance()->get_db_link()->query('SELECT pg_advisory_unlock(' . SiteCopyRunner::LOCK_KEY . ')');
 harness_finish();

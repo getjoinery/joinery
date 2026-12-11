@@ -271,7 +271,7 @@ rotating it:
 | The two ScrollDaddy DNS resolvers | **Yes** — one account-owned Cloudflare token, the same on both boxes, at `/etc/systemd/system/caddy.service.d/cloudflare.conf` (root, 0600): "Edit zone DNS" scoped to the zone `scrolldaddy.app` alone, no expiry, client IP filtering allowing exactly the two boxes over IPv4 and IPv6. Needed because `dns.scrolldaddy.app` has two A records and HTTP-01 lands on either box. Owner, verification and rotation are in `/etc/scrolldaddy/OPS_GUIDE.md` on each box; the management node alerts when its renewal is more than a day overdue. Whether it stays there is an open decision (specs/tls_and_origin_trust.md D1). |
 | The setup wizard's first-boot publish | No — `DnsInstallCredential`, sealed, deleted on first use. |
 | The admin DNS publish box | No — ephemeral, one request, never stored. |
-| A site copy's switch-over (Server Manager, Copy tab) | No — typed into each press that reads or moves the records, used in that request, never stored. |
+| A site copy's switch-over (Server Manager, Copy tab) | **For the length of the switch-over, on the management node.** Typed at its first press and sealed into the copy's own record (`SiteCopy::hold_dns_credential()`, an `ephemeral` sealed secret), so moving the address, going back and keeping it ask for nothing. Erased by the press that keeps it or goes back, by `SiteCopyRunner::drop_stale_dns_credentials()` on the next scheduled pass once the switch-over is over, and after `SiteCopy::DNS_CREDENTIAL_HOURS` (72) whatever its state. An install with no secret key holds nothing and asks at each press. |
 
 **Account selection needs nothing stored either.** A grant reaching one account
 — the common case — is used with no question asked. A grant reaching several (a
@@ -448,7 +448,7 @@ It is narrow on purpose. A driver offers it by implementing `DnsProxiedOrigin`
 record's `$proxied`, and `setProxiedOrigin()` changes the address of a record
 that is already proxied, and nothing else about it; an unproxied record is
 refused. It is the one write that leaves a record proxied: a publish always
-writes DNS-only. The owner presses for it, with a token typed for that press,
+writes DNS-only. The owner presses for it, with the token typed at the switch-over's first press,
 after the page has named every record it will change; a record that is not
 proxied, or a site name pointing somewhere else, stops it before anything is
 written. Nothing is recorded in `dnr_managed_dns_records`: the records stay the
@@ -467,8 +467,9 @@ once the change has settled the old TTLs go back, and going back, from anywhere
 in the switch-over, puts the values and TTLs back. A record a stopped attempt
 left at its lowered TTL keeps its original TTL on the next attempt. A record someone
 has since pointed elsewhere is left alone and named. As with the proxied move,
-the owner presses for each step with a token typed for that press, nothing is
-kept, and nothing is recorded in `dnr_managed_dns_records`.
+the owner presses for each step, the token typed at the first press is held
+sealed until the switch-over ends, and nothing is recorded in
+`dnr_managed_dns_records`.
 
 Whether the change has settled is read from three public resolvers over
 DNS-over-HTTPS (`PublicResolvers`: Cloudflare, Google, Quad9), each its own

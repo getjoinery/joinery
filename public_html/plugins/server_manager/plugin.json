@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -885,6 +885,12 @@
     }
   ],
   "sealed_secrets": [
+    {
+      "label": "DNS token held for a switch-over",
+      "feature": "Site copy",
+      "kind": "ephemeral",
+      "locator": "scp_site_copies.scp_dns_credential"
+    },
     {
       "label": "Domain registrant contact",
       "feature": "Domain registration",
