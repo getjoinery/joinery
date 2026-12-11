@@ -17,7 +17,10 @@
  * @changelog 1.8 - Venice is a cloud provider choice
  * @version 1.7
  * @changelog 1.7 - drawn once the step is done too (render_when_done); the Not now button shows only while it is not
- * @version 1.6
+ * @version 1.7
+ * @changelog 1.7 - no Model names field: the server is asked what it serves (AiLocalModels) and the step lists
+ *                  what it reported; the address is pre-filled only until the step is first saved, so clearing
+ *                  it turns local models off (specs/joinery_ai_local_model_autodetect.md)
  * @changelog 1.6 - a site whose hosting includes AI credit is asked its privacy level first, each level with its
  *                  one-sentence guarantee from ai_endpoints.json (specs/implemented/hosted_ai_credit.md)
  * @version 1.5
@@ -32,7 +35,8 @@
  */
 
 $setup_ai_local_url = (string)$settings->get_setting('joinery_ai_local_base_url');
-$setup_ai_local_model = (string)$settings->get_setting('joinery_ai_local_model');
+// Own machine is set up when the server at the address has reported models.
+$setup_ai_local_ready = AiLocalModels::hasModels();
 $setup_ai_has_anthropic = (string)$settings->get_setting('joinery_ai_anthropic_api_key') !== '';
 $setup_ai_has_fireworks = (string)$settings->get_setting('joinery_ai_fireworks_api_key') !== '';
 $setup_ai_has_venice = (string)$settings->get_setting('joinery_ai_venice_api_key') !== '';
@@ -42,9 +46,9 @@ $setup_ai_has_venice = (string)$settings->get_setting('joinery_ai_venice_api_key
 // needs. So the radio is only about which fields to show, and it opens on
 // whatever this install has actually set up - own-machine first.
 $setup_ai_provider = $setup_ai_has_anthropic ? 'anthropic' : ($setup_ai_has_venice ? 'venice' : 'fireworks');
-$setup_ai_choice = ($setup_ai_local_model === '' && ($setup_ai_has_anthropic || $setup_ai_has_fireworks || $setup_ai_has_venice))
+$setup_ai_choice = (!$setup_ai_local_ready && ($setup_ai_has_anthropic || $setup_ai_has_fireworks || $setup_ai_has_venice))
 	? 'cloud' : 'local';
-if ($setup_ai_local_model === '' && class_exists('MultiAiHost') && count(new MultiAiHost(array('deleted' => false))) > 0) {
+if (!$setup_ai_local_ready && class_exists('MultiAiHost') && count(new MultiAiHost(array('deleted' => false))) > 0) {
 	$setup_ai_choice = 'mac';
 }
 
@@ -54,7 +58,7 @@ if ($setup_ai_local_model === '' && class_exists('MultiAiHost') && count(new Mul
 // reads as something that is there.
 $setup_ai_mem_kb = (preg_match('/^MemTotal:\s+(\d+)/m', (string)@file_get_contents('/proc/meminfo'), $setup_ai_m)) ? (int)$setup_ai_m[1] : 0;
 $setup_ai_small = HostedPlanNotice::hostedHere() || ($setup_ai_mem_kb > 0 && $setup_ai_mem_kb < 4 * 1024 * 1024);
-$setup_ai_nothing_set = $setup_ai_local_model === '' && !$setup_ai_has_anthropic && !$setup_ai_has_fireworks && !$setup_ai_has_venice;
+$setup_ai_nothing_set = !$setup_ai_local_ready && !$setup_ai_has_anthropic && !$setup_ai_has_fireworks && !$setup_ai_has_venice;
 if ($setup_ai_small && $setup_ai_nothing_set && $setup_ai_choice !== 'mac') {
 	$setup_ai_choice = '';
 }
@@ -137,11 +141,25 @@ echo $setup_ai_form->radioinput('ai_choice', '', array(
 <?php
 SettingsFieldRenderer::renderGroup($setup_ai_form, 'own_machine', array(
 	'source' => 'joinery_ai',
-	'only' => array('joinery_ai_local_base_url', 'joinery_ai_local_model'),
+	'only' => array('joinery_ai_local_base_url'),
 	'values' => array(
-		'joinery_ai_local_base_url' => $setup_ai_local_url !== '' ? $setup_ai_local_url : 'http://localhost:11434/v1',
+		// Suggested until the step is first saved. After that an address the
+		// owner cleared stays clear: an empty address is how local models are
+		// turned off.
+		'joinery_ai_local_base_url' => ($setup_ai_local_url === '' && !SetupSteps::hasDecision('ai_provider', NULL))
+			? 'http://localhost:11434/v1' : $setup_ai_local_url,
 	),
 ));
+$setup_ai_found = array_keys(AiLocalModels::models());
+if ($setup_ai_found) {
+	echo '<p class="jy-muted">Found ' . count($setup_ai_found) . ' model' . (count($setup_ai_found) === 1 ? '' : 's')
+		. ' on this server: ' . htmlspecialchars(implode(', ', $setup_ai_found)) . '. '
+		. 'Everything this server lists is treated as running on your hardware, except names known to run only '
+		. 'in a company\'s cloud. New models on the server appear here within a minute.</p>';
+} elseif ($setup_ai_local_url !== '') {
+	echo '<p class="jy-muted">No answer from this server yet. Its models appear here within a minute of it answering; '
+		. 'press "Test it" to ask now.</p>';
+}
 ?>
 		</div>
 

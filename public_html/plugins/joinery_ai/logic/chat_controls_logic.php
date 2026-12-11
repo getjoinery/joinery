@@ -24,7 +24,7 @@ function chat_controls_logic(array $input): LogicResult {
     // which they could when one asked the provider about its training policy
     // and the other asked whether the bytes left the hardware.
     $models = [];
-    foreach (LlmProviderFactory::allModels() as $id => $label) {
+    foreach (LlmProviderFactory::chatModels() as $id => $label) {
         $trust = 'cloud';
         try {
             $trust = (string)(AiEndpointRegistry::trustForModel((string)$id) ?: 'cloud');

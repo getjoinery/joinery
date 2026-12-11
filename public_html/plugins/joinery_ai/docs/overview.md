@@ -1109,8 +1109,10 @@ The fallback rung is `standard` for a pipeline recipe, `frontier` for agent mode
    still clears the floor, then catalog order. A recipe must not drift between runs.
    The middle step matters on a local box, where every model is free and dollars
    separate nothing: running a 35B to answer "is this an advertisement" spends GPU
-   that a qualifying 9B would not. For a local endpoint, catalog order is the
-   operator's own `joinery_ai_local_model` list order.
+   that a qualifying 9B would not. For the local endpoint, catalog order is the
+   server's models with measured reference entries first, then research entries,
+   then the rest, each by name; a model nobody has rated never wins a tie-break
+   from a measured one.
 
 A refusal names the gap and the fix, because the cost of this design is that the
 model is no longer a name someone typed: *"This recipe needs a capable model that
@@ -1440,7 +1442,8 @@ machine, Cloud AI services, Optional tools, Chat, Limits and Advanced. The setup
 |---|---|
 | `joinery_ai_selection_policy` | `prefer_local` (default) \| `cheapest` \| `best` |
 | `joinery_ai_local_base_url` | the OpenAI-compatible host (default `http://localhost:11434/v1`) |
-| `joinery_ai_local_model` | the ids that host serves, comma-separated, exactly as it names them |
+| `joinery_ai_local_models_seen` | managed: what that host last reported serving (see **Local models** below) |
+| `joinery_ai_local_offer_model` | managed: the one local model a browser is offered (Mailbox device AI) |
 | `joinery_ai_local_api_key` | optional; Ollama ignores it |
 | `joinery_ai_local_timeout_seconds` | between-token inactivity cap (default `300`) |
 | `joinery_ai_local_first_token_timeout_seconds` | how long to wait for the model to start (default `60`) |
@@ -1451,13 +1454,38 @@ machine, Cloud AI services, Optional tools, Chat, Limits and Advanced. The setup
 | `joinery_ai_default_model` | which model a new **chat** starts on. Recipes never read it |
 
 **Clearing an API key is how you take an endpoint out of play** — an endpoint with no key
-contributes nothing to resolution. That is why there is no separate disable switch.
+contributes nothing to resolution. That is why there is no separate disable switch. For
+the local endpoint, clearing its address does the same.
 
 **Local setup (Ollama).** Stand up an OpenAI-compatible server on a host with enough RAM
-for the chosen model, pull/serve the model, set `joinery_ai_local_model` to its id and
-point `joinery_ai_local_base_url` at it (`localhost` if same-box). Every recipe follows
+for the chosen model, pull the model, and point `joinery_ai_local_base_url` at the server
+(`localhost` if same-box). Its models appear within a minute. Every recipe follows
 automatically, because none of them names a model. Manage RAM with the server's keep-alive
 (e.g. `OLLAMA_KEEP_ALIVE=5m`) so the model unloads between occasional runs.
+
+**Local models.** The site asks the server what it serves
+(`AiLocalModels::refresh()`): every cron tick (task `RefreshLocalModels`) and when Test
+it is pressed. The answer is kept in `joinery_ai_local_models_seen`, so a page never waits
+on the server and a sleeping server changes nothing.
+- **How it asks:** Ollama's `/api/tags` first. Only when that answers with something
+  other than a model list (LM Studio, vLLM, llama.cpp) does it try `/v1/models`, sending
+  `joinery_ai_local_api_key`. A server that does not answer at all keeps the last list.
+- **What is kept:**
+  - only models that can chat: Ollama's `completion` capability, or, from `/v1/models`,
+    ids without `embed`;
+  - not Ollama's cloud models;
+  - no id another endpoint declares;
+  - at most 200;
+  - Ollama names without their `:latest`.
+- **Facts:** tools, thinking and pictures come from the server's report; context comes
+  from one `/api/show` per new model.
+- **Trust:** everything the server lists is graded local. The exception is names
+  `ai_model_reference.json` marks `"trust": "cloud"` (Claude, Gemini, GPT, `openai/*` and
+  the like), which a server passing requests on to a cloud vendor would list; those are
+  cloud.
+- **The chat picker** leaves out local models known to be too weak for chat: basic by a
+  reference entry or by the size in the name. The site's default and a chat's own model
+  always show; recipes see every model.
 
 **Capability caveat.** Reliable tool-calling has a parameter cliff around 7–9B; models
 small enough to run on a constrained box (~1B) load and generate but emit malformed tool

@@ -78,7 +78,7 @@ function joinery_ai_chat_page_logic(array $input, int $min_permission, string $l
     // sensitive-looking text somewhere it would leave the box. One value, so
     // the warning and the sealed-egress gate cannot disagree. Anything the
     // catalog does not classify warns, which is the safe side.
-    $models = LlmProviderFactory::allModels();
+    $models = LlmProviderFactory::chatModels($active_model);
     $model_privacy = [];
     $model_trust = [];
     foreach ($models as $mid => $_label) {

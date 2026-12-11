@@ -106,6 +106,35 @@ class LlmProviderFactory {
     }
 
     /**
+     * The models a person picks from for a chat: allModels() less local models
+     * known to be too weak for chat (AiEndpointRegistry::isKnownBasic(): basic
+     * by a reference entry or by the size in the name). Recipes and the recipe
+     * pin keep allModels(), so nothing they may reach changes.
+     *
+     * The site's chat default and $current (the chat's own model) are always
+     * in the list, so the picker never shows a selection it does not offer;
+     * and a filter that would leave nothing leaves everything.
+     */
+    public static function chatModels(string $current = ''): array {
+        $all = self::allModels();
+        $keep = array_filter([trim($current),
+            trim((string)Globalvars::get_instance()->get_setting('joinery_ai_default_model'))]);
+        $out = [];
+        foreach ($all as $id => $label) {
+            $id = (string)$id;
+            try {
+                $entry = AiEndpointRegistry::model($id);
+                $hide = $entry !== null && (string)$entry['endpoint'] === 'local'
+                    && AiEndpointRegistry::isKnownBasic($id);
+            } catch (Throwable $e) {
+                $hide = false;
+            }
+            if (!$hide || in_array($id, $keep, true)) $out[$id] = $label;
+        }
+        return $out ?: $all;
+    }
+
+    /**
      * Attachment capabilities for a model id, from the catalog.
      *
      * An id no endpoint serves returns both false, so ingress refuses the

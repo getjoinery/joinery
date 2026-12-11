@@ -215,8 +215,8 @@ Each item reads `Label — message`, where the message is the same string shown
 inline next to the field. The label resolves in order: the `label[for=]` text
 for the field (trailing `*`/`:` markers stripped; a radio/checkbox group reads
 its container's `.form-label` heading), the field's `aria-label`, its
-`placeholder`, then the field name humanised (`joinery_ai_local_model` →
-"Joinery ai local model"). The link target resolves in order: the field's own
+`placeholder`, then the field name humanised (`joinery_ai_local_base_url` →
+"Joinery ai local base url"). The link target resolves in order: the field's own
 `id`, the `{name}_container` element FormWriter emits, or an id the validator
 assigns so the link always has somewhere to point. Radio and checkbox groups
 always link their container, since no single input represents the group.

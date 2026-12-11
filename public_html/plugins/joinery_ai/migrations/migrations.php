@@ -5,6 +5,7 @@
  * Tables and columns come from the data classes; settings come from
  * plugin.json. These are data changes only.
  *
+ * @version 0.9.6 - aic_002 seeds the local model snapshot from the retired typed list
  * @version 0.24.10
  */
 return [
@@ -172,6 +173,51 @@ return [
 			} else {
 				echo "joinery_ai_default_chat_level: no change.\n";
 			}
+		},
+	],
+
+	[
+		/**
+		 * Retire joinery_ai_local_model: the site now asks the server what it
+		 * serves (AiLocalModels). Its last value seeds the first snapshot, so
+		 * the local endpoint does not drop to zero models when the server is
+		 * asleep at upgrade; the server's first answer replaces it. Then the
+		 * row goes, as every retired setting does: an undeclared row is the
+		 * shape a misspelling takes.
+		 *
+		 * Written against the rows rather than AiLocalModels so it runs on an
+		 * installed-but-inactive plugin too. The offer model is the chat
+		 * default when typed, else the first typed id; the first refresh
+		 * recomputes it. Idempotent: a second run finds no typed row.
+		 */
+		'id' => 'aic_002_seed_local_models_from_typed_list',
+		'version' => '0.9.6',
+		'up' => function($dbconnector) {
+			$dblink = $dbconnector->get_db_link();
+			$get = function ($name) use ($dblink) {
+				$q = $dblink->prepare("SELECT stg_value FROM stg_settings WHERE stg_name = ?");
+				$q->execute([$name]);
+				$v = $q->fetchColumn();
+				return $v === false ? null : (string)$v;
+			};
+			$typed = $get('joinery_ai_local_model');
+			if ($typed === null) {
+				echo "joinery_ai_local_model: no row, nothing to seed.\n";
+				return;
+			}
+			$base = rtrim(trim((string)$get('joinery_ai_local_base_url')), '/');
+			$ids = array_values(array_unique(array_filter(array_map('trim', explode(',', $typed)))));
+			if ($ids && $base !== '' && (string)$get('joinery_ai_local_models_seen') === '') {
+				$models = array_map(function ($id) { return ['id' => $id]; }, $ids);
+				Setting::put('joinery_ai_local_models_seen', json_encode(
+					['base_url' => $base, 'source' => 'typed', 'models' => $models], JSON_UNESCAPED_SLASHES));
+				$default = trim((string)$get('joinery_ai_default_model'));
+				Setting::put('joinery_ai_local_offer_model', in_array($default, $ids, true) ? $default : $ids[0]);
+				echo "joinery_ai_local_models_seen: seeded with " . count($ids) . " typed model(s).\n";
+			}
+			$q = $dblink->prepare("DELETE FROM stg_settings WHERE stg_name = ?");
+			$q->execute(['joinery_ai_local_model']);
+			echo "joinery_ai_local_model: " . $q->rowCount() . " row(s) removed.\n";
 		},
 	],
 ];

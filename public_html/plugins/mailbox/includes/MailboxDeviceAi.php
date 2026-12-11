@@ -22,6 +22,7 @@
  * on a mailbox the recipe covers. Without the owner check one member could
  * mark another's message judged and hide it from that member's own scan.
  *
+ * @version 1.9 - siteModel() offers joinery_ai's one chosen local model (joinery_ai_local_offer_model); the typed model list is gone
  * @version 1.8 - the device queue takes inbound mail only, as EmailJobCandidates does
  * @version 1.7 - recipesFor() carries device_ai_origin, for a phone to read (specs/fortress_mobile_apps.md § R13)
  * @version 1.6 - originTrust(): an https tailnet name (.ts.net) is the person's own network
@@ -74,7 +75,7 @@ class MailboxDeviceAi {
 		}
 		$s = Globalvars::get_instance();
 		return self::siteModelFrom((string)$s->get_setting('joinery_ai_local_base_url'),
-			(string)$s->get_setting('joinery_ai_local_model'),
+			(string)$s->get_setting('joinery_ai_local_offer_model'),
 			(string)$s->get_setting('joinery_ai_local_api_key') !== '', $operator);
 	}
 

@@ -10,8 +10,8 @@
             "trust": "local",
             "trust_note": "Inference runs on hardware you control; the text never leaves it.",
             "probe": "ollama",
-            "models_setting": "joinery_ai_local_model",
-            "_models_note": "Whatever ids the host serves, comma-separated, exactly as today. Each is graded from ai_model_reference.json by its tag, and its mechanical facts come from the probe - no per-install binding."
+            "models_source": "local_server",
+            "_models_note": "Whatever chat models the server at joinery_ai_local_base_url last reported (AiLocalModels, refreshed every cron tick), less Ollama cloud models and ids another endpoint declares. Each is graded from ai_model_reference.json by its tag; its mechanical facts come from that report."
         },
         {
             "key": "paired",

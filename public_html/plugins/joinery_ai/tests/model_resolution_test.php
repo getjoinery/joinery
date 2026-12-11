@@ -205,7 +205,7 @@ check(count($bad) === 0, 'every shipped model declares a valid tier, thinking an
 require_once(PathHelper::getIncludePath('includes/SettingsDeclarations.php'));
 $undeclared = [];
 foreach ($endpoints as $key => $endpoint) {
-	foreach (['api_key_setting', 'base_url_setting', 'enabled_setting', 'models_setting'] as $field) {
+	foreach (['api_key_setting', 'base_url_setting', 'enabled_setting'] as $field) {
 		$name = $endpoint[$field] ?? null;
 		if ($name === null || $name === '') continue;
 		if (!SettingsDeclarations::isDeclared((string)$name)) $undeclared[] = "$key.$field -> $name";

@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.5",
+    "version": "0.9.6",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -45,7 +45,7 @@
               "render_when_done": true,
               "decision": "site",
               "settings_source": "joinery_ai",
-              "settings_names": ["joinery_ai_local_base_url", "joinery_ai_local_model", "joinery_ai_anthropic_api_key",
+              "settings_names": ["joinery_ai_local_base_url", "joinery_ai_anthropic_api_key",
                                  "joinery_ai_fireworks_api_key", "joinery_ai_venice_api_key", "joinery_ai_hosted_privacy"],
               "class": "AiProviderSetupStep", "status": "status", "dismiss_line_from": "dismissLine" }
         ]
@@ -209,12 +209,16 @@
             "helptext": "OpenAI-compatible endpoint (Ollama, llama.cpp, vLLM, LM Studio). Use the host URL if the server is not on this box."
         },
         {
-            "name": "joinery_ai_local_model",
+            "name": "joinery_ai_local_models_seen",
             "default": "",
-            "group": "own_machine",
-            "label": "Model names",
-            "type": "text",
-            "helptext": "Model id(s) your host serves, comma-separated, exactly as it names them."
+            "managed": true,
+            "helptext": "What the server at joinery_ai_local_base_url last reported serving, as JSON (base_url, source, models with their facts). Written by AiLocalModels::refresh() every cron tick and by the Test button; a sleeping server leaves it as it was."
+        },
+        {
+            "name": "joinery_ai_local_offer_model",
+            "default": "",
+            "managed": true,
+            "helptext": "The one local model a browser is offered (Mailbox device AI): the chat default when the server lists it, else the first local model chat shows. Written with joinery_ai_local_models_seen."
         },
         {
             "name": "joinery_ai_local_api_key",

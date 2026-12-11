@@ -1,0 +1,7 @@
+{
+  "name": "Joinery AI Refresh Local Models",
+  "description": "Asks the own-machine AI server what models it serves and keeps the answer, so a model pulled onto the server appears within a minute and a sleeping server changes nothing. Runs every cron tick.",
+  "activate_on_install": true,
+  "default_frequency": "every_run",
+  "config_fields": {}
+}

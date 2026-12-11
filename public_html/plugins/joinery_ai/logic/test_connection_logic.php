@@ -9,6 +9,7 @@
  * Returns the model id and round-trip time, or the transport/auth error.
  * (specs/setup_wizard.md § New backend work 4.)
  *
+ * @version 1.1 - asks the own-machine server for its models before resolving
  * @version 1.0
  */
 
@@ -21,6 +22,10 @@ function test_connection_logic(array $input): LogicResult {
 	}
 
 	require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProviderFactory.php'));
+
+	// Ask the operator's own server what it serves now, so a model just
+	// pulled is testable without waiting for the next cron tick.
+	AiLocalModels::refresh();
 
 	// Test whatever the platform would actually reach for right now: the
 	// cheapest model that clears the weakest floor, under the site's own

@@ -212,7 +212,10 @@ check(ChatSeal::levels() === [ChatSeal::LEVEL_STANDARD, ChatSeal::LEVEL_PRIVATE]
 check($fort->localModelsOnly(), 'a Private chat with the flag carries the Local models only add-on');
 // The add-on is enforced by the RESOLVER: the requirement carries a local
 // trust floor, so nothing off the box is even a candidate.
-harness_set_setting_mem('joinery_ai_local_model', 'qwen3:4b-instruct');
+// The local endpoint lists what its server last reported (AiLocalModels);
+// stand in a report naming the fixture model, at the current address.
+if (AiLocalModels::baseUrl() === '') harness_set_setting_mem('joinery_ai_local_base_url', 'http://127.0.0.1:1/v1');
+harness_set_setting_mem('joinery_ai_local_models_seen', json_encode(['base_url' => AiLocalModels::baseUrl(), 'source' => 'typed', 'models' => [['id' => 'qwen3:4b-instruct']]]));
 AiEndpointRegistry::clearCache();
 $fort_req = AiModelRequirementBuilder::forConversation($fort);
 check($fort_req->trustFloor() === AiModelRequirement::TRUST_LOCAL,
@@ -322,7 +325,10 @@ check(ChatLevel::resolveLocalOnlyForNew('1', AiConversation::LEVEL_STANDARD) ===
 // ---- New-chat level resolution -------------------------------------------
 section('New-chat level resolution');
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ChatSend.php'));
-harness_set_setting_mem('joinery_ai_local_model', 'qwen3:4b-instruct');
+// The local endpoint lists what its server last reported (AiLocalModels);
+// stand in a report naming the fixture model, at the current address.
+if (AiLocalModels::baseUrl() === '') harness_set_setting_mem('joinery_ai_local_base_url', 'http://127.0.0.1:1/v1');
+harness_set_setting_mem('joinery_ai_local_models_seen', json_encode(['base_url' => AiLocalModels::baseUrl(), 'source' => 'typed', 'models' => [['id' => 'qwen3:4b-instruct']]]));
 AiEndpointRegistry::clearCache();
 check(ChatLevel::localModelConfigured(), 'fixture: a local model is configured');
 

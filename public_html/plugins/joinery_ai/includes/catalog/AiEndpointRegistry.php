@@ -30,6 +30,9 @@ class AiCatalogException extends Exception {}
  *
  * See specs/joinery_ai_model_capability_resolution.md §1, §3a, §3b.
  *
+ * @version 1.4 - models_source local_server: the local endpoint lists what its server last reported
+ *   (AiLocalModels), facts come from that report rather than a live /api/show per page, a reference
+ *   entry may lower a host model's trust to cloud, and /api/ps names compare without :latest
  * @version 1.3 - models_source paired_hosts and probe paired: paired computers report their models and facts
  * @version 1.2 - a declared model may state its own trust, never above its endpoint's (Venice's
  *   anonymized models are cloud on a trusted endpoint), and its own wire_id (the name the provider
@@ -167,6 +170,7 @@ class AiEndpointRegistry {
         self::$probe_down = false;
         self::$catalog_cache = null;
         self::$paired_cache = null;
+        AiLocalModels::clearCache();
     }
 
     // ================= availability =================
@@ -343,8 +347,8 @@ class AiEndpointRegistry {
     /**
      * The models one endpoint serves, whether or not the endpoint is
      * configured. A fixed `models` list is taken as declared; a
-     * `models_setting` endpoint reads the operator's own list and grades each
-     * entry from the reference file.
+     * `local_server` endpoint takes what the operator's server last reported
+     * (AiLocalModels) and grades each from the reference file.
      */
     public static function modelsFor(string $key): array {
         if (array_key_exists($key, self::$models_cache)) return self::$models_cache[$key];
@@ -375,15 +379,41 @@ class AiEndpointRegistry {
             return $out;
         }
 
-        $setting = (string)($e['models_setting'] ?? '');
-        if ($setting === '') return [];
-        $raw = (string)Globalvars::get_instance()->get_setting($setting);
+        // The operator's own server: whatever it last reported, in the order
+        // AiLocalModels keeps (measured, research, then the rest, by id).
+        if ((string)($e['models_source'] ?? '') === 'local_server') {
+            $out = [];
+            foreach (array_keys(AiLocalModels::models()) as $id) {
+                $out[(string)$id] = self::gradeHostModel((string)$id, $e);
+            }
+            return $out;
+        }
+        return [];
+    }
+
+    /** Every id an endpoint with a fixed `models` list declares, as a set.
+     *  What a server-reported list may never claim. */
+    public static function fixedModelIds(): array {
         $out = [];
-        foreach (array_map('trim', explode(',', $raw)) as $id) {
-            if ($id === '') continue;
-            $out[$id] = self::gradeHostModel($id, $e);
+        foreach (self::endpoints() as $e) {
+            foreach ((array)($e['models'] ?? []) as $m) {
+                $id = is_array($m) ? trim((string)($m['id'] ?? '')) : '';
+                if ($id !== '') $out[$id] = true;
+            }
         }
         return $out;
+    }
+
+    /**
+     * Is $id basic by something that knows it, a reference entry or a size in
+     * its name? A name with neither grades basic only for lack of a clue, and
+     * the chat picker does not hide it for that.
+     */
+    public static function isKnownBasic(string $id): bool {
+        $ref = self::referenceEntryFor($id);
+        $tier = $ref['tier'] ?? self::tierFromLadder($id);
+        if ($tier !== AiModelRequirement::TIER_BASIC) return false;
+        return $ref !== null || self::paramsFromTag($id) !== null;
     }
 
     /** A declared `effort_levels` list kept to known levels in ladder order;
@@ -459,8 +489,9 @@ class AiEndpointRegistry {
     /**
      * Grade a model the operator serves themselves.
      *
-     * Tier is the only fact this file owns — it is a judgement about judgement,
-     * and no probe can measure it. The mechanical facts come from the host when
+     * Tier is the fact this file owns — it is a judgement about judgement,
+     * and no probe can measure it. A reference entry may also lower trust
+     * (declaredTrust()), for names that only ever run in a vendor's cloud. The mechanical facts come from the host when
      * the endpoint declares a probe, because the host knows them better than
      * any shipped file: swap in a vision model and the answer is simply right,
      * with no publish.
@@ -486,8 +517,11 @@ class AiEndpointRegistry {
             'dialect'     => (string)($e['dialect'] ?? 'openai'),
             // Same fail-safe default as a declared endpoint: an endpoint that
             // forgot to state its trust class is treated as the least trusted,
-            // never the most. The shipped local endpoint states 'local'.
-            'trust'       => (string)($e['trust'] ?? 'cloud'),
+            // never the most. The shipped local endpoint states 'local'. A
+            // reference entry may lower it, never raise it: a name known to run
+            // only in a vendor's cloud (claude*, openai/*) is cloud even when a
+            // proxy at the local address lists it.
+            'trust'       => self::declaredTrust($ref ?? [], $e),
             'tier'        => $ref['tier'] ?? self::tierFromLadder($id),
             'thinking'    => (string)$pick('thinking'),
             // The levels the model is worth running at, when the reference
@@ -594,6 +628,12 @@ class AiEndpointRegistry {
         }
         if ($e === null || (string)($e['probe'] ?? '') !== 'ollama') return null;
 
+        // The server's own report, kept by AiLocalModels. No call on the page
+        // request, and a sleeping server leaves the facts as last reported.
+        if ((string)($e['models_source'] ?? '') === 'local_server') {
+            return AiLocalModels::factsFor($model);
+        }
+
         if (self::$probe_down) return null;
         $cache_key = $endpoint_key . '|' . $model;
         if (array_key_exists($cache_key, self::$probe_cache)) return self::$probe_cache[$cache_key];
@@ -667,7 +707,7 @@ class AiEndpointRegistry {
 
     /** The declared context length out of an /api/show payload, whatever the
      *  architecture calls it (llama.context_length, qwen3.context_length, …). */
-    private static function contextFromShow(array $data): ?int {
+    public static function contextFromShow(array $data): ?int {
         $info = $data['model_info'] ?? null;
         if (is_array($info)) {
             foreach ($info as $k => $v) {
@@ -676,6 +716,12 @@ class AiEndpointRegistry {
         }
         if ((int)($data['context_length'] ?? 0) > 0) return (int)$data['context_length'];
         return null;
+    }
+
+    /** Do two Ollama names mean the same model? Ollama reports name:latest
+     *  where the tag was left off; the catalog's ids are bare. */
+    public static function sameOllamaName(string $a, string $b): bool {
+        return preg_replace('/:latest$/i', '', $a) === preg_replace('/:latest$/i', '', $b);
     }
 
     /**
@@ -712,7 +758,7 @@ class AiEndpointRegistry {
             $data = json_decode((string)$res->getBody(), true);
             if (!is_array($data) || empty($data['models'])) return null;
             foreach ($data['models'] as $m) {
-                if (($m['name'] ?? $m['model'] ?? '') === $model) {
+                if (self::sameOllamaName((string)($m['name'] ?? $m['model'] ?? ''), $model)) {
                     $w = (int)($m['context_length'] ?? 0);
                     return self::$live_ctx_cache[$cache_key] = ($w > 0 ? $w : null);
                 }

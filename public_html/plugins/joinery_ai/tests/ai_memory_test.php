@@ -29,7 +29,10 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/recipe_tools/ForgetT
 // local, which is what stops a local-only chat trusting a name nobody recognises.
 $LOCAL_MODEL  = 'qwen3:4b-instruct';
 $REMOTE_MODEL = 'claude-haiku-4-5';
-harness_set_setting_mem('joinery_ai_local_model', $LOCAL_MODEL);
+// The local endpoint lists what its server last reported (AiLocalModels);
+// stand in a report naming the fixture model, at the current address.
+if (AiLocalModels::baseUrl() === '') harness_set_setting_mem('joinery_ai_local_base_url', 'http://127.0.0.1:1/v1');
+harness_set_setting_mem('joinery_ai_local_models_seen', json_encode(['base_url' => AiLocalModels::baseUrl(), 'source' => 'typed', 'models' => [['id' => $LOCAL_MODEL]]]));
 AiEndpointRegistry::clearCache();
 
 // ---- Fixtures --------------------------------------------------------------

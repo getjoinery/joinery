@@ -130,7 +130,7 @@ section('Unconfigured provider is reported in its own words');
 $config_failures = [
     'anthropic'   => 'An Anthropic model is in use but joinery_ai_anthropic_api_key is empty. Set it on the Joinery AI settings page.',
     'fireworks'   => 'A Fireworks model is in use but joinery_ai_fireworks_api_key is empty. Set it on the Joinery AI settings page.',
-    'local model' => 'A non-Anthropic model is in use but joinery_ai_local_model is empty. Set it to the model id served by your OpenAI-compatible host.',
+    'local model' => 'A local model is in use but joinery_ai_local_base_url is empty. Set it to the address of your OpenAI-compatible host.',
 ];
 foreach ($config_failures as $label => $message) {
     $e = new LlmProviderException($message);

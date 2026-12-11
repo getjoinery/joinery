@@ -1,39 +1,179 @@
 {
-    "_comment": "Advisory capability gradings for models an operator serves on their own hardware. NEVER routable - ai_endpoints.json is the only file that says where a request may be sent. This file answers one question about a local model: which capability rung is it on, and (effort_levels) the highest thinking level worth running it at. Named entries win; the ladder is the fallback, matched against the parameter count parsed out of the model tag. See specs/joinery_ai_model_capability_resolution.md.",
+    "_comment": "Advisory gradings for models an operator serves on their own hardware. NEVER routable - ai_endpoints.json is the only file that says where a request may be sent. This file answers two questions about a model the local server reports: which capability rung it is on (and, via effort_levels, the highest thinking level worth running it at), and, for names that only ever run in a vendor's cloud, that it is NOT local (trust: cloud; an entry may lower trust, never raise it). Named entries win, first match; the ladder is the fallback, matched against the parameter count parsed out of the model tag. Add an entry only where the size in a name grades a model wrongly (old generations that are big but weak, small models measured as capable or as weak) or where the name is a cloud-only model; a family the ladder grades right needs none. See specs/joinery_ai_model_capability_resolution.md and specs/joinery_ai_local_model_autodetect.md.",
     "ladder": [
-        {"max_params_b": 4, "tier": "basic"},
-        {"max_params_b": 32, "tier": "capable"},
-        {"max_params_b": null, "tier": "frontier"}
+        {
+            "max_params_b": 4,
+            "tier": "basic"
+        },
+        {
+            "max_params_b": 32,
+            "tier": "capable"
+        },
+        {
+            "max_params_b": null,
+            "tier": "frontier"
+        }
     ],
     "models": [
+        {
+            "match": "claude*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local."
+        },
+        {
+            "match": "gemini*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local."
+        },
+        {
+            "match": "grok*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local."
+        },
+        {
+            "match": "chatgpt*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local."
+        },
+        {
+            "match": "gpt-[0-9]*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local. gpt-oss is open weights and does not match."
+        },
+        {
+            "match": "o[0-9]",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local. OpenAI reasoning models (o1, o3, o4-mini)."
+        },
+        {
+            "match": "o[0-9]-*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local. OpenAI reasoning models (o1, o3, o4-mini)."
+        },
+        {
+            "match": "openai/*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "An aggregator's id for an OpenAI model. Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local."
+        },
+        {
+            "match": "anthropic/*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "An aggregator's id for an Anthropic model. Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local."
+        },
+        {
+            "match": "google/gemini*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "An aggregator's id for a Gemini model. Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local."
+        },
+        {
+            "match": "x-ai/*",
+            "tier": "capable",
+            "trust": "cloud",
+            "basis": "research",
+            "evidence": "An aggregator's id for an xAI model. Weights not published: this name only runs in its maker's cloud. A server at the local address that lists it is passing requests on (LiteLLM, Open WebUI, OpenRouter), so it is never graded local."
+        },
+        {
+            "match": "gemma4*31b*",
+            "tier": "capable",
+            "basis": "research",
+            "evidence": "Dense 31B, Gemma 4. 2026-12-11 on a 32 GB M1 Max (heretic build, Q4_K_M): 9.1 tok/s, tool calls and picture description work over /v1/chat/completions; no corpus run yet.",
+            "defaults": {
+                "temperature": 1.0,
+                "top_p": 0.95
+            }
+        },
+        {
+            "match": "gpt-oss*120b*",
+            "tier": "capable",
+            "basis": "research",
+            "evidence": "Open-weights MoE graded capable where Fireworks serves it (ai_endpoints.json); the size ladder would call it frontier."
+        },
+        {
+            "match": "mixtral*",
+            "tier": "capable",
+            "basis": "research",
+            "evidence": "2023-24 mixture of experts (8x7b, 8x22b): the ladder multiplies the experts and would call it frontier; it is a capable-class model by today's measure."
+        },
+        {
+            "match": "llama2*70b*",
+            "tier": "capable",
+            "basis": "research",
+            "evidence": "2023 dense 70B: big but a generation behind; the ladder would call it frontier."
+        },
+        {
+            "match": "llama2*",
+            "tier": "basic",
+            "basis": "research",
+            "evidence": "2023 7B and 13B: no tool calling and weak instruction following by today's measure, though the ladder would call them capable."
+        },
+        {
+            "match": "codellama*",
+            "tier": "basic",
+            "basis": "research",
+            "evidence": "2023 code completion models built on Llama 2: not chat or tool models."
+        },
         {
             "match": "qwen3.5:9b*",
             "tier": "capable",
             "basis": "measured",
             "evidence": "email_security_corpus 2026-08-20, 100 msgs: 96% recall / 4% FP at score >=7; mean phish 8.9 vs ham 0.3, hard negatives 1.1. 2026-12-06 on an M1 Max, 41 emails: thinking off 9.6 s an email, 19/21 phish at >=7, 1/20 ham; thinking on (low) 105 s, 21/21. One email: low 2,985 thinking tokens, medium 4,878, high 5,110.",
-            "effort_levels": ["low"],
-            "defaults": {"temperature": 0.7, "top_p": 0.95}
+            "effort_levels": [
+                "low"
+            ],
+            "defaults": {
+                "temperature": 0.7,
+                "top_p": 0.95
+            }
         },
         {
             "match": "qwen3.6:35b-a3b*",
             "tier": "capable",
             "basis": "measured",
             "evidence": "email_security_corpus 2026-08-20, 100 msgs: 92% recall / 2% FP at score >=7; mean phish 8.8 vs ham 0.1, hard negatives 0.5; 783s wall clock against 1024s for the 9B",
-            "defaults": {"temperature": 0.7, "top_p": 0.95}
+            "defaults": {
+                "temperature": 0.7,
+                "top_p": 0.95
+            }
         },
         {
             "match": "qwen4*35b-a3b*",
             "tier": "capable",
             "basis": "measured",
             "evidence": "2026-12-04 Unsloth UD-Q3_K_XL on a 32 GB M1 Max, against qwen3.6:35b-a3b on the same prompts: email_security_corpus 41 msgs 21/21 phish at score >=7 (qwen3.6 19/21), 0/20 ham at >=3; MarkAdvertisements 85 posts 49/56 ads, 0/29 false flags (qwen3.6 53/56, 2/29); 6/6 tool-call checks (qwen3.6 4/6); about 3x faster per email. Larger quants (IQ4_XS to Q5_K_M) scored no better.",
-            "defaults": {"temperature": 1.0, "top_p": 0.95}
+            "defaults": {
+                "temperature": 1.0,
+                "top_p": 0.95
+            }
         },
         {
             "match": "qwen3.8:27b*",
             "tier": "capable",
             "basis": "research",
             "evidence": "Dense 27B in the same family as the measured 9B and 35B MoE; graded by size class pending a corpus run.",
-            "defaults": {"temperature": 0.7, "top_p": 0.95}
+            "defaults": {
+                "temperature": 0.7,
+                "top_p": 0.95
+            }
         },
         {
             "match": "gemma2:9b*",
