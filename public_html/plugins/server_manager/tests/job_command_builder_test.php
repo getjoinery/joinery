@@ -2813,6 +2813,10 @@ if (!$cp_target) {
 	));
 	harness_defer(function () { JobCommandBuilder::set_shelf_listing_for_tests(null); });
 
+	// Staging asks for an agent that moves backup data on a quiet site; the
+	// fixture's own version comes back below, for the checks that read it.
+	$cp_copy_agent = $cp_copy->get('mgn_agent_version');
+	$cp_copy->set('mgn_agent_version', JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION);
 	$cp_stage = JobCommandBuilder::build_copy_stage($cp_copy, array('chain_id' => 'chain-20260930_010203'));
 	check($cp_stage['primitive'] === 'copy_stage', 'the copy stages with copy_stage');
 	check(strpos($cp_stage['params']['manifest_url'], '/' . $cp_source->get('mgn_slug') . '/manager/chain-20260930_010203/manifest.json') !== false,
@@ -2830,6 +2834,26 @@ if (!$cp_target) {
 	try { JobCommandBuilder::build_copy_stage($cp_source, array('chain_id' => 'chain-20260930_010203')); }
 	catch (Exception $e) { $threw = $e->getMessage(); }
 	check(strpos($threw, 'not a dormant copy') !== false, 'a site that is not a copy is not staged as one', $threw);
+
+	// A quiet copy's firewall refuses its web user; only an agent from the
+	// floor carries the download itself.
+	$cp_copy->set('mgn_agent_version', '1.147.0');
+	$threw = '';
+	try { JobCommandBuilder::build_copy_stage($cp_copy, array('chain_id' => 'chain-20260930_010203')); }
+	catch (Exception $e) { $threw = $e->getMessage(); }
+	check(strpos($threw, 'a quiet site reaches backup storage only from ' . JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION) !== false
+		&& strpos($threw, '1.147.0') !== false,
+		'a copy whose agent cannot carry the transfer is not sent a download its firewall would refuse', $threw);
+	$threw = '';
+	try { JobCommandBuilder::build_site_quiet($cp_copy, 'on'); }
+	catch (Exception $e) { $threw = $e->getMessage(); }
+	check(strpos($threw, 'while frozen would not upload') !== false,
+		'and a site with such an agent is not frozen', $threw);
+	$threw = '';
+	try { $cp_off = JobCommandBuilder::build_site_quiet($cp_copy, 'off'); }
+	catch (Exception $e) { $threw = $e->getMessage(); }
+	check($threw === '' && ($cp_off['primitive'] ?? '') === 'site_quiet', 'letting a site run again asks nothing of its agent\'s age', $threw);
+	$cp_copy->set('mgn_agent_version', JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION);
 
 	// B20: a version-3 chain keeps each run's manifest. A copy vouched for run 0
 	// is sent run 0's own manifest, not the newer one its source's schedule added.
@@ -2857,6 +2881,7 @@ if (!$cp_target) {
 	try { JobCommandBuilder::build_copy_stage($cp_copy, array('chain_id' => 'chain-20260930_010203', 'vouched_seq' => -1)); }
 	catch (Exception $e) { $threw = $e->getMessage(); }
 	check(strpos($threw, 'between 0 and 100000') !== false, 'a vouched run that is not a run number is refused', $threw);
+	$cp_copy->set('mgn_agent_version', $cp_copy_agent);
 }
 
 $cp_orphan = jcb_node(array('mgn_install_state' => 'copy', 'mgn_agent_public_key' => base64_encode(str_repeat("\x09", 32))));

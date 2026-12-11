@@ -8,6 +8,9 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.185 - build_copy_stage, and build_site_quiet on, refuse an agent older than
+ *                  QUIET_TRANSFER_MIN_AGENT_VERSION: a quiet site's firewall refuses its web user, and only an agent
+ *                  from that version carries the transfer itself, so an older one's download or final backup fails
  * @version 1.184 - build_publish_upgrade refuses any node but this management node itself: a management node
  *                 upgrades another node but does not publish for it
  * @version 1.183 - build_follow_plane_upgrade_source: a site takes its releases from this plane (agent 1.143.0)
@@ -775,6 +778,15 @@ class JobCommandBuilder {
 	 * site_quiet refuses the forward action as a value it does not know.
 	 */
 	const FORWARD_MIN_AGENT_VERSION = '1.84.0';
+	/**
+	 * The first agent that carries a quiet site's backup transfers itself, as
+	 * a proxy on loopback for as long as the step runs. A quiet site's
+	 * firewall refuses every connection its web user opens, and these steps
+	 * run as the web user: under an older agent a copy's download and a
+	 * frozen source's final backup fail with a connection error that names
+	 * nothing.
+	 */
+	const QUIET_TRANSFER_MIN_AGENT_VERSION = '1.148.0';
 	/** The first agent that knows copy_probes. */
 	const COPY_PROBES_MIN_AGENT_VERSION = '1.84.2';
 
@@ -3240,6 +3252,9 @@ class JobCommandBuilder {
 				"Node '{$node->get('mgn_slug')}' cannot be quieted. "
 				. AgentVocabulary::needs_newer_agent_text($node, ['site_quiet']));
 		}
+		if ($action === 'on') {
+			self::assert_quiet_transfer_agent($node, 'be frozen, because the backup taken of it while frozen would not upload');
+		}
 		return self::build_site_quiet_primitive($node, $action);
 	}
 
@@ -3669,7 +3684,23 @@ class JobCommandBuilder {
 				"Node '{$node->get('mgn_slug')}' cannot stage a copy's chain. "
 				. AgentVocabulary::needs_newer_agent_text($node, ['copy_stage']));
 		}
-		return self::build_copy_stage_primitive($node, $params);
+		$built = self::build_copy_stage_primitive($node, $params);
+		self::assert_quiet_transfer_agent($node, 'download its backup while it is a quiet copy');
+		return $built;
+	}
+
+	/**
+	 * Refuses a node whose agent cannot move backup data on a quiet site
+	 * (QUIET_TRANSFER_MIN_AGENT_VERSION), saying what it was about to do.
+	 */
+	private static function assert_quiet_transfer_agent($node, $doing) {
+		$agent = trim((string)$node->get('mgn_agent_version'));
+		if ($agent === '' || version_compare($agent, self::QUIET_TRANSFER_MIN_AGENT_VERSION, '<')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot " . $doing . ': its agent is '
+				. ($agent === '' ? 'of no known version' : $agent) . ', and a quiet site reaches backup storage only from '
+				. self::QUIET_TRANSFER_MIN_AGENT_VERSION . ' or newer. Update its agent.');
+		}
 	}
 
 	public static function build_copy_stage_primitive($node, $params = []) {

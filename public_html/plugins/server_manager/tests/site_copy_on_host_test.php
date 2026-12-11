@@ -118,7 +118,7 @@ $copy_host_agent = $mk_node('copyhost', array('mgn_host' => $H_COPY, 'mgn_agent_
 $copy_host = $mk_host('c', $H_COPY, $copy_host_agent);
 $src = $mk_node('src', array('mgn_web_root' => '/var/www/html/schsite/public_html', 'mgn_site_url' => 'https://sch.example.org',
 	'mgn_host' => $H_SRC, 'mgn_container_name' => 'schsite', 'mgn_mgh_managed_host_id' => (int)$src_host->key,
-	'mgn_agent_public_key' => $source_key, 'mgn_agent_version' => '1.78.0', 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
+	'mgn_agent_public_key' => $source_key, 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION, 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
 	'mgn_agent_primitives' => 'copy_vouch,site_census,site_quiet,backup_run,check_status',
 	'mgn_joinery_version' => $release, 'mgn_backup_recovery_fpr' => $recovery_fpr, 'mgn_agent_server_manager' => 'inactive',
 	'mgn_last_status_data' => json_encode(array('backup_recovery_state' => 'proven'))));
@@ -269,7 +269,7 @@ check($cnode->get('mgn_agent_public_key') === $copy_key, 'the join from the host
 
 // It reports its words; the run is the copy from backups.
 $cnode->set('mgn_agent_primitives', 'host_report,copy_look,copy_take_key,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet');
-$cnode->set('mgn_agent_version', '1.78.0');
+$cnode->set('mgn_agent_version', JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION);
 $cnode->set('mgn_last_host_report', json_encode(array('disk' => array('avail_bytes' => 50 * 1073741824),
 	'memory' => array('total_bytes' => 402653184))));
 $cnode->save();
@@ -475,7 +475,7 @@ section('Discard: the copy removed from its host');
 // A second site on the old host, copied onto the copy's host and discarded.
 $src2 = $mk_node('src2', array('mgn_web_root' => '/var/www/html/sch2site/public_html', 'mgn_site_url' => 'https://sch2.example.org',
 	'mgn_host' => $H_SRC, 'mgn_container_name' => 'sch2site', 'mgn_mgh_managed_host_id' => (int)$src_host->key,
-	'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => '1.78.0', 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
+	'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION, 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
 	'mgn_agent_primitives' => 'copy_vouch,site_census,site_quiet,backup_run,check_status',
 	'mgn_joinery_version' => $release, 'mgn_backup_recovery_fpr' => $recovery_fpr, 'mgn_agent_server_manager' => 'inactive',
 	'mgn_last_status_data' => json_encode(array('backup_recovery_state' => 'proven'))));
@@ -511,7 +511,7 @@ section('A dead container whose host is gone: switched over and kept, its stop o
 // A third site on the old host, dead with it, copied from its backups.
 $src3 = $mk_node('src3', array('mgn_web_root' => '/var/www/html/sch3site/public_html', 'mgn_site_url' => 'https://sch3.example.org',
 	'mgn_host' => $H_SRC, 'mgn_container_name' => 'sch3site', 'mgn_mgh_managed_host_id' => (int)$src_host->key,
-	'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => '1.78.0',
+	'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION,
 	'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s', time() - 3 * 86400),
 	'mgn_agent_primitives' => 'copy_vouch,site_census,site_quiet,backup_run,check_status',
 	'mgn_joinery_version' => $release, 'mgn_backup_recovery_fpr' => $recovery_fpr, 'mgn_agent_server_manager' => 'inactive',
@@ -541,7 +541,7 @@ harness_register_row('ajr_agent_join_requests', 'ajr_agent_join_request_id', $j3
 SiteCopyRunner::advance($copy3);
 $cnode3->load();
 $cnode3->set('mgn_agent_primitives', 'host_report,copy_look,copy_take_key,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet,provision_certificate');
-$cnode3->set('mgn_agent_version', '1.78.0');
+$cnode3->set('mgn_agent_version', JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION);
 $cnode3->set('mgn_last_host_report', json_encode(array('disk' => array('avail_bytes' => 50 * 1073741824),
 	'memory' => array('total_bytes' => 402653184))));
 $cnode3->save();

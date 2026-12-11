@@ -439,6 +439,13 @@ chk "the assert comes before cron starts" "$(( $(grep -n 'site_state_assert' "$S
 chk "only when the site's state file exists" "$(grep -c 'if \[ -e "/etc/joinery/sites/${SITENAME}/state" \]; then' "$START")" "1"
 chk "a cron file still there is fatal" "$(grep -A1 'if \[ -e "/etc/cron.d/joinery-${SITENAME}" \]; then' "$START" | grep -c 'FATAL: ${SITENAME} is quiet')" "1"
 
+echo "=== A rule that cannot be rendered is never written as an empty file ==="
+R3="$T/fs3"; mkdir -p "$R3/etc/cron.d" "$R3/etc/apache2/conf-available" "$R3/etc/apache2/conf-enabled" "$R3/etc/systemd/system" "$T/noid"
+printf '#!/bin/bash\nexit 1\n' > "$T/noid/id"; chmod +x "$T/noid/id"
+out="$( ( export JOINERY_SITE_STATE_ROOT="$R3" PATH="$T/noid:$PATH"; source "$TOOLS/_site_state.sh"; site_state_init nouser && site_state_assert copy ) 2>&1 )"; rc=$?
+chk "with no web user to name, the step fails and says the web user can still reach the network" "$rc:$(printf '%s' "$out" | grep -c 'could not be written out - the web user can still reach the network')" "1:1"
+chk "and no rule file was written, where an empty one would load as no rule" "$([ -e "$R3/etc/joinery/sites/nouser/quiet.nft" ] && echo file || echo none)" "none"
+
 echo "=== Not root and no fixture: nothing to do, refused ==="
 out="$(JOINERY_SITE_STATE_ROOT= bash "$Q" on 2>&1)"; rc=$?
 chk "refused, exit 2" "$rc" "2"

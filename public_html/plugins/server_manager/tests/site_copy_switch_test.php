@@ -141,7 +141,7 @@ $census = function (int $rows) {
 };
 
 $src = $mk_node('src', array('mgn_web_root' => '/var/www/html/scwsite/public_html', 'mgn_site_url' => 'https://scp.example.org',
-	'mgn_host' => $S4, 'mgn_agent_public_key' => $source_key, 'mgn_agent_version' => '1.53.0', 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
+	'mgn_host' => $S4, 'mgn_agent_public_key' => $source_key, 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION, 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
 	'mgn_agent_primitives' => 'copy_export,copy_vouch,site_census,site_quiet,backup_run,check_status',
 	'mgn_joinery_version' => JobCommandBuilder::COPY_SOURCE_MIN_VERSION, 'mgn_last_status_data' => json_encode(array('backup_recovery_state' => 'proven')),
 	'mgn_backup_recovery_fpr' => str_repeat('ab', 32), 'mgn_agent_server_manager' => 'inactive',
@@ -149,7 +149,7 @@ $src = $mk_node('src', array('mgn_web_root' => '/var/www/html/scwsite/public_htm
 // Its backups, on a target of the test's own.
 sm_test_node_space($src);
 $cnode = $mk_node('copy', array('mgn_web_root' => '/var/www/html/scwsite/public_html', 'mgn_site_url' => 'https://scp.example.org',
-	'mgn_host' => $T4, 'mgn_agent_public_key' => $copy_key, 'mgn_agent_version' => '1.53.0',
+	'mgn_host' => $T4, 'mgn_agent_public_key' => $copy_key, 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION,
 	'mgn_agent_primitives' => 'host_report,copy_import,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet',
 	'mgn_install_state' => 'copy', 'mgn_copy_of_node_id' => (int)$src->key));
 // The copy's agent reported its IPv6 address when it joined.
@@ -505,7 +505,7 @@ section('Keep the switch-over');
 
 $copy_key2 = base64_encode(random_bytes(32));
 $cnode2 = $mk_node('copy2', array('mgn_web_root' => '/var/www/html/scwsite/public_html', 'mgn_site_url' => 'https://scp.example.org',
-	'mgn_host' => $T4, 'mgn_agent_public_key' => $copy_key2, 'mgn_agent_version' => '1.53.0',
+	'mgn_host' => $T4, 'mgn_agent_public_key' => $copy_key2, 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION,
 	'mgn_agent_primitives' => 'host_report,copy_import,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet',
 	'mgn_install_state' => 'copy', 'mgn_copy_of_node_id' => (int)$src->key));
 $cnode = $cnode2;

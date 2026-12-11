@@ -3,6 +3,9 @@
 # _site_state.sh - the quiet state: a site that runs nothing and sends nothing,
 # enforced by the machine, never by the site's code (specs/site_copy.md WP5).
 #
+# Version: 1.15 - an empty firewall rule is never written: a render that produced nothing (no web user on the
+#                machine) was written and loaded as a file with no table, and the step said the rule was written.
+#                The comment on the rule says who carries a quiet site's backup data (the agent's transfer proxy)
 # Version: 1.14 - forward: a 500 Apache answers itself (the copy's placeholder certificate, before its host issues one
 #                at the switch) shows the moving page, as a refused connection does (C8's B57)
 # Version: 1.13 - forward: a request the host's proxy marks X-Forwarded-Proto https is not sent to https again; in
@@ -238,7 +241,10 @@ ss_render_nft() {
 # The quiet state of ${SS_SITE} (specs/site_copy.md WP5). Written by _site_state.sh;
 # loaded at boot by ${SS_UNIT_NAME} and every minute by the host converger.
 # The web user and Postfix's client reach nothing but this machine. Root does:
-# the agent, the backup run and a restore still reach storage. Replies to a
+# the agent and a restore. A quiet site's backup data (a copy's download, a
+# frozen source's final backup) is moved by the web user, and this rule is not
+# opened for it: the agent carries those connections itself, as a proxy on
+# loopback for as long as the step runs (joinery-agent, transferproxy.go). Replies to a
 # connection someone else opened pass, so a visitor sees the 503 (or the owner
 # the look) and a sending server sees Postfix's deferral; a connection the web
 # user or Postfix opens itself never does.
@@ -416,7 +422,7 @@ ss_smtpd_services() {
 
 # site_state_assert REASON -> 0 every measure holds, 1 one did not (said why).
 site_state_assert() {
-    local reason="$1" rc=0 changed secret svc now name f forward mod
+    local reason="$1" rc=0 changed secret svc now name f forward mod body
     mkdir -p "${SS_HELD}/cron.d" 2>/dev/null && chmod 700 "${SS_DIR}" "${SS_HELD}" 2>/dev/null
 
     # Outgoing traffic. First: it is the measure that makes the rest safe. In a
@@ -430,11 +436,19 @@ site_state_assert() {
             ss_warn "no web user on this machine - no firewall rule to write"
             rc=1
         fi
-        ss_render_nft | ss_write_if_changed "${SS_NFT_FILE}" 600
-        case $? in
-            0) ss_say "firewall rule written" ;;
-            2) ss_warn "cannot write ${SS_NFT_FILE}"; rc=1 ;;
-        esac
+        # Never an empty file: nft loads one without complaint, and the site
+        # would be quiet in name with no rule at all.
+        body="$(ss_render_nft)" || body=""
+        if [[ "${body}" != *"reject with tcp reset"* ]]; then
+            ss_warn "the firewall rule could not be written out - the web user can still reach the network"
+            rc=1
+        else
+            printf '%s\n' "${body}" | ss_write_if_changed "${SS_NFT_FILE}" 600
+            case $? in
+                0) ss_say "firewall rule written" ;;
+                2) ss_warn "cannot write ${SS_NFT_FILE}"; rc=1 ;;
+            esac
+        fi
         # Loaded every time: a table deleted by hand is back within the minute.
         if ! nft -f "${SS_NFT_FILE}" 2>/dev/null; then
             ss_warn "nft could not load ${SS_NFT_FILE} - the web user can still reach the network"

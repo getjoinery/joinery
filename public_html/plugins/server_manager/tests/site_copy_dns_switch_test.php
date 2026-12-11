@@ -212,7 +212,7 @@ $words = 'copy_export,copy_vouch,site_census,site_quiet,backup_run,check_status'
 $copy_words = 'host_report,copy_import,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet,trust_forwarder';
 $pair = function (string $n) use ($mk_node, $domain, $S4, $S6, $T4, $T6, $words, $copy_words, $chain_id, $look, $tag) {
 	$src = $mk_node('src' . $n, array('mgn_web_root' => '/var/www/html/scd' . $n . '/public_html', 'mgn_site_url' => 'https://' . $domain,
-		'mgn_host' => $S4, 'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => JobCommandBuilder::FORWARD_MIN_AGENT_VERSION,
+		'mgn_host' => $S4, 'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION,
 		'mgn_agent_primitives' => $words, 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
 		'mgn_joinery_version' => JobCommandBuilder::COPY_SOURCE_MIN_VERSION,
 		'mgn_last_status_data' => json_encode(array('backup_recovery_state' => 'proven')),
@@ -230,7 +230,7 @@ $pair = function (string $n) use ($mk_node, $domain, $S4, $S6, $T4, $T6, $words,
 	harness_register_row('cvp_customer_cloud_provisions', 'cvp_customer_cloud_provision_id', $sp->key);
 	$copy_key = base64_encode(random_bytes(32));
 	$cnode = $mk_node('copy' . $n, array('mgn_web_root' => '/var/www/html/scd' . $n . '/public_html', 'mgn_site_url' => 'https://' . $domain,
-		'mgn_host' => $T4, 'mgn_agent_public_key' => $copy_key, 'mgn_agent_version' => JobCommandBuilder::FORWARD_MIN_AGENT_VERSION,
+		'mgn_host' => $T4, 'mgn_agent_public_key' => $copy_key, 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION,
 		'mgn_agent_primitives' => $copy_words, 'mgn_install_state' => 'copy', 'mgn_copy_of_node_id' => (int)$src->key));
 	$ajr = new AgentJoinRequest(NULL);
 	foreach (array('ajr_claimed_name' => 'scd' . $n, 'ajr_public_key' => $copy_key, 'ajr_fingerprint' => AgentJoinRequest::fingerprint(base64_decode($copy_key)),
@@ -656,8 +656,8 @@ section('An old agent: no forward, and the copy is still proven at its own addre
 
 $retire($src, $cnode);
 list($src, $cnode, $copy) = $pair('d');
-$src->set('mgn_agent_version', '1.83.0');
-$src->save();
+$cnode->set('mgn_agent_version', '1.83.0');
+$cnode->save();
 $reset_zone();
 SiteCopyRunner::begin_switch($copy, SiteCopyRunner::METHOD_DNS, $dns(), 1);
 $copy->load();
