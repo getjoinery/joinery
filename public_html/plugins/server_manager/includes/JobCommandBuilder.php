@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.189 - build_apply_update refuses a site that has a copy: a release left the copy unusable
  * @version 1.188 - build_managed_domain_prepare refuses a dormant copy here, not at the node
  * @version 1.187 - the agents that cannot move a quiet site's backup data are a range (1.117.0 up to 1.148.0), not
  *                  everything below 1.148.0: quiet_transfer_agent_ok(); QUIET_TRANSFER_FIXED_RELEASE names the first
@@ -2008,6 +2009,16 @@ class JobCommandBuilder {
 			throw new Exception(
 				"Node '{$node->get('mgn_slug')}' hosts no Joinery site, so there is no release to apply. "
 				. 'Its agent updates itself from this management node.');
+		}
+		// A copy must run its site's exact release: an update here would leave
+		// the copy fit only to be discarded, or the way back from a switch-over
+		// leading to data a newer release wrote.
+		$copy = $node->key ? SiteCopy::live_for_source((int)$node->key) : null;
+		if ($copy) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' is not updated while it has a copy (" . strtolower($copy->status_label())
+				. '): a new release would leave the copy unusable. Switch over to the copy and keep it, or discard the '
+				. 'copy on its Copy tab, then update.');
 		}
 		if (!self::has_primitive($node, 'apply_update')) {
 			throw new Exception(

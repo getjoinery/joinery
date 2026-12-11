@@ -18,6 +18,9 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.41 - a dormant copy's tab says only what a press needs: finished steps fold away, the ways not open
+ *                 fold into one line, what will still name the old address folds under each way, and every
+ *                 paragraph is cut to its facts; the agent key shows only while a join or an export needs it
  * @version 1.40 - the look at a copy on its own server is one link at the copy's address; the hosts-file line is the
  *                 second way, for a passkey sign-in, and stays the only way for a copy on a shared host
  * @version 1.39 - the start of a copy says only what a choice needs: reasons and refused ways sit behind a disclosure
@@ -95,24 +98,24 @@ $copy_h = function ($s) { return htmlspecialchars((string)$s, ENT_QUOTES, 'UTF-8
 
 $copy_step_labels = array(
 	'host_report/copy'   => 'Check the new server has room',
-	'backup_run:run/source' => 'Back up this site now, so the copy is of it as it is, at its release',
-	'site_certificate_stage:stage/site_host' => 'Its host hands the site its certificate, for the export to carry to the copy',
-	'copy_export/source' => 'Export from this site (its owner approves it here, on the site\'s own Backups page)',
-	'site_certificate_stage:clear/site_host' => 'Its host takes the certificate back out of the site',
+	'backup_run:run/source' => 'Back up this site',
+	'site_certificate_stage:stage/site_host' => 'Its host hands the site its certificate',
+	'copy_export/source' => 'Export from this site (its owner approves)',
+	'site_certificate_stage:clear/site_host' => 'Its host takes the certificate back',
 	'copy_import/copy'   => 'Hand the export to the copy',
 	'copy_stage/copy'    => 'Download the backup onto the copy',
 	'copy_restore/copy'  => 'Restore it on the copy',
 	'site_census/source' => 'Count this site',
 	'site_census/copy'   => 'Count the copy',
-	'site_quiet:on/source'  => 'Freeze the site (the maintenance page; no scheduled tasks, no mail out)',
+	'site_quiet:on/source'  => 'Freeze the site',
 	'backup_run/source'     => 'The final backup of this site',
-	'copy_vouch/source'     => 'This site vouches for that backup (a signature; no secret travels)',
+	'copy_vouch/source'     => 'This site vouches for that backup',
 	'copy_take_vouch/copy'  => 'The copy takes the vouch',
 	'take_node_id/copy'     => 'The copy takes this site\'s node id',
-	'site_quiet:off/source' => 'Let the site run (visitors, scheduled tasks, mail)',
+	'site_quiet:off/source' => 'Let the site run',
 	'go_back/source'        => 'Swap the node records back',
 	'copy_look/copy'        => 'Ask the copy for its look link',
-	'copy_take_key/copy'    => 'Open the backup with the recovery key, on the copy\'s own page',
+	'copy_take_key/copy'    => 'Open the backup with the recovery key',
 	'power_off:source/source'  => 'Power this site\'s server off',
 	'power_on:source/source'   => 'Power this site\'s server on',
 	'ip_swap:over/source'      => 'Swap the IP addresses at the provider',
@@ -551,15 +554,15 @@ echo 'Release ' . $copy_h($site_copy->get('scp_release'));
 if ($copy_node) {
 	echo ' · server <a href="/admin/server_manager/node_detail?mgn_managed_node_id=' . (int)$copy_node->key . '">'
 		. $copy_h($copy_node->get('mgn_name')) . '</a> at ' . $copy_h($copy_node->get('mgn_host'));
-	if ($copy_node->get('mgn_agent_public_key')) {
+	if ($copy_node->get('mgn_agent_public_key') && in_array($copy_status, array(SiteCopy::STATUS_WAITING, SiteCopy::STATUS_COPYING), true)) {
 		$fpr = AgentJoinRequest::fingerprint((string)base64_decode((string)$copy_node->get('mgn_agent_public_key')));
 		echo ' · agent key <code>' . $copy_h(AgentJoinRequest::display_fingerprint($fpr)) . '</code>';
 	}
 }
 echo '</p>';
 if ($site_copy->get('scp_last_copied_time')) {
-	echo '<p>Current as of the backup taken at <strong>' . $copy_h(LibraryFunctions::convert_time($site_copy->get('scp_chain_time'), 'UTC', 'UTC', 'M j, H:i')) . ' UTC</strong> ('
-		. $copy_h($site_copy->get('scp_chain_id')) . '), copied ' . $copy_h(LibraryFunctions::convert_time($site_copy->get('scp_last_copied_time'), 'UTC', 'UTC', 'M j, H:i')) . ' UTC.</p>';
+	echo '<p>As of the backup of <strong>' . $copy_h(LibraryFunctions::convert_time($site_copy->get('scp_chain_time'), 'UTC', 'UTC', 'M j, H:i'))
+		. ' UTC</strong>.</p>';
 }
 if ($copy_status === SiteCopy::STATUS_HALTED && $site_copy->get('scp_halt_reason')) {
 	echo '<div class="alert alert-warning"><strong>Stopped.</strong> ' . $copy_h($site_copy->get('scp_halt_reason')) . '</div>';
@@ -621,7 +624,13 @@ if ($copy_status === SiteCopy::STATUS_WAITING) {
 }
 
 $copy_steps = $site_copy->steps();
+// A finished run needs no reading: its steps fold away. One under way, stopped or with a step not passed stays open.
+$copy_steps_fold = $copy_steps && $copy_status === SiteCopy::STATUS_DORMANT && !SiteCopyRunner::in_switch_over($site_copy)
+	&& !array_filter($copy_steps, function ($s) { return ($s['verdict'] ?? '') !== 'passed'; });
 if ($copy_steps) {
+	if ($copy_steps_fold) {
+		echo '<details class="mb-2"><summary>All ' . count($copy_steps) . ' steps passed</summary>';
+	}
 	echo '<table class="table table-sm"><thead><tr><th>Step</th><th>Job</th><th>State</th><th></th></tr></thead><tbody>';
 	foreach ($copy_steps as $s) {
 		$step_key = $s['op'] . (!empty($s['arg']) ? ':' . $s['arg'] : '') . '/' . $s['on'];
@@ -697,6 +706,9 @@ if ($copy_steps) {
 		}
 	}
 	echo '</tbody></table>';
+	if ($copy_steps_fold) {
+		echo '</details>';
+	}
 	$owed_hold = $site_copy->switch_record()['hold_owed'] ?? null;
 	if (is_array($owed_hold)) {
 		echo '<div class="alert alert-warning small">The site runs on the copy. ' . $copy_owed_note($owed_hold) . '</div>';
@@ -707,8 +719,8 @@ $census = $site_copy->census();
 if ($census) {
 	if (!empty($census['match'])) {
 		echo $site_copy->from_backups()
-			? '<p class="text-success">The copy\'s census holds: its key canary opens, no sealed secret is dead, and the offloaded files it sampled answer.</p>'
-			: '<p class="text-success">The census matches exactly: every table\'s rows, every directory\'s files and bytes, and every sealed secret.</p>';
+			? '<p class="text-success">The copy checks out: its key opens, its secrets open, and its stored files answer.</p>'
+			: '<p class="text-success">The copy matches this site exactly.</p>';
 	} else {
 		echo $site_copy->from_backups()
 			? '<p>The copy\'s census, judged alone (there is no running site to compare it with):</p>'
@@ -729,13 +741,12 @@ if ($site_copy->get('scp_look_path') && $copy_node && in_array($copy_status, arr
 	$look_ip = (string)$copy_node->get('mgn_host');
 	$hosts_line = '<code>' . $copy_h($look_ip . ' ' . $domain) . '</code>';
 	$by_name = '<a href="' . $copy_h('https://' . $domain . $site_copy->get('scp_look_path')) . '" target="_blank" rel="noopener">';
-	$stale = 'A browser that already has a connection open to this site keeps using it: close the browser, or flush its sockets '
-		. '(chrome://net-internals/#sockets), after editing the hosts file.';
-	$undone = 'Everyone else gets a 503 from the copy. Anything you change there is undone at the next copy run.';
+	$stale = 'Close the browser first if it had this site open.';
+	$undone = 'Changes made there are undone at the next copy.';
 	if ($site_copy->on_host() || filter_var($look_ip, FILTER_VALIDATE_IP) === false) {
 		// A shared host answers by name only, so its copy is reached at the
 		// site's name, pointed at the host by one hosts-file line.
-		echo '<div class="alert alert-light border"><strong>Look at the copy.</strong> Point your computer at it with one hosts-file line, '
+		echo '<div class="alert alert-light border"><strong>Look at the copy.</strong> Add the hosts-file line '
 			. $hosts_line . ', then ' . $by_name . 'open the copy</a>. ' . $undone . ' ' . $stale . '</div>';
 	} else {
 		// A copy on a server of its own answers at its address, the look
@@ -743,13 +754,10 @@ if ($site_copy->get('scp_look_path') && $copy_node && in_array($copy_status, arr
 		$look_ip_host = filter_var($look_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? '[' . $look_ip . ']' : $look_ip;
 		echo '<div class="alert alert-light border"><strong>Look at the copy.</strong> '
 			. '<a href="' . $copy_h('https://' . $look_ip_host . $site_copy->get('scp_look_path')) . '" target="_blank" rel="noopener">Open the copy</a> '
-			. 'at its own address, ' . $copy_h($look_ip) . ', and accept the certificate warning: its certificate is for '
-			. $copy_h($domain) . ', not for the address. ' . $undone
-			. ' A link there that names ' . $copy_h($domain) . ' in full leads to the live site, so watch the address bar.'
-			. '<details class="mt-2"><summary>Sign in with a passkey, or see it under its own name</summary>'
-			. '<div class="mt-1">A passkey works only at the site\'s name. Point your computer at the copy with one hosts-file line, '
-			. $hosts_line . ', then ' . $by_name . 'open the copy at its name</a>. ' . $stale
-			. ' Take the line out once you are done.</div></details></div>';
+			. 'and accept the certificate warning. ' . $undone
+			. '<details class="mt-2"><summary>To sign in with a passkey</summary>'
+			. '<div class="mt-1">A passkey works only at the site\'s name. Add the hosts-file line ' . $hosts_line . ', then '
+			. $by_name . 'open the copy at its name</a>. ' . $stale . ' Take the line out afterwards.</div></details></div>';
 	}
 }
 
@@ -759,7 +767,7 @@ echo '<div class="d-flex gap-2 mt-3">';
 if (in_array($copy_status, array(SiteCopy::STATUS_DORMANT, SiteCopy::STATUS_HALTED), true) && $copy_node && !$in_switch) {
 	echo '<form method="post" action="' . $copy_h($base_url . '&tab=copy') . '">';
 	echo '<input type="hidden" name="action" value="copy_again">' . SmAdminCsrf::field();
-	echo '<button type="submit" class="btn btn-primary">Copy again from the newest backup</button></form>';
+	echo '<button type="submit" class="btn btn-primary">Copy again</button></form>';
 }
 if (!$in_switch) {
 	echo '<form method="post" action="' . $copy_h($base_url . '&tab=copy') . '" id="copy_discard_form">';
@@ -855,7 +863,7 @@ $copy_facts_list = function (array $facts, string $title) use ($copy_h) {
 	if (!$facts) {
 		return;
 	}
-	echo '<p class="small mb-1"><strong>' . $copy_h($title) . '</strong></p><ul class="small">';
+	echo ($title !== '' ? '<p class="small mb-1"><strong>' . $copy_h($title) . '</strong></p>' : '') . '<ul class="small">';
 	foreach ($facts as $fact) {
 		echo '<li>' . $copy_h($fact) . '</li>';
 	}
@@ -901,23 +909,17 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 		$copy_powers_off = ($sp = IpSwapMove::provision_of($node)) && ComputeDriverRegistry::known((string)$sp->get('cvp_provider'))
 			&& !$sp->is_transferred();
 		$copy_holds = trim((string)$node->get('mgn_container_name')) !== '';
-		echo '<p>A switch-over makes the copy the site, as of the backup above: nothing is frozen and there is no final copy. '
-			. ($copy_powers_off ? 'This management node powers the old server off first. '
-				: ($copy_holds ? 'Once the copy has taken over, this management node stops the old container on its host and '
-					. 'keeps it stopped until you remove it. '
-				: '<strong>Turn the old server off first</strong>: this management node did not create it and cannot. '))
-			. 'Then the address moves, the copy takes over this node, starts and gets its own certificate; until then browsers '
-			. 'warn, and a proxy set to strict refuses it. You can go back until the copy takes over, not after.</p>';
+		echo '<p>The copy becomes the site as of the backup above; anything written since is lost. '
+			. ($copy_powers_off ? 'The old server is powered off first. '
+				: ($copy_holds ? 'The old container is stopped once the copy has taken over. '
+				: '<strong>Turn the old server off first.</strong> '))
+			. 'Browsers warn until the copy has its certificate. You can go back until the copy takes over, not after.</p>';
 	} elseif ($site_copy->on_host()) {
-		echo '<p>A switch-over makes the copy the site. This site is frozen (visitors see a short "back in a few minutes" page) '
-			. 'and its host holds it off the network; one final backup is copied across and both are counted, which must match '
-			. 'exactly. Then you move the address, the copy takes over this node, starts and gets its own certificate, and this '
-			. 'management node stops the old container on its host and keeps it stopped until you remove it. Until you keep the '
-			. 'switch-over, you can go back to this site.</p>';
+		echo '<p>This site is frozen, a final backup is copied across and checked, then the address moves and the old container '
+			. 'is stopped. Visitors see a maintenance page meanwhile. You can go back until you keep the switch-over.</p>';
 	} else {
-		echo '<p>A switch-over makes the copy the site. This site is frozen (visitors see a short "back in a few minutes" page), '
-			. 'one final backup is copied across and both are counted, which must match exactly. Then you move the address, the '
-			. 'copy takes over this node, and starts. Until you keep the switch-over, you can go back to this server.</p>';
+		echo '<p>This site is frozen, a final backup is copied across and checked, then the address moves. Visitors see a '
+			. 'maintenance page meanwhile. You can go back until you keep the switch-over.</p>';
 	}
 	$why = SiteCopyRunner::switch_refusals($site_copy);
 	if ($why) {
@@ -936,48 +938,49 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 			: 'Freeze this site now. Visitors see the maintenance page until the switch-over finishes or I go back.';
 		$any = false;
 		$copy_facts_row = SiteCopyRunner::copy_row($site_copy, false);
+		$copy_ways_closed = array();
 		foreach (SiteCopyRunner::switch_methods($site_copy) as $method => $method_why) {
-			echo '<hr><h6>Move the address ' . $copy_h($copy_method_names[$method]) . '</h6>';
 			if ($method_why) {
-				echo '<p class="small text-muted">Not available: ' . $copy_h(implode(' ', $method_why)) . '</p>';
+				$copy_ways_closed[] = '<li>' . $copy_h(ucfirst($copy_method_names[$method])) . ': ' . $copy_h(implode(' ', $method_why)) . '</li>';
 				continue;
 			}
+			echo '<hr><h6>Move the address ' . $copy_h($copy_method_names[$method]) . '</h6>';
 			$any = true;
-			$copy_facts_list(SiteCopyAddressFacts::for_switch($node, $copy_domain, $method, $copy_facts_row, $site_copy->on_host()),
-				'After this move, still naming this server\'s address:');
 			if ($method === SiteCopyRunner::METHOD_PROXIED) {
-				echo '<p class="small">Visitors follow within seconds. Every record pointing at this server must be proxied; the records '
-					. 'are checked first, and nothing changes if they do not qualify. If this server only lets the proxy\'s addresses in, '
-					. 'give the new server the same rule before moving: this page cannot see firewalls. Enter a DNS token for <strong>'
-					. $copy_h($copy_domain) . '</strong>; you enter it again to move the address.</p>';
+				echo '<p class="small">Visitors follow within seconds. If this server\'s firewall lets only the proxy in, give the new '
+					. 'server the same rule first. Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, asked again at each step.</p>';
 				$copy_press_form('copy_switch', 'Check the records and start', 'btn-warning', $confirm,
 					array('copy_method' => $method), true);
 			} elseif ($method === SiteCopyRunner::METHOD_DNS) {
-				echo '<p class="small">The site\'s own A and AAAA records change to the copy\'s addresses. Their TTLs go to '
-					. DnsRecordMove::TTL . ' seconds now, or the shortest above that the DNS host allows, before the site is frozen. Until the public resolvers all name the copy and one old '
-					. 'TTL has passed, ' . ($copy_dead_source ? 'visitors whose resolvers still name the old server fail.'
-						: 'this site forwards every visitor whose resolver still names it to the copy, and the copy believes its '
-							. 'forwarded addresses, so nobody is turned away.') . ' Enter a DNS token for <strong>' . $copy_h($copy_domain)
-					. '</strong>; you enter it again to move the records, to go back, and to keep the switch-over (which puts the TTLs back).</p>';
+				echo '<p class="small">This management node changes the site\'s A and AAAA records. '
+					. ($copy_dead_source ? 'Visitors still sent to the old server fail until DNS catches up.'
+						: 'Visitors still sent to the old server are forwarded to the copy.')
+					. ' Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, asked again at each step.</p>';
 				$copy_press_form('copy_switch', 'Check the records and start', 'btn-warning', $confirm,
 					array('copy_method' => $method), 'records');
 			} elseif ($method === SiteCopyRunner::METHOD_IP_SWAP) {
-				echo '<p class="small">The two servers swap their public IPv4 addresses at ' . $copy_h($copy_swap_at) . ', so every record, allow-list and '
-					. 'reverse DNS naming this site\'s address stays true, with no DNS wait. The old server is powered off for the swap '
-					. 'and the copy restarts on its new address, a few minutes. Both servers are checked at ' . $copy_h($copy_swap_at) . ' first (one account, one '
-					. 'region, Network Helper on, this server\'s firewalls also on the copy), and nothing changes if they do not qualify. '
-					. 'IPv6 addresses do not move.</p>';
+				echo '<p class="small">The copy takes this server\'s IPv4 address, so no DNS changes and nothing else that names the '
+					. 'address has to. Both servers restart, a few minutes. IPv6 addresses do not move.</p>';
 				$copy_press_form('copy_switch', 'Check the servers and start', 'btn-warning', $confirm, array('copy_method' => $method));
 			} else {
-				echo '<p class="small">You point ' . $copy_h($copy_domain) . '\'s DNS at the copy yourself, at your DNS host; lower its '
-					. 'TTL there first if you can. ' . ($copy_dead_source ? 'Visitors whose resolvers still hold the old address fail until it expires.'
-						: 'Until the public resolvers all name the copy, this site forwards every visitor whose resolver still names it to the copy.')
-					. ' This page watches the resolvers and says when the move has settled.</p>';
+				echo '<p class="small">You change ' . $copy_h($copy_domain) . '\'s DNS records yourself; this page says when the move has '
+					. 'settled. ' . ($copy_dead_source ? 'Visitors still sent to the old server fail until DNS catches up.'
+						: 'Visitors still sent to the old server are forwarded to the copy.') . '</p>';
 				$copy_press_form('copy_switch', 'Start, and I will change DNS', 'btn-warning', $confirm, array('copy_method' => $method));
+			}
+			$copy_way_facts = SiteCopyAddressFacts::for_switch($node, $copy_domain, $method, $copy_facts_row, $site_copy->on_host());
+			if ($copy_way_facts) {
+				echo '<details class="small mt-2"><summary>What will still name the old address</summary>';
+				$copy_facts_list($copy_way_facts, '');
+				echo '</details>';
 			}
 		}
 		if (!$any) {
 			echo '<p class="text-muted">No way to move this site\'s address is available.</p>';
+		}
+		if ($copy_ways_closed) {
+			echo '<hr><details class="small text-muted"><summary>' . count($copy_ways_closed) . ' other way'
+				. (count($copy_ways_closed) === 1 ? '' : 's') . ' not available</summary><ul class="mb-0">' . implode('', $copy_ways_closed) . '</ul></details>';
 		}
 	}
 	$page->end_box();

@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.19 - a site with a copy shows why it is not updated in place of the Apply Update button
  * @version 1.18 - Publish Release is offered for this management node itself only: another node is upgraded
  *                from here and publishes its own releases from its own Upgrades page
  * @version 1.17 - Take releases from here: a site still pointed at another upgrade source is moved to this
@@ -136,6 +137,10 @@
 	<?php if ($offer_error !== ''): ?>
 		<div class="jy-callout jy-callout-warning"><?php echo htmlspecialchars($offer_error); ?></div>
 	<?php endif; ?>
+	<?php $held_copy = $node->key ? SiteCopy::live_for_source((int)$node->key) : null; ?>
+	<?php if ($held_copy): ?>
+		<div class="jy-callout jy-callout-warning">This site is not updated while it has a copy (<?php echo htmlspecialchars(strtolower($held_copy->status_label())); ?>): a new release would leave the copy unusable. Switch over to the copy and keep it, or discard it on the <a href="/admin/server_manager/node_detail?mgn_managed_node_id=<?php echo (int)$node->key; ?>&amp;tab=copy">Copy tab</a>, then update. A rollout passes this site over until then.</div>
+	<?php else: ?>
 	<div class="mt-2">
 		<form method="post" class="svm-inline-form" id="apply_update_form">
 			<input type="hidden" name="action" value="apply_update">
@@ -143,6 +148,7 @@
 			<button type="button" class="btn btn-sm btn-outline-primary" data-jy-confirm="<?php echo htmlspecialchars('Apply update to ' . $node->get('mgn_name') . '?', ENT_QUOTES); ?>" data-jy-submit="apply_update_form">Apply Update</button>
 		</form>
 	</div>
+	<?php endif; ?>
 <?php
 	// A site takes releases from its own upgrade source. One still pointed
 	// elsewhere (a fleet that moved management nodes) reinstalls that source's

@@ -30,6 +30,8 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.15 - a site with a dormant or stopped copy is passed over (copy_skip), not updated: the release made
+ *                its copy unusable, and the move had to start again
  * @version 1.14 - a release-serving node is upgraded like any other and not republished: what getjoinery offers
  *                the public is published there by hand (owner, 12-06); 1.13's republish step is gone
  * @version 1.13 - a node that hands out releases (a management node of this one, getjoinery) is republished after
@@ -113,8 +115,9 @@ class StagedRolloutRunner {
 	 * being made, or is switching over, or has switched and is not yet kept. The
 	 * copy installs the release the site runs and must run that release, and while
 	 * a switch-over's way back is open the old server would go back to data a
-	 * newer release wrote. A dormant or stopped copy holds nothing: a release makes
-	 * it stale, and its tab says so.
+	 * newer release wrote. A dormant or stopped copy does not make the rollout
+	 * wait, since it can stay that way for days: its site is passed over
+	 * (copy_skip()).
 	 */
 	public static function copy_hold($node): ?string {
 		if (!$node || !$node->key) {
@@ -126,6 +129,25 @@ class StagedRolloutRunner {
 		}
 		return 'held: a copy of this site is ' . strtolower($copy->status_label())
 			. ', so its update waits until the copy is dormant or the switch-over is kept';
+	}
+
+	/**
+	 * Why a node's update is passed over, or null: its site has a dormant or
+	 * stopped copy. A copy must run its site's exact release, so a release
+	 * that reached the site would leave the copy fit only to be discarded,
+	 * and the move it is for to be started again. The site is updated once
+	 * the switch-over is kept or the copy is discarded.
+	 */
+	public static function copy_skip($node): ?string {
+		if (!$node || !$node->key) {
+			return null;
+		}
+		$copy = SiteCopy::live_for_source((int)$node->key);
+		if (!$copy || !in_array($copy->status(), array(SiteCopy::STATUS_DORMANT, SiteCopy::STATUS_HALTED), true)) {
+			return null;
+		}
+		return 'not updated: this site has a copy (' . strtolower($copy->status_label()) . '), and a new release would leave the '
+			. 'copy unusable. Switch over to the copy or discard it, then update this site';
 	}
 
 	/**
@@ -645,6 +667,14 @@ class StagedRolloutRunner {
 					$rollout->set_steps($steps);
 					$rollout->save();
 				}
+				return;
+			}
+			$passed_over = self::copy_skip($node);
+			if ($passed_over !== null) {
+				$steps[$pos]['verdict'] = 'skipped';
+				$steps[$pos]['reason'] = $passed_over;
+				$rollout->set_steps($steps);
+				$rollout->save();
 				return;
 			}
 			$why = self::node_refusal($node, (bool)$rollout->probe_pages());

@@ -468,20 +468,30 @@ check(empty($hs['job_id']) && $hs['verdict'] === 'running' && strpos((string)$hs
 	'its step waits with no apply queued, and says why; the rollout does not halt', var_export($hs, true));
 $held_copy->set('scp_status', SiteCopy::STATUS_DORMANT);
 $held_copy->save();
-check(StagedRolloutRunner::copy_hold($a1) === null, 'a dormant copy holds nothing');
+check(StagedRolloutRunner::copy_hold($a1) === null && strpos((string)StagedRolloutRunner::copy_skip($a1), 'not updated: this site has a copy') === 0,
+	'a dormant copy does not make the rollout wait: its site is passed over', (string)StagedRolloutRunner::copy_skip($a1));
 StagedRolloutRunner::advance($h); $h->load();
-check(!empty($h->steps()[0]['job_id']), 'once the copy is dormant the apply is queued');
-harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $h->steps()[0]['job_id']);
+$hs = $h->steps()[0];
+check(empty($hs['job_id']) && $hs['verdict'] === 'skipped' && strpos((string)$hs['reason'], 'not updated:') === 0,
+	'once the copy is dormant its site is skipped with the reason, and no apply is queued', var_export($hs, true));
+$threw = '';
+try { JobCommandBuilder::build_apply_update($a1); } catch (Exception $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'is not updated while it has a copy (dormant') !== false, 'an update asked for by hand is refused too, naming the copy', $threw);
 StagedRolloutRunner::stop($h, null);
-foreach (array(SiteCopy::STATUS_HALTED => null, SiteCopy::STATUS_SWITCHED => 'held:', SiteCopy::STATUS_SETTLING => 'held:') as $st => $want) {
+foreach (array(SiteCopy::STATUS_HALTED => 'skip', SiteCopy::STATUS_SWITCHED => 'held:', SiteCopy::STATUS_SETTLING => 'held:') as $st => $want) {
 	$held_copy->set('scp_status', $st);
 	$held_copy->save();
 	$got = StagedRolloutRunner::copy_hold($a1);
-	check($want === null ? $got === null : strpos((string)$got, $want) === 0,
-		"a copy that is {$st}: " . ($want === null ? 'holds nothing' : 'holds the update, the way back still open'), (string)$got);
+	check($want === 'skip' ? ($got === null && StagedRolloutRunner::copy_skip($a1) !== null)
+			: (strpos((string)$got, $want) === 0 && StagedRolloutRunner::copy_skip($a1) === null),
+		"a copy that is {$st}: " . ($want === 'skip' ? 'its site is passed over' : 'holds the update, the way back still open'), (string)$got);
 }
 $held_copy->set('scp_status', SiteCopy::STATUS_DISCARDED);
 $held_copy->save();
+check(StagedRolloutRunner::copy_hold($a1) === null && StagedRolloutRunner::copy_skip($a1) === null, 'a discarded copy holds nothing');
+$threw = '';
+try { JobCommandBuilder::build_apply_update($a1); } catch (Exception $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'while it has a copy') === false, 'and its site is updated again', $threw);
 
 // ---------------------------------------------------------------------------
 section('Stages: the test sites first, then the rest at once, one per machine');
