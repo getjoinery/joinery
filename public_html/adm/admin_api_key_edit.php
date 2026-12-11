@@ -3,6 +3,7 @@
 /**
  * Admin: add or edit a machine API key. See adm/logic/admin_api_key_edit_logic.php.
  *
+ * @version 1.2 - the key name box stops at the length the column holds
  * @version 1.1 - a new key can be limited to chosen actions and records
  */
 
@@ -39,7 +40,7 @@
 
 	echo $formwriter->begin_form();
 
-	$formwriter->textinput('apk_name', 'Key name');
+	$formwriter->textinput('apk_name', 'Key name', array('maxlength' => ApiKey::NAME_MAX));
 
 	$formwriter->dropinput('apk_is_active', 'Active', [
 		'options' => [0 => 'No', 1 => 'Yes']

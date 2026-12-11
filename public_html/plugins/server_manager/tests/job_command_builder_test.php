@@ -1706,6 +1706,26 @@ check(JobCommandBuilder::next_container_port($new_host->key, (int)$reminted->key
 	'a port reserved under the deleted row is still reserved on the machine',
 	(string)JobCommandBuilder::next_container_port($new_host->key, (int)$reminted->key));
 
+// A host record made for a node is filed where the node is, whatever this
+// management node's default account. A handover onto a management node whose
+// default is the test account once filed a production host, and so every
+// site on it, as test boxes.
+foreach (array(CloudAccounts::MAIN, CloudAccounts::TEST, CloudAccounts::CUSTOMER) as $n_acct => $filed) {
+	$filed_node = jcb_node(array('mgn_host' => '192.0.2.' . (120 + $n_acct), 'mgn_container_name' => 'filed' . $n_acct,
+		'mgn_cloud_account' => $filed));
+	$filed_host = ManagedHost::ensure_for_node($filed_node);
+	harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $filed_host->key);
+	check((string)$filed_host->get('mgh_cloud_account') === $filed, "a host made for a node filed as {$filed} is filed as {$filed}",
+		(string)$filed_host->get('mgh_cloud_account'));
+}
+$unfiled_node = jcb_node(array('mgn_host' => '192.0.2.130', 'mgn_container_name' => 'unfiled'));
+$unfiled_node->set('mgn_cloud_account', '');
+$unfiled_host = ManagedHost::ensure_for_node($unfiled_node);
+harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $unfiled_host->key);
+check((string)$unfiled_host->get('mgh_cloud_account') === CloudAccounts::MAIN,
+	'a host made for a saved node with no account is filed as main, as the node reads',
+	(string)$unfiled_host->get('mgh_cloud_account'));
+
 // Duplicate host rows for one address: every caller converges on the oldest.
 $dup_row = new ManagedHost(NULL);
 $dup_row->set('mgh_slug', 'harnesstest-dup-' . $suffix_pa);

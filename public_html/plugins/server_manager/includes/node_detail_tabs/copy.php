@@ -18,6 +18,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.39 - the start of a copy says only what a choice needs: reasons and refused ways sit behind a disclosure
  * @version 1.38 - whether a hand copy's install.sh keeps root login is read from its release against KEEP_ROOT_LOGIN_MIN_VERSION
  * @version 1.37 - names the variables node_detail.php sets; the switch-over wording flags start false
  * @version 1.36 - the reload while a copy runs is data-jy-reload-after
@@ -220,6 +221,7 @@ if (!$site_copy) {
 	// Two places a copy can come from: the running site, or its backups
 	// alone. Each has its own preflight.
 	$copy_from_notes = array();
+	$copy_disk_note = '';
 	$copy_from_refusals = array();
 	foreach (array(SiteCopy::FROM_SOURCE, SiteCopy::FROM_BACKUPS) as $from) {
 		$why = SiteCopyRunner::source_refusals($node, true, $from);
@@ -227,11 +229,9 @@ if (!$site_copy) {
 			try {
 				$chain = SiteCopyRunner::newest_chain($node, null);
 				$copy_from_notes[$from] = ($from === SiteCopy::FROM_SOURCE
-					? 'Backs this site up first, so the copy is of it as it is now. Its newest backup ('
-						. gmdate('M j, H:i', (int)strtotime($chain['time'])) . ' UTC, ' . BackupRunner::human($chain['bytes']) . ') sizes it: '
-					: 'Uses the backup of ' . gmdate('M j, H:i', (int)strtotime($chain['time'])) . ' UTC ('
-						. BackupRunner::human($chain['bytes']) . '); ')
-					. 'the new server needs about ' . BackupRunner::human(SiteCopyRunner::disk_needed($chain)) . ' free.';
+					? 'backed up first, so nothing is lost.'
+					: 'as of ' . gmdate('M j, H:i', (int)strtotime($chain['time'])) . ' UTC; anything written since is lost.');
+				$copy_disk_note = 'The new server needs about ' . BackupRunner::human(SiteCopyRunner::disk_needed($chain)) . ' free.';
 			} catch (Exception $e) {
 				$why[] = $e->getMessage();
 			}
@@ -243,7 +243,7 @@ if (!$site_copy) {
 		$copy_from_options[SiteCopy::FROM_SOURCE] = 'From this running site';
 	}
 	if (!$copy_from_refusals[SiteCopy::FROM_BACKUPS]) {
-		$copy_from_options[SiteCopy::FROM_BACKUPS] = 'From its backups (the site is dead, or will not come back)';
+		$copy_from_options[SiteCopy::FROM_BACKUPS] = 'From its backups';
 	}
 	if (!$copy_from_options) {
 		// Both ways, each under its name: a container site's only way is from
@@ -267,22 +267,18 @@ if (!$site_copy) {
 		$page->end_box();
 		return;
 	}
-	echo '<p>Puts this site on a new server at its release (' . $copy_h($node->get('mgn_joinery_version')) . '). Nothing '
-		. 'changes here: the copy serves no visitors, sends nothing and runs no scheduled task until you switch over, and you '
-		. 'can look at it privately first.</p>';
+	echo '<p>The copy stays quiet until you switch over. ' . $copy_h($copy_disk_note) . '</p>';
 	echo '<ul>';
 	if (isset($copy_from_options[SiteCopy::FROM_SOURCE])) {
 		echo '<li><strong>From this running site:</strong> ' . $copy_h($copy_from_notes[SiteCopy::FROM_SOURCE])
-			. ' You approve the export on this site\'s Backups page with its recovery key.</li>';
+			. ' Approved with the recovery key on this site\'s Backups page.</li>';
 	} else {
 		echo '<li class="text-muted"><strong>From this running site:</strong> not available. '
 			. $copy_h(implode(' ', $copy_from_refusals[SiteCopy::FROM_SOURCE])) . '</li>';
 	}
 	if (isset($copy_from_options[SiteCopy::FROM_BACKUPS])) {
-		echo '<li><strong>From its backups:</strong> for a site whose server is dead, or will not come back. Nothing is asked of '
-			. 'it and it is never frozen, so anything written after its newest backup is lost. ' . $copy_h($copy_from_notes[SiteCopy::FROM_BACKUPS])
-			. ' You type the recovery key on the new server\'s own page. '
-			. 'The new server gets its own certificate at the switch-over.</li>';
+		echo '<li><strong>From its backups:</strong> ' . $copy_h($copy_from_notes[SiteCopy::FROM_BACKUPS])
+			. ' The recovery key is typed on the new server\'s page.</li>';
 	}
 	echo '</ul>';
 	$page->end_box();
@@ -304,13 +300,15 @@ if (!$site_copy) {
 		$swap_provider = (string)($target['provider'] ?? '');
 		foreach (SiteCopyMethods::for_target($node, $target) as $method => $why) {
 			if ($why) {
-				$cannot[] = '<li class="text-muted">Not ' . $copy_h(SiteCopyMethods::label($method, $swap_provider)) . ': '
+				$cannot[] = '<li>Not ' . $copy_h(SiteCopyMethods::label($method, $swap_provider)) . ': '
 					. $copy_h(implode(' ', $why)) . '</li>';
 			} else {
-				$can[] = '<li>' . $copy_h(ucfirst(SiteCopyMethods::label($method, $swap_provider))) . '</li>';
+				$can[] = $copy_h(SiteCopyMethods::label($method, $swap_provider));
 			}
 		}
-		return '<ul class="small mb-2">' . implode('', $can) . implode('', $cannot) . '</ul>';
+		return '<p class="small mb-1"><strong>The address moves</strong> ' . ($can ? implode('; or ', $can) . '.' : 'no way yet.') . '</p>'
+			. ($cannot ? '<details class="small text-muted mb-2"><summary>' . count($cannot) . ' other way'
+				. (count($cannot) === 1 ? '' : 's') . ' not open</summary><ul class="mb-0">' . implode('', $cannot) . '</ul></details>' : '');
 	};
 
 	// Create it for me
@@ -319,13 +317,17 @@ if (!$site_copy) {
 	$settings_g = Globalvars::get_instance();
 	$targets = HeldCloudAccounts::targets();
 	$account_options = $targets['options'];
-	foreach ($targets['unusable'] as $why) {
-		echo '<p class="small text-muted">Not offered: ' . $copy_h($why) . '</p>';
+	if ($targets['unusable']) {
+		echo '<details class="small text-muted mb-2"><summary>' . count($targets['unusable']) . ' account'
+			. (count($targets['unusable']) === 1 ? '' : 's') . ' not offered</summary><ul class="mb-0">';
+		foreach ($targets['unusable'] as $why) {
+			echo '<li>' . $copy_h($why) . '</li>';
+		}
+		echo '</ul></details>';
 	}
 	if (!$account_options) {
-		echo '<p class="text-muted">No cloud account is available: add one on the Hosting tab of '
-			. '<a href="/admin/server_manager/provisioning_setup?tab=hosting">Provisioning Setup</a>. '
-			. 'You can still bring a server of your own, below.</p>';
+		echo '<p class="text-muted">No cloud account is available. Add one in '
+			. '<a href="/admin/server_manager/provisioning_setup?tab=hosting">Provisioning Setup</a>.</p>';
 	} else {
 		// Each provider has its own regions and plans: a pair of fields per
 		// provider among the accounts, shown for the account chosen.
@@ -395,7 +397,7 @@ if (!$site_copy) {
 			}
 			$fw->textinput('copy_region_' . $copy_p, 'Region' . (count($copy_providers) > 1 ? ' at ' . $copy_label : ''),
 				['value' => $copy_default_region,
-				'helptext' => $copy_label . '\'s region id' . ($copy_default_region !== '' ? ', e.g. ' . $copy_default_region : '') . '.']);
+				'helptext' => $copy_default_region !== '' ? '' : $copy_label . '\'s region id.']);
 			if ($copy_plans) {
 				$copy_plan_options = array();
 				foreach ($copy_plans as $plan) {
@@ -405,10 +407,7 @@ if (!$site_copy) {
 				$fw->dropinput('copy_type_' . $copy_p, 'Size' . (count($copy_providers) > 1 ? ' at ' . $copy_label : ''),
 					['options' => $copy_plan_options,
 					'value' => $copy_same !== '' ? $copy_same : (string)array_key_first($copy_plan_options),
-					'helptext' => trim("The plans " . ($copy_default_region !== '' ? $copy_default_region : 'the region') . " sells, chosen to match this "
-						. "site's server; pick another to resize. Disk needs room for the figure above. In another region, a plan it does not "
-						. "sell is refused, naming the ones it does."
-						. ($node->get('mgn_container_name') ? ' A container site\'s size is its whole shared server\'s, so a smaller plan often fits.' : ''))]);
+					'helptext' => $node->get('mgn_container_name') ? 'Its size is its whole shared server\'s; a smaller plan often fits.' : '']);
 			} else {
 				$fw->textinput('copy_type_' . $copy_p, 'Instance type' . (count($copy_providers) > 1 ? ' at ' . $copy_label : ''),
 					['value' => $copy_same,
@@ -432,10 +431,10 @@ if (!$site_copy) {
 			if ($copy_carry) {
 				$fw->hiddeninput('copy_key_fingerprints', ['value' => implode(',', $copy_carry)]);
 				$fw->checkboxinput('copy_carry_root_keys', 'Carry these SSH keys to the copy (not recommended)', [
-					'helptext' => 'Without this the copy has no root SSH keys and root cannot log in; it is reached through its agent.']);
+					'helptext' => 'Without them root cannot log in to the copy; it is reached through its agent.']);
 			}
 		} elseif (!$copy_keys['known']) {
-			echo '<p class="small text-muted">This site\'s server has not reported its root SSH keys, so none can be carried; the copy will have none.</p>';
+			echo '<p class="small text-muted">The copy gets no root SSH keys: this server has not reported its own.</p>';
 		}
 		// One layer of encryption, never two, decided by where the server is
 		// born and never ticked (specs/site_copy_final_test.md E1).
@@ -453,21 +452,32 @@ if (!$site_copy) {
 		echo '</p>';
 		$fw->submitbutton('btn_copy_new', 'Create the server and copy');
 		$fw->end_form();
-		echo '<p class="small mb-1 mt-3"><strong>How the address can move</strong>, for each account (in the region shown above):</p>';
+		// One line when every account moves the address the same ways; else one per account.
+		$copy_moves = array();
 		foreach ($account_options as $copy_key => $copy_account_label) {
 			$copy_p = HeldCloudAccounts::provider_of_key((string)$copy_key) ?: 'linode';
-			echo '<p class="small mb-0">' . $copy_h($copy_account_label) . '</p>';
-			echo $copy_methods_html(array('kind' => SiteCopyMethods::TARGET_MADE, 'account' => (string)$copy_key,
-				'provider' => $copy_p, 'region' => (string)($copy_default_regions[$copy_p] ?? '')));
+			$copy_moves[(string)$copy_account_label] = $copy_methods_html(array('kind' => SiteCopyMethods::TARGET_MADE,
+				'account' => (string)$copy_key, 'provider' => $copy_p, 'region' => (string)($copy_default_regions[$copy_p] ?? '')));
 		}
+		$copy_moves_same = count(array_unique(array_map('strip_tags', array_map(function ($html) {
+			return (string)preg_replace('#<details.*</details>#s', '', $html);
+		}, $copy_moves)))) === 1;
+		echo '<div class="mt-3">';
+		foreach ($copy_moves as $copy_account_label => $copy_move_html) {
+			echo $copy_moves_same ? '' : '<p class="small mb-0">' . $copy_h($copy_account_label) . '</p>';
+			echo $copy_move_html;
+			if ($copy_moves_same) {
+				break;
+			}
+		}
+		echo '</div>';
 	}
 	$page->end_box();
 
 	// I'll bring a server
 	$page->begin_box(['title' => 'I\'ll bring a server']);
-	echo '<p>Any fresh Ubuntu server, at any provider. The next page shows the commands to run on it as root. Encryption: '
-		. 'whatever its provider gives it; this management node adds no layer of its own.</p>';
-	echo '<p class="small mb-1"><strong>How the address can move</strong>:</p>' . $copy_methods_html(array('kind' => SiteCopyMethods::TARGET_BROUGHT));
+	echo '<p>Any fresh Ubuntu server. The next page gives the commands to run on it as root. Encryption: its provider\'s.</p>';
+	echo $copy_methods_html(array('kind' => SiteCopyMethods::TARGET_BROUGHT));
 	$fw = $page->getFormWriter('copy_own_server_form', ['action' => $base_url . '&tab=copy']);
 	$fw->begin_form();
 	$fw->hiddeninput('action', ['value' => 'copy_own_server']);
@@ -498,10 +508,7 @@ if (!$site_copy) {
 			$host_options[(int)$copy_host->key] = $copy_host->get('mgh_name') . ' (' . $copy_host->get('mgh_host') . ')';
 		}
 	}
-	echo '<p>Puts this site in a container on one of your hosts whose sites run on the site container engine. It is copied '
-		. 'from its backups (you type the recovery key on the copy\'s own page). A running site is frozen at the switch-over, '
-		. 'backed up once more and copied again, and both must match before the address moves. The host issues the copy\'s '
-		. 'certificate, and a container\'s old container is held stopped after. Encryption: the host\'s own.</p>';
+	echo '<p>As a container on one of your engine hosts. The recovery key is typed on the copy\'s page. Encryption: the host\'s.</p>';
 	if ($host_options) {
 		$fw = $page->getFormWriter('copy_on_host_form', ['action' => $base_url . '&tab=copy']);
 		$fw->begin_form();
@@ -511,20 +518,20 @@ if (!$site_copy) {
 		$fw->dropinput('copy_host', 'Host', ['options' => $host_options, 'required' => true]);
 		$fw->submitbutton('btn_copy_on_host', 'Copy onto this host', ['class' => 'btn btn-outline-primary']);
 		$fw->end_form();
-		echo '<p class="small mb-1 mt-3"><strong>How the address can move</strong>:</p>' . $copy_methods_html(array('kind' => SiteCopyMethods::TARGET_HOST));
+		echo '<div class="mt-3">' . $copy_methods_html(array('kind' => SiteCopyMethods::TARGET_HOST)) . '</div>';
 	} else {
 		echo '<p class="text-muted">No host can take it now.</p>';
 	}
 	if ($host_refused || $host_agentless) {
-		echo '<ul class="small text-muted">';
+		echo '<details class="small text-muted"><summary>Why not ' . (count($host_refused) + count($host_agentless))
+			. ' other host' . (count($host_refused) + count($host_agentless) === 1 ? '' : 's') . '</summary><ul class="mb-0">';
 		foreach ($host_refused as $host_name => $why) {
 			echo '<li><strong>' . $copy_h($host_name) . ':</strong> ' . $copy_h(implode(' ', $why)) . '</li>';
 		}
 		if ($host_agentless) {
-			echo '<li>' . $copy_h(count($host_agentless) . ' host(s) with no agent of their own paired here, which take no copy: '
-				. implode(', ', $host_agentless) . '.') . '</li>';
+			echo '<li>' . $copy_h('No agent paired here: ' . implode(', ', $host_agentless) . '.') . '</li>';
 		}
-		echo '</ul>';
+		echo '</ul></details>';
 	}
 	$page->end_box();
 	return;

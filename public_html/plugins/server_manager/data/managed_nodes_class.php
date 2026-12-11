@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.89 - removing a host's own machine removes its emptied host record even when the machine was not placed on it
  * @version 1.88 - the folder rule reads the Joinery checks: a node with them off can never back up
  *                (FleetBackupPolicy::is_eligible), agent or not, so it is given no folder; switching them on gives one
  * @version 1.87 - is_watched_only(): a node only watched from outside is given no backup storage space;
@@ -1324,7 +1325,22 @@ class ManagedNode extends SystemBase {
 			$host_id = (int)$this->get('mgn_mgh_managed_host_id');
 			$done = parent::soft_delete();
 			// The last site or host agent to leave a Docker box leaves no group behind.
-			if ($host_id > 0 && ManagedHost::retire_if_empty($host_id)) {
+			// A host's own machine is named by the host record and is not always
+			// placed on it, so the records that name this node are asked too.
+			$host_ids = $host_id > 0 ? array($host_id => true) : array();
+			if ($this->key) {
+				$q = DbConnector::GetPreparedStatement(
+					'SELECT mgh_managed_host_id FROM mgh_managed_hosts WHERE mgh_mgn_managed_node_id = ? AND mgh_delete_time IS NULL');
+				$q->execute(array((int)$this->key));
+				foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $named_by) {
+					$host_ids[(int)$named_by] = true;
+				}
+			}
+			$retired = false;
+			foreach (array_keys($host_ids) as $id) {
+				$retired = ManagedHost::retire_if_empty($id) || $retired;
+			}
+			if ($retired) {
 				$this->removal_notes[] = 'Its Docker host had nothing left on it and was removed from the dashboard too.';
 			}
 			return $done;

@@ -6,6 +6,7 @@
  * bare machine is only a node — its box identity IS its node — and has no
  * record here.
  *
+ * @version 1.15 - a host record made for a node is filed under the node's account, not this management node's default
  * @version 1.14 - starter_plan_refusal(): a starter host is made on a 4 GB plan or bigger, the size its 7 places are counted for;
  *   the refusal names the provider's own smallest plan that is big enough
  * @version 1.13 - a starter host takes sites only while its own agent's node is live: one whose node is hidden or
@@ -348,6 +349,15 @@ class ManagedHost extends SystemBase {
 			$host->set('mgh_ssh_key_path', $node->get('mgn_ssh_key_path') ?: null);
 			$host->set('mgh_ssh_port', (int)($node->get('mgn_ssh_port') ?: 22));
 			$host->set('mgh_provisioning_enabled', false);
+			// The host is the node's own machine, so it is filed where the node
+			// is. A saved node with no account reads as main; without this the
+			// new record would take this management node's default account, and
+			// on one whose default is the test account a production host and
+			// every site on it would be filed as test boxes.
+			$node_account = trim((string)$node->get('mgn_cloud_account'));
+			if ($node_account !== '' || $node->key) {
+				$host->set('mgh_cloud_account', CloudAccounts::normalize_hosted_at($node_account));
+			}
 			$host->prepare();
 			$host->save();
 			$host->load();

@@ -29,6 +29,9 @@ class ApiKey extends SystemBase {	public static $prefix = 'apk';
 	// credential: every rule about app credentials is keyed to apk_purpose and
 	// the key's id, never to this type (specs/mail_apps_plugin.md § Core: app
 	// access).
+	/** How many characters apk_name holds. */
+	const NAME_MAX = 32;
+
 	const TYPE_MACHINE = 'machine';
 	const TYPE_SESSION = 'session';
 	const TYPE_APP_PASSWORD = 'app_password';

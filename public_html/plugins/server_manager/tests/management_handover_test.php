@@ -31,6 +31,7 @@
  *
  * Run: php plugins/server_manager/tests/management_handover_test.php
  *
+ * @version 1.5 - a host record leaves with the last node on it
  * @version 1.4 - a join filed for an arrival that already ended is refused
  * @version 1.3 - the own machine goes last; a watched row at its address is not it
  * @version 1.2
@@ -585,5 +586,84 @@ $wanted = $join($failed_slug, substr(hash('sha256', 'again' . $sfx), 0, 16));
 ManagementHandover::refuse_stray_joins();
 check((string)(new AgentJoinRequest((int)$wanted->key, TRUE))->get('ajr_status') === AgentJoinRequest::STATUS_PENDING,
 	'while another arrival of that name is open, its join is left for that arrival');
+
+// ---------------------------------------------------------------------------
+section('A host record leaves with the last node on it');
+
+$eh_addr = '192.0.2.' . random_int(10, 250);
+$eh_box = $make_node('harnesstest-ehbox-' . bin2hex(random_bytes(3)), array('mgn_host' => $eh_addr));
+$eh_host = new ManagedHost(NULL);
+$eh_host->set('mgh_slug', 'harnesstest-eh-' . bin2hex(random_bytes(3)));
+$eh_host->set('mgh_name', 'HarnessTest emptied host');
+$eh_host->set('mgh_host', $eh_addr);
+$eh_host->set('mgh_mgn_managed_node_id', $eh_box->key);
+$eh_host->prepare();
+$eh_host->save();
+$eh_host->load();
+harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $eh_host->key);
+$eh_box->set('mgn_mgh_managed_host_id', $eh_host->key);
+$eh_box->save();
+$eh_site = $make_node('harnesstest-ehsite-' . bin2hex(random_bytes(3)), array('mgn_host' => $eh_addr,
+	'mgn_container_name' => 'ehsite', 'mgn_mgh_managed_host_id' => $eh_host->key));
+
+ManagementHandover::let_go($eh_site, 'https://receiver.example');
+check(!(new ManagedHost((int)$eh_host->key, TRUE))->get('mgh_delete_time'),
+	'with its own machine still here, the host record stays when a site on it is let go');
+ManagementHandover::let_go(new ManagedNode((int)$eh_box->key, TRUE), 'https://receiver.example');
+check((bool)(new ManagedHost((int)$eh_host->key, TRUE))->get('mgh_delete_time'),
+	'once its machine and every site on it are let go, the host record is removed: no empty, unpaired host is left');
+check(!(new ManagedNode((int)$eh_box->key, TRUE))->get('mgn_delete_time') && !(new ManagedNode((int)$eh_site->key, TRUE))->get('mgn_delete_time'),
+	'and the nodes\' rows stay, with their history');
+
+// A host emptied by a handover that finished before let_go() removed hosts.
+$lh_addr = '192.0.2.' . random_int(10, 250);
+$lh_site = $make_node('harnesstest-lhsite-' . bin2hex(random_bytes(3)), array('mgn_host' => $lh_addr, 'mgn_container_name' => 'lhsite'));
+$lh_host = new ManagedHost(NULL);
+$lh_host->set('mgh_slug', 'harnesstest-lh-' . bin2hex(random_bytes(3)));
+$lh_host->set('mgh_name', 'HarnessTest leftover host');
+$lh_host->set('mgh_host', $lh_addr);
+$lh_host->prepare();
+$lh_host->save();
+$lh_host->load();
+harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $lh_host->key);
+$lh_site->set('mgn_mgh_managed_host_id', $lh_host->key);
+$lh_site->set('mgn_enabled', false);
+$lh_site->save();
+ManagementHandover::retire_handed_over_hosts();
+check(!(new ManagedHost((int)$lh_host->key, TRUE))->get('mgh_delete_time'),
+	'a host whose only site is merely disabled, never handed over, is left alone');
+$lh_row = new NodeHandover(NULL);
+$lh_row->set('nho_direction', NodeHandover::OUT);
+$lh_row->set('nho_mgn_managed_node_id', $lh_site->key);
+$lh_row->set('nho_slug', (string)$lh_site->get('mgn_slug'));
+$lh_row->set('nho_state', NodeHandover::STATE_DONE);
+$lh_row->save();
+harness_register_row('nho_node_handovers', 'nho_node_handover_id', $lh_row->key);
+ManagementHandover::retire_handed_over_hosts();
+check((bool)(new ManagedHost((int)$lh_host->key, TRUE))->get('mgh_delete_time'),
+	'a host left empty by an earlier handover is removed by Advance Management Handovers');
+
+// Removed, not handed over: a host's own machine is named by the host record
+// and is not always placed on it. Removing it last still takes the record.
+$rh_addr = '192.0.2.' . random_int(10, 250);
+$rh_box = $make_node('harnesstest-rhbox-' . bin2hex(random_bytes(3)), array('mgn_host' => $rh_addr));
+$rh_host = new ManagedHost(NULL);
+$rh_host->set('mgh_slug', 'harnesstest-rh-' . bin2hex(random_bytes(3)));
+$rh_host->set('mgh_name', 'HarnessTest removed host');
+$rh_host->set('mgh_host', $rh_addr);
+$rh_host->set('mgh_mgn_managed_node_id', $rh_box->key);
+$rh_host->prepare();
+$rh_host->save();
+$rh_host->load();
+harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $rh_host->key);
+$rh_site = $make_node('harnesstest-rhsite-' . bin2hex(random_bytes(3)), array('mgn_host' => $rh_addr,
+	'mgn_container_name' => 'rhsite', 'mgn_mgh_managed_host_id' => $rh_host->key));
+$rh_site->soft_delete();
+check(!(new ManagedHost((int)$rh_host->key, TRUE))->get('mgh_delete_time'), 'removing the last site leaves a host whose own machine is still here');
+$rh_box = new ManagedNode((int)$rh_box->key, TRUE);
+check((int)$rh_box->get('mgn_mgh_managed_host_id') === 0, '(the machine is named by the host record, not placed on it)');
+$rh_box->soft_delete();
+check((bool)(new ManagedHost((int)$rh_host->key, TRUE))->get('mgh_delete_time'),
+	'removing that machine then removes the emptied host record, though it was never placed on it');
 
 harness_finish();

@@ -23,6 +23,8 @@
  *
  * Both sides are driven by advance(), from the AdvanceHandovers task.
  *
+ * @version 1.6 - letting go of the last node on a host removes the host record, so no empty unpaired host is left on the giver;
+ *   Advance Management Handovers removes one left by an earlier handover (retire_handed_over_hosts)
  * @version 1.5 - place_spaces leaves draining an older active folder to StorageSpace::open
  * @version 1.4 - a node only watched from outside sends only folders that hold backups: an empty one
  *                is not carried, so it is neither refused for want of a target nor opened there
@@ -607,6 +609,30 @@ class ManagementHandover {
 		}
 		$node->set('mgn_notes', trim((string)$node->get('mgn_notes') . "\n" . $note));
 		$node->save();
+		self::retire_emptied_hosts($node);
+	}
+
+	/**
+	 * A host record is where containers are placed. Once its own machine and
+	 * every site on it have been let go, nothing is placed there from here,
+	 * and left live it would show on the dashboard as a host with no sites
+	 * and an agent that is not paired. It is removed with the last of them;
+	 * the nodes' rows and history stay.
+	 */
+	private static function retire_emptied_hosts(ManagedNode $node): void {
+		$db = DbConnector::get_instance()->get_db_link();
+		$q = $db->prepare('SELECT mgh_managed_host_id FROM mgh_managed_hosts
+			 WHERE mgh_delete_time IS NULL AND (mgh_managed_host_id = ? OR mgh_mgn_managed_node_id = ?)');
+		$q->execute(array((int)$node->get('mgn_mgh_managed_host_id'), (int)$node->key));
+		$left = $db->prepare('SELECT COUNT(*) FROM mgn_managed_nodes
+			 WHERE mgn_delete_time IS NULL AND mgn_enabled = true AND (mgn_mgh_managed_host_id = ? OR mgn_managed_node_id = ?)');
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $host_id) {
+			$host = new ManagedHost((int)$host_id, TRUE);
+			$left->execute(array((int)$host->key, (int)$host->get('mgh_mgn_managed_node_id')));
+			if ((int)$left->fetchColumn() === 0) {
+				$host->soft_delete();
+			}
+		}
 	}
 
 	/**
@@ -1202,7 +1228,34 @@ class ManagementHandover {
 			}
 		}
 		self::refuse_stray_joins();
+		self::retire_handed_over_hosts();
 		return $n;
+	}
+
+	/**
+	 * Remove every host record all of whose machines were handed over from
+	 * here. let_go() does this as the last node goes; this catches a host
+	 * emptied by a handover that finished before that was so, and one whose
+	 * removal was interrupted. Returns how many were removed.
+	 */
+	public static function retire_handed_over_hosts(): int {
+		$db = DbConnector::get_instance()->get_db_link();
+		$q = $db->prepare(
+			"SELECT h.mgh_managed_host_id FROM mgh_managed_hosts h
+			  WHERE h.mgh_delete_time IS NULL
+			    AND EXISTS (SELECT 1 FROM mgn_managed_nodes n JOIN nho_node_handovers o ON o.nho_mgn_managed_node_id = n.mgn_managed_node_id
+			                 WHERE (n.mgn_mgh_managed_host_id = h.mgh_managed_host_id OR n.mgn_managed_node_id = h.mgh_mgn_managed_node_id)
+			                   AND o.nho_direction = ? AND o.nho_state = ?)
+			    AND NOT EXISTS (SELECT 1 FROM mgn_managed_nodes n
+			                     WHERE (n.mgn_mgh_managed_host_id = h.mgh_managed_host_id OR n.mgn_managed_node_id = h.mgh_mgn_managed_node_id)
+			                       AND n.mgn_delete_time IS NULL AND n.mgn_enabled = true)");
+		$q->execute(array(NodeHandover::OUT, NodeHandover::STATE_DONE));
+		$removed = 0;
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $host_id) {
+			(new ManagedHost((int)$host_id, TRUE))->soft_delete();
+			$removed++;
+		}
+		return $removed;
 	}
 
 	/**

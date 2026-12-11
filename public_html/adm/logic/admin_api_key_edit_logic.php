@@ -7,6 +7,7 @@
  * through the record endpoints (docs/api.md § Scoped machine keys). A key's
  * scope is fixed when it is made; changing it means a new key.
  *
+ * @version 1.4 - a key name longer than the column holds is refused with a message
  * @version 1.3 - the plain secret is declared before the new-key branch sets it
  * @version 1.2 - an action's level is read through Access::allows(), so class:verb levels count
  * @version 1.1 - scoped keys can be made here; a new key starts Active; saving an edit no longer
@@ -70,6 +71,12 @@ function admin_api_key_edit_logic(array $input): LogicResult {
 				}
 			}
 			$input['apk_ip_restriction'] = $entries ? implode(',', $entries) : null;
+		}
+
+		// The name column holds 32 characters; a longer one is refused here
+		// rather than failing in the database.
+		if (mb_strlen(trim((string)($input['apk_name'] ?? ''))) > ApiKey::NAME_MAX) {
+			return LogicResult::error('Key name: ' . ApiKey::NAME_MAX . ' characters at most. Nothing was saved.', $page_vars);
 		}
 
 		$editable_fields = array('apk_name', 'apk_is_active', 'apk_ip_restriction');
