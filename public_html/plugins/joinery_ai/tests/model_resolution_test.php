@@ -503,6 +503,10 @@ with_catalog($FIXTURE, $REFERENCE, function () {
 		'a tag with two parameter counts grades on the LARGER one');
 	check(AiEndpointRegistry::paramsFromTag('qwen3.5:9b-nvfp4') === 9.0, 'a plain tag parses');
 	check(AiEndpointRegistry::paramsFromTag('mystery') === null, 'and an unreadable one parses to nothing');
+	check(AiEndpointRegistry::paramsFromTag('smollm2:135m') === 0.135, 'a size in millions parses as part of a billion');
+	check(AiEndpointRegistry::paramsFromTag('qwen2.5:7b-instruct-1m') === 7.0, 'a 1m context suffix never outranks the size');
+	check(AiEndpointRegistry::paramsFromTag('llama3:8b-q4_k_m') === 8.0, 'a quant suffix ending in m is not a size');
+	check(AiEndpointRegistry::isKnownBasic('smollm2:135m'), 'a 135M model is known too weak for the chat picker');
 
 	check(AiEndpointRegistry::tierFromLadder('something:3b') === 'basic', 'the ladder grades a 3B basic');
 	check(AiEndpointRegistry::tierFromLadder('something:14b') === 'capable', 'a 14B capable');

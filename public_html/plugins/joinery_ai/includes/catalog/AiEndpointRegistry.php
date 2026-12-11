@@ -30,6 +30,7 @@ class AiCatalogException extends Exception {}
  *
  * See specs/joinery_ai_model_capability_resolution.md §1, §3a, §3b.
  *
+ * @version 1.5 - a tag's size in millions (smollm2:135m) is read, so a tiny model grades basic
  * @version 1.4 - models_source local_server: the local endpoint lists what its server last reported
  *   (AiLocalModels), facts come from that report rather than a live /api/show per page, a reference
  *   entry may lower a host model's trust to cloud, and /api/ps names compare without :latest
@@ -591,7 +592,8 @@ class AiEndpointRegistry {
 
     /** Billions of parameters announced by a model tag, or null. Takes the
      *  largest count present. An NxMb mixture tag (mixtral:8x7b) announces
-     *  N experts of M billion, so its total is the product. */
+     *  N experts of M billion, so its total is the product. A count in
+     *  millions (smollm2:135m) reads as a fraction of a billion. */
     public static function paramsFromTag(string $id): ?float {
         $id = strtolower($id);
         $best = null;
@@ -604,6 +606,12 @@ class AiEndpointRegistry {
         if (preg_match_all('/(?<![a-z0-9.])(\d+(?:\.\d+)?)\s*b(?![a-z0-9])/', $id, $m)) {
             foreach ($m[1] as $n) {
                 $v = (float)$n;
+                if ($best === null || $v > $best) $best = $v;
+            }
+        }
+        if (preg_match_all('/(?<![a-z0-9.])(\d+(?:\.\d+)?)\s*m(?![a-z0-9])/', $id, $m)) {
+            foreach ($m[1] as $n) {
+                $v = (float)$n / 1000;
                 if ($best === null || $v > $best) $best = $v;
             }
         }
