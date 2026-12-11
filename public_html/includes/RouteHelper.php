@@ -95,7 +95,7 @@ class RouteHelper {
         // something a visitor may switch on.
         $asked = (isset($_GET['debug_routes']) && $_GET['debug_routes'] == '1')
             || isset($_SERVER['HTTP_X_DEBUG_ROUTES']);
-        if (!$asked || SessionControl::get_instance()->get_permission() < 10) {
+        if (!$asked || !Access::permits(10)) {
             return false;
         }
         self::enableDebug();
