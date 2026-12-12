@@ -47,6 +47,8 @@
  * name (ClassAutoloader::restrictToCore()); the four plugin classes it reuses
  * are loaded by path.
  *
+ * @version 1.8 - root does not compile the rebuilds: they run as BUILD_ACCOUNT in a directory that account makes
+ *                for the run, through GoBinaryPublisher::goBuild() (specs/root_loads_no_plugin_class.md WP8a part 3)
  * @version 1.7 - a core commit the public history rewrote is followed through the signed commit map on public main
  *                (ReleaseHistoryMap, specs_private_repo D6); the files the commit ships are listed from the commit
  *                itself (the list was read with git ls-files in an unpacked directory, found nothing, and the
@@ -75,7 +77,14 @@ class ReleaseVerifier {
 	/** @var array[] {status: ok|fail|skip, what, detail} */
 	private $results = array();
 
+	/** The account root compiles the rebuilds as: an account that owns nothing. */
+	const BUILD_ACCOUNT = 'nobody';
+
 	private $work;
+	/** @var string|null where the rebuilds compile (openBuildDir()) */
+	private $build_dir;
+	/** @var string|null BUILD_ACCOUNT when this is root, else null: this process's own account */
+	private $build_account;
 	private $statement_bytes;
 	private $payload;
 	private $c_dir;
@@ -111,17 +120,25 @@ class ReleaseVerifier {
 		self::requirePluginClasses();
 		$this->work = sys_get_temp_dir() . '/joinery-verify-' . bin2hex(random_bytes(4));
 		mkdir($this->work, 0700);
+		// Root's rebuilds compile as another account, which reads the commits
+		// where this process unpacks them: under a tight umask of root's they
+		// would be closed to it, and a good release would fail its rebuild.
+		$is_root = function_exists('posix_geteuid') && posix_geteuid() === 0;
+		$umask = $is_root ? umask(0022) : null;
 		try {
 			$this->steps();
 		} catch (ReleaseVerifyStop $e) {
 			$this->fail($e->getMessage());
 		} finally {
+			if ($umask !== null) { umask($umask); }
 			if (empty($this->opts['keep'])) {
+				$this->closeBuildDir();
 				// Go writes its module cache, the fetched toolchain among it,
 				// read-only; without u+w the rebuild's cache would stay behind.
 				exec('chmod -R u+w ' . escapeshellarg($this->work) . ' 2>/dev/null; rm -rf ' . escapeshellarg($this->work));
 			} else {
-				$this->say('Working files kept in ' . $this->work);
+				$this->say('Working files kept in ' . $this->work
+					. ($this->build_account !== null ? ' and, the rebuilds, ' . $this->build_dir : ''));
 			}
 		}
 		return $this->summary();
@@ -660,10 +677,17 @@ class ReleaseVerifier {
 		// Any Go fetches the official toolchain each go.mod pins
 		// (GoBinaryPublisher::officialGo), the one publish builds with.
 		$downloader = (string)($this->opts['go'] ?? '') ?: trim((string)shell_exec('command -v go 2>/dev/null'));
-		$cache = $this->work . '/gocache';
-		$official = function ($src, $what) use ($downloader, $cache) {
+		try {
+			$this->openBuildDir();
+		} catch (Exception $e) {
+			$this->skip('The binaries were not rebuilt: ' . $e->getMessage());
+			return;
+		}
+		$cache = $this->build_dir;
+		$account = $this->build_account;
+		$official = function ($src, $what) use ($downloader, $cache, $account) {
 			try {
-				return GoBinaryPublisher::officialGo($downloader, $src, $cache . '/mod', $cache);
+				return GoBinaryPublisher::officialGo($downloader, $src, $cache . '/gomodcache', $cache, $account);
 			} catch (Exception $e) {
 				$this->skip("{$what} was not rebuilt: " . $e->getMessage());
 				return null;
@@ -704,18 +728,68 @@ class ReleaseVerifier {
 		}
 	}
 
-	/** Build one Go program the way publish does, and compare its sha256 with the statement's. */
+	/**
+	 * Where the rebuilds compile, and as which account. Root does not run the
+	 * compiler: it compiles as BUILD_ACCOUNT, in a directory that account makes
+	 * for this run and removes after it, and reads the commits in place, so the
+	 * working directory is opened to be passed through (everything in it is
+	 * public). Any other account compiles as itself inside the working
+	 * directory. Throws when root cannot make the switch; the rebuild is then
+	 * not run, never run as root.
+	 */
+	private function openBuildDir() {
+		if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) {
+			$this->build_account = null;
+			$this->build_dir = $this->work . '/gocache';
+			return;
+		}
+		$pw = function_exists('posix_getpwnam') ? posix_getpwnam(self::BUILD_ACCOUNT) : false;
+		if (!is_array($pw) || (int)$pw['uid'] === 0) {
+			throw new Exception('this is root, which does not compile, and there is no ' . self::BUILD_ACCOUNT . ' account to compile as');
+		}
+		$made = array();
+		exec(GoBinaryPublisher::asAccount(self::BUILD_ACCOUNT, 'umask 077 && mktemp -d ' . escapeshellarg(sys_get_temp_dir() . '/joinery-verify-build-XXXXXXXX')) . ' 2>&1', $made, $code);
+		$dir = trim((string)end($made));
+		clearstatcache(true, $dir);
+		$st = $code === 0 && preg_match('#^' . preg_quote(sys_get_temp_dir(), '#') . '/joinery-verify-build-[A-Za-z0-9]{8}$#', $dir) ? @lstat($dir) : false;
+		if ($st === false || ($st['mode'] & 0170000) !== 0040000 || $st['uid'] !== (int)$pw['uid'] || ($st['mode'] & 0077) !== 0) {
+			throw new Exception('this is root, which does not compile, and ' . self::BUILD_ACCOUNT . ' could not make a directory to compile in');
+		}
+		$this->build_account = self::BUILD_ACCOUNT;
+		$this->build_dir = $dir;
+		// Passed through, not listed, by other accounts. Everything this class
+		// writes here is public (the archive, public keys, the commits); nothing
+		// secret may ever be written under it.
+		chmod($this->work, 0711);
+		foreach (array($this->a_dir, $this->c_dir) as $src) {
+			$code = 1;
+			exec(GoBinaryPublisher::asAccount(self::BUILD_ACCOUNT, 'test -r ' . escapeshellarg($src . '/.') . ' && test -x ' . escapeshellarg($src . '/.')) . ' 2>&1', $ignored, $code);
+			if ($code !== 0) {
+				throw new Exception('this is root, which does not compile, and ' . self::BUILD_ACCOUNT . ' cannot read the commit in ' . $src);
+			}
+		}
+	}
+
+	/** Remove the directory BUILD_ACCOUNT compiled in: that account removes its own files. */
+	private function closeBuildDir() {
+		if ($this->build_account === null || $this->build_dir === null) {
+			return;
+		}
+		$dir = escapeshellarg($this->build_dir);
+		try {
+			exec(GoBinaryPublisher::asAccount($this->build_account, 'chmod -R u+w ' . $dir . ' 2>/dev/null; rm -rf ' . $dir) . ' 2>&1');
+		} catch (Exception $e) {
+			// The switch that made it is gone; the directory is left where it is.
+		}
+	}
+
+	/** Build one Go program the way publish does (GoBinaryPublisher::goBuild()), and compare its sha256 with the statement's. */
 	private function compareBuild($go, $src, $goarch, $ldflags, $want, $what) {
-		$cache = $this->work . '/gocache';
-		@mkdir($cache . '/build', 0700, true);
-		@mkdir($cache . '/mod', 0700, true);
 		$out = $this->work . '/build-' . bin2hex(random_bytes(4));
-		$cmd = sprintf('cd %s && env HOME=%s GOCACHE=%s GOMODCACHE=%s GOFLAGS=-modcacherw GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=%s %s build -buildvcs=false -trimpath -ldflags %s -o %s . 2>&1',
-			escapeshellarg($src), escapeshellarg($cache), escapeshellarg($cache . '/build'), escapeshellarg($cache . '/mod'),
-			escapeshellarg($goarch), escapeshellarg($go), escapeshellarg($ldflags), escapeshellarg($out));
-		exec($cmd, $output, $code);
-		if ($code !== 0) {
-			$this->fail("{$what}: the build failed: " . implode(' | ', array_slice($output, -3)));
+		try {
+			GoBinaryPublisher::goBuild($go, $src, $goarch, $ldflags, $out, $this->build_dir, $this->build_account);
+		} catch (Exception $e) {
+			$this->fail("{$what}: " . $e->getMessage());
 			return;
 		}
 		$this->check($want !== '' && hash_equals($want, hash_file('sha256', $out)), "{$what} is byte-identical to the release's",

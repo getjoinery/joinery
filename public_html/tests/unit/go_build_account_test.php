@@ -6,7 +6,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: [public_html/includes/GoBinaryPublisher.php, public_html/plugins/server_manager/includes/AgentDistPublisher.php]
+ * covers: [public_html/includes/GoBinaryPublisher.php, public_html/includes/ReleaseVerifier.php, public_html/plugins/server_manager/includes/AgentDistPublisher.php]
  */
 
 /**
@@ -37,6 +37,14 @@ check(preg_match_all('/privateCacheRoot\((?:static::CACHE_ROOT|self::BUILD_CACHE
 	'no publisher asks for a build cache without saying whose');
 check(preg_match_all('/officialGo\(self::findGo\(\)[^;]*\$account\);|officialGo\(static::findGo\(\)[^;]*\$account\);/', $core . $agent) === 2,
 	'both publishers fetch the toolchain as the build account');
+
+section('The verifier compiles the same way');
+$verifier = (string)file_get_contents($root . '/includes/ReleaseVerifier.php');
+check(substr_count($verifier, ' build -buildvcs=false') === 0, 'ReleaseVerifier has no go build command line of its own');
+check(strpos($verifier, 'GoBinaryPublisher::goBuild($go, $src, $goarch, $ldflags, $out, $this->build_dir, $this->build_account)') !== false,
+	'ReleaseVerifier rebuilds through goBuild() with its build account');
+check(preg_match('/officialGo\(\$downloader, \$src, [^;]*\$account\);/', $verifier) === 1, 'ReleaseVerifier fetches the toolchain as its build account');
+check(strpos($verifier, "const BUILD_ACCOUNT = 'nobody';") !== false, 'as root the verifier compiles as an account that owns nothing');
 
 section('The build account');
 if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
