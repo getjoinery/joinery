@@ -457,8 +457,8 @@ class PathHelper {
 require_once(__DIR__ . '/ClassAutoloader.php');
 ClassAutoloader::register();
 
-// A script root started that is not one of root's own tools is noted, and
-// carries on (RootEntry, specs/root_loads_no_plugin_class.md D8). Asked here
+// A script root started that is not one of root's own tools is noted
+// (RootEntry, specs/root_loads_no_plugin_class.md D8). Asked here
 // so no tool can forget to; a web request stops at the first test. A report
 // is never why a tool fails: not even when RootEntry itself will not load.
 if (PHP_SAPI === 'cli' && function_exists('posix_geteuid') && posix_geteuid() === 0) {

@@ -1115,6 +1115,15 @@ root derives the directory from it: `plugin/<name>/…` is that plugin's `docs/`
 and anything else is core's. `install_package` carries `<staging id>/<name>`,
 and root resolves it under `uploads/staging/` and nowhere else.
 
+### Scripts root starts
+
+Root runs the site's PHP only through its own tools: the short list `RootEntry::ROOT_TOOLS` (the upgrade, the two publishing tools, the package checks, the test runner, the backup check and a few more). Any other command-line script that loads the site, started as root, becomes the web user before anything else of the site loads: its user, group and group list are `www-data`'s, and its environment is `PATH`, `LANG` and `HOME` only. Its working directory is kept where the web user can open it and is the account's home otherwise. Root cannot be taken back.
+
+- A script that needs a file only root can read (a key, a password file) reads it before it loads the site, as `reset_admin_password.php` does, or is one of root's tools.
+- Where the switch cannot be made the script stops with `Not run: ... It is not run as root.` and exit 70. It never carries on as root.
+- Each such script is noted once in `/var/lib/joinery/sites/<site>/unlisted_root_scripts.log`.
+- Adding a tool to the list is a decision about what root runs: the tool must load only core.
+
 ### Installing an uploaded package
 
 The queue and `uploads/staging/` are both writable by the web user — they have

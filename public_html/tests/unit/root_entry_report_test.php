@@ -17,6 +17,7 @@
  *
  * Run: php tests/run.php --filter=root_entry_report
  *
+ * @version 1.3 - ACTS is true
  * @version 1.2 - PathHelper calls the rule where ACTS says so, outside the report's try
  * @version 1.1 - the rule (act) is built and off: its environment, its order, its failure rule
  * @version 1.0
@@ -154,9 +155,9 @@ if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
 	RootState::$override = null;
 }
 
-section('The rule is built and switched off');
+section('The rule acts');
 
-check(RootEntry::ACTS === false, 'ACTS is false: an unlisted root script is noted and nothing more');
+check(RootEntry::ACTS === true, 'ACTS is true: an unlisted root script becomes the web user or stops');
 check(preg_match('/\n\}\n\n(?:\/\/[^\n]*\n)+if \(PHP_SAPI === \'cli\' && RootEntry::ACTS\) \{\n\tRootEntry::act\(\);\n\}\n\?>\s*$/', $src) === 1,
 	'PathHelper calls the rule last, on the command line, only where ACTS says so, and outside any try');
 check(substr_count($src, 'RootEntry::act(') === 1 && substr_count($src, 'RootEntry::ACTS') === 1, 'it is called from one place, which is the one place that reads ACTS');

@@ -1,29 +1,33 @@
 <?php
 /**
- * RootEntry - which PHP scripts root may run as root, and a note of every other one it does.
+ * RootEntry - which PHP scripts root may run as root; every other one becomes the web user.
  *
  * A PHP process that loads the site runs the site's code: core's, and through
- * registries, signals and rows in the database, plugins' too. So the rule the
- * platform is moving to is that such a process is the web user unless its
- * entry script is one of root's own tools, listed in ROOT_TOOLS
- * (specs/root_loads_no_plugin_class.md D1, D2).
+ * registries, signals and rows in the database, plugins' too. So such a
+ * process is the web user unless its entry script is one of root's own
+ * tools, listed in ROOT_TOOLS (specs/root_loads_no_plugin_class.md D1, D2).
  *
- * This class is the report that comes before the rule (D8). A script started
- * as root that is not on the list is noted, one line per script, in root's
- * own directory for the site (RootState), and carries on as root exactly as
- * before. The lines are the inventory of what the rule would move: each is a
- * script to list here or to run as the web user.
+ * PathHelper asks twice, once the class loader is registered, in a
+ * command-line process:
+ *
+ * check(), the report (D8). A script root started that is not on the list is
+ * noted, one line per script, in root's own directory for the site
+ * (RootState). It fails open: every failure is swallowed, here and at the
+ * call, and a busy file is not waited for. A note is never why a tool fails.
+ *
+ * act(), the rule (D1). The same script then becomes the web user, in this
+ * process, before anything else of the site loads, with a clean environment,
+ * and carries on. It fails closed: where the switch cannot be made the
+ * process stops with exit EXIT_STILL_ROOT. It never carries on as root. A
+ * root process with no entry script (php -r) that loads the site is moved
+ * the same way, and nothing can list it.
  *
  * The note goes to root's directory, never the site's logs/: that folder is
  * the web user's, and a file root appends to there could be swapped for a
  * link. Where root has no directory for the site (a scratch site, a box no
  * converger has run on) nothing is written.
  *
- * PathHelper calls check() once, after the class loader is registered, in a
- * command-line process whose effective user is root. Nothing here may stop
- * or slow a tool: every failure is swallowed, here and at the call, and a
- * busy file is not waited for.
- *
+ * @version 1.4 - ACTS is true: the rule acts
  * @version 1.3 - ROOT_TOOLS takes verify_backup.php (verify_backup.sh reads root's chain folder and key);
  *                PathHelper calls act() where ACTS says so
  * @version 1.2 - act(): the rule itself, built and switched off (ACTS). An unlisted script root started
@@ -77,12 +81,13 @@ final class RootEntry {
 	);
 
 	/**
-	 * Whether the rule acts. While false an unlisted root script is only
-	 * noted. The switch is this line in core, never a setting: a setting is
-	 * the web user's to write. PathHelper's one call of act() is the
-	 * one place that reads it; act() itself never tests it.
+	 * Whether the rule acts. True: an unlisted script root starts is noted
+	 * and then becomes the web user. False would leave it noted and nothing
+	 * more. The switch is this line in core, never a setting: a setting is
+	 * the web user's to write. PathHelper's one call of act() is the one
+	 * place that reads it; act() itself never tests it.
 	 */
-	const ACTS = false;
+	const ACTS = true;
 
 	/** What a process that could not leave root exits with. */
 	const EXIT_STILL_ROOT = 70;
