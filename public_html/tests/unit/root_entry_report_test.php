@@ -17,6 +17,7 @@
  *
  * Run: php tests/run.php --filter=root_entry_report
  *
+ * @version 1.2 - PathHelper calls the rule where ACTS says so, outside the report's try
  * @version 1.1 - the rule (act) is built and off: its environment, its order, its failure rule
  * @version 1.0
  */
@@ -76,7 +77,8 @@ check(RootEntry::listed($site . '/public_html/utils/fleet_enroll.php', $site) ==
 check(RootEntry::listed($site . '/public_html/tests/unit/root_entry_report_test.php', $site) === false && RootEntry::label($site . '/public_html/tests/unit/root_entry_report_test.php', $site) === 'public_html/tests/unit/root_entry_report_test.php',
 	'a suite is not the runner: it is still noted, by its own path, so an old tests/* line hides nothing');
 check(in_array('public_html/utils/create_install_sql.php', RootEntry::ROOT_TOOLS, true), 'the publish\'s own child, noted on the publishing box, is listed');
-check(count(RootEntry::ROOT_TOOLS) === 16, 'the list is sixteen tools; a new one is a decision', (string)count(RootEntry::ROOT_TOOLS));
+check(in_array('public_html/utils/verify_backup.php', RootEntry::ROOT_TOOLS, true), 'the operator\'s backup check, which reads root\'s key file, is listed');
+check(count(RootEntry::ROOT_TOOLS) === 17, 'the list is seventeen tools; a new one is a decision', (string)count(RootEntry::ROOT_TOOLS));
 check(RootEntry::entryScript() === realpath(__FILE__) || RootEntry::entryScript() === __FILE__, 'the entry script is the file PHP opened, as an absolute path', RootEntry::entryScript());
 $from_elsewhere = trim((string)shell_exec('cd ' . escapeshellarg(dirname(__DIR__)) . ' && php -r ' . escapeshellarg('require "lib/../../includes/PathHelper.php"; echo "[" . RootEntry::entryScript() . "]";') . ' 2>/dev/null'));
 check($from_elsewhere === '[]', 'php -r has no entry script', $from_elsewhere);
@@ -155,7 +157,9 @@ if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
 section('The rule is built and switched off');
 
 check(RootEntry::ACTS === false, 'ACTS is false: an unlisted root script is noted and nothing more');
-check(strpos($src, 'RootEntry::act(') === false, 'PathHelper does not call the rule yet');
+check(preg_match('/\n\}\n\n(?:\/\/[^\n]*\n)+if \(PHP_SAPI === \'cli\' && RootEntry::ACTS\) \{\n\tRootEntry::act\(\);\n\}\n\?>\s*$/', $src) === 1,
+	'PathHelper calls the rule last, on the command line, only where ACTS says so, and outside any try');
+check(substr_count($src, 'RootEntry::act(') === 1 && substr_count($src, 'RootEntry::ACTS') === 1, 'it is called from one place, which is the one place that reads ACTS');
 if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
 	$uid = posix_geteuid();
 	RootEntry::act();

@@ -467,4 +467,12 @@ if (PHP_SAPI === 'cli' && function_exists('posix_geteuid') && posix_geteuid() ==
 	} catch (Throwable $e) {
 	}
 }
+
+// The rule itself (D1): where it is switched on, such a script becomes the
+// web user here, before anything else of the site loads, or stops. Outside
+// the try on purpose, the opposite of the report: whatever goes wrong in
+// here ends the process, because the other outcome is carrying on as root.
+if (PHP_SAPI === 'cli' && RootEntry::ACTS) {
+	RootEntry::act();
+}
 ?>

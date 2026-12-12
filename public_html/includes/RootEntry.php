@@ -24,6 +24,8 @@
  * or slow a tool: every failure is swallowed, here and at the call, and a
  * busy file is not waited for.
  *
+ * @version 1.3 - ROOT_TOOLS takes verify_backup.php (verify_backup.sh reads root's chain folder and key);
+ *                PathHelper calls act() where ACTS says so
  * @version 1.2 - act(): the rule itself, built and switched off (ACTS). An unlisted script root started
  *                becomes the web user in the same process, or stops; never carries on as root.
  *                ROOT_TOOLS takes create_install_sql.php, which a publish starts
@@ -39,7 +41,10 @@ final class RootEntry {
 	 * Root's own tools, by path under the site root. A listed tool stays root.
 	 * Each is here because it writes what only root may (the code tree,
 	 * vendor/, root's key files, a build root) or decides what root runs next.
-	 * create_install_sql.php is the publish's own child: it writes the
+	 * verify_backup.php is the operator's check of a backup chain, started by
+	 * verify_backup.sh: the chain's folder and its key file are root's on
+	 * purpose, and the other choice would hand the machine's backup key to
+	 * the web user. create_install_sql.php is the publish's own child: it writes the
 	 * install's SQL into the tree a release is built from, on a box that
 	 * publishes. The last three load the server manager as root: the two publishing
 	 * tools, the one named plugin exception (D5), and the package fix runner,
@@ -60,6 +65,7 @@ final class RootEntry {
 		// restore), so the verdict is worked out by a process the web user
 		// cannot touch. As root it also writes the node's trusted key files.
 		'public_html/utils/verify_package.php',
+		'public_html/utils/verify_backup.php',
 		// Starts each suite as the web user, and a needs: [root] suite as root.
 		'public_html/tests/run.php',
 		'public_html/utils/create_install_sql.php',
@@ -73,8 +79,8 @@ final class RootEntry {
 	/**
 	 * Whether the rule acts. While false an unlisted root script is only
 	 * noted. The switch is this line in core, never a setting: a setting is
-	 * the web user's to write. Read by PathHelper from part 2b; nothing
-	 * reads it yet, and act() itself never tests it.
+	 * the web user's to write. PathHelper's one call of act() is the
+	 * one place that reads it; act() itself never tests it.
 	 */
 	const ACTS = false;
 
