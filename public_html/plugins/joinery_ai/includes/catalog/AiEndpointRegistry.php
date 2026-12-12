@@ -30,6 +30,7 @@ class AiCatalogException extends Exception {}
  *
  * See specs/joinery_ai_model_capability_resolution.md §1, §3a, §3b.
  *
+ * @version 1.6 - a reference entry matches a name whose colon is a dash (an operator's renamed copy)
  * @version 1.5 - a tag's size in millions (smollm2:135m) is read, so a tiny model grades basic
  * @version 1.4 - models_source local_server: the local endpoint lists what its server last reported
  *   (AiLocalModels), facts come from that report rather than a live /api/show per page, a reference
@@ -558,7 +559,10 @@ class AiEndpointRegistry {
         foreach ($ref['models'] ?? [] as $entry) {
             $match = (string)($entry['match'] ?? '');
             if ($match === '') continue;
-            if (fnmatch($match, $id, FNM_CASEFOLD)) return $entry;
+            // A copy an operator makes of a model is often named with a dash
+            // where the original has a colon (qwen3.6-35b-a3b-cap24k), and it
+            // is the same model: the two separators are read as one.
+            if (fnmatch(strtr($match, ':', '-'), strtr($id, ':', '-'), FNM_CASEFOLD)) return $entry;
         }
         return null;
     }

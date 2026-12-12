@@ -55,6 +55,7 @@
  * computer with nothing saved yet for that address, the form starts filled
  * with it.
  *
+ * @version 1.14 - a model reference entry matches a name whose colon is a dash, as the server grades it
  * @version 1.13 - the consent refusal shows only for a recipe on here; the panel names an AI-off domain itself
  * @version 1.12 - its page settings come from a JSON block the page writes (no inline script); a read before the block exists is not kept
  * Vanilla JS, jy-ui classes, no framework. @version 1.11 - no check on page load: the
@@ -226,8 +227,9 @@
 
 	/** fnmatch($glob, $name, FNM_CASEFOLD) for the reference list's globs. */
 	function globMatch(glob, name) {
-		var re = '^' + String(glob).replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$';
-		try { return new RegExp(re, 'i').test(String(name)); } catch (e) { return false; }
+		// A colon and a dash are one separator, as in AiEndpointRegistry::referenceEntryFor().
+		var re = '^' + String(glob).replace(/:/g, '-').replace(/[.+^${}()|\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$';
+		try { return new RegExp(re, 'i').test(String(name).replace(/:/g, '-')); } catch (e) { return false; }
 	}
 
 	/** AiEndpointRegistry::paramsFromTag(): billions announced by a tag, or null. */

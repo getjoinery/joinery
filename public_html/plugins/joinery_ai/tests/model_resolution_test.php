@@ -284,6 +284,43 @@ check(count(array_unique($runs)) === 1, 'the same requirement resolves identical
 	implode(',', array_unique($runs)));
 
 // ===========================================================================
+section('E2. Among equals, the operator\'s chosen model runs');
+// ===========================================================================
+
+$TWINS = $FIXTURE;
+$TWINS[0]['models'] = [
+	$model('local-small', 'basic'),
+	$model('aaa-first', 'capable'),
+	$model('local-mid', 'capable'),
+	$model('local-big', 'frontier'),
+];
+harness_set_setting_mem('joinery_ai_default_model', '');
+check(pick($req()->withMinTier('capable')->withTrustFloor('any'), $TWINS, $REFERENCE) === 'aaa-first',
+	'with no chosen model, equal local models fall to catalog order');
+harness_set_setting_mem('joinery_ai_default_model', 'local-mid');
+check(pick($req()->withMinTier('capable')->withTrustFloor('any'), $TWINS, $REFERENCE) === 'local-mid',
+	'the chosen model beats the one listed first');
+check(pick($req()->withMinTier('basic')->withTrustFloor('any'), $TWINS, $REFERENCE) === 'local-mid',
+	'and runs a job a smaller model would also clear');
+harness_set_setting_mem('joinery_ai_default_model', 'local-big');
+check(pick($req()->withMinTier('capable')->withTrustFloor('any'), $TWINS, $REFERENCE) === 'local-big',
+	'a chosen model above the floor runs too');
+harness_set_setting_mem('joinery_ai_default_model', 'local-small');
+check(pick($req()->withMinTier('capable')->withTrustFloor('any'), $TWINS, $REFERENCE) === 'aaa-first',
+	'a chosen model below the floor is never lifted past it');
+harness_set_setting_mem('joinery_ai_default_model', 'cloud-mid');
+check(pick($req()->withMinTier('capable')->withTrustFloor('any'), $TWINS, $REFERENCE) === 'aaa-first',
+	'a chosen cloud model never pulls a recipe off the operator\'s own hardware');
+harness_set_setting_mem('joinery_ai_default_model', 'trusted-top');
+check(pick($req()->withMinTier('frontier')->withTrustFloor('trusted')->withPolicy(AiModelResolver::POLICY_CHEAPEST), $FIXTURE, $REFERENCE) === 'trusted-top'
+	&& pick($req()->withMinTier('capable')->withTrustFloor('trusted')->withPolicy(AiModelResolver::POLICY_CHEAPEST), $FIXTURE, $REFERENCE) === 'local-mid',
+	'nor onto a costlier one');
+harness_set_setting_mem('joinery_ai_default_model', 'local-mid');
+check(pick($req()->withMinTier('capable')->withTrustFloor('any')->withPolicy(AiModelResolver::POLICY_BEST), $TWINS, $REFERENCE) === 'local-big',
+	'and under the most-capable policy the tier still ranks first');
+harness_set_setting_mem('joinery_ai_default_model', '');
+
+// ===========================================================================
 section('F. Fail closed');
 // ===========================================================================
 
@@ -519,6 +556,13 @@ with_catalog($FIXTURE, $REFERENCE, function () {
 		'a named reference entry matches by glob');
 	check((AiEndpointRegistry::referenceEntryFor('downgraded:70b-x')['tier'] ?? '') === 'basic',
 		'and overrides the ladder even downwards');
+	// An operator's renamed copy (dash where the original has a colon) is the same model.
+	check((AiEndpointRegistry::referenceEntryFor('downgraded-70b-cap8k')['tier'] ?? '') === 'basic',
+		'a copy named with a dash for the colon keeps its model\'s grade');
+	check((AiEndpointRegistry::referenceEntryFor('measured-9b-pintest')['basis'] ?? '') === 'measured',
+		'in both directions');
+	check(AiEndpointRegistry::referenceEntryFor('measured:19b') === null && AiEndpointRegistry::referenceEntryFor('measuredx9b') === null,
+		'and a different size or name still does not match');
 });
 
 // ===========================================================================

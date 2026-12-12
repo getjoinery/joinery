@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.8",
+    "version": "0.9.9",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -173,9 +173,9 @@
             "name": "joinery_ai_default_model",
             "default": "",
             "group": "model",
-            "label": "Default model for new chats",
+            "label": "Default model",
             "type": "text",
-            "helptext": "Which model a new conversation starts on, as your host or vendor names it. Chat is a pick-your-own surface, so this is taste rather than a requirement. Blank, or a model this install cannot reach, starts the chat on whatever is available. Recipes never read this - they state what they need instead."
+            "helptext": "Which model a new conversation starts on, as your host or vendor names it. Blank, or a model this install cannot reach, starts the chat on whatever is available. Recipes state what they need; when several models qualify equally (the same trust and price, as every model on your own machine is), the one named here runs."
         },
         {
             "name": "joinery_ai_hosted_privacy",

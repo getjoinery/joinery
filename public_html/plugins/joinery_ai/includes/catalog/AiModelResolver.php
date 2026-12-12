@@ -18,6 +18,9 @@
  *   fall-through to whatever happens to be available.
  *
  * See specs/joinery_ai_model_capability_resolution.md §5.
+ *
+ * @version 1.1 - owner 2026-12-12: among survivors of equal trust and price, the operator's chosen model
+ *   (joinery_ai_default_model) runs; before, the model server's listing order decided
  */
 class AiModelResolver {
 
@@ -194,14 +197,19 @@ class AiModelResolver {
     // ================= ordering =================
 
     /** Deterministic order for the survivors. A recipe's behaviour must not
-     *  drift between runs, so every comparison ends in catalog order. */
+     *  drift between runs, so every comparison ends in catalog order. The
+     *  operator's chosen model wins among survivors of equal trust and price. */
     private static function order(array $models, string $policy, bool $want_best = false): array {
         $index = [];
         foreach (array_keys(AiEndpointRegistry::catalog()) as $i => $id) $index[$id] = $i;
 
         $trust_rank = [AiModelRequirement::TRUST_LOCAL => 0, AiModelRequirement::TRUST_TRUSTED => 1, 'cloud' => 2];
+        // The model the operator chose (joinery_ai_default_model). It never
+        // beats trust, a tier the policy ranks first, or price; among the
+        // survivors those leave level, it is the one that runs.
+        $chosen = trim((string)Globalvars::get_instance()->get_setting('joinery_ai_default_model'));
 
-        usort($models, function (array $a, array $b) use ($policy, $index, $trust_rank, $want_best) {
+        usort($models, function (array $a, array $b) use ($policy, $index, $trust_rank, $want_best, $chosen) {
             if ($policy === self::POLICY_BEST) {
                 $t = AiModelRequirement::tierRank($b['tier']) <=> AiModelRequirement::tierRank($a['tier']);
                 if ($t !== 0) return $t;
@@ -221,6 +229,12 @@ class AiModelResolver {
             }
             $c = self::rateOf($a) <=> self::rateOf($b);
             if ($c !== 0) return $c;
+            // Equally trusted and equally priced (every model on the
+            // operator's own box is free): the one the operator chose runs,
+            // not whichever the model server happens to list first.
+            if ($chosen !== '' && ($a['id'] === $chosen) !== ($b['id'] === $chosen)) {
+                return $a['id'] === $chosen ? -1 : 1;
+            }
             if ($policy !== self::POLICY_BEST && !$want_best) {
                 // Among equally-priced survivors, take the LEAST capable one
                 // that still clears the floor. On a local box every model is

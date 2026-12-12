@@ -904,7 +904,7 @@ question is the model on their own box, and nobody should have to grade one.
 there means "you may send here"), the reference is advisory for grading, and
 merging them would let a reference entry become routable by accident.
 
-Named entries match by glob and win; otherwise a size ladder grades the model from
+Named entries match by glob (a colon and a dash in a name are read as one separator, so an operator's renamed copy keeps its model's grade) and win; otherwise a size ladder grades the model from
 the parameter count parsed out of its tag. Where a tag carries more than one count
 the **largest** wins — `35b-a3b` is a 35B model with 3B active per token. Only a tag
 with nothing readable in it falls to `basic`, which is the one genuinely unknown
@@ -1105,11 +1105,13 @@ The fallback rung is `standard` for a pipeline recipe, `frontier` for agent mode
      decision someone can be pointed at.
    - `cheapest` — lowest cost per Mtok, ignoring trust beyond the floor.
    - `best` — highest tier that clears the floor, then cheapest.
-3. **Tie-break** deterministically: cheaper first, then the least capable model that
-   still clears the floor, then catalog order. A recipe must not drift between runs.
-   The middle step matters on a local box, where every model is free and dollars
-   separate nothing: running a 35B to answer "is this an advertisement" spends GPU
-   that a qualifying 9B would not. For the local endpoint, catalog order is the
+3. **Tie-break** deterministically: cheaper first, then the model the operator chose
+   (`joinery_ai_default_model`), then the least capable model that still clears the
+   floor, then catalog order. A recipe must not drift between runs. On a local box
+   every model is free and dollars separate nothing, so the operator's chosen model
+   runs every recipe it qualifies for. With no chosen model, or one that does not
+   qualify, the least capable step decides: running a 35B to answer "is this an
+   advertisement" spends GPU that a qualifying 9B would not. For the local endpoint, catalog order is the
    server's models with measured reference entries first, then research entries,
    then the rest, each by name; a model nobody has rated never wins a tie-break
    from a measured one.
@@ -1451,7 +1453,7 @@ machine, Cloud AI services, Optional tools, Chat, Limits and Advanced. The setup
 | `joinery_ai_fireworks_api_key` / `joinery_ai_fireworks_base_url` | likewise for Fireworks |
 | `joinery_ai_venice_api_key` | likewise for Venice (its address is fixed in the catalog) |
 | `joinery_ai_hosted_api_key` | managed: the hosted AI credit key, written by `utils/hosted_ai_settings.php`; setting it makes the hosted endpoint available |
-| `joinery_ai_default_model` | which model a new **chat** starts on. Recipes never read it |
+| `joinery_ai_default_model` | which model a new **chat** starts on, and the one a recipe runs on among qualifying models of equal trust and price. It never lifts a recipe past its floors or onto a costlier model |
 
 **Clearing an API key is how you take an endpoint out of play** — an endpoint with no key
 contributes nothing to resolution. That is why there is no separate disable switch. For
