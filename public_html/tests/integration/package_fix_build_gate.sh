@@ -423,5 +423,48 @@ chk "a .deb is taken only as a plain file of the account's with one name" "$(gre
 ln -s /etc/hostname "$T/planted.deb"
 chk "  and that test refuses a link" "$(left="$T/planted.deb"; BUILDER_UID="$(id -u)"; [[ -f "$left" && ! -L "$left" && "$(stat -c '%u %h' "$left")" == "$BUILDER_UID 1" ]] && echo taken || echo refused)" "refused"
 
+# --- build_root.sh: the disk a build keeps free, and a dead build's files -----
+# (glibc's build filled dev's disk on 2026-12-12, and stopping it left its files.)
+BR="$ROOT/maintenance_scripts/install_tools/fixes/build_root.sh"
+DB="$T/diskbase"; mkdir -p "$DB"
+br() {  # AVAIL_KB then a command of build_root.sh's own
+    local gate_avail="$1"; shift
+    ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { echo "$gate_avail"; }; "$@" ) 2>&1
+}
+G=$((1024 * 1024))
+chk "a source never built here needs 2 GiB above the 5 GiB floor: 7 GiB free starts" "$(br $((7 * G)) disk_room_for jfixture > /dev/null; echo $?)" "0"
+chk "  and a little under 7 GiB is refused" "$(br $((7 * G - 1)) disk_room_for jfixture > /dev/null; echo $?)" "1"
+chk "  saying what it needs and what the machine has" "$(br $((6 * G)) disk_room_for jfixture | grep -c "jfixture's build writes about 2.0 GiB .* needs 7.0 GiB free; this machine has 6.0 GiB.*nothing was written")" "1"
+br 0 disk_record_need jfixture $((12 * G)) > /dev/null
+chk "what a build wrote is what its next build needs" "$(br 0 disk_need_kb jfixture)" "$((12 * G))"
+chk "  16.9 GiB free does not start a build that wrote 12" "$(br $((17 * G - 1)) disk_room_for jfixture > /dev/null; echo $?)" "1"
+chk "  17 GiB does" "$(br $((17 * G)) disk_room_for jfixture > /dev/null; echo $?)" "0"
+chk "  and another source is not held to it" "$(br $((7 * G)) disk_room_for other > /dev/null; echo $?)" "0"
+echo junk > "$DB/needs/jfixture"
+chk "a record that is not a number is the first-build guess" "$(br 0 disk_need_kb jfixture)" "$((2 * G))"
+chk "free space that cannot be read refuses the build" "$(br '' disk_room_for other > /dev/null; echo $?)" "1"
+# The watcher: under the floor it marks the run and stops what runs in it.
+mkdir -p "$DB/run.777/upper" "$DB/run.777/merged"
+chk "under the floor the watcher marks the run" "$( ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { echo $((5 * G - 1)); }; sleep() { command sleep 0.1; }; TARGET="$DB/run.777/merged"; disk_watch "$DB/run.777"; wait "$DISK_WATCH_PID"; cat "$DB/run.777/disk-short" ) 2>&1)" "$((5 * G - 1))"
+rm -f "$DB/run.777/disk-short"
+chk "at the floor it does not" "$( ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { echo $((5 * G)); }; sleep() { command sleep 0.1; }; TARGET="$DB/run.777/merged"; disk_watch "$DB/run.777"; command sleep 0.6; disk_watch_stop; [ -e "$DB/run.777/disk-short" ] && echo marked || echo clear ) 2>&1)" "clear"
+# A dead build's run folder is cleared; nothing else in the build folder is.
+echo x > "$DB/run.777/upper/big"; mkdir -p "$DB/resolute" "$DB/out"; echo keep > "$DB/out/kept"
+mkdir -p "$DB/run.person" "$T/linked"; ln -s "$T/linked" "$DB/run.888"
+br 0 clear_dead_runs > /dev/null
+chk "a dead build's run folder is set aside under the lock" "$([ -e "$DB/run.777" ] && echo there || echo gone) $([ -d "$DB/clearing.run.777" ] && echo aside)" "gone aside"
+chk "  and removed after it" "$(br 0 clear_set_aside | grep -c "cleared a dead build's files: run.777"); $([ -e "$DB/clearing.run.777" ] && echo there || echo gone)" "1; gone"
+chk "  a folder that is not run.<number>, and a link, are left" "$([ -d "$DB/run.person" ] && echo kept) $([ -L "$DB/run.888" ] && [ -d "$T/linked" ] && echo kept)" "kept kept"
+rm -rf "$DB/run.person" "$DB/run.888"
+chk "  and the root, the needs and the output are left" "$([ -d "$DB/resolute" ] && [ -f "$DB/needs/jfixture" ] && [ -f "$DB/out/kept" ] && echo kept)" "kept"
+chk "  a folder outside the build folder is never removed" "$(mkdir -p "$T/elsewhere/run.1"; br 0 remove_run "$T/elsewhere/run.1" > /dev/null; [ -d "$T/elsewhere/run.1" ] && echo kept)" "kept"
+chk "a build clears dead runs and checks the room before it writes" "$(sed -n '/^build() {/,/^}/p' "$BR" | grep -n -E '^    (clear_dead_runs|disk_room_for "\$source"|mount_for_run)$' | head -n 3 | cut -d: -f2 | tr -d ' ' | tr '\n' ' ')" 'clear_dead_runs disk_room_for"$source" mount_for_run '
+chk "a run folder is removed only once nothing is mounted under it, and never across a mount" "$(sed -n '/^remove_run() {/,/^}/p' "$BR" | grep -c -E '^    detach_run "\$run" \|\| return 1$|^    rm -rf --one-file-system "\$run"$')" "2"
+chk "each mount is made private before any is unmounted, and one that cannot be refuses" "$(sed -n '/^detach_run() {/,/^}/p' "$BR" | grep -n -E 'mount --make-rprivate "\$m"|umount -l "\$m"|return 1' | head -n 3 | cut -d: -f2 | awk '{print $1}' | tr '\n' ' ')" "mount return [[ "
+chk "a build's own unmount makes a mount private first and leaves one it cannot" "$(sed -n '/^unmount_all() {/,/^}/p' "$BR" | grep -c -E '^        if mount --make-rprivate "\$\{MOUNTED\[\$i\]\}" 2>/dev/null; then$|^            umount -l "\$\{MOUNTED\[\$i\]\}" 2>/dev/null \|\| true$|left mounted')" "3"
+chk "a mount is matched from the start of its path" "$( ( source "$BR"; findmnt() { printf '%s\n' /x/run.1/merged /other/root/x/run.1/merged/dev /x/run.10/merged; }; mounts_under /x/run.1 | tr '\n' ' ' ) 2>&1)" "/x/run.1/merged "
+chk "clean gives the lock up before the slow removal" "$(sed -n '/^clean() {/,/^}/p' "$BR" | grep -n -E '^    (clear_dead_runs|exec 9>&-|clear_set_aside)$' | cut -d: -f2 | tr -d ' ' | tr '\n' ' ')" "clear_dead_runs exec9>&- clear_set_aside "
+chk "a stop signal ends a build through its cleanup" "$(sed -n '/^build() {/,/^}/p' "$BR" | grep -c "trap 'exit 143' TERM INT HUP")" "1"
+
 echo "RESULT: ${passed} passed, ${failed} failed"
 [ "$failed" -eq 0 ]

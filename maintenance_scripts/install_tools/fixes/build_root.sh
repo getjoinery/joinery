@@ -3,6 +3,14 @@
 # build_root.sh - the Ubuntu 26.04 build root the publishing machine builds
 # package fixes in (specs/package_fixes_ahead_of_ubuntu.md WP1).
 #
+# Version: 1.7 - a build keeps the disk's floor free: it is refused when the machine lacks the room that
+#                source's build took before, and stopped when free space falls under the floor (glibc's
+#                build filled dev's disk, 2026-12-12); a dead build's overlay (a stopped or killed build)
+#                is cleared before the next build and by the new clean; a stop signal ends a build
+#                through its cleanup. Clearing makes each mount private before unmounting it, matches
+#                mounts from the start of the path, takes only run.<number> folders that are not
+#                links, and holds the build lock only while it stops and unmounts; a build's own unmount
+#                makes each mount private first too (reviewer2 F7-F10, F14, F15)
 # Version: 1.6 - build names the account number build.sh builds as (BUILD_UID), one no account, group or
 #                process of this machine has: the root shares this machine's account numbers, and the
 #                number the root's own useradd picked was an account's here (joinery-jail's on dev)
@@ -59,6 +67,10 @@
 #                                           OUT_DIR/tree (the unpacked source,
 #                                           Ubuntu's patches applied). Takes the
 #                                           build lock: never during a build.
+#   build_root.sh clean                     Root. Clears what a stopped or killed
+#                                           build left (its overlay and everything
+#                                           it wrote). Takes the build lock: never
+#                                           during a build. A build does this first.
 #   build_root.sh newest SRC                Root. Prints the newest version of
 #                                           source SRC in 26.04's -security pocket
 #                                           (the release pocket when -security has
@@ -71,6 +83,13 @@
 # keeps each source's build dependencies once installed (PHP's and
 # PostgreSQL's are each about 1 GB), plus several GB under its /var/tmp while
 # a build runs.
+#
+# Disk. A build writes from 1 GB to over 10 (glibc) and gives it all back when
+# it ends. It never takes the machine under the floor the disk alarm keeps
+# (DISK_FLOOR_KB): a build that reaches it is stopped and its files removed,
+# and what it had written is recorded in needs/<source>, as is what a finished
+# build wrote. The next build of that source is refused before it starts
+# unless the machine has that much room above the floor.
 
 set -euo pipefail
 
@@ -85,6 +104,14 @@ KEYRING="/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 DEBOOTSTRAP_SCRIPT="/usr/share/debootstrap/scripts/gutsy"
 TOOLCHAIN="ca-certificates build-essential dpkg-dev fakeroot debhelper xz-utils util-linux"
 CREATE_CMD="sudo bash ${HERE}/build_root.sh create"
+# What a build leaves free: the fixed floor of the node's own disk alarm
+# (disk_headroom: under 5 GiB fails).
+DISK_FLOOR_KB=$((5 * 1024 * 1024))
+# The room asked for above the floor for a source never built here.
+DISK_FIRST_BUILD_KB=$((2 * 1024 * 1024))
+# Added to what a stopped build had written: it needed more than that.
+DISK_STOPPED_MORE_KB=$((2 * 1024 * 1024))
+NEEDS="$BASE/needs"
 # The number of the account build.sh builds and tests as inside the root. The
 # root has its own account list and this machine's kernel: a number an account
 # here also has would let the build signal and trace that account's processes.
@@ -133,8 +160,16 @@ stop_leftovers() {
 unmount_all() {
     local i
     stop_leftovers
+    # Private first, everything under it too: a stop that lands between binding
+    # this machine's /dev or /sys and making the bind a slave leaves it shared
+    # under the overlay, and unmounting that would unmount the machine's own.
+    # One that cannot be made private stays mounted, and remove_run says so.
     for (( i=${#MOUNTED[@]}-1; i>=0; i-- )); do
-        umount -l "${MOUNTED[$i]}" 2>/dev/null || true
+        if mount --make-rprivate "${MOUNTED[$i]}" 2>/dev/null; then
+            umount -l "${MOUNTED[$i]}" 2>/dev/null || true
+        else
+            echo "package fix build root: ${MOUNTED[$i]} could not be made private; left mounted" >&2
+        fi
     done
     MOUNTED=()
 }
@@ -145,6 +180,113 @@ mount_for_run() {
     mount --rbind /sys "$TARGET/sys" && mount --make-rslave "$TARGET/sys" && MOUNTED+=("$TARGET/sys")
     mount --rbind /dev "$TARGET/dev" && mount --make-rslave "$TARGET/dev" && MOUNTED+=("$TARGET/dev")
     cp -L /etc/resolv.conf "$TARGET/etc/resolv.conf"
+}
+disk_avail_kb() { df -Pk "$BASE" | awk 'NR == 2 { print $4 }'; }
+gib() { awk -v k="$1" 'BEGIN { printf "%.1f GiB", k / 1048576 }'; }
+# What SOURCE's build is known to write, in KB: its last build's, or the first-build guess.
+disk_need_kb() {  # SOURCE
+    local n=""
+    [[ -f "$NEEDS/$1" ]] && n="$(head -n 1 "$NEEDS/$1" 2>/dev/null)"
+    [[ "$n" =~ ^[0-9]+$ ]] && echo "$n" || echo "$DISK_FIRST_BUILD_KB"
+}
+disk_record_need() {  # SOURCE KB
+    mkdir -p "$NEEDS"
+    echo "$2" > "$NEEDS/$1"
+}
+# Refuse a build the machine has no room for, before it writes anything.
+disk_room_for() {  # SOURCE
+    local avail need
+    avail="$(disk_avail_kb)"
+    need="$(disk_need_kb "$1")"
+    [[ "$avail" =~ ^[0-9]+$ ]] || die "could not read the free space of ${BASE}"
+    (( avail >= need + DISK_FLOOR_KB )) || die "not built: ${1}'s build writes about $(gib "$need") and a build keeps $(gib "$DISK_FLOOR_KB") of the disk free, so it needs $(gib $((need + DISK_FLOOR_KB))) free; this machine has $(gib "$avail"). Free space on it or give it a larger disk; nothing was written"
+}
+# While a build runs: under the floor, mark the run and stop everything in it.
+DISK_WATCH_PID=""
+disk_watch() {  # RUN_DIR
+    local run="$1" avail
+    (
+        while sleep 10; do
+            avail="$(disk_avail_kb)"
+            [[ "$avail" =~ ^[0-9]+$ ]] || continue
+            if (( avail < DISK_FLOOR_KB )); then
+                echo "$avail" > "$run/disk-short"
+                stop_leftovers
+                exit 0
+            fi
+        done
+    ) 9>&- &
+    DISK_WATCH_PID=$!
+}
+disk_watch_stop() {
+    [[ -n "$DISK_WATCH_PID" ]] || return 0
+    kill "$DISK_WATCH_PID" 2>/dev/null || true
+    wait "$DISK_WATCH_PID" 2>/dev/null || true
+    DISK_WATCH_PID=""
+}
+# Every mount point under DIR, deepest first. Anchored at the start of the
+# path: the same text inside another root's view of this machine is not ours.
+mounts_under() {  # DIR
+    findmnt -rn -o TARGET | awk -v p="$1/" 'index($0, p) == 1' | sort -r
+}
+# Unmount everything under a run folder; 1 when anything remains. Each mount is
+# made private first: a build killed between binding this machine's /dev or
+# /sys and making the bind a slave leaves it shared, and unmounting a shared
+# bind would unmount the machine's own.
+detach_run() {  # RUN_DIR
+    local run="$1" m
+    while read -r m; do
+        [[ -n "$m" ]] || continue
+        mount --make-rprivate "$m" 2>/dev/null || {
+            echo "package fix build root: ${m} could not be made private; ${run} is left in place" >&2
+            return 1
+        }
+    done < <(mounts_under "$run" | sort)
+    while read -r m; do
+        [[ -n "$m" ]] && umount -l "$m" 2>/dev/null || true
+    done < <(mounts_under "$run")
+    if [[ -n "$(mounts_under "$run")" ]]; then
+        echo "package fix build root: ${run} still has mounts; left in place" >&2
+        return 1
+    fi
+}
+# Remove a build's run folder (or one set aside for clearing). Never a link,
+# never while anything is still mounted under it, never across a mount: its
+# /dev and /sys are this machine's own.
+remove_run() {  # RUN_DIR
+    local run="$1"
+    [[ -n "$run" && ( "$run" == "$BASE"/run.[0-9]* || "$run" == "$BASE"/clearing.run.[0-9]* ) ]] || return 0
+    [[ -d "$run" && ! -L "$run" ]] || return 0
+    detach_run "$run" || return 1
+    rm -rf --one-file-system "$run"
+}
+# With the build lock held, every run folder here (run.<pid>) is a dead
+# build's: one that was stopped or killed, or cut off when the machine went
+# down. What still runs in it is stopped, it is unmounted, and it is set aside
+# under a name no build uses. That much is quick; removing it is not, and
+# needs no lock (clear_set_aside).
+clear_dead_runs() {
+    local d to
+    for d in "$BASE"/run.[0-9]*; do
+        [[ -d "$d" && ! -L "$d" ]] || continue
+        TARGET="$d/merged"
+        stop_leftovers
+        detach_run "$d" || continue
+        to="$BASE/clearing.${d##*/}"
+        [[ ! -e "$to" ]] || to="$to.$$"
+        mv -T "$d" "$to" || true
+    done
+    TARGET="$ROOT"
+}
+# Remove what clear_dead_runs set aside, now or in a run that was cut off.
+clear_set_aside() {
+    local d kb name
+    for d in "$BASE"/clearing.run.[0-9]*; do
+        [[ -d "$d" && ! -L "$d" ]] || continue
+        kb="$(du -sk "$d" 2>/dev/null | cut -f1)"
+        name="${d##*/clearing.}"
+        remove_run "$d" && say "cleared a dead build's files: ${name}, $(gib "${kb:-0}")"
+    done
 }
 in_root() { chroot "$TARGET" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LANG=C.UTF-8 DEBIAN_FRONTEND=noninteractive "$@"; }
 
@@ -212,6 +354,11 @@ build() {  # RECIPE_DIR OUT_DIR
     exec 9> "$LOCK"
     flock -n 9 || die "another package fix build is running"
     build_uid_free
+    clear_dead_runs
+    clear_set_aside
+    disk_room_for "$source"
+    # A stop (systemctl stop, a person's Ctrl-C) ends through the cleanup below.
+    trap 'exit 143' TERM INT HUP
     # The root itself is only brought up to date.
     TARGET="$ROOT"
     trap unmount_all EXIT
@@ -228,7 +375,7 @@ build() {  # RECIPE_DIR OUT_DIR
     mount -t overlay overlay -o "lowerdir=$ROOT,upperdir=$run/upper,workdir=$run/work" "$run/merged" \
         || die "could not make the build's overlay of ${ROOT}"
     MOUNTED+=("$run/merged")
-    trap 'unmount_all; rm -rf "'"$run"'"' EXIT
+    trap 'disk_watch_stop; unmount_all; remove_run "'"$run"'"' EXIT
     TARGET="$run/merged"
     mount_for_run
     mkdir -p "$TARGET/root/fixes"
@@ -238,14 +385,24 @@ build() {  # RECIPE_DIR OUT_DIR
     [[ -d "$HERE/upstream_keys" ]] && cp -r "$HERE/upstream_keys" "$TARGET/root/fixes/"
     cp -r "$recipe" "$TARGET/root/fixes/$source"
     # Without the lock's descriptor: nothing the build starts can hold the lock.
-    in_root env JOINERY_BUILD_UID="$BUILD_UID" bash /root/fixes/build.sh "/root/fixes/$source" /root/fix-out 9>&-
+    disk_watch "$run"
+    local rc=0 wrote
+    in_root env JOINERY_BUILD_UID="$BUILD_UID" bash /root/fixes/build.sh "/root/fixes/$source" /root/fix-out 9>&- || rc=$?
+    disk_watch_stop
     stop_leftovers
+    wrote="$(du -sk "$run/upper" 2>/dev/null | cut -f1)"
+    if [[ -f "$run/disk-short" ]]; then
+        disk_record_need "$source" $(( ${wrote:-0} + DISK_STOPPED_MORE_KB ))
+        die "stopped ${source}'s build: the disk ran short ($(gib "$(head -n 1 "$run/disk-short")") free, and a build keeps $(gib "$DISK_FLOOR_KB") free). It had written $(gib "${wrote:-0}") and its files are removed. Free space on this machine or give it a larger disk"
+    fi
+    [[ "$rc" -eq 0 ]] || exit "$rc"
+    [[ "${wrote:-0}" =~ ^[1-9][0-9]*$ ]] && disk_record_need "$source" "$wrote"
     built="$(ls "$TARGET/root/fix-out/"*.tar.xz 2>/dev/null | head -n 1)"
     [[ -n "$built" && -f "$built.sha256" ]] || die "build.sh left no archive"
     cp -f "$built" "$built.sha256" "$out/"
     unmount_all
-    rm -rf "$run"
-    trap - EXIT
+    remove_run "$run"
+    trap - EXIT TERM INT HUP
     say "built $(basename "$built")"
 }
 
@@ -315,11 +472,26 @@ newest() {  # SRC
     die "Ubuntu's archive lists no ${src} source in resolute-security or resolute"
 }
 
+clean() {
+    need_root
+    [[ -d "$BASE" ]] || { say "no build folder at ${BASE}; nothing to clear"; return 0; }
+    exec 9> "$LOCK"
+    flock -n 9 || die "a package fix build is running"
+    clear_dead_runs
+    # The removal can take minutes and holds no lock: a build may start meanwhile.
+    exec 9>&-
+    clear_set_aside
+}
+
+# Sourced (the gate reads the functions): nothing runs.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+
 case "${1:-}" in
     create) create ;;
+    clean)  clean ;;
     check)  check ;;
     build)  [[ $# -eq 3 ]] || die "usage: build_root.sh build RECIPE_DIR OUT_DIR"; build "$2" "$3" ;;
     source) [[ $# -eq 4 ]] || die "usage: build_root.sh source SRC VERSION OUT_DIR"; fetch_source "$2" "$3" "$4" ;;
     newest) [[ $# -eq 2 ]] || die "usage: build_root.sh newest SRC"; newest "$2" ;;
-    *)      die "usage: build_root.sh create | check | build RECIPE_DIR OUT_DIR | source SRC VERSION OUT_DIR | newest SRC" ;;
+    *)      die "usage: build_root.sh create | check | clean | build RECIPE_DIR OUT_DIR | source SRC VERSION OUT_DIR | newest SRC" ;;
 esac
