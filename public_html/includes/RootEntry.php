@@ -24,14 +24,22 @@
  * or slow a tool: every failure is swallowed, here and at the call, and a
  * busy file is not waited for.
  *
+ * @version 1.1 - ROOT_TOOLS takes the four tools the fleet's notes named that are root's own: the test
+ *                runner, composer_prune.php, verify_package.php, and the package fix runner. A script
+ *                under a tests/ folder is noted by its own path: grouped as tests/*, one old line hid
+ *                every later one
  * @version 1.0
  */
 final class RootEntry {
 
 	/**
 	 * Root's own tools, by path under the site root. A listed tool stays root.
-	 * The last two are the publishing tools, the one named exception that
-	 * loads a plugin as root (D5).
+	 * Each is here because it writes what only root may (the code tree,
+	 * vendor/, root's key files, a build root) or decides what root runs next.
+	 * The last three load the server manager as root: the two publishing
+	 * tools, the one named plugin exception (D5), and the package fix runner,
+	 * listed as what is root today (whether it stays a D5 pair is the owner's
+	 * to decide before listed tools run core-only, spec WP9 Q6).
 	 */
 	const ROOT_TOOLS = array(
 		'public_html/utils/upgrade.php',
@@ -41,10 +49,19 @@ final class RootEntry {
 		'public_html/utils/install_dns_credential.php',
 		'public_html/utils/install_backup_target.php',
 		'public_html/utils/composer_install_if_needed.php',
+		// The upgrade's last step: swaps vendor/ in the root-owned tree.
+		'public_html/utils/composer_prune.php',
+		// Root acts on its verdict (a host installer, a package fix, a
+		// restore), so the verdict is worked out by a process the web user
+		// cannot touch. As root it also writes the node's trusted key files.
+		'public_html/utils/verify_package.php',
+		// Starts each suite as the web user, and a needs: [root] suite as root.
+		'public_html/tests/run.php',
 		'maintenance_scripts/sysadmin_tools/install_bundle.php',
 		'maintenance_scripts/sysadmin_tools/mail_log_summary.php',
 		'public_html/plugins/server_manager/includes/publish_upgrade.php',
 		'public_html/plugins/server_manager/utils/write_commit_map.php',
+		'public_html/plugins/server_manager/includes/package_fix_auto.php',
 	);
 
 	/** Where the agent keeps the signed copy of a script it runs in place of an edited one, mirroring the tree. */
@@ -116,7 +133,7 @@ final class RootEntry {
 	/**
 	 * The name a note gives an entry script. A script under the site root, or
 	 * the agent's signed copy of one, is named by its path under the site
-	 * root; test scripts once per tests/ folder; anything else by its full
+	 * root; anything else by its full
 	 * path; a process with no script file as '(no entry script)'.
 	 */
 	public static function label(string $script, string $site_root): string {
@@ -127,9 +144,6 @@ final class RootEntry {
 		$relative = self::relative($script, $site_root);
 		if ($relative === null) {
 			return self::clean($real);
-		}
-		if (preg_match('#^(.*?/)?tests/#', $relative, $m)) {
-			return self::clean($m[0] . '*');
 		}
 		return self::clean($relative);
 	}

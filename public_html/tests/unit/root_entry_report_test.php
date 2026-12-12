@@ -43,7 +43,7 @@ section('What is noted, and under what name');
 check(RootEntry::label($site . '/maintenance_scripts/sysadmin_tools/site_census.php', $site) === 'maintenance_scripts/sysadmin_tools/site_census.php',
 	'a script under the site root is named by its path under it');
 check(RootEntry::listed($site . '/public_html/utils/../utils/upgrade.php', $site) === true, 'the path is resolved before it is compared');
-check(RootEntry::label(__FILE__, $site) === 'public_html/tests/*', 'a test script is noted once for its tests/ folder', (string)RootEntry::label(__FILE__, $site));
+check(RootEntry::label(__FILE__, $site) === 'public_html/tests/unit/root_entry_report_test.php', 'a test script is noted by its own path, like any other', (string)RootEntry::label(__FILE__, $site));
 check(RootEntry::label('', $site) === '(no entry script)', 'a process with no script is named as such');
 check(RootEntry::label('Standard input code', $site) === '(no entry script)', 'php -r has no script file');
 // A site of this suite's own, so what is outside it is certain.
@@ -64,6 +64,17 @@ check($odd_label !== '' && strpos($odd_label, "\t") === false, 'a name is one li
 
 check(RootEntry::listed('', $site) === false && RootEntry::listed($site . '/maintenance_scripts/sysadmin_tools/site_census.php', $site) === false, 'no script, and an unlisted one, are not root\'s tools');
 check(RootEntry::listed($site . '/maintenance_scripts/sysadmin_tools/set_recovery_key.php', $site) === false, 'the recovery key report only reads, so it is not listed');
+// What the fleet's notes named (WP9): four are root's own and listed; the
+// rest become the web user when the rule acts.
+foreach (array('public_html/utils/composer_prune.php', 'public_html/utils/verify_package.php', 'public_html/tests/run.php',
+	'public_html/plugins/server_manager/includes/package_fix_auto.php') as $named) {
+	check(in_array($named, RootEntry::ROOT_TOOLS, true), 'named by the fleet and root\'s own, so listed: ' . $named);
+}
+check(RootEntry::listed($site . '/public_html/utils/agent_control.php', $site) === false, 'agent_control.php only writes a setting, so it is not listed');
+check(RootEntry::listed($site . '/public_html/utils/fleet_enroll.php', $site) === false, 'fleet_enroll.php only writes settings, so it is not listed');
+check(RootEntry::listed($site . '/public_html/tests/unit/root_entry_report_test.php', $site) === false && RootEntry::label($site . '/public_html/tests/unit/root_entry_report_test.php', $site) === 'public_html/tests/unit/root_entry_report_test.php',
+	'a suite is not the runner: it is still noted, by its own path, so an old tests/* line hides nothing');
+check(count(RootEntry::ROOT_TOOLS) === 15, 'the list is fifteen tools; a new one is a decision', (string)count(RootEntry::ROOT_TOOLS));
 check(RootEntry::entryScript() === realpath(__FILE__) || RootEntry::entryScript() === __FILE__, 'the entry script is the file PHP opened, as an absolute path', RootEntry::entryScript());
 $from_elsewhere = trim((string)shell_exec('cd ' . escapeshellarg(dirname(__DIR__)) . ' && php -r ' . escapeshellarg('require "lib/../../includes/PathHelper.php"; echo "[" . RootEntry::entryScript() . "]";') . ' 2>/dev/null'));
 check($from_elsewhere === '[]', 'php -r has no entry script', $from_elsewhere);
