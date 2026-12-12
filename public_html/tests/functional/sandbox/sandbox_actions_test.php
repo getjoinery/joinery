@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_actions
  *
+ * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - a sessionless action is a webhook (phase 2, its own suite sandbox_webhooks); one with auth is refused
  * @version 1.1 - reviewer2 R1-R4: the caller held to the descriptor's level and setting by call() itself, key-only
  *                actions never offered to the assistant, a changed logic file refused until a sync, a use function line
@@ -243,7 +244,7 @@ try {
 	$r = SandboxActions::call($name, 'tidy', array('folder' => 'x'), $member, 0);
 	check(($r->data['http_status'] ?? null) === 500 && !SandboxActions::neverRan($r), 'A failure is 500');
 	// Both UI slots held: busy, and never ran.
-	$dir = rtrim(PathHelper::getSiteRoot(), '/') . '/cache/sandbox';
+	$dir = sandbox_lock_dir();   // this run's own lock folder (tests/lib/sandbox.php)
 	$held = array();
 	for ($i = 0; $i < SandboxHost::UI_SLOTS; $i++) {
 		$fh = fopen($dir . '/ui_slot_' . $i . '.lock', 'c');

@@ -31,6 +31,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_webhooks
  *
+ * @version 1.2 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.1 - reviewer2 R1-R3: an unapproved webhook is not in the catalog; a changed file's refusal comes after
  *                the counts, writing no row past them; a refusal speaks of an address
  * @version 1.0
@@ -162,7 +163,7 @@ try {
 	SandboxActions::$raw_body = $body;
 
 	section('Load');
-	$dir = rtrim(PathHelper::getSiteRoot(), '/') . '/cache/sandbox';
+	$dir = sandbox_lock_dir();   // this run's own lock folder (tests/lib/sandbox.php)
 	$n = hexdec(substr(hash('sha256', IpAddress::network('198.51.100.21')), 0, 8)) % SandboxHost::NETWORK_LOCKS;
 	$fh = fopen($dir . '/anon_net_' . $n . '.lock', 'c');
 	flock($fh, LOCK_EX);

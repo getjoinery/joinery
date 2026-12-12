@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_plain_pages
  *
+ * @version 1.2 - every check of a drawn page prints the draw's result, so a refusal shows its reason (SandboxPages 1.9)
  * @version 1.1 - reviewer2 H1, H2, H3: a post naming another plugin, a GET form submitted as a browser does, the contained box
  * @version 1.0
  */
@@ -104,7 +105,7 @@ $checks = function (string $name, string $label, User $admin, User $member) use 
 
 	$r = harness_call_logic($admin_logic, 'admin_sandbox_page_logic', array('plugin' => $name, 'page' => 'main', 'who' => 'Ann <b>'), 'POST');
 	$html = (string)($r->data['drawn']['html'] ?? '');
-	check(strpos($html, 'You said Ann &lt;b&gt;') !== false, $label . ': a POST reaches the view with its fields', $html);
+	check(strpos($html, 'You said Ann &lt;b&gt;') !== false, $label . ': a POST reaches the view with its fields', json_encode($r->data['drawn'] ?? $r->error));
 
 	// A form on this plugin's page that names another plugin and page in its
 	// body: the address decides, so it reaches this plugin's view (H1).
@@ -120,7 +121,7 @@ $checks = function (string $name, string $label, User $admin, User $member) use 
 		$_SERVER['REQUEST_METHOD'] = $method;
 	}
 	check(strpos((string)($r->data['drawn']['html'] ?? ''), 'You said Bo') !== false && ($r->data['plugin'] ?? '') === $name,
-		$label . ': a post naming another plugin in its body reaches this plugin\'s view', json_encode(array($r->data['plugin'] ?? null, $r->error)));
+		$label . ': a post naming another plugin in its body reaches this plugin\'s view', json_encode(array($r->data['plugin'] ?? null, $r->data['drawn'] ?? $r->error)));
 
 	// A GET form submitted as a browser does: the action's path, its query
 	// replaced by the form's fields (H3).

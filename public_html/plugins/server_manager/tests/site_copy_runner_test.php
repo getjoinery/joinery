@@ -14,6 +14,7 @@
  * the census compared informationally; Copy again and Discard; the node-id
  * word's builder, and the row swap made only in the answer to its result.
  *
+ * @version 1.14 - the release check asks a listener of the test's own, not the box's shared web server (a wide gate slowed it past the probe's wait)
  * @version 1.13 - a copy's server installs from its first boot: the payload's fields and script, and its report's complete()
  * @version 1.12 - a copy of a current source runs at the copy floor (0.8.580, the rotated key), not 0.8.497
  * @version 1.11 - a copy's install passes --keep-root-login only to a release that knows it, and sources sit at the
@@ -769,15 +770,29 @@ check(SiteCopyRunner::server_to_delete($copy) === '',
 section('The release a copy installs is asked of the site itself (B48)');
 
 // A site upgraded outside this node is on record at its old release until a
-// status check; a copy started then installed the old release. This site's
-// own pages answer with its release, under a URL that is not this node's own.
+// status check; a copy started then installed the old release. The site is a
+// listener of the test's own that answers with a release header, the way a
+// site's pages do: the box's own web server, shared with every suite a wide
+// gate runs, can take longer to answer than the probe waits.
 $confirm = new ReflectionMethod('SiteCopyRunner', 'confirm_source_release');
-$here = trim((string)LibraryFunctions::get_joinery_version());
-$stale = $mk_node('stale', array('mgn_site_url' => rtrim((string)LibraryFunctions::get_absolute_url(), '/') . '/login',
+$here = '0.8.401';
+$site_dir = harness_scratch_dir('site_copy_runner_release');
+file_put_contents($site_dir . '/router.php', "<?php header('X-Joinery-Version: " . $here . "'); echo 'ok';\n");
+$sock = @stream_socket_server('tcp://127.0.0.1:0');
+$site_port = $sock ? (int)substr((string)stream_socket_get_name($sock, false), strrpos((string)stream_socket_get_name($sock, false), ':') + 1) : 0;
+if ($sock) { fclose($sock); }
+$site_proc = proc_open(array('php', '-S', '127.0.0.1:' . $site_port, $site_dir . '/router.php'),
+	array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $site_pipes);
+harness_defer(function () use ($site_proc) {
+	if (is_resource($site_proc)) { proc_terminate($site_proc); proc_close($site_proc); }
+});
+for ($i = 0; $i < 100 && !($probe = @fsockopen('127.0.0.1', $site_port, $errno, $errstr, 0.2)); $i++) { usleep(50000); }
+if (!empty($probe)) { fclose($probe); }
+$stale = $mk_node('stale', array('mgn_site_url' => 'http://127.0.0.1:' . $site_port . '/login',
 	'mgn_joinery_version' => '0.8.400'));
 $confirm->invoke(null, $stale);
 $stale->load();
-check($here !== '' && (string)$stale->get('mgn_joinery_version') === $here,
+check($site_port > 0 && (string)$stale->get('mgn_joinery_version') === $here,
 	'a source on record at an old release takes the release its site says', (string)$stale->get('mgn_joinery_version') . ' vs ' . $here);
 $quiet = $mk_node('quiet', array('mgn_site_url' => 'http://127.0.0.1:9', 'mgn_joinery_version' => '0.8.400'));
 $confirm->invoke(null, $quiet);

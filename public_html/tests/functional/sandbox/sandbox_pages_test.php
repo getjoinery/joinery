@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_pages
  *
+ * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - its model is a model file; a table section names its own columns (spec sandboxed_plugin_model_files)
  * @version 1.1 - the platform's runner is the fence; a fixture with no plugin user is unavailable, saying why
  * @version 1.0
@@ -263,7 +264,7 @@ try {
 	$host = sandbox_stand_in_runner(array('on_ui' => array('ok' => true, 'output' => array('message' => 'Noted.'))));
 
 	section('Two UI calls at once, and no more');
-	$dir = rtrim(PathHelper::getSiteRoot(), '/') . '/cache/sandbox';
+	$dir = sandbox_lock_dir();   // this run's own lock folder (tests/lib/sandbox.php)
 	$held = array();
 	for ($i = 0; $i < SandboxHost::UI_SLOTS; $i++) {
 		$fh = fopen($dir . '/ui_slot_' . $i . '.lock', 'c');

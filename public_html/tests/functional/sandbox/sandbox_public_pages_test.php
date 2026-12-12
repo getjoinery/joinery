@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_public_pages
  *
+ * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - its model is a model file; an install is PluginManager's (spec sandboxed_plugin_model_files)
  * @version 1.1 - reviewer2 R1-R6: forms found by the cleaner, actions in the write cap, the request's own query
  *                names, reserved field names, a userless call always a visitor's, distinct cache keys
@@ -85,7 +86,7 @@ $count_limit_rows = function (string $network) use ($db): int {
 	$q->execute(array($network));
 	return (int)$q->fetchColumn();
 };
-$lock_dir = rtrim(PathHelper::getSiteRoot(), '/') . '/cache/sandbox';
+$lock_dir = sandbox_lock_dir();   // this run's own lock folder (tests/lib/sandbox.php)
 $hold = function (string $file) use ($lock_dir) {
 	if (!is_dir($lock_dir)) {
 		@mkdir($lock_dir, 0775, true);

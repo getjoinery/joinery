@@ -8,6 +8,7 @@
     $page->public_header([
         'is_valid_page' => $is_valid_page ?? false,
         'title'         => 'Confirm Recovery Address',
+        'credential_in_address' => true,
         'header_only'   => true,
     ]);
 ?>

@@ -8,6 +8,7 @@
     $page->public_header([
         'is_valid_page' => $is_valid_page,
         'title'         => 'Password Reset',
+        'credential_in_address' => true,
         'header_only'   => true,
     ]);
 ?>

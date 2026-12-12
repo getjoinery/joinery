@@ -47,6 +47,7 @@
  * share BACKGROUND_SLOTS of their own: each ask of a call holds a second web
  * worker, and a plugin that loops asks must not hold the worker pool.
  *
+ * @version 1.18 - $lock_dir: a test run's own folder for the call locks
  * @version 1.17 - a webhook's changed-file refusal comes after the counts; its refusals speak of an address, not a page
  *                (reviewer2 R2, R3)
  * @version 1.16 - webhook(): a sandboxed plugin's webhook, anyone's POST, in the anonymous pool, at most
@@ -633,8 +634,16 @@ class SandboxHost {
 	}
 
 	/** Where the call locks live, made if missing; null when it cannot be (logged). */
+	/**
+	 * The folder the call locks live in, or null for the site's own
+	 * (cache/sandbox). Tests give each run a folder of its own
+	 * (tests/lib/sandbox.php), so suites running side by side never take each
+	 * other's slots.
+	 */
+	public static $lock_dir = null;
+
 	private static function lockDir(): ?string {
-		$dir = rtrim(PathHelper::getSiteRoot(), '/') . '/cache/sandbox';
+		$dir = self::$lock_dir ?? (rtrim(PathHelper::getSiteRoot(), '/') . '/cache/sandbox');
 		if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
 			error_log('[SandboxHost] cannot make ' . $dir . ' for the call locks');
 			return null;

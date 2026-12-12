@@ -14,6 +14,8 @@
  *
  * Both clean themselves up at harness_finish().
  *
+ * @version 1.5 - each run takes the sandbox call locks in a folder of its own (sandbox_own_locks()), and holds a
+ *                fixture's fixed name while it runs (sandbox_hold_name()), so suites side by side never collide
  * @version 1.4 - sandbox_model_file(): a model file's text; teardown drops the fixture's tables by their pattern and
  *                the delete rules that name them
  * @version 1.3 - sandbox_fixture_plugin() takes a name, files for src/, and keep_folder
@@ -21,6 +23,64 @@
  * @version 1.1 - sandbox_fixture_plugin() switches sandboxed plugins on for the test (off by default)
  * @version 1.0
  */
+
+/**
+ * This run's own folder for the sandbox call locks (SandboxHost::$lock_dir):
+ * the site's slots are shared by every process on the box, so suites running
+ * side by side would take each other's and be told the plugin is busy.
+ */
+function sandbox_own_locks(): void {
+	if (SandboxHost::$lock_dir !== null) {
+		return;
+	}
+	SandboxHost::$lock_dir = harness_scratch_dir('sandbox_locks');
+	harness_defer(function () {
+		SandboxHost::$lock_dir = null;
+	});
+}
+
+/** The folder this run's sandbox call locks are in: hold one there to fill a slot. */
+function sandbox_lock_dir(): string {
+	sandbox_own_locks();
+	return (string)SandboxHost::$lock_dir;
+}
+
+/**
+ * Hold a fixture's fixed name for this run (one named with keep_folder). A fenced fixture keeps its name
+ * from run to run (the root step makes its jail user for that name), so two
+ * runs of one suite at once (two sessions' gates) would write and delete the
+ * same folder under each other. The second waits for the first to finish.
+ */
+function sandbox_hold_name(string $name): void {
+	static $held = array();
+	if (isset($held[$name])) {
+		return;
+	}
+	// Read-only when it is there: in a sticky folder another user's file
+	// cannot be opened for writing (fs.protected_regular), and flock needs no
+	// write access. Made (readable to all) only when missing.
+	$path = sys_get_temp_dir() . '/joinery-sandbox-fixture-' . $name . '.lock';
+	$fh = @fopen($path, 'r');
+	if ($fh === false) {
+		$fh = @fopen($path, 'x');
+		if ($fh !== false) {
+			@chmod($path, 0644);
+		} else {
+			$fh = @fopen($path, 'r');   // another run made it first
+		}
+	}
+	if ($fh === false || !flock($fh, LOCK_EX)) {
+		throw new RuntimeException('cannot hold the sandbox fixture name ' . $name);
+	}
+	$held[$name] = $fh;
+	harness_defer(function () use ($name, &$held) {
+		if (isset($held[$name])) {
+			flock($held[$name], LOCK_UN);
+			fclose($held[$name]);
+			unset($held[$name]);
+		}
+	});
+}
 
 /**
  * Write a sandboxed plugin folder (manifest.json + src/) named hts_<hex>, or
@@ -35,7 +95,13 @@
 function sandbox_fixture_plugin(array $manifest = array(), array $opts = array()): array {
 	// Off by default on every site (SandboxPlugins::enabled()); on for this test only.
 	harness_set_setting_mem(SandboxPlugins::ENABLED_SETTING, '1');
+	sandbox_own_locks();
 	$name = $opts['name'] ?? ('hts_' . bin2hex(random_bytes(3)));
+	// A fixture that may keep its folder from run to run (keep_folder, the
+	// fenced fixtures) keeps its name too: hold it. A random name cannot collide.
+	if (array_key_exists('keep_folder', $opts)) {
+		sandbox_hold_name($name);
+	}
 	$keep = !empty($opts['keep_folder']);
 	$dir = SandboxPlugins::dirFor($name);
 	if (is_dir($dir . '/' . SandboxPlugins::SOURCE_DIR)) {
@@ -187,6 +253,7 @@ function sandbox_approve(string $name, ?User $by = null): User {
  * @return array{set_replies:callable, requests:callable, stop:callable}
  */
 function sandbox_stand_in_runner(array $replies): array {
+	sandbox_own_locks();
 	$state = new stdClass();
 	$state->replies = $replies;
 	$state->requests = array();

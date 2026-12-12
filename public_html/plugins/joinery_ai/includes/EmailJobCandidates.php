@@ -47,6 +47,7 @@
  * the standard addresses on the same list are unaffected — instead of anything
  * reading ciphertext as if it were text.
  *
+ * @version 1.5 - assertAiProcessingAllowed() names the mailbox's own AI switch when that is the one that is off
  * @version 1.4 - inbound mail only: never the owner's own sent mail
  * @version 1.3 - never selects a Fortress message
  * @version 1.2
@@ -95,15 +96,22 @@ class EmailJobCandidates {
 	}
 
 	/**
-	 * Refuse a recipe bound to a sealed mailbox whose domain has not opted in
-	 * to AI processing. Called from each job's validateConfig() per listed
+	 * Refuse a recipe bound to a sealed mailbox whose switch (its own, or its
+	 * domain's) has not opted in to AI processing. Called from each job's validateConfig() per listed
 	 * address, so the refusal lands when the recipe is SAVED — naming the
 	 * domain and the setting — rather than silently producing nothing at run
 	 * time.
 	 */
 	public static function assertAiProcessingAllowed(string $address): void {
-		if (MailboxAliasConfig::aiProcessingAllowed($address)) {
+		$off = MailboxAliasConfig::aiOffSwitch($address);
+		if ($off === null && MailboxAliasConfig::aiProcessingAllowed($address)) {
 			return;
+		}
+		if ($off !== null && $off['switch'] === 'mailbox') {
+			throw new InvalidArgumentException(
+				"Mail for $address is encrypted at rest, and this mailbox has not been set to let "
+				. "Joinery AI read it. Turn on \"Let Joinery AI read this mailbox's mail while its reader's "
+				. "vault is unlocked\" in the mailbox's settings first, or point this recipe at another mailbox.");
 		}
 		$domain = substr(strrchr('@' . $address, '@'), 1);
 		throw new InvalidArgumentException(

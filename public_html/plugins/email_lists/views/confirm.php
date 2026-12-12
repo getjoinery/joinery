@@ -1,7 +1,4 @@
 <?php
-	// The token is in the address: nothing this page loads may be told it.
-	header('Referrer-Policy: no-referrer');
-
 	require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 	require_once(PathHelper::getThemeFilePath('confirm_logic.php', 'logic', 'system', null, 'email_lists', false));
 
@@ -10,6 +7,7 @@
 	$page->public_header([
 		'is_valid_page' => $is_valid_page ?? false,
 		'title'         => 'Confirm Your Subscription',
+		'credential_in_address' => true,
 		'header_only'   => true,
 	]);
 	$lists = implode(', ', array_map('htmlspecialchars', $page_vars['lists']));

@@ -3,6 +3,7 @@
  * Invitee booking management (/book/manage?token=..., the book area). Cancel or
  * reschedule, token-gated, no login. Renders the slot_picker for reschedule.
  *
+ * @version 1.2 - credential_in_address: the manage token goes nowhere from this page
  * @version 1.1 - links from the book area (BookingType::page_url(), Booking::manage_url())
  */
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -15,7 +16,7 @@ extract($page_vars);
 
 $valid = (!isset($is_valid_page) || $is_valid_page) && !empty($booking);
 $page = new PublicPage();
-$page->public_header(array('is_valid_page' => $valid, 'title' => 'Manage booking'), NULL);
+$page->public_header(array('is_valid_page' => $valid, 'title' => 'Manage booking', 'credential_in_address' => true), NULL);
 echo PublicPage::BeginPage('Manage booking', array());
 
 $tz = (!empty($booking) && $booking->get('bkn_invitee_timezone')) ? $booking->get('bkn_invitee_timezone') : SessionControl::get_instance()->get_timezone();

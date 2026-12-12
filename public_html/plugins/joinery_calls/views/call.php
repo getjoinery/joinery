@@ -8,9 +8,12 @@
  * code, it says to open the link that was sent. A member starts calls on
  * their Calls page, /profile/call (views/profile/calls.php).
  *
- * The page sends no referrer and leaves out the analytics snippet, so the
- * code stays private even if a script on the page ever read the address.
+ * The page declares the code in its address (credential_in_address): it
+ * sends no referrer, leaves out the analytics snippet, records no page view
+ * and asks not to be indexed, so the code stays private even if a script on
+ * the page ever read the address.
  *
+ * @version 1.3 - credential_in_address in place of its own referrer header and tracking switch (it was indexable)
  * @version 1.2 - a guest is asked to sign in while guests may not join; an admin is pointed at the relay settings when a connection fails; Email link
  * @version 1.1 - the call only; starting a call and the open calls moved to /profile/call
  * @version 1.0
@@ -21,12 +24,10 @@ require_once(PathHelper::getIncludePath('plugins/joinery_calls/logic/call_page_l
 $page_vars = process_logic(call_page_logic(array_merge($_GET, $params ?? array())));
 extract($page_vars);
 
-header('Referrer-Policy: no-referrer');
-
 $page = new PublicPage();
 $hoptions = array(
 	'title' => 'Calls',
-	'tracking_code' => false,
+	'credential_in_address' => true,
 );
 $page->public_header($hoptions, NULL);
 echo PublicPage::BeginPage('Calls', $hoptions);

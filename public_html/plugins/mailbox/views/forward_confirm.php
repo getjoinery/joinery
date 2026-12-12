@@ -4,6 +4,7 @@
  * forwarding destination agrees to receive forwards, or ignores the request.
  * See logic/forward_confirm_logic.php.
  *
+ * @version 1.2 - credential_in_address: the confirmation token goes nowhere from this page
  * @version 1.1 - posts to ForwardConfirmation::PAGE_PATH
  * @version 1.0
  */
@@ -20,7 +21,7 @@ $page_vars = process_logic(forward_confirm_logic($input));
 extract($page_vars);
 
 $page = new PublicPage();
-$page->public_header(array('is_valid_page' => true, 'title' => 'Confirm forwarding'), NULL);
+$page->public_header(array('is_valid_page' => true, 'title' => 'Confirm forwarding', 'credential_in_address' => true), NULL);
 echo PublicPage::BeginPage('Confirm forwarding', array());
 ?>
 <div class="jy-ui" style="max-width: 36rem; margin: 2rem auto;">

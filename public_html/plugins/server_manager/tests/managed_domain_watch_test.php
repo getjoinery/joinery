@@ -46,6 +46,10 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// Cron's Domain watch phase (ServerManagerAdvanceProvisioning) converges on every active
+// registered domain, these fixtures included: a pass landing beside the test's own
+// converge files a second retry. Hold the passes while the test runs.
+harness_hold_task_passes();
 
 require_once(PathHelper::getIncludePath('plugins/server_manager/data/registered_domains_class.php'));
 require_once(PathHelper::getIncludePath('plugins/server_manager/data/managed_nodes_class.php'));

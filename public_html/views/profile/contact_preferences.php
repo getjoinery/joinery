@@ -10,6 +10,7 @@
 	$page = new PublicPage();
 	$page->public_header([
 		'title' => 'Contact Preferences',
+		'credential_in_address' => !empty($_GET['hash']),
 	]);
 ?>
 <div class="jy-ui">

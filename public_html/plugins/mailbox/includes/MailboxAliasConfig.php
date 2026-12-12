@@ -15,8 +15,11 @@
  *
  * It also answers the two security-posture questions a job needs before it can
  * read a mailbox at all (specs/in_window_deferred_work.md): whether the mail is
- * sealed at rest, and whether the domain has consented to AI reading it.
+ * sealed at rest, and whether its mailbox or domain has consented to AI reading it.
  *
+ * @version 1.7 - the level, sealed-at-rest and AI answers are the MAILBOX's (InboundEmailAlias::security_level(),
+ *   ai_processing_allowed()), never the domain's alone: a mailbox sealed at a level of its own was read as its
+ *   domain's; aiOffSwitch() names the switch keeping AI off (the mailbox's own or the domain's)
  * @version 1.6 - aiOffDomain(): the domain keeping AI off an address, for the AI panel to name
  * @version 1.5 - Fortress: securityLevelForAddress() answers 'fortress' for a domain
  *   set there, and a legacy unconverted value still reads as Private
@@ -163,29 +166,21 @@ class MailboxAliasConfig {
 	}
 
 	/**
-	 * The protection level of the domain behind $address ('standard',
-	 * 'private' or 'fortress'), or null when the address resolves to nothing.
-	 * A 'fortress' with no ied_level_set_time is a legacy row mailbox migration
-	 * ied_003_private_with_addons has not converted, and reads as Private —
-	 * the rule InboundEmailDomain::is_unconverted() states.
+	 * The protection level of the mailbox at $address ('standard', 'private'
+	 * or 'fortress'), or null when the address resolves to nothing. Asked of
+	 * the mailbox (InboundEmailAlias::security_level(), the one resolver): its
+	 * own level when it has one, else its domain's.
 	 */
 	public static function securityLevelForAddress(string $address): ?string {
-		$row = self::domainPostureForAddress($address);
-		if ($row === null) {
-			return null;
-		}
-		$level = (string)$row['ied_security_level'];
-		if ($level === 'fortress' && trim((string)($row['ied_level_set_time'] ?? '')) === '') {
-			return 'private';
-		}
-		return $level;
+		$alias = self::aliasForAddress($address);
+		return $alias === null ? null : (string)$alias->security_level();
 	}
 
 	/**
 	 * Is this address's mail sealed at rest? True for 'private' and 'fortress'.
 	 *
 	 * Callers use this to decide whether reading the mail needs the owner's
-	 * unlock window — on a sealed domain a cron job can never read it at all
+	 * unlock window — on a sealed mailbox a cron job can never read it at all
 	 * (specs/in_window_deferred_work.md).
 	 */
 	public static function isSealedAtRest(string $address): bool {
@@ -196,38 +191,64 @@ class MailboxAliasConfig {
 	/**
 	 * May AI features read this address's mail?
 	 *
-	 * On a standard domain the server already reads the mail in the clear, so
-	 * there is no separate consent and this is always true. On a sealed domain
-	 * it is the domain's switch (ied_ai_processing_enabled), on unless an
-	 * operator turned it off.
+	 * Mail stored ready to read needs no separate consent: the server reads it
+	 * anyway. Sealed mail needs the switch that belongs to it: the mailbox's own
+	 * when it is sealed at a level of its own (off until turned on), otherwise
+	 * its domain's (InboundEmailAlias::ai_processing_allowed()). An address that
+	 * resolves to nothing is a no.
 	 */
 	public static function aiProcessingAllowed(string $address): bool {
-		$row = self::domainPostureForAddress($address);
-		if ($row === null) {
-			return false;
-		}
-		$level = (string)$row['ied_security_level'];
-		if ($level !== 'private' && $level !== 'fortress') {
-			return true;
-		}
-		return (bool)$row['ied_ai_processing_enabled'];
+		$alias = self::aliasForAddress($address);
+		return $alias !== null && (bool)$alias->ai_processing_allowed();
 	}
 
 	/**
-	 * The domain whose switch keeps AI off this address's mail, or null when
-	 * AI may read it (aiProcessingAllowed()) or the address is unknown — what
-	 * the AI panel names, and links an operator to, in place of features that
-	 * cannot be turned on.
+	 * The switch keeping AI off this address's mail, or null when AI may read
+	 * it (aiProcessingAllowed()) or the address is unknown — what the AI panel
+	 * names, and links an operator to, in place of features that cannot be
+	 * turned on. 'mailbox' when it is the mailbox's own switch (url null where
+	 * the mailbox has no editor of its own), 'domain' for the domain's.
 	 *
-	 * @return ?array{domain_id:int, domain:string}
+	 * @return ?array{switch:string, domain_id:int, domain:string, address:string, url:?string}
 	 */
-	public static function aiOffDomain(string $address): ?array {
-		$row = self::domainPostureForAddress($address);
-		if ($row === null || self::aiProcessingAllowed($address)) {
+	public static function aiOffSwitch(string $address): ?array {
+		$alias = self::aliasForAddress($address);
+		if ($alias === null || $alias->ai_processing_allowed()) {
 			return null;
 		}
-		return array('domain_id' => (int)$row['ied_inbound_email_domain_id'],
-			'domain' => (string)$row['ied_domain']);
+		$row = self::domainPostureForAddress($address);
+		$domain_id = (int)$row['ied_inbound_email_domain_id'];
+		if ($alias->ai_switch_is_own()) {
+			return array('switch' => 'mailbox', 'domain_id' => $domain_id, 'domain' => (string)$row['ied_domain'],
+				'address' => strtolower(trim($address)),
+				'url' => !empty($row['ied_is_imap_source'])
+					? '/plugins/mailbox/admin/admin_mailbox_imap_edit?domain_id=' . $domain_id . '&alias_id=' . (int)$alias->key
+					: null);
+		}
+		return array('switch' => 'domain', 'domain_id' => $domain_id, 'domain' => (string)$row['ied_domain'],
+			'address' => strtolower(trim($address)),
+			'url' => '/plugins/mailbox/admin/admin_mailbox_domains?ied_inbound_email_domain_id=' . $domain_id);
+	}
+
+	/** @var array<string, ?InboundEmailAlias> Per-request memo, beside the posture memo. */
+	private static $alias_cache = array();
+
+	/** The live mailbox at $address, or null. */
+	private static function aliasForAddress(string $address): ?InboundEmailAlias {
+		$key = strtolower(trim($address));
+		if (array_key_exists($key, self::$alias_cache)) {
+			return self::$alias_cache[$key];
+		}
+		$row = self::domainPostureForAddress($key);
+		$alias = null;
+		if ($row !== null) {
+			$alias = new InboundEmailAlias((int)$row['iea_inbound_email_alias_id'], TRUE);
+			if (!$alias->key) {
+				$alias = null;
+			}
+		}
+		self::$alias_cache[$key] = $alias;
+		return $alias;
 	}
 
 	/**
@@ -278,8 +299,8 @@ class MailboxAliasConfig {
 
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare(
-			"SELECT d.ied_inbound_email_domain_id, d.ied_domain, d.ied_security_level, d.ied_level_set_time,
-			        d.ied_ai_processing_enabled, d.ied_ai_processing_consent
+			"SELECT a.iea_inbound_email_alias_id, d.ied_inbound_email_domain_id, d.ied_domain, d.ied_is_imap_source,
+			        d.ied_ai_processing_consent
 			   FROM iea_inbound_email_aliases a
 			   JOIN ied_inbound_email_domains d ON d.ied_inbound_email_domain_id = a.iea_ied_inbound_email_domain_id
 			  WHERE a.iea_delete_time IS NULL
@@ -295,6 +316,7 @@ class MailboxAliasConfig {
 	 *  domain's level or AI consent and then re-reads it in the same request. */
 	public static function clearPostureCache(): void {
 		self::$posture_cache = array();
+		self::$alias_cache = array();
 	}
 
 	/**

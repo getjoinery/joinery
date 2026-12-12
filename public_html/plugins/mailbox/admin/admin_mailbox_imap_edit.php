@@ -11,6 +11,7 @@
  * When no mailboxes (store-mode aliases) exist yet, the editor shows a callout
  * linking to the alias editor so the bound-mailbox requirement isn't a dead-end.
  *
+ * @version 1.7 - the mailbox's own AI switch under its protection, shown on Private
  * @version 1.6.3 - no inline script: the checklist is drawn shown, the receipt title and unseal loop are assets/admin_imap_edit.js
  * @version 1.6.2 - the checklist's fix buttons post through a form outside the account form
  * @version 1.6.1 - comment wording: Private plus the relay-sealing and sending-lock add-ons
@@ -252,6 +253,15 @@ if ($combined && $domain->get('ied_is_imap_source')) {
 			array(InboundEmailDomain::LEVEL_STANDARD, InboundEmailDomain::LEVEL_PRIVATE), true)) {
 		$mailbox_level = (string)$_GET['target_level'];
 	}
+	// The mailbox's AI switch is its own unless it inherits a sealing level.
+	$ai_alias = null;
+	if ($bound_alias_id > 0) {
+		$ai_alias = new InboundEmailAlias($bound_alias_id, TRUE);
+		if (!$ai_alias->key) {
+			$ai_alias = null;
+		}
+	}
+	$ai_inherited = $ai_alias !== null && $ai_alias->seals_content() && !$ai_alias->ai_switch_is_own();
 	$formwriter->radioinput('iea_security_level', 'Mail protection', array(
 		'options' => array(
 			InboundEmailDomain::LEVEL_STANDARD => 'Standard — stored ready to read',
@@ -261,7 +271,37 @@ if ($combined && $domain->get('ied_is_imap_source')) {
 		'helptext' => 'Private encrypts this mailbox\'s mail to its reader as it arrives, so reading '
 			. 'it takes their unlock. Choose it BEFORE importing an archive and every message seals as '
 			. 'it lands; choose it afterwards and the whole history has to be sealed again from this page.',
+		// This mailbox's own AI switch only means something while it seals: on
+		// Standard the server reads the mail anyway.
+		'visibility_rules' => $ai_inherited ? array() : array(
+			InboundEmailDomain::LEVEL_STANDARD => array('hide' => array('iea_ai_processing_enabled')),
+			InboundEmailDomain::LEVEL_PRIVATE  => array('show' => array('iea_ai_processing_enabled')),
+		),
 	));
+
+	// Its own, not the domain's (InboundEmailAlias::ai_switch_is_own()): a
+	// pulled-in mailbox is protected separately from everyone else's on this
+	// domain. Off until turned on; after a step-up round trip, target_ai keeps
+	// the box they ticked ticked. A mailbox inheriting a sealing level from its
+	// domain answers with the domain's switch, so it is named instead.
+	if ($ai_inherited) {
+		echo '<p class="form-text">Joinery AI reads this mailbox\'s mail only if its domain allows it: '
+			. 'the switch is on the domain\'s settings, <a href="/plugins/mailbox/admin/admin_mailbox_domains?ied_inbound_email_domain_id='
+			. intval($domain->key) . '">' . htmlspecialchars((string)$domain->get('ied_domain')) . '</a>.</p>';
+	} else {
+		$mailbox_ai = $ai_alias !== null && (bool)$ai_alias->get('iea_ai_processing_enabled');
+		if (!empty($_GET['target_ai'])) {
+			$mailbox_ai = true;
+		}
+		$formwriter->checkboxinput('iea_ai_processing_enabled',
+			"Let Joinery AI read this mailbox's mail while its reader's vault is unlocked", array(
+				'value' => $mailbox_ai,
+				'helptext' => 'Off until you turn it on. This makes the AI email features (triage, security '
+					. 'scan, calendar) available for this mailbox; nothing is read until its reader turns a '
+					. 'feature on in the AI panel. The server then reads the mail during their unlock window '
+					. 'and sends it to the model host this mailbox\'s domain allows.',
+			));
+	}
 }
 
 // Combined mode folds the mailbox's reader into this one editor. A pulled-in

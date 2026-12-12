@@ -1051,7 +1051,8 @@ abstract class PublicPageBase {
 		$this->render_brand_token_overrides();
 
 		// Render tracking code (wrapped for consent if enabled). A page whose
-		// address carries a credential leaves it out ('tracking_code' => false):
+		// address carries a credential leaves it out ('credential_in_address',
+		// which sets 'tracking_code' => false):
 		// an analytics script reports the address it runs on, and no
 		// Referrer-Policy covers a script reading it.
 		if (($options['tracking_code'] ?? true) !== false) {
@@ -1711,6 +1712,19 @@ abstract class PublicPageBase {
 		// style or script tags echoed for admins), or header() warns "headers already sent".
 		// Check protocol_mode for HTTPS redirect (duplicate check for safety)
 		$this->send_transport_headers($settings);
+
+		// A page whose address carries a credential (a share token, a one-time
+		// code from an email) says so ('credential_in_address' => true). The
+		// address then goes nowhere: no Referer carries it to the next site, no
+		// analytics script reads it, no page-view row records it, and no search
+		// engine is invited to index it.
+		if (!empty($options['credential_in_address'])) {
+			if (PHP_SAPI !== 'cli' && !headers_sent()) {
+				header('Referrer-Policy: no-referrer');
+			}
+			$options['tracking_code'] = false;
+			$options['is_valid_page'] = false;
+		}
 
 		// App display mode: tag the body so page CSS can adapt to chrome-less
 		// rendering (the jy-app-mode hook). Themes omit the chrome server-side

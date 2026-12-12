@@ -9,12 +9,12 @@
  * the link stands, and everything after it is a sessionless API action that
  * carries the token.
  *
+ * @version 1.2.0 - credential_in_address in place of its own referrer header, tracking switch and page-view switch
  * @version 1.1.0
  */
 
-// The token is in the address: nothing this page loads may be told it, and no
-// cache may keep the page.
-header('Referrer-Policy: no-referrer');
+// No cache may keep the page: the token is in its address
+// (credential_in_address, below, keeps the address from going anywhere).
 header('Cache-Control: no-store');
 
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
@@ -28,12 +28,11 @@ try {
 
 $page = new PublicPage();
 $page->public_header(array(
-	'is_valid_page' => false,
 	'title'         => $state['title'] !== '' ? 'Sign: ' . $state['title'] : 'Sign a document',
 	'header_only'   => true,
-	// The token is in this page's address, and an analytics script reports
-	// the address it runs on.
-	'tracking_code' => false,
+	// The token is in this page's address: no referrer, no analytics snippet,
+	// no page-view row, not indexed.
+	'credential_in_address' => true,
 ));
 
 $asset = function (string $path): string {

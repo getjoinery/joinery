@@ -22,6 +22,7 @@
  * on a mailbox the recipe covers. Without the owner check one member could
  * mark another's message judged and hide it from that member's own scan.
  *
+ * @version 1.10 - consentRefusal() says when it is the mailbox's own AI switch that is off
  * @version 1.9 - siteModel() offers joinery_ai's one chosen local model (joinery_ai_local_offer_model); the typed model list is gone
  * @version 1.8 - the device queue takes inbound mail only, as EmailJobCandidates does
  * @version 1.7 - recipesFor() carries device_ai_origin, for a phone to read (specs/fortress_mobile_apps.md § R13)
@@ -329,7 +330,9 @@ class MailboxDeviceAi {
 		$alias = new InboundEmailAlias($alias_id, TRUE);
 		$address = $alias->key ? (string)$alias->get_full_address() : '';
 		if ($address === '' || !MailboxAliasConfig::aiProcessingAllowed($address)) {
-			return 'AI is turned off for this mailbox\'s domain.';
+			$off = $address !== '' ? MailboxAliasConfig::aiOffSwitch($address) : null;
+			return ($off !== null && $off['switch'] === 'mailbox')
+				? 'AI is turned off for this mailbox.' : 'AI is turned off for this mailbox\'s domain.';
 		}
 		$origin = MailboxDeviceAiHost::originForUser($user_id);
 		if ($origin === null) {

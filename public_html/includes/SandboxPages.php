@@ -8,6 +8,8 @@
  * answered and reads a table's rows. A member's page's logic is
  * logic/sandbox_page_logic.php, which is also the API action the apps call.
  *
+ * @version 1.9 - a body the jail did not clean says which kind of no it was ('reason': cleaner refused, timed out,
+ *   ran out of memory, jail launcher refused), so a failure names its cause beyond the log
  * @version 1.8 - a table section reads its model's declaration (its own columns, with or without the prefix), newest
  *                first by its key (spec sandboxed_plugin_model_files)
  * @version 1.7 - the public kind (spec sandboxed_plugin_public_pages): framed and drawn public pages, a public page's
@@ -363,7 +365,14 @@ class SandboxPages {
 		));
 		if ($clean['status'] !== DocumentText::OK && $clean['status'] !== DocumentText::EMPTY) {
 			error_log('[SandboxPages] ' . $plugin . '/' . $page['slug'] . ': the body was refused: ' . (string)$clean['detail']);
-			return array('ok' => false, 'message' => 'The plugin\'s page could not be shown safely.');
+			// Which kind of no it was, in a word safe to show anyone: the cleaner
+			// refusing the body, or the jail failing to answer at all (a run that
+			// ran out of time or memory, a launcher that would not start). The
+			// detail itself stays in the log.
+			$detail = (string)$clean['detail'];
+			$reason = in_array($detail, array('timed out', 'ran out of memory'), true) ? $detail
+				: (strpos($detail, 'parser jail launcher refused') === 0 ? 'jail launcher refused' : 'cleaner refused');
+			return array('ok' => false, 'message' => 'The plugin\'s page could not be shown safely.', 'reason' => $reason);
 		}
 		$title = is_string($out['title'] ?? null) && trim($out['title']) !== '' ? mb_substr(trim($out['title']), 0, 80) : (string)$page['title'];
 		$html = $clean['text'];

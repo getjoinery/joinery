@@ -30,6 +30,7 @@
  * have their own gates, and a mailbox lowers before its grants sync and raises
  * after.
  *
+ * @version 1.3 - MailboxAliasLevel::flip() to a level that does not seal clears the mailbox's own AI switch
  * @version 1.2 - a lowering marks the drain it owes, a raise ends it, and the unseal pass acts only
  *   where one is owed (FortressAnchor drain marks; specs/fortress_new_material_anchors.md D3)
  * @version 1.1 - MailboxContactConvergence: a level change takes the contacts with it
@@ -682,6 +683,12 @@ class MailboxAliasLevel extends MailboxLevelScope {
 		$was = $this->currentLevel();
 		self::drainBefore('mailbox', intval($this->alias->key), $was, $target);
 		$this->alias->set('iea_security_level', $target);
+		// The mailbox's own AI switch means something only while it seals: a
+		// level that does not seal clears it, so a later raise never inherits a
+		// yes given before and starts from off, asking again.
+		if ($target !== ProtectionLevel::PRIVATE_ && $target !== ProtectionLevel::FORTRESS) {
+			$this->alias->set('iea_ai_processing_enabled', false);
+		}
 		$this->alias->prepare();
 		$this->alias->save();
 		$this->alias->load();

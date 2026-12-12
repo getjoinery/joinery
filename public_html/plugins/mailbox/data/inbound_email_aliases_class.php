@@ -18,6 +18,9 @@
  * decision asks the alias; domain identity (DKIM, protected identity, DNS shape,
  * relay export) keeps asking the domain.
  *
+ * @version 2.2 - iea_ai_processing_enabled + ai_switch_is_own() + ai_processing_allowed(): a mailbox
+ *   sealed at a level of its own answers the AI question with its own switch (off until turned on),
+ *   one inheriting its domain's level with the domain's
  * @version 2.1 - $anchor_fact = 'mailbox': every row carries a Fortress anchor seal
  *   (iea_anchor_seal, iea_anchor_counter; specs/fortress_new_material_anchors.md); record_forward()
  *   writes its two counters alone, so a forward never re-seals the row; security_level() checks the seal
@@ -79,6 +82,11 @@ class InboundEmailAlias extends SystemBase {
 		// (specs/mailbox_connect_flow.md § D). NULL is what every existing row
 		// means, so there is nothing to migrate. Read through security_level().
 		'iea_security_level'     => array('type'=>'varchar(16)', 'is_nullable'=>true),
+		// May Joinery AI read this mailbox's sealed mail while its reader's vault
+		// is unlocked? Asked only when the mailbox seals at a level of its own
+		// (ai_switch_is_own()); a mailbox inheriting its domain's level answers
+		// with the domain's switch. Off until someone turns it on.
+		'iea_ai_processing_enabled' => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
 		// The relay identity the owner's browser pinned for this Fortress
 		// mailbox under Seal at the relay (specs/client_custody_mail.md § R10):
 		// JSON {relay_identity_public_key, mac}, the MAC made with a key only
@@ -265,6 +273,37 @@ class InboundEmailAlias extends SystemBase {
 		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
 		return in_array($this->security_level(),
 			array(InboundEmailDomain::LEVEL_PRIVATE, InboundEmailDomain::LEVEL_FORTRESS), true);
+	}
+
+	/**
+	 * Does this mailbox answer the AI question with its own switch? True when
+	 * it seals at a level of its own (a pulled-in mailbox set to Private, say,
+	 * on a domain that is not): the domain's switch was set for the domain's
+	 * mail, never for a mailbox protected separately from it.
+	 */
+	function ai_switch_is_own() {
+		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
+		$own = strtolower(trim((string)$this->get('iea_security_level')));
+		return in_array($own, array(InboundEmailDomain::LEVEL_PRIVATE, InboundEmailDomain::LEVEL_FORTRESS), true)
+			&& $this->seals_content();
+	}
+
+	/**
+	 * May Joinery AI read this mailbox's mail? Mail stored ready to read needs
+	 * no consent: the server reads it anyway. Sealed mail needs a yes from the
+	 * switch that belongs to it: the mailbox's own (ai_switch_is_own()), or else
+	 * the domain's.
+	 */
+	function ai_processing_allowed() {
+		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
+		if (!$this->seals_content()) {
+			return true;
+		}
+		if ($this->ai_switch_is_own()) {
+			return (bool)$this->get('iea_ai_processing_enabled');
+		}
+		$domain = new InboundEmailDomain(intval($this->get('iea_ied_inbound_email_domain_id')), TRUE);
+		return $domain->key ? (bool)$domain->get('ied_ai_processing_enabled') : false;
 	}
 
 	/** True when this mailbox's mail seals end-to-end, to its owner's `mail` vault. */

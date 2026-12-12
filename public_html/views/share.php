@@ -2,6 +2,7 @@
 /**
  * Public share page for /s/{token}. Anonymous-safe.
  *
+ * @version 1.4 - credential_in_address: no Referer, analytics or page-view row carries the token
  * @version 1.3 - the encrypted file's details are a JSON block (no inline script)
  * @version 1.2 - a Fortress share declares needs_vault_client() instead of pasting vault-crypto.js
  */
@@ -17,7 +18,8 @@ if (($page_vars['entity_type'] ?? '') === 'file' && !empty($page_vars['file']['e
 		&& empty($page_vars['share_error']) && empty($page_vars['need_password'])) {
 	$page->needs_vault_client();
 }
-$page->public_header(array('title' => $page_vars['title'] ?? 'Shared'));
+// The address is the share link: its token is the only credential.
+$page->public_header(array('title' => $page_vars['title'] ?? 'Shared', 'credential_in_address' => true));
 
 function share_human_bytes($n) {
 	$n = (int)$n;

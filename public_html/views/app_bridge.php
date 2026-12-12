@@ -5,6 +5,7 @@
  * tokens. The app's silent re-bridge mints a fresh token instead of retrying
  * this URL, so a user only sees this by loading a stale link directly.
  *
+ * @version 1.0.1 - credential_in_address
  * @version 1.0.0
  */
 
@@ -21,6 +22,7 @@ $page = new PublicPage();
 $hoptions = array(
 	'title' => 'Sign-in link expired',
 	'noindex' => TRUE,
+	'credential_in_address' => true,
 );
 $page->public_header($hoptions, NULL);
 

@@ -25,6 +25,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_background_calls
  *
+ * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - its model is a model file (spec sandboxed_plugin_model_files)
  * @version 1.1 - reviewer2 L1-L4: a withdrawn signal ends unsent, a plugin's share of a pass, busy not counted, the wording
  * @version 1.0
@@ -102,7 +103,7 @@ $checks = function (string $name, string $label) use ($signal, $db) {
 	check(($asks[0]['door'] ?? '') === 'api' && strpos((string)($asks[0]['target'] ?? ''), 'POST ' . $class) === 0, $label . ': with the asks it made', json_encode($asks));
 
 	// Both background slots taken: a call is busy at once.
-	$dir = rtrim(PathHelper::getSiteRoot(), '/') . '/cache/sandbox';
+	$dir = sandbox_lock_dir();   // this run's own lock folder (tests/lib/sandbox.php)
 	$held = array();
 	for ($i = 0; $i < SandboxHost::BACKGROUND_SLOTS; $i++) {
 		$fh = fopen($dir . '/bg_slot_' . $i . '.lock', 'c');

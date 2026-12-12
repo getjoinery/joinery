@@ -15,7 +15,8 @@
  * (a POST) verifies and fires account.email_verified once, with the method.
  *
  * What is pinned here:
- *  - /login?act_code= and /profile?act_code= send the code to /verify-email;
+ *  - /login?act_code=, /profile?act_code= and the event receipt's
+ *    /profile/event_register_finish?act_code= send the code to /verify-email;
  *    the ScrollDaddy profile does the same and verifies nothing itself;
  *  - a GET of /verify-email shows the button, verifies nothing, fires nothing
  *    and leaves the code valid;
@@ -105,6 +106,9 @@ check(!$is_verified($u1), 'and neither verified the address');
 $dns = file_get_contents(PathHelper::getIncludePath('plugins/dns_filtering/logic/profile_logic.php'));
 check(strpos($dns, 'ActivateUser') === false && strpos($dns, "'/verify-email?act_code='") !== false,
 	'the ScrollDaddy profile sends the code to /verify-email and verifies nothing itself');
+$finish = (string)file_get_contents(PathHelper::getIncludePath('views/profile/event_register_finish.php'));
+check(strpos($finish, "'/profile/profile'") !== false && strpos($finish, "'?act_code=' . rawurlencode(\$act_code)") !== false,
+	'the event receipt\'s confirmation link (/profile/event_register_finish?act_code=) hands the code to the profile, so it reaches /verify-email');
 
 section('Opening the link verifies nothing');
 $m = $mark();

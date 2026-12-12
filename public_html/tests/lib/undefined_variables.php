@@ -30,6 +30,8 @@
  * Psalm is not part of the platform. It is found at $JOINERY_PSALM, or under
  * ~/tools/psalm (composer require --dev vimeo/psalm there).
  *
+ * @version 1.2.1 - no tracked plugin folder at all (git refused) throws: the run fails rather than check less
+ * @version 1.2 - Psalm's extra folders are the plugin folders git tracks, never a test's throwaway plugin that can vanish mid-run
  * @version 1.1 - a Psalm run that does not finish is run once more after its cache is cleared
  * @version 1.0
  */
@@ -154,12 +156,32 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 
 	// Classes resolve from the real tree: core and every plugin's data/ and
 	// includes/. Without them Psalm abandons a function at its first unknown
-	// class and checks nothing after it.
+	// class and checks nothing after it. Only plugin folders git tracks: a
+	// test's throwaway plugin (plugins/zzinstid, a sandbox fixture) comes and
+	// goes while this runs, and a folder gone by the time Psalm reads its
+	// config fails the run. A plugin not yet committed loses nothing: its
+	// edited and new files are among the copies above, classes included.
 	$web = $repo_root . '/public_html';
 	$extra = array($web . '/includes', $web . '/data');
-	foreach (array_merge(glob($web . '/plugins/*/data', GLOB_ONLYDIR) ?: array(),
-			glob($web . '/plugins/*/includes', GLOB_ONLYDIR) ?: array()) as $dir) {
-		$extra[] = $dir;
+	$tracked = (string)shell_exec('git -C ' . escapeshellarg($repo_root) . ' ls-files -z -- '
+		. escapeshellarg('public_html/plugins/*/data/*') . ' ' . escapeshellarg('public_html/plugins/*/includes/*') . ' 2>/dev/null');
+	$plugin_dirs = array();
+	foreach (explode("\0", $tracked) as $file) {
+		if (preg_match('#^public_html/plugins/[^/]+/(data|includes)/#', $file, $m)) {
+			$plugin_dirs[$repo_root . '/' . substr($m[0], 0, -1)] = true;
+		}
+	}
+	if (!$plugin_dirs) {
+		// Git said nothing (refused the folder, say). Run without plugin classes
+		// and Psalm would stop at the first one and pass having checked less.
+		throw new RuntimeException('git ls-files named no plugin data/ or includes/ folder under ' . $repo_root
+			. '; the plugins\' classes could not be listed for Psalm');
+	}
+	ksort($plugin_dirs);
+	foreach (array_keys($plugin_dirs) as $dir) {
+		if (is_dir($dir)) {
+			$extra[] = $dir;
+		}
 	}
 	$x = function ($s) { return htmlspecialchars($s, ENT_QUOTES | ENT_XML1); };
 	$xml = '<?xml version="1.0"?>' . "\n"

@@ -15,6 +15,8 @@
  * Connection details for a known provider come from the preset catalog; the
  * app/basic password is a non-model field stored encrypted via setPassword().
  *
+ * @version 2.12 - the mailbox's own AI switch (iea_ai_processing_enabled): saved while it seals, off otherwise;
+ *   turning it on for an existing mailbox asks a fresh identity check, like the domain's switch
  * @version 2.11 - a level change runs through ProtectionLevelChange (MailboxAliasLevel)
  * @version 2.10 - refuses to bind a feed to a Fortress mailbox
  * @version 2.9 - no unencrypted connection mode; a generic host inside this
@@ -423,8 +425,20 @@ function admin_mailbox_imap_edit_logic(array $input): LogicResult {
 				// the choice they made: the step-up drops the POST, and silently
 				// discarding their intent is how an operator ends up thinking
 				// the save did nothing.
+				// This mailbox's own AI switch (InboundEmailAlias::ai_switch_is_own()).
+				// It is the mailbox's own only while the mailbox seals at a level of
+				// its own: one this save writes (the level change writes the
+				// mailbox's own level) or one it already has. A mailbox inheriting a
+				// sealing level answers with its domain's switch, and is offered no
+				// box. Turning it on lets the server read the sealed mail during its
+				// reader's unlock window, so an existing mailbox needs a fresh
+				// identity check (below, before any write); turning it off never does.
+				$own_seals = $new_seals && ($level_scope !== null || $alias_row->ai_switch_is_own());
+				$old_ai = (bool)$alias_row->get('iea_ai_processing_enabled');
+				$new_ai = $own_seals && !empty($input['iea_ai_processing_enabled']);
 				$stepup_return = $editor_base . '?domain_id=' . intval($domain->key)
-					. '&alias_id=' . $resolved_alias_id . '&target_level=' . rawurlencode($new_level);
+					. '&alias_id=' . $resolved_alias_id . '&target_level=' . rawurlencode($new_level)
+					. ($new_ai ? '&target_ai=1' : '');
 				$change_level = function () use ($level_scope, $new_level, $acting_user_id, $stepup_return, $alias_pre_existing) {
 					$change = ProtectionLevelChange::change($level_scope, $new_level, $acting_user_id, $alias_pre_existing);
 					if ($change['status'] === ProtectionLevelChange::STEPUP) {
@@ -444,6 +458,13 @@ function admin_mailbox_imap_edit_logic(array $input): LogicResult {
 					}
 					if ($gate['status'] === ProtectionLevelChange::REFUSED) {
 						throw new InboundEmailAliasException($gate['error']);
+					}
+				}
+
+				if ($alias_pre_existing && $new_ai && !$old_ai) {
+					$ai_stepup = $session->require_recent_second_factor($stepup_return);
+					if ($ai_stepup !== null) {
+						return $ai_stepup;
 					}
 				}
 
@@ -467,6 +488,13 @@ function admin_mailbox_imap_edit_logic(array $input): LogicResult {
 					if ($refused !== null) {
 						return $refused;
 					}
+				}
+
+				if ($new_ai !== $old_ai) {
+					$alias_ai = new InboundEmailAlias($resolved_alias_id, TRUE);
+					$alias_ai->set('iea_ai_processing_enabled', $new_ai);
+					$alias_ai->prepare();
+					$alias_ai->save();
 				}
 
 				if ($new_level !== $old_level) {

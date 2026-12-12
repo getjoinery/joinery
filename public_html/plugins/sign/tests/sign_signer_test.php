@@ -22,6 +22,7 @@
  *
  * Run: php tests/run.php test-db --filter=sign_signer
  *
+ * @version 1.1 - the signer's page is pinned to credential_in_address
  * @version 1.0
  */
 
@@ -305,8 +306,8 @@ check(($route['valid_page'] ?? true) === false && ($route['static_cache'] ?? tru
 	'the signer\'s page records no page view (so no stored address ever holds a token), is never cached, and is gated on the same switch');
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 $view = (string)file_get_contents(PathHelper::getIncludePath('plugins/sign/views/d.php'));
-check(strpos($view, "header('Referrer-Policy: no-referrer')") !== false && strpos($view, "'is_valid_page' => false") !== false,
-	'and it tells nothing it loads where it came from');
+check(strpos($view, "'credential_in_address' => true") !== false,
+	'and it declares the token in its address: it tells nothing it loads where it came from (credential_in_address)');
 
 // The page must not carry the site's analytics snippet: a script on it can read the token in the address.
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
@@ -316,10 +317,10 @@ ob_start();
 $probe->public_header(array('is_valid_page' => false, 'title' => 'x', 'header_only' => true));
 $with_code = (string)ob_get_clean();
 ob_start();
-$probe->public_header(array('is_valid_page' => false, 'title' => 'x', 'header_only' => true, 'tracking_code' => false));
+$probe->public_header(array('title' => 'x', 'header_only' => true, 'credential_in_address' => true));
 $without_code = (string)ob_get_clean();
 check(strpos($with_code, 'SIGN-TEST-TRACKER') !== false, 'fixture: a page header carries the site\'s analytics snippet');
-check(strpos($without_code, 'SIGN-TEST-TRACKER') === false && strpos($view, "'tracking_code' => false") !== false,
+check(strpos($without_code, 'SIGN-TEST-TRACKER') === false,
 	'the signer\'s page asks for it to be left out, and it is');
 
 harness_finish();

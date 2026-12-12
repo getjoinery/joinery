@@ -10,6 +10,7 @@
 	$page->needs_vault_client();
 	$page->public_header([
 		'title' => 'Link a device',
+		'credential_in_address' => !empty($_GET['code']),
 	]);
 ?>
 <div class="jy-ui">

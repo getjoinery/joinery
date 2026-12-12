@@ -20,6 +20,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipe_item_log
  * Lives in includes/, NOT pipeline_jobs/ — PipelineJobRegistry instantiates
  * every class it discovers there, and an abstract class cannot be.
  *
+ * @version 1.10 - contextNotice() names the switch keeping AI off (the mailbox's own or its domain's), MailboxAliasConfig::aiOffSwitch()
  * @version 1.9 - contextNotice() hands an operator the domain's settings page as 'url'
  * @version 1.8 - contextNotice(): why the panel is greyed out on a domain with AI off
  * @version 1.7 - runsOnDeviceFor(): a device job on a Fortress mailbox runs in the browser
@@ -182,7 +183,7 @@ abstract class EmailPipelineJobBase implements PipelineJobInterface, AreaScopedJ
                          . 'the mailbox is disabled, or the recipe owner no longer holds a grant on it.';
             } elseif (MailboxAliasConfig::isSealedAtRest($address)
                     && !MailboxAliasConfig::aiProcessingAllowed($address)) {
-                $notes[] = "$address is on this recipe's list but its domain is now encrypted at rest "
+                $notes[] = "$address is on this recipe's list but its mail is encrypted at rest "
                          . 'without the AI-processing opt-in, so this recipe cannot read it.';
             }
         }
@@ -211,23 +212,25 @@ abstract class EmailPipelineJobBase implements PipelineJobInterface, AreaScopedJ
     }
 
     /**
-     * Why the AI panel is switched off for the mailbox in $context — its
-     * domain has AI turned off — or null when its features can be offered.
-     * The panel greys its heading and shows this on hover; an operator who
-     * can change the switch is told where it is.
+     * Why the AI panel is switched off for the mailbox in $context — the
+     * mailbox's own switch, or its domain's, has AI turned off — or null when
+     * its features can be offered. The panel greys its heading and shows this
+     * on hover; an operator who can change the switch is told where it is.
      *
      * @return ?array{text:string, url:?string}
      */
     public function contextNotice(array $context, int $permission): ?array {
         $address = strtolower(trim((string)($context['mailbox'] ?? '')));
-        $off = $address !== '' ? MailboxAliasConfig::aiOffDomain($address) : null;
+        $off = $address !== '' ? MailboxAliasConfig::aiOffSwitch($address) : null;
         if ($off === null) return null;
-        if (!Access::allows('config:write', $permission)) {
-            return ['text' => 'AI has been turned off by your administrator for mail on ' . $off['domain'] . '.', 'url' => null];
+        $whose = $off['switch'] === 'mailbox' ? $off['address'] : 'mail on ' . $off['domain'];
+        if (!Access::allows('config:write', $permission) || $off['url'] === null) {
+            return ['text' => 'AI has been turned off by your administrator for ' . $whose . '.', 'url' => null];
         }
         return [
-            'text' => 'AI is turned off for mail on ' . $off['domain'] . '. Click to turn it on in that domain\'s mail settings.',
-            'url'  => '/plugins/mailbox/admin/admin_mailbox_domains?ied_inbound_email_domain_id=' . (int)$off['domain_id'],
+            'text' => 'AI is turned off for ' . $whose . '. Click to turn it on in '
+                . ($off['switch'] === 'mailbox' ? 'that mailbox\'s settings.' : 'that domain\'s mail settings.'),
+            'url'  => $off['url'],
         ];
     }
 
