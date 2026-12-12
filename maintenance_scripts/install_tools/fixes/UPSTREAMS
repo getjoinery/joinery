@@ -2,6 +2,9 @@
 # releases, for the automatic package fixes (specs/package_fixes_automatic.md WP2, WP4).
 # Read by UpstreamFixFinder and PackageFixRecipeWriter (server_manager includes).
 #
+# Version: 1.4 - trust=unsigned also takes a fix commit the project's advisory names from another of its
+#                branches when this line has no copy of it (owner, 2026-12-12); glibc's fix commits come
+#                from its advisories (UpstreamAdvisoryGlibc)
 # Version: 1.3 - imagemagick goes: the platform does not run it (specs/imagemagick_package_removal.md WP4)
 # Version: 1.2 - ids=GHSA for imagemagick (its fix commits name the advisory's GHSA); OpenSSL's
 #                fix commits come from its CVE records (UpstreamAdvisoryOpenssl), not a message search
@@ -34,7 +37,9 @@
 #                 project publishes no signed tarball
 #   sig_url=      that tarball's detached signature; empty when none
 #   trust=        optional, the owner's choice: unsigned uses the project's commits from
-#                 git= without a signed release tag (a branch head included). Only for a
+#                 git= without a signed release tag (a branch head included), and a fix
+#                 commit its advisory names from another of its branches when this line
+#                 has no copy of it. Only for a
 #                 project that signs nothing, and only its official git. Otherwise a
 #                 commit is used only when its release tag verifies against
 #                 upstream_keys/<source>.asc

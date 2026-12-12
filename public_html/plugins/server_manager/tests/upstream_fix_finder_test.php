@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/upstream_fix_finder_test.php
  *
+ * @version 1.5 - a trust=unsigned project's named fix on another branch; glibc's advisory files
  * @version 1.4 - a fix the base release already carries is 'in_base'
  * @version 1.3 - a fixed release with no tag is 'unreleased'
  * @version 1.2 - ImageMagick's driver and line go: the platform does not run it
@@ -83,6 +84,14 @@ $sh('git tag other-1.0');
 $sh('git checkout -q -b next php-8.5.6');
 $put('src/f.c', "int f = 1;\n");
 $sha_unreleased = $commit('Finish the fix');
+// That other line's fix again, cherry-picked for a third line.
+$sh('git checkout -q -b third-line php-8.5.4');
+$put('src/d.c', "int d = 1; /* other line */\n");
+$sha_pick = $commit("Reduce CPU usage in d (other line)\n\n(cherry picked from commit {$sha_other_line})");
+// A commit no branch holds.
+$sh('git checkout -q --detach php-8.5.4');
+$put('src/g.c', "int g = 1;\n");
+$sha_dangling = $commit('Left on no branch');
 $sh('git checkout -q master');
 $git_dir = $repo . '/.git';
 
@@ -266,6 +275,24 @@ $r = UpstreamFixFinder::find('php8.5', 'CVE-2026-1111', array('base_upstream' =>
 check(count($r['commits']) === 1, 'and its unsigned release tag is used too', $r['reason']);
 $r = UpstreamFixFinder::find('php8.5', 'CVE-2026-1111', array('base_upstream' => '8.5.4', 'fixed_in' => '8.5.5', 'git_dir' => $git_dir, 'upstreams_file' => $upstreams, 'tag_verifier' => $never));
 check($r['commits'] === array() && $r['reason'] === 'the verifier must not be asked', 'a project not marked still needs its tag to verify', $r['reason']);
+// A fix the advisory names that this line has no copy of (owner 2026-12-12).
+$un = function (string $source, string $cve, array $more) use ($git_dir, $unsigned, $never) {
+	return UpstreamFixFinder::find($source, $cve, $more + array('base_upstream' => '8.5.4', 'fixed_in' => '8.5.5', 'git_dir' => $git_dir, 'upstreams_file' => $unsigned, 'tag_verifier' => $never));
+};
+$r = $un('php8.5', 'CVE-2026-7777', array('commits' => array($sha_other_line)));
+check(array_column($r['commits'], 'sha') === array($sha_other_line) && $r['reason'] === '', 'a named fix only another branch holds is taken from there', $r['reason']);
+check(strpos($r['commits'][0]['patch'] ?? '', 'diff --git a/src/d.c b/src/d.c') !== false, 'written as a patch like any other');
+$r = $un('php8.5', 'CVE-2026-7777', array('commits' => array($sha_other_line, $sha_quiet)));
+check(array_column($r['commits'], 'sha') === array($sha_quiet), 'but this line\'s own copy is used where there is one', json_encode(array_column($r['commits'], 'subject')));
+$r = $un('php8.5', 'CVE-2026-7777', array('commits' => array($sha_pick, $sha_unreleased, $sha_other_line)));
+check(array_column($r['commits'], 'sha') === array($sha_other_line, $sha_unreleased), 'a copy cherry-picked from another named commit is left out; the rest oldest first', json_encode(array_column($r['commits'], 'subject')));
+$r = $un('php8.5', 'CVE-2026-7777', array('commits' => array($sha_pick)));
+check(array_column($r['commits'], 'sha') === array($sha_pick), 'a cherry-pick whose original the advisory does not name is the fix', $r['reason']);
+$r = $un('php8.5', 'CVE-2026-7777', array('commits' => array($sha_dangling, str_repeat('ab', 20))));
+check($r['commits'] === array() && strpos($r['reason'], 'none of the 2 commits') !== false, 'not a commit no branch holds, nor one the clone lacks', $r['reason']);
+$r = UpstreamFixFinder::find('php8.5', 'CVE-2026-7777', $ctx(array('fixed_in' => '8.5.5', 'commits' => array($sha_other_line))));
+check($r['commits'] === array(), 'and never for a project that signs: only what its signed tag reaches', $r['reason']);
+
 $committed = UpstreamFixFinder::upstreams();
 check(($committed['postgresql-18']['trust'] ?? '') === 'unsigned' && ($committed['glibc']['trust'] ?? '') === 'unsigned' && !isset($committed['imagemagick'])
 	&& ($committed['postfix']['trust'] ?? '') === 'signed' && ($committed['openssh']['trust'] ?? '') === 'signed' && ($committed['php8.5']['trust'] ?? '') === 'signed',
@@ -353,7 +380,49 @@ $partial = $site;
 unset($partial[$raw . 'secjson/CVE-2026-9076.json']);
 check((new UpstreamAdvisoryOpenssl(function ($u) use ($partial) { return $partial[$u] ?? null; }, $at))->advisories() === null,
 	'one record that cannot be fetched: not read at all, so the watch keeps its last good answer');
+section('glibc\'s advisory files');
+
+$fix_main = str_repeat('3c', 20);
+$fix_243 = str_repeat('4d', 20);
+$adv_fixed = "Potential buffer overflow in wcrtomb\n\nMB_CUR_MAX is incorrectly set, see CVE-2026-1 for a similar one.\n\n"
+	. "CVE-Id: CVE-2026-146838\nPublic-Date: 2026-12-08\nVulnerable-Commit: " . str_repeat('5e', 20) . " (1.93-178)\n"
+	. "Fix-Commit: {$fix_main} (2.45)\nFix-Commit: {$fix_243} (2.43-25)\nReported-By: Someone\n"
+	. "CVSS: CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:H/A:H - 7.4\n";
+$adv_open = "catopen: Directory traversal via the LANG environment variable\n\nText.\n\n"
+	. "CVE-Id: CVE-2026-146837\nPublic-Date: 2026-12-08\nVulnerable-Commit: " . str_repeat('6f', 20) . " (1.09-573)\n"
+	. "Reported-By: Someone\nCVSS: CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:H - 7.0\n";
+$adv_low = "Minor\n\nCVE-Id: CVE-2025-90001\nFix-Commit: " . str_repeat('7a', 20) . " (2.42)\nCVSS: CVSS:3.1/AV:L - 3.3\n";
+$row = function (string $name) { return '<td class="list"><a class="list" href="/git?p=glibc.git;a=blob;f=advisories/' . $name . ';h=abc;hb=refs/heads/master">' . $name . '</a></td>'; };
+$graw = UpstreamAdvisoryGlibc::RAW;
+$gfiles = array(
+	UpstreamAdvisoryGlibc::URL => '<html>' . $row('GLIBC-SA-2024-0001') . $row('GLIBC-SA-2025-0002') . $row('GLIBC-SA-2026-0035') . $row('GLIBC-SA-2026-0036') . $row('README') . '</html>',
+	$graw . 'GLIBC-SA-2026-0036' => $adv_fixed,
+	$graw . 'GLIBC-SA-2026-0035' => $adv_open,
+	$graw . 'GLIBC-SA-2025-0002' => $adv_low,
+);
+$gasked = array();
+$gat = gmmktime(0, 0, 0, 12, 12, 2026);
+$glibc = new UpstreamAdvisoryGlibc(function ($u) use ($gfiles, &$gasked) { $gasked[] = $u; return $gfiles[$u] ?? null; }, $gat);
+$ga = $glibc->advisories();
+check(is_array($ga) && array_keys($ga) === array('CVE-2025-90001', 'CVE-2026-146837', 'CVE-2026-146838'), 'this year\'s and last year\'s advisories, by CVE', json_encode($ga === null ? null : array_keys($ga)));
+check($gasked === array(UpstreamAdvisoryGlibc::URL, $graw . 'GLIBC-SA-2026-0036', $graw . 'GLIBC-SA-2026-0035', $graw . 'GLIBC-SA-2025-0002'), 'the listing, then each newest first; an older year\'s is not read', json_encode($gasked));
+check(($ga['CVE-2026-146838']['fixed'] ?? null) === true && ($ga['CVE-2026-146838']['commits'] ?? null) === array($fix_main, $fix_243)
+	&& ($ga['CVE-2026-146838']['fixed_in'] ?? null) === '2.45' && ($ga['CVE-2026-146838']['rating'] ?? null) === 'high',
+	'a fixed one: its fix commits on every branch, the release it ships in, its CVSS score as a rating', json_encode($ga['CVE-2026-146838'] ?? null));
+check(($ga['CVE-2026-146837']['fixed'] ?? null) === false && ($ga['CVE-2026-146837']['commits'] ?? null) === array() && ($ga['CVE-2026-146837']['rating'] ?? null) === 'high'
+	&& ($ga['CVE-2026-146837']['fixed_in'] ?? null) === '', 'one with no Fix-Commit line is not fixed upstream yet (the vulnerable commit is not a fix)', json_encode($ga['CVE-2026-146837'] ?? null));
+check(($ga['CVE-2025-90001']['rating'] ?? null) === 'low' && strpos($ga['CVE-2026-146837']['url'] ?? '', 'GLIBC-SA-2026-0035') !== false, 'a low score is low; the advisory\'s page is its link');
+check($glibc->commits('CVE-2026-146838') === array($fix_main, $fix_243) && $glibc->commits('CVE-2026-146837') === array() && $glibc->ids('CVE-2026-146838') === array(), 'commits() answers from them; glibc has no ids of its own');
+check(UpstreamAdvisoryGlibc::advisory("no id here\nCVSS: x - 7.0\n") === null && UpstreamAdvisoryGlibc::advisory("CVE-Id: CVE-2026-1111\nCVE-Id: CVE-2026-2222\n") === null, 'a file naming no CVE, or two, is not an advisory');
+check((new UpstreamAdvisoryGlibc(function ($u) { return null; }, $gat))->advisories() === null && (new UpstreamAdvisoryGlibc(function ($u) { return '<html>nothing</html>'; }, $gat))->advisories() === null,
+	'a listing that cannot be fetched, or lists none: not read');
+$gpartial = $gfiles;
+unset($gpartial[$graw . 'GLIBC-SA-2026-0035']);
+check((new UpstreamAdvisoryGlibc(function ($u) use ($gpartial) { return $gpartial[$u] ?? null; }, $gat))->advisories() === null,
+	'one advisory that cannot be fetched: not read at all, so the watch keeps its last good answer');
+check(UpstreamFixWatch::commitsFor(array('drivers' => array('glibc' => array('advisories' => $ga))), 'CVE-2026-146838') === array($fix_main, $fix_243), 'the watch hands its commits to the finder');
+
 $labels = array_map(function ($d) { return $d->label(); }, UpstreamFixWatch::drivers());
-check($labels === array('PHP', 'OpenSSL'), 'the watch reads both', implode(',', $labels));
+check($labels === array('PHP', 'OpenSSL', 'glibc'), 'the watch reads all three', implode(',', $labels));
 
 harness_finish();

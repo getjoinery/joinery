@@ -10,7 +10,7 @@
  *
  *   - Ubuntu's tracker lists the CVEs not fixed on 26.04;
  *   - each is rated by the highest of the upstream project's own rating (a
- *     driver: UpstreamAdvisoryDriver, for PHP and OpenSSL), NVD's (as the tracker mirrors it), and
+ *     driver: UpstreamAdvisoryDriver, for PHP, OpenSSL and glibc), NVD's (as the tracker mirrors it), and
  *     Ubuntu's priority once the CVE is past triage (the triage default is a
  *     placeholder, not a rating);
  *   - a driver also says whether upstream has released the fix.
@@ -25,6 +25,8 @@
  * A source the tracker could not be read for keeps its last answer, and says
  * since when.
  *
+ * @version 1.10 - glibc's own advisories are read too (UpstreamAdvisoryGlibc): a CVE glibc has committed no fix
+ *                 for is not raised, and one it has is rated and found by its advisory's fix commits
  * @version 1.9 - heldOnOurs(): the machines that read Ubuntu's newer build and kept a fix of ours for a source,
  *                reporting within a day (reviewer2 B2, B5, B6)
  * @version 1.8 - a recipe every reporting machine handed back, none holding, is one to retire: the machines read
@@ -78,7 +80,7 @@ class UpstreamFixWatch {
 
 	/** The drivers that rate a project's own fixes. */
 	public static function drivers(): array {
-		return array(new UpstreamAdvisoryPhp(), new UpstreamAdvisoryOpenssl());
+		return array(new UpstreamAdvisoryPhp(), new UpstreamAdvisoryOpenssl(), new UpstreamAdvisoryGlibc());
 	}
 
 	/**

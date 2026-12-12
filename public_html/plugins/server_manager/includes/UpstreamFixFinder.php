@@ -13,8 +13,10 @@
  *      tag; with no newer tag, the line's branch head where UPSTREAMS names one);
  *   2. the commits in that range that the project's own advisory names as the
  *      fix (a driver's commits: OpenSSL's CVE records name one per release
- *      branch, and those reachable in the range are this line's); with none
- *      named, or none of them in the range, the commits whose message names
+ *      branch, and those reachable in the range are this line's; where none
+ *      is and the project is trust=unsigned, the named commits its other
+ *      branches hold, as first committed); with none
+ *      named, or none of them usable, the commits whose message names
  *      the CVE or one of the project's own ids for it (PHP's GHSA); oldest
  *      first;
  *   3. each as `git format-patch`, with the parts touching NEWS, ChangeLog,
@@ -23,6 +25,9 @@
  * Runs as root under the automatic runner (WP9); nothing here writes outside
  * the clone directory.
  *
+ * @version 1.6 - owner 2026-12-12: for a trust=unsigned project, a fix commit its advisory names that this line has
+ *                no copy of is taken from the branch that holds it (glibc: its main branch); a copy cherry-picked
+ *                from another named commit is left out
  * @version 1.5 - 'in_base' (reviewer2 B1: never against a newer fixed release the advisory names, nor with
  *                a named fix commit no release holds yet): nothing to carry because the upstream release Ubuntu's build is on already
  *                carries the fix (a commit in its history the advisory names, or that names the CVE)
@@ -181,6 +186,18 @@ class UpstreamFixFinder {
 			foreach (preg_split('/\n/', trim($r['out']), -1, PREG_SPLIT_NO_EMPTY) as $row) {
 				if (isset($listed[explode("\x1f", $row, 2)[0]])) { $rows[] = $row; }
 			}
+			// Owner 2026-12-12: a project that signs nothing (trust=unsigned) has
+			// the fix its advisory names taken from wherever its official git
+			// holds it, when this line has no copy of it yet: glibc commits a fix
+			// to its main branch and copies it to a release branch later, or
+			// never. The patch then has to fit Ubuntu's source like any other.
+			if (!$rows && $up['trust'] === 'unsigned') {
+				$elsewhere = self::listed_elsewhere($git_dir, array_keys($listed));
+				if ($elsewhere['error'] !== '') {
+					return $fail("could not read {$source}'s upstream history: " . $elsewhere['error']);
+				}
+				$rows = $elsewhere['rows'];
+			}
 			if (!$rows) {
 				$rows = null;
 				$listed_note = 'none of the ' . count($listed) . " commits upstream's advisory names for {$cve} ("
@@ -241,6 +258,46 @@ class UpstreamFixFinder {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * The commits of $shas that the clone holds on one of its branches, as
+	 * "<sha>\x1f<subject>" rows, oldest first: the fix as first committed. A
+	 * commit whose message says it was cherry-picked from another of $shas is
+	 * that fix again, made for another line, and is left out.
+	 *
+	 * @param list<string> $shas full SHAs
+	 * @return array{rows: list<string>, error: string}
+	 */
+	private static function listed_elsewhere(string $git_dir, array $shas): array {
+		$held = array();
+		foreach ($shas as $sha) {
+			if (self::git($git_dir, array('cat-file', '-e', $sha . '^{commit}'))['code'] !== 0) { continue; }
+			$r = self::git($git_dir, array('for-each-ref', '--count=1', '--format=%(refname)', '--contains', $sha, 'refs/heads'));
+			if ($r['code'] !== 0) {
+				return array('rows' => array(), 'error' => self::tail($r['err']));
+			}
+			if (trim($r['out']) !== '') { $held[$sha] = true; }
+		}
+		foreach (array_keys($held) as $sha) {
+			$r = self::git($git_dir, array('show', '-s', '--format=%B', $sha));
+			if ($r['code'] !== 0) {
+				return array('rows' => array(), 'error' => self::tail($r['err']));
+			}
+			if (preg_match_all('/\(cherry picked from commit ([0-9a-f]{40,64})\)/', $r['out'], $m)) {
+				foreach ($m[1] as $from) {
+					if ($from !== $sha && in_array($from, $shas, true)) { unset($held[$sha]); }
+				}
+			}
+		}
+		if (!$held) {
+			return array('rows' => array(), 'error' => '');
+		}
+		$r = self::git($git_dir, array_merge(array('log', '--no-walk=sorted', '--reverse', '--no-merges', '--format=%H%x1f%s'), array_keys($held)));
+		if ($r['code'] !== 0) {
+			return array('rows' => array(), 'error' => self::tail($r['err']));
+		}
+		return array('rows' => preg_split('/\n/', trim($r['out']), -1, PREG_SPLIT_NO_EMPTY), 'error' => '');
 	}
 
 	/**
