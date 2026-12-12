@@ -487,7 +487,7 @@ class PackageFixPublisher {
 		return $text;
 	}
 
-	/** Run one recipe's build in the owner-made build root, as root. */
+	/** Run one recipe's build in the owner-made build root. Root enters it; build.sh builds as its own account. */
 	protected static function buildInRoot($src, $recipe_dir, $build_dir) {
 		$script = rtrim($src, '/') . '/build_root.sh';
 		exec('bash ' . escapeshellarg($script) . ' check 2>&1', $check_out, $check_code);

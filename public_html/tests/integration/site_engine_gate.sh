@@ -5,7 +5,7 @@
 # env: any
 # needs: []
 # timeout: 120
-# covers: [maintenance_scripts/install_tools/install_site_engine.sh, maintenance_scripts/install_tools/site_engine/build.sh, maintenance_scripts/install_tools/site_engine/versions.env]
+# covers: [maintenance_scripts/install_tools/install_site_engine.sh, maintenance_scripts/install_tools/site_engine/build.sh, maintenance_scripts/install_tools/site_engine/build_root.sh, maintenance_scripts/install_tools/site_engine/versions.env]
 #
 # The site container engine's host installer (specs/site_container_engine.md
 # D3), run unprivileged against a fixture root (JOINERY_SITE_ENGINE_ROOT) with
@@ -26,7 +26,9 @@
 #     current; a fetched archive that is not the named hash is refused; the same
 #     Podman version rebuilt (another hash) is a new engine and becomes current
 #   - build.sh: pins and checks every commit, checks the built tags from the
-#     binary, and versions.env names commits as 40 hex digits
+#     binary, and versions.env names commits as 40 hex digits; root compiles
+#     nothing (the compile is the script again as the build's account), and the
+#     build root names that account's number, one free on the machine around it
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -279,6 +281,21 @@ chk "build.sh checks every checkout against its commit" "$(grep -c '^fetch [a-z-
 chk "build.sh reads the tags back from the binary" "$(grep -c 'go version -m "\$PODMAN_BIN"' "$BUILD")" "1"
 chk "build.sh refuses a binary from another commit" "$(grep -c 'not ${PODMAN_COMMIT}' "$BUILD")" "1"
 chk "build.sh builds only on the hosts' release" "$(grep -c 'VERSION_CODENAME:-}" == "resolute"' "$BUILD")" "1"
+# Root installs packages; the fetch and every compile are the same script as
+# the build's account (specs/root_loads_no_plugin_class.md WP8a part 4).
+BROOT="$ROOT/maintenance_scripts/install_tools/site_engine/build_root.sh"
+FROOT="$ROOT/maintenance_scripts/install_tools/fixes/build_root.sh"
+chk "build.sh starts the compile as the build's account, from an empty environment" "$(grep -c 'runuser -u "\$BUILDER" -- /usr/bin/env -i ' "$BUILD") $(grep -c 'bash "\$WORK/src/build.sh" --compile "\$WORK/build" < /dev/null' "$BUILD")" "1 1"
+chk "the compile part refuses to run as root" "$(grep -c '^\[\[ "\$(id -u)" -ne 0 \]\] || die "--compile is the part that never runs as root"$' "$BUILD")" "1"
+chk "no compiler, clone or toolchain fetch above the compile part" "$(sed -n '1,/^# --- The build.s account: /p' "$BUILD" | grep -c -E '^\s*(make|cargo|go|git|fetch) ')" "0"
+chk "root stops what the account left running, or reads nothing it left" "$(sed -n '/--compile "\$WORK\/build" < \/dev\/null/,/^    found=()/p' "$BUILD" | grep -c '^    stop_builder || die ') $(grep -c "runuser -u \"\$BUILDER\" -- /bin/bash -c 'kill -KILL -- -1'" "$BUILD")" "1 1"
+chk "a build killed outright has its leftovers stopped by the build root" "$(sed -n '/^unmount_all() {/,/^}/p' "$BROOT" | grep -c '^    stop_leftovers$')" "1"
+chk "root takes one plain file of the account's, named as an engine archive" "$(grep -c '\[\[ -f "\$built" && ! -L "\$built" && "\$(stat -c .%u %h. "\$built")" == "\$BUILDER_UID 1" \]\]' "$BUILD") $(grep -c '\[\[ "\$NAME" =~ \$ARCHIVE_NAME \]\]' "$BUILD")" "1 1"
+chk "the build root hands build.sh the account number" "$(grep -c 'in_root env JOINERY_BUILD_UID="\$BUILD_UID" bash /root/site_engine/build.sh' "$BROOT")" "1"
+chk "and refuses a number an account, group or process of the machine has" "$(grep -c '^    build_uid_free$' "$BROOT") $(grep -c 'getent passwd "\$BUILD_UID" > /dev/null || die' "$BROOT") $(grep -c 'getent group "\$BUILD_UID" > /dev/null || die' "$BROOT") $(grep -c 'stat -c %u "\$p" 2>/dev/null)" != "\$BUILD_UID" \]\] || die' "$BROOT")" "1 1 1 1"
+e_uid="$(sed -n 's/^BUILD_UID=\([0-9]*\)$/\1/p' "$BROOT")"; f_uid="$(sed -n 's/^BUILD_UID=\([0-9]*\)$/\1/p' "$FROOT")"
+chk "the engine build and the package fix build run as different numbers (each stops only its own)" "$([[ -n "$e_uid" && -n "$f_uid" && "$e_uid" != "$f_uid" ]] && echo differ)" "differ"
+chk "both above the system range and below the dynamic ones" "$([[ "$e_uid" -ge 1000 && "$e_uid" -lt 60000 && "$f_uid" -ge 1000 && "$f_uid" -lt 60000 ]] && echo yes)" "yes"
 # install.sh asks before it makes the data root (B30's early half); the release
 # it names is the one build.sh builds on (resolute is 26.04).
 chk "preflight names the release build.sh builds on" "$(grep -c '^ENGINE_UBUNTU="26.04"$' "$INST")" "1"

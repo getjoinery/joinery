@@ -5,7 +5,7 @@
 # env: any
 # needs: []
 # timeout: 600
-# covers: [maintenance_scripts/install_tools/fixes/build.sh]
+# covers: [maintenance_scripts/install_tools/fixes/build.sh, maintenance_scripts/install_tools/fixes/build_root.sh]
 #
 # Package fixes ahead of Ubuntu (specs/package_fixes_ahead_of_ubuntu.md WP1).
 # build.sh takes Ubuntu's source for one package, adds upstream's patches, and
@@ -403,6 +403,25 @@ ubad "a release not above Ubuntu's upstream" "1.0 https://example.invalid/dl/jfi
 ubad "an empty value" "" "must be '<version> <tarball URL> <signature URL>'"
 recipe "$R"; echo "$UPLINE" >> "$R/RECIPE"; set_key "$R" cves ""
 urefuse "no CVE, even on a release" "$R" "names no CVE"
+
+# The build account's number: a build root shares the publishing machine's
+# account numbers, so build_root.sh names one free there and build.sh uses it.
+echo "The build account"
+FROOT="$ROOT/maintenance_scripts/install_tools/fixes/build_root.sh"
+chk "the build root hands build.sh the account number" "$(grep -c 'in_root env JOINERY_BUILD_UID="\$BUILD_UID" bash /root/fixes/build.sh' "$FROOT")" "1"
+chk "and refuses a number an account, group or process of the machine has" "$(grep -c '^    build_uid_free$' "$FROOT") $(grep -c 'getent passwd "\$BUILD_UID" > /dev/null || die' "$FROOT") $(grep -c 'getent group "\$BUILD_UID" > /dev/null || die' "$FROOT") $(grep -c 'stat -c %u "\$p" 2>/dev/null)" != "\$BUILD_UID" \]\] || die' "$FROOT")" "1 1 1 1"
+chk "build.sh makes the account with that number, and its group" "$(grep -c 'groupadd --gid "\$want" "\$BUILDER"' "$BUILD") $(grep -c 'useradd --system --uid "\$want" --gid "\$want" ' "$BUILD")" "1 1"
+chk "an account left with another number is made again" "$(grep -c 'if \[\[ -n "\$have" && -n "\$want" && "\$have" != "\$want" \]\]; then' "$BUILD")" "1"
+chk "a number that is not one, or is a system account's, is refused" "$(for n in 0 999 x; do JOINERY_BUILD_UID=$n bash -c 'want="${JOINERY_BUILD_UID:-}"; [[ -z "$want" || "$want" =~ ^[1-9][0-9]{3,8}$ ]] && echo taken || echo refused'; done | paste -sd ' ') $(grep -c '\[\[ -z "\$want" || "\$want" =~ ^\[1-9\]\[0-9\]{3,8}\$ \]\] || die' "$BUILD")" "refused refused refused 1"
+# Once the account has run, root opens nothing by name under its folder
+# (reviewer2 B3: a link at the stage folder sent root's Packages file anywhere).
+after="$(sed -n '/^    chown -R "\$BUILDER:" "\$WORK"$/,$p' "$BUILD")"
+chk "after the account's folder is handed over, root writes nothing under it" "$(grep -c -E '> "\$(WORK|SRC)|mkdir -p "\$WORK|(cp|mv|install) .* "\$WORK' <<< "$after")" "0"
+chk "the stage, the logs and the archive are in root's own folder" "$(grep -c '^STAGE="\$OWN/stage/\$NAME"$' "$BUILD") $(grep -c '> "\$OWN/\(build\|test\|ptest\).log" 2>&1' "$BUILD") $(grep -c '| xz -6 -T1 > "\$OWN/\$NAME.tar.xz"$' "$BUILD")" "1 3 1"
+chk "the account's processes are stopped, all at once and then checked, before a .deb is read" "$(sed -n '/^stop_builder || die /,/^for left in /p' "$BUILD" | grep -c -E '^(stop_builder \|\| die|for left in "\$WORK"/\*\.deb; do)') $(grep -c "runuser -u \"\$BUILDER\" -- /bin/bash -c 'kill -KILL -- -1'" "$BUILD")" "2 1"
+chk "a .deb is taken only as a plain file of the account's with one name" "$(grep -c '\[\[ -f "\$left" && ! -L "\$left" && "\$(stat -c .%u %h. "\$left")" == "\$BUILDER_UID 1" \]\]' "$BUILD")" "1"
+ln -s /etc/hostname "$T/planted.deb"
+chk "  and that test refuses a link" "$(left="$T/planted.deb"; BUILDER_UID="$(id -u)"; [[ -f "$left" && ! -L "$left" && "$(stat -c '%u %h' "$left")" == "$BUILDER_UID 1" ]] && echo taken || echo refused)" "refused"
 
 echo "RESULT: ${passed} passed, ${failed} failed"
 [ "$failed" -eq 0 ]

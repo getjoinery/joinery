@@ -4,6 +4,14 @@
 # plus upstream's security patches, as every binary package that source makes
 # (specs/package_fixes_ahead_of_ubuntu.md WP1).
 #
+# Version: 1.8 - once the build account has run, root reads and writes nothing under its folder: the test
+#                logs, the staged repository and the archive are in a folder of root's own, the account's
+#                processes are stopped (all at once, then checked) before anything it left is read, and
+#                each .deb is taken only as a plain file of the account's with one name. A link planted
+#                at the stage folder sent root's Packages file wherever it pointed, the host included
+#                (reviewer2 B3). The build account's number is JOINERY_BUILD_UID when build_root.sh gives one: a build root
+#                shares the publishing machine's account numbers, and the next free system number
+#                inside it was an account's outside it
 # Version: 1.7 - Ubuntu's base source is read as plain source: a line starting '-' (an SQL comment) is
 #                kept, not dropped as a removed patch line, so it counts as already in Ubuntu's build
 # Version: 1.6 - Ubuntu's series may name a patch in a subfolder of debian/patches/ (openssl's
@@ -507,29 +515,87 @@ as_builder() {  # COMMAND... (run in $SRC)
     fi
 }
 if [[ "$TEST_MODE" != "1" ]]; then
-    id -u "$BUILDER" > /dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$BUILDER"
+    # In a build root the number is the one build_root.sh found free on the
+    # machine around it; by hand, the machine's own next free system number.
+    want="${JOINERY_BUILD_UID:-}"
+    [[ -z "$want" || "$want" =~ ^[1-9][0-9]{3,8}$ ]] || die "JOINERY_BUILD_UID '${want}' is not an account number"
+    have="$(id -u "$BUILDER" 2>/dev/null || true)"
+    if [[ -n "$have" && -n "$want" && "$have" != "$want" ]]; then
+        userdel "$BUILDER" || die "could not remove the old ${BUILDER} account"
+        have=""
+    fi
+    if [[ -z "$have" && -n "$want" ]]; then
+        ! getent group "$BUILDER" > /dev/null || groupdel "$BUILDER"
+        groupadd --gid "$want" "$BUILDER" || die "could not make the group ${BUILDER} with number ${want}"
+        useradd --system --uid "$want" --gid "$want" -K SYS_UID_MAX="$want" --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$BUILDER" \
+            || die "could not make the account ${BUILDER} with number ${want}"
+    elif [[ -z "$have" ]]; then
+        useradd --system --no-create-home --shell /usr/sbin/nologin "$BUILDER"
+    fi
+    [[ "$(id -u "$BUILDER")" -ne 0 ]] || die "${BUILDER} is root"
     mkdir -p "$WORK/home"
     chown -R "$BUILDER:" "$WORK"
+    BUILDER_UID="$(id -u "$BUILDER")"
+else
+    BUILDER_UID="$(id -u)"
 fi
+# From here WORK is the build account's. Root keeps its own folder for what it
+# writes after the account has run (the test logs, the staged repository, the
+# archive): a name root opened under WORK could be a link the build left.
+OWN="$(mktemp -d "${FIX_BUILD_WORK_BASE:-/var/tmp}/package-fix-own.XXXXXX")"
+trap 'stop_builder || true; rm -rf "$WORK" "$OWN"' EXIT
+# Everything running as the build account is stopped before root reads what it
+# left. The account signals all of its own at once (kill -1: one pass in the
+# kernel, so none forks out from under it, a setuid child included); the number
+# is the build's alone. Then root looks, and stops when one is still there.
+stop_builder() {
+    local p n left
+    [[ "$TEST_MODE" != "1" ]] || return 0
+    for n in 1 2 3 4 5; do
+        runuser -u "$BUILDER" -- /bin/bash -c 'kill -KILL -- -1' > /dev/null 2>&1 || true
+        left=0
+        for p in /proc/[0-9]*; do
+            [[ "$(stat -c %u "$p" 2>/dev/null)" == "$BUILDER_UID" ]] || continue
+            left=1
+            # Root's own kill too: it frees a slot when the account is at its process limit.
+            kill -KILL "${p#/proc/}" 2>/dev/null || true
+        done
+        [[ "$left" -eq 1 ]] || return 0
+        sleep 1
+    done
+    return 1
+}
 opts="parallel=$(nproc)"
 [[ "$TEST_CMD" == "default" ]] || opts="$opts nocheck"
 say "building ${SOURCE} ${VERSION} as ${BUILDER} (the package's own tests: ${TEST_CMD})"
-DEB_BUILD_OPTIONS="$opts" as_builder nice -n 19 ionice -c 2 -n 7 dpkg-buildpackage -b -us -uc -rfakeroot > "$WORK/build.log" 2>&1 \
-    || { tail -n 40 "$WORK/build.log" >&2; die "${SOURCE} did not build"; }
+DEB_BUILD_OPTIONS="$opts" as_builder nice -n 19 ionice -c 2 -n 7 dpkg-buildpackage -b -us -uc -rfakeroot > "$OWN/build.log" 2>&1 \
+    || { tail -n 40 "$OWN/build.log" >&2; die "${SOURCE} did not build"; }
 if [[ "$TEST_CMD" != "default" ]]; then
-    as_builder bash -c "$TEST_CMD" > "$WORK/test.log" 2>&1 \
-        || { tail -n 40 "$WORK/test.log" >&2; die "the recipe's test failed: ${TEST_CMD}"; }
+    as_builder bash -c "$TEST_CMD" > "$OWN/test.log" 2>&1 \
+        || { tail -n 40 "$OWN/test.log" >&2; die "the recipe's test failed: ${TEST_CMD}"; }
 fi
 for p in "${PATCHES[@]}"; do
     ptest="$(awk '/^(--- |diff |Index: )/ {exit} /^Joinery-Test: / {sub(/^Joinery-Test: +/, ""); print; exit}' "$p")"
     [[ -n "$ptest" ]] || continue
-    as_builder bash -c "$ptest" > "$WORK/ptest.log" 2>&1 \
-        || { tail -n 40 "$WORK/ptest.log" >&2; die "$(basename "$p")'s test failed: ${ptest}"; }
+    as_builder bash -c "$ptest" > "$OWN/ptest.log" 2>&1 \
+        || { tail -n 40 "$OWN/ptest.log" >&2; die "$(basename "$p")'s test failed: ${ptest}"; }
 done
+stop_builder || die "processes of ${BUILDER} would not stop; nothing it left is read"
 
 # --- 6. Check what was built --------------------------------------------------
-STAGE="$WORK/stage/$NAME"
-mkdir -p "$STAGE"
+STAGE="$OWN/stage/$NAME"
+mkdir -p "$STAGE" "$OWN/debs"
+# Each .deb the account left, taken as root's own copy before it is read: a
+# plain file of the account's with one name, named as a package file.
+shopt -s dotglob nullglob
+for left in "$WORK"/*.deb; do
+    lname="$(basename "$left")"
+    [[ "$lname" =~ ^[a-z0-9][a-z0-9.+-]*_[A-Za-z0-9.+~-]+_[a-z0-9]+\.deb$ ]] || die "the build left ${lname}, which is not named as a package file"
+    [[ -f "$left" && ! -L "$left" && "$(stat -c '%u %h' "$left")" == "$BUILDER_UID 1" ]] \
+        || die "${lname} is not a plain file of the build account's with one name"
+    install -m 644 "$left" "$OWN/debs/$lname"
+done
+shopt -u dotglob nullglob
 BINARIES=()
 while IFS= read -r deb; do
     b="$(dpkg-deb -f "$deb" Package)"
@@ -541,7 +607,7 @@ while IFS= read -r deb; do
     [[ "${s:-$b}" == "$SOURCE" ]] || die "$(basename "$deb") is from source ${s:-$b}, not ${SOURCE}"
     cp "$deb" "$STAGE/"
     BINARIES+=("$b")
-done < <(find "$WORK" -maxdepth 1 -name '*.deb' | sort)
+done < <(find "$OWN/debs" -maxdepth 1 -name '*.deb' | sort)
 [[ ${#BINARIES[@]} -gt 0 ]] || die "the build made no .deb"
 cl_deb="$(find "$STAGE" -maxdepth 1 -name "${CHANGELOG_FROM}_*.deb" | head -n 1)"
 [[ -n "$cl_deb" ]] || die "the build made no ${CHANGELOG_FROM} package (changelog_from)"
@@ -585,8 +651,8 @@ grep -qE '^ [0-9a-f]{64} [0-9]+ Packages$' "$STAGE/Release" || die "the Release 
 } > "$STAGE/FIXINFO"
 
 # A deterministic archive: names sorted, owner root, one timestamp.
-tar -C "$WORK/stage" --sort=name --owner=0 --group=0 --numeric-owner --mtime='@0' -cf - "$NAME" \
-    | xz -6 -T1 > "$WORK/$NAME.tar.xz"
-(cd "$WORK" && sha256sum "$NAME.tar.xz") > "$WORK/$NAME.tar.xz.sha256"
-mv -f "$WORK/$NAME.tar.xz" "$WORK/$NAME.tar.xz.sha256" "$OUT/"
+tar -C "$OWN/stage" --sort=name --owner=0 --group=0 --numeric-owner --mtime='@0' -cf - "$NAME" \
+    | xz -6 -T1 > "$OWN/$NAME.tar.xz"
+(cd "$OWN" && sha256sum "$NAME.tar.xz") > "$OWN/$NAME.tar.xz.sha256"
+mv -f "$OWN/$NAME.tar.xz" "$OWN/$NAME.tar.xz.sha256" "$OUT/"
 say "$OUT/$NAME.tar.xz ($(du -h "$OUT/$NAME.tar.xz" | cut -f1); ${#BINARIES[@]} packages)"

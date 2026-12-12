@@ -15,7 +15,9 @@
  * (install_site_engine.sh converge).
  *
  * The build runs in the Ubuntu 26.04 build root the owner makes once by hand
- * (site_engine/build_root.sh create), as root, which publish already is.
+ * (site_engine/build_root.sh create). Entering it takes root, which publish
+ * already is; inside it root installs Ubuntu's packages, and the fetch and
+ * every compile run as an account of the build's own (build.sh).
  *
  * Behaviour contract, GoBinaryPublisher's shape:
  * - ENGINE records this source and the archive is in static_files with its
@@ -40,6 +42,7 @@
  *
  * publish() never throws; it reports a status and the caller decides.
  *
+ * @version 1.1 - comments: what root does in the build root, and what the build's own account does
  * @version 1.0
  */
 
@@ -280,7 +283,7 @@ class SiteEnginePublisher {
 			. "source_sha256={$source_hash}\narchive={$archive}\nsha256={$sha}\n";
 	}
 
-	/** Run the build in the owner-made build root, as root. */
+	/** Run the build in the owner-made build root. Root enters it; build.sh compiles as its own account. */
 	protected static function buildInRoot($src, $cache_dir) {
 		$script = $src . '/build_root.sh';
 		exec('bash ' . escapeshellarg($script) . ' check 2>&1', $check_out, $check_code);

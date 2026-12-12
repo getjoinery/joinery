@@ -3,6 +3,9 @@
 # build_root.sh - the Ubuntu 26.04 build root the publishing machine builds
 # package fixes in (specs/package_fixes_ahead_of_ubuntu.md WP1).
 #
+# Version: 1.6 - build names the account number build.sh builds as (BUILD_UID), one no account, group or
+#                process of this machine has: the root shares this machine's account numbers, and the
+#                number the root's own useradd picked was an account's here (joinery-jail's on dev)
 # Version: 1.5 - the build folder is made 711 (passable, not listable): the runner's record and the nobody
 #                patch dry-run's work tree live under it (live check on dev, 2026-11-22)
 # Version: 1.4 - build copies upstream_keys/ into the root beside build.sh (the upstream_release check)
@@ -82,11 +85,27 @@ KEYRING="/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 DEBOOTSTRAP_SCRIPT="/usr/share/debootstrap/scripts/gutsy"
 TOOLCHAIN="ca-certificates build-essential dpkg-dev fakeroot debhelper xz-utils util-linux"
 CREATE_CMD="sudo bash ${HERE}/build_root.sh create"
+# The number of the account build.sh builds and tests as inside the root. The
+# root has its own account list and this machine's kernel: a number an account
+# here also has would let the build signal and trace that account's processes.
+# So it is a fixed one at the top of the ordinary range (1000-59999), where no
+# allocator reaches, below the reserved and dynamic ranges, and refused when
+# taken. Not the site engine build's: each stops only its own leftovers.
+BUILD_UID=59918
 
 die() { echo "package fix build root: $*" >&2; exit 1; }
 say() { echo "package fix build root: $*"; }
 
 need_root() { [[ "$(id -u)" -eq 0 ]] || die "run as root"; }
+
+build_uid_free() {
+    local p
+    ! getent passwd "$BUILD_UID" > /dev/null || die "account number ${BUILD_UID}, which the build runs as, is $(getent passwd "$BUILD_UID" | cut -d: -f1)'s on this machine"
+    ! getent group "$BUILD_UID" > /dev/null || die "group number ${BUILD_UID}, which the build runs as, is $(getent group "$BUILD_UID" | cut -d: -f1)'s on this machine"
+    for p in /proc/[0-9]*; do
+        [[ "$(stat -c %u "$p" 2>/dev/null)" != "$BUILD_UID" ]] || die "process ${p#/proc/} is running as account number ${BUILD_UID}, which the build runs as; stop it first"
+    done
+}
 
 is_root_ready() {
     [[ -f "$ROOT/etc/os-release" ]] && grep -qx 'VERSION_CODENAME=resolute' "$ROOT/etc/os-release" \
@@ -192,6 +211,7 @@ build() {  # RECIPE_DIR OUT_DIR
     mkdir -p "$out"
     exec 9> "$LOCK"
     flock -n 9 || die "another package fix build is running"
+    build_uid_free
     # The root itself is only brought up to date.
     TARGET="$ROOT"
     trap unmount_all EXIT
@@ -218,7 +238,7 @@ build() {  # RECIPE_DIR OUT_DIR
     [[ -d "$HERE/upstream_keys" ]] && cp -r "$HERE/upstream_keys" "$TARGET/root/fixes/"
     cp -r "$recipe" "$TARGET/root/fixes/$source"
     # Without the lock's descriptor: nothing the build starts can hold the lock.
-    in_root bash /root/fixes/build.sh "/root/fixes/$source" /root/fix-out 9>&-
+    in_root env JOINERY_BUILD_UID="$BUILD_UID" bash /root/fixes/build.sh "/root/fixes/$source" /root/fix-out 9>&-
     stop_leftovers
     built="$(ls "$TARGET/root/fix-out/"*.tar.xz 2>/dev/null | head -n 1)"
     [[ -n "$built" && -f "$built.sha256" ]] || die "build.sh left no archive"
