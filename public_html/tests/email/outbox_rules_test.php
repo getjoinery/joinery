@@ -28,6 +28,7 @@ $root = rtrim(PathHelper::getIncludePath(''), '/');
 /** Recorded: system mail, kept on the outbox. */
 $recorded = array(
 	'data/queued_emails_class.php'                           => 'the task sending an outbox row',
+	'data/users_class.php'                                    => 'the notice to the address an account had, when its email changes',
 	'includes/Activation.php'                                 => 'sign-in and verification emails',
 	'includes/Notify.php'                                     => 'notification emails (queue())',
 	'includes/SandboxRelay.php'                               => 'a plugin\'s mail, sent through the site',
