@@ -8,6 +8,8 @@
  * so the session establishment, remember-me cookie, trusted-device cookie, and
  * pending-state teardown are defined once.
  *
+ * @version 1.4 - mayBeVouched(), owesFactor() and signInVouched(): the sign-in of a person another door proved (the emailed
+ *   activation button, a home site's single sign-on), who still owes a second factor the account holds
  * @version 1.3 - the remember-me cookie it sets carries the proof that this sign-in proved the factor; a
  *   remembered browser asked for the factor gets the proof put back on its cookie; the key is minted once
  * @version 1.2 - clears totp_pending_from_cookie with the rest of the pending state
@@ -63,6 +65,64 @@ class Login2fa {
 
 		$alternate = $settings->get_setting('alternate_loggedin_homepage');
 		return $returnurl ?: ($alternate ?: '/profile');
+	}
+
+	/**
+	 * Whether an account may be signed in on something other than its
+	 * password: it is in good standing, it is a person's, and the request
+	 * comes from an address the account allows.
+	 */
+	public static function mayBeVouched(User $user): bool {
+		return $user->actions_allowed() && !$user->is_machine_account()
+			&& $user->is_ip_allowed((string)SessionControl::get_client_ip(true));
+	}
+
+	/**
+	 * Whether a sign-in of this account stops at the factor page first: it
+	 * holds a second factor on the every_login cadence and this browser is
+	 * not one it trusts. With $always, any factor it holds is owed, whatever
+	 * the cadence or the browser: for a caller about to do more than open a
+	 * session (single sign-on linking the account to another site).
+	 */
+	public static function owesFactor(User $user, bool $always = false): bool {
+		$session = SessionControl::get_instance();
+		if (!$session->user_has_second_factor($user)) {
+			return false;
+		}
+		return $always || ($user->two_factor_cadence() === 'every_login' && !$session->has_valid_trusted_device_cookie($user));
+	}
+
+	/**
+	 * Sign in a person something other than their password proved: the
+	 * emailed activation button, or the home site of a single sign-on. The
+	 * caller has asked mayBeVouched().
+	 *
+	 * A second factor the account owes (owesFactor()) is still asked: the
+	 * sign-in is left pending, as the password form leaves it, and the answer
+	 * is the factor page. Otherwise the session opens here.
+	 *
+	 * @param string $dest   A path on this site to land on once signed in
+	 * @param string $note   What vouched, for the request log
+	 * @param bool   $always Ask a factor the account holds whatever its cadence
+	 * @return string The path to send the browser to: /verify-totp, or $dest
+	 */
+	public static function signInVouched(User $user, string $dest, string $note, bool $always = false): string {
+		$session = SessionControl::get_instance();
+
+		if (self::owesFactor($user, $always)) {
+			session_regenerate_id(true);
+			$_SESSION['totp_pending_user_id']  = $user->key;
+			$_SESSION['totp_pending_remember'] = false;
+			$_SESSION['totp_pending_return']   = $dest;
+			$_SESSION['totp_pending_expires']  = time() + 600;
+			unset($_SESSION['totp_pending_from_cookie']);
+			return '/verify-totp';
+		}
+
+		RequestLogger::log('login', 'login_attempt', true, array('user_id' => $user->key, 'note' => $note));
+		$session->store_session_variables($user);
+		Login::record($user->key, Login::LOGIN_FORM);
+		return $dest;
 	}
 }
 ?>

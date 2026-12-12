@@ -340,7 +340,7 @@ try {
 	check($after2->get('usr_nickname') === 'OwnDetail', 'and does set their own details');
 	// Every user column is placed: the owner's, staff's at the write level, or
 	// no one's here. A new column fails this until someone decides which.
-	$staff_only = array('usr_is_activated', 'usr_terms_accepted_time', 'usr_setup_dismissed_time', 'usr_setup_reviewed_time',
+	$staff_only = array('usr_terms_accepted_time', 'usr_setup_dismissed_time', 'usr_setup_reviewed_time',
 		'usr_setup_seen_steps', 'usr_contact_preference_last_changed', 'usr_allowed_ips', 'usr_force_password_change',
 		'usr_2fa_cadence', 'usr_recovery_email', 'usr_private_ai_consent');
 	$unplaced = array();

@@ -82,6 +82,12 @@ the browser that made it; one made through the API, or by an admin or a reset
 link, keeps none. The silent hash upgrade at sign-in is not a change. Pinned by
 `tests/functional/api/browser_session_test.php` § 8.
 
+**A sign-in something else vouched for still owes the account's own rules.** Two doors open a session without the password form: the emailed activation button, and an arrival from the account's home site where the Single Sign-On plugin is on ([Joinery Single Sign-On](../plugins/joinery_sso/docs/overview.md)). Both ask `Login2fa::mayBeVouched()` (good standing, a person's account, an allowed address) and then sign in through `Login2fa::signInVouched()`, which leaves the sign-in pending at `/verify-totp` when the account owes a second factor (`Login2fa::owesFactor()`: one held on the `every_login` cadence, or any factor when the caller says so). Single sign-on changes nothing about an existing account until those are met, and asks any factor the account holds before linking it to a home site for the first time. An account at staff level or above never arrives from another site.
+
+**The address an account had is told when it changes.** `User::save()` sends the `email_changed_notice` template to the old address for every change of `usr_email` on an existing account, whoever made it (the member's confirmed change, a staff edit, the account's home site at a single sign-on), with the new address masked. A notice that cannot be sent is logged (`[EMAIL_CHANGED_NOTICE]`) and never fails the save.
+
+**An address a staff member types onto an account is not a confirmed one.** The edit clears `usr_is_activated` and `usr_email_is_verified`; the owner confirms it by the activation email, or an admin marks it verified on purpose.
+
 ## The role split: a passkey never opens both doors
 
 **A passkey never opens both the session and the vault on the same account.**
@@ -868,6 +874,7 @@ not on each later request.
 | Action | Requires |
 |---|---|
 | Sign in | Password — or passkey, only while the account has no vault |
+| Sign in from another site (Single Sign-On) | A sign-in at the account's home site, on this site's accept list, and the person's one-time agreement there; never for a staff account; opens the session, never the vault |
 | Second factor at sign-in | Asked when cadence is `every_login` and the account holds any factor: a TOTP/backup code or a passkey step-up — skipped on a device the user chose to trust (`sf_trusted`) |
 | Read sealed content | Open unlock window |
 | Open the window | Unlocker ceremony (passkey + user verification / recovery code / passphrase); the same touch opens every browser-held vault |

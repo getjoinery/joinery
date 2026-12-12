@@ -66,6 +66,7 @@ $OWNER_SET = array(
 		'sign'            => '0.8',
 		'support_desk'    => '0.8',
 		'vault'           => '0.8',
+		'joinery_sso'     => '0.7',
 		'items'           => '0.5',
 	),
 	'themes' => array(

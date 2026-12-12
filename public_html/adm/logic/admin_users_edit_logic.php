@@ -88,7 +88,13 @@ function admin_users_edit_logic(array $input): LogicResult {
 					Activation::email_change_send($user->key, $new_email);
 				}
 				else{
+					// Nobody proved this address: it is not a confirmed one until
+					// its owner confirms it, or an admin marks it verified on
+					// purpose. Left confirmed, an address typed here would pass
+					// as proved wherever a confirmed address is trusted.
 					$user->set('usr_email', $new_email);
+					$user->set('usr_is_activated', FALSE);
+					$user->set('usr_email_is_verified', FALSE);
 				}
 			}
 		}

@@ -21,13 +21,13 @@
     },
     "account.email_verified": {
         "label": "Email address verified",
-        "description": "A member's email address was proved: the activation button, a password reset, a confirmed address change, or an admin marking it verified (method says which).",
+        "description": "A member's email address was proved: the activation button, a password reset, a confirmed address change, the account's home site vouching for it at a single sign-on, or an admin marking it verified (method says which).",
         "personal_data": "The member's email address.",
         "category": "Members",
         "payload": {
             "user_id": "User id",
             "email": "The address that was verified",
-            "method": "How it was proved: activation, password_reset, email_change, mailing_list_confirm (a mailing list confirmation link) or admin",
+            "method": "How it was proved: activation, password_reset, email_change, mailing_list_confirm (a mailing list confirmation link), single_sign_on (confirmed at the account's home site) or admin",
             "source_user_id": "Acting user id: the member, or the admin for method admin"
         }
     },

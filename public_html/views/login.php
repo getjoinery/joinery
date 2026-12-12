@@ -78,6 +78,12 @@
         </div>
         <?php endif; ?>
 
+        <?php foreach (SiteLinkRegistry::links('sign_in_option') as $sign_in_option): ?>
+        <div class="jy-sign-in-option">
+            <a class="btn btn-secondary jy-w-full" href="<?php echo htmlspecialchars((string)$sign_in_option['url'], ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars((string)$sign_in_option['label'], ENT_QUOTES, 'UTF-8'); ?></a>
+        </div>
+        <?php endforeach; ?>
+
         <?php if ($settings->get_setting('register_active')): ?>
         <div class="auth-footer-text">
             Don't have an account yet?

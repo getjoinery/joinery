@@ -623,11 +623,19 @@ class ModelTester {
                         $model3->set($test_field, $this->vary_scalar_value($test_field, $value));
                     }
                 } elseif (!in_array($test_field, $all_fields, true)
-                    && !empty($model_class::$field_specifications[$test_field]['unique'])
-                    && !is_numeric($value)) {
-                    // A column that is unique on its own (a token) would reject the
-                    // row for its own reason, hiding what is being tested here.
-                    $model3->set($test_field, $this->vary_scalar_value($test_field, $value));
+                    && !empty($model_class::$field_specifications[$test_field]['unique'])) {
+                    // A column that is unique on its own (a token, or the one row a
+                    // parent may have) would reject the row for its own reason,
+                    // hiding what is being tested here. A parent column takes a
+                    // second real parent; a number with no parent is left as it is.
+                    $alternate = $this->get_foreign_key_value($test_field, true);
+                    if ($alternate !== null && $alternate !== self::SKIP_FIELD) {
+                        $model3->set($test_field, $alternate);
+                    } elseif (!is_numeric($value)) {
+                        $model3->set($test_field, $this->vary_scalar_value($test_field, $value));
+                    } else {
+                        $model3->set($test_field, $value);
+                    }
                 } else {
                     $model3->set($test_field, $value);
                 }

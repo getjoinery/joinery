@@ -10,6 +10,7 @@
     {"name": "new_account_content", "type": 2, "subject": "Welcome to *site_name*", "file": "new_account_content.html"},
     {"name": "forgotpw_content", "type": 2, "subject": "Reset your *site_name* password", "file": "forgotpw_content.html"},
     {"name": "email_change_content", "type": 2, "subject": "Confirm your new email address for *site_name*", "file": "email_change_content.html"},
+    {"name": "email_changed_notice", "type": 2, "subject": "The email address of your *site_name* account was changed", "file": "email_changed_notice.html"},
     {"name": "subscription_upgraded", "type": 2, "subject": "Your subscription has been upgraded", "file": "subscription_upgraded.html"},
     {"name": "subscription_downgraded", "type": 2, "subject": "Your subscription has been changed", "file": "subscription_downgraded.html"},
     {"name": "subscription_cancelled", "type": 2, "subject": "Your subscription has been cancelled", "file": "subscription_cancelled.html"},

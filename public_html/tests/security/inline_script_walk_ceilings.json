@@ -73,6 +73,7 @@
         "/drive",
         "/events/waiting_list",
         "/joinery_ai",
+        "/joinery_sso/finish",
         "/mail/config-v1.1.xml",
         "/manifest",
         "/notifications",

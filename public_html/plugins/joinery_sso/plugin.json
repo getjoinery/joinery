@@ -1,0 +1,53 @@
+{
+    "name": "Joinery Single Sign-On",
+    "version": "0.7.0",
+    "description": "One account signs a person in on several Joinery sites. Each account has one home site; other sites accept people who signed in there. No site holds a password or a secret for another.",
+    "author": "Joinery",
+    "license": "PolyForm-Noncommercial-1.0.0",
+    "status": "development",
+    "requires_entitlement": false,
+    "receives_upgrades": true,
+    "included_in_publish": true,
+    "requires": {
+        "php": ">=8.0"
+    },
+    "tags": [
+        "sign-in",
+        "single sign-on",
+        "accounts"
+    ],
+    "contracts": {
+        "site_link": [
+            { "role": "sign_in_option", "key": "joinery_sso", "class": "JoinerySsoSiteLinks", "method": "signInOptions" }
+        ]
+    },
+    "adminMenu": [
+        {
+            "slug": "joinery-sso-parent",
+            "title": "Single Sign-On",
+            "icon": "key",
+            "order": 60,
+            "items": [
+                {
+                    "slug": "joinery-sso-sites",
+                    "title": "Sites",
+                    "url": "/plugins/joinery_sso/admin/admin_sso_sites",
+                    "order": 1
+                }
+            ]
+        }
+    ],
+    "settingsGroups": {
+        "joinery_sso": "Single Sign-On"
+    },
+    "settings": [
+        {
+            "name": "joinery_sso_create_accounts",
+            "default": "1",
+            "group": "joinery_sso",
+            "label": "Make an account for a new arrival",
+            "type": "checkbox",
+            "helptext": "When someone arrives from a site this site accepts and has no account here, make them a member account. With it off, only people who already have an account here with the same confirmed email can arrive."
+        }
+    ]
+}

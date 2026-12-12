@@ -41,7 +41,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	public static $api_owner_writes = array('update');
 	public static $api_unwritable_fields = array(
 		'usr_permission', 'usr_is_disabled', 'usr_disabled_time', 'usr_is_machine',
-		'usr_email_is_verified', 'usr_password_recovery_disabled', 'usr_session_generation',
+		// Both flags say the email was proved; only the flows that prove it set them.
+		'usr_is_activated', 'usr_email_is_verified', 'usr_password_recovery_disabled', 'usr_session_generation',
 		'usr_password_exposed_time',
 		// What the site records about an account, and its sign-in state: set
 		// by the flows that prove them, by no one's API update.
@@ -1349,6 +1350,40 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			&& !$this->get('usr_is_disabled');
 	}
 
+	/**
+	 * Tell the address an account had that it has a different one now (or
+	 * none): how the real owner hears of a change they did not make. Called by
+	 * save() for every change of usr_email on an existing account, whoever
+	 * made it: the member's confirmed change, a staff edit, the account's home
+	 * site at a single sign-on. The new address is shown masked, so the
+	 * notice does not hand it to whoever reads the old inbox.
+	 *
+	 * A notice that cannot be sent never fails the save: it is logged.
+	 */
+	private function tell_old_address(string $old_email): void {
+		$old_email = strtolower(trim($old_email));
+		$new_email = strtolower(trim((string)$this->get('usr_email')));
+		if ($old_email === '' || $old_email === $new_email) {
+			return;
+		}
+		$now = 'The account now has no email address.';
+		if ($new_email !== '') {
+			$at = strrpos($new_email, '@');
+			$now = 'It is now ' . ($at ? substr($new_email, 0, 1) . '***' . substr($new_email, $at) : '***') . '.';
+		}
+		try {
+			$message = EmailMessage::fromTemplate('email_changed_notice', array(
+				'new_address_line' => $now,
+				'web_dir'          => LibraryFunctions::get_absolute_url(''),
+				'recipient'        => $this->export_as_array(),
+			));
+			$message->to($old_email);
+			(new EmailSender())->send($message);
+		} catch (Throwable $e) {
+			error_log('[EMAIL_CHANGED_NOTICE] not sent for user ' . (int)$this->key . ': ' . $e->getMessage());
+		}
+	}
+
 	/** Whether, as loaded, this user's approval of a sandboxed plugin stood. */
 	private $loaded_could_approve = FALSE;
 
@@ -1407,6 +1442,9 @@ class User extends SystemBase {	public static $prefix = 'usr';
 				}
 			}
 			if ($changed) {
+				if (in_array('email', $changed, true)) {
+					$this->tell_old_address($this->loaded_profile['email']);
+				}
 				$this->remember_profile();
 				SignalBus::dispatch('account.updated', array(
 					'user_id'        => (int)$this->key,
@@ -1416,6 +1454,10 @@ class User extends SystemBase {	public static $prefix = 'usr';
 					'source_user_id' => isset($_SESSION['usr_user_id']) ? (int)$_SESSION['usr_user_id'] : null,
 				));
 			}
+		} else {
+			// Saved without being loaded (a new account): what it holds now
+			// is what a later save on this same object is compared with.
+			$this->remember_profile();
 		}
 
 		// Revoke all active API session keys when the password changes —

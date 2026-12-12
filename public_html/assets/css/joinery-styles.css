@@ -1389,6 +1389,9 @@ body.jy-default .jy-app-bar h1 { font-size: var(--jy-text-xl); font-weight: 600;
   margin-bottom: var(--jy-space-5);
 }
 .jy-ui .auth-card .btn-primary { width: 100%; margin-top: var(--jy-space-4); }
+/* Other ways in, under the form: the passkey button and each sign-in option. */
+.jy-ui .auth-card .jy-passkey-signin,
+.jy-ui .auth-card .jy-sign-in-option { margin-top: var(--jy-space-3); }
 .jy-ui .auth-footer-text {
   margin-top: var(--jy-space-5);
   text-align: center;

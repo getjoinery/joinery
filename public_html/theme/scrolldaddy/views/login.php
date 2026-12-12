@@ -53,6 +53,11 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
         <a href="/pricing" class="underline">Sign up for an account</a>
       </div>
     <?php echo $formwriter->end_form();	 ?>
+    <?php foreach (SiteLinkRegistry::links('sign_in_option') as $sign_in_option): ?>
+      <div class="mt-6">
+        <a class="btn btn-secondary" href="<?php echo htmlspecialchars((string)$sign_in_option['url'], ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars((string)$sign_in_option['label'], ENT_QUOTES, 'UTF-8'); ?></a>
+      </div>
+    <?php endforeach; ?>
   </div>
 </div>
 

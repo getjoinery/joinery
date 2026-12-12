@@ -19,6 +19,7 @@
  * scanner fetching it cannot verify the address, or confirm what verifying it
  * confirms (account.email_verified, method activation), on the person's behalf.
  *
+ * @version 1.3 - the button's sign-in is Login2fa::signInVouched(), the step every vouched sign-in shares
  * @version 1.2 - A verified member lands on core pages, never a content page a site may not have (a fresh
  *                install has no /page/verify-email-confirm, and /page/ needs Pages on): signed in, their profile
  *                with "Your email address is verified."; not signed in, the sign-in page's email_verified line
@@ -84,27 +85,11 @@ function verify_email_logic(array $input): LogicResult {
 	// Not signed in, on a link mailed a short while ago: the button signs them
 	// in too. The code is spent by it, so the email is a sign-in once, and a
 	// second factor the account holds is still asked for.
-	if ($signs_in && $activated_user->actions_allowed() && !$activated_user->is_machine_account()
-			&& $activated_user->is_ip_allowed((string)SessionControl::get_client_ip(true))) {
+	if ($signs_in && Login2fa::mayBeVouched($activated_user)) {
 		Activation::deleteTempCode($act_code);
 		$dest = $then === 'profile' ? '/profile'
 			: ($landing ?: ($settings->get_setting('alternate_loggedin_homepage') ?: '/profile'));
-
-		if ($session->user_has_second_factor($activated_user) && $activated_user->two_factor_cadence() === 'every_login'
-				&& !$session->has_valid_trusted_device_cookie($activated_user)) {
-			session_regenerate_id(true);
-			$_SESSION['totp_pending_user_id']  = $activated_user->key;
-			$_SESSION['totp_pending_remember'] = false;
-			$_SESSION['totp_pending_return']   = $dest;
-			$_SESSION['totp_pending_expires']  = time() + 600;
-			unset($_SESSION['totp_pending_from_cookie']);
-			return LogicResult::redirect('/verify-totp');
-		}
-
-		RequestLogger::log('login', 'login_attempt', true, array('user_id' => $activated_user->key, 'note' => 'activation link'));
-		$session->store_session_variables($activated_user);
-		Login::record($activated_user->key, Login::LOGIN_FORM);
-		return LogicResult::redirect($dest);
+		return LogicResult::redirect(Login2fa::signInVouched($activated_user, $dest, 'activation link'));
 	}
 
 	// An older link verifies and asks for a sign-in, which returns them to
