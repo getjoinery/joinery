@@ -1,0 +1,28 @@
+{
+  "_comment": "Places where one plugin names a class, table or file another plugin owns, counted per pair by plugin_reaches_no_other_plugin_test.php. A count only goes down: lower it in the change that removes a place. Never raise one or add a pair; use a listed contract (docs/plugin_developer_guide.md, Public Contracts).",
+  "pairs": {
+    "boards -> mailbox": 29,
+    "dns_filtering -> store": 3,
+    "email_lists -> store": 1,
+    "event_manager -> email_lists": 11,
+    "event_manager -> store": 24,
+    "joinery_ai -> mailbox": 69,
+    "mail_apps -> mailbox": 88,
+    "mailbox -> joinery_ai": 45,
+    "mailbox -> server_manager": 46,
+    "mailbox -> store": 5,
+    "messenger -> mailbox": 9,
+    "persona_browser -> joinery_ai": 15,
+    "server_manager -> joinery_ai": 23,
+    "server_manager -> joinery_pages": 2,
+    "server_manager -> mail_apps": 3,
+    "server_manager -> mailbox": 29,
+    "server_manager -> store": 126,
+    "server_manager -> support_desk": 2,
+    "store -> event_manager": 7,
+    "support_desk -> bug_reports": 3,
+    "support_desk -> joinery_ai": 126,
+    "support_desk -> joinery_pages": 3,
+    "support_desk -> server_manager": 31
+  }
+}

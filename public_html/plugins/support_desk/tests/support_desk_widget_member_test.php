@@ -47,11 +47,18 @@ check(in_array((int)$thread->key, $listed, true), 'and is listed among their con
 
 section('What this node records about the member reaches the assistant');
 $known = (int)$member->key;
-SupportWidget::registerMemberFacts(function (int $user_id, string $route) use ($known) {
+UserFacts::offer('widget_member_test', array('self'), function (int $user_id, string $audience, array $context) use ($known) {
 	return $user_id === $known
-		? array('widget-member.example: Managed; provisioning status "done"' . ($route === '/profile/server_manager/site/7' ? ' (THE SITE THEY ASKED FROM)' : ''))
-		: array();
+		? array('title' => 'Hosted sites', 'rows' => array(array(
+			'text'   => 'widget-member.example' . (($context['route'] ?? '') === '/profile/server_manager/site/7' ? ' (THE SITE THEY ASKED FROM)' : ''),
+			'detail' => 'Managed; provisioning status "done"')))
+		: null;
 });
+UserFacts::offer('widget_member_test_staff', array('staff'), function (int $user_id, string $audience, array $context) {
+	return array('title' => 'Staff only', 'rows' => array(array('text' => 'for-staff-eyes')));
+});
+check(strpos(implode(' ', SupportWidget::memberFacts($known)), 'for-staff-eyes') === false,
+	'a fact its plugin answers for staff only never reaches the assistant');
 check(SupportWidget::memberFacts(0) === array(), 'a guest has nothing on record');
 check(count(array_filter(SupportWidget::memberFacts((int)$other->key), function ($l) { return strpos($l, 'widget-member.example') !== false; })) === 0,
 	'another member is not told this member\'s sites');

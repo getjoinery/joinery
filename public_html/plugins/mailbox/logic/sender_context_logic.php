@@ -19,9 +19,9 @@
  * registrations are operator data, so a non-admin mailbox grantee never gets another
  * member's history. `account_visible` says whether that half was evaluated at all, so the
  * client can tell "no account here" from "not disclosed to you". For an admin, a match by
- * email (User::GetByEmail, case-insensitive) adds the member card plus recent event
- * registrations / orders / conversation count — each section present only when its
- * plugin/feature is active. No match → {is_member:false}.
+ * email (User::GetByEmail, case-insensitive) adds the member card, `sections` (what
+ * plugins record about the member as staff may see it, each a title and up to five rows,
+ * from UserFacts) and the conversation count. No match → {is_member:false}.
  *
  * `others` lists everyone ELSE the message names — its To and Cc lists, minus the
  * counterparty and the mailbox's own address — each with the same contact-store answer
@@ -29,6 +29,7 @@
  * is not yet a contact. The lists come from iem_to / iem_cc, or from the retained header
  * block on a row stored before those columns existed.
  *
+ * @version 1.8.0 - what plugins record about the member comes from UserFacts (contract user_facts)
  * @version 1.7.0 - an all-access viewer's look at a message they hold no grant on is written down (MailboxReadAudit)
  * @version 1.6.0 - a Fortress message answers {fortress: true}: its addresses open only on the owner's devices
  * @version 1.5.0
@@ -213,50 +214,22 @@ function sender_context_logic(array $input): LogicResult {
 		),
 	));
 
-	// Recent event registrations — only when the event_manager plugin is active.
-	if (PluginHelper::isPluginActive('event_manager')) {
-		try {
-			require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_registrants_class.php'));
-			require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
-			$regs = new MultiEventRegistrant(array('user_id' => $uid), array('evr_create_time' => 'DESC'));
-			$regs->load();
-			$out = array();
-			foreach ($regs as $r) {
-				if (count($out) >= 5) { break; }
-				$ev = new Event(intval($r->get('evr_evt_event_id')), TRUE);
-				$out[] = array(
-					'event' => $ev->key ? (string)$ev->get('evt_name') : 'Event #' . intval($r->get('evr_evt_event_id')),
-					'time'  => $r->get('evr_create_time'),
-				);
-			}
-			$payload['registrations'] = $out;
-		} catch (Throwable $e) {
-			error_log('sender_context registrations: ' . $e->getMessage());
+	// What plugins record about this member, as staff may see it (includes/UserFacts.php,
+	// contract user_facts). $can_see_account above is this caller vouching for the audience.
+	$sections = array();
+	try {
+		foreach (UserFacts::about($uid, 'staff') as $section) {
+			$sections[] = array(
+				'key'   => $section['key'],
+				'title' => $section['title'],
+				'rows'  => array_slice($section['rows'], 0, 5),
+				'note'  => $section['note'],
+			);
 		}
+	} catch (Throwable $e) {
+		error_log('sender_context sections: ' . $e->getMessage());
 	}
-
-	// Recent orders — only when the store plugin is active.
-	if (PluginHelper::isPluginActive('store')) {
-		try {
-			require_once(PathHelper::getIncludePath('plugins/store/data/orders_class.php'));
-			$orders = new MultiOrder(array('user_id' => $uid), array('ord_timestamp' => 'DESC'));
-			$orders->load();
-			$status_label = array(1 => 'Unpaid', 2 => 'Paid', 3 => 'Error');
-			$out = array();
-			foreach ($orders as $o) {
-				if (count($out) >= 5) { break; }
-				$out[] = array(
-					'id'     => intval($o->get('ord_order_id')),
-					'status' => $status_label[intval($o->get('ord_status'))] ?? 'Unknown',
-					'total'  => (float)$o->get('ord_total_cost'),
-					'time'   => $o->get('ord_timestamp'),
-				);
-			}
-			$payload['orders'] = $out;
-		} catch (Throwable $e) {
-			error_log('sender_context orders: ' . $e->getMessage());
-		}
-	}
+	$payload['sections'] = $sections;
 
 	// Core conversations the member participates in — shown only when there are some.
 	try {

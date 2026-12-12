@@ -16,9 +16,10 @@
  * person's reply is emailed to them with a link back to it
  * (specs/hosting_after_purchase.md H1).
  *
- * @version 0.4.0 - what a plugin records about a member is declared in its plugin.json (contract support_desk.member_facts)
+ * @version 0.5.0 - what plugins record about a member is read from core's UserFacts (contract user_facts, audience self)
+ * @version 0.4.0 - what a plugin records about a member is declared in its plugin.json (contract support_desk.user_facts)
  * @version 0.3.0 - what this node records about a signed-in member reaches the assistant and the hand-off
- *                  (registerMemberFacts), with the page they asked from
+ *                  (registerUserFacts), with the page they asked from
  * @version 0.2.0 - a signed-in member's threads are theirs: open anywhere they are signed in, handed to a person
  *                  (escalate), listed (mine)
  * @version 0.1.0
@@ -27,53 +28,32 @@ class SupportWidget {
 
 	const SESSION_KEY = 'support_desk_widget';
 
-	/** @var callable[] What this node records about a member, named in code (registerMemberFacts). */
-	private static $member_facts = array();
-
 	/**
-	 * A plugin says what this node records about a signed-in member, for the
-	 * assistant and for whoever a thread is handed to: fn(int $user_id,
-	 * string $route): string[], one plain line each (a hosting plugin: their
-	 * sites and each one's state). $route is the page the member asked from,
-	 * so the provider can mark what they were looking at. Declared in the
-	 * plugin's plugin.json, naming a public static method:
-	 *
-	 *   "contracts": { "support_desk.member_facts": [ { "class": "SmHosting", "method": "support_lines" } ] }
-	 *
-	 * registerMemberFacts() names one in code (a test's stand-in).
+	 * What this node records about a signed-in member, one plain line each, for
+	 * the assistant and for whoever a thread is handed to; none for a guest.
+	 * The facts are what plugins answer for the self audience under the core
+	 * contract user_facts (includes/UserFacts.php): a section's title, then
+	 * its note, then each row. $route is the page the member asked from, so a
+	 * provider can mark what they were looking at.
 	 */
-	public static function registerMemberFacts(callable $fn): void {
-		self::$member_facts[] = $fn;
-	}
-
-	/** Every registered provider's lines about this member; none for a guest. */
 	public static function memberFacts(int $user_id, string $route = ''): array {
 		if ($user_id <= 0) {
 			return array();
 		}
-		$providers = self::$member_facts;
+		$lines = array();
 		try {
-			foreach (PluginContracts::entries('support_desk.member_facts') as $entry) {
-				$fn = PluginContracts::callableOf($entry);
-				if ($fn !== null) {
-					$providers[] = $fn;
+			foreach (UserFacts::about($user_id, 'self', array('route' => $route)) as $section) {
+				$lines[] = $section['title'] . ':';
+				// The note goes before the rows: it says how to use them, and the cut below takes the end.
+				if ($section['note'] !== '') {
+					$lines[] = $section['note'];
+				}
+				foreach ($section['rows'] as $row) {
+					$lines[] = $row['text'] . ($row['detail'] !== '' ? ': ' . $row['detail'] : '');
 				}
 			}
 		} catch (\Throwable $e) {
-			error_log('[support_desk] declared member facts could not be read: ' . $e->getMessage());
-		}
-		$lines = array();
-		foreach ($providers as $fn) {
-			try {
-				foreach ((array)$fn($user_id, $route) as $line) {
-					$line = trim(preg_replace('/\s+/', ' ', (string)$line));
-					if ($line !== '') {
-						$lines[] = mb_substr($line, 0, 600);
-					}
-				}
-			} catch (\Throwable $e) {
-				error_log('[support_desk] a member-facts provider failed: ' . $e->getMessage());
-			}
+			error_log('[support_desk] member facts could not be read: ' . $e->getMessage());
 		}
 		return array_slice($lines, 0, 30);
 	}

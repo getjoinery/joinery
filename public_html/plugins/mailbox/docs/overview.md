@@ -2717,8 +2717,9 @@ so the page can reach that host and no other; `csp_header_test` pins the
 shape with and without a registered origin.
 
 **The site's own model, offered.** `MailboxDeviceAi::siteModel($operator)`
-names the joinery_ai local provider (`joinery_ai_local_base_url`, the first of
-`joinery_ai_local_model`) when a browser could call it: the host is a private
+names the joinery_ai local provider (`joinery_ai_local_base_url`, and
+`joinery_ai_local_offer_model`: the chat default when that server lists it, else
+the first local model chat offers) when a browser could call it: the host is a private
 or tailnet IP literal — never loopback, which is the server's own machine —
 and no `joinery_ai_local_api_key` is set, since the platform's keys never
 reach a browser. The settings page hands it to the script as `site_model`
@@ -4823,8 +4824,10 @@ compose autocomplete.
 Below the card, a **Site account** section is **admin-only** (permission 5+), because member
 records, orders and registrations are operator data: it resolves the address with
 `User::GetByEmail` and shows the joined date and a link to the admin edit page, or "No
-account on this site", followed by recent orders / event registrations / conversation count,
-each present only when its plugin/feature is active. For a non-admin the server never looks,
+account on this site", followed by what plugins record about the member (recent orders,
+event registrations, hosted sites: the staff answers of the core contract `user_facts`,
+[What a plugin records about a user](../../../docs/plugin_developer_guide.md#what-a-plugin-records-about-a-user),
+five rows a section) and the conversation count. For a non-admin the server never looks,
 returns `account_visible:false`, and the client omits the whole section — so an absent
 section reads as "not disclosed to you", never as "no account". The panel is lazy,
 session-cached, collapsible, and hidden below a width breakpoint.
@@ -4969,7 +4972,7 @@ The mailbox is exposed to API clients (the native mobile mail screens,
 | `signature_save` | Save the caller's compose signature for one of their mailboxes |
 | `contacts` / `contact_delete` / `contacts_import` / `contact_save` / `contacts_export` | List (decrypted, ranked) / delete / import-or-add / change / download the caller's contacts for ONE mailbox — `contacts`, `contacts_import` and `contacts_export` require `alias_id`, since a contact belongs to a mailbox; `contacts_import` takes an optional `name` apart from the address; `contact_save` takes `contact_id`, `address`, `name`; `contacts_export` takes `format` (`vcard` or `csv`) and returns `{filename, content_type, content}` |
 | `mail_export_start` / `mail_export_list` / `mail_export_delete` / `mail_export_fortress_page` | Ask for a download of a mailbox or one folder (`alias_id`, optional `folder`; a fresh second factor first), list the caller's downloads with progress and links, delete one, and page a Fortress run's rows to the owner's browser as ciphertext — see **Downloading a mailbox** |
-| `sender_context` | Resolve a thread counterparty (by message id) to the caller's contact-store entry, list everyone else on the message with theirs, plus (admins only) the counterparty's member record, orders and registrations |
+| `sender_context` | Resolve a thread counterparty (by message id) to the caller's contact-store entry, list everyone else on the message with theirs, plus (admins only) the counterparty's member record and what other plugins record about them (`sections`) |
 
 Each action is a `logic/{action}_logic.php` with a `_logic_descriptor()` opt-in that
 builds a `MailboxViewer` for the key's user and goes through

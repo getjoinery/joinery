@@ -99,6 +99,17 @@
             "method": { "kind": "method", "required": true, "of": "class" }
         }
     },
+    "user_facts": {
+        "summary": "says what it records about a user, for the audiences it lists",
+        "status": "internal",
+        "unique": "key",
+        "fields": {
+            "key":       { "kind": "text",   "required": true },
+            "class":     { "kind": "class",  "required": true },
+            "method":    { "kind": "method", "required": true, "of": "class" },
+            "audiences": { "kind": "list",   "required": true }
+        }
+    },
     "message_context": {
         "summary": "names the record a message is about",
         "status": "internal",

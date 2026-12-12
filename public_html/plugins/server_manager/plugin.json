@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.22",
+  "version": "1.0.23",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -35,8 +35,8 @@
     "joinery_ai.usage_counter": [
       { "name": "incident_analysis", "class": "IncidentAnalyst", "method": "usage_since" }
     ],
-    "support_desk.member_facts": [
-      { "class": "SmHosting", "method": "support_lines" }
+    "user_facts": [
+      { "key": "hosted_sites", "class": "SmHosting", "method": "user_facts", "audiences": ["self"] }
     ],
     "activation_landing": [
       { "class": "SmHosting", "method": "landingAfterConfirm" }

@@ -108,7 +108,7 @@ $registration_calls = array(
 	'AbstractProductRequirement::register', 'TierOfferRegistry::register', 'AdminNotices::register',
 	'Tracking::register', 'Tracking::source', 'Tracking::tracker', 'Tracking::add',
 	'BoardsTracking::register', 'BugReportTracking::register', 'IncidentTracking::register', 'IncidentSources::register',
-	'CostGuard::registerUsageCounter', 'SupportWidget::registerMemberFacts', 'SpaceAccess::registerType',
+	'CostGuard::registerUsageCounter', 'UserFacts::offer', 'SpaceAccess::registerType',
 	'EmailTemplateVars::provide',
 	// mail, Direct, uploads, setup, landing, Drive
 	'MailIdentityGuard::registerDkimSigner', 'MailIdentityGuard::registerProtectedDomainCheck',

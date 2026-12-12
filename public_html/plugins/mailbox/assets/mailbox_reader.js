@@ -1,5 +1,6 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.18 - the correspondent panel draws what other plugins record about a member from the answer's sections
  * @version 3.17 - a search that finds nothing says "No mail matches this search." under the all-mail scope note,
  *   which reads as a result ("Results from all mail ...") rather than a search still running
  * @version 3.16 - a PDF attachment's eye opens its pages, drawn in the tab by pdf.js, with Show text for its words;
@@ -4838,21 +4839,21 @@
 			}
 		}
 
-		if (data.orders && data.orders.length) {
-			panel.appendChild(contextSection('Recent orders'));
-			data.orders.forEach(function (o) {
+		// What plugins record about this member, each a title, rows and an optional note.
+		(data.sections || []).forEach(function (s) {
+			panel.appendChild(contextSection(s.title));
+			s.rows.forEach(function (r) {
+				if (!r.detail) {
+					panel.appendChild(el('div', 'mbx-context-row', r.text));
+					return;
+				}
 				var row = el('div', 'mbx-context-row');
-				row.appendChild(el('span', null, '#' + o.id + ' · ' + o.status));
-				row.appendChild(el('span', 'mbx-context-muted', '$' + (Number(o.total) || 0).toFixed(2)));
+				row.appendChild(el('span', null, r.text));
+				row.appendChild(el('span', 'mbx-context-muted', r.detail));
 				panel.appendChild(row);
 			});
-		}
-		if (data.registrations && data.registrations.length) {
-			panel.appendChild(contextSection('Recent registrations'));
-			data.registrations.forEach(function (r) {
-				panel.appendChild(el('div', 'mbx-context-row', r.event));
-			});
-		}
+			if (s.note) panel.appendChild(el('div', 'mbx-context-note', s.note));
+		});
 		if (data.conversations && data.conversations.count) {
 			panel.appendChild(contextSection('Messaging'));
 			panel.appendChild(el('div', 'mbx-context-row',

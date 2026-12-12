@@ -183,11 +183,11 @@ and cannot be replied to.
 A signed-in member's conversation is theirs: it opens wherever they are signed
 in, they can hand it to a person (**Talk to a person**), and the reply comes
 back there and by email. The assistant and the waiting-thread email are told
-what this node records about that member. A plugin supplies it by listing a class and a
-public static method under `support_desk.member_facts` in its `plugin.json`;
-the method takes `(int $user_id, string $route)` and returns one plain line
-each; the hosting plugin lists the
-member's sites and each one's state (`SmHosting::support_lines()`). The lines
+what this node records about that member: what plugins answer for the `self`
+audience under the core contract `user_facts`
+([What a plugin records about a user](../../../docs/plugin_developer_guide.md#what-a-plugin-records-about-a-user)),
+each section as its title, its note, and one line a row; the person a conversation is handed to reads the same lines. The hosting plugin lists the
+member's sites and each one's state (`SmHosting::user_facts()`). The lines
 reach the model inside the untrusted envelope, and are recorded facts only:
 nothing is read from a site. A link to the page may carry where the member
 came from (`/support_desk/ask?from=/local/path`); a new conversation keeps it

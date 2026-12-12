@@ -358,9 +358,11 @@ if (PluginHelper::isPluginActive('server_manager')) {
 	check($counters === (PluginHelper::isPluginActive('joinery_ai') ? array('incident_analysis') : array()),
 		'incident analysis counts its tokens toward the AI ceiling while Joinery AI is active', json_encode($counters));
 	$facts = array();
-	foreach (PluginContracts::entries('support_desk.member_facts') as $entry) $facts[] = $entry['class'] . '::' . $entry['method'];
-	check($facts === (PluginHelper::isPluginActive('support_desk') ? array('SmHosting::support_lines') : array()),
-		'the support desk is told a buyer\'s sites while it is active', json_encode($facts));
+	foreach (PluginContracts::entries('user_facts') as $entry) {
+		if ($entry['_plugin'] === 'server_manager') $facts[] = $entry['class'] . '::' . $entry['method'] . ' for ' . implode(',', $entry['audiences']);
+	}
+	check($facts === array('SmHosting::user_facts for self'),
+		'a buyer\'s sites are listed as user facts, for the self audience only', json_encode($facts));
 }
 foreach (array('forum', 'store', 'support_desk', 'office_editor') as $no_bootstrap) {
 	check(!is_file(PathHelper::getIncludePath("plugins/{$no_bootstrap}/includes/bootstrap.php"))
@@ -377,14 +379,14 @@ foreach (PluginContracts::entries('site_link') as $entry) {
 }
 $want = array();
 foreach (array('email_lists' => array('newsletter_signup/email_lists'), 'joinery_blog' => array('homepage/joinery_blog', 'suggested_page/blog'),
-	'joinery_calls' => array('call/joinery_calls'), 'joinery_pages' => array('homepage/joinery_pages', 'menu_link/joinery_pages'),
+	'joinery_calls' => array('call/joinery_calls'), 'joinery_sso' => array('sign_in_option/joinery_sso'), 'joinery_pages' => array('homepage/joinery_pages', 'menu_link/joinery_pages'),
 	'store' => array('suggested_page/store_products')) as $plugin => $links) {
 	if (PluginHelper::isPluginActive($plugin)) $want = array_merge($want, $links);
 }
 sort($offered); sort($want);
 check($offered === $want, 'every link a route file used to offer is declared, under the same role and key', json_encode($offered));
 SiteLinkRegistry::forget();
-foreach (array('homepage', 'suggested_page', 'menu_link', 'newsletter_signup', 'call', 'no_such_role') as $role) {
+foreach (array('homepage', 'suggested_page', 'menu_link', 'newsletter_signup', 'call', 'sign_in_option', 'no_such_role') as $role) {
 	$links = SiteLinkRegistry::links($role);
 	$sound = true;
 	foreach ($links as $link) { $sound = $sound && isset($link['label'], $link['url']) && $link['url'] !== ''; }
@@ -1033,7 +1035,7 @@ foreach (array('boards' => array('boards_attachment', 'BoardsUploads'), 'sign' =
 if (PluginHelper::isPluginActive('joinery_ai')) {
 	$step = SetupSteps::get('ai_provider');
 	check(is_array($step) && $step['order'] === 70 && is_callable($step['dismiss_line']) && !empty($step['render_when_done'])
-		&& count($step['settings_names']) === 6 && $step['settings_source'] === 'joinery_ai',
+		&& count($step['settings_names']) === 5 && $step['settings_source'] === 'joinery_ai',
 		'the AI assistant setup step is read from the manifest', json_encode(array_keys((array)$step)));
 }
 if (PluginHelper::isPluginActive('server_manager')) {

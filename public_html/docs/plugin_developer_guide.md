@@ -24,6 +24,8 @@ A plugin never names another plugin's classes, reads its tables, or includes its
 
 Where no listed contract does what the plugin needs, the answer is a new contract, requested from the owner, and not a reach into the other side's models.
 
+The rule has no exception for a plugin listed in `depends`. `tests/unit/plugin_reaches_no_other_plugin_test.php` counts every place a plugin's code names another plugin's class, table or folder, and fails when a pair of plugins gains one or a plugin reaches a plugin it did not reach before. The places Joinery's own plugins still have are counted per pair in `tests/unit/plugin_reaches_no_other_plugin.json`; a count only goes down. A class another plugin's contract names as the one to implement or extend is the contract itself, and naming it is not counted.
+
 ### What a status promises
 
 Each contract carries one status.
@@ -451,7 +453,7 @@ foreach (SiteLinkRegistry::links('suggested_page') as $link) { ... }
 $signup = SiteLinkRegistry::link('newsletter_signup');   // null: show no form
 ```
 
-The roles are `suggested_page` (the 404 page's suggestions), `newsletter_signup` (where a theme's newsletter form posts), `homepage` (a page the settings page offers as the site's homepage; the homepage then renders that page at `/`, or the welcome page while the plugin or its route's `check_setting` is off), `menu_link` (pages the menu editor offers) and `call` (starting a call from elsewhere, such as the Call button in a conversation: `url` is the member's calls page and `action` the API action that starts a call and returns its link as `url`). An offer returns `['label' => ..., 'url' => ...]`, optionally with `'action' => 'plugin/action'`, or null for "not now".
+The roles are `suggested_page` (the 404 page's suggestions), `newsletter_signup` (where a theme's newsletter form posts), `homepage` (a page the settings page offers as the site's homepage; the homepage then renders that page at `/`, or the welcome page while the plugin or its route's `check_setting` is off), `menu_link` (pages the menu editor offers), `sign_in_option` (another way to sign in, drawn as a button on the sign-in page; `url` is a page on this site that starts it) and `call` (starting a call from elsewhere, such as the Call button in a conversation: `url` is the member's calls page and `action` the API action that starts a call and returns its link as `url`). An offer returns `['label' => ..., 'url' => ...]`, optionally with `'action' => 'plugin/action'`, or null for "not now".
 
 Email templates name an area page through a variable the sender fills from the area (`*subscriptions_url*`, `*billing_url*`), never `*web_dir*/...` The plugin supplies the variable once, for every sender of the template, in its `plugin.json`, naming a public static method that returns variable name => value:
 
@@ -1082,6 +1084,11 @@ The action is addressed under the plugin's namespace — `POST /api/v1/action/my
 Plugin admin pages are accessed via the plugin admin discovery route:
 `/plugins/{plugin}/admin/{page}`
 
+A table cell handed to `$page->disprow()` is text and is escaped by the table. A cell that is
+HTML on purpose is built with `Markup::format()` (which escapes each value put into it) or marked
+with `Markup::of()`; a plain string holding tags is shown as text. See
+[Admin Pages](admin_pages.md#table-cells-are-text-unless-marked-as-html).
+
 ```php
 // plugins/my-plugin/admin/admin_my_plugin.php
 <?php
@@ -1466,6 +1473,7 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `email_audience` | `key`, `class` (a `RecipientGroupProvider`) | [Email System](email_system.md) |
 | `signup_field` (internal) | `id`, `class`, `render`, `handle` | [Adding to Core Pages](#adding-to-core-pages) |
 | `contact_preferences_section` (internal) | `id`, `class`, `render`, `save` | [Adding to Core Pages](#adding-to-core-pages) |
+| `user_facts` (internal) | `key`, `class`, `method`, `audiences` (`staff`, `self`) | [What a plugin records about a user](#what-a-plugin-records-about-a-user) |
 | `message_context` (internal) | `type`, `class`, `method` | `includes/MessageContextRegistry.php` |
 | `header_menu_item` (internal) | `key`, `class`, `method` | `includes/PublicPageBase.php` |
 | `site_link` (internal) | `role`, `key`, `class`, `method` | [Page Addresses](#page-addresses) |
@@ -1493,7 +1501,6 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 | `direct_signing_identity` (internal, one holder) | `class`, `vault_owner`, `domain_owner`, `authority` | [Joinery Direct](joinery_direct.md) |
 | `vault_reseal`, `vault_reseal_model`, `vault_wipe`, `vault_window_caps`, `vault_client_reseal`, `vault_client_rotation`, `vault_client_rotation_commit`, `vault_deferred_work`, `file_decrypt`, `file_decrypt_stream` (internal) | see the table there | [Sealed Vault](sealed_vault.md#registering-a-consumer) |
 | `joinery_ai.usage_counter` (Joinery AI's, internal) | `name`, `class`, `method` | [Joinery AI](../plugins/joinery_ai/docs/overview.md) |
-| `support_desk.member_facts` (Support Desk's, internal) | `class`, `method` | [Support Desk](../plugins/support_desk/docs/overview.md) |
 | `server_manager.incident_source` (Server Manager's, internal) | found by folder | [Server Manager](../plugins/server_manager/docs/overview.md) |
 | `store.fulfillment` (Store's) | `key`, `class` (a `FulfillmentProvider`) | [Store](../plugins/store/docs/overview.md) |
 | `store.checkout_requirement` (Store's) | `class` (extends `AbstractProductRequirement`) | [Product Requirements](../plugins/store/docs/product_requirements.md) |
@@ -1542,6 +1549,35 @@ Such a contract has entries only while its owner is active, so the implementing 
 ```
 
 Nothing is listed under `contracts` for it. Every class in that folder of an active plugin that is not abstract and implements the interface is an entry; `PluginContracts::instances()` makes the objects. A class there that does not implement the interface is passed over.
+
+### What a plugin records about a user
+
+A plugin that keeps records about users (orders, registrations, hosted sites) says so once, and every feature that shows a user's records reads it from there. The mail reader's correspondent panel and the support desk's assistant both do. The plugin lists a public static method under `contracts.user_facts`:
+
+```json
+"contracts": {
+  "user_facts": [
+    { "key": "store_orders", "class": "StoreUserFacts", "method": "recentOrders", "audiences": ["staff"] }
+  ]
+}
+```
+
+```php
+public static function recentOrders(int $user_id, string $audience, array $context): ?array {
+    return array(
+        'title' => 'Recent orders',
+        'rows'  => array(array('text' => '#41 · Paid', 'detail' => '$30.00')),   // most recent first; detail is optional
+        'note'  => '',                                                           // optional: one sentence a reader needs
+    );   // or null for nothing to show
+}
+```
+
+- **`audiences` says who may be told**, and the method is asked for no other: `staff` is a signed-in person who may read users' personal data; `self` is the user the facts are about, or something speaking to them (the support assistant). List `self` only for what the user may hear about themselves, and `staff` only for what a person who may read personal data may see: a record of a stricter class (config, money, keys) is not a staff answer.
+- **The answer is plain text**, never HTML: each reader draws it its own way and escapes it.
+- **`$context`** is what the asker knows about where it is asking from; `route` is the page a user asked from.
+- **A feature that shows a user's records** calls `UserFacts::about($user_id, $audience, $context)` after checking that its reader is that audience, and gets every active plugin's section: `key`, `plugin`, `title`, `rows`, `note`. A provider that throws costs its own section only.
+
+A section drawn by the plugin itself, with its own layout and buttons, is a different contract: `admin_user_panel` on a user's admin page, `profile_dashboard_section` on the member's dashboard.
 
 ### File Origin Tags (Declarative)
 

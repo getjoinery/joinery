@@ -15,6 +15,7 @@
  * not count. Every hosting page asks here, so they appear and disappear
  * together; the menus follow the setting.
  *
+ * @version 1.16 - user_facts(): a buyer's sites, answered under the core contract user_facts for the self audience
  * @version 1.15 - landingAfterConfirm(), named in plugin.json (contract activation_landing)
  * @version 1.14 - the install's end is the site's run's (SiteRolloutPayload::installEnded)
  * @version 1.13 - awaits_address(): the Dashboard says a built site whose name is not pointed yet waits for its DNS records
@@ -303,14 +304,17 @@ class SmHosting {
 	}
 
 	/**
-	 * What this node records about a buyer's sites, one line each, for the
-	 * support desk's assistant and whoever a conversation is handed to
-	 * (plugin.json, contract support_desk.member_facts). Recorded facts only: nothing is
-	 * read from a site. $route marks the site a buyer asked from
-	 * (support_route()).
+	 * What this node records about a buyer's sites, one row each (plugin.json,
+	 * contract user_facts; includes/UserFacts.php). Answers the self
+	 * audience only: the support desk's assistant and whoever a conversation
+	 * is handed to. A site's record is config-class, so it is not listed for
+	 * staff, who need only read personal data. Recorded facts only: nothing
+	 * is read from a site.
+	 * $context['route'] marks the site a buyer asked from (support_route()).
 	 */
-	public static function support_lines(int $user_id, string $route = ''): array {
-		$lines = array();
+	public static function user_facts(int $user_id, string $audience, array $context): ?array {
+		$route = (string)($context['route'] ?? '');
+		$rows = array();
 		$sites = new MultiCustomerCloudProvision(array('user_id' => $user_id, 'deleted' => false),
 			array('cvp_customer_cloud_provision_id' => 'DESC'));
 		foreach ($sites as $site) {
@@ -355,13 +359,19 @@ class SmHosting {
 			if ($created !== '') {
 				$parts[] = 'ordered ' . substr($created, 0, 10);
 			}
-			$lines[] = 'Site ' . $domain . ($route === self::support_route((int)$site->key) ? ' (THE SITE THEY ASKED FROM)' : '')
-				. ': ' . implode('; ', $parts) . '.';
+			$rows[] = array(
+				'text'   => 'Site ' . $domain . ($route === self::support_route((int)$site->key) ? ' (THE SITE THEY ASKED FROM)' : ''),
+				'detail' => implode('; ', $parts) . '.',
+			);
 		}
-		if ($lines) {
-			$lines[] = 'Their admin password for a built site is shown once on their Your Sites page. Speak of each site by its domain name, never by a number.';
+		if (!$rows) {
+			return null;
 		}
-		return $lines;
+		return array(
+			'title' => 'Hosted sites',
+			'rows'  => $rows,
+			'note'  => 'Their admin password for a built site is shown once on their Your Sites page. Speak of each site by its domain name, never by a number.',
+		);
 	}
 
 	/** The page a buyer asks about one site from, as the support desk records it. */

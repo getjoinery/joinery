@@ -1,6 +1,6 @@
 {
     "name": "Store",
-    "version": "1.0.7",
+    "version": "1.0.8",
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",
@@ -65,6 +65,9 @@
             { "area": "cart", "page": "confirm" },
             { "area": "account", "page": "subscriptions" },
             { "area": "account", "page": "billing" }
+        ],
+        "user_facts": [
+            { "key": "store_orders", "class": "StoreUserFacts", "method": "recentOrders", "audiences": ["staff"] }
         ]
     },
     "areas": {

@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "0.9.5",
+    "version": "0.9.6",
     "contracts": {
         "store.fulfillment": [
             { "key": "event_registration", "class": "EventRegistrationFulfillment" }
@@ -38,6 +38,9 @@
         ],
         "message_context": [
             { "type": "event", "class": "EventMessageContext", "method": "resolve" }
+        ],
+        "user_facts": [
+            { "key": "event_registrations", "class": "EventUserFacts", "method": "recentRegistrations", "audiences": ["staff"] }
         ]
     },
     "areas": {

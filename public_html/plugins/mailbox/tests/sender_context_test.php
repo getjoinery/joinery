@@ -11,12 +11,13 @@
  * Covers:
  *  - Permission split: every mailbox grantee gets the contact half (address, display
  *    name, their own contact-store entry); the site-account half — the member card,
- *    orders, registrations — is admins only, and `account_visible` says which they got.
+ *    other plugins' sections — is admins only, and `account_visible` says which they got.
  *  - Resolution hit/miss: a message from a member email resolves the member card;
  *    a non-member email → is_member:false.
  *  - No-oracle + scope: the input is a message id (never an address), and a message
  *    outside the caller's mailbox scope is refused — admin or not.
- *  - Plugin sections track PluginHelper::isPluginActive.
+ *  - `sections` are what plugins answer for staff under the contract user_facts
+ *    (UserFacts), five rows each at most; a non-admin's request asks no plugin.
  *  - `others`: everyone else on the message (To + Cc) minus the mailbox itself and the
  *    counterparty, each with their own contact-store answer; a sent message also drops
  *    its sender (the mailbox again).
@@ -37,6 +38,18 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mail
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_messages_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/logic/sender_context_logic.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxContacts.php'));
+
+class CtxSections {
+	public static $asked = null;
+	public static $calls = 0;
+	public static function good(int $user_id, string $audience, array $context): ?array {
+		self::$asked = array($user_id, $audience); self::$calls++;
+		return array('title' => 'Things', 'rows' => array(
+			array('text' => 'one', 'detail' => '$1.00'), array('text' => 'two'), array('text' => 'three'),
+			array('text' => 'four'), array('text' => 'five'), array('text' => 'six'),
+		));
+	}
+}
 
 $db = DbConnector::get_instance()->get_db_link();
 $session = SessionControl::get_instance();
@@ -118,8 +131,7 @@ check(($r->data['address'] ?? '') === strtolower($member_email), 'the non-admin 
 check(array_key_exists('contact', $r->data), 'the non-admin gets their own contact-store entry (or null)');
 check(empty($r->data['account_visible']), 'account_visible is false for a non-admin', json_encode($r->data['account_visible'] ?? null));
 check(!array_key_exists('member', $r->data), 'the member card is withheld from a non-admin', json_encode(array_keys($r->data)));
-check(!array_key_exists('orders', $r->data) && !array_key_exists('registrations', $r->data),
-	'orders and registrations are withheld from a non-admin');
+check(!array_key_exists('sections', $r->data), 'what other plugins record is withheld from a non-admin');
 check(empty($r->data['is_member']), 'a non-admin is told nothing about membership either way');
 
 // ── Resolution — member match ────────────────────────────────────────────────
@@ -133,17 +145,8 @@ check(($r->data['member']['user_id'] ?? 0) === $member_uid, 'member user_id matc
 check(strpos((string)($r->data['member']['edit_url'] ?? ''), 'admin_user_edit?usr_user_id=' . $member_uid) !== false,
 	'member card links to the admin edit page', (string)($r->data['member']['edit_url'] ?? ''));
 
-// Plugin sections track activation.
-if (PluginHelper::isPluginActive('store')) {
-	check(array_key_exists('orders', $r->data), 'orders section present when the store plugin is active');
-} else {
-	check(!array_key_exists('orders', $r->data), 'orders section absent when the store plugin is inactive');
-}
-if (PluginHelper::isPluginActive('event_manager')) {
-	check(array_key_exists('registrations', $r->data), 'registrations section present when event_manager is active');
-} else {
-	check(!array_key_exists('registrations', $r->data), 'registrations section absent when event_manager is inactive');
-}
+// What plugins record about the member: the staff answers of the contract user_facts.
+check(isset($r->data['sections']) && is_array($r->data['sections']), 'an admin gets the sections list', json_encode(array_keys($r->data)));
 
 // ── Resolution — miss ────────────────────────────────────────────────────────
 section('Resolution — not a member');
@@ -208,5 +211,24 @@ check(array_column($r->data['others'] ?? array(), 'address') === array($cc1), 'a
 // A message with no lists at all says so with an empty array, not an absence.
 $r = $run($plain_uid, $stranger_msg);
 check(isset($r->data['others']) && $r->data['others'] === array(), 'a message with no To/Cc lists has an empty others', json_encode($r->data['others'] ?? null));
+
+// ── What plugins record about the member (UserFacts, audience staff) ────────
+section('What plugins record about the member');
+CtxSections::$calls = 0;
+UserFacts::offer('ctx_good', array('staff'), array('CtxSections', 'good'));
+UserFacts::offer('ctx_self_only', array('self'), array('CtxSections', 'good'));
+$r = $run($admin_uid, $member_msg);
+$sections = array_values(array_filter($r->data['sections'] ?? array(), function ($s) { return strpos($s['key'], 'ctx_') === 0; }));
+check(array_column($sections, 'key') === array('ctx_good'),
+	'a staff answer is shown; one its plugin answers for the user alone is not asked for', json_encode($sections));
+check(CtxSections::$asked === array($member_uid, 'staff'), 'the provider is asked about the member the message is from, as staff', json_encode(CtxSections::$asked));
+check(($sections[0]['title'] ?? '') === 'Things' && count($sections[0]['rows'] ?? array()) === 5,
+	'a section keeps its title and the panel takes at most five rows', json_encode($sections[0] ?? null));
+check(($sections[0]['rows'][0] ?? null) === array('text' => 'one', 'detail' => '$1.00'),
+	'a row is its text and detail', json_encode($sections[0]['rows'] ?? null));
+$r = $run($plain_uid, $member_msg);
+check(!array_key_exists('sections', $r->data) && CtxSections::$calls === 1,
+	'a non-admin gets no sections and no provider is asked', json_encode(CtxSections::$calls));
+UserFacts::forget();
 
 harness_finish();
