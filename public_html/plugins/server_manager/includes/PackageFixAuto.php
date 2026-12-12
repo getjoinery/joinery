@@ -36,6 +36,9 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.19 - the soak leaves out another machine that takes only its own served copy of the channel (channel_role
+ *                issuer or mirror, host_report 1.57; getjoinery on dev): it never takes this plane's test-first set, so
+ *                it was waited for without end and the fix never went wide
  * @version 1.18 - a CVE the upstream release Ubuntu's build is on already carries is recorded 'in_ubuntu' (nothing to
  *                build; RETRY_GENERATION 4 so a stuck one is looked at again): silent once no machine is on an older
  *                build of ours, else told once, as a person may be needed (reviewer2 B2)
@@ -631,6 +634,9 @@ class PackageFixAuto {
 	 * its download failed), refused (apt refused the source), or out of it (a
 	 * container host taking it only for its containers' base, a machine that
 	 * handed it back or runs a newer Ubuntu build): those never hold the soak.
+	 * Another machine that takes only its own served copy of the channel (it
+	 * holds a signing key, or passes releases on) is out of the soak altogether:
+	 * it never takes the set being tested. This plane's own machine is not one.
 	 */
 	private static function soak(array $state, array $set, int $now, array $opts, array &$said, callable $dispatch, callable $send): array {
 		$soak = $state['soak'];
@@ -657,6 +663,10 @@ class PackageFixAuto {
 					$said[] = $n['name'] . ' is left out of the soak: no report in a day, and it holds none of the builds';
 					continue;
 				}
+			}
+			if (($n['channel_role'] ?? null) !== null && empty($n['own'])) {
+				$said[] = $n['name'] . ' is left out of the soak: it takes only its own copy of the fixes, never a set being tested here';
+				continue;
 			}
 			// A machine that has not taken this set yet: its rows are the old
 			// set's, so it is waited for on every soaking fix (B27).

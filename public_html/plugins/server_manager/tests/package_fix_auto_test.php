@@ -14,6 +14,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/package_fix_auto_test.php
  *
+ * @version 1.9 - the soak leaves out a machine that passes the fixes on (channel_role mirror)
  * @version 1.8 - a fix already in the release Ubuntu's build is on is in_ubuntu: no build, email, person or incident line,
  *                unless a machine is still on an older build of ours (reviewer2 B2)
  * @version 1.7 - a replaced withdrawal is read from the channel; a line the release's fixes do not carry was made automatically
@@ -300,6 +301,30 @@ $nodes = array($holder(7, 'wd5', $v2, $now + 14 * 3600) + array('channel' => $se
 	$holder(14, 'quiet', $v2, $now - 2 * 86400) + array('channel' => $serial));
 $r = PackageFixAuto::run($opts(array('now' => $now + 14 * 3600, 'state' => $soaking)));
 check(count($issued) === 1, '  one that holds a build and went quiet is still waited for', $r['message']);
+// A managed machine that takes only its own served copy of the fixes (getjoinery
+// on dev's dashboard: it passes releases on, or holds a signing key of its own)
+// reports the older serial for good, and is out of the soak, not waited for.
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'wd5', $v2, $now + 14 * 3600) + array('channel' => $serial),
+	array('id' => 15, 'name' => 'passeson', 'reported_at' => $now + 14 * 3600, 'channel' => $serial - 1, 'channel_role' => 'mirror', 'fixes' => array()));
+$r = PackageFixAuto::run($opts(array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 2 && strpos($r['message'], 'passeson is left out of the soak') !== false,
+	'  one that passes the fixes on is left out, said, and the set goes to every machine', $r['message']);
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'wd5', $v2, $now + 14 * 3600) + array('channel' => $serial),
+	array('id' => 16, 'name' => 'keyholder', 'reported_at' => $now + 14 * 3600, 'channel' => $serial - 1, 'channel_role' => 'issuer', 'fixes' => array()));
+$r = PackageFixAuto::run($opts(array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 2 && strpos($r['message'], 'keyholder is left out of the soak') !== false,
+	'  so is another box that holds a signing key', $r['message']);
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'wd5', $v2, $now + 14 * 3600) + array('channel' => $serial),
+	array('id' => 17, 'name' => 'ownbox', 'reported_at' => $now + 14 * 3600, 'channel' => $serial - 1, 'channel_role' => 'issuer', 'own' => true, 'fixes' => array()));
+$r = PackageFixAuto::run($opts(array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 1, '  this management node\'s own machine is not left out: it is waited for like any test machine', $r['message']);
+$issued = array_slice($issued, 0, 1);
+$nodes = array(array('id' => 15, 'name' => 'passeson', 'reported_at' => $now + 14 * 3600, 'channel' => $serial - 1, 'channel_role' => 'mirror', 'fixes' => array()));
+$r = PackageFixAuto::run($opts(array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 1, '  with no machine holding the build, nothing goes to every machine', $r['message']);
 $r['state'] = $soaking;
 
 // B28: a set issued again during a soak keeps the soak's start.

@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.172 - a host report's package_fixes keeps channel_role (host_report 1.57): 'issuer' or 'mirror' on a box
+ *                 that takes only its own served copy of the fix channel
  * @version 1.171 - a host report's disk_pool keeps root_keeps_bytes (host_report 1.56): what the root disk keeps free
  *                 beside a bare-metal server's data root
  * @version 1.170 - follow_plane_upgrade_source (agent 1.143.0) is listed, and a same-version apply from another
@@ -6613,6 +6615,9 @@ HTML;
 			'other_release' => (is_string($in['other_release'] ?? null) && preg_match('/^[a-z]{1,20}$/', $in['other_release'])) ? $in['other_release'] : null,
 			// A newer fix channel was offered and did not verify here (host_report 1.45): fixes have stopped.
 			'channel_refused' => (is_int($in['channel_refused'] ?? null) && $in['channel_refused'] > 0) ? $in['channel_refused'] : null,
+			// The box takes only its own served copy of the fix channel (host_report 1.57): it holds a
+			// signing key (issuer) or passes on releases it received (mirror).
+			'channel_role' => in_array($in['channel_role'] ?? null, array('issuer', 'mirror'), true) ? $in['channel_role'] : null,
 			'fixes'   => $fixes,
 		);
 	}

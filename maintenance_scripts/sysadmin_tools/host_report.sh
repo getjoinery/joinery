@@ -8,6 +8,8 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.57 - package_fixes carries channel_role: 'issuer' or 'mirror' on a box that takes only its own served
+#                copy of the fix channel (install_package_fixes.sh 1.9), null otherwise
 # Version: 1.56 - disk_pool.root_keeps_bytes: what the root disk keeps free beside a data root made for a
 #                bare-metal server (joinery_data_root.sh create --server, root_keeps in its record); 0 where
 #                the record names none. The agent's disk_headroom recipe and the node page judge that
@@ -1733,10 +1735,11 @@ emit_package_fixes() {
     done < <(head -n 60 "$f" 2>/dev/null)
     local ch
     ch="$(sed -n 's/^channel=\([0-9]\{1,12\}\)$/\1/p' "$f" | head -n 1)"
-    local other refused
+    local other refused role
     other="$(sed -n 's/^other_release=\([a-z]\{1,20\}\)$/\1/p' "$f" | head -n 1)"
     refused="$(sed -n 's/^channel_refused=\([0-9]\{1,12\}\)$/\1/p' "$f" | head -n 1)"
-    printf '{"updated":%s,"channel":%s,"channel_refused":%s,"other_release":%s,"fixes":[%s]}' "$(json_text "$(sed -n 's/^updated=//p' "$f" | head -n 1 | tr -cd '0-9TZ:-')")" "${ch:-null}" "${refused:-null}" "$([[ -n "$other" ]] && json_text "$other" || echo null)" "$list"
+    role="$(sed -n -e 's/^channel_role=\(issuer\)$/\1/p' -e 's/^channel_role=\(mirror\)$/\1/p' "$f" | head -n 1)"
+    printf '{"updated":%s,"channel":%s,"channel_refused":%s,"other_release":%s,"channel_role":%s,"fixes":[%s]}' "$(json_text "$(sed -n 's/^updated=//p' "$f" | head -n 1 | tr -cd '0-9TZ:-')")" "${ch:-null}" "${refused:-null}" "$([[ -n "$other" ]] && json_text "$other" || echo null)" "$([[ -n "$role" ]] && json_text "$role" || echo null)" "$list"
 }
 
 # The services still running code an upgrade replaced on disk (WP1): needrestart's

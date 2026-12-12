@@ -933,9 +933,15 @@ chk "handed back, ahead of our build, refused by apt" "$(jv "$T/pf.json" fixes.1
 chk "a hostile name or version is reduced to the characters Debian allows" "$(jv "$T/pf.json" fixes.4.source)|$(jv "$T/pf.json" fixes.4.version)" "evilx|1b"
 chk "on the Ubuntu the fixes are built for: other_release null" "$(jv "$T/pf.json" other_release)" "null"
 mkdir -p "$T/pf/other"; printf 'updated=2026-11-28T10:00:00Z\nother_release=noble\n' > "$T/pf/other/state"
-chk "another Ubuntu: other_release names it, no fixes (install_package_fixes.sh 1.6)" "$(pf "$T/pf/other")" '{"updated":"2026-11-28T10:00:00Z","channel":null,"channel_refused":null,"other_release":"noble","fixes":[]}'
+chk "another Ubuntu: other_release names it, no fixes (install_package_fixes.sh 1.6)" "$(pf "$T/pf/other")" '{"updated":"2026-11-28T10:00:00Z","channel":null,"channel_refused":null,"other_release":"noble","channel_role":null,"fixes":[]}'
 printf 'updated=2026-11-28T10:00:00Z\nchannel=4\nchannel_refused=7\n' > "$T/pf/other/state"
-chk "a newer channel refused: channel_refused names its serial" "$(pf "$T/pf/other")" '{"updated":"2026-11-28T10:00:00Z","channel":4,"channel_refused":7,"other_release":null,"fixes":[]}'
+chk "a newer channel refused: channel_refused names its serial" "$(pf "$T/pf/other")" '{"updated":"2026-11-28T10:00:00Z","channel":4,"channel_refused":7,"other_release":null,"channel_role":null,"fixes":[]}'
+printf 'updated=2026-11-28T10:00:00Z\nchannel=4\nchannel_role=mirror\n' > "$T/pf/other/state"
+chk "a box that takes only its own served copy says so: channel_role mirror (install_package_fixes.sh 1.9)" "$(pf "$T/pf/other")" '{"updated":"2026-11-28T10:00:00Z","channel":4,"channel_refused":null,"other_release":null,"channel_role":"mirror","fixes":[]}'
+printf 'updated=2026-11-28T10:00:00Z\nchannel=4\nchannel_role=issuer\n' > "$T/pf/other/state"
+chk "or issuer, on a box that holds a signing key" "$(pf "$T/pf/other")" '{"updated":"2026-11-28T10:00:00Z","channel":4,"channel_refused":null,"other_release":null,"channel_role":"issuer","fixes":[]}'
+printf 'updated=2026-11-28T10:00:00Z\nchannel=4\nchannel_role=none; rm\n' > "$T/pf/other/state"
+chk "any other word for it is not carried" "$(pf "$T/pf/other")" '{"updated":"2026-11-28T10:00:00Z","channel":4,"channel_refused":null,"other_release":null,"channel_role":null,"fixes":[]}'
 ln -s "$T/pf/state/state" "$T/pf/linked" 2>/dev/null; mkdir -p "$T/pf/l"; ln -s "$T/pf/state/state" "$T/pf/l/state"
 chk "a state file that is a link is not read: none" "$(pf "$T/pf/l")" '"none"'
 

@@ -629,8 +629,10 @@ cp "$CH"/* "$LOC/"; sed -i 's/^serial=.*/serial=10/' "$LOC/CHANNEL"
 cp "$CH"/* "$SRV2/"; sed -i 's/^serial=.*/serial=11/' "$SRV2/CHANNEL"
 chk "a mirror takes its own serial 10, not its upstream's 11" \
     "$(PACKAGE_FIXES_ROLE=mirror PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|10"
+chk "and its state says it takes only its own copy, for the issuer's soak" "$(grep -c '^channel_role=mirror$' "$LIB/state")" "1"
 chk "a box that serves nothing ignores a stale local folder and asks its servers (reviewer2 B30)" \
     "$(PACKAGE_FIXES_ROLE=none PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|11"
+chk "a box that serves nothing does not say so" "$(grep -c '^channel_role=' "$LIB/state")" "0"
 rm -rf "$LOC"
 sed -i 's/^serial=.*/serial=12/' "$SRV2/CHANNEL"
 chk "a site whose role cannot be told (database down) takes no channel this run (reviewer2 B31)" \

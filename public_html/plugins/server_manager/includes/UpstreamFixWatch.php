@@ -25,6 +25,8 @@
  * A source the tracker could not be read for keeps its last answer, and says
  * since when.
  *
+ * @version 1.11 - node_summary() carries channel_role and own: another box that takes only its own copy of the fix
+ *                channel is for the soak to leave out
  * @version 1.10 - glibc's own advisories are read too (UpstreamAdvisoryGlibc): a CVE glibc has committed no fix
  *                 for is not raised, and one it has is rated and found by its advisory's fix commits
  * @version 1.9 - heldOnOurs(): the machines that read Ubuntu's newer build and kept a fix of ours for a source,
@@ -397,7 +399,9 @@ class UpstreamFixWatch {
 			if (is_array($pf)) {
 				$t = strtotime((string)$node->get('mgn_last_host_report_time') . ' UTC');
 				$out[] = array('id' => (int)$node->key, 'name' => (string)$node->get('mgn_name'), 'fixes' => $pf['fixes'],
-					'reported_at' => $t === false ? 0 : $t, 'channel' => $pf['channel'] ?? null);
+					'reported_at' => $t === false ? 0 : $t, 'channel' => $pf['channel'] ?? null, 'channel_role' => $pf['channel_role'] ?? null,
+					// This management node's own machine takes the channel it issues itself.
+					'own' => $node->is_self());
 			}
 		}
 		return $out;

@@ -4,6 +4,9 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.9 - the state says when this box takes only its own served copy of the channel (channel_role=issuer
+#                or mirror), so another plane's soak of a test-first set does not wait for it; the role is asked
+#                once a run, so the state says the role the run acted on (reviewer2)
 # Version: 1.8 - the hand-back follows a changelog that links to a sibling package's (or a doc directory
 #                that does), link after link, as Ubuntu's postgresql-18 18.7 ships it: read as unreadable before, so
 #                every machine kept our older build pinned over Ubuntu's; upstream's tarball is read as plain
@@ -359,7 +362,7 @@ verify_channel() {  # DIR
 # logs releases), mirror (its site serves releases others upgrade from:
 # upgrade_server_active), none (a node, a container host's bundle copy), or
 # unknown: the copy has a site whose database could not be asked now.
-channel_role() {
+ask_channel_role() {
     local site config name user pass value
     if [[ -n "$TROOT" ]]; then
         printf '%s' "${PACKAGE_FIXES_ROLE:-none}"; return 0
@@ -384,6 +387,13 @@ channel_role() {
         fi
     fi
     echo none
+}
+
+# The role, asked once a run: the state then says the role the run acted on.
+CHANNEL_ROLE=""
+channel_role() {
+    [[ -n "$CHANNEL_ROLE" ]] || CHANNEL_ROLE="$(ask_channel_role)"
+    printf '%s' "$CHANNEL_ROLE"
 }
 
 # Where the channel is looked for. A box that issues or mirrors the channel
@@ -757,6 +767,9 @@ verdict() {  # SOURCE BINARY BASE UBUNTU_VERSION CVES(comma) FIX_DIR
 # "<source> <withdrawn version> <binary>=<target> ..." per line). Run by the
 # hourly check and install_security_updates.sh after converge, each with its
 # own bound: never inside converge, whose bound is for reading, not installing.
+# Asked here, in the script's own shell, so every later reader gets this answer.
+channel_role > /dev/null
+
 if [[ "$CMD" == rollback ]]; then
     mkdir -p "$LIB"
     exec 8> "${LIB}/.lock"
@@ -1021,6 +1034,9 @@ fi
     echo "updated=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     cs="$(channel_serial "$CHANNEL_DIR")"
     [[ -n "$cs" ]] && echo "channel=${cs}"
+    # A box that takes only its own served copy never takes another plane's test-first set: said, so
+    # that plane's soak leaves it out.
+    case "$CHANNEL_ROLE" in issuer|mirror) echo "channel_role=${CHANNEL_ROLE}" ;; esac
     [[ -n "$OTHER_RELEASE" ]] && echo "other_release=${OTHER_RELEASE}"
     [[ -f "${LIB}/channel_refused" ]] && echo "channel_refused=$(head -n 1 "${LIB}/channel_refused" | tr -cd '0-9')"
     [[ -f "${LIB}/rolled_back" ]] && tail -n 20 "${LIB}/rolled_back"
