@@ -3,6 +3,8 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.10 - the package fix runner yields the processor by CPUWeight, not Nice: glibc's own test
+#                of nice fails in a build started above nice 9
 # Version: 1.9 - Docker's repository, where host housekeeping names it (origin Docker, label Docker CE in the
 #                simulation), is a fix source too; and a newer Docker release series than the one installed,
 #                which automatic updates never take (joinery-docker-series.pref), is recorded as docker_series
@@ -252,6 +254,9 @@ EOF
     # time (it holds its own lock through an hour-long build). It does nothing
     # on a site that neither logs nor serves releases.
     if [ -e "$PACKAGE_FIX_AUTO" ] && [ -n "$PFA_PHP" ]; then
+        # Yields the processor by weight, never by a nice value: a build runs
+        # the package's own tests, and glibc's posix/tst-nice fails when it
+        # starts above nice 9.
         pfa_svc="$(cat <<EOF
 # Written by security_check.sh install (specs/package_fixes_automatic.md WP9).
 [Unit]
@@ -262,7 +267,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=${PFA_PHP} ${PACKAGE_FIX_AUTO}
-Nice=10
+CPUWeight=20
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
 TimeoutStartSec=6h
