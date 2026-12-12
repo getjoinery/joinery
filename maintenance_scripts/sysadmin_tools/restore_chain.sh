@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 # restore_chain.sh - Restore a project from an incremental backup chain
+# Version: 1.15.1 - the offloaded-files engine is started with the host runner lock closed (9>&-): the uploads
+#   owner is never handed a descriptor on root's lock (specs/root_loads_no_plugin_class.md WP9)
 # Version: 1.15.0 - tamper tags: with the key in hand, backup_envelope.php verify-chain checks every run's tag
 #   before anything is decrypted, and a missing or wrong one stops the restore (so does a tool that is missing or
 #   too old to check). A chain that carries tags has its offloaded-files index settled against the manifest
@@ -1039,7 +1041,9 @@ if [ -n "$OBJECTS_DIR" ]; then
             OBJECTS_FAILED=true
         else
         print_info "Bringing offloaded files home from ${OBJECTS_DIR} (${OBJECTS_MODE})"
-        if ${RUN_AS[@]+"${RUN_AS[@]}"} php "$OBJECTS_ENGINE" "${OBJECTS_ARGS[@]}"; then
+        # 9>&-: the engine runs as the uploads owner, who is never handed the
+        # host runner lock this restore holds on 9.
+        if ${RUN_AS[@]+"${RUN_AS[@]}"} php "$OBJECTS_ENGINE" "${OBJECTS_ARGS[@]}" 9>&-; then
             print_success "Offloaded files brought home"
         else
             print_error "Not every offloaded file came home; see the RESTORE_OBJECTS_ lines above."

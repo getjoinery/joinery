@@ -5,6 +5,8 @@
 # extra.joinery-system-packages plus plugin requires.packages), resolved by
 # utils/list_dependencies.php.
 #
+# VERSION: 1.6 - the resolver is started with descriptor 9 closed: a caller's runner lock is never handed to a
+#   site script (specs/root_loads_no_plugin_class.md WP9)
 # VERSION: 1.5 - runs _remove_refused_packages.sh first: what the deployed code refuses comes off at the
 #                same root moments what it declares goes on (specs/imagemagick_package_removal.md WP2)
 # VERSION: 1.4 - a declared package a package run is upgrading (dpkg reads it "unpacked" for a moment),
@@ -70,7 +72,9 @@ command -v apt-get >/dev/null 2>&1 || { say "apt-get not available - skipping"; 
 bash "$(dirname "${BASH_SOURCE[0]}")/_remove_refused_packages.sh" "$PUBLIC_HTML" || true
 
 # The resolver emits one "primary|fallback" apt package pair per line.
-SPECS="$(php "$RESOLVER" --apt 2>/dev/null || true)"
+# 9>&-: a caller's runner lock, open on 9, is never handed to the resolver, a
+# site script.
+SPECS="$(php "$RESOLVER" --apt 2>/dev/null 9>&- || true)"
 if [ -z "$SPECS" ]; then
     say "nothing declared"
     exit 0

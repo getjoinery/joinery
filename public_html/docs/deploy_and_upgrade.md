@@ -1122,6 +1122,7 @@ Root runs the site's PHP only through its own tools: the short list `RootEntry::
 - A script that needs a file only root can read (a key, a password file) reads it before it loads the site, as `reset_admin_password.php` does, or is one of root's tools.
 - Where the switch cannot be made the script stops with `Not run: ... It is not run as root.` and exit 70. It never carries on as root.
 - Each such script is noted once in `/var/lib/joinery/sites/<site>/unlisted_root_scripts.log`.
+- A lock root holds is never handed to a process that runs as the web user, which could hold it after the run or let it go during it. Root's shell scripts hold their locks on descriptor 9: a shell call that starts a web-user process, or a site script that becomes one, closes it for that child (`9>&-`), and `DeploymentHelper::asWebUser()` ends its command with the same. A lock PHP takes as root is opened close-on-exec (`fopen` mode `e`), as the upgrade lock is.
 - Adding a tool to the list is a decision about what root runs: the tool must load only core.
 
 ### Installing an uploaded package

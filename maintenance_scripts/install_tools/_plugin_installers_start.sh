@@ -3,6 +3,9 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.70 - the dependency resolver is started with the runner lock closed (9>&-): a site script that
+#                 goes on as the web server's user is never handed a descriptor on root's lock
+#                 (specs/root_loads_no_plugin_class.md WP9)
 # Version: 2.69 - publish_upgrade joins the root request kinds: a site managed elsewhere republishes the
 #                 release it runs from its own Upgrades page (RootRequest::KINDS)
 # Version: 2.68 - the refreshed copy a stale run execs into goes on under the runner lock (2.66 read its own
@@ -2100,7 +2103,9 @@ if [[ -f "${RESOLVER}" ]] && [[ "$(id -u)" == "0" ]] && command -v php >/dev/nul
         else
             echo "plugin installers: WARNING - could not install ${PRIMARY} (or ${FALLBACK})" >&2
         fi
-    done < <(php "${RESOLVER}" --apt 2>/dev/null || true)
+    # 9>&-: the resolver is a site script, and one that loads the site goes on
+    # as the web server's user (RootEntry), who is never handed the runner lock.
+    done < <(php "${RESOLVER}" --apt 2>/dev/null 9>&- || true)
     # The downloads are spent; nothing else clears them in a site container,
     # whose image runs no daily apt job (Dockerfile.template).
     [[ "${APT_UPDATED}" == "0" ]] || apt-get -q clean >/dev/null 2>&1 || true

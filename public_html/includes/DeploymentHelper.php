@@ -5,6 +5,8 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.23 - asWebUser()'s command and the bootstrap test close descriptor 9 (NO_RUNNER_LOCK): a web-user child is
+ *                never handed the runner lock a root caller's ancestor holds (specs/root_loads_no_plugin_class.md WP9)
  * @version 1.22 - swapLiveTree()'s settle may be a fraction of a second (a test's is)
  * @version 1.21 - asWebUser() starts the command with a clean environment (WEB_USER_ENV): root's is not the web user's to read
  * @version 1.20 - asWebUser(): a command that loads plugin code runs as the web user when this process is root,
@@ -433,7 +435,9 @@ class DeploymentHelper {
         ");
 
         $output = [];
-        exec("php " . escapeshellarg($test_script) . " 2>&1", $output, $return_var);
+        // The script loads the staged site, so a root process's copy goes on as
+        // the web user (RootEntry): it is not handed the runner lock either.
+        exec("php " . escapeshellarg($test_script) . " 2>&1" . self::NO_RUNNER_LOCK, $output, $return_var);
         unlink($test_script);
 
         $output_text = implode("\n", $output);
@@ -615,6 +619,16 @@ class DeploymentHelper {
     const WEB_USER_ENV = '/usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8';
 
     /**
+     * What closes the runner lock for a command's child. Root's shell scripts
+     * hold their locks on descriptor 9 and every child inherits it: the
+     * converger holds the host runner lock there while it carries out a root
+     * request, an upgrade among them. A process that runs as the web user is
+     * never handed it, or it could hold the lock after the run or let it go
+     * during it. Closing a descriptor that is not open is no error.
+     */
+    const NO_RUNNER_LOCK = ' 9>&-';
+
+    /**
      * A command that loads plugin code, as the web user.
      *
      * A plugin's data classes, migrations and hooks are the plugin's own code,
@@ -627,7 +641,8 @@ class DeploymentHelper {
      * root: that would be the rule quietly not applying.
      *
      * $command is one program and its arguments, each already shell-escaped,
-     * with no redirection; the caller appends its own.
+     * with no redirection; the caller appends its own. The command a root
+     * process gets ends with NO_RUNNER_LOCK.
      *
      * Returns ['command' => string, 'refused' => why, or '' when it may run].
      */
@@ -642,11 +657,11 @@ class DeploymentHelper {
         }
         $in = 'cd ' . escapeshellarg((string)$cwd) . ' && ';
         if (is_executable('/usr/sbin/runuser')) {
-            return array('command' => $in . '/usr/sbin/runuser -u ' . self::WEB_USER . ' -- ' . self::WEB_USER_ENV . ' ' . $command, 'refused' => '');
+            return array('command' => $in . '/usr/sbin/runuser -u ' . self::WEB_USER . ' -- ' . self::WEB_USER_ENV . ' ' . $command . self::NO_RUNNER_LOCK, 'refused' => '');
         }
         foreach (array('/usr/bin/su', '/bin/su') as $su) {
             if (is_executable($su)) {
-                return array('command' => $in . $su . ' -s /bin/sh ' . self::WEB_USER . ' -c ' . escapeshellarg(self::WEB_USER_ENV . ' ' . $command), 'refused' => '');
+                return array('command' => $in . $su . ' -s /bin/sh ' . self::WEB_USER . ' -c ' . escapeshellarg(self::WEB_USER_ENV . ' ' . $command) . self::NO_RUNNER_LOCK, 'refused' => '');
             }
         }
         return array('command' => '', 'refused' => 'neither runuser nor su is here to run it as ' . self::WEB_USER . $why);

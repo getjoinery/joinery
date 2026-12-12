@@ -25,6 +25,8 @@
 #
 # Never fatal: a refused package that cannot be removed is reported and left.
 #
+# VERSION: 1.2 - the resolver is started with descriptor 9 closed: a caller's runner lock is never handed to a
+#   site script (specs/root_loads_no_plugin_class.md WP9)
 # VERSION: 1.1 - reads the resolver only when it exits 0 and only lines it can recognise (refuse-extension NAME):
 #                a stray word on its output was a package name to remove as root. A held package is left,
 #                with its own line. A warning is said once and again only when it changes, so a state
@@ -58,7 +60,9 @@ command -v dpkg-query >/dev/null 2>&1 || { say "dpkg-query not available - skipp
 # with PHP's own messages sent to stderr: anything it printed in passing must
 # never be read as the name of a package to remove. A resolver from before the
 # list existed exits non-zero for --refused, and nothing is removed.
-if ! ANSWER="$(php -d display_errors=stderr "$RESOLVER" --refused 2>/dev/null)"; then
+# 9>&-: under the converger this runs with the runner lock open on 9, and the
+# resolver, a site script, is never handed it.
+if ! ANSWER="$(php -d display_errors=stderr "$RESOLVER" --refused 2>/dev/null 9>&-)"; then
     exit 0
 fi
 EXTENSIONS="$(printf '%s\n' "$ANSWER" | sed -n 's/^refuse-extension \([a-z0-9_][a-z0-9_]*\)$/\1/p')"

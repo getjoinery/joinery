@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#Version 3.21 - The key canary check loads the site, so it is started with descriptor 9 closed: a restore's host
+#   runner lock is never handed to a process that goes on as the web server's user
+#   (specs/root_loads_no_plugin_class.md WP9)
 #Version 3.20 - The rename that closes the database pauses for ended sessions only when it ended one (it
 #               paused half a second on every rename, two a restore)
 #Version 3.19 - The envelope beside an archive is opened with --archive: one whose key says it carries a tamper
@@ -753,7 +756,7 @@ check_secret_key() {
     # Only for the site's own database: a restore into another (a backup
     # verification's scratch copy) is not what the site's code would read.
     state="$(php -r 'require $argv[1] . "/includes/PathHelper.php"; if ((string)Globalvars::get_instance()->get_setting("dbname", false, true) !== $argv[2]) { echo "other"; exit; } try { echo SecretBox::canaryState(); } catch (Throwable $e) { echo "unknown"; }' \
-        "$public_html" "$DB_NAME" 2>/dev/null | tail -n1)"
+        "$public_html" "$DB_NAME" 2>/dev/null 9>&- | tail -n1)"
     if [ "$state" = "dead" ]; then
         info "⚠ The restored database's sealed values do not open with this site's secret_box_key:"
         info "  it came from a site with another key. Its secret settings (mail, payment and API"

@@ -34,6 +34,8 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.51 - the upgrade lock is opened close-on-exec: no step the run starts inherits it
+	 *                (specs/root_loads_no_plugin_class.md WP9)
 	 * @version 1.50 - a run that downloads starts with a newly made, empty archive directory, and creates the core
 	 *                archive with an exclusive open: nothing left under an archive's name is written through
 	 * @version 1.49 - the kept release archive is written by server_manager's own tool as the web user, the archive
@@ -902,8 +904,12 @@
 	// run swaps first deploys a broken tree. flock is kernel-held, so a killed run
 	// can never wedge the next one. Returns the held handle (keep it for process
 	// life) or false when another run holds the lock.
+	//
+	// Opened close-on-exec (mode e): the lock is this process's alone. A root
+	// run's steps that go on as the web user would otherwise inherit the
+	// descriptor, and with it the power to let go of root's hold.
 	function acquire_upgrade_lock($lock_path) {
-		$handle = @fopen($lock_path, 'c');
+		$handle = @fopen($lock_path, 'ce');
 		if ($handle === false) {
 			return false;
 		}

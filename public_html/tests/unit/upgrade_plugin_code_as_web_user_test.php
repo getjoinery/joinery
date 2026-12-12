@@ -24,6 +24,8 @@
  * What root actually runs the steps as is a live check: it needs root and a
  * second account.
  *
+ * @version 1.3 - no web-user child is handed a lock: asWebUser() and the bootstrap test close descriptor 9, the
+ *                upgrade lock is opened close-on-exec
  * @version 1.2 - a clean environment at every switch; the plugin bundle, the email setup tool and the
  *                start-time reconcile (reviewer2 F1-F6)
  * @version 1.1 - the install scripts: every run of update_database.php switches to www-data (B5)
@@ -54,6 +56,19 @@ if (!$is_root) {
 		|| ($as['refused'] !== '' && $as['command'] === ''));
 }
 ck('the web user is www-data', DeploymentHelper::WEB_USER === 'www-data');
+// Root's shell scripts hold their locks on descriptor 9; a web-user child is
+// never handed it (specs/root_loads_no_plugin_class.md WP9, lock descriptors).
+ck('a root process\'s command closes descriptor 9 for its child, in both forms',
+	DeploymentHelper::NO_RUNNER_LOCK === ' 9>&-'
+	&& strpos($helper, "self::WEB_USER_ENV . ' ' . \$command . self::NO_RUNNER_LOCK, 'refused' => '')") !== false
+	&& strpos($helper, "escapeshellarg(self::WEB_USER_ENV . ' ' . \$command) . self::NO_RUNNER_LOCK, 'refused' => '')") !== false);
+if ($is_root && $as['refused'] === '') {
+	ck('and the command it returns ends with it', substr($as['command'], -5) === ' 9>&-');
+}
+ck('the bootstrap test, which loads the staged site, is started with it closed too',
+	strpos($helper, 'exec("php " . escapeshellarg($test_script) . " 2>&1" . self::NO_RUNNER_LOCK, $output, $return_var);') !== false);
+ck('the upgrade lock is opened close-on-exec: no step a run starts inherits it',
+	strpos($upgrade, "\$handle = @fopen(\$lock_path, 'ce');") !== false);
 ck('a refusal returns no command to run',
 	substr_count($helper, "array('command' => '', 'refused' =>") === 2);
 

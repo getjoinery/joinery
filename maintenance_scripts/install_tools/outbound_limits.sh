@@ -7,6 +7,8 @@
 # them; they stop a hacked plugin turning the server into a scanner or a
 # flood, and bound what a runaway site costs.
 #
+# Version: 1.6 - a bare-metal site's own ceiling is read with the run's lock closed (9>&-): the web server's
+#           user is never handed a descriptor on root's lock (specs/root_loads_no_plugin_class.md WP9)
 # Version: 1.5 - the sites and their networks are worked out once a run, and each site's four figures read
 #               from its run spec in one pass (a run asked for them up to five times over)
 # Version: 1.4 - on the site container engine a site's name lookups go to the host resolver's own
@@ -397,7 +399,9 @@ bare_sites() {
 bare_own_ceiling() {
     local site v low=""
     for site in $(bare_sites); do
-        v="$(timeout 30 runuser -u "$WEB_USER" -- timeout 20 php "${WEB_ROOTS}/${site}/${SITE_CEILING_SCRIPT}" 2> /dev/null | own_ceiling_answer)"
+        # 9>&-: the run's lock (do_apply) is root's, and a descriptor on it is not
+        # handed to the web server's user, who could hold it or let it go.
+        v="$(timeout 30 runuser -u "$WEB_USER" -- timeout 20 php "${WEB_ROOTS}/${site}/${SITE_CEILING_SCRIPT}" 2> /dev/null 9>&- | own_ceiling_answer)"
         [[ -n "$v" ]] || continue
         if [[ -z "$low" ]] || (( v < low )); then low="$v"; fi
     done
