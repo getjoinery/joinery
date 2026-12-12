@@ -24,6 +24,9 @@
  * or slow a tool: every failure is swallowed, here and at the call, and a
  * busy file is not waited for.
  *
+ * @version 1.2 - act(): the rule itself, built and switched off (ACTS). An unlisted script root started
+ *                becomes the web user in the same process, or stops; never carries on as root.
+ *                ROOT_TOOLS takes create_install_sql.php, which a publish starts
  * @version 1.1 - ROOT_TOOLS takes the four tools the fleet's notes named that are root's own: the test
  *                runner, composer_prune.php, verify_package.php, and the package fix runner. A script
  *                under a tests/ folder is noted by its own path: grouped as tests/*, one old line hid
@@ -36,7 +39,9 @@ final class RootEntry {
 	 * Root's own tools, by path under the site root. A listed tool stays root.
 	 * Each is here because it writes what only root may (the code tree,
 	 * vendor/, root's key files, a build root) or decides what root runs next.
-	 * The last three load the server manager as root: the two publishing
+	 * create_install_sql.php is the publish's own child: it writes the
+	 * install's SQL into the tree a release is built from, on a box that
+	 * publishes. The last three load the server manager as root: the two publishing
 	 * tools, the one named plugin exception (D5), and the package fix runner,
 	 * listed as what is root today (whether it stays a D5 pair is the owner's
 	 * to decide before listed tools run core-only, spec WP9 Q6).
@@ -57,11 +62,29 @@ final class RootEntry {
 		'public_html/utils/verify_package.php',
 		// Starts each suite as the web user, and a needs: [root] suite as root.
 		'public_html/tests/run.php',
+		'public_html/utils/create_install_sql.php',
 		'maintenance_scripts/sysadmin_tools/install_bundle.php',
 		'maintenance_scripts/sysadmin_tools/mail_log_summary.php',
 		'public_html/plugins/server_manager/includes/publish_upgrade.php',
 		'public_html/plugins/server_manager/utils/write_commit_map.php',
 		'public_html/plugins/server_manager/includes/package_fix_auto.php',
+	);
+
+	/**
+	 * Whether the rule acts. While false an unlisted root script is only
+	 * noted. The switch is this line in core, never a setting: a setting is
+	 * the web user's to write. Read by PathHelper from part 2b; nothing
+	 * reads it yet, and act() itself never tests it.
+	 */
+	const ACTS = false;
+
+	/** What a process that could not leave root exits with. */
+	const EXIT_STILL_ROOT = 70;
+
+	/** The environment an unlisted script carries on with; HOME is added from the account. */
+	const WEB_USER_ENV = array(
+		'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+		'LANG' => 'C.UTF-8',
 	);
 
 	/** Where the agent keeps the signed copy of a script it runs in place of an edited one, mirroring the tree. */
@@ -105,6 +128,100 @@ final class RootEntry {
 		} catch (Throwable $e) {
 			// A report must never be why a tool failed.
 		}
+	}
+
+	/**
+	 * The rule (D1): a command-line process root started whose entry script
+	 * is not one of root's tools becomes the web user, here, before anything
+	 * else of the site loads, and carries on. A process that sets its user
+	 * from root cannot get root back.
+	 *
+	 * The opposite failure rule to check(): where the switch cannot be made
+	 * (no posix functions, no such account, a call that fails, an id that did
+	 * not change) the process stops with a message. It never carries on as
+	 * root.
+	 *
+	 * Root's environment is replaced by WEB_USER_ENV: it can carry keys the
+	 * web user has no business reading. The working directory is kept when
+	 * the web user can open it, so a relative argument still names the same
+	 * file, and becomes the account's home when it cannot.
+	 *
+	 * Only the command line is covered: another way to run PHP by hand as
+	 * root (php-cgi, phpdbg) returns at the first line.
+	 */
+	public static function act(): void {
+		if (PHP_SAPI !== 'cli') {
+			return;
+		}
+		// Root is the real or the effective user being 0: a process that
+		// only lowered its effective user can take root back. Without the
+		// posix functions /proc says who this process is; where neither can
+		// say, it is treated as root.
+		if (function_exists('posix_geteuid') && function_exists('posix_getuid')) {
+			$root = (posix_geteuid() === 0 || posix_getuid() === 0);
+		} else {
+			$owner = @fileowner('/proc/self');
+			$root = ($owner === false || $owner === 0);
+		}
+		if (!$root) {
+			return;
+		}
+		$script = self::entryScript();
+		if (self::listed($script, PathHelper::getSiteRoot())) {
+			return;
+		}
+		$name = DeploymentHelper::WEB_USER;
+		foreach (array('posix_getpwnam', 'posix_setgid', 'posix_initgroups', 'posix_setuid', 'posix_geteuid', 'posix_getuid', 'posix_getegid', 'posix_getgid') as $function) {
+			if (!function_exists($function)) {
+				self::stop("PHP's posix functions are not here to become " . $name . ' with');
+			}
+		}
+		$account = posix_getpwnam($name);
+		if ($account === false || (int)$account['uid'] === 0 || (int)$account['gid'] === 0) {
+			self::stop("there is no '" . $name . "' account to become");
+		}
+		$uid = (int)$account['uid'];
+		$gid = (int)$account['gid'];
+		self::replaceEnvironment(self::WEB_USER_ENV + array('HOME' => (string)$account['dir']));
+		if (!posix_setgid($gid) || !posix_initgroups($name, $gid) || !posix_setuid($uid)) {
+			self::stop('the switch to ' . $name . ' failed');
+		}
+		if (posix_geteuid() !== $uid || posix_getuid() !== $uid || posix_getegid() !== $gid || posix_getgid() !== $gid || @posix_setuid(0) || @posix_setgid(0)) {
+			self::stop('the switch to ' . $name . ' did not take');
+		}
+		// The path, not the handle: a process keeps a working directory
+		// whose parents it could never have walked.
+		$cwd = getcwd();
+		if (($cwd === false || @opendir($cwd) === false) && !@chdir((string)$account['dir'])) {
+			@chdir('/');
+		}
+	}
+
+	/**
+	 * Make this process's environment exactly $env: every variable it has is
+	 * removed, from the process and from PHP's own copies, then $env is set.
+	 */
+	public static function replaceEnvironment(array $env): void {
+		foreach (array_keys((array)getenv()) as $key) {
+			putenv((string)$key);
+			unset($_ENV[$key]);
+			// PHP's own entries stay, whatever a variable was named.
+			if (!in_array($key, array('argv', 'argc', 'SCRIPT_FILENAME', 'SCRIPT_NAME', 'PHP_SELF', 'PATH_TRANSLATED', 'DOCUMENT_ROOT', 'REQUEST_TIME', 'REQUEST_TIME_FLOAT'), true)) {
+				unset($_SERVER[$key]);
+			}
+		}
+		foreach ($env as $key => $value) {
+			putenv($key . '=' . $value);
+			$_ENV[$key] = $value;
+			$_SERVER[$key] = $value;
+		}
+	}
+
+	/** Stop a process that is root, is not root's tool, and could not stop being root. */
+	private static function stop(string $why): void {
+		$label = self::label(self::entryScript(), PathHelper::getSiteRoot());
+		fwrite(STDERR, 'Not run: ' . $label . " was started as root and is not one of root's tools, and " . $why . ". It is not run as root.\n");
+		exit(self::EXIT_STILL_ROOT);
 	}
 
 	/**

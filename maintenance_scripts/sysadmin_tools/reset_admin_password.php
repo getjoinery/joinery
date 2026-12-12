@@ -59,6 +59,9 @@
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 1.4 - the password file is read before the site loads: the file is the caller's
+ *                (root's, mode 600), and once the site has loaded this process may no longer
+ *                be the user who can read it (includes/RootEntry.php)
  * @version 1.3 - --user-id and --username pick the account: an account may have no email
  *                (spec optional_username), and the seeded admin is user 1, username admin
  * @version 1.2 - --chosen: a password the owner picked on a deploy form is not marked for
@@ -69,6 +72,35 @@
 if (PHP_SAPI !== 'cli') {
     http_response_code(404);
     exit(1);
+}
+
+// The options and the password file come first, before any of the site is
+// loaded: the file belongs to whoever started this (the installer writes it
+// as root, mode 600), and loading the site may make this process the web
+// user (includes/RootEntry.php), who cannot read it.
+$opts = rap_opts($argv);
+if (isset($opts['help'])) {
+    rap_usage(0);
+}
+$password_from_file = null;
+if (isset($opts['password-file'])) {
+    $path = $opts['password-file'];
+    if (!is_string($path) || $path === '') {
+        fwrite(STDERR, "ERROR: --password-file needs a path.\n");
+        exit(2);
+    }
+    if (!is_readable($path)) {
+        fwrite(STDERR, "ERROR: cannot read password file: {$path}\n");
+        exit(1);
+    }
+    $contents = file_get_contents($path);
+    if ($contents === false) {
+        fwrite(STDERR, "ERROR: failed to read password file: {$path}\n");
+        exit(1);
+    }
+    $lines = preg_split('/\r\n|\r|\n/', $contents);
+    $password_from_file = rtrim((string)$lines[0]);
+    unset($contents, $lines);
 }
 
 require_once(__DIR__ . '/../../public_html/includes/PathHelper.php');
@@ -127,11 +159,6 @@ function rap_prompt_hidden($label) {
     }
     fwrite(STDOUT, "\n");
     return ($value === false) ? '' : rtrim($value, "\r\n");
-}
-
-$opts = rap_opts($argv);
-if (isset($opts['help'])) {
-    rap_usage(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -218,23 +245,8 @@ if ($new_email !== '') {
 // Collect the new password
 // ---------------------------------------------------------------------------
 
-if (isset($opts['password-file'])) {
-    $path = $opts['password-file'];
-    if (!is_string($path) || $path === '') {
-        fwrite(STDERR, "ERROR: --password-file needs a path.\n");
-        exit(2);
-    }
-    if (!is_readable($path)) {
-        fwrite(STDERR, "ERROR: cannot read password file: {$path}\n");
-        exit(1);
-    }
-    $contents = file_get_contents($path);
-    if ($contents === false) {
-        fwrite(STDERR, "ERROR: failed to read password file: {$path}\n");
-        exit(1);
-    }
-    $lines = preg_split('/\r\n|\r|\n/', $contents);
-    $password = rtrim((string)$lines[0]);
+if ($password_from_file !== null) {
+    $password = $password_from_file;
 } else {
     $password = rap_prompt_hidden('New password: ');
     $confirm  = rap_prompt_hidden('Confirm password: ');

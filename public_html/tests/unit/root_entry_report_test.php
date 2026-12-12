@@ -17,6 +17,7 @@
  *
  * Run: php tests/run.php --filter=root_entry_report
  *
+ * @version 1.1 - the rule (act) is built and off: its environment, its order, its failure rule
  * @version 1.0
  */
 
@@ -74,7 +75,8 @@ check(RootEntry::listed($site . '/public_html/utils/agent_control.php', $site) =
 check(RootEntry::listed($site . '/public_html/utils/fleet_enroll.php', $site) === false, 'fleet_enroll.php only writes settings, so it is not listed');
 check(RootEntry::listed($site . '/public_html/tests/unit/root_entry_report_test.php', $site) === false && RootEntry::label($site . '/public_html/tests/unit/root_entry_report_test.php', $site) === 'public_html/tests/unit/root_entry_report_test.php',
 	'a suite is not the runner: it is still noted, by its own path, so an old tests/* line hides nothing');
-check(count(RootEntry::ROOT_TOOLS) === 15, 'the list is fifteen tools; a new one is a decision', (string)count(RootEntry::ROOT_TOOLS));
+check(in_array('public_html/utils/create_install_sql.php', RootEntry::ROOT_TOOLS, true), 'the publish\'s own child, noted on the publishing box, is listed');
+check(count(RootEntry::ROOT_TOOLS) === 16, 'the list is sixteen tools; a new one is a decision', (string)count(RootEntry::ROOT_TOOLS));
 check(RootEntry::entryScript() === realpath(__FILE__) || RootEntry::entryScript() === __FILE__, 'the entry script is the file PHP opened, as an absolute path', RootEntry::entryScript());
 $from_elsewhere = trim((string)shell_exec('cd ' . escapeshellarg(dirname(__DIR__)) . ' && php -r ' . escapeshellarg('require "lib/../../includes/PathHelper.php"; echo "[" . RootEntry::entryScript() . "]";') . ' 2>/dev/null'));
 check($from_elsewhere === '[]', 'php -r has no entry script', $from_elsewhere);
@@ -149,5 +151,40 @@ if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
 	check(RootEntry::noted($notes) === $before, 'a process that is not root notes nothing');
 	RootState::$override = null;
 }
+
+section('The rule is built and switched off');
+
+check(RootEntry::ACTS === false, 'ACTS is false: an unlisted root script is noted and nothing more');
+check(strpos($src, 'RootEntry::act(') === false, 'PathHelper does not call the rule yet');
+if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+	$uid = posix_geteuid();
+	RootEntry::act();
+	check(posix_geteuid() === $uid && getenv('PATH') !== false, 'act() in a process that is not root changes nothing');
+}
+// The environment an unlisted script carries on with, in a child so this
+// process keeps its own.
+$child = 'require ' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ';'
+	. 'RootEntry::replaceEnvironment(RootEntry::WEB_USER_ENV + array("HOME" => "/var/www"));'
+	. 'echo json_encode(array("env" => getenv(), "server" => isset($_SERVER["ROOT_ENTRY_SECRET"]), "ENV" => isset($_ENV["ROOT_ENTRY_SECRET"]),'
+	. ' "child" => trim((string)shell_exec("/usr/bin/env")), "argv" => isset($_SERVER["argv"])));';
+$out = shell_exec('ROOT_ENTRY_SECRET=k3y ' . escapeshellarg(PHP_BINARY) . ' -d variables_order=EGPCS -r ' . escapeshellarg($child) . ' 2>&1');
+$got = json_decode((string)$out, true);
+$env = is_array($got) ? $got['env'] : array();
+ksort($env);
+check($env === array('HOME' => '/var/www', 'LANG' => 'C.UTF-8', 'PATH' => RootEntry::WEB_USER_ENV['PATH']), 'the environment becomes PATH, LANG and HOME and nothing else', (string)$out);
+check(is_array($got) && $got['server'] === false && $got['ENV'] === false, 'a variable root had is gone from $_SERVER and $_ENV too');
+check(is_array($got) && strpos($got['child'], 'ROOT_ENTRY_SECRET') === false && strpos($got['child'], 'HOME=/var/www') !== false, 'and from what a child process is given', is_array($got) ? $got['child'] : '');
+check(is_array($got) && $got['argv'] === true, 'the arguments are kept');
+$rule = (string)file_get_contents(PathHelper::getIncludePath('includes/RootEntry.php'));
+$act = substr($rule, (int)strpos($rule, 'public static function act()'), 3900);
+check(preg_match('/posix_setgid\(\$gid\) \|\| !posix_initgroups\(\$name, \$gid\) \|\| !posix_setuid\(\$uid\)/', $act) === 1, 'the group, the group list, then the user: the order that leaves nothing of root');
+check(substr_count($act, 'self::stop(') === 4 && strpos($act, 'catch') === false, 'every way the switch can fail stops the process; nothing is swallowed');
+check(strpos($act, '@posix_setuid(0) || @posix_setgid(0)') !== false, 'the switch is proved by root, user and group, being out of reach');
+check(strpos($act, "posix_geteuid() === 0 || posix_getuid() === 0") !== false && strpos($act, '$owner === false || $owner === 0') !== false, 'root is the real or the effective user, and a process nothing can name is treated as root');
+check(strpos($act, '@opendir($cwd)') !== false && strpos($act, "opendir('.')") === false, 'the working directory is tested by its path, not by the handle root left');
+check(DeploymentHelper::WEB_USER_ENV === '/usr/bin/env -i PATH=' . RootEntry::WEB_USER_ENV['PATH'] . ' HOME=/var/www LANG=' . RootEntry::WEB_USER_ENV['LANG'], 'the environment is the one asWebUser gives');
+$kept = shell_exec('SCRIPT_FILENAME=x PHP_SELF=y ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg('require ' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . '; $b = $_SERVER["SCRIPT_FILENAME"] ?? null; RootEntry::replaceEnvironment(array("PATH" => "/usr/bin")); echo (int)(($_SERVER["SCRIPT_FILENAME"] ?? null) === $b && $b !== null), (int)(getenv("SCRIPT_FILENAME") === false);') . ' 2>&1');
+check(trim((string)$kept) === '11', 'a variable named like one of PHP\'s own entries is removed and the entry stays', (string)$kept);
+check(strpos($act, 'self::listed($script') < strpos($act, 'self::replaceEnvironment('), 'a listed tool returns before anything is changed');
 
 harness_finish();
