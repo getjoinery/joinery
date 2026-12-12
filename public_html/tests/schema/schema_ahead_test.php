@@ -31,6 +31,7 @@
  *
  * Run: php tests/run.php test-db --filter=schema_ahead
  *
+ * @version 1.2 - the staged copy carries no owner or group, so a file another user holds at that moment cannot fail it
  * @version 1.1 - the staging area holds the release's own config/, as a real
  *   archive's does
  * @version 1.0
@@ -66,8 +67,10 @@ try {
 	mkdir($conf, 0700, true);
 	symlink(PathHelper::getSiteRoot() . '/vendor', $site . '/vendor');
 	// A real copy (never hardlinks: an edit to the stage would reach the real
-	// tree), less what no release archive carries: specs and tests.
-	exec('rsync -a --exclude=/specs --exclude=/tests ' . escapeshellarg(PathHelper::getRootDir() . '/') . ' '
+	// tree), less what no release archive carries: specs and tests. Owner and
+	// group are not carried: the copy is this user's, whoever holds a file in
+	// the tree at that moment.
+	exec('rsync -a --no-owner --no-group --exclude=/specs --exclude=/tests ' . escapeshellarg(PathHelper::getRootDir() . '/') . ' '
 		. escapeshellarg($stage . '/public_html/') . ' 2>&1', $out, $rc);
 	check($rc === 0, 'the tree is copied as the staged public_html', implode("\n", $out));
 	// As the core archive has it: config/ with the template install.sh seeds a site from.
