@@ -19,6 +19,8 @@
  *
  * Run: php plugins/server_manager/tests/incident_sources_test.php
  *
+ * @version 1.15 - plane:copy_holds_updates: a warning once a site's copy is three days old, since the site takes no release
+ *                meanwhile; gone when the copy is finished or discarded
  * @version 1.14 - plane:docker_series: a warning while a host's report shows a newer Docker release series than the installed one
  * @version 1.13 - plane:parser_jail: critical when a run through the parser jail is refused, with the launcher's reason
  * @version 1.12 - plane:security_fix_pending measures a wait to the machine's last look, not the plane's clock
@@ -85,7 +87,7 @@ foreach (array('plane:site_down', 'plane:backup_failed', 'plane:backups_stopped'
 	'plane:release_log', 'plane:release_log_blind', 'plane:agent_update_refused',
 	'plane:release_log_entry', 'plane:release_log_tail_blind', 'plane:mail_gateway', 'plane:site_code_unverified',
 	'plane:cloud_account_key', 'plane:kernel_warning', 'plane:kernel_settings', 'plane:site_refresh',
-	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail', 'plane:docker_series') as $want) {
+	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail', 'plane:docker_series', 'plane:copy_holds_updates') as $want) {
 	check(in_array($want, $names, true), $want . ' is registered');
 }
 
@@ -860,6 +862,36 @@ check(array_keys($kinds_seen) === array('failed', 'ok', 'stopped', 'unverified')
 $set(array('mgn_backup_policy' => array('enabled' => false), 'mgn_last_backup_outcome' => 'failed', 'mgn_last_backup_time' => gmdate('Y-m-d H:i:s')));
 check($holding() === array(), 'Fleet backups switched off for the node: somebody\'s decision, no incident');
 $set(array('mgn_backup_policy' => null, 'mgn_last_backup_outcome' => null, 'mgn_last_backup_time' => null, 'mgn_web_root' => null));
+
+// ---------------------------------------------------------------------------
+section('A copy that holds its site\'s updates for days');
+
+$held = new IncidentSourceCopyHoldsUpdates();
+check($held->evaluate($node) === null, 'A site with no copy does not hold');
+$copy = new SiteCopy(NULL);
+$copy->set('scp_source_node_id', $node_id);
+$copy->set('scp_release', '0.8.1');
+$copy->set('scp_status', SiteCopy::STATUS_DORMANT);
+$copy->set('scp_create_time', gmdate('Y-m-d H:i:s'));
+$copy->save();
+harness_register_row('scp_site_copies', 'scp_site_copy_id', $copy->key);
+check($held->evaluate($node) === null, 'A copy made today does not hold');
+$copy->set('scp_create_time', gmdate('Y-m-d H:i:s', time() - (IncidentSourceCopyHoldsUpdates::WAIT_DAYS * 86400 + 60)));
+$copy->save();
+$v = $held->evaluate($node);
+check($v !== null && $v['severity'] === 'warning' && strpos($v['title'], 'not updated') !== false
+	&& $v['detail']['Copy'] === $copy->status_label() && strpos($v['detail']['Look'], 'Copy tab') !== false,
+	'A dormant copy three days old holds, a warning naming the copy and the Copy tab', json_encode($v));
+$copy->set('scp_status', SiteCopy::STATUS_SWITCHED);
+$copy->save();
+check($held->evaluate($node) !== null, 'So does a switch-over never kept');
+$copy->set('scp_status', SiteCopy::STATUS_FINISHED);
+$copy->save();
+check($held->evaluate($node) === null && strpos($held->cleared_text($node), 'no copy any more') !== false,
+	'A kept switch-over does not, and the timeline says the site takes releases again');
+$copy->set('scp_status', SiteCopy::STATUS_DISCARDED);
+$copy->save();
+check($held->evaluate($node) === null, 'Nor a discarded copy');
 
 // ---------------------------------------------------------------------------
 section('One pass with every source');
