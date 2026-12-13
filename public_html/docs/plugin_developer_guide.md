@@ -53,7 +53,6 @@ A contract starts at alpha and moves up only after its open questions have been 
 | Offer things to follow, or follow them | Alpha | [Tracking](tracking.md) |
 | Deliver what a customer bought | Alpha | [Store](../plugins/store/docs/overview.md), `FulfillmentProvider` |
 | Ask the buyer for something at checkout | Alpha | [Product Requirements](../plugins/store/docs/product_requirements.md) |
-| Seal data in a member's vault | Alpha | [Building a Vault Consumer](#building-a-vault-consumer) |
 | Describe its pages for search engines | Alpha | [SEO Metadata](seo_metadata.md) |
 | Name the files it stores | Alpha | [File Origin Tags](#file-origin-tags-declarative) |
 | Show a count beside its admin menu entry | Alpha | `includes/AdminMenuCounts.php` |
@@ -91,7 +90,6 @@ The parts of each listed contract that are least settled. An author building on 
 | Tracking | A source or tracker is an array of named callables; an entry with a misspelled name is ignored. The set of events. |
 | Deliver what a customer bought | The provider is handed the store's product, order, order line and buyer objects, whose shape is not part of what is listed. The keys of the array `fulfill()` returns. All seven methods are required. |
 | Ask the buyer for something at checkout | `get_modified_price()` and `extra_cart_lines()`, the two methods that change what a buyer pays. The requirement is handed the store's own objects. |
-| Seal data in a member's vault | The hooks a consumer registers (re-seal, wipe, window caps, key rotation). The two custody paths are separate promises. |
 | Describe its pages for search engines | The fields of a `seo_entity` entry. The model's `seo_public_records()`, which decides what the sitemap lists, is required and is not checked for. |
 | Name the files it stores | None recorded. |
 | Show a count beside its admin menu entry | The counter runs on every admin page load and reads stored facts only. |
@@ -1964,7 +1962,9 @@ function my_plugin_uninstall() {
 ## Building a Vault Consumer
 
 Your plugin can hold content that only its owner can read — encrypted at rest,
-opened after they prove presence with a passkey. The platform's
+opened after they prove presence with a passkey. Being a vault consumer is for
+Joinery's own plugins: every vault contract is internal, and core reads none
+of them from a plugin Joinery did not build. The platform's
 [Sealed Vault](sealed_vault.md) provides the identity, the unlocker, the unlock
 window and the key rotation; you provide the content.
 
