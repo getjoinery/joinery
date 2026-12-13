@@ -3243,7 +3243,6 @@
 	}
 
 	echo '</tbody></table>';
-	echo '<div class="small mt-2"><a href="' . $base_url . '&tab=overview&edit=1#connectionSettings">Edit connection settings</a></div>';
 	$detail_rows[] = array('title' => 'Connection', 'tone' => 'info',
 		'summary' => htmlspecialchars(CloudAccounts::hosted_at_label($hosted_at))
 			. ($target ? ' · backups to ' . htmlspecialchars((string)$target->get('bkt_name')) : ''),
@@ -3632,13 +3631,17 @@
 		'helptext' => 'Removes the local copy on this node after a successful cloud upload. Saves disk but leaves only the cloud copy.',
 	]);
 
-	$formwriter->checkboxinput('mgn_skip_joinery_checks', 'Skip Joinery-specific checks (for non-Joinery servers)', [
-		'checked' => $node->get('mgn_skip_joinery_checks'),
-		'helptext' => 'Hides Joinery-only tabs (Backups, Database, Updates). Use for servers not running the Joinery platform.',
-	]);
+	echo '<h6 class="text-muted mt-4 mb-3">Management</h6>';
 
 	$formwriter->checkboxinput('mgn_enabled', 'Enabled', [
 		'checked' => $node->get('mgn_enabled'),
+		'helptext' => 'Unticked, this management node stops looking after the node: it is left out of release rollouts, its incidents and uptime are not watched, '
+			. 'and its scheduled backups, security checks and reboots do not run. The machine itself is not touched. Nothing turns it back on: tick it again when the node is ready.',
+	]);
+
+	$formwriter->checkboxinput('mgn_skip_joinery_checks', 'Skip Joinery-specific checks (for non-Joinery servers)', [
+		'checked' => $node->get('mgn_skip_joinery_checks'),
+		'helptext' => 'Hides Joinery-only tabs (Backups, Database, Updates). Use for servers not running the Joinery platform.',
 	]);
 
 	$formwriter->dropinput('mgn_cloud_account', 'Hosted at', [
