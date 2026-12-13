@@ -948,12 +948,27 @@ $real_join = [
 	'agent_version'    => '1.37.1',
 	'addresses'        => [$ds_v4, $ds_v6],
 	'web_root'         => '/var/www/html/test380s-com/public_html',
+	'site_domain'      => 'test380s.com',
 ];
 check(AgentChannelEndpoint::validation_error($real_join, AgentChannelEndpoint::join_spec()) === null,
 	'the join the agent sends — claimed name, key, version, addresses, web root — passes the join spec',
 	var_export(AgentChannelEndpoint::validation_error($real_join, AgentChannelEndpoint::join_spec()), true));
 check(AgentChannelEndpoint::validation_error(['claimed_name' => 'x', 'agent_public_key' => 'k'], AgentChannelEndpoint::join_spec()) === null,
 	'and a join from an agent too old to send addresses still passes');
+
+// The domain a join names is the machine's own word: kept only when it is a
+// plain host name, and where it points is judged against the machine's addresses.
+check(AgentJoinRequest::valid_site_domain(' Example.COM ') === 'example.com', 'a named domain is kept lower-cased');
+check(AgentJoinRequest::valid_site_domain('203.0.113.9') === null && AgentJoinRequest::valid_site_domain('localhost') === null
+	&& AgentJoinRequest::valid_site_domain('a b.com') === null && AgentJoinRequest::valid_site_domain('x.com/<script>') === null
+	&& AgentJoinRequest::valid_site_domain(['x.com']) === null, 'an address, a bare name and anything that is not a host name are dropped');
+$dom_jr = new AgentJoinRequest();
+$dom_jr->set('ajr_source_ip', '2001:db8::1');
+$dom_jr->set('ajr_addresses', '203.0.113.9,2001:db8::1');
+check($dom_jr->domain_verdict(['198.51.100.1', '203.0.113.9']) === AgentJoinRequest::DOMAIN_HERE, 'a domain with one of the machine\'s addresses points here');
+check($dom_jr->domain_verdict(['2001:0db8:0000:0000:0000:0000:0000:0001']) === AgentJoinRequest::DOMAIN_HERE, 'an IPv6 address matches however it is spelled');
+check($dom_jr->domain_verdict(['198.51.100.1']) === AgentJoinRequest::DOMAIN_ELSEWHERE, 'a domain with other addresses points elsewhere');
+check($dom_jr->domain_verdict([]) === AgentJoinRequest::DOMAIN_NONE && $dom_jr->domain_verdict(['', 'junk']) === AgentJoinRequest::DOMAIN_NONE, 'a domain with no address has none');
 check(AgentChannelEndpoint::validation_error(['claimed_name' => 'x', 'agent_public_key' => 'k', 'addresses' => 'not-a-list'],
 	AgentChannelEndpoint::join_spec()) !== null, 'addresses that are not a list are refused');
 check(AgentChannelEndpoint::validation_error(['claimed_name' => 'x', 'agent_public_key' => 'k', 'addresses' => array_fill(0, 65, '1.2.3.4')],

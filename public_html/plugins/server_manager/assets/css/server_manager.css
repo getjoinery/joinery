@@ -115,6 +115,7 @@ summary::-webkit-details-marker { display: none; }
 .svm-join-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .svm-join-age { flex: none; }
 .svm-join-sub { margin-top: 0.1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svm-join-about { white-space: normal; overflow-wrap: anywhere; }
 .svm-join-actions { display: flex; gap: 0.4rem; margin-top: 0.35rem; }
 .svm-inline-form { display: inline; margin: 0; }
 .svm-rejected { margin-top: 0.6rem; font-size: 0.8125rem; }

@@ -1061,7 +1061,7 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 			<?php if ($jn): ?>
 			<p class="svm-joins-warn">Approve only if the key matches what the machine printed.</p>
 			<?php if ($jn > 6): ?>
-				<input type="search" class="svm-filter svm-joins-filter" placeholder="Filter by name, address or key"
+				<input type="search" class="svm-filter svm-joins-filter" placeholder="Filter by name, domain, address or key"
 					aria-label="Filter join requests" data-filter-rows=".svm-join-row">
 			<?php endif; ?>
 			<div class="svm-joins-scroll">
@@ -1105,7 +1105,7 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 					$jr_tag = ['key mismatch', 'danger', 'This address is a machine this plane provisioned, but the key is not the one its install showed. Do not approve unless you know why.'];
 				}
 			?>
-				<div class="svm-join-row" data-filter-text="<?php echo htmlspecialchars(strtolower($jr_name . ' ' . $jr_ip . ' ' . $jr_fpr)); ?>">
+				<div class="svm-join-row" data-filter-text="<?php echo htmlspecialchars(strtolower($jr_name . ' ' . $jr_ip . ' ' . $jr_fpr . ' ' . $jr->get('ajr_site_domain'))); ?>">
 					<div class="svm-join-top">
 						<strong class="svm-join-name" title="<?php echo htmlspecialchars($jr_name); ?>"><?php echo htmlspecialchars($jr_name); ?></strong>
 						<span class="badge badge-subtle-<?php echo $jr_tag[1]; ?>" title="<?php echo htmlspecialchars($jr_tag[2]); ?>"><?php echo htmlspecialchars($jr_tag[0]); ?></span>
@@ -1118,7 +1118,16 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 					if ($jr_others) {
 						$jr_about[] = 'its addresses ' . implode(', ', $jr_others);
 					}
-					if ((string)$jr->get('ajr_web_root') !== '') {
+					$jr_domain = (string)$jr->get('ajr_site_domain');
+					if ($jr_domain !== '') {
+						$jr_points = [
+							AgentJoinRequest::DOMAIN_HERE      => 'which points at this machine',
+							AgentJoinRequest::DOMAIN_ELSEWHERE => 'which points elsewhere (a proxy in front of it, or not its domain)',
+							AgentJoinRequest::DOMAIN_NONE      => 'which has no address',
+						][(string)$jr->get('ajr_domain_check')] ?? 'not looked up yet';
+						array_unshift($jr_about, 'says it is ' . $jr_domain . ', ' . $jr_points);
+					} elseif ((string)$jr->get('ajr_web_root') !== '') {
+						// An agent too old to name its domain: the site's folder is all it said.
 						$jr_about[] = 'site at ' . $jr->get('ajr_web_root');
 					}
 					if ($jr->get('ajr_container')) {
@@ -1130,7 +1139,7 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 					$jr_about[] = 'asked ' . $jr->get_local('ajr_create_time', 'M j, g:i a');
 					$jr_about = implode(' · ', $jr_about);
 					?>
-					<div class="svm-join-sub svm-muted" title="<?php echo htmlspecialchars($jr_about); ?>"><?php echo htmlspecialchars($jr_about); ?></div>
+					<div class="svm-join-sub svm-join-about svm-muted"><?php echo htmlspecialchars($jr_about); ?></div>
 					<?php if ($jr_verdict['provision'] && $jr_verdict['eligible']): ?>
 						<div class="svm-join-sub svm-muted">Matches what the install showed; approving automatically within a minute.</div>
 					<?php elseif ($jr_verdict['provision']): ?>

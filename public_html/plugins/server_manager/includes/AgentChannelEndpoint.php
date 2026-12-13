@@ -41,6 +41,7 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.68 - a join may carry site_domain, the site's own domain, kept on the request (ajr_site_domain)
  * @version 1.67 - approveJoin opens no backup folder: a node is given one where it is made, or when its
  *                Joinery checks are switched on (1.66 opened one for every joining node without one)
  * @version 1.65 - a reported job's broker run, left open by the node, is aborted as the result arrives
@@ -691,6 +692,9 @@ class AgentChannelEndpoint {
 			// True when the agent runs inside a container: the node is then a
 			// container site and is placed on its Docker host's record.
 			'container'        => ['type' => 'bool'],
+			// The site's own domain, shown to the person approving. The agent
+			// sends a join again without it when a plane refuses the field.
+			'site_domain'      => ['type' => 'string', 'max' => 253],
 		];
 	}
 
@@ -711,6 +715,8 @@ class AgentChannelEndpoint {
 				$existing->set('ajr_claimed_name', $in['claimed_name']);
 				$existing->set('ajr_web_root', ManagedNode::valid_web_root($in['web_root'] ?? null));
 				$existing->set('ajr_container', !empty($in['container']));
+				$existing->set('ajr_site_domain', AgentJoinRequest::valid_site_domain($in['site_domain'] ?? null));
+				$existing->set('ajr_domain_check', null);
 				$existing->save();
 			}
 			api_success(self::join_status_payload($existing), '', 200);
@@ -736,6 +742,9 @@ class AgentChannelEndpoint {
 		// it makes simply has none, as one from an older agent does.
 		$request->set('ajr_web_root', ManagedNode::valid_web_root($in['web_root'] ?? null));
 		$request->set('ajr_container', !empty($in['container']));
+		// Not a domain is no domain; where it points is looked up by the
+		// AutoApproveJoins task, never here.
+		$request->set('ajr_site_domain', AgentJoinRequest::valid_site_domain($in['site_domain'] ?? null));
 		$request->set('ajr_status', AgentJoinRequest::STATUS_PENDING);
 		$request->save();
 

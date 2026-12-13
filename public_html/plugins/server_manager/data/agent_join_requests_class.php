@@ -13,6 +13,8 @@
  * key fingerprint and tells the operator to compare it against what the node's
  * own panel shows.
  *
+ * @version 1.8 - ajr_site_domain: the domain the joining machine's site says it is, and ajr_domain_check: whether
+ *                that domain's addresses include one of the machine's (check_domains(), run by the AutoApproveJoins task)
  * @version 1.7 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.6 - ajr_container: the joining agent says it runs inside a container
  * @version 1.5 - ajr_decided_by: 'auto' for a join JoinAutoApproval approved (the auto_approve_provisioned_joins spec)
@@ -69,6 +71,11 @@ class AgentJoinRequest extends SystemBase {
 		'ajr_agent_version' => array('type'=>'varchar(20)'),
 		'ajr_web_root'      => array('type'=>'varchar(500)'),
 		'ajr_container'     => array('type'=>'bool', 'default'=>false),
+		// The domain the machine's site says it is: its own word, like the name.
+		'ajr_site_domain'   => array('type'=>'varchar(253)'),
+		// Where that domain points: '' not looked up, 'here' at one of the machine's
+		// addresses, 'elsewhere', or 'none' when it has no address.
+		'ajr_domain_check'  => array('type'=>'varchar(12)'),
 		'ajr_status'        => array('type'=>'varchar(16)', 'is_nullable'=>false, 'default'=>'pending', 'allowed_values'=>array('pending', 'approved', 'rejected')),
 		'ajr_mgn_managed_node_id'   => array('type'=>'int8'),
 		// 'auto' when JoinAutoApproval approved it; empty when a person did.
@@ -113,6 +120,86 @@ class AgentJoinRequest extends SystemBase {
 			}
 		}
 		return $out;
+	}
+
+	const DOMAIN_HERE      = 'here';
+	const DOMAIN_ELSEWHERE = 'elsewhere';
+	const DOMAIN_NONE      = 'none';
+
+	/**
+	 * The domain a join named, lower-cased, or null when it is not a plain
+	 * host name of at least two labels. An address is not a domain.
+	 */
+	public static function valid_site_domain($domain): ?string {
+		if (!is_string($domain)) {
+			return null;
+		}
+		$domain = strtolower(trim($domain));
+		if ($domain === '' || strlen($domain) > 253 || filter_var($domain, FILTER_VALIDATE_IP) !== false) {
+			return null;
+		}
+		if (!preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/', $domain)) {
+			return null;
+		}
+		return $domain;
+	}
+
+	/**
+	 * Whether the addresses a domain resolves to include one of this machine's:
+	 * DOMAIN_HERE, DOMAIN_ELSEWHERE, or DOMAIN_NONE for a domain with none.
+	 * Addresses are compared as addresses, either family.
+	 */
+	public function domain_verdict(array $resolved): string {
+		$ours = [];
+		foreach ($this->addresses() as $a) {
+			$packed = @inet_pton($a);
+			if ($packed !== false) {
+				$ours[$packed] = true;
+			}
+		}
+		$any = false;
+		foreach ($resolved as $a) {
+			$packed = is_string($a) ? @inet_pton($a) : false;
+			if ($packed === false) {
+				continue;
+			}
+			$any = true;
+			if (isset($ours[$packed])) {
+				return self::DOMAIN_HERE;
+			}
+		}
+		return $any ? self::DOMAIN_ELSEWHERE : self::DOMAIN_NONE;
+	}
+
+	/**
+	 * Look up where the domains of waiting requests point, at most $limit a
+	 * call, and record it. Run from a scheduled task and never from a page or
+	 * the join itself: the name is the asker's, and a lookup of a slow name
+	 * holds whatever runs it. $resolve takes a domain and returns its
+	 * addresses; the default asks DNS for A and AAAA records.
+	 */
+	public static function check_domains(int $limit = 5, ?callable $resolve = null): int {
+		$resolve = $resolve ?: function (string $domain): array {
+			$out = [];
+			foreach ((@dns_get_record($domain, DNS_A | DNS_AAAA)) ?: [] as $r) {
+				$out[] = (string)($r['ip'] ?? $r['ipv6'] ?? '');
+			}
+			return $out;
+		};
+		$done = 0;
+		foreach (self::pending() as $request) {
+			if ($done >= $limit) {
+				break;
+			}
+			$domain = (string)$request->get('ajr_site_domain');
+			if ($domain === '' || (string)$request->get('ajr_domain_check') !== '') {
+				continue;
+			}
+			$request->set('ajr_domain_check', $request->domain_verdict($resolve($domain)));
+			$request->save();
+			$done++;
+		}
+		return $done;
 	}
 
 	public static function fingerprint(string $raw_public_key): string {
