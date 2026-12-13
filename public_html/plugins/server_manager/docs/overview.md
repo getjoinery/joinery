@@ -2327,9 +2327,9 @@ Soft-deletes the node record (`delete_node` → `ManagedNode::hide()`), all in o
 - A domain bought for the site is kept: the buyer is its registrant, and its record carries the renewals and the hand-over. One still being bought or wired up is parked on the Domains page with the reason (Retry parks it again while its site is still hidden). An active domain needs no server and is left as it is; the domain watch sends a hidden node no notice.
 - Billing is never touched. A subscription still charging for the hosting is named in the page's message, so whoever hid the site can cancel it from the buyer's user page (its Subscriptions panel).
 
-Hidden sites, and their jobs, are left out of the dashboard (Hosts & Sites and Recent Jobs) and the Jobs page. **Show all sites (including hidden)** at the bottom of Hosts & Sites (`?show_all=1`), and **Include hidden sites** on the Jobs page, bring them back, each node with a **Hidden** badge and a link into its still-reachable detail page.
+Hidden sites, and their jobs, are left out of the dashboard (Hosts & Sites and Recent Jobs) and the Jobs page. **Show disabled and hidden sites** at the bottom of Hosts & Sites (`?show_all=1`), and **Include hidden sites** on the Jobs page, bring them back, each node with a **Hidden** badge and a link into its still-reachable detail page.
 
-**A disabled node** (Enabled unticked under Management in its Connection Settings, `mgn_enabled` false) stays on the dashboard with a **Disabled** badge and a grey dot, and is not polled: this management node leaves it out of release rollouts, does not watch its incidents or uptime, and runs none of its scheduled backups, security checks or reboots, until the box is ticked again.
+**A disabled node** (Enabled unticked under Management in its Connection Settings, `mgn_enabled` false) is left out of the dashboard with the hidden sites, and the same link lists it, with a **Disabled** badge and a grey dot, not polled: this management node leaves it out of release rollouts, does not watch its incidents or uptime, and runs none of its scheduled backups, security checks or reboots, until the box is ticked again.
 
 ### Restore to Dashboard
 

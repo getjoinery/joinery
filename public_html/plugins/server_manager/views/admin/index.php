@@ -4,6 +4,7 @@
  * Server Manager Dashboard
  * URL: /admin/server_manager
  *
+ * @version 1.73 - a disabled node is listed only under Show disabled and hidden sites, not on the board itself
  * @version 1.72 - a stopped cloud provision that cannot be dismissed says what holds it
  * @version 1.71 - a disabled node stays listed, marked Disabled and not polled; it used to vanish from the dashboard, hidden sites included
  * @version 1.70 - the auto-approved badge counts only joins since the provision's current install began, never an earlier server's at the same address
@@ -542,10 +543,12 @@ foreach ($hosts as $h) {
 // default; ?show_all=1 includes them, so a decommissioned site can be found
 // again — its record, its history, and a link into its detail page.
 $show_all = !empty($_GET['show_all']);
-// A disabled node stays listed, marked Disabled: it is still ours, and the
-// dashboard is where its page, and the switch that turns it back on, is found.
+// Disabled nodes are left out with the hidden ones (a site moved to another
+// management node is disabled, and is not this board's any more); ?show_all=1
+// lists both, a disabled one marked Disabled, so its page and the switch that
+// turns it back on can still be found.
 $node_opts = [];
-if (!$show_all) { $node_opts['deleted'] = false; }
+if (!$show_all) { $node_opts['deleted'] = false; $node_opts['enabled'] = true; }
 $nodes = new MultiManagedNode($node_opts, ['mgn_name' => 'ASC']);
 $nodes->load();
 
@@ -996,10 +999,10 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 		<?php endif; ?>
 		<div class="svm-box-foot">
 			<?php if ($show_all): ?>
-				<a href="/admin/server_manager">Leave out hidden sites</a>
-				<span class="svm-muted">Showing all sites, including hidden ones, and their jobs.</span>
+				<a href="/admin/server_manager">Leave out disabled and hidden sites</a>
+				<span class="svm-muted">Showing all sites, including disabled and hidden ones, and their jobs.</span>
 			<?php else: ?>
-				<a href="/admin/server_manager?show_all=1">Show all sites (including hidden)</a>
+				<a href="/admin/server_manager?show_all=1">Show disabled and hidden sites</a>
 			<?php endif; ?>
 		</div>
 		</div>
