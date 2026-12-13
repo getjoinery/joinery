@@ -10,10 +10,13 @@
  * and every open vault window. The notice names the fact and the one command
  * that changes it, to the admin who can run it. Information, never a gate.
  *
- * Reads one stored fact: whether the launcher is installed as the installer
- * leaves it (DocumentText::jailAvailable(), a single stat). Silent once it is.
+ * Reads whether the launcher is installed as the installer leaves it
+ * (DocumentText::jailAvailable(), a single stat), and where it is, whether
+ * it can run anything (DocumentText::jailRuns(), one kept proof run): a
+ * launcher that refuses every run leaves uploads unprocessed, and that
+ * notice names the reason. Silent once the jail is installed and runs.
  *
- * @version 1.0
+ * @version 1.1
  */
 class ParserJailNotice {
 
@@ -22,9 +25,24 @@ class ParserJailNotice {
 			return '';
 		}
 		if (DocumentText::jailAvailable()) {
-			return '';
+			$runs = DocumentText::jailRuns();
+			return $runs['ok'] ? '' : self::forRefusal($runs['reason']);
 		}
 		return self::forState(VaultHealth::parserJailInstallCommand());
+	}
+
+	/** The notice for a launcher that is installed and refuses every run. Public and pure, as forState() is. */
+	public static function forRefusal(string $reason): string {
+		$lead = 'Uploaded files are not being processed on this node.';
+		$body = 'The parser jail is installed and cannot run here'
+			. ($reason !== '' ? ' (' . $reason . ')' : '') . ', so an upload is saved and nothing more: '
+			. 'no image sizes (a new picture does not show), no file-type check, no document text, no PDF. '
+			. DocumentText::jailRefusalAdvice($reason);
+		return self::css()
+			. '<div class="jy-jail-notice" role="status">'
+			. '<div class="jy-jail-notice__text"><strong>' . htmlspecialchars($lead, ENT_QUOTES, 'UTF-8') . '</strong> '
+			. htmlspecialchars($body, ENT_QUOTES, 'UTF-8') . '</div>'
+			. '</div>';
 	}
 
 	/** The notice for a missing launcher. Public and pure so the wording can be tested. */

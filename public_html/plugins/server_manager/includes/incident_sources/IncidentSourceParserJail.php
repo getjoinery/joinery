@@ -14,6 +14,7 @@
  * needs (its Landlock floor): docker-prod on Ubuntu 24.04, 2026-12-02.
  * Clears when a report says a run went through.
  *
+ * @version 1.1 - the fix names the kernel (Linux 6.12) and the host of a container; it told a machine already on Ubuntu 26.04 to upgrade to it
  * @version 1.0
  */
 class IncidentSourceParserJail implements IncidentSource {
@@ -48,7 +49,7 @@ class IncidentSourceParserJail implements IncidentSource {
 			'Effect' => 'Uploads are saved, but the work on them fails: image sizes are not made (a new picture does not show), a file\'s type is not checked, a document\'s text is not read and a PDF is not made. Pages still load, so nothing else shows it.',
 		);
 		if (stripos($reason, 'Landlock') !== false) {
-			$detail['Fix'] = 'The machine\'s kernel is older than the jail needs. Upgrade the machine to Ubuntu 26.04 (on a site container host, the host itself: its containers run on its kernel), then make the sizes of any image uploaded meanwhile (utils/regenerate_image_sizes.php).';
+			$detail['Fix'] = 'The kernel this site runs on is older than the jail needs: Linux 6.12 or later, which Ubuntu 26.04 ships. A machine that boots its own kernel is upgraded to Ubuntu 26.04. A machine that already runs Ubuntu 26.04 and still shows this is a container on another machine\'s kernel (a site container on its host, an LXC guest): upgrade that host, or move the site to a virtual machine. Then make the sizes of any image uploaded meanwhile (utils/regenerate_image_sizes.php).';
 		}
 		$detail['Look'] = 'on the machine, or in the site\'s container, as root: /usr/local/sbin/joinery-jail --timeout=5 -- /usr/bin/id -u (it prints the jail user\'s number when it works)';
 		return array(

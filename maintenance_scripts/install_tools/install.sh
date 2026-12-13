@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+#VERSION 3.72 - server, docker and site (a new site; one already here is warned) refuse a kernel older than Linux 6.12 (kernel_floor_check), the floor of the
+#              parser jail's fence: below it a site installed and answered while no uploaded file was
+#              processed. Ubuntu 26.04 as a container on an older host passed the release check with the
+#              host's kernel. --allow-old-kernel proceeds with a warning.
 #VERSION 3.71 - What a site container's first boot reads (the admin password, the mail and backup keys, the DNS
 #              credential) reaches it as a root-only file put into the container before it starts
 #              (/etc/joinery/first_boot_inputs), which _site_init.sh reads and deletes. It was the container's
@@ -3283,9 +3287,10 @@ do_docker_install() {
     local MULTI_TENANT=0
     local DATA_ROOT=""
     local arg
-    local NO_OUTBOUND_LIMITS=0
+    local NO_OUTBOUND_LIMITS=0 ALLOW_OLD_KERNEL=0
     for arg in "$@"; do
         case "$arg" in
+            --allow-old-kernel) ALLOW_OLD_KERNEL=1 ;;
             --management-node=*) MGMT_NODE_URL="${arg#--management-node=}" ;;
             --node-name=*) NODE_NAME="${arg#--node-name=}" ;;
             --multi-tenant) MULTI_TENANT=1 ;;
@@ -3303,6 +3308,7 @@ do_docker_install() {
         esac
     done
     no_tpm2_needs_encryption
+    kernel_floor_check "$ALLOW_OLD_KERNEL" || exit 1
 
     if [ "${SITE_ENGINE_HOST:-0}" -eq 1 ]; then
         do_site_engine_host "$MGMT_NODE_URL" "$NODE_NAME" "$MULTI_TENANT" "$DATA_ROOT" "$NO_OUTBOUND_LIMITS"
@@ -3575,14 +3581,78 @@ outbound_limits_install() {  # WEB_USER(0|1) OFF(0|1)
     fi
 }
 
+# The kernel floor: Linux 6.12, the first whose Landlock (ABI 6) scopes signals
+# and abstract Unix sockets, which the parser jail's fence needs
+# (joinery_jail/landlock.go, minLandlockABI). Below it the launcher refuses
+# every run, so a site installs and answers while no upload is processed: no
+# image sizes, no file-type check, no document text, no PDF. Ubuntu 26.04
+# ships a newer kernel, so the release check passes this for a machine that
+# boots its own; it does not for Ubuntu 26.04 running as a container on an
+# older host (an LXC guest, a Docker host on 24.04), where the kernel is the
+# host's. Checked by `server`, by `docker`, whose site containers run on this
+# machine's kernel, and by `site`. The base image build runs `server` inside a
+# build, on the host's kernel, after the host command has decided: its
+# Dockerfile passes --allow-old-kernel. A floor, not a proof: a newer kernel
+# with Landlock switched off passes here and is caught by the launcher's own
+# proof run (the site's admin notice and health check).
+# $1 is 1 to warn and go on: --allow-old-kernel was given, or `site` is making
+# again a site that is already here.
+KERNEL_FLOOR_MAJOR=6
+KERNEL_FLOOR_MINOR=12
+kernel_floor_check() {  # ALLOW
+    local release major minor
+    release="${INSTALL_KERNEL_RELEASE:-$(uname -r)}"   # the variable is for tests only
+    if [[ "$release" =~ ^([0-9]+)\.([0-9]+) ]]; then
+        major=$((10#${BASH_REMATCH[1]})); minor=$((10#${BASH_REMATCH[2]}))
+        if [ "$major" -gt "$KERNEL_FLOOR_MAJOR" ] \
+            || { [ "$major" -eq "$KERNEL_FLOOR_MAJOR" ] && [ "$minor" -ge "$KERNEL_FLOOR_MINOR" ]; }; then
+            return 0
+        fi
+    fi
+    if [ "${1:-0}" -eq 1 ]; then
+        print_warning "Kernel ${release:-unknown} is older than Linux ${KERNEL_FLOOR_MAJOR}.${KERNEL_FLOOR_MINOR}. Proceeding: --allow-old-kernel was given, or this site is already here."
+        print_warning "Uploaded files may not be processed on this kernel (no image sizes, no file-type check, no document text, no PDF); the site's admin pages say so when they are not."
+        return 0
+    fi
+    print_error "Unsupported kernel: ${release:-unknown}"
+    echo ""
+    echo "Joinery requires Linux ${KERNEL_FLOOR_MAJOR}.${KERNEL_FLOOR_MINOR} or later. Every uploaded file is read inside a"
+    echo "sandbox that this kernel cannot make, so on it uploads are saved and never"
+    echo "processed: a new picture does not show and a document's text is not read."
+    echo ""
+    echo "Ubuntu 26.04 ships a new enough kernel. If this machine is Ubuntu 26.04 and"
+    echo "still shows an older one, it is a container running on another machine's"
+    echo "kernel: upgrade that host, or install on a virtual machine instead."
+    echo ""
+    echo "To proceed anyway, with uploads unprocessed:"
+    echo -e "  ${BLUE}add --allow-old-kernel${NC}"
+    echo ""
+    return 1
+}
+
+# Whether a site of this name is already on this machine: a container host
+# keeps its run spec, a bare-metal server its folder. Empty name: no.
+site_is_here() {  # SITENAME
+    [ -n "${1:-}" ] || return 1
+    # Loaded here: nothing before this point in `site` has. A container host
+    # always has the helper beside install.sh (do_site_docker loads it without
+    # asking); a bare-metal run from a lone install.sh has no run specs.
+    if [ -f "$SCRIPT_DIR/_site_run_spec.sh" ]; then
+        . "$SCRIPT_DIR/_site_run_spec.sh"
+        run_spec_exists "$1" && return 0
+    fi
+    [ -d "${SITE_IS_HERE_WEB_ROOT:-/var/www/html}/$1/public_html" ]   # the variable is for tests only
+}
+
 # install.sh server: the bare-metal setup, then the limits on the web server's
 # user and sshd's hardening. Kept out of do_server_setup, which the joinery-base image build runs
 # and hashes; an image has no host of its own to limit.
 do_server() {
-    local NO_OUTBOUND_LIMITS=0 arg
+    local NO_OUTBOUND_LIMITS=0 ALLOW_OLD_KERNEL=0 arg
     local rest=()
     for arg in "$@"; do
         case "$arg" in
+            --allow-old-kernel) ALLOW_OLD_KERNEL=1 ;;
             --no-outbound-limits) NO_OUTBOUND_LIMITS=1 ;;
             --outbound-ceiling=*|--outbound-conn-rate=*|--outbound-conn-burst=*|--outbound-open-conns=*|--outbound-set-by=plane) consume_outbound_flag "$arg" ;;
             --keep-root-login) KEEP_ROOT_LOGIN=1 ;;
@@ -3591,6 +3661,7 @@ do_server() {
             *) rest+=("$arg") ;;
         esac
     done
+    kernel_floor_check "$ALLOW_OLD_KERNEL" || exit 1
     do_server_setup "${rest[@]+"${rest[@]}"}"
     is_docker || outbound_limits_install 1 "$NO_OUTBOUND_LIMITS"
     is_docker || configure_ssh_access
@@ -4788,6 +4859,7 @@ EOF
 
 do_site_create() {
     local FORCE_MODE=""
+    local ALLOW_OLD_KERNEL=0
     local SITENAME=""
     local POSTGRES_PASSWORD=""
     local PASSWORD_FILE=""
@@ -4864,6 +4936,10 @@ do_site_create() {
                 ;;
             --allow-downgrade)
                 ALLOW_DOWNGRADE=1
+                shift
+                ;;
+            --allow-old-kernel)
+                ALLOW_OLD_KERNEL=1
                 shift
                 ;;
             --activate)
@@ -5142,6 +5218,19 @@ do_site_create() {
                 ;;
         esac
     done
+
+    # A machine prepared before server and docker asked, or a prepared
+    # container moved to an older host: one more site whose uploads would not
+    # be processed. Only a NEW site is refused. One that is already here (its
+    # run spec, or its folder on bare metal) is being made again: a rebase has
+    # by now removed its old container and database volume, and stopping
+    # would leave it with neither. That site is warned, as an upgrade is.
+    # It reads nothing and prints only when the kernel is below the floor.
+    if site_is_here "$SITENAME"; then
+        kernel_floor_check 1 || exit 1
+    else
+        kernel_floor_check "${ALLOW_OLD_KERNEL:-0}" || exit 1
+    fi
 
     # The admin account's first password, from stdin: what the host agent
     # passes, since it hands a script no environment and argv is visible to
@@ -7155,6 +7244,8 @@ show_help() {
     echo ""
     echo "Server Command Options:"
     echo "  --allow-unsupported-os Proceed on an OS other than Ubuntu 26.04 LTS or later"
+    echo "  --allow-old-kernel     Proceed on a kernel older than Linux 6.12 (server, docker, site);"
+    echo "                         uploaded files may then not be processed"
     echo ""
     echo "Docker and Server Command Options:"
     echo "  --no-slim              Keep every package Ubuntu came with. Without it a new"

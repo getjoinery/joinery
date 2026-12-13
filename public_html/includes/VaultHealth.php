@@ -430,13 +430,26 @@ class VaultHealth {
 	 * key, no config and no database; without it, it is the web user, in the
 	 * same process family as every open vault window.
 	 *
-	 * @param bool|null $installed Injected for tests; DocumentText::jailAvailable() otherwise.
+	 * A launcher that is installed and refuses every run is the other failure:
+	 * nothing is parsed at all, so image sizes, the file-type check, document
+	 * text and PDFs fail on every upload while pages load.
+	 *
+	 * @param bool|null  $installed Injected for tests; DocumentText::jailAvailable() otherwise.
+	 * @param array|null $runs      Injected for tests; DocumentText::jailRuns() otherwise.
 	 */
-	public static function checkParserJail(?bool $installed = null): array {
+	public static function checkParserJail(?bool $installed = null, ?array $runs = null): array {
 		$key = 'parser_jail';
 		$label = "Strangers' bytes are parsed by the jail user, never the web user";
 		$installed = $installed ?? DocumentText::jailAvailable();
 		if ($installed) {
+			$runs = $runs ?? DocumentText::jailRuns();
+			if (empty($runs['ok'])) {
+				$why = (string)($runs['reason'] ?? '');
+				return ['key' => $key, 'label' => $label, 'state' => 'unmet',
+					'reason' => 'The parser jail is installed and cannot run here (' . ($why !== '' ? $why : 'no reason given')
+						. '), so uploaded files are saved and never processed: no image sizes, no file-type check, '
+						. 'no document text, no PDF. ' . DocumentText::jailRefusalAdvice($why)];
+			}
 			return ['key' => $key, 'label' => $label, 'state' => 'verified', 'reason' => ''];
 		}
 		return ['key' => $key, 'label' => $label, 'state' => 'unmet',

@@ -1,4 +1,7 @@
 # Joinery Base Image
+# VERSION 1.9 - install.sh server is run with --allow-old-kernel: a build runs on the host's kernel, and the
+#               host's own command (docker, build-base, site) has already asked about it. The image
+#               itself is unchanged.
 # VERSION 1.8 - The host's package fixes ahead of Ubuntu (install.sh do_build_base copies them into
 #               package_fixes/ at their final paths) are copied in before install.sh server runs, so
 #               PHP, PostgreSQL, Apache and OpenSSL come from the fixed builds from the start, and
@@ -59,7 +62,7 @@ COPY package_fixes/ /
 # by _site_init.sh at first container run. This avoids baking any credential
 # (not even a placeholder) into the shared base image.
 RUN chmod +x /opt/joinery-build/install.sh && \
-    /opt/joinery-build/install.sh server --skip-postgres-password && \
+    /opt/joinery-build/install.sh server --skip-postgres-password --allow-old-kernel && \
     service postgresql stop && \
     rm -rf /opt/joinery-build
 

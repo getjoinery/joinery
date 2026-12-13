@@ -3,6 +3,9 @@
 # install_parser_jail.sh - install or converge the parser jail's launcher on
 # this machine (specs/parser_jail.md, docs/document_text.md).
 #
+# Version: 2.5 - a launcher that cannot run here says so with the launcher's own reason and what follows
+#              from it (uploads saved and not processed); the reason was thrown away and the warning
+#              read as a wrong uid
 # Version: 2.4 - ships launcher 2.2.0 (--stdin-file, JOINERY_JAIL_FEATURES=watch-fd,stdin-file): a program
 #              that reads a file and not its standard input gets the caller's bytes as a file in the
 #              run's own folder; where the distribution confines qpdf with AppArmor (Ubuntu), a local
@@ -211,12 +214,25 @@ else
 fi
 
 # --- 4. one run through the fence ---------------------------------------------
+# A launcher that refuses says why on its last line (a kernel below its Landlock
+# floor: "Landlock ABI 4 on this kernel; the fence needs 6 or later"). That
+# line is the whole diagnosis, so it is printed, and the consequence with it:
+# the launcher is installed, so the site parses through it, and every parse
+# fails. install.sh refuses such a kernel up front; this is what an upgrade on
+# a machine already installed says.
 want="$(id -u "${JAIL_USER}")"
-got="$("${DEST}" --timeout=5 -- /usr/bin/id -u 2>/dev/null || true)"
+proof="$("${DEST}" --timeout=5 -- /usr/bin/id -u 2>&1 </dev/null || true)"
+got="$(printf '%s\n' "${proof}" | grep -v '^[[:space:]]*$' | tail -n 1)"
 if [[ "${got}" == "${want}" ]]; then
     echo "parser jail: ok - commands run as ${JAIL_USER} (uid ${want})"
-else
+elif [[ "${got}" =~ ^[0-9]+$ ]]; then
     echo "parser jail: WARNING - a jailed command reported uid '${got}', expected ${want}" >&2
+else
+    echo "parser jail: WARNING - the launcher cannot run here: ${got:-it gave no reason}" >&2
+    echo "parser jail: WARNING - uploaded files will be saved and not processed (no image sizes, no file-type check, no document text, no PDF)" >&2
+    if [[ "${got}" == *Landlock* ]]; then
+        echo "parser jail: WARNING - the kernel must be Linux 6.12 or later; in a container that is the host's kernel" >&2
+    fi
 fi
 
 # --- 4b. qpdf may read the input the launcher stages for it -------------------

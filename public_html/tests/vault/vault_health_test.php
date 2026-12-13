@@ -153,8 +153,69 @@ $r = VaultHealth::checkParserJail(false);
 check($r['state'] === 'unmet', 'a missing launcher is unmet', $r['reason']);
 check(strpos($r['reason'], 'install_parser_jail.sh') !== false, 'and the remediation names the installer');
 check(strpos($r['reason'], DocumentText::JAIL_LAUNCHER) !== false, 'and the path the launcher is missing from');
+// A launcher that is installed and refuses every run (a kernel below its
+// floor): nothing is parsed, and the check says so with the reason.
+$r = VaultHealth::checkParserJail(true, array('ok' => true, 'reason' => ''));
+check($r['state'] === 'verified', 'an installed launcher whose proof run passes is verified');
+$refusal = 'joinery-jail: Landlock ABI 4 on this kernel; the fence needs 6 or later';
+$r = VaultHealth::checkParserJail(true, array('ok' => false, 'reason' => $refusal));
+check($r['state'] === 'unmet' && strpos($r['reason'], $refusal) !== false, 'an installed launcher that refuses is unmet, with its reason', $r['reason']);
+check(strpos($r['reason'], 'never processed') !== false && strpos($r['reason'], 'Linux 6.12') !== false
+	&& strpos($r['reason'], 'its host') !== false && strpos($r['reason'], 'regenerate_image_sizes.php') !== false,
+	'and says what fails, the kernel it needs, whose kernel a container runs on, and what to run afterwards', $r['reason']);
+$r = VaultHealth::checkParserJail(true, array('ok' => false, 'reason' => 'joinery-jail: user joinery-jail does not exist'));
+check($r['state'] === 'unmet' && strpos($r['reason'], 'Linux 6.12') === false && strpos($r['reason'], '/usr/bin/id -u') !== false,
+	'any other refusal: unmet, no kernel advice, the command that shows the reason', $r['reason']);
+check(VaultHealth::checkParserJail(false, array('ok' => false, 'reason' => 'x'))['reason'] === VaultHealth::checkParserJail(false)['reason'],
+	'a missing launcher is never asked to run');
+
+section('Parser jail: the proof run, read');
+$stand = harness_scratch_dir('vault_health_jail') . '/launcher';
+$probe = function ($body) use ($stand) {
+	file_put_contents($stand, "#!/bin/sh\n" . $body . "\n");
+	chmod($stand, 0755);
+	return DocumentText::jailProbe(array($stand));
+};
+$other_uid = posix_getuid() + 1;
+check($probe('echo ' . $other_uid) === array('ok' => true, 'reason' => ''), 'another user\'s number and nothing else is a pass');
+$p = $probe('id -u');
+check($p['ok'] === false && strpos($p['reason'], 'not the jail user') !== false, 'this process\'s own number is a command that ran unjailed', json_encode($p));
+$p = $probe('echo "joinery-jail: Landlock ABI 4 on this kernel; the fence needs 6 or later" >&2; exit 125');
+check($p === array('ok' => false, 'reason' => $refusal), 'a refusal is the launcher\'s last line', json_encode($p));
+$p = $probe('echo 0');
+check($p['ok'] === false, 'uid 0 is not a pass', json_encode($p));
+$p = $probe('echo "<b>bad \"thing\"</b>" >&2; exit 1');
+check($p === array('ok' => false, 'reason' => 'bbad thing/b'), 'a reason is plain text', json_encode($p));
+$p = $probe('exit 1');
+check($p === array('ok' => false, 'reason' => 'the launcher gave no reason'), 'silence is named as silence', json_encode($p));
+$p = DocumentText::jailProbe(array($stand . '-absent'));
+check($p['ok'] === false && $p['reason'] !== '', 'a launcher that cannot start is a refusal', json_encode($p));
+
+section('Parser jail: the kept answer');
+$keep = harness_scratch_dir('vault_health_jail') . '/runs.json';
+DocumentText::jailRunsRemember($keep, 'k1', array('ok' => true, 'reason' => ''), 1000);
+check(DocumentText::jailRunsRecall($keep, 'k1', 1000 + 86399) === array('ok' => true, 'reason' => ''), 'a pass is kept for a day');
+check(DocumentText::jailRunsRecall($keep, 'k1', 1000 + 86400) === null, 'and no longer');
+check(DocumentText::jailRunsRecall($keep, 'k2', 1001) === null, 'another launcher or kernel is not answered from it');
+DocumentText::jailRunsRemember($keep, 'k1', array('ok' => false, 'reason' => $refusal), 2000);
+check(DocumentText::jailRunsRecall($keep, 'k1', 2599) === array('ok' => false, 'reason' => $refusal), 'a refusal is kept for ten minutes');
+check(DocumentText::jailRunsRecall($keep, 'k1', 2600) === null && DocumentText::jailRunsRecall($keep, 'k1', 1999) === null,
+	'and no longer, nor from before it was written');
+file_put_contents($keep, '{"key":"k1","ok":"yes","reason":"","at":2000}');
+check(DocumentText::jailRunsRecall($keep, 'k1', 2001) === null && DocumentText::jailRunsRecall($keep . '-absent', 'k1', 1) === null,
+	'a file that is not its shape, or not there, answers nothing');
+DocumentText::jailRunsRemember('/proc/nowhere/runs.json', 'k1', array('ok' => true, 'reason' => ''), 1);
+check(true, 'a folder that cannot be written keeps nothing and says nothing');
+
+section('Parser jail: the notice for a launcher that refuses');
+$n = ParserJailNotice::forRefusal($refusal);
+check(strpos($n, 'Uploaded files are not being processed') !== false && strpos($n, 'Landlock ABI 4') !== false
+	&& strpos($n, 'Linux 6.12') !== false, 'it says what is wrong, why, and the kernel needed', strip_tags($n));
+check(strpos(ParserJailNotice::forRefusal('<script>'), '<script>') === false, 'the reason is escaped');
+
 $live = VaultHealth::checkParserJail();
-check($live['state'] === (DocumentText::jailAvailable() ? 'verified' : 'unmet'),
+$live_ok = DocumentText::jailAvailable() && DocumentText::jailRuns()['ok'];
+check($live['state'] === ($live_ok ? 'verified' : 'unmet'),
 	'the live check agrees with DocumentText about this box', $live['state']);
 
 // ---------------------------------------------------------------------------

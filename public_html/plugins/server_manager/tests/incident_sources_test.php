@@ -216,6 +216,9 @@ $v = $pj->evaluate($node);
 check($v !== null && $v['severity'] === 'critical' && $v['detail']['Reason'] === 'joinery-jail: Landlock ABI 4 on this kernel; the fence needs 6 or later'
 	&& strpos($v['detail']['Fix'] ?? '', 'Ubuntu 26.04') !== false,
 	'A kernel below the jail\'s floor: critical, the launcher\'s words, and the upgrade as the fix (docker-prod, 2026-12-02)', json_encode($v));
+check(strpos($v['detail']['Fix'], 'Linux 6.12') !== false && strpos($v['detail']['Fix'], 'already runs Ubuntu 26.04') !== false
+	&& strpos($v['detail']['Fix'], 'upgrade that host') !== false,
+	'The fix names the kernel, and for a machine already on Ubuntu 26.04 the host it runs on (node joinery, 2026-12-13)', $v['detail']['Fix']);
 $set(array('mgn_last_host_report' => $hj(array('state' => 'refused', 'reason' => 'joinery-jail: user joinery-jail does not exist'))));
 $v = $pj->evaluate($node);
 check($v !== null && !isset($v['detail']['Fix']) && $v['detail']['Reason'] === 'joinery-jail: user joinery-jail does not exist',

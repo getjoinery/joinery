@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.10 - DocumentText::jailProbe() read: an argv array, its caller's list fixed (3)
  * @version 1.9 - install_extension.php starts its web-user children through asWebUser() and an argument list:
  *                the hand-built runuser line and its two command -v probes are gone (3)
  * @version 1.8 - upgrade.php's keep-archive tool: the command comes from asWebUser() with every argument escaped,
@@ -57,7 +58,10 @@ $read = array(
 	// take an argv array, so no shell reads the command; runTool()'s unfenced form names /bin/sh
 	// with a fixed script whose only inserted value is an integer, the program and its arguments
 	// following as separate arguments.
-	'includes/DocumentText.php'                                     => 2,
+	// 3 read 2026-12-13: jailProbe()'s proc_open takes its array parameter as the argv, so no shell
+	// reads it; its one production caller, jailRuns(), passes a fixed list (timeout, the launcher,
+	// /usr/bin/id -u) with no value from a request in it.
+	'includes/DocumentText.php'                                     => 3,
 	// 5 read 2026-12-11 (specs/root_loads_no_plugin_class.md WP8a part 2): officialGo()'s fetch and
 	// goBuild()'s build, each every value escapeshellarg'd, alone or as the one escaped word asAccount()
 	// hands /bin/sh behind a fixed runuser and env -i prefix (the account name pattern-checked), and

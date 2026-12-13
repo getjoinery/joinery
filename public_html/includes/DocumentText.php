@@ -36,6 +36,9 @@
  *
  * See specs/safe_attachment_preview.md and docs/document_text.md.
  *
+ * @version 1.9.0 - jailRuns(): one harmless run through the installed launcher, kept; a launcher that is
+ *   installed and refuses every run (a kernel below its floor) read as a working jail. jailProbe(),
+ *   jailRefusalAdvice()
  * @version 1.8.0 - a handler class may name folders its subprocess reads (sandboxReads(), an allowlist);
  *   runTool() can hand a program its input as a file (the launcher's --stdin-file, or a file of the caller's own
  *   where there is no launcher); jailFeatures() is the one reader of the launcher's features line
@@ -538,6 +541,130 @@ class DocumentText {
 			&& (int)@fileowner($p) === 0
 			&& ((int)@fileperms($p) & 04000) === 04000;
 		return $known;
+	}
+
+	/**
+	 * Whether the installed launcher can run anything here: one harmless run
+	 * through it, the proof its installer and the host report make. A
+	 * launcher that is installed can still refuse every run, and then every
+	 * parse on this node fails while pages load; the usual reason is a kernel
+	 * below the fence's Landlock floor (Linux 6.12), which a container gets
+	 * from its host whatever release the container itself runs.
+	 *
+	 * Asked once per launcher and kernel and kept (APCu, and a file in the
+	 * site's cache folder for where APCu is off): a pass for a day, a
+	 * refusal for ten minutes, so a repaired machine reads right soon after.
+	 * With no launcher there is nothing to run, and the answer is a pass:
+	 * jailAvailable() is the reader of that fact.
+	 *
+	 * @return array{ok:bool,reason:string} reason is the launcher's own last line
+	 */
+	public static function jailRuns(): array {
+		static $known = array();
+		if (!self::jailAvailable()) return array('ok' => true, 'reason' => '');
+		$st = @stat(self::JAIL_LAUNCHER);
+		$key = ($st === false ? '' : $st['ino'] . ':' . $st['size'] . ':' . $st['mtime']) . ':' . php_uname('r');
+		if (isset($known[$key])) return $known[$key];
+		$apcu = 'joinery_jail_runs_' . md5($key);
+		if (ApcuStore::enabled()) {
+			$hit = ApcuStore::fetch($apcu, $ok);
+			if ($ok && is_array($hit) && isset($hit['ok'], $hit['reason'])) return $known[$key] = $hit;
+		}
+		// Where APCu is off (nothing in the installer puts it in), the answer
+		// is kept in a small file in the site's cache folder, or every admin
+		// page view would pay for the run.
+		$file = PathHelper::getSiteRoot() . '/cache/parser_jail_runs.json';
+		$kept = self::jailRunsRecall($file, $key, time());
+		if ($kept !== null) return $known[$key] = $kept;
+		// `timeout` bounds a launcher that hangs before its own --timeout starts.
+		$answer = self::jailProbe(array('timeout', '15', self::JAIL_LAUNCHER, '--timeout=5', '--', '/usr/bin/id', '-u'));
+		ApcuStore::store($apcu, $answer, $answer['ok'] ? self::JAIL_RUNS_PASS_SECONDS : self::JAIL_RUNS_REFUSAL_SECONDS);
+		self::jailRunsRemember($file, $key, $answer, time());
+		return $known[$key] = $answer;
+	}
+
+	/** How long jailRuns() keeps a pass, and a refusal. */
+	const JAIL_RUNS_PASS_SECONDS = 86400;
+	const JAIL_RUNS_REFUSAL_SECONDS = 600;
+
+	/**
+	 * The kept answer in $file, when it is for this launcher and kernel
+	 * ($key) and still fresh; null otherwise. Public for its test.
+	 *
+	 * @return array{ok:bool,reason:string}|null
+	 */
+	public static function jailRunsRecall(string $file, string $key, int $now): ?array {
+		$data = json_decode((string)@file_get_contents($file), true);
+		if (!is_array($data) || ($data['key'] ?? null) !== $key || !is_bool($data['ok'] ?? null)
+				|| !is_string($data['reason'] ?? null) || !is_int($data['at'] ?? null)) {
+			return null;
+		}
+		$age = $now - $data['at'];
+		if ($age < 0 || $age >= ($data['ok'] ? self::JAIL_RUNS_PASS_SECONDS : self::JAIL_RUNS_REFUSAL_SECONDS)) {
+			return null;
+		}
+		return array('ok' => $data['ok'], 'reason' => $data['reason']);
+	}
+
+	/** Keep an answer for jailRunsRecall(). A cache folder that cannot be written keeps nothing; nor does root. */
+	public static function jailRunsRemember(string $file, string $key, array $answer, int $now): void {
+		// Root keeps nothing: the cache folder is the web user's, and root
+		// does not write by name into a folder another user controls (a link
+		// left at the name would be written through). A root run pays the run.
+		if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+			return;
+		}
+		$tmp = $file . '.' . getmypid() . '.tmp';
+		$json = json_encode(array('key' => $key, 'ok' => !empty($answer['ok']), 'reason' => (string)($answer['reason'] ?? ''), 'at' => $now));
+		if (@file_put_contents($tmp, $json) === false || !@rename($tmp, $file)) {
+			@unlink($tmp);
+		}
+	}
+
+	/**
+	 * One proof run, read: a pass is another user's number (the jail user's)
+	 * and nothing else.
+	 * Public so the reading can be tested against a stand-in command.
+	 *
+	 * @return array{ok:bool,reason:string}
+	 */
+	public static function jailProbe(array $argv): array {
+		$spec = array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
+		$proc = @proc_open($argv, $spec, $pipes);
+		if (!is_resource($proc)) {
+			return array('ok' => false, 'reason' => 'the launcher could not be started');
+		}
+		$out = (string)stream_get_contents($pipes[1]);
+		$err = (string)stream_get_contents($pipes[2]);
+		fclose($pipes[1]); fclose($pipes[2]);
+		proc_close($proc);
+		if (preg_match('/^[1-9][0-9]*$/', trim($out)) === 1) {
+			// The jail user's number: never root's, and never this process's
+			// own, which is a launcher that ran the command unjailed.
+			if (function_exists('posix_getuid') && (int)trim($out) === posix_getuid()) {
+				return array('ok' => false, 'reason' => 'the command ran as this user, not the jail user');
+			}
+			return array('ok' => true, 'reason' => '');
+		}
+		$lines = array_values(array_filter(array_map('trim', explode("\n", $err . "\n" . $out)), 'strlen'));
+		$last = $lines ? (string)end($lines) : 'the launcher gave no reason';
+		$last = (string)preg_replace('/[^A-Za-z0-9 .,:;()\/_-]/', '', $last);
+		return array('ok' => false, 'reason' => substr($last, 0, 160));
+	}
+
+	/**
+	 * What to do about a launcher that refuses, for the reason it gave. One
+	 * wording for the admin notice and the health check.
+	 */
+	public static function jailRefusalAdvice(string $reason): string {
+		if (stripos($reason, 'Landlock') !== false) {
+			return 'This machine\'s kernel is older than the jail needs (Linux 6.12 or later; Ubuntu 26.04 ships one). '
+				. 'Where this machine is a container, the kernel is its host\'s, whatever release the container runs: '
+				. 'upgrade the host, or move the site to a virtual machine. Afterwards, make the sizes of images '
+				. 'uploaded meanwhile: php utils/regenerate_image_sizes.php';
+		}
+		return 'On the host, as root, this shows the reason: ' . self::JAIL_LAUNCHER . ' --timeout=5 -- /usr/bin/id -u '
+			. '(it prints the jail user\'s number when it works).';
 	}
 
 	/**

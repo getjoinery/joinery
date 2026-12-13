@@ -3986,8 +3986,10 @@ $base_b13    = (string)file_get_contents($site_root . '/maintenance_scripts/inst
 // run inside the base build, so what they load (_site_run_spec.sh) is not the
 // base image's to carry; nor does docker_daemon_json_set, which loads
 // _docker_daemon_json.sh only when a host with Docker on it edits daemon.json.
+// site_is_here is asked only by `site`, on the machine a site is made on,
+// and loads the run spec helper only where it is there.
 // Named exactly: anything else that loads a helper is assumed to run there.
-$server_b13 = preg_replace('/^(do_site_docker|docker_assert_remaps_ids|docker_multi_tenant_existing|docker_daemon_json_set)\(\) \{.*?^\}$/ms', '', $install_b13);
+$server_b13 = preg_replace('/^(do_site_docker|docker_assert_remaps_ids|docker_multi_tenant_existing|docker_daemon_json_set|site_is_here)\(\) \{.*?^\}$/ms', '', $install_b13);
 preg_match_all('#^\s*\.\s+"\$SCRIPT_DIR/([A-Za-z0-9_.-]+)"#m', $server_b13, $m_b13);
 $loaded_b13 = array_values(array_unique($m_b13[1]));
 check(in_array('_host_files.sh', $loaded_b13, true), 'install.sh loads _host_files.sh (so the check below has something to hold)');
@@ -4004,6 +4006,9 @@ foreach ($loaded_b13 as $file_b13) {
 		'install.sh server runs inside the base build and loads it; without it no new Docker host can build joinery-base');
 	check(strpos($copy_b13, ' ' . $file_b13 . ' ') !== false, "Dockerfile.base copies {$file_b13} in beside install.sh");
 }
+
+$callers_b13 = preg_replace('/^(site_is_here|do_site_create)\(\) \{.*?^\}$/ms', '', $install_b13);
+check(strpos($callers_b13, 'site_is_here') === false, 'site_is_here is asked only by site, never by what the base build runs');
 
 section('An apt index update survives a mirror mid-sync (specs/fleet_ubuntu_2604_postgres_upgrade.md B14)');
 
