@@ -4,6 +4,8 @@
  * Server Manager Dashboard
  * URL: /admin/server_manager
  *
+ * @version 1.72 - a stopped cloud provision that cannot be dismissed says what holds it
+ * @version 1.71 - a disabled node stays listed, marked Disabled and not polled; it used to vanish from the dashboard, hidden sites included
  * @version 1.70 - the auto-approved badge counts only joins since the provision's current install began, never an earlier server's at the same address
  * @version 1.69 - Retry setup for a paid site that failed before its node (hosting_after_purchase O1)
  * @version 1.68 - reads the paying line through CustomerCloudProvision::local_order_item(), never another store's id (hosting_after_purchase B11)
@@ -540,7 +542,9 @@ foreach ($hosts as $h) {
 // default; ?show_all=1 includes them, so a decommissioned site can be found
 // again — its record, its history, and a link into its detail page.
 $show_all = !empty($_GET['show_all']);
-$node_opts = ['enabled' => true];
+// A disabled node stays listed, marked Disabled: it is still ours, and the
+// dashboard is where its page, and the switch that turns it back on, is found.
+$node_opts = [];
 if (!$show_all) { $node_opts['deleted'] = false; }
 $nodes = new MultiManagedNode($node_opts, ['mgn_name' => 'ASC']);
 $nodes->load();
@@ -924,6 +928,7 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 						$colors = [];
 						foreach (array_merge($host_node ? [$host_node] : [], $host_nodes) as $hn_check) {
 							if ($hn_check->get('mgn_delete_time')) { continue; } // a removed site is history, not health
+							if (!$hn_check->get('mgn_enabled')) { continue; }     // a disabled one is not watched
 							$colors[] = node_status_color($hn_check, $db);
 						}
 						$host_color = in_array('danger', $colors, true) ? 'danger'
@@ -1347,6 +1352,12 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 							<div class="svm-prov-detail svm-muted"><?php echo htmlspecialchars($bg_event['label'] . ', ' . LibraryFunctions::convert_time($bg_event['time'], 'UTC', $session->get_timezone(), 'M j, g:i a')); ?></div>
 						<?php endforeach; ?>
 					<?php endif; ?>
+					<?php // A row that has stopped (failed, or waiting on its buyer) and still
+					// cannot be dismissed says what holds it: with no button and no
+					// reason it only sat there.
+					if ($dismiss_blockers && in_array((string)$pstatus, CustomerCloudProvision::DISMISSIBLE_STATUSES, true)): ?>
+						<div class="svm-prov-detail svm-muted">Cannot be dismissed yet: <?php echo htmlspecialchars(implode('; ', $dismiss_blockers)); ?>.</div>
+					<?php endif; ?>
 					<?php if ($pdetail !== ''): ?>
 						<div class="svm-prov-detail <?php echo ($perr !== '' || $pw_state === 'retire_failed') ? 'svm-bad' : 'svm-muted'; ?>"
 							title="<?php echo htmlspecialchars($pdetail . ($pw_summary !== '' ? ' — install password: ' . $pw_summary : '')); ?>"><?php echo htmlspecialchars(mb_substr($pdetail, 0, 90)); ?></div>
@@ -1503,7 +1514,8 @@ function host_agent_state($host, $host_node, int $site_count): ?array {
 function render_node_row($node, $db, $session, $role_badge = '', $show_ip = false) {
 	$last_check = $node->get('mgn_last_status_check');
 	$install_state = $node->get('mgn_install_state');
-	$status_color = node_status_color($node, $db);
+	// A disabled node is not watched, so its last reading says nothing of now.
+	$status_color = $node->get('mgn_enabled') ? node_status_color($node, $db) : 'secondary';
 
 	$node_version = $node->get('mgn_joinery_version');
 	$version_cmp  = null;
@@ -1516,6 +1528,7 @@ function render_node_row($node, $db, $session, $role_badge = '', $show_ip = fals
 
 	$api_refreshable = !empty($node->get('mgn_site_url'))
 		&& $node->is_operational()
+		&& $node->get('mgn_enabled')        // nor a disabled one: it is not watched
 		&& !$node->get('mgn_delete_time'); // never poll a removed site
 
 	$ssl_state = $node->get('mgn_ssl_state');
@@ -1546,6 +1559,9 @@ function render_node_row($node, $db, $session, $role_badge = '', $show_ip = fals
 		<?php endif; ?>
 		<?php if ($node->get('mgn_delete_time')): ?>
 			<span class="badge badge-secondary" title="Hidden <?php echo htmlspecialchars($node->get_local('mgn_delete_time', 'M j, Y')); ?>">Hidden</span>
+		<?php endif; ?>
+		<?php if (!$node->get('mgn_enabled')): ?>
+			<span class="badge badge-secondary" title="This management node is not looking after it: no rollouts, incidents, uptime checks or scheduled work. Turn it back on in its Connection Settings.">Disabled</span>
 		<?php endif; ?>
 		<?php if (!$node->is_operational()): ?>
 			<span class="badge badge-<?php echo htmlspecialchars(JobCommandBuilder::install_state_color($install_state)); ?>"><?php echo htmlspecialchars($node->install_state_label()); ?></span>

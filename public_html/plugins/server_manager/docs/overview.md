@@ -2329,6 +2329,8 @@ Soft-deletes the node record (`delete_node` → `ManagedNode::hide()`), all in o
 
 Hidden sites, and their jobs, are left out of the dashboard (Hosts & Sites and Recent Jobs) and the Jobs page. **Show all sites (including hidden)** at the bottom of Hosts & Sites (`?show_all=1`), and **Include hidden sites** on the Jobs page, bring them back, each node with a **Hidden** badge and a link into its still-reachable detail page.
 
+**A disabled node** (Enabled unticked under Management in its Connection Settings, `mgn_enabled` false) stays on the dashboard with a **Disabled** badge and a grey dot, and is not polled: this management node leaves it out of release rollouts, does not watch its incidents or uptime, and runs none of its scheduled backups, security checks or reboots, until the box is ticked again.
+
 ### Restore to Dashboard
 
 `restore_node` → `ManagedNode::undelete()`: the node is listed again, its agent is accepted with no re-pairing, monitoring resumes, and the backup space its hiding drained takes its backups again when nothing else is active for it. Nothing else is reversed: cancelled jobs stay cancelled, a removed provisioning record stays removed (its server's adopted record is what the node has), a parked domain stays parked. Refused when another live site has taken the slug.
