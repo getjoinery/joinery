@@ -77,8 +77,38 @@ if [ ! -x /usr/sbin/apache2 ] || ! command -v python3 >/dev/null || ! command -v
     exit 1
 fi
 
-free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
-P80=$(free_port); P443=$(free_port); B1=$(free_port); B2=$(free_port)
+# Four free ports BELOW the range the kernel hands to outgoing connections and
+# to bind(0). This gate stops and starts Apache many times, and each stop lets
+# its ports go for a moment: a port from that range could be taken in that
+# moment by any connection another suite opened, and Apache then did not start
+# (seen once in a wide gate: the last sandbox run failed, 1 of 119).
+# On a box whose connection range starts near 1024 there is no room below it,
+# and the pick is from 1024 to 10000, inside that range again.
+free_ports() {
+    python3 -c '
+import random, socket, sys
+lo = int(open("/proc/sys/net/ipv4/ip_local_port_range").read().split()[0])
+start = max(1024, lo - 12000)
+found = []
+for _ in range(2000):
+    if len(found) == int(sys.argv[1]): break
+    p = random.randrange(start, lo) if lo > start else random.randrange(1024, 10000)
+    if p in found: continue
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p)); found.append(p)
+    except OSError:
+        pass
+    finally:
+        s.close()
+print(" ".join(map(str, found)))' "$1"
+}
+read -r P80 P443 B1 B2 < <(free_ports 4)
+if [ -z "${B2:-}" ]; then
+    echo "  FAIL: four free ports below the connection port range"
+    echo "proxy_default_site gate: $passed passed, 1 failed"
+    exit 1
+fi
 R="$T/root"
 mkdir -p "$T/logs" "$T/bin" "$T/le" "$R/etc/apache2/sites-available" "$R/etc/apache2/sites-enabled" "$T/ba" "$T/bb"
 echo "SITE A" > "$T/ba/index.html"; echo "SITE B" > "$T/bb/index.html"
@@ -289,7 +319,8 @@ chk "  its write paths take in the folder the vhost logs to, and not a piped log
 chk "  and the refusal is forgotten" "$([ -e "$REF" ] && echo kept || echo gone)" "gone"
 rm -f "$R/etc/apache2/sites-enabled/legacy.conf"
 out="$(bash "$PDS" install 2>&1)"; rc=$?
-chk "the vhost gone, its folder leaves the sandbox at the next run" "$rc:$(grep -c 'legacy/logs' "$SBX")" "0:0"
+chk "the vhost gone, its folder leaves the sandbox at the next run" "$rc:$(grep -c 'legacy/logs' "$SBX" 2>/dev/null)" "0:0"
+[ "$rc" = 0 ] || { echo "    the run said:"; printf '%s\n' "$out" | tail -8 | sed 's/^/      /'; tail -5 "$T/logs/error.log" 2>/dev/null | sed 's/^/      apache: /'; }
 
 echo "=== a site that sorts ahead of the default site is caught ==="
 render_site 000-a ahead.test "$B1"

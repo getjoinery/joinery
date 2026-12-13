@@ -93,7 +93,9 @@ chk "swap figures are integers" "$(jv "$T/real.json" swap.used_bytes type)/$(jv 
 chk "reboot_required is a boolean" "$(jv "$T/real.json" reboot_required type)" "boolean"
 chk "reboot_required_since is a time when one is pending, null when none is" \
     "$( r=$(jv "$T/real.json" reboot_required); t=$(jv "$T/real.json" reboot_required_since type); { [ "$r" = true ] && [ "$t" = integer ]; } || { [ "$r" = false ] && [ "$t" = NULL ]; }; echo $? )" "0"
-chk "os names its four parts" "$(jv "$T/real.json" os keys)" "id,version,codename,release_upgrade"
+chk "os names its six parts" "$(jv "$T/real.json" os keys)" "id,version,codename,kernel,container,release_upgrade"
+chk "os kernel is this machine's running kernel" "$(jv "$T/real.json" os.kernel)" "$(uname -r | tr -cd 'A-Za-z0-9._+~-' | cut -c1-64)"
+chk "os container says whether this is one" "$(jv "$T/real.json" os.container)" "$([ -f /.dockerenv ] || [ -f /run/.containerenv ] || [ -e /run/systemd/container ] && echo true || echo false)"
 chk "os version is dotted digits or unknown" "$( v=$(jv "$T/real.json" os.version); [ "$v" = unknown ] || [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]]; echo $? )" "0"
 chk "the offered upgrade is a version, none or unknown" "$( v=$(jv "$T/real.json" os.release_upgrade.offered); [ "$v" = none ] || [ "$v" = unknown ] || [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]]; echo $? )" "0"
 chk "the upgrade check time is a time or unknown" "$( t=$(jv "$T/real.json" os.release_upgrade.checked_at type); [ "$t" = integer ] || [ "$(jv "$T/real.json" os.release_upgrade.checked_at)" = unknown ]; echo $? )" "0"

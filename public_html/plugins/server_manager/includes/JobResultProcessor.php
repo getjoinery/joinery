@@ -6833,6 +6833,11 @@ HTML;
 			'id'              => $word($in['id'] ?? null),
 			'version'         => $dotted($in['version'] ?? null),
 			'codename'        => $word($in['codename'] ?? null),
+			// The running kernel, and whether the report came from inside a
+			// container (the kernel is then its host's). unknown from a
+			// script older than 1.58.
+			'kernel'          => (is_string($in['kernel'] ?? null) && preg_match('/^[A-Za-z0-9._+~-]{1,64}$/', $in['kernel'])) ? $in['kernel'] : 'unknown',
+			'container'       => is_bool($in['container'] ?? null) ? $in['container'] : 'unknown',
 			'release_upgrade' => [
 				'offered'    => ($offered === 'none') ? 'none' : $dotted($offered),
 				'checked_at' => self::host_report_count($ru['checked_at'] ?? null),

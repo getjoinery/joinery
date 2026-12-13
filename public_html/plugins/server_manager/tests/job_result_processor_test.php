@@ -500,6 +500,7 @@ $hr_object = array(
 	'reboot_required_since' => 1789280500,
 	'unattended_upgrades_last_run' => 1789281613,
 	'os' => array('id' => 'ubuntu', 'version' => '24.04.4', 'codename' => 'noble',
+		'kernel' => '6.8.0-149-generic', 'container' => false,
 		'release_upgrade' => array('offered' => '26.04.1', 'checked_at' => 1789280000)),
 	'generated_at' => 1789341744,
 );
@@ -525,7 +526,10 @@ check(is_array($stored) && $stored['ssh_auth_failures_24h'] === 41 && $stored['r
 	'the count, the reboot flag and the sshd posture survive');
 check(is_array($stored) && ($stored['reboot_required_since'] ?? null) === 1789280500,
 	'and when the reboot was first asked for');
-check(is_array($stored) && $stored['os'] === $hr_object['os'],
+// The stored copy is jsonb, which keeps no key order: compared sorted.
+$os_sent = $hr_object['os']; $os_kept = is_array($stored) ? $stored['os'] : null;
+ksort($os_sent); if (is_array($os_kept)) ksort($os_kept);
+check($os_kept === $os_sent,
 	'the operating system and the upgrade it is offered survive as sent', var_export($stored['os'] ?? null, true));
 check(!empty($hr_node->get('mgn_last_host_report_time')),
 	'and the read time is stamped');
@@ -872,8 +876,14 @@ $rb_old = JobResultProcessor::sanitise_host_report(array('reboot_required' => tr
 check($rb['reboot_required_since'] === 'unknown' && $rb_none['reboot_required_since'] === null && $rb_old['reboot_required_since'] === 'unknown',
 	'a pending reboot\'s time is a time or unknown (an older node sends none); with none pending it is null, whatever was sent');
 check($capped['os'] === array('id' => 'ubuntub', 'version' => 'unknown', 'codename' => 'unknown',
+		'kernel' => 'unknown', 'container' => 'unknown',
 		'release_upgrade' => array('offered' => 'unknown', 'checked_at' => 'unknown')),
 	'os words are lowercased and bounded, versions must be dotted digits, and text is never kept as a version', var_export($capped['os'], true));
+$os_k = JobResultProcessor::sanitise_host_report(array('os' => array('kernel' => '6.8.0-149-generic', 'container' => true)));
+$os_bad = JobResultProcessor::sanitise_host_report(array('os' => array('kernel' => '6.8 <b>', 'container' => 'true')));
+check($os_k['os']['kernel'] === '6.8.0-149-generic' && $os_k['os']['container'] === true
+	&& $os_bad['os']['kernel'] === 'unknown' && $os_bad['os']['container'] === 'unknown',
+	'os keeps the running kernel and whether it is a container (host_report 1.58); anything else is unknown');
 $os_none = JobResultProcessor::sanitise_host_report(array('os' => array('release_upgrade' => array('offered' => 'none', 'checked_at' => 5))));
 check($os_none['os']['release_upgrade'] === array('offered' => 'none', 'checked_at' => 5),
 	'none is kept: the node checked and was offered nothing');

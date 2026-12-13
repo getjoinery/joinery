@@ -20,6 +20,25 @@ TOOLS="$ROOT/maintenance_scripts/install_tools"
 SYSTOOLS="$ROOT/maintenance_scripts/sysadmin_tools"
 T=$(mktemp -d)
 trap '[ -s "$T/apache/logs/pid" ] && /usr/sbin/apache2 -k stop -f "$T/apache/main.conf" >/dev/null 2>&1; rm -rf "${T:?}"' EXIT
+# A free port BELOW the range the kernel hands to outgoing connections and to
+# bind(0), so no connection another suite opens can take it between the pick
+# and Apache's start (tests/integration/proxy_default_site_gate.sh met that).
+# Where the range starts near 1024 the pick is from 1024 to 10000, inside it.
+free_port() {
+    python3 -c '
+import random, socket
+lo = int(open("/proc/sys/net/ipv4/ip_local_port_range").read().split()[0])
+start = max(1024, lo - 12000)
+for _ in range(2000):
+    p = random.randrange(start, lo) if lo > start else random.randrange(1024, 10000)
+    s = socket.socket()
+    try:
+        s.bind(("127.0.0.1", p)); print(p); break
+    except OSError:
+        pass
+    finally:
+        s.close()'
+}
 passed=0; failed=0
 chk() {
     if [ "$2" = "$3" ]; then echo "  PASS: $1"; passed=$((passed+1))
@@ -243,7 +262,8 @@ done
 if [ ! -x /usr/sbin/apache2 ] || ! command -v python3 >/dev/null || [ ! -f /usr/lib/apache2/modules/mod_headers.so ]; then
     chk "this section needs Apache with mod_headers and mod_alias, and python3" "missing" "present"
 else
-    APORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+    APORT="$(free_port)"
+    [ -n "$APORT" ] || echo "  NOTE: no free port below the connection port range; the checks that need Apache fail"
     cat > "$AP/main.conf" <<EOF
 ServerRoot "$AP"
 ServerName localhost
@@ -326,7 +346,8 @@ PY
         # host, before its host issues one at the switch): the proxy cannot
         # finish TLS, Apache answers 500 itself, and the visitor sees the moving
         # page, not a bare error (B57).
-        SPORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+        SPORT="$(free_port)"
+        [ -n "$SPORT" ] || echo "  NOTE: no free port below the connection port range; the checks that need Apache fail"
         openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=qsite.example -keyout "$AP/ph.key" -out "$AP/ph.crt" >/dev/null 2>&1
         openssl s_server -accept "$SPORT" -cert "$AP/ph.crt" -key "$AP/ph.key" -www -quiet >/dev/null 2>&1 &
         SPID=$!

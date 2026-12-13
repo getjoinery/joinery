@@ -925,8 +925,15 @@
 	if ($hr && is_array($hr['os']) && $hr['os']['version'] !== 'unknown') {
 		$os = $hr['os'];
 		$os_offered = !in_array($os['release_upgrade']['offered'], array('none', 'unknown'), true) ? $os['release_upgrade']['offered'] : '';
+		// The kernel beside the release: a site container reports its image's
+		// Ubuntu, and the kernel under it is its host's, which may be older.
+		$os_kernel = '';
+		if (($os['kernel'] ?? 'unknown') !== 'unknown') {
+			$os_kernel = ' · kernel ' . $os['kernel'] . (($os['container'] ?? null) === true ? ' (its host\'s: this is a container)' : '');
+		}
 		$detail_rows[] = array('title' => 'Operating system', 'tone' => 'info',
-			'summary' => htmlspecialchars(ucfirst($os['id']) . ' ' . $os['version'] . ($os_offered !== '' ? ' · ' . $os_offered . ' offered' : '')),
+			'summary' => htmlspecialchars(ucfirst($os['id']) . ' ' . $os['version'] . ($os_offered !== '' ? ' · ' . $os_offered . ' offered' : '')
+				. $os_kernel),
 			'body' => '');
 	}
 

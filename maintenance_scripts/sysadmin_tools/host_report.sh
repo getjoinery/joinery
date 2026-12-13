@@ -8,6 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.58 - os carries kernel (the running kernel's release) and container (whether this report is taken
+#                inside a container, whose kernel is its host's): a site container reports its image's Ubuntu,
+#                which says nothing of the kernel under it
 # Version: 1.57 - package_fixes carries channel_role: 'issuer' or 'mirror' on a box that takes only its own served
 #                copy of the fix channel (install_package_fixes.sh 1.9), null otherwise
 # Version: 1.56 - disk_pool.root_keeps_bytes: what the root disk keeps free beside a data root made for a
@@ -1113,7 +1116,7 @@ release_offered_from() {
 }
 
 emit_os() {
-    local id version codename offered=unknown checked=""
+    local id version codename kernel contained=false offered=unknown checked=""
     id="$(os_release_field ID)"
     version="$(os_release_field VERSION)"
     version="$(printf '%s' "$version" | grep -o -E '^[0-9]+(\.[0-9]+)*' | head -n 1)"
@@ -1126,8 +1129,13 @@ emit_os() {
         offered="$(run head -c 4096 "$RELEASE_UPGRADE_CACHE" | release_offered_from)"
         checked="$(run stat -c %Y "$RELEASE_UPGRADE_CACHE")"
     fi
-    printf '{"id":%s,"version":%s,"codename":%s,"release_upgrade":{"offered":%s,"checked_at":%s}}' \
-        "$(json_str "$id")" "$(json_str "$version")" "$(json_str "$codename")" \
+    # The kernel is the machine's, not the image's: inside a container it is
+    # the host's, and the release above says nothing of it.
+    kernel="$(run uname -r)"; kernel="${kernel//[^A-Za-z0-9._+~-]/}"; kernel="${kernel:0:64}"
+    [[ -n "$kernel" ]] || kernel=unknown
+    if in_container || [[ -e /run/systemd/container ]]; then contained=true; fi
+    printf '{"id":%s,"version":%s,"codename":%s,"kernel":"%s","container":%s,"release_upgrade":{"offered":%s,"checked_at":%s}}' \
+        "$(json_str "$id")" "$(json_str "$version")" "$(json_str "$codename")" "$kernel" "$contained" \
         "$(json_str "$offered")" "$(json_num_or_unknown "$checked")"
 }
 
