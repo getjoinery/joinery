@@ -36,6 +36,8 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.20 - a person's Try again also takes a build that stopped for a person (RETRY_STOPPED): its stopped
+ *                fixes are attempted at once
  * @version 1.19 - the soak leaves out another machine that takes only its own served copy of the channel (channel_role
  *                issuer or mirror, host_report 1.57; getjoinery on dev): it never takes this plane's test-first set, so
  *                it was waited for without end and the fix never went wide
@@ -105,6 +107,8 @@ class PackageFixAuto {
 	const WITHDRAW_SETTING = 'server_manager_package_fix_withdraw';
 	/** A person's Try again of a withdrawn build: source => the withdrawn version. */
 	const RETRY_SETTING = 'server_manager_package_fix_retry';
+	/** In a Try again request, in place of a version: the source's build that stopped for a person. */
+	const RETRY_STOPPED = 'stopped';
 	const SOAK_SETTING = 'server_manager_package_fix_soak_hours';
 	/** Where automatic recipes live: outside the repository, nothing is committed for them. */
 	const AUTO_DIR = '/var/lib/joinery-package-fixes-build/auto';
@@ -240,6 +244,23 @@ class PackageFixAuto {
 		// afresh, at the next revision (the withdrawn one stays withdrawn).
 		foreach ($retries as $source => $version) {
 			$handled_retries[$source] = $version;
+			// A build that stopped for a person: its stopped fixes are tried
+			// again now, without waiting for the day to change.
+			if (is_string($source) && $version === self::RETRY_STOPPED) {
+				$stopped = 0;
+				foreach ($state['attempts'] as $k => $a) {
+					if (strpos($k, $source . ' ') === 0 && ($a['status'] ?? '') === 'needs_person') { unset($state['attempts'][$k]); $stopped++; }
+				}
+				if (!$stopped) {
+					$said[] = 'ignored a Try again of ' . $source . ': no build of it is waiting for a person';
+					continue;
+				}
+				foreach (array_keys($state['notified']) as $k) {
+					if (strpos($k, 'needs_person ' . $source . ' ') === 0) { unset($state['notified'][$k]); }
+				}
+				$said[] = 'trying ' . $source . ' again (asked from the Fleet Security page)';
+				continue;
+			}
 			if (!is_string($source) || !is_string($version) || !in_array($version, (array)($state['withdrawn'][$source] ?? array()), true)) {
 				$said[] = 'ignored a Try again of ' . (is_string($source) ? $source : '?') . ': it is not a withdrawn build';
 				continue;

@@ -475,6 +475,28 @@ check(!PackageFixAuto::madeAutomatically($tree, 'openssl', '3.5.5-1ubuntu3.7+joi
 $r2 = PackageFixAuto::run($opts(array('now' => $now + 1200, 'state' => $r['state'], 'retry_requests' => array('php8.5' => '8.5.4-0ubuntu1.6+joinery9')) + $o3));
 check($builds === 1 && strpos($r2['message'], 'ignored a Try again') !== false, 'a Try again of a build that was never withdrawn is ignored', $r2['message']);
 
+section('A person\'s Try again builds a stopped fix at once');
+
+$sent = array(); $issued = array(); $channel = array(); $nodes = array();
+$builds = 0;
+$fail = true;
+$o4 = array('build' => function () use ($line, &$builds, &$fail) {
+	$builds++;
+	if ($fail) { throw new PackageFixAutoStop('building and testing it', 'the build exited 1'); }
+	return $line('8.5.4-0ubuntu1.6+joinery1');
+});
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array()) + $o4));
+$stuck = array_filter($r['state']['attempts'] ?? array(), function ($a) { return ($a['status'] ?? '') === 'needs_person'; });
+check($builds === 1 && count($stuck) >= 1, 'a build that fails stops for a person', json_encode($r['state']['attempts'] ?? null));
+$fail = false;
+$r = PackageFixAuto::run($opts(array('now' => $now + 600, 'state' => $r['state']) + $o4));
+check($builds === 1, 'and is not tried again the same day by itself');
+$r = PackageFixAuto::run($opts(array('now' => $now + 1200, 'state' => $r['state'], 'retry_requests' => array('php8.5' => PackageFixAuto::RETRY_STOPPED)) + $o4));
+check($builds === 2 && ($r['state']['automatic']['php8.5']['version'] ?? '') === '8.5.4-0ubuntu1.6+joinery1'
+	&& strpos($r['message'], 'trying php8.5 again') !== false, 'a Try again builds it at once', $r['message']);
+$r = PackageFixAuto::run($opts(array('now' => $now + 1800, 'state' => $r['state'], 'retry_requests' => array('php8.5' => PackageFixAuto::RETRY_STOPPED)) + $o4));
+check($builds === 2 && strpos($r['message'], 'no build of it is waiting for a person') !== false, 'a Try again of a package with nothing stopped is ignored', $r['message']);
+
 
 section('A stuck CVE the watch no longer asks for leaves the record');
 

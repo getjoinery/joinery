@@ -84,7 +84,15 @@ if ($_POST) {
 	} elseif ($action === 'retry_fix') {
 		$source = (string)($_POST['source'] ?? '');
 		$version = (string)($_POST['version'] ?? '');
-		if (preg_match('/^[a-z0-9][a-z0-9.+-]+$/', $source) && preg_match('/^([0-9]+:)?[0-9][A-Za-z0-9.+~-]*\+joinery[0-9]+$/', $version)) {
+		if (preg_match('/^[a-z0-9][a-z0-9.+-]+$/', $source) && $version === PackageFixAuto::RETRY_STOPPED) {
+			// A build that stopped for a person, tried again without waiting for the next day.
+			$asked = json_decode((string)Globalvars::get_instance()->get_setting(PackageFixAuto::RETRY_SETTING), true);
+			$asked = is_array($asked) ? $asked : array();
+			$asked[$source] = $version;
+			Setting::put(PackageFixAuto::RETRY_SETTING, json_encode($asked, JSON_UNESCAPED_SLASHES));
+			$flash('Trying ' . IncidentSourceFixAheadOfUbuntu::package_name($source) . ' again: within ten minutes its build starts afresh. '
+				. 'An email says how it went.', 'ok');
+		} elseif (preg_match('/^[a-z0-9][a-z0-9.+-]+$/', $source) && preg_match('/^([0-9]+:)?[0-9][A-Za-z0-9.+~-]*\+joinery[0-9]+$/', $version)) {
 			$asked = json_decode((string)Globalvars::get_instance()->get_setting(PackageFixAuto::RETRY_SETTING), true);
 			$asked = is_array($asked) ? $asked : array();
 			$asked[$source] = $version;
@@ -334,6 +342,20 @@ if ($pf_role !== 'none' || $pf_channel !== null) {
 					. '<button type="button" class="btn btn-sm btn-outline-danger" data-jy-confirm="' . $h('Withdraw ' . $fr['line']['version']
 						. '? Every machine holding it goes back to the build before it, and the fixes it carries are missing again until another build or Ubuntu brings them.')
 					. '" data-jy-submit="' . $fid . '">Withdraw</button></form>';
+			}
+			if (!empty($fr['people']) && $pf_role === 'issuer') {
+				$pending = json_decode((string)Globalvars::get_instance()->get_setting(PackageFixAuto::RETRY_SETTING), true);
+				if (is_array($pending) && ($pending[$fr['source']] ?? null) === PackageFixAuto::RETRY_STOPPED) {
+					echo '<span class="small text-muted">Trying again within ten minutes</span>';
+				} else {
+					$fid = 'retry-stopped-' . preg_replace('/[^a-z0-9]/', '-', $fr['source']);
+					echo '<form id="' . $fid . '" method="post" action="' . $self_url . '" class="m-0">' . SmAdminCsrf::field()
+						. '<input type="hidden" name="action" value="retry_fix"><input type="hidden" name="source" value="' . $h($fr['source']) . '">'
+						. '<input type="hidden" name="version" value="' . $h(PackageFixAuto::RETRY_STOPPED) . '">'
+						. '<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="' . $h('Build '
+							. IncidentSourceFixAheadOfUbuntu::package_name($fr['source']) . ' again now? Use this once what stopped it is fixed; otherwise it is tried again each day by itself.')
+						. '" data-jy-submit="' . $fid . '">Try again</button></form>';
+				}
 			}
 			echo '</td></tr>';
 		}
