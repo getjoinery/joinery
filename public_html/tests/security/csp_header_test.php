@@ -27,6 +27,7 @@
  * @version 1.15 - header names compared without case: over HTTP/2 the site sends them lower-cased
  * @version 1.14 - declares the tree it sweeps (covers:), so a new or changed PHP or JS file reruns it instead of reusing an older pass
  * @version 1.13 - the site's own form addresses (csp_form_hosts): exact https origins only, and the live check expects them
+ * @version 1.13 - both tree sweeps skip a throwaway sandboxed plugin another suite wrote into plugins/ while it runs
  * @version 1.12 - a report-only header carries no frame-ancestors
  * @version 1.11 - the enforced strict script-src holds only 'self', hosts, 'wasm-unsafe-eval' and 'report-sample'
  * @version 1.10 - the option patterns name event handlers only, so an array of names ("onedrive") is not counted
@@ -254,6 +255,7 @@ $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, Filesy
 foreach ($it as $file) {
 	$path = $file->getPathname();
 	if (preg_match($skip, $path) || !preg_match('#\.(php|js|css|html)$#', $path)) continue;
+	if (harness_is_fixture_plugin_path($path)) continue;   // a suite running beside this one wrote it, and removes it
 	$src = @file_get_contents($path);
 	if ($src === false) continue;
 	$rel = substr($path, strlen($root) + 1);
@@ -325,6 +327,7 @@ $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, Filesy
 foreach ($it as $file) {
 	$path = $file->getPathname();
 	if (preg_match($skip, $path) || !preg_match('#\.(php|js)$#', $path) || preg_match('#\.min\.js$#', $path)) continue;
+	if (harness_is_fixture_plugin_path($path)) continue;   // a suite running beside this one wrote it, and removes it
 	$src = @file_get_contents($path);
 	if ($src === false) continue;
 	$n = 0;

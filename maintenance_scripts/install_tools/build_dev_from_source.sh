@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+#version 3.19 - A rollback puts back the whole previous version. The old maintenance_scripts are kept in
+#   public_html_last/.release_last (where upgrade.php keeps them) before the deploy replaces them, and
+#   both rollbacks put them back with the web tree; the rollback by hand copies hidden files too. A
+#   rollback after update_database started says the database stays as the failed version left it.
+#   The exit trap rolls back only a backup this run made, and reports a failed permissions fix
+#version 3.18 - A failure after the deploy is rolled back in one place, the exit trap. The three inline PHP
+#   blocks are gone: each handed performRollback() a path where it takes a site name, so it always reported a
+#   failed rollback before the trap did the real one, and each loaded the site from a root php -r
+#   (specs/root_loads_no_plugin_class.md WP9)
 #version 3.17 - update_database runs as www-data when the script is root: it loads plugin code
 #version 3.16 - After the database copy, site_db_role.sh gives the target site its own database role and
 #               hands the copy to it (mail_access_hardening WP4)
@@ -83,6 +92,72 @@ DEPLOYMENT_STARTED=false
 DISABLE_ROLLBACK=false
 TARGET_SITE=""
 
+# Where the previous maintenance_scripts are kept inside public_html_last: the
+# directory DeploymentHelper::keepPreviousRelease() uses. A rollback by hand of
+# a backup upgrade.php made also puts back the manifest pair it kept there.
+PREVIOUS_RELEASE_DIR=".release_last"
+# Set once this run has backed up the code and kept the maintenance_scripts.
+# The exit trap rolls back only then: a public_html_last an earlier run left
+# is not this run's to put back.
+BACKUP_MADE=false
+# Set once update_database has been started: no rollback undoes what it did.
+DATABASE_UPDATE_STARTED=false
+
+# Keep the site's maintenance_scripts inside its code backup, before the deploy
+# replaces them. A site with none has nothing to keep.
+keep_previous_maintenance_scripts() {
+    local site_root="$1" backup_dir="$2"
+    local keep_dir="$backup_dir/$PREVIOUS_RELEASE_DIR"
+    rm -rf "${keep_dir:?}"
+    [[ -d "$site_root/maintenance_scripts" ]] || return 0
+    mkdir -p "$keep_dir" && cp -a "$site_root/maintenance_scripts" "$keep_dir/maintenance_scripts"
+}
+
+# Put the kept maintenance_scripts back in place of the ones a failed deploy
+# left, and the manifest pair where the backup holds one. The kept copy is made
+# whole beside the live one, then the two are swapped by rename, so the site
+# never holds part of a tree; a failed swap puts the live one back. Nothing
+# kept is a no-op.
+restore_previous_maintenance_scripts() {
+    local site_root="$1" backup_dir="$2"
+    local keep_dir="$backup_dir/$PREVIOUS_RELEASE_DIR"
+    local kept="$keep_dir/maintenance_scripts"
+    local live="$site_root/maintenance_scripts"
+    local incoming="$site_root/maintenance_scripts_restoring"
+    local replaced="$site_root/maintenance_scripts_replaced"
+    local ok=true rel
+    if [[ -d "$kept" ]]; then
+        rm -rf "${incoming:?}" "${replaced:?}"
+        if [[ -e "$incoming" || -e "$replaced" ]]; then
+            ok=false   # a leftover that will not go: copying into it would nest the tree
+        elif ! cp -a "$kept" "$incoming"; then
+            ok=false
+        elif [[ -e "$live" ]] && ! mv "$live" "$replaced"; then
+            ok=false
+        elif ! mv "$incoming" "$live"; then
+            [[ -e "$replaced" ]] && mv "$replaced" "$live"
+            ok=false
+        fi
+        if [ "$ok" = true ]; then
+            rm -rf "${replaced:?}" || echo "  Note: the replaced scripts are left at $replaced."
+            echo "  Previous maintenance_scripts put back."
+        else
+            rm -rf "${incoming:?}"
+            echo "  WARNING: could not put back the previous maintenance_scripts (kept at $kept)."
+        fi
+    fi
+    for rel in RELEASE_MANIFEST RELEASE_MANIFEST.sig; do
+        [[ -f "$keep_dir/$rel" ]] || continue
+        if cp -a "$keep_dir/$rel" "$site_root/$rel"; then
+            echo "  Previous $rel put back."
+        else
+            echo "  WARNING: could not put back the previous $rel (kept at $keep_dir/$rel)."
+            ok=false
+        fi
+    done
+    [ "$ok" = true ]
+}
+
 # Cleanup function that runs on script exit
 cleanup_and_rollback() {
     local exit_code=$?
@@ -104,6 +179,15 @@ cleanup_and_rollback() {
         exit $exit_code
     fi
     
+    # Don't rollback before this run made its own backup: nothing was replaced,
+    # and a backup an earlier run left is not this run's
+    if [ "$BACKUP_MADE" = false ]; then
+        echo "Nothing of this run's to roll back: it failed before it backed up the current"
+        echo "version, or there was none (first deployment). What it deployed, if anything, is"
+        echo "left in place at /var/www/html/$TARGET_SITE/public_html"
+        exit $exit_code
+    fi
+
     # Only rollback if we have a target site and deployment started
     if [ -n "$TARGET_SITE" ] && [ "$DEPLOYMENT_STARTED" = true ]; then
         echo ""
@@ -142,14 +226,32 @@ cleanup_and_rollback() {
             # Restore from backup
             echo "Restoring from backup: $backup_dir"
             if cp -a "$backup_dir/." "$public_html_dir/"; then
-                # Fix permissions after rollback using centralized script
-                fix_permissions "$TARGET_SITE" --production
+                # The kept maintenance_scripts are the backup's, never the web
+                # tree's: they go back to the site root.
+                rm -rf "${public_html_dir:?}/$PREVIOUS_RELEASE_DIR"
+                local scripts_back=true permissions_fixed=true
+                restore_previous_maintenance_scripts "$site_root" "$backup_dir" || scripts_back=false
 
-                echo "✓ Automatic rollback completed successfully."
+                # Fix permissions after rollback using centralized script
+                fix_permissions "$TARGET_SITE" --production || permissions_fixed=false
+
+                if [ "$scripts_back" = true ] && [ "$permissions_fixed" = true ]; then
+                    echo "✓ Automatic rollback completed successfully."
+                    echo "  Site restored to previous working version."
+                else
+                    echo "✗ Automatic rollback incomplete: the code is back."
+                    [ "$scripts_back" = true ] || echo "  The previous maintenance_scripts are not."
+                    [ "$permissions_fixed" = true ] || echo "  The permissions fix failed."
+                    echo "  Manual intervention required."
+                fi
                 if [[ -d "$failed_dir" ]]; then
                     echo "  Failed deployment preserved at: $failed_dir"
                 fi
-                echo "  Site restored to previous working version."
+                if [ "$DATABASE_UPDATE_STARTED" = true ]; then
+                    echo "  NOTE: update_database had started. The database stays as the failed version"
+                    echo "  left it: tables, columns and migrations it added are still there under the"
+                    echo "  restored code. Run the build again once the failure is fixed."
+                fi
             else
                 echo "✗ Automatic rollback failed: Could not restore from backup"
                 echo "  Manual intervention required."
@@ -376,7 +478,8 @@ deploy_maintenance_scripts() {
     if [[ -d "$maintenance_stage_dir/maintenance_scripts" ]]; then
         verbose_echo "Deploying maintenance scripts..."
 
-        # Remove old maintenance_scripts if exists
+        # Remove old maintenance_scripts if exists (the run kept a copy of them
+        # in public_html_last when it backed up the code)
         rm -rf "${site_root:?}/maintenance_scripts"
 
         # Move to site root
@@ -634,13 +737,25 @@ if [ "$IS_MANUAL_ROLLBACK" = true ]; then
     
     # Restore from source directory
     echo "Restoring from: $source_dir"
-    cp -r "$source_dir"/* "$public_html_dir/" || {
+    cp -a "$source_dir/." "$public_html_dir/" || {
         echo "ERROR: Failed to restore from source directory"
         exit 1
     }
+    # The maintenance_scripts kept with that copy go back to the site root
+    rm -rf "${public_html_dir:?}/$PREVIOUS_RELEASE_DIR"
+    scripts_back=true
+    restore_previous_maintenance_scripts "$site_root" "$source_dir" || scripts_back=false
     
     # Fix permissions using centralized script
-    fix_permissions "$TARGET_SITE" --production
+    permissions_fixed=true
+    fix_permissions "$TARGET_SITE" --production || permissions_fixed=false
+
+    if [ "$scripts_back" = false ] || [ "$permissions_fixed" = false ]; then
+        echo "ERROR: Rollback incomplete: the code is back from $source_dir."
+        [ "$scripts_back" = true ] || echo "  The previous maintenance_scripts are not."
+        [ "$permissions_fixed" = true ] || echo "  The permissions fix failed."
+        exit 1
+    fi
 
     echo "========================================="
     echo "SUCCESS: Manual rollback completed for '$TARGET_SITE'!"
@@ -868,6 +983,13 @@ if [[ -d /var/www/html/$TARGET_SITE/public_html ]] && [[ "$(ls -A /var/www/html/
         exit 1
     fi
 
+    # The maintenance_scripts this run replaces, kept with the code they belong to
+    if ! keep_previous_maintenance_scripts "/var/www/html/$TARGET_SITE" "/var/www/html/$TARGET_SITE/public_html_last"; then
+        echo "ERROR: Failed to keep the current maintenance_scripts for a rollback. Aborting."
+        exit 1
+    fi
+    BACKUP_MADE=true
+
     verbose_echo "✓ Backup created successfully"
 
     # Now safe to clear public_html for new deployment
@@ -1040,33 +1162,8 @@ if [[ "$returnvalue" != 0 ]]; then
         exit 1
     fi
 
-    # Attempt rollback using DeploymentHelper
-    if [[ -d /var/www/html/$TARGET_SITE/public_html_last ]] && [[ "$(ls -A /var/www/html/$TARGET_SITE/public_html_last 2>/dev/null)" ]]; then
-        rollback_result=$(php -r "
-            require_once('/var/www/html/$TARGET_SITE/public_html/includes/PathHelper.php');
-            require_once(PathHelper::getIncludePath('includes/DeploymentHelper.php'));
-
-            \$result = DeploymentHelper::performRollback('/var/www/html/$TARGET_SITE');
-
-            if (!\$result['success']) {
-                echo 'ERROR:' . \$result['message'];
-                exit(1);
-            } else {
-                exit(0);
-            }
-        " 2>&1)
-
-        if [ $? -ne 0 ]; then
-            echo "ERROR: Composer setup failed and rollback failed. Manual intervention required."
-            echo "$rollback_result" | grep "^ERROR:" | while IFS=: read -r prefix message; do
-                echo "  $message"
-            done
-            exit 1
-        fi
-    else
-        echo "This appears to be an initial deployment - no previous version to rollback to."
-        echo "Keeping current deployment in place for debugging."
-    fi
+    # The previous version is put back by the exit trap (cleanup_and_rollback),
+    # which says so when this run has none to put back.
     exit 1
 else
     echo "✓ Composer dependencies validated/installed successfully"
@@ -1085,42 +1182,15 @@ if [[ ! -f /var/www/html/$TARGET_SITE/public_html/utils/update_database.php ]]; 
         exit 1
     fi
     
-    # Check if this is an initial deployment (no backup to restore)
-    if [[ -d /var/www/html/$TARGET_SITE/public_html_last ]] && [[ "$(ls -A /var/www/html/$TARGET_SITE/public_html_last 2>/dev/null)" ]]; then
-        rollback_result=$(php -r "
-            require_once('/var/www/html/$TARGET_SITE/public_html/includes/PathHelper.php');
-            require_once(PathHelper::getIncludePath('includes/DeploymentHelper.php'));
-
-            \$result = DeploymentHelper::performRollback('/var/www/html/$TARGET_SITE');
-
-            if (!\$result['success']) {
-                echo 'ERROR:' . \$result['message'];
-                exit(1);
-            } else {
-                exit(0);
-            }
-        " 2>&1)
-
-        if [ $? -ne 0 ]; then
-            echo "ERROR: Rollback failed. Manual intervention required."
-            echo "$rollback_result" | grep "^ERROR:" | while IFS=: read -r prefix message; do
-                echo "  $message"
-            done
-            exit 1
-        fi
-    else
-        echo "This appears to be an initial deployment - no previous version to rollback to."
-        echo "Keeping current deployment in place for debugging."
-        # MODIFIED: Don't clean up staging directory on initial deployment failure
-        # rm -rf /var/www/html/$TARGET_SITE/public_html_stage
-    fi
-    
+    # The previous version is put back by the exit trap (cleanup_and_rollback),
+    # which says so when this run has none to put back.
     exit 1
 fi
 
 # As the web user when this script is root: update_database loads the code of
 # every active plugin, and root does not run plugin code. With a clean
 # environment: root's is not the web user's to read.
+DATABASE_UPDATE_STARTED=true
 AS_WEB_USER=()
 if [ "$EUID" -eq 0 ]; then
     AS_WEB_USER=(runuser -u www-data -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8)
@@ -1195,38 +1265,9 @@ if [ $model_test_exit_code -ne 0 ]; then
         exit 1
     fi
 
-    # Attempt rollback using DeploymentHelper
-    if [[ -d /var/www/html/$TARGET_SITE/public_html_last ]] && [[ "$(ls -A /var/www/html/$TARGET_SITE/public_html_last 2>/dev/null)" ]]; then
-        echo "Attempting to rollback to previous version..."
-        rollback_result=$(php -r "
-            require_once('/var/www/html/$TARGET_SITE/public_html/includes/PathHelper.php');
-            require_once(PathHelper::getIncludePath('includes/DeploymentHelper.php'));
-
-            \$result = DeploymentHelper::performRollback('/var/www/html/$TARGET_SITE');
-
-            if (!\$result['success']) {
-                echo 'ERROR:' . \$result['message'];
-                exit(1);
-            } else {
-                echo 'Rollback completed successfully';
-                exit(0);
-            }
-        " 2>&1)
-
-        if [ $? -ne 0 ]; then
-            echo "ERROR: Rollback failed. Manual intervention required."
-            echo "$rollback_result"
-            exit 1
-        else
-            echo "$rollback_result"
-            echo "Previous version has been restored."
-            exit 1
-        fi
-    else
-        echo "ERROR: No previous version available to rollback to."
-        echo "Keeping failed deployment in place for debugging."
-        exit 1
-    fi
+    # The previous version is put back by the exit trap (cleanup_and_rollback),
+    # which says so when this run has none to put back.
+    exit 1
 else
     verbose_echo "✓ Model tests passed on deployed code"
 fi

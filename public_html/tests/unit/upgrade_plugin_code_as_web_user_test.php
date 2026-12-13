@@ -24,6 +24,9 @@
  * What root actually runs the steps as is a live check: it needs root and a
  * second account.
  *
+ * @version 1.5 - build_dev_from_source.sh keeps the old maintenance_scripts and its rollbacks put them back;
+ *                its exit trap rolls back only a backup the run made
+ * @version 1.4 - build_dev_from_source.sh rolls back in its exit trap only
  * @version 1.3 - no web-user child is handed a lock: asWebUser() and the bootstrap test close descriptor 9, the
  *                upgrade lock is opened close-on-exec
  * @version 1.2 - a clean environment at every switch; the plugin bundle, the email setup tool and the
@@ -135,6 +138,22 @@ check($bare === array(), 'and none runs it without switching to www-data with a 
 $dev_build = (string)file_get_contents($tools . '/build_dev_from_source.sh');
 ck('build_dev_from_source.sh switches whenever it is root',
 	preg_match('/if \[ "\$EUID" -eq 0 \]; then\s*AS_WEB_USER=\(runuser -u www-data -- env -i /', $dev_build) === 1);
+// A failed deploy is rolled back by the script's exit trap, in shell. An inline
+// php -r that loads the site is the web user under the rule, and cannot.
+ck('build_dev_from_source.sh rolls back in its exit trap only, never from inline PHP',
+	strpos($dev_build, 'DeploymentHelper::performRollback(') === false
+	&& strpos($dev_build, "trap cleanup_and_rollback EXIT") !== false);
+// The rollback puts back the whole previous version: the maintenance_scripts the
+// deploy replaced are kept with the code backup first, and go back with it.
+ck('build_dev_from_source.sh keeps the old maintenance_scripts and both its rollbacks put them back',
+	substr_count($dev_build, 'keep_previous_maintenance_scripts "') === 1
+	&& substr_count($dev_build, 'restore_previous_maintenance_scripts "') === 2
+	&& strpos($dev_build, 'PREVIOUS_RELEASE_DIR="' . DeploymentHelper::PREVIOUS_RELEASE_DIR . '"') !== false);
+// A public_html_last an earlier run left is not this run's to put back.
+ck('and its exit trap rolls back only a backup this run made',
+	preg_match('/keep_previous_maintenance_scripts "[^\n]+\n(?:[^\n]*\n){3}\s*BACKUP_MADE=true\n/', $dev_build) === 1
+	&& substr_count($dev_build, 'BACKUP_MADE=true') === 1
+	&& strpos($dev_build, 'if [ "$BACKUP_MADE" = false ]; then') !== false);
 ck('asWebUser() starts its command with the same clean environment',
 	strpos($helper, "const WEB_USER_ENV = '/usr/bin/" . $clean_env . "';") !== false
 	&& substr_count($helper, 'self::WEB_USER_ENV . \' \' . $command') === 2);

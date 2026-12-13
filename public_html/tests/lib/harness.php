@@ -710,6 +710,40 @@ function harness_remove_ram_store($dir) {
 	@rmdir($dir);
 }
 
+/**
+ * Whether a path is inside a throwaway sandboxed plugin a test wrote into
+ * plugins/ (sandbox_fixture_plugin() in tests/lib/sandbox.php). Those folders
+ * exist only while their suite runs and hold hostile markup on purpose, so a
+ * test that walks the tree skips them: a suite running beside it would
+ * otherwise fail it for a file that is gone a second later. Told by the
+ * manifest the helper writes: a HarnessTest title, or the id it derives from
+ * the folder's name. A folder with a plugin.json is never one.
+ */
+function harness_is_fixture_plugin_path($path) {
+	static $fixtures = array();
+	if (!preg_match('#^(.*/plugins/([^/]+))/#', (string)$path, $m)) {
+		return false;
+	}
+	if (isset($fixtures[$m[1]])) {
+		return true;
+	}
+	// Only a yes is remembered: a folder seen before its manifest was written
+	// must be asked about again.
+	if (is_file($m[1] . '/plugin.json')) {
+		return false;
+	}
+	$manifest = json_decode((string)@file_get_contents($m[1] . '/manifest.json'), true);
+	if (!is_array($manifest)) {
+		return false;
+	}
+	if (strpos((string)($manifest['title'] ?? ''), 'HarnessTest ') === 0
+		|| ($manifest['id'] ?? null) === md5('fixture:' . $m[2])) {
+		$fixtures[$m[1]] = true;
+		return true;
+	}
+	return false;
+}
+
 /** Remove a directory and everything in it, not following links out of it. */
 function harness_remove_tree($path) {
 	if (is_link($path) || !is_dir($path)) {
