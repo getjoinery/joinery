@@ -790,8 +790,8 @@ chk "  and skips a name that is not a package's, or ends in - (apt: remove)" "$(
 DSD="$(sed -n '/^do_site_docker() {/,/^}/p' "$TOOLS/install.sh")"
 chk "install.sh site takes recreate_site's lock and refuses a fresh mark before it stops anything" \
     "$(awk '/exec 5>>"\$RLOCK"/ { o = NR } /if ! flock -n 5; then/ { l = NR } /find "\$RMARK" -mmin -60/ { m = NR } /site_engine stop "\$SITENAME"/ && !st { st = NR } END { print (o && l && m && o < l && l < st && m < st) ? "yes" : "no" }' <<< "$DSD")" "yes"
-chk "  and closes it for every container it starts (create, run -d twice, the copy's start)" \
-    "$(grep -cE 'site_engine (create|run -d) .*5>&-' <<< "$DSD")|$(sed -n '/^start_dormant_container() {/,/^}/p' "$TOOLS/install.sh" | grep -c 'site_engine start "\$site" > /dev/null 5>&-')" "3|1"
+chk "  and closes it for every container it starts (create, start, the copy's start)" \
+    "$(grep -cE 'site_engine (create "\$\{RUN_ARGS\[@\]\}" "joinery-\$SITENAME"|start "\$SITENAME") > /dev/null 5>&-' <<< "$DSD")/$(grep -c 'site_engine run -d' <<< "$DSD")|$(sed -n '/^start_dormant_container() {/,/^}/p' "$TOOLS/install.sh" | grep -c 'site_engine start "\$site" > /dev/null 5>&-')" "2/0|1"
 chk "  and a rebuilt site's nightly-replacement hold is lifted" "$(grep -c 'rm -f "/var/lib/joinery/site-refresh/held/${SITENAME}"' <<< "$DSD")" "1"
 chk "rebase_site_container refuses a site being replaced (its lock tried, or a fresh mark)" \
     "$(grep -c 'flock -n "/run/joinery/recreate.${SITE}.lock" true' "$ROOT/maintenance_scripts/sysadmin_tools/rebase_site_container.sh")|$(grep -c 'replacing" -mmin -60' "$ROOT/maintenance_scripts/sysadmin_tools/rebase_site_container.sh")" "1|1"

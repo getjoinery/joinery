@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.33 - In a container the first boot's inputs are read from /etc/joinery/first_boot_inputs, a root-only
+#                 file install.sh puts there before the container starts, and the file is deleted once
+#                 the site's config is written. They are no part of the container's environment, and cron,
+#                 which this run starts in a container, is started with none of this run's.
 # VERSION: 3.32 - The check that the database loaded asks only for theme_template: blog_active is the Joinery Blog
 #                plugin's setting, seeded when that plugin is on, so a fresh database has none
 # VERSION: 3.31 - A required theme that did not install is recorded as themes=failed: (which, why, the re-run), from
@@ -218,6 +222,30 @@ while [[ $# -gt 0 ]]; do
 done
 
 # =============================================================================
+# FIRST BOOT INPUTS (container)
+# =============================================================================
+
+# In a container, what the install's owner chose (the admin password, the mail
+# and backup keys, the upgrade source) is in a root-only file install.sh put
+# here before the container started: NAME=value, one to a line, the value
+# everything after the first = sign. Read as data, never run. It is deleted once
+# the site's config is written (below), which is also when a restarted
+# container stops running this script; a first boot that stopped before then
+# finds it again.
+FIRST_BOOT_INPUTS="/etc/joinery/first_boot_inputs"
+if [ "$DOCKER_MODE" = true ] && [ -f "$FIRST_BOOT_INPUTS" ]; then
+    while IFS= read -r _input || [ -n "$_input" ]; do
+        _input_name="${_input%%=*}"
+        [ "$_input_name" != "$_input" ] || continue
+        case "$_input_name" in
+            UPGRADE_SERVER|JOINERY_*)
+                if [[ "$_input_name" =~ ^[A-Z][A-Z0-9_]*$ ]]; then export "${_input_name}=${_input#*=}"; fi ;;
+        esac
+    done < "$FIRST_BOOT_INPUTS"
+    unset _input _input_name
+fi
+
+# =============================================================================
 # HELPER FUNCTIONS
 # =============================================================================
 
@@ -407,6 +435,13 @@ create_config_file() {
 }
 
 create_config_file
+# From here a restarted container no longer runs this script, so nothing reads
+# the inputs file again; this run already holds what it carried.
+if [ "$DOCKER_MODE" = true ] && [ -f "$SITE_ROOT/config/Globalvars_site.php" ]; then
+    # Emptied where it cannot be removed; never a reason for first boot to stop.
+    rm -f "$FIRST_BOOT_INPUTS" 2>/dev/null || : > "$FIRST_BOOT_INPUTS" \
+        || log_error "Warning: $FIRST_BOOT_INPUTS could not be removed or emptied; remove it by hand."
+fi
 
 # =============================================================================
 # DATABASE SETUP
@@ -695,7 +730,9 @@ SQL
         fi
 
         rm -f "$ADMIN_PW_FILE"
-        unset ADMIN_PASSWORD
+        # Both copies: this script starts cron in a container, and a daemon
+        # keeps the environment it was started with for as long as it runs.
+        unset ADMIN_PASSWORD JOINERY_ADMIN_PASSWORD
     fi
 fi
 
@@ -1221,7 +1258,9 @@ fi
 if [ "$DOCKER_MODE" = true ]; then
     log "Docker mode: cron entry is written by the container start command"
     # In Docker, cron isn't started automatically — ensure it's running.
-    service cron start 2>/dev/null || true
+    # A daemon keeps the environment it was started with for as long as it
+    # runs, and this run's still holds what first boot was given: cron gets none of it.
+    env -i PATH="$PATH" service cron start 2>/dev/null || true
 fi
 
 # =============================================================================

@@ -28,13 +28,20 @@
  * said install anyway. The root request dispatcher passes it only after
  * PackageAcknowledgement::check() stood; an operator at a shell passes it by
  * hand. An acknowledged unsigned package installs under the UNSIGNED
- * RESTRICTIONS (specs/package_signing.md WP3): its database half — table
- * creation and migrations, which is plugin code — runs as the web user, not
- * root (this script re-executes itself with --register under runuser); its
+ * RESTRICTIONS (specs/package_signing.md WP3): its
  * row records plg_trust/thm_trust = 'unsigned', set by root afterwards; every
  * superadmin is emailed; and the event log has a row. The marketplace form
  * has no acknowledgement path: an unverified archive from a first-party
  * source is a publishing defect, not a choice.
+ *
+ * THE DATABASE HALF IS NEVER ROOT'S. Table creation and migrations are the
+ * package's own code, whoever built it, and root resolves core's classes
+ * alone (RootEntry). A root run places the verified files, then re-executes
+ * itself with --register as the web user, and refuses rather
+ * than run that half as root when the switch cannot be made. The email that
+ * tells the superadmins of an unsigned install is sent the same way
+ * (--tell-admins, the message on standard input): sending mail reaches the
+ * mail plugins. The row's trust value and the event log row stay root's.
  *
  * ON A HOST THAT REFUSES UNSIGNED PACKAGES (HostRestrictions,
  * `unsigned_packages=refuse`: a multi-tenant host) there is no way past it:
@@ -52,6 +59,7 @@
  *   php utils/install_extension.php plugin|theme --staged=<dir> [--replace] [--acknowledged]
  *   php utils/install_extension.php plugin|theme <name> --register   (the database half alone)
  *   php utils/install_extension.php plugin|theme <name> --files-only (the verified files alone, by name)
+ *   php utils/install_extension.php plugin|theme <name> --tell-admins (root's child: email the superadmins what is on stdin)
  *
  * --replace sets an installed copy of the same name aside (kept beside it as
  * <name>.replaced.<UTC time>, the newest one only) and puts the verified
@@ -69,6 +77,11 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.22 - root runs no package's database half, signed or not: a root run starts it as the web user
+ *                 (root resolves core's classes alone, specs/root_loads_no_plugin_class.md WP9 part 3), and
+ *                 --register run as root does the same; the email to the superadmins is sent by a web-user
+ *                 child too (--tell-admins: sending reaches the mail plugins), and counts only mail that was
+ *                 sent; both children are started through DeploymentHelper::asWebUser(), with its clean environment
  * @version 1.21 - an unsigned package replacing an installed one is marked on its row before its files are placed
  * @version 1.20 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to;
  *   a root run neither reads nor deletes under uploads/staging: the web user packs the staged package into a
@@ -144,6 +157,7 @@ $replace = false;
 $acknowledged = false;
 $register_only = false;
 $files_only = false;
+$tell_admins_only = false;
 $approved_by = 0;
 $approved_ip = '';
 $approved_at = 0;
@@ -158,6 +172,8 @@ foreach (array_slice($argv, 2) as $arg) {
 		$register_only = true;
 	} elseif ($arg === '--files-only') {
 		$files_only = true;
+	} elseif ($arg === '--tell-admins') {
+		$tell_admins_only = true;
 	} elseif (strpos($arg, '--approved-by=') === 0) {
 		$approved_by = (int)substr($arg, strlen('--approved-by='));
 	} elseif (strpos($arg, '--approved-ip=') === 0) {
@@ -174,6 +190,16 @@ if (!in_array($type, array('plugin', 'theme'), true) || ($name === '' && $staged
 	fwrite(STDERR, "Usage: install_extension.php plugin|theme <name> [--register|--files-only]\n"
 		. "       install_extension.php plugin|theme --staged=<dir> [--replace] [--acknowledged]\n");
 	exit(2);
+}
+
+/**
+ * Whether this run is root, answered the way DeploymentHelper::asWebUser()
+ * answers it (posix, else `id -u`). The two must agree: a run that called
+ * itself root where asWebUser() did not would be handed its own command
+ * back unchanged and start itself without end.
+ */
+function install_extension_is_root(): bool {
+	return function_exists('posix_geteuid') ? (posix_geteuid() === 0) : (trim((string)shell_exec('id -u')) === '0');
 }
 
 /**
@@ -315,8 +341,8 @@ function install_extension_prune_replaced(string $parent, string $name): void {
 /**
  * The database half of an install: the plugin's tables, migrations and row,
  * or the theme's registration. Plugin migrations are the plugin's own code,
- * so for an unsigned package this runs as the web user (see
- * install_extension_register_as_web_user), never as root.
+ * so this runs as the web user (see install_extension_register_as_web_user),
+ * never as root.
  */
 function install_extension_register(string $type, string $name, $manager): void {
 	// Nothing here decides whether the package is a local fork: that is in
@@ -400,7 +426,7 @@ function install_extension_record_replaced(string $type, string $name, string $o
 function install_extension_copy_out(string $staging_dir, string $dest): array {
 	$out = array();
 	$rc = 0;
-	if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+	if (!install_extension_is_root()) {
 		exec('cp -a --no-dereference ' . escapeshellarg($staging_dir) . ' '
 			. escapeshellarg($dest) . ' 2>&1', $out, $rc);
 		return array($rc === 0 && is_dir($dest), array_slice($out, -5));
@@ -434,7 +460,7 @@ function install_extension_copy_out(string $staging_dir, string $dest): array {
  */
 function install_extension_clear_staging(string $staging_dir): void {
 	$wrapper = dirname($staging_dir);
-	if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+	if (!install_extension_is_root()) {
 		PathHelper::deleteTree($staging_dir);
 		@rmdir($wrapper);
 		return;
@@ -457,39 +483,89 @@ function install_extension_clear_staging(string $staging_dir): void {
 }
 
 /**
- * Run the database half as the web user. An unsigned plugin's migrations are
- * code nobody we know wrote; root runs none of it. Only root can switch
+ * Run the database half as the web user. A plugin's migrations are the
+ * plugin's code; root runs none of it, signed or not. Only root can switch
  * accounts, and a run that is not root is already not root, so it registers
  * inline. Refuses rather than falling back to root when the switch cannot be
  * made: that would be the restriction quietly not applying.
  */
 function install_extension_register_as_web_user(string $type, string $name): void {
-	if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+	if (!install_extension_is_root()) {
 		return;                     // not root: the caller registers inline
 	}
-	$web_user = 'www-data';
-	if (!function_exists('posix_getpwnam') || posix_getpwnam($web_user) === false) {
-		fwrite(STDERR, "install_extension: no '$web_user' account to run the unsigned $type's migrations as; refusing to run them as root\n");
+	echo "running the database half of $type $name as " . DeploymentHelper::WEB_USER . "\n";
+	$rc = install_extension_child($type, $name, '--register', null);
+	if ($rc === null) {
+		fwrite(STDERR, "install_extension: the $type's database half was not run; refusing to run it as root\n");
 		exit(1);
 	}
-	$self = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__)
-		. ' ' . $type . ' ' . escapeshellarg($name) . ' --register';
-	$runuser = trim((string)shell_exec('command -v runuser 2>/dev/null'));
-	$su = trim((string)shell_exec('command -v su 2>/dev/null'));
-	if ($runuser !== '') {
-		$cmd = escapeshellarg($runuser) . ' -u ' . $web_user . ' -- ' . $self;
-	} elseif ($su !== '') {
-		$cmd = escapeshellarg($su) . ' -s /bin/sh ' . $web_user . ' -c ' . escapeshellarg($self);
-	} else {
-		fwrite(STDERR, "install_extension: neither runuser nor su is available to run the unsigned $type's migrations as $web_user; refusing to run them as root\n");
-		exit(1);
+	if ($rc !== 0) {
+		fwrite(STDERR, "install_extension: the $type's database half failed as " . DeploymentHelper::WEB_USER . " (exit $rc)\n");
+		exit($rc);
 	}
-	echo "$type $name is not one Joinery built: running its database half as $web_user\n";
-	passthru('cd / && ' . $cmd, $rc);
-	if ((int)$rc !== 0) {
-		fwrite(STDERR, "install_extension: the $type's database half failed as $web_user (exit $rc)\n");
-		exit((int)$rc);
+}
+
+/**
+ * Start this script again as the web user for one step that runs a plugin's
+ * code (DeploymentHelper::asWebUser(): the web user's clean environment,
+ * none of root's), with $stdin on its standard input, or none. Returns the
+ * child's exit code, or null when the switch could not be made (said on
+ * stderr); the caller never falls back to doing the step as root.
+ */
+function install_extension_child(string $type, string $name, string $mode, ?string $stdin): ?int {
+	$as = DeploymentHelper::asWebUser('/usr/bin/php ' . escapeshellarg(__FILE__) . ' ' . escapeshellarg($type)
+		. ' ' . escapeshellarg($name) . ' ' . escapeshellarg($mode), '/');
+	if ($as['refused'] !== '') {
+		fwrite(STDERR, 'install_extension: ' . $as['refused'] . "\n");
+		return null;
 	}
+	$proc = proc_open(array('/bin/sh', '-c', $as['command']),
+		array(0 => $stdin === null ? array('file', '/dev/null', 'r') : array('pipe', 'r'), 1 => STDOUT, 2 => STDERR), $pipes);
+	if (!is_resource($proc)) {
+		fwrite(STDERR, "install_extension: could not start the step as " . DeploymentHelper::WEB_USER . "\n");
+		return null;
+	}
+	if ($stdin !== null) {
+		fwrite($pipes[0], $stdin);
+		fclose($pipes[0]);
+	}
+	return (int)proc_close($proc);
+}
+
+/**
+ * Email every superadmin. Sending mail reaches the mail plugins (a connected
+ * mailbox, the direct attempt), so a root run hands it to a web-user child
+ * with the message on its standard input; any other run sends here. Only
+ * mail the sender says it sent is counted.
+ */
+function install_extension_tell_admins(string $type, string $name, string $subject, string $body): void {
+	if (install_extension_is_root()) {
+		$rc = install_extension_child($type, $name, '--tell-admins', (string)json_encode(array('subject' => $subject, 'body' => $body)));
+		if ($rc !== 0) {
+			fwrite(STDERR, "warning: the superadmins were not emailed (the step run as " . DeploymentHelper::WEB_USER
+				. ($rc === null ? ' could not be started' : " stopped with exit $rc") . ")\n");
+		}
+		return;
+	}
+	$sent = 0;
+	$failed = 0;
+	foreach (new MultiUser(array('permission_range' => array(10, 10), 'deleted' => FALSE)) as $admin) {
+		$to = trim((string)$admin->get('usr_email'));
+		if ($to === '' || $admin->get('usr_is_disabled') || $admin->get('usr_is_admin_disabled')) {
+			continue;
+		}
+		try {
+			if (EmailSender::quickSend($to, $subject, $body)) {
+				$sent++;
+				continue;
+			}
+			fwrite(STDERR, "warning: could not email $to: the site's mail service did not take it\n");
+		} catch (Throwable $e) {
+			fwrite(STDERR, "warning: could not email $to: " . $e->getMessage() . "\n");
+		}
+		$failed++;
+	}
+	echo "email: $sent superadmin(s) told" . ($failed > 0 ? ", $failed not reached" : '') . "\n";
 }
 
 /**
@@ -603,20 +679,7 @@ function install_extension_record_unsigned(string $type, string $name, string $v
 		. PackageAcknowledgement::warning($trust === 'unlogged' ? PackageSignature::UNLOGGED : '') . "\n\n"
 		. "It is listed with " . ($trust === 'unlogged' ? 'an Unlogged' : ($trust === 'sandboxed' ? 'a Sandboxed' : 'an Unsigned')) . " badge on the admin " . ($type === 'plugin' ? 'Plugins' : 'Themes')
 		. " page. If nobody you know approved this, deactivate it and change every superadmin's password.\n";
-	$sent = 0;
-	foreach (new MultiUser(array('permission_range' => array(10, 10), 'deleted' => FALSE)) as $admin) {
-		$to = trim((string)$admin->get('usr_email'));
-		if ($to === '' || $admin->get('usr_is_disabled') || $admin->get('usr_is_admin_disabled')) {
-			continue;
-		}
-		try {
-			EmailSender::quickSend($to, $subject, $body);
-			$sent++;
-		} catch (Throwable $e) {
-			fwrite(STDERR, "warning: could not email $to: " . $e->getMessage() . "\n");
-		}
-	}
-	echo "email: $sent superadmin(s) told\n";
+	install_extension_tell_admins($type, $name, $subject, $body);
 }
 
 /** Give a path the tree's owner: root on a node, the developer's account on dev. */
@@ -646,11 +709,26 @@ function install_extension_own(string $path): void {
 
 try {
 
+	if ($tell_admins_only) {
+		// Root's child for the email of an unsigned install: the message is
+		// one JSON object on standard input. Run by hand as root it starts
+		// its own child the same way.
+		$message = json_decode((string)stream_get_contents(STDIN), true);
+		if (!is_array($message) || !is_string($message['subject'] ?? null) || !is_string($message['body'] ?? null)
+				|| $message['subject'] === '' || $message['body'] === '') {
+			fwrite(STDERR, "install_extension: --tell-admins takes {\"subject\": ..., \"body\": ...} on standard input\n");
+			exit(2);
+		}
+		install_extension_tell_admins($type, $name, $message['subject'], $message['body']);
+		exit(0);
+	}
+
 	if ($register_only) {
 		// The database half alone, for files already in place. This is what
-		// root re-executes as the web user for an unsigned package; it can be
-		// run by hand too. It records nothing about trust — that is root's
-		// word, written by the caller afterwards.
+		// root re-executes as the web user; it can be run by hand too, and by
+		// hand as root it starts itself again as the web user. It records
+		// nothing about trust — that is root's word, written by the caller
+		// afterwards.
 		if (!$manager->validateName($name)) {
 			fwrite(STDERR, "install_extension: invalid $type name '$name'\n");
 			exit(2);
@@ -659,8 +737,11 @@ try {
 			fwrite(STDERR, "install_extension: $type '$name' is not on disk\n");
 			exit(1);
 		}
-		install_extension_register($type, $name, $manager);
-		echo "registered $type: $name\n";
+		install_extension_register_as_web_user($type, $name);
+		if (!install_extension_is_root()) {
+			install_extension_register($type, $name, $manager);
+			echo "registered $type: $name\n";
+		}
 		exit(0);
 	}
 
@@ -1060,15 +1141,11 @@ try {
 	}
 
 	// ---- the database half -------------------------------------------------
-	// Files are in place, verified and owned. For a signed package this is the
-	// part that was never the problem; for an unsigned one it is plugin code
-	// (migrations), and root does not run it.
-	if ($trust !== 'signed') {
-		install_extension_register_as_web_user($type, $name);
-		if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
-			install_extension_register($type, $name, $manager);
-		}
-	} else {
+	// Files are in place, verified and owned. What is left is the package's
+	// own code (table creation, migrations), and root runs none of it,
+	// whoever built the package: a root run starts it as the web user.
+	install_extension_register_as_web_user($type, $name);
+	if (!install_extension_is_root()) {
 		install_extension_register($type, $name, $manager);
 	}
 

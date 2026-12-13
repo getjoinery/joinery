@@ -17,6 +17,8 @@
  *
  * Run: php tests/run.php --filter=root_entry_report
  *
+ * @version 1.5 - the note of a script-less run names what started it, by program and script file alone
+ * @version 1.4 - a listed tool resolves core's classes alone; PLUGIN_PAIRS
  * @version 1.3 - ACTS is true
  * @version 1.2 - PathHelper calls the rule where ACTS says so, outside the report's try
  * @version 1.1 - the rule (act) is built and off: its environment, its order, its failure rule
@@ -49,6 +51,16 @@ check(RootEntry::listed($site . '/public_html/utils/../utils/upgrade.php', $site
 check(RootEntry::label(__FILE__, $site) === 'public_html/tests/unit/root_entry_report_test.php', 'a test script is noted by its own path, like any other', (string)RootEntry::label(__FILE__, $site));
 check(RootEntry::label('', $site) === '(no entry script)', 'a process with no script is named as such');
 check(RootEntry::label('Standard input code', $site) === '(no entry script)', 'php -r has no script file');
+// What started a script-less run: the parent's program and its script file, and no other argument.
+$sb_dir = harness_scratch_dir('root_entry_started_by');
+file_put_contents($sb_dir . '/caller.sh', "#!/bin/bash\nphp -r 'require \$argv[1]; echo RootEntry::startedBy();' -- \"\$1\" \"\$2\"\n");
+$sb_out = trim((string)shell_exec('bash ' . escapeshellarg($sb_dir . '/caller.sh') . ' ' . escapeshellarg(PathHelper::getIncludePath('includes/PathHelper.php')) . ' secret-word-argument 2>&1'));
+check($sb_out === 'bash ' . realpath($sb_dir . '/caller.sh'), 'a shell script that ran inline PHP is named by its program and its file', $sb_out);
+$sb_out = trim((string)shell_exec('bash -c ' . escapeshellarg('php -r ' . escapeshellarg('require $argv[1]; echo RootEntry::startedBy();') . ' -- ' . escapeshellarg(PathHelper::getIncludePath('includes/PathHelper.php')) . '; : secret-word-argument') . ' 2>&1'));
+check($sb_out === 'bash', 'a command typed inline is named by its program alone, never by its text', $sb_out);
+check(RootEntry::startedBy(0) === '' && RootEntry::startedBy(2147483600) === '', 'a parent that cannot be read gives nothing');
+$check_src = (string)file_get_contents(PathHelper::getIncludePath('includes/RootEntry.php'));
+check(strpos($check_src, "\$label = \$by === '' ? \$label : '(no entry script, started by ' . \$by . ')';") !== false, 'the note of a script-less run carries it');
 // A site of this suite's own, so what is outside it is certain.
 $mini = $dir . '/minisite';
 @mkdir($mini . '/public_html/utils', 0755, true);
@@ -191,5 +203,23 @@ check(DeploymentHelper::WEB_USER_ENV === '/usr/bin/env -i PATH=' . RootEntry::WE
 $kept = shell_exec('SCRIPT_FILENAME=x PHP_SELF=y ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg('require ' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . '; $b = $_SERVER["SCRIPT_FILENAME"] ?? null; RootEntry::replaceEnvironment(array("PATH" => "/usr/bin")); echo (int)(($_SERVER["SCRIPT_FILENAME"] ?? null) === $b && $b !== null), (int)(getenv("SCRIPT_FILENAME") === false);') . ' 2>&1');
 check(trim((string)$kept) === '11', 'a variable named like one of PHP\'s own entries is removed and the entry stays', (string)$kept);
 check(strpos($act, 'self::listed($script') < strpos($act, 'self::replaceEnvironment('), 'a listed tool returns before anything is changed');
+
+section('A listed tool loads core alone, or the one plugin it is paired with');
+
+check(preg_match('/if \(self::listed\(\$script, \$site_root\)\) \{\n\t\t\tClassAutoloader::restrictToCore\(self::pairedPlugin\(\$script, \$site_root\)\);\n\t\t\treturn;\n\t\t\}/', $act) === 1,
+	'a listed tool is held to core\'s classes, with its paired plugin, before it returns');
+$site_root = PathHelper::getSiteRoot();
+$pairs_ok = RootEntry::PLUGIN_PAIRS !== array();
+foreach (RootEntry::PLUGIN_PAIRS as $tool => $plugin) {
+	$pairs_ok = $pairs_ok && in_array($tool, RootEntry::ROOT_TOOLS, true) && strpos($tool, 'public_html/plugins/' . $plugin . '/') === 0;
+}
+check($pairs_ok, 'every paired tool is a listed tool and a file of the plugin it is paired with', json_encode(RootEntry::PLUGIN_PAIRS));
+check(array_keys(RootEntry::PLUGIN_PAIRS) === array_values(array_filter(RootEntry::ROOT_TOOLS, function ($t) { return strpos($t, 'public_html/plugins/') === 0; })),
+	'and every listed tool that is a plugin\'s file is paired: none is left to fail on its own classes');
+check(RootEntry::pairedPlugin($site_root . '/public_html/plugins/server_manager/includes/publish_upgrade.php', $site_root) === 'server_manager',
+	'the publisher is paired with the server manager');
+check(RootEntry::pairedPlugin($site_root . '/public_html/utils/upgrade.php', $site_root) === null
+	&& RootEntry::pairedPlugin($site_root . '/public_html/utils/page_probe.php', $site_root) === null
+	&& RootEntry::pairedPlugin('', $site_root) === null, 'a core tool, an unlisted script and no script at all are paired with nothing');
 
 harness_finish();

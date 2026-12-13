@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+#VERSION 3.71 - What a site container's first boot reads (the admin password, the mail and backup keys, the DNS
+#              credential) reaches it as a root-only file put into the container before it starts
+#              (/etc/joinery/first_boot_inputs), which _site_init.sh reads and deletes. It was the container's
+#              environment (--env-file), which the engine keeps for the container's life: every exec had it,
+#              and every rebuild carried it into the next container. A container made before this keeps
+#              them in its environment until it is next rebuilt (run_spec_save_env drops them then).
 #VERSION 3.70 - Apache's Server header is the one word Apache: no version, no operating system
 #          (host_files_write_apache_banner, conf zz-joinery-banner)
 #VERSION 3.69 - server and docker turn swap on (compressed memory, host_swap.sh) before anything is installed,
@@ -875,10 +881,10 @@ BASE_IMAGE_VERSION="2.3"
 POSTGRES_PASSWORD_RECORD="/root/.joinery_postgres_password"
 
 # Everything _site_init.sh reads from the environment. On bare metal these are
-# simply inherited; on Docker they are copied into the container's env file
-# (do_site_docker) because a host-side export never reaches first boot. The
-# admin and database passwords are the same visibility trade as before: the
-# file is mode 600 and removed once the container has read it.
+# simply inherited; on Docker they are written to a root-only file put into the
+# container before it starts (do_site_docker), because a host-side export never
+# reaches first boot. _site_init.sh reads that file and deletes it: nothing of
+# it is the container's environment.
 SITE_INIT_ENV_INPUTS=(
     JOINERY_ADMIN_EMAIL JOINERY_ADMIN_PASSWORD JOINERY_ADMIN_PASSWORD_SHOWN JOINERY_INSTALL_BUNDLE
     JOINERY_ADMIN_FIRST_NAME JOINERY_ADMIN_LAST_NAME JOINERY_ADMIN_TIMEZONE
@@ -889,6 +895,15 @@ SITE_INIT_ENV_INPUTS=(
     JOINERY_OUTBOUND_NOTICE_GB JOINERY_BETA_ROOT_ACCESS JOINERY_NO_MAIL_SERVER JOINERY_NO_MANAGER_BACKUPS
     JOINERY_SERVICES_URL JOINERY_MAIL_HOSTNAME
 )
+
+# The folder do_site_docker writes a container's first boot inputs in (the admin
+# password and keys among them) is removed on every way out of this script: the
+# ways do_site_docker writes, and the script's exit, whatever caused it.
+FIRST_BOOT_STAGE=""
+first_boot_stage_drop() {
+    [ -z "$FIRST_BOOT_STAGE" ] || rm -rf "$FIRST_BOOT_STAGE"
+    FIRST_BOOT_STAGE=""
+}
 
 # This script's own version, read from the newest #VERSION header above rather
 # than restated here, so the number the help text prints is the number the file
@@ -5376,7 +5391,7 @@ do_site_create() {
         # time limit) skips this and leaves its mark beside its remains, which
         # is how the next run knows to clear them.
         NEW_SITE_CLEANUP_NAME="$SITENAME"
-        trap 'new_site_rc=$?; trap - EXIT; new_site_rc="$(new_site_end "$NEW_SITE_CLEANUP_NAME" "$new_site_rc")"; exit "${new_site_rc:-1}"' EXIT
+        trap 'new_site_rc=$?; trap - EXIT; first_boot_stage_drop; new_site_rc="$(new_site_end "$NEW_SITE_CLEANUP_NAME" "$new_site_rc")"; exit "${new_site_rc:-1}"' EXIT
     else
         # Any other install of this name is a person's, and takes the site as
         # theirs: it is no longer the remains of an unfinished new-site install.
@@ -6421,32 +6436,6 @@ EOF
     [ -z "$CONTAINER_CPUS" ] || print_info "Container CPU ceiling: ${CONTAINER_CPUS} cores"
     [ -z "$CONTAINER_PIDS" ] || print_info "Container process ceiling: ${CONTAINER_PIDS}"
 
-    # What the container's first boot reads reaches it here, at run time — not
-    # through --build-arg, which would bake it into the image. A file rather
-    # than -e: anything in argv is readable by every account on this box
-    # through ps. Docker copies the values into the container's own config at
-    # create time, so the file is needed only for the length of this command.
-    local ENV_FILE
-    ENV_FILE="$(mktemp /tmp/joinery-env-XXXXXX)"
-    chmod 600 "$ENV_FILE"
-    : > "$ENV_FILE"
-    # Everything _site_init.sh reads from the environment has to cross here:
-    # on Docker it runs inside the container on first boot, so a host-side
-    # export never reaches it. The file is mode 600 and removed once the
-    # container has read it.
-    # One list, so a new _site_init.sh input is added here once and cannot be
-    # forgotten on the Docker path (JOINERY_INSTALL_BUNDLE once was).
-    local env_name
-    for env_name in "${SITE_INIT_ENV_INPUTS[@]}"; do
-        if [ -n "${!env_name:-}" ]; then
-            printf '%s=%s\n' "$env_name" "${!env_name}" >> "$ENV_FILE"
-        fi
-    done
-    if [ -n "${UPGRADE_SERVER:-}" ]; then
-        printf 'UPGRADE_SERVER=%s\n' "$UPGRADE_SERVER" >> "$ENV_FILE"
-    fi
-    trap 'rm -f "$ENV_FILE"' RETURN
-
     # The container is run from its spec and only from it: the same arguments
     # every later rebuild, rebase or move reads back.
     # What install.sh does not own (another published port, a volume at a
@@ -6475,20 +6464,80 @@ EOF
     mapfile -d '' RUN_ARGS < <(run_spec_args "$SITENAME")
     [ "${#RUN_ARGS[@]}" -gt 0 ] || { print_error "${SITENAME}'s run spec gave no arguments"; exit 1; }
 
+    # What the container's first boot reads reaches it as a file: written here,
+    # put into the container once it is made and before it starts, read and
+    # deleted there by _site_init.sh. Never --build-arg, which would bake it
+    # into the image; never -e, which every account on this box reads through
+    # ps; and never --env-file, which makes it the container's environment for
+    # as long as the container lives: every exec carries it, the engine's own
+    # record of the container holds it, and a rebuild reads it back and hands
+    # it to the next container.
+    local INPUTS_STAGE
+    INPUTS_STAGE="$(mktemp -d /tmp/joinery-inputs-XXXXXX)" || { print_error "Could not make a folder for the first boot's inputs"; exit 1; }
+    FIRST_BOOT_STAGE="$INPUTS_STAGE"
+    # A new site's exit trap already drops it; any other run gets one here.
+    [ -n "$(trap -p EXIT)" ] || trap first_boot_stage_drop EXIT
+    local INPUTS_FILE="$INPUTS_STAGE/etc/joinery/first_boot_inputs"
+    ( umask 077; mkdir -p "$INPUTS_STAGE/etc/joinery" && : > "$INPUTS_FILE" ) \
+        || { print_error "Could not write the first boot's inputs"; exit 1; }
+    chmod 600 "$INPUTS_FILE"
+    chmod 755 "$INPUTS_STAGE/etc/joinery"   # as it is to be in the container; the stage above it stays 700
+    # Everything _site_init.sh reads from the environment has to cross here:
+    # on Docker it runs inside the container on first boot, so a host-side
+    # export never reaches it.
+    # One list, so a new _site_init.sh input is added here once and cannot be
+    # forgotten on the Docker path (JOINERY_INSTALL_BUNDLE once was).
+    local env_name
+    for env_name in "${SITE_INIT_ENV_INPUTS[@]}"; do
+        if [ -n "${!env_name:-}" ]; then
+            printf '%s=%s\n' "$env_name" "${!env_name}" >> "$INPUTS_FILE"
+        fi
+    done
+    if [ -n "${UPGRADE_SERVER:-}" ]; then
+        printf 'UPGRADE_SERVER=%s\n' "$UPGRADE_SERVER" >> "$INPUTS_FILE"
+    fi
+
+    # Made, given its first boot's inputs, and only then started.
     local LOOK_SECRET=""
+    if ! site_engine create "${RUN_ARGS[@]}" "joinery-$SITENAME" > /dev/null 5>&-; then
+        first_boot_stage_drop
+        if [ -n "${JOINERY_DORMANT_COPY_OF:-}" ]; then
+            # All of it is this install's (its run spec, volumes and image),
+            # and left it would hold the name with nothing that can discard it
+            # (reviewer2 WP5 R2c).
+            bash "$SCRIPT_DIR/../sysadmin_tools/remove_account.sh" "$SITENAME" -y > /dev/null 2>&1 \
+                || print_warning "What the copy left could not all be removed; remove_account.sh ${SITENAME} says what is left"
+            print_error "Failed to create the copy's container, and what it made was removed."
+        else
+            print_error "Failed to create container"
+        fi
+        exit 1
+    fi
+    # Its owner and mode travel in the archive: root's, and nobody else's to read.
+    # The archive names /etc/joinery and the file, and nothing above them. The
+    # folder has to be in it: one the engine makes by itself belongs to the
+    # host's root, which on a host that maps container ids is nobody inside,
+    # and the container's root then cannot delete the file (a first boot
+    # stopped there on a Docker host, 2026-12-13). etc is not in it: the
+    # archive would set the container's /etc to the stage's 700.
+    if ! ( set -o pipefail; tar -C "$INPUTS_STAGE" --owner=0 --group=0 --numeric-owner --no-recursion -cf - etc/joinery etc/joinery/first_boot_inputs \
+            | site_engine cp - "$SITENAME:/" ); then
+        # A container started without them would install a site that ignores
+        # what its owner chose (the admin password among it) and say nothing.
+        first_boot_stage_drop
+        site_engine rm -f "$SITENAME" > /dev/null 2>&1
+        if [ -n "${JOINERY_DORMANT_COPY_OF:-}" ]; then
+            bash "$SCRIPT_DIR/../sysadmin_tools/remove_account.sh" "$SITENAME" -y > /dev/null 2>&1 \
+                || print_warning "What the copy left could not all be removed; remove_account.sh ${SITENAME} says what is left"
+        fi
+        print_error "Could not give the container its first boot's inputs; it was removed without starting."
+        exit 1
+    fi
+    first_boot_stage_drop
     if [ -n "${JOINERY_DORMANT_COPY_OF:-}" ]; then
         # A dormant copy is quiet from its first process: made, given its
         # state, recorded quiet on the host, and only then started.
         LOOK_SECRET="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
-        if ! site_engine create "${RUN_ARGS[@]}" --env-file "$ENV_FILE" "joinery-$SITENAME" > /dev/null 5>&-; then
-            # As below: all of it is this install's (its run spec, volumes and
-            # image), and left it would hold the name with nothing that can
-            # discard it (reviewer2 WP5 R2c).
-            bash "$SCRIPT_DIR/../sysadmin_tools/remove_account.sh" "$SITENAME" -y > /dev/null 2>&1 \
-                || print_warning "What the copy left could not all be removed; remove_account.sh ${SITENAME} says what is left"
-            print_error "Failed to create the copy's container, and what it made was removed."
-            exit 1
-        fi
         if ! start_dormant_container "$SITENAME" "$JOINERY_DORMANT_COPY_OF" "${JOINERY_DORMANT_COPY_OF_KEY:-}" "$LOOK_SECRET"; then
             # The name was free when this install began, so all of it is this
             # install's: removed whole, the host's record of it included.
@@ -6500,13 +6549,7 @@ EOF
         fi
         print_success "Container started, quiet (a copy of node ${JOINERY_DORMANT_COPY_OF})"
     else
-        if [ "$QUIET_MODE" -eq 1 ]; then
-            site_engine run -d "${RUN_ARGS[@]}" --env-file "$ENV_FILE" "joinery-$SITENAME" > /dev/null 5>&-
-        else
-            site_engine run -d "${RUN_ARGS[@]}" --env-file "$ENV_FILE" "joinery-$SITENAME" 5>&-
-        fi
-
-        if [ $? -eq 0 ]; then
+        if site_engine start "$SITENAME" > /dev/null 5>&-; then
             print_success "Container started"
         else
             print_error "Failed to start container"
@@ -6733,10 +6776,16 @@ start_dormant_container() {
         printf '%s\n' "$secret" > "$stage/etc/joinery/sites/$site/look_secret"
         chmod 644 "$stage/etc/joinery/sites/$site/state" "$stage/etc/joinery/sites/$site/copy_of"
         [ -z "$copy_of_key" ] || chmod 644 "$stage/etc/joinery/sites/$site/copy_of_key"
+        chmod 755 "$stage/etc/joinery/sites"
     ) || rc=1
     if [ "$rc" -eq 0 ]; then
-        tar -C "$stage" --owner=0 --group=0 --numeric-owner -cf - "etc/joinery/sites/$site" \
-            | site_engine cp - "$site:/" || { print_error "Could not give the copy its quiet state"; rc=1; }
+        # etc/joinery/sites is named ahead of the site's folder, by itself: a
+        # folder the engine makes on its own is the host root's, which is
+        # nobody inside on a host that maps container ids (see the first
+        # boot's inputs in do_site_docker).
+        ( set -o pipefail
+          tar -C "$stage" --owner=0 --group=0 --numeric-owner -cf - --no-recursion etc/joinery/sites --recursion "etc/joinery/sites/$site" \
+            | site_engine cp - "$site:/" ) || { print_error "Could not give the copy its quiet state"; rc=1; }
     fi
     rm -rf "$stage"
     [ "$rc" -eq 0 ] || return 1

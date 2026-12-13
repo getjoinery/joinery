@@ -2,6 +2,9 @@
 #
 # _site_start.sh - a site container's start command (specs/site_container_engine.md D6).
 #
+# Version: 1.5 - once the site has its config, the first boot's inputs file (/etc/joinery/first_boot_inputs,
+#               put in by install.sh) is removed: a container made for a site that already existed
+#               never runs _site_init.sh, which is what reads and deletes it.
 # Version: 1.4 - update_database runs as www-data, never as root: it loads every active plugin's code.
 #               The cache directory is made the web user's before it instead of after. The run gets a
 #               clean environment (root's carries the database superuser's password on some containers),
@@ -91,6 +94,8 @@ set +H && \
     ([ -f "/var/www/html/${SITENAME}/config/Globalvars_site.php" ] || \
         (cd "/var/www/html/${SITENAME}/maintenance_scripts/install_tools" && \
         ./_site_init.sh "${SITENAME}" "" "${DOMAIN_NAME}" --docker-mode)) && \
+    { rm -f /etc/joinery/first_boot_inputs 2>/dev/null || : > /etc/joinery/first_boot_inputs || \
+        echo "WARNING: /etc/joinery/first_boot_inputs could not be removed or emptied"; } && \
     chown -R root:root "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" && \
     ([ -d "/var/www/html/${SITENAME}/vendor" ] && chown -R root:root "/var/www/html/${SITENAME}/vendor" || true) && \
     chown root:root "/var/www/html/${SITENAME}" && chmod 755 "/var/www/html/${SITENAME}" && \

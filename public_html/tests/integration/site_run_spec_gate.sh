@@ -80,7 +80,7 @@ case "$3" in
     *Config.Env*)
         [ -n "${STUB_ENV_FAIL:-}" ] && exit 1
         [ -n "${STUB_ENV_EMPTY:-}" ] && exit 0
-        printf 'PATH=/usr/bin\nSITENAME=oldsite\nPOSTGRES_PASSWORD=hunter2\nDEBIAN_FRONTEND=noninteractive\n' ;;
+        printf 'PATH=/usr/bin\nSITENAME=oldsite\nJOINERY_ADMIN_PASSWORD=chosen=one\nPOSTGRES_PASSWORD=hunter2\nUPGRADE_SERVER=https://example.test\nJOINERY_MAIL_API_KEY=k\nCLONE_KEY=c\nDEBIAN_FRONTEND=noninteractive\n' ;;
 esac
 STUB
 chmod +x "$T/bin/docker"
@@ -299,7 +299,7 @@ rm -rf "$RDIR" "$SPECS/oldsite"
 echo "=== The environment travels as a file, and a failed read keeps the copy it has ==="
 run_spec_save_env oldsite "$T/env"
 chk "env file is owner-only" "$(stat -c %a "$T/env")" "600"
-chk "it carries the site's variables" "$(paste -sd ' ' "$T/env")" "SITENAME=oldsite POSTGRES_PASSWORD=hunter2"
+chk "it carries the site's variables, and nothing a first boot read" "$(paste -sd ' ' "$T/env")" "SITENAME=oldsite POSTGRES_PASSWORD=hunter2"
 STUB_ENV_FAIL=1 run_spec_save_env oldsite "$T/env" 2>/dev/null; rc=$?
 chk "a failed inspect returns non-zero" "$rc" "1"
 chk "and the kept file is whole" "$(grep -c POSTGRES_PASSWORD=hunter2 "$T/env")" "1"
@@ -444,7 +444,7 @@ chk "install.sh names each spec line a rebuild does not keep" "$(grep -c 'Not ke
 
 echo "=== Every rebuild runs the container from the spec, and checks before it changes anything ==="
 code() { grep -v '^[[:space:]]*#' "$1"; }
-chk "install.sh runs from the spec in both forms" "$(code "$INSTALL" | grep -c 'site_engine run -d "${RUN_ARGS\[@\]}" --env-file "$ENV_FILE" "joinery-$SITENAME"')" "2"
+chk "install.sh makes the container from the spec, with no environment of its own" "$(code "$INSTALL" | grep -c 'site_engine create "${RUN_ARGS\[@\]}" "joinery-$SITENAME"')/$(code "$INSTALL" | grep -c -- '--env-file\|site_engine run -d')" "1/0"
 chk "install.sh keeps the site's own lines" "$(code "$INSTALL" | grep -c 'run_spec_foreign_lines "$SITENAME"')" "1"
 chk "rebase: no arguments rebuilt from docker inspect" "$(code "$REBASE" | grep -c 'save_run_args\|mapfile -d .. ARGS < "${WORK}/run_args"')" "0"
 chk "rebase: rollback runs from the kept spec with the kept environment" "$(code "$REBASE" | grep -c 'site_engine run -d "${ARGS\[@\]}" --env-file "${WORK}/env" "$KEEP_IMAGE"')" "1"

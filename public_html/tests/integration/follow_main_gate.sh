@@ -15,6 +15,7 @@
 # A checkout something else moved (a publish catching up) gets the update_database
 # its commits owe. A plugin main dropped leaves no folder of release files behind.
 #
+# @version 1.4 - a publish under way holds the pull through the stand-in; a process on the box named like one does not
 # @version 1.3 - a dropped plugin's release files and empty folder are cleared; a kept one is untouched
 # @version 1.2 - a checkout something else moved, plugin migrations and task declarations
 # @version 1.1 - the library install and the update_database retry
@@ -63,7 +64,7 @@ echo "update_db \$*" >> "$T/calls"
 [ ! -e "$T/db_fails" ]
 EOS
 chmod 755 "$T/bin/composer" "$T/bin/update_db"
-run() { HOME="$T/home" FOLLOW_MAIN_REPO="$T/dev" FOLLOW_MAIN_AGENT_REPO="${AGENT_DEV:-}" \
+run() { HOME="$T/home" FOLLOW_MAIN_REPO="$T/dev" FOLLOW_MAIN_AGENT_REPO="${AGENT_DEV:-}" FOLLOW_MAIN_PUBLISH_BUILDING="$T/publishing" \
     FOLLOW_MAIN_COMPOSER="$T/bin/composer" FOLLOW_MAIN_UPDATE_DB="$T/bin/update_db" bash "$SCRIPT" 2>&1; }
 calls() { grep -c "^$1" "$T/calls" 2>/dev/null || true; }
 mkdir -p "$T/home"
@@ -75,15 +76,28 @@ out="$(run)"
 chk "a script at 755 where git says 644 is pulled over" "$(g -C "$T/dev" log -1 --format=%s)" "two"
 chk "and the run says where it is" "$(grep -c 'follow_main: at ' <<<"$out")" "1"
 
+echo "== A publish under way holds the pull; nothing on this box counts as one =="
+ahead twoandahalf
+touch "$T/publishing"
+out="$(run)"
+chk "while a publish builds, nothing is pulled and nothing is said" "$(g -C "$T/dev" log -1 --format=%s)/${out:-quiet}" "two/quiet"
+rm -f "$T/publishing"
+# A command line naming the publish script, as any other test or editor on the box may have.
+bash -c 'exec -a "php publish_upgrade.php" sleep 30' & NAMED=$!
+out="$(run)"
+kill "$NAMED" 2>/dev/null; wait "$NAMED" 2>/dev/null
+chk "a process elsewhere on the box named like a publish does not hold a scratch clone" "$(g -C "$T/dev" log -1 --format=%s)" "twoandahalf"
+chk "the scratch run reads no database of this box" "$(grep -c 'if \[ -n "${FOLLOW_MAIN_REPO:-}" \]; then' "$SCRIPT")/$(grep -c '\[ -z "${FOLLOW_MAIN_REPO:-}" \] || return 0' "$SCRIPT")" "2/1"
+
 echo "== An edit or an untracked file still stops it =="
 ahead three
 echo 'echo edited' >> "$T/dev/maintenance_scripts/a.sh"
 out="$(run)"
-chk "an edited file stops the pull, saying so" "$(g -C "$T/dev" log -1 --format=%s)/$(grep -c 'NOT pulled' <<<"$out")" "two/1"
+chk "an edited file stops the pull, saying so" "$(g -C "$T/dev" log -1 --format=%s)/$(grep -c 'NOT pulled' <<<"$out")" "twoandahalf/1"
 g -C "$T/dev" checkout -q -- maintenance_scripts/a.sh
 touch "$T/dev/stray.txt"
 out="$(run)"
-chk "an untracked file stops the pull, saying so" "$(g -C "$T/dev" log -1 --format=%s)/$(grep -c 'NOT pulled' <<<"$out")" "two/1"
+chk "an untracked file stops the pull, saying so" "$(g -C "$T/dev" log -1 --format=%s)/$(grep -c 'NOT pulled' <<<"$out")" "twoandahalf/1"
 rm "$T/dev/stray.txt"
 out="$(run)"
 chk "with both gone it pulls" "$(g -C "$T/dev" log -1 --format=%s)" "three"

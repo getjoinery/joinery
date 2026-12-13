@@ -22,6 +22,8 @@
  *
  * Run: php tests/run.php --filter=autoloader_root_skips_cache
  *
+ * @version 1.1 - restrictToCore($plugin): the one named plugin's classes resolve beside core's while it is
+ *                active, no other plugin's, and a later call cannot add one or change which
  * @version 1.0
  */
 
@@ -135,6 +137,55 @@ if (!is_string($plugin_class) || $plugin_class === $planted_plugin) {
 	$contrast = rsc_child($dir, $cache, 'ClassAutoloader::useRootForTest(false);',
 		"\$r = array('loaded' => class_exists(" . var_export($plugin_class, true) . "));");
 	check(($contrast['loaded'] ?? null) === true, 'without the restriction that class loads (the contrast)', json_encode($contrast));
+}
+
+section('Under restrictToCore($plugin): that one plugin beside core, fixed by the first call');
+
+// Two plugins with a class each in the map: the first is named, the second is the one kept out.
+$by_plugin = array();
+foreach ($payload['map'] as $class => $file) {
+	if (strpos($file, '/plugins/') !== false && $class !== $planted_plugin && preg_match('#/plugins/([^/]+)/(?:includes|data)/#', $file, $m)) {
+		$by_plugin[$m[1]] = $by_plugin[$m[1]] ?? $class;
+	}
+}
+if (count($by_plugin) < 2) {
+	harness_skip('the one-plugin form', 'fewer than two active plugins with a class here');
+} else {
+	$names = array_keys($by_plugin);
+	list($named, $other) = array($names[0], $names[1]);
+	$ask = "\$r = array('named' => class_exists(" . var_export($by_plugin[$named], true) . "), 'other' => class_exists(" . var_export($by_plugin[$other], true) . "), 'core' => class_exists('User'),"
+		. " 'dirs' => array_values(array_unique(array_map(function (\$f) { return preg_match('#/plugins/([^/]+)/#', \$f, \$m) ? \$m[1] : ''; },"
+		. " array_filter(get_included_files(), function (\$f) { return strpos(\$f, '/plugins/') !== false; })))));";
+	foreach (array('false' => 'not root', 'true' => 'as root') as $root => $who) {
+		$one = rsc_child($dir, $cache, "ClassAutoloader::useRootForTest($root);\nClassAutoloader::restrictToCore(" . var_export($named, true) . ");", $ask);
+		check(($one['named'] ?? null) === true && ($one['core'] ?? null) === true, "$who: the named plugin's class and core's resolve", json_encode($one));
+		check(($one['other'] ?? null) === false && ($one['dirs'] ?? null) === array($named), "$who: another plugin's class does not, and no file of another plugin is required", json_encode($one));
+		check(($one['plugin_entries'] ?? 0) > 0 && md5_file($cache) === md5(json_encode($payload)), "$who: the map is scanned for it and the cache file is left as it was", json_encode($one));
+	}
+	$later = rsc_child($dir, $cache, "ClassAutoloader::useRootForTest(true);\nClassAutoloader::restrictToCore();\nClassAutoloader::restrictToCore(" . var_export($named, true) . ");", $ask);
+	check(($later['named'] ?? null) === false && ($later['dirs'] ?? null) === array(), 'a later call cannot add a plugin to a core-only process', json_encode($later));
+	$swap = rsc_child($dir, $cache, "ClassAutoloader::useRootForTest(true);\nClassAutoloader::restrictToCore(" . var_export($named, true) . ");\nClassAutoloader::restrictToCore(" . var_export($other, true) . ");\nClassAutoloader::allowPlugin(" . var_export($other, true) . ");", $ask);
+	check(($swap['named'] ?? null) === true && ($swap['other'] ?? null) === false, 'nor change which one, and allowPlugin() lets no second one in', json_encode($swap));
+	// A plugin on disk that is not active: named, its classes still do not resolve, so
+	// class_exists() stays the answer to "is this plugin on here" in a paired process.
+	$inactive = null;
+	foreach ((array)glob(PathHelper::getIncludePath('plugins') . '/*', GLOB_ONLYDIR) as $candidate) {
+		$classes = in_array(basename($candidate), $payload['plugins'], true) ? array() : ClassAutoloader::classesUnder(array($candidate . '/includes', $candidate . '/data'));
+		if ($classes) {
+			$inactive = array(basename($candidate), (string)(is_string(key($classes)) ? key($classes) : reset($classes)));
+			break;
+		}
+	}
+	if ($inactive === null) {
+		harness_skip('an inactive plugin, named', 'every plugin on disk here is active');
+	} else {
+		$off = rsc_child($dir, $cache, "ClassAutoloader::useRootForTest(true);\nClassAutoloader::restrictToCore(" . var_export($inactive[0], true) . ");",
+			"\$r = array('loaded' => class_exists(" . var_export($inactive[1], true) . "), 'core' => class_exists('User'));");
+		check(($off['loaded'] ?? null) === false && ($off['core'] ?? null) === true && ($off['plugin_entries'] ?? -1) === 0,
+			'a named plugin that is not active resolves nothing: its classes are held to the rule every process follows', json_encode($off) . ' ' . implode(' ', $inactive));
+	}
+	$bad = rsc_child($dir, $cache, "ClassAutoloader::useRootForTest(true);\nClassAutoloader::restrictToCore(" . var_export('../' . $named, true) . ");", $ask);
+	check(($bad['named'] ?? null) === false && ($bad['plugin_entries'] ?? -1) === 0, 'a name that is not a plain folder name names no plugin', json_encode($bad));
 }
 
 section('As root: no cache file is written, and flush() still removes one');

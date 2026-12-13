@@ -3,6 +3,9 @@
 # _site_run_spec.sh - how a site's container is run, recorded once on its
 # Docker host (specs/multi_tenant_docker_hosts.md WP0).
 #
+# Version: 1.21 - run_spec_save_env keeps nothing a first boot read (every JOINERY_ name, UPGRADE_SERVER, the
+#                 clone names): a rebuilt container no longer inherits the admin password and the mail,
+#                 backup and DNS keys its first container was started with.
 # Version: 1.20 - a site's database is published on loopback alone, on every engine: a spec line that
 #                publishes it anywhere else (scrolldaddy's 192.168.206.198:9087, recorded from its
 #                container on 10-22 and put back by its 11-06 rebuild) is rewritten to 127.0.0.1 on the
@@ -1027,6 +1030,13 @@ run_spec_adopt() {  # SITE
 # caller that recreates a container it did not create: the environment is the
 # container's own, never a run argument on a command line. A failed or empty
 # read leaves any file already at PATH as it was and returns 1.
+#
+# What a first boot read is not kept: the admin password, the mail and backup
+# keys, the DNS credential and the rest of install.sh's SITE_INIT_ENV_INPUTS
+# (every JOINERY_ name), UPGRADE_SERVER, and the clone names of older
+# installs. A container made by install.sh 3.71 or later never had them; one
+# made earlier sheds them the first time it is rebuilt. Nothing in a running
+# site reads them.
 run_spec_save_env() {  # SITE PATH
     local out e kept=0 tmp
     out="$(site_engine inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$1")" \
@@ -1035,6 +1045,7 @@ run_spec_save_env() {  # SITE PATH
     while IFS= read -r e; do
         [[ -z "$e" ]] && continue
         case "$e" in PATH=*|DEBIAN_FRONTEND=*) continue ;; esac
+        case "$e" in JOINERY_*=*|UPGRADE_SERVER=*|CLONE_FROM=*|CLONE_KEY=*) continue ;; esac
         printf '%s\n' "$e" >> "$tmp"; kept=$((kept + 1))
     done <<< "$out"
     if [[ "$kept" -eq 0 ]]; then

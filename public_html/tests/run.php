@@ -87,6 +87,10 @@ foreach ($args as $a) {
 	if (strpos($a, '--changed=') === 0) { $changed_mode = true; $changed_ref = substr($a, strlen('--changed=')); continue; }
 	if ($a === '--json' || $a === '--list' || $a === '--serial' || $a === '--lane-worker') continue;
 	if ($a === '--help' || $a === '-h') { fwrite(STDOUT, runner_usage()); exit(0); }
+	// The child a root runner starts as the web user to ask one need whose
+	// answer is a plugin's (runner_plugin_need()). Exit 0: met. Run by hand
+	// as root it asks its own child the same way.
+	if (strpos($a, '--need=') === 0) { exit(runner_plugin_need(substr($a, strlen('--need='))) ? 0 : 1); }
 	if (strpos($a, '-') === 0) {
 		// An option nobody declared is a typo. A typo must not quietly run the
 		// safe tier; it is refused the way an unknown tier is.
@@ -307,7 +311,7 @@ function harness_unmet_needs(array $needs) {
 					// A test cloud account to make throwaway servers in, as
 					// test_server.php finds it, and sshpass to reach them
 					// with their root passwords.
-					$cache[$need] = class_exists('TestCloudCleanup') && TestCloudCleanup::accounts() !== array()
+					$cache[$need] = runner_plugin_need($need)
 						&& trim((string)shell_exec('command -v sshpass 2>/dev/null')) !== '';
 					break;
 				case 'psalm':
@@ -317,7 +321,7 @@ function harness_unmet_needs(array $needs) {
 					break;
 				case 'agent-source':
 					// The agent's Go source, which lives outside the repository.
-					$cache[$need] = class_exists('AgentDistPublisher') && is_dir(AgentDistPublisher::sourcePath() . '/primitives');
+					$cache[$need] = runner_plugin_need($need);
 					break;
 				default:
 					$cache[$need] = true; // unrecognized need → assume met (never skip blindly)
@@ -859,6 +863,41 @@ function run_pool(array $tests, $root, $timeout_override, callable $done, callab
  *  hung test is killed after $timeout_s (coreutils `timeout`, exit 124/137). */
 function run_one($d, $root, $timeout_s) {
 	return run_one_finish(run_one_start($d, $root, $timeout_s));
+}
+
+/**
+ * The part of a need that a plugin's class answers, asked in this process.
+ * An inactive plugin's class does not resolve, so the need is unmet there.
+ */
+function runner_plugin_need_here($need) {
+	switch ($need) {
+		case 'test-cloud':
+			return class_exists('TestCloudCleanup') && TestCloudCleanup::accounts() !== array();
+		case 'agent-source':
+			return class_exists('AgentDistPublisher') && is_dir(AgentDistPublisher::sourcePath() . '/primitives');
+	}
+	return false;
+}
+
+/**
+ * The same, for whoever runs the runner. A root runner resolves core's
+ * classes alone (RootEntry), so every plugin class would look absent to it
+ * and the need unmet: it asks a child started as the web user, the way it
+ * starts a suite. Where that child cannot be started the need is unmet.
+ */
+function runner_plugin_need($need) {
+	if (!runner_is_root()) {
+		return runner_plugin_need_here($need);
+	}
+	$as = DeploymentHelper::asWebUser('/usr/bin/php ' . escapeshellarg(__FILE__) . ' ' . escapeshellarg('--need=' . $need),
+		PathHelper::getIncludePath(''));
+	if ($as['refused'] !== '') {
+		return false;
+	}
+	$said = array();
+	$rc = 1;
+	exec($as['command'] . ' 2>/dev/null', $said, $rc);
+	return $rc === 0;
 }
 
 /** Whether this runner is root. Only the deploy tier ever is. */

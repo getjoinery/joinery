@@ -2314,11 +2314,51 @@ check(strpos($df_code, 'pg_peer_converge "" 1') !== false && strpos($df_code, 'p
 
 check(strpos($install_nocomment, '--build-arg POSTGRES_PASSWORD') === false,
     'install.sh passes no password build argument');
-check(substr_count($install_nocomment, '--env-file "$ENV_FILE"') >= 2,
-    'every docker run supplies it from a file instead',
-    'found: ' . substr_count($install_nocomment, '--env-file "$ENV_FILE"'));
-check(preg_match('/chmod 600 "\$ENV_FILE"/', $install_nocomment) === 1,
-    'that file is owner-only');
+// What first boot reads is no part of the container's environment, which the
+// engine keeps for the container's life: it crosses as a root-only file put
+// into the made container before it starts, read and deleted on first boot.
+check(strpos($install_nocomment, '--env-file') === false && strpos($install_nocomment, 'site_engine run -d') === false
+    && preg_match('/\s-e\s+"?\$?\{?JOINERY_/', $install_nocomment) === 0,
+    'install.sh starts no site container with an environment of its own making');
+$made_at  = strpos($install_nocomment, 'site_engine create "${RUN_ARGS[@]}" "joinery-$SITENAME"');
+$given_at = strpos($install_nocomment, "tar -C \"\$INPUTS_STAGE\" --owner=0 --group=0 --numeric-owner --no-recursion -cf - etc/joinery etc/joinery/first_boot_inputs \\\n            | site_engine cp - \"\$SITENAME:/\"");
+$start_at = strpos($install_nocomment, 'site_engine start "$SITENAME"');
+$quiet_at = strpos($install_nocomment, 'if ! start_dormant_container "$SITENAME"');
+check($made_at !== false && $given_at !== false && $start_at !== false && $quiet_at !== false
+    && $made_at < $given_at && $given_at < $quiet_at && $quiet_at < $start_at,
+    'the container is made, given the inputs file, and only then started, quiet or not');
+check(preg_match('/chmod 600 "\$INPUTS_FILE"/', $install_nocomment) === 1
+    && strpos($install_nocomment, 'INPUTS_STAGE="$(mktemp -d /tmp/joinery-inputs-XXXXXX)"') !== false
+    && substr_count($install_nocomment, 'first_boot_stage_drop') === 6
+    && strpos($install_nocomment, "trap 'new_site_rc=\$?; trap - EXIT; first_boot_stage_drop; ") !== false
+    && strpos($install_nocomment, '[ -n "$(trap -p EXIT)" ] || trap first_boot_stage_drop EXIT') !== false,
+    'that file is owner-only, in a folder of its own, and removed on every way out, the script\'s exit among them');
+check(strpos($init_code_all = preg_replace('/^\s*#.*$/m', '', $site_init_src), 'unset ADMIN_PASSWORD JOINERY_ADMIN_PASSWORD') !== false
+    && strpos($init_code_all, 'env -i PATH="$PATH" service cron start') !== false
+    && preg_match('/^\s*service cron start/m', $init_code_all) === 0,
+    'the admin password is dropped once set, and cron is started with none of the first boot\'s environment');
+check(strpos($install_nocomment, "print_error \"Could not give the container its first boot's inputs; it was removed without starting.\"") !== false,
+    'a container that could not be given them is removed, never started without them');
+$init_code = preg_replace('/^\s*#.*$/m', '', $site_init_src);
+$read_at = strpos($init_code, 'done < "$FIRST_BOOT_INPUTS"');
+$conf_at = strpos($init_code, "\ncreate_config_file\n");
+$gone_at = strpos($init_code, 'rm -f "$FIRST_BOOT_INPUTS"');
+check(strpos($init_code, 'FIRST_BOOT_INPUTS="/etc/joinery/first_boot_inputs"') !== false
+    && $read_at !== false && $conf_at !== false && $gone_at !== false && $read_at < $conf_at && $conf_at < $gone_at
+    && strpos($init_code, 'export "${_input_name}=${_input#*=}"') !== false
+    && preg_match('/(source|\.)\s+"?\$FIRST_BOOT_INPUTS/', $init_code) === 0,
+    '_site_init.sh reads the file as data in a container and deletes it once the config is written');
+check(strpos($df_code, "--docker-mode)) && \\\n    { rm -f /etc/joinery/first_boot_inputs 2>/dev/null || : > /etc/joinery/first_boot_inputs || \\\n") !== false
+    && strpos($init_code, 'rm -f "$FIRST_BOOT_INPUTS" 2>/dev/null || : > "$FIRST_BOOT_INPUTS"') !== false
+    && strpos($install_nocomment, 'chmod 755 "$INPUTS_STAGE/etc/joinery"') !== false,
+    'the start command removes it for a container whose site already existed; a file that cannot be removed is emptied and stops nothing, and its folder arrives as the container root\'s own');
+check(strpos($install_nocomment, '--numeric-owner -cf - --no-recursion etc/joinery/sites --recursion "etc/joinery/sites/$site"') !== false
+    && strpos($install_nocomment, 'chmod 755 "$stage/etc/joinery/sites"') !== false
+    && preg_match('/\( set -o pipefail\s+tar -C "\$stage"/', $install_nocomment) === 1,
+    'a quiet copy\'s state names the folder above it too, and a failed archive is not read as a copy that worked');
+$spec_code = (string)file_get_contents($site_root . '/maintenance_scripts/install_tools/_site_run_spec.sh');
+check(strpos($spec_code, 'case "$e" in JOINERY_*=*|UPGRADE_SERVER=*|CLONE_FROM=*|CLONE_KEY=*) continue ;; esac') !== false,
+    'a rebuild keeps nothing a first boot read from the old container\'s environment');
 check(strpos($install_nocomment, 'JOINERY_DB_PASSWORD') === false && strpos($install_nocomment, 'POSTGRES_PASSWORD=%s') === false,
     'no database password reaches site init or a container env file');
 

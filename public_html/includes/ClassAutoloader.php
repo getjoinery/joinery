@@ -16,6 +16,9 @@
  * stat walk when it has not, which is what a probe for a class that does not
  * exist here (an inactive plugin's) comes to.
  *
+ * @version 1.16.0 - restrictToCore($plugin): a core-only process may name one plugin whose includes/ and data/
+ *   classes resolve beside core's while that plugin is active, fixed by the first call; for root's tools that are a plugin's own
+ *   (RootEntry::PLUGIN_PAIRS, specs/root_loads_no_plugin_class.md D5, WP9 part 3)
  * @version 1.15.0 - classesUnder(): the classes declared under given directories, read as text, for a caller
  *   that must know what a plugin declares before the plugin is active (PluginContracts, specs/declared_registration.md WP1)
  * @version 1.14.0 - a process running as root never reads or writes the cached map: it scans the tree itself
@@ -103,6 +106,8 @@ class ClassAutoloader {
 	private static $rebuilt = false;
 	private static $resolving_theme_chain = false;
 	private static $core_only = false;
+	/** The one plugin whose classes a core-only process also resolves (restrictToCore($plugin)), or null. */
+	private static $core_plugin = null;
 	/** True while a miss is being offered to SandboxModels, against re-entry. */
 	private static $in_sandbox_lookup = false;
 	/** class => filepath for plugins allowed in before activation (allowPlugin), never cached. */
@@ -471,12 +476,30 @@ class ClassAutoloader {
 	 * no more privileged than whoever writes the cache; root never reads it
 	 * (skips_cache()). From here on only core's two directories are trusted,
 	 * so allowPlugin() after this call loads nothing: its classes are refused
-	 * by trusted_path(), and each ask costs a scan. A caller that needs both
-	 * has to widen trusted_roots() for the plugin it names.
+	 * by trusted_path(), and each ask costs a scan.
+	 *
+	 * $plugin names one plugin whose includes/ and data/ classes resolve
+	 * beside core's, for a tool that is that plugin's own entry file and has
+	 * to stay core-only otherwise (RootEntry::PLUGIN_PAIRS). They resolve only
+	 * while the plugin is active, as in any other process, so class_exists()
+	 * of one of them is still the answer to "is this plugin switched on
+	 * here": the active set is read when the map is first built, not here,
+	 * which is before the database can be asked. Where the set cannot be read
+	 * the map is core's alone for the run, and that is logged. Core still
+	 * wins a name both declare. Nothing else of the plugin is let in: not its
+	 * vendor/, not a theme. The first call in a process fixes the
+	 * answer: a later call cannot add a plugin or change which one, so code
+	 * that runs afterwards cannot widen what the process loads.
+	 *
+	 * @param string|null $plugin the plugin's directory name, or null for core alone
 	 */
-	public static function restrictToCore() {
+	public static function restrictToCore($plugin = null) {
+		if (!self::$core_only) {
+			$name = $plugin === null ? '' : (string)$plugin;
+			self::$core_plugin = preg_match('/^[A-Za-z0-9_][A-Za-z0-9_-]*$/', $name) === 1 ? $name : null;
+		}
 		self::$core_only = true;
-		// Only core's two directories are trusted from here on.
+		// Only core's two directories, and the named plugin's, are trusted from here on.
 		self::$trusted_roots = null;
 		self::$map = null;
 		self::$prefixes = null;
@@ -665,15 +688,19 @@ class ClassAutoloader {
 	 * Real paths of core includes/ and data/ and of every plugin directory's
 	 * includes/ and data/, active or not: activity is the database's answer,
 	 * and the shape check must not lean on it. A core-only process trusts
-	 * core's two alone, so a map entry naming a plugin's file is refused there
-	 * whoever wrote the map.
+	 * core's two alone, and those of the one plugin it named
+	 * (restrictToCore($plugin)), so a map entry naming any other plugin's
+	 * file is refused there whoever wrote the map.
 	 *
 	 * @return string[]
 	 */
 	private static function trusted_roots() {
 		if (self::$trusted_roots === null) {
 			$dirs = array(PathHelper::getIncludePath('includes'), PathHelper::getIncludePath('data'));
-			foreach (self::$core_only ? array() : (array)glob(PathHelper::getIncludePath('plugins') . '/*', GLOB_ONLYDIR) as $plugin_dir) {
+			$plugin_dirs = self::$core_only
+				? (self::$core_plugin === null ? array() : array(PathHelper::getIncludePath('plugins/' . self::$core_plugin)))
+				: (array)glob(PathHelper::getIncludePath('plugins') . '/*', GLOB_ONLYDIR);
+			foreach ($plugin_dirs as $plugin_dir) {
 				$dirs[] = $plugin_dir . '/includes';
 				$dirs[] = $plugin_dir . '/data';
 			}
@@ -871,7 +898,9 @@ class ClassAutoloader {
 	}
 
 	private static function entry_once() {
-		if (self::skips_cache()) {
+		// A core-only process that also loads one plugin scans too: the
+		// cached map is cut down to core for it, and would lack that plugin.
+		if (self::skips_cache() || self::$core_plugin !== null) {
 			self::rebuild();
 			return;
 		}
@@ -924,7 +953,7 @@ class ClassAutoloader {
 			// Root has no cached map to fall back on, so a set it could not
 			// read leaves it without its plugin classes: said once, since a
 			// tool that probes with class_exists() would skip a step quietly.
-			if (!$complete && !self::$core_only) {
+			if (!$complete && (!self::$core_only || self::$core_plugin !== null)) {
 				error_log('[ClassAutoloader] a process running as root could not read the active plugin set; '
 					. 'its class map covers core only for this run');
 			}
@@ -951,7 +980,8 @@ class ClassAutoloader {
 	/**
 	 * The directories the map is built from: core includes/ and data/, then
 	 * each active plugin's, in that order (first declaration wins, so core
-	 * cannot be shadowed). A core-only process stops after core.
+	 * cannot be shadowed). A core-only process stops after core, or after
+	 * the one plugin it named where that plugin is active.
 	 *
 	 * @param bool $complete set FALSE when the active plugin set is unknown
 	 * @return string[]
@@ -963,6 +993,13 @@ class ClassAutoloader {
 		);
 		$plugins = array();
 		if (self::$core_only) {
+			// After core, so core wins a name both declare; and only while
+			// it is active, the rule every other process's map follows.
+			if (self::$core_plugin !== null && in_array(self::$core_plugin, self::active_plugins($complete), true)) {
+				$plugin_root = PathHelper::getIncludePath('plugins/' . self::$core_plugin);
+				$roots[] = $plugin_root . '/includes';
+				$roots[] = $plugin_root . '/data';
+			}
 			return $roots;
 		}
 		$plugins = self::active_plugins($complete);

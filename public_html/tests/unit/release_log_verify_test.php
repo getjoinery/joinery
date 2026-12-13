@@ -272,8 +272,8 @@ check(strpos($ie, "return \$verdict->verdict === PackageSignature::UNLOGGED ? 'u
 	'a package that did not verify is recorded unlogged or unsigned by its verdict');
 check(substr_count($ie, '$trust = $restricted;') >= 2 && strpos($ie, 'PackageAcknowledgement::warning($verdict->verdict)') !== false,
 	'refused without the acknowledgement, with the warning for its verdict; installed with it under that trust');
-check(strpos($ie, "if (\$trust !== 'signed') {\n\t\tinstall_extension_register_as_web_user") !== false,
-	'its database half runs as the web user, like unsigned');
+check(strpos($ie, "\tinstall_extension_register_as_web_user(\$type, \$name);\n\tif (!install_extension_is_root()) {\n\t\tinstall_extension_register(\$type, \$name, \$manager);") !== false,
+	'its database half runs as the web user, as every package\'s does');
 check(strpos($ie, "if (\$trust === 'signed') {\n\t\treturn;") !== false, 'and it is recorded, emailed and logged like unsigned');
 check(strpos($ie, "install_extension_verify(\$dir, \$tree_rel . \$staged_name, true)") !== false, 'an upload is verified as a fresh archive');
 

@@ -44,6 +44,9 @@
 # Cron (user1 on dev, no sudo needed):
 #   * * * * * /var/www/html/joinerytest/maintenance_scripts/dev_tools/follow_main.sh >> /var/www/html/joinerytest/logs/follow_main.log 2>&1
 #
+# @version 1.10 - a scratch clone (FOLLOW_MAIN_REPO) no longer asks this box whether a publish is building, nor
+#               holds its scheduled-task passes: any command line on the box naming the publish script
+#               stopped the test's pull (a wide gate, 12-13). FOLLOW_MAIN_PUBLISH_BUILDING names its stand-in.
 # @version 1.9 - clears the release files a publish left in a plugin or theme folder main dropped (step 5);
 #               vendorprobe's folder outlived its removal (4ff27c7fd) and every run on dev warned of it
 # @version 1.8 - postgres over the socket, not -h localhost: the developer's account signs in by the joinery_admin map (specs/postgres_superuser_peer_auth.md); ~/.pgpass answers the socket too until then
@@ -100,6 +103,12 @@ flock -n 9 || exit 0   # the previous minute's run is still going
 
 # A publish reads both checkouts; while one is building neither moves.
 publish_building() {
+    # A scratch clone (FOLLOW_MAIN_REPO) is no part of this box's publish: it is
+    # building only while the file its caller names exists.
+    if [ -n "${FOLLOW_MAIN_REPO:-}" ]; then
+        [ -n "${FOLLOW_MAIN_PUBLISH_BUILDING:-}" ] && [ -e "$FOLLOW_MAIN_PUBLISH_BUILDING" ]
+        return
+    fi
     local building
     building="$(psql -w -U postgres -d joinerytest -Atc "SELECT count(*) FROM mjb_management_jobs
         WHERE mjb_job_type = 'publish_upgrade' AND mjb_status IN ('queued', 'pending', 'running')
@@ -228,6 +237,7 @@ schema_owed() {
 # for a pass already under way to finish; the hold ends when this script exits
 # and the session's input closes. Not getting it only means running unheld.
 hold_task_passes() {
+    [ -z "${FOLLOW_MAIN_REPO:-}" ] || return 0   # a scratch clone holds nothing of this box's
     coproc TASK_HOLD { psql -w -U postgres -d "${FOLLOW_MAIN_DB:-joinerytest}" -Atq 2>/dev/null; }
     printf '%s\n' "SELECT pg_advisory_lock_shared(hashtext('scheduled_tasks'), hashtext('test_hold'));" \
         "SET lock_timeout = '90s';" \

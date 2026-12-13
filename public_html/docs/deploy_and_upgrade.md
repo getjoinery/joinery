@@ -422,6 +422,16 @@ four steps:
    `HEAD`, and writes nothing to the shared index. It refuses a message that
    breaks the rules above and drops an agent's attribution lines from the end.
 
+**Cards.** A commit that finishes a card on the work board is prepared with
+`--card N` (repeatable, before the `--`). `work NAME --commit` shows the cards
+with the commit and, once it is pushed, marks each done (`card done N`). A
+release ships the cards that were done when it was published: they move to
+the board's Released list and whatever they follow hears the version (see
+[Tracking](tracking.md)). A release holds every commit that was public when
+it was published, so a card marked done only after its commit is pushed
+never hears of a release that does not hold its work. The message never
+names a card.
+
 **File modes.** The host converger sets the mode of every file under the roots
 its ownership walk names (`EXEC_ROOTS` in `_plugin_installers_start.sh`:
 `public_html/`, `maintenance_scripts/`, `vendor/`): a `*.sh` at 755, anything
@@ -433,7 +443,7 @@ anyone made, so dev's `follow_main.sh` and every git call a publish makes
 (`ReleaseCommit`) ignore modes (`core.fileMode=false`).
 
 When no agent can run those steps, `work NAME --prepare [--all | PATH...]
-[--message-file FILE]` does all four from a terminal. Its files are the PATHs named, or those NAME edited directly;
+[--message-file FILE] [--card N]...` does all four from a terminal. Its files are the PATHs named, or those NAME edited directly;
 `--all` adds every file no other running session appears in. A shell command
 that merely mentioned a file is logged too, but it is a guess and never puts a
 file in the commit. It asks for the subject and bullets unless `--message-file`
@@ -582,7 +592,7 @@ Universal installer for Docker and bare-metal deployments. Supports `--themes` f
 **Features:**
 - Git-based deployment from repository
 - Pre-deployment validation (PHP syntax, bootstrap tests)
-- Automatic rollback on failure (trap-based)
+- Automatic rollback on failure, by the script's own exit trap in shell: the failed code is kept as `public_html_failed_<time>`, and `public_html_last` is put back together with the `maintenance_scripts` kept in `public_html_last/.release_last`. The database is not rolled back: a rollback after `update_database` started says so
 - Preserves extensions marked `receives_upgrades: false`
 - Composer integration and database migrations
 
@@ -1123,6 +1133,8 @@ Root runs the site's PHP only through its own tools: the short list `RootEntry::
 - Where the switch cannot be made the script stops with `Not run: ... It is not run as root.` and exit 70. It never carries on as root.
 - Each such script is noted once in `/var/lib/joinery/sites/<site>/unlisted_root_scripts.log`.
 - A lock root holds is never handed to a process that runs as the web user, which could hold it after the run or let it go during it. Root's shell scripts hold their locks on descriptor 9: a shell call that starts a web-user process, or a site script that becomes one, closes it for that child (`9>&-`), and `DeploymentHelper::asWebUser()` ends its command with the same. A lock PHP takes as root is opened close-on-exec (`fopen` mode `e`), as the upgrade lock is.
+- A listed tool resolves core's classes alone: no plugin's class, no theme's copy of a core class, no plugin's library. A plugin class it names is a missing class, and a `class_exists()` probe for one answers no. The step of a root tool that needs a plugin's code is a child it starts as the web user (`DeploymentHelper::asWebUser()`), as the upgrade, `install_bundle.php`, `install_extension.php` and the test runner do.
+- Three listed tools are the server manager's own files and resolve that one plugin's classes beside core's while it is active (`RootEntry::PLUGIN_PAIRS`): the two publishing tools and the package fix runner.
 - Adding a tool to the list is a decision about what root runs: the tool must load only core.
 
 ### Installing an uploaded package
@@ -1144,9 +1156,9 @@ copies the staged directory into a temporary directory of its own, and asks
 (see [What root verifies before a deploy](#what-root-verifies-before-a-deploy)).
 
 - **`signed`** — the bytes are exactly what our release key signed, whoever
-  queued the request. Root copies them into the tree and runs the database
-  half (tables, migrations, the row) as it does for a marketplace install. The
-  row records `plg_trust = 'signed'` (`thm_trust` for a theme).
+  queued the request. Root copies them into the tree, as it does for a
+  marketplace install. The row records `plg_trust = 'signed'` (`thm_trust`
+  for a theme).
 - **anything else** — `unlogged` (signed by our release key but not shown to
   be in the public release log) included — the request fails with exit 3 and the verdict in its
   transcript, the staged bytes stay where they are, and the request panel on
@@ -1163,9 +1175,7 @@ copies the staged directory into a temporary directory of its own, and asks
   for the session the acknowledgement names, was fresh when the warning was
   answered, the acknowledgement is under fifty minutes old, and the requester
   is a live superadmin) and installs under the **unsigned restrictions**:
-  the database half runs as `www-data` (`install_extension.php` re-executes
-  itself with `--register` under `runuser`, and refuses rather than falling
-  back to root when it cannot); root then records `plg_trust = 'unsigned'`,
+  root records `plg_trust = 'unsigned'`,
   writes an `unsigned_package_installed` event-log row, and emails every
   superadmin the name, version, approver, time and address with the warning
   repeated. A package whose verdict was `unlogged` takes the same path with
@@ -1180,6 +1190,15 @@ copies the staged directory into a temporary directory of its own, and asks
 The marketplace has no acknowledgement path: it is first-party only, so a
 marketplace archive that does not verify is a publishing defect and
 `install_plugin` / `install_theme` refuse it outright.
+
+The database half of any install (tables, migrations, the row) is the
+package's own code, so root never runs it, whoever built the package:
+`install_extension.php` re-executes itself with `--register` as `www-data`
+(`DeploymentHelper::asWebUser()`), and refuses rather than falling back to
+root when it cannot. The email that tells the superadmins of an unsigned
+install is sent by such a child too (`--tell-admins`), since sending mail
+reaches the mail plugins; the row's trust value and the event log row are
+root's.
 
 **On a host that refuses unsigned packages** (`unsigned_packages=refuse` in
 `/etc/joinery/host_restrictions/restrictions`, read through `HostRestrictions`;

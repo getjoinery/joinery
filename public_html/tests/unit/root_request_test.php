@@ -21,6 +21,7 @@
  *
  * Run: php tests/unit/root_request_test.php
  *
+ * @version 1.12 - install_extension.php runs no database half as root, signed package or not
  * @version 1.11 - fifteen kinds: publish_upgrade, only a republish of the signed release a site runs
  * @version 1.10 - the removal calls pass the request's install id (spec plugin_install_identity A10)
  * @version 1.9 - scratch queue and site are harness_scratch_dir(), removed however the run ends
@@ -102,10 +103,24 @@ $move_at   = strpos($installer, 'install_extension_copy_tree($dir, $target)');
 check($verify_at !== false && $move_at !== false && $verify_at < $move_at,
 	'the installer verifies the staged copy before it moves it');
 check(strpos($installer, "install_extension_register_as_web_user(\$type, \$name)") !== false
-	&& strpos($installer, "runuser") !== false,
-	'an acknowledged unsigned package runs its database half as the web user, never root');
-check(strpos($installer, "refusing to run them as root") !== false,
+	&& strpos($installer, "install_extension_child(\$type, \$name, '--register', null)") !== false,
+	'a package runs its database half as the web user, never root');
+check(substr_count($installer, "refusing to run it as root") === 1 && strpos($installer, "if (\$rc === null) {\n\t\tfwrite(STDERR, \"install_extension: the \$type's database half was not run; refusing to run it as root") !== false,
 	'and refuses rather than falling back to root when it cannot switch accounts');
+check(substr_count($installer, "\$as = DeploymentHelper::asWebUser('/usr/bin/php ' . escapeshellarg(__FILE__)") === 1 && strpos($installer, 'command -v runuser') === false && strpos($installer, 'PHP_BINARY') === false,
+	'both of root\'s children are started through asWebUser(), with its clean environment: no hand-built runuser line');
+check(substr_count($installer, 'EmailSender::') === 1 && strpos($installer, "if (EmailSender::quickSend(\$to, \$subject, \$body)) {\n\t\t\t\t\$sent++;") !== false
+	&& strpos($installer, "if (install_extension_is_root()) {\n\t\t\$rc = install_extension_child(\$type, \$name, '--tell-admins'") !== false,
+	'the email to the superadmins is sent only by a process that is not root, and counts only mail the sender took');
+check(strpos($installer, "return function_exists('posix_geteuid') ? (posix_geteuid() === 0) : (trim((string)shell_exec('id -u')) === '0');") !== false
+	&& strpos((string)file_get_contents(PathHelper::getIncludePath('includes/DeploymentHelper.php')), "\$is_root = function_exists('posix_geteuid') ? (posix_geteuid() === 0) : (trim((string)shell_exec('id -u')) === '0');") !== false
+	&& preg_match('/function_exists\(\'posix_geteuid\'\) && posix_geteuid\(\) !== 0/', $installer) === 0,
+	'the installer asks whether it is root the way asWebUser() does, so a child can never be handed back to start itself again');
+check(preg_match('/^\s*install_extension_register\(\$type, \$name, \$manager\);/m', $installer) === 1
+	&& substr_count($installer, "install_extension_register(\$type, \$name, \$manager);") === 2
+	&& substr_count($installer, "if (!install_extension_is_root()) {\n\t\tinstall_extension_register(\$type, \$name, \$manager);") === 1
+	&& substr_count($installer, "if (!install_extension_is_root()) {\n\t\t\tinstall_extension_register(\$type, \$name, \$manager);") === 1,
+	'the database half runs in this process only where the process is not root, signed package or not, --register included');
 check(strpos($installer, "'unsigned_package_installed'") !== false
 	&& strpos($installer, 'EmailSender::quickSend($to, $subject, $body)') !== false,
 	'every superadmin is emailed and the event log has a row');

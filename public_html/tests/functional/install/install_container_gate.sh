@@ -141,10 +141,22 @@ assert_installed_state() {
     cron_count="$(docker exec "$SITENAME" sh -c "grep -rl process_scheduled_tasks.php /etc/cron.d/ 2>/dev/null | wc -l" 2>/dev/null || echo probe-failed)"
     chk "[$phase] exactly one cron.d file runs the task runner" "$cron_count" "1"
 
-    # The env-file handoff. _site_init.sh runs inside the container on first
+    # The names install.sh hands a first boot, read from its own list, so a new
+    # input is checked here without this gate being touched.
+    local FIRST_BOOT_NAMES
+    FIRST_BOOT_NAMES="$(sed -n '/^SITE_INIT_ENV_INPUTS=(/,/^)/p' "$TOOLS/install.sh" | grep -oE 'JOINERY_[A-Z_]+' | sort -u | paste -sd '|')|UPGRADE_SERVER"
+    chk "[$phase] install.sh's list of first boot inputs was read" "$([ "$(tr '|' '\n' <<< "$FIRST_BOOT_NAMES" | wc -l)" -ge 20 ] && echo read)" "read"
+    # The first boot's inputs. _site_init.sh runs inside the container on first
     # boot, so the admin email and upgrade source chosen on the host reach it
-    # only through the run-time env file — an export alone never crossed, and
-    # both were silently dropped.
+    # only through the inputs file install.sh puts into the container — an
+    # export alone never crossed, and both were silently dropped. None of it
+    # is the container's environment, and the file is gone once it is read.
+    chk "[$phase] the container's environment carries nothing a first boot read" \
+        "$(docker exec "$SITENAME" env 2>/dev/null | grep -cE "^(${FIRST_BOOT_NAMES})=" || true)" "0"
+    chk "[$phase] no process in the container holds one in its environment" \
+        "$(docker exec "$SITENAME" sh -c 'grep -lzE "^('"$FIRST_BOOT_NAMES"')=" /proc/[0-9]*/environ 2>/dev/null | wc -l' 2>/dev/null)" "0"
+    chk "[$phase] the first boot's inputs file is gone" \
+        "$(docker exec "$SITENAME" sh -c 'test -e /etc/joinery/first_boot_inputs && echo there || echo gone' 2>/dev/null)" "gone"
     local admin_email
     admin_email="$(docker exec "$SITENAME" su -c "psql -d $SITENAME -tAc \"SELECT usr_email FROM usr_users WHERE usr_user_id = 1\"" postgres 2>/dev/null || echo probe-failed)"
     chk "[$phase] admin account carries the --admin-email address" "$admin_email" "$ADMIN_EMAIL"

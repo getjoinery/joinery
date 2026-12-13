@@ -1,4 +1,6 @@
 # Joinery Docker Template
+# VERSION 6.6 - The header describes the first boot's inputs as the file they are (install.sh 3.71); no
+#               instruction changed.
 # VERSION 6.5 - BASE_IMAGE_VERSION's default follows install.sh 3.33 to 2.3 (sshd hardening moved out of
 #               do_server_setup, which the base hashes; spec beta_break_glass_root_access).
 # VERSION 6.4 - The finished image drops Ubuntu's docker-clean apt rule. It deletes every downloaded
@@ -184,19 +186,14 @@
 #   SITENAME          - Site directory name (default: dockertest)
 #   DOMAIN_NAME       - Domain for VirtualHost (default: localhost)
 #
-# Runtime Environment Variables:
-#   POSTGRES_PASSWORD - Database password (required). Supplied at `docker run`
-#                       via --env-file, never as a build argument: a build arg
-#                       promoted to ENV stays in the image, readable through
-#                       docker inspect and docker history long after the
-#                       container is gone.
-#   JOINERY_ADMIN_EMAIL    - Address for the site's admin account (optional;
-#                            the seeded admin@example.com stays without it)
-#   JOINERY_ADMIN_PASSWORD - Owner-chosen admin password (optional; one is
-#                            generated into config/admin_credentials.txt
-#                            when absent)
-#   UPGRADE_SERVER         - Where the site records its upgrades as coming
-#                            from (optional)
+# First boot inputs:
+#   The container is given no secret in its environment. What its first boot
+#   reads (JOINERY_ADMIN_EMAIL, JOINERY_ADMIN_PASSWORD, the mail and backup
+#   keys, UPGRADE_SERVER and the rest of install.sh's SITE_INIT_ENV_INPUTS)
+#   is a root-only file, /etc/joinery/first_boot_inputs, that install.sh puts
+#   into the container before it starts; _site_init.sh reads it and deletes
+#   it. A build argument promoted to ENV would stay in the image, and an
+#   environment variable stays with the container for its life.
 
 # BASE_IMAGE_VERSION must be declared before FROM so it can be used in FROM.
 # Default matches the version install.sh always passes via --build-arg; the
@@ -213,14 +210,12 @@ ENV DEBIAN_FRONTEND=noninteractive
 ENV SITENAME=${SITENAME}
 ENV DOMAIN_NAME=${DOMAIN_NAME}
 
-# POSTGRES_PASSWORD is deliberately NOT a build argument and NOT baked in here.
-# A build arg promoted to ENV puts the database superuser password in the image:
-# `docker inspect` prints it, `docker history` keeps it in the layers, and it
-# survives `docker rm` and travels with the image if it is ever exported or
-# pushed. It was also visible in `ps` for the whole build, since --build-arg is
-# argv. The CMD needs it only at first run, so install.sh supplies it at
-# `docker run` time with --env-file — a file, not -e, which would put it back in
-# argv. Measured on a live image 2026-08-06: 7 history layers carried it.
+# No password is a build argument or baked in here. A build arg promoted to ENV
+# puts it in the image: the engine's inspect prints it, the image history keeps
+# it in the layers, and it travels with the image if it is ever exported or
+# pushed; it is also in ps for the whole build, since --build-arg is argv. The
+# database needs none (root signs in by peer), and what first boot reads
+# arrives as a file (First boot inputs, above).
 
 # Copy source files
 # System dependencies (Apache, PHP, PostgreSQL, Composer, cron) come from joinery-base.

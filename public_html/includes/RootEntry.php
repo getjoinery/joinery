@@ -20,13 +20,26 @@
  * and carries on. It fails closed: where the switch cannot be made the
  * process stops with exit EXIT_STILL_ROOT. It never carries on as root. A
  * root process with no entry script (php -r) that loads the site is moved
- * the same way, and nothing can list it.
+ * the same way, and nothing can list it; its note names what started it.
+ *
+ * A listed tool stays root and resolves core's classes alone (D2): no
+ * plugin's class, no theme's copy of a core class, no plugin's library. A
+ * plugin class it names is then a missing class, which is loud, and a
+ * class_exists() probe for one answers no. The step of a root tool that
+ * needs a plugin's code is a child it starts as the web user
+ * (DeploymentHelper::asWebUser()). The exception is PLUGIN_PAIRS (D5): a
+ * listed tool that is a plugin's own file resolves that one plugin's classes
+ * too, while the plugin is active.
  *
  * The note goes to root's directory, never the site's logs/: that folder is
  * the web user's, and a file root appends to there could be swapped for a
  * link. Where root has no directory for the site (a scratch site, a box no
  * converger has run on) nothing is written.
  *
+ * @version 1.6 - the note of a run with no script names what started it (startedBy()): the parent's program
+ *                and its script file, never another argument
+ * @version 1.5 - a listed tool loads core's classes alone (ClassAutoloader::restrictToCore()), and the
+ *                three that are the server manager's own files load that one plugin beside core (PLUGIN_PAIRS)
  * @version 1.4 - ACTS is true: the rule acts
  * @version 1.3 - ROOT_TOOLS takes verify_backup.php (verify_backup.sh reads root's chain folder and key);
  *                PathHelper calls act() where ACTS says so
@@ -50,10 +63,8 @@ final class RootEntry {
 	 * purpose, and the other choice would hand the machine's backup key to
 	 * the web user. create_install_sql.php is the publish's own child: it writes the
 	 * install's SQL into the tree a release is built from, on a box that
-	 * publishes. The last three load the server manager as root: the two publishing
-	 * tools, the one named plugin exception (D5), and the package fix runner,
-	 * listed as what is root today (whether it stays a D5 pair is the owner's
-	 * to decide before listed tools run core-only, spec WP9 Q6).
+	 * publishes. The last three are the server manager's own files and load
+	 * it as root (PLUGIN_PAIRS).
 	 */
 	const ROOT_TOOLS = array(
 		'public_html/utils/upgrade.php',
@@ -78,6 +89,20 @@ final class RootEntry {
 		'public_html/plugins/server_manager/includes/publish_upgrade.php',
 		'public_html/plugins/server_manager/utils/write_commit_map.php',
 		'public_html/plugins/server_manager/includes/package_fix_auto.php',
+	);
+
+	/**
+	 * The listed tools that are a plugin's own file, and the one plugin each
+	 * loads beside core as root while that plugin is active (D5): the two publishing tools, on a box that
+	 * publishes, and the package fix runner, on a box that issues or mirrors
+	 * the fix channel. The runner is here as what it is today; whether it is
+	 * split so that root only builds and writes the one file is the owner's
+	 * to decide (spec Q6). Every other listed tool loads core alone.
+	 */
+	const PLUGIN_PAIRS = array(
+		'public_html/plugins/server_manager/includes/publish_upgrade.php' => 'server_manager',
+		'public_html/plugins/server_manager/utils/write_commit_map.php' => 'server_manager',
+		'public_html/plugins/server_manager/includes/package_fix_auto.php' => 'server_manager',
 	);
 
 	/**
@@ -135,7 +160,13 @@ final class RootEntry {
 			if ($dir === null || @fileowner($dir) !== 0 || (((int)@fileperms($dir)) & 0022) !== 0) {
 				return;
 			}
-			self::note(self::label($script, $site_root), $dir);
+			$label = self::label($script, $site_root);
+			if ($label === '(no entry script)') {
+				// Nothing else says what the run was: name what started it.
+				$by = self::startedBy();
+				$label = $by === '' ? $label : '(no entry script, started by ' . $by . ')';
+			}
+			self::note($label, $dir);
 		} catch (Throwable $e) {
 			// A report must never be why a tool failed.
 		}
@@ -156,6 +187,9 @@ final class RootEntry {
 	 * web user has no business reading. The working directory is kept when
 	 * the web user can open it, so a relative argument still names the same
 	 * file, and becomes the account's home when it cannot.
+	 *
+	 * A listed tool stays root and from here on resolves core's classes
+	 * alone, with the one plugin PLUGIN_PAIRS names for it.
 	 *
 	 * Only the command line is covered: another way to run PHP by hand as
 	 * root (php-cgi, phpdbg) returns at the first line.
@@ -178,7 +212,9 @@ final class RootEntry {
 			return;
 		}
 		$script = self::entryScript();
-		if (self::listed($script, PathHelper::getSiteRoot())) {
+		$site_root = PathHelper::getSiteRoot();
+		if (self::listed($script, $site_root)) {
+			ClassAutoloader::restrictToCore(self::pairedPlugin($script, $site_root));
 			return;
 		}
 		$name = DeploymentHelper::WEB_USER;
@@ -258,6 +294,12 @@ final class RootEntry {
 		return $relative !== null && in_array($relative, self::ROOT_TOOLS, true);
 	}
 
+	/** The plugin a listed entry script loads beside core as root (PLUGIN_PAIRS), or null for core alone. */
+	public static function pairedPlugin(string $script, string $site_root): ?string {
+		$relative = self::relative($script, $site_root);
+		return $relative === null ? null : (self::PLUGIN_PAIRS[$relative] ?? null);
+	}
+
 	/**
 	 * The name a note gives an entry script. A script under the site root, or
 	 * the agent's signed copy of one, is named by its path under the site
@@ -274,6 +316,34 @@ final class RootEntry {
 			return self::clean($real);
 		}
 		return self::clean($relative);
+	}
+
+	/**
+	 * What started a process, for the note of a run with no script: the
+	 * parent's program name and, where its first argument is a file, that
+	 * file. Never another argument: a command line can hold a secret, and a
+	 * management node reads this note. '' where the parent cannot be read.
+	 */
+	public static function startedBy(?int $ppid = null): string {
+		$ppid = $ppid ?? (function_exists('posix_getppid') ? posix_getppid() : 0);
+		$raw = $ppid > 0 ? @file_get_contents('/proc/' . $ppid . '/cmdline') : false;
+		if (!is_string($raw) || trim($raw, "\0") === '') {
+			return '';
+		}
+		$argv = explode("\0", rtrim($raw, "\0"));
+		$by = basename($argv[0]);
+		$first = $argv[1] ?? '';
+		if ($first !== '' && $first[0] !== '-') {
+			if ($first[0] !== '/') {
+				$cwd = @readlink('/proc/' . $ppid . '/cwd');
+				$first = is_string($cwd) ? $cwd . '/' . $first : '';
+			}
+			$real = $first !== '' ? realpath($first) : false;
+			if ($real !== false && is_file($real)) {
+				$by .= ' ' . $real;
+			}
+		}
+		return self::clean($by);
 	}
 
 	/** A script's path under the site root or under the signed copies, or null when it is under neither. */
