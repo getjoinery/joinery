@@ -4,6 +4,9 @@
 # plus upstream's security patches, as every binary package that source makes
 # (specs/package_fixes_ahead_of_ubuntu.md WP1).
 #
+# Version: 1.9 - the build is not started under nice: the package's own tests run in it, and glibc's
+#                posix/tst-nice fails when it starts above nice 9. The runner's service yields the
+#                processor by weight (CPUWeight in security_check.sh)
 # Version: 1.8 - once the build account has run, root reads and writes nothing under its folder: the test
 #                logs, the staged repository and the archive are in a folder of root's own, the account's
 #                processes are stopped (all at once, then checked) before anything it left is read, and
@@ -568,7 +571,9 @@ stop_builder() {
 opts="parallel=$(nproc)"
 [[ "$TEST_CMD" == "default" ]] || opts="$opts nocheck"
 say "building ${SOURCE} ${VERSION} as ${BUILDER} (the package's own tests: ${TEST_CMD})"
-DEB_BUILD_OPTIONS="$opts" as_builder nice -n 19 ionice -c 2 -n 7 dpkg-buildpackage -b -us -uc -rfakeroot > "$OWN/build.log" 2>&1 \
+# No nice here: the package's own tests run inside this, and one that tests nice itself (glibc's
+# posix/tst-nice) fails when it starts above nice 9. The runner's service yields by CPUWeight.
+DEB_BUILD_OPTIONS="$opts" as_builder ionice -c 2 -n 7 dpkg-buildpackage -b -us -uc -rfakeroot > "$OWN/build.log" 2>&1 \
     || { tail -n 40 "$OWN/build.log" >&2; die "${SOURCE} did not build"; }
 if [[ "$TEST_CMD" != "default" ]]; then
     as_builder bash -c "$TEST_CMD" > "$OWN/test.log" 2>&1 \
