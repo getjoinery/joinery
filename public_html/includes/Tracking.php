@@ -58,6 +58,7 @@
  *
  * See docs/tracking.md.
  *
+ * @version 1.2.0 - release_finished(): a release ships what the tracker holds finished
  * @version 1.1.0 - sources and trackers are declared classes (TrackingSource, TrackingTracker); no bootstrap is loaded
  * @version 1.0.0
  */
@@ -136,6 +137,7 @@ class Tracking {
 			'describe' => array($tracker, 'describe'),
 			'note'     => array($tracker, 'note'),
 			'released' => array($tracker, 'released'),
+			'finished_before' => array($tracker, 'finished_before'),
 		);
 	}
 
@@ -402,6 +404,31 @@ class Tracking {
 		}
 		self::call(self::$trackers, $tracker, 'released', array($ref, $detail));
 		return $n;
+	}
+
+	/**
+	 * A release made at $time shipped everything a tracker held finished by
+	 * then: each such thing is released() with $detail (for us a version).
+	 * The tracker alone says which things those are; nothing names them
+	 * anywhere else. $time is a database timestamp (UTC).
+	 *
+	 * @return array{things:int, tickets:int}
+	 */
+	public static function release_finished(string $tracker, string $detail, string $time): array {
+		self::boot();
+		$done = array('things' => 0, 'tickets' => 0);
+		if (!self::is_key($tracker)) {
+			return $done;
+		}
+		$refs = self::call(self::$trackers, $tracker, 'finished_before', array($time), array());
+		foreach (is_array($refs) ? $refs : array() as $ref) {
+			if (!self::is_ref((string)$ref)) {
+				continue;
+			}
+			$done['tickets'] += self::released($tracker, (string)$ref, $detail);
+			$done['things']++;
+		}
+		return $done;
 	}
 
 	// ------------------------------------------------------------------

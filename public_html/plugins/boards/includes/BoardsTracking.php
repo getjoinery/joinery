@@ -12,12 +12,19 @@
  *
  * Finished is the card's done tick (bcd_is_done). A column can set it: a card
  * arriving in a list whose role is "done" is ticked, and one leaving such a
- * list for another is unticked (applyListRole()). A list whose role is
- * "shipped" is where a card goes when a release names it (released()).
+ * list for another is unticked (applyListRole()).
+ *
+ * A board the site's admin names in the setting boards_release_boards
+ * follows its cards to a release: the cards waiting in its done list when a
+ * release was published are the ones that release ships (finishedBefore()),
+ * and each then moves to the board's "shipped" list, still ticked
+ * (released()). Nothing names a card anywhere else: where the card sits is
+ * the whole record. No other board is touched by a release.
  *
  * Archiving or deleting a card that is not finished lets its tickets go, so
  * each returns to its source's own list of things that need a person.
  *
+ * @version 1.2.0 - a release ships the cards waiting in the done list of a board named in boards_release_boards (finishedBefore()); released() moves the card and keeps its tick
  * @version 1.1.0 - the tracker is a declared class (BoardsCardTracker); nothing registers from the bootstrap
  * @version 1.0.0
  */
@@ -83,9 +90,7 @@ class BoardsTracking {
 
 	/**
 	 * A release shipped what the card was for. The card says so, and moves to
-	 * its board's "shipped" list when there is one. A card with nothing left
-	 * to check (no unfinished checklist item) is ticked done instead, since
-	 * nothing waits on a person.
+	 * its board's "shipped" list when there is one, keeping its done tick.
 	 */
 	public static function released(string $ref, string $detail): void {
 		$found = self::cardAndBoard($ref);
@@ -98,23 +103,68 @@ class BoardsTracking {
 		}
 		Boards::log((int)$board->key, (int)$card->key, null, self::VERB_RELEASED, array('detail' => $detail));
 
-		$q = DbConnector::GetPreparedStatement(
-			'SELECT COUNT(*) FROM bci_checklist_items bci JOIN bck_checklists bck ON bck.bck_checklist_id = bci.bci_bck_checklist_id
-			  WHERE bck.bck_bcd_card_id = ? AND bci.bci_is_done = false');
-		$q->execute(array((int)$card->key));
-		$waiting = (int)$q->fetchColumn() > 0;
-
 		$shipped = self::listWithRole((int)$board->key, BoardList::ROLE_SHIPPED);
-		if ($waiting && $shipped !== null && (int)$card->get('bcd_bls_list_id') !== (int)$shipped->key) {
-			BoardsCards::move($card, $board, $shipped, 0, null, null);
-		} elseif (!$waiting && !Boards::flag($card->get('bcd_is_done'))) {
-			$done = self::listWithRole((int)$board->key, BoardList::ROLE_DONE);
-			if ($done !== null && (int)$card->get('bcd_bls_list_id') !== (int)$done->key) {
-				BoardsCards::move($card, $board, $done, 0, null, null);
-			} else {
-				BoardsCards::update($card, $board, 0, array('is_done' => true));
+		if ($shipped !== null && (int)$card->get('bcd_bls_list_id') !== (int)$shipped->key) {
+			try {
+				BoardsCards::move($card, $board, $shipped, 0, null, null);
+			} catch (\Throwable $e) {
+				// The card says it was released and stays where it is; no release tells it again.
+				error_log('[Boards] card ' . (int)$card->key . ' was released in ' . $detail . ' but could not move to the shipped list: ' . $e->getMessage());
 			}
 		}
+	}
+
+	const RELEASE_BOARDS_SETTING = 'boards_release_boards';
+
+	/** The boards the site's admin said follow this site's releases: their ids. */
+	public static function releaseBoards(): array {
+		$ids = array();
+		foreach (explode(',', (string)Globalvars::get_instance()->get_setting(self::RELEASE_BOARDS_SETTING)) as $id) {
+			if (ctype_digit(trim($id)) && (int)trim($id) > 0) {
+				$ids[(int)trim($id)] = (int)trim($id);
+			}
+		}
+		return array_values($ids);
+	}
+
+	/**
+	 * The cards a release published at $time ships: every live card that was
+	 * already waiting in a done list then, on a board that follows releases
+	 * (releaseBoards()), and that no release has told since it got there.
+	 *
+	 * A card waits from when it last arrived in the list it is in (its newest
+	 * move there, else its creation), so one dropped on the done list after
+	 * the release was published waits for the next.
+	 *
+	 * @param string $time a database timestamp (UTC)
+	 * @param int[]|null $boards stands in for releaseBoards()
+	 * @return string[] card ids, oldest first
+	 */
+	public static function finishedBefore(string $time, ?array $boards = null): array {
+		$boards = array_values(array_filter(array_map('intval', $boards ?? self::releaseBoards())));
+		if ($boards === array()) {
+			return array();
+		}
+		$q = DbConnector::GetPreparedStatement(
+			"SELECT c.bcd_card_id
+			   FROM bcd_cards c
+			   JOIN bls_lists l ON l.bls_list_id = c.bcd_bls_list_id
+			   JOIN bbd_boards b ON b.bbd_board_id = c.bcd_bbd_board_id
+			   CROSS JOIN LATERAL (
+			        SELECT COALESCE(MAX(a.bac_create_time), c.bcd_create_time) AS since
+			          FROM bac_activity a
+			         WHERE a.bac_bcd_card_id = c.bcd_card_id AND a.bac_verb = 'card.moved'
+			           AND a.bac_data->>'to_list_id' = c.bcd_bls_list_id::text) w
+			  WHERE l.bls_role = ? AND l.bls_archived_time IS NULL
+			    AND c.bcd_delete_time IS NULL AND c.bcd_archived_time IS NULL AND c.bcd_is_template = false
+			    AND b.bbd_delete_time IS NULL AND b.bbd_archived_time IS NULL
+			    AND c.bcd_bbd_board_id IN (" . implode(',', array_fill(0, count($boards), '?')) . ")
+			    AND w.since <= ?::timestamp
+			    AND NOT EXISTS (SELECT 1 FROM bac_activity r WHERE r.bac_bcd_card_id = c.bcd_card_id
+			                     AND r.bac_verb = ? AND r.bac_create_time >= w.since)
+			  ORDER BY c.bcd_card_id");
+		$q->execute(array_merge(array(BoardList::ROLE_DONE), $boards, array($time, self::VERB_RELEASED)));
+		return array_map('strval', $q->fetchAll(PDO::FETCH_COLUMN));
 	}
 
 	/** The board's first live list with a role, or null. */
@@ -141,13 +191,15 @@ class BoardsTracking {
 
 	/**
 	 * The card went from a list with one role to a list with another. Into a
-	 * "done" list ticks it; out of one, to a list that is not, unticks it.
+	 * "done" list ticks it; out of one, to a list that is not, unticks it. A
+	 * "shipped" list holds finished cards too, so a card going from done to
+	 * shipped keeps its tick.
 	 */
 	public static function applyListRole(BoardCard $card, Board $board, string $from_role, string $to_role, int $user_id): void {
 		$is_done = Boards::flag($card->get('bcd_is_done'));
 		if ($to_role === BoardList::ROLE_DONE && !$is_done) {
 			BoardsCards::update($card, $board, $user_id, array('is_done' => true));
-		} elseif ($from_role === BoardList::ROLE_DONE && $to_role !== BoardList::ROLE_DONE && $is_done) {
+		} elseif ($from_role === BoardList::ROLE_DONE && $to_role !== BoardList::ROLE_DONE && $to_role !== BoardList::ROLE_SHIPPED && $is_done) {
 			BoardsCards::update($card, $board, $user_id, array('is_done' => false));
 		}
 	}
@@ -274,4 +326,5 @@ class BoardsCardTracker implements TrackingTracker {
 	public function describe(string $ref, $session): ?array { return BoardsTracking::describe($ref, $session); }
 	public function note(string $ref, string $text): void { BoardsTracking::note($ref, $text); }
 	public function released(string $ref, string $detail): void { BoardsTracking::released($ref, $detail); }
+	public function finished_before(string $time): array { return BoardsTracking::finishedBefore($time); }
 }

@@ -10,11 +10,13 @@
  *       { "key": "boards.card", "class": "BoardsCardTracker" } ] }
  *
  * The class takes no constructor arguments and answers key() with the
- * declared key. note() and released() may be called with no one signed in.
+ * declared key. note(), released() and finished_before() may be called with
+ * no one signed in.
  * A method that throws is logged and skipped.
  *
  * See docs/tracking.md.
  *
+ * @version 1.1.0 - finished_before(): what a release ships is what the tracker holds finished
  * @version 1.0.0
  */
 interface TrackingTracker {
@@ -39,4 +41,13 @@ interface TrackingTracker {
 
 	/** A release shipped what a tracked thing was for; $detail names it. */
 	public function released(string $ref, string $detail): void;
+
+	/**
+	 * The tracked things a release made at $time ships: those finished by
+	 * then that no release has been told to yet. $time is a database
+	 * timestamp (UTC). Refs; none when this tracker follows nothing to a release.
+	 *
+	 * @return string[]
+	 */
+	public function finished_before(string $time): array;
 }

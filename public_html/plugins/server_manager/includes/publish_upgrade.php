@@ -9,6 +9,12 @@
 		require_once(PathHelper::getIncludePath('includes/DbConnector.php'));
 		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 		require_once(PathHelper::getIncludePath('data/upgrades_class.php'));
+		// The Server Manager plugin is off on this site: its classes do not
+		// resolve, and a publish would stop part-way on the first one it names.
+		if (!class_exists('PublishTestGate')) {
+			fwrite(STDERR, "publish_upgrade: the Server Manager plugin is not active on this site, so nothing can be published from it\n");
+			exit(1);
+		}
 	} else {
 		// Web: PathHelper, Globalvars, SessionControl are pre-loaded
 		require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -455,6 +461,12 @@
 		// the install SQL, version bumps, rebuilt binaries) it commits and
 		// pushes itself, below, once it has written it. Leftovers of an earlier
 		// run that stopped are publish's own files and are written again.
+		// Taken before the commits are fixed: every commit public by now is in
+		// this release (publish_require_committed() refuses a checkout the
+		// public remote is ahead of, and refuses again below if one lands
+		// while the publish runs). The statement carries it as published_at,
+		// and a site reads it to know what the release shipped (ReleasedCards).
+		$commits_fixed_at = time();
 		$base_commits = array('core' => null, 'agent' => null);
 		if (!$republish) {
 			$base_commits = publish_require_committed(publish_release_repos($full_site_dir), $version, false);
@@ -1454,7 +1466,7 @@
 					'artifacts'      => $statement_subjects + ReleaseStatementPublisher::binaryArtifacts($full_site_dir),
 					'keys_installed' => $keys_installed,
 					'authority'      => $keys_authority,
-				));
+				), $commits_fixed_at);
 				publish_output("\nLogging the release statement on {$log_shard['origin']}...");
 				$statement_bytes = ReleaseStatementPublisher::log($log_client, $log_shard, $payload, $statement_key['pem'], $previous_statement);
 			} catch (Exception $e) {
@@ -1599,19 +1611,6 @@
 		// Persist the accumulated component snapshot onto this release row. Done
 		// in one update after both loops so an aborted publish leaves the row
 		// snapshot-less and the baseline rule skips it on the next run.
-		// The cards this release finishes, for the Tell Released Cards task. Set
-		// only here, on a publish that completed. Never a reason to fail one.
-		try {
-			$tracked = ReleaseTrackedRefs::forRelease($full_site_dir, $release_commits['core'], (int)$upgrade->key);
-			if ($tracked['refs']) {
-				$upgrade->set('upg_tracked_refs', implode(',', $tracked['refs']));
-				publish_output('Cards this release finishes: ' . implode(', ', $tracked['refs']));
-			} elseif ($tracked['note'] !== '') {
-				publish_output('Cards this release finishes: not read, ' . $tracked['note'] . '.');
-			}
-		} catch (Throwable $e) {
-			publish_output('Warning: could not read the cards this release finishes: ' . $e->getMessage());
-		}
 		$upgrade->set('upg_component_state', json_encode($new_state));
 		$upgrade->save();
 

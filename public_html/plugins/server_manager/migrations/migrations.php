@@ -1214,4 +1214,15 @@ return [
 			error_log('sm_043: ' . $drained . ' second active backup folder(s) set draining.');
 		},
 	],
+	[
+		// A release tells its cards by its version
+		// (server_manager_release_told_version). The row that held a release
+		// id is no longer declared, so nothing reads it.
+		'id' => 'sm_044_drop_release_tracked_upto',
+		'version' => '1.0.25',
+		'up' => function($dbconnector) {
+			$stmt = $dbconnector->get_db_link()->prepare("DELETE FROM stg_settings WHERE stg_name = ?");
+			$stmt->execute(array('server_manager_release_tracked_upto'));
+		},
+	],
 ];

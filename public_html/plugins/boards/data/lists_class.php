@@ -4,8 +4,9 @@
  * inside it); there is no soft delete, because archive is the everyday undo.
  *
  * A list can mean something (bls_role): a card arriving in a "done" list is
- * ticked done, and a "shipped" list is where a card goes when a release names
- * it. Most lists mean nothing and the role is empty. See BoardsTracking.
+ * ticked done, and a "shipped" list is where a release moves the cards that
+ * were waiting in the done list. Most lists mean nothing and the role is
+ * empty. See BoardsTracking.
  *
  * @version 1.1.0 - bls_role: a list can mean done, or shipped
  * @version 1.0.0

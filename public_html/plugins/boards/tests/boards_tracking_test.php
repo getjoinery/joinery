@@ -17,8 +17,10 @@
  *    from a feature that is not on);
  *  - done is the card's tick: ticking it, or dropping the card on a list that
  *    means done, tells the ticket finished; the reverse tells it reopened;
- *  - a release moves the card to the board's shipped list while something is
- *    left to check, and finishes it when nothing is;
+ *  - a release ships the cards waiting in a done list when it was published,
+ *    on a board the site's admin named: each moves to the shipped list,
+ *    still ticked, once; a card that arrived later, or on a board that was
+ *    not named, is left;
  *  - archiving or deleting an unfinished card, or deleting its board, lets
  *    the ticket go; archiving a finished one does not.
  *
@@ -181,27 +183,65 @@ $shipped_b = BoardsManager::createList($board, $owner, 'Released again');
 BoardsManager::setListRole($board, $shipped_a, $owner, BoardList::ROLE_SHIPPED);
 BoardsManager::setListRole($board, $shipped_b, $owner, BoardList::ROLE_SHIPPED);
 check((new BoardList((int)$shipped_a->key, TRUE))->role() === '' && (new BoardList((int)$shipped_b->key, TRUE))->role() === 'shipped', 'a board has one shipped list: the newer choice takes it');
-$card = boards_tracking_card($card_id);
-$checklist = BoardsCards::addChecklist($card, $board, $owner, 'Check after release');
-$item = BoardsCards::addItem($checklist, $card, $board, $owner, 'Load the page on dev', array('notify' => false));
 $heard = array();
 Tracking::released(BoardsTracking::TRACKER, (string)$card_id, '0.8.750');
 $card = boards_tracking_card($card_id);
 check($heard === array('released:f1', 'released:f2'), 'the tickets hear released', implode(' | ', $heard));
-check((int)$card->get('bcd_bls_list_id') === (int)$shipped_b->key && !Boards::flag($card->get('bcd_is_done')), 'with something left to check, the card moves to the shipped list and is not done');
+check((int)$card->get('bcd_bls_list_id') === (int)$shipped_b->key && !Boards::flag($card->get('bcd_is_done')), 'the card moves to the shipped list, its tick untouched');
 $verbs = array_column(boards_tracking_detail($card_id, $owner)['activity'], 'verb');
 check(in_array('tracked.released', $verbs, true), 'the card\'s history says it was released');
 $tickets = boards_tracking_detail($card_id, $owner)['tickets'];
 check($tickets[0]['detail'] === '0.8.750', 'and the ticket shows the version');
 
-// A card with nothing to check finishes on release.
-$plain = BoardsCards::create($board, $w['todo'], $owner, 'Nothing to check', array('notify' => false));
-Tracking::link($src, 'f3', BoardsTracking::TRACKER, (string)(int)$plain->key, $owner);
+section('A release ships what waits in the done list');
+$db_now = function (): string {
+	return (string)DbConnector::get_instance()->get_db_link()->query('SELECT clock_timestamp()::timestamp')->fetchColumn();
+};
+$was_boards = (string)Globalvars::get_instance()->get_setting(BoardsTracking::RELEASE_BOARDS_SETTING);
+harness_defer(function () use ($was_boards) { Setting::put(BoardsTracking::RELEASE_BOARDS_SETTING, $was_boards); });
+Setting::put(BoardsTracking::RELEASE_BOARDS_SETTING, '');
+$plain = BoardsCards::create($board, $w['todo'], $owner, 'Waits for a release', array('notify' => false));
+$plain_ref = (string)(int)$plain->key;
+Tracking::link($src, 'f3', BoardsTracking::TRACKER, $plain_ref, $owner);
+boards_ok(boards_call('boards_card_move', $owner, array('card_id' => (int)$plain->key, 'list_id' => (int)$done_list->key)), 'drop it on the done list');
+check(BoardsTracking::finishedBefore($db_now()) === array(), 'with no board named, a release ships nothing anywhere');
+boards_ok(boards_call('boards_card_move', $owner, array('card_id' => (int)$plain->key, 'list_id' => (int)$w['todo']->key)), 'put it back');
+
+Setting::put(BoardsTracking::RELEASE_BOARDS_SETTING, ' ' . (int)$board->key . ', x, 0');
+check(BoardsTracking::releaseBoards() === array((int)$board->key), 'the setting names boards by number; anything else in it is ignored');
+check(!in_array($plain_ref, BoardsTracking::finishedBefore($db_now()), true), 'a card that is not in a done list is not shipped');
+$before_done = $db_now();
+boards_ok(boards_call('boards_card_move', $owner, array('card_id' => (int)$plain->key, 'list_id' => (int)$done_list->key)), 'drop it on the done list again');
+$after_done = $db_now();
+check(!in_array($plain_ref, BoardsTracking::finishedBefore($before_done), true), 'a release published before it got there does not ship it');
+check(BoardsTracking::finishedBefore($after_done) === array($plain_ref), 'a release published after does, and only it');
+
+// A board nobody named follows nothing to a release, whatever its lists mean.
+$lone = BoardsManager::createBoard($owner, 'Not named ' . $suffix);
+harness_register_model('Board', (int)$lone->key);
+$lone_done = BoardsManager::createList($lone, $owner, 'Done');
+BoardsManager::setListRole($lone, $lone_done, $owner, BoardList::ROLE_DONE);
+$lone_shipped = BoardsManager::createList($lone, $owner, 'Released');
+BoardsManager::setListRole($lone, $lone_shipped, $owner, BoardList::ROLE_SHIPPED);
+$lone_card = BoardsCards::create($lone, new BoardList((int)$lone_done->key, TRUE), $owner, 'Done elsewhere', array('notify' => false));
+check(!in_array((string)(int)$lone_card->key, BoardsTracking::finishedBefore($db_now()), true), 'a board that was not named ships nothing');
+check(BoardsTracking::finishedBefore($db_now(), array((int)$lone->key)) === array((string)(int)$lone_card->key), 'named, it would');
+
 $heard = array();
-Tracking::released(BoardsTracking::TRACKER, (string)(int)$plain->key, '0.8.750');
+$told = Tracking::release_finished(BoardsTracking::TRACKER, '0.8.751', $after_done);
 $plain = boards_tracking_card((int)$plain->key);
-check(Boards::flag($plain->get('bcd_is_done')) && (int)$plain->get('bcd_bls_list_id') === (int)$done_list->key, 'with nothing to check, the card goes to the done list, ticked');
-check($heard === array('released:f3', 'finished:f3'), 'its ticket hears released, then finished', implode(' | ', $heard));
+check($told['things'] === 1 && $heard === array('released:f3'), 'its ticket hears released, and nothing else', implode(' | ', $heard) . ' ' . json_encode($told));
+check((int)$plain->get('bcd_bls_list_id') === (int)$shipped_b->key && Boards::flag($plain->get('bcd_is_done')), 'the card moves to the shipped list and stays ticked');
+check(Tracking::link_for($src, 'f3')->get('trl_detail') === '0.8.751', 'the ticket records the version');
+$heard = array();
+Tracking::release_finished(BoardsTracking::TRACKER, '0.8.752', $db_now());
+check($heard === array(), 'the next release tells it nothing', implode(' | ', $heard));
+
+// Back on the done list by hand, it waits for the next release.
+boards_ok(boards_call('boards_card_move', $owner, array('card_id' => (int)$plain->key, 'list_id' => (int)$done_list->key)), 'drag it back to the done list');
+check(Boards::flag(boards_tracking_card((int)$plain->key)->get('bcd_is_done')), 'it is still ticked');
+check(in_array($plain_ref, BoardsTracking::finishedBefore($db_now()), true), 'and the next release ships it again');
+$plain = boards_tracking_card((int)$plain->key);
 
 section('Notes from the source');
 check(Tracking::note($src, 'f1', 'Reported again on 0.8.751'), 'a note is accepted');

@@ -48,10 +48,11 @@ class BoardsCardTracker implements TrackingTracker {
     public function describe(string $ref, $session): ?array { ... }   // label, url; or null
     public function note(string $ref, string $text): void { ... }
     public function released(string $ref, string $detail): void { ... }
+    public function finished_before(string $time): array { ... }   // refs a release made then ships
 }
 ```
 
-`on()`, `note()` and `released()` may be called with no one signed in (a scheduled task, a report arriving). A method that throws is logged (`[Tracking]`) and skipped, and the caller's own action stands: a card still moves when a source could not react.
+`on()`, `note()`, `released()` and `finished_before()` may be called with no one signed in (a scheduled task, a report arriving). A method that throws is logged (`[Tracking]`) and skipped, and the caller's own action stands: a card still moves when a source could not react.
 
 A test stands a made-up source or tracker up in code: `Tracking::add($object)`, or `Tracking::source($key, $spec)` and `Tracking::tracker($key, $spec)` with an array of functions (the shape is in the class's header comment). `Tracking::resetForTests()` forgets everything, the declared ones included.
 
@@ -68,7 +69,7 @@ A test stands a made-up source or tracker up in code: `Tracking::add($object)`, 
 | `linked` | A ticket starts being followed | Sets it tracked: out of what needs a person |
 | `finished` | The tracked thing is finished | Resolves it |
 | `reopened` | A finished thing is unfinished again | Sets it tracked again |
-| `released` | A release named the tracked thing; `$link['detail']` is the version | Records the version the fix shipped in |
+| `released` | A release shipped the tracked thing; `$link['detail']` is the version | Records the version the fix shipped in |
 | `dropped` | The tracked thing went away unfinished, or the ticket was unlinked | Sets it new again |
 
 A source shows where a ticket is followed with `Tracking::where_html($source, $ref, $session)` ("Followed on Card 412, in Building", linked for a viewer who may open it), offers the trackers' buttons with `Tracking::start_links($source, $ref)`, stops following with `Tracking::unlink($source, $ref)` (a POST), and adds a line where the ticket is followed with `Tracking::note($source, $ref, $text)`.
@@ -88,7 +89,7 @@ Tracking::released('boards.card', (string)$card_id, '0.8.750');
 
 ## A release tells what it finished
 
-A commit names the cards it finishes in a body bullet of its own, `- Card 412`. On the site that publishes, the publisher stores the numbers named since the last release on the release row (`upg_tracked_refs`), and Server Manager's hourly **Tell Released Cards** task calls `Tracking::released()` for each with the version. The tracker told is the setting `server_manager_release_tracker` (`boards.card`; empty tells nobody). See [Server Manager](../plugins/server_manager/docs/overview.md).
+A release ships what a tracker held finished when the release was published. `Tracking::release_finished($tracker, $version, $time)` asks the tracker's `finished_before($time)` for those things and calls `Tracking::released()` for each. For a card that is the cards waiting in a Done list, on a board the site's admin named in the setting `boards_release_boards`; nothing names a card anywhere else, so a card dropped on Done by hand ships with the next release whether or not anything was committed for it. Server Manager's hourly **Tell Released Cards** task calls it when the site starts running a newer release, with the publish time the release's own statement carries. The tracker told is the setting `server_manager_release_tracker` (`boards.card`; empty tells nobody). See [Server Manager](../plugins/server_manager/docs/overview.md).
 
 ## Links
 

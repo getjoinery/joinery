@@ -221,6 +221,8 @@ class ReleaseStatementPublisher {
 	 *                     set as its authority.
 	 */
 	public static function payload(array $facts, ?int $now = null): string {
+		// $now is published_at: the moment the publish fixed its commits, so
+		// every commit public by then is in the release.
 		foreach (array('version', 'core_commit', 'agent_commit', 'go_toolchain', 'compressors', 'artifacts', 'keys_installed') as $field) {
 			if (!array_key_exists($field, $facts) || $facts[$field] === null || $facts[$field] === '') {
 				throw new Exception("a release statement needs {$field}");

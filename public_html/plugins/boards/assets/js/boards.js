@@ -23,6 +23,7 @@
  * board drawing - drag and drop - filters - card back - pickers - board menu -
  * shortcuts - live updates - start.
  *
+ * @version 1.0.3 - the list-meaning dialog says a release moves the done cards to the released list
  * @version 1.0.2 - a large attachment opens and finishes through upload_init / upload_complete, so it works with Drive off
  * @version 1.0.1 - a board whose mail domain went off still shows its admin the domain picker
  * @version 1.0.0
@@ -738,7 +739,7 @@
 		}
 	}
 
-	/** What a list means: nothing, done (cards dropped here are ticked done), or where released cards land. */
+	/** What a list means: nothing, done (cards dropped here are ticked done), or where a release moves the done cards. */
 	function listRoleDialog(l) {
 		var d = openDialog({ title: 'What “' + l.name + '” means', cls: 'jy-boards-dialog--small' });
 		var sel = select([
@@ -747,7 +748,7 @@
 			['shipped', 'Released cards land here']
 		], l.role || '');
 		d.body.appendChild(el('label', { class: 'jy-boards-field' }, [el('span', { text: 'This list' }), sel]));
-		d.body.appendChild(el('p', { class: 'jy-boards-muted', text: 'A card dropped on a done list is ticked done, and whatever it was following for another part of the site is told it is dealt with. A board has one list for released cards.' }));
+		d.body.appendChild(el('p', { class: 'jy-boards-muted', text: 'A card dropped on a done list is ticked done, and whatever it was following for another part of the site is told it is dealt with. On a board the site follows releases with, each release moves the cards waiting in the done list to the list for released cards (one per board).' }));
 		d.foot.appendChild(button('Cancel', 'btn-secondary', d.close));
 		d.foot.appendChild(button('Save', 'btn-primary', function () {
 			d.close();

@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.24",
+  "version": "1.0.25",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -743,13 +743,13 @@
       "default": "boards.card",
       "label": "Where a release tells its cards",
       "type": "text",
-      "helptext": "Where a release tells the cards it finished: the key of a tracker registered with Tracking. Empty tells nobody."
+      "helptext": "Where a release tells the cards it shipped: the key of a tracker registered with Tracking. Empty tells nobody."
     },
     {
-      "name": "server_manager_release_tracked_upto",
+      "name": "server_manager_release_told_version",
       "default": "",
       "managed": true,
-      "helptext": "The id of the last release whose cards were told it shipped. Written by the Tell Released Cards task."
+      "helptext": "The version of the last release whose cards were told it shipped. Written by the Tell Released Cards task."
     },
     {
       "name": "server_manager_release_log_watch",

@@ -1,6 +1,6 @@
 {
   "name": "Tell Released Cards",
-  "description": "On the site that publishes releases, tells each card a release finished that it shipped, and in which version. A commit names the cards it finishes ('- Card 412' in its message), publishing records the numbers on the release, and this task passes them on: the card moves to its board's Released list, and whatever it was following (a problem report, an incident) hears the version.",
+  "description": "Tells the cards a release shipped, and in which version, on any site that runs a logged release. When the site starts running a newer release, the cards that were already done when that release was published move to their board's Released list, and whatever each was following (a problem report, an incident) hears the version. Which boards follow releases is the Boards setting boards_release_boards.",
   "activate_on_install": true,
   "default_frequency": "hourly",
   "config_fields": {}

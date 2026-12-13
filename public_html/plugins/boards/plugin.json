@@ -1,6 +1,6 @@
 {
     "name": "Joinery Boards",
-    "version": "0.9.10",
+    "version": "0.9.11",
     "description": "Kanban boards, lists and cards for clubs, nonprofits and small teams, wired into the site's members, notifications, calendar and files. No seat or board limits.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -78,6 +78,14 @@
             "label": "Boards enabled",
             "type": "checkbox",
             "helptext": "Turns the Boards app on. With it off the app and its API actions refuse; existing boards are untouched."
+        },
+        {
+            "name": "boards_release_boards",
+            "default": "",
+            "group": "boards",
+            "label": "Boards that follow this site's releases",
+            "type": "text",
+            "helptext": "Board numbers, separated by commas. When this site starts running a new release, the cards that were already in such a board's Done list when the release was published are told the version and move to the board's Released list. Empty: no board follows releases."
         },
         {
             "name": "boards_due_reminder_hours",
