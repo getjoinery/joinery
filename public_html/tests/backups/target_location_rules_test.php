@@ -35,7 +35,10 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
-$suffix = bin2hex(random_bytes(3));
+// Eight bytes: these three suites (job_command_builder, node_install_states,
+// target_location_rules) name nodes in one space, 'harnesstest-' + suffix,
+// and run side by side. Three bytes collided on the unique slug.
+$suffix = bin2hex(random_bytes(8));
 harness_set_setting_mem('backup_target_id', '0');
 harness_set_setting_mem('server_manager_backup_target_id', '0');
 

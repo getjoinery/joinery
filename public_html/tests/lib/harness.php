@@ -369,6 +369,31 @@ function harness_boot(array $overrides = array()) {
 		}
 	}
 
+	// What killed a test that never finished. The platform's handler takes an
+	// uncaught throwable, records it and exits, and error_get_last() is empty
+	// by the time the shutdown report runs; so the throwable is noted here
+	// first (capped: the result contract travels), then handed on to the
+	// handler that was installed, or thrown again for PHP's own fatal when
+	// there was none. PHP takes a handler off while it runs, so the throw
+	// reaches no handler; restoring one first would call this one again.
+	$previous_handler = null;
+	$previous_handler = set_exception_handler(function ($e) use (&$previous_handler) {
+		$note = get_class($e) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine();
+		if (strlen($note) > 400) { $note = substr($note, 0, 400) . '...'; }
+		foreach ($e->getTrace() as $frame) {
+			if (isset($frame['file']) && preg_match('/_test\.php$/', (string)$frame['file'])) {
+				$note .= ', from ' . $frame['file'] . ':' . (int)($frame['line'] ?? 0);
+				break;
+			}
+		}
+		$GLOBALS['__harness']['uncaught'] = $note;
+		if ($previous_handler !== null) {
+			call_user_func($previous_handler, $e);
+			return;
+		}
+		throw $e;
+	});
+
 	register_shutdown_function('harness_shutdown_report');
 
 	// Graceful SIGTERM handling (CLI only): the runner wraps each test in
@@ -2019,7 +2044,8 @@ function harness_shutdown_report() {
 			'the test exceeded its declared timeout and was terminated');
 	} else {
 		$err = error_get_last();
-		$detail = $err ? ($err['message'] . ' at ' . $err['file'] . ':' . $err['line']) : 'no error captured';
+		$detail = !empty($h['uncaught']) ? (string)$h['uncaught']
+			: ($err ? ($err['message'] . ' at ' . $err['file'] . ':' . $err['line']) : 'no error captured');
 		check(false, 'test crashed before harness_finish()', $detail);
 	}
 	harness_teardown_data();

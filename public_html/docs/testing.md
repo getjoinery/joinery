@@ -750,6 +750,10 @@ functions — plus `SIGTERM` (the runner's `timeout`) and `SIGINT` (`Ctrl-C`),
 both converted to `exit(1)` so teardown runs on the way out. Only `SIGKILL` and
 the OOM killer can strand fixtures.
 
+A test that dies of an uncaught throwable fails with one check, `test crashed
+before harness_finish()`, whose detail names the throwable's class, message
+and place, and the line of the test that led to it. The run record keeps it.
+
 Settings and databases:
 
 - `get_setting_raw($name)` / `set_setting_raw($name, $value)` — persisted DB settings.

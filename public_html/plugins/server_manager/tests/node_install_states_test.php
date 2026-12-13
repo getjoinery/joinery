@@ -26,7 +26,10 @@ require_once(PathHelper::getIncludePath('plugins/server_manager/includes/JobComm
 
 function nis_node(?string $state, bool $save = false) {
 	$node = new ManagedNode(NULL);
-	$suffix = bin2hex(random_bytes(3));
+	// Eight bytes: these three suites (job_command_builder, node_install_states,
+	// target_location_rules) name nodes in one space, 'harnesstest-' + suffix,
+	// and run side by side. Three bytes collided on the unique slug.
+	$suffix = bin2hex(random_bytes(8));
 	$node->set('mgn_name', 'HarnessTest Node ' . $suffix);
 	$node->set('mgn_slug', 'harnesstest-' . $suffix);
 	$node->set('mgn_host', '192.0.2.10');
