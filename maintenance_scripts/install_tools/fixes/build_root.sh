@@ -3,6 +3,9 @@
 # build_root.sh - the Ubuntu 26.04 build root the publishing machine builds
 # package fixes in (specs/package_fixes_ahead_of_ubuntu.md WP1).
 #
+# Version: 1.8 - a build's need is the most it held at once (the largest drop in free space the watcher
+#                saw), not what was left when it ended: build.sh removes its work before it returns, so
+#                glibc's 9 GiB build was recorded as half a GiB
 # Version: 1.7 - a build keeps the disk's floor free: it is refused when the machine lacks the room that
 #                source's build took before, and stopped when free space falls under the floor (glibc's
 #                build filled dev's disk, 2026-12-12); a dead build's overlay (a stopped or killed build)
@@ -87,8 +90,8 @@
 # Disk. A build writes from 1 GB to over 10 (glibc) and gives it all back when
 # it ends. It never takes the machine under the floor the disk alarm keeps
 # (DISK_FLOOR_KB): a build that reaches it is stopped and its files removed,
-# and what it had written is recorded in needs/<source>, as is what a finished
-# build wrote. The next build of that source is refused before it starts
+# and the most it held at once is recorded in needs/<source>, as is a finished
+# build's. The next build of that source is refused before it starts
 # unless the machine has that much room above the floor.
 
 set -euo pipefail
@@ -204,11 +207,15 @@ disk_room_for() {  # SOURCE
 # While a build runs: under the floor, mark the run and stop everything in it.
 DISK_WATCH_PID=""
 disk_watch() {  # RUN_DIR
-    local run="$1" avail
+    local run="$1" avail low
+    low="$(disk_avail_kb)"
+    [[ "$low" =~ ^[0-9]+$ ]] || low=0
+    echo "$low" > "$run/disk-start"
     (
         while sleep 10; do
             avail="$(disk_avail_kb)"
             [[ "$avail" =~ ^[0-9]+$ ]] || continue
+            (( avail < low )) && { low="$avail"; echo "$low" > "$run/disk-low"; }
             if (( avail < DISK_FLOOR_KB )); then
                 echo "$avail" > "$run/disk-short"
                 stop_leftovers
@@ -217,6 +224,18 @@ disk_watch() {  # RUN_DIR
         done
     ) 9>&- &
     DISK_WATCH_PID=$!
+}
+# The most a build held at once, in KB: the largest drop in free space its watcher
+# saw, or what it left behind (LEFT_KB) when that is more. build.sh removes its work
+# before it returns, so what is left says little.
+disk_peak_kb() {  # RUN_DIR LEFT_KB
+    local start low left="${2:-0}" peak=0
+    start="$(head -n 1 "$1/disk-start" 2>/dev/null || true)"
+    low="$(head -n 1 "$1/disk-low" 2>/dev/null || true)"
+    [[ "$left" =~ ^[0-9]+$ ]] || left=0
+    [[ "$start" =~ ^[0-9]+$ && "$low" =~ ^[0-9]+$ ]] && (( start > low )) && peak=$(( start - low ))
+    (( left > peak )) && peak="$left"
+    echo "$peak"
 }
 disk_watch_stop() {
     [[ -n "$DISK_WATCH_PID" ]] || return 0
@@ -390,13 +409,13 @@ build() {  # RECIPE_DIR OUT_DIR
     in_root env JOINERY_BUILD_UID="$BUILD_UID" bash /root/fixes/build.sh "/root/fixes/$source" /root/fix-out 9>&- || rc=$?
     disk_watch_stop
     stop_leftovers
-    wrote="$(du -sk "$run/upper" 2>/dev/null | cut -f1)"
+    wrote="$(disk_peak_kb "$run" "$(du -sk "$run/upper" 2>/dev/null | cut -f1)")"
     if [[ -f "$run/disk-short" ]]; then
-        disk_record_need "$source" $(( ${wrote:-0} + DISK_STOPPED_MORE_KB ))
-        die "stopped ${source}'s build: the disk ran short ($(gib "$(head -n 1 "$run/disk-short")") free, and a build keeps $(gib "$DISK_FLOOR_KB") free). It had written $(gib "${wrote:-0}") and its files are removed. Free space on this machine or give it a larger disk"
+        disk_record_need "$source" $(( wrote + DISK_STOPPED_MORE_KB ))
+        die "stopped ${source}'s build: the disk ran short ($(gib "$(head -n 1 "$run/disk-short")") free, and a build keeps $(gib "$DISK_FLOOR_KB") free). It had written $(gib "$wrote") and its files are removed. Free space on this machine or give it a larger disk"
     fi
     [[ "$rc" -eq 0 ]] || exit "$rc"
-    [[ "${wrote:-0}" =~ ^[1-9][0-9]*$ ]] && disk_record_need "$source" "$wrote"
+    [[ "$wrote" =~ ^[1-9][0-9]*$ ]] && disk_record_need "$source" "$wrote"
     built="$(ls "$TARGET/root/fix-out/"*.tar.xz 2>/dev/null | head -n 1)"
     [[ -n "$built" && -f "$built.sha256" ]] || die "build.sh left no archive"
     cp -f "$built" "$built.sha256" "$out/"

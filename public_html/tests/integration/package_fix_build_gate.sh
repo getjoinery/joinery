@@ -449,6 +449,13 @@ mkdir -p "$DB/run.777/upper" "$DB/run.777/merged"
 chk "under the floor the watcher marks the run" "$( ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { echo $((5 * G - 1)); }; sleep() { command sleep 0.1; }; TARGET="$DB/run.777/merged"; disk_watch "$DB/run.777"; wait "$DISK_WATCH_PID"; cat "$DB/run.777/disk-short" ) 2>&1)" "$((5 * G - 1))"
 rm -f "$DB/run.777/disk-short"
 chk "at the floor it does not" "$( ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { echo $((5 * G)); }; sleep() { command sleep 0.1; }; TARGET="$DB/run.777/merged"; disk_watch "$DB/run.777"; command sleep 0.6; disk_watch_stop; [ -e "$DB/run.777/disk-short" ] && echo marked || echo clear ) 2>&1)" "clear"
+# A build's need is the most it held at once: build.sh removes its work before it returns.
+rm -f "$DB/run.777/disk-start" "$DB/run.777/disk-low"
+chk "the watcher records the largest drop in free space" "$( ( export JOINERY_PACKAGE_FIXES_BUILD_BASE="$DB"; source "$BR"; disk_avail_kb() { cat "$DB/avail"; }; sleep() { command sleep 0.1; }; TARGET="$DB/run.777/merged"; echo $((20 * G)) > "$DB/avail"; disk_watch "$DB/run.777"; echo $((11 * G)) > "$DB/avail"; command sleep 0.5; echo $((19 * G)) > "$DB/avail"; command sleep 0.5; disk_watch_stop; disk_peak_kb "$DB/run.777" 100 ) 2>&1)" "$((9 * G))"
+chk "  what is left counts when it is more" "$(br 0 disk_peak_kb "$DB/run.777" $((10 * G)))" "$((10 * G))"
+rm -f "$DB/run.777/disk-start" "$DB/run.777/disk-low" "$DB/avail"
+chk "  and with no drop seen it is what is left" "$(br 0 disk_peak_kb "$DB/run.777" 4096)" "4096"
+grep -q 'wrote="$(disk_peak_kb "$run"' "$BR"; chk "a build records its peak, not what it left" "$?" "0"
 # A dead build's run folder is cleared; nothing else in the build folder is.
 echo x > "$DB/run.777/upper/big"; mkdir -p "$DB/resolute" "$DB/out"; echo keep > "$DB/out/kept"
 mkdir -p "$DB/run.person" "$T/linked"; ln -s "$T/linked" "$DB/run.888"
