@@ -105,34 +105,7 @@
 			require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 			$current = LibraryFunctions::get_joinery_version();
 
-			// Publishing means two different things. On the site where the code was
-			// written it means "give this new work a number". On a relay -- a site
-			// that upgrades itself from upstream and republishes so it only ever
-			// serves what it runs -- it means "serve what I received, under the
-			// number it already has". Bumping on a relay invents a number for code
-			// it did not author, and the authoring site later mints that same
-			// number from a different tree. Nothing catches it afterwards: the
-			// duplicate check reads the local upg_upgrades table, and neither site
-			// has ever seen the other's row.
-			//
-			// The tell is that the running version is exactly what arrived from
-			// upstream. It cannot be read from upgrade_source -- dev's points at
-			// getjoinery, so that setting records where a site was installed from,
-			// not who authors its code.
-			$received = (string)Globalvars::get_instance()->get_setting('upgrade_received_version');
-			if ($received !== '' && $current !== '' && $received === $current
-			    && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $rm)) {
-				// Plain echo, not publish_output: this runs inside the CLI argument
-				// block, which is above both the function's definition and
-				// PublishLog::start(). A nested function is not hoisted, so calling
-				// it here is a fatal -- on the relay path, the only path that
-				// reaches this branch.
-				echo "Republishing {$current} — this tree is what upstream delivered, not new work.\n";
-				echo "Pass a version explicitly to override.\n";
-				$cli_major = $cli_major ?? $rm[1];
-				$cli_minor = $cli_minor ?? $rm[2];
-				$cli_patch = $cli_patch ?? $rm[3];
-			} elseif ($current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $m)) {
+			if ($current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $m)) {
 				// A VERSION with no release row names a release that was prepared
 				// and not yet published: the previous publish wrote it, refused
 				// because the tree was not committed, and the owner has since
@@ -141,9 +114,15 @@
 				$prepared = new MultiUpgrade(
 					array('major_version' => $m[1], 'minor_version' => $m[2], 'patch_version' => $m[3]), array(), 1);
 				$prepared->load();
+				// A number upstream delivered is spent, whatever the rows here
+				// say: a box that becomes the origin was installed from the one
+				// before it and may hold no row for the release it runs.
+				$next_patch = DeploymentHelper::nextReleasePatch((int)$m[3], $prepared->count() > 0,
+					(string)Globalvars::get_instance()->get_setting('upgrade_received_version'), $current);
+				$spent = $next_patch !== (int)$m[3];
 				$cli_major = $cli_major ?? $m[1];
 				$cli_minor = $cli_minor ?? $m[2];
-				$cli_patch = $cli_patch ?? ($prepared->count() > 0 ? $m[3] + 1 : $m[3]);
+				$cli_patch = $cli_patch ?? $next_patch;
 				// A number whose statement reached the public log is spent even
 				// when its publish failed after logging: one number, one
 				// statement (ReleaseLogEntry).
@@ -151,7 +130,7 @@
 					echo "{$cli_major}.{$cli_minor}.{$cli_patch} was logged publicly by a publish that did not finish, so it is not used again.\n";
 					$cli_patch++;
 				}
-				if ($prepared->count() === 0 && "{$cli_major}.{$cli_minor}.{$cli_patch}" === $current) {
+				if (!$spent && "{$cli_major}.{$cli_minor}.{$cli_patch}" === $current) {
 					echo "VERSION names {$current}, which has no release yet: publishing it rather than the next number.\n";
 				}
 			} else {
@@ -348,6 +327,17 @@
 		$existing->load();
 
 		if ($existing->count() > 0) {
+			publish_output("Version {$version_major}.{$version_minor}.{$version_patch} already exists. Please use a different version number.");
+			exit(1);
+		}
+		// Every number up to the one upstream delivered here is spent too,
+		// though this site may hold no row for it: a box that becomes the
+		// origin was installed from the one before it, which minted them all.
+		// A site that republishes is asked for exactly the delivered number,
+		// above, and is not stopped here.
+		if (DeploymentHelper::mayMintReleaseVersion() && DeploymentHelper::atOrBelowDelivered(
+				Globalvars::get_instance()->get_setting('upgrade_received_version'),
+				"{$version_major}.{$version_minor}.{$version_patch}")) {
 			publish_output("Version {$version_major}.{$version_minor}.{$version_patch} already exists. Please use a different version number.");
 			exit(1);
 		}
@@ -582,11 +572,26 @@
 		// listed file in every archive, carried like any other. Nor does a site
 		// that cannot sign its own manifests, since the statement goes into them.
 		require_once(PathHelper::getIncludePath('plugins/server_manager/includes/AgentDistPublisher.php'));
-		$logs_release = !$republish && TreeManifestPublisher::signsItsOwnTree($full_site_dir);
+		//
+		// A fork that does not use the public log lists no statement key and
+		// no log key in its repository (release_keys/README.md): its agent is
+		// built holding neither, so its nodes never require the log, and its
+		// releases are signed and not logged.
+		$signs_own_tree = !$republish && TreeManifestPublisher::signsItsOwnTree($full_site_dir);
+		$lists_log_keys = ReleaseLogClient::repoLogKeys($full_site_dir) !== array()
+			|| ReleaseLogClient::repoStatementKeys($full_site_dir) !== array();
+		$logs_release = $signs_own_tree && $lists_log_keys;
 		// Once a release from here is logged, every node requires the log, so
 		// a release that would not be logged is one every node refuses. Say so
 		// now rather than ship it (release_key_rotation rehearsal B3).
 		if (!$republish && !$logs_release && ReleaseStatementPublisher::previous() !== null) {
+			if ($signs_own_tree) {
+				publish_output("\nRefusing to publish {$version} — this repository lists no statement key and no log key "
+					. '(' . ReleaseLogClient::KEYS_DIR . '/statement, ' . ReleaseLogClient::KEYS_DIR . '/log), so the release would not be logged, '
+					. 'and every node requires the log since this site logged its first release. Put the key files back and publish again. '
+					. 'Nothing has been written.');
+				exit(1);
+			}
 			publish_output("\nRefusing to publish {$version} — this site cannot sign its own manifests now: its key "
 				. '(config/agent_signing_key) neither built the agent bundle it ships nor is trusted by it. The release would carry '
 				. 'no release statement, and every node requires one since this site logged its first release. Nothing has been written.');
@@ -627,6 +632,8 @@
 			}
 			publish_output('Release statement key: ' . substr(TransparencyProof::keyId($statement_key['der']), 0, 12)
 				. ($statement_key['listed'] !== null ? ' — its public half was written to ' . $statement_key['listed'] . ' to be committed with this release' : ''));
+		} elseif ($signs_own_tree) {
+			publish_output("\nRelease statement: not written — this repository lists no statement key and no log key, so its releases are signed and not logged.");
 		} elseif (!$republish) {
 			publish_output("\nRelease statement: not written — this site cannot sign its own manifests, so it carries the ones it received.");
 		}
@@ -1802,9 +1809,16 @@
 		$formwriter->begin_form();
 
 		
+		// The number offered follows VERSION, as the dashboard's form does: the
+		// release rows are read only when VERSION cannot be.
+		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 		$latest = new MultiUpgrade(array(), array('upgrade_id' => 'DESC'), 1);
 		$latest->load();
-		if ($latest->count() > 0) {
+		if (preg_match('/^(\d+)\.(\d+)\.(\d+)$/', (string)LibraryFunctions::get_joinery_version(), $vm)) {
+			$major_version = (int)$vm[1];
+			$minor_version = (int)$vm[2];
+			$patch_version = (int)$vm[3] + 1;
+		} elseif ($latest->count() > 0) {
 			$last_upgrade = $latest->get(0);
 			$major_version = $last_upgrade->get('upg_major_version');
 			$minor_version = $last_upgrade->get('upg_minor_version');

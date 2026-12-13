@@ -333,6 +333,14 @@ check(strpos($site_init_src, 'upgrade_source') !== false,
     '_site_init.sh records where this install came from');
 check(strpos($site_init_src, 'UPGRADE_SOURCE_VALUE="${UPGRADE_SERVER%/}"') !== false,
     'and records the endpoint actually installed from, not a hardcoded one');
+// An upgrade records the version it received; so does the install, or a site
+// that has not upgraded yet reads as free to mint and cannot pass its release on.
+check(preg_match('/INSTALLED_VERSION="\$\(tr -d .\[:space:\]. < "\$SITE_ROOT\/public_html\/VERSION"/', $site_init_src) === 1
+        && strpos($site_init_src, "SELECT 'upgrade_received_version', '\${INSTALLED_VERSION}'") !== false,
+    'and records the version it installed as the one received');
+check(strpos($site_init_src, 'VERSION_LINE="$(cd "$SITE_ROOT" && sha256sum public_html/VERSION') !== false
+        && strpos($site_init_src, 'grep -qxF -- "$VERSION_LINE" "$SITE_ROOT/RELEASE_MANIFEST"') !== false,
+    'only when the release manifest lists the VERSION file as installed: a source tree, or one keeping an old manifest, wrote its own code');
 check(strpos($install_src, 'export UPGRADE_SERVER') !== false,
     'install.sh exports it so _site_init.sh can see it');
 

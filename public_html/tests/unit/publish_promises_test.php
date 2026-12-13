@@ -144,7 +144,7 @@ check(strpos($publisher_src, 'upgrade_received_version') !== false,
 
 // The bug: auto-bump reads the local VERSION, every site runs the same code,
 // so two sites eventually mint the same number from different trees.
-check(preg_match('/\$received !== .. && \$current !== .. && \$received === \$current/', $publisher_src) === 1,
+check(preg_match('/if \(!DeploymentHelper::mayMintReleaseVersion\(\)\) \{.{0,1800}?\$cli_patch = \$rm\[3\];/s', $publisher_src) === 1,
     'a tree matching what upstream delivered republishes that number',
     'rather than minting one for code it did not author');
 check(strpos($publisher_src, 'Republishing') !== false,
@@ -213,6 +213,45 @@ check($mint_at !== false && $detect_at !== false && $mint_at < $detect_at,
 check(substr_count($publisher_src, 'mayMintReleaseVersion') >= 3,
     'on the CLI path, the web handler, and the form that offers the number',
     'the dashboard is the documented publish route, so a CLI-only guard is half a guard');
+// A box that becomes the origin was installed from the old one, so it still
+// holds a received version equal to what it runs. The relay question is asked
+// once, by mayMintReleaseVersion(), before the auto-detect block; a second
+// copy of the comparison inside that block made such an origin republish.
+check(strpos($publisher_src, '$received === $current') === false,
+    'the auto-detect block holds no second copy of the relay test');
+check(strpos($mint_src, 'isOriginNode()') !== false && strpos($mint_src, 'isOriginNode()') < strpos($mint_src, 'upgrade_received_version'),
+    'the origin may mint whatever it last received');
+check(DeploymentHelper::nextReleasePatch(763, true, '', '0.8.763') === 764,
+    'a version with a release row here is followed by the next number');
+check(DeploymentHelper::nextReleasePatch(763, false, '0.8.763', '0.8.763') === 764,
+    'a version upstream delivered is spent with no row here: the next number');
+check(DeploymentHelper::nextReleasePatch(763, false, '0.8.762', '0.8.763') === 763,
+    'a version prepared here and never published keeps its number');
+check(DeploymentHelper::nextReleasePatch(763, false, '', '0.8.763') === 763,
+    'and so does one on a site that never received a release');
+check(DeploymentHelper::deliveredVersion(' 0.8.763 ', '0.8.763') && !DeploymentHelper::deliveredVersion('', ''),
+    'the delivered number is compared trimmed, and nothing delivered matches nothing');
+check(strpos($publisher_src, 'DeploymentHelper::nextReleasePatch(') !== false,
+    'the publisher chooses the next number by that rule');
+$exists_at = strpos($publisher_src, 'Check if this version already exists in the database');
+check(DeploymentHelper::atOrBelowDelivered('0.8.763', '0.8.763') && DeploymentHelper::atOrBelowDelivered('0.8.763', '0.8.1')
+        && DeploymentHelper::atOrBelowDelivered('0.8.763', '0.8.99') && !DeploymentHelper::atOrBelowDelivered('0.8.763', '0.8.764')
+        && !DeploymentHelper::atOrBelowDelivered('0.8.763', '0.9.0') && !DeploymentHelper::atOrBelowDelivered('', '0.8.1'),
+    'every number up to the delivered one is spent, compared as versions; nothing delivered spends nothing');
+$spent_at  = strpos($publisher_src, 'DeploymentHelper::atOrBelowDelivered(');
+check($exists_at !== false && $spent_at !== false && $spent_at > $exists_at,
+    'a given number at or below the delivered one is refused, after the existing-version check both doors pass');
+// A fork that lists no statement key and no log key publishes signed and
+// unlogged (release_keys/README.md). A site that has logged a release is
+// refused the same state: its nodes require the log.
+check(strpos($publisher_src, '$logs_release = $signs_own_tree && $lists_log_keys;') !== false
+        && strpos($publisher_src, 'ReleaseLogClient::repoLogKeys($full_site_dir) !== array()') !== false
+        && strpos($publisher_src, 'ReleaseLogClient::repoStatementKeys($full_site_dir) !== array()') !== false,
+    'a release is logged when this site signs its own tree and the repository lists a statement or log key');
+$unlogged_refusal_at = strpos($publisher_src, 'so the release would not be logged');
+$previous_at = strpos($publisher_src, 'if (!$republish && !$logs_release && ReleaseStatementPublisher::previous() !== null)');
+check($previous_at !== false && $unlogged_refusal_at !== false && $unlogged_refusal_at > $previous_at && $unlogged_refusal_at - $previous_at < 700,
+    'and a site that already logged a release is refused an unlogged one, naming the missing key files');
 check(strpos($publisher_src, 'Nothing has been written') !== false,
     'and it refuses before writing anything');
 

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.34 - An install from a release (RELEASE_MANIFEST lists the installed VERSION file) records the version it put down as
+#                 upgrade_received_version, so a site that has not upgraded yet can pass its release on
 # VERSION: 3.33 - In a container the first boot's inputs are read from /etc/joinery/first_boot_inputs, a root-only
 #                 file install.sh puts there before the container starts, and the file is deleted once
 #                 the site's config is written. They are no part of the container's environment, and cron,
@@ -760,6 +762,28 @@ if [ -n "${UPGRADE_SERVER:-}" ]; then
         2>/dev/null || true
 
     log "Upgrades will come from $UPGRADE_SOURCE_VALUE"
+
+    # A tree that carries a release's signed manifest was delivered, not
+    # written here. An upgrade records the version it received
+    # (utils/upgrade.php); the install records the one it put down, so a site
+    # that has not upgraded yet passes that release on under its own number
+    # instead of minting one. The manifest must be this tree's: it lists the
+    # VERSION file as installed. A tree with no manifest came from source (a
+    # checkout), and a working tree can keep the manifest of a release it once
+    # held; whoever installs either writes the code, and nothing is recorded.
+    INSTALLED_VERSION="$(tr -d '[:space:]' < "$SITE_ROOT/public_html/VERSION" 2>/dev/null || true)"
+    VERSION_LINE="$(cd "$SITE_ROOT" && sha256sum public_html/VERSION 2>/dev/null || true)"
+    if [ -n "$VERSION_LINE" ] && grep -qxF -- "$VERSION_LINE" "$SITE_ROOT/RELEASE_MANIFEST" 2>/dev/null \
+       && [[ "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        psql -U postgres -d "$SITENAME" -q -c \
+            "UPDATE stg_settings SET stg_value = '${INSTALLED_VERSION}' WHERE stg_name = 'upgrade_received_version';" \
+            2>/dev/null || true
+        psql -U postgres -d "$SITENAME" -q -c \
+            "INSERT INTO stg_settings (stg_name, stg_value)
+             SELECT 'upgrade_received_version', '${INSTALLED_VERSION}'
+             WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'upgrade_received_version');" \
+            2>/dev/null || true
+    fi
 fi
 
 # The monthly outbound notice's figure (install.sh site --outbound-notice-gb).

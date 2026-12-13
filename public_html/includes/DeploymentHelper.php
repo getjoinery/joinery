@@ -5,6 +5,7 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.24 - deliveredVersion(), atOrBelowDelivered() and nextReleasePatch(): a number upstream delivered, and every one below it, is spent, with or without a release row here
  * @version 1.23 - asWebUser()'s command and the bootstrap test close descriptor 9 (NO_RUNNER_LOCK): a web-user child is
  *                never handed the runner lock a root caller's ancestor holds (specs/root_loads_no_plugin_class.md WP9)
  * @version 1.22 - swapLiveTree()'s settle may be a fraction of a second (a test's is)
@@ -271,6 +272,45 @@ class DeploymentHelper {
                                              // cannot show authorship, and minting is the
                                              // unrecoverable direction
         return $received !== $running;       // the tree has moved past it
+    }
+
+    /**
+     * Is $version the number upstream last delivered here? Such a number is
+     * spent: its release exists upstream, whatever release rows this site
+     * holds. A box that becomes the origin was installed from the one before
+     * it, and may hold no row for the release it runs.
+     */
+    public static function deliveredVersion($received_version, $version) {
+        $received = trim((string)$received_version);
+        return $received !== '' && $received === trim((string)$version);
+    }
+
+    /**
+     * Is $version at or below the number upstream last delivered here? Every
+     * number up to that one was minted by the box this site took its code
+     * from, so none of them is this site's to give a release.
+     */
+    public static function atOrBelowDelivered($received_version, $version) {
+        $received = trim((string)$received_version);
+        $version  = trim((string)$version);
+        if ($received === '' || $version === '') return false;
+        return version_compare($version, $received, '<=');
+    }
+
+    /**
+     * The patch number a publish with no version given uses on a site that
+     * may mint, from the VERSION it runs: the same number when it names a
+     * release prepared and never published (no row, not delivered from
+     * upstream), the next one otherwise.
+     *
+     * @param int    $patch            VERSION's patch number
+     * @param bool   $has_row          a release row for VERSION exists here
+     * @param string $received_version what upstream last delivered; empty if never
+     * @param string $running_version  VERSION
+     */
+    public static function nextReleasePatch($patch, $has_row, $received_version, $running_version) {
+        $spent = $has_row || self::deliveredVersion($received_version, $running_version);
+        return $spent ? (int)$patch + 1 : (int)$patch;
     }
 
     // ============================================
