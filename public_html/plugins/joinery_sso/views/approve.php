@@ -2,9 +2,9 @@
 /**
  * /joinery_sso/approve — the home site asks its signed-in person, once per
  * site, whether to sign them in there. Continue is a POST; after the first
- * time the page passes straight through.
+ * time the page sends the browser straight on.
  *
- * @version 1.0
+ * @version 1.1
  */
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 require_once(PathHelper::getIncludePath('plugins/joinery_sso/logic/sso_approve_logic.php'));
@@ -12,6 +12,14 @@ require_once(PathHelper::getIncludePath('plugins/joinery_sso/logic/sso_approve_l
 $page_vars = process_logic(sso_approve_logic(array_merge($_GET, $_POST, $params ?? array())));
 
 $page = new PublicPage();
+if (!empty($page_vars['forward'])) {
+	// Already agreed to: the browser goes on by itself.
+	header('Refresh: 0;url=' . $page_vars['forward']);
+} elseif (!empty($page_vars['site'])) {
+	// Continue is answered with a redirect to the listed site's callback, and
+	// the browser lets a form be redirected only where the page said it may.
+	$page->allow_form_action_origin((string)$page_vars['site']->get('jss_address'));
+}
 $hoptions = array('title' => 'Sign in to another site');
 $page->public_header($hoptions, NULL);
 echo PublicPage::BeginPage('Sign in to another site', $hoptions);
@@ -19,6 +27,9 @@ echo PublicPage::BeginPage('Sign in to another site', $hoptions);
 <div class="jy-ui">
 <?php if (!empty($page_vars['refusal'])): ?>
 	<p role="alert"><?php echo htmlspecialchars((string)$page_vars['refusal'], ENT_QUOTES, 'UTF-8'); ?></p>
+<?php elseif (!empty($page_vars['forward'])): ?>
+	<p>Signing you in to <strong><?php echo htmlspecialchars($page_vars['site']->host(), ENT_QUOTES, 'UTF-8'); ?></strong>.</p>
+	<p><a class="btn btn-primary" href="<?php echo htmlspecialchars((string)$page_vars['forward'], ENT_QUOTES, 'UTF-8'); ?>">Continue</a></p>
 <?php else:
 	$site = $page_vars['site'];
 	$user = $page_vars['user'];

@@ -54,13 +54,15 @@ The authorization-code exchange with a proof key, which needs no shared secret:
 | Step | Where | What |
 |---|---|---|
 | Start | `/joinery_sso/start?site=N` on the arriving site | Keeps a ticket and a proof in the visitor's session (10 minutes) and sends the browser to the home site with the ticket, this site's address and a hash of the proof |
-| Approve | `/joinery_sso/approve` on the home site | The arriving site must be on the list. A visitor signs in first. Continue (a POST) is asked once per site and remembered. Issues a one-time code: kept as a hash, good for 60 seconds, tied to the site and the proof's hash |
+| Approve | `/joinery_sso/approve` on the home site | The arriving site must be on the list. A visitor signs in first. Continue (a POST) is asked once per site and remembered; after that the page sends the browser straight on. Issues a one-time code: kept as a hash, good for 60 seconds, tied to the site and the proof's hash |
 | Back | `/joinery_sso/callback` on the arriving site | The address is the listed address plus that path, never read from the request. The ticket must be in this browser's session, once |
 | Redeem | `POST /api/v1/action/joinery_sso/redeem` on the home site | Sessionless. The arriving site posts the code, the proof and its own address. The code is claimed in one statement, the proof checked against the stored hash, the account checked as it stands now. Every refusal reads the same |
 | Sign in | the arriving site | Finds the local account (`planArrival()`, reads only), checks its rules, then makes or links it (`completeArrival()`) and opens the session |
 | Finish | `/joinery_sso/finish` on the arriving site | Only for an arrival that waited on a second factor: links and updates the account once the factor is proved |
 
 The callback path is fixed and must stay fixed: the code is only ever sent to a listed site's own callback and is no use without the proof, which never left the session that started. The arriving site trusts the answer because it asked an address on its own list over verified https (`SafeHttpClient`, no redirect followed), and the answer names both the site that gave it and the site it is for.
+
+The browser's form-action policy governs where a form's answer may redirect, through the whole chain. So the approve page names the listed site as an allowed destination for its own Continue form (`allow_form_action_origin()`), and a person who already agreed is sent on by a page with a `Refresh` header, not a redirect, since they may have arrived by a redirect from the sign-in form.
 
 Callbacks that do not finish and codes that are not good are counted by network (`RequestLogger`, features `joinery_sso_arrive` and `joinery_sso_redeem`).
 

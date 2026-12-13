@@ -1,6 +1,6 @@
 {
     "name": "Joinery Single Sign-On",
-    "version": "0.7.0",
+    "version": "0.7.1",
     "description": "One account signs a person in on several Joinery sites. Each account has one home site; other sites accept people who signed in there. No site holds a password or a secret for another.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

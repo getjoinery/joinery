@@ -166,8 +166,22 @@ check(strpos((string)$res->redirect, $arrive_address . '/joinery_sso/callback?')
 check(JoinerySso::hasApproved($member, $vouch), 'and the approval is remembered');
 
 $res = sso_approve_logic($ask);
-check(strpos((string)$res->redirect, $arrive_address . '/joinery_sso/callback?') === 0, 'so the next arrival passes straight through');
-$second_code = sso_query((string)$res->redirect)['code'];
+$forward = (string)($res->data['forward'] ?? '');
+check(!$res->redirect && strpos($forward, $arrive_address . '/joinery_sso/callback?') === 0,
+	'so the next arrival is sent straight on, by a page and not a redirect (a sign-in form\'s redirect may not leave the site)', $forward);
+$second_code = sso_query($forward)['code'];
+
+// The view's half, read from its source: the forwarding branch sends the
+// Refresh header and allows no form destination; only the consent branch does.
+$view = (string)file_get_contents(PathHelper::getIncludePath('plugins/joinery_sso/views/approve.php'));
+$at_forward = strpos($view, "if (!empty(\$page_vars['forward'])) {");
+$at_refresh = strpos($view, "header('Refresh: 0;url=' . \$page_vars['forward']);");
+$at_consent = strpos($view, "} elseif (!empty(\$page_vars['site'])) {");
+$at_allow   = strpos($view, "\$page->allow_form_action_origin((string)\$page_vars['site']->get('jss_address'));");
+check($at_forward !== false && $at_refresh > $at_forward && $at_consent > $at_refresh,
+	'the page that sends the browser on does it with a Refresh header');
+check($at_allow > $at_consent && substr_count($view, 'allow_form_action_origin') === 1,
+	'and the listed site is allowed as a form destination on the consent branch only');
 
 section('The home site: a code is good once, briefly, with its proof, for its site');
 

@@ -5,13 +5,13 @@
  * code.
  *
  * The first time for a site, the page asks (Continue is a POST). After that
- * the approval is remembered and the page passes straight through. A visitor
+ * the approval is remembered and the page sends the browser straight on. A visitor
  * who is not signed in signs in first and comes back.
  *
  * The code goes to the listed site's own callback and nowhere else, so a
  * request for a site that is not on the list sends the browser nowhere.
  *
- * @version 1.0
+ * @version 1.1
  */
 function sso_approve_logic(array $input): LogicResult {
 	$session = SessionControl::get_instance();
@@ -47,7 +47,15 @@ function sso_approve_logic(array $input): LogicResult {
 		return LogicResult::redirect(JoinerySso::issueCode($user, $site, $request['ticket'], $request['challenge']));
 	}
 	if (JoinerySso::hasApproved($user, $site)) {
-		return LogicResult::redirect(JoinerySso::issueCode($user, $site, $request['ticket'], $request['challenge']));
+		// Passing straight through is a page that sends the browser on, never
+		// a redirect: the browser may have got here by a redirect from this
+		// site's sign-in form, and it refuses a form's redirect chain that
+		// leaves the site (the form-action policy of the page the form was on).
+		return LogicResult::render(array(
+			'refusal' => null,
+			'site'    => $site,
+			'forward' => JoinerySso::issueCode($user, $site, $request['ticket'], $request['challenge']),
+		));
 	}
 
 	return LogicResult::render(array(
