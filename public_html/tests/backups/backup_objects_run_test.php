@@ -601,6 +601,31 @@ check(is_array($env_new) && $env_new['artifact'] === $epoch && substr($resealed_
 	'the re-sealed envelope went up beside it, named by the new recovery fingerprint', $resealed_key);
 check(BackupEnvelope::open_as_site($env_new) === BackupEnvelope::open_as_site($env_before), 'with the same data key');
 check(strpos((string)$result['message'], 're-sealed 1 epoch envelope') !== false, 'and the run says so', $result['message']);
+$newest_index = function () use ($object_keys, $shelf_index, $base) {
+	$keys = array_values(array_filter($object_keys('bkt/' . $base), function ($k) { return preg_match('#^chain-[0-9_]+/objects-\d{4}\.json\.gz$#', $k) === 1; }));
+	return $keys ? $shelf_index($base . end($keys)) : null;
+};
+$idx_rot = $newest_index();
+check(($idx_rot['envelopes'][$epoch] ?? '') === basename($resealed_key), 'the run that re-sealed names that envelope in its index',
+	json_encode($idx_rot['envelopes'] ?? null));
+// The next run is linked the re-sealed envelope and re-seals nothing. Its
+// index is the one a verify reads, so it names the envelope too: without
+// the name a reader fetches envelope.json, which only the old keys open.
+// (The fixture plan's fingerprint above is made up; this one is the key the
+// envelope is really sealed to, so the run finds the epoch current.)
+$real_fpr = '';
+foreach ($env_new['recipients'] as $rcp) { if ($rcp['kind'] === 'recovery') { $real_fpr = (string)$rcp['fingerprint']; } }
+$current_key = $base . 'objects/' . $epoch . '/' . BackupObjects::resealed_envelope_name($real_fpr);
+file_put_contents(s3fx_object_file($fx['dir'], 'bkt', '/' . $current_key), json_encode($env_new));
+$next_plan = $make_plan($slug, array('objects_source' => 'index', 'objects_index_url' => 'https://shelf.invalid/' . $index_key . '?sig=test',
+	'epoch_envelope_urls' => array($epoch => 'https://shelf.invalid/' . $current_key . '?sig=env'),
+	'recovery_fpr' => $real_fpr));
+list($result, $error) = $run($next_plan);
+check($error === null && strpos((string)$result['message'], 're-sealed') === false, 'the next run succeeds and re-seals nothing',
+	(string)$error . ' ' . (string)($result['message'] ?? ''));
+$idx_next = $newest_index();
+check($idx_next !== null && $idx_next['run'] !== $idx_rot['run'] && ($idx_next['envelopes'][$epoch] ?? '') === basename($current_key),
+	'and its index still names the re-sealed envelope, from the link it was sent', json_encode(array($idx_next['run'] ?? null, $idx_next['envelopes'] ?? null)));
 unset(BackupObjects::$test_hooks['fetch']);
 
 section('An epoch the site key cannot open is written down as retired, and the run says so');

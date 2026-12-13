@@ -216,6 +216,16 @@ check($names === array('epoch-20260901_000000' => $cur, 'epoch-20260915_000000' 
 	're-sealed this run, or listed from a run before: both named; an epoch with only its own envelope is not', json_encode($names));
 check(BackupObjects::current_envelope_names($plan, array('epoch-20260915_000000'), array()) === array(),
 	'no recovery fingerprint: nothing named');
+// A manager run lists nothing: the names are the ones its request linked.
+$linked = BackupObjects::envelope_names_from_links(array(
+	'epoch-20260901_000000' => 'https://shelf.invalid/p/site/manager/objects/epoch-20260901_000000/' . $cur . '?X-Amz-Signature=t',
+	'epoch-20260801_000000' => 'https://shelf.invalid/p/site/manager/objects/epoch-20260801_000000/envelope.json?X-Amz-Signature=t',
+	'epoch-20260701_000000' => 'https://shelf.invalid/p/site/manager/objects/epoch-20260701_000000/other.bin.enc?X-Amz-Signature=t',
+));
+check($linked === array('epoch-20260901_000000' => array($cur), 'epoch-20260801_000000' => array('envelope.json')),
+	'envelope_names_from_links(): the file each link ends in, and only an envelope name', json_encode($linked));
+check(BackupObjects::current_envelope_names($fpr_plan, array(), $linked) === array('epoch-20260901_000000' => $cur),
+	'a manager run that re-sealed nothing still names the re-sealed envelope its request linked');
 $idx_env = BackupObjects::build_index($plan, 'chain-20260920_030000/3', $objects, $held, $stored, $names);
 check($idx_env['envelopes'] === array('epoch-20260901_000000' => $cur, 'epoch-20260915_000000' => $cur),
 	'build_index() carries the names for the epochs its entries use', json_encode($idx_env['envelopes'] ?? null));

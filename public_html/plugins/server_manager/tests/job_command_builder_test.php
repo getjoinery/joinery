@@ -2113,6 +2113,54 @@ if (!$verify_target) {
 	check(array_keys($page1['params']['epoch_envelope_urls']) === array('epoch-20260901_000000'), 'a page names only the epochs it needs');
 	$none = JobCommandBuilder::build_restore_objects($objects_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager', 'names' => array('x.bin', 'y.bin')));
 	check(!isset($none['params']['object_urls']) && $none['count'] === 2, 'names the index lacks are consumed and no link is signed for them');
+	// A re-sealed envelope in backup storage: the index names none (it was
+	// written before the key changed, or by a run that did not know), and
+	// the newest envelope of the epoch is the one linked, for a verify and
+	// for a restore page alike. The other epoch keeps its envelope.json.
+	$resealed_env = $vbase . 'objects/epoch-20260901_000000/envelope-0123456789abcdef.json';
+	$vlisting_env = $vlisting_o;
+	$vlisting_env[] = array('key' => $vbase . 'objects/epoch-20260901_000000/envelope.json', 'size' => 800, 'last_modified' => '2026-09-01T00:00:00.000Z');
+	$vlisting_env[] = array('key' => $resealed_env, 'size' => 900, 'last_modified' => '2026-09-02T00:00:00.000Z');
+	$vlisting_env[] = array('key' => $vbase . 'objects/epoch-20260801_000000/envelope.json', 'size' => 800, 'last_modified' => '2026-08-01T00:00:00.000Z');
+	JobCommandBuilder::set_shelf_listing_for_tests($vlisting_env, array(
+		$oprefix . 'objects-0000.json.gz' => $vindex0,
+		$oprefix . 'objects-0001.json.gz' => $vindex,
+	));
+	$v2r = JobCommandBuilder::build_verify_backup($objects_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager', 'level' => 2));
+	check($strip($v2r['params']['epoch_envelope_urls']['epoch-20260901_000000']) === 'https://shelf.invalid/' . $resealed_env
+		&& $strip($v2r['params']['epoch_envelope_urls']['epoch-20260801_000000']) === 'https://shelf.invalid/' . $vbase . 'objects/epoch-20260801_000000/envelope.json',
+		'a verify links the newest envelope backup storage holds for an epoch, though the index names none', json_encode($v2r['params']['epoch_envelope_urls']));
+	$pager = JobCommandBuilder::build_restore_objects($objects_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager', 'names' => array('beach.jpg', 'dune.png')));
+	check($strip($pager['params']['epoch_envelope_urls']['epoch-20260901_000000']) === 'https://shelf.invalid/' . $resealed_env
+		&& $strip($pager['params']['object_urls']['dune.png']) === 'https://shelf.invalid/' . $vbase . 'objects/epoch-20260901_000000/dune.png.enc',
+		'and so does a restore page; object links are unchanged', json_encode($pager['params']['epoch_envelope_urls']));
+	// A recovery key that came back: its envelope is already there and is
+	// not the newest. The one sealed to the key on record is linked.
+	$back_fpr = str_repeat('fedcba9876543210', 4);
+	$back_env = $vbase . 'objects/epoch-20260901_000000/' . BackupObjects::resealed_envelope_name($back_fpr);
+	$vlisting_back = $vlisting_env;
+	$vlisting_back[] = array('key' => $back_env, 'size' => 900, 'last_modified' => '2026-08-15T00:00:00.000Z');
+	$picked = FleetBackupRetention::object_store($vlisting_back, $vbase, $back_fpr);
+	check($picked['envelopes']['epoch-20260901_000000'] === $back_env
+		&& $picked['envelopes']['epoch-20260801_000000'] === $vbase . 'objects/epoch-20260801_000000/envelope.json',
+		'object_store(): the envelope re-sealed to the recovery key on record wins over a newer one; an epoch without it keeps its newest',
+		json_encode($picked['envelopes']));
+	check(FleetBackupRetention::object_store($vlisting_back, $vbase)['envelopes']['epoch-20260901_000000'] === $resealed_env
+		&& FleetBackupRetention::index_links($vlisting_back, $vbase, $back_fpr)['envelopes']['epoch-20260901_000000'] === $back_env,
+		'with no fingerprint the newest written is chosen; index_links() passes the fingerprint on');
+	$objects_node->set('mgn_backup_recovery_fpr', $back_fpr);
+	JobCommandBuilder::set_shelf_listing_for_tests($vlisting_back, array(
+		$oprefix . 'objects-0000.json.gz' => $vindex0,
+		$oprefix . 'objects-0001.json.gz' => $vindex,
+	));
+	$v2b = JobCommandBuilder::build_verify_backup($objects_node, array('chain_id' => 'chain-20260901_040000', 'profile' => 'manager', 'level' => 2));
+	check($strip($v2b['params']['epoch_envelope_urls']['epoch-20260901_000000']) === 'https://shelf.invalid/' . $back_env,
+		'a verify links the envelope sealed to the node\'s recovery key on record', json_encode($v2b['params']['epoch_envelope_urls']));
+	$objects_node->set('mgn_backup_recovery_fpr', null);
+	JobCommandBuilder::set_shelf_listing_for_tests($vlisting_o, array(
+		$oprefix . 'objects-0000.json.gz' => $vindex0,
+		$oprefix . 'objects-0001.json.gz' => $vindex,
+	));
 	$rjson = (string)json_encode($page);
 	check(strpos($rjson, 'recovery') === false && strpos($rjson, 'credential') === false && strpos($rjson, 'access_key') === false,
 		'no key and no credential travel', $rjson);

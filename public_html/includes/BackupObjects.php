@@ -48,6 +48,8 @@
  * Nothing here prints a key or a credential; the index and every result carry
  * names, sizes and hashes of ciphertext only.
  *
+ * @version 1.8.2 - envelope_names_from_links(): the envelope names a manager run knows, from the links
+ *                  its request carried, so its index names the re-sealed envelope on every run
  * @version 1.8.1 - an upload that failed says how many tries it took (S3Signer::failure_text)
  * @version 1.8.0 - the index names each epoch's envelope re-sealed to the run's recovery key ('envelopes',
  *                  envelope_relname_in()), so verify and restore read the copy today's keys open
@@ -221,6 +223,22 @@ class BackupObjects {
 		}
 		foreach ($resealed as $id) { $out[(string)$id] = $current; }
 		ksort($out);
+		return $out;
+	}
+
+	/**
+	 * The manager profile's listing: it never lists backup storage, so the
+	 * envelope names it knows are the ones its request linked, one per epoch
+	 * (the newest there, chosen by the management node). epoch => [file name],
+	 * the shape current_envelope_names() reads. A link whose path does not end
+	 * in an envelope name is left out.
+	 */
+	public static function envelope_names_from_links(array $links) {
+		$out = array();
+		foreach ($links as $id => $url) {
+			$name = basename((string)parse_url((string)$url, PHP_URL_PATH));
+			if (self::is_envelope_name($name)) { $out[(string)$id] = array($name); }
+		}
 		return $out;
 	}
 

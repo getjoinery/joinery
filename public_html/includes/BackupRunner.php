@@ -33,6 +33,8 @@
  * profile sweeps its own working directory by age, because the machine holding
  * the files is the only one that can.
  *
+ * @version 1.47 - a manager run's index names each epoch's re-sealed envelope from the links its
+ *                 request carried; it named one only on the run that did the re-seal
  * @version 1.46 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.45 - archive and object names are stamped with BackupChain::stamp_time()
  * @version 1.44 - tamper tags: a chain and a standalone archive are minted a tagged key; each chain run and each
@@ -2590,8 +2592,12 @@ class BackupRunner {
 			'exclude'   => $exclude,
 			'epoch'     => $epoch,
 			'resealed'  => $resealed,
+			// The site profile reads the names off its listing; the manager
+			// profile has no listing, and takes them from the links it was sent.
 			'envelopes' => BackupObjects::current_envelope_names($plan, $resealed['resealed'],
-				(array)($picture['shelf']['envelope_names'] ?? array())),
+				(($plan['objects_source'] ?? 'listing') === 'listing')
+					? (array)($picture['shelf']['envelope_names'] ?? array())
+					: BackupObjects::envelope_names_from_links((array)($plan['epoch_envelope_urls'] ?? array()))),
 			'index'     => null,
 		);
 	}

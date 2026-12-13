@@ -8,6 +8,10 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.190 - a verify and an offloaded-files restore link each epoch's current envelope in backup
+ *                  storage (shelf_object_signer), as a backup run's links do; they followed the run's
+ *                  index, which a manager run written after a key change did not fill in. Current is
+ *                  the one re-sealed to the node's recovery key on record, else the newest
  * @version 1.189 - build_apply_update refuses a site that has a copy: a release left the copy unusable
  * @version 1.188 - build_managed_domain_prepare refuses a dormant copy here, not at the node
  * @version 1.187 - the agents that cannot move a quiet site's backup data are a range (1.117.0 up to 1.148.0), not
@@ -1606,7 +1610,7 @@ class JobCommandBuilder {
 		if ($config['type'] === 'project') {
 			$links = $params['objects_links'] ?? null;
 			if (!is_array($links)) {
-				$links = self::shelf_index_links($space);
+				$links = self::shelf_index_links($space, (string)$node->get('mgn_backup_recovery_fpr'));
 			}
 			$expires = self::signed_link_seconds('backup_run');
 			$sign = function ($key) use ($target, $expires) {
@@ -1660,14 +1664,14 @@ class JobCommandBuilder {
 	}
 
 	/** The newest index and every epoch envelope in the space's manager-profile backups, by key, from a fresh listing. */
-	private static function shelf_index_links(StorageSpace $space) {
+	private static function shelf_index_links(StorageSpace $space, $recovery_fpr = '') {
 		require_once(PathHelper::getIncludePath('plugins/server_manager/includes/FleetBackupRetention.php'));
 		$base = $space->base() . BackupProfile::path_segment(BackupProfile::MANAGER) . '/';
 		$target = $space->target();
 		$listing = (self::$shelf_listing_for_tests !== null)
 			? self::$shelf_listing_for_tests
 			: S3Signer::list($target->get_credentials(), $target->get('bkt_bucket'), $base);
-		return FleetBackupRetention::index_links(is_array($listing) ? $listing : [], $base);
+		return FleetBackupRetention::index_links(is_array($listing) ? $listing : [], $base, $recovery_fpr);
 	}
 
 
@@ -5146,9 +5150,7 @@ class JobCommandBuilder {
 			require_once(PathHelper::getIncludePath('includes/BackupVerifyLauncher.php'));
 			$base = dirname($signed['chain_key']) . '/';
 			$expires = self::signed_link_seconds('verify_backup');
-			$links = BackupVerifyLauncher::object_links($index, $level, function ($relname) use ($signed, $base, $expires) {
-				return self::sign_shelf_key($signed['target'], $base . $relname, $expires);
-			});
+			$links = BackupVerifyLauncher::object_links($index, $level, self::shelf_object_signer($node, $signed['target'], $base, $expires));
 			$primitive_params = array_merge($primitive_params, $links);
 			self::assert_chain_job_fits('verify_backup', $primitive_params);
 		}
@@ -5205,6 +5207,63 @@ class JobCommandBuilder {
 			}
 		}
 		return $newest;
+	}
+
+	/**
+	 * The signer a verify or an offloaded-files restore links its objects
+	 * with: fn(name under the profile's base, objects/...) => signed GET.
+	 *
+	 * An epoch's envelope is signed as the CURRENT one its folder holds, the
+	 * one a backup run is linked (FleetBackupRetention::object_store()),
+	 * whatever the run's index names: the one re-sealed to the node's recovery
+	 * key on record, else the newest written. Every envelope of an epoch wraps
+	 * the same data key, and an index written before a key was replaced cannot
+	 * know which of them today's keys open. One short listing per epoch, of
+	 * that folder's envelopes only. A listing that fails, or that a storage
+	 * space did not answer, is logged: the index's own name is signed then,
+	 * and it may be one the node can no longer open.
+	 */
+	private static function shelf_object_signer($node, $target, $base, $expires) {
+		$current = [];
+		$fpr = (string)$node->get('mgn_backup_recovery_fpr');
+		return function ($relname) use ($target, $base, $expires, $fpr, &$current) {
+			$relname = (string)$relname;
+			$at = (strpos($relname, BackupObjects::DIR . '/') === 0)
+				? BackupObjects::location_of(substr($relname, strlen(BackupObjects::DIR) + 1)) : null;
+			if ($at !== null && $at['envelope']) {
+				$epoch = (string)$at['epoch'];
+				if (!array_key_exists($epoch, $current)) {
+					$current[$epoch] = self::shelf_current_envelope($target, $base, $epoch, $fpr);
+				}
+				if ($current[$epoch] !== '') {
+					return self::sign_shelf_key($target, $current[$epoch], $expires);
+				}
+			}
+			return self::sign_shelf_key($target, $base . $relname, $expires);
+		};
+	}
+
+	/** The key of the current envelope backup storage holds for one epoch, or '' when it shows none. */
+	private static function shelf_current_envelope($target, $base, $epoch, $recovery_fpr) {
+		require_once(PathHelper::getIncludePath('plugins/server_manager/includes/FleetBackupRetention.php'));
+		try {
+			if (self::$shelf_listing_for_tests !== null) {
+				$listing = self::$shelf_listing_for_tests;
+			} else {
+				$creds = $target->get_credentials();
+				$listing = S3Signer::list($creds, $target->get('bkt_bucket'), $base . BackupObjects::envelope_relname($epoch, 'envelope'));
+				if (is_object($creds) && method_exists($creds, 'listing_complete') && !$creds->listing_complete()) {
+					error_log('JobCommandBuilder: a storage space did not answer the listing of ' . $epoch
+						. '\'s envelopes under ' . $base . '; the one linked may not be its current one.');
+				}
+			}
+		} catch (Throwable $e) {
+			error_log('JobCommandBuilder: could not list the envelopes of ' . $epoch . ' under ' . $base
+				. ', so the one the run\'s index names is linked: ' . $e->getMessage());
+			return '';
+		}
+		$store = FleetBackupRetention::object_store(is_array($listing) ? $listing : [], $base, $recovery_fpr);
+		return (string)($store['envelopes'][$epoch] ?? '');
 	}
 
 	/** One signed GET for a key in a node's backup storage — or the test stand-in while a fixture listing is set. */
@@ -5289,9 +5348,7 @@ class JobCommandBuilder {
 			}
 			$base    = dirname($signed['chain_key']) . '/';
 			$expires = self::signed_link_seconds('restore_objects');
-			$page = FleetObjectRestore::page($index, $names, $primitive_params, function ($relname) use ($signed, $base, $expires) {
-				return self::sign_shelf_key($signed['target'], $base . $relname, $expires);
-			});
+			$page = FleetObjectRestore::page($index, $names, $primitive_params, self::shelf_object_signer($node, $signed['target'], $base, $expires));
 			$primitive_params = $page['params'];
 			$count = (int)$page['count'];
 		}

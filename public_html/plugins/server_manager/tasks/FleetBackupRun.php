@@ -288,7 +288,8 @@ class FleetBackupRun implements ScheduledTaskInterface, ScheduledTaskDryRunnable
 				// just taken, so the builder signs links without listing again.
 				if (is_array($pruned) && !empty($pruned['listed'])) {
 					$params['objects_links'] = FleetBackupRetention::index_links(
-						(array)($pruned['objects'] ?? array()), (string)($pruned['base'] ?? ''));
+						(array)($pruned['objects'] ?? array()), (string)($pruned['base'] ?? ''),
+						(string)$node->get('mgn_backup_recovery_fpr'));
 					if ($missing !== null) {
 						$params['objects_missing'] = $missing;
 					}

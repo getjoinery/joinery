@@ -22,6 +22,9 @@
  * incrementals whose full is gone, which is not a smaller backup — it is no
  * backup, and it looks like a restore point right up until someone needs it.
  *
+ * @version 1.17 - object_store() and index_links() take the node's recovery fingerprint: an epoch's
+ *                 current envelope is the one re-sealed to that key when the folder holds it, else
+ *                 the newest written
  * @version 1.16 - prune() reads each object's own lock date before a surplus point goes (lock_holds()): a point
  *                 held longer than the target's setting says is kept whole until every object is free
  * @version 1.15 - check_shelf() reads every restore point's index in each held chain, not only the newest, and
@@ -716,13 +719,25 @@ class FleetBackupRetention {
 	/**
 	 * The object store as the listing shows it: objects by shelf location
 	 * (epoch/name => ['key', 'size', 'last_modified']); 'envelopes', the key of
-	 * each epoch's newest envelope (the one a re-seal wrote last, else its
-	 * envelope.json); and 'envelope_keys', every envelope key of each epoch.
+	 * each epoch's current envelope; and 'envelope_keys', every envelope key
+	 * of each epoch.
+	 *
+	 * The current envelope is the one re-sealed to $recovery_fpr (the node's
+	 * recovery key on record) when the epoch's folder holds it: a key that
+	 * comes back after another was used finds its envelope already there, and
+	 * that one is not the newest. Otherwise, or with no fingerprint given, the
+	 * newest written (the one a re-seal wrote last, else its envelope.json).
 	 */
-	public static function object_store(array $objects, $base) {
+	public static function object_store(array $objects, $base, $recovery_fpr = '') {
 		$base = rtrim((string)$base, '/') . '/';
 		$out = array('objects' => array(), 'envelopes' => array(), 'envelope_keys' => array());
 		$written = array();
+		$by_key = '';
+		try {
+			$by_key = BackupObjects::resealed_envelope_name((string)$recovery_fpr);
+		} catch (BackupObjectsException $e) {
+			// No fingerprint on record: the newest written is the choice.
+		}
 		foreach ($objects as $obj) {
 			if (!is_array($obj)) { continue; }
 			$key = (string)($obj['key'] ?? $obj['Key'] ?? '');
@@ -734,7 +749,8 @@ class FleetBackupRetention {
 			if ($at['envelope']) {
 				$out['envelope_keys'][$epoch][] = $key;
 				// Newest written wins; on a tie a re-sealed name over envelope.json.
-				$when = array((string)($obj['last_modified'] ?? $obj['LastModified'] ?? ''), $at['file'] !== BackupObjects::ENVELOPE_NAME ? 1 : 0);
+				$when = array(($by_key !== '' && $at['file'] === $by_key) ? 1 : 0,
+					(string)($obj['last_modified'] ?? $obj['LastModified'] ?? ''), $at['file'] !== BackupObjects::ENVELOPE_NAME ? 1 : 0);
 				if (!isset($written[$epoch]) || $when > $written[$epoch]) {
 					$written[$epoch] = $when;
 					$out['envelopes'][$epoch] = $key;
@@ -1006,7 +1022,7 @@ class FleetBackupRetention {
 	 *
 	 * @return array{index:string, envelopes:array<string,string>}
 	 */
-	public static function index_links(array $objects, $base) {
+	public static function index_links(array $objects, $base, $recovery_fpr = '') {
 		$base = rtrim((string)$base, '/') . '/';
 		$index = '';
 		foreach (self::group($objects, $base) as $group) {
@@ -1022,7 +1038,7 @@ class FleetBackupRetention {
 			if ($chain) { rsort($chain); $index = $chain[0]; }
 			if ($index !== '') { break; }
 		}
-		$store = self::object_store($objects, $base);
+		$store = self::object_store($objects, $base, $recovery_fpr);
 		return array('index' => $index, 'envelopes' => $store['envelopes']);
 	}
 

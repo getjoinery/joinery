@@ -377,11 +377,15 @@ not re-encrypted: each envelope the site key opens (the current one, or a
 retired one the converger kept, below) is rebuilt for the current recipients and
 uploaded **beside** it as `envelope-{fpr}.json`, named by the first 16 hex of
 the new recovery key's fingerprint — nothing in backup storage is written twice.
-The run's objects index names, under `envelopes`, the re-sealed file for each
-such epoch, and verify and restore fetch the envelope the index names
-(`BackupObjects::envelope_relname_in()`), so the new key opens everything
-through those, and the old key still opens what it always did through
-`envelope.json`. An epoch whose envelope re-sealed to the current key is
+Every run's objects index names, under `envelopes`, the re-sealed file for each
+such epoch: a site run reads the names off its listing, a manager run off the
+links its request carried (`BackupObjects::envelope_names_from_links()`). The
+site's own verify and restore fetch the envelope the index names
+(`BackupObjects::envelope_relname_in()`); a management node links the epoch's
+current envelope in backup storage, to a backup run, a verify and a restore
+alike: the one re-sealed to the node's recovery key on record when the folder
+holds it, else the newest written (`FleetBackupRetention::object_store()`). So the new key opens everything through those, and the old key still opens
+what it always did through `envelope.json`. An epoch whose envelope re-sealed to the current key is
 already there is left alone. An epoch no site key here can open stays sealed to
 the retired key alone; the run writes
 those down (`objects/retired-epochs.json`), names them in its message (so a
