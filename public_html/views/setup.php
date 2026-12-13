@@ -68,9 +68,25 @@
 <div class="jy-ui">
 <style>
 .setup-shell { max-width: 720px; margin: 0 auto; padding: 0 16px 48px; }
-.setup-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0; }
+.setup-topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 0; }
 .setup-site { font-weight: 600; }
-.setup-progress { color: var(--jy-muted, #667085); font-size: 0.9em; }
+/* Progress: one bar per chapter, on a row of its own under the site name. */
+.setup-progress { order: 3; flex-basis: 100%; }
+.setup-chapters { list-style: none; display: flex; gap: 8px; margin: 6px 0 0; padding: 0; }
+.setup-chapters li { flex: 1; min-width: 0; font-size: 13px; color: var(--jy-color-text-subtle, #98a2b3); }
+.setup-chapters li.is-past { color: var(--jy-color-text-muted, #667085); }
+.setup-chapters li.is-current { color: var(--jy-color-text, #101828); font-weight: 600; }
+.setup-chapters progress { display: block; width: 100%; height: 3px; margin-bottom: 8px; border: 0; border-radius: 2px; overflow: hidden;
+	appearance: none; -webkit-appearance: none; background: var(--jy-color-border, #e4e7ec); color: var(--jy-color-primary, #2563eb); }
+.setup-chapters progress::-webkit-progress-bar { background: var(--jy-color-border, #e4e7ec); }
+.setup-chapters progress::-webkit-progress-value { background: var(--jy-color-primary, #2563eb); }
+.setup-chapters progress::-moz-progress-bar { background: var(--jy-color-primary, #2563eb); }
+/* On a phone the bars stay and only the current chapter is named. */
+@media (max-width: 520px) { .setup-chapters li:not(.is-current) { font-size: 0; } }
+/* Help with the step sits under the card, out of the way of the step's own controls. */
+.setup-help { margin-top: 18px; text-align: center; }
+.setup-help .jy-support-help { padding: 4px 8px; border: 0; background: none; font-size: 0.9em; color: var(--jy-color-text-subtle, #667085); }
+.setup-help .jy-support-help:hover { background: none; color: var(--jy-color-text, #101828); text-decoration: underline; }
 .setup-card { background: var(--jy-card-bg, #fff); border: 1px solid var(--jy-border, #e4e7ec); border-radius: 10px; padding: 28px; }
 .setup-card h1 { margin-top: 0; font-size: 1.4em; }
 .setup-copy { color: var(--jy-muted, #475467); margin-bottom: 20px; }
@@ -102,10 +118,18 @@
 	<div class="setup-shell">
 		<header class="setup-topbar">
 			<span class="setup-site"><?php echo htmlspecialchars($site_name); ?></span>
-			<span class="setup-progress">
-				<?php echo ($current_key === 'done') ? 'All steps reviewed' : 'Step ' . ($current_index + 1) . ' of ' . $total; ?>
-			</span>
 			<button type="button" class="btn btn-secondary" id="setup-finish-later">Finish later</button>
+			<nav class="setup-progress" aria-label="Setup progress">
+				<ol class="setup-chapters">
+<?php foreach (SetupSteps::chapters($steps, (string)$current_key) as $setup_chapter) {
+	$setup_chapter_past = !$setup_chapter['current'] && $setup_chapter['reached'] === $setup_chapter['total']; ?>
+					<li class="<?php echo $setup_chapter['current'] ? 'is-current' : ($setup_chapter_past ? 'is-past' : ''); ?>"<?php echo $setup_chapter['current'] ? ' aria-current="step"' : ''; ?>>
+						<progress max="<?php echo (int)$setup_chapter['total']; ?>" value="<?php echo (int)$setup_chapter['reached']; ?>" aria-label="<?php echo htmlspecialchars($setup_chapter['name']); ?>"></progress>
+						<?php echo htmlspecialchars($setup_chapter['name']); ?>
+					</li>
+<?php } ?>
+				</ol>
+			</nav>
 		</header>
 
 		<main class="setup-card">
@@ -158,8 +182,6 @@
 <?php if ($setup_step_copy !== '') { ?>
 			<p class="setup-copy"><?php echo htmlspecialchars($setup_step_copy); ?></p>
 <?php } ?>
-<?php // Help with this step, asked with the step as context (support_chatbot.md). ?>
-<?php $page->render_support_help_slot('div', 'setup-help', 'setup:' . $current_key, 'Ask for help with this step'); ?>
 
 <?php
 		$was_declined = !empty($declined[$current_key]);
@@ -221,6 +243,12 @@
 			</div>
 <?php } ?>
 		</main>
+<?php
+	// Help with this step, asked with the step as context, under the card.
+	if ($current_key !== 'done' && $current_step !== null) {
+		$page->render_support_help_slot('div', 'setup-help', 'setup:' . $current_key, 'Ask for help with this step');
+	}
+?>
 	</div>
 
 	<dialog id="setup-dismiss">

@@ -301,6 +301,7 @@
         "fields": {
             "key":              { "kind": "text",   "required": true },
             "title":            { "kind": "text",   "required": true },
+            "chapter":          { "kind": "text",   "required": false },
             "scope":            { "kind": "text",   "required": true },
             "order":            { "kind": "int",    "required": true },
             "copy":             { "kind": "text",   "required": true },

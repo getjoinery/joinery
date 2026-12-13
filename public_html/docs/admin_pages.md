@@ -992,7 +992,10 @@ for permission 10, `user` for everyone), `order` (a whole number), `copy` (the
 two-sentence intro), `status` (returning `green`/`amber`/`none`, always derived
 live — completion is never stored), `render_file` (an include-path partial in a
 non-routable directory; a plugin's is under its own `includes/`), and
-optionally `active` (hide the step), `home_url` (the control's permanent home,
+optionally `chapter` (the part of setup it belongs to: `Updates`, `Security`,
+`Connect` or `Backups`; a step that names none sits in `Connect`. The wizard
+shows its progress as one bar per chapter, in the order the viewer meets them,
+from `SetupSteps::chapters()`), `active` (hide the step), `home_url` (the control's permanent home,
 linked from the final checklist), `dismiss_line` (the "Finish later" dialog's
 line), `render_when_done`, `settings_source` with `settings_names` (the
 settings the wizard may save for the step), and `decision` (`user`/`site` — the

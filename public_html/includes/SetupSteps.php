@@ -11,6 +11,10 @@
  * A step is an array:
  *   'title'       page heading
  *   'scope'       'site' | 'user' — site steps render only for permission 10
+ *   'chapter'     optional — the part of setup the step belongs to (Updates,
+ *                 Security, Connect, Backups): the wizard draws its progress
+ *                 as chapters (chapters()). Left out, the step sits in
+ *                 Connect; '' keeps a step out of every chapter (Welcome)
  *   'order'       position in the flow — an int, or callable(): int for a
  *                 step whose place depends on the site (read once per steps())
  *   'copy'        the two-sentence intro (shared with the dashboard card) —
@@ -42,6 +46,8 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.42 - 'chapter': each step names the part of setup it belongs to, and chapters() gives the wizard's
+ *                 progress as chapters, in the order the viewer meets them
  * @version 1.41 - a plugin's steps are declared in plugin.json (contract setup_step); no bootstrap is loaded
  * @version 1.40 - the pages a plugin keeps the login interrupt off are declared in plugin.json (contract
  *                 setup_quiet_page): a path, or one of the plugin's own area pages
@@ -150,6 +156,9 @@ class SetupSteps {
 	const STATUS_AMBER = 'amber';
 	const STATUS_NONE  = 'none';
 
+	/** The chapter of a step that names none. */
+	const DEFAULT_CHAPTER = 'Connect';
+
 	/** Session keys: sticky all-clear for the login gate, and the pill cache. */
 	const SESSION_CLEAR = 'setup_wizard_clear';
 	const SESSION_PILL  = 'setup_wizard_pill';
@@ -222,7 +231,7 @@ class SetupSteps {
 				continue;
 			}
 			$step = array('key' => $entry['key'], 'status' => $status);
-			foreach (array('title', 'scope', 'order', 'copy', 'render_file', 'home_url', 'decision', 'render_when_done',
+			foreach (array('title', 'chapter', 'scope', 'order', 'copy', 'render_file', 'home_url', 'decision', 'render_when_done',
 				'settings_source', 'settings_names', 'dismiss_line') as $field) {
 				if (isset($entry[$field])) {
 					$step[$field] = $entry[$field];
@@ -253,6 +262,46 @@ class SetupSteps {
 			return ($a['order'] ?? 0) <=> ($b['order'] ?? 0);
 		});
 		return $steps;
+	}
+
+	/**
+	 * The wizard's progress as chapters, for the steps one viewer has
+	 * (stepsForViewer()) and the step they are on. Chapters come in the order
+	 * the viewer first meets them, so a site whose steps run in another order,
+	 * and a viewer who has only some of the steps, each get a true bar; a
+	 * chapter none of their steps is in is not listed.
+	 *
+	 * @param array  $steps       the viewer's steps, in order
+	 * @param string $current_key the step being shown, or 'done'
+	 * @return array [['name' => string, 'total' => int, 'reached' => int, 'current' => bool], ...]
+	 *               reached: how many of the chapter's steps are the current one or come before it
+	 */
+	public static function chapters(array $steps, string $current_key): array {
+		$at = ($current_key === 'done') ? count($steps) : -1;
+		foreach ($steps as $i => $step) {
+			if ($step['key'] === $current_key) {
+				$at = $i;
+				break;
+			}
+		}
+		$chapters = array();
+		foreach ($steps as $i => $step) {
+			$name = (string)($step['chapter'] ?? self::DEFAULT_CHAPTER);
+			if ($name === '') {
+				continue;
+			}
+			if (!isset($chapters[$name])) {
+				$chapters[$name] = array('name' => $name, 'total' => 0, 'reached' => 0, 'current' => false);
+			}
+			$chapters[$name]['total']++;
+			if ($i <= $at) {
+				$chapters[$name]['reached']++;
+			}
+			if ($i === $at) {
+				$chapters[$name]['current'] = true;
+			}
+		}
+		return array_values($chapters);
 	}
 
 	/**
@@ -819,6 +868,7 @@ class SetupSteps {
 
 		self::register('welcome', array(
 			'title' => 'Welcome',
+			'chapter' => '',
 			'scope' => 'user',
 			'order' => 0,
 			'copy'  => "Let's get your Joinery set up. We'll secure your account, connect email and your calendar, and make sure everything is backed up — you can leave at any point and finish later.",
@@ -849,6 +899,7 @@ class SetupSteps {
 		// something to keep.
 		self::register('beta_permissions', array(
 			'title' => 'Help from getjoinery',
+			'chapter' => 'Updates',
 			'scope' => 'site',
 			'order' => 3,
 			'copy'  => '',
@@ -884,6 +935,7 @@ class SetupSteps {
 
 		self::register('https', array(
 			'title' => 'Secure connection',
+			'chapter' => 'Security',
 			'scope' => 'site',
 			'order' => 5,
 			// Green means this request arrived encrypted: the setup progress
@@ -927,6 +979,7 @@ class SetupSteps {
 		};
 		self::register('sealed_secrets', array(
 			'title' => 'Stored secrets',
+			'chapter' => 'Security',
 			'scope' => 'site',
 			'order' => 85,
 			'copy'  => function (?User $viewer): string {
@@ -956,6 +1009,7 @@ class SetupSteps {
 		// ML-KEM post-quantum key protection needs (specs/post_quantum_sealing.md R4).
 		self::register('post_quantum', array(
 			'title' => 'Post-quantum sealing',
+			'chapter' => 'Security',
 			'scope' => 'site',
 			'order' => 84,
 			'copy'  => function (?User $viewer): string {
@@ -975,6 +1029,7 @@ class SetupSteps {
 
 		self::register('signin_security', array(
 			'title' => 'Sign-in security',
+			'chapter' => 'Security',
 			'scope' => 'user',
 			'order' => 10,
 			'copy'  => 'A passkey lets you sign in with your fingerprint or security key, and protects your account even if your password leaks. Add one now.',
@@ -1007,6 +1062,7 @@ class SetupSteps {
 
 		self::register('encryption_key', array(
 			'title' => 'Your personal encryption key',
+			'chapter' => 'Security',
 			'scope' => 'user',
 			'order' => 20,
 			'copy'  => "Every account gets one: a key held only by you, which locks anything you choose to keep private (it is not the site's backup key). Creating it now changes nothing about how you use the site — it simply sits there until you want one of the things below.",
@@ -1047,6 +1103,7 @@ class SetupSteps {
 
 		self::register('mail_send', array(
 			'title' => 'Email',
+			'chapter' => 'Connect',
 			'scope' => 'site',
 			'order' => 30,
 			// One step for the whole of email — the address the owner picks is
@@ -1135,6 +1192,7 @@ class SetupSteps {
 
 		self::register('calendar', array(
 			'title' => 'Calendar',
+			'chapter' => 'Connect',
 			'scope' => 'user',
 			'order' => 60,
 			'copy'  => 'Your calendar is ready now. If you have an existing one, export it as an .ics file and drop it here; we can also email you reminders and a daily or weekly summary.',
@@ -1158,6 +1216,7 @@ class SetupSteps {
 
 		self::register('backups', array(
 			'title' => 'Backups',
+			'chapter' => 'Backups',
 			'scope' => 'site',
 			// A site its management node backs up takes no backup at all until
 			// the owner's recovery key exists (BackupRunner::plan_manager), so
