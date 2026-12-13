@@ -1112,6 +1112,25 @@ $show_account_tabs = $account === CloudAccounts::TEST || $tab_nodes[CloudAccount
 						<span class="svm-muted svm-join-age"><?php echo $jr_age === 0 ? 'now' : $jr_age . 'm'; ?></span>
 					</div>
 					<div class="svm-join-sub svm-muted"><?php echo htmlspecialchars($jr_ip); ?> &middot; <code><?php echo htmlspecialchars($jr_fpr); ?></code></div>
+					<?php // What the machine said about itself, so a name and an address are not all there is to go on.
+					$jr_about = [];
+					$jr_others = array_values(array_diff(array_filter(array_map('trim', explode(',', (string)$jr->get('ajr_addresses')))), [$jr_ip]));
+					if ($jr_others) {
+						$jr_about[] = 'its addresses ' . implode(', ', $jr_others);
+					}
+					if ((string)$jr->get('ajr_web_root') !== '') {
+						$jr_about[] = 'site at ' . $jr->get('ajr_web_root');
+					}
+					if ($jr->get('ajr_container')) {
+						$jr_about[] = 'in a container';
+					}
+					if ((string)$jr->get('ajr_agent_version') !== '') {
+						$jr_about[] = 'agent ' . $jr->get('ajr_agent_version');
+					}
+					$jr_about[] = 'asked ' . $jr->get_local('ajr_create_time', 'M j, g:i a');
+					$jr_about = implode(' · ', $jr_about);
+					?>
+					<div class="svm-join-sub svm-muted" title="<?php echo htmlspecialchars($jr_about); ?>"><?php echo htmlspecialchars($jr_about); ?></div>
 					<?php if ($jr_verdict['provision'] && $jr_verdict['eligible']): ?>
 						<div class="svm-join-sub svm-muted">Matches what the install showed; approving automatically within a minute.</div>
 					<?php elseif ($jr_verdict['provision']): ?>
