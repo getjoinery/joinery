@@ -353,6 +353,23 @@ $v = jrp_call('behind_verdict', array('completed', '', $same_from_old, '0.8.726'
 check(strpos($v['reason'], '0.8.727 is not published') !== false,
 	'a same-version run from this plane itself still says the release is not published', $v['reason']);
 
+// A source named by address arrives masked by the agent (apply_update redacts
+// its transcript): it is no host to compare with this plane's, so the run is
+// not told to take releases from here, and a rollout does not skip the node.
+foreach (array(
+	'plain' => "[INFO] SAME VERSION\nDownloading core archive: https://<ip>/static_files/joinery-core-0.8.726.tar.gz\n",
+	'as stored' => json_encode(array('data' => array('output' => "[INFO] SAME VERSION\nDownloading core archive: https://\\u003cip\\u003e/static_files/x.tar.gz\n"))),
+	'with a port' => "[INFO] SAME VERSION\nDownloading core archive: https://<ip>:8443/static_files/x.tar.gz\n",
+) as $label => $masked) {
+	$v = jrp_call('behind_verdict', array('completed', '', $masked, '0.8.726', '0.8.727', 'https://203.0.113.9/'));
+	check(!isset($v['source_elsewhere']) && strpos($v['reason'], '0.8.727 is not published') !== false
+		&& strpos($v['reason'], 'ip') === false,
+		'a same-version run from a masked address (' . $label . ') says only that the release is not published', $v['reason']);
+}
+$v = jrp_call('behind_verdict', array('completed', '', "[INFO] SAME VERSION\nDownloading core archive: https://old.example.org:8443/x.tar.gz\n",
+	'0.8.726', '0.8.727', 'https://dev.getjoinery.com/'));
+check(($v['source_elsewhere'] ?? '') === 'https://old.example.org:8443', 'a named source with a port is still read');
+
 // What a node is offered is the newest published row, the one ?serve-upgrade
 // answers with (utils/upgrade.php), never merely the version running here.
 $want = '';

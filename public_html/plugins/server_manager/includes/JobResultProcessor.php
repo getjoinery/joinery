@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.175 - upgrade_source_seen answers nothing for a source the agent masked (an address reads <ip>), so a
+ *                 same-version run from it is not told to take releases from here
  * @version 1.174 - sanitise_mail_log_summary: own_mail's loopback_submitted, loopback_counts and site_counts (numbers), mail_log_from (a minute time)
  * @version 1.173 - sanitise_mailbox_status: each domain's unmatched word; sanitise_mail_log_summary: own_mail, with a role only from MAIL_LOG_ROLES
  * @version 1.172 - a host report's package_fixes keeps channel_role (host_report 1.57): 'issuer' or 'mirror' on a box
@@ -1734,13 +1736,17 @@ class JobResultProcessor {
 
 	/**
 	 * The site an upgrade run downloaded its core archive from (https://host),
-	 * or '' when its output does not say. The job's output is kept as the
+	 * or '' when its output does not say or names no host. The job's output is kept as the
 	 * agent's JSON, where every / is written \/, so those are read as /.
 	 */
 	private static function upgrade_source_seen(string $output): string {
-		if (preg_match('#Downloading core archive: (https?://[^/\s"]+)#', str_replace('\\/', '/', $output), $m)) {
+		if (preg_match('#Downloading core archive: (https?://[^/\s"]+)#', str_replace('\\/', '/', $output), $m)
+				&& preg_match('#^https?://[A-Za-z0-9.-]+(:\d{1,5})?$#', $m[1])) {
 			return $m[1];
 		}
+		// A source named by address arrives masked (the agent writes <ip>, and
+		// its JSON writes that as \u003cip\u003e): not a host to compare, so
+		// the run says only that the source offered the version it runs.
 		return '';
 	}
 

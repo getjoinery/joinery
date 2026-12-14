@@ -25,6 +25,10 @@ runs a query of the management node's choosing.
 Before anything leaves the server, the agent masks passwords, tokens and the
 personal half of email addresses in what it sends.
 
+When the management node runs an update on the site, the update's own output
+(each step it took, and why it stopped if it did) is sent back with the result,
+with or without this permission, masked the same way.
+
 ## What it may read
 
 ### Site logs
