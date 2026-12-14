@@ -1713,7 +1713,20 @@
       "secret": true,
       "group": "email_provider_brevo",
       "label": "Brevo API key",
-      "helptext": "v3 API key from Brevo, under SMTP and API. Starts with xkeysib-."
+      "helptext": "A v3 API key. Starts with xkeysib-.",
+      "help_modal": {
+        "trigger": "Help me get a key",
+        "title": "Get a Brevo API key",
+        "steps": [
+          {
+            "text": "Create a Brevo account, or sign in.",
+            "url": "https://app.brevo.com/",
+            "url_label": "Open Brevo"
+          },
+          "In Brevo, open SMTP and API, then API keys, and generate a new key.",
+          "Copy the key (it starts with xkeysib-) and paste it here."
+        ]
+      }
     },
     {
       "name": "brevo_sandbox_mode",

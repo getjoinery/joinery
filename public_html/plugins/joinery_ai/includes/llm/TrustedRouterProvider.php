@@ -24,11 +24,17 @@ use GuzzleHttp\Client;
  * is refused rather than sent somewhere that keeps the text, which is what
  * lets the endpoint be graded `trusted`.
  *
- * The key is the site's own capped key, written by utils/hosted_ai_settings.php
+ * The same class serves the `trustedrouter` endpoint, where the key is one the
+ * owner got from TrustedRouter and typed in; its failures are worded as any
+ * provider's.
+ *
+ * On `hosted` the key is the site's own capped key, written by utils/hosted_ai_settings.php
  * from the hosting operator's management node. When the cap is reached the
  * router answers 402; LlmProviderException reads that as api_billing and, by
  * this provider's label, words it as the site's AI credit being used up.
  *
+ * @version 1.2 - serves two endpoints: hosted (the credit a site's hosting includes) and trustedrouter (a key the
+ *   owner typed), each with its own privacy setting; only hosted words a billing refusal as AI credit
  * @version 1.1 - the site's chosen privacy level's routing (zero retention, cheapest first; or confidential)
  * @version 1.0
  */
@@ -37,18 +43,30 @@ class TrustedRouterProvider extends OpenAiCompatibleProvider {
     const DEFAULT_BASE_URL = 'https://api.trustedrouter.com/v1';
     const DEFAULT_MODEL    = 'z-ai/glm-5.3-flash';
 
+    /** The endpoint for AI credit a site's hosting includes. */
+    const ENDPOINT_HOSTED = 'hosted';
+    /** The endpoint for a key the owner typed. */
+    const ENDPOINT_OWN_KEY = 'trustedrouter';
+
+    /** @var string which catalog endpoint this is (its privacy level, its wording) */
+    private $endpoint_key;
+
     /**
      * @param string      $api_key  the site's hosted AI key, sent as a Bearer token
      * @param string      $base_url defaults to the public TrustedRouter endpoint
      * @param string      $model    fallback model; each request names its own
      * @param int         $timeout  per-call read timeout (remote, fast)
      * @param Client|null $http     injectable for tests
+     * @param string      $endpoint_key  the catalog endpoint this serves
      */
     public function __construct(string $api_key, string $base_url = self::DEFAULT_BASE_URL,
-            string $model = self::DEFAULT_MODEL, int $timeout = 120, ?Client $http = null) {
+            string $model = self::DEFAULT_MODEL, int $timeout = 120, ?Client $http = null,
+            string $endpoint_key = self::ENDPOINT_HOSTED) {
+        $this->endpoint_key = $endpoint_key === self::ENDPOINT_OWN_KEY ? self::ENDPOINT_OWN_KEY : self::ENDPOINT_HOSTED;
         if ($api_key === '') {
-            throw new LlmProviderException(
-                'The hosted AI credit key is empty. Configure joinery_ai_hosted_api_key.'
+            throw new LlmProviderException($this->endpoint_key === self::ENDPOINT_HOSTED
+                ? 'The hosted AI credit key is empty. Configure joinery_ai_hosted_api_key.'
+                : 'The Trustedrouter key is empty. Configure joinery_ai_trustedrouter_api_key.'
             );
         }
         if ($base_url === '') $base_url = self::DEFAULT_BASE_URL;
@@ -57,7 +75,7 @@ class TrustedRouterProvider extends OpenAiCompatibleProvider {
     }
 
     public function id(): string {
-        return 'hosted';
+        return $this->endpoint_key;
     }
 
     /** Remote cloud host — no local-style pre-flight probe. */
@@ -73,7 +91,7 @@ class TrustedRouterProvider extends OpenAiCompatibleProvider {
     /** The chosen privacy level's routing on every request; zero retention never optional. */
     protected function applyProviderFields(array &$request): void {
         $provider = isset($request['provider']) && is_array($request['provider']) ? $request['provider'] : [];
-        $level = AiEndpointRegistry::privacyLevel('hosted');
+        $level = AiEndpointRegistry::privacyLevel($this->endpoint_key);
         foreach ($level !== null ? $level['provider'] : [] as $field => $value) {
             $provider[$field] = $value;
         }
@@ -83,12 +101,13 @@ class TrustedRouterProvider extends OpenAiCompatibleProvider {
         $request['provider'] = $provider;
     }
 
-    /** The label LlmProviderException keys the hosted billing wording on. */
+    /** The label LlmProviderException keys the hosted billing wording on; a typed key's failures name the company. */
     protected function providerLabel(): string {
-        return LlmProviderException::HOSTED_PROVIDER_LABEL;
+        return $this->endpoint_key === self::ENDPOINT_HOSTED ? LlmProviderException::HOSTED_PROVIDER_LABEL : 'Trustedrouter';
     }
 
     protected function unreachableMessage(): string {
-        return 'The hosted AI credit service is not reachable at ' . $this->base_url . ' (connection error)';
+        return ($this->endpoint_key === self::ENDPOINT_HOSTED ? 'The hosted AI credit service' : 'Trustedrouter')
+            . ' is not reachable at ' . $this->base_url . ' (connection error)';
     }
 }

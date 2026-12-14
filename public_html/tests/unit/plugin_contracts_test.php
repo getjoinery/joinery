@@ -1035,7 +1035,7 @@ foreach (array('boards' => array('boards_attachment', 'BoardsUploads'), 'sign' =
 if (PluginHelper::isPluginActive('joinery_ai')) {
 	$step = SetupSteps::get('ai_provider');
 	check(is_array($step) && $step['order'] === 70 && is_callable($step['dismiss_line']) && !empty($step['render_when_done'])
-		&& count($step['settings_names']) === 5 && $step['settings_source'] === 'joinery_ai',
+		&& count($step['settings_names']) === 7 && $step['settings_source'] === 'joinery_ai',
 		'the AI assistant setup step is read from the manifest', json_encode(array_keys((array)$step)));
 }
 if (PluginHelper::isPluginActive('server_manager')) {

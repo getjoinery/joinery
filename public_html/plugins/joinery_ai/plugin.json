@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.12",
+    "version": "0.9.13",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -46,7 +46,8 @@
               "decision": "site",
               "settings_source": "joinery_ai",
               "settings_names": ["joinery_ai_local_base_url", "joinery_ai_anthropic_api_key",
-                                 "joinery_ai_fireworks_api_key", "joinery_ai_venice_api_key", "joinery_ai_hosted_privacy"],
+                                 "joinery_ai_fireworks_api_key", "joinery_ai_venice_api_key", "joinery_ai_hosted_privacy",
+                                 "joinery_ai_trustedrouter_api_key", "joinery_ai_trustedrouter_privacy"],
               "class": "AiProviderSetupStep", "status": "status", "dismiss_line_from": "dismissLine" }
         ]
     },
@@ -229,12 +230,53 @@
             "helptext": "Only for servers that require a key; Ollama ignores it."
         },
         {
+            "name": "joinery_ai_trustedrouter_api_key",
+            "default": "",
+            "secret": true,
+            "group": "cloud",
+            "label": "Trustedrouter API key",
+            "helptext": "Trustedrouter sends each request only to model hosts that keep no copy of your text.",
+            "help_modal": {
+                "trigger": "Help me get a key",
+                "title": "Get a Trustedrouter API key",
+                "steps": [
+                    {"text": "Create a Trustedrouter account, or sign in.", "url": "https://trustedrouter.com", "url_label": "Open Trustedrouter"},
+                    "Add funds to the account: requests are paid from its balance.",
+                    "Create an API key, copy it and paste it here."
+                ]
+            }
+        },
+        {
+            "name": "joinery_ai_trustedrouter_privacy",
+            "default": "",
+            "group": "cloud",
+            "label": "Trustedrouter privacy level",
+            "type": "radio",
+            "options": {
+                "zero_retention": "Zero retention (standard)",
+                "confidential": "Confidential"
+            },
+            "option_descriptions": {
+                "zero_retention": "Your prompts are sent encrypted and the model host agrees not to save your prompts or the replies (about 3 cents per 100 prompts).",
+                "confidential": "Your prompts are sent encrypted and processed only inside sealed hardware that even the company running the model cannot read (about 30 cents per 100 prompts)."
+            }
+        },
+        {
             "name": "joinery_ai_anthropic_api_key",
             "default": "",
             "secret": true,
             "group": "cloud",
             "label": "Anthropic API key",
-            "helptext": "Makes Anthropic's Claude models available. Get a key from console.anthropic.com. Anthropic is a general cloud service on ordinary commercial terms."
+            "helptext": "Makes Anthropic's Claude models available. Anthropic is a general cloud service on ordinary commercial terms.",
+            "help_modal": {
+                "trigger": "Help me get a key",
+                "title": "Get an Anthropic API key",
+                "steps": [
+                    {"text": "Create an Anthropic Console account, or sign in.", "url": "https://console.anthropic.com", "url_label": "Open Anthropic Console"},
+                    "Add a payment method under Billing.",
+                    "Open API keys, create a key, copy it (it is shown once) and paste it here."
+                ]
+            }
         },
         {
             "name": "joinery_ai_fireworks_api_key",
@@ -242,7 +284,16 @@
             "secret": true,
             "group": "cloud",
             "label": "Fireworks API key",
-            "helptext": "Required to use Fireworks models. Get one from fireworks.ai. Fireworks does not train on open-model traffic."
+            "helptext": "Fireworks does not train on open-model traffic.",
+            "help_modal": {
+                "trigger": "Help me get a key",
+                "title": "Get a Fireworks API key",
+                "steps": [
+                    {"text": "Create a Fireworks account, or sign in.", "url": "https://fireworks.ai", "url_label": "Open Fireworks"},
+                    "Open API keys in your account settings and create a key.",
+                    "Copy the key and paste it here."
+                ]
+            }
         },
         {
             "name": "joinery_ai_venice_api_key",
@@ -250,7 +301,16 @@
             "secret": true,
             "group": "cloud",
             "label": "Venice API key",
-            "helptext": "Required to use Venice models. Get one from venice.ai under Settings, API. Venice's private models run on its own servers, which keep no copy of your text; the Claude, GPT and Gemini models it offers pass your text on to their maker, so Private chats will not use them."
+            "helptext": "Venice's private models run on its own servers, which keep no copy of your text; the Claude, GPT and Gemini models it offers pass your text on to their maker, so Private chats will not use them.",
+            "help_modal": {
+                "trigger": "Help me get a key",
+                "title": "Get a Venice API key",
+                "steps": [
+                    {"text": "Create a Venice account, or sign in.", "url": "https://venice.ai", "url_label": "Open Venice"},
+                    "Open Settings, then API, and create a key.",
+                    "Copy the key and paste it here."
+                ]
+            }
         },
         {
             "name": "joinery_ai_brave_search_api_key",
@@ -258,7 +318,16 @@
             "secret": true,
             "group": "tools",
             "label": "Web search API key (Brave)",
-            "helptext": "Optional. Lets the assistant search the web, in chat and in recipes. Leave it empty if you do not need that. A free tier (2,000 searches a month) is available at api.search.brave.com."
+            "helptext": "Optional. Lets the assistant search the web, in chat and in recipes. Leave it empty if you do not need that.",
+            "help_modal": {
+                "trigger": "Help me get a key",
+                "title": "Get a Brave Search API key",
+                "steps": [
+                    {"text": "Create a Brave Search API account, or sign in.", "url": "https://api.search.brave.com", "url_label": "Open Brave Search API"},
+                    "Choose a plan. The free one covers 2,000 searches a month.",
+                    "Create an API key, copy it and paste it here."
+                ]
+            }
         },
         {
             "name": "joinery_ai_market_data_api_key",
@@ -266,7 +335,15 @@
             "secret": true,
             "group": "tools",
             "label": "Stock data API key (Finnhub)",
-            "helptext": "Optional. Lets the assistant look up stock prices, company figures and news. Leave it empty if you do not need that. A free key is available at finnhub.io."
+            "helptext": "Optional. Lets the assistant look up stock prices, company figures and news. Leave it empty if you do not need that.",
+            "help_modal": {
+                "trigger": "Help me get a key",
+                "title": "Get a Finnhub API key",
+                "steps": [
+                    {"text": "Create a free Finnhub account, or sign in.", "url": "https://finnhub.io", "url_label": "Open Finnhub"},
+                    "Your API key is on the dashboard. Copy it and paste it here."
+                ]
+            }
         },
         {
             "name": "joinery_ai_chat_enabled",

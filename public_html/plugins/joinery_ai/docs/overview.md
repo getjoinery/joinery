@@ -818,6 +818,22 @@ same lookup and cannot disagree — the property the sealed-mail gate rests on.
 An OpenAI-dialect model bills a cached input token at half its `input` rate unless its
 `cost` states a `cache_read` rate, which it then uses.
 
+### Trustedrouter with your own key
+
+The `trustedrouter` endpoint is TrustedRouter reached with a key the owner got from
+trustedrouter.com: key in `joinery_ai_trustedrouter_api_key`, privacy level in
+`joinery_ai_trustedrouter_privacy` (the same two levels as the hosted credit, zero
+retention until one is chosen), trust `trusted`. It serves GLM 5.3 Flash as
+`trustedrouter/glm-5.3-flash`, sent to TrustedRouter under its own name (`wire_id`
+`z-ai/glm-5.3-flash`), so a site holding both this key and hosted credit has two
+distinct models. Its failures are worded as any provider's; running out of funds
+points at the provider's account, never at the hosting banner.
+
+The setup wizard's AI step offers cloud providers in two groups. **Private cloud
+providers** are Trustedrouter (recommended), Fireworks and Venice. **Other cloud providers**
+are every other endpoint in the catalog that takes a typed key; one whose endpoint is
+graded `cloud` is marked "(not recommended)".
+
 ### Hosted AI credit
 
 A site whose hosting includes AI credit has the `hosted` endpoint: label "AI credit
@@ -1340,9 +1356,10 @@ whose cost is above zero.
   curated set: Venice's private models carry the endpoint's `trusted` grade; its
   anonymized models (Claude, GPT, Gemini through Venice) forward the text to their
   maker, so each states `trust: cloud` and Private chats refuse it.
-- **`TrustedRouterProvider`** — the hosted AI credit endpoint, as a subclass of
-  `OpenAiCompatibleProvider`. Adds `"provider": {"zdr": true}` to every request, labels
-  its errors `Hosted AI credit`, and uses the remote timeouts.
+- **`TrustedRouterProvider`** — the hosted AI credit endpoint and the `trustedrouter`
+  endpoint (a key the owner typed), as a subclass of `OpenAiCompatibleProvider`. Adds
+  `"provider": {"zdr": true}` to every request and uses the remote timeouts. It labels
+  the hosted endpoint's errors `Hosted AI credit` and the typed key's `Trustedrouter`.
 
 All providers stream with no total request timeout. The local provider bounds the
 streamed read in two phases: a shorter **first-token** timeout
@@ -1466,6 +1483,7 @@ machine, Cloud AI services, Optional tools, Chat, Limits and Advanced. The setup
 | `joinery_ai_anthropic_api_key` | setting it makes the Anthropic endpoint available |
 | `joinery_ai_fireworks_api_key` / `joinery_ai_fireworks_base_url` | likewise for Fireworks |
 | `joinery_ai_venice_api_key` | likewise for Venice (its address is fixed in the catalog) |
+| `joinery_ai_trustedrouter_api_key` / `joinery_ai_trustedrouter_privacy` | a Trustedrouter key the owner typed makes the `trustedrouter` endpoint available; the second is its privacy level (zero retention until one is chosen) |
 | `joinery_ai_hosted_api_key` | managed: the hosted AI credit key, written by `utils/hosted_ai_settings.php`; setting it makes the hosted endpoint available |
 | `joinery_ai_default_model` | which model a new **chat** starts on, and the one a recipe runs on among qualifying models of equal trust and price. It never lifts a recipe past its floors or onto a costlier model |
 

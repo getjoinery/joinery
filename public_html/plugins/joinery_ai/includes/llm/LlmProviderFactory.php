@@ -72,8 +72,8 @@ class LlmProviderFactory {
         if ($endpoint_key === 'venice') {
             return new VeniceProvider($api_key, $base_url, VeniceProvider::DEFAULT_MODEL, 120);
         }
-        if ($endpoint_key === 'hosted') {
-            return new TrustedRouterProvider($api_key, $base_url, TrustedRouterProvider::DEFAULT_MODEL, 120);
+        if ($endpoint_key === TrustedRouterProvider::ENDPOINT_HOSTED || $endpoint_key === TrustedRouterProvider::ENDPOINT_OWN_KEY) {
+            return new TrustedRouterProvider($api_key, $base_url, TrustedRouterProvider::DEFAULT_MODEL, 120, null, $endpoint_key);
         }
         if ($base_url === '') {
             throw new LlmProviderException(

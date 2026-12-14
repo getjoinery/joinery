@@ -7,6 +7,8 @@
  * actually reach for.
  * Included by views/setup.php with $page, $settings, $next_key and $is_green in scope.
  *
+ * @version 1.15 - the cloud choice is two: Private cloud providers (Trustedrouter with a key of the owner's, recommended,
+ *                 Fireworks and Venice) and Other cloud providers (the rest; one whose endpoint is graded cloud says not recommended)
  * @version 1.14 - one choice for a model the owner runs, A computer of mine: its screen asks this site's server what is
  *                 already listening (AiLocalDetect), keeps the address field, and offers Joinery Local AI when nothing answered
  * @version 1.13 - one question a screen: where the assistant runs (rows), then that choice's fields, one main button in
@@ -42,17 +44,48 @@
 $setup_ai_local_url = (string)$settings->get_setting('joinery_ai_local_base_url');
 // Own machine is set up when the server at the address has reported models.
 $setup_ai_local_ready = AiLocalModels::hasModels();
-$setup_ai_has_anthropic = (string)$settings->get_setting('joinery_ai_anthropic_api_key') !== '';
-$setup_ai_has_fireworks = (string)$settings->get_setting('joinery_ai_fireworks_api_key') !== '';
-$setup_ai_has_venice = (string)$settings->get_setting('joinery_ai_venice_api_key') !== '';
+// The cloud providers a key can be typed for, in two groups. Private: the ones
+// that send text only where no copy is kept. Other: every other one in the
+// catalog; an endpoint graded cloud (a general cloud service on ordinary
+// commercial terms) is marked not recommended.
+$setup_ai_private = array(
+	'trustedrouter' => 'Trustedrouter (recommended)',
+	'fireworks'     => 'Fireworks',
+	'venice'        => 'Venice',
+);
+$setup_ai_other = array();
+$setup_ai_key_setting = array();
+foreach (AiEndpointRegistry::endpoints() as $setup_ai_key => $setup_ai_endpoint) {
+	$setup_ai_name = (string)($setup_ai_endpoint['api_key_setting'] ?? '');
+	if ($setup_ai_name === '' || $setup_ai_key === 'hosted') {
+		continue; // no key to type: own hardware, or the credit a site's hosting includes
+	}
+	$setup_ai_key_setting[$setup_ai_key] = $setup_ai_name;
+	if (!isset($setup_ai_private[$setup_ai_key])) {
+		$setup_ai_other[$setup_ai_key] = (string)$setup_ai_endpoint['label']
+			. ((string)$setup_ai_endpoint['trust'] === 'cloud' ? ' (not recommended)' : '');
+	}
+}
+$setup_ai_private = array_intersect_key($setup_ai_private, $setup_ai_key_setting);
+$setup_ai_has = array();
+foreach ($setup_ai_key_setting as $setup_ai_key => $setup_ai_name) {
+	$setup_ai_has[$setup_ai_key] = (string)$settings->get_setting($setup_ai_name) !== '';
+}
+// Each group's select opens on a provider whose key is already there.
+$setup_ai_first_with_key = function (array $group) use ($setup_ai_has): string {
+	foreach ($group as $key => $label) {
+		if (!empty($setup_ai_has[$key])) return (string)$key;
+	}
+	return (string)array_key_first($group);
+};
+$setup_ai_has_private = (bool)array_filter(array_intersect_key($setup_ai_has, $setup_ai_private));
+$setup_ai_has_other = (bool)array_filter(array_intersect_key($setup_ai_has, $setup_ai_other));
 
 // There is no "active provider" to remember: every configured endpoint is
 // available at once, and what a piece of work runs on is decided from what it
 // needs. So the radio is only about which fields to show, and it opens on
 // whatever this install has actually set up - own-machine first.
-$setup_ai_provider = $setup_ai_has_anthropic ? 'anthropic' : ($setup_ai_has_venice ? 'venice' : 'fireworks');
-$setup_ai_choice = (!$setup_ai_local_ready && ($setup_ai_has_anthropic || $setup_ai_has_fireworks || $setup_ai_has_venice))
-	? 'cloud' : 'local';
+$setup_ai_choice = $setup_ai_local_ready ? 'local' : ($setup_ai_has_private ? 'private' : ($setup_ai_has_other ? 'other' : 'local'));
 // Computers already paired through Joinery Local AI.
 $setup_ai_paired = class_exists('MultiAiHost') ? count(new MultiAiHost(array('deleted' => false))) : 0;
 if ($setup_ai_paired > 0) {
@@ -65,7 +98,7 @@ if ($setup_ai_paired > 0) {
 // reads as something that is there.
 $setup_ai_mem_kb = (preg_match('/^MemTotal:\s+(\d+)/m', (string)@file_get_contents('/proc/meminfo'), $setup_ai_m)) ? (int)$setup_ai_m[1] : 0;
 $setup_ai_small = HostedPlanNotice::hostedHere() || ($setup_ai_mem_kb > 0 && $setup_ai_mem_kb < 4 * 1024 * 1024);
-$setup_ai_nothing_set = !$setup_ai_local_ready && !$setup_ai_has_anthropic && !$setup_ai_has_fireworks && !$setup_ai_has_venice;
+$setup_ai_nothing_set = !$setup_ai_local_ready && !$setup_ai_has_private && !$setup_ai_has_other;
 if ($setup_ai_small && $setup_ai_nothing_set && $setup_ai_paired === 0) {
 	$setup_ai_choice = '';
 }
@@ -85,7 +118,7 @@ $setup_ai_levels = $setup_ai_hosted ? AiEndpointRegistry::privacyLevels('hosted'
 if ($setup_ai_levels && ($setup_ai_nothing_set || $setup_ai_choice === '')) {
 	$setup_ai_choice = 'hosted';
 }
-$setup_ai_panels = array_merge($setup_ai_levels ? array('setup-ai-hosted') : array(), array('setup-ai-local', 'setup-ai-cloud'));
+$setup_ai_panels = array_merge($setup_ai_levels ? array('setup-ai-hosted') : array(), array('setup-ai-local', 'setup-ai-private', 'setup-ai-other'));
 $setup_ai_rule = function (string $show) use ($setup_ai_panels): array {
 	return array('show' => array($show), 'hide' => array_values(array_diff($setup_ai_panels, array($show))));
 };
@@ -110,18 +143,21 @@ $setup_ai_form->hiddeninput('step_key', '', array('value' => 'ai_provider'));
 echo $setup_ai_form->radioinput('ai_choice', '', array(
 	'options' => ($setup_ai_levels ? array('hosted' => 'Free tokens through Trustedrouter') : array()) + array(
 		'local' => 'A computer of mine',
-		'cloud' => 'Cloud provider',
+		'private' => 'Private cloud providers',
+		'other'   => 'Other cloud providers',
 	),
 	'descriptions' => array(
 		'hosted' => 'Free tokens every month with a privacy first provider. No setup required',
 		'local' => 'A model running on this server or on a computer you own. We look for one that is already running; if there is none, Joinery Local AI sets one up.',
-		'cloud' => 'Bring an API key',
+		'private' => 'Companies that keep no copy of your text. Bring an API key.',
+		'other'   => 'Every other company. Bring an API key.',
 	),
 	'value' => $setup_ai_choice,
 	'visibility_rules' => array(
 		'hosted' => $setup_ai_rule('setup-ai-hosted'),
 		'local'  => $setup_ai_rule('setup-ai-local'),
-		'cloud'  => $setup_ai_rule('setup-ai-cloud'),
+		'private' => $setup_ai_rule('setup-ai-private'),
+		'other'   => $setup_ai_rule('setup-ai-other'),
 	),
 ));
 ?>
@@ -169,36 +205,45 @@ if ($setup_ai_paired > 0) {
 			</div>
 		</div>
 
-		<div id="setup-ai-cloud" style="margin-left:24px;<?php echo $setup_ai_choice === 'cloud' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>
 <?php
-echo $setup_ai_form->dropinput('ai_cloud_provider', 'Provider', array(
-	'options' => array(
-		'anthropic' => 'Anthropic (not recommended)',
-		'fireworks' => 'Fireworks (they guarantee your data stays private)',
-		'venice' => 'Venice (private models only: they keep no copy of your text)',
-	),
-	'value' => $setup_ai_provider,
-	'visibility_rules' => array(
-		'anthropic' => array(
-			'show' => array('joinery_ai_anthropic_api_key'),
-			'hide' => array('joinery_ai_fireworks_api_key', 'joinery_ai_venice_api_key'),
-		),
-		'fireworks' => array(
-			'show' => array('joinery_ai_fireworks_api_key'),
-			'hide' => array('joinery_ai_anthropic_api_key', 'joinery_ai_venice_api_key'),
-		),
-		'venice' => array(
-			'show' => array('joinery_ai_venice_api_key'),
-			'hide' => array('joinery_ai_anthropic_api_key', 'joinery_ai_fireworks_api_key'),
-		),
-	),
-));
-SettingsFieldRenderer::renderGroup($setup_ai_form, 'cloud', array(
-	'source' => 'joinery_ai',
-	'only' => array('joinery_ai_anthropic_api_key', 'joinery_ai_fireworks_api_key', 'joinery_ai_venice_api_key'),
-));
+// One panel a group: a provider select that shows that provider's own fields.
+// Trustedrouter has a second field, how private its requests are.
+$setup_ai_fields_of = function (string $key) use ($setup_ai_key_setting): array {
+	$privacy = (string)(AiEndpointRegistry::endpoint($key)['privacy_setting'] ?? '');
+	return array_merge(array($setup_ai_key_setting[$key]), $privacy !== '' ? array($privacy) : array());
+};
+foreach (array('private' => $setup_ai_private, 'other' => $setup_ai_other) as $setup_ai_group => $setup_ai_providers) {
+	if (!$setup_ai_providers) { continue; }
+	echo '<div id="setup-ai-' . $setup_ai_group . '" style="margin-left:24px;' . ($setup_ai_choice === $setup_ai_group ? '' : 'display:none') . '">'; // jy-allow-style: initial visibility is server-computed
+	$setup_ai_group_fields = array();
+	foreach ($setup_ai_providers as $setup_ai_key => $setup_ai_label) {
+		$setup_ai_group_fields[$setup_ai_key] = $setup_ai_fields_of((string)$setup_ai_key);
+	}
+	$setup_ai_all_fields = array_merge(...array_values($setup_ai_group_fields));
+	$setup_ai_rules = array();
+	foreach ($setup_ai_group_fields as $setup_ai_key => $setup_ai_fields) {
+		$setup_ai_rules[$setup_ai_key] = array('show' => $setup_ai_fields, 'hide' => array_values(array_diff($setup_ai_all_fields, $setup_ai_fields)));
+	}
+	echo $setup_ai_form->dropinput('ai_' . $setup_ai_group . '_provider', 'Provider', array(
+		'options' => $setup_ai_providers,
+		'value' => $setup_ai_first_with_key($setup_ai_providers),
+		'visibility_rules' => $setup_ai_rules,
+	));
+	$setup_ai_privacy_values = array();
+	foreach ($setup_ai_providers as $setup_ai_key => $setup_ai_label) {
+		$setup_ai_level = AiEndpointRegistry::privacyLevel((string)$setup_ai_key);
+		if ($setup_ai_level !== null) {
+			$setup_ai_privacy_values[(string)AiEndpointRegistry::endpoint((string)$setup_ai_key)['privacy_setting']] = $setup_ai_level['key'];
+		}
+	}
+	SettingsFieldRenderer::renderGroup($setup_ai_form, 'cloud', array(
+		'source' => 'joinery_ai',
+		'only' => $setup_ai_all_fields,
+		'values' => $setup_ai_privacy_values,
+	));
+	echo '</div>';
+}
 ?>
-		</div>
 	</fieldset>
 	<div class="jy-mt-2" data-ai-flow-save>
 		<?php echo $setup_ai_form->submitbutton('btn_ai_save', 'Save', array('class' => 'btn btn-primary')); ?>

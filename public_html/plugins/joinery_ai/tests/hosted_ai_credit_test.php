@@ -257,4 +257,55 @@ check(LlmProviderException::classify($other) === 'api_billing' && !LlmProviderEx
 check(LlmProviderException::recordedError($other) === '[api_billing] ' . $other->getMessage(),
 	'and records exactly as before');
 
+// ===========================================================================
+section('Trustedrouter with a key the owner typed');
+// ===========================================================================
+
+$own = AiEndpointRegistry::endpoint('trustedrouter');
+check(is_array($own) && $own['api_key_setting'] === 'joinery_ai_trustedrouter_api_key' && $own['trust'] === 'trusted'
+	&& ($own['privacy_setting'] ?? '') === 'joinery_ai_trustedrouter_privacy'
+	&& array_keys(AiEndpointRegistry::privacyLevels('trustedrouter')) === array_keys(AiEndpointRegistry::privacyLevels('hosted')),
+	'its own endpoint: own key, own privacy setting, the same two levels, trusted', json_encode($own['api_key_setting'] ?? null));
+harness_set_setting_mem('joinery_ai_trustedrouter_api_key', '');
+AiEndpointRegistry::clearCache();
+check(!isset(AiEndpointRegistry::catalog()['trustedrouter/glm-5.3-flash']), 'no key: its model is not offered');
+harness_set_setting_mem('joinery_ai_trustedrouter_api_key', 'own-key');
+AiEndpointRegistry::clearCache();
+$own_model = AiEndpointRegistry::catalog()['trustedrouter/glm-5.3-flash'] ?? null;
+check(is_array($own_model) && $own_model['endpoint'] === 'trustedrouter' && $own_model['wire_id'] === JAI_HOSTED_MODEL,
+	'a key: its model is offered under its own id and sent under TrustedRouter\'s name', json_encode($own_model['wire_id'] ?? null));
+$own_provider = LlmProviderFactory::forEndpoint('trustedrouter');
+check($own_provider instanceof TrustedRouterProvider && $own_provider->id() === 'trustedrouter',
+	'the factory builds a TrustedRouterProvider that answers as trustedrouter', get_class($own_provider));
+
+// Its privacy level is its own setting, not the hosted credit's.
+$own_sent = [];
+$own_stack = HandlerStack::create(new MockHandler([new Response(200, ['Content-Type' => 'text/event-stream'], Utils::streamFor($sse)),
+	new Response(402, ['Content-Type' => 'application/json'], json_encode(['error' => ['message' => 'Out of funds', 'type' => 'insufficient_credits']]))]));
+$own_stack->push(Middleware::history($own_sent));
+$own_tr = new TrustedRouterProvider('own-key', TrustedRouterProvider::DEFAULT_BASE_URL, JAI_HOSTED_MODEL, 30,
+	new Client(['handler' => $own_stack]), TrustedRouterProvider::ENDPOINT_OWN_KEY);
+harness_set_setting_mem('joinery_ai_hosted_privacy', 'zero_retention');
+harness_set_setting_mem('joinery_ai_trustedrouter_privacy', 'confidential');
+$own_tr->createMessage($base);
+$own_body = json_decode((string)$own_sent[0]['request']->getBody(), true);
+check(($own_body['provider']['min_privacy'] ?? null) === 'confidential' && ($own_body['provider']['zdr'] ?? null) === true
+	&& $own_sent[0]['request']->getHeaderLine('authorization') === 'Bearer own-key',
+	'a request goes out at its own chosen level, zero retention still on, with the typed key', json_encode($own_body['provider'] ?? null));
+$own_caught = null;
+try {
+	$own_tr->createMessage($base);
+} catch (LlmProviderException $e) {
+	$own_caught = $e;
+}
+check($own_caught !== null && LlmProviderException::classify($own_caught) === 'api_billing'
+	&& !LlmProviderException::isHostedCredit($own_caught)
+	&& strpos(LlmProviderException::operatorMessage($own_caught), 'Buy more AI credit') === false,
+	'out of funds on a typed key is an ordinary provider billing refusal, not the hosted credit\'s',
+	$own_caught ? $own_caught->getMessage() : 'nothing thrown');
+harness_set_setting_mem('joinery_ai_trustedrouter_privacy', '');
+harness_set_setting_mem('joinery_ai_hosted_privacy', '');
+harness_set_setting_mem('joinery_ai_trustedrouter_api_key', '');
+AiEndpointRegistry::clearCache();
+
 harness_finish();
