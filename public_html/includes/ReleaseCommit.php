@@ -61,6 +61,7 @@
  * and commits and pushes exactly those itself (commitRelease()), as
  * 'Release <version>', so one run goes from a committed tree to a release.
  *
+ * @version 1.17 - the agent source refusal says the folder may be closed to the site account, not only missing
  * @version 1.16 - onRemote() names the remote branch's head, so publish can see a box behind its remote
  * @version 1.15 - overlayGenerated() also copies the records publish writes before the support bundle is cut
  *                (fixes/ACTIVE, site_engine/ENGINE): the bundle carried the commit's old ACTIVE, so a container
@@ -523,7 +524,8 @@ class ReleaseCommit {
 		}
 		if ($agent_root === null || $agent_root === '' || !is_dir($agent_root . '/.git')) {
 			$out['unreadable'][] = 'the agent source at ' . ($agent_root ?: '(no path set)')
-				. ' is not a git checkout on this box, and a release names the agent commit it was built from';
+				. ' is not a git checkout this site can read (missing, not a checkout, or inside a folder closed to'
+				. ' the site account), and a release names the agent commit it was built from';
 		} else {
 			$agent = self::agentBlockers($agent_root);
 			if ($agent === null) {
