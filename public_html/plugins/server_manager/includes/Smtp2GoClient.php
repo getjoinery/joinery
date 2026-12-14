@@ -33,6 +33,7 @@
  * site's are the same thing at the provider, so they must not be read by two
  * pieces of code that can drift apart.
  *
+ * @version 1.11 - listSubaccounts(): every subaccount the account holds, for the operator's audit
  * @version 1.10 - subaccountState(): a subaccount's state as the provider lists it (TestSiteDiscard skips a closed one);
  *   subaccounts/search is read page by page, since it ignores an id and lists every subaccount: a send count
  *   past the first page was never found
@@ -395,6 +396,34 @@ class Smtp2GoClient {
 	public function subaccountState(string $subaccount_id): string {
 		$entry = $this->subaccountEntry($subaccount_id);
 		return $entry === null ? '' : strtolower(trim((string)($entry['state'] ?? '')));
+	}
+
+	/**
+	 * Every subaccount the account holds, as subaccounts/search lists them
+	 * (name, id, state, plan_size, plan_used), all pages. For an operator's
+	 * audit of what stands at the provider; a caller after one subaccount
+	 * uses the readers above.
+	 */
+	public function listSubaccounts(): array {
+		$all = array();
+		$token = '';
+		for ($page = 0; $page < 1000; $page++) {
+			$body = array('page_size' => 100);
+			if ($token !== '') {
+				$body['continue_token'] = $token;
+			}
+			$data = $this->post('subaccounts/search', $body);
+			foreach ((array)($data['subaccounts'] ?? array()) as $entry) {
+				if (is_array($entry)) {
+					$all[] = $entry;
+				}
+			}
+			$token = trim((string)($data['continue_token'] ?? ''));
+			if ($token === '') {
+				break;
+			}
+		}
+		return $all;
 	}
 
 	/**

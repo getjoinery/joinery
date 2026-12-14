@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.39",
+  "version": "1.0.40",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -165,6 +165,13 @@
           "slug": "server-manager-service-tenants",
           "title": "Service Tenants",
           "url": "/admin/server_manager/service_tenants",
+          "order": 11,
+          "settingActivate": "server_manager_offer_hosting"
+        },
+        {
+          "slug": "server-manager-mail-subaccounts",
+          "title": "Mail Subaccounts",
+          "url": "/admin/server_manager/mail_subaccounts",
           "order": 11,
           "settingActivate": "server_manager_offer_hosting"
         },

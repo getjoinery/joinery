@@ -2112,6 +2112,21 @@ Managed* with no Disconnect — one click would close its mail; the customer
 leaves our mail through their own wizard's Email step, then the operator
 releases the row.
 
+**Mail subaccounts at the provider.** A subaccount cannot be deleted at
+SMTP2GO, only closed, so its name is how a leftover is told from a customer's.
+Everything a test creates there is named `test_` in front (`test-` as the
+provider keeps it): a hosted site bought with a test-mode payment
+(`CustomerCloudProvision::external_name_prefix()`), and a connected site's mail
+row paid for with a test-mode payment or enrolled while the plane mints sandbox
+SMTP users (`JoineryServices::externalNamePrefix()`). The **Mail Subaccounts**
+page (`/admin/server_manager/mail_subaccounts`) reads every subaccount of the
+account from the provider and sets each beside the record here that owns it
+(`MailSubaccountAudit`): one open with no live record is a *leftover*, listed
+first. **Close** is offered only for a leftover whose name carries the test
+prefix, because one provider account may serve several management nodes and a
+subaccount with no record here may be another node's customer; the close
+re-reads the provider and checks the rule again before it acts.
+
 **Operator pages.** The **Service Tenants** page
 (`/admin/server_manager/service_tenants`) lists every row with state, figure,
 date and the ladder's timestamps, and carries the two acts: **Grant** (write

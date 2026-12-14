@@ -474,6 +474,26 @@ check(strpos((string)($calls[3]['body']['username'] ?? ''), 'test_') === 0 && ($
 	'the SMTP user starts test_ and is minted in the sandbox');
 harness_set_setting_mem('server_manager_smtp2go_sandbox_users', '');
 
+// A test-mode payment names its things test_ with the sandbox switch off.
+$t_order = new Order(NULL);
+$t_order->set('ord_usr_user_id', $owner->key);
+$t_order->set('ord_test_mode', true);
+$t_order->save();
+harness_register_row('ord_orders', 'ord_order_id', $t_order->key);
+$t_item = new OrderItem(NULL);
+$t_item->set('odi_ord_order_id', $t_order->key);
+$t_item->set('odi_pro_product_id', 999999003);
+$t_item->set('odi_usr_user_id', $owner->key);
+$t_item->set('odi_price', 1);
+$t_item->set('odi_status', OrderItem::STATUS_PAID);
+$t_item->set('odi_is_subscription', false);
+$t_item->save();
+harness_register_row('odi_order_items', 'odi_order_item_id', $t_item->key);
+check(JoineryServices::externalNamePrefix($srow) === '', 'a row with no test payment and the sandbox off has no prefix');
+$srow->set('svt_odi_order_item_id', (int)$t_item->key);
+check(JoineryServices::externalNamePrefix($srow) === 'test_', 'a row paid for with a test-mode payment is named test_ with the sandbox off');
+$srow->set('svt_odi_order_item_id', null);
+
 // ---------------------------------------------------------------------------
 section('the actions run as the key\'s user');
 $saved_session = $_SESSION ?? array();

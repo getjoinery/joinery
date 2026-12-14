@@ -32,6 +32,7 @@
  * node's fleet backups, so its suspend and reactivate switch those, and its
  * figure is what the node's backups occupy.
  *
+ * @version 1.14 - a row paid for with a test-mode payment names its things test_, whatever the sandbox switch says
  * @version 1.13 - signupTarget(): where the forwarding address sends a visitor for an outside service
  * @version 1.12 - enrolAi claims the collection under the row lock before minting (B12) and refuses a suspended bundle (B16)
  * @version 1.11 - enrolAi: one fresh key a day once one is held, the old one retired in two steps, pending
@@ -859,11 +860,19 @@ class JoineryServices {
 	}
 
 	/**
-	 * What a test-mode account's things at the provider are named with, so
-	 * nothing minted for a rehearsal reads as real. A tenant has no purchase to
-	 * read it from in this phase; the plane's own sandbox switch is the signal.
+	 * What a test's things at the provider are named with, so nothing minted
+	 * for a rehearsal reads as real: a subaccount cannot be deleted there, and
+	 * the name is how a leftover is told from a customer's. A test is a row
+	 * paid for with a test-mode payment, or any row while the plane mints its
+	 * SMTP users in the sandbox.
 	 */
 	public static function externalNamePrefix(ServiceTenant $row): string {
-		return Smtp2GoLeg::sandboxUsers() ? CustomerCloudProvision::TEST_NAME_PREFIX : '';
+		return (Smtp2GoLeg::sandboxUsers() || self::testPurchase($row)) ? CustomerCloudProvision::TEST_NAME_PREFIX : '';
+	}
+
+	/** Was the order that pays for this row a test-mode payment? A row with no order is not. */
+	public static function testPurchase(ServiceTenant $row): bool {
+		return CustomerCloudProvision::order_item_is_test(
+			CustomerCloudProvision::order_item((int)$row->get('svt_odi_order_item_id')), 'service tenant #' . (int)$row->key);
 	}
 }

@@ -41,6 +41,7 @@
  * operator's vault (the holder) in cvp_root_pass_vault_sealed, until the
  * holder's Retire puts it back under SecretBox, at held.
  *
+ * @version 1.51 - order_item() and order_item_is_test(): the one reading of an order's test flag, shared with service rows
  * @version 1.50 - cvp_sro_server_rollout_id: the run whose first boot installs the server (specs/server_rollouts.md D9);
  *                fail() ends that run while it is live; deleting the run clears the link;
  *                cvp_kept_address_ids: a retried server's addresses, kept for the server made in its place
@@ -774,7 +775,16 @@ class CustomerCloudProvision extends SystemBase {
 	 * it (its subscription, its period end) would touch the wrong purchase.
 	 */
 	public function local_order_item(): ?OrderItem {
-		$item_id = $this->local_order_item_id();
+		return self::order_item($this->local_order_item_id());
+	}
+
+	/**
+	 * One of this site's own store's order lines by id, or null (no such
+	 * line, or no store here). The one place this plugin loads a line by id.
+	 *
+	 * @return OrderItem|null
+	 */
+	public static function order_item(int $item_id) {
 		if ($item_id <= 0 || !class_exists('OrderItem')) {
 			return null;
 		}
@@ -784,6 +794,28 @@ class CustomerCloudProvision extends SystemBase {
 		} catch (\Throwable $e) {
 			return null;
 		}
+	}
+
+	/**
+	 * Was this order line paid for with a test-mode payment? The one reading
+	 * of the order's test flag, for a provision (is_test_purchase) and for a
+	 * connected site's service row (JoineryServices::externalNamePrefix).
+	 * $what names the asker in the log when the order cannot be read.
+	 */
+	public static function order_item_is_test($item, string $what): bool {
+		if ($item === null) {
+			return false;
+		}
+		try {
+			$order_id = (int)$item->get('odi_ord_order_id');
+			if ($order_id > 0) {
+				$order = new Order($order_id, TRUE);
+				return $order->key && (bool)$order->get('ord_test_mode');
+			}
+		} catch (\Throwable $e) {
+			error_log('CustomerCloudProvision: could not read the order behind ' . $what . ' for its test flag: ' . $e->getMessage());
+		}
+		return false;
 	}
 
 	/**
@@ -831,20 +863,7 @@ class CustomerCloudProvision extends SystemBase {
 		if ($this->test_purchase !== null) {
 			return $this->test_purchase;
 		}
-		$this->test_purchase = false;
-		$item = $this->local_order_item();
-		if ($item !== null) {
-			try {
-				$order_id = (int)$item->get('odi_ord_order_id');
-				if ($order_id > 0) {
-					$order = new Order($order_id, TRUE);
-					$this->test_purchase = $order->key && (bool)$order->get('ord_test_mode');
-				}
-			} catch (\Throwable $e) {
-				error_log('CustomerCloudProvision: could not read the order behind provision #' . $this->key
-					. ' for its test flag: ' . $e->getMessage());
-			}
-		}
+		$this->test_purchase = self::order_item_is_test($this->local_order_item(), 'provision #' . $this->key);
 		return $this->test_purchase;
 	}
 
