@@ -877,51 +877,58 @@ fn a_synced_file_traded_with_a_new_one_on(
     (histories, told, d.store.swap_reports().unwrap())
 }
 
+/// Read as the save and said: the synced file's history takes the newcomer's
+/// bytes, the file renamed aside keeps the old ones, one notice names both, and
+/// the pair told is kept beside it.
+fn assert_read_as_one_and_said(
+    (histories, told, reports): (Vec<(String, Vec<String>)>, Vec<String>, Vec<(i64, String, String)>),
+    disk: &str,
+) {
+    assert_eq!(
+        histories,
+        vec![
+            ("a.txt".to_string(), vec!["body zero of a".to_string(), "body ten of b, new".to_string()]),
+            ("b.txt".to_string(), vec!["body zero of a".to_string()]),
+        ],
+        "read as the save on {disk}"
+    );
+    assert_eq!(told.len(), 1, "said once on {disk}: {told:?}");
+    assert!(told[0].contains("a.txt") && told[0].contains("b.txt"), "both files named on {disk}: {told:?}");
+    let (lo, hi) = {
+        let (x, y) = (jd_sim::sha256_hex(b"body zero of a"), jd_sim::sha256_hex(b"body ten of b, new"));
+        if x <= y { (x, y) } else { (y, x) }
+    };
+    assert_eq!(
+        reports.into_iter().map(|(_, a, b)| (a, b)).collect::<Vec<_>>(),
+        vec![(lo, hi)],
+        "the pair told is kept on {disk}"
+    );
+}
+
 /// On Windows NTFS, whose births follow the names, the trade reads as the
 /// save: the synced file's history takes the newcomer's bytes. It is said, the
 /// file named with the one renamed aside, and the pair is kept beside it
 /// (owner decision Q3, 2026-11-12).
 #[test]
 fn a_trade_a_windows_disk_cannot_tell_from_a_save_is_read_as_one_and_said() {
-    let (histories, told, reports) = a_synced_file_traded_with_a_new_one(Platform::Windows);
-    assert_eq!(
-        histories,
-        vec![
-            ("a.txt".to_string(), vec!["body zero of a".to_string(), "body ten of b, new".to_string()]),
-            ("b.txt".to_string(), vec!["body zero of a".to_string()]),
-        ],
-        "read as the save"
-    );
-    assert_eq!(told.len(), 1, "said once: {told:?}");
-    assert!(told[0].contains("a.txt") && told[0].contains("b.txt"), "both files named: {told:?}");
-    let (lo, hi) = {
-        let (x, y) = (jd_sim::sha256_hex(b"body zero of a"), jd_sim::sha256_hex(b"body ten of b, new"));
-        if x <= y { (x, y) } else { (y, x) }
-    };
-    assert_eq!(reports.into_iter().map(|(_, a, b)| (a, b)).collect::<Vec<_>>(), vec![(lo, hi)], "the pair told is kept");
+    assert_read_as_one_and_said(a_synced_file_traded_with_a_new_one(Platform::Windows), "Windows NTFS");
 }
 
-/// ...and so does a Windows FAT or exFAT stick, whose ids are the positions
-/// of directory entries and cannot follow a file at all: read as the save,
-/// and said, the same pair told.
+/// ...and so does every stick. A Windows FAT or exFAT stick's ids are the
+/// positions of directory entries and cannot follow a file at all. A Linux
+/// FAT or exFAT stick (ids per mount) and a Mac's FAT32 stick (ids from the
+/// first data cluster) can tell files apart by id, but the newcomer was never
+/// scanned before the trade, so its id proves nothing about whether it was
+/// already there (owner decision Q3): read as the save, and said.
 #[test]
-fn a_trade_on_a_windows_stick_is_read_as_one_and_said() {
-    let (histories, told, reports) = a_synced_file_traded_with_a_new_one_on(Platform::Linux, Some(jd_sim::FileIds::DirectorySlot));
-    assert_eq!(
-        histories,
-        vec![
-            ("a.txt".to_string(), vec!["body zero of a".to_string(), "body ten of b, new".to_string()]),
-            ("b.txt".to_string(), vec!["body zero of a".to_string()]),
-        ],
-        "read as the save"
-    );
-    assert_eq!(told.len(), 1, "said once: {told:?}");
-    assert!(told[0].contains("a.txt") && told[0].contains("b.txt"), "both files named: {told:?}");
-    let (lo, hi) = {
-        let (x, y) = (jd_sim::sha256_hex(b"body zero of a"), jd_sim::sha256_hex(b"body ten of b, new"));
-        if x <= y { (x, y) } else { (y, x) }
-    };
-    assert_eq!(reports.into_iter().map(|(_, a, b)| (a, b)).collect::<Vec<_>>(), vec![(lo, hi)], "the pair told is kept");
+fn a_trade_on_a_stick_is_read_as_one_and_said() {
+    for (platform, ids, disk) in [
+        (Platform::Linux, jd_sim::FileIds::DirectorySlot, "a Windows stick"),
+        (Platform::Linux, jd_sim::FileIds::MountSession, "a Linux stick"),
+        (Platform::MacOs, jd_sim::FileIds::DataCluster, "a Mac FAT32 stick"),
+    ] {
+        assert_read_as_one_and_said(a_synced_file_traded_with_a_new_one_on(platform, Some(ids)), disk);
+    }
 }
 
 /// ...and a disk that tells a save from a swap follows each file, and says
