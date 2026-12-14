@@ -28,6 +28,7 @@
  *                           to this site's name; saved by CloudStorageLifecycle,
  *                           whose check proves the bucket private
  *
+ * @version 1.8 - the wizard's short form leaves the key's permissions to the step's own help popup
  * @version 1.7 - the lock days of a target in use can be raised, never lowered: they are no longer part of the fixed
  *                location, and the box stays editable with the stored figure as its floor
  * @version 1.6 - the bucket is marked required in every mode, as the target itself always required it
@@ -115,7 +116,8 @@ class BackupTargetForm {
 
 		$fw->textinput('access_key', 'Access key ID', array('required' => $wizard || $files, 'autocomplete' => 'off',
 			'value' => (string)($creds['access_key'] ?? ''),
-			'helptext' => 'A key for this bucket only, that can list, read, write and delete. '
+			// The wizard says this in its Help me set up storage popup.
+			'helptext' => $wizard ? '' : 'A key for this bucket only, that can list, read, write and delete. '
 				. 'Backblaze: listFiles, readFiles, writeFiles, deleteFiles'
 				. '. Amazon: s3:ListBucket, s3:GetObject, s3:PutObject, s3:DeleteObject.'));
 		$fw->passwordinput('secret_key', 'Secret key', array('required' => ($wizard || $files) && !$main_stored,

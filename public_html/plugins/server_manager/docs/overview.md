@@ -2003,11 +2003,14 @@ broker actions below. `JoineryServices` is the operator side of all of them.
   and `server_manager_storage_referral_url`, `''` when unset), `manage_url`
   (the account's Connected sites page), plus the ready-made banner row
   (`label`, `used_label`, `allowance_label`, `percent`).
-- *Sign-up forwarding* is the public address `/server_manager/open?service=smtp2go`
-  (`views/open.php`): it sends the visitor to `server_manager_smtp2go_referral_url`,
-  or to SMTP2GO's own page when none is stored. A site's setup wizard links there
-  for "open an SMTP2GO account" (`ServicesClient::signupUrl()`), so the referral
-  link is kept on this node only. `JoineryServices::signupTarget()` fixes the
+- *Sign-up forwarding* is the public address `/server_manager/open?service=NAME`
+  (`views/open.php`): it sends the visitor to the referral link stored for that
+  service, or to the service's own sign-up page when none is stored. The names are
+  `smtp2go` (`server_manager_smtp2go_referral_url`), `linode`
+  (`server_manager_linode_referral_url`), and `backblaze` and `amazon_s3`, which
+  have no referral setting and go to their own pages. A site's setup wizard links
+  there for every "open an account" link on its Email and Backups steps
+  (`ServicesClient::signupUrl()`), so the referral links are kept on this node only. `JoineryServices::signupTarget()` fixes the
   names it forwards and where each goes; any other name is a 404.
 - *Release* removes mail's SMTP user and sender domain from its subaccount and closes
   it now (a removal that fails keeps its name on the row, and `ServiceTenantWatch` reopens the

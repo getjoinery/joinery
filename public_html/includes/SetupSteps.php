@@ -46,6 +46,7 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.45 - the backups step's three intros are one or two short sentences each
  * @version 1.44 - the calendar step's opening line is one sentence
  * @version 1.43 - the beta_permissions step is titled Help from Joinery
  * @version 1.42 - 'chapter': each step names the part of setup it belongs to, and chapters() gives the wizard's
@@ -1229,12 +1230,12 @@ class SetupSteps {
 			'copy'  => function (?User $viewer): string {
 				require_once(PathHelper::getIncludePath('data/backup_history_class.php'));
 				if (BackupHistory::manager_coverage() !== null) {
-					return 'This site is already backed up: the management node that manages this server takes regular archives, sealed to the recovery key you hold. Nothing here needs your attention unless you also want backups this site runs itself.';
+					return 'This site is already backed up by its management node, sealed to the recovery key you hold. Nothing more is needed here.';
 				}
 				if (ManagementNodeStatus::backs_up_this_site()) {
-					return 'The management node that manages this server stores this site\'s backups, and none can run until you create the recovery key that encrypts them. Only you hold it: not even the management node can open them without it.';
+					return 'Backups cannot start until you create the recovery key that encrypts them. Only you hold it.';
 				}
-				return 'Everything here should survive this server dying. Store backups with getjoinery, or in a storage bucket of your own, and create the recovery key that encrypts them to turn on nightly backups.';
+				return 'Nightly backups start once you choose where they go and create the recovery key that encrypts them.';
 			},
 			'render_file' => 'includes/setup_steps/backups.php',
 			'home_url' => '/admin/admin_backups',

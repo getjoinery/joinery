@@ -32,6 +32,7 @@
  * node's fleet backups, so its suspend and reactivate switch those, and its
  * figure is what the node's backups occupy.
  *
+ * @version 1.15 - the forwarding address also knows linode (its referral link), backblaze and amazon_s3
  * @version 1.14 - a row paid for with a test-mode payment names its things test_, whatever the sandbox switch says
  * @version 1.13 - signupTarget(): where the forwarding address sends a visitor for an outside service
  * @version 1.12 - enrolAi claims the collection under the row lock before minting (B12) and refuses a suspended bundle (B16)
@@ -127,12 +128,19 @@ class JoineryServices {
 	 * here: nothing in a request chooses the destination.
 	 */
 	public static function signupTarget(string $name): ?string {
-		$known = array('smtp2go' => array(ServiceTenant::SERVICE_MAIL, 'https://www.smtp2go.com/'));
+		// name => the setting holding its referral link ('' when there is none), the service's own page.
+		$known = array(
+			'smtp2go'   => array('server_manager_smtp2go_referral_url', 'https://www.smtp2go.com/'),
+			'linode'    => array('server_manager_linode_referral_url', 'https://login.linode.com/signup'),
+			'backblaze' => array('', 'https://www.backblaze.com/sign-up/cloud-storage'),
+			'amazon_s3' => array('', 'https://portal.aws.amazon.com/billing/signup'),
+		);
 		if (!isset($known[$name])) {
 			return null;
 		}
-		$referral = self::referralUrl($known[$name][0]);
-		return $referral !== '' ? $referral : $known[$name][1];
+		$referral = $known[$name][0] === '' ? ''
+			: trim((string)Globalvars::get_instance()->get_setting($known[$name][0], false, true));
+		return strpos($referral, 'https://') === 0 ? $referral : $known[$name][1];
 	}
 
 	public static function actionLabel(string $service): string {

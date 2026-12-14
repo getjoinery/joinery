@@ -78,7 +78,7 @@ backups on its own disk until it is upgraded.
 
 A self-hosted site connected to a getjoinery account can keep its own backups
 in getjoinery's backup storage instead of a bucket of its own. The Backups step
-of the setup wizard offers it first ("Store backups with getjoinery"), and the
+of the setup wizard offers it first ("Store them with Joinery", chosen already), and the
 Backups page offers it while backups go elsewhere; both post
 `services_shelf_use`, which enrols the site over its connection
 (`ServicesClient::enrolShelf()`) and writes the answer with

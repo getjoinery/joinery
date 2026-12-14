@@ -267,6 +267,16 @@ check(JoineryServices::signupTarget('smtp2go') === 'https://smtp2go.example/ref'
 harness_set_setting_mem('server_manager_smtp2go_referral_url', '');
 check(JoineryServices::signupTarget('smtp2go') === 'https://www.smtp2go.com/' && JoineryServices::signupTarget('https://evil.example') === null,
 	'with no link stored it sends to SMTP2GO itself, and a name it does not know is not forwarded');
+$linode_before = (string)Globalvars::get_instance()->get_setting('server_manager_linode_referral_url', false, true);
+harness_set_setting_mem('server_manager_linode_referral_url', 'https://www.linode.com/lp/refer/?r=abc');
+check(JoineryServices::signupTarget('linode') === 'https://www.linode.com/lp/refer/?r=abc',
+	'a Linode sign-up goes by the stored Linode referral link');
+harness_set_setting_mem('server_manager_linode_referral_url', 'javascript:alert(1)');
+check(JoineryServices::signupTarget('linode') === 'https://login.linode.com/signup'
+	&& JoineryServices::signupTarget('backblaze') === 'https://www.backblaze.com/sign-up/cloud-storage'
+	&& JoineryServices::signupTarget('amazon_s3') === 'https://portal.aws.amazon.com/billing/signup',
+	'a stored link that is not https is not used, and a service with no link goes to its own page');
+harness_set_setting_mem('server_manager_linode_referral_url', $linode_before);
 harness_set_setting_mem('server_manager_smtp2go_referral_url', 'https://smtp2go.example/ref');
 check($status['connected'] === true && !isset($status['services']['shelf']), 'only services with a row appear');
 
