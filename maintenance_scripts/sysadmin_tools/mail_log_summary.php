@@ -67,6 +67,7 @@
  *     for a queue id not just started) replaces what was tracked under that
  *     queue id, so no message inherits another's entry.
  *
+ * @version 1.5.1 - both journal reads take the system journal only: covers_from is not a person's older journal file, and a line a person's account wrote under Postfix's name is not read
  * @version 1.5.0 - own_mail.loopback_submitted and loopback_counts: mail handed over by SMTP on loopback, as numbers; site_counts: the same totals for the web user's and relay sealer's submissions; mail_log_from: the oldest mail line read
  * @version 1.4.0 - own_mail: mail a system account handed to Postfix, by outcome, with a role word from MLS_ROLES; the site's and other accounts' submissions as counts
  * @version 1.3.1 - the domain pattern ends at the end of the string (a trailing newline passed it); the web user's run is read with a limit on size and time
@@ -858,12 +859,15 @@ function mls_uid_of(string $account): ?int {
 }
 
 /**
- * The journal's own oldest entry, any unit, in unix seconds: how far back it
- * reaches, whether or not any mail came. One line read, then journalctl is
- * stopped. Null when it could not run or holds nothing.
+ * The system journal's own oldest entry, any unit, in unix seconds: how far
+ * back it reaches, whether or not any mail came. --system, because the mail
+ * server writes there and a person's own journal (user-UID files, rotated
+ * apart and rarely written) can hold entries far older than anything the
+ * system journal still has. One line read, then journalctl is stopped. Null
+ * when it could not run or holds nothing.
  */
 function mls_journal_first(): ?int {
-	$cmd = array('journalctl', '--no-pager', '-q', '-o', 'json', '--output-fields=__REALTIME_TIMESTAMP');
+	$cmd = array('journalctl', '--system', '--no-pager', '-q', '-o', 'json', '--output-fields=__REALTIME_TIMESTAMP');
 	$proc = @proc_open($cmd, array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
 	if (!is_resource($proc)) {
 		return null;
@@ -882,7 +886,9 @@ function mls_journal_first(): ?int {
  * MLS_MAX_ENTRIES of them, oldest first. Null when journalctl could not run.
  */
 function mls_read_journal(int $hours, ?bool &$truncated): ?array {
-	$cmd = array('journalctl', '--no-pager', '-q', '-o', 'json', '--since=-' . ($hours + MLS_LOOKBACK_HOURS) . 'h', '-n', (string)MLS_MAX_ENTRIES);
+	// --system: the same files covers_from describes, and never a person's own
+	// journal, where a line that person wrote under Postfix's name would sit.
+	$cmd = array('journalctl', '--system', '--no-pager', '-q', '-o', 'json', '--since=-' . ($hours + MLS_LOOKBACK_HOURS) . 'h', '-n', (string)MLS_MAX_ENTRIES);
 	foreach (MLS_IDENTIFIERS as $id) {
 		$cmd[] = 'SYSLOG_IDENTIFIER=' . $id;
 	}
