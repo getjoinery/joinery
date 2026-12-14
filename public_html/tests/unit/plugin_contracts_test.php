@@ -1019,10 +1019,7 @@ if (PluginHelper::isPluginActive('mailbox')) {
 	check(is_array($archive) && $archive['source'] === MailImportService::FILE_SOURCE && $archive['restrictions'] === array('fil_private' => true)
 		&& !isset($archive['max_bytes']) && UploadPurposeRegistry::authorize('mail_import_archive', 0, array('name' => 'a.mbox', 'size_bytes' => 1)) === 'Sign in required.',
 		'the mail archive upload purpose is read from the manifest, and refuses a visitor', json_encode($archive));
-	$step = SetupSteps::get('mail_import');
-	check(is_array($step) && $step['order'] === 50 && $step['scope'] === 'user' && is_callable($step['active']) && is_callable($step['status'])
-		&& is_string($step['dismiss_line']) && SetupSteps::statusFor($step, null) === SetupSteps::STATUS_NONE,
-		'the mail import setup step is read from the manifest', json_encode(array_keys((array)$step)));
+	check(SetupSteps::get('mail_import') === null, 'importing old mail is not a setup step');
 }
 foreach (array('boards' => array('boards_attachment', 'BoardsUploads'), 'sign' => array('sign_document', 'Sign')) as $plugin => $pair) {
 	if (!PluginHelper::isPluginActive($plugin)) continue;

@@ -14,6 +14,7 @@
  *
  * See specs/mail_archive_import.md § 10.
  *
+ * @version 1.8 - setupStepActive() and setupStepStatus() are gone with the wizard step they served
  * @version 1.7 - authorizeUpload(), uploadRestrictions(), setupStepActive() and setupStepStatus(), named in plugin.json (contracts)
  * @version 1.6
  * @changelog 1.6 - attention(): 'unaccounted' is a finished run's entries never decided
@@ -695,34 +696,6 @@ class MailImportService {
 	 */
 	public static function uploadRestrictions(): array {
 		return array('fil_private' => true);
-	}
-
-	/** Whether the setup wizard's mail_import step is in this viewer's flow: import is on and they have a mailbox to import into. */
-	public static function setupStepActive(?User $viewer): bool {
-		if (!Globalvars::get_instance()->get_setting('mailbox_import_enabled')) {
-			return false;
-		}
-		if (!$viewer || !$viewer->key) {
-			return false;
-		}
-		// The viewer's own mailboxes, not the signed-in person's: the setup
-		// progress report reads this step for the site's owner from someone
-		// else's save and from a scheduled task, where there is no session.
-		$service = new MailImportService(MailboxViewer::forUser((int)$viewer->key, (int)$viewer->get('usr_permission')));
-		return count($service->targetableAliases()) > 0;
-	}
-
-	/** The mail_import step's state: green once an import finished, or the viewer said not now. */
-	public static function setupStepStatus(?User $viewer): string {
-		if (!$viewer || !$viewer->key) {
-			return SetupSteps::STATUS_NONE;
-		}
-		$runs = new MultiMailImportRun(array('user_id' => (int)$viewer->key, 'state' => MailImportRun::STATE_DONE));
-		if ($runs->count_all() > 0) {
-			return SetupSteps::STATUS_GREEN;
-		}
-		return SetupSteps::hasDecision('mail_import', (int)$viewer->key)
-			? SetupSteps::STATUS_GREEN : SetupSteps::STATUS_NONE;
 	}
 }
 ?>

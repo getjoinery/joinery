@@ -189,11 +189,10 @@ class SetupSteps {
 	 * A plugin declares its steps in its plugin.json:
 	 *
 	 *   "contracts": { "setup_step": [
-	 *       { "key": "mail_import", "title": "Bring your old mail", "scope": "user", "order": 50,
-	 *         "copy": "...", "render_file": "plugins/mailbox/includes/setup_steps/mail_import.php",
-	 *         "home_url": "/profile/mailbox/import", "decision": "user",
-	 *         "dismiss_line": "Your old mail is not imported (optional).",
-	 *         "class": "MailImportSetupStep", "status": "status", "active": "active" } ] }
+	 *       { "key": "ai_provider", "title": "AI assistant", "scope": "site", "order": 70,
+	 *         "copy": "...", "render_file": "plugins/joinery_ai/includes/setup_steps/ai_provider.php",
+	 *         "home_url": "/admin/admin_settings_plugins?plugin=joinery_ai", "decision": "site",
+	 *         "class": "AiProviderSetupStep", "status": "status", "dismiss_line_from": "dismissLine" } ] }
 	 *
 	 * status, active and dismiss_line_from name public static methods of the
 	 * class, each taking the viewer (?User): status returns one of the
