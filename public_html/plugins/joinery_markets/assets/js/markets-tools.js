@@ -49,7 +49,7 @@
  * (forecasting, volume-based, measurers), then Brushes (brushes, arrows,
  * shapes).
  *
- * @version 1.3.0
+ * @version 1.3.1
  */
 (function (root) {
 	'use strict';
@@ -969,9 +969,10 @@
 		abcd: function (P) {
 			return [[0, 2, legRatio(P[0], P[1], P[1], P[2])], [1, 3, legRatio(P[1], P[2], P[2], P[3])]];
 		},
+		// The lead-in, then drive 1 (anchors 1-2), A, drive 2, C, drive 3 (6).
 		threedrives: function (P) {
-			return [[0, 2, legRatio(P[0], P[1], P[1], P[2])], [1, 3, legRatio(P[1], P[2], P[2], P[3])],
-				[2, 4, legRatio(P[2], P[3], P[3], P[4])], [3, 5, legRatio(P[3], P[4], P[4], P[5])]];
+			return [[1, 3, legRatio(P[1], P[2], P[2], P[3])], [2, 4, legRatio(P[2], P[3], P[3], P[4])],
+				[3, 5, legRatio(P[3], P[4], P[4], P[5])], [4, 6, legRatio(P[4], P[5], P[5], P[6])]];
 		}
 	};
 
@@ -1038,8 +1039,8 @@
 	}
 
 	tool('threedrives', {
-		label: 'Three drives pattern', group: 'patterns', section: 'Chart patterns', clicks: 6,
-		build: buildHarmonic('threedrives', [null, 'Drive 1', 'A', 'Drive 2', 'B', 'Drive 3'], [])
+		label: 'Three drives pattern', group: 'patterns', section: 'Chart patterns', clicks: 7,
+		build: buildHarmonic('threedrives', [null, null, '1', 'A', '2', 'C', '3'], [])
 	});
 
 	// ---- Elliott waves -------------------------------------------------------

@@ -35,7 +35,7 @@
  *
  * Run:  php plugins/joinery_markets/tests/markets_tools_test.php
  *
- * @version 1.3
+ * @version 1.4
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -183,6 +183,8 @@ const hs = build('headshoulders', [A(0, 100), A(10, 105), A(15, 102), A(20, 110)
 const neck = hs.prims.filter(p => p.k === 'line')[0];
 out.neckline = [neck.a, neck.b];
 out.hs_labels = hs.prims.filter(p => p.k === 'text').map(p => p.text);
+const drives = build('threedrives', [A(0, 105), A(5, 100), A(10, 110), A(15, 105), A(20, 115), A(25, 110), A(30, 120)]).prims;
+out.drives = [drives.filter(p => p.k === 'box').map(p => p.lines[0]), drives.filter(p => p.k === 'text').map(p => [p.text, p.base])];
 out.waves = ['cycle', 'primary', 'intermediate', 'minor', 'minute', 'minuette'].map(d => [T.waveLabel(d, 4), T.waveLabel(d, 'B')]);
 out.impulse = build('elliottimpulse', [A(0, 100), A(5, 105), A(8, 102), A(15, 112), A(18, 108), A(25, 115)], { degree: 'minor' }).prims.filter(p => p.k === 'text').map(p => [p.text, p.base]);
 out.cyclic = build('cycliclines', [A(10, 100), A(25, 100)]).prims.filter(p => p.k === 'line' && !p.nohit).map(p => p.a[0]);
@@ -286,6 +288,7 @@ $is('cypher', array('0.6', '0.9', '0.889'), 'Cypher measures AB of XA, XC of XA 
 $is('triangle', array(52.5, 25), 'A triangle\'s sides run to where they meet ahead of D, or only to D when they spread apart');
 $is('neckline', array(array(100, -490), array(500, -570)), 'The head and shoulders neckline runs through the two troughs out to the first and last points');
 $is('hs_labels', array('Left Shoulder', 'Head', 'Right Shoulder'), 'Head and shoulders names its shoulders and head');
+$is('drives', array(array('0.5', '2', '0.5', '2'), array(array('1', 'bottom'), array('A', 'top'), array('2', 'bottom'), array('C', 'top'), array('3', 'bottom'))), 'Three drives starts with a lead-in, then names drives 1 2 3 and pullbacks A and C, each measured against the leg before');
 $is('waves', array(array('IV', 'B'), array('④', 'Ⓑ'), array('(4)', '(B)'), array('4', 'B'), array('(iv)', '(b)'), array('iv', 'b')), 'Elliott labels are written in each degree\'s notation');
 $is('impulse', array(array('1', 'bottom'), array('2', 'top'), array('3', 'bottom'), array('4', 'top'), array('5', 'bottom')), 'An impulse wave numbers its five points, the start unlabelled');
 $is('cyclic', array(200, 350, 500, 650, 800, 950, 1100), 'Cyclic lines repeat the interval from the first click to the right edge');
