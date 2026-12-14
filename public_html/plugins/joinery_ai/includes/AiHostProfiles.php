@@ -9,6 +9,7 @@
  * Windows, is matched on min_memory_gb; a Windows PC on the profile's
  * `windows` block, and a profile without one is never offered to a PC.
  *
+ * @version 1.3.0 - downloadHtml(true): the brief form, buttons in a row with the detail folded away
  * @version 1.2.0 - forComputer() and shortfall() (Windows PCs by card and memory); installers() per platform
  * @version 1.1.0 - installer() and downloadHtml(): the Joinery Local AI installer this code names (local_ai_app.json)
  * @version 1.0.0
@@ -184,8 +185,12 @@ class AiHostProfiles {
 		return $out;
 	}
 
-	/** A download button per platform with what it needs and what to expect, or a line saying none is out yet. */
-	public static function downloadHtml(): string {
+	/**
+	 * A download button per platform with what it needs and what to expect, or
+	 * a line saying none is out yet. Brief (the setup wizard): the buttons in
+	 * one row, with what each needs folded away under one line.
+	 */
+	public static function downloadHtml(bool $brief = false): string {
 		$pins = self::installers();
 		// The download address is core's; a plugin that arrived before its core
 		// update would otherwise offer a button that leads to a 404.
@@ -193,28 +198,42 @@ class AiHostProfiles {
 			return '<p class="jy-muted">The Joinery Local AI installer is not published yet.</p>';
 		}
 		$labels = array('macos' => 'Mac', 'windows' => 'Windows');
+		$buttons = array();
+		$notes = array();
+		foreach ($pins as $platform => $pin) {
+			$buttons[$platform] = '<a class="btn btn-primary" href="/utils/local_ai_app?file=' . rawurlencode($pin['file']) . '">'
+				. 'Download for ' . $labels[$platform] . ($brief || $pin['version'] === '' ? '' : ' ' . htmlspecialchars($pin['version'])) . '</a>';
+			$note = '';
+			if ($platform === 'windows') {
+				$note .= '<p class="jy-muted">Measured on an NVIDIA T1000 (8 GB) with 64 GB: about 30 seconds an email. '
+					. 'Other setups have not been measured; a smaller card is slower. The PC downloads Ollama and the model '
+					. '(about 33 GB) after it is paired.</p>';
+				if (!$pin['signed']) {
+					$note .= '<p class="jy-muted">Run the downloaded file. The first time, Windows says <em>Windows protected your PC</em>: '
+						. 'choose <em>More info</em>, then <em>Run anyway</em>.</p>';
+				}
+			} elseif (!$pin['signed']) {
+				$note .= '<p class="jy-muted">Open the downloaded file. The first time, macOS says it cannot check it: open '
+					. '<em>System Settings &gt; Privacy &amp; Security</em>, choose <em>Open Anyway</em> beside its name, and run it again.</p>';
+			}
+			$notes[$platform] = $note;
+		}
+		if ($brief) {
+			$html = '<p>' . implode(' ', $buttons) . '</p><details><summary class="jy-muted">What each computer needs, and opening the download</summary>';
+			foreach ($pins as $platform => $pin) {
+				$need = self::requirement($platform);
+				$html .= '<p><strong>' . $labels[$platform] . '</strong>' . ($need !== null ? ': ' . htmlspecialchars($need) . '.' : '') . '</p>' . $notes[$platform];
+			}
+			return $html . '</details>';
+		}
 		$html = '';
 		foreach ($pins as $platform => $pin) {
-			$html .= '<p><a class="btn btn-primary" href="/utils/local_ai_app?file=' . rawurlencode($pin['file']) . '">'
-				. 'Download for ' . $labels[$platform] . ($pin['version'] !== '' ? ' ' . htmlspecialchars($pin['version']) : '') . '</a> '
-				. '<span class="jy-muted">' . max(1, (int)round($pin['size'] / 1048576)) . ' MB</span>';
+			$html .= '<p>' . $buttons[$platform] . ' <span class="jy-muted">' . max(1, (int)round($pin['size'] / 1048576)) . ' MB</span>';
 			$need = self::requirement($platform);
 			if ($need !== null) {
 				$html .= '<br><small class="jy-muted">For ' . htmlspecialchars($need) . '.</small>';
 			}
-			$html .= '</p>';
-			if ($platform === 'windows') {
-				$html .= '<p class="jy-muted">Measured on an NVIDIA T1000 (8 GB) with 64 GB: about 30 seconds an email. '
-					. 'Other setups have not been measured; a smaller card is slower. The PC downloads Ollama and the model '
-					. '(about 33 GB) after it is paired.</p>';
-				if (!$pin['signed']) {
-					$html .= '<p class="jy-muted">Run the downloaded file. The first time, Windows says <em>Windows protected your PC</em>: '
-						. 'choose <em>More info</em>, then <em>Run anyway</em>.</p>';
-				}
-			} elseif (!$pin['signed']) {
-				$html .= '<p class="jy-muted">Open the downloaded file. The first time, macOS says it cannot check it: open '
-					. '<em>System Settings &gt; Privacy &amp; Security</em>, choose <em>Open Anyway</em> beside its name, and run it again.</p>';
-			}
+			$html .= '</p>' . $notes[$platform];
 		}
 		return $html;
 	}

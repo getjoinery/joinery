@@ -7,6 +7,8 @@
  * actually reach for.
  * Included by views/setup.php with $page, $settings, $next_key and $is_green in scope.
  *
+ * @version 1.14 - one choice for a model the owner runs, A computer of mine: its screen asks this site's server what is
+ *                 already listening (AiLocalDetect), keeps the address field, and offers Joinery Local AI when nothing answered
  * @version 1.13 - one question a screen: where the assistant runs (rows), then that choice's fields, one main button in
  *                 the wizard's bar; the free credit a site holds is the first choice, Free tokens through Trustedrouter
  *                 (beta tester's mockup, owner 2026-12-13)
@@ -51,8 +53,10 @@ $setup_ai_has_venice = (string)$settings->get_setting('joinery_ai_venice_api_key
 $setup_ai_provider = $setup_ai_has_anthropic ? 'anthropic' : ($setup_ai_has_venice ? 'venice' : 'fireworks');
 $setup_ai_choice = (!$setup_ai_local_ready && ($setup_ai_has_anthropic || $setup_ai_has_fireworks || $setup_ai_has_venice))
 	? 'cloud' : 'local';
-if (!$setup_ai_local_ready && class_exists('MultiAiHost') && count(new MultiAiHost(array('deleted' => false))) > 0) {
-	$setup_ai_choice = 'mac';
+// Computers already paired through Joinery Local AI.
+$setup_ai_paired = class_exists('MultiAiHost') ? count(new MultiAiHost(array('deleted' => false))) : 0;
+if ($setup_ai_paired > 0) {
+	$setup_ai_choice = 'local';
 }
 
 // Where a model cannot run on this server (a site we host, or one with under
@@ -62,7 +66,7 @@ if (!$setup_ai_local_ready && class_exists('MultiAiHost') && count(new MultiAiHo
 $setup_ai_mem_kb = (preg_match('/^MemTotal:\s+(\d+)/m', (string)@file_get_contents('/proc/meminfo'), $setup_ai_m)) ? (int)$setup_ai_m[1] : 0;
 $setup_ai_small = HostedPlanNotice::hostedHere() || ($setup_ai_mem_kb > 0 && $setup_ai_mem_kb < 4 * 1024 * 1024);
 $setup_ai_nothing_set = !$setup_ai_local_ready && !$setup_ai_has_anthropic && !$setup_ai_has_fireworks && !$setup_ai_has_venice;
-if ($setup_ai_small && $setup_ai_nothing_set && $setup_ai_choice !== 'mac') {
+if ($setup_ai_small && $setup_ai_nothing_set && $setup_ai_paired === 0) {
 	$setup_ai_choice = '';
 }
 ?>
@@ -81,7 +85,7 @@ $setup_ai_levels = $setup_ai_hosted ? AiEndpointRegistry::privacyLevels('hosted'
 if ($setup_ai_levels && ($setup_ai_nothing_set || $setup_ai_choice === '')) {
 	$setup_ai_choice = 'hosted';
 }
-$setup_ai_panels = array_merge($setup_ai_levels ? array('setup-ai-hosted') : array(), array('setup-ai-local', 'setup-ai-mac', 'setup-ai-cloud'));
+$setup_ai_panels = array_merge($setup_ai_levels ? array('setup-ai-hosted') : array(), array('setup-ai-local', 'setup-ai-cloud'));
 $setup_ai_rule = function (string $show) use ($setup_ai_panels): array {
 	return array('show' => array($show), 'hide' => array_values(array_diff($setup_ai_panels, array($show))));
 };
@@ -105,59 +109,64 @@ $setup_ai_form->hiddeninput('step_key', '', array('value' => 'ai_provider'));
 // only decide which declared fields are visible.
 echo $setup_ai_form->radioinput('ai_choice', '', array(
 	'options' => ($setup_ai_levels ? array('hosted' => 'Free tokens through Trustedrouter') : array()) + array(
-		'local' => 'My own machine',
-		'mac'   => 'A computer of mine (we set it up)',
+		'local' => 'A computer of mine',
 		'cloud' => 'Cloud provider',
 	),
 	'descriptions' => array(
 		'hosted' => 'Free tokens every month with a privacy first provider. No setup required',
-		'local' => $setup_ai_small
-			? 'An OpenAI-compatible server you run on another machine (Ollama, LM Studio, …). This server is too small to run a model itself.'
-			: 'An OpenAI-compatible server you run (Ollama, LM Studio, …)',
-		'mac'   => 'Install Joinery Local AI on ' . implode(', or ', array_filter(array(AiHostProfiles::requirement('macos'), AiHostProfiles::requirement('windows'))))
-			. '. It downloads a model sized for that computer and pairs with this site: no addresses or keys to type.',
+		'local' => 'A model running on this server or on a computer you own. We look for one that is already running; if there is none, Joinery Local AI sets one up.',
 		'cloud' => 'Bring an API key',
 	),
 	'value' => $setup_ai_choice,
 	'visibility_rules' => array(
 		'hosted' => $setup_ai_rule('setup-ai-hosted'),
 		'local'  => $setup_ai_rule('setup-ai-local'),
-		'mac'    => $setup_ai_rule('setup-ai-mac'),
 		'cloud'  => $setup_ai_rule('setup-ai-cloud'),
 	),
 ));
 ?>
 		<div id="setup-ai-local" style="margin-left:24px;<?php echo $setup_ai_choice === 'local' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>
 <?php
+// The address a new install starts with is a guess at where a server would be.
+// Until the step is first saved it is left out of the field: the look below
+// fills in what actually answered, and an empty address saves as no local server.
+$setup_ai_local_shown = (!$setup_ai_local_ready && !SetupSteps::hasDecision('ai_provider', NULL)
+	&& $setup_ai_local_url === AiLocalDetect::urlFor(11434)) ? '' : $setup_ai_local_url;
+?>
+			<?php // What is already listening on this site's server: asked when this screen opens (assets/js/setup/ai_provider.js). ?>
+			<div data-ai-detect>
+				<p class="jy-muted" data-ai-detect-status></p>
+				<div data-ai-detect-list></div>
+			</div>
+<?php
 SettingsFieldRenderer::renderGroup($setup_ai_form, 'own_machine', array(
 	'source' => 'joinery_ai',
 	'only' => array('joinery_ai_local_base_url'),
-	'values' => array(
-		// Suggested until the step is first saved. After that an address the
-		// owner cleared stays clear: an empty address is how local models are
-		// turned off.
-		'joinery_ai_local_base_url' => ($setup_ai_local_url === '' && !SetupSteps::hasDecision('ai_provider', NULL))
-			? 'http://localhost:11434/v1' : $setup_ai_local_url,
-	),
+	'values' => array('joinery_ai_local_base_url' => $setup_ai_local_shown),
 ));
 $setup_ai_found = array_keys(AiLocalModels::models());
 if ($setup_ai_found) {
 	echo '<p class="jy-muted">Found ' . count($setup_ai_found) . ' model' . (count($setup_ai_found) === 1 ? '' : 's')
-		. ' on this server: ' . htmlspecialchars(implode(', ', $setup_ai_found)) . '. '
-		. 'Everything this server lists is treated as running on your hardware, except names known to run only '
-		. 'in a company\'s cloud. New models on the server appear here within a minute.</p>';
-} elseif ($setup_ai_local_url !== '') {
-	echo '<p class="jy-muted">No answer from this server yet. Its models appear here within a minute of it answering; '
+		. ' at this address: ' . htmlspecialchars(implode(', ', $setup_ai_found)) . '. '
+		. 'Everything it lists is treated as running on your hardware, except names known to run only '
+		. 'in a company\'s cloud. New models there appear here within a minute.</p>';
+} elseif ($setup_ai_local_shown !== '') {
+	echo '<p class="jy-muted">No answer from this address yet. Its models appear here within a minute of it answering; '
 		. 'press "Test it" to ask now.</p>';
 }
+if ($setup_ai_paired > 0) {
+	echo '<p>' . $setup_ai_paired . ' computer' . ($setup_ai_paired === 1 ? ' is' : 's are')
+		. ' paired with this site through Joinery Local AI: <a href="/admin/joinery_ai/computers">Your Computers</a>.</p>';
+}
 ?>
-		</div>
-
-		<div id="setup-ai-mac" style="margin-left:24px;<?php echo $setup_ai_choice === 'mac' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>
-			<?php echo AiHostProfiles::downloadHtml(); ?>
-			<p>Install Joinery Local AI on the computer and choose <em>Pair with a site</em>. It opens
-			<a href="/admin/joinery_ai/computers">Your Computers</a> on this site with a code to approve;
-			the computer then downloads its model and appears there as ready. You can finish this setup and pair it later.</p>
+			<?php // Shown when nothing answered and no model or paired computer is there already: the app that sets one up. ?>
+			<div class="d-none jy-mt-3" data-ai-detect-apps<?php echo ($setup_ai_local_ready || $setup_ai_paired > 0) ? ' data-not-needed' : ''; ?>>
+				<h4>Set one up with Joinery Local AI</h4>
+				<p>Joinery has apps you can download that set up local AI for you. Pick your computer below.</p>
+				<?php echo AiHostProfiles::downloadHtml(true); ?>
+				<p class="jy-muted">Once it is installed, click its icon, choose <em>Pair with a site</em> and enter
+				<strong><?php echo htmlspecialchars((string)($_SERVER['HTTP_HOST'] ?? 'this site\'s address')); ?></strong>. It does the rest.</p>
+			</div>
 		</div>
 
 		<div id="setup-ai-cloud" style="margin-left:24px;<?php echo $setup_ai_choice === 'cloud' ? '' : 'display:none'; ?>"><?php // jy-allow-style: initial visibility is server-computed ?>

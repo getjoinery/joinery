@@ -169,6 +169,11 @@ fn read(res: Result<ureq::Response, ureq::Error>) -> SiteResult<Value> {
 }
 
 /// `example.com` → `https://example.com`; trailing slashes and paths dropped.
+///
+/// The credential and every prompt travel to this address, so it is always
+/// `https`: an address typed with `http://` is read as `https://`. The one
+/// exception is this computer's own loopback address (development and tests),
+/// which never leaves the machine.
 pub fn normalize_base(input: &str) -> String {
     let t = input.trim().trim_end_matches('/');
     let with_scheme = if t.starts_with("http://") || t.starts_with("https://") {
@@ -178,10 +183,26 @@ pub fn normalize_base(input: &str) -> String {
     };
     // Keep scheme://host[:port] only.
     let after = with_scheme.find("://").map(|i| i + 3).unwrap_or(0);
-    match with_scheme[after..].find('/') {
+    let origin = match with_scheme[after..].find('/') {
         Some(slash) => with_scheme[..after + slash].to_string(),
         None => with_scheme,
+    };
+    match origin.strip_prefix("http://") {
+        Some(rest) if !is_loopback(rest) => format!("https://{rest}"),
+        _ => origin,
     }
+}
+
+/// Is `host[:port]` this computer itself? Anything with a user part is not.
+fn is_loopback(host_port: &str) -> bool {
+    if host_port.contains('@') {
+        return false;
+    }
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host_port.split(':').next().unwrap_or(""),
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "::1" || host == "127.0.0.1"
 }
 
 #[cfg(test)]
@@ -193,5 +214,16 @@ mod tests {
         assert_eq!(normalize_base("example.com"), "https://example.com");
         assert_eq!(normalize_base(" https://example.com/admin/joinery_ai/ "), "https://example.com");
         assert_eq!(normalize_base("http://127.0.0.1:8080/x"), "http://127.0.0.1:8080");
+    }
+
+    #[test]
+    fn a_site_is_never_reached_without_encryption() {
+        assert_eq!(normalize_base("http://example.com"), "https://example.com");
+        assert_eq!(normalize_base("http://example.com:8080/x"), "https://example.com:8080");
+        assert_eq!(normalize_base("http://127.0.0.1.example.com"), "https://127.0.0.1.example.com");
+        assert_eq!(normalize_base("http://localhost@example.com"), "https://localhost@example.com");
+        // This computer's own address stays as typed.
+        assert_eq!(normalize_base("http://localhost:8080"), "http://localhost:8080");
+        assert_eq!(normalize_base("http://[::1]:8080/x"), "http://[::1]:8080");
     }
 }

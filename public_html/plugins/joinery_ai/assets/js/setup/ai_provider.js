@@ -6,6 +6,8 @@
  * Continue, then the showing form's own Save.
  * Loaded by views/setup.php for this step.
  *
+ * @version 1.1 - the A computer of mine screen asks the server what is already listening (joinery_ai/detect_local),
+ *                offers each found address, and shows Joinery Local AI when nothing answered
  * @version 1.0
  */
 (function () {
@@ -19,7 +21,6 @@
 	var copy = card.querySelector('.setup-copy');
 	var stepTitle = heading ? heading.textContent : '';
 	var radios = Array.prototype.slice.call(choices.querySelectorAll('input[type="radio"]'));
-	var panels = ['hosted', 'local', 'mac', 'cloud'].map(function (key) { return document.getElementById('setup-ai-' + key); });
 	var saveRow = flow.querySelector('[data-ai-flow-save]');
 	var testRow = flow.querySelector('[data-ai-flow-test]');
 	var decline = flow.querySelector('[data-ai-flow-decline]');
@@ -52,6 +53,64 @@
 	var onward = nav.querySelector('a.btn-primary');
 	if (onward) { onward.className = 'setup-skip'; }
 
+	// A computer of mine: what is already listening on this site's server. Asked
+	// once a page; the address field stays, for a server somewhere else.
+	var detectBox = flow.querySelector('[data-ai-detect]');
+	var detectStatus = flow.querySelector('[data-ai-detect-status]');
+	var detectList = flow.querySelector('[data-ai-detect-list]');
+	var detectApps = flow.querySelector('[data-ai-detect-apps]');
+	// A site that already has a model or a paired computer is not offered the app again.
+	if (detectApps && detectApps.hasAttribute('data-not-needed')) { detectApps = null; }
+	var address = flow.querySelector('[name="joinery_ai_local_base_url"]');
+	var detectAsked = false;
+	function sameAddress(a, b) { return a.trim().replace(/\/+$/, '') === b.trim().replace(/\/+$/, ''); }
+	function drawFound(found) {
+		detectList.textContent = '';
+		found.forEach(function (server) {
+			var row = document.createElement('p');
+			var names = server.count
+				? server.count + ' model' + (server.count === 1 ? '' : 's') + ' (' + server.models.join(', ')
+					+ (server.count > server.models.length ? ', …' : '') + ')'
+				: 'no models on it yet';
+			row.appendChild(document.createTextNode(server.name + ' at ' + server.url + ': ' + names + ' '));
+			if (address && !sameAddress(address.value, server.url)) {
+				var use = document.createElement('button');
+				use.type = 'button';
+				use.className = 'btn btn-secondary btn-sm';
+				use.textContent = 'Use this address';
+				use.addEventListener('click', function () { address.value = server.url; drawFound(found); });
+				row.appendChild(use);
+			} else if (address) {
+				row.appendChild(document.createTextNode('(the address below)'));
+			}
+			detectList.appendChild(row);
+		});
+	}
+	function detect() {
+		if (detectAsked || !detectBox || !detectStatus || !window.joineryApi) { return; }
+		detectAsked = true;
+		detectStatus.textContent = 'Looking for an AI server on this site’s server…';
+		joineryApi.post('joinery_ai/detect_local', {}).then(function (data) {
+			var found = data.found || [];
+			if (found.length) {
+				// An empty address takes the first one found; a typed one is left alone.
+				if (address && address.value.trim() === '') { address.value = found[0].url; }
+				detectStatus.textContent = 'Found ' + found.length + ' AI server' + (found.length === 1 ? '' : 's')
+					+ ' on this site’s server. Running one somewhere else? Type its address below.';
+				drawFound(found);
+				// Typing another address brings each found one's button back.
+				if (address) { address.addEventListener('input', function () { drawFound(found); }); }
+			} else {
+				detectStatus.textContent = 'No AI server answered on this site’s server (ports '
+					+ (data.ports || []).join(', ') + '). If one runs somewhere else, type its address below.';
+				if (detectApps) { detectApps.classList.remove('d-none'); }
+			}
+		}).catch(function (e) {
+			detectStatus.textContent = 'Could not look for an AI server: ' + (e.message || 'no answer') + '.';
+			if (detectApps) { detectApps.classList.remove('d-none'); }
+		});
+	}
+
 	var screen = 1;
 	function show(n) {
 		screen = n;
@@ -61,10 +120,11 @@
 		if (testRow) { testRow.classList.toggle('d-none', n !== 2); }
 		if (saveRow) { saveRow.classList.add('d-none'); }
 		if (copy) { copy.classList.toggle('d-none', n !== 1); }
-		if (heading) { heading.textContent = n === 1 ? 'Where should the assistant run?' : chosenLabel(); }
+		if (heading) { heading.textContent = n === 1 ? 'AI Integration' : chosenLabel(); }
 		var own = n === 2 ? ownButton() : null;
 		if (own) { own.classList.add('d-none'); }
 		main.textContent = own ? own.textContent.trim() : 'Continue';
+		if (n === 2 && chosen() && chosen().value === 'local') { detect(); }
 	}
 	main.addEventListener('click', function () {
 		if (screen === 1) {

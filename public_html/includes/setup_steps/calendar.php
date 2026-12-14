@@ -7,6 +7,7 @@
  * preferences forwarded to the calendar_settings action. Included by
  * views/setup.php with $page, $page_vars, $viewer, $next_key in scope.
  *
+ * @version 1.3 - headings read Import an existing calendar and Calendar reminders and summaries; the sending note and the closing note are gone
  * @version 1.2 - the reminders note names the Email step by its title
  * @version 1.1 - the protection level, first, when the viewer holds a vault
  * @version 1.0
@@ -17,7 +18,6 @@ require_once(PathHelper::getIncludePath('includes/ProtectionLevelPicker.php'));
 require_once(PathHelper::getIncludePath('includes/calendar/CalendarLevel.php'));
 
 $setup_cal_pref = CalendarPreference::get_for((int)$viewer->key);
-$setup_cal_blocker = EmailSender::transactionalSendBlocker();
 $setup_cal_summary = $page_vars['calendar_import_summary'] ?? null;
 $setup_cal_has_vault = CalendarLevel::ownerHasVault((int)$viewer->key);
 $setup_cal_level_saved = !empty($page_vars['calendar_level_saved']);
@@ -67,7 +67,7 @@ $setup_cal_level_form->end_form();
 <?php } ?>
 
 	<div class="jy-fieldset jy-mt-3">
-		<h4>Bring an existing calendar</h4>
+		<h4>Import an existing calendar</h4>
 <?php
 $setup_cal_form = $page->getFormWriter('setup-cal-import', array(
 	'action' => '/setup',
@@ -84,10 +84,7 @@ $setup_cal_form->end_form();
 	</div>
 
 	<div class="jy-fieldset jy-mt-3">
-		<h4>Reminders and summaries</h4>
-<?php if ($setup_cal_blocker !== null) { ?>
-		<div class="jy-alert jy-alert-info">Email reminders need sending set up first (the Email step). You can still choose here — they start working once sending does.</div>
-<?php } ?>
+		<h4>Calendar reminders and summaries</h4>
 <?php
 $setup_cal_prefs_form = $page->getFormWriter('setup-cal-prefs', array('action' => '/setup', 'method' => 'POST'));
 $setup_cal_prefs_form->begin_form();
@@ -108,5 +105,4 @@ echo $setup_cal_prefs_form->dropinput('reminder_default_minutes', 'Default event
 echo $setup_cal_prefs_form->submitbutton('btn_cal_prefs', 'Save and continue', array('class' => 'btn btn-primary'));
 $setup_cal_prefs_form->end_form();
 ?>
-		<p class="jy-muted">"Never" and "Off" are fine answers — saving records your choice either way.</p>
 	</div>

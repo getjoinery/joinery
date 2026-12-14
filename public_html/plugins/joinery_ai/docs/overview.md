@@ -937,8 +937,10 @@ Ollama, and answers the site's requests. The site cannot reach the computer, so
 the computer asks for work.
 
 **Getting the app.** Your Computers and the setup wizard's *A computer of mine*
-choice show a download button per platform (`AiHostProfiles::downloadHtml()`),
+screen show a download button per platform (`AiHostProfiles::downloadHtml()`),
 each with the line saying what that platform needs (`AiHostProfiles::requirement()`).
+The wizard shows the brief form (`downloadHtml(true)`): the buttons in one row, with what
+each computer needs and how to open the download folded under one line.
 Each installer is named by its own pin file, written by that platform's build:
 `local_ai_app.json` for the Mac `.pkg` (`sync/packaging/macos-localai/build.sh`)
 and `local_ai_app_windows.json` for the Windows setup `.exe`
@@ -1377,6 +1379,16 @@ returns `{ok, model, label, endpoint, ms}`; failure returns the transport/auth e
 "Test it" button (`includes/test_connection_button.php`) drives it from both the setup
 wizard's AI step and the plugin's Plugin Settings subtab (`includes/settings_actions.php`);
 the flow is always save-then-test.
+
+**Looking for a local server.** `POST /api/v1/action/joinery_ai/detect_local` (owner only, no
+parameters) asks each port a local model server usually listens on, on this site's own
+server, for its model list (`AiLocalDetect::PORTS`: Ollama, LM Studio, llama.cpp or LocalAI,
+vLLM, Jan, text-generation-webui, KoboldCpp, GPT4All) and returns `{found, ports}`, each
+found server with its address, usual name, model count and first model names. It asks only
+the loopback address and those ports, and saves nothing. The setup wizard's *A computer of
+mine* screen calls it on opening: an empty Server address takes the first server found, each
+other one gets a Use this address button, and the field stays for a server on another
+machine. When nothing answers, the screen shows the Joinery Local AI download.
 
 **Errors.** Each provider throws `LlmProviderException` with the HTTP status as its code and
 a message carrying its own label (`Local model …`, `Fireworks …`, `Anthropic …`, via the

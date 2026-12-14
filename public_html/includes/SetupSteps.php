@@ -46,6 +46,7 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.44 - the calendar step's opening line is one sentence
  * @version 1.43 - the beta_permissions step is titled Help from Joinery
  * @version 1.42 - 'chapter': each step names the part of setup it belongs to, and chapters() gives the wizard's
  *                 progress as chapters, in the order the viewer meets them
@@ -1192,7 +1193,7 @@ class SetupSteps {
 			'chapter' => 'Connect',
 			'scope' => 'user',
 			'order' => 60,
-			'copy'  => 'Your calendar is ready now. If you have an existing one, export it as an .ics file and drop it here.',
+			'copy'  => 'Your calendar is ready now.',
 			'render_file' => 'includes/setup_steps/calendar.php',
 			'home_url' => '/profile/calendar_settings',
 			'dismiss_line' => 'Calendar reminders are not decided.',
