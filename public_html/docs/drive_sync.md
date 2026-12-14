@@ -122,8 +122,13 @@ the file to another record.
   from another folder, one whose record wears a name naming planned but the
   disk never gave it, and one whose last place is not known are each a file
   in their own right: a delete plus a creation. So is a save whose temporary
-  file is kept in another folder. A weak volume reads a save by rename, as
-  any file moved and edited between two scans, as a delete plus a creation.
+  file is kept in another folder, and, where the volume tells saves from
+  swaps, a file born before the record's own file when that file is the
+  user's: a save makes its new file after the one it replaces. A file this
+  engine's download laid is not the user's, so a temporary made before a
+  download replaced the document is still its save. A weak volume reads a save
+  by rename, as any file moved and edited between two scans, as a delete plus
+  a creation.
 - **A file renamed aside with another at its name** is a save that kept a
   backup — the original renamed aside, the new file written at its name — or a
   swap with a file that was already there, and one scan cannot see which by
@@ -162,7 +167,12 @@ the file to another record.
   name of its own, leaves the name to the move a pass later. An upload or an
   adoption opens the file once (`Vfs::open_file`) and reads its identity, its
   hash and the bytes it sends from that one handle, so a file renamed over the
-  path part way through cannot go up as this record's. On a weak volume every op acts
+  path part way through cannot go up as this record's. A file never sent
+  whose own file the next pass finds gone is forgotten in that pass, its
+  queued upload with it, so its name is free for whatever stands there now.
+  An upload a crash cut short is put back in the queue and goes the same
+  way; had it landed unheard, the copy on the server comes down as a file of
+  its own, as any unheard landing does. On a weak volume every op acts
   on its path, and a swap between the scan and the op is corrected only by
   the next scan.
 

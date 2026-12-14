@@ -8815,3 +8815,42 @@ fn frozen_a_trade_a_windows_disk_cannot_tell_from_a_save_is_said_seed() {
         Names::Ordinary,
     );
 }
+
+/// rings-platform-3dev 75498: a file saved in a vault's subfolder is queued
+/// to go up, and the server renames that subfolder before the disk has. The
+/// scan finds the file at home; asked for it at the folder's new name, a
+/// queued upload's record read as gone and was forgotten, and the file,
+/// carried out of the vault, went up in the clear.
+#[test]
+fn frozen_a_queued_sealed_file_under_a_folder_renamed_upstream_is_not_forgotten_seed() {
+    never_fires(&["sealed_never_in_the_clear"], || {
+        workload_core(
+            75_498,
+            40,
+            &[("mac", Platform::MacOs), ("pc", Platform::Windows), ("disk", Platform::Decomposing)],
+            true,
+            Vault::FolderRings,
+            false,
+            Names::Ordinary,
+        );
+    });
+}
+
+/// winname-three-platform 123891: on the HFS+ disk the user trades a synced
+/// file's name with a file never sent and then deletes the synced one's file.
+/// The file never sent, born before the one it stood in for, was read as the
+/// synced file's save: the deleted file came back wearing its bytes.
+#[test]
+fn frozen_a_file_never_sent_moved_onto_a_deleted_files_name_is_its_own_seed() {
+    never_fires(&["no_entity_holds_both_sides_of_a_swap"], || {
+        workload_core(
+            123_891,
+            60,
+            &[("mac", Platform::MacOs), ("pc", Platform::Windows), ("disk", Platform::Decomposing)],
+            true,
+            Vault::None,
+            false,
+            Names::WindowsHostile,
+        );
+    });
+}

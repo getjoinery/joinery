@@ -719,6 +719,7 @@ mod tests {
             stands_at: None,
             own_file: None,
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         }

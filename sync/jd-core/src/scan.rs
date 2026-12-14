@@ -94,6 +94,39 @@ pub fn newcomer_can_be_judged(newcomer: &ObservedFile, own_file_now: &ObservedFi
     newcomer.change_ns != 0 && newcomer.fingerprint.birth_ns != 0 && own_file_now.change_ns != 0
 }
 
+/// A save makes its new file after the file it replaces. Where the volume
+/// tells saves from swaps (`ObservedFile::change_ns` is read) and the record's
+/// own file is the user's -- not the file this engine's own download laid
+/// (`KnownLocal::downloaded_file`) -- a never-sent file born before it is no
+/// save of it: the user made that file before the one it would replace, and
+/// moved it onto the name. Read as the record's next version, a file the user
+/// deleted came back on the server wearing the moved file's bytes, and the
+/// moved file lost its record (winname-three-platform 123891).
+///
+/// A download is the engine's work, so a temporary file older than it can
+/// still be the user's save: an application that made its temporary file,
+/// then saw a download replace the document, renames the old temporary over
+/// it, and that stays the file's next version (plain2 75248, 75283). Strictly
+/// earlier: equal births stay a save, as a document safe-save that carries
+/// the original's creation date onto the new file must.
+///
+/// Three limits. A file a download laid and the user then edited in place keeps
+/// its identity, so it still reads as the engine's: a never-sent file moved
+/// onto its name after the user deleted it is that record's next version, as
+/// before this rule, the cautious side. A file the engine handed from a
+/// downloaded record to another (a merge, a rescue) reads as the user's on
+/// the record it went to, so there the rule applies. And a download that finds
+/// its bytes already standing at its slot agrees without marking the file as
+/// laid by it: the file may be the user's own, saved there and never sent, so
+/// it reads as the user's and the rule applies. Read wrong, a temporary older
+/// than it becomes a version of its own: a longer chain, no bytes lost.
+fn born_before_the_users_own_file(newcomer: &ObservedFile, record: &KnownLocal) -> bool {
+    let born = newcomer.fingerprint.birth_ns;
+    let Some(own) = record.own_file else { return false };
+    let laid_by_a_download = record.downloaded_file.is_some_and(|d| d == own);
+    newcomer.change_ns != 0 && born != 0 && own.birth_ns != 0 && !laid_by_a_download && born < own.birth_ns
+}
+
 /// What the engine last recorded about a file it is tracking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownLocal {
@@ -127,6 +160,10 @@ pub struct KnownLocal {
     /// (`Entry::own_file`). `pair_files` pairs by it; `pair_with` reads it
     /// only for a record never sent (`never_sent_own_id`).
     pub own_file: Option<jd_vfs::FileIdentity>,
+    /// The file this engine's last download laid for the record
+    /// (`Entry::downloaded_file`). Equal to `own_file`, the file standing for
+    /// the record is the engine's work, not a save of the user's.
+    pub downloaded_file: Option<jd_vfs::FileIdentity>,
     /// For a claimant -- a record waiting for a vault key to send the file its
     /// source had -- the source. A claimant stands for the bytes at its path
     /// in the vault: its file standing anywhere else is its source's again.
@@ -1074,6 +1111,7 @@ fn pair_by<K: Clone + Eq + std::hash::Hash>(
                         && r_rec.claimant_for.is_none()
                         && !awaiting_bytes.contains(to)
                         && own(r_rec).is_some_and(|id| by_identity.get(&id).is_none_or(|v| v.is_empty()))
+                        && !born_before_the_users_own_file(&observed[c], r_rec)
                 })
                 .collect();
             replaced.sort_by_key(|r| contender_rank(*r));
@@ -1322,7 +1360,7 @@ mod tests {
             path: path.into(),
             fingerprint: Some(fp(file_id, 10, 100)),
             sha256: Some(sha.into()),
-            server_deleted: false, held: false, server_home: None, server_path: None, own_file: None, claimant_for: None, last_seen_sha: None, tie_break: 0,
+            server_deleted: false, held: false, server_home: None, server_path: None, own_file: None, downloaded_file: None, claimant_for: None, last_seen_sha: None, tie_break: 0,
             seen_at: None,
         }
     }
@@ -1667,6 +1705,7 @@ mod tests {
             server_home: None,
             server_path: None,
             own_file: None,
+            downloaded_file: None,
             last_seen_sha: None, tie_break: 0,
             claimant_for: None,
             seen_at: None,
@@ -1774,7 +1813,7 @@ mod tests {
                 path: "a.txt".into(),
                 fingerprint: None,
                 sha256: None,
-                server_deleted: false, held: false, server_home: None, server_path: None, own_file: None, claimant_for: None, last_seen_sha: None, tie_break: 0,
+                server_deleted: false, held: false, server_home: None, server_path: None, own_file: None, downloaded_file: None, claimant_for: None, last_seen_sha: None, tie_break: 0,
                 seen_at: None,
             }],
             &[observed("elsewhere.txt", 900, "sha-x")],
@@ -2536,6 +2575,7 @@ mod tie_break_tests {
             server_home: None,
             server_path: None,
             own_file: None,
+            downloaded_file: None,
             claimant_for: None,
             last_seen_sha: Some(seen.into()),
             tie_break,

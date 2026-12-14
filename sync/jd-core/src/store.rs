@@ -266,6 +266,9 @@ impl Store {
                 seen_at_name               TEXT,
                 -- the server says a sync client does not hold it (Private)
                 remote_unsyncable          INTEGER NOT NULL DEFAULT 0,
+                -- the file this engine's last download laid here
+                downloaded_file_id         INTEGER,
+                downloaded_file_birth_ns   INTEGER,
                 PRIMARY KEY (entity_type, server_id)
             );
             CREATE INDEX IF NOT EXISTS entries_parent ON entries (parent_folder_id);
@@ -449,6 +452,8 @@ impl Store {
             ("seen_at_parent_id", "INTEGER"),
             ("seen_at_name", "TEXT"),
             ("remote_unsyncable", "INTEGER NOT NULL DEFAULT 0"),
+            ("downloaded_file_id", "INTEGER"),
+            ("downloaded_file_birth_ns", "INTEGER"),
         ] {
             store.add_column_if_missing("entries", column, ddl)?;
         }
@@ -636,8 +641,8 @@ impl Store {
                 replaces_type, replaces_id, stand_in_parent_id, stand_in_name,
                 synced_fp_birth_ns, own_file_id, own_file_birth_ns, last_seen_sha256,
                 stands_at_parent_id, stands_at_name, stands_at_agreed_parent_id, stands_at_agreed_name, seen_at_parent_id, seen_at_name,
-                remote_unsyncable
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39)
+                remote_unsyncable, downloaded_file_id, downloaded_file_birth_ns
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,?40,?41)
              ON CONFLICT(entity_type, server_id) DO UPDATE SET
                 parent_folder_id = excluded.parent_folder_id,
                 remote_name = excluded.remote_name,
@@ -675,7 +680,9 @@ impl Store {
                 stands_at_agreed_name = excluded.stands_at_agreed_name,
                 seen_at_parent_id = excluded.seen_at_parent_id,
                 seen_at_name = excluded.seen_at_name,
-                remote_unsyncable = excluded.remote_unsyncable",
+                remote_unsyncable = excluded.remote_unsyncable,
+                downloaded_file_id = excluded.downloaded_file_id,
+                downloaded_file_birth_ns = excluded.downloaded_file_birth_ns",
         )?.execute(
             params![
                 e.id.entity_type.to_string(),
@@ -717,6 +724,8 @@ impl Store {
                 e.own_file_seen_at.as_ref().and_then(|p| p.parent),
                 e.own_file_seen_at.as_ref().map(|p| p.name.clone()),
                 e.remote_unsyncable as i64,
+                e.downloaded_file.map(|o| o.file_id as i64),
+                e.downloaded_file.map(|o| o.birth_ns as i64),
             ],
         )?;
         Ok(())
@@ -738,7 +747,7 @@ impl Store {
                         replaces_type, replaces_id, stand_in_parent_id, stand_in_name,
                         synced_fp_birth_ns, own_file_id, own_file_birth_ns, last_seen_sha256,
                         stands_at_parent_id, stands_at_name, stands_at_agreed_parent_id, stands_at_agreed_name, seen_at_parent_id, seen_at_name,
-                        remote_unsyncable
+                        remote_unsyncable, downloaded_file_id, downloaded_file_birth_ns
                    FROM entries WHERE entity_type = ?1 AND server_id = ?2",
             )?
             .query_row(params![id.entity_type.to_string(), id.server_id], row_to_entry)
@@ -1119,7 +1128,7 @@ impl Store {
                           replaces_type, replaces_id, stand_in_parent_id, stand_in_name,
                         synced_fp_birth_ns, own_file_id, own_file_birth_ns, last_seen_sha256,
                         stands_at_parent_id, stands_at_name, stands_at_agreed_parent_id, stands_at_agreed_name, seen_at_parent_id, seen_at_name,
-                        remote_unsyncable
+                        remote_unsyncable, downloaded_file_id, downloaded_file_birth_ns
                      FROM entries
                     ORDER BY entity_type, server_id";
         let mut stmt = self.conn.prepare_cached(sql)?;
@@ -1142,7 +1151,7 @@ impl Store {
                           replaces_type, replaces_id, stand_in_parent_id, stand_in_name,
                         synced_fp_birth_ns, own_file_id, own_file_birth_ns, last_seen_sha256,
                         stands_at_parent_id, stands_at_name, stands_at_agreed_parent_id, stands_at_agreed_name, seen_at_parent_id, seen_at_name,
-                        remote_unsyncable
+                        remote_unsyncable, downloaded_file_id, downloaded_file_birth_ns
                      FROM entries
                     WHERE parent_folder_id IS ?1
                     ORDER BY entity_type, server_id";
@@ -1934,7 +1943,7 @@ impl Store {
                     replaces_type, replaces_id, stand_in_parent_id, stand_in_name,
                         synced_fp_birth_ns, own_file_id, own_file_birth_ns, last_seen_sha256,
                         stands_at_parent_id, stands_at_name, stands_at_agreed_parent_id, stands_at_agreed_name, seen_at_parent_id, seen_at_name,
-                        remote_unsyncable
+                        remote_unsyncable, downloaded_file_id, downloaded_file_birth_ns
                FROM entries
               WHERE entity_type = ?1 AND synced_fp_file_id = ?2",
         )?;
@@ -1960,7 +1969,7 @@ impl Store {
                     replaces_type, replaces_id, stand_in_parent_id, stand_in_name,
                         synced_fp_birth_ns, own_file_id, own_file_birth_ns, last_seen_sha256,
                         stands_at_parent_id, stands_at_name, stands_at_agreed_parent_id, stands_at_agreed_name, seen_at_parent_id, seen_at_name,
-                        remote_unsyncable
+                        remote_unsyncable, downloaded_file_id, downloaded_file_birth_ns
                FROM entries
               WHERE entity_type = 'file'
                 AND (own_file_id = ?1 OR (own_file_id IS NULL AND synced_fp_file_id = ?1))",
@@ -1987,7 +1996,7 @@ impl Store {
                     replaces_type, replaces_id, stand_in_parent_id, stand_in_name,
                         synced_fp_birth_ns, own_file_id, own_file_birth_ns, last_seen_sha256,
                         stands_at_parent_id, stands_at_name, stands_at_agreed_parent_id, stands_at_agreed_name, seen_at_parent_id, seen_at_name,
-                        remote_unsyncable
+                        remote_unsyncable, downloaded_file_id, downloaded_file_birth_ns
                FROM entries
               WHERE entity_type = ?1 AND synced_fp_file_id = ?2 AND remote_deleted = 0",
         )?;
@@ -2009,8 +2018,9 @@ impl Store {
         Ok(self.conn.execute(
             "UPDATE entries SET
                 own_file_birth_ns = CASE WHEN own_file_birth_ns NOT IN (0, ?1) THEN ?1 ELSE own_file_birth_ns END,
-                synced_fp_birth_ns = CASE WHEN synced_fp_birth_ns NOT IN (0, ?1) THEN ?1 ELSE synced_fp_birth_ns END
-              WHERE own_file_birth_ns NOT IN (0, ?1) OR synced_fp_birth_ns NOT IN (0, ?1)",
+                synced_fp_birth_ns = CASE WHEN synced_fp_birth_ns NOT IN (0, ?1) THEN ?1 ELSE synced_fp_birth_ns END,
+                downloaded_file_birth_ns = CASE WHEN downloaded_file_birth_ns NOT IN (0, ?1) THEN ?1 ELSE downloaded_file_birth_ns END
+              WHERE own_file_birth_ns NOT IN (0, ?1) OR synced_fp_birth_ns NOT IN (0, ?1) OR downloaded_file_birth_ns NOT IN (0, ?1)",
             params![marker],
         )?)
     }
@@ -2575,6 +2585,10 @@ fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         last_seen_sha,
         own_file_seen_at,
         remote_unsyncable: r.get::<_, Option<i64>>(38)?.unwrap_or(0) != 0,
+        downloaded_file: match (r.get::<_, Option<i64>>(39)?, r.get::<_, Option<i64>>(40)?) {
+            (Some(file_id), Some(birth_ns)) => Some(jd_vfs::FileIdentity { file_id: file_id as u64, birth_ns: birth_ns as u64 }),
+            _ => None,
+        },
     })
 }
 
@@ -2707,6 +2721,7 @@ mod tests {
             stands_at: None,
             own_file: Some(jd_vfs::FileIdentity { file_id: 99, birth_ns: 5678 }),
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         }
@@ -2834,6 +2849,21 @@ mod tests {
         assert_eq!(back.synced_fingerprint.unwrap().file_id, 99);
         assert_eq!(back.synced_fingerprint.unwrap().birth_ns, 5678);
         assert_eq!(back.own_file, Some(jd_vfs::FileIdentity { file_id: 99, birth_ns: 5678 }));
+    }
+
+    #[test]
+    fn the_file_a_download_laid_round_trips_and_follows_births_read_as_names() {
+        let s = Store::open_in_memory().unwrap();
+        let mut e = entry(8, "Laid.txt");
+        e.downloaded_file = Some(jd_vfs::FileIdentity { file_id: 99, birth_ns: 5678 });
+        s.put_entry(&e).unwrap();
+        assert_eq!(s.get_entry(EntityId::file(8)).unwrap().unwrap(), e);
+        // A volume whose births are names rewrites every stored birth, this
+        // one with the own file's, so the two still name one file.
+        s.read_births_as_names().unwrap();
+        let back = s.get_entry(EntityId::file(8)).unwrap().unwrap();
+        assert_eq!(back.downloaded_file.map(|d| d.birth_ns), back.own_file.map(|o| o.birth_ns));
+        assert_eq!(back.downloaded_file, back.own_file);
     }
 
     #[test]

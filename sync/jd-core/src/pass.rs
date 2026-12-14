@@ -1188,7 +1188,26 @@ pub fn run_pass(
         // kept naming the folder the file left, and that folder's trash
         // forgot it by that belief while the file lived on, owned by nobody
         // (plain2 75223; `specs/drive_file_ownership.md`).
-        if busy.contains(&entry.id) {
+        //
+        // A file never sent whose upload is only queued is asked first whether
+        // its file is gone (below): its upload, finding nothing of its own,
+        // stands down and forgets nothing, so skipped here the record held its
+        // name a pass longer beside the record whose file came to stand there,
+        // and naming parked that one as a duplicate (winname-kill 124423).
+        // An upload put back after a crash may have landed unheard; its record
+        // forgotten, the copy on the server comes down as a file of its own,
+        // as any unheard landing does, and no bytes are lost.
+        //
+        // Only where the scan found its file gone: the check below looks for
+        // it at the path its folders now agree on, and a folder whose rename
+        // this pass is still to apply on the disk holds it under the old
+        // name. Asked there, a sealed file the scan had found at home was
+        // forgotten, and carried out of its vault it went up in the clear
+        // (ring platform 75498).
+        let queued_never_sent_file = entry.id.is_provisional()
+            && entry.id.entity_type == EntityType::File
+            && matches!(scan.change_for(entry.id), Some(LocalChange::Deleted));
+        if busy.contains(&entry.id) && !queued_never_sent_file {
             declined!(traced_id);
         }
         // An arrival naming left unjudged because the name it wants is held
@@ -1223,8 +1242,9 @@ pub fn run_pass(
         // trashed upstream, and took away again, is a record with no file
         // behind it and no server that ever heard of it -- under the park it
         // sat for good, with the round never looking. Estate seed 15091598.
-        // Only an operation in flight comes first: a record whose upload is
-        // mid-air is forgotten when the upload reports, not here.
+        // A busy record is not asked here, and is forgotten when its operation
+        // reports -- unless it is a file never sent whose file the scan found
+        // gone (above).
         //
         // Looked for where it stands: through each folder's directory where
         // that stands now, which a folder the user renamed or moved in the
@@ -1290,6 +1310,9 @@ pub fn run_pass(
                 env.store.delete_subtree(entry.id)?;
                 declined!(traced_id);
             }
+        }
+        if busy.contains(&entry.id) {
+            declined!(traced_id);
         }
         // A file saved where a download is due waits for it: not sent while
         // the download is pending, so the two never race, and a download
@@ -8696,6 +8719,7 @@ fn known_local(
             server_home,
             server_path: on_the_server,
             own_file: entry.own_file.filter(|_| !positional),
+            downloaded_file: entry.downloaded_file.filter(|_| !positional),
             claimant_for: entry.replaces.filter(|_| entry.id.is_provisional()),
             last_seen_sha: entry.last_seen_sha.clone(),
             seen_at: match (&entry.own_file_seen_at, entry.id.is_provisional()) {
@@ -9259,6 +9283,7 @@ pub(crate) fn blank(id: EntityId, placement: &Placement) -> Entry {
         own_file: None,
         last_seen_sha: None,
         // A record never sent is minted from a file found where it is placed.
+        downloaded_file: None,
         own_file_seen_at: (id.is_provisional() && id.entity_type == EntityType::File).then(|| placement.clone()),
         remote_unsyncable: false,
     }

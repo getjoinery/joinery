@@ -507,6 +507,7 @@ fn a_folder_that_lost_a_creation_race_still_converges() {
             stands_at: None,
             own_file: None,
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         })
@@ -600,6 +601,7 @@ fn a_file_that_lost_a_naming_race_still_converges() {
             stands_at: None,
             own_file: None,
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         })
@@ -922,6 +924,7 @@ fn a_rescue_does_not_claim_a_name_the_server_has_already_given_away() {
             stands_at: None,
             own_file: None,
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         })
@@ -6594,6 +6597,7 @@ fn a_file_deleted_before_this_device_ever_fetched_it_stops_being_tracked() {
         stands_at: None,
         own_file: None,
         last_seen_sha: None,
+        downloaded_file: None,
         own_file_seen_at: None,
         remote_unsyncable: false,
     };
@@ -7050,6 +7054,7 @@ fn a_download_for_a_file_the_server_has_lost_stops_being_planned() {
             stands_at: None,
             own_file: None,
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         })
@@ -7112,6 +7117,7 @@ fn bytes_on_this_disk_survive_the_server_losing_the_file_they_belonged_to() {
             stands_at: None,
             own_file: None,
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         })
@@ -10754,6 +10760,7 @@ fn scratch_asymmetric_land_beside() {
             stands_at: None,
             own_file: None,
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         })
@@ -21904,6 +21911,7 @@ fn a_never_sent_file_is_not_folded_into_a_record_that_owns_no_file() {
             stands_at: None,
             own_file: Some(jd_vfs::FileIdentity { file_id: fid, birth_ns: birth }),
             last_seen_sha: None,
+            downloaded_file: None,
             own_file_seen_at: Some(here),
             remote_unsyncable: false,
         })
@@ -28856,4 +28864,225 @@ fn an_edit_rescued_from_a_delete_as_a_new_file_is_not_recorded_as_deleted() {
         rescued.id
     );
     assert!(world.settle().is_some());
+}
+
+#[test]
+fn a_file_never_sent_moved_onto_a_deleted_files_name_is_not_its_save() {
+    // On a disk that tells saves from swaps, a save makes its new file after
+    // the one it replaces. A file never sent that was made before the
+    // record's own file, moved by the user onto that record's name after the
+    // user deleted it, is a file in its own right: read as the record's next
+    // version, the deleted file came back on the server wearing the moved
+    // file's bytes, and the moved file lost its record
+    // (winname-three-platform 123891).
+    let world = World::of(9_862, &[("mac", jd_sim::Platform::MacOs)]);
+    let mac = world.device("mac");
+    mac.fs.user_write("Shared/a.txt", b"a, first version");
+    assert!(world.settle().is_some());
+    let a_id = world.server.files().into_iter().find(|f| f.name == "a.txt").expect("a.txt is on the server").id;
+
+    // Nothing goes up for a while: z.txt is made and never sent, and a.txt
+    // is saved after it, by a safe save, so a.txt's own file is the younger.
+    mac.net.set_faults(NetFaults { refuse_before: Some("drive_upload_init".into()), ..NetFaults::none() });
+    mac.fs.user_write("Shared/z.txt", b"z, made before a's save and never sent");
+    mac.fs.user_write("Shared/a.txt.tmp", b"a, saved after z was made");
+    mac.fs.user_rename("Shared/a.txt.tmp", "Shared/a.txt");
+    world.pass(mac);
+
+    // The user deletes a.txt and puts z.txt in its place.
+    mac.fs.user_remove("Shared/a.txt");
+    mac.fs.user_rename("Shared/z.txt", "Shared/a.txt");
+    mac.net.set_faults(NetFaults::none());
+    assert!(world.settle().is_some());
+
+    let z = jd_sim::sha256_hex(b"z, made before a's save and never sent");
+    let a_history_took_z = world.server.all_versions().into_iter().any(|v| v.file_id == a_id && v.sha256 == z);
+    assert!(!a_history_took_z, "a.txt's history took z.txt's bytes: the deleted file came back wearing them");
+    assert!(
+        world.server.files().into_iter().any(|f| f.id != a_id && !f.trashed && f.sha256 == z),
+        "z.txt is a file of its own on the server: {:?}",
+        world.server.files().into_iter().map(|f| (f.id, f.name.clone(), f.trashed)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_never_sent_file_deleted_while_its_upload_waits_leaves_its_name_to_the_file_moved_there() {
+    // Seed 124423's box, by hand. Three files made here, their uploads cut
+    // short when the process died and put back in the queue. The user rotates
+    // their names, deletes the youngest, and moves another onto its name, so
+    // the oldest stands at the deleted file's name. That file is no save of
+    // the deleted one (it was made before it), so it keeps its own record and
+    // follows it there; the deleted file's record, never sent and its file
+    // gone, is forgotten in that same pass, its queued upload with it. Kept
+    // a pass longer, two records held one name, and naming parked the moved
+    // file as a duplicate of itself and told the user so.
+    let world = World::of(9_961, &[("box", jd_sim::Platform::Linux)]);
+    let pc = world.device("box");
+    pc.fs.user_write("Shared/keep.txt", b"keeps the folder");
+    assert!(world.settle().is_some());
+    pc.fs.user_write("Shared/slot-1.dat", b"slot one, oldest");
+    pc.fs.user_write("Shared/slot-2.dat", b"slot two");
+    pc.fs.user_write("Shared/slot-3.dat", b"slot three, youngest");
+    pc.net.set_faults(NetFaults { die_after_calls: Some(1), ..NetFaults::none() });
+    world.pass(pc);
+    pc.net.set_faults(NetFaults::none());
+    let waiting: Vec<_> = pc.store.queued_ops().unwrap().into_iter().map(|o| o.entity).collect();
+    assert_eq!(waiting.len(), 3, "the three uploads wait: {waiting:?}");
+
+    pc.fs.user_rename("Shared/slot-1.dat", "Shared/.rotate.tmp");
+    pc.fs.user_rename("Shared/slot-2.dat", "Shared/slot-1.dat");
+    pc.fs.user_rename("Shared/slot-3.dat", "Shared/slot-2.dat");
+    pc.fs.user_rename("Shared/.rotate.tmp", "Shared/slot-3.dat");
+    pc.fs.user_remove("Shared/slot-2.dat");
+    pc.fs.user_rename("Shared/slot-1.dat", "Shared/slot-2.dat");
+
+    let check = |look: &str| {
+        let mut held: std::collections::HashMap<(Option<i64>, String), Vec<jd_core::model::EntityId>> = Default::default();
+        for e in pc.store.every_entry().unwrap() {
+            if e.id.entity_type == jd_core::model::EntityType::File && !e.remote_deleted {
+                held.entry((e.remote.parent, e.remote.name.clone())).or_default().push(e.id);
+            }
+        }
+        let twice: Vec<_> = held.into_iter().filter(|(_, ids)| ids.len() > 1).collect();
+        assert!(twice.is_empty(), "{look}: two records hold one name: {twice:?}");
+        let unsyncable: Vec<_> =
+            pc.store.open_issues().unwrap().into_iter().filter(|i| i.kind == "unsyncable").map(|i| i.detail).collect();
+        assert!(unsyncable.is_empty(), "{look}: an unsyncable notice is open: {unsyncable:?}");
+    };
+    for look in 0..4 {
+        world.pass(pc);
+        check(&format!("pass {look}"));
+    }
+    assert!(world.settle().is_some());
+    check("settled");
+    let mut held: Vec<_> = world
+        .server
+        .files()
+        .into_iter()
+        .filter(|f| !f.trashed)
+        .map(|f| (f.name, f.sha256))
+        .collect();
+    held.sort();
+    let mut want = vec![
+        ("keep.txt".to_string(), jd_sim::sha256_hex(b"keeps the folder")),
+        ("slot-2.dat".to_string(), jd_sim::sha256_hex(b"slot two")),
+        ("slot-3.dat".to_string(), jd_sim::sha256_hex(b"slot one, oldest")),
+    ];
+    want.sort();
+    assert_eq!(held, want, "the two files left stand on the server under their names");
+}
+
+#[test]
+fn a_never_sent_file_deleted_while_its_upload_waits_leaves_its_name_to_a_synced_file_renamed_onto_it() {
+    // A file made here, its upload cut short when the process died and put
+    // back in the queue. The user deletes it and renames a synced file onto
+    // its name, both before the next look. The record never sent has no file
+    // left and nothing on the server: it is forgotten in that look, its
+    // queued upload with it, and the name is the renamed file's. Kept while
+    // its upload waited, two records held one name for a pass.
+    let world = World::of(9_962, &[("box", jd_sim::Platform::Linux)]);
+    let pc = world.device("box");
+    pc.fs.user_write("Shared/old.txt", b"synced, then renamed");
+    assert!(world.settle().is_some());
+    let old_id = world.server.files().into_iter().find(|f| f.name == "old.txt").expect("old.txt is on the server").id;
+    pc.fs.user_write("Shared/new.txt", b"made here, never sent");
+    pc.net.set_faults(NetFaults { die_after_calls: Some(1), ..NetFaults::none() });
+    world.pass(pc);
+    pc.net.set_faults(NetFaults::none());
+    let waiting: Vec<_> = pc.store.queued_ops().unwrap().into_iter().map(|o| o.entity).collect();
+    assert_eq!(waiting.len(), 1, "the upload waits: {waiting:?}");
+
+    pc.fs.user_remove("Shared/new.txt");
+    pc.fs.user_rename("Shared/old.txt", "Shared/new.txt");
+
+    let check = |look: &str| {
+        let mut held: std::collections::HashMap<(Option<i64>, String), Vec<jd_core::model::EntityId>> = Default::default();
+        for e in pc.store.every_entry().unwrap() {
+            if e.id.entity_type == jd_core::model::EntityType::File && !e.remote_deleted {
+                let at = e.local_placement().clone();
+                held.entry((at.parent, at.name)).or_default().push(e.id);
+            }
+        }
+        let twice: Vec<_> = held.into_iter().filter(|(_, ids)| ids.len() > 1).collect();
+        assert!(twice.is_empty(), "{look}: two records hold one name: {twice:?}");
+        let unsyncable: Vec<_> =
+            pc.store.open_issues().unwrap().into_iter().filter(|i| i.kind == "unsyncable").map(|i| i.detail).collect();
+        assert!(unsyncable.is_empty(), "{look}: an unsyncable notice is open: {unsyncable:?}");
+    };
+    for look in 0..4 {
+        world.pass(pc);
+        check(&format!("pass {look}"));
+    }
+    assert!(world.settle().is_some());
+    check("settled");
+    let held: Vec<_> = world.server.files().into_iter().filter(|f| !f.trashed).map(|f| (f.id, f.name, f.sha256)).collect();
+    assert_eq!(
+        held,
+        vec![(old_id, "new.txt".to_string(), jd_sim::sha256_hex(b"synced, then renamed"))],
+        "the renamed file holds the name on the server, under its own id"
+    );
+}
+
+#[test]
+fn a_never_sent_file_whose_upload_landed_unheard_and_was_deleted_loses_no_bytes() {
+    // Seed 124423's box with the deleted file's upload already landed on the
+    // server and its answer lost: the process died before it heard. The
+    // record is still never sent, its upload queued again under its key. The
+    // user rotates the names, deletes that file, and moves another onto its
+    // name, so the oldest file stands there. The record of the deleted file
+    // goes, its upload with it; the server's copy, which no record here
+    // names, is somebody's file and comes down rather than being stranded.
+    // Nothing anyone made is lost, and no pass leaves two records at a name.
+    let world = World::of(9_963, &[("box", jd_sim::Platform::Linux)]);
+    let pc = world.device("box");
+    pc.fs.user_write("Shared/keep.txt", b"keeps the folder");
+    assert!(world.settle().is_some());
+    pc.fs.user_write("Shared/slot-1.dat", b"slot one, oldest");
+    pc.fs.user_write("Shared/slot-2.dat", b"slot two");
+    pc.fs.user_write("Shared/slot-3.dat", b"slot three, youngest");
+    pc.net.set_faults(NetFaults {
+        lose_answer_to: Some("drive_upload_complete".into()),
+        die_after_calls: Some(3),
+        ..NetFaults::none()
+    });
+    world.pass(pc);
+    pc.net.set_faults(NetFaults::none());
+    let youngest = jd_sim::sha256_hex(b"slot three, youngest");
+    assert!(
+        world.server.files().into_iter().any(|f| !f.trashed && f.sha256 == youngest),
+        "the youngest file's upload landed on the server"
+    );
+    assert!(
+        pc.store.every_entry().unwrap().into_iter().any(|e| e.id.is_provisional() && e.remote.name == "slot-3.dat"),
+        "and its record here is still never sent"
+    );
+
+    pc.fs.user_rename("Shared/slot-1.dat", "Shared/.rotate.tmp");
+    pc.fs.user_rename("Shared/slot-2.dat", "Shared/slot-1.dat");
+    pc.fs.user_rename("Shared/slot-3.dat", "Shared/slot-2.dat");
+    pc.fs.user_rename("Shared/.rotate.tmp", "Shared/slot-3.dat");
+    pc.fs.user_remove("Shared/slot-2.dat");
+    pc.fs.user_rename("Shared/slot-1.dat", "Shared/slot-2.dat");
+
+    for look in 0..4 {
+        world.pass(pc);
+        let mut held: std::collections::HashMap<(Option<i64>, String), Vec<jd_core::model::EntityId>> = Default::default();
+        for e in pc.store.every_entry().unwrap() {
+            if e.id.entity_type == jd_core::model::EntityType::File && !e.remote_deleted {
+                held.entry((e.remote.parent, e.remote.name.clone())).or_default().push(e.id);
+            }
+        }
+        let twice: Vec<_> = held.into_iter().filter(|(_, ids)| ids.len() > 1).collect();
+        assert!(twice.is_empty(), "pass {look}: two records hold one name: {twice:?}");
+    }
+    assert!(world.settle().is_some());
+    // The server's copy of the deleted file, which no record here named,
+    // came down and keeps its name; the file moved there goes up beside it.
+    let live: Vec<_> = world.server.files().into_iter().filter(|f| !f.trashed).map(|f| f.sha256).collect();
+    for (what, body) in [("keep", &b"keeps the folder"[..]), ("oldest", b"slot one, oldest"), ("two", b"slot two"), ("youngest", b"slot three, youngest")] {
+        assert!(live.contains(&jd_sim::sha256_hex(body)), "{what}'s bytes stand live on the server: {live:?}");
+    }
+    let unsyncable: Vec<_> =
+        pc.store.open_issues().unwrap().into_iter().filter(|i| i.kind == "unsyncable").map(|i| i.detail).collect();
+    assert!(unsyncable.is_empty(), "an unsyncable notice is open: {unsyncable:?}");
 }

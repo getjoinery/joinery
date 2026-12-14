@@ -1370,6 +1370,7 @@ fn path_for(env: &ExecEnv, p: &Placement) -> Result<Placed, ExecError> {
     };
     let probe = Entry {
         id: EntityId::file(0),
+        downloaded_file: None,
         own_file_seen_at: None,
         remote_unsyncable: false,
         remote: p.clone(),
@@ -3076,6 +3077,8 @@ fn download(env: &ExecEnv, op: &Op) -> Result<OpOutcome, ExecError> {
     // and reported an edit that never happened.
     entry.synced_remote_content = entry.is_encrypted.then(|| arrived.cipher.clone());
     agree(&mut entry, Some(arrived.plain), Some(fingerprint));
+    // The file standing for the record is this engine's work, laid just now.
+    entry.downloaded_file = entry.own_file;
     entry.synced_placement = Some(written_at);
     entry.remote_modified_time = modified;
     env.store.put_entry(&entry)?;
@@ -4524,6 +4527,7 @@ fn preserve_local_as(env: &ExecEnv, op: &Op, params: &Value) -> Result<OpOutcome
     let rescued = Entry {
         id,
         // Minted from the file it keeps, which stands there.
+        downloaded_file: None,
         own_file_seen_at: Some(kept.clone()),
         remote_unsyncable: false,
         remote: kept,

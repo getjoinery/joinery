@@ -282,6 +282,14 @@ pub struct Entry {
     /// agreement (`never_sent_again`) asking where its file stands now. `None`
     /// is not known: a store older than the field, or a file found nowhere.
     pub own_file_seen_at: Option<Placement>,
+    /// The identity of the file this engine's last download laid on this
+    /// disk for the record, kept as it was laid. Where it is still the
+    /// record's own file, the file standing for the record is the engine's
+    /// work and not the user's: a temporary file older than it can still be
+    /// the user's save of it (a save begun before a download replaced the
+    /// document). Never cleared: it names a file, so it stops matching the
+    /// moment the own file is any other.
+    pub downloaded_file: Option<jd_vfs::FileIdentity>,
     /// The server says a sync client does not hold this (`syncable: false`):
     /// Private, whose bytes open only inside the owner's unlock window, which
     /// belongs to a browser session (`drive_private_not_synced.md`).

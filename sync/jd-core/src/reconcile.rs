@@ -647,6 +647,7 @@ mod tests {
             local_name: None,
             status: LocalStatus::Synced,
             wrapped_file_key: None,
+            downloaded_file: None,
             own_file_seen_at: None,
             remote_unsyncable: false,
         }
