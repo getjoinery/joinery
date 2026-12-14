@@ -705,12 +705,17 @@ try {
 		'a node whose machine was handed to the customer is hosted on the customer\'s account');
 	check((string)(new ManagedNode($decom->key, TRUE))->get('mgn_site_removed_time') !== '', 'a site its host verified gone is marked so');
 
-	$count = function () use ($db) {
-		return $db->query('SELECT (SELECT count(*) FROM mjb_management_jobs) || \'/\' || (SELECT count(*) FROM svo_shelf_objects)')->fetchColumn();
+	// What this transaction itself has written, table by table. A count of the
+	// rows in the tables would also move with every job another suite or the
+	// site's own scheduler adds or removes between the two readings.
+	$written = function () use ($db) {
+		return (string)$db->query("SELECT coalesce(string_agg(relname || ' ' || n_tup_ins || '+' || n_tup_upd || '-' || n_tup_del, ', ' ORDER BY relname), '')
+			FROM pg_stat_xact_user_tables WHERE n_tup_ins + n_tup_upd + n_tup_del > 0")->fetchColumn();
 	};
-	$before = $count();
+	$before = $written();
 	$migration['up'](DbConnector::get_instance());
-	check($count() === $before, 'a second run changes nothing');
+	$after = $written();
+	check($after === $before, 'a second run changes nothing', $after === $before ? '' : "written before: $before | after: $after");
 } finally {
 	$db->rollBack();
 }

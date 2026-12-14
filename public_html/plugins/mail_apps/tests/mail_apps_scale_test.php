@@ -26,6 +26,7 @@
  *
  * Run: php plugins/mail_apps/tests/mail_apps_scale_test.php [count]
  *
+ * @version 1.3 - a listing over its limit reports what the planner believed about the three tables it joins
  * @version 1.2 - removes its 100,000 rows itself and checks it did, and first finishes what an earlier
  *                run left (a domain held by its messages that the harness could not delete)
  * @version 1.1 - runs on the copied test database: its 100,000 rows never touch the site's own
@@ -133,11 +134,33 @@ check(count($since) === 100, 'The 100 changes are found', count($since) . ' foun
 check($changed < 3.0, 'A check with changes stays under 3 s', sprintf('%.3f s', $changed));
 
 section('The full flag listing (every SELECT)');
+// What the planner believes about the three tables the listing joins, read
+// before the listing runs: a listing that takes minutes has been planned on a
+// wrong row count, and by the time it ends the statistics have been refreshed.
+$planner_view = function () use ($db) {
+	$out = array();
+	foreach ($db->query("SELECT c.relname, c.reltuples, c.relpages, pg_relation_size(c.oid) / 8192 AS pages_now,
+			s.n_live_tup, s.n_dead_tup,
+			to_char(greatest(s.last_analyze, s.last_autoanalyze), 'HH24:MI:SS') AS analyzed,
+			to_char(greatest(s.last_vacuum, s.last_autovacuum), 'HH24:MI:SS') AS vacuumed
+		FROM pg_class c JOIN pg_stat_user_tables s ON s.relid = c.oid
+		WHERE c.relname IN ('mau_mail_app_uids', 'iem_inbound_email_messages', 'mam_mail_app_messages')
+		ORDER BY c.relname")->fetchAll(PDO::FETCH_ASSOC) as $t) {
+		$out[] = sprintf('%s rows=%s pages=%s now=%s live=%s dead=%s analyzed=%s vacuumed=%s', substr($t['relname'], 0, 3),
+			$t['reltuples'], $t['relpages'], $t['pages_now'], $t['n_live_tup'], $t['n_dead_tup'], $t['analyzed'] ?: '-', $t['vacuumed'] ?: '-');
+	}
+	$old = $db->query("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+		AND pid <> pg_backend_pid() AND xact_start < now() - interval '30 seconds'")->fetchColumn();
+	return implode('; ', $out) . '; other transactions open over 30 s: ' . (int)$old . '; at ' . gmdate('H:i:s');
+};
+$before_listing = $planner_view();
 list($rows, $listing) = $timed(function () use ($ctx, $inbox) { return MailAppFolders::rows($ctx, $inbox); });
 $json = strlen(json_encode($rows));
 printf("  %.2f s, %.1f MB of JSON\n", $listing, $json / 1048576);
 check(count($rows['messages']) === $count, 'Every message is listed');
-check($listing < 6.0, 'The full listing stays under 6 s', sprintf('%.2f s', $listing));
+echo '  planner view before: ' . $before_listing . "\n";
+check($listing < 6.0, 'The full listing stays under 6 s', sprintf('%.2f s', $listing)
+	. ($listing < 6.0 ? '' : ' | planner view before: ' . $before_listing . ' | after: ' . $planner_view()));
 
 section('Clean-up');
 $removed = '';
