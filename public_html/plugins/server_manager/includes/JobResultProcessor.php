@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.174 - sanitise_mail_log_summary: own_mail's loopback_submitted, loopback_counts and site_counts (numbers), mail_log_from (a minute time)
  * @version 1.173 - sanitise_mailbox_status: each domain's unmatched word; sanitise_mail_log_summary: own_mail, with a role only from MAIL_LOG_ROLES
  * @version 1.172 - a host report's package_fixes keeps channel_role (host_report 1.57): 'issuer' or 'mirror' on a box
  *                 that takes only its own served copy of the fix channel
@@ -5033,11 +5034,22 @@ HTML;
 				'to_domain' => self::mailbox_domain($row['to_domain'] ?? null),
 			);
 		}
+		$lc = is_array($o['loopback_counts'] ?? null) ? $o['loopback_counts'] : array();
+		$sc = is_array($o['site_counts'] ?? null) ? $o['site_counts'] : array();
+		$loop = array();
+		$site = array();
+		foreach (self::MAIL_LOG_OWN_OUTCOMES as $k) {
+			$loop[$k] = $count($lc[$k] ?? null);
+			$site[$k] = $count($sc[$k] ?? null);
+		}
 		return array(
 			'submitted'       => $count($o['submitted'] ?? null),
 			'site_submitted'  => $count($o['site_submitted'] ?? null),
 			'other_submitted' => $count($o['other_submitted'] ?? null),
+			'loopback_submitted' => $count($o['loopback_submitted'] ?? null),
 			'counts'          => $counts,
+			'site_counts'     => $site,
+			'loopback_counts' => $loop,
 			'recent'          => $recent,
 		);
 	}
@@ -5098,6 +5110,7 @@ HTML;
 			'hours'               => $hours,
 			'covers_from'         => $time($d['covers_from'] ?? null),
 			'covers_window'       => ($d['covers_window'] ?? null) === true,
+			'mail_log_from'       => $time($d['mail_log_from'] ?? null),
 			'connections'         => $count($d['connections'] ?? null),
 			'dropped_connections' => $count($d['dropped_connections'] ?? null),
 			'counts'              => array(

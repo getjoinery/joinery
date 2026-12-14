@@ -92,7 +92,10 @@ It also counts the mail the server itself handed to its mail server. For mail a
 system account sent (a scheduled job, a system notice), the newest 10 with the
 time, what became of each, and whether it was to or from one of a fixed list of
 system names (root, postmaster and the like) at the site's own domain. Mail the
-site or a person's account sent is a number only.
+site and its members send through the server's own mail server, and mail a
+person's account on the server sent, is numbers only: how many, and as totals
+how many were delivered on the site, sent on, refused or still waiting. Never
+who sent it or to whom.
 
 ### Host configuration files
 

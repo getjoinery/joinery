@@ -50,16 +50,24 @@
  *   - a pickup line's uid decides: a system account (under
  *     MLS_PERSON_UID_FROM) that is neither the web user nor the relay's
  *     sealer is the machine; those two carry the site's and members' mail and
- *     are the site; the rest, and every line when the web user's uid is
+ *     are the site (counted, with outcomes as totals, as loopback mail is
+ *     below); the rest, and every line when the web user's uid is
  *     unknown, is other;
  *   - a notice Postfix writes about a machine message (or about its notice)
  *     is counted with it; a notice about any other message is not tracked.
  *     A notice has the null sender: deliveries seen before Postfix named it
  *     are its own only when the message they belong to had that sender;
+ *   - a message a program on the machine hands over by SMTP on loopback
+ *     (the site's mailer, any other program) is the site's and members'
+ *     mail: counted, with its outcomes as totals, never a row and never
+ *     an address or a domain. Asked hour by hour the totals say roughly
+ *     when the site or a member sent something and whether it stayed, left
+ *     or failed; never who or to whom;
  *   - every start of a message (client=, pickup, cleanup's message-id line
  *     for a queue id not just started) replaces what was tracked under that
  *     queue id, so no message inherits another's entry.
  *
+ * @version 1.5.0 - own_mail.loopback_submitted and loopback_counts: mail handed over by SMTP on loopback, as numbers; site_counts: the same totals for the web user's and relay sealer's submissions; mail_log_from: the oldest mail line read
  * @version 1.4.0 - own_mail: mail a system account handed to Postfix, by outcome, with a role word from MLS_ROLES; the site's and other accounts' submissions as counts
  * @version 1.3.1 - the domain pattern ends at the end of the string (a trailing newline passed it); the web user's run is read with a limit on size and time
  * @version 1.3.0 - root is core-only: the site's mail domains come from a web-user run of this file (--site-domains), read as checked data; a run that cannot get them is an error, never 'no postfix'
@@ -512,13 +520,16 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 	$messages = array();
 	$conns = array();        // smtpd pid => {counted, queued, tls}
 	$own = array();          // each: [ts, outcome, notice, from_role, to_role, to_domain]
-	$own_submitted = array('submitted' => 0, 'site_submitted' => 0, 'other_submitted' => 0);
+	$own_submitted = array('submitted' => 0, 'site_submitted' => 0, 'other_submitted' => 0, 'loopback_submitted' => 0);
+	$loop_counts = array_fill_keys(MLS_OWN_OUTCOMES, 0);   // outcomes of mail handed over by SMTP on loopback: numbers only
+	$site_counts = array_fill_keys(MLS_OWN_OUTCOMES, 0);   // outcomes of the web user's and relay sealer's submissions: numbers only
+	$first_line = null;      // the oldest mail line read, unix seconds
 	$entry_of = function (string $kind, bool $inbound = false, ?string $from_role = null, bool $cleaned = false) {
 		return array('kind' => $kind, 'inbound' => $inbound, 'cleaned' => $cleaned, 'from_domain' => null,
-			'from_role' => $from_role, 'null_sender' => false, 'rcpts' => array());
+			'from_role' => $from_role, 'null_sender' => false, 'loopback' => false, 'rcpts' => array());
 	};
 
-	$finish = function (string $qid) use (&$messages, &$outcomes, &$own, $window_start, $to_domain, $hosted) {
+	$finish = function (string $qid) use (&$messages, &$outcomes, &$own, &$loop_counts, &$site_counts, $window_start, $to_domain, $hosted) {
 		$msg = $messages[$qid] ?? null;
 		unset($messages[$qid]);
 		if ($msg === null) {
@@ -531,6 +542,15 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 					continue;
 				}
 				$own[] = array($ts, $status, $msg['kind'] === 'notice', $msg['from_role'], mls_role((string)$to, $hosted), $to_domain((string)$to));
+			}
+			return;
+		}
+		if ($msg['kind'] === 'site' || ($msg['kind'] === 'smtp' && $msg['loopback'])) {
+			// The site's and members' mail: a number per outcome, nothing else.
+			foreach ($msg['rcpts'] as $last) {
+				if ($last[1] >= $window_start) {
+					if ($msg['kind'] === 'site') { $site_counts[$last[0]]++; } else { $loop_counts[$last[0]]++; }
+				}
 			}
 			return;
 		}
@@ -556,6 +576,9 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 		}
 		$ts = (int)floor(((int)($entry['__REALTIME_TIMESTAMP'] ?? 0)) / 1000000);
 		$in_window = $ts >= $window_start;
+		if ($ts > 0 && ($first_line === null || $ts < $first_line)) {
+			$first_line = $ts;
+		}
 		$msg = mls_message($entry);
 		$pid = (string)($entry['_PID'] ?? ($entry['SYSLOG_PID'] ?? ''));
 
@@ -592,6 +615,12 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 				$ip = mls_client_ip($msg, ': client=');
 				// A short queue id is reused once removed: a new client= starts a new message.
 				$messages[$m[1]] = $entry_of('smtp', $ip !== null && !mls_loopback($ip));
+				if ($ip !== null && mls_loopback($ip)) {
+					$messages[$m[1]]['loopback'] = true;
+					if ($in_window) {
+						$own_submitted['loopback_submitted']++;
+					}
+				}
 				if (isset($conns[$pid])) {
 					$conns[$pid]['queued'] = true;
 				}
@@ -653,6 +682,10 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 			}
 			if ($kind === 'submitted') {
 				$messages[$qid] = $entry_of('machine', false, mls_role($from, $hosted, true));
+			} elseif ($kind === 'site_submitted') {
+				// Followed for its outcome totals only; never a row, and a
+				// notice about it is not followed (its parent is not machine).
+				$messages[$qid] = $entry_of('site');
 			} else {
 				unset($messages[$qid]);
 			}
@@ -727,9 +760,10 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 			$relay = $d[2];
 			$status = $d[3];
 			$joinery = $relay === 'joinery';
-			if ($messages[$qid]['kind'] !== 'smtp') {
-				// A system account's message, a notice, or one not yet known to
-				// be either: it may leave the machine or land in a local mailbox.
+			if ($messages[$qid]['kind'] !== 'smtp' || $messages[$qid]['loopback']) {
+				// A system account's message, a notice, one not yet known to be
+				// either, or one handed over on loopback: it may leave the
+				// machine or land in a local mailbox.
 				if ($status === 'deferred') {
 					$outcome = 'deferred';
 				} elseif ($status === 'sent') {
@@ -805,7 +839,11 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 		'dropped_connections' => $dropped,
 		'counts'              => $counts,
 		'recent'              => $recent,
-		'own_mail'            => $own_submitted + array('counts' => $own_counts, 'recent' => $own_recent),
+		'own_mail'            => $own_submitted + array('counts' => $own_counts, 'site_counts' => $site_counts, 'loopback_counts' => $loop_counts, 'recent' => $own_recent),
+		// The oldest mail line read. Lines are read from the window's start less
+		// the lookback, so a time well after that on a machine that gets mail
+		// says the mail log is missing a stretch the journal's first entry hides.
+		'mail_log_from'       => $first_line === null ? null : gmdate('Y-m-d\TH:i\Z', $first_line),
 		'truncated'           => $truncated,
 	);
 }

@@ -2782,13 +2782,23 @@ $own_rows[3] = array('time' => '2026-12-08T17:03Z', 'outcome' => 'sent_out', 'no
 $mlo = JobResultProcessor::sanitise_mail_log_summary(array('hours' => 24, 'counts' => array(),
 	'recent' => array(array('time' => '2026-12-08T17:00Z', 'outcome' => 'refused', 'reason' => 'unknown_recipient', 'code' => '5xx', 'from_domain' => 'gmail.com',
 		'to_domain' => 'home.example.org', 'to_role' => 'root', 'from_role' => 'root')),
-	'own_mail' => array('submitted' => 3, 'site_submitted' => '4', 'other_submitted' => -1, 'who' => 'bob',
+	'mail_log_from' => '2026-12-08T17:00Z bob',
+	'own_mail' => array('submitted' => 3, 'site_submitted' => '4', 'other_submitted' => -1, 'who' => 'bob', 'loopback_submitted' => 6,
+		'site_counts' => array('delivered' => 2, 'who' => 'bob', 'expired' => -3),
+		'loopback_counts' => array('handler_refused' => 1, 'sent_out' => 5, 'to' => 'bob@x.example', 'delivered' => 'many'),
 		'counts' => array('handler_refused' => 2, 'sent_out' => '1', 'forwarded' => 9), 'recent' => $own_rows)));
 $mo = $mlo['own_mail'];
 check(!array_key_exists('to_role', $mlo['recent'][0]) && !array_key_exists('from_role', $mlo['recent'][0]), 'a role on a row about mail from outside is dropped');
 check($mo['submitted'] === 3 && $mo['site_submitted'] === 0 && $mo['other_submitted'] === 0 && !isset($mo['who'])
 	&& $mo['counts'] === array('delivered' => 0, 'handler_refused' => 2, 'deferred' => 0, 'expired' => 0, 'sent_out' => 0, 'refused_out' => 0, 'machine_mailbox' => 0),
 	'own_mail counts: non-negative ints of the compiled outcomes, nothing else', var_export($mo, true));
+check($mo['site_counts']['delivered'] === 2 && array_sum($mo['site_counts']) === 2 && count($mo['site_counts']) === 7, 'site_counts: the compiled outcomes as non-negative ints');
+check($mo['loopback_submitted'] === 6 && $mlo['mail_log_from'] === null
+	&& $mo['loopback_counts'] === array('delivered' => 0, 'handler_refused' => 1, 'deferred' => 0, 'expired' => 0, 'sent_out' => 5, 'refused_out' => 0, 'machine_mailbox' => 0),
+	'loopback mail: numbers of the compiled outcomes only; a mail_log_from that is not a minute time is dropped', var_export($mo, true));
+$older = JobResultProcessor::sanitise_mail_log_summary(array('read' => true, 'hours' => 24, 'mail_log_from' => '2026-12-08T17:00Z', 'own_mail' => array('submitted' => 1)));
+check($older['mail_log_from'] === '2026-12-08T17:00Z' && $older['own_mail']['loopback_submitted'] === 0 && array_sum($older['own_mail']['loopback_counts']) === 0,
+	'a minute time is kept; a node that sends no loopback counts reads as zeros');
 check(count($mo['recent']) === 9, 'ten rows read at most, and one with an unknown outcome dropped', (string)count($mo['recent']));
 check($mo['recent'][1] === array('time' => '2026-12-08T17:01Z', 'outcome' => 'handler_refused', 'notice' => false, 'from_role' => null, 'to_role' => null, 'to_domain' => null),
 	'a name off the list, a role holding an @, a domain holding an @ and an unknown field are dropped', var_export($mo['recent'][1], true));

@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.54 - mail_log_summary: mail handed over by programs on the server over its own mail port, as numbers; where the mail log begins
  * @version 1.53 - mail_log_summary: mail from the server's own accounts (own_mail); mailbox_status: what a domain does with mail for an address nobody created
  * @version 1.52 - a deploy-all publish's rollout is followed on the Upgrades page, where the Staged rollout page is merged
  * @version 1.51 - mailbox_status: the reports the site could not read this week (unread_reports), counts and the newest five
@@ -1118,8 +1119,21 @@ if ($result) {
 				echo '<div class="mt-3"><strong>Mail from this server\'s own accounts</strong> (scheduled jobs, system notices): '
 					. number_format($om['submitted']) . ' submitted' . ($own_parts ? '; ' . implode('; ', $own_parts) : '') . '.</div>';
 				if ($om['site_submitted'] > 0 || $om['other_submitted'] > 0) {
-					echo '<div class="small text-muted mt-1">The site handed over ' . number_format($om['site_submitted']) . ' and other accounts '
+					$site_parts = array();
+					foreach (($om['site_counts'] ?? array()) as $k => $n) {
+						if ($n > 0) { $site_parts[] = htmlspecialchars($own_words[$k] ?? $k) . ' ' . number_format($n); }
+					}
+					echo '<div class="small text-muted mt-1">The site and its members handed over ' . number_format($om['site_submitted'])
+						. ($site_parts ? ' (' . implode('; ', $site_parts) . ')' : '') . ' and other accounts '
 						. number_format($om['other_submitted']) . ' more; those are counted and never shown.</div>';
+				}
+				if (($om['loopback_submitted'] ?? 0) > 0) {
+					$loop_parts = array();
+					foreach ($om['loopback_counts'] as $k => $n) {
+						if ($n > 0) { $loop_parts[] = htmlspecialchars($own_words[$k] ?? $k) . ' ' . number_format($n); }
+					}
+					echo '<div class="small text-muted mt-1">The site and its members, and any other program on this server, handed over ' . number_format($om['loopback_submitted'])
+						. ' by connecting to its own mail server' . ($loop_parts ? ': ' . implode('; ', $loop_parts) : '') . '. Numbers only; none is shown.</div>';
 				}
 				if ($om['recent']) {
 					echo '<table class="table table-sm mt-2 mb-0"><thead><tr><th>Time (UTC)</th><th>Outcome</th><th>From</th><th>To</th></tr></thead><tbody>';
@@ -1139,6 +1153,9 @@ if ($result) {
 				: ($result_data['covers_from'] !== null
 					? 'The machine\'s journal begins at ' . htmlspecialchars(str_replace(array('T', 'Z'), array(' ', ' UTC'), $result_data['covers_from'])) . '; zeros mean no mail came only from then on.'
 					: 'How far back the machine\'s journal reaches could not be read.'))
+				. (($result_data['mail_log_from'] ?? null) !== null
+					? ' The oldest mail server line read is from ' . htmlspecialchars(str_replace(array('T', 'Z'), array(' ', ' UTC'), $result_data['mail_log_from'])) . '.'
+					: ' No mail server line was found.')
 				. (!empty($result_data['truncated']) ? ' Only the newest 50,000 journal entries were read.' : '')
 				. ' A message the site deferred and later dropped counts as delivered here; the drop is in the site\'s error log.</div>';
 		}

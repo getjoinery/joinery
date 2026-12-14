@@ -14,6 +14,7 @@
  * counting rule, and that nothing a remote server or Postfix wrote — no IP,
  * hostname, local part, Message-ID or queue id — reaches the answer.
  *
+ * @version 1.6 - mail handed over by SMTP on loopback is numbers only; mail_log_from
  * @version 1.5 - own_mail: system accounts' mail by outcome with a role word, the site's and other accounts' as counts (mail_log_summary.php 1.4.0)
  * @version 1.4 - the site's mail domains come from a web-user run, read as checked data (mail_log_summary.php 1.3.0)
  * @version 1.3 - a blocklist refusal's matched word and client_domain; a hostile greeting
@@ -458,7 +459,23 @@ $o(100, 'postfix/cleanup', 'Y1AAAAAAAAA: message-id=<y1@home.example.org>');
 $o(100, 'postfix/pipe', $pipe('Y1AAAAAAAAA', 'root@home.example.org', 'sent'));
 $o(100, 'postfix/qmgr', 'Y1AAAAAAAAA: removed');
 $mk[10] = count($own_entries);
-$own = mls_summarize($own_entries, 24, $now, $hosted, false, $journal_first, $web_uid, 998);
+// 10. A program on the machine hands mail over by SMTP on loopback (the site's mailer does):
+//     counted with its outcomes, never a row. Its notice is not followed.
+$o(90, 'postfix/smtpd', 'connect from localhost[127.0.0.1]');
+$o(90, 'postfix/smtpd', 'Z1AAAAAAAAA: client=localhost[127.0.0.1]');
+$o(90, 'postfix/cleanup', 'Z1AAAAAAAAA: message-id=<z1@home.example.org>');
+$o(90, 'postfix/qmgr', 'Z1AAAAAAAAA: from=<site@home.example.org>, size=900, nrcpt=2 (queue active)');
+$o(90, 'postfix/pipe', $pipe('Z1AAAAAAAAA', 'root@home.example.org', 'bounced'));
+$o(90, 'postfix/smtp', $pipe('Z1AAAAAAAAA', 'carol.secret@elsewhere.example', 'sent', 'mx.elsewhere.example[203.0.113.9]:25'));
+$o(89, 'postfix/cleanup', 'Z2AAAAAAAAA: message-id=<z2@home.example.org>');
+$o(89, 'postfix/qmgr', 'Z2AAAAAAAAA: from=<>, size=2100, nrcpt=1 (queue active)');
+$o(89, 'postfix/bounce', 'Z1AAAAAAAAA: sender non-delivery notification: Z2AAAAAAAAA');
+$o(89, 'postfix/qmgr', 'Z1AAAAAAAAA: removed');
+$o(89, 'postfix/pipe', $pipe('Z2AAAAAAAAA', 'site@home.example.org', 'bounced'));
+$o(89, 'postfix/qmgr', 'Z2AAAAAAAAA: removed');
+$o(88, 'postfix/smtpd', 'Z3AAAAAAAAA: client=localhost[::1]');
+$mk[11] = count($own_entries);
+$own = mls_summarize($grp(1, 10), 24, $now, $hosted, false, $journal_first, $web_uid, 998);
 $om = $own['own_mail'];
 $own_json = json_encode($own);
 
@@ -510,7 +527,24 @@ $sealer = mls_summarize($grp(9, 10), 24, $now, $hosted, false, $journal_first, $
 check($sealer['site_submitted'] === 1 && $sealer['submitted'] === 0 && $sealer['recent'] === array() && array_sum($sealer['counts']) === 0,
 	'the relay\'s sealer is a system account that carries members\' mail: counted with the site, never shown', json_encode($sealer));
 
-$no_web = mls_summarize($own_entries, 24, $now, $hosted, false, $journal_first, null)['own_mail'];
+$loop_all = mls_summarize($grp(10, 11), 24, $now, $hosted, false, $journal_first, $web_uid, 998);
+$loop = $loop_all['own_mail'];
+check($loop['loopback_submitted'] === 2 && $loop['loopback_counts']['handler_refused'] === 1 && $loop['loopback_counts']['sent_out'] === 1
+	&& array_sum($loop['loopback_counts']) === 2,
+	'mail handed over by SMTP on loopback (IPv4 and IPv6): a count, and a number per outcome', json_encode($loop));
+check($loop['recent'] === array() && array_sum($loop['counts']) === 0 && $loop['submitted'] === 0 && $loop_all['recent'] === array()
+	&& array_sum(array_filter($loop_all['counts'], 'is_int')) === 0,
+	'none of it is a row, in either half, and its notice is not followed', json_encode($loop_all));
+$loop_json = json_encode($loop_all);
+check(strpos($loop_json, 'carol') === false && strpos($loop_json, 'elsewhere') === false && strpos($loop_json, 'home.example.org') === false && strpos($loop_json, 'root') === false,
+	'no address, domain or role of it leaves', $loop_json);
+check($loop_all['mail_log_from'] === gmdate('Y-m-d\TH:i\Z', $now - 90 * 60) && mls_summarize(array(), 24, $now, $hosted)['mail_log_from'] === null,
+	'mail_log_from is the oldest mail line read, to the minute; null when there is none');
+
+check($sealer['site_counts']['delivered'] === 1 && array_sum($sealer['site_counts']) === 1 && array_sum($own['own_mail']['site_counts']) >= 1 && array_sum($loop['site_counts']) === 0,
+	'the web user\'s and the sealer\'s submissions carry outcome totals of their own, and still no row', json_encode($own['own_mail']['site_counts']));
+
+$no_web = mls_summarize($grp(1, 10), 24, $now, $hosted, false, $journal_first, null)['own_mail'];
 check($no_web['submitted'] === 0 && $no_web['site_submitted'] === 0 && $no_web['other_submitted'] === 13 && $no_web['recent'] === array(),
 	'with the web user\'s uid unknown, every submission is other and nothing is shown', json_encode($no_web));
 
