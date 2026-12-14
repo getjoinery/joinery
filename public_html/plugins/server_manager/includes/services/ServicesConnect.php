@@ -25,6 +25,8 @@
  * never leaves the key live. A site someone was tricked into approving keeps
  * a key only until its owner finds this page.
  *
+ * @version 1.4 - approvesAtOnce(): the first link of a site whose server the account manages needs no approval page;
+ *                mintKey gives such a site its free mail allowance at once
  * @version 1.3 - sitesFor names each site's row_id, the row a purchase for the site names
  * @version 1.2 - a node-linked row (a site moved off Managed) is not a connection: sitesFor marks it, disconnect leaves it
  * @version 1.1 - disconnect cuts the key before it releases the services
@@ -32,6 +34,21 @@
 class ServicesConnectException extends Exception {}
 
 class ServicesConnect {
+
+	/**
+	 * May this link be approved without the approval page? Only a site whose
+	 * server the account already manages (its owner claimed it, which is the
+	 * consent), and only its first link: once the site holds rows here, a new
+	 * key retires the one in use, and that takes the page's click, so no
+	 * address another site sends the owner's browser to can replace a
+	 * working key.
+	 */
+	public static function approvesAtOnce(int $user_id, string $host): bool {
+		$host = JoineryServices::cleanHost($host);
+		return $user_id > 0 && $host !== ''
+			&& JoinedServers::manages_site($user_id, $host)
+			&& count(ServiceTenant::forHost($user_id, $host)) === 0;
+	}
 
 	/** apk_name is varchar(32): the key cannot be named for the host. */
 	const KEY_NAME = 'Joinery services';
@@ -88,6 +105,12 @@ class ServicesConnect {
 			if (!isset($have[$service])) {
 				JoineryServices::tenant($user_id, $key_id, $service, $host);
 			}
+		}
+		// A site whose server this account manages has its free mail allowance
+		// from the first moment, so its owner's page never calls it unpaid.
+		$mail = ServiceTenant::forKey($key_id, ServiceTenant::SERVICE_MAIL);
+		if ($mail !== null) {
+			JoineryServices::syncFreeMail($mail);
 		}
 
 		return array('public_key' => $public_key, 'secret_key' => $secret_plaintext, 'key_id' => $key_id);

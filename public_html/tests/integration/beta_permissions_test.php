@@ -21,7 +21,7 @@
  *     there turns it on
  *   - install.sh site --beta-root-access reaches _site_init.sh on Docker and
  *     on bare metal, which writes beta_root_access_offered
- *   - the step is Help from getjoinery (specs/wizard_help_from_getjoinery.md):
+ *   - the step is Help from Joinery (specs/wizard_help_from_getjoinery.md):
  *     Connect saves the log box alone and asks the agent to join services_url;
  *     its page shows each join state; every box starts unticked
  *
@@ -154,10 +154,10 @@ $logic_src = (string)file_get_contents(PathHelper::getIncludePath('adm/logic/adm
 check(strpos($logic_src, "'root_access_on'") === false, 'there is no root_access_on action');
 
 // ======================================================================
-section('Help from getjoinery: Connect asks the agent to join getjoinery');
+section('Help from Joinery: Connect asks the agent to join getjoinery');
 // ======================================================================
-check($step && $step['title'] === 'Help from getjoinery' && !empty($step['render_when_done']),
-	'the step is Help from getjoinery, and stays up once answered');
+check($step && $step['title'] === 'Help from Joinery' && !empty($step['render_when_done']),
+	'the step is Help from Joinery, and stays up once answered');
 $db->prepare("DELETE FROM sud_setup_decisions WHERE sud_step_key = 'beta_permissions'")->execute();
 Setting::put('beta_root_access', '1');
 Setting::put('beta_root_access_offered', '1');
@@ -165,10 +165,13 @@ Setting::put('agent_log_access', '');
 $html = $render_step();
 check(strpos($html, 'Connect to getjoinery') !== false && strpos($html, 'name="btn_help_connect"') !== false,
 	'not connected: the page offers Connect');
-check(strpos($html, 'What we can\'t do:') !== false && strpos($html, 'Joinery can do automatic updates and maintenance') !== false,
-	'with the owner\'s copy');
-check(preg_match('/name="keep_root_access"[^>]*checked/', $html) !== 1 && preg_match('/name="allow_log_access"[^>]*checked/', $html) !== 1,
-	'every box starts unticked, emergency root access too, until the step is answered');
+check(strpos($html, 'What we can do') !== false && strpos($html, 'class="is-no"') !== false
+	&& strpos($html, 'Joinery can do automatic updates and maintenance') === false,
+	'what it sees and does shows as two groups, with no intro above them');
+check(strpos($html, 'name="allow_log_access"') === false && strpos($html, 'name="btn_beta_permissions"') === false,
+	'and Connect is its one action: no boxes and no Save and continue until the site has asked to connect');
+Setting::put('agent_log_access_notice_seen', '');
+Setting::put('problem_reports_auto_send', '0');
 $services = rtrim((string)Globalvars::get_instance()->get_setting('services_url'), '/');
 $res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
 	array('action' => 'beta_permissions_save', 'btn_help_connect' => '1', 'allow_log_access' => '1'), 'POST');
@@ -176,12 +179,22 @@ $req = json_decode((string)$stored('agent_join_request'), true);
 check($res->redirect === '/setup?step=beta_permissions' && is_array($req) && ($req['url'] ?? '') === $services,
 	'Connect records a join request for services_url and comes back to the step',
 	'redirect: ' . var_export($res->redirect, true) . ' error: ' . var_export($res->error ?? null, true) . ' request: ' . $stored('agent_join_request'));
-check($stored('agent_log_access') === '1', 'it saves the log box beside it');
+check($stored('agent_log_access') === '' && $stored('agent_log_access_notice_seen') === '', 'it saves no box: the log switch is untouched');
 check($stored('manager_backups') === 'none', 'and records that the management node does not take its backups until the bundle shows');
 check($stored('beta_root_access') === '1', 'and leaves emergency root access alone: Connect never retires the password');
 check(!SetupSteps::hasDecision('beta_permissions', NULL), 'the step is not answered by Connect');
 check((string)$stored('setup_progress_report') !== '', 'the save records the setup progress report');
-check(strpos($render_step(), 'Connecting...') !== false, 'asked, no key yet: the page says it is connecting');
+$html = $render_step();
+check(strpos($html, 'Connecting...') !== false, 'asked, no key yet: the page says it is connecting');
+check(strpos($html, 'name="btn_help_connect"') === false && strpos($html, 'name="btn_beta_permissions"') !== false,
+	'and Save and continue is now its one action');
+check(preg_match('/name="keep_root_access"[^>]*checked/', $html) !== 1,
+	'emergency root access starts unticked until the step is answered');
+check(preg_match('/name="allow_log_access"[^>]*checked/', $html) === 1 && preg_match('/name="allow_auto_reports"[^>]*checked/', $html) === 1,
+	'the log box and the reports box show ticked until the owner has answered them');
+BetaPermissions::set_log_access(false);
+check(preg_match('/name="allow_log_access"[^>]*checked/', $render_step()) !== 1,
+	'a log box the owner turned off shows unticked');
 
 Setting::put('agent_join_state', json_encode(array('status' => 'pending', 'url' => $services, 'fingerprint' => 'ab12cd34ef56ab78')));
 $html = $render_step();

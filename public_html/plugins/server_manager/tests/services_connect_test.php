@@ -241,5 +241,47 @@ $_SESSION = array();
 $res = harness_call_logic('plugins/server_manager/logic/profile_services_logic.php', 'profile_services_logic', array(), 'GET');
 check(strpos((string)$res->redirect, '/login?return=') === 0, 'signed out, the page asks for sign-in');
 
+// ── A site whose server the account manages ────────────────────────────────
+section('a site whose server the account manages: linked at once, its email free');
+$_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)$owner->key, 'permission' => 0);
+$host_m = 'managed-' . substr(md5(uniqid('', true)), 0, 6) . '.example.com';
+$return_m = 'https://' . $host_m . '/services_connected';
+$node_m = new ManagedNode(NULL);
+$node_m->set('mgn_name', 'managed ' . substr($host_m, 8, 6));
+$node_m->set('mgn_slug', 'mgd-' . substr(md5($host_m), 0, 10));
+$node_m->set('mgn_host', '192.0.2.77');
+$node_m->set('mgn_site_url', 'https://' . $host_m);
+$node_m->set('mgn_owner_usr_user_id', (int)$owner->key);
+$node_m->save();
+$cleanup[] = array('mgn_managed_nodes', 'mgn_managed_node_id', (int)$node_m->key);
+check(JoinedServers::manages_site((int)$owner->key, $host_m) && !JoinedServers::manages_site((int)$owner->key, $host_b)
+	&& !JoinedServers::manages_site((int)$owner->key, ''), 'the account manages the server this address runs on, and no other');
+check(ServicesConnect::approvesAtOnce((int)$owner->key, $host_m) && !ServicesConnect::approvesAtOnce((int)$owner->key, 'other-' . $host_m),
+	'its first link needs no approval page; a site the account does not manage does');
+$res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
+	array('site' => $host_m, 'return' => $return_m, 'state' => 'abc200'), 'GET');
+check($res->redirect !== null && strpos((string)$res->redirect, $return_m . '?') === 0, 'opening the page links it and goes straight back', (string)$res->redirect);
+parse_str((string)parse_url((string)$res->redirect, PHP_URL_QUERY), $back_m);
+check(preg_match('/^public_/', (string)($back_m['public_key'] ?? '')) && ($back_m['state'] ?? '') === 'abc200', 'with the pair and the state');
+$track_rows($owner->key);
+$rows_m = ServiceTenant::forHost($owner->key, $host_m);
+$key_m = $rows_m ? (int)$rows_m[0]->get('svt_apk_api_key_id') : 0;
+harness_register_key_id($key_m);
+$mail_m = ServiceTenant::forKey($key_m, 'mail');
+$shelf_m = ServiceTenant::forKey($key_m, 'shelf');
+check($mail_m && $mail_m->free() && $mail_m->entitled() && !$mail_m->paid(), 'its email is free: entitled with no paid-through date');
+check($shelf_m && !$shelf_m->free() && !$shelf_m->entitled(), 'its backup storage is not');
+check(!ProvisionHostedAi::tenant_entitled($mail_m), 'and free email brings no AI credit');
+$res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
+	array('site' => $host_m, 'return' => $return_m, 'state' => 'abc201'), 'GET');
+check($res->redirect === null && count(array_filter($keys_of($owner->key), function ($on) { return $on; })) >= 1
+	&& (int)ServiceTenant::forHost($owner->key, $host_m)[0]->get('svt_apk_api_key_id') === $key_m,
+	'a second visit shows the page and replaces nothing: a working key is never swapped without a click');
+$node_m->set('mgn_owner_usr_user_id', null);
+$node_m->save();
+$mail_m = ServiceTenant::forKey($key_m, 'mail');
+check(JoineryServices::syncFreeMail($mail_m) && !$mail_m->free() && !$mail_m->entitled(), 'when the account stops managing the server the free allowance ends');
+check(strpos(JoineryServices::suspendedNotice('mail', true), 'free while getjoinery managed') !== false, 'and a stop then says why');
+
 $_SESSION = $saved_session;
 harness_finish();

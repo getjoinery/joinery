@@ -259,6 +259,7 @@ $permitted = array(
 	'logic/conversation_thread_logic.php'                     => 'a conversation marked read, on the thread view that read it',
 	'data/sync_devices_class.php'                             => 'a sync device\'s last check-in and cursor, on whatever request the device made',
 	'data/file_share_links_class.php'                         => 'a share link\'s access count, on the page view that opened it',
+	'plugins/server_manager/logic/services_authorize_logic.php' => 'the first services link of a site whose server the signed-in account already manages: claiming it was the consent, so the page approves on its view (ServicesConnect::approvesAtOnce allows it once per site)',
 	'logic/services_connected_logic.php'                  => 'getjoinery redirecting back after Connect: storing the keys IS the request, and its one-time state is checked first',
 	'includes/joinery_direct/DirectCapability.php'            => 'a domain\'s Direct capability, cached from the DNS answer just read, on whatever request looked it up',
 	'includes/setup_steps/mail_send.php'                      => 'receiving-domain row reconciled from the stored From address on a wizard view — the Direct records cannot be listed without it',

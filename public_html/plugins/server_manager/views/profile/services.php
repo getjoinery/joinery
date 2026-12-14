@@ -9,6 +9,7 @@
  * @version 1.5 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.4 - buttons and colours follow the theme: the page sits in the jy-ui kit, buttons are btn btn-primary / btn-secondary, colours are theme tokens
  * @version 1.3 - not found where this site does not sell hosting (SmHosting)
+ * @version 1.4 - a site's free email allowance is named as free
  * @version 1.3 - a row paid for that the site has not switched on says so, not 'Not yet entitled'
  * @version 1.2 - the services are bought here, per site: Buy, Keep going, or renewing by subscription
  * @version 1.1 - a site moved off Managed reads as such, with no Disconnect
@@ -76,8 +77,11 @@ echo '<div class="jy-ui">';
 			<dd>
 				<?php // Paid, and the site has not asked since: not "not entitled".
 				echo htmlspecialchars(($s['state'] === 'unpaid' && !empty($s['entitled']))
-					? 'Paid, not switched on yet: your site\'s setup step does that'
+					? (!empty($s['free']) ? 'Free, not switched on yet' : 'Paid, not switched on yet') . ': your site\'s setup step does that'
 					: ($state_labels[$s['state']] ?? $s['state'])); ?>
+				<?php if (!empty($s['free']) && !$s['paid_until']): ?>
+					&mdash; free while we manage this server
+				<?php endif; ?>
 				<?php if ($s['paid_until']): ?>
 					&mdash; paid through <?php echo htmlspecialchars(LibraryFunctions::convert_time($s['paid_until'], 'UTC', $session->get_timezone(), 'F j, Y')); ?>
 				<?php endif; ?>

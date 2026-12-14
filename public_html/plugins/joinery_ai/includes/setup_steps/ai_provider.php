@@ -7,6 +7,9 @@
  * actually reach for.
  * Included by views/setup.php with $page, $settings, $next_key and $is_green in scope.
  *
+ * @version 1.13 - one question a screen: where the assistant runs (rows), then that choice's fields, one main button in
+ *                 the wizard's bar; the free credit a site holds is the first choice, Free tokens through Trustedrouter
+ *                 (beta tester's mockup, owner 2026-12-13)
  * @version 1.12 - a Mac or a Windows PC (a download button for each)
  * @version 1.11 - the download button for Joinery Local AI
  * @version 1.10
@@ -69,40 +72,25 @@ if ($setup_ai_small && $setup_ai_nothing_set && $setup_ai_choice !== 'mac') {
 <?php } ?>
 
 <?php
-// AI credit included with the hosting: nothing to set up, one question to
-// answer. Its own form, so saving it touches no other field. The levels are
-// the catalog's; their names and guarantees are the setting's declaration.
+// Free AI credit that came with the site (the hosted key is held): the first
+// choice, with nothing to set up. Its one question, how private its requests
+// are, is its own form below, so saving it touches no other field. The levels
+// are the catalog's; their names and guarantees are the setting's declaration.
 $setup_ai_hosted = (string)$settings->get_setting('joinery_ai_hosted_api_key') !== '';
 $setup_ai_levels = $setup_ai_hosted ? AiEndpointRegistry::privacyLevels('hosted') : array();
-if ($setup_ai_levels) {
-	$setup_ai_level = AiEndpointRegistry::privacyLevel('hosted');
-	$setup_ai_privacy_form = $page->getFormWriter('setup-ai-privacy', array('action' => '/setup', 'method' => 'POST'));
-	$setup_ai_privacy_form->begin_form();
-	$setup_ai_privacy_form->hiddeninput('action', '', array('value' => 'step_settings_save'));
-	$setup_ai_privacy_form->hiddeninput('step', '', array('value' => 'ai_provider'));
-	$setup_ai_privacy_form->hiddeninput('step_key', '', array('value' => 'ai_provider'));
+if ($setup_ai_levels && ($setup_ai_nothing_set || $setup_ai_choice === '')) {
+	$setup_ai_choice = 'hosted';
+}
+$setup_ai_panels = array_merge($setup_ai_levels ? array('setup-ai-hosted') : array(), array('setup-ai-local', 'setup-ai-mac', 'setup-ai-cloud'));
+$setup_ai_rule = function (string $show) use ($setup_ai_panels): array {
+	return array('show' => array($show), 'hide' => array_values(array_diff($setup_ai_panels, array($show))));
+};
+// One question a screen (assets/js/setup/ai_provider.js draws the screens over
+// these forms): where the assistant runs, then that choice's own fields. Opens
+// on the fields when this render answers a save.
+echo '<div class="setup-flow" data-ai-flow data-start="'
+	. ((!empty($_GET['saved']) || ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') ? '2' : '1') . '">';
 ?>
-	<fieldset class="jy-fieldset">
-		<legend>Your hosting includes AI credit</legend>
-		<p>The assistant is ready to use with nothing to set up. Choose how private its requests are; you can change this later on the Joinery AI settings page.</p>
-<?php
-	// Drawn by SettingsFieldRenderer from the setting's declaration, which
-	// holds each level's name and the sentence on what it guarantees.
-	SettingsFieldRenderer::renderGroup($setup_ai_privacy_form, 'model', array(
-		'source' => 'joinery_ai',
-		'only' => array('joinery_ai_hosted_privacy'),
-		'values' => array('joinery_ai_hosted_privacy' => $setup_ai_level !== null ? $setup_ai_level['key'] : ''),
-	));
-?>
-	</fieldset>
-	<div class="jy-mt-2">
-		<?php echo $setup_ai_privacy_form->submitbutton('btn_ai_privacy_save', 'Save', array('class' => 'btn btn-primary')); ?>
-	</div>
-<?php
-	$setup_ai_privacy_form->end_form();
-?>
-	<h4 class="jy-mt-3">Or use your own AI as well</h4>
-<?php } ?>
 
 <?php
 $setup_ai_form = $page->getFormWriter('setup-ai', array('action' => '/setup', 'method' => 'POST'));
@@ -116,12 +104,13 @@ $setup_ai_form->hiddeninput('step_key', '', array('value' => 'ai_provider'));
 // The radio and the provider select are page furniture, not settings — they
 // only decide which declared fields are visible.
 echo $setup_ai_form->radioinput('ai_choice', '', array(
-	'options' => array(
+	'options' => ($setup_ai_levels ? array('hosted' => 'Free tokens through Trustedrouter') : array()) + array(
 		'local' => 'My own machine',
 		'mac'   => 'A computer of mine (we set it up)',
 		'cloud' => 'Cloud provider',
 	),
 	'descriptions' => array(
+		'hosted' => 'Free tokens every month with a privacy first provider. No setup required',
 		'local' => $setup_ai_small
 			? 'An OpenAI-compatible server you run on another machine (Ollama, LM Studio, …). This server is too small to run a model itself.'
 			: 'An OpenAI-compatible server you run (Ollama, LM Studio, …)',
@@ -131,9 +120,10 @@ echo $setup_ai_form->radioinput('ai_choice', '', array(
 	),
 	'value' => $setup_ai_choice,
 	'visibility_rules' => array(
-		'local' => array('show' => array('setup-ai-local'), 'hide' => array('setup-ai-cloud', 'setup-ai-mac')),
-		'mac'   => array('show' => array('setup-ai-mac'), 'hide' => array('setup-ai-local', 'setup-ai-cloud')),
-		'cloud' => array('show' => array('setup-ai-cloud'), 'hide' => array('setup-ai-local', 'setup-ai-mac')),
+		'hosted' => $setup_ai_rule('setup-ai-hosted'),
+		'local'  => $setup_ai_rule('setup-ai-local'),
+		'mac'    => $setup_ai_rule('setup-ai-mac'),
+		'cloud'  => $setup_ai_rule('setup-ai-cloud'),
 	),
 ));
 ?>
@@ -201,21 +191,45 @@ SettingsFieldRenderer::renderGroup($setup_ai_form, 'cloud', array(
 ?>
 		</div>
 	</fieldset>
-	<div class="jy-mt-2">
+	<div class="jy-mt-2" data-ai-flow-save>
 		<?php echo $setup_ai_form->submitbutton('btn_ai_save', 'Save', array('class' => 'btn btn-primary')); ?>
 	</div>
 <?php
 $setup_ai_form->end_form();
+
+// The free credit's own panel and form (forms never nest, so it sits after
+// the main form; the choice above shows and hides it).
+if ($setup_ai_levels) {
+	$setup_ai_level = AiEndpointRegistry::privacyLevel('hosted');
+	$setup_ai_privacy_form = $page->getFormWriter('setup-ai-privacy', array('action' => '/setup', 'method' => 'POST'));
+	echo '<div id="setup-ai-hosted"' . ($setup_ai_choice === 'hosted' ? '' : ' style="display:none"') . '>'; // jy-allow-style: initial visibility is server-computed
+	$setup_ai_privacy_form->begin_form();
+	$setup_ai_privacy_form->hiddeninput('action', '', array('value' => 'step_settings_save'));
+	$setup_ai_privacy_form->hiddeninput('step', '', array('value' => 'ai_provider'));
+	$setup_ai_privacy_form->hiddeninput('step_key', '', array('value' => 'ai_provider'));
+	echo '<p>The assistant is ready to use with nothing to set up. Choose how private its requests are; you can change this later on the Joinery AI settings page.</p>';
+	// Drawn by SettingsFieldRenderer from the setting's declaration, which
+	// holds each level's name and the sentence on what it guarantees.
+	SettingsFieldRenderer::renderGroup($setup_ai_privacy_form, 'model', array(
+		'source' => 'joinery_ai',
+		'only' => array('joinery_ai_hosted_privacy'),
+		'values' => array('joinery_ai_hosted_privacy' => $setup_ai_level !== null ? $setup_ai_level['key'] : ''),
+	));
+	echo '<div class="jy-mt-2">' . $setup_ai_privacy_form->submitbutton('btn_ai_privacy_save', 'Save', array('class' => 'btn btn-primary')) . '</div>';
+	$setup_ai_privacy_form->end_form();
+	echo '</div>';
+}
 ?>
 
-	<div class="jy-mt-2">
+	<div class="jy-mt-2" data-ai-flow-test>
 <?php require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/test_connection_button.php')); ?>
 	</div>
 
 <?php if (empty($is_green)) { // a finished step has nothing to decline ?>
-	<form method="POST" action="/setup" class="jy-mt-3">
+	<form method="POST" action="/setup" class="jy-mt-3" data-ai-flow-decline>
 		<input type="hidden" name="action" value="decline_step">
 		<input type="hidden" name="step_key" value="ai_provider">
 		<button type="submit" class="btn btn-secondary">Not now — everything works without it</button>
 	</form>
 <?php } ?>
+</div>

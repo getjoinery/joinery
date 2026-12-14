@@ -13,8 +13,8 @@
  *
  * The step wears three faces, derived fresh on every render:
  *
- *   form   No working provider yet. One question (the From address), the
- *          provider picker with SMTP2GO preselected, and the API key. No
+ *   form   No working provider yet. Three screens over one form: the provider
+ *          rows with SMTP2GO preselected, the From address, and the API key. No
  *          domain field — the domain is the From address's domain; the save
  *          handler provisions the mailbox for the address and registers the
  *          domain at the provider through its API (SendingDomainRegistrar),
@@ -31,6 +31,12 @@
  * The expensive work (provider API lookups, the record plan) runs only when
  * its stage renders — the step's status closure stays cheap.
  *
+ * @version 3.17 - the Joinery email service is one press: linking returns here and the save follows by itself; its row and
+ *                 screen say what is free
+ * @version 3.16 - the SMTP2GO key guide's sign-up link goes by the operator's forwarding address (its referral link)
+ * @version 3.15 - the Joinery email service is first and recommended where the site can offer it, else SMTP2GO
+ * @version 3.14 - the form face is asked one question a screen (service, address, the service's fields) with one main
+ *                 button in the wizard's bar; the service is chosen from rows (beta tester's mockup, owner 2026-12-13)
  * @version 3.13 - the Connect offer says, before the press, that our email is a paid service for a self-hosted site
  * @version 3.12 - the address question takes the name alone (re-run finding 105)
  * @version 3.11 - a hosted site's email is named the email included with your hosting, not SMTP (walkthrough 50)
@@ -175,6 +181,8 @@ unset($_SESSION['setup_services_connect_result']);
 $setup_services_released = $_SESSION['setup_services_released'] ?? null;
 unset($_SESSION['setup_services_released']);
 $setup_services_connected = ServicesClient::connected();
+require_once(PathHelper::getIncludePath('includes/BetaPermissions.php'));
+$setup_services_managed = BetaPermissions::managed_by_getjoinery();
 $setup_services_account = ServicesClient::account();
 $setup_services_mail = ServicesClient::mailState();
 if (is_array($setup_services_connect)) {
@@ -254,7 +262,9 @@ if ($setup_send_stage !== 'form' && class_exists('InboundEmailSetupCheck')) {
 // Prefills for a site configuring email for the first time. Stored values
 // always win — these only fill what is still empty, and nothing is written
 // until the operator presses Save.
-$setup_send_service_prefill = $setup_send_service !== '' ? $setup_send_service : 'smtp2go';
+// The recommended service is ours where the site can offer it, else SMTP2GO.
+$setup_send_recommended = ServicesClient::mailOffered() ? ServicesClient::MAIL_SERVICE_KEY : 'smtp2go';
+$setup_send_service_prefill = $setup_send_service !== '' ? $setup_send_service : $setup_send_recommended;
 
 // The site's own domain drives the address prefill. Blank when the site has
 // no real address yet (localhost / bare IP).
@@ -769,6 +779,29 @@ if ($setup_send_stage === 'prove') {
 		. '</summary><div class="jy-mt-2">';
 }
 
+// The form face is asked one question a screen: which service, which address,
+// then the service's own fields (assets/js/setup/mail_send.js draws the
+// screens over this one form, so the page posts exactly what it posts without
+// the script). The wrapper says where to open: at the service's fields when a
+// service is already chosen or this render answers a save, else at the start.
+if ($setup_send_stage === 'form') {
+	$setup_flow_notes = array(
+		'smtp2go' => 'Free plan sends 2,000 messages a month',
+		// Free, and linked without an approval page, only where getjoinery
+		// manages this server (JoineryServices::syncFreeMail on its side).
+		ServicesClient::MAIL_SERVICE_KEY => $setup_services_managed
+			? 'One click, then add a few DNS records. 2,000 messages per month free.'
+			: 'No account to open at another company. A paid service for a server Joinery does not manage.',
+	);
+	echo '<div class="setup-flow" data-mail-flow data-start="'
+		. (($setup_send_service !== '' || ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') ? '3' : '1')
+		. '" data-top="' . htmlspecialchars(json_encode(ServicesClient::mailOffered() ? array(ServicesClient::MAIL_SERVICE_KEY, 'smtp2go') : array('smtp2go')))
+		. '" data-notes="' . htmlspecialchars(json_encode($setup_flow_notes)) . '"'
+		// Just back from linking the account: the script presses Save for the
+		// owner, so the one press on Connect is the whole errand.
+		. ((is_array($setup_services_connect) && !empty($setup_services_connect['ok'])) ? ' data-linked="1"' : '') . '>';
+}
+
 $formwriter = $page->getFormWriter('setup-mail-send', array('action' => '/setup', 'method' => 'POST'));
 $formwriter->begin_form();
 $formwriter->hiddeninput('action', '', array('value' => 'mail_send_save'));
@@ -782,7 +815,8 @@ SettingsFieldRenderer::renderGroup($formwriter, 'email_delivery', array(
 		// No account can be connected during first setup, so the choice only
 		// appears when it is somehow already the active service.
 		'skip_options' => $setup_send_service === 'connected_account' ? array() : array('connected_account'),
-		'option_labels' => array('smtp2go' => 'SMTP2GO (recommended)'),
+		'option_labels' => array($setup_send_recommended
+			=> (EmailSender::getAvailableServices()[$setup_send_recommended] ?? 'SMTP2GO') . ' (recommended)'),
 	)),
 ));
 
@@ -795,7 +829,8 @@ $formwriter->textinput('wizard_from_address', 'What email address would you like
 	'value' => $setup_from_email,
 	'required' => true,
 	'validation' => array('email' => true),
-	'helptext' => 'Mail from this site goes out from this address.',
+	// On the form face the screen's heading is the whole question.
+	'helptext' => $setup_send_stage === 'form' ? '' : 'Mail from this site goes out from this address.',
 ));
 
 foreach (EmailSender::getDiscoveredProviders() as $setup_provider_key => $setup_provider_class) {
@@ -825,6 +860,19 @@ foreach (EmailSender::getDiscoveredProviders() as $setup_provider_key => $setup_
 			'source' => 'core',
 			'only' => array('mailgun_eu_api_link'),
 		));
+	} elseif ($setup_provider_key === 'smtp2go') {
+		// The key guide's sign-up link goes by the operator, which adds its
+		// referral link where it has one (ServicesClient::signupUrl).
+		$setup_smtp2go_guide = (SettingsDeclarations::get('smtp2go_api_key') ?? array())['help_modal'] ?? null;
+		$setup_smtp2go_signup = ServicesClient::signupUrl('smtp2go');
+		if (is_array($setup_smtp2go_guide) && $setup_smtp2go_signup !== '' && is_array($setup_smtp2go_guide['steps'][0] ?? null)) {
+			$setup_smtp2go_guide['steps'][0]['url'] = $setup_smtp2go_signup;
+		}
+		SettingsFieldRenderer::renderGroup($formwriter, $setup_group, array(
+			'source' => 'core',
+			'field_options' => is_array($setup_smtp2go_guide)
+				? array('smtp2go_api_key' => array('help_modal' => $setup_smtp2go_guide)) : array(),
+		));
 	} else {
 		SettingsFieldRenderer::renderGroup($formwriter, $setup_group, array('source' => 'core'));
 	}
@@ -842,7 +890,7 @@ SettingsFieldRenderer::renderGroup($formwriter, 'email_provider_mailgun', array(
 ));
 echo '</div>';
 ?>
-<div class="jy-mt-2">
+<div class="jy-mt-2" data-mail-flow-save>
 	<?php echo $formwriter->submitbutton('btn_mail_send_save', 'Save', array('class' => 'btn btn-primary')); ?>
 </div>
 <?php
@@ -855,21 +903,31 @@ $formwriter->end_form();
 ?>
 <div class="setup-provider-fields d-none jy-mt-2" data-email-provider="<?php echo htmlspecialchars(ServicesClient::MAIL_SERVICE_KEY); ?>">
 <?php if (!$setup_services_connected) { ?>
-	<p class="jy-muted">Email through getjoinery needs this site linked to a getjoinery account. Nothing is typed: press Connect,
-		sign in or sign up there, approve the link, and you land back here. Connecting costs nothing. For a self-hosted
-		site the email is a paid service, with backup storage included, and you see its price there before you buy it.</p>
+<?php if ($setup_services_managed) { ?>
+	<p class="jy-muted">Press the button and your site is linked to your Joinery account and its email switched on;
+		the DNS records to add come next. If you are not signed in to Joinery you sign in on the way. The first 2,000
+		messages each month are free while Joinery manages this server; sending stops at 2,000 until the next month.</p>
+<?php } else { ?>
+	<p class="jy-muted">Press the button, sign in or sign up at Joinery and approve the link; you land back here and
+		the DNS records to add come next. Email is a paid service for a server Joinery does not manage, with backup
+		storage included, and you see its price there before you buy it.</p>
+<?php } ?>
 	<form method="POST" action="/setup">
 		<input type="hidden" name="action" value="services_connect">
 		<input type="hidden" name="step" value="mail_send">
-		<button type="submit" class="btn btn-secondary">Connect your getjoinery account</button>
+		<button type="submit" class="btn btn-secondary">Set up Joinery email</button>
 	</form>
 <?php } else { ?>
-	<p class="jy-muted">This site is connected to getjoinery<?php echo $setup_services_account !== '' ? ' as <strong>' . htmlspecialchars($setup_services_account) . '</strong>' : ''; ?>.
-		Save above to send through it; the records to publish follow on the next screen. For a self-hosted site it is a
-		paid service, with backup storage included, bought for this site on your connected sites at getjoinery; Save says
-		so if it is not paid for yet.
+	<p class="jy-muted">This site is linked to Joinery<?php echo $setup_services_account !== '' ? ' as <strong>' . htmlspecialchars($setup_services_account) . '</strong>' : ''; ?>.
+		Save to send through it; the DNS records to add come next.
+		<?php if ($setup_services_managed) { ?>
+			The first 2,000 messages each month are free while Joinery manages this server.
+		<?php } else { ?>
+			It is a paid service for a server Joinery does not manage, with backup storage included, bought for this
+			site on your connected sites at Joinery; Save says so if it is not paid for yet.
+		<?php } ?>
 		<?php if (!empty($setup_services_mail['manage_url']) && preg_match('#^https://#', (string)$setup_services_mail['manage_url'])) { ?>
-			<a href="<?php echo htmlspecialchars((string)$setup_services_mail['manage_url']); ?>">Your sites on getjoinery</a>.
+			<a href="<?php echo htmlspecialchars((string)$setup_services_mail['manage_url']); ?>">Your sites on Joinery</a>.
 		<?php } ?></p>
 	<?php if ($setup_send_service !== ServicesClient::MAIL_SERVICE_KEY) { ?>
 	<form method="POST" action="/setup">
@@ -884,6 +942,9 @@ $formwriter->end_form();
 
 if ($setup_send_stage === 'prove') {
 	echo '</div></details>';
+}
+if ($setup_send_stage === 'form') {
+	echo '</div>';
 }
 }
 ?>

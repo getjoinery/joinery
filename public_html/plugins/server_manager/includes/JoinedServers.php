@@ -23,6 +23,7 @@
  * listed on that account's Your Sites, where the owner can stop our
  * management of it again (let_go()).
  *
+ * @version 1.3 - manages_site(): whether an account manages the server a site address runs on
  * @version 1.2 - management is free: claim() approves any account's request at once; pays_us() is gone; backups are the
  *                bundle: backups_included() and is_owner_added() (specs/wizard_help_from_getjoinery.md Q1, Q6)
  * @version 1.1 - let_go() cancels a bundle bought for the server's site (bundle_order_item_id; walkthrough Q37)
@@ -125,6 +126,24 @@ class JoinedServers {
 			$out[] = $node;
 		}
 		return $out;
+	}
+
+	/**
+	 * Does this account manage a server it added whose site answers at this
+	 * address? The server reports its site (mgn_site_url); a server not yet
+	 * reporting one matches nothing.
+	 */
+	public static function manages_site(int $user_id, string $host): bool {
+		$host = strtolower(trim($host));
+		if ($host === '') {
+			return false;
+		}
+		foreach (self::for_user($user_id) as $node) {
+			if (strtolower((string)parse_url(trim((string)$node->get('mgn_site_url')), PHP_URL_HOST)) === $host) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Names of the requests this account claimed that still wait for a person. */

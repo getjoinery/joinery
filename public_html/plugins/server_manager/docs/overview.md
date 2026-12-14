@@ -423,7 +423,7 @@ On the node itself the agent also writes a rendered copy of the case outward, `{
 
 ### Log access: what the plane may read of a node's logs
 
-The log words — and `file_head`, which reads host configuration — are gated on the node by its owner. `agent_log_access` is a managed setting on the node, off until its owner turns it on, switched from the setup wizard's Help from getjoinery step or the node's own Management Node page (`/admin/admin_management_node`), where what it grants is summed up in the owner's words and listed in full in [Management Node Log Access](../../../docs/management_node_log_access.md). The agent reads it with the same spellings the page does, projects it into a root-owned marker so the file word still answers when the node's database is down, and refuses both words with `this site's owner has not allowed log access (agent_log_access is off)` while it is off — whatever the plane says. The node reports the switch on every poll as `log_access` (`on` or `off`), stored in `mgn_agent_log_access`, so the plane's Logs disclosure shows the reason before a job is queued. A node that was already connected when the switch arrived shows its administrators one notice (`AgentLogAccessNotice`) until they acknowledge it or use the switch.
+The log words — and `file_head`, which reads host configuration — are gated on the node by its owner. `agent_log_access` is a managed setting on the node, off until its owner turns it on, switched from the setup wizard's Help from Joinery step or the node's own Management Node page (`/admin/admin_management_node`), where what it grants is summed up in the owner's words and listed in full in [Management Node Log Access](../../../docs/management_node_log_access.md). The agent reads it with the same spellings the page does, projects it into a root-owned marker so the file word still answers when the node's database is down, and refuses both words with `this site's owner has not allowed log access (agent_log_access is off)` while it is off — whatever the plane says. The node reports the switch on every poll as `log_access` (`on` or `off`), stored in `mgn_agent_log_access`, so the plane's Logs disclosure shows the reason before a job is queued. A node that was already connected when the switch arrived shows its administrators one notice (`AgentLogAccessNotice`) until they acknowledge it or use the switch.
 
 Whose switch decides is the owner of what is read. A word that reads the node's own site asks the node's switch. A machine with no site of its own (a container host) has no switch: its machine words (`unit_journal`, `file_head`) read only the host, whose only owner is the management node's operator, so they run there, and its agent reports `log_access` as `on` (agent 1.102.0). The one exception is the mail apps gateway's journal, which names the members of the sites it serves: on a machine with no site it is not read (the agent refuses it, and the plane offers no Why? for it). A per-site configuration file there names its site container on the Diagnostics tab. A word that reads one co-resident container site (`site_converger`) asks that site's own `agent_log_access`, read from the site's own database through its host-owned vhost and config volume, and is refused with `the owner of the site <name> has not allowed log access` while it is off, or when the site's database does not answer.
 
@@ -496,7 +496,7 @@ The panel shows, for a request that matches a provision, why it is still there (
 Where this management node sells hosting, a member can put a Joinery site they run themselves under its management, and take it out again, from Your Sites (`JoinedServers`, `SiteRemoval`).
 
 - **Add.** *Add a server I already run* takes the site's address and links to that site's own Management Node page with this node's address filled in (`?connect_to=`; shown as a link, since the script policy lets a form's answer go nowhere but this site). A site still holding a connection its management node ended (*No longer managed*) is disconnected first; Disconnect keeps the address, so the form comes back filled in. The owner presses Connect there, which files the ordinary join request, then *Add this server to my account there*, which opens `/profile/server_manager?claim=<fingerprint>` here. Signed in, they press **Add this server** (`claim_server`): the request is theirs (`ajr_usr_user_id`). Nothing is pasted, and a join can only start from inside the machine's own admin console.
-- **Approval.** Management is free: any account's claimed request is approved at once (`adoptJoin`, `ajr_decided_by = owner`), within the account's limit. A join from a machine this plane provisioned is the exception: `adoptJoin` refuses it, and it waits on *Agents asking to join*, tagged *member's server* with the account, for a person. The site's setup wizard offers the same join on its Help from getjoinery step: **Connect to getjoinery** files the request to the site's `services_url`, and the step links its owner here to finish. Backups are not part of free management: this management node backs such a server up only while the email and backups bundle pays for its site (an active backups service row of the owner's for the address the server reports, `JoinedServers::backups_included`). Without it the node is not eligible for scheduled backups (`FleetBackupPolicy::not_included`), raises no backup incidents, and its Backups line reads *Not included: backups come with the email and backups bundle*. Asking to join from the site's own page records `manager_backups = none` there, so the site keeps offering where its backups go until a manager backup lands or a backups service is rented.
+- **Approval.** Management is free: any account's claimed request is approved at once (`adoptJoin`, `ajr_decided_by = owner`), within the account's limit. A join from a machine this plane provisioned is the exception: `adoptJoin` refuses it, and it waits on *Agents asking to join*, tagged *member's server* with the account, for a person. The site's setup wizard offers the same join on its Help from Joinery step: **Connect to getjoinery** files the request to the site's `services_url`, and the step links its owner here to finish. Backups are not part of free management: this management node backs such a server up only while the email and backups bundle pays for its site (an active backups service row of the owner's for the address the server reports, `JoinedServers::backups_included`). Without it the node is not eligible for scheduled backups (`FleetBackupPolicy::not_included`), raises no backup incidents, and its Backups line reads *Not included: backups come with the email and backups bundle*. Asking to join from the site's own page records `manager_backups = none` there, so the site keeps offering where its backups go until a manager backup lands or a backups service is rented.
 - **Whose it is.** `approveJoin()` writes the claimer onto the node (`mgn_owner_usr_user_id`), and Your Sites lists it under *Servers you run*. One account may have `JoinedServers::LIMIT` of them.
 - **Let go.** *Stop managing and remove*, on such a server and on a built site on the buyer's own Linode, forgets the agent, switches off checks and backups, disables the node and closes its incidents (`InstanceTransferFinish::let_go_node`); a bundle bought for the site is cancelled to the end of its paid period (`SiteRemoval::cancel_bundle`; for a server its owner added, the bundle paying for the owner's service rows at the address the server reports, `JoinedServers::bundle_order_item_id`) and its row leaves the page. The let-go node's row stays, disabled, as a record; like a row whose agent said goodbye, it holds its site address against nobody (`ManagedNode::holds_site_address`): the same machine connected again takes the address, and the name can be ordered as a new site. An order that never built and cost nothing has **Remove**. A site we host ends by cancelling its subscription, and a never-built order that was paid for is a person's to refund.
 
@@ -1951,7 +1951,7 @@ management node that sells hosting names itself at every build
 buys email and backups from the store that built the site.
 
 **The account link.** Nobody types a key. The site's setup wizard (Email or
-Backups step) shows a **Connect your getjoinery account** button; it mints a
+Backups step) shows a button that starts the link; it mints a
 single-use state bound to the owner's browser session and sends them to
 `/services/authorize?site=&return=&state=` here. Signed out, they go through
 the platform's sign-in (sign-up beside it) and come back; signed in, the page
@@ -1965,10 +1965,31 @@ re-connect mints a new key, moves the site's rows to it and deactivates the
 earlier one. Connecting is the site's first contact: one `ServiceTenant` row
 per service is created at `unpaid`.
 
+**A site whose server the account manages links at once.** Where the signed-in
+account owns a server it added (`mgn_owner_usr_user_id`) whose reported site is
+the one asking (`JoinedServers::manages_site`), and the site holds no rows here
+yet, the authorise page mints and redirects on its view with no approval click
+(`ServicesConnect::approvesAtOnce`): claiming the server was the consent. Only
+the first link: a site that already holds rows gets the page, so no address
+another site sends the owner's browser to can replace a working key. The site's
+wizard keeps the owner's answers across the hop and presses its own Save on
+return, so the one press in the wizard links the site and enrols its email.
+
+**Free email for a managed server.** A mail row whose account manages the
+site's server is entitled with no date (`svt_free_time`, `ServiceTenant::free()`):
+it sends up to the monthly allowance at no charge, and the provider stops it at
+the allowance until the next month. `JoineryServices::syncFreeMail()` gives it
+when the key is minted and on every enrol and reconcile pass, and takes it back
+once the account no longer manages the server; the ladder then runs as for any
+row whose entitlement ended, and the stopped notice says the free allowance
+ended. Backup storage is never free, and free email brings no AI credit
+(`ProvisionHostedAi::tenant_entitled` counts paid rows only).
+
 **The tenant row** (`svt_service_tenants`, `ServiceTenant`) is one site's
 standing with one service (`mail` | `shelf`), keyed by the connected key
 (`svt_apk_api_key_id`); the host is a label refreshed on every status call.
-What decides is `svt_paid_until`: null means never entitled. States: `unpaid`
+What decides is `svt_paid_until` (null means never paid) or, for mail, the free
+allowance above. States: `unpaid`
 (no date yet), `provisioning`, `active`, `suspended` (the date passed and the
 grace ran out), `released` (the customer left, or the account holder
 disconnected). The four shared states are the core `ServiceTenantLadder`'s
@@ -2002,6 +2023,12 @@ broker actions below. `JoineryServices` is the operator side of all of them.
   and `server_manager_storage_referral_url`, `''` when unset), `manage_url`
   (the account's Connected sites page), plus the ready-made banner row
   (`label`, `used_label`, `allowance_label`, `percent`).
+- *Sign-up forwarding* is the public address `/server_manager/open?service=smtp2go`
+  (`views/open.php`): it sends the visitor to `server_manager_smtp2go_referral_url`,
+  or to SMTP2GO's own page when none is stored. A site's setup wizard links there
+  for "open an SMTP2GO account" (`ServicesClient::signupUrl()`), so the referral
+  link is kept on this node only. `JoineryServices::signupTarget()` fixes the
+  names it forwards and where each goes; any other name is a 404.
 - *Release* removes mail's SMTP user and sender domain from its subaccount and closes
   it now (a removal that fails keeps its name on the row, and `ServiceTenantWatch` reopens the
   subaccount, removes what is left and closes it again until both are gone), or marks backup storage tenant released so the broker

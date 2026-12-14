@@ -262,6 +262,12 @@ foreach (array('figure', 'allowance', 'paid_until', 'state', 'notice', 'action_l
 check($m['figure'] === 0 && $m['allowance'] === 1000 && $m['percent'] === 0, 'figure 0 of 1000');
 check($m['action_url'] === 'https://smtp2go.example/ref' && $m['action_label'] === 'Use your own email account',
 	'the first door is the plane\'s referral link');
+check(JoineryServices::signupTarget('smtp2go') === 'https://smtp2go.example/ref',
+	'the forwarding address sends an SMTP2GO sign-up by the stored referral link');
+harness_set_setting_mem('server_manager_smtp2go_referral_url', '');
+check(JoineryServices::signupTarget('smtp2go') === 'https://www.smtp2go.com/' && JoineryServices::signupTarget('https://evil.example') === null,
+	'with no link stored it sends to SMTP2GO itself, and a name it does not know is not forwarded');
+harness_set_setting_mem('server_manager_smtp2go_referral_url', 'https://smtp2go.example/ref');
 check($status['connected'] === true && !isset($status['services']['shelf']), 'only services with a row appear');
 
 check(JoineryServices::countWebhookSend((string)$row->get('svt_provider_user_id'), ''), 'a delivery for the tenant\'s SMTP user is taken');

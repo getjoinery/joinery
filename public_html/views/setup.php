@@ -84,6 +84,52 @@
 /* On a phone the bars stay and only the current chapter is named. */
 @media (max-width: 520px) { .setup-chapters li:not(.is-current) { font-size: 0; } }
 /* Help with the step sits under the card, out of the way of the step's own controls. */
+.setup-choices { display: flex; flex-direction: column; gap: 10px; }
+.setup-choices-more { margin-top: 10px; }
+.jy-ui .setup-card .setup-choice { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; width: 100%; margin: 0; padding: 16px 52px 16px 18px; border: 1.5px solid var(--jy-color-border, #e1e4ea); border-radius: 12px; background: var(--jy-color-bg, #fff); color: var(--jy-color-text, #1a1d23); font: inherit; text-align: left; justify-content: flex-start; min-height: 0; box-shadow: none; white-space: normal; cursor: pointer; transition: border-color .15s, background .15s; }
+.setup-choice > span { display: block; width: 100%; text-align: left; }
+.jy-ui .setup-card .setup-choice:hover { border-color: var(--jy-color-border-strong, #c8ccd4); }
+.setup-choice:focus-visible { outline: 2px solid var(--jy-color-primary, #5b7a99); outline-offset: 2px; }
+.jy-ui .setup-card .setup-choice[aria-checked="true"], .jy-ui .setup-card .setup-choice[aria-expanded="true"] { border-color: var(--jy-color-primary, #5b7a99); background: color-mix(in srgb, var(--jy-color-primary, #5b7a99) 6%, var(--jy-color-bg, #fff)); }
+.setup-choice-label { font-weight: 600; line-height: 1.35; }
+.setup-choice-badge { margin-left: 6px; font-size: .9em; font-weight: 500; color: var(--jy-color-success, #2f7d4f); }
+.setup-choice-note { font-size: .9em; line-height: 1.5; color: var(--jy-color-text-muted, #5a6170); }
+.setup-choice::after { content: ""; position: absolute; top: 17px; right: 18px; width: 20px; height: 20px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--jy-color-border-strong, #c8ccd4); background: var(--jy-color-bg, #fff); }
+.setup-choice[aria-checked="true"]::after { border: 6px solid var(--jy-color-primary, #5b7a99); }
+.setup-choice-more::after { border: 0; background: none; content: "+"; font-size: 22px; line-height: 20px; text-align: center; color: var(--jy-color-text-muted, #5a6170); }
+.setup-choice-more[aria-expanded="true"]::after { content: "\2013"; }
+.setup-flow:not(.setup-flow-fields) .setup-provider-fields { display: none !important; }
+.setup-flow #wizard_from_address_container > label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.setup-flow .form-group:has(> .jy-help-trigger) { display: flex; flex-direction: column; align-items: flex-start; }
+.setup-flow .form-group:has(> .jy-help-trigger) > * { order: 2; }
+.setup-flow .form-group:has(> .jy-help-trigger) > label { order: 0; }
+.setup-flow .form-group:has(> .jy-help-trigger) > .jy-help-trigger { order: 1; margin: 0 0 8px; }
+.setup-flow .form-group:has(> .jy-help-trigger) > .form-control { width: 100%; }
+.setup-flow #ai_choice_container { display: flex; flex-direction: column; gap: 10px; }
+.setup-flow #ai_choice_container > .form-check { position: relative; display: flex; align-items: flex-start; gap: 12px; margin: 0; padding: 16px 18px; border: 1.5px solid var(--jy-color-border, #e1e4ea); border-radius: 12px; background: var(--jy-color-bg, #fff); cursor: pointer; transition: border-color .15s, background .15s; }
+.setup-flow #ai_choice_container > .form-check:hover { border-color: var(--jy-color-border-strong, #c8ccd4); }
+.setup-flow #ai_choice_container > .form-check:has(> input:checked) { border-color: var(--jy-color-primary, #5b7a99); background: color-mix(in srgb, var(--jy-color-primary, #5b7a99) 6%, var(--jy-color-bg, #fff)); }
+.setup-flow #ai_choice_container > .form-check > input { flex: none; margin: 3px 0 0; }
+.setup-flow #ai_choice_container > .form-check > label { flex: 1; margin: 0; font-weight: 600; line-height: 1.35; cursor: pointer; }
+.setup-flow #ai_choice_container > .form-check > label::after { content: ""; position: absolute; inset: 0; }
+.setup-flow #ai_choice_container .jy-radio-card-desc { display: block; margin-top: 3px; font-size: .9em; font-weight: 400; line-height: 1.5; color: var(--jy-color-text-muted, #5a6170); }
+.setup-flow[data-ai-flow] fieldset.jy-fieldset { border: 0; padding: 0; margin: 0; }
+.setup-flow[data-ai-flow] [id^="setup-ai-"] { margin-left: 0 !important; }
+.setup-flow[data-ai-flow]:not(.setup-flow-fields) [id^="setup-ai-"]:not(form) { display: none !important; }
+.setup-flow [data-ai-flow-decline] .btn { min-height: 0; padding: 8px 0; border: 0; background: none; box-shadow: none; font-weight: 500; color: var(--jy-color-text-muted, #5a6170); }
+.setup-flow [data-ai-flow-decline] .btn:hover { color: var(--jy-color-text, #1a1d23); text-decoration: underline; }
+.setup-flow-error { margin: 6px 0 0; color: var(--jy-color-danger, #c0281c); font-size: .9em; }
+.setup-nav-flow { justify-content: flex-start; gap: 16px; }
+.setup-nav-flow > :nth-child(2) { margin-left: auto; }
+.setup-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 14px; margin: 16px 0 20px; }
+.setup-facts section { background: var(--jy-bg-subtle, #f7f8fa); border-radius: 8px; padding: 14px 16px; }
+.setup-facts h6 { margin: 0 0 10px; font-size: .8em; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--jy-text-muted, #667085); }
+.setup-facts ul { list-style: none; margin: 0; padding: 0; }
+.setup-facts li { position: relative; padding-left: 30px; font-size: .93em; line-height: 1.45; }
+.setup-facts li + li { margin-top: 10px; }
+.setup-facts li::before { position: absolute; left: 0; top: 1px; width: 20px; height: 20px; border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; }
+.setup-facts li.is-yes::before { content: "\2713"; background: #dcf5e3; color: #17803d; }
+.setup-facts li.is-no::before { content: "\2715"; background: #fde4e1; color: #c0281c; }
 .setup-help { margin-top: 18px; text-align: center; }
 .setup-help .jy-support-help { padding: 4px 8px; border: 0; background: none; font-size: 0.9em; color: var(--jy-color-text-subtle, #667085); }
 .setup-help .jy-support-help:hover { background: none; color: var(--jy-color-text, #101828); text-decoration: underline; }

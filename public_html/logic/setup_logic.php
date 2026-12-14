@@ -6,6 +6,7 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.24 - the beta_permissions step's Connect saves no box: the step shows its boxes only once the site has asked
  * @version 2.23 - an action is taken only on a step the person is shown: a member could save the sending settings, a
  *                 plugin step's settings, or a site step's Not now (mail_send_save, step_settings_save, decline_step)
  * @version 2.22 - the beta_permissions step's Connect to getjoinery (btn_help_connect): saves the log box and asks
@@ -264,17 +265,16 @@ function setup_logic(array $input): LogicResult {
 		}
 	}
 
-	// Help from getjoinery (the beta_permissions step): managed settings, which the generic settings save
+	// Help from Joinery (the beta_permissions step): managed settings, which the generic settings save
 	// refuses, so the step has its own action (BetaPermissions holds the
 	// rules: emergency root access is shown only where the install offered
 	// it, and never turns back on once off).
 	if ($action === 'beta_permissions_save' && Access::decide(10, $session)) {
 		require_once(PathHelper::getIncludePath('includes/BetaPermissions.php'));
-		// Connect to getjoinery (specs/wizard_help_from_getjoinery.md): saves the
-		// log box beside it and asks the agent to join services_url, the
-		// request the Management Node page makes. It answers nothing else on
-		// the step, so it never retires the root password and the step stays
-		// open for Save and continue.
+		// Connect to getjoinery (specs/wizard_help_from_getjoinery.md): asks the
+		// agent to join services_url, the request the Management Node page
+		// makes. It saves and answers nothing on the step, so it never retires
+		// the root password; the step then shows its boxes for Save and continue.
 		if (!empty($input['btn_help_connect'])) {
 			$state = BetaPermissions::join_state();
 			if (HostedPlanNotice::hostedHere()) {
@@ -282,7 +282,6 @@ function setup_logic(array $input): LogicResult {
 			} elseif (in_array((string)($state['status'] ?? ''), array('connected', 'pending'), true)) {
 				$error = 'This site is already connected or connecting. See the Management Node page.';
 			} else {
-				BetaPermissions::set_log_access(!empty($input['allow_log_access']));
 				$refusal = BetaPermissions::ask_to_join((string)$settings->get_setting('services_url'));
 				if ($refusal !== null) {
 					$error = 'getjoinery\'s address on this site (services_url) cannot be used: ' . $refusal;

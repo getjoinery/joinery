@@ -51,6 +51,7 @@
  * and a prune empties the node's prefix — so the broker's ledger, its stale
  * runs and its chain retention do not apply.
  *
+ * @version 1.13 - the free mail allowance is given and taken back with the management of the site's server
  * @version 1.12 - a node-linked mail row at domain_added is asked of the provider hourly until it verifies
  *                (an own-Linode site's mail, specs/own_linode_we_install.md B5)
  * @version 1.11 - a row paid by a subscription takes the line's period end every pass (JoineryServicesFulfillment::
@@ -187,6 +188,10 @@ class ServiceTenantWatch {
 			$acted += JoineryServicesFulfillment::follow_line($row);
 		}
 		$acted += $this->refresh_allowance($row);
+		// The free mail allowance follows the management of the site's server.
+		if (JoineryServices::syncFreeMail($row, $now)) {
+			$acted++;
+		}
 
 		$client = $this->mail_client();
 

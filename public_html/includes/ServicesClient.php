@@ -16,6 +16,8 @@
  * sender domain; storeConnection() seals the pair; the daily poll writes the
  * banner settings from status().
  *
+ * @version 1.4 - mailOffered(): whether this site can offer the email service as a choice; signupUrl(): the operator's
+ *                forwarding address for an outside service's sign-up
  * @version 1.3 - enrolAi(): a bundle site collects its AI credit key (specs/hosted_ai_credit.md WP8)
  * @version 1.2 - applyShelfEnrolment() writes the `managed` backup target an enrol answers, and makes it where
  *                backups go; serviceTarget(); a released shelf switches that target off (specs/easy_signup_completion.md WP4)
@@ -55,6 +57,26 @@ class ServicesClient extends ServiceClient {
 	/** The account the site is linked to, as the Connect return recorded it. */
 	public static function account(): string {
 		return trim((string)Globalvars::get_instance()->get_setting('services_account', false, true));
+	}
+
+	/**
+	 * Where this site sends someone to open their own account at an outside
+	 * service: the operator's forwarding address, which adds the operator's
+	 * referral link where it has one. '' with no operator, and the caller
+	 * keeps the service's own address.
+	 */
+	public static function signupUrl(string $service): string {
+		$operator = self::operatorUrl();
+		return strpos($operator, 'https://') === 0
+			? $operator . '/server_manager/open?service=' . rawurlencode($service) : '';
+	}
+
+	/**
+	 * Whether this site can offer the email service as a choice: the provider
+	 * is among the ones the site has, and there is an operator to link to.
+	 */
+	public static function mailOffered(): bool {
+		return self::operatorUrl() !== '' && isset(EmailSender::getAvailableServices()[self::MAIL_SERVICE_KEY]);
 	}
 
 	/** The operator's base URL, or '' when unset. */

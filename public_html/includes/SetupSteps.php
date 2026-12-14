@@ -46,6 +46,7 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.43 - the beta_permissions step is titled Help from Joinery
  * @version 1.42 - 'chapter': each step names the part of setup it belongs to, and chapters() gives the wizard's
  *                 progress as chapters, in the order the viewer meets them
  * @version 1.41 - a plugin's steps are declared in plugin.json (contract setup_step); no bootstrap is loaded
@@ -890,7 +891,7 @@ class SetupSteps {
 			},
 		));
 
-		// Help from getjoinery: connecting the site to getjoinery for
+		// Help from Joinery: connecting the site to getjoinery for
 		// management, with log access under it, then what the owner lets a
 		// management node keep while Joinery is in beta. The step is itself the
 		// question, so it declares no decision (that would add a "Not now");
@@ -898,14 +899,14 @@ class SetupSteps {
 		// password the install kept stays kept, so ticking its box has
 		// something to keep.
 		self::register('beta_permissions', array(
-			'title' => 'Help from getjoinery',
+			'title' => 'Help from Joinery',
 			'chapter' => 'Updates',
 			'scope' => 'site',
 			'order' => 3,
 			'copy'  => '',
 			'render_file' => 'includes/setup_steps/beta_permissions.php',
 			'home_url' => '/admin/admin_management_node',
-			'dismiss_line' => 'Help from getjoinery is not answered.',
+			'dismiss_line' => 'Help from Joinery is not answered.',
 			// Stays up once answered: its Connect block follows the site's
 			// connection, which can change after the step is green.
 			'render_when_done' => true,
@@ -1119,11 +1120,7 @@ class SetupSteps {
 					return '';
 				}
 				if (EmailSender::transactionalSendBlocker() !== null || EmailSender::detectServiceType() === 'none') {
-					$line = "Your site needs a way to send mail. We recommend SMTP2GO, because the free plan sends 1,000 messages a month.";
-					if (class_exists('InboundEmailAlias')) {
-						$line .= " The address you choose also becomes a mailbox here — mail sent to it arrives at this site.";
-					}
-					return $line;
+					return "Your site needs a way to send mail.";
 				}
 				if ((string)Globalvars::get_instance()->get_setting('email_test_send_last_success') === '') {
 					// The panel leads with its own stage-specific intro (DNS
@@ -1195,7 +1192,7 @@ class SetupSteps {
 			'chapter' => 'Connect',
 			'scope' => 'user',
 			'order' => 60,
-			'copy'  => 'Your calendar is ready now. If you have an existing one, export it as an .ics file and drop it here; we can also email you reminders and a daily or weekly summary.',
+			'copy'  => 'Your calendar is ready now. If you have an existing one, export it as an .ics file and drop it here.',
 			'render_file' => 'includes/setup_steps/calendar.php',
 			'home_url' => '/profile/calendar_settings',
 			'dismiss_line' => 'Calendar reminders are not decided.',
