@@ -9,8 +9,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -21,10 +24,11 @@ import kotlinx.coroutines.launch
  * the API refuses them until it is settled, so the app shows only the website
  * page that settles it, signed in through the web-session bridge.
  *
- * When a page other than [SessionController.State.Held.settle] finishes
- * loading, the person has moved on: ask `auth/session` whether the hold is
- * over. Settled terms enter the app; a settled password change revoked the
- * key, so the app returns to sign-in (docs/api.md § auth/session).
+ * Every page load after the first asks `auth/session` whether the hold is
+ * over: settling may leave the person on the same page (a second factor set
+ * up on /profile/security reloads it). No hold enters the app; a settled
+ * password change revoked the key, so the app returns to sign-in
+ * (docs/api.md § auth/session).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -32,13 +36,14 @@ fun AccountHoldScreen(session: SessionController, held: SessionController.State.
     val scope = rememberCoroutineScope()
     val web = remember { WebSessionCoordinator(session.client) }
     val state = remember(held.settle) { WebPageState() }
-    val settlePath = held.settle.substringBefore('?')
+    // The settling page's own first load is not news; every load after it may be.
+    var loads by remember(held.settle) { mutableStateOf(0) }
 
     Scaffold(
         modifier = Modifier.testTag("account_hold"),
         topBar = {
             TopAppBar(
-                title = { Text(if (held.owed == "terms") "Terms" else "New password", maxLines = 1) },
+                title = { Text(holdTitle(held.owed), maxLines = 1) },
                 actions = {
                     TextButton(onClick = { scope.launch { session.logout() } }, modifier = Modifier.testTag("account_hold_sign_out")) {
                         Text("Sign out")
@@ -49,9 +54,18 @@ fun AccountHoldScreen(session: SessionController, held: SessionController.State.
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             Text(held.message, modifier = Modifier.padding(16.dp).testTag("account_hold_message"))
-            WebScreen(held.settle, session.client, web, state, onPageLoaded = { path ->
-                if (path != settlePath) scope.launch { session.checkHold() }
+            WebScreen(held.settle, session.client, web, state, onPageLoaded = {
+                loads += 1
+                if (loads > 1) scope.launch { session.checkHold() }
             })
         }
     }
+}
+
+/** The hold screen's title for what is owed (`data.owed`). */
+internal fun holdTitle(owed: String): String = when (owed) {
+    "terms" -> "Terms"
+    "password_change" -> "New password"
+    "second_factor" -> "Security"
+    else -> "Your account"
 }

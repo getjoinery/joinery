@@ -302,7 +302,7 @@ Create `theme/$THEME_NAME/theme.json` with minimal, accurate configuration:
 **Important field notes:**
 - `cssFramework`: Declares which CSS the theme's chrome loads — `"bootstrap"` for Bootstrap themes, `"html5"` for zero-dependency themes. This is independent of FormWriter.
 - `formWriterBase`: Always `"FormWriterV2HTML5"`. FormWriter renders semantic HTML5 regardless of the theme's `cssFramework`.
-- `publicPageBase`: Always use `"PublicPageBase"` (NOT PublicPageFalcon)
+- `publicPageBase`: Always use `"PublicPageBase"`
 - `styles` (optional): the theme's own stylesheets, e.g. `["assets/css/mytheme.css"]`. Core's page class (`includes/PublicPage.php`) links them after the kit and the plugins' stylesheets and before an applied look, each versioned by its file time. A theme with no `includes/PublicPage.php` of its own renders with core's page class, so its header, menus, member nav and footer come from core and the kit; a `styles` stylesheet and `brand_tokens` are then the theme's whole look (the `xandyliberato-html5` and `galactictribune-html5` themes are built this way). A theme with its own page class links its stylesheets itself. A theme's CSS is plain CSS of its own; a pre-built utility stylesheet is refused by `tests/integration/no_prebuilt_tailwind_test.php`.
 - `scripts` (optional): the theme's own script files, e.g. `["assets/js/mytheme.js"]`, relative to the theme directory. Core's page class links each in the page head, after the stylesheets, versioned by its file time, on every page the theme renders. Only `.js` files inside the theme that exist are linked. They load for a registered page theme only: a style theme runs nothing, and a theme carrying a `.js` file is a page theme. The admin pages have their own page class and never load them. A theme with its own `includes/PublicPage.php` links its scripts itself.
 - `publicPaths` (optional): the theme's own public pages for the sitemap and the SEO inventory, e.g. `["/pricing"]`. A theme view of a core page (its own index or blog) needs no entry; a view not declared is not listed. See [SEO Metadata](seo_metadata.md#what-is-enumerated).
@@ -459,7 +459,7 @@ Call it once in `public_header()`, immediately after your header markup and insi
 <?php $this->render_member_subnav($menu_data); ?>
 ```
 
-Pass the `$menu_data` your header already fetched; omit the argument and the method fetches its own. It emits nothing when the visitor is signed out or is outside `/profile` and `/drive`, so no guard of your own is needed.
+Pass the `$menu_data` your header already fetched; omit the argument and the method fetches its own. It emits nothing when the visitor is signed out or is outside the member area, so no guard of your own is needed.
 
 The default markup uses the shared kit classes (`.jy-member-subnav`, styled in `assets/css/joinery-styles.css`, which every theme loads) and sits in normal document flow. To pin it below a sticky header, add a rule in your theme CSS:
 
@@ -481,6 +481,19 @@ public function render_member_subnav($menu_data = NULL) {
 ```
 
 `tests/unit/member_subnav_coverage_test.php` fails the build if a theme defines `public_header()` without calling or overriding this, so a new theme cannot ship without the nav.
+
+#### Folding the Member Chrome
+
+On a member-area page the member can fold the header, the member section nav and the footer into one thin strip, and unfold them with one click. The choice is remembered in the browser (cookie `jy_chrome_min`), so the next member page is drawn folded from the start. Pages outside the member area are never folded.
+
+The core `PublicPage` does this. A theme that draws member pages (only while `member_area_app_chrome` is off) takes part with three calls and an attribute:
+
+- `<body class="... <?php echo $this->chrome_minimized() ? 'jy-chrome-min' : ''; ?>">`
+- `<?php $this->render_chrome_strip(); ?>` just before the header: the strip, shown only while folded.
+- `<?php $this->render_chrome_minimize_button(); ?>` inside the header: the button that folds it.
+- `data-jy-chrome` on the header and the footer (the base member nav markup carries it already). Everything so marked hides while `body.jy-chrome-min` is set.
+
+Each method emits nothing outside the member area. The styles are in the kit (`.jy-chrome-strip`, `.jy-chrome-minimize`), and `assets/js/script.js` handles the clicks. An app layout sized as the viewport minus the chrome above it adds `var(--jy-chrome-freed, 0px)`, the height folding gives back: `height: calc(100vh - 220px + var(--jy-chrome-freed, 0px))`.
 
 #### Content Container Pattern (BeginPage / EndPage)
 
@@ -765,7 +778,7 @@ tail -f /var/www/html/joinerytest/logs/error.log
 
 ## Important Notes
 
-1. **Always extend PublicPageBase directly** — never extend another theme's class (e.g. PublicPageFalcon). Each theme must be self-contained and inherit only from the framework base class. Inheriting from a sibling theme creates a hidden dependency on that theme's frontend framework (Bootstrap, etc.) and makes both themes harder to maintain independently.
+1. **Always extend PublicPageBase directly** — never extend another theme's class. Each theme must be self-contained and inherit only from the framework base class. Inheriting from a sibling theme creates a hidden dependency on that theme's frontend framework (Bootstrap, etc.) and makes both themes harder to maintain independently.
 2. **Always implement getTableClasses()** in PublicPage class
 3. **Always fix permissions** before testing (644 files, 755 directories)
 4. **Always use actual HTML** from source template, not placeholders
@@ -2071,7 +2084,7 @@ Use these as working examples when creating new HTML5 themes:
 
 ### What Went Wrong Initially
 
-1. **Wrong parent class:** Initially tried extending PublicPageFalcon instead of PublicPageBase
+1. **Wrong parent class:** Initially tried extending another theme's page class instead of PublicPageBase
 2. **Missing abstract method:** Forgot to implement getTableClasses() causing fatal error
 3. **Permission issues:** Files created with 0600 permissions, web server couldn't read them
 4. **Placeholder content:** Used generic HTML instead of actual theme layout

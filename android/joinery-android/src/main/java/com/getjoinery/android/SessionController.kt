@@ -197,8 +197,7 @@ class SessionController(
             State.Held(
                 hold?.get("owed")?.stringValue ?: "",
                 settle,
-                if (hold?.get("owed")?.stringValue == "terms") "Please accept the terms to continue."
-                else "Please choose a new password to continue.",
+                holdMessage(hold?.get("owed")?.stringValue ?: ""),
             )
         }
     }
@@ -240,6 +239,14 @@ class SessionController(
     }
 
     companion object {
+        /** What the hold screen says for what is owed (`auth/session` `hold.owed`). */
+        fun holdMessage(owed: String): String = when (owed) {
+            "terms" -> "Please accept the terms to continue."
+            "password_change" -> "Please choose a new password to continue."
+            "second_factor" -> "Please set up a second sign-in step (an authenticator app or a passkey) to continue."
+            else -> "Please finish this step on the website to continue."
+        }
+
         /** Production wiring: encrypted storage keyed to the app's package. */
         fun create(
             context: Context,

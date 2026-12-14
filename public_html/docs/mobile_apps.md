@@ -644,8 +644,9 @@ What the library provides:
 - **Account holds** — a 403 `AccountHold` on any call, or a `hold` in
   `auth/session` at launch or sign-in, puts the app in `State.Held`:
   `AccountHoldScreen` shows only the settling page (`data.settle`, through the
-  web-session bridge) and a Sign out button. When a different page finishes
-  loading it asks `auth/session` again: no hold enters the app; a settled
+  web-session bridge) and a Sign out button. Every page load after the first
+  asks `auth/session` again (settling a second factor can leave the person on
+  the same page): no hold enters the app; a settled
   password change revoked the key, so the 401 returns it to sign-in.
 - **Generic form renderer** — `FormScreen` fetches `GET /api/v1/form/{action}`,
   renders every schema-v1 field type (`docs/formwriter.md` § JSON Output Mode)

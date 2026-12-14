@@ -261,4 +261,10 @@ class SignInGatesTest {
         }
         assertNull(store.saved)
     }
+    @Test
+    fun aSecondFactorHoldGetsItsOwnWords() {
+        assertTrue(SessionController.holdMessage("second_factor").contains("second sign-in step"))
+        assertEquals("Security", holdTitle("second_factor"))
+        assertTrue(SessionController.holdMessage("something_new").isNotEmpty())
+    }
 }

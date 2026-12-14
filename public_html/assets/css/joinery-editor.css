@@ -5,7 +5,7 @@
  * One wrapper, .jy-ed[data-jy-editor="html|markdown"]; the view lives in
  * data-mode (html: visual|source; markdown: write|split|preview).
  *
- * @version 1.1.0 - the @ mention picker list
+ * @version 1.2.1 - content flow (lists, paragraph spacing) and icon-size SVGs inside the surface and preview
  */
 
 .jy-ed {
@@ -195,6 +195,43 @@
 .jy-ed[data-jy-editor="html"] .jy-ed-surface table { border-collapse: collapse; }
 .jy-ed[data-jy-editor="html"] .jy-ed-surface td,
 .jy-ed[data-jy-editor="html"] .jy-ed-surface th { border: 1px solid #dcdfe3; padding: 4px 8px; }
+
+/* Content flow for the visual surface and the markdown preview. A host
+ * theme's reset (the admin theme zeroes every margin and padding and drops
+ * list markers) must not change how the content reads while editing. */
+.jy-ed .jy-ed-surface p,
+.jy-ed .jy-ed-preview p,
+.jy-ed .jy-ed-surface h1, .jy-ed .jy-ed-surface h2, .jy-ed .jy-ed-surface h3,
+.jy-ed .jy-ed-surface h4, .jy-ed .jy-ed-surface h5, .jy-ed .jy-ed-surface h6,
+.jy-ed .jy-ed-preview h1, .jy-ed .jy-ed-preview h2, .jy-ed .jy-ed-preview h3,
+.jy-ed .jy-ed-preview h4, .jy-ed .jy-ed-preview h5, .jy-ed .jy-ed-preview h6,
+.jy-ed .jy-ed-surface pre,
+.jy-ed .jy-ed-preview pre { margin: 0 0 1em; }
+.jy-ed .jy-ed-surface ul,
+.jy-ed .jy-ed-surface ol,
+.jy-ed .jy-ed-preview ul,
+.jy-ed .jy-ed-preview ol { margin: 0 0 1em; padding-left: 1.75em; }
+.jy-ed .jy-ed-surface ul,
+.jy-ed .jy-ed-preview ul { list-style: disc; }
+.jy-ed .jy-ed-surface ol,
+.jy-ed .jy-ed-preview ol { list-style: decimal; }
+.jy-ed .jy-ed-surface ul ul,
+.jy-ed .jy-ed-preview ul ul { list-style: circle; }
+.jy-ed .jy-ed-surface ul ul ul,
+.jy-ed .jy-ed-preview ul ul ul { list-style: square; }
+.jy-ed .jy-ed-surface li ul, .jy-ed .jy-ed-surface li ol,
+.jy-ed .jy-ed-preview li ul, .jy-ed .jy-ed-preview li ol { margin-bottom: 0; }
+.jy-ed .jy-ed-surface li,
+.jy-ed .jy-ed-preview li { display: list-item; margin: 0 0 .25em; }
+
+/* An inline SVG with no size of its own (an icon the site theme sizes) would
+ * fill the surface's width; show it at icon size instead. */
+.jy-ed .jy-ed-surface svg:not([width]),
+.jy-ed .jy-ed-preview svg:not([width]) { width: 1.25em; }
+.jy-ed .jy-ed-surface svg:not([height]),
+.jy-ed .jy-ed-preview svg:not([height]) { height: 1.25em; }
+.jy-ed .jy-ed-surface svg,
+.jy-ed .jy-ed-preview svg { display: inline-block; vertical-align: -0.2em; }
 
 .jy-ed[data-jy-editor="html"] .jy-ed-panes > textarea { height: 500px; resize: none; }
 
