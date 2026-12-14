@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.53 - mail_log_summary: mail from the server's own accounts (own_mail); mailbox_status: what a domain does with mail for an address nobody created
  * @version 1.52 - a deploy-all publish's rollout is followed on the Upgrades page, where the Staged rollout page is merged
  * @version 1.51 - mailbox_status: the reports the site could not read this week (unread_reports), counts and the newest five
  * @version 1.50 - mail_log_summary: a blocklist refusal says which check listed it and the sending server's domain
@@ -1102,6 +1103,36 @@ if ($result) {
 						. '</td><td>' . htmlspecialchars($row['from_domain'] ?? '—') . '</td><td>' . htmlspecialchars($row['to_domain'] ?? '—') . '</td></tr>';
 				}
 				echo '</tbody></table>';
+			}
+			// Mail handed to the mail server on the machine itself. Only a
+			// system account's (a scheduled job, a system notice) is shown; the
+			// site's and a person's are a number each.
+			$om = $result_data['own_mail'] ?? null;
+			if (is_array($om)) {
+				$own_words = array('delivered' => 'delivered to the site', 'handler_refused' => 'refused by the site', 'deferred' => 'waiting for a retry',
+					'expired' => 'given up on', 'sent_out' => 'sent to another server', 'refused_out' => 'refused elsewhere', 'machine_mailbox' => 'left in a mailbox file on the machine');
+				$own_parts = array();
+				foreach ($om['counts'] as $k => $n) {
+					if ($n > 0) { $own_parts[] = htmlspecialchars($own_words[$k] ?? $k) . ' ' . number_format($n); }
+				}
+				echo '<div class="mt-3"><strong>Mail from this server\'s own accounts</strong> (scheduled jobs, system notices): '
+					. number_format($om['submitted']) . ' submitted' . ($own_parts ? '; ' . implode('; ', $own_parts) : '') . '.</div>';
+				if ($om['site_submitted'] > 0 || $om['other_submitted'] > 0) {
+					echo '<div class="small text-muted mt-1">The site handed over ' . number_format($om['site_submitted']) . ' and other accounts '
+						. number_format($om['other_submitted']) . ' more; those are counted and never shown.</div>';
+				}
+				if ($om['recent']) {
+					echo '<table class="table table-sm mt-2 mb-0"><thead><tr><th>Time (UTC)</th><th>Outcome</th><th>From</th><th>To</th></tr></thead><tbody>';
+					foreach ($om['recent'] as $row) {
+						$to = $row['to_role'] !== null ? $row['to_role'] . ($row['to_domain'] !== null ? ' at ' . $row['to_domain'] : '')
+							: ($row['to_domain'] !== null ? 'another address at ' . $row['to_domain'] : 'elsewhere');
+						echo '<tr><td class="small">' . htmlspecialchars(str_replace(array('T', 'Z'), array(' ', ''), $row['time'])) . '</td><td>'
+							. htmlspecialchars($own_words[$row['outcome']] ?? $row['outcome']) . '</td><td>'
+							. htmlspecialchars($row['notice'] ? 'the mail server (a notice that a message failed)' : ($row['from_role'] ?? 'a system account'))
+							. '</td><td>' . htmlspecialchars($to) . '</td></tr>';
+					}
+					echo '</tbody></table>';
+				}
 			}
 			echo '<div class="small text-muted mt-2">' . (!empty($result_data['covers_window'])
 				? 'The machine\'s journal covers the whole window.'

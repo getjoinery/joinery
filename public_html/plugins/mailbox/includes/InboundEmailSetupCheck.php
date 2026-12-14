@@ -31,6 +31,7 @@
  * the user TO the relay end state, so mid-cutover guidance already names the
  * relay. Topology is deployment-level; security level is per-domain.
  *
+ * @version 1.81 - domain.own_mail: whether the machine's own mail to root (scheduled jobs, system notices) has anywhere to go
  * @version 1.80 - the Deliverability reports row shows whenever reports have arrived, even when the DMARC lookup fails
  * @version 1.79 - the relay's security fixes row (relaySecurityFixesResult): its hourly check, critical fixes waiting,
  *                 and a newer early-fix list it refused (specs/security_fixes_on_relay_and_dns.md RQ1)
@@ -2723,6 +2724,9 @@ class InboundEmailSetupCheck {
 			: $this->r('domain.mydestination', $domain, 'domain', 'No mydestination conflict', self::REQUIRED, self::PASS,
 				$domain . ' is not in Postfix mydestination.');
 
+		// The machine's own mail to root, on the one domain it is addressed to.
+		foreach ($this->ownMailRows($domain, $model) as $r) { $out[] = $r; }
+
 		// Automated mail identity — the machine sender
 		// (specs/mailbox_machine_sender_card.md). Rows appear only where the
 		// site's system mail actually lives, so nine hosted domains never get
@@ -2777,6 +2781,99 @@ class InboundEmailSetupCheck {
 	 *     of another registered domain — the parent's card owns the question.
 	 *   - unrelated domain: no rows.
 	 */
+	/**
+	 * For a test: the domain this machine's own mail is addressed to, in place
+	 * of asking Postfix. Null asks Postfix.
+	 */
+	public static $own_mail_domain_for_test = null;
+
+	/**
+	 * The domain Postfix puts after a bare account name: where mail a scheduled
+	 * job or a system notice sends to "root" is addressed. Its myorigin, read
+	 * expanded; Debian's default is a file holding the name. '' when unknown.
+	 */
+	private function ownMailDomain(): string {
+		if (self::$own_mail_domain_for_test !== null) {
+			return strtolower(trim((string)self::$own_mail_domain_for_test));
+		}
+		$o = array();
+		exec('postconf -x -h myorigin 2>/dev/null', $o);
+		$v = trim(implode('', $o));
+		if ($v !== '' && $v[0] === '/') {
+			$v = is_readable($v) ? trim((string)file_get_contents($v)) : '';
+		}
+		return strtolower($v);
+	}
+
+	/**
+	 * The "This server's own mail" row: whether mail the machine itself sends to
+	 * root (scheduled jobs, system notices) has anywhere to go. Shown only for
+	 * the domain that mail is addressed to, on a site with its own mail server.
+	 *
+	 * It passes when a root mailbox keeps the mail or forwards to an address
+	 * that has confirmed, or, with no root mailbox, when the domain keeps or
+	 * forwards mail for addresses nobody created
+	 * (InboundEmailDomain::unmatched_policy()). Otherwise the mail is refused,
+	 * thrown away or accepted and sent nowhere, and the row says which. Reads
+	 * only: nothing is asked to confirm from here.
+	 *
+	 * @return array zero or one check row
+	 */
+	private function ownMailRows($domain, $model): array {
+		if (!$model || !$model->get('ied_is_enabled')) {
+			return array();
+		}
+		if (self::$own_mail_domain_for_test === null && !$this->hasMailServer()) {
+			return array();
+		}
+		if ($this->ownMailDomain() !== $domain) {
+			return array();
+		}
+		$label = 'This server\'s own mail';
+		$what = 'Mail this server sends to root (scheduled jobs, system notices) ';
+		$row = function ($status, $summary, $fix = null) use ($domain, $label, $what) {
+			return array($this->r('domain.own_mail', $domain, 'domain', $label, self::RECOMMENDED, $status, $what . $summary, '', $fix));
+		};
+		$unconfirmed = 'is accepted and sent nowhere until the forwarding address confirms.';
+
+		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_aliases_class.php'));
+		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_forward_destinations_class.php'));
+		list($root) = InboundEmailAlias::resolveRecipient(intval($model->key), 'root');
+		if ($root) {
+			if ((string)$root->get('iea_delivery_mode') !== InboundEmailAlias::MODE_FORWARD || !$root->forwarding_offered()) {
+				return $row(self::PASS, 'is kept in the root mailbox.');
+			}
+			foreach ($root->get_destinations_array() as $dest) {
+				$dest = strtolower(trim((string)$dest));
+				$known = $dest === '' ? null : InboundForwardDestination::find(intval($model->key), intval($root->key), $dest);
+				if ($known && $known->is_confirmed()) {
+					return $row(self::PASS, 'is forwarded by the root mailbox.');
+				}
+			}
+			return $row(self::WARN, $unconfirmed, array(
+				'text' => 'Open the root mailbox and send its forwarding address the confirmation again, or have it keep a copy.',
+				'link' => array('url' => '/plugins/mailbox/admin/admin_mailbox_alias?iea_inbound_email_alias_id=' . intval($root->key), 'label' => 'Open the root mailbox')));
+		}
+
+		$add_root = array(
+			'text' => 'Add a mailbox named root on ' . $domain . ' and give yourself access, or have the domain keep mail for addresses nobody created (Catch-All Mode: Store).',
+			'link' => array('url' => '/plugins/mailbox/admin/admin_mailbox_alias?domain_id=' . intval($model->key), 'label' => 'Add a root mailbox'));
+		switch ($model->unmatched_policy()) {
+			case InboundEmailDomain::UNMATCHED_STORE:
+				return $row(self::PASS, 'is kept with the domain\'s other mail for addresses nobody created.');
+			case InboundEmailDomain::UNMATCHED_FORWARD:
+				return $row(self::PASS, 'is forwarded to the domain\'s catch-all address.');
+			case InboundEmailDomain::UNMATCHED_FORWARD_UNCONFIRMED:
+				return $row(self::WARN, $unconfirmed, array(
+					'text' => 'Open the domain and send its catch-all address the confirmation again.',
+					'link' => array('url' => '/plugins/mailbox/admin/admin_mailbox_domains?ied_inbound_email_domain_id=' . intval($model->key), 'label' => 'Open the domain')));
+			case InboundEmailDomain::UNMATCHED_REFUSE:
+				return $row(self::WARN, 'is refused: there is no root mailbox on ' . $domain . ' and the domain refuses addresses it does not have.', $add_root);
+			default:
+				return $row(self::WARN, 'is accepted and thrown away: there is no root mailbox on ' . $domain . '.', $add_root);
+		}
+	}
+
 	private function machineSenderRows($domain, $model): array {
 		require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
 		$default_from = trim((string)$this->settings->get_setting('defaultemail'));

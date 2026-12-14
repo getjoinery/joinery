@@ -10,11 +10,20 @@
  * the delivery handler or refused by Postfix and why, and the newest 20
  * outcomes with their time and the sender's and recipient's domains.
  *
+ * And what became of mail handed to Postfix on the machine itself (own_mail).
+ * Mail a system account submitted (a scheduled job, a system notice) is
+ * counted by outcome, with the newest 10. Mail the site's web user or a
+ * person's account submitted is a number only: no outcome, no row.
+ *
  * Nothing in the answer is text Postfix or another server wrote: every value
  * is a compiled word, a count, a time to the minute, or a domain read from a
  * fixed field and checked against the domain pattern (a recipient domain only
  * when it is one of the site's own mail domains). No IP address, hostname,
- * greeting name, local part, Message-ID, queue id or size ever leaves.
+ * greeting name, Message-ID, queue id or size ever leaves. Of a local part,
+ * one thing only: on a row about a system account's own mail, which of
+ * MLS_ROLES it is, when the address is at one of the site's own mail domains
+ * (or is the bare account name the submission carried). Mail from outside,
+ * mail the site sent and mail a person sent never carry one.
  *
  * Run by the agent as root (the journal), behind the site owner's log-access
  * switch. Prints one JSON object; exit 0 on an answer (a refusal is an
@@ -37,6 +46,21 @@
  *     deferred = waiting for a retry at the end of the window;
  *   - a refusal before a queue id is one outcome per rejected recipient line.
  *
+ * Own mail (specs/mailbox_unclaimed_and_own_mail_words.md WP2):
+ *   - a pickup line's uid decides: a system account (under
+ *     MLS_PERSON_UID_FROM) that is neither the web user nor the relay's
+ *     sealer is the machine; those two carry the site's and members' mail and
+ *     are the site; the rest, and every line when the web user's uid is
+ *     unknown, is other;
+ *   - a notice Postfix writes about a machine message (or about its notice)
+ *     is counted with it; a notice about any other message is not tracked.
+ *     A notice has the null sender: deliveries seen before Postfix named it
+ *     are its own only when the message they belong to had that sender;
+ *   - every start of a message (client=, pickup, cleanup's message-id line
+ *     for a queue id not just started) replaces what was tracked under that
+ *     queue id, so no message inherits another's entry.
+ *
+ * @version 1.4.0 - own_mail: mail a system account handed to Postfix, by outcome, with a role word from MLS_ROLES; the site's and other accounts' submissions as counts
  * @version 1.3.1 - the domain pattern ends at the end of the string (a trailing newline passed it); the web user's run is read with a limit on size and time
  * @version 1.3.0 - root is core-only: the site's mail domains come from a web-user run of this file (--site-domains), read as checked data; a run that cannot get them is an error, never 'no postfix'
  * @version 1.2.0 - a blocklist refusal says which check fired (matched) and the verified sender server's registrable domain (client_domain); a line with a second '; from=<' tail has no fields
@@ -51,8 +75,31 @@ if (PHP_SAPI !== 'cli') {
 }
 
 /** The identifiers this Postfix logs under, asked of the journal as fixed matches. */
-const MLS_IDENTIFIERS = array('postfix/smtpd', 'postfix/cleanup', 'postfix/qmgr', 'postfix/pipe',
+const MLS_IDENTIFIERS = array('postfix/smtpd', 'postfix/pickup', 'postfix/cleanup', 'postfix/qmgr', 'postfix/pipe',
 	'postfix/smtp', 'postfix/error', 'postfix/bounce', 'postfix/local');
+
+/** What becomes of a message a system account handed to Postfix. */
+const MLS_OWN_OUTCOMES = array('delivered', 'handler_refused', 'deferred', 'expired', 'sent_out', 'refused_out', 'machine_mailbox');
+
+/**
+ * The names this machine's own software mails as or to. A local part is sent
+ * only as one of these words, and only on a row about a system account's own
+ * mail. JobResultProcessor::MAIL_LOG_ROLES is the same list.
+ */
+const MLS_ROLES = array('root', 'www-data', 'postgres', 'postfix', 'nobody', 'daemon', 'mailer-daemon', 'postmaster');
+
+/**
+ * The relay's sealer: a system account that hands members' forwarded mail to
+ * Postfix (provision_relay.sh, relay-sealer/forward.go). Its submissions are
+ * the site's kind wherever it exists: a number, never a row.
+ */
+const MLS_RELAY_USER = 'joinery-relay';
+
+/** A submitting uid from here up is a person's account, never a system one. */
+const MLS_PERSON_UID_FROM = 1000;
+
+/** At most this many rows about the machine's own mail. */
+const MLS_OWN_RECENT = 10;
 
 /** At most this many journal entries are read. */
 const MLS_MAX_ENTRIES = 50000;
@@ -225,6 +272,41 @@ function mls_domain(?string $address): ?string {
 		return null;
 	}
 	return $d;
+}
+
+/**
+ * Which of MLS_ROLES an address's local part is, or null. The local part is
+ * lowercased and cut at the first '+'. An address with a domain counts only
+ * when that domain is one of the site's own mail domains; one with no domain
+ * (the account name a pickup line carries) only when $bare_ok. What is
+ * returned is the compiled word, never the field.
+ *
+ * @param array $hosted the site's own mail domains as keys, lowercased
+ */
+function mls_role(?string $address, array $hosted, bool $bare_ok = false): ?string {
+	if ($address === null || $address === '') {
+		return null;
+	}
+	$at = strrpos($address, '@');
+	if ($at === false) {
+		if (!$bare_ok) {
+			return null;
+		}
+		$local = $address;
+	} else {
+		$d = mls_domain($address);
+		if ($d === null || !isset($hosted[$d])) {
+			return null;
+		}
+		$local = substr($address, 0, $at);
+	}
+	$local = strtolower($local);
+	$plus = strpos($local, '+');
+	if ($plus !== false) {
+		$local = substr($local, 0, $plus);
+	}
+	$i = array_search($local, MLS_ROLES, true);
+	return $i === false ? null : MLS_ROLES[$i];
 }
 
 /**
@@ -407,8 +489,10 @@ function mls_message($entry): string {
  * @param string[] $hosted    the site's own mail domains, lowercased
  * @param bool     $truncated whether the read stopped at MLS_MAX_ENTRIES
  * @param int|null $journal_first the journal's own oldest entry (any unit), unix seconds; null when unknown
+ * @param int|null $web_uid   the site's web user's uid; null when unknown (then no submission is a system account's)
+ * @param int|null $relay_uid the relay sealer's uid; null where that account does not exist
  */
-function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, bool $truncated = false, ?int $journal_first = null): array {
+function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, bool $truncated = false, ?int $journal_first = null, ?int $web_uid = null, ?int $relay_uid = null): array {
 	$window_start = $now - $hours * 3600;
 	$hosted = array_fill_keys(array_map('strtolower', $hosted), true);
 	$to_domain = function (?string $address) use ($hosted) {
@@ -421,13 +505,36 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 	$connections = 0;
 	$dropped = 0;
 	$outcomes = array();     // each: [ts, outcome, reason, code, from_domain, to_domain, matched, client_domain]
-	$messages = array();     // qid => {inbound, from_domain, rcpts: [to => [status, ts]]}
+	// qid => {kind, inbound, cleaned, from_domain, from_role, rcpts: [to => [status, ts]]}
+	// kind: smtp (a client= line), machine (a system account's pickup line),
+	// notice (Postfix's own, about a machine message), unknown (anything else:
+	// tracked only so a later line can name it a notice, and never reported).
+	$messages = array();
 	$conns = array();        // smtpd pid => {counted, queued, tls}
+	$own = array();          // each: [ts, outcome, notice, from_role, to_role, to_domain]
+	$own_submitted = array('submitted' => 0, 'site_submitted' => 0, 'other_submitted' => 0);
+	$entry_of = function (string $kind, bool $inbound = false, ?string $from_role = null, bool $cleaned = false) {
+		return array('kind' => $kind, 'inbound' => $inbound, 'cleaned' => $cleaned, 'from_domain' => null,
+			'from_role' => $from_role, 'null_sender' => false, 'rcpts' => array());
+	};
 
-	$finish = function (string $qid) use (&$messages, &$outcomes, $window_start, $to_domain) {
+	$finish = function (string $qid) use (&$messages, &$outcomes, &$own, $window_start, $to_domain, $hosted) {
 		$msg = $messages[$qid] ?? null;
 		unset($messages[$qid]);
-		if ($msg === null || !$msg['inbound']) {
+		if ($msg === null) {
+			return;
+		}
+		if ($msg['kind'] === 'machine' || $msg['kind'] === 'notice') {
+			foreach ($msg['rcpts'] as $to => $last) {
+				list($status, $ts) = $last;
+				if ($ts < $window_start) {
+					continue;
+				}
+				$own[] = array($ts, $status, $msg['kind'] === 'notice', $msg['from_role'], mls_role((string)$to, $hosted), $to_domain((string)$to));
+			}
+			return;
+		}
+		if ($msg['kind'] !== 'smtp' || !$msg['inbound']) {
 			return;
 		}
 		foreach ($msg['rcpts'] as $to => $last) {
@@ -484,7 +591,7 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 			if (preg_match('/^([0-9A-Za-z]+): client=/', $msg, $m)) {
 				$ip = mls_client_ip($msg, ': client=');
 				// A short queue id is reused once removed: a new client= starts a new message.
-				$messages[$m[1]] = array('inbound' => $ip !== null && !mls_loopback($ip), 'from_domain' => null, 'rcpts' => array());
+				$messages[$m[1]] = $entry_of('smtp', $ip !== null && !mls_loopback($ip));
 				if (isset($conns[$pid])) {
 					$conns[$pid]['queued'] = true;
 				}
@@ -520,6 +627,77 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 		$qid = $m[1];
 		$rest = $m[2];
 
+		if ($ident === 'postfix/pickup') {
+			// Mail handed to Postfix on the machine. Whose it is is the uid:
+			// only a system account's is followed. The site's and a person's
+			// are counted and nothing more, and each start clears whatever
+			// was tracked under its queue id.
+			if (strpos($rest, 'uid=') !== 0) {
+				continue;
+			}
+			$uid = null;
+			$from = null;
+			if (preg_match('/^uid=(\d{1,10}) from=<([^<>]*)>$/', $rest, $u)) {
+				$uid = (int)$u[1];
+				$from = $u[2];
+			}
+			if ($uid !== null && $web_uid !== null && ($uid === $web_uid || ($relay_uid !== null && $uid === $relay_uid))) {
+				$kind = 'site_submitted';
+			} elseif ($uid !== null && $web_uid !== null && $uid < MLS_PERSON_UID_FROM) {
+				$kind = 'submitted';
+			} else {
+				$kind = 'other_submitted';
+			}
+			if ($in_window) {
+				$own_submitted[$kind]++;
+			}
+			if ($kind === 'submitted') {
+				$messages[$qid] = $entry_of('machine', false, mls_role($from, $hosted, true));
+			} else {
+				unset($messages[$qid]);
+			}
+			continue;
+		}
+
+		if ($ident === 'postfix/cleanup') {
+			// Every message passes cleanup once, after its client= or pickup
+			// line when it has one. A message-id line for a queue id that is
+			// not tracked, or whose entry already passed cleanup (an entry left
+			// by a missed "removed" line), starts a message of unknown origin.
+			if (strpos($rest, 'message-id=') === 0) {
+				if (isset($messages[$qid]) && !$messages[$qid]['cleaned']) {
+					$messages[$qid]['cleaned'] = true;
+				} else {
+					$messages[$qid] = $entry_of('unknown', false, null, true);
+				}
+			}
+			continue;
+		}
+
+		if ($ident === 'postfix/bounce') {
+			// Postfix names the notice it wrote about a message. The notice is
+			// followed only when it is about a system account's message, or
+			// about such a notice; any other notice is about a member's or a
+			// stranger's mail and is not tracked.
+			if (preg_match('/^(?:sender|postmaster) non-delivery notification: ([0-9A-Za-z]+)$/', $rest, $n)) {
+				$parent = $messages[$qid]['kind'] ?? null;
+				if ($parent === 'machine' || $parent === 'notice') {
+					// Deliveries collected before this line are the notice's own
+					// only when the message they belong to had the null sender,
+					// as a notice does. An entry left under this queue id by a
+					// message with a sender (a member's, the site's) hands over
+					// nothing, even when the lines between went missing.
+					$was = $messages[$n[1]] ?? null;
+					$rcpts = ($was !== null && $was['kind'] === 'unknown' && $was['null_sender']) ? $was['rcpts'] : array();
+					$messages[$n[1]] = $entry_of('notice', false, null, true);
+					$messages[$n[1]]['rcpts'] = $rcpts;
+				} else {
+					unset($messages[$n[1]]);
+				}
+			}
+			continue;
+		}
+
 		if ($ident === 'postfix/qmgr') {
 			if ($rest === 'removed') {
 				$finish($qid);
@@ -527,6 +705,7 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 			}
 			if (isset($messages[$qid]) && preg_match('/^from=<([^<>]*)>, size=\d+, nrcpt=\d+ \(queue active\)$/', $rest, $f)) {
 				$messages[$qid]['from_domain'] = mls_domain($f[1]);
+				$messages[$qid]['null_sender'] = $f[1] === '';
 			}
 			// The queue lifetime ran out: every recipient still deferred is given up on.
 			if (isset($messages[$qid]) && preg_match('/^from=<[^<>]*>, status=expired, returned to sender$/', $rest)) {
@@ -548,6 +727,19 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 			$relay = $d[2];
 			$status = $d[3];
 			$joinery = $relay === 'joinery';
+			if ($messages[$qid]['kind'] !== 'smtp') {
+				// A system account's message, a notice, or one not yet known to
+				// be either: it may leave the machine or land in a local mailbox.
+				if ($status === 'deferred') {
+					$outcome = 'deferred';
+				} elseif ($status === 'sent') {
+					$outcome = $joinery ? 'delivered' : ($relay === 'local' ? 'machine_mailbox' : 'sent_out');
+				} else {
+					$outcome = $joinery ? 'handler_refused' : ($relay === 'none' ? 'expired' : 'refused_out');
+				}
+				$messages[$qid]['rcpts'][$to] = array($outcome, $ts);
+				continue;
+			}
 			if ($status === 'sent' && $joinery) {
 				$messages[$qid]['rcpts'][$to] = array('delivered', $ts);
 			} elseif ($status === 'bounced' && $joinery) {
@@ -590,6 +782,17 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 		$recent[] = $row;
 	}
 
+	$own_counts = array_fill_keys(MLS_OWN_OUTCOMES, 0);
+	foreach ($own as $o) {
+		$own_counts[$o[1]]++;
+	}
+	usort($own, function ($a, $b) { return $b[0] <=> $a[0]; });
+	$own_recent = array();
+	foreach (array_slice($own, 0, MLS_OWN_RECENT) as $o) {
+		$own_recent[] = array('time' => gmdate('Y-m-d\TH:i\Z', $o[0]), 'outcome' => $o[1], 'notice' => $o[2],
+			'from_role' => $o[3], 'to_role' => $o[4], 'to_domain' => $o[5]);
+	}
+
 	// How far back the answer can see: the journal's own first entry, or the
 	// window's start when the journal reaches further. The lookback hours are
 	// read only to join lines; they are not coverage.
@@ -602,8 +805,18 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 		'dropped_connections' => $dropped,
 		'counts'              => $counts,
 		'recent'              => $recent,
+		'own_mail'            => $own_submitted + array('counts' => $own_counts, 'recent' => $own_recent),
 		'truncated'           => $truncated,
 	);
+}
+
+/** An account's uid, or null when there is no such account or it cannot be read. */
+function mls_uid_of(string $account): ?int {
+	if (!function_exists('posix_getpwnam')) {
+		return null;
+	}
+	$pw = posix_getpwnam($account);
+	return (is_array($pw) && isset($pw['uid']) && is_int($pw['uid'])) ? $pw['uid'] : null;
 }
 
 /**
@@ -693,7 +906,7 @@ try {
 		echo json_encode(array('hours' => $hours, 'refused' => 'journal_unreadable')) . "\n";
 		exit(0);
 	}
-	echo json_encode(mls_summarize($entries, $hours, time(), $hosted, (bool)$truncated, mls_journal_first())) . "\n";
+	echo json_encode(mls_summarize($entries, $hours, time(), $hosted, (bool)$truncated, mls_journal_first(), mls_uid_of(DeploymentHelper::WEB_USER), mls_uid_of(MLS_RELAY_USER))) . "\n";
 } catch (\Throwable $e) {
 	echo 'ERROR: the mail log could not be summarised: ' . get_class($e) . "\n";
 	exit(1);

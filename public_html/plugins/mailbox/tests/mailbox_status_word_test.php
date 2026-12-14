@@ -37,6 +37,7 @@
  * and the query never names dvr_raw_report or dvr_parse_error.
  *
  * @version 1.3 - unread_reports
+ * @version 1.3 - each domain's unmatched word
  * @version 1.2 - every silent nameserver asked once however many the zone has; catch_all
  * @version 1.1 - arrival counts, nameserver reasons, TCP 53 probe
  * @version 1.0
@@ -182,6 +183,11 @@ check($row !== null && $row['mailboxes'] === 2 && $row['mailboxes_never_received
 check(is_string($row['last_received_time'] ?? null) && preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/', $row['last_received_time']),
 	'the newest arrival, cut to the minute', json_encode($row['last_received_time'] ?? null));
 check(strpos($out, '@') === false, 'no @ anywhere in the no-domain answer');
+$words = array('store', 'forward', 'forward_unconfirmed', 'refuse', 'drop');
+$all_words = true;
+foreach ($j['domains'] ?? array() as $r) { $all_words = $all_words && in_array($r['unmatched'] ?? null, $words, true); }
+check($all_words && $row['unmatched'] === $d->unmatched_policy(),
+	'every domain says what mail for an address nobody created gets, as one of five words', json_encode($row['unmatched'] ?? null));
 
 $aliases = new MultiInboundEmailAlias(array('domain_id' => (int)$d->key, 'deleted' => false));
 $badge = array();

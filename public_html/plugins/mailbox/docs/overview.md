@@ -1378,6 +1378,22 @@ Each domain also has a **catch-all mode** (`ied_catch_all_mode`):
 - **`forward`** — send unmatched recipients to `ied_catch_all_address`, once the person at it confirms. With no catch-all address, `ied_reject_unmatched` decides: on, they are refused during the SMTP conversation (see **Unknown recipients are refused during the SMTP conversation**); off, they are accepted and dropped.
 - **`store`** — persist every unmatched recipient on the domain to the local mailbox. This is the equivalent of a Mailgun wildcard `forward()` route. `ied_reject_unmatched` is ignored when catch-all mode is `store`.
 
+A domain is created with catch-all mode `store` by every path that creates one: the Domains page's form, the setup wizard, the Setup tab's add-domain fix and `mailbox_provision_domain()`.
+
+**What an unclaimed address gets is one answer.** `InboundEmailDomain::unmatched_policy()` returns it as a word, and the router routes by it, the `mailbox_status` agent word reports it and the Setup tab's own-mail row reads it:
+
+| Word | When |
+|---|---|
+| `store` | catch-all mode is `store`; or a catch-all address is set on a domain that may not forward (`forwarding_offered()` is false) |
+| `forward` | a catch-all address is set and has confirmed |
+| `forward_unconfirmed` | a catch-all address is set and has not confirmed: the mail is accepted, logged `unconfirmed` and sent nowhere |
+| `refuse` | no catch-all address, `ied_reject_unmatched` on |
+| `drop` | no catch-all address, `ied_reject_unmatched` off |
+
+The method only reads. An address that was never asked to confirm is asked when mail arrives for it (`ForwardConfirmation::partition()`), not when the word is read.
+
+**The server's own mail.** Mail a scheduled job or a system notice sends to `root` is addressed to `root@` Postfix's `myorigin`, which on a site whose mail hostname is its mail domain is the site's own domain. The Setup tab's **This server's own mail** row (`domain.own_mail`, recommended, on that one domain, where the site has its own mail server) says whether that mail has anywhere to go. It passes when a `root` mailbox keeps the mail or forwards to an address that has confirmed, or, with no `root` mailbox, when `unmatched_policy()` is `store` or `forward`. Otherwise it warns, saying whether the mail is refused, thrown away, or accepted and sent nowhere, with the page that fixes it.
+
 ## Local Mailbox
 
 Locally-stored inbound messages are read in the **Mailbox Reader** at
@@ -2661,10 +2677,25 @@ Turning it back on for an existing domain requires a recent identity
 confirmation; turning it off never does — withdrawing permission must not be
 harder than giving it.
 
-With the switch off, the AI panel on a mailbox of that domain shows only its
-heading, greyed; hovering it names the domain and says the administrator
-turned AI off. For an operator who can change it (`config:write`), clicking
-the heading opens that domain's settings page, where the switch is.
+A mailbox sealed at a protection level of its own (a pulled-in mailbox set to
+Private on its IMAP account's form, whatever its domain's level) has a switch
+of its own, `iea_ai_processing_enabled`, under its protection choice on that
+form. It is off until turned on, and the domain's switch does not reach it:
+the domain's answer was given for the domain's mail, never for a mailbox
+protected separately. Turning it on for an existing mailbox asks the same
+identity confirmation. A mailbox inheriting its domain's level answers with
+the domain's switch. `InboundEmailAlias::ai_processing_allowed()` is the one
+rule (`ai_switch_is_own()` says which switch applies), and
+`MailboxAliasConfig`'s level, sealed-at-rest and AI answers ask the mailbox,
+so a sealed mailbox on a Standard domain needs its reader's window like any
+other. How far the mail may travel stays the domain's consent, below.
+
+With the switch off, the AI panel on the mailbox shows only its heading,
+greyed; hovering it names the mail (the domain's, or the one mailbox) and says
+the administrator turned AI off. For an operator who can change it
+(`config:write`), clicking the heading opens the page where the switch is: the
+domain's settings, or the mailbox's IMAP account form
+(`MailboxAliasConfig::aiOffSwitch()`).
 
 A second, separate answer — `ied_ai_processing_consent` — says how far the
 domain's mail may travel to be read by a model: `local` (hardware the operator
@@ -6334,7 +6365,9 @@ to a user, with no page or session plumbing:
 
 - `mailbox_provision_domain($domain_name)` — ensures the domain row exists
   (files fleet domain claims on creation, exactly like a check row's
-  add-domain fix).
+  add-domain fix). A hosted domain is created with a storing catch-all, as the
+  Domains page's Add Domain form offers, so mail for an address nobody created
+  (the server's own mail to `root`, `abuse@`) is kept in its Unmatched box.
 - `mailbox_provision_mailbox($domain_name, $local_part, $user_id)` — domain +
   store alias + access grant in one call.
 

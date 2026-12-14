@@ -83,6 +83,7 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.63 - mail no mailbox answers is routed by InboundEmailDomain::unmatched_policy()
  * @version 1.62 - mail for a Fortress address no live mailbox answers is reported (held once the
  *   anchor refuses; specs/fortress_new_material_anchors.md section 4)
  * @version 1.61 - the delivery-failure notice is unrecorded: it carries the inbound message (specs/email_outbox.md)
@@ -391,35 +392,40 @@ class InboundEmailRouter {
 			// While the anchor only logs, it is reported and goes on as before.
 			$this->holdFortressAddress($local_part, $domain);
 
-			// Catch-all branch
-			$catch_all_mode = $domain->get('ied_catch_all_mode') ?: InboundEmailDomain::CATCHALL_FORWARD;
-
-			if ($catch_all_mode === InboundEmailDomain::CATCHALL_STORE) {
-				// Store every unmatched recipient — supersedes ied_reject_unmatched.
-				return $this->handleStoreOnly($parsed, $raw_email, $envelope_recipient, $domain, null, $auth, $content_spam);
-			}
-
-			$catch_all = $domain->get('ied_catch_all_address');
-			if ($catch_all) {
-				if (!$domain->forwarding_offered()) {
-					// Sealed to a key the server does not hold (Fortress, or Seal at
-					// the relay): a forward would hand out a readable copy, so the
-					// mail is kept here instead.
+			// What becomes of mail no mailbox answers is the domain's one answer
+			// (InboundEmailDomain::unmatched_policy()), which the status word
+			// and the Setup tab report too.
+			switch ($domain->unmatched_policy()) {
+				case InboundEmailDomain::UNMATCHED_STORE:
+					// A storing catch-all, or a forwarding address on a domain
+					// sealed to a key the server does not hold (Fortress, or Seal
+					// at the relay): a forward would hand out a readable copy, so
+					// the mail is kept here instead.
+					if ((string)$domain->get('ied_catch_all_mode') === InboundEmailDomain::CATCHALL_STORE) {
+						return $this->handleStoreOnly($parsed, $raw_email, $envelope_recipient, $domain, null, $auth, $content_spam);
+					}
 					return $this->handleStoreOnly($parsed, $raw_email, $envelope_recipient, $domain, null, $auth, $content_spam,
 						self::FORWARD_NOT_OFFERED);
-				}
-				return $this->forwardToCatchAll($parsed, $raw_email, $envelope_recipient, $domain, $catch_all, $auth, $content_spam);
-			}
 
-			// No match. postmaster is accepted on every domain (RFC 5321 §4.5.1,
-			// and our DMARC rua) by the SMTP-time recipient lookup too; a report
-			// to it was filed above, and anything else to it is dropped here.
-			if ($domain->get('ied_reject_unmatched') && $local_part !== 'postmaster') {
-				$this->logTransaction($parsed, null, InboundEmailLog::STATUS_REJECTED, $envelope_recipient, null, 'No matching alias', $domain->key);
-				return 67; // Reject
-			} else {
-				$this->logTransaction($parsed, null, InboundEmailLog::STATUS_DISCARDED, $envelope_recipient, null, null, $domain->key);
-				return 0; // Discard silently
+				case InboundEmailDomain::UNMATCHED_FORWARD:
+				case InboundEmailDomain::UNMATCHED_FORWARD_UNCONFIRMED:
+					// forwardToCatchAll() makes its own confirmation split: it asks an
+					// address that was never asked, and logs the mail unconfirmed.
+					return $this->forwardToCatchAll($parsed, $raw_email, $envelope_recipient, $domain,
+						$domain->get('ied_catch_all_address'), $auth, $content_spam);
+
+				case InboundEmailDomain::UNMATCHED_REFUSE:
+					// postmaster is accepted on every domain (RFC 5321 §4.5.1, and
+					// our DMARC rua) by the SMTP-time recipient lookup too; a report
+					// to it was filed above, and anything else to it is dropped here.
+					if ($local_part !== 'postmaster') {
+						$this->logTransaction($parsed, null, InboundEmailLog::STATUS_REJECTED, $envelope_recipient, null, 'No matching alias', $domain->key);
+						return 67; // Reject
+					}
+					// fall through: postmaster with no mailbox is dropped
+				default:
+					$this->logTransaction($parsed, null, InboundEmailLog::STATUS_DISCARDED, $envelope_recipient, null, null, $domain->key);
+					return 0; // Discard silently
 			}
 		}
 

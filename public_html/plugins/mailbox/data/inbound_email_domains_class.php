@@ -43,6 +43,7 @@
  * Either one hardens its holders (userHasHardenedDomain): short unlock-window
  * caps.
  *
+ * @version 1.21 - unmatched_policy(): what becomes of mail for an address no mailbox answers, the one answer the router, the status word and the Setup tab read
  * @version 1.20 - $anchor_fact = 'domain': every row carries a Fortress anchor seal
  *   (ied_anchor_seal, ied_anchor_counter; specs/fortress_new_material_anchors.md); security_level() checks it
  * @version 1.19 - save() pushes the relay map again: the class's own save() had hidden the trait's
@@ -592,6 +593,44 @@ class InboundEmailDomain extends SystemBase {
 	 */
 	function forwarding_offered(): bool {
 		return !$this->is_fortress() && !$this->relay_seals_to_owner();
+	}
+
+	const UNMATCHED_STORE = 'store';
+	const UNMATCHED_FORWARD = 'forward';
+	const UNMATCHED_FORWARD_UNCONFIRMED = 'forward_unconfirmed';
+	const UNMATCHED_REFUSE = 'refuse';
+	const UNMATCHED_DROP = 'drop';
+
+	/**
+	 * What becomes of mail for an address on this domain that no mailbox
+	 * answers, as one word. The router decides by it, and the status word and
+	 * the Setup tab report it, so the three cannot disagree:
+	 *
+	 *   store               kept in the domain's Unmatched box: the catch-all
+	 *                       stores, or it has a forwarding address the domain
+	 *                       may not forward to (forwarding_offered() is false)
+	 *   forward             sent on to the catch-all address, which has confirmed
+	 *   forward_unconfirmed accepted and sent nowhere: the address has not confirmed
+	 *   refuse              no catch-all address, Reject Unmatched on
+	 *   drop                no catch-all address, Reject Unmatched off
+	 *
+	 * Reads only: an address that was never asked to confirm is not asked here
+	 * (ForwardConfirmation::partition() does that when mail arrives). postmaster
+	 * is the router's own exception to refuse.
+	 */
+	function unmatched_policy(): string {
+		if ((string)$this->get('ied_catch_all_mode') === self::CATCHALL_STORE) {
+			return self::UNMATCHED_STORE;
+		}
+		$address = strtolower(trim((string)$this->get('ied_catch_all_address')));
+		if ($address !== '') {
+			if (!$this->forwarding_offered()) {
+				return self::UNMATCHED_STORE;
+			}
+			$row = $this->key ? InboundForwardDestination::find(intval($this->key), null, $address) : null;
+			return ($row && $row->is_confirmed()) ? self::UNMATCHED_FORWARD : self::UNMATCHED_FORWARD_UNCONFIRMED;
+		}
+		return $this->get('ied_reject_unmatched') ? self::UNMATCHED_REFUSE : self::UNMATCHED_DROP;
 	}
 
 	/**

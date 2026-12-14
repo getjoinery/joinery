@@ -9,7 +9,9 @@
  * may ask about without probing. Each domain carries how many enabled
  * mailboxes it has, how many no mail has ever reached (the Accounts badge's
  * question, over the same address list), how many messages reached it in the
- * last 7 days and when the newest did: counts and one time, never an address.
+ * last 7 days and when the newest did: counts and one time, never an address;
+ * and what mail for an address nobody created gets (unmatched: one word from
+ * InboundEmailDomain::unmatched_policy(), never the catch-all address).
  * unread_reports: the deliverability reports the site filed unread
  * (mbs_unread_reports()): per hosted domain, a count per reason word over the
  * last 7 days, and the newest 5 in closed shapes.
@@ -51,6 +53,7 @@
  * else `other` or absent. The script never selects dvr_raw_report or
  * dvr_parse_error. No owner switch: counts and shapes about machine reports.
  *
+ * @version 1.4.0 - each domain says what mail for an address nobody created gets (unmatched)
  * @version 1.3.0 - unread_reports: counts per hosted domain per reason word, the newest 5 in closed shapes
  *   (specs/agent_words_outbox_email_window.md WP4)
  * @version 1.2.0 - every silent nameserver skipped however many the zone has; tcp_53 unreachable; catch_all
@@ -437,6 +440,9 @@ try {
 				'domain'    => (string)$d->get('ied_domain'),
 				'enabled'   => (bool)$d->get('ied_is_enabled'),
 				'protected' => (bool)$d->get('ied_is_protected_identity'),
+				// What mail for an address nobody created gets: store, forward,
+				// forward_unconfirmed, refuse or drop. Never the catch-all address.
+				'unmatched' => $d->unmatched_policy(),
 			) + mbs_domain_arrivals($d);
 			if (count($domains) >= 100) {
 				break;

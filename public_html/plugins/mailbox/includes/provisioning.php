@@ -16,6 +16,7 @@
  * file only creates aliases, it never edits an existing alias's
  * destinations or delivery mode.
  *
+ * @version 1.5 - a hosted domain is created keeping mail for addresses nobody created (a storing catch-all)
  * @version 1.4 - a domain under an internationalized top-level name (xn--) is accepted
  * @version 1.3 - a plus-tagged address (name+tag@…) is refused as a connected
  *                mailbox with the fix named: connect the base address, which
@@ -36,6 +37,9 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_mail
  * Ensure a receiving domain exists. Reuses an existing registration; on
  * creation, files fleet domain claims exactly as the Setup tab's add_domain
  * action always has.
+ *
+ * A hosted domain is created with a storing catch-all: mail for an address
+ * nobody created is kept in the domain's Unmatched box.
  *
  * $imap_source shapes the CREATING save: a provider domain (gmail.com) is not
  * an identity this deployment holds, so it is born flagged as an IMAP source,
@@ -66,6 +70,12 @@ function mailbox_provision_domain(string $domain_name, bool $imap_source = false
 			$domain->set('ied_domain', $domain_name);
 			$domain->set('ied_is_enabled', true);
 			$domain->set('ied_reject_unmatched', !$imap_source);
+			if (!$imap_source) {
+				// A hosted domain keeps mail for addresses nobody created, as the
+				// Domains page's Add Domain form offers: the server's own mail
+				// to root, abuse@ and the like arrive on a new site.
+				$domain->set('ied_catch_all_mode', InboundEmailDomain::CATCHALL_STORE);
+			}
 			if ($imap_source) {
 				$domain->set('ied_is_imap_source', true);
 				$domain->set('ied_security_level', InboundEmailDomain::LEVEL_STANDARD);

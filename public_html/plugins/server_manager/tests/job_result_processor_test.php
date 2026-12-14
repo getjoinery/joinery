@@ -2694,7 +2694,7 @@ $mba = JobResultProcessor::sanitise_mailbox_status(array('mailbox' => 'active', 
 			'received_7d' => 0, 'last_received_time' => '2026-11-28T11:02Z', 'arrivals' => 'unreadable', 'capped' => false),
 		array('domain' => 'd.example', 'enabled' => true, 'protected' => false))));
 list($da, $db, $dc, $dd) = $mba['domains'];
-check($da === array('domain' => 'a.example', 'enabled' => true, 'protected' => false, 'catch_all' => false, 'mailboxes' => 1, 'mailboxes_never_received' => 1,
+check($da === array('domain' => 'a.example', 'enabled' => true, 'protected' => false, 'catch_all' => false, 'unmatched' => null, 'mailboxes' => 1, 'mailboxes_never_received' => 1,
 	'received_7d' => 0, 'last_received_time' => null, 'arrivals' => 'read', 'capped' => false),
 	'arrival counts kept as ints, nothing else (no address)', var_export($da, true));
 check($db['mailboxes_never_received'] === null && $db['received_7d'] === null && $db['last_received_time'] === null && $db['capped'] === false,
@@ -2748,6 +2748,64 @@ check(JobResultProcessor::sanitise_mail_log_summary(array('hours' => 24, 'refuse
 	&& JobResultProcessor::sanitise_mail_log_summary(array('refused' => '<b>x</b>'))['refused'] === 'refused'
 	&& JobResultProcessor::sanitise_mail_log_summary('x') === array('read' => false),
 	'a refusal from its closed set; anything else is plain refused; not JSON is not read');
+
+// mailbox_status: what a domain does with mail for an address nobody created.
+$um = JobResultProcessor::sanitise_mailbox_status(array('mailbox' => 'active', 'window_days' => 7, 'corrections' => array(), 'corpus' => array(), 'policy' => array(),
+	'domains' => array(
+		array('domain' => 'a.example', 'enabled' => true, 'protected' => false, 'unmatched' => 'refuse', 'catch_all' => false, 'mailboxes' => 1,
+			'mailboxes_never_received' => 0, 'received_7d' => 0, 'last_received_time' => null, 'arrivals' => 'read', 'capped' => false),
+		array('domain' => 'b.example', 'enabled' => true, 'protected' => false, 'unmatched' => 'forward to bob@x.example', 'catch_all' => true, 'mailboxes' => 1,
+			'mailboxes_never_received' => 0, 'received_7d' => 0, 'last_received_time' => null, 'arrivals' => 'read', 'capped' => false),
+		array('domain' => 'c.example', 'enabled' => true, 'protected' => false, 'unmatched' => 'store', 'catch_all' => true, 'mailboxes' => 1,
+			'mailboxes_never_received' => 0, 'received_7d' => 0, 'last_received_time' => null, 'arrivals' => 'read', 'capped' => false))))['domains'];
+check($um[0]['unmatched'] === 'refuse' && $um[1]['unmatched'] === null && $um[2]['unmatched'] === 'store', 'unmatched: one of five words, anything else dropped', var_export(array_column($um, 'unmatched'), true));
+check(strpos(JobResultProcessor::mailbox_arrival_words($um[0]), 'mail for any other address is refused') !== false
+	&& strpos(JobResultProcessor::mailbox_arrival_words($um[1]), 'catch-all, whose mail is not counted') !== false
+	&& strpos(JobResultProcessor::mailbox_arrival_words($um[2]), 'mail for any other address is kept and is not counted') !== false,
+	'the word in words; a row without one reads as before');
+check(array_keys(JobResultProcessor::MAILBOX_UNMATCHED_WORDS) === JobResultProcessor::MAILBOX_UNMATCHED, 'every unmatched word has its sentence');
+if (class_exists('InboundEmailDomain')) {
+	check(JobResultProcessor::MAILBOX_UNMATCHED === array(InboundEmailDomain::UNMATCHED_STORE, InboundEmailDomain::UNMATCHED_FORWARD, InboundEmailDomain::UNMATCHED_FORWARD_UNCONFIRMED,
+		InboundEmailDomain::UNMATCHED_REFUSE, InboundEmailDomain::UNMATCHED_DROP), 'the plane\'s words are the site\'s (InboundEmailDomain::unmatched_policy())');
+}
+
+// mail_log_summary own_mail: counts, ten rows at most, a role only from the list and only here.
+$own_rows = array();
+for ($i = 0; $i < 12; $i++) {
+	$own_rows[] = array('time' => '2026-12-08T17:' . str_pad((string)$i, 2, '0', STR_PAD_LEFT) . 'Z', 'outcome' => 'handler_refused', 'notice' => false,
+		'from_role' => 'root', 'to_role' => 'root', 'to_domain' => 'home.example.org');
+}
+$own_rows[1] = array('time' => '2026-12-08T17:01Z', 'outcome' => 'handler_refused', 'notice' => 'yes', 'from_role' => 'bob.smith', 'to_role' => 'root@home.example.org',
+	'to_domain' => 'bob@evil.example', 'to' => 'bob@home.example.org');
+$own_rows[2] = array('time' => '2026-12-08T17:02Z', 'outcome' => 'forwarded', 'to_role' => 'root');
+$own_rows[3] = array('time' => '2026-12-08T17:03Z', 'outcome' => 'sent_out', 'notice' => true, 'from_role' => 'abuse', 'to_role' => 'security', 'to_domain' => null);
+$mlo = JobResultProcessor::sanitise_mail_log_summary(array('hours' => 24, 'counts' => array(),
+	'recent' => array(array('time' => '2026-12-08T17:00Z', 'outcome' => 'refused', 'reason' => 'unknown_recipient', 'code' => '5xx', 'from_domain' => 'gmail.com',
+		'to_domain' => 'home.example.org', 'to_role' => 'root', 'from_role' => 'root')),
+	'own_mail' => array('submitted' => 3, 'site_submitted' => '4', 'other_submitted' => -1, 'who' => 'bob',
+		'counts' => array('handler_refused' => 2, 'sent_out' => '1', 'forwarded' => 9), 'recent' => $own_rows)));
+$mo = $mlo['own_mail'];
+check(!array_key_exists('to_role', $mlo['recent'][0]) && !array_key_exists('from_role', $mlo['recent'][0]), 'a role on a row about mail from outside is dropped');
+check($mo['submitted'] === 3 && $mo['site_submitted'] === 0 && $mo['other_submitted'] === 0 && !isset($mo['who'])
+	&& $mo['counts'] === array('delivered' => 0, 'handler_refused' => 2, 'deferred' => 0, 'expired' => 0, 'sent_out' => 0, 'refused_out' => 0, 'machine_mailbox' => 0),
+	'own_mail counts: non-negative ints of the compiled outcomes, nothing else', var_export($mo, true));
+check(count($mo['recent']) === 9, 'ten rows read at most, and one with an unknown outcome dropped', (string)count($mo['recent']));
+check($mo['recent'][1] === array('time' => '2026-12-08T17:01Z', 'outcome' => 'handler_refused', 'notice' => false, 'from_role' => null, 'to_role' => null, 'to_domain' => null),
+	'a name off the list, a role holding an @, a domain holding an @ and an unknown field are dropped', var_export($mo['recent'][1], true));
+check($mo['recent'][2]['from_role'] === null && $mo['recent'][2]['to_role'] === null && $mo['recent'][2]['notice'] === true,
+	'abuse and security are not on the list', var_export($mo['recent'][2], true));
+check(strpos(json_encode($mlo), 'bob') === false && strpos(json_encode($mlo), '@') === false, 'no name and no address anywhere');
+check(JobResultProcessor::sanitise_mail_log_summary(array('hours' => 24, 'counts' => array()))['own_mail'] === null, 'a node whose script sends no own_mail: null, and the page says nothing');
+$mls_script = dirname(PathHelper::getIncludePath('includes/PathHelper.php'), 3) . '/maintenance_scripts/sysadmin_tools/mail_log_summary.php';
+if (is_file($mls_script)) {
+	$src = (string)file_get_contents($mls_script);
+	check(preg_match('/const MLS_ROLES = array\(([^)]*)\);/', $src, $rm) === 1
+		&& array_map(function ($w) { return trim($w, " '"); }, explode(',', $rm[1])) === JobResultProcessor::MAIL_LOG_ROLES,
+		'the plane\'s role list is the node script\'s (MLS_ROLES)');
+	check(preg_match('/const MLS_OWN_OUTCOMES = array\(([^)]*)\);/', $src, $om2) === 1
+		&& array_map(function ($w) { return trim($w, " '"); }, explode(',', $om2[1])) === JobResultProcessor::MAIL_LOG_OWN_OUTCOMES,
+		'and its outcome list (MLS_OWN_OUTCOMES)');
+}
 
 // mail_test_send: sent with its token, or a refusal from the closed set.
 $mt = JobResultProcessor::sanitise_mail_test_send(array('domain' => 'example.com', 'sent' => true, 'token' => '0123456789abcdef',

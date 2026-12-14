@@ -35,6 +35,7 @@
  *
  * Run: php tests/run.php --only=plugins/mailbox/tests/recipient_lookup_test.php
  *
+ * @version 1.3 - unmatched_policy(): the one word the router routes by; the Setup tab's row for the machine's own mail to root
  * @version 1.2 - reads the restrictions through postconf_set, the installer's only writer of main.cf settings
  * @version 1.1 - the pull routes transport mail through the router: a dropped postmaster
  *   message is 'routed', its drop in the routing log
@@ -193,6 +194,85 @@ harness_set_setting_mem('mailbox_srs_enabled', '1');
 check($router->processEmail($raw($srs), $srs) === 0,
 	'an SRS bounce address with SRS on goes to the SRS handling (an invalid one is dropped)');
 check(SRSRewriter::isSRSAddress('srs0=h=tt=x.com=y@' . $fwd), 'an SRS address is recognised in any case, as the lookup does');
+
+section('What an unclaimed address gets is one answer (InboundEmailDomain::unmatched_policy())');
+
+$policy = function (string $name): string { return InboundEmailDomain::GetByDomain($name)->unmatched_policy(); };
+$dest_rows = function () use ($db, $domain_ids): int {
+	return (int)$db->query('SELECT count(*) FROM ifd_inbound_forward_destinations WHERE ifd_ied_inbound_email_domain_id IN ('
+		. implode(',', array_map('intval', $domain_ids)) . ')')->fetchColumn();
+};
+$fresh = rlk_domain('fresh', $suffix, array('ied_reject_unmatched' => true, 'ied_catch_all_mode' => 'forward',
+	'ied_catch_all_address' => 'never-asked@example.net'), $domain_ids);
+$before = $dest_rows();
+check($policy($reject) === 'refuse' && $policy($store) === 'store' && $policy($discard) === 'drop', 'refuse, store and drop from the settings that cause them');
+check($policy($fresh) === 'forward_unconfirmed', 'a forwarding address that has not confirmed: accepted and sent nowhere');
+check($dest_rows() === $before, 'asking writes nothing and asks nobody to confirm');
+$fresh_model = InboundEmailDomain::GetByDomain($fresh);
+$confirmed = new InboundForwardDestination(NULL);
+$confirmed->set('ifd_ied_inbound_email_domain_id', (int)$fresh_model->key);
+$confirmed->set('ifd_destination', 'never-asked@example.net');
+$confirmed->set('ifd_status', InboundForwardDestination::STATUS_CONFIRMED);
+$confirmed->save();
+check($policy($fresh) === 'forward', 'once the address has confirmed: forward');
+$sealed = InboundEmailDomain::GetByDomain($fresh);
+$sealed->set('ied_security_level', InboundEmailDomain::LEVEL_FORTRESS);
+check($sealed->unmatched_policy() === 'store', 'a domain that may not forward keeps the mail, whatever its catch-all address says');
+check($router->processEmail($raw('anyone@' . $reject), 'anyone@' . $reject) === 67
+	&& $router->processEmail($raw('anyone@' . $store), 'anyone@' . $store) === 0
+	&& $router->processEmail($raw('anyone@' . $discard), 'anyone@' . $discard) === 0,
+	'and the router does what the word says: refuse is a refusal, store and drop are accepted');
+
+section('The Setup tab says whether the machine\'s own mail to root has anywhere to go');
+
+require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailSetupCheck.php'));
+$own_row = function (string $name, ?string $addressed_to = null) {
+	InboundEmailSetupCheck::$own_mail_domain_for_test = $addressed_to ?? $name;
+	$engine = InboundEmailSetupCheck::readOnly();
+	$rows = array();
+	foreach ($engine->runDomainChecks($name) as $r) {
+		if ($r['id'] === 'domain.own_mail') { $rows[] = $r; }
+	}
+	InboundEmailSetupCheck::$own_mail_domain_for_test = null;
+	return $rows;
+};
+harness_defer(function () { InboundEmailSetupCheck::$own_mail_domain_for_test = null; });
+$r = $own_row($reject);
+check(count($r) === 1 && $r[0]['status'] === 'warn' && $r[0]['severity'] === 'recommended' && strpos($r[0]['summary'], 'is refused') !== false
+	&& strpos($r[0]['fix']['link']['url'], 'admin_mailbox_alias?domain_id=') !== false, 'no root mailbox on a refusing domain: a warning, with the way to add one', json_encode($r));
+check($own_row($reject, 'other.example') === array(), 'no row on a domain the machine\'s mail is not addressed to');
+$r = $own_row($discard);
+check($r[0]['status'] === 'warn' && strpos($r[0]['summary'], 'thrown away') !== false, 'a domain that drops: said so');
+$r = $own_row($store);
+check($r[0]['status'] === 'pass', 'a storing catch-all keeps it');
+$unconf = rlk_domain('unconf', $suffix, array('ied_reject_unmatched' => true, 'ied_catch_all_mode' => 'forward',
+	'ied_catch_all_address' => 'never-asked@example.net'), $domain_ids);
+$before = $dest_rows();
+$r = $own_row($unconf);
+check($r[0]['status'] === 'warn' && strpos($r[0]['summary'], 'sent nowhere until the forwarding address confirms') !== false
+	&& strpos($r[0]['fix']['link']['url'], 'admin_mailbox_domains') !== false, 'an unconfirmed catch-all address: its own words and its own fix', json_encode($r));
+check($own_row($fresh)[0]['status'] === 'pass', 'a confirmed catch-all address forwards it');
+rlk_alias($reject, 'root', true);
+check($own_row($reject)[0]['status'] === 'pass', 'a root mailbox that keeps the mail');
+$root_fwd = new InboundEmailAlias(NULL);
+$root_fwd->set('iea_ied_inbound_email_domain_id', (int)InboundEmailDomain::GetByDomain($discard)->key);
+$root_fwd->set('iea_alias', 'root');
+$root_fwd->set('iea_delivery_mode', 'forward');
+$root_fwd->set('iea_destinations', 'ops@example.net');
+$root_fwd->set('iea_is_enabled', true);
+$root_fwd->save();
+$r = $own_row($discard);
+check($r[0]['status'] === 'warn' && strpos($r[0]['summary'], 'sent nowhere') !== false
+	&& strpos($r[0]['fix']['link']['url'], 'iea_inbound_email_alias_id=' . (int)$root_fwd->key) !== false,
+	'a root mailbox that only forwards, to an address that has not confirmed: the same warning, pointing at the mailbox', json_encode($r));
+$ok = new InboundForwardDestination(NULL);
+$ok->set('ifd_ied_inbound_email_domain_id', (int)InboundEmailDomain::GetByDomain($discard)->key);
+$ok->set('ifd_iea_inbound_email_alias_id', (int)$root_fwd->key);
+$ok->set('ifd_destination', 'ops@example.net');
+$ok->set('ifd_status', InboundForwardDestination::STATUS_CONFIRMED);
+$ok->save();
+check($own_row($discard)[0]['status'] === 'pass', 'and passes once one address has confirmed');
+check($dest_rows() === $before + 1, 'the row asks nobody to confirm: the only new destination row is the one this test saved');
 
 section('Behind a relay: postmaster carried in is filed if a report, dropped otherwise');
 

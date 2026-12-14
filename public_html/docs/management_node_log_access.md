@@ -80,6 +80,20 @@ The last 200 lines of:
   e2scrub_all and man-db
 - The mail apps gateway, where it runs
 
+The mail server's log, where the site receives mail with its own mail server,
+is never sent as lines. It is summarised over up to the last week: how many
+connections came, how many messages were delivered, deferred or refused and
+why, and for the newest 20 the time, the sender's domain and which of the
+site's mail domains it was for. For a sender a blocklist refused, the domain of
+the sending server too. Never an address, an IP address, or anything a message
+says.
+
+It also counts the mail the server itself handed to its mail server. For mail a
+system account sent (a scheduled job, a system notice), the newest 10 with the
+time, what became of each, and whether it was to or from one of a fixed list of
+system names (root, postmaster and the like) at the site's own domain. Mail the
+site or a person's account sent is a number only.
+
 ### Host configuration files
 
 The first 400 lines of:

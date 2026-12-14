@@ -14,6 +14,7 @@
  * counting rule, and that nothing a remote server or Postfix wrote — no IP,
  * hostname, local part, Message-ID or queue id — reaches the answer.
  *
+ * @version 1.5 - own_mail: system accounts' mail by outcome with a role word, the site's and other accounts' as counts (mail_log_summary.php 1.4.0)
  * @version 1.4 - the site's mail domains come from a web-user run, read as checked data (mail_log_summary.php 1.3.0)
  * @version 1.3 - a blocklist refusal's matched word and client_domain; a hostile greeting
  * @version 1.2 - a mailbox pulled over IMAP is not one of the site's domains
@@ -314,5 +315,223 @@ if (!(function_exists('posix_geteuid') && posix_geteuid() === 0)) {
 	check($code === 0 && $parsed !== null && $parsed['mailbox'] === class_exists('MultiInboundEmailDomain'),
 		'the site-domains run prints an answer the other run accepts', substr((string)$printed, 0, 200));
 }
+
+// ---------------------------------------------------------------------------
+section('Own mail: what a system account handed to Postfix');
+
+// Line forms as Postfix 3.10 wrote them on a test machine (pickup's uid= and
+// from=<account>, the notice's cleanup and qmgr lines BEFORE the bounce line
+// that names it, the notice's delivery after its parent is removed).
+$own_entries = array();
+$o = function (int $ago, string $ident, string $msg) use (&$own_entries, $t) {
+	$own_entries[] = array('__REALTIME_TIMESTAMP' => $t($ago), 'SYSLOG_IDENTIFIER' => $ident, '_PID' => '900', 'MESSAGE' => $msg);
+};
+$pipe = function (string $qid, string $to, string $status, string $relay = 'joinery', string $orig = '') {
+	$dsn = $status === 'sent' ? '2.0.0' : ($status === 'deferred' ? '4.3.0' : '5.1.1');
+	return $qid . ': to=<' . $to . '>,' . ($orig !== '' ? ' orig_to=<' . $orig . '>,' : '') . ' relay=' . $relay
+		. ', delay=0.09, delays=0.04/0.01/0/0.04, dsn=' . $dsn . ', status=' . $status . ' (text Postfix wrote)';
+};
+$web_uid = 33;
+$mk = array();   // where each numbered group of lines starts
+$grp = function (int $from, int $to) use (&$own_entries, &$mk) { return array_slice($own_entries, $mk[$from], $mk[$to] - $mk[$from]); };
+
+$mk[1] = count($own_entries);
+// 1. cron mails root: refused by the handler, and the notice to root is refused too.
+$o(900, 'postfix/pickup', 'M1AAAAAAAAA: uid=0 from=<root>');
+$o(900, 'postfix/cleanup', 'M1AAAAAAAAA: message-id=<20261214134548.M1AAAAAAAAA@home.example.org>');
+$o(900, 'postfix/qmgr', 'M1AAAAAAAAA: from=<root@home.example.org>, size=258, nrcpt=1 (queue active)');
+$o(900, 'postfix/pipe', $pipe('M1AAAAAAAAA', 'root@home.example.org', 'bounced', 'joinery', 'root'));
+$o(900, 'postfix/cleanup', 'N1AAAAAAAAA: message-id=<20261214134548.N1AAAAAAAAA@home.example.org>');
+$o(900, 'postfix/qmgr', 'N1AAAAAAAAA: from=<>, size=2146, nrcpt=1 (queue active)');
+$o(900, 'postfix/bounce', 'M1AAAAAAAAA: sender non-delivery notification: N1AAAAAAAAA');
+$o(900, 'postfix/qmgr', 'M1AAAAAAAAA: removed');
+$o(899, 'postfix/pipe', $pipe('N1AAAAAAAAA', 'root@home.example.org', 'bounced'));
+// ...and the notice's own notice to the postmaster, which is kept.
+$o(899, 'postfix/cleanup', 'N2AAAAAAAAA: message-id=<x.N2AAAAAAAAA@home.example.org>');
+$o(899, 'postfix/bounce', 'N1AAAAAAAAA: postmaster non-delivery notification: N2AAAAAAAAA');
+$o(899, 'postfix/qmgr', 'N1AAAAAAAAA: removed');
+$o(898, 'postfix/pipe', $pipe('N2AAAAAAAAA', 'Postmaster+notice@home.example.org', 'sent'));
+$o(898, 'postfix/qmgr', 'N2AAAAAAAAA: removed');
+
+$mk[2] = count($own_entries);
+// 2. The site (the web user) sends through local sendmail: a count, no row, and none for its notice.
+$o(800, 'postfix/pickup', 'S1AAAAAAAAA: uid=33 from=<www-data>');
+$o(800, 'postfix/cleanup', 'S1AAAAAAAAA: message-id=<member-mail@home.example.org>');
+$o(800, 'postfix/qmgr', 'S1AAAAAAAAA: from=<www-data@home.example.org>, size=267, nrcpt=1 (queue active)');
+$o(800, 'postfix/pipe', $pipe('S1AAAAAAAAA', 'root@home.example.org', 'bounced'));
+$o(800, 'postfix/cleanup', 'S2AAAAAAAAA: message-id=<x.S2AAAAAAAAA@home.example.org>');
+$o(800, 'postfix/bounce', 'S1AAAAAAAAA: sender non-delivery notification: S2AAAAAAAAA');
+$o(800, 'postfix/qmgr', 'S1AAAAAAAAA: removed');
+$o(799, 'postfix/pipe', $pipe('S2AAAAAAAAA', 'www-data@home.example.org', 'bounced'));
+$o(799, 'postfix/qmgr', 'S2AAAAAAAAA: removed');
+
+$mk[3] = count($own_entries);
+// 3. A person's account, and a line whose uid does not read: other.
+$o(700, 'postfix/pickup', 'P1AAAAAAAAA: uid=1000 from=<person>');
+$o(700, 'postfix/cleanup', 'P1AAAAAAAAA: message-id=<p1@home.example.org>');
+$o(700, 'postfix/pipe', $pipe('P1AAAAAAAAA', 'root@home.example.org', 'sent'));
+$o(700, 'postfix/qmgr', 'P1AAAAAAAAA: removed');
+$o(699, 'postfix/pickup', 'P2AAAAAAAAA: uid=x0 from=<root>');
+$o(699, 'postfix/pipe', $pipe('P2AAAAAAAAA', 'root@home.example.org', 'sent'));
+$o(699, 'postfix/qmgr', 'P2AAAAAAAAA: removed');
+
+$mk[4] = count($own_entries);
+// 4. System mail that leaves, waits, lands in a machine mailbox, and is refused elsewhere.
+$o(600, 'postfix/pickup', 'M2AAAAAAAAA: uid=0 from=<root>');
+$o(600, 'postfix/cleanup', 'M2AAAAAAAAA: message-id=<m2@home.example.org>');
+$o(600, 'postfix/smtp', $pipe('M2AAAAAAAAA', 'ops-person@elsewhere.example.net', 'sent', 'mx.elsewhere.example.net[198.51.100.77]:25'));
+$o(600, 'postfix/smtp', $pipe('M2AAAAAAAAA', 'root@elsewhere.example.net', 'bounced', 'mx.elsewhere.example.net[198.51.100.77]:25'));
+$o(600, 'postfix/smtp', $pipe('M2AAAAAAAAA', 'later@elsewhere.example.net', 'deferred', 'mx.elsewhere.example.net[198.51.100.77]:25'));
+$o(600, 'postfix/local', $pipe('M2AAAAAAAAA', 'root@localhost', 'sent', 'local'));
+$o(600, 'postfix/qmgr', 'M2AAAAAAAAA: removed');
+
+$mk[5] = count($own_entries);
+// 5. Names: off the list, a +tag, capitals, a role RFC 2142 names, a hostile local part,
+//    and a sender given with a domain (the site's, and someone else's).
+$o(500, 'postfix/pickup', 'M3AAAAAAAAA: uid=115 from=<Postgres+nightly@home.example.org>');
+$o(500, 'postfix/cleanup', 'M3AAAAAAAAA: message-id=<m3@home.example.org>');
+$o(500, 'postfix/pipe', $pipe('M3AAAAAAAAA', 'bob.secret@home.example.org', 'sent'));
+$o(500, 'postfix/pipe', $pipe('M3AAAAAAAAA', 'ROOT+cron@home.example.org', 'sent'));
+$o(500, 'postfix/pipe', $pipe('M3AAAAAAAAA', 'abuse@home.example.org', 'sent'));
+$o(500, 'postfix/pipe', $pipe('M3AAAAAAAAA', '"root to=x"@home.example.org', 'sent'));
+$o(500, 'postfix/qmgr', 'M3AAAAAAAAA: removed');
+$o(490, 'postfix/pickup', 'M4AAAAAAAAA: uid=0 from=<root@elsewhere.example.net>');
+$o(490, 'postfix/cleanup', 'M4AAAAAAAAA: message-id=<m4@home.example.org>');
+$o(490, 'postfix/pipe', $pipe('M4AAAAAAAAA', 'daemon@fwd.home.example.org', 'sent'));
+$o(490, 'postfix/qmgr', 'M4AAAAAAAAA: removed');
+
+$mk[6] = count($own_entries);
+// 6. Notices that are not about a system account's mail: an outside message the handler
+//    refused, and a loopback client's. Neither notice makes a row.
+$o(400, 'postfix/smtpd', 'I1AAAAAAAAA: client=mx.example.com[198.51.100.30]');
+$o(400, 'postfix/cleanup', 'I1AAAAAAAAA: message-id=<i1@example.com>');
+$o(400, 'postfix/qmgr', 'I1AAAAAAAAA: from=<postmaster@stranger.example.com>, size=10, nrcpt=1 (queue active)');
+$o(400, 'postfix/pipe', $pipe('I1AAAAAAAAA', 'gone@home.example.org', 'bounced'));
+$o(400, 'postfix/cleanup', 'I2AAAAAAAAA: message-id=<x.I2AAAAAAAAA@home.example.org>');
+$o(400, 'postfix/bounce', 'I1AAAAAAAAA: sender non-delivery notification: I2AAAAAAAAA');
+$o(400, 'postfix/qmgr', 'I1AAAAAAAAA: removed');
+$o(399, 'postfix/smtp', $pipe('I2AAAAAAAAA', 'postmaster@stranger.example.com', 'sent', 'mx.stranger.example.com[198.51.100.31]:25'));
+$o(399, 'postfix/qmgr', 'I2AAAAAAAAA: removed');
+$o(390, 'postfix/smtpd', 'L1AAAAAAAAA: client=localhost[127.0.0.1]');
+$o(390, 'postfix/cleanup', 'L1AAAAAAAAA: message-id=<l1@home.example.org>');
+$o(390, 'postfix/pipe', $pipe('L1AAAAAAAAA', 'member@home.example.org', 'bounced'));
+$o(390, 'postfix/cleanup', 'L2AAAAAAAAA: message-id=<x.L2AAAAAAAAA@home.example.org>');
+$o(390, 'postfix/bounce', 'L1AAAAAAAAA: sender non-delivery notification: L2AAAAAAAAA');
+$o(390, 'postfix/qmgr', 'L1AAAAAAAAA: removed');
+$o(389, 'postfix/pipe', $pipe('L2AAAAAAAAA', 'root@home.example.org', 'sent'));
+$o(389, 'postfix/qmgr', 'L2AAAAAAAAA: removed');
+
+$mk[7] = count($own_entries);
+// 7. A reused queue id: a system message whose "removed" line is missing, then the site's
+//    message and an unknown one under the same ids. Neither inherits the entry.
+$o(300, 'postfix/pickup', 'R1AAAAAAAAA: uid=0 from=<root>');
+$o(300, 'postfix/cleanup', 'R1AAAAAAAAA: message-id=<r1@home.example.org>');
+$o(290, 'postfix/pickup', 'R1AAAAAAAAA: uid=33 from=<www-data>');
+$o(290, 'postfix/cleanup', 'R1AAAAAAAAA: message-id=<r1b@home.example.org>');
+$o(290, 'postfix/pipe', $pipe('R1AAAAAAAAA', 'root@home.example.org', 'sent'));
+$o(290, 'postfix/qmgr', 'R1AAAAAAAAA: removed');
+$o(280, 'postfix/pickup', 'R2AAAAAAAAA: uid=0 from=<root>');
+$o(280, 'postfix/cleanup', 'R2AAAAAAAAA: message-id=<r2@home.example.org>');
+$o(270, 'postfix/cleanup', 'R2AAAAAAAAA: message-id=<r2b@home.example.org>');
+$o(270, 'postfix/pipe', $pipe('R2AAAAAAAAA', 'root@home.example.org', 'sent'));
+$o(270, 'postfix/qmgr', 'R2AAAAAAAAA: removed');
+
+$mk[8] = count($own_entries);
+// 8. Lines lost together (the journal rate-limits a flood): the site's message loses its
+//    "removed" line and the notice that reuses its queue id loses its cleanup line. The
+//    stale delivery belongs to a message with a sender, so the notice starts empty.
+$o(200, 'postfix/pickup', 'X1AAAAAAAAA: uid=0 from=<root>');
+$o(200, 'postfix/cleanup', 'X1AAAAAAAAA: message-id=<x1@home.example.org>');
+$o(200, 'postfix/pipe', $pipe('X1AAAAAAAAA', 'bob.secret@home.example.org', 'bounced'));
+$o(199, 'postfix/pickup', 'X2AAAAAAAAA: uid=33 from=<www-data>');
+$o(199, 'postfix/cleanup', 'X2AAAAAAAAA: message-id=<x2@home.example.org>');
+$o(199, 'postfix/qmgr', 'X2AAAAAAAAA: from=<www-data@home.example.org>, size=267, nrcpt=1 (queue active)');
+$o(199, 'postfix/pipe', $pipe('X2AAAAAAAAA', 'root@home.example.org', 'sent'));
+$o(198, 'postfix/bounce', 'X1AAAAAAAAA: sender non-delivery notification: X2AAAAAAAAA');
+$o(198, 'postfix/qmgr', 'X1AAAAAAAAA: removed');
+$o(198, 'postfix/qmgr', 'X2AAAAAAAAA: removed');
+
+$mk[9] = count($own_entries);
+// 9. The relay's sealer, a system account that hands members' forwards to Postfix: the site's kind.
+$o(100, 'postfix/pickup', 'Y1AAAAAAAAA: uid=998 from=<joinery-relay>');
+$o(100, 'postfix/cleanup', 'Y1AAAAAAAAA: message-id=<y1@home.example.org>');
+$o(100, 'postfix/pipe', $pipe('Y1AAAAAAAAA', 'root@home.example.org', 'sent'));
+$o(100, 'postfix/qmgr', 'Y1AAAAAAAAA: removed');
+$mk[10] = count($own_entries);
+$own = mls_summarize($own_entries, 24, $now, $hosted, false, $journal_first, $web_uid, 998);
+$om = $own['own_mail'];
+$own_json = json_encode($own);
+
+check($om['submitted'] === 7 && $om['site_submitted'] === 4 && $om['other_submitted'] === 2,
+	'whose a submission is comes from its uid: system accounts, the web user, the rest', json_encode(array_diff_key($om, array('recent' => 1, 'counts' => 1))));
+check($om['counts'] === array('delivered' => 6, 'handler_refused' => 3, 'deferred' => 1, 'expired' => 0, 'sent_out' => 1, 'refused_out' => 1, 'machine_mailbox' => 1),
+	'outcomes of system accounts\' messages and their notices only', json_encode($om['counts']));
+check(count($om['recent']) === MLS_OWN_RECENT, 'at most ' . MLS_OWN_RECENT . ' rows', (string)count($om['recent']));
+$oldest = array();
+foreach (mls_summarize($grp(1, 2), 24, $now, $hosted, false, $journal_first, $web_uid)['own_mail']['recent'] as $r) { $oldest[] = $r; }
+check(count($oldest) === 3, 'cron mail to root: the message, its notice, and the notice\'s notice', json_encode($oldest));
+check($oldest[2] === array('time' => gmdate('Y-m-d\TH:i\Z', $now - 900 * 60), 'outcome' => 'handler_refused', 'notice' => false,
+	'from_role' => 'root', 'to_role' => 'root', 'to_domain' => 'home.example.org'), 'the message: refused by the site, from root to root', json_encode($oldest[2]));
+check($oldest[1]['notice'] === true && $oldest[1]['from_role'] === null && $oldest[1]['to_role'] === 'root' && $oldest[1]['outcome'] === 'handler_refused',
+	'its notice, named before the bounce line and delivered after the message was removed', json_encode($oldest[1]));
+check($oldest[0]['notice'] === true && $oldest[0]['to_role'] === 'postmaster' && $oldest[0]['outcome'] === 'delivered',
+	'a notice of a notice is followed; a +tag and capitals read as the name', json_encode($oldest[0]));
+
+$leave = mls_summarize($grp(4, 5), 24, $now, $hosted, false, $journal_first, $web_uid)['own_mail'];
+$g5 = mls_summarize($grp(5, 6), 24, $now, $hosted, false, $journal_first, $web_uid)['own_mail']['recent'];
+check($leave['counts']['sent_out'] === 1 && $leave['counts']['refused_out'] === 1 && $leave['counts']['deferred'] === 1 && $leave['counts']['machine_mailbox'] === 1,
+	'mail that leaves, is refused elsewhere, waits, and lands in a machine mailbox', json_encode($leave['counts']));
+check(array_unique(array_column($leave['recent'], 'to_role')) === array(null) && array_unique(array_column($leave['recent'], 'to_domain')) === array(null),
+	'an address at another domain, or at localhost, has no role and no domain, even when it is root', json_encode($leave['recent']));
+$names = array('recent' => array_values(array_filter($g5, function ($r) { return $r['to_domain'] === 'home.example.org'; })));
+$other_sender = array_values(array_filter($g5, function ($r) { return $r['to_domain'] !== 'home.example.org'; }));
+$roles = array_column($names['recent'], 'to_role');
+sort($roles);
+check($roles === array(null, null, null, 'root'), 'a name off the list, abuse and a hostile local part are null; ROOT+cron is root', json_encode($names['recent']));
+check(array_unique(array_column($names['recent'], 'from_role')) === array('postgres'), 'a sender given at the site\'s own domain reads as its name', json_encode($names['recent']));
+check(count($other_sender) === 1 && $other_sender[0]['from_role'] === null && $other_sender[0]['to_role'] === 'daemon' && $other_sender[0]['to_domain'] === 'fwd.home.example.org',
+	'a sender given at someone else\'s domain has no role', json_encode($other_sender));
+
+$site_only = mls_summarize($grp(2, 4), 24, $now, $hosted, false, $journal_first, $web_uid)['own_mail'];
+check($site_only['site_submitted'] === 1 && $site_only['other_submitted'] === 2 && $site_only['recent'] === array() && array_sum($site_only['counts']) === 0,
+	'the site\'s mail, a person\'s and an unread uid: a number each, no outcome, no row, and none for their notices', json_encode($site_only));
+$not_ours = mls_summarize($grp(6, 7), 24, $now, $hosted, false, $journal_first, $web_uid);
+check($not_ours['own_mail']['recent'] === array() && array_sum($not_ours['own_mail']['counts']) === 0,
+	'a notice about an outside message or a loopback client\'s makes no row', json_encode($not_ours['own_mail']));
+check($not_ours['counts']['handler_refused'] === 1 && $not_ours['counts']['delivered'] === 0, 'and inbound counts are what they were', json_encode($not_ours['counts']));
+$reused = mls_summarize($grp(7, 8), 24, $now, $hosted, false, $journal_first, $web_uid)['own_mail'];
+check($reused['submitted'] === 2 && $reused['site_submitted'] === 1 && $reused['recent'] === array() && array_sum($reused['counts']) === 0,
+	'a message under a reused queue id never inherits a system message\'s entry', json_encode($reused));
+
+$lost = mls_summarize($grp(8, 9), 24, $now, $hosted, false, $journal_first, $web_uid)['own_mail'];
+check(count($lost['recent']) === 1 && $lost['recent'][0]['notice'] === false && $lost['recent'][0]['to_role'] === null && $lost['counts']['delivered'] === 0,
+	'a notice named with its own first lines missing takes nothing from the message that held its queue id before', json_encode($lost));
+$sealer = mls_summarize($grp(9, 10), 24, $now, $hosted, false, $journal_first, $web_uid, 998)['own_mail'];
+check($sealer['site_submitted'] === 1 && $sealer['submitted'] === 0 && $sealer['recent'] === array() && array_sum($sealer['counts']) === 0,
+	'the relay\'s sealer is a system account that carries members\' mail: counted with the site, never shown', json_encode($sealer));
+
+$no_web = mls_summarize($own_entries, 24, $now, $hosted, false, $journal_first, null)['own_mail'];
+check($no_web['submitted'] === 0 && $no_web['site_submitted'] === 0 && $no_web['other_submitted'] === 13 && $no_web['recent'] === array(),
+	'with the web user\'s uid unknown, every submission is other and nothing is shown', json_encode($no_web));
+
+foreach ($own['recent'] as $r) {
+	check(!array_key_exists('to_role', $r) && !array_key_exists('from_role', $r), 'no inbound row carries a role');
+}
+foreach (array('secret', 'person', 'ops-', 'elsewhere', 'stranger', 'nightly', 'cron', 'member', 'abuse', '198.51.100', 'AAAAAAAAA', '@', 'text Postfix wrote', 'localhost') as $needle) {
+	check(strpos(json_encode($om), $needle) === false, 'not in own_mail: ' . $needle);
+}
+$allowed_own = array_merge(MLS_OWN_OUTCOMES, $hosted);
+$bad = array();
+array_walk_recursive($om, function ($v, $k) use (&$bad, $allowed_own) {
+	if (!is_string($v)) { return; }
+	if (in_array($v, $allowed_own, true) || preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/', $v)) { return; }
+	if (($k === 'from_role' || $k === 'to_role') && in_array($v, MLS_ROLES, true)) { return; }
+	$bad[] = $k . '=' . $v;
+});
+check($bad === array(), 'every string in own_mail is a compiled word, a time, one of the site\'s domains, or a role from the list', implode(', ', $bad));
+check(mls_role('root', array(), false) === null && mls_role('root', array(), true) === 'root' && mls_role('root@home.example.org', array('home.example.org' => true)) === 'root'
+	&& mls_role('root@other.example', array('home.example.org' => true)) === null && mls_role('rooter@home.example.org', array('home.example.org' => true)) === null
+	&& mls_role('', array(), true) === null && mls_role(null, array(), true) === null,
+	'a role needs the site\'s own domain, or the bare account name where that is allowed');
 
 harness_finish();

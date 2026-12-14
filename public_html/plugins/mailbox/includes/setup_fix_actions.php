@@ -8,6 +8,7 @@
  * the POST here first. Each fix writes through a model or the settings table
  * and redirects, so the next render reads fresh state.
  *
+ * @version 1.6 - add_domain: the domain is created keeping mail for addresses nobody created (a storing catch-all)
  * @version 1.5 - run_mail_setup: the hostname and verification rows run this site's mail setup again as a root
  *                request, the Plugins page's Run setup again for Mailbox (B11)
  * @version 1.4 - verify_sending_domain: ask the outbound provider to check a sending domain's records again
@@ -75,6 +76,7 @@ function mailbox_setup_fix_action(array $posted, $session, string $redirect_url)
 					$domain->set('ied_domain', $domain_name);
 					$domain->set('ied_is_enabled', true);
 					$domain->set('ied_reject_unmatched', true);
+					$domain->set('ied_catch_all_mode', InboundEmailDomain::CATCHALL_STORE);
 					$domain->prepare();
 					$domain->save();
 					$domain_id = (int)$domain->key;

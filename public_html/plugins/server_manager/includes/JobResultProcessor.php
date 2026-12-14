@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.173 - sanitise_mailbox_status: each domain's unmatched word; sanitise_mail_log_summary: own_mail, with a role only from MAIL_LOG_ROLES
  * @version 1.172 - a host report's package_fixes keeps channel_role (host_report 1.57): 'issuer' or 'mirror' on a box
  *                 that takes only its own served copy of the fix channel
  * @version 1.171 - a host report's disk_pool keeps root_keeps_bytes (host_report 1.56): what the root disk keeps free
@@ -4591,6 +4592,16 @@ HTML;
 	/** Why one nameserver gave no clean answer (AuthoritativeDns::probe()'s words). */
 	const MAILBOX_NS_REASONS = array('no_reply', 'not_response', 'truncated', 'not_authoritative', 'error_code', 'malformed', 'cname');
 
+	/** What a domain does with mail for an address nobody created (InboundEmailDomain::unmatched_policy()'s words), and each in words. */
+	const MAILBOX_UNMATCHED = array('store', 'forward', 'forward_unconfirmed', 'refuse', 'drop');
+	const MAILBOX_UNMATCHED_WORDS = array(
+		'store'               => 'mail for any other address is kept',
+		'forward'             => 'mail for any other address is forwarded',
+		'forward_unconfirmed' => 'mail for any other address is accepted but not forwarded (the address has not confirmed)',
+		'refuse'              => 'mail for any other address is refused',
+		'drop'                => 'mail for any other address is accepted and dropped',
+	);
+
 	/**
 	 * A mailbox_status domain row's arrival counts: non-negative ints, the
 	 * minute-cut time, read|unreadable and capped. [] from an older script
@@ -4605,6 +4616,7 @@ HTML;
 		$read = ($row['arrivals'] ?? null) === 'read';
 		return array(
 			'catch_all'                => ($row['catch_all'] ?? null) === true,
+			'unmatched'                => in_array($row['unmatched'] ?? null, self::MAILBOX_UNMATCHED, true) ? $row['unmatched'] : null,
 			'mailboxes'                => $count($row['mailboxes'] ?? null),
 			'mailboxes_never_received' => $read ? $count($row['mailboxes_never_received'] ?? null) : null,
 			'received_7d'              => $read ? $count($row['received_7d'] ?? null) : null,
@@ -4670,7 +4682,11 @@ HTML;
 		$out .= $md['last_received_time'] !== null
 			? ', the newest ' . str_replace(array('T', 'Z'), array(' ', ' UTC'), $md['last_received_time'])
 			: ', none ever';
-		if (!empty($md['catch_all'])) {
+		$unmatched = $md['unmatched'] ?? null;
+		if (isset(self::MAILBOX_UNMATCHED_WORDS[$unmatched])) {
+			$out .= '; ' . self::MAILBOX_UNMATCHED_WORDS[$unmatched]
+				. (in_array($unmatched, array('store', 'forward'), true) ? ' and is not counted' : '');
+		} elseif (!empty($md['catch_all'])) {
 			$out .= ' (it has a catch-all, whose mail is not counted)';
 		}
 		return $out;
@@ -4973,12 +4989,65 @@ HTML;
 	const MAIL_LOG_OUTCOMES = array('delivered', 'deferred', 'handler_refused', 'expired', 'refused');
 	const MAIL_LOG_REFUSALS = array('blocklist', 'relay_denied', 'unknown_recipient', 'lookup_failure', 'tls', 'other');
 	const MAIL_LOG_BLOCKLIST_MATCHED = array('client', 'helo', 'sender', 'other');
+	/** What became of a message a system account on the node handed to its mail server (mail_log_summary.php's MLS_OWN_OUTCOMES). */
+	const MAIL_LOG_OWN_OUTCOMES = array('delivered', 'handler_refused', 'deferred', 'expired', 'sent_out', 'refused_out', 'machine_mailbox');
+	/**
+	 * The only names a mail_log_summary row may carry for a sender or recipient,
+	 * and only on a row about a system account's own mail (mail_log_summary.php's
+	 * MLS_ROLES; a test holds the two lists equal).
+	 */
+	const MAIL_LOG_ROLES = array('root', 'www-data', 'postgres', 'postfix', 'nobody', 'daemon', 'mailer-daemon', 'postmaster');
+	const MAIL_LOG_OWN_RECENT = 10;
+
+	/**
+	 * A mail_log_summary answer's own_mail block: what became of mail handed to
+	 * the mail server on the machine itself. Counts as non-negative ints; at
+	 * most MAIL_LOG_OWN_RECENT rows, each an outcome from its list, a time, a
+	 * yes/no, a domain, and a role only from MAIL_LOG_ROLES. Null from a node
+	 * whose script sends none.
+	 */
+	private static function mail_log_own_mail($o) {
+		if (!is_array($o)) {
+			return null;
+		}
+		$count = function ($v) { return (is_int($v) && $v >= 0) ? $v : 0; };
+		$role = function ($v) { return in_array($v, self::MAIL_LOG_ROLES, true) ? $v : null; };
+		$c = is_array($o['counts'] ?? null) ? $o['counts'] : array();
+		$counts = array();
+		foreach (self::MAIL_LOG_OWN_OUTCOMES as $k) {
+			$counts[$k] = $count($c[$k] ?? null);
+		}
+		$recent = array();
+		foreach (array_slice(is_array($o['recent'] ?? null) ? array_values($o['recent']) : array(), 0, self::MAIL_LOG_OWN_RECENT) as $row) {
+			$time = is_array($row) ? ($row['time'] ?? null) : null;
+			if (!is_array($row) || !in_array($row['outcome'] ?? null, self::MAIL_LOG_OWN_OUTCOMES, true)
+					|| !is_string($time) || !preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/', $time)) {
+				continue;
+			}
+			$recent[] = array(
+				'time'      => $time,
+				'outcome'   => $row['outcome'],
+				'notice'    => ($row['notice'] ?? null) === true,
+				'from_role' => $role($row['from_role'] ?? null),
+				'to_role'   => $role($row['to_role'] ?? null),
+				'to_domain' => self::mailbox_domain($row['to_domain'] ?? null),
+			);
+		}
+		return array(
+			'submitted'       => $count($o['submitted'] ?? null),
+			'site_submitted'  => $count($o['site_submitted'] ?? null),
+			'other_submitted' => $count($o['other_submitted'] ?? null),
+			'counts'          => $counts,
+			'recent'          => $recent,
+		);
+	}
 
 	/**
 	 * A mail_log_summary job's result: every field held to its compiled set as
 	 * on the node — counts as non-negative ints, times to the minute, outcome
 	 * and reason words from their lists, and each domain only when it is a
-	 * plain ASCII domain. Anything else the node sent is dropped. Pure; the
+	 * plain ASCII domain. Anything else the node sent is dropped, a role on a
+	 * row about mail from outside among it: a role is kept only in own_mail. Pure; the
 	 * processor test drives it.
 	 */
 	public static function sanitise_mail_log_summary($d) {
@@ -5040,6 +5109,7 @@ HTML;
 				'blocklist_matched' => $matched,
 			),
 			'recent'              => $recent,
+			'own_mail'            => self::mail_log_own_mail($d['own_mail'] ?? null),
 			'truncated'           => ($d['truncated'] ?? null) === true,
 		);
 	}
