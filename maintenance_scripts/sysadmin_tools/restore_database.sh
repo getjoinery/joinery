@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#Version 3.22 - Every psql this script runs reports errors tersely (VERBOSITY=terse): the message, with no
+#   DETAIL and no CONTEXT line. A failed load used to print the row it stopped on
+#   (CONTEXT: COPY table, line N: the whole row), and this script's output leaves the machine in a job's result
 #Version 3.21 - The key canary check loads the site, so it is started with descriptor 9 closed: a restore's host
 #   runner lock is never handed to a process that goes on as the web server's user
 #   (specs/root_loads_no_plugin_class.md WP9)
@@ -109,6 +112,11 @@ set -o pipefail
 
 # --- Everything informational goes to stderr; stdout is reserved for markers ---
 info() { echo "$@" >&2; }
+
+# Every psql below goes through this. A terse error is the message alone:
+# PostgreSQL's DETAIL (a key's value) and CONTEXT (the row a COPY stopped on)
+# are member data, and this script's output is sent to the management node.
+psql() { command psql -v VERBOSITY=terse "$@"; }
 
 # --- Parse arguments -----------------------------------------------------------
 NON_INTERACTIVE=false

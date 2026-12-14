@@ -148,9 +148,11 @@ class FileErrorLogger implements ErrorLoggerInterface {
                 'error_id' => $context->getErrorId(),
             ];
             
-            // Add context if available
+            // The context's names, never its values: a query's bound values
+            // are whatever the query was about, and this line is read off the
+            // machine (the error log is one the management node may be shown).
             if ($exception instanceof BaseException) {
-                $exceptionContext = $exception->getContext();
+                $exceptionContext = $exception->getContextNames();
                 if (!empty($exceptionContext)) {
                     $logEntry['context'] = $exceptionContext;
                 }

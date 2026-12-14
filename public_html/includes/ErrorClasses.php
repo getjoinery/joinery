@@ -99,6 +99,27 @@ abstract class BaseException extends Exception {
     public function setContext(array $context): void {
         $this->context = array_merge($this->context, $context);
     }
+
+    /**
+     * The context with its values left out: what a log line or a report
+     * printed off a terminal may carry. A list (a query's bound values)
+     * becomes the names it was bound under; anything else becomes the word
+     * for its type. A bound value is whatever the query was about, a
+     * member's address or a password hash as readily as an id. The keys are
+     * sent, cleaned: a context must be keyed by names, never by data.
+     */
+    public function getContextNames(): array {
+        $clean = function ($name) {
+            return substr(preg_replace('/[^A-Za-z0-9_:.\-]/', '', (string)$name), 0, 64);
+        };
+        $names = [];
+        foreach (array_slice($this->context, 0, 50, true) as $key => $value) {
+            $names[$clean($key)] = is_array($value)
+                ? array_map($clean, array_slice(array_keys($value), 0, 50))
+                : gettype($value);
+        }
+        return $names;
+    }
     
     public function shouldLog(): bool {
         return $this->shouldLog;
@@ -898,7 +919,7 @@ class ApiErrorHandler implements ErrorHandlerInterface {
 class CliErrorHandler implements ErrorHandlerInterface {
     
     public function handle(\Throwable $exception, ErrorContext $context): ErrorResponse {
-        $message = $this->formatCliError($exception);
+        $message = $this->report($exception);
         return new CliResponse($message, 1);
     }
     
@@ -906,26 +927,55 @@ class CliErrorHandler implements ErrorHandlerInterface {
         return $context->isCli();
     }
     
-    private function formatCliError(\Throwable $exception): string {
+    /**
+     * The report for one exception. $watched says whether a person is reading
+     * it; left out, that is whether stderr is a terminal.
+     */
+    public function report(\Throwable $exception, ?bool $watched = null): string {
         $output = "ERROR: " . $exception->getMessage() . "\n";
         $output .= "File: " . $exception->getFile() . "\n";
         $output .= "Line: " . $exception->getLine() . "\n";
-        
+
+        // Off a terminal this report is read by a program: an agent job's
+        // result, or a cron log the management node may read. It then says
+        // which parameters a query had and where the error was raised, never
+        // a bound value or a call's arguments. A person at a terminal gets
+        // the full report.
+        $watched = $watched ?? self::atTerminal();
+
         if ($exception instanceof BaseException) {
-            $context = $exception->getContext();
+            $context = $watched ? $exception->getContext() : $exception->getContextNames();
             if (!empty($context)) {
                 $output .= "Context: " . print_r($context, true) . "\n";
             }
         }
-        
+
         if ($this->shouldShowTrace()) {
             $output .= "\nStack Trace:\n";
-            $output .= $exception->getTraceAsString();
+            $output .= $watched ? $exception->getTraceAsString() : self::traceWithoutArguments($exception);
         }
-        
+
         return $output;
     }
-    
+
+    /** Is a person reading stderr? Only a terminal counts; when it cannot be told, no. */
+    public static function atTerminal(): bool {
+        return function_exists('posix_isatty') && defined('STDERR') && @posix_isatty(STDERR);
+    }
+
+    /** Each frame as file, line and function: the shape the error log keeps. */
+    public static function traceWithoutArguments(\Throwable $exception): string {
+        $lines = [];
+        foreach ($exception->getTrace() as $i => $frame) {
+            $lines[] = '#' . $i . ' ' . ($frame['file'] ?? '[internal function]')
+                . (isset($frame['line']) ? '(' . $frame['line'] . ')' : '') . ': '
+                . (isset($frame['class']) ? $frame['class'] . ($frame['type'] ?? '::') : '')
+                . ($frame['function'] ?? 'unknown') . '()';
+        }
+        $lines[] = '#' . count($lines) . ' {main}';
+        return implode("\n", $lines);
+    }
+
     private function shouldShowTrace(): bool {
         // Show full stack traces in CLI mode for debugging
         return true;
