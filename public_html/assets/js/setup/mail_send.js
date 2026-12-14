@@ -2,6 +2,7 @@
  * The mail sending step: the record tabs, the provider fields, the Mailgun EU switch and the DNS publish form (includes/setup_steps/mail_send.php).
  * Loaded by views/setup.php for this step.
  *
+ * @version 1.3 - the save after linking is the owner's own press again
  * @version 1.2 - back from linking the account, the answers are put back and Save is pressed for the owner
  * @version 1.1 - the form face is three screens over the one form: service rows, the address, the service's fields
  * @version 1.0
@@ -124,7 +125,6 @@
 	var saveRow = flow.querySelector('[data-mail-flow-save]');
 	var saveButton = document.getElementById('btn_mail_send_save');
 	var KEY = 'setup_mail_flow_screen';
-	var ANSWERS = 'setup_mail_flow_answers';
 
 	function el(tag, cls, text) {
 		var n = document.createElement(tag);
@@ -174,8 +174,7 @@
 		return b;
 	}
 	var byValue = {};
-	var byAll = {};
-	Array.prototype.forEach.call(select.options, function (opt) { if (opt.value) { byValue[opt.value] = opt; byAll[opt.value] = true; } });
+	Array.prototype.forEach.call(select.options, function (opt) { if (opt.value) { byValue[opt.value] = opt; } });
 	top.forEach(function (value) { if (byValue[value]) { rows.appendChild(row(byValue[value])); delete byValue[value]; } });
 	Object.keys(byValue).forEach(function (value) { more.appendChild(row(byValue[value])); });
 	if (more.children.length) {
@@ -248,12 +247,7 @@
 			if (!ok) { address.focus(); return; }
 			show(3);
 		} else {
-			// Linking the account leaves the page: the answers given so far
-			// wait here for the return.
-			try {
-				sessionStorage.setItem(KEY, '3');
-				sessionStorage.setItem(ANSWERS, JSON.stringify({ service: select.value, address: address.value }));
-			} catch (e) {}
+			try { sessionStorage.setItem(KEY, '3'); } catch (e) {}
 			ownButton().click();
 		}
 	}
@@ -276,29 +270,8 @@
 		if (sessionStorage.getItem(KEY) === '3') { start = 3; }
 		sessionStorage.removeItem(KEY);
 	} catch (e) {}
-	// Back from linking the account: the answers given before leaving are
-	// put back, and the save the owner was on the way to is pressed for them.
-	var kept = null;
-	try {
-		kept = JSON.parse(sessionStorage.getItem(ANSWERS) || 'null');
-		sessionStorage.removeItem(ANSWERS);
-	} catch (e) {}
-	var linked = flow.getAttribute('data-linked') === '1' && kept && byAll[kept.service];
-	if (linked) {
-		select.value = kept.service;
-		select.dispatchEvent(new Event('change', { bubbles: true }));
-		if (kept.address) { address.value = kept.address; }
-		paint();
-		start = 3;
-	}
 	if (start === 3 && !select.value) { start = 1; }
 	show(start);
-	if (linked && ownButton() === saveButton) {
-		main.disabled = true;
-		main.textContent = 'Setting up email...';
-		try { sessionStorage.setItem(KEY, '3'); } catch (e) {}
-		saveButton.click();
-	}
 	// Leaving the step restores the step's own title for a restored page.
 	window.addEventListener('pagehide', function () { if (heading) { heading.textContent = stepTitle; } });
 })();

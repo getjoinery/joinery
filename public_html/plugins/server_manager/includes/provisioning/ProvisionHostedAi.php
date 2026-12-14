@@ -249,10 +249,8 @@ class ProvisionHostedAi {
 	}
 
 	public static function tenant_entitled(ServiceTenant $tenant): bool {
-		// Paid, not merely entitled: the free mail allowance of a managed
-		// site brings no AI credit with it.
 		foreach ($tenant->siteRows() as $row) {
-			if ($row->paid()) {
+			if ($row->entitled()) {
 				return true;
 			}
 		}

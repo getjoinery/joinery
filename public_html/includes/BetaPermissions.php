@@ -11,7 +11,6 @@
  * The site's agent reports the answer on every poll; the management node's
  * operator who holds the password retires it.
  *
- * @version 1.4 - managed_by_getjoinery(): connected for management to getjoinery itself
  * @version 1.3 - join_url_refusal() and ask_to_join(): the one writer of a join request (which also records
  *                manager_backups = none: backups are the bundle), shared by the
  *                Management Node page and the setup wizard's Help from getjoinery step; join_status(),
@@ -151,12 +150,6 @@ class BetaPermissions {
 	/** getjoinery's host as this site knows it (services_url), lower-cased, or ''. */
 	public static function services_host(): string {
 		return strtolower((string)parse_url(trim((string)Globalvars::get_instance()->get_setting('services_url')), PHP_URL_HOST));
-	}
-
-	/** Is this site connected for management to getjoinery itself (its services_url), as opposed to nobody or another management node? */
-	public static function managed_by_getjoinery(): bool {
-		return (string)(self::join_state()['status'] ?? '') === 'connected'
-			&& self::join_host() !== '' && self::join_host() === self::services_host();
 	}
 
 	/** Record the owner's answer on log access, as the Management Node page's switch does. */

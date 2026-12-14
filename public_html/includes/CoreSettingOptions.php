@@ -11,6 +11,7 @@
  * returns an empty array rather than throwing when the thing it reads is
  * absent — a settings page has to render even on a half-configured install.
  *
+ * @version 1.4 - emailServices() leaves out the Joinery email service where it is neither offered nor in use
  * @version 1.3 - published pages come from SiteLinkRegistry's homepage role too (Joinery Pages)
  * @version 1.2 - homepage candidates from plugins come from SiteLinkRegistry's homepage role
  * @version 1.1 - the mailing-list option sources moved to the email_lists plugin (EmailListOptions)
@@ -149,7 +150,12 @@ class CoreSettingOptions {
 	/** Sending services, discovered from the provider classes. */
 	public static function emailServices(): array {
 		require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
-		return EmailSender::getAvailableServices();
+		$services = EmailSender::getAvailableServices();
+		// Joinery's own email is a choice only where it is offered or in use.
+		if (!ServicesClient::mailOffered() && EmailSender::activeServiceKey() !== ServicesClient::MAIL_SERVICE_KEY) {
+			unset($services[ServicesClient::MAIL_SERVICE_KEY]);
+		}
+		return $services;
 	}
 
 	public static function outerTemplates(): array {

@@ -10,8 +10,7 @@
  * its backup storage.
  *
  * What decides whether the service works is the date: svt_paid_until, null
- * meaning never entitled, or for mail the free allowance (svt_free_time) a
- * site has while its owner's account manages its server. A payment writes it (JoineryServicesFulfillment,
+ * meaning never entitled. A payment writes it (JoineryServicesFulfillment,
  * the line named in svt_odi_order_item_id), and an operator can write it from
  * the Service Tenants admin page. The reconcile compares it every pass, moves
  * it to a paying subscription's period end, and walks the row down the core
@@ -133,11 +132,6 @@ class ServiceTenant extends SystemBase {
 		// the allowance in the service's unit (sends a month; bytes on the
 		// shelf), snapshotted from the plan setting on every reconcile.
 		'svt_paid_until'         => array('type'=>'timestamp(6)'),
-		// Mail only: when this site was given the free allowance, because its
-		// owner's account also manages the server it runs on
-		// (JoineryServices::syncFreeMail). Null = not free. Free entitles it
-		// with no date; the reconcile clears it when management ends.
-		'svt_free_time'          => array('type'=>'timestamp(6)'),
 		'svt_allowance'          => array('type'=>'int8', 'is_nullable'=>false, 'default'=>0),
 		// The store line that paid for the date (JoineryServicesFulfillment).
 		// While it is a subscription that has not been cancelled, the
@@ -295,23 +289,13 @@ class ServiceTenant extends SystemBase {
 		return null;
 	}
 
-	/** Is the paid-through date set and still ahead of now? */
-	public function paid(?string $now = null): bool {
+	/** Is the date set and still ahead of now? The one question entitlement asks. */
+	public function entitled(?string $now = null): bool {
 		$until = trim((string)$this->get('svt_paid_until'));
 		if ($until === '') {
 			return false;
 		}
 		return $until > ($now ?? gmdate('Y-m-d H:i:s'));
-	}
-
-	/** Is this the free mail allowance of a site its owner's account manages? */
-	public function free(): bool {
-		return trim((string)$this->get('svt_free_time')) !== '';
-	}
-
-	/** May the service work: paid through a date still ahead, or free. The one question entitlement asks. */
-	public function entitled(?string $now = null): bool {
-		return $this->free() || $this->paid($now);
 	}
 
 	/** The service works right now: active and entitled. */

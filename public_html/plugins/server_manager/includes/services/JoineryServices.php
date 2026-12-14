@@ -32,7 +32,6 @@
  * node's fleet backups, so its suspend and reactivate switch those, and its
  * figure is what the node's backups occupy.
  *
- * @version 1.14 - syncFreeMail(): a site whose owner's account manages its server sends its monthly allowance free
  * @version 1.13 - signupTarget(): where the forwarding address sends a visitor for an outside service
  * @version 1.12 - enrolAi claims the collection under the row lock before minting (B12) and refuses a suspended bundle (B16)
  * @version 1.11 - enrolAi: one fresh key a day once one is held, the old one retired in two steps, pending
@@ -209,27 +208,6 @@ class JoineryServices {
 		return $row;
 	}
 
-	/**
-	 * The free mail allowance: a site whose owner's account also manages the
-	 * server it runs on sends up to the monthly allowance at no charge, for as
-	 * long as that management lasts. Given here the first time the site asks,
-	 * and taken back here once the account no longer manages the server; the
-	 * ladder then treats the row as any whose entitlement ended. Backup
-	 * storage is never free. Returns true when the row changed.
-	 */
-	public static function syncFreeMail(ServiceTenant $row, ?string $now = null): bool {
-		if ((string)$row->get('svt_service') !== ServiceTenant::SERVICE_MAIL || $row->is_node_linked()) {
-			return false;
-		}
-		$managed = JoinedServers::manages_site((int)$row->get('svt_usr_user_id'), (string)$row->get('svt_host'));
-		if ($managed === $row->free()) {
-			return false;
-		}
-		$row->set('svt_free_time', $managed ? ($now ?? gmdate('Y-m-d H:i:s')) : null);
-		$row->save();
-		return true;
-	}
-
 	// ── Enrol ─────────────────────────────────────────────────────────────────
 
 	/**
@@ -247,7 +225,6 @@ class JoineryServices {
 		}
 		$row = self::tenant($user_id, $key_id, $service, $host);
 		$now = gmdate('Y-m-d H:i:s');
-		self::syncFreeMail($row, $now);
 
 		if (!$row->entitled($now)) {
 			return self::statusOf($row) + array('entitled' => false);
@@ -586,7 +563,6 @@ class JoineryServices {
 			'state'        => (string)$row->get('svt_state'),
 			'paid_until'   => (string)$row->get('svt_paid_until') ?: null,
 			'entitled'     => $row->entitled(),
-			'free'         => $row->free(),
 			'figure'       => $figure,
 			'allowance'    => $allowance,
 			'unit'         => $service === ServiceTenant::SERVICE_MAIL ? 'sends' : 'bytes',
@@ -735,7 +711,7 @@ class JoineryServices {
 			? LibraryFunctions::time_shift($now, ServiceTenant::RETENTION_DAYS . ' days', 'Y-m-d H:i:s') : null);
 		$row->set('svt_notice', $state === ServiceTenant::STATE_RELEASED
 			? self::releasedNotice($service)
-			: self::suspendedNotice($service, trim((string)$row->get('svt_paid_until')) === ''));
+			: self::suspendedNotice($service));
 		$row->save();
 	}
 
@@ -864,11 +840,7 @@ class JoineryServices {
 		}
 	}
 
-	public static function suspendedNotice(string $service, bool $never_paid = false): string {
-		if ($service === ServiceTenant::SERVICE_MAIL && $never_paid) {
-			return 'Outbound mail through getjoinery has stopped: it was free while getjoinery managed this server, and that has ended. '
-				. 'Buy the email service to send again, or move to your own email account.';
-		}
+	public static function suspendedNotice(string $service): string {
 		if ($service === ServiceTenant::SERVICE_MAIL) {
 			return 'Outbound mail through getjoinery has stopped: the paid-through date has passed. '
 				. 'Renew to send again, or move to your own email account.';

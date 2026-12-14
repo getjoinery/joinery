@@ -9,6 +9,7 @@
  * POSTs go to /setup and are forwarded to admin_backups_logic. Included by
  * views/setup.php with $page, $settings in scope.
  *
+ * @version 2.10 - storing backups with getjoinery shows only on a site already linked (ServicesClient::offered)
  * @version 2.9 - the Connect offer says, before the press, that the storage is a paid service for a self-hosted site
  * @version 2.8 - a connected site is told getjoinery backup storage is a paid service for a self-hosted site, and where it is bought
  * @version 2.7 - getjoinery backup storage is offered first, before a bucket of the owner's own: Connect, then one
@@ -61,6 +62,7 @@ $setup_bk_services_account = ServicesClient::account();
 	<div class="jy-fieldset">
 		<h4>1 &middot; Where backups go</h4>
 <?php if ($setup_bk_target === null) { ?>
+<?php if (ServicesClient::offered()) { // not on a site that installed itself ?>
 		<h5>Store them with getjoinery</h5>
 		<p>No storage account to open and no keys to copy. Backups are encrypted here, with the recovery key below,
 			before they leave this site, so getjoinery keeps them without being able to read them.</p>
@@ -84,6 +86,9 @@ $setup_bk_services_account = ServicesClient::account();
 			see its price there before you buy it.</p>
 <?php } ?>
 		<h5 class="jy-mt-3">Or use a storage account of your own</h5>
+<?php } else { ?>
+		<h5>Use a storage account of your own</h5>
+<?php } ?>
 	<p class="mb-1">You need a bucket at a storage service. Any service in the list below works the same here; these three are the most common:</p>
 	<ul class="small">
 		<li><a href="https://www.backblaze.com/sign-up/cloud-storage" target="_blank" rel="noopener">Backblaze B2</a>

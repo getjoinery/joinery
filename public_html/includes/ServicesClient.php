@@ -16,6 +16,7 @@
  * sender domain; storeConnection() seals the pair; the daily poll writes the
  * banner settings from status().
  *
+ * @version 1.5 - offered(): Joinery's email and backup storage show only on a site already linked
  * @version 1.4 - mailOffered(): whether this site can offer the email service as a choice; signupUrl(): the operator's
  *                forwarding address for an outside service's sign-up
  * @version 1.3 - enrolAi(): a bundle site collects its AI credit key (specs/hosted_ai_credit.md WP8)
@@ -72,11 +73,18 @@ class ServicesClient extends ServiceClient {
 	}
 
 	/**
-	 * Whether this site can offer the email service as a choice: the provider
-	 * is among the ones the site has, and there is an operator to link to.
+	 * Whether this site shows Joinery's own email and backup storage as
+	 * choices. They are not offered to a site that installed itself: such a
+	 * site brings its own email provider and storage account. A site linked
+	 * earlier keeps what it has.
 	 */
+	public static function offered(): bool {
+		return self::connected();
+	}
+
+	/** offered(), and the email provider is among the ones the site has. */
 	public static function mailOffered(): bool {
-		return self::operatorUrl() !== '' && isset(EmailSender::getAvailableServices()[self::MAIL_SERVICE_KEY]);
+		return self::offered() && isset(EmailSender::getAvailableServices()[self::MAIL_SERVICE_KEY]);
 	}
 
 	/** The operator's base URL, or '' when unset. */

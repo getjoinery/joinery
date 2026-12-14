@@ -1951,7 +1951,8 @@ management node that sells hosting names itself at every build
 buys email and backups from the store that built the site.
 
 **The account link.** Nobody types a key. The site's setup wizard (Email or
-Backups step) shows a button that starts the link; it mints a
+Backups step) can show a button that starts the link (only on a site already linked, or
+where `ServicesClient::offered()`); it mints a
 single-use state bound to the owner's browser session and sends them to
 `/services/authorize?site=&return=&state=` here. Signed out, they go through
 the platform's sign-in (sign-up beside it) and come back; signed in, the page
@@ -1965,31 +1966,10 @@ re-connect mints a new key, moves the site's rows to it and deactivates the
 earlier one. Connecting is the site's first contact: one `ServiceTenant` row
 per service is created at `unpaid`.
 
-**A site whose server the account manages links at once.** Where the signed-in
-account owns a server it added (`mgn_owner_usr_user_id`) whose reported site is
-the one asking (`JoinedServers::manages_site`), and the site holds no rows here
-yet, the authorise page mints and redirects on its view with no approval click
-(`ServicesConnect::approvesAtOnce`): claiming the server was the consent. Only
-the first link: a site that already holds rows gets the page, so no address
-another site sends the owner's browser to can replace a working key. The site's
-wizard keeps the owner's answers across the hop and presses its own Save on
-return, so the one press in the wizard links the site and enrols its email.
-
-**Free email for a managed server.** A mail row whose account manages the
-site's server is entitled with no date (`svt_free_time`, `ServiceTenant::free()`):
-it sends up to the monthly allowance at no charge, and the provider stops it at
-the allowance until the next month. `JoineryServices::syncFreeMail()` gives it
-when the key is minted and on every enrol and reconcile pass, and takes it back
-once the account no longer manages the server; the ladder then runs as for any
-row whose entitlement ended, and the stopped notice says the free allowance
-ended. Backup storage is never free, and free email brings no AI credit
-(`ProvisionHostedAi::tenant_entitled` counts paid rows only).
-
 **The tenant row** (`svt_service_tenants`, `ServiceTenant`) is one site's
 standing with one service (`mail` | `shelf`), keyed by the connected key
 (`svt_apk_api_key_id`); the host is a label refreshed on every status call.
-What decides is `svt_paid_until` (null means never paid) or, for mail, the free
-allowance above. States: `unpaid`
+What decides is `svt_paid_until`: null means never entitled. States: `unpaid`
 (no date yet), `provisioning`, `active`, `suspended` (the date passed and the
 grace ran out), `released` (the customer left, or the account holder
 disconnected). The four shared states are the core `ServiceTenantLadder`'s

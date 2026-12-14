@@ -150,6 +150,7 @@
         "/sandbox_asset",
         "/sandbox_frame",
         "/sandbox_public_page",
+        "/server_manager/open",
         "/services_connected",
         "/setup",
         "/sitemap",

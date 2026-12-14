@@ -31,6 +31,7 @@
  * The expensive work (provider API lookups, the record plan) runs only when
  * its stage renders — the step's status closure stays cheap.
  *
+ * @version 3.18 - the Joinery email service shows only on a site already linked (ServicesClient::offered)
  * @version 3.17 - the Joinery email service is one press: linking returns here and the save follows by itself; its row and
  *                 screen say what is free
  * @version 3.16 - the SMTP2GO key guide's sign-up link goes by the operator's forwarding address (its referral link)
@@ -181,8 +182,6 @@ unset($_SESSION['setup_services_connect_result']);
 $setup_services_released = $_SESSION['setup_services_released'] ?? null;
 unset($_SESSION['setup_services_released']);
 $setup_services_connected = ServicesClient::connected();
-require_once(PathHelper::getIncludePath('includes/BetaPermissions.php'));
-$setup_services_managed = BetaPermissions::managed_by_getjoinery();
 $setup_services_account = ServicesClient::account();
 $setup_services_mail = ServicesClient::mailState();
 if (is_array($setup_services_connect)) {
@@ -787,19 +786,12 @@ if ($setup_send_stage === 'prove') {
 if ($setup_send_stage === 'form') {
 	$setup_flow_notes = array(
 		'smtp2go' => 'Free plan sends 2,000 messages a month',
-		// Free, and linked without an approval page, only where getjoinery
-		// manages this server (JoineryServices::syncFreeMail on its side).
-		ServicesClient::MAIL_SERVICE_KEY => $setup_services_managed
-			? 'One click, then add a few DNS records. 2,000 messages per month free.'
-			: 'No account to open at another company. A paid service for a server Joinery does not manage.',
+		ServicesClient::MAIL_SERVICE_KEY => 'No account to open at another company.',
 	);
 	echo '<div class="setup-flow" data-mail-flow data-start="'
 		. (($setup_send_service !== '' || ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') ? '3' : '1')
 		. '" data-top="' . htmlspecialchars(json_encode(ServicesClient::mailOffered() ? array(ServicesClient::MAIL_SERVICE_KEY, 'smtp2go') : array('smtp2go')))
-		. '" data-notes="' . htmlspecialchars(json_encode($setup_flow_notes)) . '"'
-		// Just back from linking the account: the script presses Save for the
-		// owner, so the one press on Connect is the whole errand.
-		. ((is_array($setup_services_connect) && !empty($setup_services_connect['ok'])) ? ' data-linked="1"' : '') . '>';
+		. '" data-notes="' . htmlspecialchars(json_encode($setup_flow_notes)) . '">';
 }
 
 $formwriter = $page->getFormWriter('setup-mail-send', array('action' => '/setup', 'method' => 'POST'));
@@ -815,6 +807,8 @@ SettingsFieldRenderer::renderGroup($formwriter, 'email_delivery', array(
 		// No account can be connected during first setup, so the choice only
 		// appears when it is somehow already the active service.
 		'skip_options' => $setup_send_service === 'connected_account' ? array() : array('connected_account'),
+		// (Joinery's own service is already left out of the list where it is
+		// not offered: CoreSettingOptions::emailServices.)
 		'option_labels' => array($setup_send_recommended
 			=> (EmailSender::getAvailableServices()[$setup_send_recommended] ?? 'SMTP2GO') . ' (recommended)'),
 	)),
@@ -903,15 +897,8 @@ $formwriter->end_form();
 ?>
 <div class="setup-provider-fields d-none jy-mt-2" data-email-provider="<?php echo htmlspecialchars(ServicesClient::MAIL_SERVICE_KEY); ?>">
 <?php if (!$setup_services_connected) { ?>
-<?php if ($setup_services_managed) { ?>
-	<p class="jy-muted">Press the button and your site is linked to your Joinery account and its email switched on;
-		the DNS records to add come next. If you are not signed in to Joinery you sign in on the way. The first 2,000
-		messages each month are free while Joinery manages this server; sending stops at 2,000 until the next month.</p>
-<?php } else { ?>
 	<p class="jy-muted">Press the button, sign in or sign up at Joinery and approve the link; you land back here and
-		the DNS records to add come next. Email is a paid service for a server Joinery does not manage, with backup
-		storage included, and you see its price there before you buy it.</p>
-<?php } ?>
+		the DNS records to add come next.</p>
 	<form method="POST" action="/setup">
 		<input type="hidden" name="action" value="services_connect">
 		<input type="hidden" name="step" value="mail_send">
@@ -920,12 +907,6 @@ $formwriter->end_form();
 <?php } else { ?>
 	<p class="jy-muted">This site is linked to Joinery<?php echo $setup_services_account !== '' ? ' as <strong>' . htmlspecialchars($setup_services_account) . '</strong>' : ''; ?>.
 		Save to send through it; the DNS records to add come next.
-		<?php if ($setup_services_managed) { ?>
-			The first 2,000 messages each month are free while Joinery manages this server.
-		<?php } else { ?>
-			It is a paid service for a server Joinery does not manage, with backup storage included, bought for this
-			site on your connected sites at Joinery; Save says so if it is not paid for yet.
-		<?php } ?>
 		<?php if (!empty($setup_services_mail['manage_url']) && preg_match('#^https://#', (string)$setup_services_mail['manage_url'])) { ?>
 			<a href="<?php echo htmlspecialchars((string)$setup_services_mail['manage_url']); ?>">Your sites on Joinery</a>.
 		<?php } ?></p>
