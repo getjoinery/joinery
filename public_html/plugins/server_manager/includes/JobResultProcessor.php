@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.188 - mailbox_status keeps each check row's fix kinds and button name (mailbox_status.php 1.5.0)
  * @version 1.187 - web_workers keeps requests_24h, the last day's requests and how many ran past 1, 10 and 30 seconds (web_workers.sh 1.5)
  * @version 1.186 - process_vault_unlocker_counts (agent 1.150.4): the vault and unlock-row counts held to whole numbers, with a line a person reads first
  * @version 1.185 - web_workers keeps the pool's slow_requests and slowlog_seconds (web_workers.sh 1.4)
@@ -5148,6 +5149,11 @@ HTML;
 				'status'   => in_array($row['status'] ?? null, $statuses, true) ? $row['status'] : 'unknown',
 				'severity' => in_array($row['severity'] ?? null, array('required', 'recommended', 'optional', 'info'), true) ? $row['severity'] : '',
 				'label'    => mb_substr(trim(strip_tags((string)($row['label'] ?? ''))), 0, 120),
+				// Which kinds of fix Setup offers for the row, words only; null
+				// from a node whose script does not say.
+				'fix'      => (is_array($row['fix'] ?? null) && array_is_list($row['fix'])
+					? array_values(array_intersect(array('none', 'action', 'command', 'dns_record', 'link', 'text'), array_filter($row['fix'], 'is_string'))) : null) ?: null,
+				'fix_action' => is_string($row['fix_action'] ?? null) && preg_match('/^[a-z_]{1,40}$/', $row['fix_action']) ? $row['fix_action'] : null,
 			);
 		}
 		$f = is_array($d['flags'] ?? null) ? $d['flags'] : array();

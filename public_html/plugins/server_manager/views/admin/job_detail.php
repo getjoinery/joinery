@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.63 - Mailbox status: each Setup check says which fix Setup offers for it
  * @version 1.62 - Web workers: the last day's requests and how many ran over 1, 10 and 30 seconds
  * @version 1.61 - vault_unlocker_counts: the vault and unlock-row counts, with the line that says whether anything needs doing
  * @version 1.60 - web_workers: slow requests since PHP started, or that the pool counts none
@@ -1099,10 +1100,21 @@ if ($result) {
 					. htmlspecialchars(implode(' and ', array_map(function ($k) use ($na) { return $na[$k] ?? $k; }, $result_data['not_asked'])))
 					. '. Rows that needed them show unknown.</div>';
 			}
-			echo '<table class="table table-sm mt-2 mb-2"><thead><tr><th>Setup check</th><th>Status</th></tr></thead><tbody>';
+			// Which fix Setup offers (mailbox_status.php 1.5.0): the kind, and a
+			// button's name. What the fix holds stays on the node.
+			$mbs_fix_words = array('action' => 'a button', 'command' => 'a root command', 'dns_record' => 'DNS records to publish', 'link' => 'a link', 'text' => 'instructions', 'none' => 'none');
+			echo '<table class="table table-sm mt-2 mb-2"><thead><tr><th>Setup check</th><th>Status</th><th>Fix Setup offers</th></tr></thead><tbody>';
 			foreach ($result_data['checks'] ?? array() as $c) {
+				$mbs_fix_cell = '<span class="text-muted">not said</span>';
+				if (is_array($c['fix'] ?? null) && $c['fix']) {
+					$mbs_bits = array();
+					foreach ($c['fix'] as $k) {
+						$mbs_bits[] = ($mbs_fix_words[$k] ?? $k) . ($k === 'action' && !empty($c['fix_action']) ? ' (' . $c['fix_action'] . ')' : '');
+					}
+					$mbs_fix_cell = htmlspecialchars(implode(', ', $mbs_bits));
+				}
 				echo '<tr><td>' . htmlspecialchars($c['label'] !== '' ? $c['label'] : $c['id']) . ' <span class="text-muted small">' . htmlspecialchars($c['id']) . '</span></td><td>'
-					. htmlspecialchars($c['status']) . '</td></tr>';
+					. htmlspecialchars($c['status']) . '</td><td>' . $mbs_fix_cell . '</td></tr>';
 			}
 			echo '</tbody></table>';
 			$verdicts = array('agree' => 'the machine agrees with the zone', 'node_differs' => 'the machine\'s answer differs from the zone (a stale cache, or a change still arriving)',

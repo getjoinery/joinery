@@ -18,7 +18,7 @@
  *     a name of the wrong shape as bad usage.
  *   - With no domain it lists the site's own mail domains beside the
  *     spam-learning counts.
- *   - With a hosted domain, a check row carries id, status, severity and label
+ *   - With a hosted domain, a check row carries id, status, severity, label and its fix kinds
  *     only: never a summary, detail or fix. Flags are booleans and short
  *     names, with no owner id and no key.
  *
@@ -130,13 +130,21 @@ check($code === 0 && ($j['domain'] ?? '') === $name && is_array($j['checks'] ?? 
 $keys = array();
 foreach ($j['checks'] ?? array() as $row) { $keys = array_unique(array_merge($keys, array_keys($row))); }
 sort($keys);
-check($keys === array('id', 'label', 'severity', 'status'), 'each row carries id, status, severity and label, nothing else', implode(',', $keys));
+check($keys === array('fix', 'fix_action', 'id', 'label', 'severity', 'status'), 'each row carries id, status, severity, label and the fix kinds, nothing else', implode(',', $keys));
+$mbw_fix_ok = true;
+foreach ($j['checks'] ?? array() as $row) {
+	$mbw_fix_ok = $mbw_fix_ok && is_array($row['fix']) && $row['fix'] && !array_diff($row['fix'], array('none', 'action', 'command', 'dns_record', 'link', 'text'))
+		&& ($row['fix_action'] === null) === !in_array('action', $row['fix'], true);
+}
+check($mbw_fix_ok, 'every row names its fix kinds from the closed set, and a button name only beside action');
 $fk = array_keys($j['flags'] ?? array());
 sort($fk);
 check($fk === array('enabled', 'forwarding_subdomain', 'owner_has_vault', 'owner_set', 'protected', 'sealed_key_present', 'selector', 'send_lock_requested'),
 	'the flags are the fixed set, with no owner id or key', implode(',', $fk));
-check(strpos($out, 'ied_dkim_sealed_key') === false && strpos($out, '"fix"') === false && strpos($out, '"summary"') === false,
-	'no key, no fix, no summary anywhere in the answer');
+check(strpos($out, 'ied_dkim_sealed_key') === false && strpos($out, '"summary"') === false && strpos($out, '"detail"') === false
+	&& strpos($out, '"command":') === false && strpos($out, '"dns_record":') === false && strpos($out, '"dns_records":') === false
+	&& strpos($out, '"url":') === false && strpos($out, 'sudo ') === false,
+	'no key, no summary or detail, and nothing a fix holds (a command, a record, a link) anywhere in the answer');
 $records = array_column($j['dns'] ?? array(), 'record');
 check(array_slice($records, 0, 4) === array('mx', 'spf', 'dmarc', 'dkim_ordinary'),
 	'the DNS names are the fixed list', implode(',', $records));
@@ -334,6 +342,19 @@ check(mbs_report_name('a b') === 'other' && mbs_report_name('a!!b') === 'other' 
 	&& mbs_report_name('google.com!x.org!1!2.zip') === 'google.com!x.org!1!2.zip', 'the name shape: [A-Za-z0-9._-] segments, 200 at most');
 check(mbs_report_type('text/xml') === 'text/xml' && mbs_report_type('Text/XML') === 'other' && mbs_report_type('a/b/c') === 'other'
 	&& mbs_report_type('application/gzip; x') === 'other', 'the type shape: one type/subtype of [a-z0-9.+-]');
+// The fix kinds: which keys the fix holds, never what they hold.
+$mbw_f = mbs_fix(array('text' => 'Publish SECRET', 'command' => 'sudo bash /SECRET', 'dns_records' => array(array('type' => 'TXT', 'name' => 'SECRET', 'value' => 'SECRET')),
+	'link' => array('url' => '/SECRET', 'label' => 'SECRET'), 'action' => array('action' => 'make_local_key', 'domain' => 'SECRET.example', 'label' => 'SECRET')));
+check($mbw_f === array('fix' => array('action', 'command', 'dns_record', 'link', 'text'), 'fix_action' => 'make_local_key') && strpos(json_encode($mbw_f), 'SECRET') === false,
+	'a fix with everything: five words in order and the button name, and nothing it holds', json_encode($mbw_f));
+check(mbs_fix(null) === array('fix' => array('none'), 'fix_action' => null) && mbs_fix(array()) === array('fix' => array('none'), 'fix_action' => null)
+	&& mbs_fix(array('text' => 'x', 'dns_record' => array('type' => 'MX'))) === array('fix' => array('dns_record', 'text'), 'fix_action' => null),
+	'no fix is none; one record counts as dns_record');
+check(mbs_fix(array('action' => array('action' => 'drop_everything; SECRET')))['fix_action'] === 'other' && mbs_fix(array('action' => 'x'))['fix_action'] === 'other',
+	'a button name off the list is other, never the name');
+preg_match_all("/array\\('action' *=> *'([a-z_]+)'/", (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailSetupCheck.php')), $mbw_m);
+$mbw_names = array_values(array_unique($mbw_m[1])); sort($mbw_names);
+check($mbw_names === MBS_FIX_ACTIONS, 'the script lists every button Setup writes, so none reads as other', implode(',', array_diff($mbw_names, MBS_FIX_ACTIONS)) . '|' . implode(',', array_diff(MBS_FIX_ACTIONS, $mbw_names)));
 check(mbs_reason_word(null) === 'not_recorded' && mbs_reason_word('jail_failed') === 'jail_failed' && mbs_reason_word('x') === 'other',
 	'a row from before the reason column reads not_recorded');
 

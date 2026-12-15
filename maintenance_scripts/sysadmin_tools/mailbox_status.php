@@ -21,8 +21,13 @@
  * host. For that domain:
  *   - checks: the Setup tab's domain rows from InboundEmailSetupCheck::readOnly()
  *     (no fleet service, no provider API, nothing written): id, status,
- *     severity and label only. The summary and detail can name member
- *     addresses and the fix carries values to publish, so neither is sent.
+ *     severity and label, and which kinds of fix Setup offers for the row
+ *     (fix: words from MBS_FIX_KINDS, or none) with, for a button, the
+ *     action's compiled name (fix_action, from MBS_FIX_ACTIONS, else other).
+ *     The summary and detail can name member addresses and the fix itself
+ *     carries values to publish (a command's text, a record's value, a
+ *     link's address, a button's domain), so none of those is sent: only
+ *     that the kind is there.
  *   - not_asked: what the read-only run did not ask ('fleet', 'provider_api'),
  *     which is why those rows are UNKNOWN.
  *   - flags: yes/no facts and short names, never a key or a published value.
@@ -53,6 +58,7 @@
  * else `other` or absent. The script never selects dvr_raw_report or
  * dvr_parse_error. No owner switch: counts and shapes about machine reports.
  *
+ * @version 1.5.0 - each check row says which kinds of fix Setup offers (fix) and a button's compiled action name (fix_action)
  * @version 1.4.0 - each domain says what mail for an address nobody created gets (unmatched)
  * @version 1.3.0 - unread_reports: counts per hosted domain per reason word, the newest 5 in closed shapes
  *   (specs/agent_words_outbox_email_window.md WP4)
@@ -88,6 +94,36 @@ const MBS_UNREAD_SQL = "SELECT d.ied_domain, r.dvr_create_time, r.dvr_kind, r.dv
 	. " AND d.ied_delete_time IS NULL AND NOT coalesce(d.ied_is_imap_source, false)"
 	. " AND r.dvr_create_time >= now() - interval '7 days'"
 	. " ORDER BY r.dvr_create_time DESC, r.dvr_deliverability_report_id DESC";
+
+/** The kinds of fix a Setup row can offer, in the order they are named: a button, a root command, DNS records, a link, words alone. */
+const MBS_FIX_KINDS = array('action', 'command', 'dns_record', 'link', 'text');
+/** The buttons Setup has (the 'action' names InboundEmailSetupCheck writes). One not listed is sent as other. */
+const MBS_FIX_ACTIONS = array('add_domain', 'destroy_local_key', 'enable_plugin', 'enable_srs', 'machine_register',
+	'machine_test_send', 'make_local_key', 'register_sending_domain', 'run_mail_setup', 'send_test_message', 'verify_sending_domain');
+
+/**
+ * Which kinds of fix a Setup row offers, and a button's name. Reads only
+ * which keys the fix holds and the action's name, checked against the list
+ * above: never the command's text, a record, a link or the words.
+ * @return array{fix: string[], fix_action: ?string}
+ */
+function mbs_fix($fix): array {
+	$kinds = array();
+	$action = null;
+	if (is_array($fix)) {
+		foreach (MBS_FIX_KINDS as $kind) {
+			$has = !empty($fix[$kind]) || ($kind === 'dns_record' && !empty($fix['dns_records']));
+			if ($has) {
+				$kinds[] = $kind;
+			}
+		}
+		if (in_array('action', $kinds, true)) {
+			$name = is_array($fix['action']) ? ($fix['action']['action'] ?? null) : null;
+			$action = is_string($name) && in_array($name, MBS_FIX_ACTIONS, true) ? $name : 'other';
+		}
+	}
+	return array('fix' => $kinds ?: array('none'), 'fix_action' => $action);
+}
 
 // A test loads the functions without running the word.
 if (defined('MBS_FUNCTIONS_ONLY')) {
@@ -475,7 +511,7 @@ try {
 			'status'   => substr((string)($row['status'] ?? ''), 0, 20),
 			'severity' => substr((string)($row['severity'] ?? ''), 0, 20),
 			'label'    => substr((string)($row['label'] ?? ''), 0, 120),
-		);
+		) + mbs_fix($row['fix'] ?? null);
 		if (count($checks) >= 80) {
 			break;
 		}

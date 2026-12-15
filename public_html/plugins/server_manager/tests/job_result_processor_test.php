@@ -2755,8 +2755,18 @@ $mbd = JobResultProcessor::sanitise_mailbox_status(array('mailbox' => 'active', 
 		array('record' => 'arbitrary', 'name' => 'x.example.com')),
 	'send_outcomes' => array(array('path' => 'smtp', 'outcome' => 'unsigned', 'reason' => 'key_missing', 'count' => 3,
 		'last_time' => '2026-11-14T16:00:00Z', 'to' => 'bob@example.com'))));
-check($mbd['checks'] === array(array('id' => 'domain.spf', 'status' => 'fail', 'severity' => 'required', 'label' => 'SPF record')),
-	'a check row keeps id, status, severity and a plain label; never the summary or the fix', var_export($mbd['checks'], true));
+check($mbd['checks'] === array(array('id' => 'domain.spf', 'status' => 'fail', 'severity' => 'required', 'label' => 'SPF record', 'fix' => null, 'fix_action' => null)),
+	'a check row keeps id, status, severity and a plain label; never the summary, and a fix that is not a list of words is dropped whole', var_export($mbd['checks'], true));
+$mbd_fix = JobResultProcessor::sanitise_mailbox_status(array('mailbox' => 'active', 'domain' => 'example.com',
+	'checks' => array(
+		array('id' => 'domain.dkim', 'status' => 'fail', 'severity' => 'required', 'label' => 'DKIM', 'fix' => array('action', 'command', 'sudo rm', array('x'), 'text'), 'fix_action' => 'make_local_key'),
+		array('id' => 'domain.mx', 'status' => 'pass', 'severity' => 'required', 'label' => 'MX', 'fix' => array('none'), 'fix_action' => 'Drop Table; x'),
+		array('id' => 'domain.spf', 'status' => 'pass', 'severity' => 'required', 'label' => 'SPF', 'fix' => array('sudo rm'), 'fix_action' => null),
+		array('id' => 'domain.dmarc', 'status' => 'pass', 'severity' => 'required', 'label' => 'DMARC', 'fix' => array(), 'fix_action' => null))));
+check($mbd_fix['checks'][2]['fix'] === null && $mbd_fix['checks'][3]['fix'] === null, 'a list that holds none of the words, or nothing, is not said');
+check($mbd_fix['checks'][0]['fix'] === array('action', 'command', 'text') && $mbd_fix['checks'][0]['fix_action'] === 'make_local_key'
+	&& $mbd_fix['checks'][1]['fix'] === array('none') && $mbd_fix['checks'][1]['fix_action'] === null,
+	'the fix kinds are words from the closed set and a button name is a plain word, or nothing', json_encode($mbd_fix['checks']));
 check($mbd['not_asked'] === array('fleet') && $mbd['flags']['protected'] === true && $mbd['flags']['sealed_key_present'] === false
 	&& $mbd['flags']['selector'] === 'mailk2' && !isset($mbd['flags']['owner_usr_user_id']),
 	'not_asked from its closed set; flags literal true only, no owner id', var_export($mbd['flags'], true));

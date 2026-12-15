@@ -117,8 +117,10 @@ provider come back UNKNOWN, and `notAsked()` names which (`fleet`,
 The agent's `mailbox_status` word, given one of the site's hosted domains, runs this
 engine (`maintenance_scripts/sysadmin_tools/mailbox_status.php`, as the web user, so
 a file-readability row reads as the Setup tab sees it). It returns each domain row's
-id, status, severity and label (never the summary, detail or fix, which can name a
-recipient or carry values to publish); the domain's flags (enabled, protected, send
+id, status, severity and label, and which kinds of fix Setup offers for it (`fix`:
+`action`, `command`, `dns_record`, `link`, `text`, or `none`) with a button's compiled
+name (`fix_action`); never the summary, the detail or what the fix holds, which can
+name a recipient or carry values to publish; the domain's flags (enabled, protected, send
 lock asked for, sealed key present, selector, forwarding subdomain, owner set, owner
 has a vault); and a fixed list of the domain's DNS names (MX and SPF at the domain,
 `_dmarc`, `mail._domainkey`, the sealed key's selector, the forwarding subdomain's MX
