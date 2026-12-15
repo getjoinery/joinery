@@ -44,6 +44,7 @@
  * sends: a message leaves as plaintext for its recipients (B10), so a reply
  * carries the quoted source and a forward its parts.
  *
+ * @version 1.25 - an opened list row of a message the member sent carries recipients (its sealed To list)
  * @version 1.24 - a PDF attachment offers the page preview (preview_kind pdf), drawn on this device
  * @version 1.23 - an opened message carries reply_to (sealed at parse, or read from its header block)
  * @version 1.22 - Word, Excel, PowerPoint, OpenDocument and plain-text attachments offer the text preview, read on this
@@ -245,6 +246,8 @@ window.MailboxFortress = (function () {
 				t.subject = o.iem_subject || '';
 				t.sender = o.iem_sender || '';
 				t.senders = t.sender;
+				// Present only on a message the member sent: who it went to.
+				t.recipients = o.iem_to || o.iem_recipient || '';
 				t.snippet = o.iem_snippet || '';
 				// The summary the owner's own model wrote, sealed under the row.
 				t.ai_summary = o.iem_ai_summary || '';

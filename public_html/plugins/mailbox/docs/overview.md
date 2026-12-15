@@ -5672,6 +5672,11 @@ to Inbox** in All Mail — the manual counterpart to the filter's archive action
 like Spam and Trash it reads a column (`iem_direction`), not folder membership, so it
 works for local and IMAP mailboxes alike. Row-level filter, thread-level effect: the
 thread's list row is its latest sent message and opening it shows the full history.
+A list row whose shown message the member sent names who it went to ("To: Ana Ruiz,
+Bob") where a received row names its sender: the row carries `recipients`, the
+message's To list in stored form (its whole recipient list where it kept no To list,
+never the Bcc), and `''` on any other row. On an end-to-end row the list travels
+sealed with the subject and the browser fills `recipients` in.
 Trash still wins (a discarded sent message is in Trash and nowhere else), a search in
 Sent is bounded to sent mail (an explicit scope), and spam reporting is not offered
 there — a verdict on the member's own outbound mail means nothing.

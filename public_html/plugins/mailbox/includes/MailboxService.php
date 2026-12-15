@@ -49,6 +49,7 @@
  * File::is_viewable() (owner-or-admin), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.74 - a list row whose newest message the member sent carries recipients (its To list)
  * @version 1.73 - a PDF attachment previews as 'pdf' (pages and words drawn in the browser)
  * @version 1.72 - a message carries reply_to (iem_reply_to, or its retained header block's Reply-To)
  * @version 1.71 - the list preview never shows an AI summary of a sent message
@@ -1412,7 +1413,7 @@ class MailboxService {
 
 		$section_for = array(0 => 'unread', 1 => 'starred', 2 => 'other');
 		$any_fortress = false;
-		$empty_latest = array('sender' => '', 'subject' => '', 'body_plain' => '', 'body_html' => '');
+		$empty_latest = array('sender' => '', 'subject' => '', 'body_plain' => '', 'body_html' => '', 'recipients' => '');
 
 		// Previews first, for the whole page: the plain part in place, and every
 		// HTML-only message through ONE extraction subprocess (received HTML
@@ -1464,6 +1465,10 @@ class MailboxService {
 				'subject'      => $latest['subject'],
 				'senders'      => implode(', ', $senders),
 				'sender'       => $latest['sender'],
+				// Who the shown message went to, when the member sent it: its To
+				// list in stored form, '' otherwise. The reader names them on
+				// the row in place of the member's own name.
+				'recipients'   => (string)($latest['recipients'] ?? ''),
 				'snippet'      => $this->snippetLine($preview[$i]),
 				// AI triage (specs/implemented/joinery_ai_email_triage.md): the latest
 				// message's one-line AI summary, empty if untriaged. The reader shows
@@ -1589,11 +1594,13 @@ class MailboxService {
 	 * same rule buildSnippet() applies. A page of fifty Inbox threads was
 	 * opening 2.4 MB of HTML bodies to print fifty one-line snippets.
 	 *
-	 * Every entry carries all five keys, so callers never branch on shape.
+	 * Every entry carries all six keys, so callers never branch on shape.
+	 * recipients is the To list of a shown message the member sent (the whole
+	 * recipient list where the row kept no To list), and '' on any other row.
 	 *
 	 * @param int[] $ids       every message id on the page
 	 * @param int[] $full_ids  the ids whose subject/body/summary are shown
-	 * @return array<int, array{sender:string,subject:string,body_plain:string,body_html:string,ai_summary:string}>
+	 * @return array<int, array{sender:string,subject:string,body_plain:string,body_html:string,ai_summary:string,recipients:string}>
 	 */
 	private function fetchAndDecryptContent(array $ids, array $full_ids = array()): array {
 		$out = array();
@@ -1613,7 +1620,13 @@ class MailboxService {
 					-- as a thread's preview it reads as the other side replying.
 					CASE WHEN iem_inbound_email_message_id IN ($in_full) AND iem_direction = 'inbound'
 						THEN iem_ai_summary END AS iem_ai_summary,
-					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_snippet END AS iem_snippet
+					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_snippet END AS iem_snippet,
+					-- Who a shown sent message went to: the list names them, since
+					-- its sender is always the member.
+					CASE WHEN iem_inbound_email_message_id IN ($in_full) AND iem_direction = 'outbound'
+						THEN iem_to END AS iem_to,
+					CASE WHEN iem_inbound_email_message_id IN ($in_full) AND iem_direction = 'outbound'
+						THEN iem_recipient END AS iem_recipient
 				FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id IN ($in)";
 		$rows = $this->db()->query($sql)->fetchAll(PDO::FETCH_ASSOC);
 
@@ -1631,10 +1644,11 @@ class MailboxService {
 				// Fortress (specs/client_custody_mail.md § R4): nothing here opens
 				// it. The newest message travels sealed for the reader to open;
 				// the others contribute nothing to the senders line.
-				$entry = array('sender' => '', 'subject' => '', 'body_plain' => '', 'body_html' => '', 'ai_summary' => '');
+				$entry = array('sender' => '', 'subject' => '', 'body_plain' => '', 'body_html' => '', 'ai_summary' => '',
+					'recipients' => '');
 				if (isset($full[$mid])) {
 					$entry['sealed'] = InboundEmailMessage::sealedForBrowser($row,
-						array('iem_sender', 'iem_subject', 'iem_snippet', 'iem_ai_summary'));
+						array('iem_sender', 'iem_subject', 'iem_snippet', 'iem_ai_summary', 'iem_to', 'iem_recipient'));
 					if ($pending) {
 						$entry['sealed']['pending'] = true;
 						if ($this->sealedToNoHeldKey($row)) {
@@ -1668,6 +1682,13 @@ class MailboxService {
 				}
 				$entry[$key] = $this->openListColumn($col, $row[$col], $row, $mid);
 			}
+			// Both columns are NULL unless this is a shown message the member sent.
+			$recipients = $this->openListColumn('iem_to', $row['iem_to'], $row, $mid);
+			if ($recipients === '') {
+				$recipients = $this->openListColumn('iem_recipient', $row['iem_recipient'], $row, $mid);
+			}
+			// A list that will not open names nobody; the row falls back to its sender.
+			$entry['recipients'] = ($recipients === self::SEALED_PLACEHOLDER) ? '' : $recipients;
 			$out[$mid] = $entry;
 		}
 		return $out;

@@ -1,5 +1,6 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.19 - a list row whose shown message you sent names who it went to ("To: Ana, Bob") in place of your own name
  * @version 3.18 - the correspondent panel draws what other plugins record about a member from the answer's sections
  * @version 3.17 - a search that finds nothing says "No mail matches this search." under the all-mail scope note,
  *   which reads as a result ("Results from all mail ...") rather than a search still running
@@ -1769,10 +1770,15 @@
 		}
 
 		// Sender name (address hidden), fixed left column.
-		var from = el('span', 'mbx-thread-from', senderName(t.sender || t.senders));
+		// A message you sent names who it went to: your own name on every row
+		// of Sent tells you nothing.
+		var sentTo = splitEntries(t.recipients || '');
+		var from = el('span', 'mbx-thread-from', sentTo.length
+			? 'To: ' + sentTo.map(senderName).join(', ')
+			: senderName(t.sender || t.senders));
 		// Hover keeps the address reachable without widening the column. Ingest
 		// strips quotes out of names, so the only quotes here are the stored form's.
-		from.title = String(t.senders || '').replace(/"/g, '');
+		from.title = String(sentTo.length ? 'To: ' + sentTo.join(', ') : (t.senders || '')).replace(/"/g, '');
 		li.appendChild(from);
 
 		// Subject + snippet share one clipped line: "Subject — preview text…".

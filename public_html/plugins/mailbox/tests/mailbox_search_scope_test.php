@@ -29,6 +29,7 @@
  *
  * Run: php plugins/mailbox/tests/mailbox_search_scope_test.php
  *
+ * @version 1.4 - a sent list row carries recipients: its To list, or its recipient list without one
  * @version 1.3 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.2 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
  * @version 1.1 - list rows: senders across the thread, snippet from the newest body, HTML only without a plain part
@@ -227,6 +228,31 @@ try {
 	check($html_row !== null, 'an HTML-only sealed message is found');
 	check($html_row && strpos($html_row['snippet'], 'htmlonlykw inside markup') !== false,
 		'and its snippet is read from the HTML when there is no plain part', json_encode($html_row['snippet'] ?? null));
+
+	// A message the member sent: the row names who it went to. Its sender is
+	// the member on every row of Sent, so the list says the recipients instead.
+	$m_sent = $make_msg($sealed_alias, '<sent@x>', 'placeholder', 'placeholder');
+	$sent_obj = new InboundEmailMessage($m_sent, TRUE);
+	$sent_obj->set('iem_direction', 'outbound');
+	$sent_obj->save();
+	InboundEmailMessage::sealAndPersistContent($m_sent, $vault, 'sealed@example.com',
+		'ana@example.com, bob@example.com, hidden@example.com', 'Sent note', 'body of the sent note', '',
+		true, 'hidden@example.com', null, null, null, '"Ana Ruiz" <ana@example.com>, bob@example.com');
+	$m_sent_plain = $make_msg($plain_alias, '<sentplain@x>', 'Plain sent note', 'body');
+	$sent_plain_obj = new InboundEmailMessage($m_sent_plain, TRUE);
+	$sent_plain_obj->set('iem_direction', 'outbound');
+	$sent_plain_obj->set('iem_recipient', 'carol@example.com');
+	$sent_plain_obj->save();
+
+	$sent_rows = array();
+	foreach ($svc->listThreads(null, array('sent' => true))['threads'] as $t) {
+		$sent_rows[$t['thread_key']] = $t;
+	}
+	check(($sent_rows['<sent@x>']['recipients'] ?? null) === '"Ana Ruiz" <ana@example.com>, bob@example.com',
+		'a sent row carries its To list, without the Bcc', json_encode($sent_rows['<sent@x>']['recipients'] ?? null));
+	check(($sent_rows['<sentplain@x>']['recipients'] ?? null) === 'carol@example.com',
+		'and its recipient list where it kept no To list', json_encode($sent_rows['<sentplain@x>']['recipients'] ?? null));
+	check($row && $row['recipients'] === '', 'a received row carries none');
 
 	check($keys($svc->listThreads($sealed_alias, array('q' => 'orleanskw'))) === array('<sealed@x>'),
 		'the sealed mailbox alone finds only its own message');
