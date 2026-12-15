@@ -533,7 +533,9 @@ backups and uptime checks off. Bringing it back is the manual step above.
 **A disputed payment.** Stripe's `charge.dispute.created` raises `order.disputed`.
 It names the order, the amount and the reason, and alerts the operator. A first
 charge is matched to its order; a renewal is matched through its invoice to
-the subscription line. Each hosted site the order paid for gets
+the subscription line. A test-mode dispute that matches no order on this site is
+another site's on the same Stripe account (each keeps a test endpoint, and
+each gets every test event), so it is logged and raises nothing. Each hosted site the order paid for gets
 `cvp_disputed_time`, which holds the buyer's next order (above). The site
 itself keeps running: answering the dispute, and suspending the site if it is
 abuse, are a person's decisions. `charge.dispute.closed` raises

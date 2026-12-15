@@ -512,8 +512,10 @@ function _stripe_webhook_send_payment_failure_email($user_id, $order_item, array
  * A dispute opened or closed: find the order and lines its charge paid for
  * (an order's own charge, or a subscription's charge through its invoice) and
  * dispatch $signal (order.disputed or order.dispute_closed). An unmatched
- * charge is still dispatched, so the operator hears of every dispute; one whose
- * lookup failed is then recorded in the webhook log as not processed.
+ * live charge is still dispatched, so the operator hears of every real dispute;
+ * an unmatched test-mode one is another site's on the same account and is only
+ * logged. One whose lookup failed is recorded in the webhook log as not
+ * processed.
  */
 function _stripe_webhook_dispute($stripe_helper, $dispute, $signal) {
     $charge_id = (string)($dispute->charge ?? '');
@@ -548,6 +550,14 @@ function _stripe_webhook_dispute($stripe_helper, $dispute, $signal) {
             $trace_failure = "dispute {$dispute->id}: could not trace charge $charge_id to a subscription: " . $e->getMessage();
             error_log("Stripe webhook: " . $trace_failure);
         }
+    }
+
+    // A test-mode dispute that matches nothing here is another site's: sites
+    // that share one Stripe account each have a test endpoint, and each gets
+    // every test event. Only a lookup that failed still goes on, to be logged.
+    if (!$order && empty($dispute->livemode) && !isset($trace_failure)) {
+        error_log("Stripe webhook: test-mode dispute " . ($dispute->id ?? '') . " on charge $charge_id matches no order here; not this site's");
+        return;
     }
 
     require_once(PathHelper::getIncludePath('includes/SignalBus.php'));
