@@ -110,6 +110,8 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.44 - every session id change goes through SessionGuard::rotate(); a request sent no session cookie is
+ *                sent no API token cookie either; api_csrf_token_is_new() says the session began with this request
  * @version 1.43 - a browser that signed in to an account is known to it (kd cookie: mark_known_device(),
  *   has_known_device_cookie()); the sign-in form counts its wrong passwords apart from a stranger's
  * @version 1.42 - a visitor event records a page only at an address a browser could have sent
@@ -216,6 +218,7 @@ class SessionControl{
 
 	private static $instance;
 	var $currpermissioncheck;
+	private $api_csrf_token_minted = false;
 
 	private function __construct(){
 		// No web session in CLI: there is no cookie, no browser, and nothing to
@@ -301,7 +304,11 @@ class SessionControl{
 	 * never against this cookie, so the cookie is not a trust anchor.
 	 */
 	private function sync_api_csrf_cookie() {
-		if (headers_sent()) {
+		// A request given a session of its own and no cookie for it
+		// (SessionGuard::start()) must not hand the browser that session's
+		// token either: it would replace the token of the session the browser
+		// really holds.
+		if (headers_sent() || SessionGuard::cookieWithheld()) {
 			return;
 		}
 		$token = $this->get_api_csrf_token();
@@ -799,7 +806,7 @@ class SessionControl{
 					|| (int)$_SESSION['totp_pending_user_id'] !== (int)$user_obj->key
 					|| empty($_SESSION['totp_pending_expires'])
 					|| $_SESSION['totp_pending_expires'] < time()) {
-				session_regenerate_id(true);
+				SessionGuard::rotate();
 				$_SESSION['totp_pending_user_id']  = $user_obj->key;
 				$_SESSION['totp_pending_remember'] = false; // Already had a remember cookie
 				// No return yet: the page that diverts says where to come back
@@ -1308,8 +1315,17 @@ class SessionControl{
 	public function get_api_csrf_token() {
 		if (empty($_SESSION['api_csrf_token'])) {
 			$_SESSION['api_csrf_token'] = bin2hex(random_bytes(32));
+			$this->api_csrf_token_minted = true;
 		}
 		return $_SESSION['api_csrf_token'];
+	}
+
+	/**
+	 * Whether this request minted the session's API token: the session began
+	 * with this request, so no page could have been given its token yet.
+	 */
+	public function api_csrf_token_is_new(): bool {
+		return $this->api_csrf_token_minted;
 	}
 
 
@@ -1600,7 +1616,7 @@ class SessionControl{
 				// its id moves on and leaves the window stranded under the old one.
 				VaultUnlock::lockAll((int)$user->key);
 				if (PHP_SAPI !== 'cli' || !headers_sent()) {
-					session_regenerate_id(true);
+					SessionGuard::rotate();
 				}
 			}
 		}
@@ -2405,7 +2421,7 @@ class SessionControl{
 		// command line there is no cookie to fix and, once anything has been
 		// printed, nothing to send it with.
 		if (session_status() === PHP_SESSION_ACTIVE && (PHP_SAPI !== 'cli' || !headers_sent())) {
-			session_regenerate_id(true);
+			SessionGuard::rotate();
 		}
 
 		// Cached per-user posture must not survive an identity switch: one

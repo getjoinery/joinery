@@ -22,6 +22,7 @@
  * that session is discarded here and replaced with a scoped, expiring reset
  * ticket in $_SESSION. Authorization always completes on /password-reset-2.
  *
+ * @version 1.4 - the session id changes through SessionGuard::rotate()
  * @version 1.3 - the reset ticket names the passkey that was verified, from its own row, not the id the browser sent
  * @version 1.2 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.1
@@ -72,7 +73,7 @@ function password_reset_passkey_verify_logic(array $input): LogicResult {
 	// Discard the passkey-established login. A reset completes on /password-reset-2;
 	// for a vault holder a standing passkey-only session would itself be the hole.
 	$_SESSION = array();
-	session_regenerate_id(true);
+	SessionGuard::rotate();
 
 	if ($is_vault && $second['needs']) {
 		// Stash a scoped, expiring ticket: passkey proven, second factor pending.

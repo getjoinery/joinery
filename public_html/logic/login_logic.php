@@ -166,7 +166,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// password on 'sensitive_only' sees the mailbox's shape and opens nothing.
 		if ($session->user_has_second_factor($user) && $user->two_factor_cadence() === 'every_login'
 				&& !$session->has_valid_trusted_device_cookie($user)) {
-			session_regenerate_id(true);
+			SessionGuard::rotate();
 			$_SESSION['totp_pending_user_id']  = $user->key;
 			$_SESSION['totp_pending_remember'] = !empty($input['setcookie']) || !empty($input['lbx_setcookie']);
 			$_SESSION['totp_pending_return']   = $session->get_return();

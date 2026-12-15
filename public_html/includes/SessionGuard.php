@@ -21,6 +21,10 @@
  * fails on a bare session_start() in production code
  * (tests/security/stored_object_guards_test.php).
  *
+ * @version 1.4 - a background request on an id that merely expired gets a fresh session cookie: the cookie is
+ *   withheld only from an id rotate() replaced in the last two minutes (retired()). Withheld from every id
+ *   with no file, a page left open past the session's life could never call the API again, and each refusal
+ *   counted as a failed sign-in
  * @version 1.3 - sessions start in strict mode: an id this server did not issue gets a fresh one
  *   (GuardedSessionHandler::validateId)
  * @version 1.2 - start() starts nothing during a page_probe request: a form built on the probed page raised two
@@ -36,6 +40,11 @@ final class SessionGuard {
 	private static $installed = false;
 
 	private static $stores_in_files = false;
+
+	/** How long a replaced id is remembered: long enough for a request already on its way. */
+	const RETIRED_FOR = 120;
+
+	private static $cookie_withheld = false;
 
 	/**
 	 * Start the session with the guard installed. Takes session_start()'s
@@ -58,12 +67,52 @@ final class SessionGuard {
 		// background request the browser sent just before it learned the new
 		// id arrives on the old one; answering it with a fresh session cookie
 		// would overwrite the signed-in cookie and sign the member out. Such a
-		// request runs on a session of its own and is sent no cookie.
+		// request runs on a session of its own and is sent no cookie. Only an
+		// id replaced moments ago is treated so (retired()): one whose session
+		// simply expired is the browser's current id, and the fresh cookie is
+		// the only way its open pages get a working session back.
 		$name = session_name();
-		if (session_id() === '' && isset($_COOKIE[$name]) && !self::isPageNavigation() && !self::issued((string)$_COOKIE[$name])) {
+		if (session_id() === '' && isset($_COOKIE[$name]) && !self::isPageNavigation()
+				&& !self::issued((string)$_COOKIE[$name]) && self::retired((string)$_COOKIE[$name])) {
 			$options['use_cookies'] = 0;
+			self::$cookie_withheld = true;
 		}
 		return session_start($options);
+	}
+
+	/**
+	 * Replace the session's id and delete the old session, as
+	 * session_regenerate_id(true) does, remembering the old id for
+	 * RETIRED_FOR seconds so a request still arriving on it is sent no cookie
+	 * (start()). Every id change in the platform goes through here. False,
+	 * with nothing changed, when no session is active.
+	 */
+	public static function rotate(): bool {
+		if (session_status() !== PHP_SESSION_ACTIVE) {
+			return false;
+		}
+		$old = (string)session_id();
+		// Remembered first: once the old file is gone, a request on the old id
+		// must already find it retired.
+		if (self::isWellFormedId($old)) {
+			RamStore::set(self::retiredKey($old), 1, self::RETIRED_FOR);
+		}
+		return session_regenerate_id(true);
+	}
+
+	/** Whether rotate() replaced this id within the last RETIRED_FOR seconds. */
+	public static function retired(string $id): bool {
+		return self::isWellFormedId($id) && RamStore::exists(self::retiredKey($id));
+	}
+
+	/** Whether start() gave this request a session of its own and sent the browser no cookie for it. */
+	public static function cookieWithheld(): bool {
+		return self::$cookie_withheld;
+	}
+
+	/** The store never holds a session id, only its hash. */
+	private static function retiredKey(string $id): string {
+		return 'session_retired:' . hash('sha256', $id);
 	}
 
 	/**

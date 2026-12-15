@@ -32,6 +32,7 @@
  *
  * Run: php tests/security/stored_object_guards_test.php
  *
+ * @version 1.4 - session_regenerate_id() is called only by SessionGuard (rotate() remembers the replaced id)
  * @version 1.3 - a malformed session cookie is recognised (SessionGuard::isWellFormedId)
  * @version 1.2 - APCu is the class map's alone: any other apcu_* caller fails the scan
  * @version 1.1 - an APCUIterator without APC_ITER_KEY fails the scan
@@ -132,7 +133,7 @@ if (($got['apcu'] ?? null) === false) {
 }
 
 section('Nothing in production reads around the guards');
-$around = array('session_start(' => array(), 'apcu_fetch(' => array());
+$around = array('session_start(' => array(), 'session_regenerate_id(' => array(), 'apcu_fetch(' => array());
 $iterators_reading_values = array();
 // Beyond the class map, nothing uses APCu at all: everything else shared
 // between requests is RamStore's JSON (strategy/object_free_window_store.md).
@@ -173,6 +174,8 @@ foreach ($it as $f) {
 	}
 }
 check($around['session_start('] === array('includes/SessionGuard.php'), 'session_start() is called only by SessionGuard', implode(', ', $around['session_start(']));
+// A replaced id has to be remembered (SessionGuard::rotate()), or a request still arriving on it signs the member out.
+check($around['session_regenerate_id('] === array('includes/SessionGuard.php'), 'session_regenerate_id() is called only by SessionGuard', implode(', ', $around['session_regenerate_id(']));
 check($around['apcu_fetch('] === array('includes/ApcuStore.php'), 'apcu_fetch() is called only by ApcuStore', implode(', ', $around['apcu_fetch(']));
 sort($apcu_users);
 check($apcu_users === array('includes/ApcuStore.php', 'includes/ClassAutoloader.php'),

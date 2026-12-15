@@ -8,6 +8,7 @@
  * so the session establishment, remember-me cookie, trusted-device cookie, and
  * pending-state teardown are defined once.
  *
+ * @version 1.5 - the session id changes through SessionGuard::rotate()
  * @version 1.4 - mayBeVouched(), owesFactor() and signInVouched(): the sign-in of a person another door proved (the emailed
  *   activation button, a home site's single sign-on), who still owes a second factor the account holds
  * @version 1.3 - the remember-me cookie it sets carries the proof that this sign-in proved the factor; a
@@ -110,7 +111,7 @@ class Login2fa {
 		$session = SessionControl::get_instance();
 
 		if (self::owesFactor($user, $always)) {
-			session_regenerate_id(true);
+			SessionGuard::rotate();
 			$_SESSION['totp_pending_user_id']  = $user->key;
 			$_SESSION['totp_pending_remember'] = false;
 			$_SESSION['totp_pending_return']   = $dest;

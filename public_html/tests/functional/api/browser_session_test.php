@@ -20,9 +20,12 @@
  *      sessions and remembered devices, and keeps the browser that made it.
  *   9. A session whose account was deleted for good ends without writing a
  *      row that names the missing account.
+ *  10. A page left open past its session's life gets a working session back
+ *      from one refused call; a request on an id replaced at sign-in does not.
  *
  * Usage: php browser_session_test.php [base_url] [origin_ip]
  *
+ * @version 1.4.0 - section 10, a page left open past its session gets a working session back
  * @version 1.3.0 - section 9, a deleted account's session ends leaving no orphan rows
  * @version 1.2.0 - section 8, a password change ends the other sessions
  * @version 1.1.0 - section 7, a barred account's website session ends
@@ -253,6 +256,71 @@ try {
 		$q->execute(array($gone_id));
 		check((int)$q->fetchColumn() === 0, "no $table row names the deleted account");
 	}
+
+	section('10. A page left open past its session gets a working session back');
+	// The page's own request (not a navigation) arrives on an id whose session
+	// is gone. It is refused once, handed a fresh session and its token, and
+	// the retry runs on that session. The refusal is not a failed sign-in.
+	$sname = session_name();
+	$background = array('Sec-Fetch-Dest: empty');
+	$dead_id = bin2hex(random_bytes(13));
+	$stale_jar = harness_jar_new('jybrx');
+	$r = harness_request('POST', '/api/v1/action/account_edit', array('jar' => $stale_jar, 'cookies' => $sname . '=' . $dead_id,
+		'headers' => array_merge($background, harness_csrf_header(str_repeat('a', 64))), 'body' => array()));
+	check($r['status'] === 403 && strpos((string)($r['json']['error'] ?? ''), 'session ended') !== false,
+		'the call on an expired session is refused as an ended session', $r['raw']);
+	$fresh_id = harness_jar_cookie($stale_jar, $sname);
+	$fresh_token = harness_jar_csrf($stale_jar);
+	check($fresh_id !== null && $fresh_id !== $dead_id, 'and is sent a fresh session cookie', (string)$fresh_id);
+	check(is_string($fresh_token) && strlen($fresh_token) === 64, 'with that session\'s token beside it');
+	$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT rql_feature FROM rql_request_logs
+		WHERE rql_action IN ('session_ended', 'auth_failure') AND rql_create_time > now() - interval '30 seconds'
+		AND rql_note LIKE 'Browser session ended%' ORDER BY rql_create_time DESC LIMIT 1");
+	$q->execute();
+	check($q->fetchColumn() === 'api', 'the refusal is counted on the address budget, not as a failed sign-in');
+	$r = harness_request('POST', '/api/v1/action/account_edit', array('jar' => $stale_jar,
+		'headers' => array_merge($background, harness_csrf_header((string)$fresh_token)), 'body' => array()));
+	check($r['status'] !== 403, 'the retry with the fresh token passes the token check', 'status ' . $r['status'] . ' ' . $r['raw']);
+
+	// The same page with a remember-me cookie: the refused call restores the
+	// sign-in, so the retry runs as the member.
+	$rem = make_user('BrwM' . $run_id);
+	$rem->set('usr_is_activated', TRUE);
+	$rem->save();
+	$rem_jar = harness_jar_new('jybrz');
+	$form = harness_request('GET', '/login', array('jar' => $rem_jar, 'accept' => null));
+	$form_token = preg_match('/name="_csrf_token"[^>]*value="([^"]+)"/', (string)$form['body'], $m) ? html_entity_decode($m[1]) : '';
+	harness_request('POST', '/login', array('jar' => $rem_jar, 'encode' => 'form', 'body' => array(
+		'email' => $rem->get('usr_email'), 'password' => 'TestPassword_BrwM' . $run_id, 'setcookie' => 1, '_csrf_token' => $form_token)));
+	$remember = harness_jar_cookie($rem_jar, 'tt');
+	check(is_string($remember) && $remember !== '', 'a sign-in that asks to be remembered sets the remember-me cookie');
+	$old_token = (string)harness_jar_csrf($rem_jar);
+	$woke_jar = harness_jar_new('jybrw');
+	$r = harness_request('POST', '/api/v1/action/account_edit', array('jar' => $woke_jar,
+		'cookies' => $sname . '=' . bin2hex(random_bytes(13)) . '; tt=' . $remember,
+		'headers' => array_merge($background, harness_csrf_header($old_token)), 'body' => array()));
+	check($r['status'] === 403, 'its call on the expired session is refused once', $r['raw']);
+	$r = harness_request('GET', '/api/v1/auth/session', array('jar' => $woke_jar, 'cookies' => 'tt=' . $remember,
+		'headers' => array_merge($background, harness_csrf_header((string)harness_jar_csrf($woke_jar)))));
+	check($r['status'] === 200 && (int)($r['json']['data']['user_id'] ?? 0) === (int)$rem->key,
+		'and the retry runs as the remembered member', 'status ' . $r['status'] . ' ' . $r['raw']);
+
+	// An id the site replaced a moment ago is different: the browser already
+	// holds its successor, so a request still arriving on the old one is sent
+	// neither cookie.
+	$race_jar = harness_jar_new('jybry');
+	harness_request('GET', '/login', array('jar' => $race_jar, 'accept' => null));
+	$before_id = harness_jar_cookie($race_jar, $sname);
+	$racer = make_user('BrwR' . $run_id);
+	$racer->set('usr_is_activated', TRUE);
+	$racer->save();
+	check(harness_web_login($race_jar, $racer->get('usr_email'), 'TestPassword_BrwR' . $run_id) !== null, 'a sign-in replaces the session id');
+	$after_id = harness_jar_cookie($race_jar, $sname);
+	check($before_id && $after_id && $before_id !== $after_id, 'the id did change', $before_id . ' -> ' . $after_id);
+	$r = harness_request('POST', '/api/v1/action/account_edit', array('cookies' => $sname . '=' . $before_id,
+		'headers' => array_merge($background, harness_csrf_header(str_repeat('a', 64))), 'body' => array()));
+	check($r['status'] === 403, 'a late request on the replaced id is refused', $r['raw']);
+	check(stripos($r['header_string'], 'set-cookie') === false, 'and is sent no cookie to overwrite the signed-in one', $r['header_string']);
 
 } finally {
 	harness_teardown_data();

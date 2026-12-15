@@ -62,6 +62,8 @@
  * the purpose and the key's id, never to the kind
  * (specs/mail_apps_plugin.md § Core: app access).
  *
+ * @version 1.15.1 - a browser call whose session began with the request (the page's session ended) is refused 403
+ *   as a credential-less request on the address budget, not counted as a failed sign-in
  * @version 1.15.0 - attemptPasskeyLogin(): an app signs in with a user-verified passkey; same account checks, vault holders refused
  * @version 1.14.0 - a page with the remember-me cookie but no session cookie starts its session so the sign-in restores; a disabled or deleted session user is refused 403 with the reason
  * @version 1.13.1 - an unknown public key (no row, null) is the 400 it always meant, not a PHP warning
@@ -399,6 +401,31 @@ class ApiAuth {
 			// Stale/anonymous session cookie with no CSRF attempt — same shape
 			// as no credential at all.
 			self::no_credential('Browser session not logged in');
+		}
+
+		if ($session->api_csrf_token_is_new()
+				&& ($csrf_header === '' || !hash_equals((string)$session_token, $csrf_header))) {
+			// The session began with this request: the page's own session
+			// ended (it sat open past the session's life) and its token went
+			// with it. Nobody guessed at a credential, so this is not a failed
+			// sign-in: counted as one, a few open tabs waking up locked their
+			// whole address out of the API for the limiter's window. It is
+			// bounded as any credential-less request is, by the address budget.
+			// The 403 carries the new session's cookies, and the transport
+			// retries once with the fresh token (joinery-api.js).
+			$settings = Globalvars::get_instance();
+			$limit = (int)($settings->get_setting('api_rate_limit_requests') ?: 1000);
+			$window = (int)($settings->get_setting('api_rate_limit_window') ?: 3600);
+			$state = RequestLogger::address_rate_limit_state('api', $limit, $window);
+			if (!$state['allowed']) {
+				api_rate_limited($state, 'This address', $limit, $window);
+			}
+			RequestLogger::log('api', 'session_ended', false, [
+				'status_code' => 403,
+				'error_type'  => 'AuthenticationError',
+				'note'        => 'Browser session ended; token is from an earlier session',
+			]);
+			api_error('Your session ended. Reload the page and try again.', 'AuthenticationError', 403);
 		}
 
 		if (!$session_token || $csrf_header === '' || !hash_equals($session_token, $csrf_header)) {
