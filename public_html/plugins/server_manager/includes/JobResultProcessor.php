@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.189 - host_report keeps addresses, the machine's own public addresses, and the node row follows them (host_report.sh 1.62)
  * @version 1.188 - mailbox_status keeps each check row's fix kinds and button name (mailbox_status.php 1.5.0)
  * @version 1.187 - web_workers keeps requests_24h, the last day's requests and how many ran past 1, 10 and 30 seconds (web_workers.sh 1.5)
  * @version 1.186 - process_vault_unlocker_counts (agent 1.150.4): the vault and unlock-row counts held to whole numbers, with a line a person reads first
@@ -6100,6 +6101,35 @@ HTML;
 		];
 	}
 
+	/**
+	 * The machine's own public addresses from a host report: v4 and v6, each a
+	 * list of at most 8 addresses that are public and of that family, written
+	 * the one way inet_ntop writes them. 'unknown' when the node could not
+	 * say; null from a node whose script does not carry them.
+	 */
+	public static function host_report_addresses($in) {
+		if ($in === null) {
+			return null;
+		}
+		if (!is_array($in)) {
+			return 'unknown';
+		}
+		$out = array('v4' => array(), 'v6' => array());
+		foreach (array('v4' => 4, 'v6' => 6) as $key => $family) {
+			foreach (is_array($in[$key] ?? null) ? $in[$key] : array() as $a) {
+				$bin = is_string($a) ? IpAddress::binary(trim($a)) : null;
+				if ($bin === null || strlen($bin) !== ($family === 4 ? 4 : 16) || !IpAddress::isPublic(inet_ntop($bin))) {
+					continue;
+				}
+				$a = inet_ntop($bin);
+				if (!in_array($a, $out[$key], true) && count($out[$key]) < 8) {
+					$out[$key][] = $a;
+				}
+			}
+		}
+		return $out;
+	}
+
 	private static function process_host_report($job) {
 		$output = $job->get('mjb_output') ?: '';
 		$data = self::extract_api_envelope_data($output);
@@ -6126,6 +6156,11 @@ HTML;
 				$report = self::host_report_restart_first_seen($previous, $report, time());
 				$node->set('mgn_last_host_report', json_encode($report));
 				$node->set('mgn_last_host_report_time', $read_at);
+				// The node's own addresses follow its report (the edge probe
+				// times them). A report naming none changes nothing.
+				if (is_array($report['addresses'] ?? null)) {
+					$node->record_reported_addresses(array_merge($report['addresses']['v4'], $report['addresses']['v6']));
+				}
 				$node->save();
 				// An encrypted data root: which unlock identity is this node's,
 				// and its enrolment here when this plane holds its key.
@@ -6300,6 +6335,7 @@ HTML;
 			// The name the machine runs under (host_report 1.46): letters, digits, dots and hyphens, or unknown;
 			// null from an older node.
 			'hostname'                     => array_key_exists('hostname', $in) ? self::host_report_hostname($in['hostname']) : null,
+			'addresses'                    => self::host_report_addresses($in['addresses'] ?? null),
 			// The host report script's own version (host_report 1.51): a version number or unknown; null from an older node.
 			'script_version'               => array_key_exists('script_version', $in)
 				? ((is_string($in['script_version']) && preg_match('/^[0-9]{1,4}\.[0-9]{1,4}$/', $in['script_version'])) ? $in['script_version'] : 'unknown') : null,

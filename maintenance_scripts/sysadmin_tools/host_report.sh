@@ -8,6 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.62 - addresses: the machine's own public addresses, IPv4 and IPv6, on the interface its default
+#                route leaves by. Never a private, shared (100.64/10), link-local, temporary or deprecated
+#                address, and never one on a tunnel, VPN or bridge interface
 # Version: 1.61 - data_root_script.mountpoint: how the data root's own mount point stands underneath it, as the
 #                host timer recorded it this boot (locked, mode-only, holds-files, failed, unreachable), or
 #                none where it has not looked yet
@@ -745,6 +748,59 @@ emit_last_boot() {
     booted="$(awk '$1 == "btime" { print $2; exit }' "${HOST_REPORT_PROC:-/proc}/stat" 2>/dev/null)"
     end="$(last_boot_previous_end)" || end="unknown"
     printf '{"booted_at":%s,"previous_end":"%s"}' "$(json_num_or_unknown "$booted")" "$end"
+}
+
+# The machine's own public addresses, so the plane can reach it directly over
+# either family. Only what all three hold for: on an interface a default route
+# leaves by, and that interface no tunnel, VPN, bridge or container device
+# (ADDRESS_SKIP_DEVICE); global scope and neither temporary (an IPv6 privacy
+# address, gone in a day), deprecated nor still being checked; and public: not
+# private (10/8, 172.16/12, 192.168/16), shared (100.64/10, which a provider's
+# NAT and Tailscale both use), link-local, loopback or multicast for IPv4,
+# and inside 2000::/3 for IPv6, which leaves out fc00::/7 and fe80::/10. The
+# device names are a help, not the wall: a device can be named anything, and
+# a host's own br0 carrying its public address is rightly reported. The
+# public test is the wall. At most 8 a family. "unknown" when ip is missing or does not answer.
+ADDRESS_SKIP_DEVICE='^(lo|docker|br-|veth|podman|cni|virbr|tun|tap|wg|tailscale|zt|ppp|vxlan|flannel|cali|lxc|lxd|incus|vnet|dummy|gre|sit|ip6tnl)'
+address_public_v4() {
+    local a b
+    [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    a=$((10#${BASH_REMATCH[1]})); b=$((10#${BASH_REMATCH[2]}))
+    (( a <= 255 && b <= 255 && 10#${BASH_REMATCH[3]} <= 255 && 10#${BASH_REMATCH[4]} <= 255 )) || return 1
+    (( a == 0 || a == 10 || a == 127 || a >= 224 )) && return 1
+    (( a == 100 && b >= 64 && b <= 127 )) && return 1
+    (( a == 169 && b == 254 )) && return 1
+    (( a == 172 && b >= 16 && b <= 31 )) && return 1
+    (( a == 192 && b == 168 )) && return 1
+    return 0
+}
+address_public_v6() { [[ "$1" =~ ^[23][0-9a-f]{0,3}:[0-9a-f:]{1,37}$ ]]; }
+address_family_list() {  # 4|6
+    local fam="$1" devs dev line addr list="" n=0 word
+    devs="$(run ip -o "-${fam}" route show default)" || return 1
+    devs="$(awk '{ for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1) }' <<< "$devs" | sort -u | head -n 4)"
+    # Read a line at a time: a name is never left to the shell to expand.
+    while IFS= read -r dev; do
+        [[ "$dev" =~ ^[A-Za-z0-9._@-]{1,15}$ ]] || continue
+        [[ "$dev" =~ $ADDRESS_SKIP_DEVICE ]] && continue
+        while IFS= read -r line; do
+            [[ "$line" == *" temporary"* || "$line" == *" deprecated"* || "$line" == *" tentative"* || "$line" == *" dadfailed"* ]] && continue
+            [[ "$fam" == 4 ]] && word="inet" || word="inet6"
+            addr="$(awk -v w="$word" '{ for (i = 1; i < NF; i++) if ($i == w) { split($(i + 1), p, "/"); print tolower(p[1]); exit } }' <<< "$line")"
+            if [[ "$fam" == 4 ]]; then address_public_v4 "$addr" || continue; else address_public_v6 "$addr" || continue; fi
+            [[ ",${list}," == *",\"${addr}\","* ]] && continue
+            list="${list:+${list},}\"${addr}\""
+            n=$((n + 1)); (( n >= 8 )) && break 2
+        done < <(run ip -o "-${fam}" addr show dev "$dev" scope global)
+    done <<< "$devs"
+    printf '[%s]' "$list"
+}
+emit_addresses() {
+    local v4 v6
+    command -v ip >/dev/null 2>&1 || { printf '"unknown"'; return; }
+    v4="$(address_family_list 4)" || { printf '"unknown"'; return; }
+    v6="$(address_family_list 6)" || v6='[]'
+    printf '{"v4":%s,"v6":%s}' "$v4" "$v6"
 }
 
 # The name the machine runs under: the kernel's, which hostnamectl sets and every
@@ -2190,6 +2246,7 @@ printf '"reboot_required_since":%s,' "$(emit_reboot_required_since)"
 printf '"boot_id":%s,' "$(emit_boot_id)"
 printf '"last_boot":%s,' "$(emit_last_boot)"
 printf '"hostname":%s,' "$(emit_hostname)"
+printf '"addresses":%s,' "$(emit_addresses)"
 printf '"unattended_upgrades_last_run":%s,' "$(emit_unattended_upgrades_last_run)"
 printf '"os":%s,' "$(emit_os)"
 printf '"answers":%s,' "$(emit_answers)"

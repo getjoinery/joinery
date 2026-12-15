@@ -7,7 +7,9 @@ and how many errors were logged), but cannot read the site's logs or its
 server's configuration files. A health check does report how the server itself
 is set up for sign-in: the fingerprints and labels of the SSH keys allowed to
 sign in as root, and which users SSH accepts. Those belong to whoever runs the
-server, not to the site's members. It also reports a fixed list of the
+server, not to the site's members. It reports the server's own public addresses
+too (IPv4 and IPv6), so the management node can reach it directly: never a
+private address, and never one on a tunnel, VPN or bridge. It also reports a fixed list of the
 site's own on/off and choice settings (whether debug mode is on, whether HTTPS
 is forced, which server the site takes releases from, its time zone and theme)
 and how the site sends mail; never a setting that holds a key, an address or

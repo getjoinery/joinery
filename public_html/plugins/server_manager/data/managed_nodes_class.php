@@ -656,6 +656,13 @@ class ManagedNode extends SystemBase {
 	 * once, at most MAX_ADDRESSES. Sets the field; the caller saves. Returns
 	 * whether the list changed. An empty or unreadable report changes nothing:
 	 * a report that says nothing is not a machine with no addresses.
+	 *
+	 * Three callers write it: the join and the escrow report, with every
+	 * address the agent holds (a private or tunnel one among them), and each
+	 * host report, with public ones only. The one reader, the edge probe,
+	 * keeps only what IpAddress::isPublic passes, so the looser lists do no
+	 * harm; on a host with an escrowed data root the stored list can go
+	 * back and forth between the two.
 	 */
 	public function record_reported_addresses($list): bool {
 		if (!is_array($list)) {

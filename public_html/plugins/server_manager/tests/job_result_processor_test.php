@@ -596,7 +596,7 @@ $hostile = array(
 	'surprise' => 'key',
 );
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 43 && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 44 && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
@@ -605,6 +605,14 @@ check(!isset($capped['surprise']) && count($capped) === 43 && array_key_exists('
 	'unknown keys are dropped and every known key is present (data_root_encryption, host_restrictions, data_root_script, data_root_stopped, data_root_provider_layer, boot_id, site_engine, hardening, site_refresh, security_pending, services_needing_restart, sites, script_version among them)', var_export(array_keys($capped), true));
 check($capped['parser_jail'] === array('state' => 'refused', 'reason' => 'Landlock ABI 4'), 'a parser jail reason keeps plain text only', var_export($capped['parser_jail'], true));
 check($capped['hostname'] === 'web1scriptrm', 'a hostname keeps only letters, digits, dots and hyphens', var_export($capped['hostname'], true));
+$hr_addr = JobResultProcessor::host_report_addresses(array(
+	'v4' => array('8.8.4.4', '10.0.0.5', '192.168.1.1', '8.8.4.4', '2606:4700::1', 'not-an-ip', array('x'), '127.0.0.1'),
+	'v6' => array('2606:4700:0:0:0:0:0:1', 'fd00::1', 'fe80::1', '8.8.8.8', '::1'), 'other' => array('1.1.1.1')));
+check($hr_addr === array('v4' => array('8.8.4.4'), 'v6' => array('2606:4700::1')),
+	'addresses: public ones of the right family, each once and written one way; a private, local or wrong-family one is dropped', json_encode($hr_addr));
+check(JobResultProcessor::host_report_addresses(null) === null && JobResultProcessor::host_report_addresses('unknown') === 'unknown'
+	&& JobResultProcessor::sanitise_host_report(array('addresses' => array('v4' => array('8.8.4.4'))))['addresses'] === array('v4' => array('8.8.4.4'), 'v6' => array()),
+	'addresses: not said by an older script, unknown when the node could not say, and kept in the stored report');
 check(JobResultProcessor::sanitise_host_report(array())['hostname'] === null
 	&& JobResultProcessor::sanitise_host_report(array('hostname' => array('x')))['hostname'] === 'unknown'
 	&& JobResultProcessor::sanitise_host_report(array('hostname' => 'jeremytunnell-com'))['hostname'] === 'jeremytunnell-com',

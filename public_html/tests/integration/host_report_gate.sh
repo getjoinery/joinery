@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -574,6 +574,47 @@ chk "the functions under test were each found once, and what they read" \
 chk "  and they count from a readable journal" "$(fn emit_kernel_events)" '{"oom":1,"enospc":2,"io_error":0,"kernel_warning":3,"conntrack_full":0,"syn_flood":0}'
 chk "a journal this run cannot read: unknown" "$(GATE_JOURNAL_UNREADABLE=1 fn emit_kernel_events)" '"unknown"'
 chk "a journalctl that says it cannot run the pattern (exit 1, a complaint): unknown, never 0 (R2)" "$(GATE_JOURNAL_GREP_BROKEN=1 fn emit_kernel_events)" '"unknown"'
+# The machine's own public addresses (host_report 1.62): only on the interface
+# the default route leaves by, never a private, shared, temporary or
+# deprecated address, never a tunnel, VPN or bridge device.
+sed -n -e '/^ADDRESS_SKIP_DEVICE=/p' -e '/^address_public_v4() {/,/^}/p' -e '/^address_public_v6() {/p' \
+    -e '/^address_family_list() {/,/^}/p' -e '/^emit_addresses() {/,/^}/p' "$SCRIPT" >> "$T/fns.sh"
+cat > "$T/bin/ip" <<'STUB'
+#!/bin/bash
+fam="$2"
+case "$3 ${GATE_IP:-plain}" in
+    "route broken") exit 1 ;;
+    "route vpn") [ "$fam" = -4 ] && echo "default dev tun0 scope link" || echo "default via fe80::1 dev wg0 metric 1" ;;
+    "route "*) [ "$fam" = -4 ] && { echo "default via 198.51.100.1 dev eth0 proto dhcp"; echo "default via 10.0.0.1 dev eth1 metric 200"; } \
+               || echo "default via fe80::1 dev eth0 proto ra metric 100" ;;
+    "addr "*)
+        case "$fam $6" in
+            "-4 eth0") echo "2: eth0    inet 198.51.100.7/24 brd 198.51.100.255 scope global eth0\       valid_lft forever preferred_lft forever"
+                       echo "2: eth0    inet 10.20.0.5/16 scope global secondary eth0\       valid_lft forever"
+                       echo "2: eth0    inet 100.100.5.5/32 scope global eth0\       valid_lft forever"
+                       echo "2: eth0    inet 192.168.1.9/24 scope global eth0\       valid_lft forever"
+                       echo "2: eth0    inet 172.20.0.3/16 scope global eth0\       valid_lft forever"
+                       echo "2: eth0    inet 198.51.100.7/24 scope global eth0\       valid_lft forever"
+                       echo "2: eth0    inet 999.1.1.1/24 scope global eth0\       valid_lft forever" ;;
+            "-4 eth1") echo "3: eth1    inet 10.0.0.9/24 scope global eth1\       valid_lft forever" ;;
+            "-4 tun0") echo "9: tun0    inet 203.0.113.99/32 scope global tun0\       valid_lft forever" ;;
+            "-6 wg0")  echo "8: wg0    inet6 2001:db8:9::9/64 scope global \       valid_lft forever" ;;
+            "-6 eth0") echo "2: eth0    inet6 2001:DB8:1::7/64 scope global dynamic mngtmpaddr noprefixroute \       valid_lft 86000sec"
+                       echo "2: eth0    inet6 2001:db8:1:0:aaaa:bbbb:cccc:dddd/64 scope global temporary dynamic \       valid_lft 600sec"
+                       echo "2: eth0    inet6 2001:db8:1::dead/64 scope global deprecated dynamic \       valid_lft 600sec"
+                       echo "2: eth0    inet6 2001:db8:1::beef/64 scope global tentative \       valid_lft 600sec"
+                       echo "2: eth0    inet6 fd00:1::7/64 scope global \       valid_lft forever"
+                       echo "2: eth0    inet6 2001:db8:1::\"x/64 scope global \       valid_lft forever" ;;
+        esac ;;
+esac
+exit 0
+STUB
+chmod 755 "$T/bin/ip"
+chk "addresses: the public ones on the default route's interface, each once, lower case; nothing private, shared, temporary, deprecated, unchecked or misshapen" \
+    "$(fn emit_addresses)" '{"v4":["198.51.100.7"],"v6":["2001:db8:1::7"]}'
+chk "  a default route through a tunnel or VPN names no address, whatever the device holds" "$(GATE_IP=vpn fn emit_addresses)" '{"v4":[],"v6":[]}'
+chk "  an ip that does not answer: unknown, never an empty list" "$(GATE_IP=broken fn emit_addresses)" '"unknown"'
+rm -f "$T/bin/ip"
 # When each kind first and last appeared (host_report 1.59): times only.
 KE_COUNTS='{"oom":1,"enospc":2,"io_error":0,"kernel_warning":3,"conntrack_full":0,"syn_flood":0}'
 chk "each kind counted above zero carries its first and last time, a kind at zero none" "$(fn emit_kernel_event_times "$KE_COUNTS")" \
