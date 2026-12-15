@@ -4,7 +4,14 @@ Log access is an extra permission, beyond what a site's agent normally does for
 its management node. Without it, a connected management node runs upgrades,
 backups and health checks (counts and states, such as disk use, failed services
 and how many errors were logged), but cannot read the site's logs or its
-server's configuration files. With it, the management node may also read the
+server's configuration files. A health check does report how the server itself
+is set up for sign-in: the fingerprints and labels of the SSH keys allowed to
+sign in as root, and which users SSH accepts. Those belong to whoever runs the
+server, not to the site's members. It also reports a fixed list of the
+site's own on/off and choice settings (whether debug mode is on, whether HTTPS
+is forced, which server the site takes releases from, its time zone and theme)
+and how the site sends mail; never a setting that holds a key, an address or
+free text. With it, the management node may also read the
 logs and files listed below. The site's owner turns this on or off on
 the site's **Management Node** page (`/admin/admin_management_node`), under
 **Extra permissions: logs and host configuration**. It is off until the owner
@@ -22,12 +29,23 @@ management node why, whatever the management node asks. It reads only the
 files and tables named on this page; there is no request that names a path or
 runs a query of the management node's choosing.
 
-Before anything leaves the server, the agent masks passwords, tokens and the
-personal half of email addresses in what it sends.
+Before anything leaves the server, the agent masks passwords, tokens, network
+addresses and the personal half of email addresses in what it sends. Where a
+database error would repeat a row or the values of a query, the agent keeps
+the kind of error and drops the values.
 
-When the management node runs an update on the site, the update's own output
-(each step it took, and why it stopped if it did) is sent back with the result,
-with or without this permission, masked the same way.
+That holds for the result of every job, not only for logs. When the management
+node runs an update, a backup, a restore or an installer on the site, the
+job's own output (each step it took, and why it stopped if it did) is sent
+back with the result, with or without this permission, masked the same way. A
+job keeps a value unmasked only where that value is its answer and is not
+about a person: a key's fingerprint, the address a service listens on, a
+public DNS record.
+
+One job sends file names. Restoring a site's offloaded files tells the
+management node which stored files it still needs, by the names they are
+stored under, so that the management node can fetch them from backup storage.
+A stored name begins with the name its owner gave the file.
 
 ## What it may read
 
@@ -74,15 +92,24 @@ Any rows of the last week, 200 at a time, selected columns only:
   forwarded, rejected, filed as a report), as counts only; and the delivery
   reports from mail providers it filed (when, which provider, whether it could
   be read). Never who wrote, what about, or any address.
+- Updates: each update the site ran, what it ended as and why
 
 ### System service logs
 
-The last 200 lines of:
+Any part of the last week, 200 lines at a time, of:
 
 - Apache, PostgreSQL, cron, fail2ban and the Joinery agent
 - Unattended upgrades, apt-daily, apt-daily-upgrade, logrotate, fstrim,
   e2scrub_all and man-db
 - The mail apps gateway, where it runs
+- The host converger, which runs the server's installers
+
+The management node asks for the newest lines, or for a stretch of up to an
+hour ending any time in the last week. Asked often enough, that is the whole
+week of a service's log. It can also ask how many times one of three fixed
+things happened in a service's log over up to a week (a script the platform
+refused to run as root, an installer that failed, a program that ended with
+exit status 70); the answer to that is a number, with no lines.
 
 The mail server's log, where the site receives mail with its own mail server,
 is never sent as lines. It is summarised over up to the last week: how many
@@ -100,6 +127,14 @@ site and its members send through the server's own mail server, and mail a
 person's account on the server sent, is numbers only: how many, and as totals
 how many were delivered on the site, sent on, refused or still waiting. Never
 who sent it or to whom.
+
+It says how many times the mail server reported a problem of each kind (a
+service it could not reach, a table it could not read, a setting it does not
+know, no space, a certificate problem), with the name of the server's own
+setting, table or service when that is what failed. And it says how many
+messages are waiting to be sent, how long the oldest has waited (under an hour,
+under four hours, under a day, or longer) and why, as totals. Still never as
+lines, never an address, and never a list of the messages waiting.
 
 ### Host configuration files
 

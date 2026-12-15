@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.130 - Settings: a fixed list of the site's own settings, each in its shape (check_status settings, agent 1.149.4)
  * @version 1.129 - beside a bare-metal server's data root (disk_pool.root_keeps_bytes) the Disk bar is coloured by free
  *                 space (red under 1 GB, amber under 2 GB), not by share: the data root's file fills that disk to its
  *                 last 3 GB by design. The Data root bar is red by the agent's rule for one (under 10%, under 5 GB, or
@@ -2352,6 +2353,34 @@
 				$detail_rows[] = array('title' => 'Email', 'tone' => (($em_sd['active'] ?? true) === false || !empty($em_sd['dry_run'])) ? 'warn' : 'info',
 					'summary' => htmlspecialchars(JobResultProcessor::email_status_words($em_sd)),
 					'body' => '<div class="small text-muted mt-1">The site\'s email settings as its last status check read them. Change them on the site\'s own settings page.</div>');
+			}
+		}
+
+		// A fixed list of the site's own settings (check_status's settings, agent
+		// 1.149.4): each held to its shape on arrival and again here, then
+		// escaped. What is switched on that usually is not goes in the summary.
+		if (is_array($status_data) && is_array($status_data['settings'] ?? null)) {
+			$st_sd = JobResultProcessor::status_settings($status_data['settings'], $status_data['themes'] ?? null);
+			if ($st_sd) {
+				$st_flags = array();
+				if (($st_sd['debug'] ?? null) === true) { $st_flags[] = 'debug mode is on'; }
+				if (($st_sd['show_errors'] ?? null) === true) { $st_flags[] = 'errors are shown on screen'; }
+				if (isset($st_sd['upgrade_source']) && !in_array($st_sd['upgrade_source'], array('unset', 'other'), true)) {
+					$st_flags[] = 'takes releases from ' . ($st_sd['upgrade_source'] === 'ip' ? 'an IP address' : $st_sd['upgrade_source']);
+				}
+				$st_rows = '';
+				foreach (JobResultProcessor::STATUS_SETTINGS as $st_name => $st_spec) {
+					if (!array_key_exists($st_name, $st_sd)) { continue; }
+					$st_rows .= '<tr><td>' . htmlspecialchars($st_spec[1]) . '</td><td>'
+						. htmlspecialchars(JobResultProcessor::status_setting_words($st_name, $st_sd[$st_name])) . '</td></tr>';
+				}
+				$detail_rows[] = array('title' => 'Settings',
+					'tone' => (($st_sd['debug'] ?? null) === true || ($st_sd['show_errors'] ?? null) === true) ? 'warn' : 'info',
+					'summary' => htmlspecialchars($st_flags ? ucfirst(implode(', ', $st_flags)) : count($st_sd) . ' settings read'),
+					'body' => '<table class="table table-sm mt-1 mb-1"><tbody>' . $st_rows . '</tbody></table>'
+						. '<div class="small text-muted">A fixed list of the site\'s own settings as its last status check read them: '
+						. 'on or off, a number, or one of a few known words. Never a setting that holds a key, an address or free text. '
+						. 'Change them on the site\'s own settings page.</div>');
 			}
 		}
 

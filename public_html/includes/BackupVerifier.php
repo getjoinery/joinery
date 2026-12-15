@@ -32,6 +32,8 @@
  * the shape format_contract() prints; nothing here prints, and nothing here
  * accepts a key other than the file it is pointed at.
  *
+ * @version 1.8 - a failed rehearsal's reason carries what the tools said and nothing a row or a file was called:
+ *   the reason is stored on the management node
  * @version 1.7 - rehearse() checks the sampled objects' bytes against the index before it replays
  *                the tree or loads the dump, so a damaged sample fails at once
  * @version 1.6 - read_all() checks a tagged chain's tamper tags with the chain key before it reads an artifact
@@ -429,7 +431,7 @@ class BackupVerifier {
 		$run = self::run_command($cmd, array());
 		if ($run['rc'] !== 0 || strpos($run['output'], 'RESTORE_OK') === false) {
 			self::remove_tree($scratch);
-			return self::failed($result, 'replaying the files into scratch failed: ' . self::tail($run['output']), $started);
+			return self::failed($result, 'replaying the files into scratch failed: ' . self::said($run['output']), $started);
 		}
 
 		$counted = self::count_tree($target);
@@ -486,7 +488,7 @@ class BackupVerifier {
 			if ($run['rc'] !== 0 || !preg_match('/^RESTORE_OK$/m', $run['output'])) {
 				$marker = preg_match('/^([A-Z_]+)$/m', $run['output'], $m) ? $m[1] : 'no marker';
 				return self::failed($result, 'loading the database dump failed (' . $marker . '): '
-					. self::tail($run['output']), $started);
+					. self::said($run['output']), $started);
 			}
 
 			$counts = self::count_database($db, $db_name);
@@ -1202,6 +1204,32 @@ class BackupVerifier {
 		if (is_dir($dir)) {
 			@exec('rm -rf ' . escapeshellarg($dir) . ' 2>/dev/null');
 		}
+	}
+
+	/**
+	 * What a failed restore said, for a reason that leaves this server: its
+	 * own marker lines, the tools' own complaints, and each database error
+	 * reduced to its kind. A restore's output also holds the rows that would
+	 * not load and the names of the files that would not unpack, and those
+	 * stay here.
+	 */
+	public static function said($output, $lines = 6) {
+		$kept = array();
+		foreach (explode("\n", (string)$output) as $line) {
+			$line = trim($line);
+			if (preg_match('/^[A-Z][A-Z_]{3,}$/', $line)) {
+				$kept[] = $line;
+			} elseif (preg_match('/^(?:gzip|gunzip): stdin: [a-z -]+$/', $line) || preg_match('/^tar: [A-Za-z ]+$/', $line)
+					|| preg_match('/^bad decrypt$/', $line)) {
+				$kept[] = $line;
+			} elseif (preg_match('/\bERROR:\s+([^:(]+)/', $line, $m)) {
+				// "duplicate key value violates unique constraint "x"", and
+				// not the value after a colon or the (column)=(value) after it.
+				$kept[] = 'ERROR: ' . trim($m[1]);
+			}
+		}
+		$kept = array_slice(array_values(array_unique($kept)), -$lines);
+		return $kept ? implode(' | ', $kept) : 'the restore named no reason';
 	}
 
 	private static function tail($output, $lines = 6) {

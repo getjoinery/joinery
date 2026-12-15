@@ -353,6 +353,7 @@ FAILED_ID="$(tagid joinery-sa:failed)"
 chk "the site runs its previous image again" "$(cimg sa)|$(cat "$STUB/containers/sa/state")|$(tagid joinery-sa:latest)" "$OLD_A|running|$OLD_A"
 chk "the image that failed is kept as joinery-sa:failed" "$([ -f "$STUB/images/$FAILED_ID/fail" ] && echo yes)" "yes"
 chk "its last words are kept" "$(grep -c "last words" "$R/var/log/joinery/recreate/sa.failed.log")" "1"
+chk "  on this machine, and not printed: what is printed leaves it" "$(grep -c "last words" "$T/out")|$(grep -c "its last output is in .*sa.failed.log" "$T/out")" "0|1"
 chk "  and the mark is gone" "$(ls "$R/etc/joinery/sites/sa/")" "run_spec"
 chk "  and the site holds itself, with this run's reason and base" \
     "$(sed -n 's/^outcome=//p;s/^base=//p' "$R/var/lib/joinery/site-refresh/held/sa" | tr '\n' ' ')|$(grep -c '^reason=the new container' "$R/var/lib/joinery/site-refresh/held/sa")" "rolled_back ${BASE:0:12} |1"

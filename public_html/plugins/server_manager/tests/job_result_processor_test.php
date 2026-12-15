@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [../maintenance_scripts/sysadmin_tools/mail_log_summary.php]
  */
 /**
  * JobResultProcessor — turning a remote node's output into management-node state.
@@ -2222,6 +2223,57 @@ section('unit_journal and disk_usage: the two observe words land as bounded resu
 	check(json_decode((string)$unread->get('mjb_result'), true) === array('read' => false),
 		'a job that came back with no object records read=false');
 
+	// A window and a count (unit_journal.sh 1.4): the two ends and the numbers, each held to its kind.
+	$asked = function ($job, array $params) {
+		$job->set('mjb_commands', array('primitive' => 'unit_journal', 'params' => $params));
+		$job->save();
+		return $job;
+	};
+	$base = array('unit' => 'cron.service', 'load_state' => 'loaded', 'active_state' => 'active', 'sub_state' => 'running',
+		'result' => 'success', 'exit_status' => 0, 'last_run_unix' => 'unknown', 'lines_requested' => 3, 'lines_returned' => 1,
+		'journal' => array('a line of the window'));
+	$win = $asked(jrp_job($uj_node, 'unit_journal', $envelope($base + array(
+		'window' => array('start_unix' => 1797280000, 'end_unix' => 1797281800, 'lines' => 41), 'count' => null))),
+		array('unit' => 'cron', 'lines' => 3, 'ago_minutes' => 30, 'window_minutes' => 30));
+	JobResultProcessor::process($win);
+	$w = json_decode((string)$win->get('mjb_result'), true);
+	check(is_array($w) && $w['window'] === array('start_unix' => 1797280000, 'end_unix' => 1797281800, 'lines' => 41)
+		&& $w['count'] === null && $w['window_not_applied'] === false && $w['journal'] === array('a line of the window'),
+		'a window keeps its two ends, how many lines it holds, and its first lines', var_export($w, true));
+
+	$cnt = $asked(jrp_job($uj_node, 'unit_journal', $envelope(array('journal' => array()) + $base + array(
+		'window' => array('start_unix' => 1796676000, 'end_unix' => 1797280800, 'lines' => 900),
+		'count' => array('marker' => 'not_run', 'matches' => 4)))),
+		array('unit' => 'cron', 'lines' => 100, 'window_minutes' => 10080, 'count' => 'not_run'));
+	JobResultProcessor::process($cnt);
+	$c = json_decode((string)$cnt->get('mjb_result'), true);
+	check(is_array($c) && $c['count'] === array('marker' => 'not_run', 'matches' => 4) && $c['journal'] === array() && $c['window_not_applied'] === false,
+		'a count keeps its marker and its number, and no line', var_export($c, true));
+
+	$bad = $asked(jrp_job($uj_node, 'unit_journal', $envelope($base + array(
+		'window' => array('start_unix' => '<b>now</b>', 'end_unix' => 5, 'lines' => 'jane@example.org'),
+		'count' => array('marker' => 'jane@example.org', 'matches' => '<script>')))),
+		array('unit' => 'cron', 'lines' => 3, 'ago_minutes' => 0, 'window_minutes' => 5, 'count' => 'not_run'));
+	JobResultProcessor::process($bad);
+	$b = json_decode((string)$bad->get('mjb_result'), true);
+	check(is_array($b) && $b['window'] === null && $b['count'] === null && $b['window_not_applied'] === true && $b['journal'] === array()
+		&& strpos((string)$bad->get('mjb_result'), 'jane') === false && strpos((string)$bad->get('mjb_result'), 'script') === false,
+		'a hostile node\'s window and marker are dropped, nothing of them is kept, and its lines are not shown as the window\'s',
+		(string)$bad->get('mjb_result'));
+
+	// A node whose release is older answers the newest lines to any question.
+	$old = $asked(jrp_job($uj_node, 'unit_journal', $envelope($base)),
+		array('unit' => 'cron', 'lines' => 3, 'ago_minutes' => 600, 'window_minutes' => 10));
+	JobResultProcessor::process($old);
+	$o = json_decode((string)$old->get('mjb_result'), true);
+	check(is_array($o) && $o['window_not_applied'] === true && $o['journal'] === array(),
+		'a window asked of a node too old to apply one says so, and the newest lines are not shown in its place', var_export($o, true));
+	$plain = $asked(jrp_job($uj_node, 'unit_journal', $envelope($base)), array('unit' => 'cron', 'lines' => 3));
+	JobResultProcessor::process($plain);
+	$p = json_decode((string)$plain->get('mjb_result'), true);
+	check(is_array($p) && $p['window_not_applied'] === false && $p['journal'] === array('a line of the window') && $p['window'] === null,
+		'a plain ask of the same node is answered as before', var_export($p, true));
+
 	// disk_usage: sizes only, and the shape enforces it.
 	$du_job = jrp_job($uj_node, 'disk_usage', $envelope(array(
 		'filesystem' => array('path' => '/var/www/html/x/public_html', 'used_bytes' => 100, 'total_bytes' => 200, 'avail_bytes' => 80),
@@ -2766,6 +2818,55 @@ check(JobResultProcessor::sanitise_mail_log_summary(array('hours' => 24, 'refuse
 	&& JobResultProcessor::sanitise_mail_log_summary('x') === array('read' => false),
 	'a refusal from its closed set; anything else is plain refused; not JSON is not read');
 
+// problems and queue (mail_log_summary.php 1.6.0): compiled words, numbers and times; a name only in its pattern.
+$mls_pq = JobResultProcessor::sanitise_mail_log_summary(array('hours' => 24,
+	'problems' => array('more' => 3, 'surprise' => 'jane@example.org', 'rows' => array(
+		array('program' => 'qmgr', 'level' => 'warning', 'reason' => 'transport_unavailable', 'subject' => 'joinery', 'count' => 2,
+			'first' => '2026-12-14T10:00Z', 'last' => '2026-12-14T10:05Z', 'line' => 'warning: jane@example.org'),
+		array('program' => 'smtpd', 'level' => 'warning', 'reason' => 'table_lookup', 'subject' => 'virtual.db', 'count' => 1, 'first' => 'now', 'last' => '<b>'),
+		array('program' => 'smtpd', 'level' => 'warning', 'reason' => 'table_lookup', 'subject' => 'jane@example.org', 'count' => 1),
+		array('program' => 'qmgr', 'level' => 'warning', 'reason' => 'transport_unavailable', 'subject' => 'Jane Doe <script>', 'count' => 1),
+		array('program' => 'local', 'level' => 'warning', 'reason' => 'permission_denied', 'subject' => 'jane', 'count' => 1),
+		array('program' => 'jane@example.org', 'level' => 'warning', 'reason' => 'other', 'count' => 1),
+		array('program' => 'smtpd', 'level' => 'loud', 'reason' => 'other', 'count' => 1),
+		array('program' => 'smtpd', 'level' => 'warning', 'reason' => 'jane said so', 'count' => 1),
+		array('program' => 'smtpd', 'level' => 'warning', 'reason' => 'other', 'count' => 'many'),
+		'jane@example.org',
+	)),
+	'queue' => array('counts' => array('active' => 1, 'deferred' => 4, 'hold' => 'jane@example.org', 'jane' => 9), 'oldest' => 'under_4h',
+		'deferred_reasons' => array('connection_refused' => 3, 'jane@example.org' => 1, 'other' => -4), 'truncated' => 'yes',
+		'messages' => array(array('sender' => 'jane@example.org'))),
+));
+check(count($mls_pq['problems']['rows']) === 5 && $mls_pq['problems']['more'] === 3
+	&& $mls_pq['problems']['rows'][0] === array('program' => 'qmgr', 'level' => 'warning', 'reason' => 'transport_unavailable', 'subject' => 'joinery',
+		'count' => 2, 'first' => '2026-12-14T10:00Z', 'last' => '2026-12-14T10:05Z'),
+	'a problem row is rebuilt from the words, the count and the times; a row of any other kind is dropped', var_export($mls_pq['problems'], true));
+check($mls_pq['problems']['rows'][1]['subject'] === 'virtual.db' && $mls_pq['problems']['rows'][1]['first'] === null
+	&& $mls_pq['problems']['rows'][2]['subject'] === null && $mls_pq['problems']['rows'][3]['subject'] === null && $mls_pq['problems']['rows'][4]['subject'] === null,
+	'a subject is kept only in the pattern of its kind of name, and only on a reason that carries one');
+check($mls_pq['queue'] === array('counts' => array('active' => 1, 'deferred' => 4, 'hold' => 0, 'incoming' => 0, 'other' => 0), 'oldest' => 'under_4h',
+	'deferred_reasons' => array('configuration_error' => 0, 'connection_refused' => 3, 'connection_timed_out' => 0, 'host_not_found' => 0, 'tls_failed' => 0,
+		'refused_by_receiver' => 0, 'greylisted' => 0, 'mailbox_full' => 0, 'handler_failed' => 0, 'other' => 0), 'truncated' => false),
+	'the queue is a count per known queue, a band and a count per known reason', var_export($mls_pq['queue'], true));
+check(strpos(json_encode($mls_pq), 'jane') === false && strpos(json_encode($mls_pq), 'script') === false, 'and nothing else a node put there is kept');
+$mls_old = JobResultProcessor::sanitise_mail_log_summary(array('hours' => 24));
+check($mls_old['problems'] === null && $mls_old['queue'] === null, 'a node whose release has neither section reports neither, not empty ones');
+check(JobResultProcessor::sanitise_mail_log_summary(array('hours' => 24, 'queue' => array('counts' => array(), 'oldest' => 'jane')))['queue']['oldest'] === null,
+	'an age that is not a band is no age');
+$mls_script = dirname(PathHelper::getAbsolutePath('/')) . '/maintenance_scripts/sysadmin_tools/mail_log_summary.php';
+if (is_file($mls_script)) {
+	if (!defined('MLS_FUNCTIONS_ONLY')) { define('MLS_FUNCTIONS_ONLY', true); }
+	require_once($mls_script);
+	check(array_merge(MLS_PROBLEM_PROGRAMS, array('other')) === JobResultProcessor::MAIL_LOG_PROBLEM_PROGRAMS
+		&& MLS_PROBLEM_LEVELS === JobResultProcessor::MAIL_LOG_PROBLEM_LEVELS
+		&& MLS_PROBLEM_REASONS === array_keys(JobResultProcessor::MAIL_LOG_PROBLEM_REASONS)
+		&& MLS_QUEUES === JobResultProcessor::MAIL_LOG_QUEUES
+		&& MLS_QUEUE_AGE_BANDS === array_keys(JobResultProcessor::MAIL_LOG_QUEUE_AGE_BANDS)
+		&& MLS_QUEUE_REASONS === array_keys(JobResultProcessor::MAIL_LOG_QUEUE_REASONS)
+		&& MLS_PROBLEM_MAX_ROWS === JobResultProcessor::MAIL_LOG_PROBLEM_MAX_ROWS,
+		'the lists this side holds a node to are the lists the node\'s script compiles');
+}
+
 // mailbox_status: what a domain does with mail for an address nobody created.
 $um = JobResultProcessor::sanitise_mailbox_status(array('mailbox' => 'active', 'window_days' => 7, 'corrections' => array(), 'corpus' => array(), 'policy' => array(),
 	'domains' => array(
@@ -3255,6 +3356,38 @@ check(JobResultProcessor::email_status_words(array('active' => false, 'service' 
 
 // mailbox_status's unread_reports (WP4, B25): anyone on the internet can file
 // such a report, so every value is held to its closed shape again here.
+section('check_status settings: each name held to its shape');
+$st_themes = array(array('name' => 'default', 'active' => true), array('name' => 'joinery-system'));
+$st_good = array('upgrade_source' => 'GetJoinery.com', 'problem_reports_send' => true, 'problem_reports_auto_send' => false,
+	'problem_reports_retention_days' => 90, 'composerAutoLoad' => 'default', 'debug' => true, 'show_errors' => 'unset',
+	'force_https' => 'other', 'passkeys_enabled' => true, 'sandboxed_plugins_enabled' => false, 'cloud_storage_enabled' => true,
+	'default_timezone' => 'America/New_York', 'joinery_ai_selection_policy' => 'prefer_local', 'theme_template' => 'default');
+$st = JobResultProcessor::status_settings($st_good, $st_themes);
+check($st === array('upgrade_source' => 'getjoinery.com') + $st_good, 'a whole section is kept, the host lowercased', json_encode($st));
+$st_bad = JobResultProcessor::status_settings(array(
+	'upgrade_source' => 'https://jane:hunter2@updates.example.org/x?token=abc', 'problem_reports_send' => 'yes',
+	'problem_reports_auto_send' => 1, 'problem_reports_retention_days' => '90 days', 'composerAutoLoad' => '/home/jane/vendor/',
+	'debug' => '<script>alert(1)</script>', 'show_errors' => array('nested'), 'force_https' => null,
+	'default_timezone' => 'America/Jane_Doe', 'joinery_ai_selection_policy' => 'jane@example.org',
+	'theme_template' => 'jane-private-theme', 'smtp_password' => 'hunter2', 'anything_else' => 'x',
+), $st_themes);
+check($st_bad === array(), 'a hostile node\'s values are all dropped: a URL, a word for a flag, text, an address, a zone and a theme nobody has, and names not on the list',
+	json_encode($st_bad));
+check(JobResultProcessor::status_settings(array('upgrade_source' => '10.0.0.1'), null) === array()
+	&& JobResultProcessor::status_settings(array('upgrade_source' => 'ip'), null) === array('upgrade_source' => 'ip'),
+	'an address is the word ip or nothing');
+check(JobResultProcessor::status_settings(array('theme_template' => 'default'), null) === array(),
+	'a theme\'s name with no themes list in the same answer is dropped');
+check(JobResultProcessor::status_settings('x') === null && JobResultProcessor::status_settings(null) === null, 'a section that is not an object is null');
+$st_fold = JobResultProcessor::fold_status_data(null, array('themes' => $st_themes,
+	'settings' => array('debug' => true, 'theme_template' => 'joinery-system', 'debug_note' => 'jane@example.org')), 'primitive');
+check(($st_fold['settings'] ?? null) === array('debug' => true, 'theme_template' => 'joinery-system'),
+	'every status writer comes through the same check', json_encode($st_fold['settings'] ?? null));
+$st_fold = JobResultProcessor::fold_status_data(null, array('settings' => 'jane@example.org'), 'primitive');
+check(!array_key_exists('settings', $st_fold), 'a settings section of no shape is not kept');
+check(JobResultProcessor::status_setting_words('debug', true) === 'on' && JobResultProcessor::status_setting_words('debug', 'unset') === 'not set'
+	&& JobResultProcessor::status_setting_words('upgrade_source', 'ip') === 'an IP address', 'and the Overview words each value');
+
 section('log_table_tail: a window read keeps its hours (agent 1.139.0)');
 $lt_job = jrp_job(jrp_node(), 'log_table_tail', json_encode(array('api_version' => '1.0', 'data' => array(
 	'table' => 'requests', 'columns' => array('rql_create_time'), 'rows' => array(array('rql_create_time' => '2026-11-28T19:44:22Z')),

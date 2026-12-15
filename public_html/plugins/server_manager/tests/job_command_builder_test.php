@@ -2419,7 +2419,7 @@ section('site_log / log_table_tail: closed choices, bounded counts, the owner\'s
 		check($threw, 'log_table_tail\'s event and hours refuse on the plane: ' . var_export($bad, true));
 	}
 	check(array_key_exists('access', JobCommandBuilder::SITE_LOG_FILES), 'the access log is on the list, as the node\'s compiled shape of each line');
-	check(count(JobCommandBuilder::SITE_LOG_FILES) === 9 && count(JobCommandBuilder::LOG_TABLES) === 9,
+	check(count(JobCommandBuilder::SITE_LOG_FILES) === 9 && count(JobCommandBuilder::LOG_TABLES) === 10,
 		'the mirrored lists are the nine files and nine tables the specs name');
 
 	// The error table and its kinds (agent 1.127.0): offered and sent only to
@@ -2510,6 +2510,22 @@ section('site_log / log_table_tail: closed choices, bounded counts, the owner\'s
 	$built = JobCommandBuilder::build_log_table_tail($mailbox_node, 'mailbox_reports', 20, null, 48);
 	check($built === array('primitive' => 'log_table_tail', 'params' => array('table' => 'mailbox_reports', 'rows' => 20, 'hours' => 48)),
 		'a mailbox read travels as the table, the rows and the hours', var_export($built, true));
+
+	// The install history (table=installs): offered and sent from the agent that reads it.
+	$threw = '';
+	try { JobCommandBuilder::build_log_table_tail($mailbox_node, 'installs', 20); } catch (Exception $e) { $threw = $e->getMessage(); }
+	check(!array_key_exists('installs', JobCommandBuilder::log_tables_for($mailbox_node)) && strpos($threw, JobCommandBuilder::LOG_INSTALLS_AGENT) !== false,
+		'an agent older than ' . JobCommandBuilder::LOG_INSTALLS_AGENT . ' is neither offered nor asked for the install history, and is told why', $threw);
+	$installs_node = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x0c", 32)),
+		'mgn_agent_version'    => JobCommandBuilder::LOG_INSTALLS_AGENT,
+		'mgn_agent_primitives' => 'check_status,log_table_tail',
+		'mgn_agent_log_access' => 'on',
+	));
+	check(array_key_exists('installs', JobCommandBuilder::log_tables_for($installs_node))
+		&& JobCommandBuilder::build_log_table_tail($installs_node, 'installs', 20)
+			=== array('primitive' => 'log_table_tail', 'params' => array('table' => 'installs', 'rows' => 20)),
+		'an agent of ' . JobCommandBuilder::LOG_INSTALLS_AGENT . ' is offered it, and the read travels as the table and the rows');
 
 	// site_log_count: a window question answered by counting, never by a tail.
 	$cnt_node = jcb_node(array(
@@ -2641,6 +2657,44 @@ section('unit_journal / disk_usage: why a unit failed, and where the disk went (
 	check(count(JobCommandBuilder::UNIT_JOURNAL_UNITS) === 14 && array_key_exists('joinery-mail-gateway', JobCommandBuilder::UNIT_JOURNAL_UNITS)
 		&& array_key_exists('joinery-host-converger', JobCommandBuilder::UNIT_JOURNAL_UNITS),
 		'the mirrored list is the twelve units disk_headroom_and_unit_diagnosis.md names, the mail apps gateway (mail_apps_plugin.md, Running the gateway) and the host converger');
+
+	// A window and a count: two integers and a word from the list, from the
+	// agent that takes them.
+	$threw = '';
+	try { JobCommandBuilder::build_unit_journal($ask_node, 'cron', 100, 60, 30); } catch (Exception $e) { $threw = $e->getMessage(); }
+	check(strpos($threw, JobCommandBuilder::UNIT_JOURNAL_WINDOW_MIN_AGENT_VERSION) !== false,
+		'an agent older than the window is not sent one, and the refusal names the version', $threw);
+	$win_node = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x0b", 32)),
+		'mgn_agent_version'    => JobCommandBuilder::UNIT_JOURNAL_WINDOW_MIN_AGENT_VERSION,
+		'mgn_agent_primitives' => 'check_status,host_report,unit_journal',
+		'mgn_agent_log_access' => 'on',
+	));
+	check(JobCommandBuilder::build_unit_journal($win_node, 'cron', 100)['params'] === array('unit' => 'cron', 'lines' => 100),
+		'with no window asked, the job carries none of the new keys');
+	check(JobCommandBuilder::build_unit_journal($win_node, 'cron', 50, 120, 30)['params']
+		=== array('unit' => 'cron', 'lines' => 50, 'ago_minutes' => 120, 'window_minutes' => 30),
+		'a window travels as two integers');
+	check(JobCommandBuilder::build_unit_journal($win_node, 'cron', 100, null, 10080, 'not_run')['params']
+		=== array('unit' => 'cron', 'lines' => 100, 'count' => 'not_run', 'window_minutes' => 10080),
+		'a count may span the week');
+	foreach (array(
+		'a window of more than an hour that returns lines' => array(0, 61, null),
+		'a window ending more than a week back'            => array(10081, 5, null),
+		'a negative offset'                                => array(-1, 5, null),
+		'an empty window'                                  => array(0, 0, null),
+		'a window given as text'                           => array('1 hour ago', 5, null),
+		'a length given as a time'                         => array(0, '@1700000000', null),
+		'a marker that is not on the list'                 => array(0, 5, 'password'),
+		'a marker that is a pattern'                       => array(0, 5, '.*'),
+		'a counted window over a week'                     => array(0, 10081, 'not_run'),
+	) as $what => $w) {
+		$threw = false;
+		try { JobCommandBuilder::build_unit_journal($win_node, 'cron', 100, $w[0], $w[1], $w[2]); } catch (Exception $e) { $threw = true; }
+		check($threw, 'unit_journal refuses on the plane: ' . $what);
+	}
+	check(array_keys(JobCommandBuilder::UNIT_JOURNAL_COUNT_MARKERS) === array('not_run', 'installer_failed', 'exit_70'),
+		'the markers are the three the node compiles');
 
 	// The converger is a per-value floor: an agent before it refuses the
 	// value, so the plane neither offers it nor sends it.

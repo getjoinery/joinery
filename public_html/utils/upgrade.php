@@ -34,6 +34,8 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.52 - APPLY_RESULT says why a run stopped: stop {kind: refused|stopped, reason}, what upgrade_abort() recorded,
+	 *               cut to 500 characters
 	 * @version 1.51 - the upgrade lock is opened close-on-exec: no step the run starts inherits it
 	 *                (specs/root_loads_no_plugin_class.md WP9)
 	 * @version 1.50 - a run that downloads starts with a newly made, empty archive directory, and creates the core
@@ -315,6 +317,20 @@
 			'rolled_back' => true, 'step' => $step, 'schema_ahead_of_code' => (bool)$schema_ahead);
 	}
 
+	/**
+	 * Why a run that did not finish stopped, for its APPLY_RESULT: what
+	 * upgrade_abort() recorded, as refused (a verification said no) or
+	 * stopped, and its title and detail as one line of plain text cut to 500
+	 * characters. Null when nothing was recorded.
+	 */
+	function apply_result_stop($stop) {
+		if (!is_array($stop) || !is_string($stop['detail'] ?? null)) {
+			return null;
+		}
+		$reason = mb_substr(trim(preg_replace('/\s+/', ' ', upgrade_plain_text($stop['detail']))), 0, 500);
+		return $reason === '' ? null : array('kind' => ($stop['outcome'] ?? '') === 'refused' ? 'refused' : 'stopped', 'reason' => $reason);
+	}
+
 	function apply_result_emit() {
 		if (!empty($GLOBALS['APPLY_RESULT_SUPPRESS'])) {
 			return; // a self-update re-ran the pipeline; the child printed the result
@@ -328,6 +344,9 @@
 		$r['migrations_total'] = count($r['migrations']);
 		$r['schema_changes_total'] = count($r['schema_changes']);
 		$r['plugins_total'] = count($r['plugins']);
+		if ($r['outcome'] !== 'completed' && ($stop = apply_result_stop($GLOBALS['UPGRADE_STOP'] ?? null)) !== null) {
+			$r['stop'] = $stop;
+		}
 		$r['truncated'] = false;
 		while (strlen(json_encode($r)) > 24000) {
 			$r['truncated'] = true;

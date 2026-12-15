@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.109 - unit_journal takes a window (ago_minutes, window_minutes) and a count
  * @version 1.108 - a switch-over's DNS token is typed once: held sealed from the first press, used by the presses
  *                  after it, erased when the switch-over is kept or gone back from
  * @version 1.107 - follow_plane_upgrade_source: Take releases from here on the Updates tab
@@ -454,8 +455,18 @@ class NodeDetailActions {
 			}
 
 			case 'unit_journal': {
+				// A window is whole numbers or nothing; text that is not one
+				// is refused, not read as zero.
+				$uj_whole = function ($key) {
+					$v = trim((string)($_POST[$key] ?? ''));
+					if ($v === '') { return null; }
+					if (!preg_match('/^[0-9]{1,5}$/', $v)) { throw new Exception('That is not a whole number of minutes.'); }
+					return (int)$v;
+				};
+				$uj_count = trim((string)($_POST['count'] ?? ''));
 				$built = JobCommandBuilder::build_unit_journal($node,
-					(string)($_POST['unit'] ?? ''), (int)($_POST['lines'] ?? 100));
+					(string)($_POST['unit'] ?? ''), (int)($_POST['lines'] ?? 100),
+					$uj_whole('ago_minutes'), $uj_whole('window_minutes'), $uj_count !== '' ? $uj_count : null);
 				$job = ManagementJob::createFromBuild($node->key, 'unit_journal', $built, null, $uid);
 				return self::jobUrl($job);
 			}

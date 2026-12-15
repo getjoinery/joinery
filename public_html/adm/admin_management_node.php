@@ -8,6 +8,7 @@
  * a person approves the request on the management node after comparing the
  * key fingerprint both screens show (Phase 1.5, decision A6).
  *
+ * @version 1.29 - Log access: a service's log is any part of the last week, 200 lines at a time
  * @version 1.28 - Extra permissions: a plain summary of what log access lets the management node read, with Full details
  *                linking to docs/management_node_log_access.md, in place of the full list
  * @version 1.27 - What a management node is, at the top in plain words (what it does, what it cannot, what a site
@@ -430,10 +431,12 @@ echo '<p class="mb-2"><strong>This is an extra permission, beyond what the agent
    . 'configuration. With it, when something goes wrong (a failed upgrade, a stuck service, a mail problem), whoever runs '
    . 'your management node can see why without signing in to your server. It lets them also read:</p>';
 echo '<ul style="' . $bullets . '">'
-   . '<li>The last lines of this site\'s error and task logs, and of its server\'s services (web server, database, '
-   . 'mail, updates, the agent)</li>'
+   . '<li>The last lines of this site\'s error and task logs</li>'
+   . '<li>The logs of its server\'s services (web server, database, updates, the agent, and the mail apps gateway, '
+   . 'whose log names who signed in to mail): any part of the last week, 200 lines at a time</li>'
+   . '<li>The mail server\'s log, only as a summary: counts of what it did and what it complained of, never its lines</li>'
    . '<li>A week of activity records, with the personal parts left out: logins (who and when), page errors, the kinds '
-   . 'of mail the site sent and to which domains, and how much mail arrived</li>'
+   . 'of mail the site sent and to which domains, how much mail arrived, and each update the site ran and how it ended</li>'
    . '<li>The server\'s configuration files for those services</li>'
    . '</ul>';
 echo '<p class="mb-2">Never: member addresses, what members typed or wrote, their mail or files, or any file holding a '

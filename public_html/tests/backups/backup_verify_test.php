@@ -440,4 +440,28 @@ check(is_array($r), 'the child came back within 30 s (a two-pipe read deadlocks 
 check(is_array($r) && $r['rc'] === 0 && $r['marker'] === 1, 'its stdout marker was read', json_encode($r));
 check(is_array($r) && $r['err'] >= 250000, 'and its stderr is in the output to the end', json_encode($r));
 
+section('A failed rehearsal says what the tools said, and nothing a row or a file was called');
+$restore_said = implode("\n", array(
+	'Restoring into joinery_verify_x ...',
+	'psql:/tmp/x/dump.sql:5: ERROR:  duplicate key value violates unique constraint "usr_users_pkey"',
+	'DETAIL:  Key (usr_email)=(jane.doe@example.org) already exists.',
+	'CONTEXT:  COPY usr_users, line 5: "5	Jane Q. Doe	555-0100"',
+	'psql:/tmp/x/dump.sql:9: ERROR:  invalid input syntax for type integer: "Jane Q. Doe"',
+	'tar: uploads/jane_passport.pdf: Cannot open: Permission denied',
+	'tar: Unexpected EOF in archive',
+	'gzip: stdin: unexpected end of file',
+	'RESTORE_FAILED',
+));
+$said = BackupVerifier::said($restore_said);
+check(strpos($said, 'Jane') === false && strpos($said, 'jane') === false && strpos($said, '555-0100') === false && strpos($said, 'passport') === false,
+	'no row, no address and no file name is in the reason', $said);
+check(strpos($said, 'ERROR: duplicate key value violates unique constraint "usr_users_pkey"') !== false
+	&& strpos($said, 'ERROR: invalid input syntax for type integer') !== false
+	&& strpos($said, 'tar: Unexpected EOF in archive') !== false
+	&& strpos($said, 'gzip: stdin: unexpected end of file') !== false
+	&& strpos($said, 'RESTORE_FAILED') !== false,
+	'each error keeps its kind, and the tools and the marker their lines', $said);
+check(BackupVerifier::said("something about jane.doe@example.org\n") === 'the restore named no reason',
+	'output that names no reason is not passed on', BackupVerifier::said("something about jane.doe@example.org\n"));
+
 harness_finish();

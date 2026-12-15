@@ -4,6 +4,9 @@
 # object on stdout: the unit's state, the result systemd recorded, its exit
 # status, when it last ran, and the last N lines of its journal.
 #
+# Version: 1.4 - a window anywhere in the last week (two integers, minutes back from now) and a count of
+#                one compiled marker over a window (agent 1.149.4). The answer gains window and count,
+#                null when not asked for.
 # Version: 1.3 - joinery-host-converger: on a host with a data root its journal is the only record
 #                of which installer failed a run (agent 1.97.0)
 # Version: 1.2 - joinery-mail-gateway, the mail apps gateway
@@ -17,7 +20,17 @@
 #
 # THE CONTRACT, which tests/integration/unit_journal_gate.sh pins:
 #
-#   - TWO arguments, both closed. The unit must be a member of the compiled
+#   - FIVE arguments, all closed; the last three may be absent or "-" (an
+#     older agent sends two). After the unit and the line count: how many
+#     minutes back from now the window ENDS (0..10080), how many minutes long
+#     it is (1..60, or 1..10080 with a marker), and a marker from the compiled
+#     list below. The two ends of the window are computed HERE, in seconds,
+#     and given to journalctl as @SECONDS: no text of the caller's reaches a
+#     command line, and there is no since, until, pattern or format to pass.
+#     With a window the answer is the FIRST lines of it, with how many lines
+#     the whole window holds. With a marker the answer is one number and no
+#     line.
+#   - The first TWO, both closed. The unit must be a member of the compiled
 #     list below — the list is a MIRROR of the enum in the agent's
 #     observe_unit_journal.go, and either alone refuses. There is no path, no
 #     pattern, no "all units", and no way to name a unit that is not here.
@@ -67,6 +80,30 @@ UNITS=(
     joinery-host-converger
 )
 
+MAX_AGO_MINUTES=10080   # a week: how far back a window may end, and how long a counted one may be
+MAX_WINDOW_MINUTES=60   # the longest window lines are read from
+
+# THE MARKERS a count may name. A mirror of unitJournalCountMarkers in the
+# agent's observe_unit_journal.go and of UNIT_JOURNAL_COUNT_MARKERS in the
+# plane's JobCommandBuilder. Each is a pattern compiled here, matched against
+# the message alone (journalctl -o cat), and what comes back is how many lines
+# matched: never a line.
+#
+#   not_run           a root script the platform refused to run as root
+#                     (RootEntry: "Not run: ... was started as root ...")
+#   installer_failed  an installer the runner reported as failed
+#                     ("core installers: WARNING - x failed")
+#   exit_70           a process that ended with exit status 70, as systemd or
+#                     a runner words it
+marker_pattern() {
+    case "$1" in
+        not_run)          printf '%s' '^Not run: ' ;;
+        installer_failed) printf '%s' 'installers?: WARNING - .* failed' ;;
+        exit_70)          printf '%s' '(status=70(/|[^0-9]|$)|exit (status|code) 70([^0-9]|$)|exited 70([^0-9]|$))' ;;
+        *)                return 1 ;;
+    esac
+}
+
 run() { timeout "$CMD_TIMEOUT" "$@" 2>/dev/null; }
 json_num_or_unknown() {
     if [[ "${1:-}" =~ ^[0-9]+$ ]]; then printf '%s' "$1"; else printf '"unknown"'; fi
@@ -94,6 +131,42 @@ fi
 [[ "$LINES" =~ ^[0-9]+$ ]] || LINES=100
 (( LINES >= 1 )) || LINES=1
 (( LINES <= MAX_LINES )) || LINES=$MAX_LINES
+
+# The window and the marker. "-" or nothing is "not asked". Anything else that
+# is not an integer in its range, or a marker on the list, refuses: a window
+# that was asked for and silently not applied would answer a different
+# question.
+AGO="${3:--}"
+WINDOW="${4:--}"
+COUNT="${5:--}"
+refuse() { printf 'unit_journal: %s\n' "$1" >&2; exit 2; }
+COUNT_PATTERN=""
+if [[ "$COUNT" != "-" ]]; then
+    COUNT_PATTERN="$(marker_pattern "$COUNT")" || refuse "that is not a marker this node will count"
+fi
+if [[ "$AGO" != "-" ]]; then
+    [[ "$AGO" =~ ^[0-9]{1,5}$ ]] && (( 10#$AGO <= MAX_AGO_MINUTES )) || refuse "ago_minutes is 0 to ${MAX_AGO_MINUTES}"
+    AGO=$((10#$AGO))
+fi
+if [[ "$WINDOW" != "-" ]]; then
+    window_max=$MAX_WINDOW_MINUTES
+    [[ -n "$COUNT_PATTERN" ]] && window_max=$MAX_AGO_MINUTES
+    [[ "$WINDOW" =~ ^[0-9]{1,5}$ ]] && (( 10#$WINDOW >= 1 && 10#$WINDOW <= window_max )) || refuse "window_minutes is 1 to ${window_max} here"
+    WINDOW=$((10#$WINDOW))
+fi
+# A window is asked for by either integer, or by a marker; what was left out
+# takes its default: ending now, an hour long.
+WINDOWED=0
+WINDOW_START=""
+WINDOW_END=""
+if [[ "$AGO" != "-" || "$WINDOW" != "-" || -n "$COUNT_PATTERN" ]]; then
+    WINDOWED=1
+    [[ "$AGO" != "-" ]] || AGO=0
+    [[ "$WINDOW" != "-" ]] || WINDOW=$MAX_WINDOW_MINUTES
+    NOW="$(date -u +%s)"
+    WINDOW_END=$(( NOW - AGO * 60 ))
+    WINDOW_START=$(( WINDOW_END - WINDOW * 60 ))
+fi
 
 # postgresql is the packaging's umbrella unit, a oneshot /bin/true that never
 # writes a journal line: the database runs as a cluster unit
@@ -145,7 +218,16 @@ fi
 emit_lines() {
     local raw n=0 first=1 line
     if [[ "$LOAD_STATE" == "unknown" ]]; then printf '0:[]'; return; fi
-    raw="$(run journalctl -u "$SERVICE" -n "$LINES" --no-pager -o short-iso)" || { printf '0:[]'; return; }
+    if (( WINDOWED )); then
+        # A count returns no line.
+        [[ -z "$COUNT_PATTERN" ]] || { printf '0:[]'; return; }
+        # The first lines of the window; journalctl's own "-- ... --" notes
+        # (no entries, a boot) are not lines of the unit.
+        raw="$(run journalctl -u "$SERVICE" --since="@${WINDOW_START}" --until="@${WINDOW_END}" --no-pager -o short-iso \
+            | grep -v '^-- ' | head -n "$LINES")"
+    else
+        raw="$(run journalctl -u "$SERVICE" -n "$LINES" --no-pager -o short-iso)" || { printf '0:[]'; return; }
+    fi
     [[ -n "$raw" ]] || { printf '0:[]'; return; }
     # iconv drops invalid UTF-8 where it exists; where it does not, tr keeps
     # the object valid by dropping everything outside printable ASCII.
@@ -180,6 +262,22 @@ LINES_RETURNED="${EMITTED%%:*}"
 JOURNAL="${EMITTED#*:}"
 [[ "$LINES_RETURNED" =~ ^[0-9]+$ ]] || LINES_RETURNED=0
 
+# How many lines the whole window holds, and how many of them the marker
+# matches. Numbers, or unknown when the journal could not be read to the end
+# in time: a count cut short is not a count.
+WINDOW_LINES=""
+COUNT_MATCHES=""
+if (( WINDOWED )) && [[ "$LOAD_STATE" != "unknown" ]]; then
+    # The subshell leaves with journalctl's own status, so a journal that
+    # could not be read is told from one that holds no matching line.
+    WINDOW_LINES="$(run journalctl -u "$SERVICE" --since="@${WINDOW_START}" --until="@${WINDOW_END}" --no-pager -o cat \
+        | grep -vc '^-- '; exit "${PIPESTATUS[0]}")" || WINDOW_LINES=""
+    if [[ -n "$COUNT_PATTERN" ]]; then
+        COUNT_MATCHES="$(run journalctl -u "$SERVICE" --since="@${WINDOW_START}" --until="@${WINDOW_END}" --no-pager -o cat \
+            | grep -Ec -- "$COUNT_PATTERN"; exit "${PIPESTATUS[0]}")" || COUNT_MATCHES=""
+    fi
+fi
+
 # ---------------------------------------------------------------------------
 # The object. One line, every key, in this order.
 # ---------------------------------------------------------------------------
@@ -193,6 +291,16 @@ printf '"exit_status":%s,' "$(json_num_or_unknown "$EXIT_STATUS")"
 printf '"last_run_unix":%s,' "$(json_num_or_unknown "${LAST_RUN_UNIX:-}")"
 printf '"lines_requested":%s,' "$LINES"
 printf '"lines_returned":%s,' "$LINES_RETURNED"
-printf '"journal":%s' "$JOURNAL"
+printf '"journal":%s,' "$JOURNAL"
+if (( WINDOWED )); then
+    printf '"window":{"start_unix":%s,"end_unix":%s,"lines":%s},' "$WINDOW_START" "$WINDOW_END" "$(json_num_or_unknown "$WINDOW_LINES")"
+else
+    printf '"window":null,'
+fi
+if [[ -n "$COUNT_PATTERN" ]]; then
+    printf '"count":{"marker":%s,"matches":%s}' "$(json_safe "$COUNT")" "$(json_num_or_unknown "$COUNT_MATCHES")"
+else
+    printf '"count":null'
+fi
 printf '}\n'
 exit 0

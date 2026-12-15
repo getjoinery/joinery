@@ -156,7 +156,7 @@ $fc = SiteCensus::files($c, $names, $paths);
 $census = function (array $files, array $tables = array('usr_users' => 3), array $secrets = array(), array $offloaded = array()) {
 	return array('version' => SiteCensus::VERSION, 'tables' => $tables, 'files' => $files,
 		'secrets' => $secrets + array('canary' => SecretBox::OPEN_OK, 'present' => 4, 'dead' => 0, 'dead_locators' => array()),
-		'offloaded' => $offloaded + array('total' => 2, 'sampled' => 2, 'answered' => 2, 'missing' => array(), 'error' => ''));
+		'offloaded' => $offloaded + array('total' => 2, 'sampled' => 2, 'answered' => 2, 'missing' => 0, 'error' => ''));
 };
 $r = SiteCensus::compare($census($fs), $census($fc), true);
 check($r['match'] && $r['blocking'] === 0, 'the exact comparison matches', json_encode($r['differences']));
@@ -253,17 +253,21 @@ check($o['total'] === 30 && $o['sampled'] === SiteCensus::OFFLOAD_SAMPLE && $o['
 	'thirty offloaded files: a sample of them is asked about, one request each, and all answer', json_encode($o));
 $some = sc_bucket(array('k0', 'k2'));
 $o = SiteCensus::offloaded(array_slice($objs, 0, 3), function () use ($some) { return $some; });
-check($o['sampled'] === 3 && $o['answered'] === 2 && $o['missing'] === array('f1.jpg'), 'one the bucket does not hold is named', json_encode($o));
-$r = SiteCensus::compare($census($fs), $census($fs, array('usr_users' => 3), array(), array('answered' => 1, 'missing' => array('f1.jpg'))), false);
+check($o['sampled'] === 3 && $o['answered'] === 2 && $o['missing'] === 1 && strpos(json_encode($o), 'f1.jpg') === false, 'one the bucket does not hold is counted, and not named', json_encode($o));
+$r = SiteCensus::compare($census($fs), $census($fs, array('usr_users' => 3), array(), array('answered' => 1, 'missing' => 1)), false);
 $d = $diff($r, 'offloaded files the copy reaches');
-check($d && $d['blocking'] && strpos((string)$d['copy'], 'f1.jpg') !== false, 'which blocks even while the source is live', json_encode($r));
+check($d && $d['blocking'] && strpos((string)$d['copy'], '1 of 2 sampled answer; 1 does not') !== false, 'which blocks even while the source is live', json_encode($r));
+$r = SiteCensus::compare($census($fs), $census($fs, array('usr_users' => 3), array(), array('answered' => 0, 'missing' => array('f1.jpg', 'f2.jpg'))), false);
+$d = $diff($r, 'offloaded files the copy reaches');
+check($d && strpos((string)$d['copy'], '2 do not') !== false && strpos(json_encode($r), 'f1.jpg') === false,
+	'a census from an older release that lists names is counted, and its names are not repeated', json_encode($r));
 $o = SiteCensus::offloaded($objs, null);
 check($o['error'] !== '' && $o['sampled'] === 0, 'offloaded files with no file store to reach them is an error, not a pass', json_encode($o));
 $o = SiteCensus::offloaded($objs, function () { return null; });
 check($o['error'] !== '' && $o['sampled'] === 0, 'and so is a file store the records name that this site cannot reach', json_encode($o));
 $r = SiteCensus::compare($census($fs), $census($fs, array('usr_users' => 3), array(), array('sampled' => 0, 'answered' => 0, 'error' => $o['error'])), false);
 check($r['blocking'] === 1, 'and blocks', json_encode($r));
-check(SiteCensus::offloaded(array(), null) === array('total' => 0, 'sampled' => 0, 'answered' => 0, 'missing' => array(), 'error' => ''),
+check(SiteCensus::offloaded(array(), null) === array('total' => 0, 'sampled' => 0, 'answered' => 0, 'missing' => 0, 'error' => ''),
 	'a site with nothing offloaded asks nothing');
 $r = SiteCensus::compare($census($fs, array('usr_users' => 3), array(), array('total' => 3)), $census($fs), true);
 check($diff($r, 'offloaded files') && $r['blocking'] === 1, 'a different number offloaded blocks the exact comparison', json_encode($r));

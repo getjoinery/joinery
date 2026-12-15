@@ -6,6 +6,7 @@
 # environment and its signed release manifest
 # (specs/multi_tenant_host_hardening.md D9).
 #
+# Version: 1.9 - a failed replacement's container output is kept in the log directory and no longer printed
 # Version: 1.8 - the run spec's volumes are checked in one engine call, each asked alone only when that fails;
 #                RECREATE_HEALTH_POLL_SECONDS, RECREATE_BUSY_POLL_SECONDS, RECREATE_KILL_GRACE_SECONDS: the
 #               intervals, overridable (a test sets them short)
@@ -675,8 +676,11 @@ if [ -z "$FAIL_WHY" ]; then
 fi
 
 # --- back onto the previous image ---------------------------------------------
-echo "recreate_site: ${FAIL_WHY}; its last output:" >&2
-site_engine logs --tail 30 "$SITE" 2>&1 | sed 's/^/  new: /' | tee "${LOG_DIR}/${SITE}.failed.log" >&2
+# The new container's last output is kept on this machine and not printed: it
+# is the site's own log (requests, addresses), and what this script prints
+# leaves the machine as the job's result.
+site_engine logs --tail 30 "$SITE" > "${LOG_DIR}/${SITE}.failed.log" 2>&1
+echo "recreate_site: ${FAIL_WHY}; its last output is in ${LOG_DIR}/${SITE}.failed.log" >&2
 site_engine image inspect "joinery-${SITE}:next" > /dev/null 2>&1 \
     && site_engine tag "joinery-${SITE}:next" "joinery-${SITE}:failed" > /dev/null 2>&1 && drop_next
 [ "$(site_engine image inspect -f '{{.Id}}' "joinery-${SITE}" 2>/dev/null | sed 's/^sha256://')" = "$NEW_IMAGE" ] \

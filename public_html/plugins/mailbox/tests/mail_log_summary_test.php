@@ -14,6 +14,7 @@
  * counting rule, and that nothing a remote server or Postfix wrote — no IP,
  * hostname, local part, Message-ID or queue id — reaches the answer.
  *
+ * @version 1.7 - problems and queue: a fixture line per reason, a subject only when the configuration holds it, the queue as numbers (mail_log_summary.php 1.6.0)
  * @version 1.6 - mail handed over by SMTP on loopback is numbers only; mail_log_from
  * @version 1.5 - own_mail: system accounts' mail by outcome with a role word, the site's and other accounts' as counts (mail_log_summary.php 1.4.0)
  * @version 1.4 - the site's mail domains come from a web-user run, read as checked data (mail_log_summary.php 1.3.0)
@@ -567,5 +568,159 @@ check(mls_role('root', array(), false) === null && mls_role('root', array(), tru
 	&& mls_role('root@other.example', array('home.example.org' => true)) === null && mls_role('rooter@home.example.org', array('home.example.org' => true)) === null
 	&& mls_role('', array(), true) === null && mls_role(null, array(), true) === null,
 	'a role needs the site\'s own domain, or the bare account name where that is allowed');
+
+section('Problems: what the mail server complained of, as counts and compiled words');
+{
+	$pnow = 1764500000;
+	$pe = array();
+	$p = function (int $ago, string $program, string $msg, $uid = '105') use (&$pe, $pnow) {
+		$pe[] = array('__REALTIME_TIMESTAMP' => (string)(($pnow - $ago * 60) * 1000000), 'SYSLOG_IDENTIFIER' => 'postfix/' . $program, 'MESSAGE' => $msg, '_UID' => $uid);
+	};
+	$config = mls_parse_postfix_config(
+		"alias_maps = hash:/etc/aliases\nvirtual_alias_maps = hash:/etc/postfix/virtual, pcre:/etc/postfix/rewrite.pcre\n"
+		. "smtp_sasl_passwrod = hunter2\nsender_canonical_maps = hash:/etc/postfix/maps/deep\nmydestination = \$myhostname, localhost\n"
+		. "transport_maps = hash:/home/jane/transport\n",
+		"smtp       inet  n       -       y       -       -       smtpd\njoinery    unix  -       n       n       -       -       pipe flags=FR user=www-data argv=/usr/bin/php /x\n"
+		. "policy-spf  unix  -       n       n       -       0       spawn user=policyd-spf argv=/usr/bin/policyd-spf\n");
+	check(array_keys($config['tables']) === array('virtual', 'rewrite.pcre'),
+		'the configuration\'s tables are the files directly under /etc/postfix: not one in a folder below it, not one elsewhere', json_encode($config['tables']));
+	check(isset($config['parameters']['smtp_sasl_passwrod']) && isset($config['services']['joinery']) && isset($config['services']['policy-spf'])
+		&& strpos(json_encode($config), 'hunter2') === false, 'its settings by name, never by value, and its services');
+
+	// One line per reason.
+	$p(50, 'qmgr', 'warning: connect to transport private/joinery: Connection refused');
+	$p(49, 'qmgr', 'warning: connect to transport private/joinery: Connection refused');
+	$p(48, 'smtpd', 'warning: hash:/etc/postfix/virtual lookup error for "jane.doe@members.example.org"');
+	$p(47, 'smtpd', 'warning: database /etc/postfix/virtual.db is older than source file /etc/postfix/virtual');
+	$p(46, 'postfix-script', 'warning: /etc/postfix/main.cf: unused parameter: smtp_sasl_passwrod=hunter2');
+	$p(45, 'local', 'warning: open file /var/mail/jane: Permission denied');
+	$p(44, 'cleanup', 'warning: write queue file: No space left on device');
+	$p(43, 'smtpd', 'warning: TLS library problem: error:0A000418:SSL routines::tlsv1 alert unknown ca:../ssl/record/rec_layer_s3.c:1605:SSL alert number 48:');
+	$p(42, 'master', 'warning: process /usr/lib/postfix/sbin/smtpd pid 4242 exit status 1');
+	$p(41, 'smtpd', 'warning: hostname mail.sender.example does not resolve to address 203.0.113.9: Name or service not known');
+	$p(40, 'pipe', 'A1B2C3D4E5: to=<jane.doe@members.example.org>, relay=joinery, delay=0.4, status=deferred (temporary failure. Command output: [RamStore] refused: the store is not shared )');
+	$p(39, 'smtpd', 'fatal: something nobody has a word for about jane.doe@members.example.org at 203.0.113.9');
+	// Names the configuration does not hold, or that are not names.
+	$p(38, 'qmgr', 'warning: connect to transport private/jane doe: Connection refused');
+	$p(37, 'qmgr', 'warning: connect to transport private/../../etc/shadow: No such file or directory');
+	$p(36, 'qmgr', 'warning: connect to transport private/not-configured: Connection refused');
+	$p(35, 'smtpd', 'error: open database /etc/postfix/secret_customers.db: No such file or directory');
+	$p(34, 'smtpd', 'warning: hash:/home/jane/transport lookup error for "x"');
+	$p(33, 'postfix-script', 'warning: /etc/postfix/main.cf: unused parameter: jane_doe_setting=1');
+	$p(32, 'postscreen', 'warning: cannot connect to service private/dnsblog: Connection refused');
+	// Text a sender got into one of Postfix's own lines names nothing.
+	$p(30, 'cleanup', 'warning: header Subject: x: unused parameter: smtp_sasl_passwrod=1 from mail.sender.example[203.0.113.9]');
+	$p(30, 'cleanup', 'warning: header Subject: open database /etc/postfix/virtual.db: gone from mail.sender.example[203.0.113.9]');
+	// A line another account wrote under Postfix's name, or one with no writer, is not counted.
+	$p(29, 'qmgr', 'warning: connect to transport private/policy-spf: Connection refused', '33');
+	$p(29, 'qmgr', 'warning: connect to transport private/policy-spf: Connection refused', '1000');
+	$p(29, 'qmgr', 'warning: connect to transport private/policy-spf: Connection refused', null);
+	$p(28, 'postfix-script', 'fatal: the Postfix mail system is not running', '0');
+	// Not a complaint, and outside the window.
+	$p(31, 'smtpd', 'connect from mail.sender.example[203.0.113.9]');
+	$p(3000, 'qmgr', 'warning: connect to transport private/joinery: Connection refused');
+
+	$problems = mls_problems($pe, $pnow - 24 * 3600, $config, array(0, 105));
+	$by = array();
+	foreach ($problems['rows'] as $row) {
+		$by[$row['program'] . '/' . $row['level'] . '/' . $row['reason'] . '/' . ($row['subject'] ?? '-')] = $row;
+	}
+	foreach (array(
+		'qmgr/warning/transport_unavailable/joinery'          => 2,
+		'smtpd/warning/table_lookup/virtual'                  => 1,
+		'smtpd/warning/table_stale/virtual'                   => 1,
+		'postfix-script/warning/parameter_unknown/smtp_sasl_passwrod' => 1,
+		'local/warning/permission_denied/-'                   => 1,
+		'cleanup/warning/no_space/-'                          => 1,
+		'smtpd/warning/tls_library/-'                         => 1,
+		'master/warning/process_exited/-'                     => 1,
+		'smtpd/warning/client_name_mismatch/-'                => 1,
+		'pipe/delivery/handler_refused_store/-'               => 1,
+		'smtpd/fatal/other/-'                                 => 1,
+		'qmgr/warning/transport_unavailable/-'                => 3,
+		'smtpd/error/table_lookup/-'                          => 1,
+		'smtpd/warning/table_lookup/-'                        => 1,
+		'postfix-script/warning/parameter_unknown/-'          => 1,
+		'other/warning/other/-'                               => 1,
+		'cleanup/warning/other/-'                             => 2,
+		'postfix-script/fatal/other/-'                        => 1,
+	) as $key => $count) {
+		check(($by[$key]['count'] ?? null) === $count, 'counted: ' . $key . ' x' . $count, json_encode(array_keys($by)));
+	}
+	check(count($problems['rows']) === 18 && !isset($by['qmgr/warning/transport_unavailable/policy-spf']) && $problems['more'] === 0, 'and nothing else: a line that is not a complaint, or is older than the window, is not counted',
+		count($problems['rows']));
+	$row = $by['qmgr/warning/transport_unavailable/joinery'] ?? array();
+	check(($row['first'] ?? '') === gmdate('Y-m-d\TH:i\Z', $pnow - 50 * 60) && ($row['last'] ?? '') === gmdate('Y-m-d\TH:i\Z', $pnow - 49 * 60),
+		'a row says when it was first and last seen, to the minute');
+	$json = json_encode($problems);
+	foreach (array('jane', 'members.example', 'sender.example', '203.0.113', 'hunter2', 'A1B2C3', 'shadow', 'not-configured', 'secret_customers', '4242', 'unknown ca') as $leak) {
+		check(stripos($json, $leak) === false, 'nothing of a line is in the answer: ' . $leak);
+	}
+	foreach ($problems['rows'] as $row) {
+		if (!in_array($row['program'], array_merge(MLS_PROBLEM_PROGRAMS, array('other')), true) || !in_array($row['level'], MLS_PROBLEM_LEVELS, true)
+				|| !in_array($row['reason'], MLS_PROBLEM_REASONS, true) || array_keys($row) !== array('program', 'level', 'reason', 'subject', 'count', 'first', 'last')) {
+			check(false, 'a row is compiled words, a count and two times', json_encode($row));
+		}
+	}
+
+	// More kinds than rows: the rest is one count.
+	$many = array();
+	$many_config = array('parameters' => array(), 'tables' => array(), 'services' => array());
+	for ($i = 0; $i < 60; $i++) {
+		$many_config['services']['svc' . $i] = true;
+		for ($j = 0; $j <= ($i < 40 ? 1 : 0); $j++) {
+			$many[] = array('__REALTIME_TIMESTAMP' => (string)(($pnow - 60) * 1000000), 'SYSLOG_IDENTIFIER' => 'postfix/qmgr',
+				'MESSAGE' => 'warning: connect to transport private/svc' . $i . ': Connection refused', '_UID' => '0');
+		}
+	}
+	$capped = mls_problems($many, $pnow - 3600, $many_config, array(0));
+	check(count($capped['rows']) === MLS_PROBLEM_MAX_ROWS && $capped['more'] === 20, 'at most 40 rows, the most frequent; the rest is one count', $capped['more']);
+}
+
+section('Queue: what is waiting, as numbers');
+{
+	$qnow = 1764500000;
+	$q = function (string $queue, int $age, array $reasons) use ($qnow) {
+		$rcpts = array();
+		foreach ($reasons as $i => $reason) {
+			$rcpts[] = array('address' => 'jane.doe' . $i . '@members.example.org') + ($reason === null ? array() : array('delay_reason' => $reason));
+		}
+		return json_encode(array('queue_name' => $queue, 'queue_id' => 'A1B2C3D4E5', 'arrival_time' => $qnow - $age, 'message_size' => 31337,
+			'forced_expire' => false, 'sender' => 'john.roe@site.example.org', 'recipients' => $rcpts));
+	};
+	$lines = array(
+		$q('active', 20, array(null)),
+		$q('incoming', 5, array(null)),
+		$q('hold', 600, array(null)),
+		$q('maildrop', 30, array(null)),
+		$q('deferred', 7200, array('connect to mx.receiver.example[203.0.113.9]:25: Connection refused')),
+		$q('deferred', 3000, array('connect to mx.receiver.example[203.0.113.9]:25: Connection timed out', 'Host or domain name not found. Name service error for name=receiver.example type=MX: Host not found, try again')),
+		$q('deferred', 100, array('host mx.receiver.example[203.0.113.9] said: 451 4.7.1 <jane.doe@members.example.org>: Recipient address rejected: Greylisted, see http://x')),
+		$q('deferred', 100, array('host mx.receiver.example[203.0.113.9] said: 452 4.2.2 The email account that you tried to reach is over quota')),
+		$q('deferred', 100, array('host mx.receiver.example[203.0.113.9] said: 450 4.1.8 <john.roe@site.example.org>: Sender address rejected')),
+		$q('deferred', 100, array('Cannot start TLS: handshake failure')),
+		$q('deferred', 100, array('mail transport unavailable')),
+		$q('deferred', 100, array('temporary failure. Command output: could not reach the database')),
+		$q('deferred', 100, array('something with no word, about jane.doe@members.example.org')),
+		'not json at all',
+		json_encode('a string'),
+	);
+	$queue = mls_queue($lines, $qnow);
+	check($queue['counts'] === array('active' => 1, 'deferred' => 9, 'hold' => 1, 'incoming' => 1, 'other' => 1), 'messages are counted by queue', json_encode($queue['counts']));
+	check($queue['deferred_reasons'] === array('configuration_error' => 1, 'connection_refused' => 1, 'connection_timed_out' => 1, 'host_not_found' => 1,
+		'tls_failed' => 1, 'refused_by_receiver' => 1, 'greylisted' => 1, 'mailbox_full' => 1, 'handler_failed' => 1, 'other' => 1),
+		'a deferred recipient waits for one compiled reason', json_encode($queue['deferred_reasons']));
+	check($queue['oldest'] === 'under_4h' && $queue['truncated'] === false, 'the oldest message\'s age is a band, not a time', (string)$queue['oldest']);
+	check(array_keys($queue) === array('counts', 'oldest', 'deferred_reasons', 'truncated'), 'and the answer has no row per message');
+	$json = json_encode($queue);
+	foreach (array('jane', 'john', 'example', '203.0.113', 'A1B2C3', '31337', 'Greylisted, see', (string)($qnow - 7200)) as $leak) {
+		check(stripos($json, $leak) === false, 'nothing of a message is in the answer: ' . $leak);
+	}
+	check(mls_queue(array(), $qnow) === array('counts' => array_fill_keys(MLS_QUEUES, 0), 'oldest' => null,
+		'deferred_reasons' => array_fill_keys(MLS_QUEUE_REASONS, 0), 'truncated' => false), 'an empty queue is zeros and no age');
+	foreach (array(array(60, 'under_1h'), array(3600, 'under_4h'), array(14400, 'under_1d'), array(86400, 'over_1d'), array(-50, 'under_1h')) as $band) {
+		check(mls_queue(array($q('active', $band[0], array(null))), $qnow)['oldest'] === $band[1], 'a message ' . $band[0] . ' seconds old is ' . $band[1]);
+	}
+}
 
 harness_finish();

@@ -12,6 +12,7 @@
  *
  * In scope: $node, $page, $session, $base_url, $may_change.
  *
+ * @version 1.15 - the converger journal form reads an earlier part of the last week, or counts a marker (unit_journal window, agent 1.149.4)
  * @version 1.14 - Logs: the log table form offers the outbox and a window of the last week (agent 1.139.0)
  * @version 1.13 - Logs: Mail received (24 h / 7 days), what the site's Postfix did with its mail (mail_log_summary, agent 1.136.0)
  * @version 1.12 - The machine: Anyone busy (quiet_check), what the Reboot When Quiet task asks before a reboot
@@ -289,6 +290,18 @@ if ($has_site_log || $has_log_table || $has_file_head || $has_log_count) {
 			$fw_hc->numberinput('lines', 'Host converger: lines of its journal (1 to ' . JobCommandBuilder::LOG_MAX_COUNT . ')',
 				['min' => 1, 'max' => JobCommandBuilder::LOG_MAX_COUNT,
 				 'helptext' => 'Which installer failed the last runs, and why: each run says which installers ran and which did not.']);
+			// An earlier part of the journal, or one number over up to a
+			// week: offered to an agent that takes them.
+			if (version_compare(AgentVocabulary::version($node) ?: '0', JobCommandBuilder::UNIT_JOURNAL_WINDOW_MIN_AGENT_VERSION, '>=')) {
+				$fw_hc->numberinput('ago_minutes', 'Ending how many minutes ago (blank for now)',
+					['min' => 0, 'max' => JobCommandBuilder::UNIT_JOURNAL_MAX_AGO_MINUTES,
+					 'helptext' => 'With a length below, reads the first lines of that part of the last week instead of the newest lines.']);
+				$fw_hc->numberinput('window_minutes', 'How many minutes long (1 to ' . JobCommandBuilder::UNIT_JOURNAL_MAX_WINDOW_MINUTES . '; up to '
+					. JobCommandBuilder::UNIT_JOURNAL_MAX_AGO_MINUTES . ' for a count)',
+					['min' => 1, 'max' => JobCommandBuilder::UNIT_JOURNAL_MAX_AGO_MINUTES]);
+				$fw_hc->dropinput('count', 'Count instead of reading', ['options' => array('' => 'Read the lines') + JobCommandBuilder::UNIT_JOURNAL_COUNT_MARKERS,
+					'helptext' => 'A count answers one number and no lines.']);
+			}
 			$fw_hc->submitbutton('btn_converger_journal', 'Read converger journal', ['class' => 'btn btn-sm btn-outline-secondary']);
 			$fw_hc->end_form();
 			echo '</div>';

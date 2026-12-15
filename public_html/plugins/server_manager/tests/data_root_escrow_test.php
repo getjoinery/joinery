@@ -456,7 +456,7 @@ $onode->set('mgn_host', '127.0.0.1');
 $onode->set('mgn_uptime_enabled', false);
 $onode->set('mgn_cloud_account', CloudAccounts::MAIN);
 $onode->set('mgn_agent_primitives', 'data_root_enrol,data_root_recipient,host_report');
-$onode->set('mgn_agent_version', DataRootEscrowSync::DORMANT_COPY_MIN_AGENT_VERSION);
+$onode->set('mgn_agent_version', DataRootEscrowSync::DORMANT_COPY_MIN_AGENT_VERSION);   // older than the key's floor
 $onode->set('mgn_agent_public_key', base64_encode(sodium_crypto_sign_publickey(sodium_crypto_sign_keypair())));
 $onode->save();
 $made_nodes[] = $onode->key;
@@ -465,6 +465,19 @@ $recipients = function (ManagedNode $n) {
 		. (int)$n->key . " AND mjb_job_type = 'data_root_recipient'")->fetchColumn();
 };
 $op_fpr = DataRootEscrowSync::operator_fingerprint();
+// An agent that has the word and takes only a shorter key is sent nothing:
+// it would refuse the job every hour.
+DataRootEscrowSync::push_operator_recipient($onode, array('recipient_fingerprint' => $op_fpr, 'recipient_set_by' => 'install'));
+$old_refused = '';
+try {
+	JobCommandBuilder::build_data_root_recipient($onode, base64_encode(BackupRecoveryKey::public_key()));
+} catch (Exception $e) {
+	$old_refused = $e->getMessage();
+}
+check($recipients($onode) === 0 && strpos($old_refused, JobCommandBuilder::DATA_ROOT_RECIPIENT_XWING_MIN_AGENT_VERSION) !== false,
+	'An agent older than the one that takes this key is sent no recovery key, and asking by hand names the version it needs', $old_refused);
+$onode->set('mgn_agent_version', JobCommandBuilder::DATA_ROOT_RECIPIENT_XWING_MIN_AGENT_VERSION);
+$onode->save();
 DataRootEscrowSync::push_operator_recipient($onode, array('recipient_fingerprint' => $op_fpr, 'recipient_set_by' => 'operator'));
 DataRootEscrowSync::push_operator_recipient($onode, array('recipient_fingerprint' => $op_fpr, 'recipient_set_by' => ''));
 $quiet = $recipients($onode);

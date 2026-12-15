@@ -17,6 +17,7 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.7.0 - unit_journal takes ago_minutes, window_minutes and count
  * @version 1.6.0 - at most WAIT_SLOTS web requests wait on a node at once: a waiting ask holds a PHP
  *                  worker, and the agent's answer needs one too, so asks in parallel could take every
  *                  worker and stall the management node until each timed out. ask() answers 'busy'
@@ -94,7 +95,17 @@ class ObserveWordAsk {
 					isset($in['older_than_hours']) && $in['older_than_hours'] !== '' ? (int)$in['older_than_hours'] : null);
 				break;
 			case 'unit_journal':
-				$built = JobCommandBuilder::build_unit_journal($node, (string)($in['unit'] ?? ''), (int)($in['lines'] ?? 100));
+				// The window is integers or nothing: text that is not a whole
+				// number is refused here, not read as zero.
+				$whole = function ($key) use ($in) {
+					if (!isset($in[$key]) || $in[$key] === '') { return null; }
+					if (is_int($in[$key])) { return $in[$key]; }
+					if (is_string($in[$key]) && preg_match('/^[0-9]{1,5}$/', $in[$key])) { return (int)$in[$key]; }
+					throw new Exception($key . ' is a whole number of minutes.');
+				};
+				$built = JobCommandBuilder::build_unit_journal($node, (string)($in['unit'] ?? ''), (int)($in['lines'] ?? 100),
+					$whole('ago_minutes'), $whole('window_minutes'),
+					isset($in['count']) && $in['count'] !== '' ? (string)$in['count'] : null);
 				break;
 			case 'site_converger':
 				$built = JobCommandBuilder::build_site_converger($node, (string)($in['site'] ?? ''), (int)($in['lines'] ?? 100));

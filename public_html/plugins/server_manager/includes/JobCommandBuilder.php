@@ -8,6 +8,11 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.193 - log_table_tail takes table=installs, the site's install history, from agent 1.149.4 (LOG_INSTALLS_AGENT)
+ * @version 1.192 - build_unit_journal takes a window (ago_minutes, window_minutes) and a count of one compiled
+ *   marker (UNIT_JOURNAL_COUNT_MARKERS), from agent 1.149.4 (UNIT_JOURNAL_WINDOW_MIN_AGENT_VERSION)
+ * @version 1.191 - build_data_root_recipient refuses an agent older than 1.149.4 by name: it has the word and
+ *   takes only a shorter key
  * @version 1.190 - a verify and an offloaded-files restore link each epoch's current envelope in backup
  *                  storage (shelf_object_signer), as a backup run's links do; they followed the run's
  *                  index, which a manager run written after a key change did not fill in. Current is
@@ -590,6 +595,7 @@ class JobCommandBuilder {
 		'outbox'      => 'Outbox',
 		'mailbox_outcomes' => 'Mailbox: messages per hour, domain and outcome',
 		'mailbox_reports'  => 'Mailbox: delivery reports filed',
+		'installs'    => 'Updates the site ran',
 	];
 
 	/**
@@ -620,6 +626,12 @@ class JobCommandBuilder {
 	const LOG_MAILBOX_AGENT = '1.141.0';
 	const LOG_MAILBOX_TABLES = ['mailbox_outcomes', 'mailbox_reports'];
 
+	/**
+	 * The agent that first reads the site's install history (table=installs):
+	 * each update it ran, what it ended as and why.
+	 */
+	const LOG_INSTALLS_AGENT = '1.149.4';
+
 	/** The log tables this node's agent can read: LOG_TABLES less what its agent is too old for. */
 	public static function log_tables_for($node) {
 		$tables = self::LOG_TABLES;
@@ -631,6 +643,9 @@ class JobCommandBuilder {
 		}
 		if (version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_MAILBOX_AGENT, '<')) {
 			foreach (self::LOG_MAILBOX_TABLES as $t) { unset($tables[$t]); }
+		}
+		if (version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_INSTALLS_AGENT, '<')) {
+			unset($tables['installs']);
 		}
 		return $tables;
 	}
@@ -687,6 +702,25 @@ class JobCommandBuilder {
 	 * site_log: an older agent refuses the value, not the word.
 	 */
 	const UNIT_JOURNAL_CONVERGER_MIN_AGENT_VERSION = '1.97.0';
+
+	/**
+	 * What unit_journal can count over a window, and how the plane labels each.
+	 * A MIRROR of unitJournalCountMarkers in the agent and of marker_pattern in
+	 * the node's unit_journal.sh, where each is a compiled pattern: the answer
+	 * is a number, never a line.
+	 */
+	const UNIT_JOURNAL_COUNT_MARKERS = [
+		'not_run'          => 'A root script refused',
+		'installer_failed' => 'An installer failed',
+		'exit_70'          => 'Exit status 70',
+	];
+
+	/** The first agent whose unit_journal takes a window or a count. An older one refuses the keys. */
+	const UNIT_JOURNAL_WINDOW_MIN_AGENT_VERSION = '1.149.4';
+
+	/** How far back a window may end and how long a counted one may be (a week), and the longest window lines are read from. */
+	const UNIT_JOURNAL_MAX_AGO_MINUTES = 10080;
+	const UNIT_JOURNAL_MAX_WINDOW_MINUTES = 60;
 
 	/**
 	 * Which of UNIT_JOURNAL_UNITS this node's agent will answer about (and
@@ -2349,6 +2383,11 @@ class JobCommandBuilder {
 			throw new Exception("Node '{$node->get('mgn_slug')}' cannot read its mailbox log: that needs agent "
 				. self::LOG_MAILBOX_AGENT . ' or newer. ' . AgentVocabulary::needs_newer_agent_text($node, []));
 		}
+		if ((string)$table === 'installs'
+				&& version_compare(AgentVocabulary::version($node) ?: '0', self::LOG_INSTALLS_AGENT, '<')) {
+			throw new Exception("Node '{$node->get('mgn_slug')}' cannot read its install history: that needs agent "
+				. self::LOG_INSTALLS_AGENT . ' or newer. ' . AgentVocabulary::needs_newer_agent_text($node, []));
+		}
 		return self::build_log_table_tail_primitive($node, $table, $rows, $event, $hours, $kind, $older_than_hours);
 	}
 
@@ -2408,10 +2447,18 @@ class JobCommandBuilder {
 	 *
 	 * Behind the same owner switch as site_log, because it reads a log.
 	 *
-	 * @param string $unit  one of UNIT_JOURNAL_UNITS' keys
-	 * @param int    $lines 1..LOG_MAX_COUNT
+	 * With a window the node answers the first lines of it and how many lines
+	 * the whole window holds: any part of the last week, at most an hour and
+	 * 200 lines an answer. With a marker it answers one number over a window of
+	 * up to a week, and no line.
+	 *
+	 * @param string      $unit           one of UNIT_JOURNAL_UNITS' keys
+	 * @param int         $lines          1..LOG_MAX_COUNT
+	 * @param int|null    $ago_minutes    where the window ends, minutes back from now (0..10080)
+	 * @param int|null    $window_minutes how long it is (1..60, or 1..10080 with $count)
+	 * @param string|null $count          one of UNIT_JOURNAL_COUNT_MARKERS' keys
 	 */
-	public static function build_unit_journal($node, $unit, $lines = 100) {
+	public static function build_unit_journal($node, $unit, $lines = 100, $ago_minutes = null, $window_minutes = null, $count = null) {
 		if (!self::has_primitive($node, 'unit_journal')) {
 			throw new Exception(
 				"Node '{$node->get('mgn_slug')}' cannot read a unit's journal. "
@@ -2422,10 +2469,10 @@ class JobCommandBuilder {
 			throw new Exception("Node '{$node->get('mgn_slug')}' has no site, and the mail apps gateway's journal there "
 				. "names the members of the sites it serves, so the node does not read it.");
 		}
-		return self::build_unit_journal_primitive($node, $unit, $lines);
+		return self::build_unit_journal_primitive($node, $unit, $lines, $ago_minutes, $window_minutes, $count);
 	}
 
-	public static function build_unit_journal_primitive($node, $unit, $lines = 100) {
+	public static function build_unit_journal_primitive($node, $unit, $lines = 100, $ago_minutes = null, $window_minutes = null, $count = null) {
 		$unit = (string)$unit;
 		// A unit name arrives from a card that renders whatever the node
 		// reported failed, so it is checked against the list rather than
@@ -2438,10 +2485,42 @@ class JobCommandBuilder {
 			throw new Exception("'" . $unit . "' is not a unit the node will read a journal for. Choose one of: "
 				. implode(', ', array_keys(self::UNIT_JOURNAL_UNITS)) . '.');
 		}
-		return ['primitive' => 'unit_journal', 'params' => [
+		$params = [
 			'unit'  => $unit,
 			'lines' => self::bounded_log_count($lines, 'lines'),
-		]];
+		];
+		// The window and the count: integers in their ranges and a word from
+		// the list, or the job is not built. No string moves the window.
+		$windowed = ($ago_minutes !== null || $window_minutes !== null || $count !== null);
+		if ($windowed) {
+			$agent = (string)AgentVocabulary::version($node);
+			if ($agent === '' || version_compare($agent, self::UNIT_JOURNAL_WINDOW_MIN_AGENT_VERSION, '<')) {
+				throw new Exception("Node '{$node->get('mgn_slug')}' reads only the newest lines of a journal: a window or a count needs agent "
+					. self::UNIT_JOURNAL_WINDOW_MIN_AGENT_VERSION . ' or newer.');
+			}
+			if ($count !== null) {
+				if (!is_string($count) || !array_key_exists($count, self::UNIT_JOURNAL_COUNT_MARKERS)) {
+					throw new Exception('That is not something a journal can be counted for. Choose one of: '
+						. implode(', ', array_keys(self::UNIT_JOURNAL_COUNT_MARKERS)) . '.');
+				}
+				$params['count'] = $count;
+			}
+			if ($ago_minutes !== null) {
+				if (!is_int($ago_minutes) || $ago_minutes < 0 || $ago_minutes > self::UNIT_JOURNAL_MAX_AGO_MINUTES) {
+					throw new Exception('A window ends between 0 and ' . self::UNIT_JOURNAL_MAX_AGO_MINUTES . ' minutes ago.');
+				}
+				$params['ago_minutes'] = $ago_minutes;
+			}
+			if ($window_minutes !== null) {
+				$longest = ($count !== null) ? self::UNIT_JOURNAL_MAX_AGO_MINUTES : self::UNIT_JOURNAL_MAX_WINDOW_MINUTES;
+				if (!is_int($window_minutes) || $window_minutes < 1 || $window_minutes > $longest) {
+					throw new Exception('A window is between 1 and ' . $longest . ' minutes long'
+						. ($count !== null ? '.' : '; a longer one is for a count.'));
+				}
+				$params['window_minutes'] = $window_minutes;
+			}
+		}
+		return ['primitive' => 'unit_journal', 'params' => $params];
 	}
 
 	/**
@@ -4407,6 +4486,9 @@ class JobCommandBuilder {
 		return ['primitive' => 'data_root_rekey', 'params' => []];
 	}
 
+	/** The first agent whose data_root_recipient takes an X-Wing key. */
+	const DATA_ROOT_RECIPIENT_XWING_MIN_AGENT_VERSION = '1.149.4';
+
 	/**
 	 * The recovery public key a node's encrypted data root is sealed to (D2):
 	 * the data_root_recipient word. Public; the node checks its shape.
@@ -4421,6 +4503,14 @@ class JobCommandBuilder {
 			throw new Exception(
 				"Node '{$node->get('mgn_slug')}' cannot take a recovery recipient. "
 				. AgentVocabulary::needs_newer_agent_text($node, ['data_root_recipient']));
+		}
+		// An older agent has the word and refuses the key: its check is for a
+		// shorter one.
+		$agent = (string)AgentVocabulary::version($node);
+		if ($agent === '' || version_compare($agent, self::DATA_ROOT_RECIPIENT_XWING_MIN_AGENT_VERSION, '<')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot take this recovery key: its agent is older than "
+				. self::DATA_ROOT_RECIPIENT_XWING_MIN_AGENT_VERSION . '. Update the agent, then try again.');
 		}
 		return self::build_data_root_recipient_primitive($node, $public_key);
 	}

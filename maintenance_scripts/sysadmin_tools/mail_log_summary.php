@@ -67,6 +67,29 @@
  *     for a queue id not just started) replaces what was tracked under that
  *     queue id, so no message inherits another's entry.
  *
+ * What the mail server complained of (problems,
+ * specs/agent_words_settings_journal_mail_update.md WP3):
+ *   - a line of one of Postfix's own programs that starts warning:, error:,
+ *     fatal: or panic:, inside the window, is counted under the program, the
+ *     level and one of MLS_PROBLEM_REASONS; the line itself never leaves;
+ *   - on four reasons a row may name what failed (subject): a service, a
+ *     setting or a table file. The name is read from the line and kept only
+ *     when this machine's own configuration holds it (postconf -n, postconf
+ *     -M), so nothing a sender caused is ever a subject. A lookup key and a
+ *     setting's value are never read;
+ *   - only a line root or the postfix account wrote counts (the journal's
+ *     own record of the writer), and the two patterns that carry a name are
+ *     anchored to how Postfix words them, so text a sender or another local
+ *     account got into a line cannot choose a subject;
+ *   - the delivery handler's own complaint about the site's shared store is
+ *     found in the pipe's status line and counted as handler_refused_store.
+ *
+ * What is waiting (queue): postqueue -j, as numbers. How many messages in each
+ * queue, the oldest one's age as one of four bands, and for deferred mail one
+ * of MLS_QUEUE_REASONS per recipient, counted. No row per message: the queue
+ * holds the site's and members' mail.
+ *
+ * @version 1.6.0 - problems: the mail server's own warning, error, fatal and panic lines counted per program, level and compiled reason, with the name of the server's own setting, table or service only when its configuration holds it; queue: how many messages wait in each queue, the oldest one's age as a band, and why deferred mail waits, as totals
  * @version 1.5.1 - both journal reads take the system journal only: covers_from is not a person's older journal file, and a line a person's account wrote under Postfix's name is not read
  * @version 1.5.0 - own_mail.loopback_submitted and loopback_counts: mail handed over by SMTP on loopback, as numbers; site_counts: the same totals for the web user's and relay sealer's submissions; mail_log_from: the oldest mail line read
  * @version 1.4.0 - own_mail: mail a system account handed to Postfix, by outcome, with a role word from MLS_ROLES; the site's and other accounts' submissions as counts
@@ -140,6 +163,44 @@ const MLS_TWO_LABEL_SUFFIXES = array('co.uk', 'org.uk', 'me.uk', 'net.uk', 'ltd.
 	'com.au', 'net.au', 'org.au', 'edu.au', 'co.nz', 'net.nz', 'org.nz', 'co.jp', 'or.jp', 'ne.jp', 'ac.jp',
 	'com.br', 'net.br', 'org.br', 'co.za', 'org.za', 'com.mx', 'com.ar', 'com.tr', 'com.cn', 'net.cn', 'org.cn',
 	'co.in', 'net.in', 'org.in', 'co.kr', 'or.kr', 'com.sg', 'com.hk', 'com.tw', 'co.il', 'com.my', 'co.id');
+
+/** Postfix's own programs a problem row may name; any other is 'other'. */
+const MLS_PROBLEM_PROGRAMS = array('smtpd', 'smtp', 'qmgr', 'cleanup', 'pickup', 'local', 'pipe', 'bounce', 'trivial-rewrite',
+	'master', 'postfix-script', 'tlsmgr', 'anvil');
+
+/** More of Postfix's programs, read for their complaints only and reported as 'other'. */
+const MLS_PROBLEM_OTHER_PROGRAMS = array('error', 'postscreen', 'dnsblog', 'tlsproxy', 'proxymap', 'verify', 'scache', 'lmtp',
+	'virtual', 'showq', 'postsuper', 'postqueue', 'sendmail', 'postdrop', 'postmap', 'postalias', 'discard', 'flush');
+
+/** The levels a problem row carries. delivery: the handler's complaint, read from a delivery's status line. */
+const MLS_PROBLEM_LEVELS = array('warning', 'error', 'fatal', 'panic', 'delivery');
+
+/** What a complaint was about, as far as its compiled patterns can tell. */
+const MLS_PROBLEM_REASONS = array('transport_unavailable', 'table_lookup', 'table_stale', 'parameter_unknown', 'permission_denied',
+	'no_space', 'tls_library', 'process_exited', 'client_name_mismatch', 'handler_refused_store', 'other');
+
+/** At most this many problem rows; the rest is one count. */
+const MLS_PROBLEM_MAX_ROWS = 40;
+
+const MLS_SERVICE_NAME_PATTERN = '/^[a-z0-9_-]{1,40}\z/';
+const MLS_TABLE_NAME_PATTERN = '/^[A-Za-z0-9._-]{1,60}\z/';
+
+/** The queues counted; a message in any other is 'other'. */
+const MLS_QUEUES = array('active', 'deferred', 'hold', 'incoming', 'other');
+
+/** The oldest waiting message's age, as a band: minutes would be one message's send time. */
+const MLS_QUEUE_AGE_BANDS = array('under_1h', 'under_4h', 'under_1d', 'over_1d');
+
+/** Why a deferred recipient waits, as far as its compiled patterns can tell. */
+const MLS_QUEUE_REASONS = array('configuration_error', 'connection_refused', 'connection_timed_out', 'host_not_found', 'tls_failed',
+	'refused_by_receiver', 'greylisted', 'mailbox_full', 'handler_failed', 'other');
+
+/** A read of postconf or postqueue stops at this size and this long. */
+const MLS_CHILD_MAX_BYTES = 33554432;
+const MLS_CHILD_MAX_SECONDS = 15;
+
+/** At most this many queued messages are read; past it the queue says truncated. */
+const MLS_QUEUE_MAX_MESSAGES = 50000;
 
 // A test loads the functions without running the word.
 if (defined('MLS_FUNCTIONS_ONLY')) {
@@ -849,6 +910,290 @@ function mls_summarize(iterable $entries, int $hours, int $now, array $hosted, b
 	);
 }
 
+/**
+ * What this machine's own Postfix configuration names: its settings, the
+ * table files directly under /etc/postfix those settings point at, and its
+ * services. From the text of postconf -n and postconf -M. A problem's subject
+ * is sent only when it is one of these.
+ *
+ * @return array{parameters: array<string,true>, tables: array<string,true>, services: array<string,true>}
+ */
+function mls_parse_postfix_config(?string $postconf_n, ?string $postconf_m): array {
+	$config = array('parameters' => array(), 'tables' => array(), 'services' => array());
+	foreach (preg_split('/\r?\n/', (string)$postconf_n) as $line) {
+		if (!preg_match('/^([A-Za-z0-9_]{1,80}) =(.*)$/', $line, $m)) {
+			continue;
+		}
+		if (preg_match(MLS_SERVICE_NAME_PATTERN, $m[1])) {
+			$config['parameters'][$m[1]] = true;
+		}
+		// type:/etc/postfix/name, the file directly there and nothing below it.
+		if (preg_match_all('#(?<![A-Za-z0-9_])[a-z0-9_]+:/etc/postfix/([A-Za-z0-9._-]+)(?![A-Za-z0-9._/-])#', $m[2], $t)) {
+			foreach ($t[1] as $name) {
+				if (preg_match(MLS_TABLE_NAME_PATTERN, $name)) {
+					$config['tables'][$name] = true;
+				}
+			}
+		}
+	}
+	foreach (preg_split('/\r?\n/', (string)$postconf_m) as $line) {
+		if (preg_match('/^(\S+)\s+(?:inet|unix|unix-dgram|fifo|pass)\s/', $line, $m) && preg_match(MLS_SERVICE_NAME_PATTERN, $m[1])) {
+			$config['services'][$m[1]] = true;
+		}
+	}
+	return $config;
+}
+
+/**
+ * One complaint's reason and, where the configuration holds it, what failed.
+ * $text is the line after its level. The subject is a name from the line that
+ * $config also holds, or null: never a lookup key, never a setting's value.
+ *
+ * @return array{0:string, 1:?string} reason, subject
+ */
+function mls_problem_reason(string $text, array $config): array {
+	$table = function (string $path) use ($config): ?string {
+		// Directly under /etc/postfix; the compiled file's suffix is not part of the name.
+		if (!preg_match('#^/etc/postfix/([A-Za-z0-9._-]+)\z#', $path, $m)) {
+			return null;
+		}
+		foreach (array($m[1], preg_replace('/\.(?:db|lmdb|cdb|dir|pag)\z/', '', $m[1])) as $name) {
+			if (preg_match(MLS_TABLE_NAME_PATTERN, (string)$name) && isset($config['tables'][$name])) {
+				return $name;
+			}
+		}
+		return null;
+	};
+	if (strpos($text, '[RamStore] refused') !== false) {
+		return array('handler_refused_store', null);
+	}
+	if (preg_match('#^database (\S+) is older than source file #', $text, $m)) {
+		return array('table_stale', $table($m[1]));
+	}
+	if (preg_match('#^[a-z0-9_]+:(/\S+?)(?:\(\S*\))? (?:lookup error|is unavailable)#', $text, $m)
+			|| preg_match('#^open (?:database|lock file) (/\S+?):#', $text, $m)
+			|| preg_match('#^[a-z0-9_]+:(/\S+?):? (?:table )?lookup (?:problem|error|failure)#', $text, $m)) {
+		return array('table_lookup', $table($m[1]));
+	}
+	if (preg_match('/\b(?:table|alias database|map) (?:lookup )?(?:problem|error|failure|unavailable)\b|\blookup (?:error|failure) for\b/i', $text)) {
+		return array('table_lookup', null);
+	}
+	if (preg_match('#^\S+: (?:unused|undefined) parameter: ([A-Za-z0-9_]+)#', $text, $m)) {
+		// Postfix prints name=value: the name is read, the value is not.
+		return array('parameter_unknown', (preg_match(MLS_SERVICE_NAME_PATTERN, $m[1]) && isset($config['parameters'][$m[1]])) ? $m[1] : null);
+	}
+	if (preg_match('#^connect to transport (?:private|public)/(.+?): #', $text, $m)
+			|| preg_match('#^transport (\S+) failure\b#', $text, $m)
+			|| preg_match('#^problem talking to service (?:private|public)/(.+?): #', $text, $m)
+			|| preg_match('#^(?:private|public)/(\S+?) socket: #', $text, $m)) {
+		return array('transport_unavailable', (preg_match(MLS_SERVICE_NAME_PATTERN, $m[1]) && isset($config['services'][$m[1]])) ? $m[1] : null);
+	}
+	if (preg_match('/\b(?:mail transport unavailable|unknown mail transport|transport is unavailable)\b/i', $text)) {
+		return array('transport_unavailable', null);
+	}
+	if (preg_match('/^hostname \S+ does not resolve to address |^numeric hostname: |^\S+: hostname \S+ verification failed|^\S+: address not listed for hostname /', $text)) {
+		return array('client_name_mismatch', null);
+	}
+	if (preg_match('#^process \S+ pid \d+ (?:exit status \d+|killed by signal \d+)|: bad command startup -- throttling|^master exit time has arrived#', $text)) {
+		return array('process_exited', null);
+	}
+	if (preg_match('/\bTLS library problem\b|\bSSL_(?:accept|connect) error\b|\bcannot (?:load|get) \S* ?(?:certificate|private key|RSA)|\bTLS (?:handshake|library)\b|\bunable to (?:get|load) (?:local issuer )?certificate/i', $text)) {
+		return array('tls_library', null);
+	}
+	if (stripos($text, 'No space left on device') !== false || stripos($text, 'file system full') !== false
+			|| stripos($text, 'Insufficient system storage') !== false || stripos($text, 'File too large') !== false) {
+		return array('no_space', null);
+	}
+	if (stripos($text, 'Permission denied') !== false || stripos($text, 'Operation not permitted') !== false) {
+		return array('permission_denied', null);
+	}
+	return array('other', null);
+}
+
+/**
+ * The mail server's own complaints inside the window, counted per program,
+ * level, reason and subject. No line, and no word of one that the machine's
+ * configuration does not also hold, is in the answer.
+ *
+ * @param iterable $entries      journal entries (journald JSON objects)
+ * @param int      $window_start unix seconds
+ * @param array    $config       mls_parse_postfix_config()'s answer
+ * @param int[]    $writers      the uids whose lines count: root's and Postfix's own
+ * @return array{rows: array<int,array>, more: int}
+ */
+function mls_problems(iterable $entries, int $window_start, array $config, array $writers): array {
+	$rows = array();
+	foreach ($entries as $entry) {
+		if (!is_array($entry)) {
+			continue;
+		}
+		$ident = (string)($entry['SYSLOG_IDENTIFIER'] ?? '');
+		if (strpos($ident, 'postfix/') !== 0) {
+			continue;
+		}
+		// The journal records which account wrote a line; the name it logged
+		// under is the writer's own choice. Only Postfix's and root's count.
+		$writer = (string)($entry['_UID'] ?? '');
+		if (!ctype_digit($writer) || !in_array((int)$writer, $writers, true)) {
+			continue;
+		}
+		$program = substr($ident, 8);
+		$ts = (int)floor(((int)($entry['__REALTIME_TIMESTAMP'] ?? 0)) / 1000000);
+		if ($ts < $window_start) {
+			continue;
+		}
+		$msg = mls_message($entry);
+		if (preg_match('/^(warning|error|fatal|panic): (.*)$/s', $msg, $m)) {
+			$level = $m[1];
+			list($reason, $subject) = mls_problem_reason(strtok($m[2], "\n") ?: '', $config);
+		} elseif ($program === 'pipe' && preg_match('/ status=[a-z]+ \(.*\[RamStore\] refused/', $msg)) {
+			// The handler's stderr reaches only the status text of a delivery
+			// it failed. A count: the status line is never read further.
+			$level = 'delivery';
+			$reason = 'handler_refused_store';
+			$subject = null;
+		} else {
+			continue;
+		}
+		if (!in_array($program, MLS_PROBLEM_PROGRAMS, true)) {
+			$program = 'other';
+		}
+		$key = $program . '|' . $level . '|' . $reason . '|' . (string)$subject;
+		if (!isset($rows[$key])) {
+			$rows[$key] = array('program' => $program, 'level' => $level, 'reason' => $reason, 'subject' => $subject,
+				'count' => 0, 'first' => $ts, 'last' => $ts);
+		}
+		$rows[$key]['count']++;
+		$rows[$key]['first'] = min($rows[$key]['first'], $ts);
+		$rows[$key]['last'] = max($rows[$key]['last'], $ts);
+	}
+	$rows = array_values($rows);
+	usort($rows, function ($a, $b) { return ($b['count'] <=> $a['count']) ?: ($b['last'] <=> $a['last']); });
+	$more = 0;
+	foreach (array_slice($rows, MLS_PROBLEM_MAX_ROWS) as $row) {
+		$more += $row['count'];
+	}
+	$out = array();
+	foreach (array_slice($rows, 0, MLS_PROBLEM_MAX_ROWS) as $row) {
+		$row['first'] = gmdate('Y-m-d\TH:i\Z', $row['first']);
+		$row['last'] = gmdate('Y-m-d\TH:i\Z', $row['last']);
+		$out[] = $row;
+	}
+	return array('rows' => $out, 'more' => $more);
+}
+
+/** Why one deferred recipient waits, as one of MLS_QUEUE_REASONS. The text is matched and never kept. */
+function mls_queue_reason(string $text): string {
+	if (preg_match('/\bCommand (?:died|output|time limit exceeded)\b|\btemporary failure\. Command\b|\bpipe\b.*\bfail/i', $text)) {
+		return 'handler_failed';
+	}
+	if (preg_match('/\bmail transport unavailable\b|\bunknown mail transport\b|\bconfiguration error\b|\blookup failure\b|\bloops back to myself\b|\btable lookup\b/i', $text)) {
+		return 'configuration_error';
+	}
+	if (preg_match('/\bHost or domain name not found\b|\bName service error\b|\bHost not found\b|\bunable to look up host\b/i', $text)) {
+		return 'host_not_found';
+	}
+	if (stripos($text, 'Connection refused') !== false) {
+		return 'connection_refused';
+	}
+	if (preg_match('/\btimed out\b|\bNo route to host\b|\bNetwork is unreachable\b/i', $text)) {
+		return 'connection_timed_out';
+	}
+	if (preg_match('/\bTLS\b|\bSTARTTLS\b|\bcertificate\b/i', $text)) {
+		return 'tls_failed';
+	}
+	if (preg_match('/gr[ae]ylist/i', $text)) {
+		return 'greylisted';
+	}
+	if (preg_match('/\bmailbox (?:is )?full\b|\bover ?quota\b|\bquota exceeded\b|\binsufficient (?:system )?storage\b|\b4\.2\.2\b|\b5\.2\.2\b/i', $text)) {
+		return 'mailbox_full';
+	}
+	if (preg_match('/\bhost \S+ (?:said|refused to talk to me):|\bsaid: [45]\d\d[ -]/', $text)) {
+		return 'refused_by_receiver';
+	}
+	return 'other';
+}
+
+/**
+ * What is waiting, from the lines postqueue -j printed (one JSON object per
+ * message). Numbers and compiled words only: no queue id, sender, recipient,
+ * size or host is read into the answer.
+ *
+ * @param iterable $lines     postqueue -j's lines
+ * @param int      $now       unix seconds
+ * @param bool     $truncated whether the read stopped early
+ */
+function mls_queue(iterable $lines, int $now, bool $truncated = false): array {
+	$counts = array_fill_keys(MLS_QUEUES, 0);
+	$reasons = array_fill_keys(MLS_QUEUE_REASONS, 0);
+	$oldest = null;
+	foreach ($lines as $line) {
+		$m = is_string($line) ? json_decode($line, true) : null;
+		if (!is_array($m)) {
+			continue;
+		}
+		$queue = is_string($m['queue_name'] ?? null) && in_array($m['queue_name'], MLS_QUEUES, true) ? $m['queue_name'] : 'other';
+		$counts[$queue]++;
+		$arrived = $m['arrival_time'] ?? null;
+		if (is_int($arrived) && $arrived > 0 && ($oldest === null || $arrived < $oldest)) {
+			$oldest = $arrived;
+		}
+		if ($queue !== 'deferred' || !is_array($m['recipients'] ?? null)) {
+			continue;
+		}
+		foreach ($m['recipients'] as $rcpt) {
+			if (is_array($rcpt) && is_string($rcpt['delay_reason'] ?? null) && $rcpt['delay_reason'] !== '') {
+				$reasons[mls_queue_reason($rcpt['delay_reason'])]++;
+			}
+		}
+	}
+	$band = null;
+	if ($oldest !== null) {
+		$age = max(0, $now - $oldest);
+		$band = $age < 3600 ? 'under_1h' : ($age < 14400 ? 'under_4h' : ($age < 86400 ? 'under_1d' : 'over_1d'));
+	}
+	return array('counts' => $counts, 'oldest' => $band, 'deferred_reasons' => $reasons, 'truncated' => $truncated);
+}
+
+/**
+ * What a command printed, read with a limit on size and time. Null when it
+ * could not run, ran over either limit, or ended in an error.
+ *
+ * @param string[] $cmd
+ */
+function mls_capture(array $cmd, ?int $max_lines = null, ?bool &$truncated = null): ?string {
+	$proc = @proc_open($cmd, array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
+	if (!is_resource($proc)) {
+		return null;
+	}
+	stream_set_blocking($pipes[1], false);
+	$out = '';
+	$deadline = time() + MLS_CHILD_MAX_SECONDS;
+	$over = false;
+	$truncated = false;
+	while (!feof($pipes[1])) {
+		if (time() >= $deadline || strlen($out) > MLS_CHILD_MAX_BYTES) {
+			$over = true;
+			break;
+		}
+		if ($max_lines !== null && substr_count($out, "\n") >= $max_lines) {
+			$truncated = true;
+			break;
+		}
+		$read = array($pipes[1]); $write = null; $except = null;
+		if (@stream_select($read, $write, $except, 1) > 0) {
+			$out .= (string)fread($pipes[1], 65536);
+		}
+	}
+	fclose($pipes[1]);
+	if ($over || $truncated) {
+		proc_terminate($proc, 9);
+		proc_close($proc);
+		return $over ? null : $out;
+	}
+	return proc_close($proc) === 0 ? $out : null;
+}
+
 /** An account's uid, or null when there is no such account or it cannot be read. */
 function mls_uid_of(string $account): ?int {
 	if (!function_exists('posix_getpwnam')) {
@@ -889,7 +1234,10 @@ function mls_read_journal(int $hours, ?bool &$truncated): ?array {
 	// --system: the same files covers_from describes, and never a person's own
 	// journal, where a line that person wrote under Postfix's name would sit.
 	$cmd = array('journalctl', '--system', '--no-pager', '-q', '-o', 'json', '--since=-' . ($hours + MLS_LOOKBACK_HOURS) . 'h', '-n', (string)MLS_MAX_ENTRIES);
-	foreach (MLS_IDENTIFIERS as $id) {
+	// The mail lines, and every Postfix program whose complaints are counted.
+	$programs = array_merge(MLS_PROBLEM_PROGRAMS, MLS_PROBLEM_OTHER_PROGRAMS);
+	$ids = array_unique(array_merge(MLS_IDENTIFIERS, array_map(function ($p) { return 'postfix/' . $p; }, $programs)));
+	foreach ($ids as $id) {
 		$cmd[] = 'SYSLOG_IDENTIFIER=' . $id;
 	}
 	$proc = @proc_open($cmd, array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
@@ -900,7 +1248,7 @@ function mls_read_journal(int $hours, ?bool &$truncated): ?array {
 	while (($line = fgets($pipes[1])) !== false) {
 		$e = json_decode($line, true);
 		if (is_array($e)) {
-			$entries[] = array_intersect_key($e, array('MESSAGE' => 1, 'SYSLOG_IDENTIFIER' => 1, '_PID' => 1, 'SYSLOG_PID' => 1, '__REALTIME_TIMESTAMP' => 1));
+			$entries[] = array_intersect_key($e, array('MESSAGE' => 1, 'SYSLOG_IDENTIFIER' => 1, '_PID' => 1, 'SYSLOG_PID' => 1, '_UID' => 1, '__REALTIME_TIMESTAMP' => 1));
 		}
 	}
 	fclose($pipes[1]);
@@ -950,7 +1298,20 @@ try {
 		echo json_encode(array('hours' => $hours, 'refused' => 'journal_unreadable')) . "\n";
 		exit(0);
 	}
-	echo json_encode(mls_summarize($entries, $hours, time(), $hosted, (bool)$truncated, mls_journal_first(), mls_uid_of(DeploymentHelper::WEB_USER), mls_uid_of(MLS_RELAY_USER))) . "\n";
+	$now = time();
+	$summary = mls_summarize($entries, $hours, $now, $hosted, (bool)$truncated, mls_journal_first(), mls_uid_of(DeploymentHelper::WEB_USER), mls_uid_of(MLS_RELAY_USER));
+	$summary['problems'] = mls_problems($entries, $now - $hours * 3600,
+		mls_parse_postfix_config(mls_capture(array('postconf', '-n')), mls_capture(array('postconf', '-M'))),
+		array_values(array_filter(array(0, mls_uid_of('postfix')), 'is_int')));
+	// What is waiting now. Null when the queue could not be listed.
+	$queue_cut = false;
+	$queued = mls_capture(array('postqueue', '-j'), MLS_QUEUE_MAX_MESSAGES, $queue_cut);
+	if ($queued !== null && $queue_cut) {
+		// The last line of a cut read is half a message.
+		$queued = substr($queued, 0, (int)strrpos($queued, "\n"));
+	}
+	$summary['queue'] = $queued === null ? null : mls_queue(explode("\n", $queued), $now, (bool)$queue_cut);
+	echo json_encode($summary) . "\n";
 } catch (\Throwable $e) {
 	echo 'ERROR: the mail log could not be summarised: ' . get_class($e) . "\n";
 	exit(1);

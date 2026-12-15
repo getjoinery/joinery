@@ -111,6 +111,27 @@ $envelope = "=== [Step 1/1] apply_update ===\n" . json_encode(array('api_version
 $a = JobResultProcessor::apply_result($envelope);
 check(is_array($a) && $a['version_after'] === '0.8.411' && $a['migrations'][0]['rows'] === 3 && !isset($a['surprise'])
 	&& $a['plugins'][0]['name'] === 'mailbox', 'the known keys are kept and sanitised, the rest dropped', var_export($a, true));
+// Why a run stopped (upgrade.php 1.52): the kind from two, the reason as plain text.
+$stop_of = function ($stop) {
+	return JobResultProcessor::apply_result("ERROR: x\nAPPLY_RESULT: " . json_encode(array('outcome' => 'failed', 'stop' => $stop)) . "\n")['stop'];
+};
+check($stop_of(array('kind' => 'refused', 'reason' => 'Upgrade refused: the core archive did not verify')) === array('kind' => 'refused', 'reason' => 'Upgrade refused: the core archive did not verify'),
+	'a stop is kept as its kind and its reason');
+check($stop_of(array('kind' => 'refused', 'reason' => "<script>alert(1)</script>\x07" . str_repeat('y', 900)))['reason'] === 'scriptalert(1)/script' . str_repeat('y', 479),
+	'the reason loses angle brackets and control characters and is cut to 500');
+check($stop_of(array('kind' => 'exploded', 'reason' => 'x')) === null && $stop_of(array('kind' => 'stopped', 'reason' => array('x'))) === null
+	&& $stop_of(array('kind' => 'stopped', 'reason' => " \x01 ")) === null && $stop_of('stopped') === null && $a['stop'] === null,
+	'a stop of any other shape, or none, is no stop');
+check(JobResultProcessor::apply_stop_reason("x\nAPPLY_RESULT: " . json_encode(array('outcome' => 'failed', 'stop' => array('kind' => 'stopped', 'reason' => 'Could not reach the upgrade source: timed out'))) . "\n")
+	=== 'Could not reach the upgrade source: timed out', 'the reason a failed update gives is its stop');
+check(JobResultProcessor::apply_stop_reason("Downloading\nERROR: an earlier one\n  not this\nmore\nERROR: Tarball Validation Failed\n  The archive is <b>short</b>\n\nAPPLY_RESULT: {\"outcome\":\"failed\"}\n")
+	=== 'Tarball Validation Failed: The archive is bshort/b', 'from a node that sends no stop, it is the transcript\'s last ERROR line and the line under it');
+check(JobResultProcessor::apply_stop_reason("ERROR: Deployment stopped\n  the migrations step failed\npsql: ERROR:  invalid input syntax for type integer: \"Jane Doe\"\nERROR:  duplicate key value violates unique constraint\n  DETAIL: Key (usr_email)=(jane@example.org)\n")
+	=== 'Deployment stopped: the migrations step failed', 'a database\'s own ERROR line after the stop is never the reason');
+check(JobResultProcessor::apply_stop_reason("ERROR:  invalid input syntax for type integer: \"Jane Doe\"\n") === '', 'and alone it is no reason at all');
+check(JobResultProcessor::apply_stop_reason("ERROR: Another upgrade is already running\nnot indented\n") === 'Another upgrade is already running'
+	&& JobResultProcessor::apply_stop_reason("nothing went wrong here\n") === '', 'an ERROR line with no detail is the whole reason; no ERROR line is no reason');
+
 check(JobResultProcessor::apply_result("=== [Step 1/1] apply_update ===\nno result line here\n") === null,
 	'a transcript from an older upgrade.php carries no result: not reported');
 

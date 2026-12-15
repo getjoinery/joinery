@@ -6,6 +6,8 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.56 - mail_log_summary: what the mail server complained of, and what is waiting to be sent
+ * @version 1.55 - a unit_journal result says which part of the journal it is, or the one number a count asked for
  * @version 1.54 - mail_log_summary: mail handed over by programs on the server over its own mail port, as numbers; where the mail log begins
  * @version 1.53 - mail_log_summary: mail from the server's own accounts (own_mail); mailbox_status: what a domain does with mail for an address nobody created
  * @version 1.52 - a deploy-all publish's rollout is followed on the Upgrades page, where the Staged rollout page is merged
@@ -672,9 +674,36 @@ if ($result) {
 		}
 		echo '</small></div>';
 		$lines = is_array($result_data['journal'] ?? null) ? $result_data['journal'] : array();
-		if (count($lines) === 0) {
+		// A window: which part of the journal this is, and how much of it. A
+		// count: the one number that was asked for.
+		$uj_tz = SessionControl::get_instance()->get_timezone();
+		$uj_at = function ($unix) use ($uj_tz) {
+			return htmlspecialchars(LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', (int)$unix), 'UTC', $uj_tz, 'M j, g:i A'));
+		};
+		$uj_window = is_array($result_data['window'] ?? null) ? $result_data['window'] : null;
+		$uj_count = is_array($result_data['count'] ?? null) ? $result_data['count'] : null;
+		if (!empty($result_data['window_not_applied'])) {
+			echo '<div class="card-body"><strong>The node did not read the part of the journal that was asked for.</strong> '
+				. 'Its release is older than the one that reads a window or counts a marker. Update the site, then ask again.</div>';
+		} elseif ($uj_count !== null) {
+			$uj_label = JobCommandBuilder::UNIT_JOURNAL_COUNT_MARKERS[(string)($uj_count['marker'] ?? '')] ?? '';
+			echo '<div class="card-body"><strong>' . htmlspecialchars($uj_label) . ':</strong> '
+				. (is_int($uj_count['matches'] ?? null) ? (int)$uj_count['matches'] . ' time' . ((int)$uj_count['matches'] === 1 ? '' : 's')
+					: 'the node could not read the journal to the end')
+				. ($uj_window !== null ? ' between ' . $uj_at($uj_window['start_unix']) . ' and ' . $uj_at($uj_window['end_unix'])
+					. (is_int($uj_window['lines'] ?? null) ? ', out of ' . (int)$uj_window['lines'] . ' lines' : '') : '')
+				. '. A count returns no lines.</div>';
+		} elseif ($uj_window !== null && count($lines) === 0) {
+			echo '<div class="card-body text-muted">The unit wrote nothing between ' . $uj_at($uj_window['start_unix'])
+				. ' and ' . $uj_at($uj_window['end_unix']) . '.</div>';
+		} elseif (count($lines) === 0) {
 			echo '<div class="card-body text-muted">The node read no journal lines for this unit.</div>';
 		} else {
+			if ($uj_window !== null) {
+				echo '<div class="card-body small text-muted">' . $uj_at($uj_window['start_unix']) . ' to ' . $uj_at($uj_window['end_unix'])
+					. ': the first ' . count($lines) . (is_int($uj_window['lines'] ?? null) ? ' of ' . (int)$uj_window['lines'] : '')
+					. ' lines. For the rest, ask for a shorter part.</div>';
+			}
 			echo '<pre class="svm-logbox">' . htmlspecialchars(SmSecretRedactor::redact(implode("\n", $lines))) . '</pre>';
 		}
 		echo '</div>';
@@ -1147,6 +1176,62 @@ if ($result) {
 					}
 					echo '</tbody></table>';
 				}
+			}
+			// What the mail server said was wrong with itself, and what is
+			// waiting: compiled words and numbers, held to their lists on arrival.
+			$mls_when = function ($v) { return $v === null ? '' : htmlspecialchars(str_replace(array('T', 'Z'), array(' ', ' UTC'), (string)$v)); };
+			$mls_problems = is_array($result_data['problems'] ?? null) ? $result_data['problems'] : null;
+			if ($mls_problems !== null) {
+				echo '<h6 class="mt-3">What the mail server complained of</h6>';
+				if (empty($mls_problems['rows'])) {
+					echo '<div class="text-muted">Nothing: no warning, error or failure of its own in the window.</div>';
+				} else {
+					echo '<table class="table table-sm"><thead><tr><th>Program</th><th>Level</th><th>What</th><th>Times</th><th>First</th><th>Last</th></tr></thead><tbody>';
+					foreach ($mls_problems['rows'] as $mls_row) {
+						$mls_what = JobResultProcessor::MAIL_LOG_PROBLEM_REASONS[(string)($mls_row['reason'] ?? '')] ?? 'something else';
+						$mls_kind = JobResultProcessor::MAIL_LOG_PROBLEM_SUBJECTS[(string)($mls_row['reason'] ?? '')] ?? '';
+						echo '<tr><td>' . htmlspecialchars((string)($mls_row['program'] ?? '')) . '</td><td>'
+							. htmlspecialchars((string)($mls_row['level'] ?? '') === 'delivery' ? 'failed delivery' : (string)($mls_row['level'] ?? '')) . '</td><td>'
+							. htmlspecialchars(ucfirst($mls_what))
+							. (($mls_row['subject'] ?? null) !== null ? ': ' . htmlspecialchars($mls_kind) . ' <code>' . htmlspecialchars((string)$mls_row['subject']) . '</code>' : '')
+							. '</td><td>' . (int)($mls_row['count'] ?? 0) . '</td><td>' . $mls_when($mls_row['first'] ?? null) . '</td><td>'
+							. $mls_when($mls_row['last'] ?? null) . '</td></tr>';
+					}
+					echo '</tbody></table>';
+					if (!empty($mls_problems['more'])) {
+						echo '<div class="small text-muted">And ' . (int)$mls_problems['more'] . ' more of rarer kinds.</div>';
+					}
+					echo '<div class="small text-muted">Counts only: the lines themselves stay on the server. A name is shown only when the '
+						. 'server\'s own mail configuration holds it.</div>';
+				}
+			}
+			$mls_queue = is_array($result_data['queue'] ?? null) ? $result_data['queue'] : null;
+			if ($mls_queue !== null) {
+				$mls_qc = is_array($mls_queue['counts'] ?? null) ? $mls_queue['counts'] : array();
+				$mls_waiting = array_sum(array_map('intval', $mls_qc));
+				echo '<h6 class="mt-3">Waiting to be sent</h6>';
+				if ($mls_waiting === 0) {
+					echo '<div class="text-muted">Nothing is waiting.</div>';
+				} else {
+					$mls_parts = array();
+					foreach (array('deferred' => 'waiting for a retry', 'active' => 'being sent', 'incoming' => 'just arrived', 'hold' => 'on hold', 'other' => 'elsewhere') as $mls_k => $mls_label) {
+						if (!empty($mls_qc[$mls_k])) { $mls_parts[] = (int)$mls_qc[$mls_k] . ' ' . $mls_label; }
+					}
+					echo '<div>' . $mls_waiting . ' message' . ($mls_waiting === 1 ? '' : 's') . ': ' . htmlspecialchars(implode(', ', $mls_parts)) . '.'
+						. (isset(JobResultProcessor::MAIL_LOG_QUEUE_AGE_BANDS[(string)($mls_queue['oldest'] ?? '')])
+							? ' The oldest has waited ' . htmlspecialchars(JobResultProcessor::MAIL_LOG_QUEUE_AGE_BANDS[(string)$mls_queue['oldest']]) . '.' : '')
+						. (!empty($mls_queue['truncated']) ? ' Only the first 50,000 were read.' : '') . '</div>';
+					$mls_why = array();
+					foreach (JobResultProcessor::MAIL_LOG_QUEUE_REASONS as $mls_k => $mls_label) {
+						if (!empty($mls_queue['deferred_reasons'][$mls_k])) { $mls_why[] = (int)$mls_queue['deferred_reasons'][$mls_k] . ' (' . $mls_label . ')'; }
+					}
+					if ($mls_why) {
+						echo '<div>Recipients waiting for a retry: ' . htmlspecialchars(implode('; ', $mls_why)) . '.</div>';
+					}
+					echo '<div class="small text-muted">Totals only: this is the site\'s and its members\' mail, so no message is listed.</div>';
+				}
+			} elseif ($mls_problems !== null) {
+				echo '<h6 class="mt-3">Waiting to be sent</h6><div class="text-muted">The server could not list its mail queue.</div>';
 			}
 			echo '<div class="small text-muted mt-2">' . (!empty($result_data['covers_window'])
 				? 'The machine\'s journal covers the whole window.'

@@ -5,6 +5,11 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.179 - a failed apply_update's message is why the update stopped (APPLY_RESULT stop, or the transcript's last ERROR from an older node)
+ * @version 1.178 - sanitise_mail_log_summary: problems (compiled words, a count, two times and a checked name) and queue (counts, an age band, compiled reasons)
+ * @version 1.177 - status_settings: check_status's settings (agent 1.149.4), each name held to its shape on arrival
+ * @version 1.176 - process_unit_journal keeps a window's two ends and line count and a marker's count, each
+ *   held to its kind, and says so when a window was asked of a node whose script is too old to apply one
  * @version 1.175 - upgrade_source_seen answers nothing for a source the agent masked (an address reads <ip>), so a
  *                 same-version run from it is not told to take releases from here
  * @version 1.174 - sanitise_mail_log_summary: own_mail's loopback_submitted, loopback_counts and site_counts (numbers), mail_log_from (a minute time)
@@ -458,6 +463,16 @@ class JobResultProcessor {
 			$measured['email'] = self::status_email($measured['email']);
 			if ($measured['email'] === null) {
 				unset($measured['email']);
+			}
+		}
+
+		// The site's own settings (check_status, agent 1.149.4), the same way:
+		// each listed name in its shape, nothing else. A theme's name is
+		// checked against the themes of the same answer.
+		if (array_key_exists('settings', $measured)) {
+			$measured['settings'] = self::status_settings($measured['settings'], $measured['themes'] ?? null);
+			if ($measured['settings'] === null) {
+				unset($measured['settings']);
 			}
 		}
 
@@ -1677,6 +1692,15 @@ class JobResultProcessor {
 			$node->save();
 		}
 
+		// A run the node reported failed says why in its own result. That is
+		// the job's message, in place of the exit status the agent wrote.
+		if ((string)$job->get('mjb_agent_outcome') === 'failed' || (string)$job->get('mjb_status') === 'failed') {
+			$why = self::apply_stop_reason((string)($job->get('mjb_output') ?: ''));
+			if ($why !== '') {
+				$job->set('mjb_error_message', $why);
+			}
+		}
+
 		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 		// What the node was offered: the release this management node served
 		// when the node started the job (it fetched that one; a release
@@ -1896,8 +1920,16 @@ class JobResultProcessor {
 		foreach (array_slice((array)($in['warnings'] ?? []), 0, 50) as $w) {
 			if (is_scalar($w)) { $warnings[] = $str($w, 300); }
 		}
+		// Why a run that did not finish stopped (upgrade.php 1.52): one of two
+		// kinds, and a reason held to plain text of 500 characters.
+		$stop = null;
+		if (is_array($in['stop'] ?? null) && in_array($in['stop']['kind'] ?? null, ['refused', 'stopped'], true)
+				&& is_string($in['stop']['reason'] ?? null) && trim($str($in['stop']['reason'], 500)) !== '') {
+			$stop = ['kind' => $in['stop']['kind'], 'reason' => trim($str($in['stop']['reason'], 500))];
+		}
 		return [
 			'warnings'         => $warnings,
+			'stop'             => $stop,
 			'version_before'   => $ver($in['version_before'] ?? null),
 			'version_after'    => $ver($in['version_after'] ?? null),
 			'self_updated'     => ($in['self_updated'] ?? false) === true,
@@ -1922,6 +1954,36 @@ class JobResultProcessor {
 			'plugins_total'        => max(count($plugins), (int)($in['plugins_total'] ?? 0)),
 			'truncated'            => ($in['truncated'] ?? false) === true,
 		];
+	}
+
+	/**
+	 * Why an update that failed stopped, in the node's own words, or '' when
+	 * its transcript does not say. From the run's APPLY_RESULT (stop), else
+	 * from a node whose upgrade.php predates that: the transcript's last
+	 * ERROR: line and the indented line after it, which is how upgrade.php
+	 * prints a stop. The agent masked the transcript on the node; this holds
+	 * the text to 500 plain characters. Public: the test drives it.
+	 */
+	public static function apply_stop_reason($output) {
+		$apply = self::apply_result($output);
+		if (is_array($apply) && is_array($apply['stop'] ?? null)) {
+			return $apply['stop']['reason'];
+		}
+		$data = self::extract_api_envelope_data($output);
+		$text = (is_array($data) && isset($data['output'])) ? (string)$data['output'] : (string)$output;
+		$lines = preg_split('/\r?\n/', $text);
+		for ($i = count($lines) - 1; $i >= 0; $i--) {
+			// upgrade.php's own stop only: ERROR, one space, the title. A
+			// database's own line (ERROR, two spaces) can quote a row's value
+			// and is never the stop.
+			if (!preg_match('/^ERROR: \S/', $lines[$i])) { continue; }
+			$why = trim(substr($lines[$i], strlen('ERROR: ')));
+			if (isset($lines[$i + 1]) && strpos($lines[$i + 1], '  ') === 0 && trim($lines[$i + 1]) !== '') {
+				$why .= ': ' . trim($lines[$i + 1]);
+			}
+			return trim(mb_substr(preg_replace('/[\x00-\x1f<>]/', '', $why), 0, 500));
+		}
+		return '';
 	}
 
 	private static function record_apply_update_result($job, array $result) {
@@ -3205,8 +3267,37 @@ HTML;
 			}
 		}
 
+		// A window (unit_journal.sh 1.4): its two ends in seconds and how many
+		// lines it holds in all. A count: the marker asked for, from the list,
+		// and a number. Anything of another kind is not kept.
+		$window = null;
+		if (is_array($decoded['window'] ?? null)) {
+			$w = $decoded['window'];
+			$start = self::host_report_count($w['start_unix'] ?? null);
+			$end   = self::host_report_count($w['end_unix'] ?? null);
+			if (is_int($start) && is_int($end) && $end >= $start) {
+				$window = ['start_unix' => $start, 'end_unix' => $end, 'lines' => self::host_report_count($w['lines'] ?? null)];
+			}
+		}
+		$count = null;
+		if (is_array($decoded['count'] ?? null) && is_string($decoded['count']['marker'] ?? null)
+				&& array_key_exists($decoded['count']['marker'], JobCommandBuilder::UNIT_JOURNAL_COUNT_MARKERS)) {
+			$count = ['marker' => $decoded['count']['marker'], 'matches' => self::host_report_count($decoded['count']['matches'] ?? null)];
+		}
+		// A node whose release is older than the window answers the newest
+		// lines whatever was asked. That is another question's answer, and the
+		// result says so instead of showing it as this one's.
+		$asked = self::unit_journal_asked($job);
+		$not_applied = ($asked['window'] && $window === null) || ($asked['count'] !== null && ($count === null || $count['marker'] !== $asked['count']));
+		if ($not_applied) {
+			$journal = [];
+		}
+
 		$job->set('mjb_result', json_encode([
 			'read'           => true,
+			'window'         => $window,
+			'count'          => $count,
+			'window_not_applied' => $not_applied,
 			'unit'           => self::host_report_name($decoded['unit'] ?? ''),
 			'load_state'     => self::unit_journal_word($decoded['load_state'] ?? ''),
 			'active_state'   => self::unit_journal_word($decoded['active_state'] ?? ''),
@@ -3218,6 +3309,28 @@ HTML;
 			'journal'        => $journal,
 		]));
 		$job->save();
+	}
+
+	/**
+	 * What a unit_journal job asked for beyond the newest lines, from the
+	 * job's own record: whether a window, and which marker.
+	 */
+	private static function unit_journal_asked($job) {
+		$asked = ['window' => false, 'count' => null];
+		foreach (['mjb_commands', 'mjb_parameters'] as $column) {
+			$raw = $job->get($column);
+			$decoded = is_string($raw) ? json_decode($raw, true) : $raw;
+			// mjb_commands holds them under params; mjb_parameters is the params themselves.
+			$params = is_array($decoded) ? ($decoded['params'] ?? $decoded) : null;
+			if (!is_array($params)) { continue; }
+			if (isset($params['ago_minutes']) || isset($params['window_minutes']) || isset($params['count'])) {
+				$asked['window'] = true;
+			}
+			if (is_string($params['count'] ?? null)) {
+				$asked['count'] = $params['count'];
+			}
+		}
+		return $asked;
 	}
 
 	/**
@@ -5007,6 +5120,103 @@ HTML;
 	const MAIL_LOG_OWN_RECENT = 10;
 
 	/**
+	 * What a problem row and the queue may say. MIRRORS of MLS_PROBLEM_PROGRAMS,
+	 * MLS_PROBLEM_LEVELS, MLS_PROBLEM_REASONS, MLS_QUEUES, MLS_QUEUE_AGE_BANDS
+	 * and MLS_QUEUE_REASONS in the node's mail_log_summary.php; the label is
+	 * what the job page shows.
+	 */
+	const MAIL_LOG_PROBLEM_PROGRAMS = array('smtpd', 'smtp', 'qmgr', 'cleanup', 'pickup', 'local', 'pipe', 'bounce', 'trivial-rewrite',
+		'master', 'postfix-script', 'tlsmgr', 'anvil', 'other');
+	const MAIL_LOG_PROBLEM_LEVELS = array('warning', 'error', 'fatal', 'panic', 'delivery');
+	const MAIL_LOG_PROBLEM_REASONS = array(
+		'transport_unavailable' => 'a delivery service could not be reached',
+		'table_lookup'          => 'a lookup table could not be read',
+		'table_stale'           => 'a lookup table is older than its source file',
+		'parameter_unknown'     => 'a setting Postfix does not know',
+		'permission_denied'     => 'permission denied',
+		'no_space'              => 'no space left',
+		'tls_library'           => 'a TLS or certificate problem',
+		'process_exited'        => 'one of its programs exited or was killed',
+		'client_name_mismatch'  => 'a sending server\'s name does not match its address',
+		'handler_refused_store' => 'the delivery handler was refused the site\'s shared store',
+		'other'                 => 'something else',
+	);
+	/** The reasons whose row may name what failed, and what kind of name it is. */
+	const MAIL_LOG_PROBLEM_SUBJECTS = array('transport_unavailable' => 'service', 'parameter_unknown' => 'setting',
+		'table_lookup' => 'table', 'table_stale' => 'table');
+	const MAIL_LOG_PROBLEM_MAX_ROWS = 40;
+	const MAIL_LOG_QUEUES = array('active', 'deferred', 'hold', 'incoming', 'other');
+	const MAIL_LOG_QUEUE_AGE_BANDS = array('under_1h' => 'under an hour', 'under_4h' => 'under four hours',
+		'under_1d' => 'under a day', 'over_1d' => 'over a day');
+	const MAIL_LOG_QUEUE_REASONS = array(
+		'configuration_error'  => 'a configuration error on this server',
+		'connection_refused'   => 'the receiving server refused the connection',
+		'connection_timed_out' => 'the receiving server could not be reached in time',
+		'host_not_found'       => 'the receiving server\'s name was not found',
+		'tls_failed'           => 'TLS failed',
+		'refused_by_receiver'  => 'the receiving server said try later',
+		'greylisted'           => 'the receiving server greylisted it',
+		'mailbox_full'         => 'the recipient\'s mailbox is full',
+		'handler_failed'       => 'the site\'s delivery handler failed',
+		'other'                => 'another reason',
+	);
+
+	/**
+	 * mail_log_summary's problems, each row rebuilt from the words, numbers and
+	 * times this side knows. A subject is kept only on a reason that carries
+	 * one and only in the pattern of that kind of name. Null when the node sent
+	 * no such section (a release before it).
+	 */
+	private static function mail_log_problems($p) {
+		if (!is_array($p) || !is_array($p['rows'] ?? null)) {
+			return null;
+		}
+		$time = function ($v) { return (is_string($v) && preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/', $v)) ? $v : null; };
+		$rows = array();
+		foreach (array_slice(array_values($p['rows']), 0, self::MAIL_LOG_PROBLEM_MAX_ROWS) as $row) {
+			if (!is_array($row) || !in_array($row['program'] ?? null, self::MAIL_LOG_PROBLEM_PROGRAMS, true)
+					|| !in_array($row['level'] ?? null, self::MAIL_LOG_PROBLEM_LEVELS, true)
+					|| !is_string($row['reason'] ?? null) || !isset(self::MAIL_LOG_PROBLEM_REASONS[$row['reason']])
+					|| !is_int($row['count'] ?? null) || $row['count'] < 1) {
+				continue;
+			}
+			$subject = null;
+			$kind = self::MAIL_LOG_PROBLEM_SUBJECTS[$row['reason']] ?? null;
+			if ($kind !== null && is_string($row['subject'] ?? null)
+					&& preg_match($kind === 'table' ? '/^[A-Za-z0-9._-]{1,60}\z/' : '/^[a-z0-9_-]{1,40}\z/', $row['subject'])) {
+				$subject = $row['subject'];
+			}
+			$rows[] = array('program' => $row['program'], 'level' => $row['level'], 'reason' => $row['reason'], 'subject' => $subject,
+				'count' => $row['count'], 'first' => $time($row['first'] ?? null), 'last' => $time($row['last'] ?? null));
+		}
+		return array('rows' => $rows, 'more' => (is_int($p['more'] ?? null) && $p['more'] >= 0) ? $p['more'] : 0);
+	}
+
+	/**
+	 * mail_log_summary's queue: a count per queue, the oldest message's age as
+	 * a band, a count per compiled reason. Null when the node sent none (a
+	 * release before it, or a queue it could not list).
+	 */
+	private static function mail_log_queue($q) {
+		if (!is_array($q) || !is_array($q['counts'] ?? null)) {
+			return null;
+		}
+		$count = function ($v) { return (is_int($v) && $v >= 0) ? $v : 0; };
+		$counts = array();
+		foreach (self::MAIL_LOG_QUEUES as $k) {
+			$counts[$k] = $count($q['counts'][$k] ?? null);
+		}
+		$reasons = array();
+		$r = is_array($q['deferred_reasons'] ?? null) ? $q['deferred_reasons'] : array();
+		foreach (array_keys(self::MAIL_LOG_QUEUE_REASONS) as $k) {
+			$reasons[$k] = $count($r[$k] ?? null);
+		}
+		return array('counts' => $counts,
+			'oldest' => (is_string($q['oldest'] ?? null) && isset(self::MAIL_LOG_QUEUE_AGE_BANDS[$q['oldest']])) ? $q['oldest'] : null,
+			'deferred_reasons' => $reasons, 'truncated' => ($q['truncated'] ?? null) === true);
+	}
+
+	/**
 	 * A mail_log_summary answer's own_mail block: what became of mail handed to
 	 * the mail server on the machine itself. Counts as non-negative ints; at
 	 * most MAIL_LOG_OWN_RECENT rows, each an outcome from its list, a time, a
@@ -5129,6 +5339,8 @@ HTML;
 			),
 			'recent'              => $recent,
 			'own_mail'            => self::mail_log_own_mail($d['own_mail'] ?? null),
+			'problems'            => self::mail_log_problems($d['problems'] ?? null),
+			'queue'               => self::mail_log_queue($d['queue'] ?? null),
 			'truncated'           => ($d['truncated'] ?? null) === true,
 		);
 	}
@@ -6797,6 +7009,101 @@ HTML;
 			$out['smtp_port'] = $port;
 		}
 		return $out;
+	}
+
+	/**
+	 * The settings check_status reports and the shape each arrives in. A MIRROR
+	 * of statusSettings in the agent's observe_check_status_settings.go, which
+	 * reduces each stored value to its shape on the node; held to the same
+	 * shape again here, because a node can send anything.
+	 *
+	 * flag: true, false. number: an integer. host: a hostname, or the word ip.
+	 * default_or_custom: one of those two words. zone: a time zone this
+	 * server knows. theme: a theme named in the same answer's themes list.
+	 * choice: one of the words listed. Every shape may also be 'unset' (no
+	 * row) or 'other' (a value of no shape, which the node does not send).
+	 */
+	const STATUS_SETTINGS = array(
+		'upgrade_source'                 => array('host', 'Takes releases from'),
+		'problem_reports_send'           => array('flag', 'Problem reports can be sent'),
+		'problem_reports_auto_send'      => array('flag', 'Problem reports are sent without asking'),
+		'problem_reports_retention_days' => array('number', 'Problem reports kept (days)'),
+		'composerAutoLoad'               => array('default_or_custom', 'PHP libraries folder'),
+		'debug'                          => array('flag', 'Debug mode'),
+		'show_errors'                    => array('flag', 'Errors shown on screen'),
+		'force_https'                    => array('flag', 'HTTPS forced'),
+		'passkeys_enabled'               => array('flag', 'Passkeys'),
+		'sandboxed_plugins_enabled'      => array('flag', 'Sandboxed plugins'),
+		'cloud_storage_enabled'          => array('flag', 'Cloud storage'),
+		'default_timezone'               => array('zone', 'Time zone'),
+		'joinery_ai_selection_policy'    => array('choice', 'AI model choice', array('prefer_local', 'cheapest', 'best')),
+		'theme_template'                 => array('theme', 'Theme'),
+	);
+
+	/**
+	 * check_status's settings, each key kept only in its shape (STATUS_SETTINGS).
+	 * A key not on the list, or a value of any other shape, is dropped; null
+	 * when the section is not an object.
+	 *
+	 * @param mixed $in     the settings section as the node sent it
+	 * @param mixed $themes the themes list of the same answer, or null
+	 */
+	public static function status_settings($in, $themes = null) {
+		if (!is_array($in)) { return null; }
+		$theme_names = array();
+		foreach (is_array($themes) ? $themes : array() as $t) {
+			if (is_array($t) && is_string($t['name'] ?? null) && preg_match('/^[A-Za-z0-9._-]{1,64}$/', $t['name'])) {
+				$theme_names[$t['name']] = true;
+			}
+		}
+		$out = array();
+		foreach (self::STATUS_SETTINGS as $name => $spec) {
+			if (!array_key_exists($name, $in)) { continue; }
+			$v = $in[$name];
+			if ($v === 'unset' || $v === 'other') {
+				$out[$name] = $v;
+				continue;
+			}
+			switch ($spec[0]) {
+				case 'flag':
+					if (is_bool($v)) { $out[$name] = $v; }
+					break;
+				case 'number':
+					if (is_int($v) && $v >= 0 && $v <= 999999999) { $out[$name] = $v; }
+					break;
+				case 'host':
+					if ($v === 'ip') {
+						$out[$name] = 'ip';
+					} elseif (is_string($v) && preg_match('/^[A-Za-z0-9.-]{1,253}$/', $v) && !preg_match('/^[0-9.]+$/', $v)) {
+						$out[$name] = strtolower($v);
+					}
+					break;
+				case 'default_or_custom':
+					if ($v === 'default' || $v === 'custom') { $out[$name] = $v; }
+					break;
+				case 'zone':
+					if (is_string($v) && strlen($v) <= 64 && in_array($v, DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC), true)) { $out[$name] = $v; }
+					break;
+				case 'theme':
+					if (is_string($v) && isset($theme_names[$v])) { $out[$name] = $v; }
+					break;
+				case 'choice':
+					if (is_string($v) && in_array($v, $spec[2], true)) { $out[$name] = $v; }
+					break;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * One held setting as the Overview words it, plain text (the caller escapes it).
+	 */
+	public static function status_setting_words($name, $value) {
+		if ($value === 'unset') { return 'not set'; }
+		if ($value === 'other') { return 'a value of its own'; }
+		if (is_bool($value)) { return $value ? 'on' : 'off'; }
+		if ($value === 'ip') { return 'an IP address'; }
+		return (string)$value;
 	}
 
 	/**

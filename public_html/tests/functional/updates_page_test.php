@@ -102,7 +102,7 @@ section('What the upgrade records for each run');
 // Requiring upgrade.php runs an upgrade, so the two functions are taken from
 // its source and defined here: this exercises the code that ships.
 $upgrade_src = file_get_contents(PathHelper::getIncludePath('utils/upgrade.php'));
-foreach (array('upgrade_plain_text', 'upgrade_install_fields') as $fn) {
+foreach (array('upgrade_plain_text', 'upgrade_install_fields', 'apply_result_stop') as $fn) {
 	$start = strpos($upgrade_src, "function $fn(");
 	$open = strpos($upgrade_src, '{', $start);
 	for ($depth = 0, $i = $open; $i < strlen($upgrade_src); $i++) {
@@ -111,6 +111,16 @@ foreach (array('upgrade_plain_text', 'upgrade_install_fields') as $fn) {
 	}
 	eval(substr($upgrade_src, $start, $i - $start + 1));
 }
+// Why a run stopped, as its APPLY_RESULT carries it to the management node.
+check(apply_result_stop(array('outcome' => 'refused', 'detail' => 'Upgrade refused: the core archive did not verify: <strong>bad</strong><br>signature'))
+	=== array('kind' => 'refused', 'reason' => 'Upgrade refused: the core archive did not verify: bad signature'),
+	'a stop is its kind and its title and detail as one line of plain text');
+check(apply_result_stop(array('outcome' => 'stopped', 'detail' => str_repeat('x', 900)))['kind'] === 'stopped'
+	&& mb_strlen(apply_result_stop(array('outcome' => 'anything', 'detail' => str_repeat('x', 900)))['reason']) === 500,
+	'the reason is cut to 500 characters, and any other kind is stopped');
+check(apply_result_stop(null) === null && apply_result_stop(array('outcome' => 'stopped', 'detail' => '  ')) === null,
+	'a run that recorded no stop carries none');
+
 $result = array('version_before' => '0.8.466', 'version_after' => '0.8.466', 'outcome' => 'failed',
 	'rolled_back' => array('rolled_back' => false, 'step' => null));
 $running = ReleaseProvenance::read($statement);

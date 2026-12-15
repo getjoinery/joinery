@@ -43,6 +43,8 @@
  *   - the rows a backup run writes on the source after its dump
  *     (bkh_backup_history).
  *
+ * @version 1.11 - offloaded() counts the sampled files the file store does not answer for and names none: a
+ *   file's name is what its owner called it, and a census leaves the server
  * @version 1.10 - files(): an entry deleted while it was being counted is left out, not a failed census
  * @version 1.9 - files(): an entry its folder lists and that cannot be looked at (a folder that can be read and not
  *                entered), or a file whose size cannot be read, fails the census. It ran as root and never met
@@ -122,6 +124,18 @@ class SiteCensus {
 	}
 
 	/**
+	 * "2 of 3 sampled answer; 1 does not", from a census's offloaded part.
+	 * A census made by an older release lists names where this one counts;
+	 * the names are counted and not repeated.
+	 */
+	private static function offloaded_answer_text(array $co): string {
+		$missing = is_array($co['missing'] ?? null) ? count($co['missing']) : (int)($co['missing'] ?? 0);
+		if ($missing === 0) { $missing = max(0, (int)($co['sampled'] ?? 0) - (int)($co['answered'] ?? 0)); }
+		return (int)($co['answered'] ?? 0) . ' of ' . (int)($co['sampled'] ?? 0) . ' sampled answer; '
+			. $missing . ($missing === 1 ? ' does not' : ' do not');
+	}
+
+	/**
 	 * How many files are offloaded to the file bucket, and whether a sample of
 	 * them answers from it: the largest few and the rest drawn at random, one
 	 * metadata request each.
@@ -129,10 +143,10 @@ class SiteCensus {
 	 * @param array         $objects   BackupObjects::cloud_objects()
 	 * @param callable|null $driver_for fn(int $target_id): ?CloudStorageDriver, the driver for the
 	 *                                  file store a record names; null when the site has none
-	 * @return array{total:int, sampled:int, answered:int, missing:string[], error:string}
+	 * @return array{total:int, sampled:int, answered:int, missing:int, error:string}
 	 */
 	public static function offloaded(array $objects, ?callable $driver_for, int $sample = self::OFFLOAD_SAMPLE): array {
-		$out = array('total' => count($objects), 'sampled' => 0, 'answered' => 0, 'missing' => array(), 'error' => '');
+		$out = array('total' => count($objects), 'sampled' => 0, 'answered' => 0, 'missing' => 0, 'error' => '');
 		if (!$objects) { return $out; }
 		$no_store = 'files are offloaded, and this site has no file store configured to reach them';
 		if ($driver_for === null) {
@@ -153,8 +167,8 @@ class SiteCensus {
 			$out['sampled']++;
 			if ($driver->head((string)$obj['remote_key']) !== null) {
 				$out['answered']++;
-			} elseif (count($out['missing']) < 10) {
-				$out['missing'][] = (string)$obj['name'];
+			} else {
+				$out['missing']++;
 			}
 		}
 		return $out;
@@ -390,7 +404,7 @@ class SiteCensus {
 		if ((string)($co['error'] ?? '') !== '' || (int)($co['answered'] ?? 0) < (int)($co['sampled'] ?? 0)) {
 			$add('offloaded files the copy reaches in the bucket', null,
 				(string)($co['error'] ?? '') !== '' ? (string)$co['error']
-					: ((int)$co['answered'] . ' of ' . (int)$co['sampled'] . ' sampled; not answering: ' . implode(', ', (array)($co['missing'] ?? array()))),
+					: (self::offloaded_answer_text($co)),
 				true);
 		}
 
@@ -424,7 +438,7 @@ class SiteCensus {
 		$co = (array)($copy['offloaded'] ?? array());
 		if ((string)($co['error'] ?? '') !== '' || (int)($co['answered'] ?? 0) < (int)($co['sampled'] ?? 0)) {
 			$add('offloaded files the copy reaches in the bucket', (string)($co['error'] ?? '') !== '' ? (string)$co['error']
-				: ((int)$co['answered'] . ' of ' . (int)$co['sampled'] . ' sampled; not answering: ' . implode(', ', (array)($co['missing'] ?? array()))));
+				: (self::offloaded_answer_text($co)));
 		}
 		return self::verdict($diffs);
 	}
