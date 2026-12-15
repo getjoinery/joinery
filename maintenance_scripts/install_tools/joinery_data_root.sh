@@ -4,6 +4,12 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.38 - tick: a look at the folder under the data root that ended failed or unreachable is tried again
+#                each tick, quietly, and the record and one line follow only when it stands differently, so a
+#                passing failure no longer leaves the folder unlocked until the next boot
+#                A mount point whose mode could not be set is reported failed: the lock helper returned
+#                its last line's status, so that word was never recorded. A root view that will not
+#                unmount is detached, not left mounted under /run
 # Version: 1.37 - create --server, for a bare-metal server (install.sh server): its root disk holds the system
 #                and the code and nothing that grows with the site, so it keeps a fixed 3 GiB, not the larger
 #                of 6 GiB and 15%; the first size may be as small as 1 GiB and leaves 1 GiB for the rest of
@@ -1350,7 +1356,8 @@ do_create() {
     [[ -n "$device" || -z "$CREATE_KEEPS" ]] || conf_set root_keeps "$CREATE_KEEPS"
 
     mkdir -p "$MNT"
-    # Locked before the first mount hides it; the tick tries again if not.
+    # Locked before the first mount hides it; the tick looks at its first run
+    # of the boot, and again each tick while that look ends failed or unreachable.
     lock_data_root_mountpoint || true
     if (( encrypted )); then
         # The mount is a unit of its own (D1b); starting the target mounts it,
@@ -1460,7 +1467,9 @@ do_provider_layer() {
 # root.
 lock_mountpoint() {
     chown root:root "$1" 2>/dev/null || true
-    chmod 000 "$1"
+    # Said to the caller: asked as a condition, a failure here was passed over
+    # and the last line's 0 returned, so "failed" was never recorded.
+    chmod 000 "$1" || return 1
     chattr +i "$1" 2>/dev/null || true
 }
 
@@ -1480,7 +1489,13 @@ root_view_open() {
 }
 root_view_close() {
     if [[ -z "$ROOT" && -n "$ROOT_VIEW" ]]; then
-        umount "$ROOT_VIEW" && rmdir "$ROOT_VIEW"
+        # A walker inside the view at this moment (a backup, a find /) makes
+        # the plain unmount refuse as busy. Left mounted it is a second whole
+        # copy of / under /run for the next walker to enter, and the tick may
+        # open a view every minute: so it is detached, which takes it out of
+        # the tree at once and lets go when the walker leaves.
+        umount "$ROOT_VIEW" 2>/dev/null || umount -l "$ROOT_VIEW" 2>/dev/null || true
+        rmdir "$ROOT_VIEW" 2>/dev/null || true
     fi
     ROOT_VIEW=""
 }
@@ -3636,10 +3651,41 @@ tick_upkeep() {
     # Once a boot: a data root made before 1.24 is locked underneath too, and
     # one unlocked by hand is locked again. The flag holds how it stands, for
     # anyone to read.
+    #
+    # A look that ended failed or unreachable settled nothing: the folder is
+    # still unlocked, and the reason is often passing (the root view would not
+    # open that minute). So it is tried again each tick, quietly: what the
+    # look says is dropped unless the folder stands differently than recorded,
+    # and then the record is rewritten and it is said once. The other three
+    # words are answers and stand until the next boot.
+    #
+    # This runs only on a host whose data root is declared and mounted, with
+    # this script's lock held (do_tick): a site container declares none, so
+    # there is no place where the root view is refused for good and the try
+    # repeats forever against a refusal.
+    local seen_before="" look_said=""
     if [[ ! -s "$MOUNTPOINT_FLAG" ]]; then
         lock_data_root_mountpoint || true
         printf '%s\n' "$MOUNTPOINT_STATE" > "$MOUNTPOINT_FLAG"
         chmod 644 "$MOUNTPOINT_FLAG"
+    else
+        seen_before="$(head -c 32 "$MOUNTPOINT_FLAG" 2>/dev/null | head -n 1)"
+        if [[ "$seen_before" == "failed" || "$seen_before" == "unreachable" ]]; then
+            # Run here, not in a subshell: MOUNTPOINT_STATE is what it sets.
+            # One left by a tick killed mid-look: this run holds the lock, so it is nobody's.
+            rm -f "${ROOT}/run/joinery/"data-root.look.* 2>/dev/null || true
+            look_said="$(mktemp "${ROOT}/run/joinery/data-root.look.XXXXXX" 2>/dev/null)" || look_said=""
+            if [[ -n "$look_said" ]]; then
+                lock_data_root_mountpoint > "$look_said" 2>&1 || true
+                if [[ "$MOUNTPOINT_STATE" != "$seen_before" ]]; then
+                    printf '%s\n' "$MOUNTPOINT_STATE" > "$MOUNTPOINT_FLAG"
+                    chmod 644 "$MOUNTPOINT_FLAG"
+                    cat "$look_said"
+                    [[ "$MOUNTPOINT_STATE" != "locked" ]] || say "data root: ${MNT_REAL} underneath the data root is locked now; an earlier look this boot could not lock it"
+                fi
+                rm -f "$look_said"
+            fi
+        fi
     fi
     migrate_forget_old || true
     is_luks || plain_leftovers

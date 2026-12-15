@@ -444,7 +444,31 @@ out="$(JOINERY_TEST_ROOT_VIEW="$HV" run tick 2>&1)"; rc=$?
 out2="$(JOINERY_TEST_ROOT_VIEW="$HV" run tick 2>&1)"
 chk "a filesystem without the immutable flag: mode 000, recorded mode-only, not locked, said once (reviewer2)" \
     "$rc|$(stat -c %a "$HV/srv/joinery")|$(cat "$seen")|$(grep -c 'would not take the immutable flag' <<< "$out")|$(grep -c 'immutable' <<< "$out2")" "0|0|mode-only|1|0"
+# A look that could not lock it is tried again each tick, quietly, until the
+# folder stands differently (1.38; found by reviewer2, 2026-12-15).
+unlock_hv; imm_stubs; rm -f "$seen"
+stub chmod '[ "$1" = "000" ] && [ -e "$GATE_T/chmod_fails" ] && exit 1; exec /usr/bin/chmod "$@"'
+: > "$T/chmod_fails"
+out="$(JOINERY_TEST_ROOT_VIEW="$HV" run tick 2>&1)"
+out2="$(JOINERY_TEST_ROOT_VIEW="$HV" run tick 2>&1)"
+chk "a folder that could not be locked: recorded failed and said once; the next tick tries again and says nothing" \
+    "$(cat "$seen")|$(grep -c 'could not be locked' <<< "$out")|${#out2}|$(stat -c %a "$HV/srv/joinery")" "failed|1|0|755"
+rm -f "$T/chmod_fails"
+out="$(JOINERY_TEST_ROOT_VIEW="$HV" run tick 2>&1)"
+out2="$(JOINERY_TEST_ROOT_VIEW="$HV" run tick 2>&1)"
+chk "once it can be locked: locked at that tick, the record follows, said once, and it is not looked at again" \
+    "$(cat "$seen")|$(stat -c %a "$HV/srv/joinery")|$(grep -c 'is locked now' <<< "$out")|${#out2}|$(ls "$T/root/run/joinery" | grep -c 'data-root.look')" "locked|0|1|0|0"
+unlock_hv; : > "$T/chmod_fails"; printf 'failed\n' > "$seen"; : > "$HV/srv/joinery/storage.db"
+: > "$T/root/run/joinery/data-root.look.Stale1"   # as a tick killed mid-look leaves
+out="$(JOINERY_TEST_ROOT_VIEW="$HV" run tick 2>&1)"
+chk "a failed look that now finds files: recorded holds-files and named, once; a look file a killed tick left is cleared" \
+    "$(cat "$seen")|$(grep -c 'holds files' <<< "$out")|$(JOINERY_TEST_ROOT_VIEW="$HV" run tick 2>&1 | wc -c)|$(ls "$T/root/run/joinery" | grep -c 'data-root.look')" "holds-files|1|0|0"
+rm -f "$HV/srv/joinery/storage.db" "$T/chmod_fails" "$T/bin/chmod"
 unlock_hv; no_imm_stubs
+rm -f "$seen"
+out="$(run tick 2>&1)"
+out2="$(run tick 2>&1)"
+chk "an unreachable look is tried again too, and stays quiet while nothing changes" "$(cat "$seen")|${#out2}" "unreachable|0"
 rm -f "$seen"
 out="$(run tick 2>&1)"
 chk "a test root that gives no view: the data root's own folder is never locked, and nothing is said to be" \

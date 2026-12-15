@@ -3,6 +3,9 @@
 # web_workers.sh - is the web tier out of workers? Apache's scoreboard and
 # PHP-FPM's pool, as ONE JSON object on stdout.
 #
+# Version: 1.5 - requests_24h: how many requests the site answered in the last day and how many of
+#                them ran past 1, 10 and 30 seconds, counted from the durations in the site's own
+#                access log. The pool's slow-request count stays as it is (0 where no time is set)
 # Version: 1.4 - fpm.slow_requests: how many requests ran past the pool's slow-request time since PHP
 #                started, and fpm.slowlog_seconds, that time (0: none set, so nothing is counted)
 # Version: 1.3 - apache_modules: the names of the modules Apache loads here, from apache2ctl -M
@@ -20,9 +23,10 @@
 #   - ONE argument: the site's domain, as the agent read it from the site's
 #     own config, or nothing on a machine with no site. Anything that is not
 #     a host name is treated as nothing.
-#   - COUNTS ONLY. Apache's ?auto scoreboard (busy, idle, slots by state) and
-#     PHP-FPM's ?json pool status. Never ?full, which lists each worker's
-#     request URI and query string; never a request line, never a client.
+#   - COUNTS ONLY LEAVE. Apache's ?auto scoreboard (busy, idle, slots by
+#     state) and PHP-FPM's ?json pool status. Never ?full, which lists each
+#     worker's request URI and query string. No request line, no client and
+#     no byte of any log line is ever printed.
 #   - Both status pages are asked over loopback: the site's own name pinned
 #     to 127.0.0.1, https first and then http, where the site vhost answers
 #     them for local callers only (default_virtualhost.conf 2.10).
@@ -40,6 +44,28 @@
 #     _module ending dropped: names only, at most 200, on a machine with no
 #     site too (a container host's Apache is its proxy). It answers whether
 #     a module such as http2 is loaded on this machine.
+#   - The last day's requests, counted from the site's access log
+#     (logs/access.log and access.log.1 under the site root this script sits
+#     in, found from the script's own place and never from an argument). The
+#     file holds every visitor's address and request, so what is read from a
+#     line is said exactly: its time stamp and the duration after the status
+#     and size (the vhost's joinery_timed format, microseconds). Nothing else
+#     of a line is kept, and only six values leave: total, untimed (lines
+#     with no duration), over_1s, over_10s, over_30s and capped. The three
+#     nest: a 40 second request counts in all three. A duration runs until
+#     the last byte is sent, so it is every request, a large download to a
+#     slow visitor included, not PHP's alone.
+#   - THAT LOG IS NOT ROOT'S. The folder and the file are the web user's,
+#     and the request line, referer and user agent in each line are written
+#     by whoever visits. So: the folder and each file must be a real folder
+#     and a regular file, never a link, or the answer is "unknown"; each read
+#     runs under a timeout; the newest 64 MiB of each file at most is read
+#     (the half line after a cut is dropped); capped says the count may be
+#     of part of the day: nothing read was older than a day, and either a
+#     file was cut or an older rotation (access.log.2*) is there; and the duration is found in a way a visitor cannot steer
+#     (count_requests, below). The site can still forge its own counts, since
+#     it owns the file: this is a diagnostic. Never build an alarm or a bill
+#     on it.
 #   - Every key is ALWAYS present: a source that cannot be read is the string
 #     "unknown", a machine with no site "not_reported". Exit 0 whenever the
 #     object was printed.
@@ -51,6 +77,12 @@ export LC_ALL=C
 CMD_TIMEOUT=10
 ROOT="${WEB_WORKERS_ROOT:-}"
 LOOPBACK="${WEB_WORKERS_LOOPBACK:-127.0.0.1}"
+# The site root this script sits in (maintenance_scripts/sysadmin_tools, two
+# up), links resolved. The gate names a stand-in, and a smaller read cap.
+SITE_DIR="${WEB_WORKERS_SITE_DIR:-$(realpath -e "$(dirname "$(realpath -e "${BASH_SOURCE[0]}" 2>/dev/null)")/../.." 2>/dev/null)}"
+LOG_CAP="${WEB_WORKERS_LOG_CAP:-67108864}"
+[[ "$LOG_CAP" =~ ^[0-9]{1,10}$ ]] || LOG_CAP=67108864
+LOG_READ_TIMEOUT=5
 
 DOMAIN="${1:-}"
 [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] || DOMAIN=""
@@ -221,6 +253,94 @@ emit_max_children_events() {
         END { printf "%d", n + 0 }'
 }
 
-printf '{"site":"%s","apache":%s,"apache_modules":%s,"fpm":%s,"fpm_max_children_events_24h":%s,"generated_at":%d}\n' \
-    "$DOMAIN" "$(emit_apache)" "$(emit_apache_modules)" "$(emit_fpm)" "$(emit_max_children_events)" "$(date +%s)"
+# One access log, newest LOG_CAP bytes at most, under a timeout. After a cut
+# the first line starts mid-line and is dropped.
+read_access_log() {  # FILE
+    local size
+    size="$(stat -c %s "$1" 2>/dev/null)" || return 1
+    [[ "$size" =~ ^[0-9]+$ ]] || return 1
+    if (( size > LOG_CAP )); then
+        timeout "$LOG_READ_TIMEOUT" tail -c "$LOG_CAP" "$1" 2>/dev/null | tail -n +2
+    else
+        timeout "$LOG_READ_TIMEOUT" cat "$1" 2>/dev/null
+    fi
+}
+
+# Access log lines on stdin to the six values. A line is
+#   ADDRESS - USER [15/Dec/2026:18:39:43 +0000] "REQUEST" STATUS SIZE MICROSECONDS "REFERER" "AGENT"
+# and USER, REQUEST, REFERER and AGENT are the visitor's words. Apache writes
+# a quote inside them as backslash-quote and a backslash as two, so every
+# backslash and the character after it is deleted first: the first quote left
+# is then the one Apache wrote to open the request, and the next closes it.
+# The stamp is the 29 characters before that first quote (it and its space), and the three
+# numbers are the ones straight after the closing one. Nothing is read from
+# the end of a line. A duration is 1 to 12 digits or the line is untimed. A
+# line over 20,000 characters is cut there first (Apache refuses a request
+# line over 8,190). Stamps are the machine's local time, as date gives it,
+# compared as digits (mawk has no mktime). A line older than a day shows the
+# read reaches back past the day's start; with none, the count is short
+# whenever there was more to read (MORE: a file was cut, or an older rotation
+# is there), and capped says so.
+count_requests() {  # SINCE MORE
+    awk -v since="$1" -v more="$2" '
+        BEGIN { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", m, " "); for (i = 1; i <= 12; i++) mon[m[i]] = sprintf("%02d", i) }
+        {
+            s = $0
+            if (length(s) > 20000) s = substr(s, 1, 20000)
+            gsub(/\\./, "", s)
+            q = index(s, "\"")
+            if (q < 30) next
+            st = substr(s, q - 29, 29)
+            if (st !~ /^\[[0-9][0-9]\/[A-Z][a-z][a-z]\/[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9]:[0-9][0-9] [+-][0-9][0-9][0-9][0-9]\] $/) next
+            mo = substr(st, 5, 3)
+            if (!(mo in mon)) next
+            if ((substr(st, 9, 4) mon[mo] substr(st, 2, 2) substr(st, 14, 2) substr(st, 17, 2) substr(st, 20, 2)) < since) { older = 1; next }
+            total++
+            rest = substr(s, q + 1)
+            c = index(rest, "\"")
+            if (!c) { untimed++; next }
+            n = split(substr(rest, c + 1, 64), f, " ")
+            if (n < 3 || f[1] !~ /^[0-9][0-9][0-9]$/ || f[2] !~ /^([0-9]+|-)$/ || f[3] !~ /^[0-9]+$/ || length(f[3]) > 12) { untimed++; next }
+            d = f[3] + 0
+            if (d >= 1000000) o1++
+            if (d >= 10000000) o10++
+            if (d >= 30000000) o30++
+        }
+        END {
+            printf "{\"total\":%d,\"untimed\":%d,\"over_1s\":%d,\"over_10s\":%d,\"over_30s\":%d,\"capped\":%s}", \
+                total, untimed, o1, o10, o30, (!older && more == "1" ? "true" : "false")
+        }'
+}
+
+emit_requests_24h() {
+    local logs f size more=0 since out
+    local -a files=()
+    [[ -n "$DOMAIN" ]] || { printf '"not_reported"'; return; }
+    logs="${SITE_DIR}/logs"
+    [[ -n "$SITE_DIR" && -d "$logs" && ! -L "$logs" ]] || { printf '"unknown"'; return; }
+    # Oldest first. One that is there and is not a plain readable file (a
+    # link, a pipe) is never opened, and the answer is not a count.
+    for f in "${logs}/access.log.1" "${logs}/access.log"; do
+        [[ -e "$f" || -L "$f" ]] || continue
+        [[ -f "$f" && ! -L "$f" && -r "$f" ]] || { printf '"unknown"'; return; }
+        size="$(stat -c %s "$f" 2>/dev/null)" || { printf '"unknown"'; return; }
+        (( size > LOG_CAP )) && more=1
+        files+=("$f")
+    done
+    (( ${#files[@]} > 0 )) || { printf '"unknown"'; return; }
+    # An older rotation, never opened: a log rotated twice inside a day keeps
+    # part of the day there.
+    compgen -G "${logs}/access.log.2*" > /dev/null && more=1
+    since="$(date -d '24 hours ago' +%Y%m%d%H%M%S)"
+    # A read that fails or runs out its time makes the whole answer unknown:
+    # never a part count that does not say so.
+    out="$(set -o pipefail; { for f in "${files[@]}"; do read_access_log "$f" || exit 1; done; } | count_requests "$since" "$more")" \
+        || { printf '"unknown"'; return; }
+    [[ "$out" =~ ^\{\"total\":[0-9]+,\"untimed\":[0-9]+,\"over_1s\":[0-9]+,\"over_10s\":[0-9]+,\"over_30s\":[0-9]+,\"capped\":(true|false)\}$ ]] \
+        || { printf '"unknown"'; return; }
+    printf '%s' "$out"
+}
+
+printf '{"site":"%s","apache":%s,"apache_modules":%s,"fpm":%s,"fpm_max_children_events_24h":%s,"requests_24h":%s,"generated_at":%d}\n' \
+    "$DOMAIN" "$(emit_apache)" "$(emit_apache_modules)" "$(emit_fpm)" "$(emit_max_children_events)" "$(emit_requests_24h)" "$(date +%s)"
 exit 0

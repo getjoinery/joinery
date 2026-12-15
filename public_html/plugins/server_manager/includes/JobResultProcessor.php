@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.187 - web_workers keeps requests_24h, the last day's requests and how many ran past 1, 10 and 30 seconds (web_workers.sh 1.5)
  * @version 1.186 - process_vault_unlocker_counts (agent 1.150.4): the vault and unlock-row counts held to whole numbers, with a line a person reads first
  * @version 1.185 - web_workers keeps the pool's slow_requests and slowlog_seconds (web_workers.sh 1.4)
  * @version 1.184 - a host report's data_root_script keeps mountpoint (host_report 1.61): how the data root's own mount point stands underneath it, one of six words
@@ -4478,6 +4479,13 @@ HTML;
 	 * pool counts none, so a 0 there says nothing. Both are null from a node
 	 * whose script does not say.
 	 *
+	 * requests_24h is the last day's requests counted from the site's access
+	 * log: total, untimed (lines with no duration), and over_1s, over_10s and
+	 * over_30s, which nest. A duration runs until the last byte is sent, so
+	 * it is every request, a large download included, not PHP's alone. capped
+	 * says the node could not read the whole day (a log larger than it reads,
+	 * or rotated more than once), so the counts are of the newest part. 'unknown' when the node could not count, or does not say.
+	 *
 	 * request_terminate_seconds is the pool's kill timeout (0: none). A limit
 	 * under WEB_WORKERS_MODEL_CALL_SECONDS kills a worker mid model call, a
 	 * paid answer lost (specs/ai_recipes_own_request.md), so the verdict says so.
@@ -4518,10 +4526,22 @@ HTML;
 			sort($modules);
 		}
 		$events = $nat($d['fpm_max_children_events_24h'] ?? null);
+		$requests = ($d['requests_24h'] ?? null) === 'not_reported' ? 'not_reported' : 'unknown';
+		if (is_array($d['requests_24h'] ?? null)) {
+			$rq = [];
+			foreach (['total', 'untimed', 'over_1s', 'over_10s', 'over_30s'] as $k) {
+				$rq[$k] = $nat($d['requests_24h'][$k] ?? null);
+			}
+			if (!in_array(null, $rq, true)) {
+				$rq['capped'] = ($d['requests_24h']['capped'] ?? null) === true;
+				$requests = $rq;
+			}
+		}
 		$out = ['read' => true,
 			'site' => substr(preg_replace('/[^A-Za-z0-9.-]/', '', (string)($d['site'] ?? '')), 0, 253),
 			'apache' => $apache, 'apache_modules' => $modules, 'fpm' => $fpm,
-			'fpm_max_children_events_24h' => $events !== null ? $events : 'unknown'];
+			'fpm_max_children_events_24h' => $events !== null ? $events : 'unknown',
+			'requests_24h' => $requests];
 		$out['verdict'] = self::web_workers_verdict($out);
 		return $out;
 	}
@@ -4563,6 +4583,10 @@ HTML;
 		$ev = $r['fpm_max_children_events_24h'] ?? 'unknown';
 		if (is_int($ev) && $ev > 0) {
 			$parts[] = 'PHP hit its ceiling ' . $ev . ' time' . ($ev === 1 ? '' : 's') . ' in the last day';
+		}
+		$rq = $r['requests_24h'] ?? 'unknown';
+		if (is_array($rq) && (int)$rq['over_10s'] > 0) {
+			$parts[] = (int)$rq['over_10s'] . ' of ' . (int)$rq['total'] . ' requests ran over 10 seconds in the last day';
 		}
 		$term = is_array($fpm) ? ($fpm['request_terminate_seconds'] ?? null) : null;
 		if (is_int($term) && $term > 0 && $term < self::WEB_WORKERS_MODEL_CALL_SECONDS) {

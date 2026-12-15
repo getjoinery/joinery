@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.62 - Web workers: the last day's requests and how many ran over 1, 10 and 30 seconds
  * @version 1.61 - vault_unlocker_counts: the vault and unlock-row counts, with the line that says whether anything needs doing
  * @version 1.60 - web_workers: slow requests since PHP started, or that the pool counts none
  * @version 1.59 - update_database: the migrations and schema changes the site's schema pass made, or that it had nothing to change
@@ -983,6 +984,17 @@ if ($result) {
 		}
 		$ev = $result_data['fpm_max_children_events_24h'] ?? 'unknown';
 		echo '<div class="small">PHP hit its ceiling in the last day: ' . (is_int($ev) ? (int)$ev . ' time(s)' : 'not read') . '</div>';
+		// The last day's requests by how long they took (web_workers.sh 1.5).
+		$ww_rq = $result_data['requests_24h'] ?? 'unknown';
+		if (is_array($ww_rq)) {
+			echo '<div class="small">Requests in the last day: ' . (int)$ww_rq['total']
+				. '. Over 1 second: ' . (int)$ww_rq['over_1s'] . '; over 10 seconds: ' . (int)$ww_rq['over_10s'] . '; over 30 seconds: ' . (int)$ww_rq['over_30s']
+				. ((int)$ww_rq['untimed'] > 0 ? '; ' . (int)$ww_rq['untimed'] . ' logged with no time' : '') . '.'
+				. (!empty($ww_rq['capped']) ? ' The node could not read the whole day (the log is larger than it reads, or was rotated more than once), so these count the newest part only.' : '') . '</div>'
+				. '<div class="small text-muted">Counted from the times in the site\'s access log; no line of it leaves the node. This is every request, timed until its last byte is sent, so a large download to a slow visitor counts: it is not PHP\'s slow-request count above.</div>';
+		} elseif ($ww_rq !== 'not_reported') {
+			echo '<div class="small text-muted">Requests in the last day: not counted (the node does not say, or could not read the site\'s access log).</div>';
+		}
 		echo '</div></div>';
 		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'listening_sockets' && !empty($result_data['read'])) {

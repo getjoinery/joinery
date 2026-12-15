@@ -3272,6 +3272,19 @@ check($ww_term['fpm']['request_terminate_seconds'] === 60
 $ww_long = JobResultProcessor::sanitise_web_workers(array('site' => 's', 'apache' => 'unknown',
 	'fpm' => array('active' => 1, 'listen_queue' => 0, 'request_terminate_seconds' => 600), 'fpm_max_children_events_24h' => 0));
 check(strpos($ww_long['verdict'], 'request_terminate_timeout') === false, 'one longer than any model call is not', $ww_long['verdict']);
+// The last day's requests, counted from the access log (web_workers.sh 1.5).
+$ww_rq = JobResultProcessor::sanitise_web_workers(array('site' => 's', 'apache' => 'unknown',
+	'fpm' => array('active' => 1, 'listen_queue' => 0), 'fpm_max_children_events_24h' => 0,
+	'requests_24h' => array('total' => 900, 'untimed' => 0, 'over_1s' => 40, 'over_10s' => 3, 'over_30s' => 1, 'capped' => true, 'path' => '/secret')));
+check($ww_rq['requests_24h'] === array('total' => 900, 'untimed' => 0, 'over_1s' => 40, 'over_10s' => 3, 'over_30s' => 1, 'capped' => true),
+	'requests_24h: the five numbers and capped, and no other key', json_encode($ww_rq['requests_24h']));
+check(strpos($ww_rq['verdict'], '3 of 900 requests ran over 10 seconds in the last day') !== false, 'the verdict names requests over 10 seconds', $ww_rq['verdict']);
+$ww_rq_bad = JobResultProcessor::sanitise_web_workers(array('site' => 's', 'apache' => 'unknown', 'fpm' => 'unknown',
+	'requests_24h' => array('total' => '900', 'untimed' => 0, 'over_1s' => 40, 'over_10s' => 3, 'over_30s' => 1, 'capped' => false)));
+check($ww_rq_bad['requests_24h'] === 'unknown' && $ww_long['requests_24h'] === 'unknown' && strpos($ww_long['verdict'], 'over 10 seconds') === false,
+	'a count that is not a whole number, or a node that does not say: unknown, and the verdict says nothing', json_encode($ww_rq_bad['requests_24h']));
+$ww_rq_none = JobResultProcessor::sanitise_web_workers(array('site' => '', 'apache' => 'not_reported', 'fpm' => 'not_reported', 'requests_24h' => 'not_reported'));
+check($ww_rq_none['requests_24h'] === 'not_reported', 'a machine with no site: not reported');
 foreach (array('net_health', 'web_workers') as $t) {
 	check(in_array($t, JobResultProcessor::processable_types(), true), "{$t} is a type this processor knows");
 }
