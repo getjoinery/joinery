@@ -377,6 +377,33 @@ General page renders `*_readonly` mirrors of paths that come from
 fixed list, the `submit_*` and `clear__*` prefixes, and the `*_readonly` suffix.
 Those names are never written and never created.
 
+### Checking settings against their providers
+
+Payment, Email and General Settings each have a **Run All Validations** button:
+whether each Stripe and PayPal key opens and each Stripe webhook endpoint
+carries the events the site needs, whether the mail services are set up and the
+From domain's SPF, DKIM and DMARC records pass, and whether Composer is found.
+A management node that sells hosting also checks that a hosted order can be
+fulfilled.
+
+The checks are functions in `SiteValidations` (core), which runs the checking
+classes it names: `CoreValidations`, the store's `StoreValidations` and
+server_manager's `ServerManagerValidations`; a class whose plugin is off is not
+run. Each check answers a row: an id, a status (`pass`, `warn`, `fail`, `skip`),
+one reason word, detail words and a sentence the settings page shows. A setting
+never filled in is `skip`, and a provider that cannot be reached is
+`unreachable`, never a refused key. Each provider call is a read with the
+site's own keys.
+
+`SiteValidations::run()` gives the same rows without the sentence, each held
+to words the checking class declares as literal strings in its `CHECKS`
+constant; anything else becomes `fail` / `error`. That is what the
+`site_validations` agent word sends to a management node
+(`maintenance_scripts/sysadmin_tools/site_validations.php`). A new check is a
+case in its class's `run_check()` and an entry in `CHECKS`; a new checking class
+is named in `SiteValidations::CLASSES`, and the `site_validations_gate` test
+holds every one to the rule.
+
 ## Adding a setting
 
 ### Core

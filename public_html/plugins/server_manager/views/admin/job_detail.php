@@ -6,7 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
- * @version 1.47 - site_validations: the settings checks, failures first, each with the page that owns it
+ * @version 1.58 - site_validations: the settings checks, failures first, each with the page that owns it
  * @version 1.57 - a failed job says when its machine booted while the job was running, and how the run before ended (host_report 1.60)
  * @version 1.56 - mail_log_summary: what the mail server complained of, and what is waiting to be sent
  * @version 1.55 - a unit_journal result says which part of the journal it is, or the one number a count asked for
@@ -903,7 +903,7 @@ if ($result) {
 		echo '</tbody></table></div></div>';
 		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'site_validations' && !empty($result_data['read'])) {
-		// The site's settings checks (agent 1.150.0): words only; the page that owns each says why.
+		// The site's settings checks (agent 1.150.2): words only; the page that owns each says why.
 		echo SiteValidationsResult::card_html($result_data);
 		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'web_workers' && !empty($result_data['read'])) {

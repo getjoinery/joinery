@@ -255,7 +255,7 @@ class StripeHelper {
 		} catch (\Stripe\Exception\PermissionException $e) {
 			return array('ok' => false, 'url' => $url, 'problems' => array(
 				'This key may not read webhook endpoints (a restricted key needs Webhook Endpoints: Read), so they could not be checked.'
-			), 'notes' => array());
+			), 'notes' => array(), 'codes' => array('cannot_read_endpoints'), 'missing_events' => array());
 		}
 		return self::assess_webhook_endpoints($endpoints, $url, $checkout_type);
 	}
@@ -265,12 +265,16 @@ class StripeHelper {
 	 * @param array  $endpoints     Each: url, status, api_version (null = account default), enabled_events
 	 * @param string $url           This site's webhook URL
 	 * @param string $checkout_type The checkout_type setting
-	 * @return array ok (bool), url, problems (string[]), notes (string[])
+	 * @return array ok (bool), url, problems (string[]), notes (string[]),
+	 *               codes (one word per problem: no_endpoint, endpoint_disabled,
+	 *               missing_events, api_version_too_new), missing_events (string[])
 	 */
 	public static function assess_webhook_endpoints(array $endpoints, $url, $checkout_type) {
 		$want = self::normalize_webhook_url($url);
 		$problems = array();
 		$notes = array();
+		$codes = array();
+		$missing = array();
 
 		$mine = null;
 		$others = array();
@@ -287,19 +291,21 @@ class StripeHelper {
 
 		if ($mine === null) {
 			$problems[] = 'No endpoint for ' . $url . ' on this account.';
+			$codes[] = 'no_endpoint';
 			$notes[] = $others
 				? 'The account has endpoints for: ' . implode(', ', $others) . '.'
 				: 'The account has no webhook endpoints.';
-			return array('ok' => false, 'url' => $url, 'problems' => $problems, 'notes' => $notes);
+			return array('ok' => false, 'url' => $url, 'problems' => $problems, 'notes' => $notes,
+				'codes' => $codes, 'missing_events' => $missing);
 		}
 
 		if ($mine['status'] !== 'enabled') {
 			$problems[] = 'The endpoint is ' . $mine['status'] . ' in Stripe, so no events are sent to it.';
+			$codes[] = 'endpoint_disabled';
 		}
 
 		$events = $mine['enabled_events'];
 		if (!in_array('*', $events, true)) {
-			$missing = array();
 			foreach (self::WEBHOOK_EVENTS as $event) {
 				$only_for = self::WEBHOOK_EVENTS_FOR_CHECKOUT_TYPE[$event] ?? null;
 				if ($only_for !== null && $only_for !== $checkout_type) {
@@ -311,6 +317,7 @@ class StripeHelper {
 			}
 			if ($missing) {
 				$problems[] = 'The endpoint is missing ' . (count($missing) === 1 ? 'this event' : 'these events') . ': ' . implode(', ', $missing) . '.';
+				$codes[] = 'missing_events';
 			}
 		}
 
@@ -318,12 +325,14 @@ class StripeHelper {
 			$notes[] = 'The endpoint uses the account\'s default API version; it must be older than ' . self::WEBHOOK_API_VERSION_TOO_NEW . '.';
 		} elseif (strcmp(substr($mine['api_version'], 0, 10), self::WEBHOOK_API_VERSION_TOO_NEW) >= 0) {
 			$problems[] = 'The endpoint uses API version ' . $mine['api_version'] . ', whose events lack fields the site reads. Make an endpoint on a version older than ' . self::WEBHOOK_API_VERSION_TOO_NEW . ' (2020-08-27 works).';
+			$codes[] = 'api_version_too_new';
 		} else {
 			$notes[] = 'API version ' . $mine['api_version'] . '.';
 		}
 
 		$notes[] = 'Stripe never shows a signing secret again, so only a delivered event proves the saved secret is this endpoint\'s.';
-		return array('ok' => !$problems, 'url' => $url, 'problems' => $problems, 'notes' => $notes);
+		return array('ok' => !$problems, 'url' => $url, 'problems' => $problems, 'notes' => $notes,
+			'codes' => $codes, 'missing_events' => $missing);
 	}
 
 	/** A webhook URL as compared: lower-case host, no trailing slash. */

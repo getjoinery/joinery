@@ -663,6 +663,41 @@ class PaypalHelper{
 		return isset($result['verification_status']) && $result['verification_status'] === 'SUCCESS';
 	}
 
+	/**
+	 * Whether PayPal takes this helper's credentials (live or test, as it was
+	 * made): asks for an access token and throws it away at once, never
+	 * keeping or logging it. For the settings page and SiteValidations.
+	 * @return array http_code (int, 0 when PayPal was not reached),
+	 *               transport_error (curl's words, '' when it answered),
+	 *               error (PayPal's error code, '' when none)
+	 */
+	public function credentials_check() {
+		$curl = curl_init();
+		curl_setopt_array($curl, array(
+			CURLOPT_URL => $this->endpoint . '/v1/oauth2/token',
+			CURLOPT_RETURNTRANSFER => true,
+			CURLOPT_TIMEOUT => 10,
+			CURLOPT_POST => true,
+			CURLOPT_POSTFIELDS => 'grant_type=client_credentials',
+			CURLOPT_HTTPHEADER => array(
+				'Accept: application/json',
+				'Content-Type: application/x-www-form-urlencoded',
+				'Authorization: Basic ' . $this->getAccessToken(),
+			),
+		));
+		$response = curl_exec($curl);
+		$code = (int)curl_getinfo($curl, CURLINFO_HTTP_CODE);
+		$transport = $response === false ? (string)curl_error($curl) : '';
+		curl_close($curl);
+		$error = '';
+		if ($code !== 200 && is_string($response)) {
+			$said = json_decode($response, true);
+			$error = is_array($said) && isset($said['error']) && is_string($said['error']) ? $said['error'] : '';
+		}
+		unset($response);
+		return array('http_code' => $code, 'transport_error' => $transport, 'error' => $error);
+	}
+
 	protected function getAccessToken(){
 		return $access_token=base64_encode($this->api_key.':'.$this->api_secret_key);
 	}

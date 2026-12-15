@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.110 - site_validations: the Diagnostics tab's Validations button, at most once in ten minutes
  * @version 1.109 - unit_journal takes a window (ago_minutes, window_minutes) and a count
  * @version 1.108 - a switch-over's DNS token is typed once: held sealed from the first press, used by the presses
  *                  after it, erased when the switch-over is kept or gone back from
@@ -283,6 +284,7 @@ class NodeDetailActions {
 		'net_health'               => 'diagnostics',
 		'web_workers'              => 'diagnostics',
 		'quiet_check'              => 'diagnostics',
+		'site_validations'         => 'diagnostics',
 		'edge_vs_origin'           => 'diagnostics',
 		'restore_database'         => 'database',
 		'restore_project'          => 'backups',
@@ -741,6 +743,18 @@ class NodeDetailActions {
 				$builder = 'build_' . $action;
 				$built = JobCommandBuilder::$builder($node);
 				$job = ManagementJob::createFromBuild($node->key, $action, $built, null, $uid);
+				return self::jobUrl($job);
+			}
+
+			case 'site_validations': {
+				// Asked at most once in ten minutes (ObserveWordAsk::ONCE_IN_MINUTES):
+				// a second press shows the job already asked.
+				$recent = ObserveWordAsk::recentJob($node, 'site_validations');
+				if ($recent !== null) {
+					return self::jobUrl($recent);
+				}
+				$built = JobCommandBuilder::build_site_validations($node);
+				$job = ManagementJob::createFromBuild($node->key, 'site_validations', $built, null, $uid);
 				return self::jobUrl($job);
 			}
 

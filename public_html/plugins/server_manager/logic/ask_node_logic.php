@@ -22,6 +22,8 @@
  * one's slug, name, host, whether it is on, its Joinery and agent versions, its
  * last poll, and the words it offers. No address, no credential, no job.
  *
+ * @version 1.3.0 - says whether the answer is a job asked earlier (reused, asked_time): site_validations is asked
+ *                  at most once in ten minutes per node
  * @version 1.2.0 - answers 429 busy (Retry-After 5) when the management node already waits on ObserveWordAsk::WAIT_SLOTS answers
  * @version 1.1.0 - with neither node nor word, the list of nodes and the words each offers: a session
  *                  had no way to learn the slugs on a management node it can ask
@@ -91,6 +93,10 @@ function ask_node_logic(array $input): LogicResult {
 		'word'          => $word,
 		'job_id'        => (int)$job->key,
 		'status'        => $asked['status'],
+		// A word asked at most once in a while (ObserveWordAsk::ONCE_IN_MINUTES)
+		// answers with the job already asked, and says when that was.
+		'reused'        => !empty($asked['reused']),
+		'asked_time'    => (string)$job->get('mjb_create_time'),
 		'agent_outcome' => $job->get('mjb_agent_outcome'),
 		'error_message' => $job->get('mjb_error_message'),
 		'result'        => null,

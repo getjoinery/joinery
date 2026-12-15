@@ -11,7 +11,10 @@ server, not to the site's members. It also reports a fixed list of the
 site's own on/off and choice settings (whether debug mode is on, whether HTTPS
 is forced, which server the site takes releases from, its time zone and theme)
 and how the site sends mail; never a setting that holds a key, an address or
-free text. With it, the management node may also read the
+free text. A health check may ask the site's own payment, mail and hosting
+providers whether its saved keys open and its webhook is set up, read-only. It
+reports pass, warning or failure with a reason word, never an account id, key,
+domain or message. With it, the management node may also read the
 logs and files listed below. The site's owner turns this on or off on
 the site's **Management Node** page (`/admin/admin_management_node`), under
 **Extra permissions: logs and host configuration**. It is off until the owner

@@ -9,6 +9,7 @@
  * or the HTTP status with the API's own error, so a caller can name the
  * failure instead of guessing at credentials.
  *
+ * @version 1.3 - last_status: the HTTP status of the last call, 0 when nothing answered
  * @version 1.2 - last_error (B21)
  * @version 1.1
  */
@@ -20,6 +21,9 @@ class GetJoineryApiClient {
 
 	/** Why the last call returned null, or '' after one that worked. */
 	public $last_error = '';
+
+	/** The HTTP status of the last call: 0 when nothing answered. */
+	public $last_status = 0;
 
 	public function __construct($base_url, $public_key, $secret_key) {
 		$this->base_url   = rtrim($base_url, '/');
@@ -72,6 +76,7 @@ class GetJoineryApiClient {
 		$status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
 
 		$this->last_error = '';
+		$this->last_status = $errno ? 0 : (int)$status;
 		if ($errno) {
 			$this->last_error = 'no answer from ' . parse_url($url, PHP_URL_HOST) . ': ' . curl_error($ch);
 			return null;

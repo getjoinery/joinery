@@ -13,6 +13,8 @@
  * Code that picks a test or live credential asks active(); nothing reads the
  * session key or the debug setting for this itself.
  *
+ * @version 1.3 - on_live_side(): run one piece of work against the live side, for checking the live keys
+ *   (SiteValidations), whatever this browser session says; refused on a site that is all test mode
  * @version 1.2 - the banner is a <template> base.js inserts, not an inline script
  * @version 1.1 - on_test_side(): run one piece of work against the test side, whatever the session and
  *   the debug setting say, for a record made on the test side (a test-mode order's subscription)
@@ -20,18 +22,21 @@
  */
 class TestMode {
 
-	/** The session key. admin_settings_payments sets it briefly to test one side's keys. */
+	/** The session key. */
 	const SESSION_KEY = 'test_mode';
 
 	/** The level that may turn it on for their session. */
 	const TURN_ON_LEVEL = 10;
 
-	/** @var int how many on_test_side() calls are running in this request */
-	private static $test_side = 0;
+	/** @var string[] the sides on_test_side() and on_live_side() calls running in this request chose, innermost last */
+	private static $sides = array();
 
 	/** True when this request uses the test side of outside services. */
 	public static function active(): bool {
-		return self::$test_side > 0 || self::session_on() || self::site_wide();
+		if (self::$sides) {
+			return end(self::$sides) === 'test';
+		}
+		return self::session_on() || self::site_wide();
 	}
 
 	/**
@@ -41,11 +46,30 @@ class TestMode {
 	 * affected: the session and the setting are not touched.
 	 */
 	public static function on_test_side(callable $fn) {
-		self::$test_side++;
+		return self::on_side('test', $fn);
+	}
+
+	/**
+	 * Run $fn against the live side, and return what it returns: for checking
+	 * the live keys from a session that has test mode on. Refused on a site
+	 * that is all test mode (the debug setting): that is what keeps a dev or
+	 * test site off its live accounts, so it is never overridden. A caller
+	 * asks site_wide() first (StoreValidations answers skip there).
+	 * @throws LogicException on a site that is all test mode
+	 */
+	public static function on_live_side(callable $fn) {
+		if (self::site_wide()) {
+			throw new LogicException('This site is all test mode (the debug setting): nothing runs on the live side.');
+		}
+		return self::on_side('live', $fn);
+	}
+
+	private static function on_side(string $side, callable $fn) {
+		self::$sides[] = $side;
 		try {
 			return $fn();
 		} finally {
-			self::$test_side--;
+			array_pop(self::$sides);
 		}
 	}
 

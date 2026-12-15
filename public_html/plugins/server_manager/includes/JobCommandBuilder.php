@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.194 - build_site_validations (agent 1.150.2): the site's settings checks, a status and a reason word
+ *                 each (specs/site_validations_report.md WP4)
  * @version 1.193 - log_table_tail takes table=installs, the site's install history, from agent 1.149.4 (LOG_INSTALLS_AGENT)
  * @version 1.192 - build_unit_journal takes a window (ago_minutes, window_minutes) and a count of one compiled
  *   marker (UNIT_JOURNAL_COUNT_MARKERS), from agent 1.149.4 (UNIT_JOURNAL_WINDOW_MIN_AGENT_VERSION)
@@ -2192,6 +2194,27 @@ class JobCommandBuilder {
 
 	public static function build_site_census_primitive($node) {
 		return ['primitive' => 'site_census', 'params' => []];
+	}
+
+	/**
+	 * Run the site's settings checks: whether its payment keys open and its
+	 * Stripe webhook endpoints carry the events it needs, its mail services
+	 * and domain records, Composer, and whether a hosted order can be
+	 * fulfilled. The node's own site_validations.php runs them and answers a
+	 * status, a reason word and declared detail words per check; nothing it
+	 * says names a key, an account, a domain or an error. No parameters.
+	 */
+	public static function build_site_validations($node) {
+		if (!self::has_primitive($node, 'site_validations')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot run its settings checks. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['site_validations']));
+		}
+		return self::build_site_validations_primitive($node);
+	}
+
+	public static function build_site_validations_primitive($node) {
+		return ['primitive' => 'site_validations', 'params' => []];
 	}
 
 	/**

@@ -22,7 +22,12 @@
  *   - SupportNodeTools narrows the same list and offers only what it holds.
  *   - Only WAIT_SLOTS web requests wait on a node at once; past that ask()
  *     answers 'busy' and queues nothing, and a command-line run is never held.
+ *   - site_validations: a second ask within ten minutes queues nothing and
+ *     gets the last job; the support desk never offers it; its answer keeps
+ *     only words of the right shape.
  *
+ * @version 1.3 - site_validations: dropped rows counted; every declared word fits the kept shape (R20)
+ * @version 1.2 - site_validations: asked at most once in ten minutes, never by the support desk, its answer held to shape
  * @version 1.1 - the places to wait
  * @version 1.0
  */
@@ -157,5 +162,91 @@ $again = ObserveWordAsk::takeWaitSlot(true);
 check(is_resource($again), '  a released place is free again');
 ObserveWordAsk::releaseWaitSlot($again);
 foreach ($held as $h) { ObserveWordAsk::releaseWaitSlot($h); }
+
+section('site_validations: at most once in ten minutes, and not for the support desk');
+check(!in_array('site_validations', SupportNodeTools::WORDS, true), 'the support desk\'s tool turns never run it');
+$sv_node = owa_node(array('mgn_agent_primitives' => 'check_status,host_report,site_validations'));
+check(in_array('site_validations', ObserveWordAsk::offered($sv_node), true), 'a node that reports it offers it');
+check(strpos(owa_refused(function () use ($node) { ObserveWordAsk::build($node, 'site_validations', array()); }), 'cannot run its settings checks') !== false,
+	'a node whose agent lacks it is refused');
+check(ObserveWordAsk::build($sv_node, 'site_validations', array('check' => 'stripe.live.key')) === array('primitive' => 'site_validations', 'params' => array()),
+	'the plane passes nothing to it, whatever it is handed');
+check(ObserveWordAsk::recentJob($sv_node, 'site_validations') === null, 'no job yet');
+$first = ObserveWordAsk::ask($sv_node, 'site_validations', array(), 'harness:owa', null, 0);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $first['job']->key);
+check($first['status'] === 'waiting' && empty($first['reused']), 'the first ask queues a job', $first['status']);
+$count = owa_jobs($sv_node);
+$second = ObserveWordAsk::ask($sv_node, 'site_validations', array(), 'harness:owa', null, 0);
+check(owa_jobs($sv_node) === $count && !empty($second['reused']) && (int)$second['job']->key === (int)$first['job']->key
+	&& $second['status'] === 'waiting', 'a second ask queues nothing: it gets the first job, still running', var_export(array($count, owa_jobs($sv_node), $second['status']), true));
+$first['job']->set('mjb_status', 'completed');
+$first['job']->save();
+$third = ObserveWordAsk::ask($sv_node, 'site_validations', array(), 'harness:owa', null, 0);
+check(!empty($third['reused']) && $third['status'] === 'completed' && owa_jobs($sv_node) === $count, 'once it finished, its answer');
+$first['job']->set('mjb_create_time', gmdate('Y-m-d H:i:s', time() - 11 * 60));
+$first['job']->save();
+check(ObserveWordAsk::recentJob($sv_node, 'site_validations') === null, 'after ten minutes a new ask runs again');
+check(ObserveWordAsk::recentJob($sv_node, 'host_report') === null, 'other words have no such limit');
+
+section('site_validations: the answer keeps words of the right shape only');
+$text = "PHP Warning: something\n" . 'VALIDATIONS=' . json_encode(array('version' => 1, 'checks' => array(
+	array('id' => 'stripe.test.key', 'status' => 'pass', 'reason' => 'ok', 'detail' => array()),
+	array('id' => 'stripe.live.webhook', 'status' => 'fail', 'reason' => 'missing_events', 'detail' => array('charge.dispute.created', 'acct 1 at https://x.example')),
+	array('id' => 'hosting.tasks', 'status' => 'fail', 'reason' => 'task_inactive', 'detail' => array('SendQueuedEmails')),
+	array('id' => 'acct_1JMuwJ x', 'status' => 'pass', 'reason' => 'ok', 'detail' => array()),
+	array('id' => 'email.primary', 'status' => 'broken', 'reason' => 'ok', 'detail' => array()),
+	array('id' => 'email.fallback', 'status' => 'warn', 'reason' => 'Key refused: sk_live_x', 'detail' => array()),
+	array('id' => 'composer.autoload', 'status' => 'pass', 'reason' => 'ok', 'detail' => array(), 'message' => 'kept?'),
+))) . "\n";
+$r = SiteValidationsResult::from_output($text);
+$pj = ManagementJob::createFromBuild((int)$sv_node->key, 'site_validations', array('primitive' => 'site_validations', 'params' => array()), null, null);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $pj->key);
+$pj->set('mjb_status', 'completed');
+$pj->set('mjb_output', "=== [Step 1/1] site_validations ===\n" . json_encode(array('api_version' => '1.0', 'data' => array('output' => $text))));
+$pj->save();
+JobResultProcessor::process($pj);
+check(json_decode((string)$pj->get('mjb_result'), true) === $r, 'a finished job keeps the same answer as its result');
+check($r['read'] === true && $r['version'] === 1, 'the VALIDATIONS line is read past other output');
+check(array_column($r['checks'], 'id') === array('stripe.live.webhook', 'hosting.tasks', 'stripe.test.key', 'composer.autoload'),
+	'rows off shape are dropped, failures first', json_encode(array_column($r['checks'], 'id')));
+check($r['checks'][0]['detail'] === array('charge.dispute.created') && $r['checks'][1]['detail'] === array('SendQueuedEmails'),
+	'a detail word off shape is dropped; a task class name is kept', json_encode($r['checks']));
+check(strpos(json_encode($r), 'kept?') === false && strpos(json_encode($r), 'acct_') === false, 'nothing but the four fields is kept');
+check($r['dropped'] === 3 && strpos(SiteValidationsResult::summary($r), '3 checks could not be read') !== false,
+	'the rows dropped are counted and said', SiteValidationsResult::summary($r));
+check(SiteValidationsResult::from_output("ERROR: no line\n")['read'] === false, 'no line: not read');
+
+section('site_validations: every word a release declares fits the shape this node keeps');
+// A word off the shape would make its row vanish here; hold every declared
+// word to it, so a new reason fails a suite rather than a card.
+$sv_words = array('run', 'unknown_check', 'ok', 'error');
+$sv_detail = array();
+foreach (SiteValidations::classes() as $class) {
+	foreach ($class::CHECKS as $id => $spec) {
+		$sv_words[] = $id;
+		$sv_words = array_merge($sv_words, $spec['reasons']);
+		$sv_detail = array_merge($sv_detail, SiteValidations::detail_words($spec));
+	}
+}
+$off = array();
+foreach ($sv_words as $w) { if (!preg_match(SiteValidationsResult::ID_SHAPE, $w)) { $off[] = $w; } }
+foreach ($sv_detail as $w) { if (!preg_match(SiteValidationsResult::DETAIL_SHAPE, $w)) { $off[] = $w; } }
+check(!$off && count($sv_words) > 20, 'every id, reason and detail word fits', implode(', ', $off));
+$most_detail = 0;
+foreach (SiteValidations::classes() as $class) {
+	foreach ($class::CHECKS as $spec) { $most_detail = max($most_detail, count(SiteValidations::detail_words($spec))); }
+}
+$total = 0;
+foreach (SiteValidations::classes() as $class) { $total += count($class::CHECKS); }
+check($total <= SiteValidationsResult::MAX_CHECKS && $most_detail <= SiteValidationsResult::MAX_DETAIL,
+	'no more checks, or detail words a check, than this node keeps', $total . ' / ' . $most_detail);
+$many = array();
+for ($i = 0; $i < 100; $i++) { $many[] = array('id' => 'x.' . $i, 'status' => 'pass', 'reason' => 'ok', 'detail' => array()); }
+check(count(SiteValidationsResult::sanitise(array('version' => 1, 'checks' => $many))['checks']) === SiteValidationsResult::MAX_CHECKS, 'at most 64 checks');
+$card = SiteValidationsResult::card_html(SiteValidationsResult::sanitise(array('checks' => array(
+	array('id' => 'x.y', 'status' => 'fail', 'reason' => 'a<b', 'detail' => array())))));
+check(strpos($card, 'a<b') === false, 'a reason off shape never reaches the card');
+check(SiteValidationsResult::page_for('stripe.live.key') === 'Payment Settings' && SiteValidationsResult::page_for('hosting.fulfil') === 'Provisioning Setup',
+	'each row names the page that owns it');
 
 harness_finish();

@@ -17,6 +17,8 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.8.0 - site_validations, asked at most once in ten minutes per node: a second ask gets the last job
+ *                  (specs/site_validations_report.md WP4)
  * @version 1.7.0 - unit_journal takes ago_minutes, window_minutes and count
  * @version 1.6.0 - at most WAIT_SLOTS web requests wait on a node at once: a waiting ask holds a PHP
  *                  worker, and the agent's answer needs one too, so asks in parallel could take every
@@ -36,8 +38,17 @@ class ObserveWordAsk {
 		'host_report', 'check_status', 'install_report', 'site_log', 'site_log_count', 'log_table_tail',
 		'unit_journal', 'site_converger', 'file_head', 'disk_usage', 'largest_files', 'schema_probe',
 		'page_probe', 'container_inventory', 'listening_sockets', 'site_state_report', 'net_health',
-		'web_workers', 'mailbox_status', 'relay_status', 'quiet_check', 'mail_log_summary',
+		'web_workers', 'mailbox_status', 'relay_status', 'quiet_check', 'mail_log_summary', 'site_validations',
 	);
+
+	/**
+	 * Words asked of a node at most once in so many minutes. A second ask
+	 * within them queues nothing and gets the last job: its answer, its
+	 * failure, or still waiting. site_validations calls the site's payment
+	 * and mail providers with its keys, and each call lands in the owner's
+	 * provider logs.
+	 */
+	const ONCE_IN_MINUTES = array('site_validations' => 10);
 
 	/** The older observe word a builder may send instead, to an agent that predates the word asked for. */
 	const OLDER_NAMES = array('mailbox_status' => array('spam_learning_status'));
@@ -135,6 +146,7 @@ class ObserveWordAsk {
 				$built = JobCommandBuilder::build_mailbox_status($node, isset($in['domain']) ? (string)$in['domain'] : null);
 				break;
 			case 'relay_status':        $built = JobCommandBuilder::build_relay_status($node); break;
+			case 'site_validations':    $built = JobCommandBuilder::build_site_validations($node); break;
 			case 'mail_log_summary':
 				$built = JobCommandBuilder::build_mail_log_summary($node, isset($in['hours']) && $in['hours'] !== '' ? $in['hours'] : 24);
 				break;
@@ -161,6 +173,14 @@ class ObserveWordAsk {
 	public static function ask($node, string $word, array $in, string $requested_by, $created_by,
 			int $ceiling, ?callable $abort = null): array {
 		$built = self::build($node, $word, $in);
+		$recent = self::recentJob($node, $word);
+		if ($recent !== null) {
+			$slot = self::takeWaitSlot();
+			if ($slot === null) {
+				return array('job' => null, 'status' => 'busy');
+			}
+			return self::waitFor($recent, $ceiling, $abort, $slot) + array('reused' => true);
+		}
 		// Taken before the job is queued, so a busy answer leaves nothing on
 		// the node's list and the caller simply asks again.
 		$slot = self::takeWaitSlot();
@@ -170,6 +190,24 @@ class ObserveWordAsk {
 		$job = ManagementJob::createFromBuild((int)$node->key, $word, $built,
 			array('requested_by' => $requested_by), $created_by);
 		return self::waitFor($job, $ceiling, $abort, $slot);
+	}
+
+	/**
+	 * The job a word asked within its ONCE_IN_MINUTES already made on this
+	 * node, newest first, or null: none was, or the word has no such limit.
+	 */
+	public static function recentJob($node, string $word) {
+		$minutes = self::ONCE_IN_MINUTES[$word] ?? 0;
+		if ($minutes <= 0 || !$node) {
+			return null;
+		}
+		$job = (new MultiManagementJob(array('node_id' => (int)$node->key, 'job_type' => $word, 'deleted' => false),
+			array('mjb_management_job_id' => 'DESC'), 1))->first();
+		if ($job === null) {
+			return null;
+		}
+		$made = strtotime((string)$job->get('mjb_create_time') . ' UTC');
+		return ($made !== false && $made > time() - $minutes * 60) ? $job : null;
 	}
 
 	/**

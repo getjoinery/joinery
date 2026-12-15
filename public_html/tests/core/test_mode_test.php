@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php --only=tests/core/test_mode_test.php
  *
+ * @version 1.3 - on_live_side(): off for the one call, even with the session switch on; the inner call wins; refused under debug
  * @version 1.2 - the banner is a template base.js inserts, with no inline script
  * @version 1.1 - on_test_side(): on for the one call, the session untouched, off again after a throw
  * @version 1.0
@@ -74,11 +75,33 @@ try {
 }
 check(!TestMode::active(), 'off again after a call that throws');
 
+section('One call on the live side');
+$_SESSION[TestMode::SESSION_KEY] = true;
+$inside = TestMode::on_live_side(function () { return array(TestMode::active(), TestMode::session_on()); });
+check($inside === array(false, true) && TestMode::active(), 'off inside the call only, and the session switch untouched', json_encode($inside));
+$nested = TestMode::on_live_side(function () {
+	return array(TestMode::active(), TestMode::on_test_side(function () { return TestMode::active(); }), TestMode::active());
+});
+check($nested === array(false, true, false), 'the innermost call decides, and the outer one holds again after it', json_encode($nested));
+try {
+	TestMode::on_live_side(function () { throw new RuntimeException('stop'); });
+} catch (RuntimeException $e) {
+}
+check(TestMode::active(), 'the session decides again after a call that throws');
+unset($_SESSION[TestMode::SESSION_KEY]);
+
 section('The debug setting turns it on for everyone, with no banner');
 unset($_SESSION[TestMode::SESSION_KEY]);
 harness_set_setting_mem('debug', '1');
 check(TestMode::active() && TestMode::site_wide() && !TestMode::session_on(), 'debug: on site-wide');
 check(TestMode::banner_html() === '', 'no banner from debug alone');
+$refused = '';
+try {
+	TestMode::on_live_side(function () { return 'reached'; });
+} catch (LogicException $e) {
+	$refused = $e->getMessage();
+}
+check($refused !== '' && TestMode::active(), 'the live side is refused on a site that is all test mode', $refused);
 $r = test_mode_logic(array('action' => 'bogus'));
 check($r->error !== null, 'an unknown action is refused');
 
