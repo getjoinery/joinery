@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.64 - Site log: a log the host keeps in the journal names its own unit (the agent's log as well as the converger's)
  * @version 1.63 - Mailbox status: each Setup check says which fix Setup offers for it
  * @version 1.62 - Web workers: the last day's requests and how many ran over 1, 10 and 30 seconds
  * @version 1.61 - vault_unlocker_counts: the vault and unlock-row counts, with the line that says whether anything needs doing
@@ -516,7 +517,8 @@ if ($result) {
 			. (!empty($result_data['previous']) ? ' (previous rotation)' : '')
 			. '</strong> <small class="text-muted">— '
 			. (!empty($result_data['journal'])
-				? 'this host logs it to the journal: read it with unit_journal joinery-host-converger'
+				? 'this host logs it to the journal: read it with unit_journal '
+					. (JobCommandBuilder::SITE_LOG_JOURNAL_UNITS[$file] ?? 'joinery-host-converger')
 				: (empty($result_data['present'])
 				? 'not present on the node'
 				: (int)($result_data['lines_returned'] ?? 0) . ' line(s)'

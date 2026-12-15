@@ -2467,8 +2467,8 @@ section('site_log / log_table_tail: closed choices, bounded counts, the owner\'s
 		check($threw, 'log_table_tail\'s event and hours refuse on the plane: ' . var_export($bad, true));
 	}
 	check(array_key_exists('access', JobCommandBuilder::SITE_LOG_FILES), 'the access log is on the list, as the node\'s compiled shape of each line');
-	check(count(JobCommandBuilder::SITE_LOG_FILES) === 9 && count(JobCommandBuilder::LOG_TABLES) === 10,
-		'the mirrored lists are the nine files and nine tables the specs name');
+	check(count(JobCommandBuilder::SITE_LOG_FILES) === 10 && count(JobCommandBuilder::LOG_TABLES) === 10,
+		'the mirrored lists are the ten files and ten tables the specs name');
 
 	// The error table and its kinds (agent 1.127.0): offered and sent only to
 	// an agent that has them, the kind on the error table only.
@@ -3452,6 +3452,20 @@ section('net_health, web_workers and the access log (specs/slow_request_diagnosi
 		'mgn_agent_log_access' => 'on',
 		'mgn_agent_version'    => '1.146.0',
 	));
+	check(!array_key_exists('agent', JobCommandBuilder::site_log_files_for($rs_node)),
+		'an agent before 1.150.9 is not offered its own log file');
+	$al_node = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x0d", 32)),
+		'mgn_agent_primitives' => 'check_status,site_log',
+		'mgn_agent_log_access' => 'on',
+		'mgn_agent_version'    => '1.150.9',
+	));
+	check(JobCommandBuilder::build_site_log($al_node, 'agent', false, 200) === array('primitive' => 'site_log', 'params' => array('file' => 'agent', 'previous' => false, 'lines' => 200)),
+		'an agent at 1.150.9 is asked for it');
+	check(array_keys(JobCommandBuilder::SITE_LOG_JOURNAL_UNITS) === array('host_converger', 'agent')
+		&& !array_diff_key(JobCommandBuilder::SITE_LOG_JOURNAL_UNITS, JobCommandBuilder::SITE_LOG_FILES)
+		&& !array_diff(JobCommandBuilder::SITE_LOG_JOURNAL_UNITS, array_keys(JobCommandBuilder::UNIT_JOURNAL_UNITS)),
+		'each log a host keeps in the journal names a unit unit_journal reads');
 	$built = JobCommandBuilder::build_site_log($rs_node, 'root_scripts', false, 200);
 	check($built === array('primitive' => 'site_log', 'params' => array('file' => 'root_scripts', 'previous' => false, 'lines' => 200)),
 		'an agent at 1.146.0 is asked for it', var_export($built, true));

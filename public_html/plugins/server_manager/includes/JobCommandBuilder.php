@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.198 - SITE_LOG_FILES reads the agent's own log file (agent, agent 1.150.9): where the agent runs in a site container; a host answers that it is in the journal
  * @version 1.197 - reset_failed_unit clears the cloud-init units too (CLEAR_ONLY_UNITS, clearable_units_for), from agent 1.150.7; their journals are not read
  * @version 1.196 - build_vault_unlocker_counts (agent 1.150.4): how the site's vaults are opened, as counts; no parameters
  * @version 1.195 - build_update_database (agent 1.150.3): the site's schema pass alone, refused for a machine with no site, a copy and a site being switched over
@@ -552,6 +553,13 @@ class JobCommandBuilder {
 		'follow_main'          => 'Follow-main pull log (a box that follows git main)',
 		'root_scripts'         => 'Scripts root ran that are not its own tools',
 		'postgresql'           => 'PostgreSQL cluster log',
+		'agent'                => 'The agent\'s own log (a site container; a host keeps it in the journal)',
+	];
+
+	/** The unit whose journal holds a site log that a host keeps there, by SITE_LOG_FILES value. */
+	const SITE_LOG_JOURNAL_UNITS = [
+		'host_converger' => 'joinery-host-converger',
+		'agent'          => 'joinery-agent',
 	];
 
 	/**
@@ -582,11 +590,14 @@ class JobCommandBuilder {
 	 * follows git main; anywhere else the node answers present: false.
 	 * root_scripts is the list RootEntry keeps in root's directory for the
 	 * site: one line per script root started that is not on its list of tools.
+	 * agent is the agent's own log file, /var/log/joinery-agent.log, written
+	 * where it runs under a site container's keepalive.
 	 */
 	const SITE_LOG_VALUE_MIN_AGENT_VERSION = [
 		'access'      => self::SITE_LOG_ACCESS_MIN_AGENT_VERSION,
 		'follow_main' => '1.131.0',
 		'root_scripts' => '1.146.0',
+		'agent'        => '1.150.9',
 	];
 
 	/** The log tables log_table_tail may name; same mirror discipline. */

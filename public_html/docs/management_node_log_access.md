@@ -70,6 +70,14 @@ The last 200 lines, and the previous day's copy:
   user, one line each:
   `/var/lib/joinery/sites/<site>/unlisted_root_scripts.log`
 - PostgreSQL cluster log
+- The agent's own log, where it runs in a site container:
+  `/var/log/joinery-agent.log`. It holds the agent's starts and stops, joins,
+  updates of itself and restarts, and each job's number, name and outcome. For
+  a job that failed or was refused it holds the error text, which can quote
+  something the job was asked or a line of a command's error output; never
+  everything a job was asked, and never its answer. The file is not cleared
+  when a server moves to another management node, so it can hold lines from
+  under the previous one. On a host this is in the journal
 - The web server's access log, rebuilt as time, method, path, status, size and
   duration only: no visitor address, referrer, browser or query string, and any
   part of a path that looks like a token is cut
