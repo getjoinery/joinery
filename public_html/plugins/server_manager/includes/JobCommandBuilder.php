@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.197 - reset_failed_unit clears the cloud-init units too (CLEAR_ONLY_UNITS, clearable_units_for), from agent 1.150.7; their journals are not read
  * @version 1.196 - build_vault_unlocker_counts (agent 1.150.4): how the site's vaults are opened, as counts; no parameters
  * @version 1.195 - build_update_database (agent 1.150.3): the site's schema pass alone, refused for a machine with no site, a copy and a site being switched over
  * @version 1.194 - build_site_validations (agent 1.150.2): the site's settings checks, a status and a reason word
@@ -702,6 +703,24 @@ class JobCommandBuilder {
 	];
 
 	/**
+	 * Units reset_failed_unit clears and unit_journal never reads (cloud-init's
+	 * five stage services on Ubuntu 26.04): a server
+	 * this platform made can show a cloud-init unit failed after a power
+	 * cycle. A cloud-init journal can hold a generated password and the
+	 * authorised keys, so there is no Why? for them. A mirror of
+	 * resetFailedOnlyUnits in the agent and CLEAR_ONLY in reset_failed_unit.sh.
+	 */
+	const CLEAR_ONLY_UNITS = [
+		'cloud-init-local'   => 'cloud-init (local stage)',
+		'cloud-init-network' => 'cloud-init (network stage)',
+		'cloud-init-main'    => 'cloud-init (main)',
+		'cloud-config'       => 'cloud-init (config stage)',
+		'cloud-final'        => 'cloud-init (final stage)',
+	];
+	/** An older agent refuses these values, not the word. */
+	const CLEAR_ONLY_MIN_AGENT_VERSION = '1.150.7';
+
+	/**
 	 * The host converger is a per-value floor, as the access log is for
 	 * site_log: an older agent refuses the value, not the word.
 	 */
@@ -735,6 +754,19 @@ class JobCommandBuilder {
 		$agent = (string)AgentVocabulary::version($node);
 		if ($agent === '' || version_compare($agent, self::UNIT_JOURNAL_CONVERGER_MIN_AGENT_VERSION, '<')) {
 			unset($units['joinery-host-converger']);
+		}
+		return $units;
+	}
+
+	/**
+	 * The units this node's agent will clear: the ones it answers about, and
+	 * the clear-only ones from the agent that knows them.
+	 */
+	public static function clearable_units_for($node) {
+		$units = self::unit_journal_units_for($node);
+		$agent = (string)AgentVocabulary::version($node);
+		if ($agent !== '' && version_compare($agent, self::CLEAR_ONLY_MIN_AGENT_VERSION, '>=')) {
+			$units += self::CLEAR_ONLY_UNITS;
 		}
 		return $units;
 	}
@@ -3375,14 +3407,14 @@ class JobCommandBuilder {
 	/**
 	 * Clear systemd's failed record for one unit, and report its state before
 	 * and after (specs/disk_headroom_and_unit_diagnosis.md § 9). PRIMITIVE
-	 * ONLY. The unit list is UNIT_JOURNAL_UNITS: a unit the plane can ask why
-	 * about is one it can clear once the answer is known.
+	 * ONLY. The unit list is UNIT_JOURNAL_UNITS (a unit the plane can ask why
+	 * about is one it can clear once the answer is known) and CLEAR_ONLY_UNITS.
 	 *
 	 * No log-access check: it reads nothing, and prints only the unit's states.
 	 * It is an operate word, so a node whose policy accepts only observe words
 	 * refuses it there.
 	 *
-	 * @param string $unit one of UNIT_JOURNAL_UNITS' keys
+	 * @param string $unit one of UNIT_JOURNAL_UNITS' or CLEAR_ONLY_UNITS' keys
 	 */
 	public static function build_reset_failed_unit($node, $unit) {
 		if (!self::has_primitive($node, 'reset_failed_unit')) {
@@ -3399,9 +3431,14 @@ class JobCommandBuilder {
 		if ($too_new !== null) {
 			throw new Exception($too_new);
 		}
-		if (!array_key_exists($unit, self::UNIT_JOURNAL_UNITS)) {
+		if (array_key_exists($unit, self::CLEAR_ONLY_UNITS) && !array_key_exists($unit, self::clearable_units_for($node))) {
+			throw new Exception("Node '{$node->get('mgn_slug')}' cannot clear the unit '{$unit}': its agent is "
+				. ((string)AgentVocabulary::version($node) ?: 'of an unknown version') . ', and this needs '
+				. self::CLEAR_ONLY_MIN_AGENT_VERSION . ' or newer.');
+		}
+		if (!array_key_exists($unit, self::UNIT_JOURNAL_UNITS + self::CLEAR_ONLY_UNITS)) {
 			throw new Exception("'" . $unit . "' is not a unit the node will clear. Choose one of: "
-				. implode(', ', array_keys(self::UNIT_JOURNAL_UNITS)) . '.');
+				. implode(', ', array_keys(self::UNIT_JOURNAL_UNITS + self::CLEAR_ONLY_UNITS)) . '.');
 		}
 		return ['primitive' => 'reset_failed_unit', 'params' => ['unit' => $unit]];
 	}

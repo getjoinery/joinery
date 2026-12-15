@@ -3,6 +3,9 @@
 # reset_failed_unit.sh - clear systemd's record that one unit failed, and say
 # what the unit's state was before and after, as ONE JSON object on stdout.
 #
+# Version: 1.3 - the cloud-init units (CLEAR_ONLY) can be cleared: a server this platform made can show
+#                them failed after a power cycle, and nothing else clears the record. Their journals
+#                are not read by unit_journal.sh
 # Version: 1.2 - joinery-host-converger: on a host with a data root its journal is the only record
 #                of which installer failed a run (agent 1.97.0)
 # Version: 1.1 - joinery-mail-gateway, as unit_journal.sh 1.2
@@ -13,9 +16,10 @@
 #
 # THE CONTRACT, which tests/integration/reset_failed_unit_gate.sh pins:
 #
-#   - ONE argument, closed. The unit must be a member of the compiled list
-#     below — the SAME list as unit_journal.sh, a mirror of the enum in the
-#     agent's observe_unit_journal.go — and either alone refuses. There is no
+#   - ONE argument, closed. The unit must be a member of the compiled lists
+#     below: UNITS, the SAME list as unit_journal.sh, a mirror of the enum in
+#     the agent's observe_unit_journal.go, or CLEAR_ONLY, a mirror of
+#     resetFailedOnlyUnits in operate_reset_failed_unit.go. Either alone refuses. There is no
 #     path, no pattern, no "all units": `systemctl reset-failed` with no unit
 #     clears every unit on the machine, and this script can never run it so.
 #   - It clears a RECORD and changes nothing running. reset-failed starts,
@@ -47,6 +51,13 @@ UNITS=(
     joinery-mail-gateway
     joinery-host-converger
 )
+# cloud-init's five stage services on Ubuntu 26.04 (cloud-config.target and
+# cloud-init-hotplugd are not stages). Cleared here and never read by unit_journal.sh: a cloud-init journal can
+# hold a generated password and the authorised keys, so reading one waits on
+# its own masking. Clearing reads nothing.
+CLEAR_ONLY=(
+    cloud-init-local cloud-init-network cloud-init-main cloud-config cloud-final
+)
 
 run() { timeout "$CMD_TIMEOUT" "$@" 2>/dev/null; }
 json_safe() {
@@ -56,7 +67,7 @@ json_safe() {
 
 UNIT="${1:-}"
 ok=0
-for u in "${UNITS[@]}"; do [[ "$UNIT" == "$u" ]] && { ok=1; break; }; done
+for u in "${UNITS[@]}" "${CLEAR_ONLY[@]}"; do [[ "$UNIT" == "$u" ]] && { ok=1; break; }; done
 if (( ! ok )); then
     printf 'reset_failed_unit: %s is not a unit this node will clear\n' "${UNIT:0:64}" >&2
     exit 2

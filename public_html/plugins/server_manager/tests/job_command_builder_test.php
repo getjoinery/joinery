@@ -2915,6 +2915,29 @@ section('reset_failed_unit: clear a failed unit from the same list (specs/disk_h
 		try { JobCommandBuilder::build_reset_failed_unit($clear_node, $bad); } catch (Exception $e) { $threw = true; }
 		check($threw, 'reset_failed_unit refuses on the plane: ' . var_export($bad, true));
 	}
+	// The cloud-init units: cleared from the agent that knows them, never read.
+	$ci_new = jcb_node(array(
+		'mgn_agent_public_key' => base64_encode(str_repeat("\x0d", 32)),
+		'mgn_agent_version'    => JobCommandBuilder::CLEAR_ONLY_MIN_AGENT_VERSION,
+		'mgn_agent_primitives' => 'check_status,host_report,unit_journal,reset_failed_unit',
+		'mgn_agent_log_access' => 'on',
+	));
+	foreach (array_keys(JobCommandBuilder::CLEAR_ONLY_UNITS) as $ci_unit) {
+		check(JobCommandBuilder::build_reset_failed_unit($ci_new, $ci_unit) === array('primitive' => 'reset_failed_unit', 'params' => array('unit' => $ci_unit)),
+			'a cloud-init unit is cleared from an agent that knows it: ' . $ci_unit);
+		$threw = false;
+		try { JobCommandBuilder::build_unit_journal($ci_new, $ci_unit, 10); } catch (Exception $e) { $threw = true; }
+		check($threw, 'and its journal is never asked for, log access on or not: ' . $ci_unit);
+	}
+	check(array_keys(JobCommandBuilder::CLEAR_ONLY_UNITS) === array('cloud-init-local', 'cloud-init-network', 'cloud-init-main', 'cloud-config', 'cloud-final')
+		&& !array_intersect_key(JobCommandBuilder::CLEAR_ONLY_UNITS, JobCommandBuilder::UNIT_JOURNAL_UNITS),
+		'the clear-only units are the five cloud-init units, and none is a unit whose journal is read');
+	check(array_key_exists('cloud-final', JobCommandBuilder::clearable_units_for($ci_new)) && !array_key_exists('cloud-final', JobCommandBuilder::clearable_units_for($clear_node))
+		&& !array_key_exists('cloud-final', JobCommandBuilder::unit_journal_units_for($ci_new)) && !array_key_exists('cloud-final', JobCommandBuilder::unit_journal_readable_units_for($ci_new)),
+		'Clear is offered for one only from that agent on; Why? never');
+	$threw = '';
+	try { JobCommandBuilder::build_reset_failed_unit($clear_node, 'cloud-final'); } catch (Exception $e) { $threw = $e->getMessage(); }
+	check(strpos($threw, JobCommandBuilder::CLEAR_ONLY_MIN_AGENT_VERSION) !== false, 'an older agent is told which version clears it', $threw);
 	$older = jcb_node(array(
 		'mgn_agent_public_key' => base64_encode(str_repeat("\x0c", 32)),
 		'mgn_agent_version'    => AgentVocabulary::FLOOR,

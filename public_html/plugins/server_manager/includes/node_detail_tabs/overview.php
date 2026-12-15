@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.137 - Clear is offered for a failed cloud-init unit (clearable_units_for); Why? is not, since its journal is not read
  * @version 1.136 - Data root: a folder that could not be locked or reached is tried again every minute, and the line says so
  * @version 1.135 - Data root: a line where the folder underneath it is not locked (host_report 1.61)
  * @version 1.134 - Actions: Run Database Update, the site's schema pass alone (update_database, agent 1.150.3)
@@ -1811,11 +1812,18 @@
 							. '<input type="hidden" name="lines" value="100">'
 							. SmAdminCsrf::field() . '</form>';
 					}
-					if ($can_clear && array_key_exists($bare, JobCommandBuilder::unit_journal_units_for($node))) {
+					if ($can_clear && array_key_exists($bare, JobCommandBuilder::clearable_units_for($node))) {
 						$form_id = 'nodeActionResetUnit_' . $bare;
 						$confirm = 'Clear the failed record for ' . $bare . '? This clears the record only: it does not start, '
 							. 'stop or fix the unit. If the unit is still broken it fails again the next time it runs, '
 							. 'and this page names it again.';
+						if (array_key_exists($bare, JobCommandBuilder::CLEAR_ONLY_UNITS)) {
+							// The one kind of unit cleared without a Why? first: its journal is not read.
+							$confirm = 'Clear the failed record for ' . $bare . '? This is a stage of cloud-init, the server\'s first setup. '
+								. 'A record like this is expected after a power cycle or an address change on a server that was already set up. '
+								. 'Clearing it clears the record only: it does not run setup again, and it cannot tell a first setup that really failed '
+								. 'from that case, because this unit\'s journal is not read. If the server was never finished, clearing hides that.';
+						}
 						echo ' <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075"'
 							. ' title="Clear systemd\'s record that this unit failed"'
 							. ' data-jy-confirm="' . $hr_str($confirm) . '" data-jy-submit="' . $hr_str($form_id) . '">Clear</button>';

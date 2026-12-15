@@ -96,6 +96,16 @@ echo "=== Static pins ==="
 chk "the unit list is unit_journal.sh's, name for name" \
     "$(sed -n '/^UNITS=(/,/^)/p' "$SCRIPT" | tr -s ' \n' '\n' | sort | tr '\n' ' ')" \
     "$(sed -n '/^UNITS=(/,/^)/p' "$JOURNAL" | tr -s ' \n' '\n' | sort | tr '\n' ' ')"
+chk "the clear-only units are the agent's, name for name, and none is one unit_journal.sh reads" \
+    "$(sed -n '/^CLEAR_ONLY=(/,/^)/p' "$SCRIPT" | tr -s ' \n' '\n' | grep -v -e '^CLEAR_ONLY=($' -e '^)$' -e '^$' | tr '\n' ' ')|$(sed -n '/^UNITS=(/,/^)/p' "$JOURNAL" | grep -c 'cloud')|$(grep -c 'CLEAR_ONLY' "$JOURNAL")" \
+    "cloud-init-local cloud-init-network cloud-init-main cloud-config cloud-final |0|0"
+rm -f "$T/calls" "$T/was_reset"
+PATH="$T/bin:$PATH" bash "$SCRIPT" cloud-final > "$T/ci.json" 2>/dev/null; rc=$?
+chk "a cloud-init unit is cleared like any other" "$rc/$(jv "$T/ci.json" unit)/$(jv "$T/ci.json" reset)/$(grep -c 'reset-failed cloud-final.service' "$T/calls")" "0/cloud-final.service/true/1"
+PATH="$T/bin:$PATH" bash "$SCRIPT" cloud-config > "$T/cc.json" 2>/dev/null
+chk "the config stage is one of them" "$(jv "$T/cc.json" unit)/$(jv "$T/cc.json" reset)" "cloud-config.service/true"
+rcs=""; for u in cloud-init-hotplugd cloud-config.target cloud-init; do PATH="$T/bin:$PATH" bash "$SCRIPT" "$u" > /dev/null 2>&1; rcs="$rcs$?"; done
+chk "what is not a stage service is refused" "$rcs" "222"
 chk "sshd is not one of them" "$(sed -n '/^UNITS=(/,/^)/p' "$SCRIPT" | grep -c -w -E 'sshd|ssh')" "0"
 CODE="$(grep -v -E '^\s*#' "$SCRIPT")"
 chk "reset-failed is run once, only with the one validated unit" \
