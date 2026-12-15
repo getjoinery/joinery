@@ -68,7 +68,7 @@ Not if it is marked as a local copy. A plugin or theme with `receives_upgrades` 
 
 The Updates page lists every local copy under **Kept out of updates**, with the version the upgrade source ships.
 
-See: docs/deploy_and_upgrade.md > Extension Distribution Flags
+See: docs/deploy_and_upgrade.md > Package Distribution Flags
 
 ## Why did a plugin I don't have not arrive with the upgrade?
 

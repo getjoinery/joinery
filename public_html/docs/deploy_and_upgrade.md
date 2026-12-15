@@ -565,7 +565,7 @@ This allows:
 
 **Location:** `/var/www/html/joinerytest/maintenance_scripts/install_tools/install.sh`
 
-Universal installer for Docker and bare-metal deployments. Supports `--themes` flag to download published themes/plugins from the upgrade server after site creation (extensions whose manifests have `included_in_publish: true`).
+Universal installer for Docker and bare-metal deployments. Supports `--themes` flag to download published themes/plugins from the upgrade server after site creation (packages whose manifests have `included_in_publish: true`).
 
 **Full documentation:** [Installation Guide](installation.md)
 
@@ -595,7 +595,7 @@ Universal installer for Docker and bare-metal deployments. Supports `--themes` f
 - Git-based deployment from repository
 - Pre-deployment validation (PHP syntax, bootstrap tests)
 - Automatic rollback on failure, by the script's own exit trap in shell: the failed code is kept as `public_html_failed_<time>`, and `public_html_last` is put back together with the `maintenance_scripts` kept in `public_html_last/.release_last`. The database is not rolled back: a rollback after `update_database` started says so
-- Preserves extensions marked `receives_upgrades: false`
+- Preserves packages marked `receives_upgrades: false`
 - Composer integration and database migrations
 
 ---
@@ -619,7 +619,7 @@ php /var/www/html/joinerytest/public_html/utils/upgrade.php --verbose
 - Downloads packages from upgrade server (configured via `upgrade_source` setting)
 - Downloads core, themes, and plugins as separate archives
 - Pre-deployment validation via DeploymentHelper
-- Preserves extensions marked `receives_upgrades: false`
+- Preserves packages marked `receives_upgrades: false`
 - Enhanced rollback (preserves failed deployments with timestamps)
 - Database migrations and composer integration
 - **Install history** — every command-line run that takes the upgrade lock writes a `ReleaseInstall` row (`rin_release_installs`) as it exits: the version it started from, the version it was installing, and the outcome — `installed` (with the core and agent commits and the log entry the release's statement names), `refused` (a verification refusal: every `upgrade_abort` title that starts `Upgrade refused`), `rolled_back` (with the step), or `stopped` (anything else, with the reason). The Updates page lists them. Recording never changes a run's outcome; a failure to record is one line in the transcript.
@@ -635,7 +635,7 @@ php /var/www/html/joinerytest/public_html/utils/upgrade.php --verbose
 - **Post-deploy smoke test** — after the new code is in place and migrations have run, the **`deploy` test tier** runs against it. A failure restores the previous release as one unit — `public_html` from `public_html_last`, and the `maintenance_scripts` and `RELEASE_MANIFEST(.sig)` the deploy replaced from `public_html_last/.release_last`, where the deploy keeps them before it touches either — and preserves the broken tree for diagnosis. The site root never holds one release's manifest over another's code, so the agent, which verifies every script it runs against that manifest, can still run `upgrade.php` and take the node forward. This is the first thing on the node that reads a line of the code being installed. The tier takes a couple of seconds, is entirely reads, and asks only whether the code runs on this machine — every deployable PHP file compiles, the core classes load, every active plugin's bootstrap loads, the database answers, the declarative manifests parse, and the site returns a page over HTTP. See [The deploy tier](#the-deploy-tier) below for why it is not `safe`. The rollback returns the code but **not** the schema, because migrations ran first; schema changes are additive so the previous code normally runs against them, but the output says plainly that this is a recovery rather than a clean undo, and the node should be upgraded forward rather than left there.
 - **Site-root `maintenance_scripts/`** — the core archive carries `install_tools/` and `sysadmin_tools/` alongside `public_html/`, and the upgrade syncs them into the site root after the deploy swap and before `fix_permissions.sh` runs, so a release applies as one piece rather than with its own tooling a version behind. The previous copy, with the previous manifest pair, is kept under `public_html_last/.release_last` first (`DeploymentHelper::keepPreviousRelease`), so a rollback restores them with the code; it shares the backup's lifecycle — cleared before a deploy, removed after a completed one, never archived. The sync compares by content (`rsync --checksum`), because the staged files carry the publishing box's timestamps while the node keeps its own and a same-size edit can otherwise look unchanged. It does not delete wholesale: a node can legitimately hold scripts the archive does not ship. What it removes is exactly the files a release stopped shipping — each `maintenance_scripts/` path the previous release's signed `RELEASE_MANIFEST` (still at the site root when the sync runs) lists and the new one does not. Two scripts retired before signed manifests existed, `install_tools/deploy.sh` and `install_tools/_reconcile_stock_assets.sh`, are removed by name for now. A file no release listed is local and stays. The removal runs after the release has passed its deploy tier, so an upgrade that rolls back removes nothing. `*.sh` are made executable afterwards. A failed sync is a warning, not an abort — `public_html` is already live — and it says explicitly that the node's backup, restore and permission scripts are still the previous version.
 
-**Plugin refresh scope:** the upgrade download loop iterates **plugins present on disk** (every `plugins/*/plugin.json`) that the source publishes, plus every plugin whose manifest says `is_system: true`, and attempts an archive fetch for each. Plugins published by the source succeed; plugins not in the source's catalog 404 at the upgrade endpoint (they were never packaged because they have `included_in_publish: false` — see [Extension Distribution Flags](#extension-distribution-flags) below) and are skipped via the warning path above. Uninstalling a plugin marks its row `uninstalled` and root removes its directory, so an uninstalled plugin is not re-downloaded on subsequent upgrades — the operator's removal sticks, and a sync that finds no directory registers nothing. Conversely, a new upstream plugin won't auto-appear on existing sites; the operator gets it via the admin Plugins page (install a plugin already on disk) or a plugin upload.
+**Plugin refresh scope:** the upgrade download loop iterates **plugins present on disk** (every `plugins/*/plugin.json`) that the source publishes, plus every plugin whose manifest says `is_system: true`, and attempts an archive fetch for each. Plugins published by the source succeed; plugins not in the source's catalog 404 at the upgrade endpoint (they were never packaged because they have `included_in_publish: false` — see [Package Distribution Flags](#package-distribution-flags) below) and are skipped via the warning path above. Uninstalling a plugin marks its row `uninstalled` and root removes its directory, so an uninstalled plugin is not re-downloaded on subsequent upgrades — the operator's removal sticks, and a sync that finds no directory registers nothing. Conversely, a new upstream plugin won't auto-appear on existing sites; the operator gets it via the admin Plugins page (install a plugin already on disk) or a plugin upload.
 
 **A site other sites upgrade from takes everything its source publishes.** A release-serving site such as getjoinery republishes what is on its own disk — the publish walks `plugins/` and `theme/`, not the plugin registry. So when `DeploymentHelper::servesReleases()` is true (an upgrade server that has published at least one release, the same condition under which its `?serve-upgrade` answers), its upgrade downloads every plugin and theme the source publishes, installed there or not, and the transcript names the ones it did not have. They land on disk only: the sync registers them, nothing is activated, and no tables are created. Without this, a plugin missing from that site's disk is missing from every release it serves, and each downstream site running it keeps its old copy (marked `stale`) against the new core.
 
@@ -697,7 +697,7 @@ Two things guard against it. `isUpgradeServer()` lives on `DeploymentHelper` rat
 
 **The re-run is one-shot, which constrains the set itself.** The first pass runs the old release's list and the re-run runs the new one; if the re-run finds a file still differing, it refuses to run again. So a file can join the set only in a release that does not also change it (the re-run must find it identical). `includes/TransparencyProof.php`, the release-log checks the verifier calls, is outside the set for that reason: on the re-run the verifier uses the live copy, or loads the staged one only after its hash matches the signed listing. Until it joins the set, a release must not change `TransparencyProof`'s methods in a way the new `PackageSignature` relies on — the re-run would call the old file and fail on every node.
 
-**Only the re-run resumes from staging.** The re-exec carries `JOINERY_UPGRADE_RERUN=1`, and that run alone skips the download when the staged `VERSION` is the target: its staging is the core archive its parent has just extracted and verified. Any other run downloads into an empty staging, whatever an earlier run left there. From the self-update check until the deploy, the staged `VERSION` waits beside staging (`upgrades/VERSION.until-deploy`), because the theme and plugin archives, and then the live extensions the deploy keeps, are merged into staging in that window. A staging that carries `VERSION` is therefore the verified core archive and nothing else, including for an older `upgrade.php` the agent has put back after a run was killed.
+**Only the re-run resumes from staging.** The re-exec carries `JOINERY_UPGRADE_RERUN=1`, and that run alone skips the download when the staged `VERSION` is the target: its staging is the core archive its parent has just extracted and verified. Any other run downloads into an empty staging, whatever an earlier run left there. From the self-update check until the deploy, the staged `VERSION` waits beside staging (`upgrades/VERSION.until-deploy`), because the theme and plugin archives, and then the live packages the deploy keeps, are merged into staging in that window. A staging that carries `VERSION` is therefore the verified core archive and nothing else, including for an older `upgrade.php` the agent has put back after a run was killed.
 
 **The re-run tells its parent when it completed.** When it reaches "Upgrade Complete", the re-run writes `JOINERY_UPGRADE_DEPLOYED_MARK` (a file beside the upgrade lock), and the parent then keeps the deployed files. With no mark, and the live `VERSION` still the one it started from, the parent puts the five files back and empties staging. `VERSION` alone cannot settle this: a release reinstalled at its own version (`--force-upgrade`, to repair a node's files) leaves it unchanged.
 
@@ -819,7 +819,7 @@ A download serves the archive `publish_upgrade.php` wrote to `static_files/theme
    - PHP syntax on all files
    - Plugin class loading
    - Bootstrap/core components
-4. DeploymentHelper preserves extensions marked `receives_upgrades: false`
+4. DeploymentHelper preserves packages marked `receives_upgrades: false`
 5. Add the new release's missing tables and columns while the old code serves (`DeploymentHelper::schemaAhead`)
 6. Backup current installation to public_html_last/
 7. Give the staged tree the executable set's modes (directories and `*.sh` 755, other files 644), then deploy it to public_html/ behind a holding serve.php that answers 503 while the code moves
@@ -877,7 +877,7 @@ A container site has a `deploy` volume, mounted at `/var/www/html/{site}/deploy/
 
 ---
 
-## Extension Distribution Flags
+## Package Distribution Flags
 
 Themes and plugins carry two independent boolean flags in their manifests
 (`theme.json` / `plugin.json`) that control distribution. Both default to `true`
@@ -899,10 +899,10 @@ when missing, and they govern different sides of the pipeline:
   `false`, the live copy is preserved across the swap and `_reconcile_upgradable_assets.sh`
   will not re-download it. Mirrored to the database column
   `thm_receives_upgrades` / `plg_receives_upgrades` so the admin UI can
-  toggle it; uploaded extensions are auto-set to `false` so a deploy doesn't
+  toggle it; uploaded packages are auto-set to `false` so a deploy doesn't
   wipe them.
 - **`included_in_publish`** — *publisher-side, packaging filter.* If `true`,
-  `publish_upgrade.php` packages this extension into the upgrade archive and
+  `publish_upgrade.php` puts this package into the upgrade archive and
   `publish_theme.php`'s catalog endpoint advertises it. If `false`, it is
   skipped. Manifest-only — there is no DB column and no admin UI for this
   flag, since it has no meaning on a customer site.
@@ -1229,7 +1229,7 @@ The shell form still works for a self-hoster with one, and is the same code:
 sudo -u <tree owner> php utils/install_extension.php plugin --staged=<dir> [--replace] [--acknowledged]
 ```
 
-`--replace` is needed to overwrite an extension that is already installed; the
+`--replace` is needed to overwrite a package that is already installed; the
 copy it replaces is kept beside it. `--acknowledged` is the operator's answer to
 the warning the command prints for an unverified package; the restrictions
 apply exactly as they do from the page, with "an operator at a shell" as the
@@ -1642,7 +1642,7 @@ reading otherwise:
   installed from, which on the origin is a site running an older copy of this
   very tree — reading a catalog from it offers to install yesterday's theme
   over today's.
-- **It sees every extension.** An `audience` naming a customer's sites does
+- **It sees every package.** An `audience` naming a customer's sites does
   not have to also name the origin; see
   [Plugin Developer Guide](/docs/plugin_developer_guide.md).
 - **It refuses to upgrade itself.** `upgrade.php` stops before its first fetch,
@@ -1701,7 +1701,7 @@ getjoinery keeps `upgrade_source = https://dev.getjoinery.com` permanently, whic
 
 ## Marketplace
 
-The marketplace admin page lets superadmins browse themes and plugins available on the upgrade server and install them with one click. It is the primary way a site adds plugins and themes — the ZIP upload on the Plugins/Themes admin pages is the secondary path, for custom extensions that are in no catalog. Because node upgrades only refresh extensions already on disk, the marketplace is how a site *acquires* one it doesn't have.
+The marketplace admin page lets superadmins browse themes and plugins available on the upgrade server and install them with one click. It is the primary way a site adds plugins and themes — the ZIP upload on the Plugins/Themes admin pages is the secondary path, for custom packages that are in no catalog. Because node upgrades only refresh packages already on disk, the marketplace is how a site *acquires* one it doesn't have.
 
 **Admin Page:** `/admin/admin_marketplace` (permission level 10), opened from **Add New** on System > Plugins and System > Themes
 **Files:** `adm/admin_marketplace.php`, `adm/logic/admin_marketplace_logic.php`, `includes/MarketplaceClient.php`
@@ -1728,8 +1728,8 @@ The marketplace is first-party only: an archive from it that does not verify is 
 
 - A marketplace install of a name already on disk replaces the directory with the verified archive (`refreshFromUpstream()` sets the old copy aside as `.refresh-<name>-<pid>` until the new one is fully in place, and sweeps a stale one at its next run). It refuses when the live manifest says `receives_upgrades: false`: that directory is a local fork, and the refusal names the Updates from Joinery switch as the way to take the shipped version instead.
 - **A local fork** — a live manifest saying `receives_upgrades: false` — is carried over the incoming copy by every deploy, whatever the incoming manifest says (`DeploymentHelper::preserveReason()`). Every uploaded package is marked one when it is installed. Turning **Updates from Joinery** on, on the Plugins or Themes page, writes `true`, and the next deploy replaces the directory with the shipped version; `public_html_last` is the undo.
-- **An edit made on the node** leaves a package Joinery's: it is not a fork until the operator says so. The Plugins and Themes pages compare each shipped, non-fork package's files with its signed listing (`PackageSignature::editedSinceInstall()`, once per page load, reading only the files and the node's key) and show **Edited since install**, naming the first differing file, beside one that no longer matches. **Keep my changes** marks it a local fork through the same `set_receives_upgrades` root request as turning the switch off, and the confirmation says the cost. An edited package that is not a fork is still replaced by the next deploy, and the deploy's extension table says so: "Edited here, will be replaced", with the file. An unsigned package has no listing to compare with and is never reported as edited.
-- An upload that names an installed extension shows the replace panel on the Plugins or Themes page (both copies' version, author and file count; Replace or Discard). Replace queues `install_package` with `replace: true`, and the installer sets the installed copy aside as `<name>.replaced.<UTC time>` (the newest kept copy only) after the verdict and the acknowledgement, never before. The event log has a `package_replaced` row. A system extension is refused: every deploy pulls it fresh.
+- **An edit made on the node** leaves a package Joinery's: it is not a fork until the operator says so. The Plugins and Themes pages compare each shipped, non-fork package's files with its signed listing (`PackageSignature::editedSinceInstall()`, once per page load, reading only the files and the node's key) and show **Edited since install**, naming the first differing file, beside one that no longer matches. **Keep my changes** marks it a local fork through the same `set_receives_upgrades` root request as turning the switch off, and the confirmation says the cost. An edited package that is not a fork is still replaced by the next deploy, and the deploy's package table says so: "Edited here, will be replaced", with the file. An unsigned package has no listing to compare with and is never reported as edited.
+- An upload that names an installed package shows the replace panel on the Plugins or Themes page (both copies' version, author and file count; Replace or Discard). Replace queues `install_package` with `replace: true`, and the installer sets the installed copy aside as `<name>.replaced.<UTC time>` (the newest kept copy only) after the verdict and the acknowledgement, never before. The event log has a `package_replaced` row. A system package is refused: every deploy pulls it fresh.
 
 ### Catalog Endpoint Fields
 
