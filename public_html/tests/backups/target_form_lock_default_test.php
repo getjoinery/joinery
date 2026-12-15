@@ -15,6 +15,7 @@
  *
  * Run: php tests/backups/target_form_lock_default_test.php
  *
+ * @version 1.1 - a form that asks no lock sets a new target's lock to the suggestion
  * @version 1.0
  */
 
@@ -44,5 +45,18 @@ $saved->set('bkt_lock_days', 0);
 check(strpos($field($saved), 'value="0"') !== false, 'a target saved with no lock shows 0, not the suggestion');
 $saved->set('bkt_lock_days', 12);
 check(strpos($field($saved), 'value="12"') !== false, 'and one saved at 12 shows 12');
+
+section('A form that asks no lock (the setup wizard) locks a new target where the provider can');
+// apply() reads the lock onto the target before it looks at the key, so a post with no key shows it.
+$t = new BackupTarget(null);
+BackupTargetForm::apply($t, array('bkt_provider' => 'b2', 'bkt_bucket' => 'x'), array('wizard' => true));
+check((int)$t->get('bkt_lock_days') === $suggested, 'with no lock field a new target asks for the suggested ' . $suggested . ' days', (string)$t->get('bkt_lock_days'));
+$t = new BackupTarget(null);
+BackupTargetForm::apply($t, array('bkt_provider' => 'b2', 'bkt_bucket' => 'x', 'bkt_lock_days' => '0'));
+check((int)$t->get('bkt_lock_days') === 0, 'a form that posts 0 keeps 0: an admin who chose no lock gets none');
+$t = new BackupTarget(null);
+$t->set('bkt_purpose', BackupTarget::PURPOSE_FILES);
+BackupTargetForm::apply($t, array('bkt_provider' => 'b2', 'bkt_bucket' => 'x'), array('files' => true));
+check((int)$t->get('bkt_lock_days') === 0, 'a file store is never locked');
 
 harness_finish();

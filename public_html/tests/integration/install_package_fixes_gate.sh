@@ -639,6 +639,23 @@ chk "a site whose role cannot be told (database down) takes no channel this run 
     "$(PACKAGE_FIXES_ROLE=unknown PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|11"
 chk "a mirror whose runner has served nothing yet takes nothing from its upstream (reviewer2 B29)" \
     "$(PACKAGE_FIXES_ROLE=mirror PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|11"
+
+echo "A publisher that names test sites takes the set every machine has, never the one being tested"
+LOCW="$T/tree/static_files/fixes/channel-wide"
+mkdir -p "$LOC" "$LOCW"
+cp "$CH"/* "$LOC/"; sed -i 's/^serial=.*/serial=14/' "$LOC/CHANNEL"; echo 'testsites=dev.example.com' >> "$LOC/CHANNEL"
+cp "$CH"/* "$LOCW/"; sed -i 's/^serial=.*/serial=13/' "$LOCW/CHANNEL"; echo 'testsites=dev.example.com' >> "$LOCW/CHANNEL"
+chk "the publisher takes serial 13 from channel-wide/, not the 14 being tested" \
+    "$(PACKAGE_FIXES_ROLE=issuer PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|13"
+chk "a site that passes the fixes on takes what its own runner served it: the 14" \
+    "$(PACKAGE_FIXES_ROLE=mirror PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|14"
+sed -i 's/^serial=.*/serial=16/' "$LOC/CHANNEL"; rm -rf "$LOCW"
+chk "a publisher that names test sites and has served no set to every machine takes none" \
+    "$(PACKAGE_FIXES_ROLE=issuer PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|14"
+sed -i '/^testsites=/d' "$LOC/CHANNEL"
+chk "a publisher that names none takes its own channel/, as before" \
+    "$(PACKAGE_FIXES_ROLE=issuer PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|16"
+rm -rf "$LOC"
 unset PACKAGE_FIXES_VERIFY
 
 echo "RESULT: ${passed} passed, ${failed} failed"

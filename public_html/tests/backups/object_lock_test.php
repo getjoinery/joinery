@@ -30,6 +30,7 @@
  *
  * Run: php tests/backups/object_lock_test.php
  *
+ * @version 1.1 - a new target on a bucket with no object lock is saved without a lock (BackupTargetForm 1.9)
  * @version 1.0
  */
 
@@ -299,6 +300,36 @@ check(!$r['success'] && strpos($steps['Lock']['message'] ?? '', 'does not have o
 $probe->set('bkt_lock_days', 0);
 $r = TargetTester::test($probe);
 check($r['success'] && !in_array('Lock', array_column($r['steps'], 'label'), true), 'and a target that does not lock is not asked about it', $r['message']);
+
+section('A new target that cannot lock is saved without a lock, and says so');
+$fresh = function (array $c, string $bucket, int $days, string $label) use ($suffix) {
+	$t = new BackupTarget(NULL);
+	foreach (array('bkt_name' => 'HarnessTest Lock form ' . $label . ' ' . $suffix, 'bkt_provider' => 's3', 'bkt_bucket' => $bucket,
+		'bkt_path_prefix' => 'harness/form-' . $label, 'bkt_lock_days' => $days, 'bkt_enabled' => true) as $k => $v) { $t->set($k, $v); }
+	$t->set('bkt_credentials', $c);
+	return $t;
+};
+$new = $fresh(s3fx_creds($plain), 'nlf', 35, 'plain');
+$r = BackupTargetForm::prove_and_store($new);
+if ($new->key) { harness_register_row('bkt_backup_targets', 'bkt_backup_target_id', $new->key); }
+check($r['ok'] && $new->key && (int)$new->get('bkt_lock_days') === 0 && strpos($r['message'], 'saved without a lock: bucket "nlf" has no object lock') !== false
+	&& strpos($r['message'], 'can delete the backups') !== false,
+	'on a bucket with no object lock it is saved with no lock, naming the bucket and what that leaves open', $r['message']);
+$kept = new BackupTarget($new->key, TRUE);
+$kept->set('bkt_lock_days', 35);
+$r = BackupTargetForm::prove_and_store($kept);
+$kept = new BackupTarget($new->key, TRUE);
+check(!$r['ok'] && (int)$kept->get('bkt_lock_days') === 0 && strpos($r['message'], 'does not have object lock on') !== false,
+	'a saved target asking for a lock its bucket cannot give is refused as before: its lock is never dropped for it', $r['message']);
+$locked = $fresh($creds, 'lkf', 5, 'locked');
+$r = BackupTargetForm::prove_and_store($locked);
+if ($locked->key) { harness_register_row('bkt_backup_targets', 'bkt_backup_target_id', $locked->key); }
+check($r['ok'] && (int)$locked->get('bkt_lock_days') === 5 && strpos($r['message'], 'without a lock') === false,
+	'on a bucket with object lock on it keeps the lock it asked for', $r['message']);
+$bad = $fresh(s3fx_creds($plain), '', 35, 'bad');   // no bucket named: a fault with or without a lock
+$r = BackupTargetForm::prove_and_store($bad);
+if ($bad->key) { harness_register_row('bkt_backup_targets', 'bkt_backup_target_id', $bad->key); }
+check(!$r['ok'] && !$bad->key && (int)$bad->get('bkt_lock_days') === 35, 'a new target with another fault besides the lock is still refused, and nothing is stored', $r['message']);
 
 section('A bucket that locks every new object by default');
 $probe->set('bkt_credentials', s3fx_creds($by_default));

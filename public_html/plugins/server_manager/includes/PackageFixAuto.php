@@ -36,6 +36,9 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.21 - named test sites (PackageFixChannel::TEST_SITES_FILE): the soak is judged on the sites the publisher
+ *                names and not on its own machine, which takes a fix once it has gone to every machine; a named site
+ *                no server here reports as is waited for; the set is issued again when the names change
  * @version 1.20 - a person's Try again also takes a build that stopped for a person (RETRY_STOPPED): its stopped
  *                fixes are attempted at once
  * @version 1.19 - the soak leaves out another machine that takes only its own served copy of the channel (channel_role
@@ -406,7 +409,21 @@ class PackageFixAuto {
 
 		$channel = $opts['channel_state'] ?? PackageFixChannel::state();
 		$channel_set = (string)($channel['set'] ?? '');
-		$issue = $opts['issue'] ?? function ($lines, $withdrawn, $wide) use ($site) { return PackageFixChannel::issue($site, $lines, $withdrawn, $wide); };
+		// The sites named to take a set while it is tested; a file that cannot be
+		// read stops the run here, before anything is issued without them.
+		$test_sites = array_values((array)($opts['test_sites'] ?? PackageFixChannel::testSites()));
+		// The publisher's own machine is the one that waits for the named
+		// sites: named itself it would be waited for and never seen.
+		$own_host = $test_sites ? DeploymentHelper::normalizeDeploymentHost((string)($opts['own_host'] ?? Globalvars::get_instance()->get_setting('webDir'))) : '';
+		if ($own_host !== '' && in_array($own_host, $test_sites, true)) {
+			throw new Exception($own_host . ' is this site, and ' . PackageFixChannel::TEST_SITES_FILE . ' names it as a test site: '
+				. 'this machine takes a fix only after the named sites have tried it. Take that line out');
+		}
+		// One list for the whole run: what is issued and what the soak is judged on.
+		$opts['test_sites'] = $test_sites;
+		$issue = $opts['issue'] ?? function ($lines, $withdrawn, $wide) use ($site, $test_sites) {
+			return PackageFixChannel::issue($site, $lines, $withdrawn, $wide, array('test_sites' => $test_sites));
+		};
 		$send = function (array $lines, bool $wide) use (&$state, $issue, &$said, &$channel_set) {
 			$r = call_user_func($issue, $lines, $state['withdrawn'], $wide);
 			if (($r['status'] ?? '') !== 'issued') {
@@ -435,7 +452,12 @@ class PackageFixAuto {
 			$r = (string)($ch['release'] ?? '');
 			return is_array($ch) && preg_match('/^\d+\.\d+\.\d+$/', $release) && preg_match('/^\d+\.\d+\.\d+$/', $r) && version_compare($r, $release, '<');
 		};
-		$stale = $older($served_wide) || $older($served);
+		// The names travel in the signed CHANNEL: a set served under other names
+		// is issued again, so a site named (or no longer named) learns it.
+		$renamed = function ($ch) use ($test_sites) {
+			return is_array($ch) && array_values((array)($ch['test_sites'] ?? array())) != $test_sites;
+		};
+		$stale = $older($served_wide) || $older($served) || $renamed($served_wide) || $renamed($served);
 		if (($state['wide_withdrawn'] ?? array()) != $state['withdrawn'] || $stale) {
 			$wide_set = PackageFixChannel::merge($wide_lines, array(), $state['withdrawn']);
 			$send($wide_set, true);
@@ -658,6 +680,13 @@ class PackageFixAuto {
 	 * Another machine that takes only its own served copy of the channel (it
 	 * holds a signing key, or passes releases on) is out of the soak altogether:
 	 * it never takes the set being tested. This plane's own machine is not one.
+	 *
+	 * With test sites named (PackageFixChannel::testSites()) it is the other
+	 * way about: a named site's machine is in the soak though it passes
+	 * releases on, since it serves itself the set being tested; this plane's
+	 * own machine is out, since it then takes only what every machine has; and
+	 * a named site no server here reports as is waited for, so a fix never goes
+	 * to every machine untried.
 	 */
 	private static function soak(array $state, array $set, int $now, array $opts, array &$said, callable $dispatch, callable $send): array {
 		$soak = $state['soak'];
@@ -673,21 +702,39 @@ class PackageFixAuto {
 		$waiting = array();
 		$bad = array();
 		$refused_now = array();
+		// step()'s list: the one the set was issued under.
+		$test_sites = array_values((array)($opts['test_sites'] ?? array()));
+		$named_seen = array();
+		$named_silent = array();
 		foreach ($nodes as $n) {
+			$host = DeploymentHelper::normalizeDeploymentHost((string)($n['host'] ?? ''));
+			$named = $host !== '' && in_array($host, $test_sites, true);
+			if ($test_sites && !empty($n['own'])) {
+				$said[] = $n['name'] . ' is left out of the soak: the named test sites try a fix first, and this machine takes it once it has gone to every machine';
+				continue;
+			}
 			$fresh = (int)($n['reported_at'] ?? 0) >= $now - self::FRESH_REPORT_SECONDS;
 			if ((int)($n['reported_at'] ?? 0) < $now - self::SILENT_SECONDS) {
 				$holds = false;
 				foreach ($n['fixes'] ?? array() as $f) {
 					if (($soak['sources'][$f['source']] ?? null) === $f['version'] && !empty($f['installed'])) { $holds = true; }
 				}
+				if (!$holds && $named) {
+					// A named site is never left out: it is waited for, and said to be quiet.
+					$named_silent[$host] = $n['name'];
+					continue;
+				}
 				if (!$holds) {
 					$said[] = $n['name'] . ' is left out of the soak: no report in a day, and it holds none of the builds';
 					continue;
 				}
 			}
-			if (($n['channel_role'] ?? null) !== null && empty($n['own'])) {
+			if (($n['channel_role'] ?? null) !== null && empty($n['own']) && !$named) {
 				$said[] = $n['name'] . ' is left out of the soak: it takes only its own copy of the fixes, never a set being tested here';
 				continue;
+			}
+			if ($named) {
+				$named_seen[$host] = true;
 			}
 			// A machine that has not taken this set yet: its rows are the old
 			// set's, so it is waited for on every soaking fix (B27).
@@ -726,6 +773,15 @@ class PackageFixAuto {
 					}
 				} else {
 					$waiting[$f['source']][] = $n['name'];
+				}
+			}
+		}
+		foreach ($test_sites as $host) {
+			if (!isset($named_seen[$host])) {
+				foreach (array_keys($soak['sources']) as $source) {
+					$waiting[$source][] = isset($named_silent[$host])
+						? $named_silent[$host] . ' (named as a test site; it has not reported in a day)'
+						: $host . ' (named as a test site; no server on this dashboard reports as it)';
 				}
 			}
 		}
@@ -774,7 +830,13 @@ class PackageFixAuto {
 						'look at the waiting servers on their node pages: a build is promoted only once every test server that takes it reports it installed and healthy.');
 				}
 			}
-			$said[] = 'soaking serial ' . $soak['serial'] . ($since > 0 ? ' (' . round(($now - $since) / 3600, 1) . ' of ' . $hours . ' hours since the last install)' : ' (not installed yet)');
+			$waited = array();
+			foreach ($waiting as $names) {
+				$waited = array_merge($waited, $names);
+			}
+			$waited = array_values(array_unique($waited));
+			$said[] = 'soaking serial ' . $soak['serial'] . ($since > 0 ? ' (' . round(($now - $since) / 3600, 1) . ' of ' . $hours . ' hours since the last install)' : ' (not installed yet)')
+				. ($waited ? ', waiting for ' . implode(', ', $waited) : '');
 			return $state;
 		}
 		$r = $send($set, true);

@@ -11,7 +11,9 @@
  *   WITHDRAWN          "<source> <version>" per line: a build pulled back; a
  *                      machine holding it installs Ubuntu's build again
  *   CHANNEL            serial=<n> (only ever goes up), issued=<UTC>,
- *                      wide=yes|no, release=<the release it was issued on>
+ *                      wide=yes|no, release=<the release it was issued on>,
+ *                      and testsites=<host>[,<host>] when the publisher names
+ *                      the sites that take a set while it is tested
  *   RELEASE_MANIFEST   + .sig (the release key, TreeManifestPublisher::write())
  *   RELEASE_STATEMENT  its own statement in the public log
  *
@@ -32,10 +34,23 @@
  * same set again as wide=yes once it has soaked (PackageFixAuto). A
  * withdrawal is always wide=yes.
  *
+ * NAMED TEST SITES. A publisher whose own machine should not be the one a fix
+ * is tried on names other sites in TEST_SITES_FILE (root's to write, one host
+ * per line). Each issue carries the names in CHANNEL, under the signature. A
+ * mirror that reads its own name there serves a wide=no set too, at channel/
+ * only, so its own machine and the machines that fetch from it take the set
+ * while it is tested; its channel-wide/ stays the last set every machine has.
+ * The publisher's own machine then takes channel-wide/
+ * (install_package_fixes.sh), and the soak is judged on the named sites
+ * (PackageFixAuto::soak()). No name, and everything is as above.
+ *
  * WHERE MACHINES GET IT. install_package_fixes.sh converge fetches channel/
  * from its fix servers, checks it with utils/verify_package.php, and takes it
  * when it is signed and its serial is at least the last one it took.
  *
+ * @version 1.3 - named test sites: the publisher names, in the signed CHANNEL, the sites that take a set while it
+ *                is tested; a mirror named there serves it at channel/ and keeps channel-wide/ as the set every
+ *                machine has (specs/box_layout.md, the key box is not the machine a fix is tried on)
  * @version 1.2 - reviewer2's re-review (B18): the last set issued to every machine is also served at
  *                channel-wide/, which a mirror reads, so a set for the test machines issued after it never
  *                hides it (a withdrawal reaches production while another fix soaks)
@@ -53,6 +68,42 @@ class PackageFixChannel {
 	const SERVED = array('ACTIVE', 'WITHDRAWN', 'CHANNEL', 'RELEASE_MANIFEST', 'RELEASE_MANIFEST.sig', 'RELEASE_STATEMENT');
 	/** The publishing box's record of what it issued: root's to write, everyone's to read. */
 	const STATE_FILE = '/var/lib/joinery-package-fixes-build/channel-state.json';
+	/** The sites the publisher names to take a set while it is tested: root's to write, one host per line. */
+	const TEST_SITES_FILE = '/var/lib/joinery-package-fixes-build/test-sites';
+	const HOST_PATTERN = '/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/';
+
+	/**
+	 * The sites named to take a set while it is tested, as hosts, sorted. No
+	 * file is no name. A line that is not a host throws: a file half read
+	 * would quietly make the publisher's own machine the test machine again.
+	 *
+	 * @throws Exception
+	 */
+	public static function testSites(?string $path = null): array {
+		$path = $path ?? self::TEST_SITES_FILE;
+		if (!is_file($path)) {
+			return array();
+		}
+		$text = @file_get_contents($path);
+		if ($text === false) {
+			throw new Exception('cannot read ' . $path);
+		}
+		$out = array();
+		foreach (explode("\n", $text) as $l) {
+			$l = trim($l);
+			if ($l === '' || $l[0] === '#') {
+				continue;
+			}
+			$host = DeploymentHelper::normalizeDeploymentHost($l);
+			if (!preg_match(self::HOST_PATTERN, $host)) {
+				throw new Exception($path . ' has a line that is not a site\'s host name: ' . substr($l, 0, 80));
+			}
+			$out[$host] = true;
+		}
+		$out = array_keys($out);
+		sort($out);
+		return $out;
+	}
 
 	/** The served channel directory of a site. */
 	public static function dir(string $full_site_dir): string {
@@ -242,6 +293,12 @@ class PackageFixChannel {
 			if (!preg_match('/^\d+\.\d+\.\d+$/', $release)) {
 				throw new Exception('this tree\'s VERSION does not name a release');
 			}
+			$test_sites = array_values((array)($opts['test_sites'] ?? self::testSites()));
+			foreach ($test_sites as $host) {
+				if (!is_string($host) || !preg_match(self::HOST_PATTERN, $host)) {
+					throw new Exception('refusing to sign the set: a test site is not a host name');
+				}
+			}
 			if (empty($opts['skip_line_check'])) {
 				foreach ($lines as $l) {
 					$why = self::lineRefusal($l, rtrim($full_site_dir, '/') . '/' . PackageFixPublisher::STATIC_SUBDIR);
@@ -266,7 +323,7 @@ class PackageFixChannel {
 				'ACTIVE'    => $text['ACTIVE'],
 				'WITHDRAWN' => $text['WITHDRAWN'],
 				'CHANNEL'   => 'serial=' . $serial . "\nissued=" . gmdate('Y-m-d\TH:i:s\Z', $now) . "\nwide=" . ($wide ? 'yes' : 'no')
-					. "\nrelease=" . $release . "\n",
+					. "\nrelease=" . $release . "\n" . ($test_sites ? 'testsites=' . implode(',', $test_sites) . "\n" : ''),
 			);
 			foreach ($files as $name => $body) {
 				if (file_put_contents($stage . '/' . $name, $body) === false) {
@@ -321,7 +378,7 @@ class PackageFixChannel {
 				self::copyServed($dir, self::wideDir($full_site_dir));
 			}
 			$state = array('serial' => $serial, 'issued' => $now, 'wide' => $wide, 'release' => $release,
-				'set' => self::setHash($lines, $withdrawn), 'version' => $version);
+				'set' => self::setHash($lines, $withdrawn), 'version' => $version, 'test_sites' => $test_sites);
 			if (($opts['save'] ?? true) !== false) {
 				// The served CHANNEL is the floor the next serial starts from, so
 				// a record that fails to save never repeats a serial.
@@ -371,20 +428,15 @@ class PackageFixChannel {
 	 * Read a channel directory: its CHANNEL fields, ACTIVE lines, withdrawals.
 	 * Null when it is not whole. Says nothing about its signature: verify() does.
 	 *
-	 * @return array{serial:int, issued:string, wide:bool, release:string, lines:array, withdrawn:array}|null
+	 * @return array{serial:int, issued:string, wide:bool, release:string, test_sites:array, lines:array, withdrawn:array}|null
 	 */
 	public static function read(string $dir): ?array {
 		$ch = @file_get_contents($dir . '/CHANNEL');
 		if ($ch === false) {
 			return null;
 		}
-		$v = array();
-		foreach (explode("\n", $ch) as $l) {
-			if (preg_match('/^([a-z]+)=(\S+)$/', trim($l), $m)) {
-				$v[$m[1]] = $m[2];
-			}
-		}
-		if (!isset($v['serial']) || !ctype_digit($v['serial']) || !in_array($v['wide'] ?? '', array('yes', 'no'), true)) {
+		$head = self::parseChannel($ch);
+		if ($head === null) {
 			return null;
 		}
 		$lines = PackageFixPublisher::readStamp($dir);
@@ -402,8 +454,32 @@ class PackageFixChannel {
 			}
 			$withdrawn[$m[1]][] = $m[2];
 		}
+		return $head + array('lines' => $lines, 'withdrawn' => $withdrawn);
+	}
+
+	/**
+	 * The fields of a CHANNEL file's text: serial, issued, wide, release,
+	 * test_sites. Null when it is not one. Pure.
+	 */
+	public static function parseChannel(string $ch): ?array {
+		$v = array();
+		foreach (explode("\n", $ch) as $l) {
+			if (preg_match('/^([a-z]+)=(\S+)$/', trim($l), $m)) {
+				$v[$m[1]] = $m[2];
+			}
+		}
+		if (!isset($v['serial']) || !ctype_digit($v['serial']) || !in_array($v['wide'] ?? '', array('yes', 'no'), true)) {
+			return null;
+		}
+		$test_sites = array();
+		foreach (isset($v['testsites']) ? explode(',', $v['testsites']) : array() as $host) {
+			if (!preg_match(self::HOST_PATTERN, $host)) {
+				return null;
+			}
+			$test_sites[] = $host;
+		}
 		return array('serial' => (int)$v['serial'], 'issued' => (string)($v['issued'] ?? ''), 'wide' => $v['wide'] === 'yes',
-			'release' => (string)($v['release'] ?? ''), 'lines' => $lines, 'withdrawn' => $withdrawn);
+			'release' => (string)($v['release'] ?? ''), 'test_sites' => $test_sites);
 	}
 
 	/** Is this channel directory one we issued? The node's own keys and log. */
@@ -417,7 +493,12 @@ class PackageFixChannel {
 	 * fetched and checked by hash, then swapped in. Root (static_files is
 	 * root's), from the automatic runner. Never throws.
 	 *
-	 * @param array $opts tests only: 'upstream' => base URL, 'fetcher' => callable($url, $dest), 'keys_file', 'verify_opts'
+	 * A site its upstream names as a test site (CHANNEL's testsites) then
+	 * also serves upstream's set for the test machines, at channel/ only
+	 * (mirrorTested()).
+	 *
+	 * @param array $opts tests only: 'upstream' => base URL, 'fetcher' => callable($url, $dest), 'keys_file', 'verify_opts',
+	 *                    'self' => this site's host
 	 * @return array{status:string, message:string}
 	 */
 	public static function mirror(string $full_site_dir, array $opts = array()): array {
@@ -425,6 +506,92 @@ class PackageFixChannel {
 		if ($upstream === '') {
 			return array('status' => 'skipped', 'message' => 'Package fix channel: no upgrade_source to mirror from');
 		}
+		$wide = self::mirrorWide($full_site_dir, $upstream, $opts);
+		$tested = self::mirrorTested($full_site_dir, $upstream, $opts);
+		if ($tested === null) {
+			return $wide;
+		}
+		$status = in_array('failed', array($wide['status'], $tested['status']), true) ? 'failed' : 'mirrored';
+		return array('status' => $status, 'message' => $wide['message'] . '; ' . $tested['message']);
+	}
+
+	/**
+	 * Upstream's set for its test machines, served here at channel/ when
+	 * upstream names this site in it: fetched, checked as a machine checks it,
+	 * and decided on the copy that verified. channel-wide/ is never touched,
+	 * so a site mirroring this one still gets only what every machine has.
+	 * Null when there is nothing of the kind to take. Never throws.
+	 */
+	private static function mirrorTested(string $full_site_dir, string $upstream, array $opts): ?array {
+		$dir = self::dir($full_site_dir);
+		$stage = dirname($dir) . '/.channel.' . getmypid() . '.tested';
+		$fetcher = $opts['fetcher'] ?? array(self::class, 'fetchFile');
+		// A site that cannot tell its own name is named nowhere.
+		try {
+			$self = DeploymentHelper::normalizeDeploymentHost((string)($opts['self'] ?? Globalvars::get_instance()->get_setting('webDir')));
+		} catch (\Throwable $e) {
+			return null;
+		}
+		if ($self === '') {
+			return null;
+		}
+		try {
+			$served = is_dir($dir) ? self::read($dir) : null;
+			$wanted = function (?array $ch) use ($self, $served) {
+				return $ch !== null && !$ch['wide'] && in_array($self, $ch['test_sites'], true)
+					&& ($served === null || $ch['serial'] > $served['serial']);
+			};
+			self::removeDir($stage);
+			if (!mkdir($stage, 0755, true)) {
+				throw new Exception('cannot create ' . $stage);
+			}
+			// CHANNEL alone first, unsigned: only whether the rest is worth
+			// fetching. A site that is not named asks for nothing more, and a
+			// CHANNEL that cannot be fetched (upstream swaps the folder in, so
+			// it is briefly absent) is a failure only for a site the set it
+			// already serves, which was verified, names.
+			try {
+				call_user_func($fetcher, $upstream . '/static_files/fixes/channel/CHANNEL', $stage . '/CHANNEL');
+			} catch (\Throwable $e) {
+				if ($served !== null && in_array($self, $served['test_sites'], true)) {
+					throw $e;
+				}
+				self::removeDir($stage);
+				return null;
+			}
+			$peek = self::parseChannel((string)@file_get_contents($stage . '/CHANNEL'));
+			if (!$wanted($peek)) {
+				self::removeDir($stage);
+				return null;
+			}
+			foreach (self::SERVED as $name) {
+				call_user_func($fetcher, $upstream . '/static_files/fixes/channel/' . $name, $stage . '/' . $name);
+			}
+			$verdict = self::verify($stage, $opts['keys_file'] ?? null, $opts['verify_opts'] ?? array());
+			if (!$verdict->signed()) {
+				throw new Exception($upstream . '\'s set for its test machines is not one we issued: ' . $verdict->line());
+			}
+			$got = self::read($stage);
+			if (!$wanted($got)) {
+				self::removeDir($stage);
+				return null;
+			}
+			$archives = PackageFixPublisher::serveReceived($stage, rtrim($full_site_dir, '/') . '/' . PackageFixPublisher::STATIC_SUBDIR,
+				null, array('upstream' => $upstream) + (isset($opts['fetcher']) ? array('fetcher' => $opts['fetcher']) : array()));
+			if (($archives['status'] ?? '') === PackageFixPublisher::STATUS_FAILED) {
+				throw new Exception($archives['message']);
+			}
+			self::swapIn($stage, $dir);
+			return array('status' => 'mirrored', 'message' => 'serial ' . $got['serial'] . ' (' . count($got['lines'])
+				. ' fix(es)) is being tested here: ' . $upstream . ' names this site, so it and the servers that fetch from it take it now');
+		} catch (\Throwable $e) {
+			self::removeDir($stage);
+			return array('status' => 'failed', 'message' => 'the set being tested was not taken - ' . $e->getMessage());
+		}
+	}
+
+	/** The last set upstream issued to every machine, served here at both paths. Never throws. */
+	private static function mirrorWide(string $full_site_dir, string $upstream, array $opts): array {
 		$dir = self::dir($full_site_dir);
 		$stage = dirname($dir) . '/.channel.' . getmypid() . '.fetch';
 		$fetcher = $opts['fetcher'] ?? array(self::class, 'fetchFile');
@@ -448,6 +615,20 @@ class PackageFixChannel {
 			}
 			$served = is_dir($dir) ? self::read($dir) : null;
 			if ($served !== null && $got['serial'] <= $served['serial']) {
+				// channel/ may hold a later set being tested here (mirrorTested());
+				// the set every machine has is still owed at channel-wide/.
+				$wide_dir = self::wideDir($full_site_dir);
+				$served_wide = is_dir($wide_dir) ? self::read($wide_dir) : null;
+				if ($got['wide'] && !$served['wide'] && ($served_wide === null || $got['serial'] > $served_wide['serial'])) {
+					$archives = PackageFixPublisher::serveReceived($stage, rtrim($full_site_dir, '/') . '/' . PackageFixPublisher::STATIC_SUBDIR,
+						null, array('upstream' => $upstream) + (isset($opts['fetcher']) ? array('fetcher' => $opts['fetcher']) : array()));
+					if (($archives['status'] ?? '') === PackageFixPublisher::STATUS_FAILED) {
+						throw new Exception($archives['message']);
+					}
+					self::swapIn($stage, $wide_dir);
+					return array('status' => 'mirrored', 'message' => 'Package fix channel: serial ' . $got['serial']
+						. ' is what every machine has, served to the sites that mirror this one');
+				}
 				self::removeDir($stage);
 				return array('status' => 'skipped', 'message' => 'Package fix channel: serving serial ' . $served['serial'] . ', upstream has nothing newer');
 			}

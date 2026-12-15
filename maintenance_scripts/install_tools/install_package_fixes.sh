@@ -4,6 +4,8 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.10 - a publisher that names test sites (testsites= in its CHANNEL) takes the set every machine has
+#                (channel-wide/), never the one being tested: a fix is not tried on the box that signs releases
 # Version: 1.9 - the state says when this box takes only its own served copy of the channel (channel_role=issuer
 #                or mirror), so another plane's soak of a test-first set does not wait for it; the role is asked
 #                once a run, so the state says the role the run acted on (reviewer2)
@@ -399,14 +401,24 @@ channel_role() {
 # Where the channel is looked for. A box that issues or mirrors the channel
 # takes its own served copy only, and none before its runner has served one: a
 # mirror serves the set every machine has, and must never take its upstream's
-# set for the test machines (reviewer2 B20, B29). Any other box asks the fix
+# set for the test machines (reviewer2 B20, B29) unless that upstream names it
+# as a test site, which its own runner decides and serves (PackageFixChannel). Any other box asks the fix
 # servers, whatever a stale local folder holds (B30).
 channel_sources() {  # [SERVER]
     if [[ -n "${1:-}" ]]; then
         fix_servers "$1"; return 0
     fi
     case "$(channel_role)" in
-        issuer|mirror) [[ -f "$LOCAL_STATIC/channel/CHANNEL" ]] && echo local; return 0 ;;
+        # The publisher that names test sites (testsites= in the CHANNEL it
+        # signed) is not one of them: its own machine takes the set every
+        # machine has, and none while that has not been served.
+        issuer) if [[ -f "$LOCAL_STATIC/channel/CHANNEL" ]] && grep -Eq '^testsites=[^[:space:]]+$' "$LOCAL_STATIC/channel/CHANNEL"; then
+                    [[ -f "$LOCAL_STATIC/channel-wide/CHANNEL" ]] && echo local-wide
+                elif [[ -f "$LOCAL_STATIC/channel/CHANNEL" ]]; then
+                    echo local
+                fi
+                return 0 ;;
+        mirror) [[ -f "$LOCAL_STATIC/channel/CHANNEL" ]] && echo local; return 0 ;;
         # Its role cannot be told now: no channel this run, the set in force stays.
         unknown) say "the site's database could not be asked whether it serves releases; the channel in force stays this run" >&2; return 0 ;;
     esac
@@ -431,6 +443,8 @@ tree_release() {
 fetch_channel_file() {  # SRC TMP FILE
     if [[ "$1" == local ]]; then
         cp "$LOCAL_STATIC/channel/$3" "$2/$3" 2>/dev/null
+    elif [[ "$1" == local-wide ]]; then
+        cp "$LOCAL_STATIC/channel-wide/$3" "$2/$3" 2>/dev/null
     else
         curl -sfL --max-time 120 -o "$2/$3" "${1%/}/static_files/fixes/channel/${3}" < /dev/null
     fi

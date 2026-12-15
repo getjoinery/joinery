@@ -14,6 +14,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/package_fix_auto_test.php
  *
+ * @version 1.10 - named test sites: who holds the soak, who is left out, and the set issued again when the names change
  * @version 1.9 - the soak leaves out a machine that passes the fixes on (channel_role mirror)
  * @version 1.8 - a fix already in the release Ubuntu's build is on is in_ubuntu: no build, email, person or incident line,
  *                unless a machine is still on an older build of ours (reviewer2 B2)
@@ -54,6 +55,7 @@ $failing = array();
 $opts = function (array $extra = array()) use (&$sent, &$issued, &$writes, &$channel, &$nodes, &$failing, $watch, $line) {
 	return $extra + array(
 		'role' => 'issuer', 'site' => '/nonexistent', 'save' => false, 'soak_hours' => 6, 'withdraw_requests' => array(), 'served_channel' => null,
+		'test_sites' => array(), 'own_host' => 'publisher.example.com',
 		'watch_state' => $watch, 'tree_lines' => array(), 'nodes' => $nodes,
 		'failures' => function ($since) use (&$failing) { return $failing; },
 		'channel_state' => $channel,
@@ -325,6 +327,70 @@ $issued = array_slice($issued, 0, 1);
 $nodes = array(array('id' => 15, 'name' => 'passeson', 'reported_at' => $now + 14 * 3600, 'channel' => $serial - 1, 'channel_role' => 'mirror', 'fixes' => array()));
 $r = PackageFixAuto::run($opts(array('now' => $now + 14 * 3600, 'state' => $soaking)));
 check(count($issued) === 1, '  with no machine holding the build, nothing goes to every machine', $r['message']);
+// Test sites named (the publisher is a box no fix should be tried on): the
+// named site is in the soak though it passes the fixes on, and this
+// management node's own machine is out.
+$named = array('test_sites' => array('dev.example.com'));
+$ownbox = array('id' => 17, 'name' => 'ownbox', 'reported_at' => $now + 14 * 3600, 'channel' => $serial - 1, 'channel_role' => 'issuer', 'own' => true, 'fixes' => array());
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'devsite', $v2, $now + 14 * 3600) + array('channel' => $serial, 'channel_role' => 'mirror', 'host' => 'https://dev.example.com/'), $ownbox);
+$r = PackageFixAuto::run($opts($named + array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 2 && $issued[1]['wide'] === true && strpos($r['message'], 'ownbox is left out of the soak') !== false
+	&& strpos($r['message'], 'devsite is left out') === false,
+	'  with a test site named, its machine holds the soak and this node\'s own machine is left out', $r['message']);
+$issued = array_slice($issued, 0, 1);
+$failing = array(7);
+$r = PackageFixAuto::run($opts($named + array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 1 && isset($r['state']['withdrawn']['php8.5']), '  a failure on the named site pulls the build back', $r['message']);
+$failing = array();
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'devsite', $v2, $now + 14 * 3600) + array('channel' => $serial - 1, 'channel_role' => 'mirror', 'host' => 'dev.example.com'), $ownbox);
+$r = PackageFixAuto::run($opts($named + array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 1, '  a named site that has not taken the set yet is waited for', $r['message']);
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'wd5', $v2, $now + 14 * 3600) + array('channel' => $serial), $ownbox);
+$r = PackageFixAuto::run($opts($named + array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 1 && strpos($r['message'], 'dev.example.com (named as a test site; no server on this dashboard reports as it)') !== false,
+	'  a named site no server here reports as is waited for, and said: nothing goes to every machine untried', $r['message']);
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'devsite', $v2, $now + 14 * 3600) + array('channel' => $serial, 'channel_role' => 'mirror', 'host' => 'dev.example.com'),
+	array('id' => 15, 'name' => 'passeson', 'reported_at' => $now + 14 * 3600, 'channel' => $serial - 1, 'channel_role' => 'mirror', 'host' => 'other.example.com', 'fixes' => array()));
+$r = PackageFixAuto::run($opts($named + array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 2 && strpos($r['message'], 'passeson is left out of the soak') !== false,
+	'  a site that passes the fixes on and is not named is still left out', $r['message']);
+// A named site that went quiet is waited for, and said to be quiet, not missing.
+$issued = array_slice($issued, 0, 1);
+$nodes = array($holder(7, 'wd5', $v2, $now + 14 * 3600) + array('channel' => $serial),
+	array('id' => 19, 'name' => 'devsite', 'reported_at' => $now - 2 * 86400, 'channel' => $serial - 1, 'channel_role' => 'mirror', 'host' => 'dev.example.com', 'fixes' => array()));
+$r = PackageFixAuto::run($opts($named + array('now' => $now + 14 * 3600, 'state' => $soaking)));
+check(count($issued) === 1 && strpos($r['message'], 'devsite (named as a test site; it has not reported in a day)') !== false
+	&& strpos($r['message'], 'devsite is left out') === false,
+	'  a named site with no report in a day is waited for and said to be quiet, never left out', $r['message']);
+// The publisher never names itself: its machine is the one that waits.
+$issued = array_slice($issued, 0, 1);
+$r = PackageFixAuto::run($opts(array('test_sites' => array('publisher.example.com'), 'now' => $now + 14 * 3600, 'state' => $soaking)));
+check($r['status'] === 'error' && count($issued) === 1 && strpos($r['message'], 'names it as a test site') !== false,
+	'  a list that names the publisher itself stops the run, saying why, and nothing is issued', $r['message']);
+// The names travel in the signed set: served under other names, it is issued again.
+$kept = array($sent, $issued, $channel);
+$sent = array(); $issued = array();
+$channel = array('set' => PackageFixChannel::setHash(array('openssl' => $ossl), array()));
+$base = array('now' => $now, 'state' => array('wide_lines' => array('openssl' => $ossl), 'wide_withdrawn' => array()),
+	'watch_state' => array(), 'tree_lines' => array('openssl' => $ossl), 'release' => '0.8.700');
+$served_as = function (array $names) use ($ossl) {
+	return array('serial' => 5, 'release' => '0.8.700', 'wide' => true, 'test_sites' => $names, 'lines' => array('openssl' => $ossl), 'withdrawn' => array());
+};
+$r = PackageFixAuto::run($opts($named + $base + array('served_channel' => $served_as(array()), 'served_wide' => $served_as(array()))));
+check(count($issued) === 1 && $issued[0]['wide'] === true, '  a test site newly named: the set every machine has is issued again, carrying the name', $r['message']);
+$issued = array();
+$channel = array('set' => PackageFixChannel::setHash(array('openssl' => $ossl), array()));
+$r = PackageFixAuto::run($opts($named + $base + array('served_channel' => $served_as(array('dev.example.com')), 'served_wide' => $served_as(array('dev.example.com')))));
+check(count($issued) === 0, '  served under the same names: nothing is issued', $r['message']);
+$issued = array();
+$channel = array('set' => PackageFixChannel::setHash(array('openssl' => $ossl), array()));
+$r = PackageFixAuto::run($opts($base + array('served_channel' => $served_as(array('dev.example.com')), 'served_wide' => $served_as(array('dev.example.com')))));
+check(count($issued) === 1, '  the name taken away: issued again without it', $r['message']);
+list($sent, $issued, $channel) = $kept;
 $r['state'] = $soaking;
 
 // B28: a set issued again during a soak keeps the soak's start.

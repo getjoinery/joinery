@@ -10,6 +10,8 @@
  * POSTs go to /setup and are forwarded to admin_backups_logic. Included by
  * views/setup.php with $page, $settings in scope.
  *
+ * @version 2.12 - the storage popup says to turn on Object Lock, what it buys and which key permissions it needs: a new
+ *                target locks where the bucket and key allow (BackupTargetForm 1.9)
  * @version 2.11 - one question a screen (assets/js/setup/backups.js): where backups go, as rows with Store them with Joinery
  *                first and chosen when it is offered, then the storage account's fields; the recovery key follows once
  *                that is answered; far fewer words, and the storage services are a popup
@@ -132,9 +134,12 @@ $setup_bk_offered = !$setup_bk_managed && $setup_bk_target === null && ServicesC
 						<li>Linode Object Storage: a flat $5 a month for the first 250&nbsp;GB, then $0.02 per GB.
 							<a href="<?php echo $setup_bk_signup('linode', 'https://login.linode.com/signup'); ?>" target="_blank" rel="noopener noreferrer">Open Linode</a></li>
 					</ul>
-					<p>2. Create a private bucket there, used for nothing else.</p>
+					<p>2. Create a private bucket there, used for nothing else. Turn on Object Lock as you create it; it cannot be turned on later.
+						Backups in a bucket with Object Lock are locked for <?php echo (int)BackupTarget::suggested_lock_days(); ?> days, so nobody who breaks in to this site can erase them.
+						Without it they are saved unlocked, and this page says so.</p>
 					<p>3. Create a key for that bucket only, that can list, read, write and delete.
-						Backblaze: listFiles, readFiles, writeFiles, deleteFiles. Amazon: s3:ListBucket, s3:GetObject, s3:PutObject, s3:DeleteObject.</p>
+						Backblaze: listFiles, readFiles, writeFiles, deleteFiles, and for the lock readBucketRetentions, readFileRetentions, writeFileRetentions.
+						Amazon: s3:ListBucket, s3:GetObject, s3:PutObject, s3:DeleteObject.</p>
 					<p>4. Paste the bucket's name and the key's two parts here.</p>
 				</div>
 			</template>

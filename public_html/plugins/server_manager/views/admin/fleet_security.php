@@ -16,6 +16,7 @@
  * (FleetSecurityRunner). The AdvanceFleetSecurityRuns task moves a run;
  * loading this page moves it too.
  *
+ * @version 1.18 - says who a package fix is tried on when the publisher names its test sites
  * @version 1.17 - a fix the runner found already in Ubuntu's build is listed, with the commit it rests on (reviewer2 B4)
  * @version 1.16 - a package fix whose servers have gone back to Ubuntu's package says so, not On every server
  * @version 1.15 - Install security updates now: with nothing waiting on any machine, it says so in place of the button
@@ -277,6 +278,17 @@ if ($pf_role !== 'none' || $pf_channel !== null) {
 		. 'It goes to the test servers first, then to every server once they have stayed healthy for ' . (int)PackageFixAuto::soakHours() . ' hours. '
 		. 'When Ubuntu ships the fix, servers go back to Ubuntu\'s package.'
 		. ($pf_role === 'mirror' ? ' This site passes on what its upstream has sent to every server.' : '') . '</p>';
+	// Who a fix is tried on, when the publisher names its test sites.
+	$pf_named = (array)($pf_channel['test_sites'] ?? array());
+	if ($pf_named) {
+		$pf_self = DeploymentHelper::normalizeDeploymentHost((string)Globalvars::get_instance()->get_setting('webDir'));
+		if ($pf_role === 'issuer') {
+			echo '<p class="small text-muted mb-2">The test servers are ' . htmlspecialchars(implode(', ', $pf_named))
+				. ' and the servers that take their fixes from there. This server is not one: it takes a fix once it has gone to every server.</p>';
+		} elseif (in_array($pf_self, $pf_named, true)) {
+			echo '<p class="small text-muted mb-2">This site is one of the test servers: it and the servers that take their fixes from it try a fix first.</p>';
+		}
+	}
 	$soaking = (array)($pf['soak']['sources'] ?? array());
 	$fix_rows = array();
 	if ($pf_channel !== null) {

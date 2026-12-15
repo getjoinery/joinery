@@ -26,6 +26,8 @@
  * All providers (Backblaze via its S3 endpoint included) go through S3Signer;
  * only step 6 asks Backblaze itself.
  *
+ * @version 4.4 - the Lock step's failure for a bucket with no object lock carries 'unlocked', the short reason
+ *                BackupTargetForm gives when it saves a new target without a lock
  * @version 4.3 - getjoinery's backup storage (a `managed` target) is tested by asking getjoinery for its standing:
  *                it holds no key to try (specs/easy_signup_completion.md WP4)
  * @version 4.2 - step 7, Lock: a target set to lock needs object lock on its bucket, proved with a probe locked for one day;
@@ -198,7 +200,8 @@ class TargetTester {
 		if ((int)$conf['status'] !== 200 || !preg_match('#<ObjectLockEnabled>\s*Enabled\s*</ObjectLockEnabled>#', (string)$conf['body'])) {
 			$err = ((int)$conf['status'] === 200) ? '' : ' (' . (S3Signer::extract_error((string)$conf['body']) ?: 'HTTP ' . $conf['status']) . ')';
 			return $fail('Bucket "' . $bucket . '" does not have object lock on' . $err . '. It can only be turned on when a bucket is '
-				. 'created: create a bucket with object lock on and point this target at it, or set the lock days to 0.');
+				. 'created: create a bucket with object lock on and point this target at it, or set the lock days to 0.')
+				+ array('unlocked' => 'bucket "' . $bucket . '" has no object lock, which can only be turned on when a bucket is created');
 		}
 
 		$dir = trim($prefix, '/') . '/' . self::LOCK_PROBE_DIR;

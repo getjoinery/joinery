@@ -2393,7 +2393,16 @@ sentence naming what still uses the target.
 A target is proven before it is saved: the save runs `TargetTester::test()` on
 an enabled target and refuses when it fails, printing why with the values
 kept; the separate **Test** button runs the same check on a saved target. A
-disabled target is saved untested, and enabling it is a save. The steps, in
+disabled target is saved untested, and enabling it is a save. A new target
+that asks for a lock and fails the test only because backups cannot be locked
+there (the bucket has no object lock, or the key may not set one) is saved with
+lock days 0, and its message says why and that whoever holds the key can delete
+what is stored (`BackupTargetForm::prove_and_store()`: the test is run again
+with no lock, and only a pass saves). A saved target's lock is never dropped
+that way. A form that asks no lock (the setup wizard's) sets a new target's lock
+days to `BackupTarget::suggested_lock_days()` on a provider that takes object
+lock, so it locks where the bucket and key allow and is saved unlocked, saying
+so, where they do not. The steps, in
 order, stopping where the rest would be meaningless:
 
 1. **Its own bucket.** Not the file store's bucket

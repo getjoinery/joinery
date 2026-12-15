@@ -28,6 +28,8 @@
  *                           to this site's name; saved by CloudStorageLifecycle,
  *                           whose check proves the bucket private
  *
+ * @version 1.9 - a new target whose bucket or key cannot lock is saved without a lock, saying why, in place of a refusal;
+ *                a form that asks no lock (the setup wizard) locks a new target for the suggested days where it can
  * @version 1.8 - the wizard's short form leaves the key's permissions to the step's own help popup
  * @version 1.7 - the lock days of a target in use can be raised, never lowered: they are no longer part of the fixed
  *                location, and the box stays editable with the stored figure as its floor
@@ -134,7 +136,7 @@ class BackupTargetForm {
 				'value' => $target ? (int)$target->get('bkt_lock_days') : $suggest,
 				'min' => $locked !== '' ? (int)$saved->get('bkt_lock_days') : 0, 'max' => 3650,
 				'helptext' => ($locked !== '' ? 'This target is in use, so the lock can be made longer and not shorter; '
-					. 'what is stored already keeps the date it was written with. ' : '') . 'Set to 0 for a bucket without object lock. Every object written here is locked in compliance mode for this many days: '
+					. 'what is stored already keeps the date it was written with. ' : '') . 'A new target on a bucket without object lock is saved without a lock, and says so. Every object written here is locked in compliance mode for this many days: '
 					. 'nobody can delete or replace it before then, the key\'s owner included, so a break-in on this '
 					. 'machine cannot erase backups. The bucket must have object lock turned on (it can only be turned on '
 					. 'when the bucket is created). Storage for a locked object is paid until its date even if it is '
@@ -208,6 +210,12 @@ class BackupTargetForm {
 			// A provider that takes no lock keeps none, whatever the box held.
 			$target->set('bkt_lock_days', StorageProvider::object_lock($provider) && !$target->is_file_store()
 				? max(0, (int)$input['bkt_lock_days']) : 0);
+		} elseif (!$target->key && !$target->is_file_store()) {
+			// A form that asks no lock (the setup wizard's): a new target locks
+			// for as long as this site's backups can be restored from wherever
+			// the provider takes a lock. prove_and_store() saves it without one,
+			// saying why, when the bucket or the key cannot lock.
+			$target->set('bkt_lock_days', StorageProvider::object_lock($provider) ? BackupTarget::suggested_lock_days() : 0);
 		}
 
 		// What is stored now. A credential that cannot be decrypted has nothing
@@ -314,6 +322,55 @@ class BackupTargetForm {
 	}
 
 	/**
+	 * Prove an enabled target with TargetTester and store it when it passes.
+	 * $note is a remark a refusal carries.
+	 *
+	 * @return array{ok: bool, message: string}
+	 */
+	public static function prove_and_store(BackupTarget $target, string $note = ''): array {
+		$test = TargetTester::test($target);
+		// A new target whose only fault is that its backups cannot be
+		// locked there (the bucket has no object lock, or the key may not
+		// set one) is saved without a lock, and says so: the same test,
+		// asked again with no lock, is what proves the lock was the only
+		// fault. A saved target's lock is somebody's decision and is never
+		// dropped this way.
+		if (!$test['success'] && !$target->key && $target->lock_days() > 0) {
+			$asked = (int)$target->get('bkt_lock_days');
+			$target->set('bkt_lock_days', 0);
+			$again = TargetTester::test($target);
+			if ($again['success']) {
+				$target->save();
+				return array('ok' => true, 'message' => 'Target saved without a lock: ' . self::unlocked_reason($test['steps'])
+					. '. Whoever holds this key can delete the backups stored here. ' . $again['message']);
+			}
+			$target->set('bkt_lock_days', $asked);
+		}
+		if (!$test['success']) {
+			return array('ok' => false, 'message' => 'Not saved. ' . $test['message'] . $note);
+		}
+		$target->save();
+		return array('ok' => true, 'message' => 'Target saved. ' . $test['message']);
+	}
+
+	/** Why a target that asked for a lock was saved without one, from the failed test's steps. */
+	private static function unlocked_reason(array $steps): string {
+		$key = '';
+		foreach ($steps as $step) {
+			if (($step['status'] ?? '') !== 'fail') {
+				continue;
+			}
+			if (isset($step['unlocked'])) {
+				return (string)$step['unlocked'];
+			}
+			if (substr((string)($step['label'] ?? ''), -12) === 'capabilities') {
+				$key = 'its key may not set a lock (on Backblaze it needs ' . implode(', ', TargetTester::B2_LOCK_NEEDS) . ')';
+			}
+		}
+		return $key !== '' ? $key : 'backups there could not be locked';
+	}
+
+	/**
 	 * apply(), then prove an enabled target and store it.
 	 *
 	 * @return array{ok: bool, message: string} the sentence to show either way
@@ -334,12 +391,7 @@ class BackupTargetForm {
 			return array('ok' => false, 'message' => 'Not saved. ' . $e->getMessage());
 		}
 		if ($target->get('bkt_enabled')) {
-			$test = TargetTester::test($target);
-			if (!$test['success']) {
-				return array('ok' => false, 'message' => 'Not saved. ' . $test['message'] . $note);
-			}
-			$target->save();
-			return array('ok' => true, 'message' => 'Target saved. ' . $test['message']);
+			return self::prove_and_store($target, $note);
 		}
 		$target->save();
 		return array('ok' => true, 'message' => 'Target saved. It is disabled, so it was not tested; enabling it tests it.' . $note);

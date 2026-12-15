@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/package_fix_channel_test.php
  *
+ * @version 1.1 - named test sites: the names are signed, a named mirror serves the tested set at channel/ only
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -65,7 +66,7 @@ $statement = function ($facts) {
 };
 $opts = array('keys' => $keys, 'log' => $statement, 'record' => function ($v, $bytes) use (&$recorded) { $recorded[] = $v; },
 	'save' => false, 'state' => array('serial' => 4), 'release' => '0.8.641', 'now' => strtotime('2026-11-22 12:00:00 UTC'),
-	'skip_line_check' => true);
+	'skip_line_check' => true, 'test_sites' => array());
 $r = PackageFixChannel::issue($site, $tree, array(), false, $opts);
 check($r['status'] === 'issued' && $r['serial'] === 5, 'issued as the next serial', json_encode($r));
 check($recorded === array('0.8.641+fixes.5'), 'its statement is recorded in the ledger as the release plus the channel serial', json_encode($recorded));
@@ -107,7 +108,8 @@ $fetcher = function ($url, $dest) use ($upstream_site) {
 	if (!is_file($src)) { throw new Exception('404 ' . $rel); }
 	copy($src, $dest);
 };
-$mopts = array('upstream' => 'https://up.example', 'fetcher' => $fetcher, 'keys_file' => $scratch . '/release_verify_keys');
+$mopts = array('upstream' => 'https://up.example', 'fetcher' => $fetcher, 'keys_file' => $scratch . '/release_verify_keys',
+	'self' => 'https://mirror.example.com');
 // Upstream now: serial 6, wide, no lines (a withdrawal only): nothing to fetch beyond the channel.
 $r = PackageFixChannel::mirror($mirror_site, $mopts);
 check($r['status'] === 'mirrored', 'a wide issue is mirrored', $r['message']);
@@ -175,5 +177,114 @@ check(strpos(PackageFixChannel::lineRefusal(array('cves' => 'CVE-2026-1 ; rm') +
 $o = $opts; unset($o['skip_line_check']);
 $r = PackageFixChannel::issue($site, array('php8.5' => array('sha256' => str_repeat('0', 64)) + $good), array(), true, array('state' => array()) + $o);
 check($r['status'] === 'failed' && strpos($r['message'], 'refusing to sign the set') !== false, 'issue refuses to sign such a set', $r['message']);
+
+section('Named test sites: the publisher names who takes a set while it is tested');
+
+$names_file = $scratch . '/test-sites';
+check(PackageFixChannel::testSites($names_file) === array(), 'no file names nobody');
+file_put_contents($names_file, "# tried here first\nhttps://Mirror.Example.com/\n\nb.example.org\nmirror.example.com\n");
+check(PackageFixChannel::testSites($names_file) === array('b.example.org', 'mirror.example.com'), 'hosts, one per line, lower case, each once, sorted');
+file_put_contents($names_file, "mirror.example.com\nnot a host\n");
+$threw = '';
+try { PackageFixChannel::testSites($names_file); } catch (Exception $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'not a site\'s host name') !== false, 'a line that is not a host stops the read, so a half-read file never names fewer sites', $threw);
+
+$nup = $scratch . '/namedup';
+$nm = $scratch . '/namedmirror';
+$other = $scratch . '/othermirror';
+foreach (array($nup, $nm, $other) as $d) { mkdir($d . '/static_files/fixes', 0755, true); }
+$named = array('test_sites' => array('mirror.example.com'), 'state' => array()) + $opts;
+$upstream_site = $nup;
+$r = PackageFixChannel::issue($nup, array(), array(), true, $named);
+$up = PackageFixChannel::read(PackageFixChannel::dir($nup));
+check($r['status'] === 'issued' && $up['test_sites'] === array('mirror.example.com')
+	&& PackageFixChannel::verify(PackageFixChannel::dir($nup), $keys_file, array('fresh' => false))->signed(),
+	'an issue carries the names in CHANNEL, under the signature', json_encode($up['test_sites'] ?? null));
+check(PackageFixChannel::read($dir)['test_sites'] === array() && strpos((string)file_get_contents($dir . '/CHANNEL'), 'testsites') === false,
+	'with no name the CHANNEL is as it always was');
+$r = PackageFixChannel::issue($nup, array(), array(), false, array('test_sites' => array('not a host')) + $named);
+check($r['status'] === 'failed' && strpos($r['message'], 'not a host name') !== false, 'a name that is not a host is never signed', $r['message']);
+$wide_serial = $up['serial'];
+PackageFixChannel::mirror($nm, $mopts);
+PackageFixChannel::mirror($other, array('self' => 'other.example.com') + $mopts);
+// Upstream issues a set to its test machines first.
+$r = PackageFixChannel::issue($nup, array(), array('openssl' => array('3.5.5-1ubuntu3.7+joinery4')), false, $named);
+$test_serial = $r['serial'];
+$r = PackageFixChannel::mirror($nm, $mopts);
+$got = PackageFixChannel::read(PackageFixChannel::dir($nm));
+check($r['status'] === 'mirrored' && $got['serial'] === $test_serial && $got['wide'] === false,
+	'the named site serves the set being tested, to itself and the machines that fetch from it', $r['message']);
+check((PackageFixChannel::read(PackageFixChannel::wideDir($nm))['serial'] ?? null) === $wide_serial,
+	'  and still passes on only the set every machine has (channel-wide/)');
+check(PackageFixChannel::verify(PackageFixChannel::dir($nm), $keys_file, array('fresh' => false))->signed(), '  served as it was signed');
+$r = PackageFixChannel::mirror($nm, $mopts);
+check($r['status'] === 'skipped' && PackageFixChannel::read(PackageFixChannel::dir($nm))['serial'] === $test_serial, '  the same set again: nothing to do', $r['message']);
+$r = PackageFixChannel::mirror($other, array('self' => 'other.example.com') + $mopts);
+check($r['status'] === 'skipped' && PackageFixChannel::read(PackageFixChannel::dir($other))['serial'] === $wide_serial,
+	'a site that is not named never serves it (reviewer2 B20, B29 stand)', $r['message']);
+// A site that is not named asks upstream for CHANNEL and nothing more, and
+// a channel/ that cannot be fetched is no failure of its own (reviewer2 R1).
+$asked = array();
+$counting = function ($url, $dest) use ($nup, &$asked) {
+	$rel = substr($url, strlen('https://up.example'));
+	$asked[] = $rel;
+	if (!is_file($nup . $rel)) { throw new Exception('404 ' . $rel); }
+	copy($nup . $rel, $dest);
+};
+$r = PackageFixChannel::mirror($other, array('self' => 'other.example.com', 'fetcher' => $counting) + $mopts);
+$tested_asks = array_values(array_filter($asked, function ($rel) { return strpos($rel, '/fixes/channel/') !== false; }));
+check($tested_asks === array('/static_files/fixes/channel/CHANNEL'), '  and it fetches only CHANNEL from upstream\'s channel/', json_encode($tested_asks));
+$no_channel = function ($url, $dest) use ($nup) {
+	$rel = substr($url, strlen('https://up.example'));
+	if (strpos($rel, '/fixes/channel/') !== false) { throw new Exception('404 ' . $rel); }
+	copy($nup . $rel, $dest);
+};
+$r = PackageFixChannel::mirror($other, array('self' => 'other.example.com', 'fetcher' => $no_channel) + $mopts);
+check($r['status'] === 'skipped', '  with upstream\'s channel/ unreachable its run is what it always was, not a failure', $r['status'] . ': ' . $r['message']);
+$r = PackageFixChannel::mirror($nm, array('fetcher' => $no_channel) + $mopts);
+check($r['status'] === 'failed' && strpos($r['message'], 'the set being tested was not taken') !== false,
+	'  the named site, which serves a set naming it, says when it could not ask', $r['message']);
+// A set that is not ours, offered as upstream's test set, is refused and said.
+$forged = $scratch . '/forged';
+mkdir($forged . '/static_files/fixes', 0755, true);
+$pair2 = sodium_crypto_sign_keypair();
+PackageFixChannel::issue($forged, array(), array(), false, array('keys' => array('secret' => sodium_crypto_sign_secretkey($pair2),
+	'public' => sodium_crypto_sign_publickey($pair2)), 'state' => array('serial' => 90)) + $named);
+$fresh = $scratch . '/freshmirror';
+mkdir($fresh . '/static_files/fixes', 0755, true);
+$upstream_site = $nup;
+PackageFixChannel::mirror($fresh, $mopts);
+$split = function ($url, $dest) use ($nup, $forged) {
+	$rel = substr($url, strlen('https://up.example'));
+	$src = (strpos($rel, '/channel-wide/') !== false ? $nup : $forged) . $rel;
+	if (!is_file($src)) { throw new Exception('404 ' . $rel); }
+	copy($src, $dest);
+};
+$had = PackageFixChannel::read(PackageFixChannel::dir($fresh))['serial'];
+$r = PackageFixChannel::mirror($fresh, array('fetcher' => $split) + $mopts);
+check($r['status'] === 'failed' && strpos($r['message'], 'not one we issued') !== false && PackageFixChannel::read(PackageFixChannel::dir($fresh))['serial'] === $had,
+	'a set for the test machines signed by a stranger is refused, and what is served stays', $r['message']);
+// The soak ends: the same set goes to every machine, and the named site serves it at both paths.
+$r = PackageFixChannel::issue($nup, array(), array('openssl' => array('3.5.5-1ubuntu3.7+joinery4')), true, $named);
+$r = PackageFixChannel::mirror($nm, $mopts);
+check($r['status'] === 'mirrored' && PackageFixChannel::read(PackageFixChannel::dir($nm))['wide'] === true
+	&& PackageFixChannel::read(PackageFixChannel::wideDir($nm))['serial'] === PackageFixChannel::read(PackageFixChannel::dir($nm))['serial'],
+	'once the set goes to every machine the named site serves it at both paths', $r['message']);
+// The set every machine has is owed at channel-wide/ even when a later tested set is already served.
+$late = $scratch . '/latemirror';
+mkdir($late . '/static_files/fixes', 0755, true);
+$r = PackageFixChannel::issue($nup, array(), array('openssl' => array('3.5.5-1ubuntu3.7+joinery4', '3.5.5-1ubuntu3.7+joinery5')), false, $named);
+$wide_only = function ($url, $dest) use ($nup) {
+	$rel = substr($url, strlen('https://up.example'));
+	if (strpos($rel, '/channel-wide/') !== false) { throw new Exception('timeout ' . $rel); }
+	copy($nup . $rel, $dest);
+};
+$r = PackageFixChannel::mirror($late, array('fetcher' => $wide_only) + $mopts);
+check($r['status'] === 'failed' && PackageFixChannel::read(PackageFixChannel::dir($late))['wide'] === false && !is_dir(PackageFixChannel::wideDir($late)),
+	'a run that reached only the tested set serves it and says the other was not mirrored', $r['message']);
+$r = PackageFixChannel::mirror($late, $mopts);
+check($r['status'] === 'mirrored' && PackageFixChannel::read(PackageFixChannel::wideDir($late))['wide'] === true
+	&& PackageFixChannel::read(PackageFixChannel::dir($late))['wide'] === false,
+	'  the next run puts the set every machine has at channel-wide/ and leaves the tested one served', $r['message']);
 
 harness_finish();

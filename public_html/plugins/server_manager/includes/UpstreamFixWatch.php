@@ -25,6 +25,7 @@
  * A source the tracker could not be read for keeps its last answer, and says
  * since when.
  *
+ * @version 1.12 - node_summary() carries host, the node's site address
  * @version 1.11 - node_summary() carries channel_role and own: another box that takes only its own copy of the fix
  *                channel is for the soak to leave out
  * @version 1.10 - glibc's own advisories are read too (UpstreamAdvisoryGlibc): a CVE glibc has committed no fix
@@ -401,7 +402,9 @@ class UpstreamFixWatch {
 				$out[] = array('id' => (int)$node->key, 'name' => (string)$node->get('mgn_name'), 'fixes' => $pf['fixes'],
 					'reported_at' => $t === false ? 0 : $t, 'channel' => $pf['channel'] ?? null, 'channel_role' => $pf['channel_role'] ?? null,
 					// This management node's own machine takes the channel it issues itself.
-					'own' => $node->is_self());
+					'own' => $node->is_self(),
+					// The site it runs, for a publisher that names its test sites (PackageFixAuto::soak()).
+					'host' => (string)$node->get('mgn_site_url'));
 			}
 		}
 		return $out;
