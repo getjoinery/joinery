@@ -1029,6 +1029,7 @@
         "shelf_ends_time": "When this customer's backups are pruned (UTC)"
       },
       "notify": {
+        "audience": "superadmins",
         "ntf_type": "system",
         "supports_topic": true,
         "default_email": true,
@@ -1050,6 +1051,7 @@
         "host_accepts_date": "The day its host's 55-day hold is up (UTC)"
       },
       "notify": {
+        "audience": "superadmins",
         "ntf_type": "system",
         "supports_topic": true,
         "default_email": true,
@@ -1070,6 +1072,7 @@
         "shelf_ends_time": "When this customer's backups are pruned (UTC)"
       },
       "notify": {
+        "audience": "superadmins",
         "ntf_type": "system",
         "supports_topic": true,
         "default_email": true,
@@ -1175,6 +1178,7 @@
         "instance_id": "Provider instance id"
       },
       "notify": {
+        "audience": "superadmins",
         "ntf_type": "system",
         "supports_topic": true,
         "default_email": true,
@@ -1195,6 +1199,7 @@
         "link": "The transfer's row in the queue"
       },
       "notify": {
+        "audience": "superadmins",
         "ntf_type": "system",
         "supports_topic": true,
         "default_email": true,
@@ -1213,6 +1218,7 @@
         "percent": "Percentage used"
       },
       "notify": {
+        "audience": "superadmins",
         "ntf_type": "system",
         "supports_topic": true,
         "default_email": true,

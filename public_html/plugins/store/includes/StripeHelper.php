@@ -76,6 +76,11 @@ class StripeHelper {
 		}
 		
 
+		// Retry what Stripe says to retry (a lock on an object another request
+		// holds, a conflict, a 5xx, a dropped connection), twice. The library
+		// sends each retried POST with one idempotency key, so a retry never
+		// charges twice.
+		\Stripe\Stripe::setMaxNetworkRetries(2);
 		$this->stripe = new \Stripe\StripeClient([
 			'api_key' => $this->get_stripe_private_key(),
 			'stripe_version' => '2022-11-15'

@@ -25,6 +25,7 @@
  *  - A won dispute clears the mark; a lost one keeps it.
  *  - An open suspension or a disputed payment, by account or by card, holds
  *    the buyer's next paid hosted order for a person.
+ *  - The dispute and hosted operator alerts reach every superadmin unasked.
  *
  * Everything runs inside one transaction that is rolled back. The cloud
  * provider, SMTP2GO and the customer email are stand-ins.
@@ -308,6 +309,17 @@ $starter->load();
 $starter->soft_delete();
 check(strpos((string)CustomerCloudFulfillment::over_limit_reason($user_id + 5, '', 0), 'disputed payment') !== false,
 	'removing the site does not clear the buyer');
+
+// ---------------------------------------------------------------------------
+section('The operator hears of it without opting in');
+// A dispute, and each hosted alert that asks a person to act, goes to every
+// superadmin: nobody has to find the topic on a preferences page first.
+$catalog = SignalBus::signals();
+foreach (array('order.disputed', 'order.dispute_closed', 'hosted.container_held', 'hosted.removal_ready',
+		'hosted.deletion_required', 'hosted.deletion_withdrawn', 'hosted.transfer_attention', 'hosted.transfer_pool_high') as $sig) {
+	check((($catalog[$sig]['notify']['audience'] ?? null) === 'superadmins'), $sig . ' notifies every superadmin',
+		json_encode($catalog[$sig]['notify'] ?? null));
+}
 
 // ---------------------------------------------------------------------------
 section('Cleanup');

@@ -19,7 +19,7 @@ conventions, and declaring/subscribing — see [Signal Bus](signals.md).
 - **Targeted recipient** — a user the signal addresses without an opt-in:
   either named by the dispatch in a `recipients` payload key (the people a
   mailbox or Boards signal is about), or a member of the signal's declared
-  `audience` (the incident and system alerts go to every superadmin; a content report goes to every admin).
+  `audience` (the incident and system alerts, the hosting operator alerts and payment disputes go to every superadmin; a content report goes to every admin).
 - **Channels** — in-app is the baseline (always created); email is a secondary,
   opt-in channel layered on top; push reaches the browsers a person turned push
   on in ([Push Notifications](push_notifications.md)).

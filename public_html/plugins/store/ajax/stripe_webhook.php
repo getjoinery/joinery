@@ -512,7 +512,8 @@ function _stripe_webhook_send_payment_failure_email($user_id, $order_item, array
  * A dispute opened or closed: find the order and lines its charge paid for
  * (an order's own charge, or a subscription's charge through its invoice) and
  * dispatch $signal (order.disputed or order.dispute_closed). An unmatched
- * charge is still dispatched, so the operator hears of every dispute.
+ * charge is still dispatched, so the operator hears of every dispute; one whose
+ * lookup failed is then recorded in the webhook log as not processed.
  */
 function _stripe_webhook_dispute($stripe_helper, $dispute, $signal) {
     $charge_id = (string)($dispute->charge ?? '');
@@ -544,7 +545,8 @@ function _stripe_webhook_dispute($stripe_helper, $dispute, $signal) {
                 }
             }
         } catch (Throwable $e) {
-            error_log("Stripe webhook: dispute {$dispute->id}: could not trace charge $charge_id to a subscription: " . $e->getMessage());
+            $trace_failure = "dispute {$dispute->id}: could not trace charge $charge_id to a subscription: " . $e->getMessage();
+            error_log("Stripe webhook: " . $trace_failure);
         }
     }
 
@@ -561,5 +563,10 @@ function _stripe_webhook_dispute($stripe_helper, $dispute, $signal) {
     ));
     error_log("Stripe webhook: dispute " . ($dispute->id ?? '') . " " . ($dispute->status ?? '') . " on charge $charge_id"
         . ($order ? " (order {$order->key})" : ' (no order found)'));
+    // Dispatched all the same, so the operator hears of it; the event is
+    // recorded as not processed, since what it paid for was never matched.
+    if (isset($trace_failure)) {
+        throw new Exception($trace_failure);
+    }
 }
 

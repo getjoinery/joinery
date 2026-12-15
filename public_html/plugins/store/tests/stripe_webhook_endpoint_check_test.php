@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php safe --filter=stripe_webhook_endpoint_check
  *
+ * @version 1.1 - the helper's client retries what Stripe says to retry
  * @version 1.0
  */
 
@@ -77,5 +78,14 @@ $r = StripeHelper::assess_webhook_endpoints(array($ep(array('api_version' => '20
 check($r['ok'] === true, '2025-02-24 passes');
 $r = StripeHelper::assess_webhook_endpoints(array($ep(array('api_version' => null))), $url, 'stripe_regular');
 check($r['ok'] === true && $has($r, 'default API version'), 'the account default passes with a note');
+
+section('Stripe calls retry what Stripe says to retry');
+$retry_helper = TestMode::on_test_side(function () { return new StripeHelper(); });
+if ($retry_helper->is_initialized()) {
+	check(\Stripe\Stripe::getMaxNetworkRetries() === 2, 'a helper with keys retries twice (a lock timeout, a conflict, a 5xx)',
+		(string)\Stripe\Stripe::getMaxNetworkRetries());
+} else {
+	check(true, 'no test keys here: the client is never made');
+}
 
 harness_finish();
