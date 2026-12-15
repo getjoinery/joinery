@@ -19,10 +19,12 @@
  * with stock openssl.
  *
  * Nothing here touches a database, a bucket or the live site: keys are made
- * for the test and every file is in a scratch directory.
+ * for the test and every file is in a scratch directory under the temp
+ * directory.
  *
  * Run: php tests/run.php --filter=backup_tamper_tags
  *
+ * @version 1.2 - files in a scratch directory the permission sweep does not touch (an intermittent write refusal)
  * @version 1.1 - declares what it covers
  * @version 1.0
  */
@@ -34,7 +36,11 @@ require_once(PathHelper::getIncludePath('includes/BackupChain.php'));
 
 $tools = PathHelper::getSiteRoot() . '/maintenance_scripts/sysadmin_tools';
 $cli   = $tools . '/backup_envelope.php';
-$work  = harness_scratch_dir('tamper_tags');
+// Under the temp directory, not the site's cache: the writers set 0640 on
+// what they make, and the host's permission sweep re-owns everything under
+// cache to www-data once a minute, so a file the test writes twice could be
+// refused the second time.
+$work  = harness_owned_scratch_dir('tamper_tags');
 harness_defer(function () use ($work) { harness_remove_tree($work); });
 
 $xwing        = new XWing();
