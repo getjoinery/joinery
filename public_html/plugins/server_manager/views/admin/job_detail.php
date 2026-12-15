@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.61 - vault_unlocker_counts: the vault and unlock-row counts, with the line that says whether anything needs doing
  * @version 1.60 - web_workers: slow requests since PHP started, or that the pool counts none
  * @version 1.59 - update_database: the migrations and schema changes the site's schema pass made, or that it had nothing to change
  * @version 1.58 - site_validations: the settings checks, failures first, each with the page that owns it
@@ -1570,6 +1571,34 @@ if ($result) {
 		echo '<pre class="svm-logbox">' . htmlspecialchars(SmSecretRedactor::redact((string)$result_data['text'])) . '</pre>'
 			. '<div class="card-footer small text-muted">A line whose setting names a credential is shown as the setting alone; the node never sent its value.</div></div>';
 		$result_data = null;
+	} elseif (is_array($result_data) && $job_type === 'vault_unlocker_counts' && !empty($result_data['read'])) {
+		// Counts only (agent 1.150.4): every value was held to a whole number.
+		$vc = function ($v) { return $v === null ? '—' : number_format((int)$v); };
+		$vv = $result_data['vaults'] ?? array();
+		$vr = $result_data['unlock_rows'] ?? array();
+		$vc_bad = (int)($result_data['passphrase_root_with_content'] ?? 0) > 0 || (int)($result_data['retired_passphrase_unscrubbed'] ?? 0) > 0;
+		echo '<div class="card mb-3"><div class="card-header"><strong>Vault counts</strong></div><div class="card-body">'
+			. '<div class="mb-2 ' . ($vc_bad ? 'text-warning' : '') . '">' . htmlspecialchars((string)($result_data['verdict'] ?? '')) . '</div>'
+			. '<table class="table table-sm mb-2"><tbody>'
+			. '<tr><th>Accounts with a vault</th><td>' . $vc($vv['accounts'] ?? null) . '</td></tr>'
+			. '<tr><th>Account vaults (the server can open)</th><td>' . $vc($vv['account'] ?? null) . '</td></tr>'
+			. '<tr><th>Root vaults (held in the browser)</th><td>' . $vc($vv['root'] ?? null) . '</td></tr>'
+			. '<tr><th>Content vaults</th><td>' . $vc($vv['content'] ?? null) . ' across ' . $vc($vv['content_scopes'] ?? null) . ' kind(s) of content</td></tr>'
+			. '<tr><th>Accounts with content under a root a passphrase opens</th><td>' . $vc($result_data['passphrase_root_with_content'] ?? null) . '</td></tr>'
+			. '<tr><th>Removed passphrases still holding a wrapped secret</th><td>' . $vc($result_data['retired_passphrase_unscrubbed'] ?? null) . '</td></tr>'
+			. '</tbody></table>'
+			. '<table class="table table-sm mb-0"><thead><tr><th>Unlock method</th><th>In use</th><th>Removed</th></tr></thead><tbody>';
+		foreach (array('passkey' => 'Passkey', 'recovery' => 'Recovery code', 'passphrase' => 'Passphrase', 'root' => 'Content key under the root') as $vt => $vlabel) {
+			echo '<tr><td>' . $vlabel . '</td><td>' . $vc($vr[$vt]['live'] ?? null)
+				. ($vt === 'recovery' ? ' <span class="text-muted">(' . $vc($vr['recovery']['live_used'] ?? null) . ' already used)</span>' : '')
+				. '</td><td>' . $vc($vr[$vt]['retired'] ?? null) . '</td></tr>';
+		}
+		echo '</tbody></table>';
+		if ((int)($vr['other'] ?? 0) > 0 || (int)($vr['reserved'] ?? 0) > 0 || (int)($vv['held_by_other'] ?? 0) > 0) {
+			echo '<div class="small text-muted mt-2">' . $vc($vr['other'] ?? null) . ' row(s) of a type the site does not write, '
+				. $vc($vr['reserved'] ?? null) . ' left unfinished by a request, ' . $vc($vv['held_by_other'] ?? null) . ' vault(s) with an unknown key holder.</div>';
+		}
+		echo '</div></div>';
 	} elseif (is_array($result_data) && $job_type === 'schema_probe' && !empty($result_data['read'])) {
 		$table = htmlspecialchars((string)($result_data['table'] ?? ''));
 		echo '<div class="card mb-3"><div class="card-header"><strong>' . $table . '</strong> <small class="text-muted">— ';

@@ -12,6 +12,7 @@
  *
  * In scope: $node, $page, $session, $base_url, $may_change.
  *
+ * @version 1.17 - The machine: Vault counts, how the site's vaults are opened, as counts (vault_unlocker_counts)
  * @version 1.16 - The machine: Validations, the site's settings checks (site_validations, agent 1.150.2)
  * @version 1.15 - the converger journal form reads an earlier part of the last week, or counts a marker (unit_journal window, agent 1.149.4)
  * @version 1.14 - Logs: the log table form offers the outbox and a window of the last week (agent 1.139.0)
@@ -45,7 +46,7 @@
 <?php foreach (['nodeActionDiskUsage' => 'disk_usage', 'nodeActionLargestFiles' => 'largest_files', 'nodeActionListeningSockets' => 'listening_sockets',
 	'nodeActionContainerInventory' => 'container_inventory', 'nodeActionSpamLearning' => 'mailbox_status', 'nodeActionRelayStatus' => 'relay_status',
 	'nodeActionSiteStateReport' => 'site_state_report', 'nodeActionNetHealth' => 'net_health',
-	'nodeActionWebWorkers' => 'web_workers', 'nodeActionQuietCheck' => 'quiet_check', 'nodeActionSiteValidations' => 'site_validations'] as $form_id => $form_action) { ?>
+	'nodeActionWebWorkers' => 'web_workers', 'nodeActionVaultCounts' => 'vault_unlocker_counts', 'nodeActionQuietCheck' => 'quiet_check', 'nodeActionSiteValidations' => 'site_validations'] as $form_id => $form_action) { ?>
 <form id="<?php echo $form_id; ?>" method="post" action="<?php echo $base_url; ?>" hidden>
 	<input type="hidden" name="action" value="<?php echo $form_action; ?>">
 	<?php echo SmAdminCsrf::field(); ?>
@@ -108,6 +109,9 @@ if (JobCommandBuilder::has_primitive($node, 'net_health') && !$diag_on_container
 }
 if (JobCommandBuilder::has_primitive($node, 'web_workers')) {
 	$machine_qs[] = array('nodeActionWebWorkers', 'Web workers', 'Whether Apache and PHP have free workers now, and how often PHP ran out in the last day.');
+}
+if (JobCommandBuilder::has_primitive($node, 'vault_unlocker_counts') && $node->hosts_site()) {
+	$machine_qs[] = array('nodeActionVaultCounts', 'Vault counts', 'How the site\'s encryption vaults are opened, as counts: vaults by kind, unlock methods by type, accounts whose vault a passphrase still opens, and removed passphrases not yet wiped. No account is named.');
 }
 if (JobCommandBuilder::has_primitive($node, 'quiet_check')) {
 	$machine_qs[] = array('nodeActionQuietCheck', 'Anyone busy', 'Whether anyone is using the machine or its site now: logins, signed-in visitors, forms sent, installs, backups, long queries, mail sent. What the automatic reboot asks first; counts only.');

@@ -17,6 +17,7 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.9.0 - vault_unlocker_counts: counts of the site's vaults and unlock rows, no parameters
  * @version 1.8.0 - site_validations, asked at most once in ten minutes per node: a second ask gets the last job
  *                  (specs/site_validations_report.md WP4)
  * @version 1.7.0 - unit_journal takes ago_minutes, window_minutes and count
@@ -39,6 +40,7 @@ class ObserveWordAsk {
 		'unit_journal', 'site_converger', 'file_head', 'disk_usage', 'largest_files', 'schema_probe',
 		'page_probe', 'container_inventory', 'listening_sockets', 'site_state_report', 'net_health',
 		'web_workers', 'mailbox_status', 'relay_status', 'quiet_check', 'mail_log_summary', 'site_validations',
+		'vault_unlocker_counts',
 	);
 
 	/**
@@ -141,6 +143,7 @@ class ObserveWordAsk {
 			case 'site_state_report':   $built = JobCommandBuilder::build_site_state_report($node); break;
 			case 'net_health':          $built = JobCommandBuilder::build_net_health($node); break;
 			case 'web_workers':         $built = JobCommandBuilder::build_web_workers($node); break;
+			case 'vault_unlocker_counts': $built = JobCommandBuilder::build_vault_unlocker_counts($node); break;
 			case 'quiet_check':         $built = JobCommandBuilder::build_quiet_check($node); break;
 			case 'mailbox_status':
 				$built = JobCommandBuilder::build_mailbox_status($node, isset($in['domain']) ? (string)$in['domain'] : null);

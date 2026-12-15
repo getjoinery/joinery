@@ -477,6 +477,17 @@ check(strpos($ud_why, 'is being switched over to its copy and is frozen') !== fa
 	'a site being switched over is refused in its own words: it is the source, not a copy', $ud_why);
 check(ManagementJob::PRIMITIVE_CLAIM_BUDGETS['update_database'] > 30 * 60,
 	'its claim budget is above the agent\'s half-hour timeout');
+// vault_unlocker_counts (agent 1.150.4): counts, a name and nothing else.
+$vc_node = jcb_node(array(
+	'mgn_web_root'         => '/var/www/html/jeremytunnell/public_html',
+	'mgn_agent_public_key' => base64_encode(str_repeat("\x08", 32)),
+	'mgn_agent_version'    => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,vault_unlocker_counts'));
+check(JobCommandBuilder::build_vault_unlocker_counts($vc_node) === array('primitive' => 'vault_unlocker_counts', 'params' => array()),
+	'vault_unlocker_counts travels as its name alone');
+$vc_why = '';
+try { JobCommandBuilder::build_vault_unlocker_counts($ud_old); } catch (Exception $e) { $vc_why = $e->getMessage(); }
+check(strpos($vc_why, 'cannot count its vaults') !== false, 'a node whose agent lacks the word is refused', $vc_why);
+check(SmActionLevels::level('node_detail', 'vault_unlocker_counts') === 7, 'the action is level 7, as the other reads');
 check(SmActionLevels::level('node_detail', 'update_database') === 8, 'the action is level 8, as apply_update');
 
 section('Restore jobs travel to the node, and refuse when they cannot');

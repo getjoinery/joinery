@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.196 - build_vault_unlocker_counts (agent 1.150.4): how the site's vaults are opened, as counts; no parameters
  * @version 1.195 - build_update_database (agent 1.150.3): the site's schema pass alone, refused for a machine with no site, a copy and a site being switched over
  * @version 1.194 - build_site_validations (agent 1.150.2): the site's settings checks, a status and a reason word
  *                 each (specs/site_validations_report.md WP4)
@@ -4070,6 +4071,29 @@ class JobCommandBuilder {
 
 	public static function build_web_workers_primitive($node) {
 		return ['primitive' => 'web_workers', 'params' => []];
+	}
+
+	/**
+	 * How the site's encryption vaults are opened, as counts (agent 1.150.4):
+	 * vaults by kind and by who holds the key, unlock rows by type and live or
+	 * retired, accounts whose root vault a passphrase still opens while they
+	 * hold a content vault, and retired passphrase rows not yet scrubbed. No
+	 * parameters, no log-access check: no row, user or scope name is read.
+	 */
+	public static function build_vault_unlocker_counts($node) {
+		if (!$node->hosts_site()) {
+			throw new Exception("Node '{$node->get('mgn_slug')}' has no site of its own, so it has no vaults to count.");
+		}
+		if (!self::has_primitive($node, 'vault_unlocker_counts')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot count its vaults. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['vault_unlocker_counts']));
+		}
+		return self::build_vault_unlocker_counts_primitive($node);
+	}
+
+	public static function build_vault_unlocker_counts_primitive($node) {
+		return ['primitive' => 'vault_unlocker_counts', 'params' => []];
 	}
 
 	/**

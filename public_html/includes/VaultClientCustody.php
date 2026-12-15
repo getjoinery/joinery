@@ -23,6 +23,7 @@
  * the root's secret — and nothing else. A passphrase wrapping is accepted only
  * on the root, and only for an account whose passkeys cannot hold a key (R8).
  *
+ * @version 1.14 - a rotation's commit scrubs a passphrase row it retires, as every other removal does (reviewer2, vault_unlocker_counts B1)
  * @version 1.13 - a rotation's commit promotes only the pending key its proof named (reviewer2 WP2)
  * @version 1.12 - FortressProof: a rotation's begin and commit and a new content vault take the vault's proof;
  *   statusPayload() names the vault_id a proof covers
@@ -419,7 +420,7 @@ class VaultClientCustody {
 	}
 
 	/** Replace the blob of every retired passphrase wrapping of a vault with SCRUBBED. */
-	private static function scrubRetiredPassphrase(int $vault_id): void {
+	public static function scrubRetiredPassphrase(int $vault_id): void {
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare('UPDATE uew_user_encryption_wrappings SET uew_wrapped_secret_key = ?
 			WHERE uew_uev_user_encryption_vault_id = ? AND uew_unlocker_type = ? AND uew_delete_time IS NOT NULL');
 		$stmt->execute(array(self::SCRUBBED, $vault_id, UserEncryptionWrapping::TYPE_PASSPHRASE));
@@ -967,6 +968,12 @@ class VaultClientRotation {
 			$db->prepare('UPDATE uew_user_encryption_wrappings SET uew_delete_time = now()
 				WHERE uew_uev_user_encryption_vault_id = ? AND uew_key_generation = ? AND uew_delete_time IS NULL')
 				->execute(array((int)$vault->key, $old));
+			// A retired passphrase row keeps its place in the record, not its
+			// blob (UserEncryptionWrapping::soft_delete() says the same): the
+			// old key still opens what was sealed to it, and a blob under a
+			// phrase stays guessable for as long as it exists. A content vault
+			// takes no passphrase today; one made before the root could.
+			VaultClientCustody::scrubRetiredPassphrase((int)$vault->key);
 			// The vault and every fact that names its key are checked against the
 			// old key, then re-sealed to the new one (FortressAnchorRows::write()).
 			FortressAnchorRows::write('vault', (int)$vault->key, function () use ($db, $vault, $proven_key) {

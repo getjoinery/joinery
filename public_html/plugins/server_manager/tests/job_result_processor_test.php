@@ -3213,6 +3213,30 @@ check(JobResultProcessor::sanitise_host_report(array('conntrack' => 'absent'))['
 check(JobResultProcessor::sanitise_host_report(array('conntrack' => array('count' => '5', 'max' => 0)))['conntrack'] === 'unknown', 'any other shape: unknown');
 check(JobResultProcessor::sanitise_host_report(array())['conntrack'] === null, 'an older node: null');
 
+// vault_unlocker_counts (agent 1.150.4): whole numbers under known names.
+$vc_in = array(
+	'vaults' => array('account' => 40, 'root' => 12, 'content' => 15, 'content_scopes' => 2, 'held_by_server' => 40, 'held_by_client' => 27,
+		'held_by_other' => 0, 'accounts' => 41, 'scope_names' => array('mail', 'drive')),
+	'unlock_rows' => array('passkey' => array('live' => 30, 'retired' => 4, 'label' => 'my phone'), 'recovery' => array('live' => 200, 'retired' => 50, 'live_used' => 7),
+		'passphrase' => array('live' => 3, 'retired' => '9; x'), 'root' => array('live' => 15, 'retired' => 1), 'other' => 0, 'reserved' => 2),
+	'passphrase_root_with_content' => 6, 'retired_passphrase_unscrubbed' => 5, 'user_ids' => array(7, 9));
+$vc = JobResultProcessor::sanitise_vault_unlocker_counts($vc_in);
+check($vc['read'] === true && $vc['vaults']['content_scopes'] === 2 && $vc['unlock_rows']['recovery'] === array('live' => 200, 'retired' => 50, 'live_used' => 7)
+	&& $vc['unlock_rows']['passphrase'] === array('live' => 3, 'retired' => null)
+	&& !isset($vc['user_ids']) && !isset($vc['vaults']['scope_names']) && !isset($vc['unlock_rows']['passkey']['label'])
+	&& strpos(json_encode($vc), 'phone') === false && strpos(json_encode($vc), 'mail') === false,
+	'vault counts: whole numbers under known names; a name, a label or an id list does not pass', json_encode($vc));
+check($vc['verdict'] === '6 accounts hold browser-held content under a vault a passphrase still opens; 5 removed passphrases still hold a wrapped secret.',
+	'the first line says what needs doing', $vc['verdict']);
+$vc_in['passphrase_root_with_content'] = 0; $vc_in['retired_passphrase_unscrubbed'] = 0;
+check(strpos(JobResultProcessor::sanitise_vault_unlocker_counts($vc_in)['verdict'], 'No account holds') === 0, 'nothing to do says so');
+$vc_in['passphrase_root_with_content'] = 1; $vc_in['retired_passphrase_unscrubbed'] = 1;
+check(JobResultProcessor::sanitise_vault_unlocker_counts($vc_in)['verdict'] === '1 account holds browser-held content under a vault a passphrase still opens; 1 removed passphrase still holds a wrapped secret.',
+	'one of each reads as one');
+unset($vc_in['retired_passphrase_unscrubbed']);
+check(JobResultProcessor::sanitise_vault_unlocker_counts($vc_in)['verdict'] === 'The counts were not all read.'
+	&& JobResultProcessor::sanitise_vault_unlocker_counts(array('vaults' => 'x')) === array('read' => false),
+	'a missing count is not read as zero, and an answer with no counts is not read');
 $ww = JobResultProcessor::sanitise_web_workers(array(
 	'site' => 'mysite.example<b>',
 	'apache' => array('busy' => 7, 'idle' => 0, 'slots' => 10, 'scoreboard' => array('writing' => 2, 'bogus' => 9)),

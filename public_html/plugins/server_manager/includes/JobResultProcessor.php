@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.186 - process_vault_unlocker_counts (agent 1.150.4): the vault and unlock-row counts held to whole numbers, with a line a person reads first
  * @version 1.185 - web_workers keeps the pool's slow_requests and slowlog_seconds (web_workers.sh 1.4)
  * @version 1.184 - a host report's data_root_script keeps mountpoint (host_report 1.61): how the data root's own mount point stands underneath it, one of six words
  * @version 1.183 - process_update_database (agent 1.150.3): the schema pass's migrations and schema changes, and why a failed one failed
@@ -4623,6 +4624,77 @@ HTML;
 		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
 		$text = (is_array($data) && isset($data['output'])) ? (string)$data['output'] : '';
 		$job->set('mjb_result', json_encode(SiteValidationsResult::from_output($text)));
+		$job->save();
+	}
+
+	/**
+	 * A vault_unlocker_counts job's result (agent 1.150.4): every value a
+	 * whole number or null, under the names the agent sends and no others.
+	 * Pure; the processor test drives it.
+	 *
+	 * vaults: account (the one the server can open), root (the browser-held
+	 * one every unlock method opens), content (any other scope) and
+	 * content_scopes (how many different ones), held_by_server / _client /
+	 * _other, accounts (accounts with any vault, removed ones included). unlock_rows: passkey,
+	 * recovery, passphrase and root as {live, retired} (recovery also
+	 * live_used), other (a type the site does not write) and reserved (rows
+	 * a request left unfinished). passphrase_root_with_content: accounts whose
+	 * root vault a passphrase still opens while they hold a content vault.
+	 * retired_passphrase_unscrubbed: removed passphrase rows that still hold a
+	 * wrapped secret.
+	 */
+	public static function sanitise_vault_unlocker_counts($d) {
+		if (!is_array($d) || !is_array($d['vaults'] ?? null) || !is_array($d['unlock_rows'] ?? null)) {
+			return ['read' => false];
+		}
+		$nat = function ($v) { return is_int($v) && $v >= 0 ? $v : null; };
+		$vaults = [];
+		foreach (['account', 'root', 'content', 'content_scopes', 'held_by_server', 'held_by_client', 'held_by_other', 'accounts'] as $k) {
+			$vaults[$k] = $nat($d['vaults'][$k] ?? null);
+		}
+		$rows = [];
+		foreach (['passkey', 'recovery', 'passphrase', 'root'] as $type) {
+			$in = is_array($d['unlock_rows'][$type] ?? null) ? $d['unlock_rows'][$type] : [];
+			$rows[$type] = ['live' => $nat($in['live'] ?? null), 'retired' => $nat($in['retired'] ?? null)];
+		}
+		$rows['recovery']['live_used'] = $nat($d['unlock_rows']['recovery']['live_used'] ?? null);
+		$rows['other'] = $nat($d['unlock_rows']['other'] ?? null);
+		$rows['reserved'] = $nat($d['unlock_rows']['reserved'] ?? null);
+		$out = ['read' => true, 'vaults' => $vaults, 'unlock_rows' => $rows,
+			'passphrase_root_with_content'  => $nat($d['passphrase_root_with_content'] ?? null),
+			'retired_passphrase_unscrubbed' => $nat($d['retired_passphrase_unscrubbed'] ?? null)];
+		$out['verdict'] = self::vault_unlocker_counts_verdict($out);
+		return $out;
+	}
+
+	/** One line a person reads first, from a sanitised vault_unlocker_counts result. */
+	public static function vault_unlocker_counts_verdict(array $r) {
+		$root = $r['vaults']['root'] ?? null;
+		$open = $r['passphrase_root_with_content'] ?? null;
+		$left = $r['retired_passphrase_unscrubbed'] ?? null;
+		if ($open === null || $left === null) {
+			return 'The counts were not all read.';
+		}
+		$plural = function ($n, $one, $many) { return $n . ' ' . ($n === 1 ? $one : $many); };
+		$parts = [];
+		if ($open > 0) {
+			$parts[] = $plural($open, 'account holds', 'accounts hold') . ' browser-held content under a vault a passphrase still opens';
+		}
+		if ($left > 0) {
+			$parts[] = $plural($left, 'removed passphrase still holds', 'removed passphrases still hold') . ' a wrapped secret';
+		}
+		if ($parts) {
+			return ucfirst(implode('; ', $parts)) . '.';
+		}
+		if ($root === 0 && ($r['vaults']['account'] ?? null) === 0) {
+			return 'This site has no vaults.';
+		}
+		return 'No account holds browser-held content under a vault a passphrase opens, and no removed passphrase holds a wrapped secret.';
+	}
+
+	private static function process_vault_unlocker_counts($job) {
+		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
+		$job->set('mjb_result', json_encode(self::sanitise_vault_unlocker_counts($data)));
 		$job->save();
 	}
 

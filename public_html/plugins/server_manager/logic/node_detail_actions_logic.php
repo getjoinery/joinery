@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.112 - vault_unlocker_counts: the Diagnostics tab's Vault counts button
  * @version 1.111 - update_database: the Actions menu's Run Database Update, the site's schema pass alone
  * @version 1.110 - site_validations: the Diagnostics tab's Validations button, at most once in ten minutes
  * @version 1.109 - unit_journal takes a window (ago_minutes, window_minutes) and a count
@@ -284,6 +285,7 @@ class NodeDetailActions {
 		'page_probe'               => 'diagnostics',
 		'net_health'               => 'diagnostics',
 		'web_workers'              => 'diagnostics',
+		'vault_unlocker_counts'    => 'diagnostics',
 		'quiet_check'              => 'diagnostics',
 		'site_validations'         => 'diagnostics',
 		'edge_vs_origin'           => 'diagnostics',
@@ -739,6 +741,7 @@ class NodeDetailActions {
 			case 'refresh_site_containers':
 			case 'net_health':
 			case 'web_workers':
+			case 'vault_unlocker_counts':
 			case 'quiet_check':
 			case 'reboot_machine':
 			case 'disable_root_login': {

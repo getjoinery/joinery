@@ -276,7 +276,19 @@ $session->set_api_user($owner_id);
 // ---------------------------------------------------------------------------
 section('the commit makes the new key the key');
 // ---------------------------------------------------------------------------
+// A passphrase row on the old key, as a content vault made before the root
+// could hold: the commit retires it and leaves no blob behind.
+$crb_vault = VaultClientCustody::loadVault($owner_id, 'drive');
+$crb_phrase = new UserEncryptionWrapping(NULL);
+$crb_phrase->set('uew_uev_user_encryption_vault_id', (int)$crb_vault->key);
+$crb_phrase->set('uew_unlocker_type', UserEncryptionWrapping::TYPE_PASSPHRASE);
+$crb_phrase->set('uew_wrapped_secret_key', 'a-wrapped-secret-under-a-phrase');
+$crb_phrase->set('uew_key_generation', 1);
+$crb_phrase->save();
 $done = VaultClientRotation::commit($owner_id, 'drive');
+$crb_after = new UserEncryptionWrapping((int)$crb_phrase->key, TRUE);
+check($crb_after->get('uew_delete_time') !== null && (string)$crb_after->get('uew_wrapped_secret_key') === VaultClientCustody::SCRUBBED,
+	'a passphrase row on the old key is retired and scrubbed by the commit', (string)$crb_after->get('uew_wrapped_secret_key'));
 check(($done['key_generation'] ?? null) === 2, 'the vault is on generation 2');
 $st = VaultClientCustody::statusPayload($owner_id, 'drive');
 check($st['public_key'] === $new_pub && $st['pending_key_generation'] === null, 'the pending key is the key');
