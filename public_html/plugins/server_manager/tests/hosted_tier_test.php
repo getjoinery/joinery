@@ -606,6 +606,17 @@ $disk_node->set('mgn_last_status_data', json_encode(array('disk_usage_percent' =
 $disk_node->save();
 check(HostedTrialWatch::disk_percent($disk_node) === 83,
 	'and once it has, that is the figure the banner shows');
+// A server with a data pool: the site lives on the pool, and the root
+// filesystem's figure counts the pool's reserved image (82% on a new site).
+$disk_node->set('mgn_last_host_report', json_encode(array('disk_pool' => array(
+	'used_bytes' => 496754688, 'avail_bytes' => 16616005632, 'total_bytes' => 17112760320))));
+$disk_node->save();
+check(HostedTrialWatch::disk_percent($disk_node) === 3,
+	'where the site has a data pool, the banner shows the pool\'s figure, not the root filesystem\'s',
+	(string)HostedTrialWatch::disk_percent($disk_node));
+$disk_node->set('mgn_last_host_report', json_encode(array('disk_pool' => null)));
+$disk_node->save();
+check(HostedTrialWatch::disk_percent($disk_node) === 83, 'a report with no pool falls back to the status check\'s figure');
 
 // A site on a shared host shows its own disk, read now against its allowance
 // (hosting_paid_launch B6): the node's copy is the host's view and an hour old.
@@ -882,6 +893,31 @@ foreach (array('order', 'buyer') as $origin) {
 }
 
 // ---------------------------------------------------------------------------
+section('A site waiting for its buyer\'s address record is not a monitoring problem');
+// Built on the buyer's own domain, records listed for them, no certificate
+// yet and the name not pointing here: Your Sites is asking the buyer, and the
+// monitor waits rather than raising an incident (getjoinery T6, 2026-12-15).
+$wait_node = ht_node('httest-wait-' . $suffix);
+$wait_node->set('mgn_container_name', '');
+$wait_node->set('mgn_uptime_enabled', true);
+$wait_node->set('mgn_uptime_last_error', 'Could not resolve host: httest-wait-' . $suffix . '.example.com');
+$wait_node->save();
+$wait_prov = ht_provision('httest-wait-' . $suffix, 'operator', array(
+	'cvp_status' => 'done', 'cvp_mgn_managed_node_id' => (int)$wait_node->key, 'cvp_site_dns_time' => gmdate('Y-m-d H:i:s')));
+check(NodeMonitorHealth::awaiting_buyer_address($wait_node), 'built, listed, no certificate, the name not here: waiting');
+$ev = NodeMonitorHealth::evaluate($wait_node);
+check($ev['is_problem'] === false && $ev['state'] === NodeMonitorHealth::STATE_PENDING,
+	'and the monitor reads it as pending, not misconfigured', json_encode($ev));
+$wait_node->set('mgn_ssl_state', 'active');
+$wait_node->save();
+check(!NodeMonitorHealth::awaiting_buyer_address($wait_node), 'a certificate issued proves the name reaches it: checked again');
+check(NodeMonitorHealth::evaluate($wait_node)['is_problem'] === true, 'and the recorded error is a problem once more');
+$wait_node->set('mgn_ssl_state', '');
+$wait_prov->set('cvp_site_dns_time', null);
+$wait_prov->save();
+$wait_node->save();
+check(!NodeMonitorHealth::awaiting_buyer_address($wait_node), 'records not yet listed for the buyer: not waiting on them');
+
 section('Cleanup');
 
 check(true, 'fixtures were created inside the transaction');

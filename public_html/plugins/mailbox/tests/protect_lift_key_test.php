@@ -18,6 +18,7 @@
  *    existing key alone.
  *
  * @version 1.3 - the list's own name refused, the locale, a damaged list put right, three asks at once
+ * @version 1.3 - managed_domain_prepare.php switches the mailbox on with the domain it registers
  * @version 1.2 - the add-only install (a box that fronts no relay) and managed_domain_prepare.php's use of it
  * @version 1.1 - Make a signing key on the Setup row
  * @version 1.0
@@ -52,6 +53,10 @@ $prepare = (string)file_get_contents(PathHelper::getIncludePath('plugins/mailbox
 check(strpos($prepare, 'sudo') === false || strpos($prepare, "'sudo -n '") === false, 'managed_domain_prepare.php runs no script of its own through sudo');
 check(strpos($prepare, 'mailbox_provision_local_signing_key($domain)') !== false && strpos($prepare, '!$sealed') !== false,
 	'not root, it asks the add helper for the key, and never for a domain locked to a sealed key');
+$prov_at = strpos($prepare, 'mailbox_provision_domain($domain)');
+$on_at = strpos($prepare, "Setting::put('mailbox_enabled', '1')");
+check($prov_at !== false && $on_at !== false && $on_at > $prov_at,
+	'registering the domain for receiving also switches the mailbox on: off, every message to it is deferred until it expires');
 $sandbox = sys_get_temp_dir() . '/dkim_add_' . bin2hex(random_bytes(4));
 mkdir($sandbox . '/bin', 0755, true);
 // The helper's own paths moved under the sandbox, and chown a stand-in: the

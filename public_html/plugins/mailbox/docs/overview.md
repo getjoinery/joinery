@@ -6392,7 +6392,8 @@ authorization. The setup wizard's one-go apply (`wizard_provision` in
 the same idea, run **on this box** by a management node that just registered a
 domain on the owner's behalf
 ([Server Manager § Managed Domain Registration](../../server_manager/docs/overview.md)).
-It calls `mailbox_provision_domain()`, makes sure a DKIM signing key exists
+It calls `mailbox_provision_domain()`, switches the mailbox on (`mailbox_enabled`:
+off, every message for the domain is deferred until it expires), makes sure a DKIM signing key exists
 (`provision_dkim.sh`, which never regenerates an existing key), and prints one
 JSON line:
 

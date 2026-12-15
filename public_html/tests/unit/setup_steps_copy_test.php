@@ -51,12 +51,14 @@ check(($keys[0] ?? '') === 'zz_order_probe', 'a callable order is called and sor
 check(is_int(SetupSteps::steps()[0]['order']), 'and steps() hands back the resolved number, not the callable');
 
 // A site its management node backs up runs no backup until the owner's key
-// exists, so there the key step comes right after the secure connection.
+// exists, so there the key step comes early: right after sign-in security,
+// because saving the key needs an administrator with a second factor.
 $backups = SetupSteps::get('backups');
 check(is_callable($backups['order'] ?? null), 'the Backups step decides its place from whether the site is managed');
-check(call_user_func($backups['order']) === (ManagementNodeStatus::backs_up_this_site() ? 6 : 80),
-	'early (6, after the secure connection at 5) on a managed site, near the end (80) otherwise');
-check(SetupSteps::get('https')['order'] === 5, 'the secure connection the in-browser key needs still comes first');
+check(call_user_func($backups['order']) === (ManagementNodeStatus::backs_up_this_site() ? 11 : 80),
+	'early (11, after sign-in security at 10) on a managed site, near the end (80) otherwise');
+check(SetupSteps::get('signin_security')['order'] < 11 && SetupSteps::get('https')['order'] < 11,
+	'the second factor saving the key needs, and the secure connection generating it needs, both come first');
 
 section('A managed site is backed up by its management node only when that node keeps backups for it');
 harness_set_setting_mem('agent_join_state', json_encode(array('status' => 'connected', 'manager_url' => 'https://plane.example')));

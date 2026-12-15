@@ -46,6 +46,8 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.47 - on a managed site Backups comes right after sign-in security (11), not before it: saving the
+ *                recovery key needs an administrator with a second factor (getjoinery T6, 2026-12-15)
  * @version 1.46 - the post_quantum step is gone: every supported server meets its floor, and Vault Health still reports one that does not
  * @version 1.45 - the backups step's three intros are one or two short sentences each
  * @version 1.44 - the calendar step's opening line is one sentence
@@ -1195,10 +1197,12 @@ class SetupSteps {
 			'scope' => 'site',
 			// A site its management node backs up takes no backup at all until
 			// the owner's recovery key exists (BackupRunner::plan_manager), so
-			// there the key comes early rather than near the end: right after the
-			// secure connection (5), which the in-browser key generation needs.
+			// there the key comes early rather than near the end: right after
+			// sign-in security (10). Saving the key needs an administrator with a
+			// second factor, which that step sets up, and the in-browser key
+			// generation needs the secure connection (5) before it.
 			'order' => function (): int {
-				return ManagementNodeStatus::backs_up_this_site() ? 6 : 80;
+				return ManagementNodeStatus::backs_up_this_site() ? 11 : 80;
 			},
 			// A site backed up by its management node owes nothing here — the
 			// proof is the manager-profile history rows every fleet run writes

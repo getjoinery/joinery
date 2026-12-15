@@ -13,6 +13,8 @@
  * It also reports backup recovery problems on this management node
  * (backup_recovery_problems), which the dashboard shows.
  *
+ * @version 1.32 - a site built on its buyer's own domain that waits for their address record is pending, not
+ *                 misconfigured: it raised a monitoring incident on every new own-domain site (getjoinery, 2026-12-15)
  * @version 1.31 - a daily backup is overdue two days and RUN_GRACE_SECONDS after the last success, not two days to the
  *                 second: one skipped night raised "Backups have stopped" for the four minutes the next night's run
  *                 took (dev.getjoinery.com, 2026-12-03)
@@ -124,6 +126,44 @@ class NodeMonitorHealth {
 	];
 
 	/**
+	 * Whether a node is a site we built on its buyer's own domain that waits
+	 * for the buyer's address record: its records are listed for the buyer,
+	 * the name is not one we registered and published, no certificate has
+	 * been issued (which would prove the name reaches the server), and the
+	 * name does not resolve to the server.
+	 */
+	public static function awaiting_buyer_address($node): bool {
+		if ((string)$node->get('mgn_ssl_state') === 'active' || !class_exists('CustomerCloudProvision')) {
+			return false;
+		}
+		$provision = CustomerCloudProvision::latest_for_node((int)$node->key);
+		if ($provision === null || (string)$provision->get('cvp_status') !== 'done' || $provision->is_pre_payment()) {
+			return false;
+		}
+		if (!ProvisionBuyerDns::applies($provision) || !ProvisionBuyerDns::listed($provision)) {
+			return false;
+		}
+		// Once the name points here it is checked, certificate or not: a
+		// certificate that fails on its own is the monitor's to report.
+		$packed = @inet_pton(JobResultProcessor::dns_target_ip($node));
+		if ($packed === false) {
+			return false;
+		}
+		try {
+			$domain = (string)$provision->get('cvp_domain');
+			$resolved = strlen($packed) === 16 ? DnsResolver::getAaaa($domain) : DnsResolver::getA($domain);
+		} catch (DnsLookupException $e) {
+			return true;
+		}
+		foreach ($resolved as $address) {
+			if (@inet_pton($address) === $packed) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
 	 * Evaluate one node.
 	 *
 	 * @return array{state:string, label:string, detail:string, is_problem:bool}
@@ -136,6 +176,15 @@ class NodeMonitorHealth {
 		if (!ManagedNode::is_operational_from($node)) {
 			return self::result(self::STATE_DISABLED, 'Not monitored',
 				'This node is not a working site (' . $node->get('mgn_install_state') . '), so its uptime is not checked.', false);
+		}
+
+		// A site we built on its buyer's own domain cannot be reached by name
+		// until the buyer adds its address record, which can take days; Your
+		// Sites is asking them. It is waiting, not broken, until its
+		// certificate is issued.
+		if (self::awaiting_buyer_address($node)) {
+			return self::result(self::STATE_PENDING, 'Waiting for the address record',
+				'The site is built and waits for its buyer to point the domain at it (Your Sites lists the record); it is checked once its certificate is issued.', false);
 		}
 
 		// Can this check type reach anything at all, as configured?

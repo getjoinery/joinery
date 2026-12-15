@@ -39,6 +39,8 @@
  * unsigned events and would duplicate a decision the provider already makes
  * with better information.
  *
+ * @version 1.14 - the disk row reads the data pool where the site has one: the root filesystem's figure counted the
+ *                 pool's reserved image and read 82% on a new site (getjoinery T6, 2026-12-15)
  * @version 1.13 - the banner carries an AI credit row, with Buy more AI credit (specs/hosted_ai_credit.md)
  * @version 1.12 - the plan row records the paying line only when this site's store sold it, and reads its period end the same way (hosting_after_purchase B11)
  * @version 1.11 - a held Starter site whose backups were pruned is marked ready to remove (htr_remove_ready_time)
@@ -837,8 +839,18 @@ class HostedTrialWatch {
 		return ($node->key && !$node->get('mgn_delete_time')) ? $node : null;
 	}
 
-	/** The node's own disk figure, from its last status check, or null. */
+	/** The site's disk figure: its data pool's from the last host report, else the node's from its last status check, or null. */
 	public static function disk_percent($node) {
+		// A server whose site lives on a data pool (a whole-disk data root)
+		// keeps the site's files and database there. The root filesystem holds
+		// the pool's reserved image as well, so its figure reads nearly full on
+		// a new site; the pool's is the one the buyer's site fills.
+		$report = json_decode((string)$node->get('mgn_last_host_report'), true);
+		$pool = is_array($report) ? ($report['disk_pool'] ?? null) : null;
+		if (is_array($pool) && is_numeric($pool['total_bytes'] ?? null) && (float)$pool['total_bytes'] > 0
+				&& is_numeric($pool['used_bytes'] ?? null)) {
+			return (int)round(100 * (float)$pool['used_bytes'] / (float)$pool['total_bytes']);
+		}
 		$status = json_decode((string)$node->get('mgn_last_status_data'), true);
 		if (!is_array($status)) {
 			return null;

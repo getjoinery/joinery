@@ -18,7 +18,7 @@
  * Three steps, all idempotent — re-running for a prepared domain changes
  * nothing and just reprints the plan:
  *
- *   1. register the domain for receiving (mailbox_provision_domain)
+ *   1. register the domain for receiving (mailbox_provision_domain) and switch the mailbox on
  *   2. make sure a DKIM signing key exists for it
  *   3. print the record set InboundEmailSetupCheck::dnsPlan() prescribes
  *
@@ -33,6 +33,8 @@
  *
  * Usage: php plugins/mailbox/utils/managed_domain_prepare.php <domain>
  *
+ * @version 1.6 - switches the mailbox on: a Managed site's domain was registered for receiving with the master
+ *   switch still off, so every message was deferred (getjoinery T6, 2026-12-15)
  * @version 1.5 - run as the web user it makes the signing key through the add-only root helper
  *   (joinery-dkim-add, sudo); as root it runs provision_dkim.sh as before. No key is made for a domain whose
  *   sending is locked to a sealed key
@@ -79,6 +81,13 @@ try {
 	$provisioned = mailbox_provision_domain($domain);
 	if (!empty($provisioned['error'])) {
 		mdp_emit(array('ok' => false, 'error' => (string)$provisioned['error']), 1);
+	}
+	// The management node asking this site to receive mail for the domain is
+	// the consent the setup wizard's address question is elsewhere: with the
+	// master switch off, the mail server takes mail for the domain and the
+	// handler defers every message until it expires.
+	if ((string)Globalvars::get_instance()->get_setting('mailbox_enabled') !== '1') {
+		Setting::put('mailbox_enabled', '1');
 	}
 
 	// ---- 2. A signing key, so outbound mail from this domain can be trusted.
