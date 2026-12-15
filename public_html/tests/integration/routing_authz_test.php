@@ -120,14 +120,14 @@ try {
 	$r = harness_request('GET', '/login', array('follow' => false, 'headers' => array('Cookie: PHPSESSID=' . $issued)));
 	check(stripos($r['header_string'], 'set-cookie: PHPSESSID=') === false, 'an id the server issued is kept', $r['header_string']);
 
-	// A page's background request that arrives on an id the server no longer
-	// has (the id was replaced at sign-in a moment before) is answered with no
-	// session cookie: a late one would overwrite the signed-in cookie.
+	// A page's background request on an id the server no longer has (a page
+	// left open past its session) is given a fresh session, as a page view is.
 	foreach (array('Sec-Fetch-Dest: empty' => 'a fetch', 'X-Requested-With: XMLHttpRequest' => 'an XHR') as $header => $what) {
 		$stale = 'stale' . bin2hex(random_bytes(10));
 		$r = harness_request('GET', '/login', array('follow' => false, 'headers' => array('Cookie: PHPSESSID=' . $stale, $header)));
-		check($r['status'] === 200 && stripos($r['header_string'], 'set-cookie: PHPSESSID=') === false,
-			"$what on a session id the server does not have is sent no session cookie", 'status ' . $r['status']);
+		$given = preg_match('/^set-cookie:\s*PHPSESSID=([^;\s]+)/mi', $r['header_string'], $m) ? $m[1] : '';
+		check($r['status'] === 200 && $given !== '' && $given !== $stale,
+			"$what on a session id the server does not have is given a fresh session", 'status ' . $r['status']);
 	}
 
 	// The code-only password reset gives one answer to every refusal.
@@ -153,12 +153,24 @@ try {
 	$member_jar = harness_jar_new('authz');
 	$staff_jar  = harness_jar_new('authz');
 	$super_jar  = harness_jar_new('authz');
+	harness_request('GET', '/login', array('jar' => $member_jar, 'accept' => null));
+	$replaced_id = (string)harness_jar_cookie($member_jar, 'PHPSESSID');
 	check(harness_web_login($member_jar, $member->get('usr_email'), 'TestPassword_AzM' . $run_id) !== null,
 		'permission-0 member logged in');
 	check(harness_web_login($staff_jar, $staff->get('usr_email'), 'TestPassword_AzS' . $run_id) !== null,
 		'permission-6 staff logged in');
 	check(harness_web_login($super_jar, $super->get('usr_email'), 'TestPassword_AzX' . $run_id) !== null,
 		'permission-10 superadmin logged in');
+
+	// A background request that arrives on the id a sign-in replaced a moment
+	// before is answered with no session cookie: a late one would overwrite
+	// the signed-in cookie.
+	check($replaced_id !== '' && $replaced_id !== harness_jar_cookie($member_jar, 'PHPSESSID'), 'the sign-in replaced the session id');
+	foreach (array('Sec-Fetch-Dest: empty' => 'a fetch', 'X-Requested-With: XMLHttpRequest' => 'an XHR') as $header => $what) {
+		$r = harness_request('GET', '/login', array('follow' => false, 'headers' => array('Cookie: PHPSESSID=' . $replaced_id, $header)));
+		check($r['status'] === 200 && stripos($r['header_string'], 'set-cookie: PHPSESSID=') === false,
+			"$what on the id a sign-in just replaced is sent no session cookie", 'status ' . $r['status']);
+	}
 
 	// /admin/* requires permission 5; /tests/* requires permission 10. An
 	// authenticated user below the bar gets 401 (check_permission throws
