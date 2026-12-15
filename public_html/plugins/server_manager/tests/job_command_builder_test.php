@@ -442,6 +442,43 @@ $threw = false;
 try { JobCommandBuilder::build_run_plugin_installers($ssh_node); } catch (Exception $e) { $threw = true; }
 check($threw, 'an unpaired node is refused run_plugin_installers at build time');
 
+// update_database: the site's schema pass alone (agent 1.150.3). A name and
+// nothing else; refused for a node whose agent lacks the word, for a machine
+// with no site and for a copy.
+$ud_node = jcb_node(array(
+	'mgn_web_root'         => '/var/www/html/jeremytunnell/public_html',
+	'mgn_agent_public_key' => base64_encode(str_repeat("\x08", 32)),
+	'mgn_agent_version'    => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,apply_update,update_database'));
+$ud_built = JobCommandBuilder::build_update_database($ud_node);
+check($ud_built === array('primitive' => 'update_database', 'params' => array()),
+	'update_database is a primitive that carries no parameters', json_encode($ud_built));
+$ud_old = jcb_node(array(
+	'mgn_web_root'         => '/var/www/html/jeremytunnell/public_html',
+	'mgn_agent_public_key' => base64_encode(str_repeat("\x08", 32)),
+	'mgn_agent_version'    => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,apply_update'));
+$ud_why = '';
+try { JobCommandBuilder::build_update_database($ud_old); } catch (Exception $e) { $ud_why = $e->getMessage(); }
+check(strpos($ud_why, 'does not have that word yet (agent 1.150.3)') !== false,
+	'a node whose agent lacks the word is refused, naming the release it arrives in', $ud_why);
+$ud_copy = jcb_node(array(
+	'mgn_web_root'         => '/var/www/html/jeremytunnell/public_html', 'mgn_install_state' => 'copy',
+	'mgn_agent_public_key' => base64_encode(str_repeat("\x08", 32)),
+	'mgn_agent_version'    => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,apply_update,update_database'));
+$ud_why = '';
+try { JobCommandBuilder::build_update_database($ud_copy); } catch (Exception $e) { $ud_why = $e->getMessage(); }
+check(strpos($ud_why, 'is a copy of another site') !== false, 'a copy is refused a database update of its own', $ud_why);
+$ud_switching = jcb_node(array(
+	'mgn_web_root'         => '/var/www/html/jeremytunnell/public_html', 'mgn_install_state' => 'switching',
+	'mgn_agent_public_key' => base64_encode(str_repeat("\x08", 32)),
+	'mgn_agent_version'    => AgentVocabulary::FLOOR, 'mgn_agent_primitives' => 'check_status,apply_update,update_database'));
+$ud_why = '';
+try { JobCommandBuilder::build_update_database($ud_switching); } catch (Exception $e) { $ud_why = $e->getMessage(); }
+check(strpos($ud_why, 'is being switched over to its copy and is frozen') !== false && strpos($ud_why, 'is a copy of') === false,
+	'a site being switched over is refused in its own words: it is the source, not a copy', $ud_why);
+check(ManagementJob::PRIMITIVE_CLAIM_BUDGETS['update_database'] > 30 * 60,
+	'its claim budget is above the agent\'s half-hour timeout');
+check(SmActionLevels::level('node_detail', 'update_database') === 8, 'the action is level 8, as apply_update');
+
 section('Restore jobs travel to the node, and refuse when they cannot');
 
 // Restore moved to the agent channel on 2026-08-30

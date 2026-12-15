@@ -788,6 +788,24 @@ check($kt['kernel_event_times_24h'] === array('conntrack_full' => array('first' 
 	var_export($kt['kernel_event_times_24h'], true));
 check($ke['kernel_event_times_24h'] === null,
 	'a report that carries no event times keeps none');
+// update_database (agent 1.150.3): what the schema pass reported.
+$ud_out = "Added column usr_users.usr_note<br>\n"
+	. 'UPDATE_DATABASE_RESULT: {"migrations":[{"version":"0.8.77","outcome":"applied","rows":3},{"version":"mailbox/0.4","outcome":"failed","rows":null,"sql":"x"}],'
+	. '"schema_changes":["Added column usr_users.usr_note","<b>bold</b>"]}' . "\nDatabase update script failed<br>\n";
+$ud = JobResultProcessor::update_database_result($ud_out);
+check($ud['reported'] === true && $ud['busy'] === false
+	&& $ud['migrations'] === array(array('version' => '0.8.77', 'outcome' => 'applied', 'rows' => 3), array('version' => 'mailbox/0.4', 'outcome' => 'failed', 'rows' => null))
+	&& $ud['schema_changes'] === array('Added column usr_users.usr_note', 'bbold/b'),
+	'update_database: each migration held to version, outcome and rows, each schema change to plain text', var_export($ud, true));
+check(strpos(JobResultProcessor::update_database_stop_reason($ud_out), '1 migration failed: mailbox/0.4.') === 0,
+	'a failed run says which migration failed', JobResultProcessor::update_database_stop_reason($ud_out));
+$ud_busy = JobResultProcessor::update_database_result("update_database is already running in another process. Exiting.\nDatabase update script failed<br>\n");
+check($ud_busy['busy'] === true && $ud_busy['reported'] === false
+	&& strpos(JobResultProcessor::update_database_stop_reason("update_database is already running in another process. Exiting.\n"), 'Nothing was changed.') !== false,
+	'a run turned away by another run says so, and that nothing was changed');
+check(JobResultProcessor::update_database_stop_reason("PHP Fatal error: something\n") === ''
+	&& JobResultProcessor::update_database_result('')['reported'] === false,
+	'a transcript with no result line reports nothing and gives no reason of its own');
 $lb = JobResultProcessor::sanitise_host_report(array('last_boot' => array('booted_at' => 1765000000, 'previous_end' => 'power_key', 'who' => 'root')));
 check($lb['last_boot'] === array('booted_at' => 1765000000, 'previous_end' => 'power_key'),
 	'host_report 1.60\'s last_boot: a time and one word from the closed list, nothing else of it', var_export($lb['last_boot'], true));

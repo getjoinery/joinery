@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.134 - Actions: Run Database Update, the site's schema pass alone (update_database, agent 1.150.3)
  * @version 1.133 - Site tasks: how many are switched on, failed on the last run, never ran or lost their code (check_status cron_health, agent 1.150.1)
  * @version 1.132 - the Host card says when the machine booted and how the run before it ended (host_report 1.60)
  * @version 1.131 - a kernel line says when its events first and last appeared (host_report 1.59)
@@ -279,6 +280,10 @@
 	<input type="hidden" name="action" value="run_plugin_installers">
 	<?php echo SmAdminCsrf::field(); ?>
 </form>
+<form id="update_database_form" method="post" action="<?php echo $base_url; ?>" hidden>
+	<input type="hidden" name="action" value="update_database">
+	<?php echo SmAdminCsrf::field(); ?>
+</form>
 <?php foreach (['nodeActionRebootMachine' => 'reboot_machine',
 	'nodeActionDisableRootLogin' => 'disable_root_login',
 	'nodeActionNeverDoAccept' => 'never_do_accept',
@@ -486,6 +491,14 @@
 			// runner. Its host-scope twin, Run Host Housekeeping, stays.
 			if (JobCommandBuilder::has_primitive($node, 'run_plugin_installers') && trim((string)$node->get('mgn_web_root')) !== ''): ?>
 				<li><a class="dropdown-item" href="#" data-jy-confirm="Run every active plugin's host installer on this node (root, idempotent)? Needed after activating a plugin that configures system services, e.g. the mail stack." data-jy-submit="run_plugin_installers_form">Run Plugin Installers</a></li>
+			<?php endif; ?>
+			<?php
+			// The site's schema pass alone (agent 1.150.3): what an apply runs
+			// after its swap, without the redeploy. Not offered for a machine
+			// with no site, or for a copy.
+			if (JobCommandBuilder::has_primitive($node, 'update_database') && $node->hosts_site()
+				&& !in_array(trim((string)$node->get('mgn_install_state')), array('copy', 'switching'), true)): ?>
+				<li><a class="dropdown-item" href="#" data-jy-confirm="Run the site's database update on this node? It brings the site's tables and columns in line with the release it already has and runs any migration not yet run. No release is installed, and no column or table is dropped." data-jy-submit="update_database_form">Run Database Update</a></li>
 			<?php endif; ?>
 			<?php
 			// fail2ban housekeeping now, through the host runner: the host_converge

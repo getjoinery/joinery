@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.111 - update_database: the Actions menu's Run Database Update, the site's schema pass alone
  * @version 1.110 - site_validations: the Diagnostics tab's Validations button, at most once in ten minutes
  * @version 1.109 - unit_journal takes a window (ago_minutes, window_minutes) and a count
  * @version 1.108 - a switch-over's DNS token is typed once: held sealed from the first press, used by the presses
@@ -299,6 +300,7 @@ class NodeDetailActions {
 		'retry_install'            => 'overview',
 		'provision_ssl'            => 'overview',
 		'run_plugin_installers'    => 'overview',
+		'update_database'          => 'overview',
 		'restart_agent'            => 'api_keys',
 		'set_reverse_dns'          => 'overview',
 		'adopt_cloud_server'       => 'overview',
@@ -1277,6 +1279,17 @@ class NodeDetailActions {
 			case 'run_plugin_installers': {
 				$built = JobCommandBuilder::build_run_plugin_installers($node);
 				$job = ManagementJob::createFromBuild($node->key, 'run_plugin_installers', $built, [], $uid);
+				return self::jobUrl($job);
+			}
+
+			case 'update_database': {
+				try {
+					$built = JobCommandBuilder::build_update_database($node);
+				} catch (Exception $e) {
+					self::fail($session, $page_regex, $e->getMessage());
+					return $base_url . '&tab=overview';
+				}
+				$job = ManagementJob::createFromBuild($node->key, 'update_database', $built, [], $uid);
 				return self::jobUrl($job);
 			}
 

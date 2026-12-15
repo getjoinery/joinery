@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.183 - process_update_database (agent 1.150.3): the schema pass's migrations and schema changes, and why a failed one failed
  * @version 1.182 - host reports keep last_boot (host_report 1.60); restart_since() says a machine booted after a job started
  * @version 1.181 - process_site_validations: a status, a reason and detail words per check, each held to its shape
  *                 (SiteValidationsResult; specs/site_validations_report.md WP4)
@@ -1890,19 +1891,7 @@ class JobResultProcessor {
 		}
 		$ver = function ($v) { return (is_string($v) && preg_match('/^\d+\.\d+\.\d+$/', $v)) ? $v : null; };
 		$str = function ($v, $max) { return mb_substr(preg_replace('/[\x00-\x1f<>]/', '', (string)$v), 0, $max); };
-		$migrations = [];
-		foreach (array_slice((array)($in['migrations'] ?? []), 0, 200) as $m) {
-			if (!is_array($m)) { continue; }
-			$migrations[] = [
-				'version' => $str($m['version'] ?? '', 120),
-				'outcome' => in_array($m['outcome'] ?? '', ['applied', 'failed'], true) ? $m['outcome'] : 'unknown',
-				'rows'    => is_int($m['rows'] ?? null) ? $m['rows'] : null,
-			];
-		}
-		$schema = [];
-		foreach (array_slice((array)($in['schema_changes'] ?? []), 0, 300) as $c) {
-			if (is_scalar($c)) { $schema[] = $str($c, 200); }
-		}
+		list($migrations, $schema) = self::database_facts($in);
 		$plugins = [];
 		foreach (array_slice((array)($in['plugins'] ?? []), 0, 100) as $p) {
 			if (!is_array($p)) { continue; }
@@ -1959,6 +1948,87 @@ class JobResultProcessor {
 			'plugins_total'        => max(count($plugins), (int)($in['plugins_total'] ?? 0)),
 			'truncated'            => ($in['truncated'] ?? false) === true,
 		];
+	}
+
+	/**
+	 * The migrations and schema changes a database update reported, each held
+	 * to its shape: what update_database.php prints as UPDATE_DATABASE_RESULT,
+	 * and what an apply carries on into its APPLY_RESULT.
+	 *
+	 * @return array{0: array, 1: array} migrations [{version, outcome, rows}], schema changes [string]
+	 */
+	private static function database_facts(array $in): array {
+		$str = function ($v, $max) { return mb_substr(preg_replace('/[\x00-\x1f<>]/', '', (string)$v), 0, $max); };
+		$migrations = [];
+		foreach (array_slice((array)($in['migrations'] ?? []), 0, 200) as $m) {
+			if (!is_array($m)) { continue; }
+			$migrations[] = [
+				'version' => $str($m['version'] ?? '', 120),
+				'outcome' => in_array($m['outcome'] ?? '', ['applied', 'failed'], true) ? $m['outcome'] : 'unknown',
+				'rows'    => is_int($m['rows'] ?? null) ? $m['rows'] : null,
+			];
+		}
+		$schema = [];
+		foreach (array_slice((array)($in['schema_changes'] ?? []), 0, 300) as $c) {
+			if (is_scalar($c)) { $schema[] = $str($c, 200); }
+		}
+		return [$migrations, $schema];
+	}
+
+	/**
+	 * An update_database job (agent 1.150.3): the site's schema pass, run alone.
+	 * Its result is what the pass reported in its UPDATE_DATABASE_RESULT line:
+	 * {reported, migrations, schema_changes, busy}. A failed run's message says
+	 * why in plain words where the transcript does: another run held the lock
+	 * (nothing was changed), or how many migrations failed. The agent masked
+	 * the transcript on the node.
+	 */
+	private static function process_update_database($job) {
+		$output = (string)($job->get('mjb_output') ?: '');
+		$job->set('mjb_result', json_encode(self::update_database_result($output)));
+		if ((string)$job->get('mjb_agent_outcome') === 'failed' || (string)$job->get('mjb_status') === 'failed') {
+			$why = self::update_database_stop_reason($output);
+			if ($why !== '') {
+				$job->set('mjb_error_message', $why);
+			}
+		}
+		$job->save();
+	}
+
+	/** What an update_database transcript reported. Public: the test drives it. */
+	public static function update_database_result($output): array {
+		$data = self::extract_api_envelope_data($output);
+		$text = (is_array($data) && isset($data['output'])) ? (string)$data['output'] : (string)$output;
+		$line = null;
+		foreach (preg_split('/\r?\n/', $text) as $l) {
+			if (strpos($l, 'UPDATE_DATABASE_RESULT: ') === 0) { $line = substr($l, strlen('UPDATE_DATABASE_RESULT: ')); }
+		}
+		$in = ($line !== null) ? json_decode($line, true) : null;
+		list($migrations, $schema) = self::database_facts(is_array($in) ? $in : []);
+		return [
+			'reported'       => is_array($in),
+			'busy'           => strpos($text, 'update_database is already running in another process') !== false,
+			'migrations'     => $migrations,
+			'schema_changes' => $schema,
+		];
+	}
+
+	/** Why a failed update_database run failed, or '' when its transcript does not say. Public: the test drives it. */
+	public static function update_database_stop_reason($output): string {
+		$r = self::update_database_result($output);
+		if ($r['busy']) {
+			return 'Another database update was running on the node (an update in progress runs one), so this one did not start. Nothing was changed. Run it again when that one has finished.';
+		}
+		$failed = [];
+		foreach ($r['migrations'] as $m) {
+			if ($m['outcome'] === 'failed') { $failed[] = $m['version']; }
+		}
+		if ($failed) {
+			return count($failed) . ' migration' . (count($failed) === 1 ? '' : 's') . ' failed: ' . implode(', ', array_slice($failed, 0, 5))
+				. (count($failed) > 5 ? ' and ' . (count($failed) - 5) . ' more' : '')
+				. '. A migration that finished stays finished; the transcript says what each failure was.';
+		}
+		return $r['reported'] ? 'The database update reported errors. The transcript says what they were.' : '';
 	}
 
 	/**

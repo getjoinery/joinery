@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.59 - update_database: the migrations and schema changes the site's schema pass made, or that it had nothing to change
  * @version 1.58 - site_validations: the settings checks, failures first, each with the page that owns it
  * @version 1.57 - a failed job says when its machine booted while the job was running, and how the run before ended (host_report 1.60)
  * @version 1.56 - mail_log_summary: what the mail server complained of, and what is waiting to be sent
@@ -901,6 +902,34 @@ if ($result) {
 			echo '<tr><th>' . htmlspecialchars($words) . '</th><td>' . htmlspecialchars($shown_v) . '</td></tr>';
 		}
 		echo '</tbody></table></div></div>';
+		$result_data = null;
+	} elseif (is_array($result_data) && $job_type === 'update_database' && array_key_exists('reported', $result_data)) {
+		// The site's schema pass alone (agent 1.150.3): what it changed.
+		$ud_h = function ($v) { return htmlspecialchars((string)$v); };
+		$ud_m = is_array($result_data['migrations'] ?? null) ? $result_data['migrations'] : array();
+		$ud_s = is_array($result_data['schema_changes'] ?? null) ? $result_data['schema_changes'] : array();
+		echo '<div class="card mb-3"><div class="card-header"><strong>Database update</strong></div><div class="card-body">';
+		if (!empty($result_data['busy'])) {
+			echo '<div class="alert alert-warning small">Another database update was running on the node, so this one did not start. Nothing was changed.</div>';
+		} elseif (empty($result_data['reported'])) {
+			echo '<div class="small text-muted">The run did not report what it changed. The transcript has every line. A run that was cut off at its time limit may still have finished its last statement on the node: run it again to see where the database stands.</div>';
+		} elseif (!$ud_m && !$ud_s) {
+			echo '<div>Nothing to change: the database already matched the release.</div>';
+		}
+		if ($ud_m) {
+			echo '<div class="mt-2"><strong>Migrations</strong> (' . count($ud_m) . ')</div><ul class="small mb-1">';
+			foreach ($ud_m as $m) {
+				echo '<li class="' . (($m['outcome'] ?? '') === 'failed' ? 'text-danger' : '') . '">' . $ud_h($m['version'] ?? '') . ': ' . $ud_h($m['outcome'] ?? '')
+					. (is_int($m['rows'] ?? null) ? ', ' . (int)$m['rows'] . ' row(s)' : '') . '</li>';
+			}
+			echo '</ul>';
+		}
+		if ($ud_s) {
+			echo '<div class="mt-2"><strong>Schema changes</strong> (' . count($ud_s) . ')</div><ul class="small mb-0">';
+			foreach ($ud_s as $c) { echo '<li>' . $ud_h($c) . '</li>'; }
+			echo '</ul>';
+		}
+		echo '</div></div>';
 		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'site_validations' && !empty($result_data['read'])) {
 		// The site's settings checks (agent 1.150.2): words only; the page that owns each says why.

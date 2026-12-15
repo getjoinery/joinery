@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.195 - build_update_database (agent 1.150.3): the site's schema pass alone, refused for a machine with no site, a copy and a site being switched over
  * @version 1.194 - build_site_validations (agent 1.150.2): the site's settings checks, a status and a reason word
  *                 each (specs/site_validations_report.md WP4)
  * @version 1.193 - log_table_tail takes table=installs, the site's install history, from agent 1.149.4 (LOG_INSTALLS_AGENT)
@@ -2092,6 +2093,52 @@ class JobCommandBuilder {
 	 */
 	public static function build_apply_update_primitive($node) {
 		return ['primitive' => 'apply_update', 'params' => []];
+	}
+
+	/**
+	 * Run the site's own schema pass on the node (agent 1.150.3): its tables,
+	 * columns and the migrations not yet run, for the release it already has.
+	 * What an apply runs after its swap, alone: no release is installed, so a
+	 * table that is behind no longer costs a whole redeploy. It drops no
+	 * column and no table.
+	 */
+	public static function build_update_database($node) {
+		if (!$node->hosts_site()) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' hosts no Joinery site, so it has no database to update.");
+		}
+		// A copy holds its site's data as it was copied; what it becomes is
+		// decided by keeping or discarding it, not by a pass run on it.
+		$state = trim((string)$node->get('mgn_install_state'));
+		if ($state === 'copy') {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' is a copy of another site, so its database is not updated on its own. "
+				. 'Keep or discard the copy first.');
+		}
+		// A site being switched over to its copy is frozen: its last backup
+		// is what the copy becomes, and nothing may change after it. A pass
+		// run before the freeze travels with the data like any other write,
+		// which is why a site that merely has a copy is not refused.
+		if ($state === 'switching') {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' is being switched over to its copy and is frozen, so its database is not "
+				. 'updated now. Run it on the site that is live once the switch-over has finished.');
+		}
+		if (!self::has_primitive($node, 'update_database')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot run a database update on its own: its agent does not have that "
+				. 'word yet (agent 1.150.3). Apply an update to the node, or wait for its agent to update itself.');
+		}
+		return self::build_update_database_primitive($node);
+	}
+
+	/**
+	 * Primitive path: a NAME, and nothing else. The node runs its own
+	 * utils/update_database.php --upgrade as its site's web user; there is no
+	 * table, migration or statement this management node could name.
+	 */
+	public static function build_update_database_primitive($node) {
+		return ['primitive' => 'update_database', 'params' => []];
 	}
 
 	/**

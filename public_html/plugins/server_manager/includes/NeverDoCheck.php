@@ -40,6 +40,7 @@
  * is one string. Those kinds are read as they always were (the alarm), so they
  * alarm no more than before; everything else goes on the review list.
  *
+ * @version 1.4 - update_database joins the job types that explain a change
  * @version 1.3 - install_node leaves the job types that explain a change: no such job runs any more
  * @version 1.2 - a host's job window also counts its own container sites' jobs: a site upgrade there brings
  *                the release the host runs this check from (docker-prod listed its engine files after one)
@@ -97,7 +98,7 @@ class NeverDoCheck {
 	 * missing here costs a false alarm and an Accept, never a miss.
 	 */
 	const EXPLAINING_TYPES = array(
-		'apply_update', 'agent_converge', 'host_converge', 'run_installer', 'run_plugin_installers',
+		'apply_update', 'update_database', 'agent_converge', 'host_converge', 'run_installer', 'run_plugin_installers',
 		'install_security_updates', 'refresh_site_containers', 'recreate_site', 'site_install', 'site_create',
 		'copy_import', 'copy_restore', 'copy_stage', 'move_to_plane', 'fleet_enroll', 'take_node_id',
 		'data_root_encrypt', 'data_root_decrypt', 'data_root_enrol', 'data_root_migrate', 'data_root_rekey',

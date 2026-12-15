@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.26 - update_database is level 8, as apply_update
  * @version 1.25 - site_validations is level 7, as the other observe words
  * @version 1.24 - unlink (stop following an incident) is level 8, as triage
  * @version 1.23 - follow_plane_upgrade_source (Take releases from here) is level 8, as apply_update
@@ -55,7 +56,7 @@ final class SmActionLevels {
 			'site_limits' => 8, 'outbound_limits' => 8, 'run_installer' => 8, 'reclaim_managed_file' => 8,
 			'restore_release_file' => 8, 'repair_release_files' => 8, 'backup_run' => 8, 'save_backup_policy' => 8,
 			'apply_update' => 8, 'apply_update_all_on_host' => 8, 'publish_upgrade' => 8, 'retry_install' => 8,
-			'provision_ssl' => 8, 'run_plugin_installers' => 8, 'restart_agent' => 8, 'set_reverse_dns' => 8,
+			'provision_ssl' => 8, 'run_plugin_installers' => 8, 'update_database' => 8, 'restart_agent' => 8, 'set_reverse_dns' => 8,
 			'follow_plane_upgrade_source' => 8,
 			'save_node' => 8, 'use_reported_site_domain' => 8,
 			// Destructive or key-changing (10)

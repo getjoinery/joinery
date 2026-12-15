@@ -2,6 +2,7 @@
 /**
  * ManagementJob - A queued, running, or completed server management operation.
  *
+ * @version 1.52 - update_database has a claim budget above its half-hour timeout
  * @version 1.51 - rerun() refuses a word asked at most once in a while (site_validations) inside that while
  * @version 1.50 - no step list is run any more (the SSH install executor is gone, specs/server_rollouts.md D9): createJob()
  *                 refuses every one, and BOOTSTRAP_JOB_TYPES is gone
@@ -243,6 +244,7 @@ class ManagementJob extends SystemBase {
 		'backup_run'            => 15720, // 4h20m + slack
 		'upload_backup'         => 5220,  // 85m + slack
 		'run_plugin_installers' => 1020,  // 15m + slack
+		'update_database'       => 1920,  // 30m + slack: an index built on a large table
 		// 15m + slack, the same runner in its single-installer mode: up to
 		// ten minutes waiting for the runner lock behind the timer or an
 		// upgrade, then host_housekeeping.sh, which may apt-install fail2ban.
