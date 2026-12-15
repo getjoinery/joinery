@@ -19,6 +19,8 @@
 #     ordinary signing key when it has none, so switching send protection off
 #     leaves something signing (specs/send_protection_one_press.md WP2)
 #
+# Version: 3.9 - each helper carries this script's version on its second line (# Version: N.N), so a host
+#                report can say which copy is installed without reading the helper
 # Version: 3.8 - the two key helpers (review of 2026-12-10): a name that is the signing list's own (signing.map...)
 #                is refused, where it made the list a directory and ended signing on the box; the list is renamed
 #                in with mv -T and a list found as a directory is put right; LC_ALL=C, so the name check does not
@@ -80,6 +82,7 @@ LISTENER_HELPER="/usr/local/sbin/joinery-mail-listener"
 if [[ "${MODE}" == "full" ]]; then
 cat > "${LISTENER_HELPER}" <<'LISTENERHELPER'
 #!/bin/bash
+# Version: 3.9
 # Its own search path, the one stock sudo hands it (secure_path): the web user
 # runs this as root, so no tool it calls by name is looked up where the caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
@@ -175,6 +178,7 @@ DKIM_REMOVE_HELPER="/usr/local/sbin/joinery-dkim-remove"
 if [[ "${MODE}" == "full" ]]; then
 cat > "${DKIM_REMOVE_HELPER}" <<'DKIMREMOVEHELPER'
 #!/bin/bash
+# Version: 3.9
 # Its own search path, the one stock sudo hands it (secure_path): the web user
 # runs this as root, so no tool it calls by name is looked up where the caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH
@@ -255,6 +259,7 @@ fi
 DKIM_ADD_HELPER="/usr/local/sbin/joinery-dkim-add"
 cat > "${DKIM_ADD_HELPER}" <<'DKIMADDHELPER'
 #!/bin/bash
+# Version: 3.9
 # Its own search path, the one stock sudo hands it (secure_path): the web user
 # runs this as root, so no tool it calls by name is looked up where the caller says.
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin; export PATH

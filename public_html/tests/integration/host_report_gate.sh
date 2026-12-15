@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,mail_helpers,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -615,6 +615,32 @@ chk "addresses: the public ones on the default route's interface, each once, low
 chk "  a default route through a tunnel or VPN names no address, whatever the device holds" "$(GATE_IP=vpn fn emit_addresses)" '{"v4":[],"v6":[]}'
 chk "  an ip that does not answer: unknown, never an empty list" "$(GATE_IP=broken fn emit_addresses)" '"unknown"'
 rm -f "$T/bin/ip"
+# The mail plugin's root helpers and sudoers files (host_report 1.63): facts
+# about each file, its version by shape, and no line of any of them.
+sed -n -e '/^MAIL_HELPER_DIR=/p' -e '/^MAIL_HELPER_SUDOERS_DIR=/p' -e '/^MAIL_HELPERS=/p' -e '/^MAIL_HELPER_OWNER=/p' \
+    -e '/^\[\[ "\$MAIL_HELPER_OWNER" /p' -e '/^mail_helper_roots_alone() {/p' -e '/^emit_mail_helpers() {/,/^}/p' "$SCRIPT" >> "$T/fns.sh"
+MH="$T/mh"; mkdir -p "$MH/sbin" "$MH/sudoers"; chmod 755 "$MH/sbin"
+# The gate is not root: its own user stands in for root as the owner.
+mh() { HOST_REPORT_SBIN="$MH/sbin" HOST_REPORT_SUDOERS="$MH/sudoers" HOST_REPORT_HELPER_OWNER="$(id -u)" fn emit_mail_helpers; }
+chk "mail_helpers: a machine with no helper and no sudoers file says none" "$(mh)" '"none"'
+printf '#!/bin/bash\n# Version: 3.9\necho SECRETLINE\n' > "$MH/sbin/joinery-mail-listener"; chmod 755 "$MH/sbin/joinery-mail-listener"
+printf '#!/bin/bash\n# Version: 3.9; rm -rf "x"\n' > "$MH/sbin/joinery-dkim-remove"; chmod 775 "$MH/sbin/joinery-dkim-remove"
+ln -s /bin/true "$MH/sbin/joinery-dkim-add"
+printf 'www-data ALL=(root) NOPASSWD: /SECRETRULE\n' > "$MH/sudoers/joinery-relay"
+out="$(mh)"
+chk "  each helper by name: one that is the owner's alone is read for its version; one group can write, and a link, never are; each sudoers file there or not" "$out" \
+    '{"helpers":[{"name":"joinery-mail-listener","present":true,"root_only":true,"version":"3.9"},{"name":"joinery-dkim-remove","present":true,"root_only":false,"version":"unreadable"},{"name":"joinery-dkim-add","present":true,"root_only":false,"version":"unreadable"}],"sudoers":{"relay":true,"dkim_add":false}}'
+printf '#!/bin/bash\n# Version: 3.9\n' > "$MH/sbin/joinery-dkim-remove"
+chk "  a helper with a good version line that group can write: not opened, unreadable (reviewer2 B1)" \
+    "$(mh | grep -o '"name":"joinery-dkim-remove","present":true,"root_only":false,"version":"[a-z0-9.]*"')" '"name":"joinery-dkim-remove","present":true,"root_only":false,"version":"unreadable"'
+chk "  with the real owner test (root), nothing here is root's, so nothing is opened" \
+    "$(HOST_REPORT_SBIN="$MH/sbin" HOST_REPORT_SUDOERS="$MH/sudoers" fn emit_mail_helpers | grep -c '"version":"3.9"')" "$([ "$(id -u)" = 0 ] && echo 1 || echo 0)"
+chmod 775 "$MH/sbin"
+chk "  a folder another user can write: no helper in it is root's alone, and none is opened" "$(mh | grep -c -e '"root_only":true' -e '"version":"3.9"')" "0"
+chmod 755 "$MH/sbin"
+chk "  no line of a helper or a sudoers file leaves" "$(grep -c -E 'SECRET|NOPASSWD|rm -rf' <<< "$out")" "0"
+chk "  root's alone means owned by root with no write bit for group or other" \
+    "$(for st in '0 755' '0 750' '0 700' '0 775' '0 757' '33 755' '0 4755' '0 0755x' '0 55'; do fn mail_helper_roots_alone "$st" && printf y || printf n; done)" "yyynnnynn"
 # When each kind first and last appeared (host_report 1.59): times only.
 KE_COUNTS='{"oom":1,"enospc":2,"io_error":0,"kernel_warning":3,"conntrack_full":0,"syn_flood":0}'
 chk "each kind counted above zero carries its first and last time, a kind at zero none" "$(fn emit_kernel_event_times "$KE_COUNTS")" \

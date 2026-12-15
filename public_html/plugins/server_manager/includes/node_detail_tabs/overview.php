@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.138 - Services: a Mail helpers row (host_report 1.63 mail_helpers): which of the mail plugin's root helpers are installed, their version, and a warning for one that is not root's alone
  * @version 1.137 - Clear is offered for a failed cloud-init unit (clearable_units_for); Why? is not, since its journal is not read
  * @version 1.136 - Data root: a folder that could not be locked or reached is tried again every minute, and the line says so
  * @version 1.135 - Data root: a line where the folder underneath it is not locked (host_report 1.61)
@@ -1392,6 +1393,39 @@
 						. SmAdminCsrf::field() . '</form>';
 				}
 				echo '</td></tr>';
+			}
+			// The mail plugin's root helpers (host_report 1.63), where the
+			// machine has any: what is installed, and one that is not root's
+			// alone, which the web user could then rewrite and run as root.
+			$mh = $hr['mail_helpers'] ?? null;
+			if (is_array($mh)) {
+				$mh_bits = array();
+				$mh_loose = array();
+				$mh_unversioned = false;
+				foreach ($mh['helpers'] as $mh_h) {
+					if (!$mh_h['present']) {
+						continue;
+					}
+					if (!$mh_h['root_only']) {
+						// The node does not open a helper that is not root's alone.
+						$mh_loose[] = $mh_h['name'];
+						$mh_bits[] = $mh_h['name'] . ' (not read)';
+					} elseif ($mh_h['version'] === 'unreadable') {
+						$mh_unversioned = true;
+						$mh_bits[] = $mh_h['name'] . ' (no version on it)';
+					} else {
+						$mh_bits[] = $mh_h['name'] . ' ' . $mh_h['version'];
+					}
+				}
+				$mh_rules = array_keys(array_filter(array('the relay rule' => $mh['sudoers']['relay'], 'the signing key rule' => $mh['sudoers']['dkim_add'])));
+				list($text, $cls) = $mh_loose ? array('Not root\'s alone', 'danger') : ($mh_bits ? array('Installed', 'success') : array('Rule without a helper', 'warning'));
+				echo '<tr><td>Mail helpers <span class="text-muted small">run as root for the site\'s mail</span></td>';
+				echo '<td><span class="badge bg-' . $cls . '">' . htmlspecialchars($text) . '</span>'
+					. '<div class="small text-muted">' . htmlspecialchars(($mh_bits ? implode(', ', $mh_bits) : 'no helper installed')
+						. '; sudo rule: ' . ($mh_rules ? implode(' and ', $mh_rules) : 'none')
+						. ($mh_loose ? '. ' . implode(', ', $mh_loose) . ' can be changed by a user other than root (it, or the folder it is in), and the web user may run it as root: run the mail setup again' : '')
+						. ($mh_unversioned ? '. A helper with no version was installed by an older mail setup; the next mail setup run replaces it' : ''))
+					. '</div></td><td></td></tr>';
 			}
 			// The mail apps gateway (host_report 1.20), where it is installed.
 			// Idle by design while no site has mail apps on; otherwise it must

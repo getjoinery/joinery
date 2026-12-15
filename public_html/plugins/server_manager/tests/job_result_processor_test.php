@@ -596,7 +596,7 @@ $hostile = array(
 	'surprise' => 'key',
 );
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 44 && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 45 && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
@@ -605,6 +605,24 @@ check(!isset($capped['surprise']) && count($capped) === 44 && array_key_exists('
 	'unknown keys are dropped and every known key is present (data_root_encryption, host_restrictions, data_root_script, data_root_stopped, data_root_provider_layer, boot_id, site_engine, hardening, site_refresh, security_pending, services_needing_restart, sites, script_version among them)', var_export(array_keys($capped), true));
 check($capped['parser_jail'] === array('state' => 'refused', 'reason' => 'Landlock ABI 4'), 'a parser jail reason keeps plain text only', var_export($capped['parser_jail'], true));
 check($capped['hostname'] === 'web1scriptrm', 'a hostname keeps only letters, digits, dots and hyphens', var_export($capped['hostname'], true));
+$hr_mh = JobResultProcessor::host_report_mail_helpers(array('helpers' => array(
+	array('name' => 'joinery-dkim-add', 'present' => true, 'root_only' => true, 'version' => '3.9', 'line' => 'secret'),
+	array('name' => 'joinery-mail-listener', 'present' => true, 'root_only' => 'yes', 'version' => '3.9; rm'),
+	array('name' => 'evil-helper', 'present' => true, 'root_only' => true, 'version' => '1.0'), 'x'),
+	'sudoers' => array('relay' => true, 'dkim_add' => 'www-data ALL'), 'rule' => 'NOPASSWD'));
+check($hr_mh === array('helpers' => array(
+		array('name' => 'joinery-mail-listener', 'present' => true, 'root_only' => false, 'version' => 'unreadable'),
+		array('name' => 'joinery-dkim-add', 'present' => true, 'root_only' => true, 'version' => '3.9')),
+	'sudoers' => array('relay' => true, 'dkim_add' => false)),
+	'mail_helpers: only the compiled names in their order, yes or no facts, a version only in its shape, and nothing else a node adds', json_encode($hr_mh));
+check(JobResultProcessor::host_report_mail_helpers(array('helpers' => array(array('name' => 'joinery-dkim-add', 'present' => true, 'root_only' => true, 'version' => 'none'),
+	array('name' => 'joinery-dkim-remove', 'present' => false, 'version' => 'none'))))['helpers'] === array(
+		array('name' => 'joinery-dkim-remove', 'present' => false, 'root_only' => false, 'version' => 'none'),
+		array('name' => 'joinery-dkim-add', 'present' => true, 'root_only' => true, 'version' => 'unreadable')),
+	'mail_helpers: none is kept only for a helper that is not there');
+check(JobResultProcessor::host_report_mail_helpers('none') === 'none' && JobResultProcessor::host_report_mail_helpers(null) === null
+	&& JobResultProcessor::host_report_mail_helpers('x') === 'unknown' && JobResultProcessor::host_report_mail_helpers(array('helpers' => 'x')) === 'unknown',
+	'mail_helpers: none, not said by an older script, and unknown for any other shape');
 $hr_addr = JobResultProcessor::host_report_addresses(array(
 	'v4' => array('8.8.4.4', '10.0.0.5', '192.168.1.1', '8.8.4.4', '2606:4700::1', 'not-an-ip', array('x'), '127.0.0.1'),
 	'v6' => array('2606:4700:0:0:0:0:0:1', 'fd00::1', 'fe80::1', '8.8.8.8', '::1'), 'other' => array('1.1.1.1')));

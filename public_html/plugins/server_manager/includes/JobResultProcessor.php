@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.190 - host_report keeps mail_helpers: the mail plugin's root helpers and whether its sudoers files are there (host_report.sh 1.63)
  * @version 1.189 - host_report keeps addresses, the machine's own public addresses, and the node row follows them (host_report.sh 1.62)
  * @version 1.188 - mailbox_status keeps each check row's fix kinds and button name (mailbox_status.php 1.5.0)
  * @version 1.187 - web_workers keeps requests_24h, the last day's requests and how many ran past 1, 10 and 30 seconds (web_workers.sh 1.5)
@@ -6101,6 +6102,50 @@ HTML;
 		];
 	}
 
+	/** The mail plugin's root helpers, as host_report.sh names them. */
+	const MAIL_HELPERS = array('joinery-mail-listener', 'joinery-dkim-remove', 'joinery-dkim-add');
+
+	/**
+	 * The mail plugin's root helpers and sudoers files from a host report:
+	 * 'none' where the machine has neither, null from a node whose script does
+	 * not say, 'unknown' for any other shape. Else each helper by its compiled
+	 * name (present, root_only, and a version that is N.N, 'none' for one
+	 * that is not there, or 'unreadable': the node opens only a helper that is
+	 * root's alone) and whether each of the two sudoers files is there.
+	 */
+	public static function host_report_mail_helpers($in) {
+		if ($in === null || $in === 'none') {
+			return $in;
+		}
+		if (!is_array($in) || !is_array($in['helpers'] ?? null)) {
+			return 'unknown';
+		}
+		$by_name = array();
+		foreach ($in['helpers'] as $h) {
+			if (is_array($h) && in_array($h['name'] ?? null, self::MAIL_HELPERS, true)) {
+				$v = $h['version'] ?? null;
+				$present = ($h['present'] ?? null) === true;
+				$by_name[$h['name']] = array(
+					'name'      => $h['name'],
+					'present'   => $present,
+					'root_only' => ($h['root_only'] ?? null) === true,
+					// none is for a helper that is not there, and nothing else.
+					'version'   => is_string($v) && preg_match('/^[0-9]{1,4}\.[0-9]{1,4}$/', $v) ? $v : ($v === 'none' && !$present ? 'none' : 'unreadable'),
+				);
+			}
+		}
+		$helpers = array();
+		foreach (self::MAIL_HELPERS as $name) {
+			if (isset($by_name[$name])) {
+				$helpers[] = $by_name[$name];
+			}
+		}
+		return array('helpers' => $helpers, 'sudoers' => array(
+			'relay'    => ($in['sudoers']['relay'] ?? null) === true,
+			'dkim_add' => ($in['sudoers']['dkim_add'] ?? null) === true,
+		));
+	}
+
 	/**
 	 * The machine's own public addresses from a host report: v4 and v6, each a
 	 * list of at most 8 addresses that are public and of that family, written
@@ -6336,6 +6381,7 @@ HTML;
 			// null from an older node.
 			'hostname'                     => array_key_exists('hostname', $in) ? self::host_report_hostname($in['hostname']) : null,
 			'addresses'                    => self::host_report_addresses($in['addresses'] ?? null),
+			'mail_helpers'                 => self::host_report_mail_helpers($in['mail_helpers'] ?? null),
 			// The host report script's own version (host_report 1.51): a version number or unknown; null from an older node.
 			'script_version'               => array_key_exists('script_version', $in)
 				? ((is_string($in['script_version']) && preg_match('/^[0-9]{1,4}\.[0-9]{1,4}$/', $in['script_version'])) ? $in['script_version'] : 'unknown') : null,

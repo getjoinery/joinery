@@ -8,6 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.63 - mail_helpers: the mail plugin's three root helpers (present, root's alone, the version on
+#                their own Version line) and whether each of its two sudoers files is there; none where
+#                the machine has neither. No line of a helper or a sudoers file is sent
 # Version: 1.62 - addresses: the machine's own public addresses, IPv4 and IPv6, on the interface its default
 #                route leaves by. Never a private, shared (100.64/10), link-local, temporary or deprecated
 #                address, and never one on a tunnel, VPN or bridge interface
@@ -2176,6 +2179,55 @@ gateway_greets() {
     [[ "$line" == "$prefix"* ]] && printf 'ok' || printf 'no_answer'
 }
 
+# The mail plugin's root helpers (provision_relay_main.sh writes them) and its
+# sudoers files. For each helper from the compiled list: whether it is there
+# as a regular file, whether it is root's alone (it and the folder it is in
+# owned by root with no write bit for group or other, and not a link), and
+# the version on its own "# Version:" line in its first 20 lines, kept only
+# when it is N.N, else unreadable. A helper that is not root's alone is never
+# opened: another user could have made it a file with no end, and this runs
+# as root. For
+# each sudoers file: there or not, and nothing of what it holds. "none" where
+# the machine has no helper and no such file (every site container).
+MAIL_HELPER_DIR="${HOST_REPORT_SBIN:-/usr/local/sbin}"
+MAIL_HELPER_SUDOERS_DIR="${HOST_REPORT_SUDOERS:-/etc/sudoers.d}"
+MAIL_HELPERS=(joinery-mail-listener joinery-dkim-remove joinery-dkim-add)
+# The owner that counts as root: 0, except in the gate, which is not root.
+MAIL_HELPER_OWNER="${HOST_REPORT_HELPER_OWNER:-0}"
+[[ "$MAIL_HELPER_OWNER" =~ ^[0-9]{1,10}$ ]] || MAIL_HELPER_OWNER=0
+# "UID MODE" as stat prints it: that owner, and no write bit for group or other.
+mail_helper_roots_alone() { [[ "$1" =~ ^${MAIL_HELPER_OWNER}\ [0-7]?[0-7][0145][0145]$ ]]; }
+emit_mail_helpers() {
+    local h f any=0 sep="" present root_only version dir_ok=0
+    for h in "${MAIL_HELPERS[@]}"; do [[ -e "${MAIL_HELPER_DIR}/${h}" || -L "${MAIL_HELPER_DIR}/${h}" ]] && any=1; done
+    [[ -e "${MAIL_HELPER_SUDOERS_DIR}/joinery-relay" || -e "${MAIL_HELPER_SUDOERS_DIR}/joinery-dkim-add" ]] && any=1
+    (( any )) || { printf '"none"'; return; }
+    # A folder another user can write lets a helper be swapped whole.
+    [[ ! -L "$MAIL_HELPER_DIR" ]] && mail_helper_roots_alone "$(stat -c '%u %a' "$MAIL_HELPER_DIR" 2>/dev/null)" && dir_ok=1
+    printf '{"helpers":['
+    for h in "${MAIL_HELPERS[@]}"; do
+        f="${MAIL_HELPER_DIR}/${h}"
+        present=false; root_only=false; version='"none"'
+        if [[ -f "$f" && ! -L "$f" ]]; then
+            present=true
+            version='"unreadable"'
+            if (( dir_ok )) && mail_helper_roots_alone "$(stat -c '%u %a' "$f" 2>/dev/null)"; then
+                root_only=true
+                version="$(head -n 20 "$f" 2>/dev/null | awk '/^# Version: / { print $3; exit }')"
+                if [[ "$version" =~ ^[0-9]{1,4}\.[0-9]{1,4}$ ]]; then version="\"${version}\""; else version='"unreadable"'; fi
+            fi
+        elif [[ -e "$f" || -L "$f" ]]; then
+            # A link or a folder where the helper belongs: there, and not root's file.
+            present=true; version='"unreadable"'
+        fi
+        printf '%s{"name":"%s","present":%s,"root_only":%s,"version":%s}' "$sep" "$h" "$present" "$root_only" "$version"
+        sep=","
+    done
+    printf '],"sudoers":{"relay":%s,"dkim_add":%s}}' \
+        "$([[ -f "${MAIL_HELPER_SUDOERS_DIR}/joinery-relay" ]] && echo true || echo false)" \
+        "$([[ -f "${MAIL_HELPER_SUDOERS_DIR}/joinery-dkim-add" ]] && echo true || echo false)"
+}
+
 emit_mail_gateway() {
     local version restarts since since_s up connections f site name end end_s days now first=1 n=0
     [[ -e "$GATEWAY_BIN" || -d "$GATEWAY_DIR/sites" ]] || { printf '"none"'; return; }
@@ -2246,6 +2298,7 @@ printf '"reboot_required_since":%s,' "$(emit_reboot_required_since)"
 printf '"boot_id":%s,' "$(emit_boot_id)"
 printf '"last_boot":%s,' "$(emit_last_boot)"
 printf '"hostname":%s,' "$(emit_hostname)"
+printf '"mail_helpers":%s,' "$(emit_mail_helpers)"
 printf '"addresses":%s,' "$(emit_addresses)"
 printf '"unattended_upgrades_last_run":%s,' "$(emit_unattended_upgrades_last_run)"
 printf '"os":%s,' "$(emit_os)"

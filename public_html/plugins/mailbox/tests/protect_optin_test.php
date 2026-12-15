@@ -520,6 +520,14 @@ class ProtectOptinTest {
 			'the removal helper deletes from that same directory');
 		check(InboundEmailSetupCheck::localSigningKeyHelper() === '/usr/local/sbin/joinery-dkim-remove',
 			'the removal helper has one fixed, allowlisted path');
+		// Each installed helper carries the version of the script that wrote
+		// it, on its second line, where a host report reads it (mail_helpers).
+		$relay_src = (string)file_get_contents($prov . 'provision_relay_main.sh');
+		preg_match('/^# Version: ([0-9]+\.[0-9]+) - /m', $relay_src, $relay_v);
+		preg_match_all("/<<'[A-Z]+HELPER'\n#!\/bin\/bash\n# Version: ([0-9]+\.[0-9]+)\n/", $relay_src, $helper_v);
+		check(isset($relay_v[1]) && $helper_v[1] === array($relay_v[1], $relay_v[1], $relay_v[1]),
+			'the three helpers carry the version of the script that writes them: raise them together',
+			($relay_v[1] ?? '?') . ' vs ' . implode(',', $helper_v[1]));
 
 		$src = (string)file_get_contents(PathHelper::getIncludePath(
 			'plugins/mailbox/includes/InboundEmailSetupCheck.php'));
