@@ -26,6 +26,7 @@
  *     gets the last job; the support desk never offers it; its answer keeps
  *     only words of the right shape.
  *
+ * @version 1.4 - site_validations: Re-run keeps the ten minutes too
  * @version 1.3 - site_validations: dropped rows counted; every declared word fits the kept shape (R20)
  * @version 1.2 - site_validations: asked at most once in ten minutes, never by the support desk, its answer held to shape
  * @version 1.1 - the places to wait
@@ -183,10 +184,17 @@ $first['job']->set('mjb_status', 'completed');
 $first['job']->save();
 $third = ObserveWordAsk::ask($sv_node, 'site_validations', array(), 'harness:owa', null, 0);
 check(!empty($third['reused']) && $third['status'] === 'completed' && owa_jobs($sv_node) === $count, 'once it finished, its answer');
+$rerun_refused = '';
+try { $first['job']->rerun(null); } catch (ManagementJobException $e) { $rerun_refused = $e->getMessage(); }
+check(strpos($rerun_refused, 'job #' . $first['job']->key) !== false && owa_jobs($sv_node) === $count,
+	'the job page\'s Re-run is refused inside the ten minutes too, naming the last job', $rerun_refused);
 $first['job']->set('mjb_create_time', gmdate('Y-m-d H:i:s', time() - 11 * 60));
 $first['job']->save();
 check(ObserveWordAsk::recentJob($sv_node, 'site_validations') === null, 'after ten minutes a new ask runs again');
 check(ObserveWordAsk::recentJob($sv_node, 'host_report') === null, 'other words have no such limit');
+$again = $first['job']->rerun(null);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $again->key);
+check((int)$again->key !== (int)$first['job']->key && $again->get('mjb_job_type') === 'site_validations', 'after ten minutes Re-run queues a new job');
 
 section('site_validations: the answer keeps words of the right shape only');
 $text = "PHP Warning: something\n" . 'VALIDATIONS=' . json_encode(array('version' => 1, 'checks' => array(

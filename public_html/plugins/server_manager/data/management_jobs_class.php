@@ -2,6 +2,7 @@
 /**
  * ManagementJob - A queued, running, or completed server management operation.
  *
+ * @version 1.51 - rerun() refuses a word asked at most once in a while (site_validations) inside that while
  * @version 1.50 - no step list is run any more (the SSH install executor is gone, specs/server_rollouts.md D9): createJob()
  *                 refuses every one, and BOOTSTRAP_JOB_TYPES is gone
  * @version 1.49 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -575,6 +576,14 @@ class ManagementJob extends SystemBase {
 		}
 		if ($probe === 'check_status') {
 			return NodeHealthProbe::run_and_record(new ManagedNode($node_id, TRUE), $created_by);
+		}
+
+		// A word asked at most once in a while (ObserveWordAsk::ONCE_IN_MINUTES)
+		// is not re-run inside that while: the last job is the answer.
+		$minutes = ObserveWordAsk::ONCE_IN_MINUTES[$job_type] ?? 0;
+		if ($minutes > 0 && ($recent = ObserveWordAsk::recentJob(new ManagedNode($node_id, TRUE), $job_type)) !== null) {
+			throw new ManagementJobException(
+				"{$job_type} is asked of a node at most once in {$minutes} minutes; job #{$recent->key} is the last answer.");
 		}
 
 		if ($this->isPrimitiveJob()) {
