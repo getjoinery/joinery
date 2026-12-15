@@ -11,10 +11,10 @@
  *
  * Registered from event_manager's serve.php.
  *
+ * @version 1.3 - the store's classes resolve by name; no require of its files
  * @version 1.2 - the notification links the event's own address (get_url())
  * @version 1.1 - checkAvailability() takes the line's form data (interface change); unused here
  */
-require_once(PathHelper::getIncludePath('plugins/store/includes/FulfillmentRegistry.php'));
 
 class EventRegistrationFulfillment implements FulfillmentProvider {
 
@@ -41,8 +41,6 @@ class EventRegistrationFulfillment implements FulfillmentProvider {
         require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
         $event = new Event($ref, TRUE);
         if ($event->get('evt_svy_survey_id') && $event->get('evt_survey_display') === 'required_before_purchase') {
-            require_once(PathHelper::getIncludePath('plugins/store/includes/requirements/AbstractProductRequirement.php'));
-            require_once(PathHelper::getIncludePath('plugins/store/includes/requirements/SurveyRequirement.php'));
             $out[] = AbstractProductRequirement::createInstance('SurveyRequirement', array(
                 'survey_id' => $event->get('evt_svy_survey_id'),
                 'event_id'  => $event->key,

@@ -49,7 +49,7 @@ $page->begin_box(array('altlinks' => $altlinks));
  * Maturity badge for a catalog item. Every item gets exactly one, so a card
  * always answers "how finished is this?" — an unmarked item is stable, and
  * a status this release does not know shows as the word itself.
- * Labels only: an experimental extension installs like a stable one.
+ * Labels only: an experimental package installs like a stable one.
  */
 function marketplace_maturity_badge(array $item): string {
 	$badges = array(
@@ -145,7 +145,7 @@ function marketplace_render_card(array $item, string $type, string $csrf_token) 
 
 			<?php if ($catalog_error && empty($error)): ?>
 				<div class="alert alert-warning">
-					Could not fetch the catalog from <?= htmlspecialchars($upgrade_source) ?>. The source may be unreachable or not publishing extensions.
+					Could not fetch the catalog from <?= htmlspecialchars($upgrade_source) ?>. The source may be unreachable or not publishing themes and plugins.
 				</div>
 			<?php endif; ?>
 

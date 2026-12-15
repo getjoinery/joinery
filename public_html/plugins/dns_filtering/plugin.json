@@ -1,11 +1,12 @@
 {
     "name": "DNS Filtering",
-    "version": "0.9.0",
+    "version": "0.9.1",
     "depends": { "store": ">=1.0.0" },
     "description": "Self-hosted DNS filtering service with per-device filtering profiles",
     "author": "System Developer",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "beta",
+    "uses": ["store"],
     "receives_upgrades": true,
     "included_in_publish": true,
     "styles": [

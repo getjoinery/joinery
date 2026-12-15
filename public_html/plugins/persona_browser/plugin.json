@@ -1,11 +1,12 @@
 {
     "name": "Persona Browser",
-    "version": "0.8.1",
+    "version": "0.8.2",
     "host_installer": "provisioning/relocate_media_cache.sh",
     "description": "Reads your own social feed through a real logged-in browser on a Mac and shows it on a clean profile page. Experimental; Facebook only.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "experimental",
+    "uses": ["joinery_ai"],
     "receives_upgrades": true,
     "included_in_publish": true,
     "audience": ["localdev.tail18e981.ts.net", "dev.getjoinery.com", "jeremytunnell.com"],

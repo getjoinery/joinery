@@ -1,6 +1,6 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "0.9.8",
+    "version": "0.9.9",
     "contracts": {
         "signal_subscriber": [
             {"name": "email_lists_address_verified", "class": "EmailListSubscriptions", "method": "on_email_verified", "signals": ["account.email_verified"]}
@@ -54,6 +54,7 @@
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "beta",
+    "uses": ["store"],
     "receives_upgrades": true,
     "included_in_publish": true,
     "requires": {

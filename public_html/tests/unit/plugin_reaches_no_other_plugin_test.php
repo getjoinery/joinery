@@ -2,20 +2,25 @@
 /** @joinery-test
  * name: plugin_reaches_no_other_plugin
  * tier: safe
- * env: any
+ * env: dev-only
  * needs: []
  * timeout: 120
- * covers: [public_html/plugins/**.php, public_html/plugins/**plugin.json, public_html/tests/unit/plugin_reaches_no_other_plugin.json]
+ * covers: [public_html/plugins/**.php, public_html/plugins/**plugin.json]
  */
 /**
- * A plugin never names another plugin's classes, reads its tables, or
- * includes its files (docs/plugin_developer_guide.md, Public Contracts).
+ * A plugin names another plugin's classes, reads its tables or includes its
+ * files only where its plugin.json says so (docs/plugin_developer_guide.md,
+ * Public Contracts): the other plugin is on its "uses" list, or is the plugin
+ * it "extends".
  *
- * The places that do so today are counted per pair of plugins in
- * plugin_reaches_no_other_plugin.json, beside this file. This test fails when
- * a pair's count rises or a new pair appears, and names the files. A count
- * that has fallen is reported, never failed: lower the number in the list
- * in the same change.
+ * Three checks:
+ *   - every reach is declared: a plugin that reaches another names it;
+ *   - every declaration is true: a plugin on a "uses" list is reached
+ *     somewhere, so the list stays a statement of fact;
+ *   - a plugin never reaches into its own extension, declared or not.
+ *
+ * A rule about the source tree, so it runs on the development box only: it
+ * needs the whole set of plugins to know who owns a class or a table.
  *
  * Counted, in a plugin's own code (its tests/ folder is not read):
  *   - another plugin's class, interface or trait named in code
@@ -28,8 +33,9 @@
  *
  * Run: php tests/run.php --filter=plugin_reaches_no_other_plugin
  * Running this file directly: --verbose=PLUGIN prints every place of the
- * reaching plugin; --counts prints the counts as they stand, in the list's form.
+ * reaching plugin; --counts prints the number of places per pair.
  *
+ * @version 2.0 - a reach is judged against the reaching plugin's uses and extends lines; the count list is gone
  * @version 1.0
  */
 
@@ -70,9 +76,11 @@ $skip_space = function (array $t, int $i, int $step): int {
 $class_owner = array();
 $table_owner = array();
 $contract_class = array();
+$manifests = array();
 $tokens = array();
 foreach ($plugins as $plugin) {
 	$manifest = json_decode((string)@file_get_contents("$root/$plugin/plugin.json"), true);
+	$manifests[$plugin] = is_array($manifest) ? $manifest : array();
 	foreach ((array)(is_array($manifest) ? ($manifest['ownContracts'] ?? array()) : array()) as $contract) {
 		foreach ((array)($contract['fields'] ?? array()) as $field) {
 			foreach (array('implements', 'extends') as $word) {
@@ -186,39 +194,52 @@ if (in_array('--counts', $argv ?? array(), true)) {
 }
 
 // ---------------------------------------------------------------------------
-section('No pair of plugins reaches further than the list allows');
+section('Every reach is declared');
 // ---------------------------------------------------------------------------
-$list_path = __DIR__ . '/plugin_reaches_no_other_plugin.json';
-$list = json_decode((string)@file_get_contents($list_path), true);
-$allowed = is_array($list) ? (array)($list['pairs'] ?? array()) : array();
-check($allowed !== array(), 'the list of known places was read', $list_path);
-
 $total = 0;
-$fallen = array();
+$undeclared = 0;
 foreach ($found as $pair => $places) {
+	list($plugin, $owner) = explode(' -> ', $pair);
 	$count = count($places);
 	$total += $count;
-	$limit = (int)($allowed[$pair] ?? 0);
-	if ($count > $limit) {
-		check(false, $limit === 0
-			? "$pair: a plugin reaches another it did not reach before"
-			: "$pair: $count places, the list allows $limit",
-			'use a listed contract instead; ' . implode('; ', array_slice($places, 0, 12)) . ($count > 12 ? '; ...' : ''));
-	} elseif ($count < $limit) {
-		$fallen[] = "$pair $limit to $count";
+	$declared = in_array($owner, PluginRelations::uses($manifests[$plugin]), true)
+		|| PluginRelations::parent($manifests[$plugin]) === $owner;
+	if (!$declared) {
+		$undeclared++;
+		check(false, "$pair: $plugin reaches into $owner and its plugin.json does not say so",
+			"use a listed contract, or add \"$owner\" to \"uses\" in plugins/$plugin/plugin.json; "
+			. implode('; ', array_slice($places, 0, 12)) . ($count > 12 ? '; ...' : ''));
 	}
-	if ($verbose !== '' && strpos($pair, $verbose . ' -> ') === 0) {
+	if ($verbose !== '' && $plugin === $verbose) {
 		echo "  $pair\n    " . implode("\n    ", $places) . "\n";
 	}
 }
-foreach ($allowed as $pair => $limit) {
-	if (!isset($found[$pair]) && (int)$limit > 0) {
-		$fallen[] = "$pair $limit to 0";
+check($undeclared === 0, "counted $total places in " . count($found) . ' pairs of plugins; each pair is declared');
+
+// ---------------------------------------------------------------------------
+section('Every declaration is true');
+// ---------------------------------------------------------------------------
+$untrue = array();
+foreach ($manifests as $plugin => $manifest) {
+	foreach (PluginRelations::uses($manifest) as $owner) {
+		if (!isset($found["$plugin -> $owner"])) {
+			$untrue[] = "$plugin lists $owner";
+		}
 	}
 }
-check(true, "counted $total places in " . count($found) . ' pairs of plugins; none rose');
-if ($fallen !== array()) {
-	harness_skip('counts have fallen: lower them in plugin_reaches_no_other_plugin.json', implode(', ', $fallen));
+check($untrue === array(), 'every plugin on a uses list is reached somewhere',
+	'remove the entry from "uses": ' . implode(', ', $untrue));
+
+// ---------------------------------------------------------------------------
+section('A plugin never reaches into its own extension');
+// ---------------------------------------------------------------------------
+$into_extension = array();
+foreach ($manifests as $extension => $manifest) {
+	$parent = PluginRelations::parent($manifest);
+	if ($parent !== null && isset($found["$parent -> $extension"])) {
+		$into_extension[] = "$parent -> $extension: " . implode('; ', array_slice($found["$parent -> $extension"], 0, 12));
+	}
 }
+check($into_extension === array(), 'no parent names a class, table or file of its extension', implode(' | ', $into_extension));
 
 harness_finish();

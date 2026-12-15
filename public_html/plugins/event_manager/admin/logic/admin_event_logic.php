@@ -8,7 +8,6 @@ function admin_event_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('data/users_addrs_class.php'));
 	require_once(PathHelper::getIncludePath('data/log_form_errors_class.php'));
 	require_once(PathHelper::getIncludePath('data/event_logs_class.php'));
-	require_once(PathHelper::getIncludePath('plugins/store/data/orders_class.php'));
 	require_once(PathHelper::getIncludePath('data/messages_class.php'));
 	require_once(PathHelper::getIncludePath('plugins/event_manager/data/waiting_lists_class.php'));
 	require_once(PathHelper::getIncludePath('plugins/event_manager/data/locations_class.php'));

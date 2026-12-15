@@ -6,6 +6,7 @@
  * Renders all survey questions on the product page.
  * Config: {"survey_id": N, "event_id": N}
  *
+ * @version 1.1 - EventRegistrant resolves by name; no require of the event plugin's file
  * @version 1.0
  */
 require_once(PathHelper::getIncludePath('plugins/store/includes/requirements/AbstractProductRequirement.php'));
@@ -126,7 +127,6 @@ class SurveyRequirement extends AbstractProductRequirement {
         // which is exactly when a product carries an event survey requirement.
         if (!empty($this->config['event_id']) && $user
             && class_exists('PluginHelper') && PluginHelper::isPluginActive('event_manager')) {
-            require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_registrants_class.php'));
             $registrant = EventRegistrant::check_if_registrant_exists($user->key, $this->config['event_id']);
             if ($registrant) {
                 $registrant->set('evr_survey_completed', true);

@@ -13,6 +13,9 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.43 - a plugin's kind, uses and extends lines are checked when it is validated (PluginRelations); an extension's parent
+ *                counts as a plugin it depends on: required for activation, held on and installed while the extension is
+ *                and sync warns of them for a plugin that is on
  * @version 1.42 - validation refuses, and sync warns of, a dependency check that cannot be run as written
  * @version 1.41 - validation refuses, and sync warns of, a vault obligation and vault hook entries that do not agree (VaultDeclaredHooks)
  * @version 1.40 - sync also names the internal contracts of a plugin Joinery did not build (PluginContracts::unreadFor)
@@ -757,6 +760,15 @@ class PluginManager extends AbstractExtensionManager {
             $results['errors'][] = $error;
         }
 
+        // What the plugin says of other plugins: its kind, the plugins it
+        // reaches into (uses) and the plugin it is an extension of (extends).
+        foreach (PluginRelations::errorsFor((string)$plugin_name, $manifest, function ($other) {
+            return $this->liveManifest($other);
+        }) as $error) {
+            $results['valid'] = false;
+            $results['errors'][] = $error;
+        }
+
         // A plugin's libraries live in its own vendor/, which its signature
         // covers (specs/plugin_own_vendor.md). The shared vendor/ is core's.
         if (isset($manifest['requires']['composer'])) {
@@ -867,34 +879,33 @@ class PluginManager extends AbstractExtensionManager {
             }
         }
 
-        // Check plugin dependencies
-        if (isset($manifest['depends']) && is_array($manifest['depends'])) {
-            foreach ($manifest['depends'] as $dep_name => $dep_version) {
-                $dep_plugin = Plugin::get_by_plugin_name($dep_name);
-                
-                if (!$dep_plugin) {
-                    $results['valid'] = false;
-                    $results['errors'][] = "Required plugin not found: " . $dep_name;
-                    continue;
-                }
-                
-                if (!$dep_plugin->is_active()) {
-                    $results['valid'] = false;
-                    $results['errors'][] = "Required plugin not active: " . $dep_name;
-                }
+        // Check plugin dependencies: each depends entry, and the parent of
+        // an extension (PluginRelations::required()).
+        foreach (PluginRelations::required($manifest) as $dep_name => $dep_version) {
+            $dep_plugin = Plugin::get_by_plugin_name($dep_name);
+            
+            if (!$dep_plugin) {
+                $results['valid'] = false;
+                $results['errors'][] = "Required plugin not found: " . $dep_name;
+                continue;
+            }
+            
+            if (!$dep_plugin->is_active()) {
+                $results['valid'] = false;
+                $results['errors'][] = "Required plugin not active: " . $dep_name;
+            }
 
-                // Check version constraint if specified. Read the dependency's
-                // live plugin.json (get_version()) rather than the plg_metadata
-                // cache — enforcement should never trust a cache when the source
-                // file is on the same disk.
-                if ($dep_version && $dep_version !== '*') {
-                    $installed_version = $dep_plugin->get_version() ?? '0.0.0';
-                    // Parse constraint like ">=1.0.0"
-                    if (preg_match('/^([<>=!]+)(.+)$/', $dep_version, $m)) {
-                        if (!version_compare($installed_version, trim($m[2]), $m[1])) {
-                            $results['valid'] = false;
-                            $results['errors'][] = "Plugin '$dep_name' version $installed_version does not satisfy constraint $dep_version";
-                        }
+            // Check version constraint if specified. Read the dependency's
+            // live plugin.json (get_version()) rather than the plg_metadata
+            // cache — enforcement should never trust a cache when the source
+            // file is on the same disk.
+            if ($dep_version && $dep_version !== '*') {
+                $installed_version = $dep_plugin->get_version() ?? '0.0.0';
+                // Parse constraint like ">=1.0.0"
+                if (preg_match('/^([<>=!]+)(.+)$/', $dep_version, $m)) {
+                    if (!version_compare($installed_version, trim($m[2]), $m[1])) {
+                        $results['valid'] = false;
+                        $results['errors'][] = "Plugin '$dep_name' version $installed_version does not satisfy constraint $dep_version";
                     }
                 }
             }
@@ -1013,14 +1024,12 @@ class PluginManager extends AbstractExtensionManager {
         }
         
         // Store new dependencies
-        if (isset($manifest['depends']) && is_array($manifest['depends'])) {
-            foreach ($manifest['depends'] as $dep_name => $dep_version) {
-                $dependency = new PluginDependency(null);
-                $dependency->set('pld_plugin_name', $plugin_name);
-                $dependency->set('pld_depends_on', $dep_name);
-                $dependency->set('pld_version_constraint', $dep_version);
-                $dependency->save();
-            }
+        foreach (PluginRelations::required($manifest) as $dep_name => $dep_version) {
+            $dependency = new PluginDependency(null);
+            $dependency->set('pld_plugin_name', $plugin_name);
+            $dependency->set('pld_depends_on', $dep_name);
+            $dependency->set('pld_version_constraint', $dep_version);
+            $dependency->save();
         }
     }
     
@@ -2082,6 +2091,17 @@ class PluginManager extends AbstractExtensionManager {
                 error_log("PluginManager sync: plugin '{$active_name}': {$error}");
                 $result['warnings'][] = "Plugin '{$active_name}': {$error}";
             }
+            // Its kind, uses and extends lines: refused when it is next
+            // installed or switched on, so the operator hears of it now.
+            $active_manifest = $this->liveManifest($active_name);
+            if (is_array($active_manifest) && !SandboxPlugins::isSandboxed((string)$active_name)) {
+                foreach (PluginRelations::errorsFor((string)$active_name, $active_manifest, function ($other) {
+                    return $this->liveManifest($other);
+                }) as $error) {
+                    error_log("PluginManager sync: plugin '{$active_name}': {$error}");
+                    $result['warnings'][] = "Plugin '{$active_name}': {$error}";
+                }
+            }
             // Entries nothing reads: under a contract whose owner is not
             // installed (a misspelled owner looks the same), or under an
             // internal contract in a plugin Joinery did not build.
@@ -2383,8 +2403,8 @@ class PluginManager extends AbstractExtensionManager {
                 continue;
             }
             $manifest = $this->liveManifest($dependent);
-            if (is_array($manifest) && isset($manifest['depends']) && is_array($manifest['depends'])
-                && array_key_exists($plugin_name, $manifest['depends'])) {
+            // An extension counts as depending on its parent.
+            if (is_array($manifest) && array_key_exists($plugin_name, PluginRelations::required($manifest))) {
                 $dependents[] = $dependent;
             }
         }

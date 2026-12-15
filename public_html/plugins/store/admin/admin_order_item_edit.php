@@ -9,13 +9,9 @@
 	require_once(PathHelper::getIncludePath('/plugins/store/data/orders_class.php'));
 	require_once(PathHelper::getIncludePath('/plugins/store/data/products_class.php'));
 
-	// Event-registrant management is event_manager-internal; only load its classes
-	// when that plugin is active so the store admin works event-less.
+	// Event-registrant management is event_manager-internal: its classes are
+	// named only while that plugin is active, so the store admin works event-less.
 	$event_manager_active = PluginHelper::isPluginActive('event_manager');
-	if($event_manager_active){
-		require_once(PathHelper::getIncludePath('/plugins/event_manager/data/event_registrants_class.php'));
-		require_once(PathHelper::getIncludePath('/plugins/event_manager/data/events_class.php'));
-	}
 
 	$session = SessionControl::get_instance();
 

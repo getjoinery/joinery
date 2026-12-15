@@ -1,6 +1,7 @@
 <?php
 /** @joinery-admin class=config */
 // @version 1.23 - table cells that are HTML are built with Markup and handed to disprow as they are
+// @version 1.23 - an extension is listed directly under the plugin it extends and says so; a plugin says which plugins it uses
 // @version 1.22 - an In development badge for a plugin whose status is development
 // @version 1.21 - a plugin the upgrade source does not publish has no Updates switch and no Local fork badge
 // @version 1.20 - Download and Replace with upload in each row's Actions; updates from Joinery are an on/off switch in the row
@@ -49,6 +50,32 @@ $message = $page_vars['message'];
 $message_type = $page_vars['message_type'];
 $system_health = $page_vars['system_health'];
 $plugins = $page_vars['plugins'];
+
+// An extension is listed directly under the plugin it extends, in the order
+// the list came in otherwise. One with no such plugin on this site keeps its place.
+$plugin_display_names = array();
+$extensions_of = array();
+foreach ($plugins as $listed) {
+    $plugin_display_names[$listed['name']] = $listed['display_name'];
+}
+foreach ($plugins as $listed) {
+    $parent = $listed['extends'] ?? null;
+    if ($parent !== null && isset($plugin_display_names[$parent])) {
+        $extensions_of[$parent][] = $listed;
+    }
+}
+$ordered_plugins = array();
+foreach ($plugins as $listed) {
+    $parent = $listed['extends'] ?? null;
+    if ($parent !== null && isset($plugin_display_names[$parent])) {
+        continue;
+    }
+    $ordered_plugins[] = $listed;
+    foreach ($extensions_of[$listed['name']] ?? array() as $extension) {
+        $ordered_plugins[] = $extension;
+    }
+}
+$plugins = $ordered_plugins;
 $provisioning_plugins = $page_vars['provisioning_plugins'] ?? array();
 // name => the last host installer run (null: not run yet), for every active
 // plugin with a host installer (PluginInstallerStatus).
@@ -224,6 +251,19 @@ $page->begin_box(array('altlinks' => $altlinks));
                 }
                 if ($plugin['author']) {
                     $plugin_cell = Markup::format('%s<br><small class="text-muted">by %s</small>', $plugin_cell, $plugin['author']);
+                }
+                // What it says of other plugins (plugin.json extends and uses).
+                if (!empty($plugin['extends'])) {
+                    $plugin_cell = Markup::format('%s<br><small class="text-muted">Extension of %s</small>', $plugin_cell,
+                        $plugin_display_names[$plugin['extends']] ?? $plugin['extends']);
+                }
+                if (!empty($plugin['uses'])) {
+                    $used_names = array();
+                    foreach ($plugin['uses'] as $used) {
+                        $used_names[] = $plugin_display_names[$used] ?? $used;
+                    }
+                    $plugin_cell = Markup::format('%s<br><small class="text-muted" title="It reaches into these plugins directly, where they are on.">Uses: %s</small>',
+                        $plugin_cell, implode(', ', $used_names));
                 }
                 array_push($rowvalues, $plugin_cell);
 

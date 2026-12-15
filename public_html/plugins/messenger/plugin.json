@@ -1,10 +1,11 @@
 {
     "name": "Joinery Messenger",
-    "version": "0.9.3",
+    "version": "0.9.4",
     "description": "WhatsApp-style messaging in the member area: conversations and groups with near-realtime delivery, read receipts, typing indicators, replies, reactions and attachments.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "beta",
+    "uses": ["mailbox"],
     "receives_upgrades": true,
     "included_in_publish": true,
     "requires": {

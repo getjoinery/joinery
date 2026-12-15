@@ -1,10 +1,11 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.17",
+    "version": "1.0.18",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
+    "uses": ["joinery_ai", "server_manager", "store"],
     "receives_upgrades": true,
     "included_in_publish": true,
     "requires": {

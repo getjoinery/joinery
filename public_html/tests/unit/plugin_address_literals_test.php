@@ -24,12 +24,13 @@
  * specs and migrations aside:
  *   1. who builds links to a plugin's pages: url()/areaPath()/pagePath()
  *      name a literal plugin and area, the plugin is the caller's own or one
- *      it depends on, never from core or a theme, and the area and page keys
+ *      it depends on, uses or extends, never from core or a theme, and the area and page keys
  *      are declared;
  *   2. no literal of an area's word (or fallback) as an address, outside
  *      plugin.json "areas";
  *   3. no literal of an address that moved into an area in §11 step 3.
  *
+ * @version 1.2.0 - a plugin may build a link to a plugin it uses or extends, as to one it depends on; the hand-kept pair list is gone
  * @version 1.1.0 - a theme's copy of a plugin's page counts as the plugin's
  * @version 1.0.0
  */
@@ -48,18 +49,6 @@ $allowed_files = array(
 	'includes/PluginAddressMoves.php' => 'the record of the move',
 	// Mail providers' own APIs, not our pages.
 	'plugins/email_lists/includes/mailing_list_providers/MailChimpProvider.php' => "MailChimp's /lists API",
-);
-
-/**
- * A plugin that may build links to another plugin it does not depend on, each
- * with why. Keep this short: a new pairing means a plugin needs a page of
- * another and should either depend on it or ask a registry.
- */
-$allowed_pairs = array(
-	// B1: a hosting buyer's billing links are the store's pages; a management
-	// node runs server_manager without the store, so no dependency. Each link
-	// is shown only while url() returns one.
-	'server_manager>store' => 'hosting buyer billing links (§5 B1)',
 );
 
 // ── Every plugin's manifest ──────────────────────────────────────────────
@@ -171,9 +160,12 @@ foreach ($files as $rel => $path) {
 			continue;
 		}
 		if ($plugin !== $caller) {
-			$depends = array_keys((array)($manifests[$caller]['depends'] ?? array()));
-			if (!in_array($plugin, $depends, true) && !isset($allowed_pairs["$caller>$plugin"])) {
-				$bad[] = "$where: $caller names '$plugin', which its plugin.json does not list in depends";
+			// url() answers null while the other plugin is off, so a plugin
+			// that only uses another already has to cope with no link.
+			$caller_manifest = (array)($manifests[$caller] ?? array());
+			$named = array_merge(array_keys(PluginRelations::required($caller_manifest)), PluginRelations::uses($caller_manifest));
+			if (!in_array($plugin, $named, true)) {
+				$bad[] = "$where: $caller names '$plugin', which its plugin.json lists under none of depends, uses and extends";
 				continue;
 			}
 		}

@@ -1,10 +1,11 @@
 {
   "name": "Server Manager",
-  "version": "1.0.51",
+  "version": "1.0.52",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
   "status": "stable",
+  "uses": ["joinery_ai", "joinery_pages", "mail_apps", "mailbox", "store", "support_desk"],
   "requires_entitlement": false,
   "receives_upgrades": true,
   "included_in_publish": true,

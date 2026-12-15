@@ -3,10 +3,6 @@
 
 	require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 	require_once(PathHelper::getIncludePath('plugins/event_manager/admin/logic/admin_event_logic.php'));
-	// The registrants panel renders the linked order (event→store). Load the
-	// store order classes explicitly since they live in the store plugin now.
-	require_once(PathHelper::getIncludePath('plugins/store/data/orders_class.php'));
-	require_once(PathHelper::getIncludePath('plugins/store/data/order_items_class.php'));
 
 	$page_vars = process_logic(admin_event_logic(array_merge($_GET, $_POST)));
 	extract($page_vars);

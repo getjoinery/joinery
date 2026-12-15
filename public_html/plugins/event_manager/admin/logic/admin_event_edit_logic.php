@@ -6,7 +6,6 @@ function admin_event_edit_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 	require_once(PathHelper::getIncludePath('includes/FormWriterV2Base.php'));
 	require_once(PathHelper::getIncludePath('plugins/event_manager/data/events_class.php'));
-	require_once(PathHelper::getIncludePath('plugins/store/data/products_class.php'));
 	require_once(PathHelper::getIncludePath('data/files_class.php'));
 	require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_types_class.php'));
 	require_once(PathHelper::getIncludePath('data/surveys_class.php'));

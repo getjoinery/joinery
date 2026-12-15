@@ -21,6 +21,7 @@
  *
  * Run:  php tests/functional/plugins/plugin_dependents_test.php
  *
+ * @version 1.1 - an extension counts as depending on its parent
  * @version 1.0
  */
 
@@ -42,10 +43,16 @@ foreach (new MultiPlugin() as $row) {
 		continue;
 	}
 	$manifest = $pm->liveManifest($name);
-	if (!is_array($manifest) || empty($manifest['depends']) || !is_array($manifest['depends'])) {
+	if (!is_array($manifest)) {
 		continue;
 	}
-	foreach (array_keys($manifest['depends']) as $dep) {
+	// Worked out here and not asked of PluginRelations, which is what
+	// getDependents() reads: the depends names, and the parent of an extension.
+	$needs = (isset($manifest['depends']) && is_array($manifest['depends'])) ? array_keys($manifest['depends']) : array();
+	if (is_string($manifest['extends'] ?? null) && $manifest['extends'] !== '') {
+		$needs[] = $manifest['extends'];
+	}
+	foreach (array_unique($needs) as $dep) {
 		$declared[$dep][$name] = $row->is_active();
 	}
 }

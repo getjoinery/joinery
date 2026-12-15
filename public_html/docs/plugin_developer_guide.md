@@ -16,7 +16,7 @@ A plugin builds on Joinery through the contracts in this section. **Only what is
 
 ### Reaching core and other plugins
 
-A plugin never names another plugin's classes, reads its tables, or includes its files. It reaches another plugin the same way it reaches core, through a listed contract:
+A plugin reaches another plugin the same way it reaches core, through a listed contract:
 
 - **To add something to a feature** (an item on the calendar, a block for the page builder, a question at checkout), implement that feature's contract.
 - **To react to something that happened** (a purchase completed, an address was verified), subscribe to its signal.
@@ -24,7 +24,21 @@ A plugin never names another plugin's classes, reads its tables, or includes its
 
 Where no listed contract does what the plugin needs, the answer is a new contract, requested from the owner, and not a reach into the other side's models.
 
-The rule has no exception for a plugin listed in `depends`. `tests/unit/plugin_reaches_no_other_plugin_test.php` counts every place a plugin's code names another plugin's class, table or folder, and fails when a pair of plugins gains one or a plugin reaches a plugin it did not reach before. The places Joinery's own plugins still have are counted per pair in `tests/unit/plugin_reaches_no_other_plugin.json`; a count only goes down. A class another plugin's contract names as the one to implement or extend is the contract itself, and naming it is not counted.
+**A plugin that reaches into another plugin says so.** Naming another plugin's classes, reading its tables or including its files leans on internals that change without notice, and a plugin that does it lists the other plugin under `uses` in its `plugin.json`:
+
+```json
+"uses": ["store", "joinery_ai"]
+```
+
+`uses` says only that this plugin's code names that plugin's. It does not require the other plugin to be installed, which is what `depends` says, so the code checks that the plugin is on (`PluginHelper::isPluginActive()`) before it names anything of it. Two plugins may each list the other. `depends` alone allows no reach: a plugin that needs another installed and talks to it through contracts lists it under `depends` and not under `uses`.
+
+**An extension is an optional part of another plugin.** A plugin that says `"extends": "mailbox"` is an extension of Mailbox: it may name its parent's classes and tables freely, its parent must be installed and on for it to be on, its parent cannot be switched off or uninstalled while the extension is on or installed, and the Plugins page lists it under its parent. It has its own version and its own switch, and it ships in the same release as its parent. The parent never names anything of its extension, and an extension has no extensions of its own.
+
+`tests/unit/plugin_reaches_no_other_plugin_test.php` reads every plugin's code and holds three things: a plugin that names another plugin's class, table or folder lists it under `uses` or extends it; every plugin on a `uses` list is reached somewhere; and no plugin reaches into its own extension. A class another plugin's contract names as the one to implement or extend is the contract itself, and naming it is not counted.
+
+**`kind`.** A plugin with no `kind` line is an unrestricted plugin: it may do anything the platform allows. `"kind": "contract"` is the only value the key takes, and a plugin that says it is refused at install and activation.
+
+The three lines are checked when a plugin is installed and when it is switched on; a plugin that is already on keeps running, and a sync warns of a line that would be refused.
 
 ### What a status promises
 
@@ -432,7 +446,7 @@ The router turns `/cart/checkout` into `/store/cart/checkout` before matching, a
 | A record's own page | `public static $url_area = ['store', 'products', ''];` on the model: `get_url()` gives `/{word}/{sub-path}/{link}`, false while the plugin is off |
 | A menu entry or `publicPaths` entry | `"{area:cart}/checkout"` — stored as `{area:store.cart}/checkout` and resolved when shown; hidden while the plugin is off |
 
-Only the plugin itself, and plugins that list it in `depends`, call `url()` with its name. Core and themes never name a plugin: where they need a link to a plugin's page, they ask a registry the plugin fills. The header cart link is one (`StoreHeaderMenu::cart`, declared under `contracts.header_menu_item`); `SiteLinkRegistry` is the general one, by role. A plugin declares its offer in `plugin.json` and core calls the method when a page asks for the role:
+Only the plugin itself, and plugins that list it under `depends` or `uses` or extend it, call `url()` with its name. `url()` answers null while that plugin is off. Core and themes never name a plugin: where they need a link to a plugin's page, they ask a registry the plugin fills. The header cart link is one (`StoreHeaderMenu::cart`, declared under `contracts.header_menu_item`); `SiteLinkRegistry` is the general one, by role. A plugin declares its offer in `plugin.json` and core calls the method when a page asks for the role:
 
 ```json
 "contracts": {
@@ -529,6 +543,7 @@ Email templates name an area page through a variable the sender fills from the a
     "depends": {
         "core-plugin": ">=1.0"
     },
+    "uses": ["core-plugin"],
     "host_installer": "provisioning/install_myplugin.sh",
     "provides": ["api-endpoint", "widget-support"],
     "tags": ["utility", "api", "backend"]
@@ -540,7 +555,7 @@ Email templates name an area page through a variable the sender fills from the a
 > In particular, `provides` does **not** create any dependency, capability, or routing effect;
 > declaring `provides: ["widget-support"]` does not make another plugin able to `depends` on it.
 > The keys the loader actually consumes are `name`, `version`, `description`, `requires`,
-> `depends`/`conflicts`, `settings`, `adminMenu`, `profileMenu`, `contracts`, `ownContracts`,
+> `depends`/`conflicts`, `uses`, `extends`, `kind`, `settings`, `adminMenu`, `profileMenu`, `contracts`, `ownContracts`,
 > `signals`, `appAccess`, `host_installer`, `host_remover`, `receives_upgrades`, `included_in_publish`,
 > `audience`, `status`, and `deprecated`/`superseded_by`.
 
@@ -565,12 +580,12 @@ reader is never left at a licence with no path to purchase.
 **`status`** is an honest maturity label: one of `development`,
 `experimental`, `beta`, `stable`, or `deprecated`. Absent means `stable`. It
 always agrees with the version (see [Component Versioning](#component-versioning)). It renders as a badge
-wherever the extension is listed — the admin Plugins and Themes pages, and
-the Marketplace cards, which badge every catalog item so a stable extension
+wherever the package is listed — the admin Plugins and Themes pages, and
+the Marketplace cards, which badge every catalog item so a stable package
 says so rather than saying nothing. The distribution catalog publishes the
 value for both plugins and themes. An unknown value is a manifest validation
 error, not a silently ignored string. Status gates nothing — an
-`experimental` extension installs, activates, and updates exactly like a
+`experimental` package installs, activates, and updates exactly like a
 `stable` one. Themes declare it in `theme.json` with the same vocabulary.
 
 **`requires_entitlement`** marks a `Joinery-Commercial` plugin whose license
@@ -606,7 +621,7 @@ Two more rules govern how a version is used:
 
 **Dependency version constraints** (`depends`) are evaluated against the dependency's **live manifest** version, read from its `plugin.json` on disk — not a cached copy. A constraint like `"depends": {"mailbox": ">=1.0.0"}` is satisfied whenever the installed `mailbox` manifest reports a version that meets it.
 
-**A plugin others depend on stays on.** Deactivating it is refused while an active plugin's `depends` names it, and uninstalling it is refused while any installed plugin's does. Both read each plugin's live `plugin.json`, so a `depends` an upgrade adds holds from that upgrade on.
+**A plugin others depend on stays on.** Deactivating it is refused while an active plugin's `depends` names it, and uninstalling it is refused while any installed plugin's does. An extension holds its parent the same way: the plugin it `extends` counts as one it depends on, at any version. Both read each plugin's live `plugin.json`, so a `depends` or `extends` an upgrade adds holds from that upgrade on. `uses` holds nothing on.
 
 #### Declaring Dependencies
 
@@ -813,8 +828,8 @@ Plugins (and themes) support two optional deprecation fields:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `deprecated` | bool | `false` | Marks the extension as deprecated |
-| `superseded_by` | string | `null` | Directory name of the replacement extension |
+| `deprecated` | bool | `false` | Marks the package as deprecated |
+| `superseded_by` | string | `null` | Directory name of the replacement package |
 
 ```json
 {
@@ -828,10 +843,10 @@ Plugins (and themes) support two optional deprecation fields:
 ```
 
 **Effect of `deprecated: true`:**
-- Admin list pages show a "Deprecated" badge and sort the extension to the bottom
-- Activating a deprecated extension shows a warning message (activation is not blocked)
-- Deprecated extensions are excluded from deployment archives for new installs
-- Existing sites already running a deprecated extension continue to receive updates normally
+- Admin list pages show a "Deprecated" badge and sort the package to the bottom
+- Activating a deprecated package shows a warning message (activation is not blocked)
+- Deprecated packages are excluded from deployment archives for new installs
+- Existing sites already running a deprecated package continue to receive updates normally
 
 ### App access purposes (`appAccess`)
 
@@ -2574,7 +2589,7 @@ missing, but should be declared explicitly:
   until that is pressed. The database column
   (`thm_receives_upgrades` / `plg_receives_upgrades`) mirrors the live
   manifest on every sync; the manifest is the one that counts. A system
-  extension (`is_system`) is pulled fresh by every deploy and cannot be
+  package (`is_system`) is pulled fresh by every deploy and cannot be
   forked.
 - **`included_in_publish`** — *publisher-side, packaging filter.* If `true`,
   `publish_upgrade.php` packages this theme into the upgrade archive and the
@@ -2586,7 +2601,7 @@ missing, but should be declared explicitly:
   the database (`thm_is_system`).
 
 - **`audience`** — *publisher-side, who it is listed for.* A list of site
-  domains the extension was built for. Absent (the usual case) means every
+  domains the package was built for. Absent (the usual case) means every
   site: it is listed in every marketplace catalog and offered to fresh
   installs. Present means the catalog lists it only for a site whose own
   domain the list names, and fresh installs do not pick it up — so a theme
@@ -2610,9 +2625,9 @@ theme you still push changes to wants an `audience`.
 "audience": ["zoukphilly.com"]
 ```
 
-List only the sites the extension was built for. The development site is not
+List only the sites the package was built for. The development site is not
 one of them: the deployment named by the `root_node` setting is where the
-extension is authored and published from, and it sees the whole catalog
+package is authored and published from, and it sees the whole catalog
 whatever any audience says. That keeps the manifest a statement about the
 customer rather than a note about the machine the work is done on, and means
 a forgotten line cannot hide a theme from its own author.
@@ -2623,13 +2638,13 @@ site. A subdomain is a separate site: `getjoinery.com` does not cover
 `orgs.getjoinery.com`, so a theme shared by both lists both. A site knows its
 own domain from the `webDir` setting, and sends it with the catalog request. A
 malformed `audience` — a bare string rather than a list — is a manifest
-validation error, and until it is fixed the extension is hidden rather than
+validation error, and until it is fixed the package is hidden rather than
 published.
 
 **An audience is listing visibility, not access control.** Archive downloads
-are anonymous by design, so anyone who knows an extension's directory name can
+are anonymous by design, so anyone who knows a package's directory name can
 still fetch it, and that is what a clone or restore depends on when it
-re-downloads an extension the site already has. Use an `audience` to keep
+re-downloads a package the site already has. Use an `audience` to keep
 customer work out of everyone's marketplace, not to keep a secret.
 
 **Basic theme.json:**

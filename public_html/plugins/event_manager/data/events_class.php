@@ -310,7 +310,6 @@ function get_leader() {
 		if (!class_exists('PluginHelper') || !PluginHelper::isPluginActive('store')) {
 			return $this->get('evt_external_register_link') ?: null;
 		}
-		require_once(PathHelper::getIncludePath('plugins/store/data/products_class.php'));
 		$products = new MultiProduct(
 		array('fulfillment_provider' => 'event_registration', 'fulfillment_ref' => $this->get('evt_event_id'), 'is_active' => true));
 		$numproducts = $products->count_all();
@@ -551,8 +550,6 @@ function get_leader() {
 
 
 	function output_product_dropdown($formwriter, $currentvalue, $extra_data=array()) {
-		require_once(PathHelper::getIncludePath('plugins/store/data/products_class.php'));
-
 		$products = new MultiProduct(
 			array(
 			)); 

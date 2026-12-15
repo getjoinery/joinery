@@ -11,6 +11,7 @@ class PluginNotSentException extends PluginException {};
 /**
  * Plugin — a plugin's database row.
  *
+ * @version 1.11 - get_all_plugins_with_status() carries each plugin's uses list and the plugin it extends
  * @version 1.10 - the collection lists by the built-in query; it writes none of its own
  * @version 1.9 - plg_install_id: one id per install of the plugin, kept while it stays installed and replaced
  *               by the next install after an uninstall (PluginInstallIdentity, spec plugin_install_identity)
@@ -368,6 +369,8 @@ class MultiPlugin extends SystemMultiBase {
                 'superseded_by' => null,
                 'maturity' => null,
                 'audience' => array(),
+                'uses' => array(),
+                'extends' => null,
             );
 
             // Read manifest for deprecation metadata
@@ -389,6 +392,9 @@ class MultiPlugin extends SystemMultiBase {
                 $plugin_data['requires_joinery'] = $metadata['requires']['joinery'] ?? null;
                 $plugin_data['maturity'] = $metadata['status'] ?? null;
                 $plugin_data['audience'] = is_array($metadata['audience'] ?? null) ? $metadata['audience'] : array();
+                // The plugins it reaches into, and the one it is an extension of.
+                $plugin_data['uses'] = PluginRelations::uses($metadata);
+                $plugin_data['extends'] = PluginRelations::parent($metadata);
             } else {
                 $plugin_data['requires_joinery'] = null;
             }

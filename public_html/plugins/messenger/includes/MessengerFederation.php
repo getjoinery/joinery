@@ -16,6 +16,7 @@
  * that signed the request. A stranger cannot open a conversation with you, for
  * exactly the reason a stranger cannot send you direct mail.
  *
+ * @version 1.3.1 - addressFor() names the mailbox's classes without requiring their files
  * @version 1.3.0 - require_sealed follows the Nothing leaves unsealed add-on
  * @changelog 1.2.3 - localDomain() answers for authoritative domains only, so an
  *   IMAP-source anchor no longer swallows chat to its provider's addresses
@@ -182,8 +183,6 @@ class MessengerFederation {
 		if (!self::available()) {
 			return null;
 		}
-		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxViewer.php'));
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_aliases_class.php'));
 		require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectIdentity.php'));
 
 		$signable = null;

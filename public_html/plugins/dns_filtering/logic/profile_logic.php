@@ -11,7 +11,6 @@ function profile_logic(array $input): LogicResult{
 	require_once(PathHelper::getIncludePath('data/phone_numbers_class.php'));
 	require_once(PathHelper::getIncludePath('data/messages_class.php'));
 	require_once(PathHelper::getIncludePath('data/subscription_tiers_class.php'));
-	require_once(PathHelper::getIncludePath('plugins/store/data/order_items_class.php'));
 
 	$page_vars = array();
 

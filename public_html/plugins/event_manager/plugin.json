@@ -1,6 +1,6 @@
 {
     "name": "Event Manager",
-    "version": "0.9.6",
+    "version": "0.9.7",
     "contracts": {
         "store.fulfillment": [
             { "key": "event_registration", "class": "EventRegistrationFulfillment" }
@@ -67,6 +67,7 @@
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "beta",
+    "uses": ["email_lists", "store"],
     "receives_upgrades": true,
     "included_in_publish": true,
     "requires": {
