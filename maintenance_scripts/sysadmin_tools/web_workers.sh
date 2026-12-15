@@ -3,6 +3,8 @@
 # web_workers.sh - is the web tier out of workers? Apache's scoreboard and
 # PHP-FPM's pool, as ONE JSON object on stdout.
 #
+# Version: 1.4 - fpm.slow_requests: how many requests ran past the pool's slow-request time since PHP
+#                started, and fpm.slowlog_seconds, that time (0: none set, so nothing is counted)
 # Version: 1.3 - apache_modules: the names of the modules Apache loads here, from apache2ctl -M
 # Version: 1.2 - fpm.request_terminate_seconds: the [www] pool's request_terminate_timeout, the
 #                limit that kills a worker mid-request (specs/ai_recipes_own_request.md)
@@ -27,8 +29,11 @@
 #   - The pool's configured ceiling (pm.max_children) is read from the pool
 #     files of the PHP version Apache hands PHP to: the status page does not
 #     say it. So is its request_terminate_timeout, in seconds (0 where no
-#     file sets one: PHP-FPM's default, no limit). Only those two numbers are
-#     read; no line of a pool file is sent.
+#     file sets one: PHP-FPM's default, no limit), and its
+#     request_slowlog_timeout the same way (0: PHP-FPM counts no slow
+#     request). Only those three numbers are read; no line of a pool file is
+#     sent, and the slow log itself, which holds each slow request's script
+#     and stack, is never opened.
 #   - How often the ceiling was hit in the last day, counted from PHP-FPM's
 #     own log: the history the live status cannot give.
 #   - The modules Apache loads, as apache2ctl -M names them with the
@@ -127,11 +132,18 @@ pool_max_children() {
 # order, [www] only. PHP-FPM takes a bare number as seconds, or a number with
 # s, m, h or d. 0 when no file says (PHP-FPM's default: no limit); empty when
 # the value cannot be read.
-pool_terminate_seconds() {
+pool_terminate_seconds() { pool_seconds "$1" request_terminate_timeout; }
+
+# The pool's request_slowlog_timeout in seconds, read the same way: past it
+# PHP-FPM counts a request as slow. 0 when no file says: nothing is counted.
+pool_slowlog_seconds() { pool_seconds "$1" request_slowlog_timeout; }
+
+pool_seconds() {  # PHP_VERSION DIRECTIVE (one of the two names above, never a caller's)
     local ver="$1"
-    cat "${ROOT}/etc/php/${ver}/fpm/pool.d/"*.conf 2>/dev/null | awk '
+    cat "${ROOT}/etc/php/${ver}/fpm/pool.d/"*.conf 2>/dev/null | awk -v name="$2" '
         /^[ \t]*\[/ { sec = $0; gsub(/[ \t\[\]]/, "", sec); next }
-        sec == "www" && /^[ \t]*request_terminate_timeout[ \t]*=/ { v = $0; sub(/.*=[ \t]*/, "", v); gsub(/[ \t;].*/, "", v); t = v; set = 1 }
+        sec == "www" { k = $0; sub(/^[ \t]*/, "", k); sub(/[ \t]*=.*/, "", k) }
+        sec == "www" && k == name && /=/ { v = $0; sub(/.*=[ \t]*/, "", v); gsub(/[ \t;].*/, "", v); t = v; set = 1 }
         END {
             if (!set) { print 0; exit }
             u = substr(t, length(t)); n = t; mul = 1
@@ -144,12 +156,14 @@ pool_terminate_seconds() {
 }
 
 emit_fpm() {
-    local body ver max term
+    local body ver max term slow
     [[ -n "$DOMAIN" ]] || { printf '"not_reported"'; return; }
     body="$(fetch '/fpm-status?json')" || { printf '"unknown"'; return; }
     ver="$(active_php)"
     max=""
     term=""
+    slow=""
+    [[ -n "$ver" ]] && slow="$(pool_slowlog_seconds "$ver")"
     [[ -n "$ver" ]] && max="$(pool_max_children "$ver")"
     [[ -n "$ver" ]] && term="$(pool_terminate_seconds "$ver")"
     # Only the numeric fields, by name; the pool's name reduced to a safe set.
@@ -167,6 +181,7 @@ emit_fpm() {
             "listen_queue"         => $num("listen queue"),
             "max_listen_queue"     => $num("max listen queue"),
             "max_children_reached" => $num("max children reached"),
+            "slow_requests"        => $num("slow requests"),
             "accepted"             => $num("accepted conn"),
             "start_since_seconds"  => $num("start since"),
         );
@@ -174,8 +189,10 @@ emit_fpm() {
         $out["max_children"] = preg_match("/^[0-9]{1,5}$/", $m) ? (int)$m : null;
         $t = $argv[2] ?? "";
         $out["request_terminate_seconds"] = preg_match("/^[0-9]{1,9}$/", $t) ? (int)$t : null;
+        $s = $argv[3] ?? "";
+        $out["slowlog_seconds"] = preg_match("/^[0-9]{1,9}$/", $s) ? (int)$s : null;
         echo json_encode($out);
-    ' -- "$max" "$term" <<< "$body" 2>/dev/null || printf '"unknown"'
+    ' -- "$max" "$term" "$slow" <<< "$body" 2>/dev/null || printf '"unknown"'
 }
 
 # Lines saying the pool reached its ceiling, in the last 24 hours, from the

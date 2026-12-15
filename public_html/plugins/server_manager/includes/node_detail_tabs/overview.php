@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.135 - Data root: a line where the folder underneath it is not locked (host_report 1.61)
  * @version 1.134 - Actions: Run Database Update, the site's schema pass alone (update_database, agent 1.150.3)
  * @version 1.133 - Site tasks: how many are switched on, failed on the last run, never ran or lost their code (check_status cron_health, agent 1.150.1)
  * @version 1.132 - the Host card says when the machine booted and how the run before it ended (host_report 1.60)
@@ -1082,6 +1083,18 @@
 			if ($unordered) {
 				$drs_extra .= '<div class="small text-danger">Not ordered after the data root: ' . $hr_str(implode(', ', $unordered))
 					. '. It could start before the data root is mounted; the host timer writes its drop-in.</div>';
+			}
+			// How the data root's own mount point stands underneath it
+			// (host_report 1.61). Locked says nothing; the rest say what
+			// could be written to the root disk while the data root is down.
+			$drs_mp = array(
+				'mode-only'   => array('text-warning', 'When the host timer looked at this boot, the folder underneath the data root was closed to ordinary users but not locked: its filesystem would not take the lock, so a command run as root could still write to the root disk there while the data root is down.'),
+				'holds-files' => array('text-danger', 'When the host timer looked at this boot, the folder underneath the data root held files, written to the root disk while the data root was not mounted. They are hidden while it is mounted, and the folder is not locked. Once they are moved away, the next boot locks it; this line stays until then.'),
+				'failed'      => array('text-danger', 'When the host timer looked at this boot, the folder underneath the data root could not be locked, so a service that starts before the data root is mounted could write to the root disk there. It looks again at the next boot.'),
+				'unreachable' => array('text-warning', 'When the host timer looked at this boot, the folder underneath the data root could not be reached to check whether it is locked. It looks again at the next boot.'),
+			);
+			if (isset($drs_mp[$drs['mountpoint'] ?? ''])) {
+				$drs_extra .= '<div class="small ' . $drs_mp[$drs['mountpoint']][0] . ' mt-1">' . $drs_mp[$drs['mountpoint']][1] . '</div>';
 			}
 			if ($drs['consumers']) {
 				$drs_extra .= '<details class="small mt-1"><summary class="text-muted" style="cursor:pointer;">Services kept on the data root</summary><ul class="mb-0">';

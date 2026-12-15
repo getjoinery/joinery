@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.185 - web_workers keeps the pool's slow_requests and slowlog_seconds (web_workers.sh 1.4)
+ * @version 1.184 - a host report's data_root_script keeps mountpoint (host_report 1.61): how the data root's own mount point stands underneath it, one of six words
  * @version 1.183 - process_update_database (agent 1.150.3): the schema pass's migrations and schema changes, and why a failed one failed
  * @version 1.182 - host reports keep last_boot (host_report 1.60); restart_since() says a machine booted after a job started
  * @version 1.181 - process_site_validations: a status, a reason and detail words per check, each held to its shape
@@ -4470,6 +4472,11 @@ HTML;
 	 * (http2, mpm_event, ...), or 'unknown' from a node whose script does not
 	 * say; it answers whether a module is on without reading a config file.
 	 *
+	 * slow_requests is how many requests ran past the pool's slow-request
+	 * time (slowlog_seconds) since PHP started; with slowlog_seconds 0 the
+	 * pool counts none, so a 0 there says nothing. Both are null from a node
+	 * whose script does not say.
+	 *
 	 * request_terminate_seconds is the pool's kill timeout (0: none). A limit
 	 * under WEB_WORKERS_MODEL_CALL_SECONDS kills a worker mid model call, a
 	 * paid answer lost (specs/ai_recipes_own_request.md), so the verdict says so.
@@ -4494,7 +4501,7 @@ HTML;
 				'pool'            => substr(preg_replace('/[^A-Za-z0-9._-]/', '', (string)($d['fpm']['pool'] ?? '')), 0, 64),
 				'process_manager' => substr(preg_replace('/[^a-z]/', '', (string)($d['fpm']['process_manager'] ?? '')), 0, 16),
 			];
-			foreach (['active', 'idle', 'total', 'max_active', 'listen_queue', 'max_listen_queue', 'max_children_reached', 'accepted', 'start_since_seconds', 'max_children', 'request_terminate_seconds'] as $k) {
+			foreach (['active', 'idle', 'total', 'max_active', 'listen_queue', 'max_listen_queue', 'max_children_reached', 'accepted', 'start_since_seconds', 'max_children', 'request_terminate_seconds', 'slow_requests', 'slowlog_seconds'] as $k) {
 				$fpm[$k] = $nat($d['fpm'][$k] ?? null);
 			}
 		}
@@ -7512,8 +7519,13 @@ HTML;
 	 * The data root's own script (host_report 1.23): "none" where the host
 	 * declares no data root, or {installed_version, release_version,
 	 * consumers: [{unit, drop_in, installed}]}. installed_version is none
-	 * where no copy is installed (a data root never encrypted).
+	 * where no copy is installed (a data root never encrypted). mountpoint
+	 * (host_report 1.61) is one of DATA_ROOT_MOUNTPOINT_WORDS: how the data
+	 * root's own mount point stands underneath it, none where the host timer
+	 * has not looked this boot, unknown from an older report.
 	 */
+	const DATA_ROOT_MOUNTPOINT_WORDS = array('locked', 'mode-only', 'holds-files', 'failed', 'unreachable', 'none');
+
 	public static function host_report_data_root_script($v) {
 		if ($v === 'none') { return 'none'; }
 		if (!is_array($v)) { return 'unknown'; }
@@ -7531,6 +7543,7 @@ HTML;
 		return [
 			'installed_version' => $version($v['installed_version'] ?? null, 'none'),
 			'release_version'   => $version($v['release_version'] ?? null, 'unknown'),
+			'mountpoint'        => in_array($v['mountpoint'] ?? null, self::DATA_ROOT_MOUNTPOINT_WORDS, true) ? $v['mountpoint'] : 'unknown',
 			'consumers'         => $consumers,
 		];
 	}

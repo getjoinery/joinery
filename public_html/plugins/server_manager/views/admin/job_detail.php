@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.60 - web_workers: slow requests since PHP started, or that the pool counts none
  * @version 1.59 - update_database: the migrations and schema changes the site's schema pass made, or that it had nothing to change
  * @version 1.58 - site_validations: the settings checks, failures first, each with the page that owns it
  * @version 1.57 - a failed job says when its machine booted while the job was running, and how the run before ended (host_report 1.60)
@@ -943,12 +944,23 @@ if ($result) {
 		$fpm = $result_data['fpm'] ?? 'unknown';
 		if (is_array($fpm)) {
 			$cell = function ($v) { return $v === null ? '—' : (string)(int)$v; };
+			// Slow requests (web_workers.sh 1.4). The pool counts one only
+			// where it has a slow-request time; without one a 0 means nothing.
+			$ww_slow_row = '';
+			$ww_slow_s = $fpm['slowlog_seconds'] ?? null;
+			if ($ww_slow_s === 0) {
+				$ww_slow_row = '<tr><th>Slow requests since PHP started</th><td class="text-muted">not counted: this pool sets no slow-request time</td></tr>';
+			} elseif (is_int($ww_slow_s) && ($fpm['slow_requests'] ?? null) !== null) {
+				$ww_slow_row = '<tr><th>Slow requests since PHP started</th><td>' . $cell($fpm['slow_requests'])
+					. ' that ran past ' . (int)$ww_slow_s . ' s</td></tr>';
+			}
 			echo '<table class="table table-sm mb-2"><tbody>'
 				. '<tr><th>PHP pool</th><td>' . htmlspecialchars($fpm['pool'] ?: '—') . ' (' . htmlspecialchars($fpm['process_manager'] ?: '—') . ')</td></tr>'
 				. '<tr><th>Busy / idle / ceiling</th><td>' . $cell($fpm['active']) . ' / ' . $cell($fpm['idle']) . ' / ' . $cell($fpm['max_children']) . '</td></tr>'
 				. '<tr><th>Waiting for a worker now / most ever</th><td>' . $cell($fpm['listen_queue']) . ' / ' . $cell($fpm['max_listen_queue']) . '</td></tr>'
 				. '<tr><th>Ceiling reached since PHP started</th><td>' . $cell($fpm['max_children_reached']) . ' time(s)</td></tr>'
 				. '<tr><th>Most busy at once</th><td>' . $cell($fpm['max_active']) . '</td></tr>'
+				. $ww_slow_row
 				. '</tbody></table>';
 		} else {
 			echo '<div class="small text-muted">PHP-FPM: ' . htmlspecialchars($fpm === 'not_reported' ? 'no site on this machine' : 'its status page did not answer') . '</div>';

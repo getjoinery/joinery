@@ -3030,6 +3030,14 @@ $drs = JobResultProcessor::host_report_data_root_script(array('installed_version
 	array('unit' => 'evil', 'drop_in' => true, 'installed' => true))));
 check($drs['installed_version'] === '1.21' && $drs['release_version'] === '1.22' && count($drs['consumers']) === 2,
 	'data_root_script: both versions, and only units that are services', var_export($drs, true));
+// The data root's own mount point underneath it (host_report 1.61).
+$drs_words = array();
+foreach (array('locked', 'mode-only', 'holds-files', 'failed', 'unreachable', 'none', 'locked; rm -rf /', 7, null) as $drs_w) {
+	$drs_words[] = JobResultProcessor::host_report_data_root_script(array('mountpoint' => $drs_w))['mountpoint'];
+}
+check($drs_words === array('locked', 'mode-only', 'holds-files', 'failed', 'unreachable', 'none', 'unknown', 'unknown', 'unknown')
+	&& $drs['mountpoint'] === 'unknown',
+	'data_root_script.mountpoint: one of six words, anything else and an older report unknown', json_encode($drs_words));
 check(JobResultProcessor::host_report_data_root_script(array('installed_version' => 'none', 'release_version' => '1.x; rm'))['release_version'] === 'unknown'
 	&& JobResultProcessor::host_report_data_root_script('none') === 'none',
 	'a version that is not a version is unknown; no data root is none');
@@ -3210,7 +3218,7 @@ $ww = JobResultProcessor::sanitise_web_workers(array(
 	'apache' => array('busy' => 7, 'idle' => 0, 'slots' => 10, 'scoreboard' => array('writing' => 2, 'bogus' => 9)),
 	'fpm' => array('pool' => 'www', 'process_manager' => 'ondemand', 'active' => 9, 'idle' => 0, 'total' => 9, 'max_active' => 9,
 		'listen_queue' => 4, 'max_listen_queue' => 12, 'max_children_reached' => 3, 'accepted' => 900, 'start_since_seconds' => 600,
-		'max_children' => 9, 'request uri' => '/secret?token=x'),
+		'max_children' => 9, 'slow_requests' => 17, 'slowlog_seconds' => 10, 'request uri' => '/secret?token=x'),
 	'fpm_max_children_events_24h' => 2,
 	'apache_modules' => array('proxy_fcgi', 'http2', 'evil<b>', 7, 'http2', 'mpm_event'),
 ));
@@ -3222,6 +3230,11 @@ check(strpos($ww['verdict'], 'Out of workers now.') === 0 && strpos($ww['verdict
 	&& strpos($ww['verdict'], 'ceiling 2 times') !== false, 'a saturated tier says so first', $ww['verdict']);
 $ww_none = JobResultProcessor::sanitise_web_workers(array('site' => '', 'apache' => 'not_reported', 'fpm' => 'not_reported', 'fpm_max_children_events_24h' => 0));
 check($ww_none['apache_modules'] === 'unknown', 'a node whose script names no modules reads unknown');
+$ww_old = JobResultProcessor::sanitise_web_workers(array('site' => 'a.example', 'apache' => 'unknown',
+	'fpm' => array('active' => 1, 'slow_requests' => '17; x', 'slowlog_seconds' => -1), 'fpm_max_children_events_24h' => 0));
+check($ww['fpm']['slow_requests'] === 17 && $ww['fpm']['slowlog_seconds'] === 10
+	&& $ww_old['fpm']['slow_requests'] === null && $ww_old['fpm']['slowlog_seconds'] === null,
+	'slow requests and the slow-request time are whole numbers, null where the node does not say or says something else');
 check(strpos($ww_none['verdict'], 'no site of its own') !== false, 'a machine with no site says it has nothing to report', $ww_none['verdict']);
 $ww_free = JobResultProcessor::sanitise_web_workers(array('site' => 's', 'apache' => array('busy' => 1, 'idle' => 40, 'slots' => 150, 'scoreboard' => array()),
 	'fpm' => array('active' => 1, 'listen_queue' => 0, 'max_children' => 8), 'fpm_max_children_events_24h' => 0));

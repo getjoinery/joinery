@@ -1024,12 +1024,23 @@ exit 0
 STUB
 chmod 755 "$T/drs/bin/systemctl"
 printf 'backing=file\n' > "$T/drs/conf"
-drs() { PATH="$T/drs/bin:$PATH" SITE_ROOT="$T/drs/tree" HOST_REPORT_ETC="$T/drs/etc" HOST_REPORT_DATA_ROOT_CONF="$1" HOST_REPORT_DATA_ROOT_SBIN="$2" emit_data_root_script; }
+drs() { PATH="$T/drs/bin:$PATH" SITE_ROOT="$T/drs/tree" HOST_REPORT_ETC="$T/drs/etc" HOST_REPORT_DATA_ROOT_CONF="$1" HOST_REPORT_DATA_ROOT_SBIN="$2" HOST_REPORT_DATA_ROOT_MOUNTPOINT_SEEN="${3:-$T/drs/no_seen}" emit_data_root_script; }
+drs_m() { drs "$T/drs/conf" "$T/drs/sbin" "$1" | php -r '$o=json_decode(stream_get_contents(STDIN),true); echo is_array($o) ? $o["mountpoint"] : "NOTJSON";'; }
 drs_v() { drs "$1" "$2" | php -r '$o=json_decode(stream_get_contents(STDIN),true); $u=[]; foreach ($o["consumers"] as $c) { $u[]=$c["unit"].":".($c["drop_in"]?"d":"-").($c["installed"]?"i":"-"); } echo $o["installed_version"], "/", $o["release_version"], "/", implode(",", $u);'; }
 chk "the installed copy's version beside the release's, and each consumer's drop-in and unit; a hostile name reduced" \
     "$(drs_v "$T/drs/conf" "$T/drs/sbin")" "1.21/1.22/postgresql.service:di,docker.service:--,apache2.service:-i,badunit.service:--"
 chk "no installed copy: none, not unknown" "$(drs_v "$T/drs/conf" "$T/drs/absent" | cut -d/ -f1)" "none"
 chk "a host that declares no data root: none" "$(drs "$T/drs/no_conf" "$T/drs/sbin")" '"none"'
+# How the data root's own mount point stands underneath it (host_report 1.61).
+chk "the timer has not looked yet this boot: none" "$(drs_m "$T/drs/no_seen")" "none"
+for word in locked mode-only holds-files failed unreachable; do
+    printf '%s\n' "$word" > "$T/drs/seen"
+    chk "the timer's word '$word' is reported as it stands" "$(drs_m "$T/drs/seen")" "$word"
+done
+printf 'locked"; rm -rf /\n' > "$T/drs/seen"
+chk "anything but one of the five words: unknown, and the text never leaves" "$(drs_m "$T/drs/seen")" "unknown"
+printf 'locked\n' > "$T/drs/seen_real"; ln -s "$T/drs/seen_real" "$T/drs/seen_link"
+chk "a link in the record's place is not read: unknown, since something is there" "$(drs_m "$T/drs/seen_link")" "unknown"
 chk "the boot id is the kernel's" "$(jv "$T/root.json" boot_id)" "$(tr -cd '0-9a-f-' < /proc/sys/kernel/random/boot_id)"
 
 echo "=== A data root stopped by hand (host_report 1.28, reviewer2 B17 D2) ==="

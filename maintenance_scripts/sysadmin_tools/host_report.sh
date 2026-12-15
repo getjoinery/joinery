@@ -8,6 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.61 - data_root_script.mountpoint: how the data root's own mount point stands underneath it, as the
+#                host timer recorded it this boot (locked, mode-only, holds-files, failed, unreachable), or
+#                none where it has not looked yet
 # Version: 1.60 - last_boot: when the machine booted, and how the run before it ended, as one word from a closed
 #                list (power_key, reboot, poweroff, none for no clean end, unknown), read from the lines
 #                the login manager and systemd themselves wrote in the previous boot's journal
@@ -632,6 +635,15 @@ emit_data_root_stopped() {
 # whether the drop-in that orders it after the data root is written and
 # whether the unit is installed here at all. "none" where the host declares no
 # data root.
+#
+# mountpoint is how the data root's own mount point stands underneath it: the
+# folder on the root disk that the data root is mounted over. Locked, nothing
+# can be written there while the data root is down; unlocked, a service that
+# starts early fills the root disk with files the mounted data root then
+# hides. The host timer looks once a boot and records one word
+# (joinery_data_root.sh, lock_data_root_mountpoint); this is that word from a
+# closed list, "none" where it has not looked yet this boot, or "unknown"
+# where what is at the record's path is not one of those words.
 script_version() {  # FILE: its first "# Version: X.Y" line's number, or empty
     grep -m 1 -o '^# Version: [0-9][0-9.]*' "$1" 2>/dev/null | sed 's/^# Version: //' | head -c 16
 }
@@ -640,7 +652,23 @@ emit_data_root_script() {
     local installed="${HOST_REPORT_DATA_ROOT_SBIN:-/usr/local/sbin/joinery-data-root}"
     local release="$SITE_ROOT/maintenance_scripts/install_tools/joinery_data_root.sh"
     local sysdir="${HOST_REPORT_ETC:-/etc}/systemd/system" units="" unit listed sep="" k=0 v_inst v_rel
+    local seen="${HOST_REPORT_DATA_ROOT_MOUNTPOINT_SEEN:-/run/joinery/data-root.mountpoint-seen}" mountpoint="none"
     [[ -f "$conf" ]] || { printf '"none"'; return; }
+    # Read once, and the word printed is one written here, never the file's
+    # own bytes. Something at the record's path that is not a plain file is
+    # there and not a record: unknown, not none.
+    if [[ -L "$seen" || ( -e "$seen" && ! -f "$seen" ) ]]; then
+        mountpoint="unknown"
+    elif [[ -f "$seen" ]]; then
+        case "$(head -c 32 "$seen" 2>/dev/null | head -n 1)" in
+            locked) mountpoint="locked" ;;
+            mode-only) mountpoint="mode-only" ;;
+            holds-files) mountpoint="holds-files" ;;
+            failed) mountpoint="failed" ;;
+            unreachable) mountpoint="unreachable" ;;
+            *) mountpoint="unknown" ;;
+        esac
+    fi
     v_inst="$(script_version "$installed")"; v_rel="$(script_version "$release")"
     # The release's list is what should be there now; an installed copy alone
     # (a host whose tree has no copy) speaks for itself.
@@ -651,9 +679,9 @@ emit_data_root_script() {
     # One list of unit files for every unit: the ones it lists are installed.
     # shellcheck disable=SC2086  # the units are checked above: one word each
     listed=" $(run systemctl list-unit-files --no-legend --no-pager $units | awk '{print $1}' | tr '\n' ' ') "
-    printf '{"installed_version":%s,"release_version":%s,"consumers":[' \
+    printf '{"installed_version":%s,"release_version":%s,"mountpoint":"%s","consumers":[' \
         "$([[ -n "$v_inst" ]] && json_str "$v_inst" || printf '"none"')" \
-        "$([[ -n "$v_rel" ]] && json_str "$v_rel" || printf '"unknown"')"
+        "$([[ -n "$v_rel" ]] && json_str "$v_rel" || printf '"unknown"')" "$mountpoint"
     for unit in $units; do
         [[ "$unit" =~ ^[a-z0-9@._-]{1,60}\.service$ ]] || continue
         (( k < MAX_LIST )) || break
