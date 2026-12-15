@@ -5,6 +5,11 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.182 - host reports keep last_boot (host_report 1.60); restart_since() says a machine booted after a job started
+ * @version 1.181 - process_site_validations: a status, a reason and detail words per check, each held to its shape
+ *                 (SiteValidationsResult; specs/site_validations_report.md WP4)
+ * @version 1.180 - host reports keep kernel_event_times_24h (host_report 1.59): when each kind of kernel event
+ *                 first and last appeared in the day
  * @version 1.179 - a failed apply_update's message is why the update stopped (APPLY_RESULT stop, or the transcript's last ERROR from an older node)
  * @version 1.178 - sanitise_mail_log_summary: problems (compiled words, a count, two times and a checked name) and queue (counts, an age band, compiled reasons)
  * @version 1.177 - status_settings: check_status's settings (agent 1.149.4), each name held to its shape on arrival
@@ -4536,6 +4541,14 @@ HTML;
 		$job->save();
 	}
 
+	/** A site_validations job: each check's status, reason and detail words (SiteValidationsResult). */
+	private static function process_site_validations($job) {
+		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
+		$text = (is_array($data) && isset($data['output'])) ? (string)$data['output'] : '';
+		$job->set('mjb_result', json_encode(SiteValidationsResult::from_output($text)));
+		$job->save();
+	}
+
 	private static function process_web_workers($job) {
 		$job->set('mjb_result', json_encode(self::sanitise_web_workers(self::script_json($job))));
 		$job->save();
@@ -6070,6 +6083,7 @@ HTML;
 			'fail2ban_jails'               => $jails,
 			'ssh_auth_failures_24h'        => self::host_report_count($in['ssh_auth_failures_24h'] ?? null),
 			'kernel_events_24h'            => self::host_report_kernel_events($in['kernel_events_24h'] ?? null),
+			'kernel_event_times_24h'       => self::host_report_kernel_event_times($in['kernel_event_times_24h'] ?? null),
 			// The connection table now (host_report 1.47); null from an older node.
 			'conntrack'                    => array_key_exists('conntrack', $in) ? self::host_report_conntrack($in['conntrack']) : null,
 			'sshd'                         => $sshd,
@@ -6102,6 +6116,8 @@ HTML;
 			'reboot_required_since'        => ($reboot === true) ? self::host_report_count($in['reboot_required_since'] ?? null) : null,
 			// The kernel's boot id (host_report 1.23): a new one is a reboot that happened.
 			'boot_id'                      => array_key_exists('boot_id', $in) ? self::boot_id($in['boot_id']) : null,
+			// When the machine booted and how the run before it ended (host_report 1.60); null from an older script.
+			'last_boot'                    => self::host_report_last_boot($in['last_boot'] ?? null),
 			// The name the machine runs under (host_report 1.46): letters, digits, dots and hyphens, or unknown;
 			// null from an older node.
 			'hostname'                     => array_key_exists('hostname', $in) ? self::host_report_hostname($in['hostname']) : null,
@@ -6667,6 +6683,80 @@ HTML;
 			if (array_key_exists($k, $in)) {
 				$out[$k] = self::host_report_count($in[$k]);
 			}
+		}
+		return $out;
+	}
+
+	/** How a machine's previous run ended, as host_report's last_boot words it, in plain words. */
+	const BOOT_END_WORDS = [
+		'power_key' => 'the power button was pressed',
+		'reboot'    => 'a restart was asked for',
+		'poweroff'  => 'a power-off was asked for',
+		'none'      => 'no shutdown was recorded, as after a crash, a reset or a power cut',
+		'unknown'   => 'not known',
+	];
+
+	/**
+	 * last_boot (host_report 1.60): {booted_at, previous_end}. booted_at is a
+	 * whole number of seconds since 1970 or unknown; previous_end one of
+	 * BOOT_END_WORDS' keys, anything else unknown. Null when the script
+	 * reports none.
+	 */
+	private static function host_report_last_boot($in) {
+		if (!is_array($in)) { return null; }
+		$end = $in['previous_end'] ?? null;
+		return [
+			'booted_at'    => (is_int($in['booted_at'] ?? null) && $in['booted_at'] > 0) ? $in['booted_at'] : 'unknown',
+			'previous_end' => (is_string($end) && isset(self::BOOT_END_WORDS[$end])) ? $end : 'unknown',
+		];
+	}
+
+	/**
+	 * A sentence saying this node's machine, or the server its container runs
+	 * on, booted between $since and $until (seconds since 1970: a job's start
+	 * and its end), from each one's last host report; null when neither report
+	 * says so. For a job lost to a restart: the report has to be one taken
+	 * after the machine came back, and a boot after the job had ended is not
+	 * the job's.
+	 */
+	public static function restart_since(ManagedNode $node, int $since, int $until): ?string {
+		$machines = [[$node, 'This node\'s machine']];
+		if ((int)$node->get('mgn_mgh_managed_host_id')) {
+			try {
+				$host = (new ManagedHost((int)$node->get('mgn_mgh_managed_host_id'), TRUE))->host_node();
+				if ($host && (int)$host->key !== (int)$node->key) {
+					$machines[] = [$host, 'The server this site runs on (' . (string)$host->get('mgn_name') . ')'];
+				}
+			} catch (\Exception $e) {
+				// A site with no readable server row: its own report still counts.
+			}
+		}
+		foreach ($machines as [$machine, $label]) {
+			$report = $machine->get('mgn_last_host_report');
+			if (is_string($report)) { $report = json_decode($report, true); }
+			$boot = is_array($report) ? self::host_report_last_boot($report['last_boot'] ?? null) : null;
+			if (!is_array($boot) || !is_int($boot['booted_at']) || $boot['booted_at'] <= $since || $boot['booted_at'] > $until) { continue; }
+			return $label . ' booted at ' . gmdate('M j H:i', $boot['booted_at']) . ' UTC, while this job was running. How the run before it ended: '
+				. self::BOOT_END_WORDS[$boot['previous_end']] . '.';
+		}
+		return null;
+	}
+
+	/**
+	 * When each kind of kernel event first and last appeared in the day
+	 * (host_report 1.59): {kind: {first, last}} in seconds since 1970, for the
+	 * kinds the report timed. A kind whose times are not two whole numbers in
+	 * order is dropped, as is a kind this release does not know; null when the
+	 * script reports none.
+	 */
+	private static function host_report_kernel_event_times($in) {
+		if (!is_array($in)) { return null; }
+		$out = [];
+		foreach (['oom', 'enospc', 'io_error', 'kernel_warning', 'conntrack_full', 'syn_flood'] as $k) {
+			$t = $in[$k] ?? null;
+			if (!is_array($t) || !is_int($t['first'] ?? null) || !is_int($t['last'] ?? null)) { continue; }
+			if ($t['first'] <= 0 || $t['last'] < $t['first']) { continue; }
+			$out[$k] = ['first' => $t['first'], 'last' => $t['last']];
 		}
 		return $out;
 	}

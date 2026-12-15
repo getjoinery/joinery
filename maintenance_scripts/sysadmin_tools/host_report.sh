@@ -8,6 +8,12 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.60 - last_boot: when the machine booted, and how the run before it ended, as one word from a closed
+#                list (power_key, reboot, poweroff, none for no clean end, unknown), read from the lines
+#                the login manager and systemd themselves wrote in the previous boot's journal
+# Version: 1.59 - kernel_event_times_24h: for each kind of kernel event counted above zero, when it first and
+#                last appeared in the day, as two times and nothing else; the journal's text is still
+#                never printed
 # Version: 1.58 - os carries kernel (the running kernel's release) and container (whether this report is taken
 #                inside a container, whose kernel is its host's): a site container reports its image's Ubuntu,
 #                which says nothing of the kernel under it
@@ -242,7 +248,8 @@
 #     is capped and reduced to a safe character set, so the agent's output cap
 #     is never the thing that bounds this report and nothing a unit or jail
 #     was named can break the JSON.
-#   - COUNTS ONLY for SSH authentication failures and for kernel events. No
+#   - COUNTS ONLY for SSH authentication failures and for kernel events, and
+#     for each kind of kernel event when it first and last appeared. No
 #     usernames, no source addresses, no kernel message text, ever: the journal
 #     lines are counted and discarded. The spec records this as the line
 #     (agent_tier1_recipes.md, "Accepted risk").
@@ -666,6 +673,52 @@ emit_boot_id() {
     if [[ -n "$b" ]]; then printf '"%s"' "$b"; else printf '"unknown"'; fi
 }
 
+# last_boot: {"booted_at": N, "previous_end": WORD}. When this boot began (the
+# kernel's own figure), and how the run before it ended:
+#   power_key  the power button was pressed (a provider's Reboot or Power Off)
+#   reboot     the system was told to restart (a reboot command or job, or a
+#              restart straight into a new kernel)
+#   poweroff   the system was told to power off or halt
+#   none       the end of the previous boot's journal holds no such line: no
+#              shutdown was recorded (a crash, a reset or a power cut ends a
+#              run this way)
+#   unknown    a container (the journal is its host's), a journal that cannot
+#              be read, or no previous boot kept in it
+# Only lines the login manager (systemd-logind) or systemd itself (PID 1) wrote
+# are read, by the journal's own trusted fields, so a line a site logged cannot
+# pass for one; and only the last LAST_BOOT_END_LINES of them, newest first,
+# since it is the boot's end that is asked: a power button pressed weeks before
+# a crash did not end the run, and a boot of months is never read whole. A
+# shutdown's own lines (each unit stopping) come after the line that began it,
+# which is what the figure leaves room for; a shutdown that writes more than
+# that after a power button's line still reads as a clean end, by its target
+# (reboot or poweroff), only without the button. systemd names a target by its unit,
+# by its description or by both (StatusUnitFormat), so both forms are matched.
+# awk prints one of the words and nothing of a line. Never from last -x, which
+# lists who signed in.
+LAST_BOOT_END_LINES=2000
+last_boot_previous_end() {
+    local res rc word
+    in_container && return 1
+    run journalctl --system -b -1 -n 0 --no-pager -q >/dev/null || return 1
+    res="$( { timeout "$CMD_TIMEOUT" journalctl --system -b -1 _SYSTEMD_UNIT=systemd-logind.service + _PID=1 -r -n "$LAST_BOOT_END_LINES" --no-pager -o cat -q 2>/dev/null \
+              | awk '/Power key pressed/ { key = 1 }
+                     /System is rebooting|Reached target (reboot\.target|kexec\.target|System Reboot|Reboot via kexec)/ { reboot = 1 }
+                     /System is powering down|System is halting|Reached target (poweroff\.target|halt\.target|System Power Off|System Halt)/ { off = 1 }
+                     END { print key ? "power_key" : reboot ? "reboot" : off ? "poweroff" : "none" }'; echo "${PIPESTATUS[0]}"; } )"
+    rc="$(tail -n 1 <<< "$res")"
+    word="$(tail -n 2 <<< "$res" | head -n 1)"
+    [[ "$rc" == 0 ]] || return 1
+    [[ "$word" =~ ^(power_key|reboot|poweroff|none)$ ]] || return 1
+    printf '%s' "$word"
+}
+emit_last_boot() {
+    local booted end
+    booted="$(awk '$1 == "btime" { print $2; exit }' "${HOST_REPORT_PROC:-/proc}/stat" 2>/dev/null)"
+    end="$(last_boot_previous_end)" || end="unknown"
+    printf '{"booted_at":%s,"previous_end":"%s"}' "$(json_num_or_unknown "$booted")" "$end"
+}
+
 # The name the machine runs under: the kernel's, which hostnamectl sets and every
 # log line carries. A hostname is letters, digits, dots and hyphens; anything
 # else is dropped, and an empty or unreadable one is unknown.
@@ -1001,6 +1054,9 @@ KERNEL_EVENT_IO='I/O error|Buffer I/O error|EXT4-fs error|Remounting filesystem 
 # The kernel dropping connections: its connection-tracking table full, or a
 # listener's SYN queue overflowing. A site behind an edge sees either as
 # requests that hang and then fail (specs/slow_request_diagnosis_words.md).
+# journal_event_times matches these again in awk: a pattern with a backslash,
+# or one all in lower case (which journalctl -g matches in any case), would
+# count there and read "unknown" for its times.
 KERNEL_EVENT_CONNTRACK='nf_conntrack: table full, dropping packet'
 KERNEL_EVENT_SYNFLOOD='Possible SYN flooding on port'
 KERNEL_EVENT_WARNING='WARNING: CPU:|BUG:|[Kk]ernel BUG at|Oops:|general protection fault|kernel NULL pointer'
@@ -1049,6 +1105,55 @@ emit_kernel_events() {
     printf '{"oom":%s,"enospc":%s,"io_error":%s,"kernel_warning":%s,"conntrack_full":%s,"syn_flood":%s}' \
         "$(json_num_or_unknown "$oom")" "$(json_num_or_unknown "$enospc")" "$(json_num_or_unknown "$io")" \
         "$(json_num_or_unknown "$warning")" "$(json_num_or_unknown "$conntrack")" "$(json_num_or_unknown "$syn")"
+}
+
+# When one pattern first and last matched over the last day, as "FIRST LAST" in
+# whole seconds since 1970, from the same journal read as its count. Only a
+# line's own leading time ever leaves awk, and only when it is a number: the
+# message is matched and discarded, as in the count. Nothing printed is a read
+# that failed or matched nothing.
+journal_event_times() {  # PATTERN [MATCH...]
+    local pattern="$1" out now
+    shift
+    now="$(date +%s)"
+    # A message of several lines prints its later lines with no time, and one
+    # of them may begin with a number: a leading number counts as a time only
+    # inside the day that was read (a minute's slack either side).
+    out="$(timeout "$CMD_TIMEOUT" journalctl --system "$@" --since "24 hours ago" --no-pager -o short-unix -q -g "$pattern" 2>/dev/null \
+        | awk -v pat="$pattern" -v lo="$(( now - 86460 ))" -v hi="$(( now + 60 ))" \
+              '$0 ~ pat && $1 ~ /^[0-9]+(\.[0-9]+)?$/ { t = int($1); if (t < lo || t > hi) next; if (first == "") first = t; last = t }
+               END { if (first != "") print first, last }')"
+    [[ "$out" =~ ^[0-9]+\ [0-9]+$ ]] || return 1
+    printf '%s' "$out"
+}
+
+# kernel_event_times_24h: {KIND: {"first": N, "last": N}} for each kind the
+# counts ($1, emit_kernel_events' object) put above zero; a kind whose times
+# could not be read is "unknown"; unknown when the counts are.
+emit_kernel_event_times() {  # COUNTS_JSON
+    local counts="$1" kind pattern times sep="" match
+    [[ "$counts" == \{* ]] || { printf '"unknown"'; return; }
+    printf '{'
+    for kind in oom enospc io_error kernel_warning conntrack_full syn_flood; do
+        [[ "$counts" =~ \"${kind}\":([0-9]+) ]] || continue
+        (( BASH_REMATCH[1] > 0 )) || continue
+        match=(_TRANSPORT=kernel)
+        case "$kind" in
+            oom)            pattern="$KERNEL_EVENT_OOM"; match=() ;;
+            enospc)         pattern="$KERNEL_EVENT_ENOSPC"; match=() ;;
+            io_error)       pattern="$KERNEL_EVENT_IO"; match=() ;;
+            kernel_warning) pattern="$KERNEL_EVENT_WARNING" ;;
+            conntrack_full) pattern="$KERNEL_EVENT_CONNTRACK" ;;
+            syn_flood)      pattern="$KERNEL_EVENT_SYNFLOOD" ;;
+        esac
+        if times="$(journal_event_times "$pattern" "${match[@]}")"; then
+            printf '%s"%s":{"first":%s,"last":%s}' "$sep" "$kind" "${times% *}" "${times#* }"
+        else
+            printf '%s"%s":"unknown"' "$sep" "$kind"
+        fi
+        sep=","
+    done
+    printf '}'
 }
 
 # ---------------------------------------------------------------------------
@@ -2036,7 +2141,9 @@ printf '"failed_units":%s,' "$(emit_failed_units)"
 printf '"expected_units":%s,' "$(emit_expected_units)"
 printf '"fail2ban_jails":%s,' "$(emit_fail2ban_jails)"
 printf '"ssh_auth_failures_24h":%s,' "$(emit_ssh_auth_failures)"
-printf '"kernel_events_24h":%s,' "$(emit_kernel_events)"
+KERNEL_EVENTS_JSON="$(emit_kernel_events)"
+printf '"kernel_events_24h":%s,' "$KERNEL_EVENTS_JSON"
+printf '"kernel_event_times_24h":%s,' "$(emit_kernel_event_times "$KERNEL_EVENTS_JSON")"
 printf '"conntrack":%s,' "$(emit_conntrack)"
 printf '"sshd":%s,' "$(emit_sshd)"
 printf '"root_ssh":%s,' "$(emit_root_ssh)"
@@ -2053,6 +2160,7 @@ printf '"php_workers":%s,' "$(emit_php_workers)"
 printf '"reboot_required":%s,' "$(emit_reboot_required)"
 printf '"reboot_required_since":%s,' "$(emit_reboot_required_since)"
 printf '"boot_id":%s,' "$(emit_boot_id)"
+printf '"last_boot":%s,' "$(emit_last_boot)"
 printf '"hostname":%s,' "$(emit_hostname)"
 printf '"unattended_upgrades_last_run":%s,' "$(emit_unattended_upgrades_last_run)"
 printf '"os":%s,' "$(emit_os)"

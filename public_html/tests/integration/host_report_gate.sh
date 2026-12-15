@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -202,6 +202,9 @@ echo "allowgroups sshusers"
 echo "authorizedkeysfile .ssh/authorized_keys"
 echo "hostkey /etc/ssh/ssh_host_ed25519_key"
 STUB
+# The journal's lines are timed from an hour ago, inside the day the report reads.
+export GATE_JOURNAL_BASE="$(( $(date +%s) - 3600 ))"
+GB="$GATE_JOURNAL_BASE"
 cat > "$T/bin/journalctl" <<'STUB'
 #!/bin/bash
 # The SSH read is unit-filtered; the event reads pass a pattern to -g. Answering
@@ -214,11 +217,44 @@ if [ -n "${GATE_JOURNAL_GREP_BROKEN:-}" ] && [[ "$*" == *" -g "* ]]; then
     echo "Compiled without pattern matching support" >&2
     exit 1
 fi
+# The previous boot (last_boot): GATE_PREV_BOOT says how it ended. missing: the
+# journal keeps no such boot; crash: its end holds no shutdown line; broken: the
+# read fails; earlykey: the power button was pressed long before a crash, which
+# only a read of the whole boot (no -n) would find.
+if [[ "$*" == *"-b -1"* ]]; then
+    case "${GATE_PREV_BOOT:-reboot}:$*" in
+        missing:*) echo "Data from the specified boot (-1) is not available: No such boot ID in journal" >&2; exit 1 ;;
+        *"-n 0"*)  exit 0 ;;
+        broken:*)  echo "Failed to iterate through journal" >&2; exit 1 ;;
+        crash:*)   echo "Started cron.service - Regular background program processing daemon." ;;
+        earlykey:*) echo "Started cron.service - Regular background program processing daemon."
+                   [[ "$*" == *"-r -n 2000 "* ]] || echo "Power key pressed short." ;;
+        power:*)   echo "Reached target poweroff.target - System Power Off."; echo "System is powering down."; echo "Power key pressed short." ;;
+        off:*)     echo "System is powering down." ;;
+        described:*) echo "Reached target System Reboot." ;;
+        kexec:*)   echo "Reached target kexec.target - Reboot via kexec." ;;
+        halt:*)    echo "Reached target halt.target - System Halt." ;;
+        *)         echo "Reached target reboot.target - System Reboot."; echo "System is rebooting." ;;
+    esac
+    exit 0
+fi
 case "$*" in
     *"-n 0"*)
         [ -n "${GATE_JOURNAL_UNREADABLE:-}" ] && exit 1
         exit 0
         ;;
+esac
+# With -o short-unix each line leads with its time, a minute apart from
+# GATE_JOURNAL_BASE; then three the times read must pass over: a line whose time
+# is not a number, a message's later line that begins with a small number, and a
+# time outside the day (reviewer2 F1).
+if [[ "$*" == *"-o short-unix"* ]]; then
+    [ -n "${GATE_JOURNAL_TIMES_BROKEN:-}" ] && exit 1
+    "$0" "${@/short-unix/cat}" | awk -v base="${GATE_JOURNAL_BASE:-1765000000}" '{ printf "%d.%06d gatehost kernel: %s\n", base + NR * 60, NR, $0; last = $0 }
+        END { if (NR) { print "not-a-time gatehost kernel: " last; print "  1234 " last; print "1700000000.5 gatehost kernel: " last } }'
+    exit "${PIPESTATUS[0]}"
+fi
+case "$*" in
     *"_TRANSPORT=kernel"*)
         echo "WARNING: CPU: 1 PID: 77 at net/core/dev.c:123 thing+0x1/0x2"
         echo "BUG: kernel NULL pointer dereference, address: 0000000000000008"
@@ -528,14 +564,40 @@ chk "the kernel's own warnings are counted from its messages alone, a BUG() with
 fn_src() { sed -n -e '/^safe_name() {/,/^}/p' -e '/^json_str() {.*}$/p' -e '/^json_num_or_unknown() {/,/^}/p' \
     -e '/^run() {/,/^}/p' -e '/^in_container() {/p' -e '/^CMD_TIMEOUT=/p' -e '/^MAX_LIST=/p' -e '/^MAX_NAME=/p' \
     -e '/^KERNEL_EVENT_[A-Z]*=/p' -e '/^journal_readable() {/p' -e '/^journal_event_count() {/,/^}/p' \
+    -e '/^journal_event_times() {/,/^}/p' -e '/^emit_kernel_event_times() {/,/^}/p' \
+    -e '/^LAST_BOOT_END_LINES=/p' -e '/^last_boot_previous_end() {/,/^}/p' -e '/^emit_last_boot() {/,/^}/p' \
     -e '/^emit_kernel_events() {/,/^}/p' -e '/^emit_hardening() {/,/^}/p' "$SCRIPT"; }
 fn_src > "$T/fns.sh"
 fn() { (PATH="$T/bin:$PATH"; . "$T/fns.sh"; "$@") 2>/dev/null; }
 chk "the functions under test were each found once, and what they read" \
-    "$(grep -c -E '^(journal_readable|journal_event_count|emit_kernel_events|emit_hardening|run|json_str|json_num_or_unknown|safe_name|in_container)\(\)' "$T/fns.sh")|$(grep -c -E '^(CMD_TIMEOUT|MAX_LIST|MAX_NAME|KERNEL_EVENT_[A-Z]+)=' "$T/fns.sh")|$(bash -n "$T/fns.sh" && echo parses)" "9|9|parses"
+    "$(grep -c -E '^(journal_readable|journal_event_count|journal_event_times|emit_kernel_event_times|last_boot_previous_end|emit_last_boot|emit_kernel_events|emit_hardening|run|json_str|json_num_or_unknown|safe_name|in_container)\(\)' "$T/fns.sh")|$(grep -c -E '^(CMD_TIMEOUT|MAX_LIST|MAX_NAME|KERNEL_EVENT_[A-Z]+)=' "$T/fns.sh")|$(bash -n "$T/fns.sh" && echo parses)" "13|9|parses"
 chk "  and they count from a readable journal" "$(fn emit_kernel_events)" '{"oom":1,"enospc":2,"io_error":0,"kernel_warning":3,"conntrack_full":0,"syn_flood":0}'
 chk "a journal this run cannot read: unknown" "$(GATE_JOURNAL_UNREADABLE=1 fn emit_kernel_events)" '"unknown"'
 chk "a journalctl that says it cannot run the pattern (exit 1, a complaint): unknown, never 0 (R2)" "$(GATE_JOURNAL_GREP_BROKEN=1 fn emit_kernel_events)" '"unknown"'
+# When each kind first and last appeared (host_report 1.59): times only.
+KE_COUNTS='{"oom":1,"enospc":2,"io_error":0,"kernel_warning":3,"conntrack_full":0,"syn_flood":0}'
+chk "each kind counted above zero carries its first and last time, a kind at zero none" "$(fn emit_kernel_event_times "$KE_COUNTS")" \
+    "{\"oom\":{\"first\":$((GB+60)),\"last\":$((GB+60))},\"enospc\":{\"first\":$((GB+60)),\"last\":$((GB+120))},\"kernel_warning\":{\"first\":$((GB+60)),\"last\":$((GB+180))}}"
+chk "  the kernel's warnings are timed from the lines that are counted, never the boot notices after them" "$( (PATH="$T/bin:$PATH"; . "$T/fns.sh"; journal_event_times "$KERNEL_EVENT_WARNING" _TRANSPORT=kernel) 2>/dev/null)" "$((GB+60)) $((GB+180))"
+chk "  a later line of a message that begins with a number, and a time outside the day, are never taken for a time (reviewer2 F1)" \
+    "$( (PATH="$T/bin:$PATH"; . "$T/fns.sh"; journal_event_times "$KERNEL_EVENT_OOM") 2>/dev/null)|$(grep -c -F 'if (t < lo || t > hi) next;' "$SCRIPT")" "$((GB+60)) $((GB+60))|1"
+chk "  lines all timed outside the day: no times, never a stray number" "$( (PATH="$T/bin:$PATH"; GATE_JOURNAL_BASE=1700000000; . "$T/fns.sh"; journal_event_times "$KERNEL_EVENT_OOM") 2>/dev/null; echo "rc=$?")" "rc=1"
+chk "counts that are unknown: the times are unknown" "$(fn emit_kernel_event_times '"unknown"')" '"unknown"'
+chk "a times read that fails: that kind is unknown, never a time" "$(GATE_JOURNAL_TIMES_BROKEN=1 fn emit_kernel_event_times '{"oom":1,"enospc":0}')" '{"oom":"unknown"}'
+chk "the whole run carries the times, and no journal text with them" "$(jv "$T/root.json" kernel_event_times_24h.enospc.last)|$(grep -c -E 'mandb|gatehost|Killed process|slub' "$T/root.json")" "$((GB+120))|0"
+# When the machine booted and how the run before it ended (host_report 1.60).
+BT="$(awk '$1 == "btime" { print $2 }' /proc/stat)"
+chk "last_boot: this boot's time and the previous run's end as one word" "$(fn emit_last_boot)" "{\"booted_at\":${BT},\"previous_end\":\"reboot\"}"
+chk "  the power button outranks the power-off it led to" "$(GATE_PREV_BOOT=power fn emit_last_boot)" "{\"booted_at\":${BT},\"previous_end\":\"power_key\"}"
+chk "  a power-off" "$(GATE_PREV_BOOT=off fn last_boot_previous_end)" "poweroff"
+chk "  a target named by its description alone, a restart into a new kernel, a halt" "$(GATE_PREV_BOOT=described fn last_boot_previous_end)/$(GATE_PREV_BOOT=kexec fn last_boot_previous_end)/$(GATE_PREV_BOOT=halt fn last_boot_previous_end)" "reboot/reboot/poweroff"
+chk "  a power button pressed long before the boot's end did not end it: none (reviewer2 G1)" "$(GATE_PREV_BOOT=earlykey fn last_boot_previous_end)" "none"
+chk "  a previous boot with no such line did not end cleanly: none" "$(GATE_PREV_BOOT=crash fn last_boot_previous_end)" "none"
+chk "  no previous boot in the journal: unknown, never none" "$(GATE_PREV_BOOT=missing fn emit_last_boot)" "{\"booted_at\":${BT},\"previous_end\":\"unknown\"}"
+chk "  a read that fails: unknown, never none" "$(GATE_PREV_BOOT=broken fn last_boot_previous_end; echo "rc=$?")" "rc=1"
+chk "  only the login manager's and systemd's own lines are read, by the journal's trusted fields, and only the boot's last 2000" \
+    "$(grep -c 'journalctl --system -b -1 _SYSTEMD_UNIT=systemd-logind.service + _PID=1 -r -n "\$LAST_BOOT_END_LINES" --no-pager -o cat -q 2>/dev/null' "$SCRIPT")|$(grep -c '^LAST_BOOT_END_LINES=2000$' "$SCRIPT")" "1|1"
+chk "  the whole run carries it, and no journal line with it" "$(jv "$T/root.json" last_boot.previous_end)|$(grep -c -E 'System is|Power key|Reached target' "$T/root.json")" "reboot|0"
 mkdir -p "$T/badgrep"; printf '#!/bin/sh\nexit 2\n' > "$T/badgrep/grep"; chmod 755 "$T/badgrep/grep"
 chk "a grep that fails while counting: unknown, never its exit code as a count" \
     "$( (PATH="$T/badgrep:$T/bin:$PATH"; . "$T/fns.sh"; journal_event_count "$KERNEL_EVENT_OOM") 2>/dev/null; echo "rc=$?")" "rc=1"
@@ -1062,12 +1124,15 @@ chk "every command runs under the per-command timeout" "$(grep -c '^run() { time
 # which every event pattern goes through. A journal read that is not piped into
 # grep -c is a journal read whose text could reach the object.
 chk "the journal is only ever counted (grep -c), never printed" "$(grep -c 'grep -c -E' "$SCRIPT")" "2"
-chk "journalctl appears three times, each under the command timeout: the SSH read, the readability probe, which reads no line, and the event read" \
-    "$(grep -c 'run journalctl --system' "$SCRIPT")|$(grep -c 'run journalctl --system -n 0 --no-pager -q >/dev/null' "$SCRIPT")|$(grep -c 'timeout "\$CMD_TIMEOUT" journalctl --system' "$SCRIPT")|$(grep -c 'journalctl' <<< "$(grep -v '^[[:space:]]*#' "$SCRIPT")")" "2|1|1|3"
+chk "journalctl appears six times, each under the command timeout: the SSH read, the two readability probes, which read no line, the event read, the event times read and the previous boot read" \
+    "$(grep -c 'run journalctl --system' "$SCRIPT")|$(grep -c 'run journalctl --system -n 0 --no-pager -q >/dev/null' "$SCRIPT")|$(grep -c 'timeout "\$CMD_TIMEOUT" journalctl --system' "$SCRIPT")|$(grep -c 'journalctl' <<< "$(grep -v '^[[:space:]]*#' "$SCRIPT")")" "3|1|3|6"
 # journalctl does the matching itself, so a day of log is never handed to the
 # shell; and the read is the SYSTEM journal, because an ENOSPC line comes from
 # the program that hit it and never from the kernel ring.
 chk "the event read filters in journalctl (-g) over the system journal" "$(grep -c 'journalctl --system "\$@" --since "24 hours ago" --no-pager -o cat -q -g "\$pattern" 2>&3' "$SCRIPT")" "1"
+# The times read is the one place a journal line is not only counted: awk keeps
+# a line's leading time when it is a number and nothing else of it.
+chk "the times read prints a matched line's leading time and nothing else" "$(grep -c -F 'if (first == "") first = t; last = t }' "$SCRIPT")|$(grep -c -F 'END { if (first != "") print first, last }' "$SCRIPT")|$(grep -c -- '-o short-unix' <<< "$(grep -v '^[[:space:]]*#' "$SCRIPT")")" "1|1|1"
 chk "no kernel-ring read is left" "$(grep -c 'journalctl --system -k' "$SCRIPT")" "0"
 chk "the list cap is 20" "$(grep -c '^MAX_LIST=20' "$SCRIPT")" "1"
 chk "the site cap is 100" "$(grep -c '^MAX_SITES=100' "$SCRIPT")" "1"

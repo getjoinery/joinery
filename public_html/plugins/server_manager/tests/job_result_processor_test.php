@@ -596,7 +596,7 @@ $hostile = array(
 	'surprise' => 'key',
 );
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 41 && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 43 && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
@@ -779,6 +779,28 @@ check(($ke_new['kernel_events_24h']['conntrack_full'] ?? null) === 4 && ($ke_new
 	'host_report 1.38\'s two connection-drop counts are kept, each a number or unknown', var_export($ke_new['kernel_events_24h'], true));
 check(!array_key_exists('conntrack_full', $ke['kernel_events_24h']),
 	'an older report that does not carry them leaves them out: not reported, never 0');
+$kt = JobResultProcessor::sanitise_host_report(array('kernel_event_times_24h' => array(
+	'conntrack_full' => array('first' => 1765000060, 'last' => 1765000180, 'line' => 'nf_conntrack: table full'),
+	'oom' => array('first' => 1765000180, 'last' => 1765000060), 'enospc' => 'unknown',
+	'io_error' => array('first' => '1765000060', 'last' => 1765000180), 'made_up' => array('first' => 1, 'last' => 2))));
+check($kt['kernel_event_times_24h'] === array('conntrack_full' => array('first' => 1765000060, 'last' => 1765000180)),
+	'host_report 1.59\'s event times: two whole numbers in order per known kind, nothing else of the entry, every other entry dropped',
+	var_export($kt['kernel_event_times_24h'], true));
+check($ke['kernel_event_times_24h'] === null,
+	'a report that carries no event times keeps none');
+$lb = JobResultProcessor::sanitise_host_report(array('last_boot' => array('booted_at' => 1765000000, 'previous_end' => 'power_key', 'who' => 'root')));
+check($lb['last_boot'] === array('booted_at' => 1765000000, 'previous_end' => 'power_key'),
+	'host_report 1.60\'s last_boot: a time and one word from the closed list, nothing else of it', var_export($lb['last_boot'], true));
+$lb_bad = JobResultProcessor::sanitise_host_report(array('last_boot' => array('booted_at' => '1765000000', 'previous_end' => 'root logged in from 203.0.113.9')));
+check($lb_bad['last_boot'] === array('booted_at' => 'unknown', 'previous_end' => 'unknown') && $ke['last_boot'] === null,
+	'a time that is not a number and an end that is not one of the words are unknown; a report without last_boot keeps none');
+$lb_node = new ManagedNode(NULL);
+$lb_node->set('mgn_last_host_report', array('last_boot' => array('booted_at' => 1765000600, 'previous_end' => 'none')));
+check(strpos((string)JobResultProcessor::restart_since($lb_node, 1765000000, 1765000700), 'booted at Dec 6 05:56 UTC, while this job was running. How the run before it ended: no shutdown was recorded') !== false
+	&& JobResultProcessor::restart_since($lb_node, 1765000600, 1765000700) === null
+	&& JobResultProcessor::restart_since($lb_node, 1765000000, 1765000599) === null,
+	'restart_since: a machine that booted while the job ran says so with how the run before ended; one that booted before it started or after it ended says nothing',
+	(string)JobResultProcessor::restart_since($lb_node, 1765000000, 1765000700));
 
 // The pinned kernel settings (host_report 1.29, multi_tenant_host_hardening D1).
 $hd = function ($h) { return JobResultProcessor::sanitise_host_report(array('hardening' => $h))['hardening']; };

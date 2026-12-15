@@ -9,6 +9,9 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.133 - Site tasks: how many are switched on, failed on the last run, never ran or lost their code (check_status cron_health, agent 1.150.1)
+ * @version 1.132 - the Host card says when the machine booted and how the run before it ended (host_report 1.60)
+ * @version 1.131 - a kernel line says when its events first and last appeared (host_report 1.59)
  * @version 1.130 - Settings: a fixed list of the site's own settings, each in its shape (check_status settings, agent 1.149.4)
  * @version 1.129 - beside a bare-metal server's data root (disk_pool.root_keeps_bytes) the Disk bar is coloured by free
  *                 space (red under 1 GB, amber under 2 GB), not by share: the data root's file fills that disk to its
@@ -1822,7 +1825,15 @@
 					if (!is_int($k_n) || $k_n <= 0) { continue; }
 					$k_shown = true;
 					$k_cls = array('bad' => 'text-danger', 'warn' => 'text-warning', 'info' => 'text-muted')[$kw[1]];
-					echo '<div class="mt-2 small ' . $k_cls . '">Kernel, last 24h: ' . $k_n . ' ' . $hr_str($kw[0]) . '</div>';
+					// When the kind first and last appeared (host_report 1.59), in UTC as the node's own log reads.
+					$k_t = $hr['kernel_event_times_24h'][$k] ?? null;
+					$k_when = '';
+					if (is_array($k_t) && is_int($k_t['first'] ?? null) && is_int($k_t['last'] ?? null)) {
+						$k_when = $k_t['first'] === $k_t['last']
+							? ', at ' . gmdate('M j H:i', $k_t['last']) . ' UTC'
+							: ', first ' . gmdate('M j H:i', $k_t['first']) . ', last ' . gmdate('M j H:i', $k_t['last']) . ' UTC';
+					}
+					echo '<div class="mt-2 small ' . $k_cls . '">Kernel, last 24h: ' . $k_n . ' ' . $hr_str($kw[0]) . $hr_str($k_when) . '</div>';
 					if ($kw[1] !== 'info') {
 						$mc_tone = $worse($mc_tone, $kw[1]);
 						$mc_bits[] = 'kernel: ' . $k_n . ' ' . $kw[0];
@@ -1843,6 +1854,14 @@
 					$mc_tone = $worse($mc_tone, 'warn');
 					$mc_bits[] = 'connection table ' . (int)$ct['percent'] . '% full';
 				}
+			}
+			// When the machine booted and how the run before it ended (host_report 1.60).
+			$lb = $hr['last_boot'] ?? null;
+			if (is_array($lb) && is_int($lb['booted_at'])) {
+				$lb_bad = $lb['previous_end'] === 'none';
+				echo '<div class="mt-1 small ' . ($lb_bad ? 'text-warning' : 'text-muted') . '">Booted '
+					. $hr_str(gmdate('M j H:i', $lb['booted_at'])) . ' UTC. How the run before it ended: '
+					. $hr_str(JobResultProcessor::BOOT_END_WORDS[$lb['previous_end']]) . '.</div>';
 			}
 			// The kernel and network settings every machine pins, as the running kernel
 			// holds them (a setting that does not raises plane:kernel_settings).
@@ -2342,6 +2361,21 @@
 					'summary' => implode(' · ', $er_parts),
 					'body' => '<div class="small text-muted mt-1">Counted in the site\'s own error table. A script policy refusal is what a visitor\'s browser said the site\'s script policy stopped. A current release does not record scripts a browser extension added. Read the rows from Diagnostics, Logs.</div>');
 			}
+		}
+
+		// What the site's scheduled tasks did, counted on the node (check_status's
+		// cron_health, agent 1.150.1). Numbers only: which task, and what it
+		// said, is on the site's own Scheduled Tasks page.
+		$ch = is_array($status_data) ? ($status_data['cron_health'] ?? null) : null;
+		if (is_array($ch) && is_int($ch['active'] ?? null)) {
+			$ch_n = function ($k) use ($ch) { return is_int($ch[$k] ?? null) ? max(0, $ch[$k]) : 0; };
+			$ch_parts = array($ch_n('active') . ' switched on');
+			if ($ch_n('failing') > 0) { $ch_parts[] = $ch_n('failing') . ' failed on the last run'; }
+			if ($ch_n('never_run') > 0) { $ch_parts[] = $ch_n('never_run') . ' never run'; }
+			if ($ch_n('missing') > 0) { $ch_parts[] = $ch_n('missing') . ' with code the site no longer has'; }
+			$detail_rows[] = array('title' => 'Site tasks', 'tone' => ($ch_n('failing') > 0 || $ch_n('missing') > 0) ? 'warn' : 'info',
+				'summary' => implode(' · ', $ch_parts),
+				'body' => '<div class="small text-muted mt-1">Counted in the site\'s own task list at the last status check. Which task, and what it said, is on the site\'s Scheduled Tasks page.</div>');
 		}
 
 		// How the site sends its mail (check_status's email, agent 1.139.0): its

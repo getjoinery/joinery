@@ -6,6 +6,8 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.47 - site_validations: the settings checks, failures first, each with the page that owns it
+ * @version 1.57 - a failed job says when its machine booted while the job was running, and how the run before ended (host_report 1.60)
  * @version 1.56 - mail_log_summary: what the mail server complained of, and what is waiting to be sent
  * @version 1.55 - a unit_journal result says which part of the journal it is, or the one number a count asked for
  * @version 1.54 - mail_log_summary: mail handed over by programs on the server over its own mail port, as numbers; where the mail log begins
@@ -264,6 +266,18 @@ $status_class = match($job->get('mjb_status')) {
 			<div class="alert alert-danger mt-2">
 				<strong>Error:</strong> <?php echo nl2br(htmlspecialchars($job->get('mjb_error_message'))); ?>
 			</div>
+			<?php
+			// A failed job whose machine booted while it ran, as that machine's
+			// last host report says (host_report 1.60): the restart is why.
+			$restart_note = null;
+			if ($job->get('mjb_status') === 'failed' && $job->get('mjb_started_time') && isset($node) && $node instanceof ManagedNode) {
+				$restart_note = JobResultProcessor::restart_since($node, (int)strtotime($job->get('mjb_started_time') . ' UTC'),
+					$job->get('mjb_completed_time') ? (int)strtotime($job->get('mjb_completed_time') . ' UTC') : time());
+			}
+			?>
+			<?php if ($restart_note !== null): ?>
+				<div class="alert alert-warning mt-2"><?php echo htmlspecialchars($restart_note); ?></div>
+			<?php endif; ?>
 		<?php endif; ?>
 
 		<?php if ($then_publish !== null): ?>
@@ -887,6 +901,10 @@ if ($result) {
 			echo '<tr><th>' . htmlspecialchars($words) . '</th><td>' . htmlspecialchars($shown_v) . '</td></tr>';
 		}
 		echo '</tbody></table></div></div>';
+		$result_data = null;
+	} elseif (is_array($result_data) && $job_type === 'site_validations' && !empty($result_data['read'])) {
+		// The site's settings checks (agent 1.150.0): words only; the page that owns each says why.
+		echo SiteValidationsResult::card_html($result_data);
 		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'web_workers' && !empty($result_data['read'])) {
 		// Whether the web tier is out of workers (agent 1.93.0).
