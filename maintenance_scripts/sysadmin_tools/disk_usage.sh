@@ -5,6 +5,7 @@
 # and the machine directories that are usually the answer when a site tree is
 # not.
 #
+# Version: 1.6 - /var/lib/containerd named: where a Docker host keeps its images, tens of GB that showed only as other
 # Version: 1.5 - one overall budget for the walks (WALK_BUDGET): once it is spent every figure not yet
 #                read answers unknown and the object still closes, where the agent's limit for the
 #                word would have ended the script and lost the whole answer on the machine whose
@@ -101,6 +102,7 @@ MACHINE_DIRS=(
     /var/backups
     /var/lib/docker
     /var/lib/containers
+    /var/lib/containerd
     /var/lib/joinery
     /var/lib/joinery-jail
     /var/lib/joinery-package-fixes-build

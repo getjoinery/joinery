@@ -43,7 +43,7 @@ jv() {
 }
 
 KEYS="filesystem,tree,data_root,machine,var_lib_other_bytes,depth,max_entries,generated_at"
-MACHINE="/var/log,/var/lib/postgresql,/var/cache,/var/backups,/var/lib/docker,/var/lib/containers,/var/lib/joinery,/var/lib/joinery-jail,/var/lib/joinery-package-fixes-build,/var/lib/joinery-site-engine-build,/var/lib/snapd,/var/lib/apt,/var/lib/dpkg,/var/lib/rspamd,/usr,/boot,/var/lib,/var/www,/var/spool,/var/tmp,/root,/home,/opt,/srv,/snap"
+MACHINE="/var/log,/var/lib/postgresql,/var/cache,/var/backups,/var/lib/docker,/var/lib/containers,/var/lib/containerd,/var/lib/joinery,/var/lib/joinery-jail,/var/lib/joinery-package-fixes-build,/var/lib/joinery-site-engine-build,/var/lib/snapd,/var/lib/apt,/var/lib/dpkg,/var/lib/rspamd,/usr,/boot,/var/lib,/var/www,/var/spool,/var/tmp,/root,/home,/opt,/srv,/snap"
 
 echo "=== The real run on this box ==="
 bash "$SCRIPT" > "$T/real.json" 2> "$T/real.err"; rc=$?
