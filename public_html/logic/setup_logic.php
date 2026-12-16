@@ -6,6 +6,7 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.25 - beta_permissions_save no longer saves an emergency root access answer: there is none
  * @version 2.24 - the beta_permissions step's Connect saves no box: the step shows its boxes only once the site has asked
  * @version 2.23 - an action is taken only on a step the person is shown: a member could save the sending settings, a
  *                 plugin step's settings, or a site step's Not now (mail_send_save, step_settings_save, decline_step)
@@ -267,14 +268,13 @@ function setup_logic(array $input): LogicResult {
 
 	// Help from Joinery (the beta_permissions step): managed settings, which the generic settings save
 	// refuses, so the step has its own action (BetaPermissions holds the
-	// rules: emergency root access is shown only where the install offered
-	// it, and never turns back on once off).
+	// rules).
 	if ($action === 'beta_permissions_save' && Access::decide(10, $session)) {
 		require_once(PathHelper::getIncludePath('includes/BetaPermissions.php'));
 		// Connect to getjoinery (specs/wizard_help_from_getjoinery.md): asks the
 		// agent to join services_url, the request the Management Node page
-		// makes. It saves and answers nothing on the step, so it never retires
-		// the root password; the step then shows its boxes for Save and continue.
+		// makes. It saves and answers nothing on the step; the step then shows
+		// its boxes for Save and continue.
 		if (!empty($input['btn_help_connect'])) {
 			$state = BetaPermissions::join_state();
 			if (HostedPlanNotice::hostedHere()) {
@@ -289,12 +289,6 @@ function setup_logic(array $input): LogicResult {
 					_setup_state_changed();
 					return LogicResult::redirect('/setup?step=beta_permissions');
 				}
-			}
-		}
-		if ($error === '' && BetaPermissions::root_access_offered()) {
-			$refusal = BetaPermissions::set_root_access(!empty($input['keep_root_access']));
-			if ($refusal !== null) {
-				$error = $refusal;
 			}
 		}
 		if ($error === '' && empty($input['btn_help_connect'])) {

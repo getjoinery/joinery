@@ -23,6 +23,7 @@
  *
  * Both sides are driven by advance(), from the AdvanceHandovers task.
  *
+ * @version 1.7 - no kept root password stands in the way of a handover: none is stored (specs/remove_emergency_root_access.md)
  * @version 1.6 - letting go of the last node on a host removes the host record, so no empty unpaired host is left on the giver;
  *   Advance Management Handovers removes one left by an earlier handover (retire_handed_over_hosts)
  * @version 1.5 - place_spaces leaves draining an older active folder to StorageSpace::open
@@ -185,10 +186,6 @@ class ManagementHandover {
 		foreach (new MultiCustomerCloudProvision(array('node_id' => (int)$node->key, 'deleted' => false)) as $p) {
 			if ($p->is_sold()) {
 				$why[] = 'It was sold here (provision #' . (int)$p->key . '): its billing stays with this store.';
-			}
-			if (trim((string)$p->get('cvp_root_pass_sealed')) !== '' || trim((string)$p->get('cvp_root_pass_vault_sealed')) !== '') {
-				$why[] = 'Its root password is kept here (provision #' . (int)$p->key . '). Retire it, or reveal it and keep it '
-					. 'yourself, first: it is sealed to this management node and cannot travel.';
 			}
 			foreach (new MultiHostedTrial(array('htr_cvp_customer_cloud_provision_id' => (int)$p->key, 'deleted' => false)) as $t) {
 				$why[] = 'It has a hosted trial here.';

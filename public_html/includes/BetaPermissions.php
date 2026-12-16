@@ -1,16 +1,12 @@
 <?php
 /**
- * BetaPermissions — the two things a site's owner lets a management node keep
- * while Joinery is in beta (specs/implemented/beta_break_glass_root_access.md 4.2): the
- * emergency root access the install may have offered (beta_root_access), and
- * the existing log access (agent_log_access). One reader and one writer for
- * the setup wizard's Help from Joinery step and the Management Node page, so
- * the two never disagree.
+ * BetaPermissions — what a site's owner lets a management node do: read the
+ * site's logs (agent_log_access), and manage the site at all (the join
+ * request). One reader and one writer for the setup wizard's Help from
+ * Joinery step and the Management Node page, so the two never disagree.
  *
- * Emergency root access is one-way: once off, nothing here turns it back on.
- * The site's agent reports the answer on every poll; the management node's
- * operator who holds the password retires it.
- *
+ * @version 1.4 - emergency root access is gone: no management node keeps a root password
+ *                (specs/remove_emergency_root_access.md)
  * @version 1.3 - join_url_refusal() and ask_to_join(): the one writer of a join request (which also records
  *                manager_backups = none: backups are the bundle), shared by the
  *                Management Node page and the setup wizard's Help from getjoinery step; join_status(),
@@ -30,21 +26,6 @@ class BetaPermissions {
 		return in_array(strtolower(trim($value)), array('1', 'true', 'yes', 'on'), true);
 	}
 
-	/**
-	 * Is emergency root access the owner's to decide? The install offered it
-	 * (install.sh site --beta-root-access), and the server is theirs: on a
-	 * site we host the machine is ours, so there is nothing to permit.
-	 */
-	public static function root_access_offered(): bool {
-		return (string)Globalvars::get_instance()->get_setting('beta_root_access_offered', true, true) === '1'
-			&& !HostedPlanNotice::hostedHere();
-	}
-
-	/** Is emergency root access still allowed? On until the owner turns it off. */
-	public static function root_access_on(): bool {
-		return self::switch_on((string)Globalvars::get_instance()->get_setting('beta_root_access', true, true));
-	}
-
 	/** Is this site connected to a management node? The agent's own report (agent_join_state). */
 	public static function connected(): bool {
 		$state = json_decode((string)Globalvars::get_instance()->get_setting('agent_join_state', true, true), true);
@@ -54,22 +35,6 @@ class BetaPermissions {
 	/** May a connected management node read this site's logs (agent_log_access)? */
 	public static function log_access_on(): bool {
 		return self::switch_on((string)Globalvars::get_instance()->get_setting('agent_log_access', true, true));
-	}
-
-	/**
-	 * Record the owner's answer on emergency root access. Off is permanent:
-	 * asking for on after off is refused, and the refusal says so. Returns
-	 * null when saved, or the refusal.
-	 */
-	public static function set_root_access(bool $on): ?string {
-		if ($on) {
-			if (!self::root_access_on()) {
-				return 'Emergency root access was turned off, and that cannot be undone.';
-			}
-			return null;
-		}
-		Setting::put('beta_root_access', '0');
-		return null;
 	}
 
 	/**

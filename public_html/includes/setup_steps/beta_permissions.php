@@ -1,22 +1,18 @@
 <?php
 /**
- * Setup wizard step: Help from Joinery (specs/wizard_help_from_getjoinery.md;
- * the beta permissions of specs/implemented/beta_break_glass_root_access.md 4.2).
+ * Setup wizard step: Help from Joinery (specs/wizard_help_from_getjoinery.md).
  * Included by views/setup.php with $page, $viewer, $permission, $settings in scope.
  *
  * Top to bottom: connecting this site to getjoinery for management (the same
  * credential-free request the Management Node page makes), with what it sees
  * and does as two groups of a tick and a cross, then the log box and the
- * automatic problem reports box together, and emergency root access where the
- * install offered it. The log and reports boxes show ticked until the owner
- * has answered them; emergency root access shows ticked only once the owner
- * has answered the step and kept it. Once off it shows as off, with no
- * checkbox: it cannot be turned back on.
+ * automatic problem reports box together. Both boxes show ticked until the
+ * owner has answered them.
  *
  * One action button at a time: Connect alone until the site has asked to
- * connect, then the boxes with Save and continue. Connect saves nothing, so
- * pressing it never retires the root password.
+ * connect, then the boxes with Save and continue. Connect saves nothing.
  *
+ * @version 2.4 - the emergency root access box is gone (specs/remove_emergency_root_access.md)
  * @version 2.3 - one action button: Connect alone until the site has asked to connect, then the boxes and Save and
  *                continue; titled Help from Joinery (owner, 2026-12-13)
  * @version 2.2 - no intro and no frame; what we see and do drawn as two groups (tick, cross); the log and reports boxes sit
@@ -32,8 +28,6 @@
  */
 require_once(PathHelper::getIncludePath('includes/BetaPermissions.php'));
 
-$beta_offered  = BetaPermissions::root_access_offered();
-$beta_root_on  = BetaPermissions::root_access_on();
 $beta_answered = SetupSteps::hasDecision('beta_permissions', NULL);
 $beta_hosted   = HostedPlanNotice::hostedHere();
 $beta_state    = BetaPermissions::join_state();
@@ -122,22 +116,6 @@ if ($beta_asked) {
 		'checked' => !$beta_answered || (bool)(int)$settings->get_setting('problem_reports_auto_send', true, true),
 	));
 
-	if ($beta_offered) {
-		echo '<h5>Emergency root access</h5>';
-		if ($beta_root_on) {
-			// Unticked until the owner has answered the step and kept it: saving
-			// the step with it unticked retires the password, as unticking does.
-			echo $formwriter->checkboxinput('keep_root_access', 'Allow emergency (full) access to this box only as a last resort. '
-				. 'The password is encrypted and locked and you will be notified if we access it. '
-				. 'This is a beta-only service and all passwords will be deleted at the end of the beta.', array(
-				'checked' => $beta_answered,
-			));
-		} else {
-			?>
-	<p class="jy-muted">Emergency root access is off. It cannot be turned back on.</p>
-			<?php
-		}
-	}
 	echo '<div class="jy-mt-2">';
 	echo $formwriter->submitbutton('btn_beta_permissions', 'Save and continue', array('class' => 'btn btn-primary'));
 	echo '</div>';

@@ -2593,22 +2593,10 @@
       "helptext": "Set once an administrator has acknowledged the one-time notice that a connected management node can read this site's logs (agent_log_access), or has used the switch. A node connected after the release that introduced the switch never sees the notice, because the switch is on the page it used to connect."
     },
     {
-      "name": "beta_root_access",
-      "default": "1",
-      "managed": true,
-      "helptext": "While Joinery is in beta, whether the management node that installed this site may keep the machine's root password, locked so only its named operator can read it, as a way back in if an update breaks the server badly enough that its agent cannot reach it. Every read is recorded. Kept until the owner answers the setup wizard's Help from Joinery step, where its box starts unticked, and kept after that only if they tick it; also turned off from the Management Node admin page. Turning it off is permanent: once off, nothing on this site turns it back on, and the management node's operator retires the password. Shown only when the install offered it (beta_root_access_offered). specs/implemented/beta_break_glass_root_access.md."
-    },
-    {
       "name": "manager_backups",
       "default": "",
       "managed": true,
       "helptext": "none when the management node this site joined keeps no backup storage for it: a site on its buyer's own cloud account bought without backups (install.sh site --no-manager-backups), or a site whose owner asked to be managed from its own page (the setup wizard's Help from Joinery step or the Management Node page), which the management node backs up only with the email and backups bundle. The Backups step and page then offer the owner where backups go instead of saying the management node takes them, until a manager backup lands here or a backups service is rented."
-    },
-    {
-      "name": "beta_root_access_offered",
-      "default": "",
-      "managed": true,
-      "helptext": "1 when the management node that installed this site keeps its root password for the beta and asked the site to offer its owner the choice (install.sh site --beta-root-access). Written by the installer only. Without it the setup wizard and the Management Node page show no emergency root access checkbox."
     },
     {
       "name": "agent_join_request",

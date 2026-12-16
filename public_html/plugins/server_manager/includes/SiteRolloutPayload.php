@@ -24,14 +24,15 @@
  *                   keys the install printed (for their automatic admission),
  *                   and the buyer's welcome email
  *
- * A failed run deletes nothing: the server stays for review, and its root
- * password, sealed on the provision, opens it at the provider's console.
+ * A failed run deletes nothing: the server stays for review. Nobody holds its
+ * root password; the provider's console opens it after a password reset there.
  * Retry Install installs it again with a new run, re-imaging the server or
  * replacing it (ProvisionCustomerCloud::retry_install).
  *
  * A run's own values (sro_fields): provision_id, and first_boot (the script's
  * fields, none of them secret).
  *
+ * @version 1.3 - the first boot is handed no BETA_ROOT_ACCESS: no root password is kept (specs/remove_emergency_root_access.md)
  * @version 1.2 - the class comment says a retry re-images or replaces the server
  * @version 1.1 - the fields are refused past FIELDS_MAX, so the first boot fits every provider's limit
  * @version 1.0
@@ -280,8 +281,6 @@ class SiteRolloutPayload implements RolloutPayload {
 			'ADMIN_PASSWORD_FETCH' => $fetch_password ? '1' : '',
 			'ENCRYPTED_DATA_ROOT'  => $recovery_key !== '' ? '1' : '',
 			'RECOVERY_PUBLIC_KEY'  => $recovery_key,
-			// A fresh install only: a copy's settings are its source's.
-			'BETA_ROOT_ACCESS'     => ($mode === 'fresh' && BreakGlassRootAccess::offer_on_install($provision)) ? '1' : '',
 			'STARTER_HOST'         => ($mode === 'bare' && (bool)$provision->get('cvp_starter_host')) ? '1' : '',
 			'NO_MAIL_SERVER'       => $no_mail ? '1' : '',
 			// On its buyer's own cloud account with no backups bought: this node keeps none for it.
@@ -507,7 +506,7 @@ class SiteRolloutPayload implements RolloutPayload {
 		return 1024;
 	}
 
-	/** A failed install's server stays for review: its root password opens it at the provider's console. */
+	/** A failed install's server stays for review. Nobody holds its root password: the provider's console opens it after a password reset there. */
 	public function deleteOnFailure(): bool {
 		return false;
 	}

@@ -41,6 +41,7 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.69 - root_access is accepted from an older agent and not stored (specs/remove_emergency_root_access.md)
  * @version 1.68 - a join may carry site_domain, the site's own domain, kept on the request (ajr_site_domain)
  * @version 1.67 - approveJoin opens no backup folder: a node is given one where it is made, or when its
  *                Joinery checks are switched on (1.66 opened one for every joining node without one)
@@ -1343,10 +1344,8 @@ class AgentChannelEndpoint {
 			// Plugin::is_active()'s rule. A closed set; absent for an agent
 			// before 1.37.0, or one whose database did not answer.
 			'server_manager' => ['type' => 'string', 'max' => 8, 'pattern' => '/^(active|inactive)?$/'],
-			// The site owner's answer to keeping emergency root access for the
-			// beta (beta_root_access), read by the agent from the node's own
-			// settings. A closed set; absent for an agent before 1.94.0, or one
-			// whose database did not answer.
+			// Sent by agents 1.94.0 to 1.150.9; accepted so their poll is not
+			// refused, and not used.
 			'root_access'    => ['type' => 'string', 'max' => 3, 'pattern' => '/^(on|off)?$/'],
 			// How far the site's setup wizard has got (agent 1.138.0): step keys
 			// and closed-set words the site recorded, no text. Re-checked field
@@ -1477,13 +1476,6 @@ class AgentChannelEndpoint {
 		if (array_key_exists('server_manager', $in) && in_array((string)$in['server_manager'], ['active', 'inactive'], true)
 			&& (string)$in['server_manager'] !== (string)$node->get('mgn_agent_server_manager')) {
 			$node->set('mgn_agent_server_manager', (string)$in['server_manager']);
-		}
-		// The owner's emergency root access answer, the same way: absent or
-		// empty leaves the last answer standing, so a database outage never
-		// reads as the owner turning it off.
-		if (array_key_exists('root_access', $in) && in_array((string)$in['root_access'], ['on', 'off'], true)
-			&& (string)$in['root_access'] !== (string)$node->get('mgn_agent_root_access')) {
-			$node->set('mgn_agent_root_access', (string)$in['root_access']);
 		}
 		// The site's setup progress, the same way: absent leaves the last
 		// answer standing. Rebuilt from its closed sets as if from an attacker.

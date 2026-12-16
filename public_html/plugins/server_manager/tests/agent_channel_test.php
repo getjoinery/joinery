@@ -520,20 +520,17 @@ foreach (array('true', '1', 'Active', 'active,inactive') as $v) {
 		"server_manager '$v' is outside the closed set and refused");
 }
 
-// The site owner's emergency root access answer rides the claim the same way
-// (specs/implemented/beta_break_glass_root_access.md 5.1): on, off, or no answer.
+// An agent from before this release (1.94.0 to 1.150.9) still reports the
+// owner's emergency root access answer. Its poll is accepted, and the word is
+// stored nowhere.
 foreach (array('on', 'off', '') as $v) {
 	$with = $claim; $with['root_access'] = $v;
 	check(AgentChannelEndpoint::validation_error($with, $claim_spec) === null,
-		"A claim reporting root_access '$v' is accepted", (string)AgentChannelEndpoint::validation_error($with, $claim_spec));
+		"A claim from an older agent carrying root_access '$v' is still accepted", (string)AgentChannelEndpoint::validation_error($with, $claim_spec));
 }
-foreach (array('yes', '1', 'OFF', 'on;off') as $v) {
-	$with = $claim; $with['root_access'] = $v;
-	check(AgentChannelEndpoint::validation_error($with, $claim_spec) !== null,
-		"root_access '$v' is outside the closed set and refused");
-}
-check(in_array('mgn_agent_root_access', SiteCopySwap::MACHINE_COLUMNS, true),
-	'the owner\'s root access answer moves with the machine at a switch-over');
+check(!in_array('mgn_agent_root_access', SiteCopySwap::MACHINE_COLUMNS, true)
+	&& !isset(ManagedNode::$field_specifications['mgn_agent_root_access']),
+	'and nothing keeps it: the node has no such column');
 
 // The site's unseal daemon in one word (specs/unseal_daemon.md WP3): a closed
 // set, the same one the incident source reads.

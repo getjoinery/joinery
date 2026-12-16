@@ -171,7 +171,6 @@ function xfer_site(string $slug, array $extra = array()): array {
 	$provision->set('cvp_instance_id', (string)random_int(10000000, 99999999));
 	$provision->set('cvp_instance_ip', '203.0.113.9');
 	$provision->set('cvp_instance_type', 'g6-nanode-1');
-	$provision->set('cvp_install_password', 'retired');
 	$provision->set('cvp_buyer_email', $slug . '@example.com');
 	$provision->set('cvp_buyer_name', 'Pat Buyer');
 	$provision->set('cvp_mgn_managed_node_id', (int)$node->key);
@@ -325,7 +324,6 @@ $check = InstanceTransfers::check($p);
 check($check['blockers'] === 0, 'a sold, finished, keyless Managed site passes', InstanceTransfers::blocker_summary($check));
 
 $cases = array(
-	'install password held'   => array('cvp_install_password' => 'held'),
 	'admin-made machine'      => array('cvp_origin' => 'admin', 'cvp_external_order_item_id' => null),
 	'mail leg unfinished'     => array('cvp_mail_state' => 'records_published'),
 );

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#VERSION 2.6 - The closing summary says SSH login is off for every account (install.sh server's default).
 #VERSION 2.5 - With the certificate deferred, the summary says the site can be signed in to now at the
 #              server's address over http (the password crosses unprotected, and a new one is asked for
 #              once https works), and names /https-status there, which answers before the name points.
@@ -498,8 +499,8 @@ else
 fi
 echo "Password:   the one you entered on the deploy form"
 echo ""
-echo "Root SSH login is off. Linode's web console (Lish) still logs in as root with the"
-echo "root password you set. To allow root SSH login again, from Lish: remove"
+echo "SSH login is off for every account. Linode's web console (Lish) still logs in as root with the"
+echo "root password you set. To allow SSH login again, from Lish: remove"
 echo "/etc/ssh/sshd_config.d/00-joinery-root-login.conf, then systemctl restart ssh."
 echo ""
 case "$MAIL_OUTCOME" in

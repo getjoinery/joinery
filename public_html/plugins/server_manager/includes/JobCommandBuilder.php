@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.199 - build_disable_root_login, its primitive form and disable_root_login_refusal are gone: no agent word
+ *                 turns root login off (specs/remove_emergency_root_access.md)
  * @version 1.198 - SITE_LOG_FILES reads the agent's own log file (agent, agent 1.150.9): where the agent runs in a site container; a host answers that it is in the journal
  * @version 1.197 - reset_failed_unit clears the cloud-init units too (CLEAR_ONLY_UNITS, clearable_units_for), from agent 1.150.7; their journals are not read
  * @version 1.196 - build_vault_unlocker_counts (agent 1.150.4): how the site's vaults are opened, as counts; no parameters
@@ -4394,23 +4396,6 @@ class JobCommandBuilder {
 	}
 
 	/**
-	 * Why this plane will not ask the machine to turn root login off, or null
-	 * (specs/implemented/beta_break_glass_root_access.md 5.3). A container site is not the
-	 * machine: its agent reports the word too, but a job there would change
-	 * the container's files, not the host's sshd, so it is sent to the host's
-	 * node. Nothing of this management node's signs in to a machine, so
-	 * nothing else stands in the way.
-	 */
-	public static function disable_root_login_refusal($node): ?string {
-		$container = self::container_node_host($node);
-		if ($container !== null) {
-			return 'This site runs in a container; turn root login off on its server'
-				. ($container['host_node'] ? ', from ' . $container['host_node']->get('mgn_name') . '\'s node.' : ', from the server\'s own node.');
-		}
-		return null;
-	}
-
-	/**
 	 * Is this node a site in a container, rather than a machine? Returns
 	 * ['host_node' => its host's node or null] when it is, null when it is the
 	 * machine. A container has its container name; a Docker host's own node
@@ -4428,30 +4413,6 @@ class JobCommandBuilder {
 			return array('host_node' => $host_node);
 		}
 		return null;
-	}
-
-	/**
-	 * Turn root SSH login off on the machine for good (agent 1.95.0).
-	 * PRIMITIVE ONLY, and it takes nothing: the script writes one value, no, in
-	 * a drop-in that sorts first, and is done only when sshd -T reads it.
-	 * JobResultProcessor::process_disable_root_login retires a kept,
-	 * retiring or retire_failed root password once it is.
-	 */
-	public static function build_disable_root_login($node) {
-		if (!self::has_primitive($node, 'disable_root_login')) {
-			throw new Exception(
-				"Node '{$node->get('mgn_slug')}' cannot turn root login off from here. "
-				. AgentVocabulary::needs_newer_agent_text($node, ['disable_root_login']));
-		}
-		$why = self::disable_root_login_refusal($node);
-		if ($why !== null) {
-			throw new Exception($why);
-		}
-		return self::build_disable_root_login_primitive($node);
-	}
-
-	public static function build_disable_root_login_primitive($node) {
-		return ['primitive' => 'disable_root_login', 'params' => []];
 	}
 
 	/**

@@ -184,8 +184,8 @@ account of ours the provision names — the default account
 instead of a buyer grant, and skips the Connect wait: a hosted provision is
 created at `ready`. Everything
 after that is the same pipeline every other cloud install takes. The instance is
-born with a root password sealed on its row, used for the one bootstrap session
-and retired once the agent joins.
+born with a random root password nobody records: the cloud driver makes it for
+the one call and forgets it.
 
 The bootstrap also carries the buyer's address (`--admin-email`) and their first
 admin password. The password travels on the session's **stdin** — never in the
@@ -570,7 +570,7 @@ Each item passes, warns, or blocks, and every blocker says what to do:
   make is a blocker that says so.
 - *Here*: a sold hosted site (not a relay shard, a bare machine or an operator
   copy); the node working, with no site copy in progress and no job running;
-  the install password retired and no SSH key of ours recorded on the node — a
+  no SSH key of ours recorded on the node — a
   working credential of ours must not ride along; the mail leg finished. A
   grace period, open incidents, or a dormant copy naming this node are warnings.
   A site shut down for non-payment is a warning: Start withdraws its deletion.

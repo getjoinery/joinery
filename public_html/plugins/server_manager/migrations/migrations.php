@@ -1225,4 +1225,68 @@ return [
 			$stmt->execute(array('server_manager_release_tracked_upto'));
 		},
 	],
+	[
+		// No root password is stored and no row is in a password state. The
+		// columns that held them are no longer declared, and a plugin's
+		// columns are never dropped, so each is emptied here: the SecretBox
+		// copy, the copy sealed to a holder's vault with its sealing columns,
+		// the state, and the offer. Errors the removed code wrote go with
+		// them, as does the owner's answer each node last reported, and an
+		// incident of either removed source still open is closed. Every
+		// column is checked first: an older table may lack some. The error
+		// began "Install password NOT retired" in an earlier release. Idempotent.
+		'id' => 'sm_045_empty_stored_root_passwords',
+		'version' => '1.0.58',
+		'up' => function($dbconnector) {
+			$db = $dbconnector->get_db_link();
+			$has = function (string $table, string $column) use ($db) {
+				$q = $db->prepare("SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?");
+				$q->execute(array($table, $column));
+				return (bool)$q->fetchColumn();
+			};
+			$emptied = 0;
+			$errors = 0;
+			if ($db->query("SELECT to_regclass('cvp_customer_cloud_provisions')")->fetchColumn()) {
+				$empty = array(
+					'cvp_root_pass_sealed' => 'NULL', 'cvp_install_password' => 'NULL', 'cvp_root_pass_vault_sealed' => 'NULL',
+					'cvp_sealed_key' => 'NULL', 'cvp_sealed_owner_user_id' => 'NULL',
+					'cvp_content_sealed' => 'false', 'cvp_key_generation' => '0', 'cvp_root_access_offered' => 'false',
+				);
+				$sets = array();
+				$held = array();
+				foreach ($empty as $column => $value) {
+					if ($has('cvp_customer_cloud_provisions', $column)) {
+						$sets[] = $column . ' = ' . $value;
+						$held[] = $column . ' IS DISTINCT FROM ' . $value;
+					}
+				}
+				// The errors first: they are told from the state the next statement clears.
+				if ($has('cvp_customer_cloud_provisions', 'cvp_error')) {
+					$errors = $db->exec("UPDATE cvp_customer_cloud_provisions SET cvp_error = NULL
+						WHERE cvp_error LIKE 'Root password NOT retired%' OR cvp_error LIKE 'Install password NOT retired%'
+							OR cvp_error LIKE 'Not kept for the beta%'");
+				}
+				if ($sets) {
+					$emptied = $db->exec('UPDATE cvp_customer_cloud_provisions SET ' . implode(', ', $sets)
+						. ' WHERE ' . implode(' OR ', $held));
+				}
+			}
+			if ($db->query("SELECT to_regclass('mgn_managed_nodes')")->fetchColumn() && $has('mgn_managed_nodes', 'mgn_agent_root_access')) {
+				$db->exec("UPDATE mgn_managed_nodes SET mgn_agent_root_access = NULL WHERE mgn_agent_root_access IS NOT NULL");
+			}
+			$closed = 0;
+			if ($db->query("SELECT to_regclass('inc_incident_records')")->fetchColumn()) {
+				foreach (array('plane:break_glass_attention', 'plane:break_glass_no_holder') as $source) {
+					foreach (new MultiIncidentRecord(array('source' => $source, 'status' => IncidentRecord::STATUS_OPEN)) as $incident) {
+						$incident->set('inc_status', IncidentRecord::STATUS_CLOSED);
+						$incident->set('inc_closed_time', gmdate('Y-m-d H:i:s'));
+						$incident->save();
+						$closed++;
+					}
+				}
+			}
+			error_log('sm_045: ' . (int)$emptied . ' provision row(s) emptied of a stored root password or its state, '
+				. (int)$errors . ' stale error(s) cleared, ' . $closed . ' incident(s) closed.');
+		},
+	],
 ];

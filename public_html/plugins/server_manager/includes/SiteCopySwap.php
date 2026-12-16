@@ -34,6 +34,7 @@
  * A swap made anywhere else would leave the copy signing as itself against a
  * row that no longer holds its key.
  *
+ * @version 1.12 - no root password column moves with a machine: none is stored (specs/remove_emergency_root_access.md)
  * @version 1.11 - a sold provision stays with the site: only its machine columns move (PROVISION_MACHINE_COLUMNS),
  *                 so its order, billing row, relay slot and mail account are not removed with the old machine
  *                 (hosting_paid_launch B5, R17)
@@ -68,7 +69,7 @@ class SiteCopySwap {
 		'mgn_last_host_report', 'mgn_last_host_report_time',
 		'mgn_agent_public_key', 'mgn_agent_kem_public_key', 'mgn_agent_kem_signature', 'mgn_agent_paired_time', 'mgn_agent_quiet_time', 'mgn_agent_last_poll',
 		'mgn_agent_version', 'mgn_agent_primitives', 'mgn_agent_recipes', 'mgn_agent_bundle_version',
-		'mgn_agent_log_access', 'mgn_agent_root_access', 'mgn_agent_server_manager', 'mgn_agent_update_state', 'mgn_agent_update_offered', 'mgn_agent_bundle_state', 'mgn_agent_unseal_daemon',
+		'mgn_agent_log_access', 'mgn_agent_server_manager', 'mgn_agent_update_state', 'mgn_agent_update_offered', 'mgn_agent_bundle_state', 'mgn_agent_unseal_daemon',
 		'mgn_script_trust', 'mgn_script_trust_since', 'mgn_script_trust_reason', 'mgn_script_trust_job_type',
 	);
 
@@ -83,7 +84,7 @@ class SiteCopySwap {
 		'cvp_hosting_mode', 'cvp_oca_operator_cloud_account_id', 'cvp_cca_customer_cloud_account_id', 'cvp_provider',
 		'cvp_instance_id', 'cvp_instance_ip', 'cvp_instance_ipv6', 'cvp_region', 'cvp_instance_type',
 		'cvp_landing', 'cvp_mgh_managed_host_id', 'cvp_port',
-		'cvp_root_pass_sealed', 'cvp_root_ssh_keys', 'cvp_root_pass_vault_sealed', 'cvp_root_access_offered',
+		'cvp_root_ssh_keys',
 		'cvp_data_root_encrypted', 'cvp_provider_disk_encryption',
 		'cvp_expected_site_key', 'cvp_expected_host_key', 'cvp_keys_captured_time',
 	);

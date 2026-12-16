@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+#VERSION 3.73 - server and docker turn SSH login off for every account, the sudo account's included: PermitRootLogin no
+#               and DenyUsers * in 00-joinery-root-login.conf, or in a block of their own first in sshd_config where it
+#               has no Include. A run at a terminal shows the note first and goes on only on Confirm
+#               (confirm_sealed_install); the one-key root-login question is gone. --keep-root-login keeps the older
+#               rules, and so does a server whose first boot kept root key login (ssh_login_kept). server reads -y
+#               wherever it is typed. site --beta-root-access is accepted and does nothing
+#               (specs/remove_emergency_root_access.md).
 #VERSION 3.72 - server, docker and site (a new site; one already here is warned) refuse a kernel older than Linux 6.12 (kernel_floor_check), the floor of the
 #              parser jail's fence: below it a site installed and answered while no uploaded file was
 #              processed. Ubuntu 26.04 as a container on an older host passed the release check with the
@@ -760,7 +767,7 @@
 #
 # Usage:
 #   ./install.sh docker [--management-node=URL] [--node-name=NAME] [--multi-tenant] [--data-root=SIZE|DEVICE] [--encrypted-data-root --recovery-public-key=KEY [--no-tpm2]] [--no-outbound-limits] [--keep-root-login] [OUTBOUND FIGURES]  # Install Docker + the siteless host agent (joins URL if given, as NAME)
-#                       Root SSH login is turned off, keys included (--keep-root-login keeps it; server too)
+#                       SSH login is turned off for every account (--keep-root-login keeps it; server too)
 #                       Docker keeps its data on the host's data root, /srv/joinery/docker: XFS with project
 #                       quotas, made before Docker's first start and grown as it fills
 #                       Root in a container is not root on the host (userns-remap) on every new Docker host,
@@ -896,7 +903,7 @@ SITE_INIT_ENV_INPUTS=(
     JOINERY_MAIL_API_KEY JOINERY_MAIL_PROVIDER JOINERY_MAIL_FROM
     JOINERY_BACKUP_BUCKET JOINERY_BACKUP_KEY_ID JOINERY_BACKUP_KEY
     JOINERY_BACKUP_PROVIDER JOINERY_BACKUP_REGION JOINERY_BACKUP_ENDPOINT
-    JOINERY_OUTBOUND_NOTICE_GB JOINERY_BETA_ROOT_ACCESS JOINERY_NO_MAIL_SERVER JOINERY_NO_MANAGER_BACKUPS
+    JOINERY_OUTBOUND_NOTICE_GB JOINERY_NO_MAIL_SERVER JOINERY_NO_MANAGER_BACKUPS
     JOINERY_SERVICES_URL JOINERY_MAIL_HOSTNAME
 )
 
@@ -927,10 +934,10 @@ CLOUDFLARE_PROXY=0  # Set to 1 if domain is behind Cloudflare proxy
 SSL_DEFERRED=0      # Set to 1 when DNS wasn't ready, so the closing summary can say so
 SSH_ROOT_LOGIN=""        # Set by derive_ssh_access: prohibit-password, no, or empty (leave as is)
 SSH_REACHABLE_ACCOUNT="" # Set by derive_ssh_access: the account that keeps access
-SSH_ROOT_ONLY=0          # Set by derive_ssh_access: 1 when root was the only SSH way in and is turned off
+SSH_SEALED=0             # Set by derive_ssh_access: 1 when SSH login is turned off for every account
 SLIM=auto                # server, docker: a new machine loses what a server does not use; --no-slim (no)
                          # keeps every package, --slim (yes) slims a machine that is already set up
-KEEP_ROOT_LOGIN=0        # --keep-root-login (server, docker): the older root-login rules, not root SSH off
+KEEP_ROOT_LOGIN=0        # --keep-root-login (server, docker): the older root-login rules, not SSH off for everyone
 
 # --memory=SIZE: the memory budget for a site container, in Docker's own syntax
 # (512m, 2g). Empty means unlimited, which is Docker's default and stays the
@@ -1004,10 +1011,6 @@ SERVICES_URL=""
 # at (mailbox_mail_hostname). Named at the build, the site's DNS list carries
 # its MX record from the start. Not for a site with no mail server of its own.
 MAIL_HOSTNAME=""
-# --beta-root-access (site): a management node that keeps this machine's root
-# password for the beta tells the site to offer its owner the checkbox
-# (beta_root_access_offered). Nothing here keeps or removes a password.
-BETA_ROOT_ACCESS=0
 
 # Takes one outbound figure flag into OUTBOUND_FIGURE_ARGS, refusing a value
 # that is not one in plain words. 1 when ARG is not such a flag.
@@ -1406,64 +1409,89 @@ print_email_setup_notice() {
 # SSH ACCESS DERIVATION
 #==============================================================================
 
-# Work out what root SSH login becomes once the server is hardened, without
+# Does this run keep SSH login? --keep-root-login says so. So does a server a
+# management node made whose first boot kept root key login: its first boot
+# writes 00-joinery-agent-managed.conf and root's keys BEFORE it runs this
+# script (site_first_boot.sh), and DenyUsers below would lock those keys out,
+# since every file's DenyUsers adds up and none outranks another. Read here,
+# not passed as a flag, so it holds when an older management node installs
+# this archive. SSHD_ETC is the gate's fixture; nothing in production sets it.
+ssh_login_kept() {
+    [ "$KEEP_ROOT_LOGIN" -eq 1 ] && return 0
+    local managed="${SSHD_ETC:-/etc/ssh}/sshd_config.d/00-joinery-agent-managed.conf"
+    [ -f "$managed" ] \
+        && grep -qiE '^[[:space:]]*PermitRootLogin[[:space:]]+(prohibit|without)-password[[:space:]]*$' "$managed"
+}
+
+# Is root without a password (locked, or none set)? The usual case on images
+# that sign in by key only; there the provider's console does not log in
+# either. Unknown counts as having one. ROOT_PASSWD_STATUS is the gate's fixture.
+root_has_no_password() {
+    local st="${ROOT_PASSWD_STATUS:-$(passwd -S root 2>/dev/null | awk '{print $2}')}"
+    [ "$st" = "L" ] || [ "$st" = "LK" ] || [ "$st" = "NP" ]
+}
+
+# install.sh server and install.sh docker, before anything else: say that SSH
+# login goes off at the end, and at a terminal go on only on Confirm. Not
+# shown where nothing is turned off (ssh_login_kept, a container). With -y or
+# no terminal the note is printed and the run goes on.
+confirm_sealed_install() {
+    is_docker && return 0
+    ssh_login_kept && return 0
+    echo ""
+    echo -e "${YELLOW}NOTE: Joinery is intended to have the entire OS to itself and to run sealed.${NC}"
+    echo "At the end of the install, ssh login to this Linux OS will be disabled."
+    if root_has_no_password; then
+        echo "Root has no password on this machine, so its console will not let you in either."
+    fi
+    echo "To keep ssh login, stop here and run the install again with --keep-root-login."
+    if [ "$ASSUME_YES" -eq 1 ] || [ ! -t 0 ]; then
+        echo ""
+        return 0
+    fi
+    local answer=""
+    read -r -p "Type 'Confirm' to continue. " answer || true
+    echo ""
+    if [ "${answer,,}" != "confirm" ]; then
+        print_error "Nothing was changed. To install and keep SSH login, run again with --keep-root-login."
+        exit 1
+    fi
+}
+
+# Work out what SSH login becomes once the server is hardened, without
 # creating any account. Sets:
 #
 #   SSH_ROOT_LOGIN         prohibit-password | no | "" (leave it as it is)
 #   SSH_REACHABLE_ACCOUNT  who keeps access (informational)
-#   SSH_ROOT_ONLY          1 when root was the only SSH way in and is turned off
+#   SSH_SEALED             1 when SSH login is turned off for every account
 #
-# The default is root SSH login off, root's keys included (Q3 of
-# specs/beta_break_glass_root_access.md):
+# The default is SSH login off for everyone: root and every other account, by
+# password or by key, the account this run was started from with sudo
+# included. confirm_sealed_install said so before anything ran. The
+# provider's web console is not SSH and still logs in where root has a
+# password.
 #
-#   - Running under sudo from an ordinary account - that account keeps its own
-#     SSH access.
-#   - Otherwise root was the only SSH way in. A run with a terminal asks once,
-#     defaulting to off; -y or no terminal does not ask. The provider's web
-#     console logs in as root whatever sshd says.
-#
-# --keep-root-login (KEEP_ROOT_LOGIN=1), or the answer "no" to that question,
-# keeps the older rules:
+# A run that keeps SSH login (ssh_login_kept) follows the older rules:
 #
 #   1. Root holds keys in /root/.ssh/authorized_keys - root keeps key login and
 #      loses password login (prohibit-password).
 #   2. Running under sudo from an ordinary account - root login is turned off.
 #   3. Neither (root reached by password, no key) - the password is the only
-#      way in, and root login is left as it is. A machine a management node
-#      provisions runs this way: the management node logs in with that
-#      password until it retires it itself (retire_install_password).
+#      way in, and root login is left as it is.
 derive_ssh_access() {
     SSH_ROOT_LOGIN=""
     SSH_REACHABLE_ACCOUNT=""
-    SSH_ROOT_ONLY=0
+    SSH_SEALED=0
+
+    if ! ssh_login_kept; then
+        SSH_ROOT_LOGIN="no"
+        SSH_SEALED=1
+        return 0
+    fi
 
     local sudo_account=""
     if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
         sudo_account="$SUDO_USER"
-    fi
-
-    if [ "$KEEP_ROOT_LOGIN" -eq 0 ]; then
-        if [ -n "$sudo_account" ]; then
-            SSH_ROOT_LOGIN="no"
-            SSH_REACHABLE_ACCOUNT="$sudo_account"
-            print_info "Running under sudo as '$sudo_account' - that account keeps its own SSH access; root SSH login is turned off"
-            return 0
-        fi
-        if [ "$ASSUME_YES" -eq 1 ] || [ ! -t 0 ]; then
-            SSH_ROOT_LOGIN="no"
-            SSH_ROOT_ONLY=1
-            return 0
-        fi
-        echo ""
-        print_warning "Root is the only SSH way into this server. Your provider's web console still logs in as root (it is not SSH)."
-        read -p "Turn root SSH login off? [Y/n] " -n 1 -r || true
-        echo ""
-        if [[ ! $REPLY =~ ^[Nn]$ ]]; then
-            SSH_ROOT_LOGIN="no"
-            SSH_ROOT_ONLY=1
-            return 0
-        fi
-        print_info "Keeping root SSH login"
     fi
 
     # ROOT_AUTHORIZED_KEYS and SSHD_ETC are the gate's fixtures; nothing in
@@ -1501,8 +1529,6 @@ configure_ssh_access() {
     local etc="${SSHD_ETC:-/etc/ssh}"
     cp "$etc/sshd_config" "$etc/sshd_config.backup"
 
-    # Work out whether anything other than root can still get in, and make
-    # that true where we can, before touching PermitRootLogin.
     derive_ssh_access
 
     sed -i 's/#PubkeyAuthentication yes/PubkeyAuthentication yes/' "$etc/sshd_config"
@@ -1512,57 +1538,97 @@ configure_ssh_access() {
     sed -i 's/#ClientAliveInterval 0/ClientAliveInterval 300/' "$etc/sshd_config"
     sed -i 's/#ClientAliveCountMax 3/ClientAliveCountMax 2/' "$etc/sshd_config"
 
-    # The one directive that can lock the operator out. Everything above is
-    # applied unconditionally; this follows what derive_ssh_access found.
+    # The settings that can lock the operator out. Everything above is
+    # applied unconditionally; these follow what derive_ssh_access found.
     #
-    # sshd takes the FIRST value it reads for a keyword, and Ubuntu's
+    # sshd takes the FIRST value it reads for PermitRootLogin, and Ubuntu's
     # sshd_config includes sshd_config.d/*.conf at its top, so a provider's
-    # drop-in outranks anything written in the main file. The setting goes
-    # in a drop-in that sorts first; sshd -t checks it before the restart,
-    # and a setting sshd refuses is taken back rather than left to lock anyone
-    # out: the drop-in removed, or the main file's line put back as it was.
+    # drop-in outranks anything written in the main file. The settings go in
+    # a drop-in that sorts first. Where sshd_config has no such Include they
+    # go first in the main file, in a block between two comment lines of
+    # their own: a line added at the end can fall inside a Match block, and
+    # no comment shares a line with a setting, since words after DenyUsers *
+    # could be read as more names. Every run takes its earlier block and
+    # drop-in away before writing, so a later --keep-root-login run reopens
+    # SSH. sshd -t checks the result before the restart, and a configuration
+    # sshd refuses is put back as it was rather than left to lock anyone out.
     local dropin="$etc/sshd_config.d/00-joinery-root-login.conf"
-    local has_include=0 main_before=""
+    local begin='# joinery install: begin' end='# joinery install: end'
+    local has_include=0 had_dropin=0 had_block=0
+    local main_before dropin_before
+    main_before="$(mktemp)"
+    dropin_before="$(mktemp)"
+    cp "$etc/sshd_config" "$main_before"
+    if [ -f "$dropin" ]; then
+        had_dropin=1
+        cp "$dropin" "$dropin_before"
+    fi
     grep -qE '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$etc/sshd_config" && has_include=1
-    if [ -n "$SSH_ROOT_LOGIN" ]; then
+    # The block is this script's only when both of its lines are there, begin
+    # before end. A begin line with no end after it (a hand edit, a write cut
+    # short) is left alone: deleting from it would take the rest of the file.
+    local begin_at end_at
+    begin_at="$(grep -nxF "$begin" "$etc/sshd_config" | head -1 | cut -d: -f1)"
+    end_at="$(grep -nxF "$end" "$etc/sshd_config" | head -1 | cut -d: -f1)"
+    if [ -n "$begin_at" ] && [ -n "$end_at" ] && [ "$begin_at" -lt "$end_at" ]; then
+        had_block=1
+    elif [ -n "$begin_at" ] || [ -n "$end_at" ]; then
+        print_warning "sshd_config holds half of this script's SSH login block (a '${begin}' or '${end}' line without the other); it is left as it is — remove it by hand"
+    fi
+
+    local settings=()
+    [ -z "$SSH_ROOT_LOGIN" ] || settings+=("PermitRootLogin ${SSH_ROOT_LOGIN}")
+    [ "$SSH_SEALED" -eq 0 ] || settings+=("DenyUsers *")
+
+    [ "$had_block" -eq 0 ] || sed -i "${begin_at},${end_at}d" "$etc/sshd_config"
+    rm -f "$dropin"
+    if [ "${#settings[@]}" -gt 0 ]; then
         if [ "$has_include" -eq 1 ]; then
             install -d -m 755 "$etc/sshd_config.d"
-            printf '# Written by install.sh: root SSH login after hardening.\nPermitRootLogin %s\n' \
-                "$SSH_ROOT_LOGIN" > "$dropin"
+            {
+                echo '# Written by install.sh: SSH login after hardening.'
+                printf '%s\n' "${settings[@]}"
+            } > "$dropin"
             chmod 644 "$dropin"
         else
-            main_before="$(mktemp)"
-            cp "$etc/sshd_config" "$main_before"
-            sed -i -E "s/^#?PermitRootLogin .*/PermitRootLogin ${SSH_ROOT_LOGIN}/" "$etc/sshd_config"
-            grep -q '^PermitRootLogin ' "$etc/sshd_config" || echo "PermitRootLogin ${SSH_ROOT_LOGIN}" >> "$etc/sshd_config"
+            local main_new
+            main_new="$(mktemp)"
+            {
+                echo "$begin"
+                printf '%s\n' "${settings[@]}"
+                echo "$end"
+                cat "$etc/sshd_config"
+            } > "$main_new"
+            cat "$main_new" > "$etc/sshd_config"
+            rm -f "$main_new"
         fi
         if ! sshd -t 2>/dev/null; then
-            if [ "$has_include" -eq 1 ]; then
-                rm -f "$dropin"
-            else
-                cp "$main_before" "$etc/sshd_config"
-            fi
-            print_warning "sshd refused the root-login setting; root login is left as it was"
+            cat "$main_before" > "$etc/sshd_config"
+            if [ "$had_dropin" -eq 1 ]; then cp "$dropin_before" "$dropin"; else rm -f "$dropin"; fi
+            print_warning "sshd refused the SSH login settings; SSH login is left as it was"
             SSH_ROOT_LOGIN=""
-            SSH_ROOT_ONLY=0
+            SSH_SEALED=0
         fi
-        [ -z "$main_before" ] || rm -f "$main_before"
-    elif [ -f "$dropin" ]; then
-        # Nothing to set (--keep-root-login, root's password the only way in):
-        # an earlier run's drop-in is this script's own, and leaving it would
-        # keep root off. Without it the machine's own setting applies.
-        rm -f "$dropin"
-        print_info "Removed ${dropin} from an earlier run: root login follows this machine's own sshd settings"
+    elif [ "$had_dropin" -eq 1 ] || [ "$had_block" -eq 1 ]; then
+        # Nothing to set (SSH login kept, root's password the only way in):
+        # an earlier run's settings are this script's own, and leaving them
+        # would keep SSH off. Without them the machine's own settings apply.
+        print_info "Removed this script's SSH login settings from an earlier run: SSH login follows this machine's own sshd settings"
     fi
+    rm -f "$main_before" "$dropin_before"
 
     service_restart ssh
 
-    if [ "$SSH_ROOT_ONLY" -eq 1 ]; then
-        print_warning "Root SSH login is now off. Your provider's web console still logs in as root (it is not SSH). To keep root SSH login, re-run with --keep-root-login."
+    if [ "$SSH_SEALED" -eq 1 ]; then
+        if root_has_no_password; then
+            print_warning "SSH login is now off for every account. To keep SSH login, re-run with --keep-root-login."
+        else
+            print_warning "SSH login is now off for every account. Your provider's web console still logs in as root (it is not SSH). To keep SSH login, re-run with --keep-root-login."
+        fi
     elif [ -n "$SSH_ROOT_LOGIN" ]; then
         print_success "SSH security configured (PermitRootLogin ${SSH_ROOT_LOGIN}; ${SSH_REACHABLE_ACCOUNT} keeps access)"
     else
-        print_success "SSH security configured (root login left enabled — see the warning above)"
+        print_success "SSH security configured (root login is as this machine's own sshd settings have it — see the warning above)"
     fi
 }
 
@@ -3307,6 +3373,7 @@ do_docker_install() {
             *) consume_global_flag "$arg" || { print_error "Unknown option for docker: $arg"; exit 1; } ;;
         esac
     done
+    confirm_sealed_install
     no_tpm2_needs_encryption
     kernel_floor_check "$ALLOW_OLD_KERNEL" || exit 1
 
@@ -3658,9 +3725,13 @@ do_server() {
             --keep-root-login) KEEP_ROOT_LOGIN=1 ;;
             --no-slim) SLIM=no ;;
             --slim) SLIM=yes ;;
+            # Read here as well as in do_server_setup, which is handed them:
+            # the note below must know whether to ask.
+            -y|--yes|-q|--quiet) consume_global_flag "$arg"; rest+=("$arg") ;;
             *) rest+=("$arg") ;;
         esac
     done
+    confirm_sealed_install
     kernel_floor_check "$ALLOW_OLD_KERNEL" || exit 1
     do_server_setup "${rest[@]+"${rest[@]}"}"
     is_docker || outbound_limits_install 1 "$NO_OUTBOUND_LIMITS"
@@ -3672,10 +3743,8 @@ do_server() {
 #==============================================================================
 
 # Everything here is idempotent and locks nobody out, so it needs no gate and
-# no confirmation. Root SSH login is NOT here: configure_ssh_access turns it off
-# at install (a plane-provisioned machine passes --keep-root-login, and the
-# management node retires the password itself once the machine's agents are
-# admitted, retire_install_password); the timer never touches it.
+# no confirmation. SSH login is NOT here: configure_ssh_access turns it off
+# at install; the timer never touches it.
 host_housekeeping() {
     print_header "Host Housekeeping"
 
@@ -5027,7 +5096,8 @@ do_site_create() {
                 shift
                 ;;
             --beta-root-access)
-                BETA_ROOT_ACCESS=1
+                # Accepted and not used: a management node on an older release
+                # passes it when it installs this archive.
                 shift
                 ;;
             --no-mail-server)
@@ -5150,9 +5220,6 @@ do_site_create() {
                 echo "                         site offers its owner where to store them."
                 echo "  --services-url=URL     Where the site buys email and backup storage (https://...)"
                 echo "  --mail-hostname=NAME   The name the site's own mail server receives at"
-                echo "  --beta-root-access     The site offers its owner the emergency root access"
-                echo "                         checkbox (a management node that keeps this machine's"
-                echo "                         root password for the beta passes it)."
                 echo ""
                 echo "Automation:"
                 echo "  -y / --yes     Auto-accept: remove existing container, keep volumes"
@@ -5263,7 +5330,7 @@ do_site_create() {
         && [ ! -f "/var/www/html/${SITENAME}/config/Globalvars_site.php" ]; then
         local admin_email_typed=""
         # Keys typed ahead are not answers to this. A yes/no question that
-        # reads one key (the server step's root-login question) leaves the
+        # reads one key leaves the
         # Enter pressed after it waiting, and in 'install.sh server && install.sh
         # site' that Enter would answer here, skipping the address, or shift
         # every answer after it by one.
@@ -5600,9 +5667,6 @@ do_site_create() {
     if [ -n "${ADMIN_TIMEZONE:-}" ]; then export JOINERY_ADMIN_TIMEZONE="$ADMIN_TIMEZONE"; fi
     if [ -n "$OUTBOUND_NOTICE_GB" ]; then
         export JOINERY_OUTBOUND_NOTICE_GB="$OUTBOUND_NOTICE_GB"
-    fi
-    if [ "$BETA_ROOT_ACCESS" -eq 1 ]; then
-        export JOINERY_BETA_ROOT_ACCESS=1
     fi
     if [ "$NO_MAIL_SERVER" -eq 1 ]; then
         export JOINERY_NO_MAIL_SERVER=1
@@ -7256,11 +7320,13 @@ show_help() {
     echo "  --slim                 Remove the same from a machine that is already set up"
     echo "                         (one with a data root, a site or a container engine),"
     echo "                         which is otherwise left as it is."
-    echo "  --keep-root-login      Keep root SSH login. Without it root SSH login is"
-    echo "                         turned off, root's keys included, unless the run is"
-    echo "                         under sudo from another account (that account keeps"
-    echo "                         its access). With it: key-only when root holds keys,"
-    echo "                         left as it is when root's password is the only way in"
+    echo "  --keep-root-login      Keep SSH login. Without it SSH login is turned off"
+    echo "                         for every account at the end of the install, root's"
+    echo "                         keys and the sudo account included, and a run at a"
+    echo "                         terminal asks for Confirm first. With it: key-only"
+    echo "                         for root when root holds keys, root off under sudo"
+    echo "                         (that account keeps its access), left as it is when"
+    echo "                         root's password is the only way in"
     echo "  --no-outbound-limits   No limits on the connections sites open, and no"
     echo "                         UDP drop (sudo joinery-limits on turns them on)"
     echo "  --outbound-ceiling=MBIT|off  The machine's speed ceiling per site (200)"

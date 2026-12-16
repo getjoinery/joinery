@@ -372,8 +372,6 @@ if (!$key_ready) {
 	check(($boot['ENCRYPTED_DATA_ROOT'] ?? '') === '1' && ($boot['RECOVERY_PUBLIC_KEY'] ?? '') === $recovery_key,
 		'the first boot carries the encrypted data root and this management node\'s recovery key');
 	check(strlen($recovery_key) === 1624, 'the key passed is the base64 X-Wing public key (1624 characters)');
-	$p->set('cvp_install_password', null);
-	$p->save();
 	$again = SiteRolloutPayload::fields($p, false);
 	check(($again['ENCRYPTED_DATA_ROOT'] ?? '') === '1' && ($again['RECOVERY_PUBLIC_KEY'] ?? '') === $recovery_key,
 		'and a retried install, whose fields are read from the provision again, is encrypted the same way');
@@ -390,7 +388,6 @@ if (!$key_ready) {
 		'refused, saying why', (string)$p->get('cvp_error'));
 	check(count($h) === 1 && pol_create_body($h) === null && trim((string)$p->get('cvp_instance_id')) === '',
 		'only the region was asked: no instance exists');
-	check(trim((string)$p->get('cvp_root_pass_sealed')) === '', 'and no install password was ever sealed for it');
 }
 
 // ---------------------------------------------------------------------------
@@ -403,8 +400,15 @@ $script = (string)file_get_contents(SiteRolloutPayload::templatePath());
 check(preg_match('/install\.sh -y -q server [^\n]*"\$\{ENCRYPTED\[@\]\}"/', $script) === 1, 'bare metal: on install.sh server');
 check(preg_match('/install\.sh -y -q docker [^\n]*\n?[^\n]*"\$\{ENCRYPTED\[@\]\}"/', $script) === 1, 'Docker: on install.sh docker');
 check(preg_match('/install\.sh -y -q site [^\n]*(\n[^\n]*\\\n)?[^\n]*ENCRYPTED/', $script) === 0, 'and not on the site install');
-check(strpos($script, '--keep-root-login') === false || strpos($script, './install.sh -y -q server "${OUTBOUND[@]}"') !== false,
-	'the server step never keeps root SSH login');
+// The installer keeps root key login only where this script wrote root's keys
+// and its own sshd file first (install.sh ssh_login_kept), so no flag is
+// passed and the order is what counts.
+$keys_at = strpos($script, '00-joinery-agent-managed.conf');
+$first_install = strpos($script, './install.sh -y -q ');
+check(strpos($script, '--keep-root-login') === false && $keys_at !== false && $first_install !== false && $keys_at < $first_install,
+	'no step passes --keep-root-login: root\'s keys and the sshd file are written before the installer first runs');
+check(preg_match('/LOGIN\}" != "no" \]\] && grep -qi \'\^denyusers \'/', $script) === 1,
+	'and the closing check fails a server given root keys whose sshd refuses accounts by a DenyUsers line');
 
 // The fields, from the provision: what each kind of site is told.
 $fields_for = function (array $values) use ($suffix) {

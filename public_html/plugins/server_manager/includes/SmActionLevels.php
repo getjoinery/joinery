@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.28 - disable_root_login and the three break_glass actions are gone (specs/remove_emergency_root_access.md)
  * @version 1.27 - vault_unlocker_counts is level 7, as the other observe words
  * @version 1.26 - update_database is level 8, as apply_update
  * @version 1.25 - site_validations is level 7, as the other observe words
@@ -61,7 +62,7 @@ final class SmActionLevels {
 			'follow_plane_upgrade_source' => 8,
 			'save_node' => 8, 'use_reported_site_domain' => 8,
 			// Destructive or key-changing (10)
-			'reboot_machine' => 10, 'auto_reboot' => 10, 'disable_root_login' => 10, 'move_to_plane' => 10, 'recreate_site' => 10,
+			'reboot_machine' => 10, 'auto_reboot' => 10, 'move_to_plane' => 10, 'recreate_site' => 10,
 			'data_root_migrate' => 10, 'data_root_enrol' => 10, 'data_root_unlock' => 10, 'data_root_escrow_retire' => 10,
 			'data_root_encrypt' => 10, 'data_root_decrypt' => 10, 'data_root_rekey' => 10, 'data_root_escrow_excuse' => 10,
 			'restore_database' => 10, 'restore_project' => 10, 'restore_chain' => 10, 'move_backup_storage' => 10,
@@ -83,7 +84,6 @@ final class SmActionLevels {
 		),
 		'index' => array(
 			'adopt_join' => 10, 'adopt_provision_join' => 10, 'adopt_container_join' => 10, 'reject_join' => 10, 'reopen_join' => 10,
-			'break_glass_reveal' => 10, 'break_glass_retire' => 10, 'break_glass_retire_all' => 10,
 			'escrow_approve' => 10, 'escrow_refuse' => 10,
 			'upgrade_host_sites' => 8, 'dismiss_provision' => 8,
 			// Deletes a test site's server, DNS, mail, backups and records.

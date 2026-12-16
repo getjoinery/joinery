@@ -26,6 +26,8 @@
  *   - A server's primary IPv4 and IPv6 can outlive it (CloudAddressCarryOver):
  *     kept, they are given to the server made in its place.
  *
+ * @version 1.11 - createInstance handed no root password makes one, sets it and forgets it, so Hetzner's own, which it
+ *                 mails to the account, never works (specs/remove_emergency_root_access.md)
  * @version 1.10 - CloudAddressCarryOver: a server's primary IPv4 and IPv6 kept past its deletion and given to the
  *                server made in its place (createInstance's kept_addresses)
  * @version 1.9 - a root password is the console's only, set before any first-boot script runs, which runcmd starts
@@ -129,14 +131,15 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 			$kept[] = (int)$id;
 		}
 		$user_data = (string)($opts['user_data'] ?? '');
+		// Always a console password of ours, and the first-boot script after
+		// it when one is given. Handed none, one is made here and forgotten:
+		// left to itself Hetzner assigns a root password, returns it in its
+		// answer and mails it to the account when the server has no SSH key.
 		$root_pass = (string)($opts['root_pass'] ?? '');
-		if ($root_pass !== '') {
-			// A console password, and the first-boot script after it when one is given.
-			$user_data = self::consoleUserData($root_pass, $user_data);
+		if ($root_pass === '') {
+			$root_pass = 'Aa1!' . bin2hex(random_bytes(20));
 		}
-		if ($user_data !== '') {
-			$body['user_data'] = $user_data;
-		}
+		$body['user_data'] = self::consoleUserData($root_pass, $user_data);
 		$created = $this->request('POST', 'servers', $body);
 		// The addresses it took go with it again.
 		foreach ($kept as $id) {
@@ -157,9 +160,10 @@ class HetznerComputeDriver implements CloudComputeProvider, CloudAddressSwap, Cl
 		if (empty($opts['image'])) {
 			throw new CloudComputeException('rebuildInstance missing required option: image');
 		}
-		// A rebuild keeps the server and its primary addresses; the new root
-		// password Hetzner returns is not the platform's, and user data is not
-		// run again, so a rebuild here is for an image alone. A caller that
+		// A rebuild keeps the server and its primary addresses. Root's password
+		// is then the one Hetzner assigns: its answer carries it, it is dropped
+		// here, and nobody on the platform holds it. No first boot is handed over, so
+		// a rebuild here is for an image alone. A caller that
 		// hands over a first boot is refused rather than given a bare image it
 		// would wait on for nothing (no CloudRebuildFirstBoot here).
 		foreach (array('user_data', 'stackscript_id', 'root_pass', 'authorized_keys') as $dropped) {

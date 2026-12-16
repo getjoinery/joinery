@@ -40,7 +40,7 @@ foreach (array('check_status', 'site_log', 'log_table_tail', 'unit_journal', 'si
 	check(SmActionLevels::level('node_detail', $look) === 7, "$look is a look: 7 (Q1)");
 }
 foreach (array('restore_database', 'restore_chain', 'delete_node', 'purge_node', 'approve_join', 'save_api_credential',
-		'data_root_rekey', 'copy_switch', 'reboot_machine', 'disable_root_login') as $big) {
+		'data_root_rekey', 'copy_switch', 'reboot_machine') as $big) {
 	check(SmActionLevels::level('node_detail', $big) === 10, "$big is destructive or key-changing: 10 (Q8)");
 }
 check(SmActionLevels::level('node_detail', 'no_such_action') === 10, 'an action not placed needs 10');

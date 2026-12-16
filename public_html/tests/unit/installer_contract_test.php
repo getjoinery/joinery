@@ -98,29 +98,36 @@ check(stripos($quickstart_md, '## Step') === false,
 	'the quick start has one copy, on getjoinery.com');
 
 
-section('Server hardening turns root SSH login off, keeps a sudo account in, and creates no account');
+section('Server hardening turns SSH login off for every account, asks first, and creates no account');
 
-// Root SSH login is off by default, keys included; an install run under sudo
-// leaves that account the way in. --keep-root-login keeps the older rules:
-// root that holds keys keeps key login, root reached only by password is left
-// as it is (the management node retires that password itself). The behaviour
+// SSH login is off by default for every account, root's keys and the sudo
+// account included, and the installer says so before anything else, going on
+// at a terminal only on Confirm. --keep-root-login keeps the older rules:
+// root that holds keys keeps key login, a run under sudo leaves that account
+// the way in, root reached only by password is left as it is. The behaviour
 // is root_ssh_login_gate.sh's; these pin the shape.
 check(strpos($install_src, 'derive_ssh_access()') !== false && strpos($install_src, 'configure_ssh_access()') !== false,
 	'install.sh derives what root login may become, and one function applies it');
 check(strpos($install_src, 'SUDO_USER') !== false,
 	'the sudo-from-a-normal-account branch is present');
-check(strpos($install_src, '--keep-root-login) KEEP_ROOT_LOGIN=1 ;;') !== false && strpos($install_src, 'if [ "$KEEP_ROOT_LOGIN" -eq 0 ]; then') !== false,
-	'--keep-root-login is an option, and without it root SSH login is turned off');
+check(strpos($install_src, '--keep-root-login) KEEP_ROOT_LOGIN=1 ;;') !== false
+	&& preg_match('/if ! ssh_login_kept; then\s+SSH_ROOT_LOGIN="no"\s+SSH_SEALED=1\s+return 0/', $install_src) === 1,
+	'--keep-root-login is an option, and without it SSH login is turned off for every account');
+check(strpos($install_src, 'confirm_sealed_install()') !== false
+	&& strpos($install_src, "read -r -p \"Type 'Confirm' to continue. \" answer") !== false
+	&& strpos($install_src, 'To keep ssh login, stop here and run the install again with --keep-root-login.') !== false,
+	'the installer says so first, names the flag, and asks for Confirm');
 check(strpos($install_src, '/root/.ssh/authorized_keys') !== false && strpos($install_src, 'SSH_ROOT_LOGIN="prohibit-password"') !== false,
 	'with it, root that holds keys keeps key login and loses password login');
 check(preg_match('/^[^#\n]*(useradd[^\n]*user1|sudoers\.d\/user1|usermod[^\n]*user1)/m', $install_src) === 0,
 	'server setup creates no user1, grants it no sudo, and adds it to no group');
 
-// Only PermitRootLogin is conditional. If this assertion ever needs relaxing,
-// the question to ask is whether the directive being skipped can lock anyone
-// out — most cannot, and those always apply.
-check(preg_match('/if \[ -n "\$SSH_ROOT_LOGIN" \][^}]*?PermitRootLogin/s', $install_src) === 1,
-	'PermitRootLogin changes only when derive_ssh_access found who keeps access');
+// Only PermitRootLogin and DenyUsers are conditional. If this assertion ever
+// needs relaxing, the question to ask is whether the directive being skipped
+// can lock anyone out — most cannot, and those always apply.
+check(strpos($install_src, '[ -z "$SSH_ROOT_LOGIN" ] || settings+=("PermitRootLogin ${SSH_ROOT_LOGIN}")') !== false
+	&& strpos($install_src, '[ "$SSH_SEALED" -eq 0 ] || settings+=("DenyUsers *")') !== false,
+	'PermitRootLogin and DenyUsers are written only as derive_ssh_access decided');
 check(strpos($install_src, '00-joinery-root-login.conf') !== false && strpos($install_src, 'sshd -t') !== false,
 	'the setting goes in an sshd drop-in that sorts first, checked before the restart');
 check(preg_match('/^\s*sed -i .s\/#?PasswordAuthentication yes\/PasswordAuthentication yes\//m', $install_src) === 0,

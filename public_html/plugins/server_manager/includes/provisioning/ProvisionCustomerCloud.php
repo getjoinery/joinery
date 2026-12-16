@@ -14,9 +14,7 @@
  *   booting    -> wait for running + public IP -> create the ManagedNode -> installing
  *   installing -> the server installs itself and reports in; the run's end
  *                 decides -> done | failed
- *   done       -> fleet seeding, once the node's agent has paired (below), and
- *                 retiring the root password, once every agent the install
- *                 put on the machine has been admitted (below)
+ *   done       -> fleet seeding, once the node's agent has paired (below)
  *
  * Nothing signs in to a server this creates (specs/server_rollouts.md D9).
  * Every shape is installed by the same first-boot script: fresh, copy (a
@@ -37,21 +35,14 @@
  * 401 from the provider flips the account to refresh_failed/revoked and parks
  * the provision back at pending_connect for the buyer to re-connect.
  *
- * Keyless: a machine we create never receives an SSH key of ours. It is made
- * with a root password we seal onto the provision row (cvp_root_pass_sealed),
- * which only the provider's console takes: the first boot turns SSH password
- * login off. It is held while the install may need it, kept while an install
- * has failed (for the console), and retired once the node's agents are
- * admitted (or kept for the beta, BreakGlassRootAccess). A server installed
- * over SSH by an earlier release may still take it over SSH: its own agent
- * turns root login off first (disable_root_login), and only then is it
- * retired.
-
- * Settings (Server Manager plugin settings):
- *   server_manager_customer_cloud_region  default region
- *   server_manager_customer_cloud_type    default instance type
- *   server_manager_customer_cloud_image   default OS image
+ * Keyless: a machine we create never receives an SSH key of ours, and this
+ * management node stores no root password. The provider will not make a
+ * server without one, so the driver makes one for that call and forgets it;
+ * nobody holds it. The first boot turns SSH password login off.
  *
+ * @version 2.36 - stores no root password and keeps no password state: the driver makes the one its provider requires
+ *                 and forgets it; the retire sweep, its job and the kept state are gone
+ *                 (specs/remove_emergency_root_access.md)
  * @version 2.35 - a first boot that stops before it reports still gets its node, failed, so Retry Install is offered;
  *   a pass that cannot ask the provider waits, as for a live run
  * @version 2.34 - the server installs itself from its first boot (SiteRolloutPayload, specs/server_rollouts.md D9):
@@ -173,25 +164,12 @@ class ProvisionCustomerCloud {
 		));
 		$seeding->load();
 
-		// Done provisions whose install password this plane still holds: waiting
-		// for the machine's agents to be admitted, or for the retire job to
-		// answer.
-		$retiring = new MultiCustomerCloudProvision(array(
-			'statuses'                => array('done'),
-			'install_password_states' => CustomerCloudProvision::PASSWORD_HELD_STATES,
-			'deleted'                 => false,
-		));
-		$retiring->load();
-
-		if (count($actionable) === 0 && count($seeding) === 0 && count($retiring) === 0) {
+		if (count($actionable) === 0 && count($seeding) === 0) {
 			return ['status' => 'success', 'message' => 'No customer-cloud provisions to advance.'];
 		}
 
 		// A keyless provision places no SSH key on the machine, so the
-		// customer-cloud key setting is no longer a precondition to run: the
-		// instance is created with a root password we seal onto the row and use
-		// for the install only. The pipeline is unblocked whether or not a key
-		// path is configured.
+		// customer-cloud key setting is no precondition to run.
 		$advanced = 0;
 		foreach ($actionable as $provision) {
 			try {
@@ -205,12 +183,10 @@ class ProvisionCustomerCloud {
 				$this->errors[] = "Provision #{$provision->key} ({$provision->get('cvp_domain')}): " . $e->getMessage();
 			}
 		}
-		// The three collections above hold SEPARATE copies of a provision that
-		// is in more than one of them (done + seeding + retiring). A handler's
-		// save writes its whole copy, so the second handler's stale copy would
-		// put the first handler's state back — seeding was re-dispatched and a
-		// key re-minted every pass that way. Each later loop works on a fresh
-		// load so it saves what the pass has already written.
+		// The two collections above hold SEPARATE copies of a provision that
+		// is in both. A handler's save writes its whole copy, so a stale copy
+		// would put the earlier handler's state back. The later loop works on
+		// a fresh load so it saves what the pass has already written.
 		foreach ($seeding as $provision) {
 			$provision = new CustomerCloudProvision((int)$provision->key, TRUE);
 			if (!$provision->key) { continue; }
@@ -220,17 +196,8 @@ class ProvisionCustomerCloud {
 				$this->errors[] = "Provision #{$provision->key} ({$provision->get('cvp_domain')}): seeding: " . $e->getMessage();
 			}
 		}
-		foreach ($retiring as $provision) {
-			$provision = new CustomerCloudProvision((int)$provision->key, TRUE);
-			if (!$provision->key) { continue; }
-			try {
-				$advanced += $this->handle_install_password($provision);
-			} catch (Exception $e) {
-				$this->errors[] = "Provision #{$provision->key} ({$provision->get('cvp_domain')}): install password: " . $e->getMessage();
-			}
-		}
 
-		$msg = "Customer-cloud: {$advanced} provision(s) advanced of " . (count($actionable) + count($seeding) + count($retiring)) . " actionable.";
+		$msg = "Customer-cloud: {$advanced} provision(s) advanced of " . (count($actionable) + count($seeding)) . " actionable.";
 		if ($this->errors) {
 			$msg .= ' ' . count($this->errors) . ' error(s): ' . implode('; ', array_slice($this->errors, 0, 3));
 			if (count($this->errors) > 3) $msg .= ' …';
@@ -298,17 +265,9 @@ class ProvisionCustomerCloud {
 			}
 		}
 
-		// The server is made with a root password and no SSH key of ours. Only
-		// the provider's console takes it: the first boot turns SSH password
-		// login off before it reports. Sealed BEFORE the instance exists, so a
-		// crash between create and save never leaves a running box whose
-		// console password nobody recorded.
-		$root_pass = 'Aa1!' . bin2hex(random_bytes(20));
-		$box = new SecretBox();
-		$provision->set('cvp_root_pass_sealed',
-			$box->seal('cvp_customer_cloud_provisions.cvp_root_pass_sealed', $root_pass));
-		$provision->set('cvp_install_password', 'held');
-		$provision->save();
+		// The server is made with no SSH key of ours and no root password
+		// from here: the driver makes the one its provider requires and
+		// forgets it.
 
 		// The site's run: its first boot is the create's own data, and the
 		// server installs itself from it (SiteRolloutPayload).
@@ -347,7 +306,6 @@ class ProvisionCustomerCloud {
 			'region'          => $region,
 			'type'            => $type,
 			'image'           => $image,
-			'root_pass'       => $root_pass,
 			// No key of ours is installed on a machine we create.
 		) + $first_boot;
 		// A retried server's addresses, kept when the failed one was deleted.
@@ -435,13 +393,7 @@ class ProvisionCustomerCloud {
 			return $open;
 		}
 		$admin_pass = self::admin_password_for_install($provision);
-		$run = SiteRolloutPayload::openRun($provision, $admin_pass, 0);
-		// The beta's emergency root access (4.1): only an install that offered
-		// it to the site's owner may be kept.
-		$offered = ((array)($run->fields()['first_boot'] ?? array()))['BETA_ROOT_ACCESS'] ?? '';
-		$provision->set('cvp_root_access_offered', $offered === '1');
-		$provision->save();
-		return $run;
+		return SiteRolloutPayload::openRun($provision, $admin_pass, 0);
 	}
 
 	/**
@@ -565,7 +517,7 @@ class ProvisionCustomerCloud {
 		}
 
 		if ($run_failed && ($instance['status'] !== 'running' || $instance['ip'] === '')) {
-			$this->alert_and_fail($provision, $stopped . ' The instance is left in place for review; its root password opens it at the provider\'s console.');
+			$this->alert_and_fail($provision, $stopped . ' The instance is left in place for review. Nobody holds its root password: the provider\'s console opens it only after a password reset there.');
 			return 1;
 		}
 		if ($instance['status'] !== 'running' || $instance['ip'] === '') {
@@ -753,8 +705,8 @@ class ProvisionCustomerCloud {
 			$node->set('mgn_install_state', 'install_failed');
 			$node->save();
 		}
-		$this->alert_and_fail($provision, $reason . ' The server is left in place for review; its root password opens it at the '
-			. 'provider\'s console, its log is /var/log/joinery-first-boot.log, and Retry Install on its node installs it again.');
+		$this->alert_and_fail($provision, $reason . ' The server is left in place for review: its log is /var/log/joinery-first-boot.log, and Retry Install on its node '
+			. 'installs it again. Nobody holds its root password; the provider\'s console opens it only after a password reset there.');
 	}
 
 	/**
@@ -765,7 +717,7 @@ class ProvisionCustomerCloud {
 	 * we encrypt, the server is deleted and the provision makes a new one,
 	 * keeping its addresses where the provider can carry them over
 	 * (CloudAddressCarryOver), otherwise at a new address. Either way the
-	 * server gets a new root password, sealed here first. Returns what the
+	 * server's root password is one nobody holds. Returns what the
 	 * page tells the operator.
 	 *
 	 * @throws Exception naming why it cannot be retried; nothing was touched
@@ -773,10 +725,6 @@ class ProvisionCustomerCloud {
 	public static function retry_install($provision, int $user_id): string {
 		if (!$provision || !$provision->key) {
 			throw new Exception('This node was not installed by a provision of this management node, so there is nothing to retry from.');
-		}
-		if ((string)$provision->get('cvp_install_password') === 'kept') {
-			throw new Exception('This install cannot be retried while its root password is kept for the beta: re-imaging gives the server '
-				. 'a new one. The holder clicks Retire on the dashboard first.');
 		}
 		$instance_id = trim((string)$provision->get('cvp_instance_id'));
 		$node_id = (int)$provision->get('cvp_mgn_managed_node_id');
@@ -856,8 +804,6 @@ class ProvisionCustomerCloud {
 				$provision->set('cvp_instance_ip', null);
 				$provision->set('cvp_instance_ipv6', null);
 			}
-			$provision->set('cvp_root_pass_sealed', null);
-			$provision->set('cvp_install_password', null);
 			$provision->set('cvp_status', 'ready');
 			$provision->set('cvp_error', null);
 			$provision->save();
@@ -869,28 +815,16 @@ class ProvisionCustomerCloud {
 				: 'The failed server was deleted. A new one is made and installed at the next provisioning pass; its address is new.';
 		}
 
-		// The failed server's console password stays on the row until the
-		// provider has taken the new one: a re-image refused leaves the
-		// server, and the password that opens it, as they were.
-		$old_sealed = $provision->get('cvp_root_pass_sealed');
-		$old_state = $provision->get('cvp_install_password');
 		$admin_pass = self::admin_password_for_install($provision);
 		$run = SiteRolloutPayload::openRun($provision, $admin_pass, $user_id);
-		$offered = ((array)($run->fields()['first_boot'] ?? array()))['BETA_ROOT_ACCESS'] ?? '';
-		$provision->set('cvp_root_access_offered', $offered === '1');
-		$provision->save();
 		list($region, , $image) = self::create_choices($provision, $driver);
 		$region = trim((string)$provision->get('cvp_region')) ?: $region;
 		$runner = new ServerRolloutRunner();
-		$root_pass = 'Aa1!' . bin2hex(random_bytes(20));
 		$sent = false;
 		try {
-			$opts = array('image' => $image, 'root_pass' => $root_pass) + $runner->firstBootOptionsFor($run, $driver, $region);
-			// Sealed before the call, so a crash inside it never leaves a
-			// re-imaged server whose password nobody recorded.
-			$provision->set('cvp_root_pass_sealed', (new SecretBox())->seal('cvp_customer_cloud_provisions.cvp_root_pass_sealed', $root_pass));
-			$provision->set('cvp_install_password', 'held');
-			$provision->save();
+			// No root password is passed: the driver makes the one its
+			// provider requires and forgets it.
+			$opts = array('image' => $image) + $runner->firstBootOptionsFor($run, $driver, $region);
 			$sent = true;
 			$instance = $driver->rebuildInstance($instance_id, $opts);
 		} catch (Exception $e) {
@@ -898,13 +832,10 @@ class ProvisionCustomerCloud {
 			$code = (int)$e->getCode();
 			$refused = !$sent || ($e instanceof CloudComputeException && $code >= 400 && $code < 500);
 			if ($refused) {
-				$provision->set('cvp_root_pass_sealed', $old_sealed);
-				$provision->set('cvp_install_password', $old_state);
-				$provision->save();
-				throw new Exception('The server could not be re-imaged: ' . $e->getMessage() . ' It is as it was, and its console password is unchanged.');
+				throw new Exception('The server could not be re-imaged: ' . $e->getMessage() . ' It is as it was.');
 			}
-			throw new Exception('The provider did not answer the re-image clearly: ' . $e->getMessage() . ' If the server was re-imaged, '
-				. 'its console password is the new one on record; Retry Install again once it has stopped.');
+			throw new Exception('The provider did not answer the re-image clearly: ' . $e->getMessage()
+				. ' Retry Install again once the server has stopped.');
 		}
 		// The re-imaged server's agents ask to join with new keys.
 		self::forget_machine($provision, $node, false);
@@ -1308,110 +1239,6 @@ class ProvisionCustomerCloud {
 			'reason' => '', 'park' => false];
 	}
 
-	// ── Retiring the root password (specs/server_rollouts.md D9) ──
-
-	/**
-	 * held -> retired once every agent the install put on the machine has
-	 * been admitted (or kept for the beta, BreakGlassRootAccess). A server
-	 * installed from its first boot never took the password over SSH, so it
-	 * is simply erased. One installed over SSH by an earlier release may
-	 * still take it: its own agent turns root login off first
-	 * (disable_root_login; held -> retiring), and that job's result retires
-	 * it (JobResultProcessor::process_disable_root_login), or fails it
-	 * (retire_failed, the password kept; re-running the job tries again).
-	 */
-	protected function handle_install_password($provision) {
-		$state = (string)$provision->get('cvp_install_password');
-		// Kept for the beta: only its holder's Retire moves it, back to held.
-		// Before the node-gone check, which would mark it retire_failed while
-		// the SecretBox copy that state expects is gone.
-		if ($state === 'kept') {
-			return 0;
-		}
-		$node_id = (int)$provision->get('cvp_mgn_managed_node_id');
-		$node = $node_id ? new ManagedNode($node_id, TRUE) : null;
-		if (!$node || !$node->key || $node->get('mgn_delete_time')) {
-			if ($state === 'retire_failed') {
-				return 0;
-			}
-			$this->fail_retire($provision, 'The provision\'s node no longer exists, so its agents were never seen to be admitted.');
-			return 1;
-		}
-
-		if ($state === 'held') {
-			$agents = self::machine_agents($provision, $node);
-			if (!$agents['ready']) {
-				return 0;
-			}
-			// Kept instead of retired while every condition holds (3.2). A keep
-			// that does not hold falls back to held, never to a password left
-			// in the clear, and the next pass retires it.
-			if (BreakGlassRootAccess::keep_refusal($provision, $node) === null) {
-				$kept = BreakGlassRootAccess::keep($provision);
-				if (!$kept['kept']) {
-					$this->errors[] = "Provision #{$provision->key}: " . $kept['reason'];
-				}
-				return 1;
-			}
-			if ((int)$provision->get('cvp_sro_server_rollout_id') > 0) {
-				// Installed from its first boot: SSH never took it, and only the
-				// provider's console would.
-				$provision->set('cvp_root_pass_sealed', null);
-				$provision->set('cvp_install_password', 'retired');
-				$provision->set('cvp_error', null);
-				$provision->save();
-				return 1;
-			}
-			$machine = $agents['machine'];
-			try {
-				$job = ManagementJob::createFromBuild($machine->key, 'disable_root_login',
-					JobCommandBuilder::build_disable_root_login($machine), ['provision_id' => (int)$provision->key], null);
-			} catch (Exception $e) {
-				$this->fail_retire($provision, 'Its agent could not be asked to turn root login off: ' . $e->getMessage());
-				return 1;
-			}
-			$provision->set('cvp_install_password', 'retiring');
-			$provision->set('cvp_error', null);
-			$provision->save();
-			return 1;
-		}
-
-		// retiring, or retire_failed: the newest root-login job on the machine
-		// decides. A completed one has already retired it, when it worked.
-		$machine = self::machine_agents($provision, $node)['machine'] ?? $node;
-		$job = ManagementJob::latestForNode($machine->key, 'disable_root_login');
-		if (!$job) {
-			// No job was filed. A failure that said why (an agent too old for the
-			// word) is asked again only once the agent can take it, so it is not
-			// re-alerted every pass.
-			if ($state === 'retire_failed' && !JobCommandBuilder::has_primitive($machine, 'disable_root_login')) {
-				return 0;
-			}
-			$provision->set('cvp_install_password', 'held');
-			$provision->save();
-			return 1;
-		}
-		$status = (string)$job->get('mjb_status');
-		if (!in_array($status, array('completed', 'failed', 'cancelled'), true)) {
-			return 0; // waiting for the agent
-		}
-		if (!$job->get('mjb_result')) {
-			JobResultProcessor::process($job);
-		}
-		$provision->load();
-		if ((string)$provision->get('cvp_install_password') === 'retired') {
-			return 1;
-		}
-		// The failure already recorded names its job; a re-run that fails
-		// again is a new job and is recorded (and alerted) afresh.
-		if ($state === 'retire_failed' && strpos((string)$provision->get('cvp_error'), 'job #' . $job->key . ' ') !== false) {
-			return 0;
-		}
-		$this->fail_retire($provision, 'Root login job #' . $job->key . ' did not turn root login off: '
-			. (trim((string)$job->get('mjb_error_message')) ?: 'the machine\'s sshd did not read PermitRootLogin no') . ' ');
-		return 1;
-	}
-
 	/**
 	 * The site admin account's first password.
 	 *
@@ -1427,39 +1254,6 @@ class ProvisionCustomerCloud {
 			$out .= $alphabet[random_int(0, strlen($alphabet) - 1)];
 		}
 		return 'Jy' . $out . '!7';
-	}
-
-	/**
-	 * Which agents must be admitted before the root password can go, and
-	 * whether they are: ['ready' => bool, 'reason' => what is still waited
-	 * for, and when ready 'machine' => the machine's own node]. The unit is
-	 * the machine: a docker box runs the site's agent in the container and the
-	 * host's own agent beside it, and the password is the only way to reach
-	 * either until both are admitted.
-	 */
-	public static function machine_agents($provision, $node): array {
-		$docker_mode  = $provision->get('cvp_docker_mode')  ?: 'docker';
-		$install_mode = $provision->get('cvp_install_mode') ?: 'fresh';
-		$required = [];
-		if ($docker_mode === 'docker' && $install_mode !== 'bare') {
-			$required[] = ['node' => $node, 'role' => 'the site\'s agent'];
-			$host_id = (int)$node->get('mgn_mgh_managed_host_id');
-			$host = $host_id ? new ManagedHost($host_id, TRUE) : null;
-			$host_node = ($host && $host->key) ? $host->host_node() : null;
-			if (!$host_node) {
-				return ['ready' => false, 'reason' => 'waiting for the host\'s own agent to be admitted (its join names the machine as ' . $provision->host_agent_name() . ')'];
-			}
-			$required[] = ['node' => $host_node, 'role' => 'the host\'s own agent'];
-		} else {
-			$required[] = ['node' => $node, 'role' => 'the machine\'s agent'];
-		}
-		foreach ($required as $r) {
-			if (trim((string)$r['node']->get('mgn_agent_public_key')) === '') {
-				return ['ready' => false, 'reason' => 'waiting for ' . $r['role'] . ' to be admitted'];
-			}
-		}
-		// The machine itself: the host's node on a docker box, else the node.
-		return ['ready' => true, 'reason' => '', 'machine' => end($required)['node']];
 	}
 
 	/**
@@ -1497,44 +1291,6 @@ class ProvisionCustomerCloud {
 			}
 		}
 		return array_values(array_unique($ids));
-	}
-
-	/**
-	 * One line for the dashboard: where the install password stands.
-	 */
-	public static function install_password_summary($provision): string {
-		$state = (string)$provision->get('cvp_install_password');
-		$status = (string)$provision->get('cvp_status');
-		switch ($state) {
-			case 'held':
-				if ($status === 'done') {
-					$node_id = (int)$provision->get('cvp_mgn_managed_node_id');
-					$node = $node_id ? new ManagedNode($node_id, TRUE) : null;
-					if ($node && $node->key && !$node->get('mgn_delete_time')) {
-						$agents = self::machine_agents($provision, $node);
-						return 'Held — ' . ($agents['ready'] ? 'retiring on the next pass' : $agents['reason']);
-					}
-					return 'Held — the node record is gone';
-				}
-				if ($status === 'failed') {
-					return 'Held — kept while the install is unfinished, for the provider\'s console';
-				}
-				return 'Held for the install';
-			case 'kept':
-				$line = 'Kept for the beta (holder: '
-					. BreakGlassRootAccess::holder_name((int)$provision->get('cvp_sealed_owner_user_id')) . ')';
-				$node = BreakGlassRootAccess::live_node($provision);
-				if ($node === null) {
-					$line .= ' — the node record is gone';
-				} elseif (BreakGlassRootAccess::owner_asked_off($node)) {
-					$line .= ' — owner asked to remove it';
-				}
-				return $line;
-			case 'retiring':      return 'Retiring — the machine\'s agent is turning root SSH login off';
-			case 'retired':       return 'Retired';
-			case 'retire_failed': return 'NOT retired — kept so the machine stays reachable; see detail';
-		}
-		return '—';
 	}
 
 	/**
@@ -1594,31 +1350,6 @@ class ProvisionCustomerCloud {
 		}
 		$out['ok'] = true;
 		return $out;
-	}
-
-	/** retire_failed: keep the password, say why on the row, and tell ops. */
-	private function fail_retire($provision, string $reason): void {
-		// A server installed from its first boot never let SSH take the
-		// password; only one installed over SSH by an earlier release may.
-		$first_boot = (int)$provision->get('cvp_sro_server_rollout_id') > 0;
-		$provision->set('cvp_install_password', 'retire_failed');
-		$provision->set('cvp_error', 'Root password NOT retired — kept so the machine stays reachable. ' . $reason
-			. ($first_boot ? ' It opens the server only at the provider\'s console.' : ' Re-run the root login job from its detail page to try again.'));
-		$provision->save();
-		$line = 'Root password not retired for ' . $provision->get('cvp_domain') . ': ' . $reason;
-		error_log('ProvisionCustomerCloud: ' . $line);
-		$this->errors[] = "Provision #{$provision->key}: {$line}";
-		$this->notify_ops('[customer-cloud] Root password not retired: ' . $provision->get('cvp_domain'),
-			($first_boot
-				? "The root password of this site's server is still sealed on its provision row.\n\n"
-				: "The site is up, but its server, installed over SSH by an earlier release, did not turn root SSH login off.\n\n")
-			. "Domain: " . $provision->get('cvp_domain') . "\n"
-			. "Instance: " . $provision->get('cvp_instance_id') . " (" . $provision->get('cvp_instance_ip') . ")\n"
-			. "Reason: " . $reason . "\n\n"
-			. ($first_boot
-				? "SSH never takes it: the server's first boot turned password login off. It opens the server only at the provider's console.\n"
-				: "The password is still sealed on the provision row, and root SSH login may still take it. "
-					. "Re-run the disable_root_login job from its detail page once the cause is fixed.\n"));
 	}
 
 	/** Mail the ops address; a send failure is logged, never thrown. */
@@ -1691,25 +1422,6 @@ class ProvisionCustomerCloud {
 		return 0;
 	}
 
-	/**
-	 * The install credential — the sealed root password — exists for a
-	 * running instance, and only for the length of its install. When a
-	 * provision ends (or parks) with no instance created, there is no machine
-	 * it opens — so it is released now rather than held indefinitely, which
-	 * would be the shared-key defect in miniature. A provision that failed
-	 * WITH a live instance keeps it: that is the WP3 recovery decision, made
-	 * where the instance actually exists.
-	 */
-	private function release_credentials_if_no_instance($provision) {
-		if (trim((string)$provision->get('cvp_instance_id')) !== '') {
-			return;
-		}
-		if (trim((string)$provision->get('cvp_root_pass_sealed')) !== '') {
-			$provision->set('cvp_root_pass_sealed', null);
-		}
-		$provision->set('cvp_install_password', null);
-	}
-
 	/** The provision's run, failed (its credentials erased) when it is still live. */
 	private static function end_site_run($provision, string $why): void {
 		$run = SiteRolloutPayload::runOf($provision);
@@ -1726,7 +1438,6 @@ class ProvisionCustomerCloud {
 	private function park_for_reconnect($provision, $reason) {
 		$provision->set('cvp_status', 'pending_connect');
 		$provision->set('cvp_error',  mb_substr($reason, 0, 4000));
-		$this->release_credentials_if_no_instance($provision);
 		$provision->save();
 		// A run still waiting for its server holds the site's first password
 		// for a server that may never come; the next create opens a new one.
@@ -1770,9 +1481,6 @@ class ProvisionCustomerCloud {
 				$node->save();
 			}
 		}
-		// Release before fail()'s save so a no-instance failure carries no
-		// dangling credential; a failure with a live instance keeps them (WP3 recovery).
-		$this->release_credentials_if_no_instance($provision);
 		$provision->fail($reason);
 		$this->errors[] = "Provision #{$provision->key}: FAILED — {$reason}";
 

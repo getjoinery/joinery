@@ -178,7 +178,7 @@ check($docker['HOST_AGENT_NAME'] === 'srpdock' . $suffix . '-host' && $docker['P
 check(strpos($docker['MANAGEMENT_NODE'], 'https://') === 0 && strpos($docker['STREAM_URL'], 'https://') === 0,
 	'its agents join this management node, and it takes its release from the stream');
 check($docker['RELEASE_SHA256'] === str_repeat('5e', 32), 'the release is pinned by hash');
-check($docker['BETA_ROOT_ACCESS'] === '' || $docker['BETA_ROOT_ACCESS'] === '1', 'emergency root access is 1 or empty');
+check(!array_key_exists('BETA_ROOT_ACCESS', $docker), 'no field offers emergency root access');
 
 $bare = SiteRolloutPayload::fields(srp_provision('bare', array('cvp_install_mode' => 'bare', 'cvp_buyer_email' => 'a@example.com'), false), true);
 check($bare['HOST_AGENT_NAME'] === 'srpbare' . $suffix && $bare['PORT'] === '' && $bare['ADMIN_EMAIL'] === '' && $bare['ADMIN_PASSWORD_FETCH'] === '',
@@ -368,8 +368,7 @@ section('Retry Install: a re-image with a new run, or a new server');
 $rnode = srp_node('retry', array('mgn_install_state' => null, 'mgn_agent_public_key' => base64_encode(str_repeat('k', 32))));
 $rprov = srp_provision('retry', array('cvp_status' => 'done', 'cvp_instance_id' => 'srp-9', 'cvp_instance_ip' => '198.51.100.71',
 	'cvp_mgn_managed_node_id' => (int)$rnode->key, 'cvp_buyer_email' => 'buyer@example.com',
-	'cvp_root_pass_sealed' => (new SecretBox())->seal('cvp_customer_cloud_provisions.cvp_root_pass_sealed', 'Aa1!the-old-one'),
-	'cvp_install_password' => 'retired', 'cvp_expected_site_key' => 'fedcba9876543210'));
+	'cvp_expected_site_key' => 'fedcba9876543210'));
 $first = SiteRolloutPayload::openRun($rprov, null);
 harness_register_model('ServerRollout', $first->key);
 $db->prepare("UPDATE sro_server_rollouts SET sro_status = 'done', sro_done_time = now() WHERE sro_server_rollout_id = ?")
@@ -387,10 +386,9 @@ try { SrpProvision::retry_install($rprov, 0); } catch (Exception $e) { $threw = 
 check(strpos($threw, 'Only a failed install') !== false && SrpProvision::$driver->rebuilt === array(),
 	'nor one whose node says failed while its provision does not', $threw);
 $rprov->set('cvp_status', 'failed');
-$rprov->set('cvp_install_password', 'held');
 $rprov->save();
 
-// A re-image the provider refuses leaves the server's console password as it was.
+// A re-image the provider refuses leaves the server as it was.
 class SrpRefusingDriver extends SrpFakeDriver {
 	public function rebuildInstance(string $id, array $opts): array { throw new CloudComputeException('rebuild refused', 400); }
 }
@@ -400,9 +398,8 @@ try { SrpProvision::retry_install($rprov, 0); } catch (Exception $e) { $threw = 
 $rprov->load();
 $refused_run = SiteRolloutPayload::runOf($rprov);
 harness_register_model('ServerRollout', $refused_run->key);
-$still = (new SecretBox())->open((string)$rprov->get('cvp_root_pass_sealed'));
-check(strpos($threw, 'unchanged') !== false && ($still['value'] ?? '') === 'Aa1!the-old-one' && $rprov->get('cvp_install_password') === 'held',
-	'a refused re-image keeps the old console password on the row (review B3)', $threw);
+check(strpos($threw, 'It is as it was.') !== false && strpos($threw, 'password') === false && $rprov->get('cvp_status') === 'failed',
+	'a refused re-image says the server is as it was, and names no password', $threw);
 check((string)$refused_run->get('sro_status') === 'failed', 'and its run ends');
 
 SrpProvision::$driver = new SrpFakeDriver();
@@ -413,11 +410,11 @@ $again = SiteRolloutPayload::runOf($rprov);
 harness_register_model('ServerRollout', $again->key);
 check(count(SrpProvision::$driver->rebuilt) === 1 && SrpProvision::$driver->rebuilt[0][0] === 'srp-9', 'the same server is re-imaged', $said);
 $rebuild_opts = SrpProvision::$driver->rebuilt[0][1];
-check(strpos((string)($rebuild_opts['user_data'] ?? ''), 'site_first_boot.sh') !== false && strpos((string)($rebuild_opts['root_pass'] ?? ''), 'Aa1!') === 0,
-	'with a new first boot and a new root password');
-$sealed = (new SecretBox())->open((string)$rprov->get('cvp_root_pass_sealed'));
-check(($sealed['value'] ?? '') === $rebuild_opts['root_pass'] && $rprov->get('cvp_install_password') === 'held',
-	'the new root password is sealed on the provision first, held for the console');
+check(strpos((string)($rebuild_opts['user_data'] ?? ''), 'site_first_boot.sh') !== false && !array_key_exists('root_pass', $rebuild_opts),
+	'with a new first boot, and no root password handed over: the driver makes its own and forgets it');
+foreach (array('cvp_root_pass_sealed', 'cvp_install_password', 'cvp_root_pass_vault_sealed', 'cvp_root_access_offered') as $gone_column) {
+	check(!isset(CustomerCloudProvision::$field_specifications[$gone_column]), 'the provision has no ' . $gone_column . ' column to hold one');
+}
 check((int)$again->key !== (int)$first->key && (string)$again->get('sro_status') === 'booting' && $again->holdsSecret(),
 	'a new run boots, handing over the buyer\'s first password again');
 check($rprov->get('cvp_status') === 'installing' && $rnode->get('mgn_install_state') === 'installing', 'the site is installing again');
@@ -555,12 +552,6 @@ if (class_exists('RegisteredDomain')) {
 	check(in_array('addresses are kept in the cloud account for its next server, and are billed until it is made or its node is removed', $lprov->dismiss_blockers(), true),
 		'a row still holding kept addresses names them as why it cannot be dismissed');
 }
-
-$kept = srp_provision('kept', array('cvp_status' => 'failed', 'cvp_instance_id' => 'srp-8', 'cvp_mgn_managed_node_id' => (int)$rnode->key,
-	'cvp_install_password' => 'kept'));
-$threw = '';
-try { SrpProvision::retry_install($kept, 0); } catch (Exception $e) { $threw = $e->getMessage(); }
-check(strpos($threw, 'kept for the beta') !== false, 'a password kept for the beta is retired by its holder first', $threw);
 
 // ---------------------------------------------------------------------------
 section('Passing failures: a release not served yet, a pass that stopped part-way');

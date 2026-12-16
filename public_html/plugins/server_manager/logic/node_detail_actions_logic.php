@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.113 - the disable_root_login action is gone (specs/remove_emergency_root_access.md)
  * @version 1.112 - vault_unlocker_counts: the Diagnostics tab's Vault counts button
  * @version 1.111 - update_database: the Actions menu's Run Database Update, the site's schema pass alone
  * @version 1.110 - site_validations: the Diagnostics tab's Validations button, at most once in ten minutes
@@ -251,7 +252,6 @@ class NodeDetailActions {
 		'relay_status'             => 'diagnostics',
 		'reboot_machine'           => 'overview',
 		'auto_reboot'              => 'overview',
-		'disable_root_login'       => 'overview',
 		'never_do_accept'          => 'overview',
 		'never_do_clear'           => 'overview',
 		'reset_failed_unit'        => 'overview',
@@ -743,8 +743,7 @@ class NodeDetailActions {
 			case 'web_workers':
 			case 'vault_unlocker_counts':
 			case 'quiet_check':
-			case 'reboot_machine':
-			case 'disable_root_login': {
+			case 'reboot_machine': {
 				$builder = 'build_' . $action;
 				$built = JobCommandBuilder::$builder($node);
 				$job = ManagementJob::createFromBuild($node->key, $action, $built, null, $uid);

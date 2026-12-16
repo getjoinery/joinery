@@ -199,12 +199,30 @@ preg_match('/^runcmd:\n  - \[usermod, -p, ("[^"\n]+"), root\]\n$/m', $ud, $ud_m)
 $ud_hash = isset($ud_m[1]) ? (string)json_decode($ud_m[1]) : '';
 check(strpos($ud, '#cloud-config') === 0 && strpos($ud_hash, '$6$') === 0 && hash_equals($ud_hash, crypt('Aa1!secret"quote', $ud_hash))
 	&& strpos($ud, 'PermitRootLogin') === false && strpos($ud, 'ssh_pwauth') === false && $post[3] === 'Bearer hz-token',
-	'its root password is the one sealed before the create, set by runcmd from its hash, after cloud-init\'s password module (B32), '
+	'a root password it is handed is the one set, by runcmd from its hash, after cloud-init\'s password module (B32), '
 	. 'and SSH is not opened to it', $ud);
 check(strpos($ud, 'Aa1!secret') === false && strpos($ud, "chpasswd:\n  expire: false\n") !== false && strpos($ud, 'users:') === false,
 	'the user data, which Hetzner serves to any process on the server, holds no plaintext; the vendor\'s expiry is turned off', $ud);
 check($made['id'] === '1003' && $made['ip'] === '203.0.113.30' && $made['ipv6'] === '2a01:4f8:c17:1003::1' && $made['disk_encryption'] === 'disabled',
 	'the server in the platform\'s shape: its address, its IPv6 the ::1 of its /64, no provider layer', json_encode($made));
+// Handed no root password (what every caller does: none is stored anywhere),
+// the driver makes one and forgets it, so the one Hetzner assigns never works.
+$api['seen'] = array();
+$driver->createInstance(array('label' => 'no-pass', 'region' => 'fsn1', 'type' => 'cx22', 'image' => 'ubuntu-26.04',
+	'user_data' => "#!/bin/bash\necho first-boot\n"));
+$np = (string)$last('POST', '/v1/servers')[2]['user_data'];
+preg_match('/^  - \[usermod, -p, ("[^"\n]+"), root\]$/m', $np, $np_m);
+$np_hash = isset($np_m[1]) ? (string)json_decode($np_m[1]) : '';
+check(strpos($np, '#cloud-config') === 0 && strpos($np_hash, '$6$') === 0 && !hash_equals($np_hash, crypt('not-ours', $np_hash)),
+	'handed no root password, the server still gets one of the driver\'s own, not the one Hetzner assigns', $np);
+check(strpos($np, base64_encode("#!/bin/bash\necho first-boot\n")) !== false
+	&& strpos($np, "  - [bash, " . HetznerComputeDriver::FIRST_BOOT_PATH . "]\n") > strpos($np, 'usermod'),
+	'and its first boot runs by the same route, after the password is set', $np);
+$driver->createInstance(array('label' => 'no-pass-2', 'region' => 'fsn1', 'type' => 'cx22', 'image' => 'ubuntu-26.04'));
+$np2 = (string)$last('POST', '/v1/servers')[2]['user_data'];
+preg_match('/^  - \[usermod, -p, ("[^"\n]+"), root\]$/m', $np2, $np2_m);
+check(isset($np2_m[1]) && $np2_m[1] !== ($np_m[1] ?? '') && strpos($np2, 'write_files') === false,
+	'with no first-boot script either, the password alone is set, a different one each time', $np2);
 // ---------------------------------------------------------------------------
 section('A server replaced at the same address (CloudAddressCarryOver)');
 

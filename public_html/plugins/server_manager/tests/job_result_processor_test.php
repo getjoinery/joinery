@@ -596,7 +596,7 @@ $hostile = array(
 	'surprise' => 'key',
 );
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 45 && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 46 && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
@@ -605,6 +605,41 @@ check(!isset($capped['surprise']) && count($capped) === 45 && array_key_exists('
 	'unknown keys are dropped and every known key is present (data_root_encryption, host_restrictions, data_root_script, data_root_stopped, data_root_provider_layer, boot_id, site_engine, hardening, site_refresh, security_pending, services_needing_restart, sites, script_version among them)', var_export(array_keys($capped), true));
 check($capped['parser_jail'] === array('state' => 'refused', 'reason' => 'Landlock ABI 4'), 'a parser jail reason keeps plain text only', var_export($capped['parser_jail'], true));
 check($capped['hostname'] === 'web1scriptrm', 'a hostname keeps only letters, digits, dots and hyphens', var_export($capped['hostname'], true));
+$hr_lo = JobResultProcessor::host_report_installed_leftovers(array('imagemagick_packages' => 3, 'sandbox_host_units' => 2,
+	'sandbox_host_user' => '1', 'agent_run_switch' => -1, 'opendkim_key_folder' => 1000, 'data_root_old_copies' => 'unknown',
+	'/etc/shadow' => 1, 'made_up_name' => 4, 0 => 'x'));
+check($hr_lo === array('sandbox_host_units' => 2, 'sandbox_host_user' => 'unknown', 'agent_run_switch' => 'unknown',
+		'opendkim_key_folder' => 'unknown', 'data_root_old_copies' => 'unknown', 'imagemagick_packages' => 3),
+	'installed_leftovers: only the known names in the list\'s order, each a number from 0 to 999 or unknown', json_encode($hr_lo));
+check(JobResultProcessor::host_report_installed_leftovers(null) === null && JobResultProcessor::host_report_installed_leftovers('x') === 'unknown'
+	&& JobResultProcessor::host_report_installed_leftovers(array()) === array(),
+	'installed_leftovers: not said by an older script, unknown for another shape, and an empty answer stays empty');
+$hr_script = (string)file_get_contents(dirname(PathHelper::getIncludePath('')) . '/maintenance_scripts/sysadmin_tools/host_report.sh');
+preg_match_all('/^    "([a-z_]+)\|(?:file|glob|user|pkg)\|/m', $hr_script, $hr_names);
+check($hr_names[1] === array_keys(JobResultProcessor::INSTALLED_LEFTOVERS),
+	'installed_leftovers: the management node knows the same names, in the same order, as the script looks for',
+	implode(',', array_diff($hr_names[1], array_keys(JobResultProcessor::INSTALLED_LEFTOVERS))));
+preg_match('/"imagemagick_packages\|pkg\|([^"]+)"/', $hr_script, $hr_pk);
+$hr_pats = explode(' ', $hr_pk[1] ?? '');
+$hr_missed = array();
+foreach (array('php8.5-imagick', 'php-imagick', 'php8.5-gmagick', 'imagemagick', 'imagemagick-7-common', 'graphicsmagick', 'graphicsmagick-imagemagick-compat',
+		'libmagickcore-7.q16-10', 'libmagickwand-dev', 'libgraphicsmagick-q16-3t64') as $hr_pkg) {
+	$hr_hit = false;
+	foreach ($hr_pats as $hr_pat) { $hr_hit = $hr_hit || fnmatch($hr_pat, $hr_pkg); }
+	if (!$hr_hit || !preg_match(RefusedDependencies::PACKAGE_PATTERN, $hr_pkg)) { $hr_missed[] = $hr_pkg; }
+}
+$hr_wide = array();
+foreach ($hr_pats as $hr_pat) {
+	// Each pattern's own shortest name is a refused package: none is wider than the platform's list.
+	if (!preg_match(RefusedDependencies::PACKAGE_PATTERN, str_replace('*', '', $hr_pat))) { $hr_wide[] = $hr_pat; }
+}
+check(count($hr_pats) === 6 && !$hr_missed && !$hr_wide,
+	'installed_leftovers: the package patterns cover what RefusedDependencies refuses, and no more', implode(',', array_merge($hr_missed, $hr_wide)));
+$hr_no_words = array();
+foreach (JobResultProcessor::INSTALLED_LEFTOVERS as $hr_k => $hr_v) {
+	if (!is_array($hr_v) || count($hr_v) !== 2 || trim((string)$hr_v[0]) === '' || trim((string)$hr_v[1]) === '') { $hr_no_words[] = $hr_k; }
+}
+check(!$hr_no_words, 'installed_leftovers: every name says what it is and what removes it', implode(',', $hr_no_words));
 $hr_mh = JobResultProcessor::host_report_mail_helpers(array('helpers' => array(
 	array('name' => 'joinery-dkim-add', 'present' => true, 'root_only' => true, 'version' => '3.9', 'line' => 'secret'),
 	array('name' => 'joinery-mail-listener', 'present' => true, 'root_only' => 'yes', 'version' => '3.9; rm'),
@@ -674,6 +709,17 @@ $widened = JobResultProcessor::sanitise_host_report(array(
 check($widened['sshd']['pubkey_authentication'] === 'yes' && $widened['sshd']['max_auth_tries'] === 6
 	&& $widened['sshd']['ports'] === array('22', '2222x') && $widened['sshd']['allow_users'] === 'unknown' && $widened['sshd']['allow_groups'] === array(),
 	'sshd\'s widened settings are kept, sanitised, a non-list list read as unknown', var_export($widened['sshd'], true));
+// Who sshd refuses (host_report.sh 1.65): a value that is exactly * means every
+// account and is kept; any other is a name, cleaned like the rest.
+$deny = function ($v) {
+	$out = JobResultProcessor::sanitise_host_report(array('sshd' => array('password_authentication' => 'yes', 'permit_root_login' => 'no', 'deny_users' => $v)));
+	return $out['sshd']['deny_users'] ?? 'absent';
+};
+check($deny(array('*')) === array('*') && $deny(array('bob', '*', 'al;ice')) === array('*', 'bob', 'alice'),
+	'sshd.deny_users keeps a value that is exactly *, first, among cleaned names', json_encode($deny(array('bob', '*', 'al;ice'))));
+check($deny(array('*x', 'a*')) === array('x', 'a') && $deny(array()) === array() && $deny('*') === 'unknown',
+	'a star inside a name is not every account, an empty list is empty, and a non-list reads unknown');
+check(!array_key_exists('deny_users', $widened['sshd']), 'and absent from an older node\'s report, it is absent');
 check($widened['answers'] === array('apache2' => 'yes', 'php-fpm' => 'unknown', 'postgresql' => 'unknown'),
 	'answers keep the three services only, each yes, no or unknown', var_export($widened['answers'], true));
 check($widened['served_certificates'] === array(array('domain' => 'a.exampleb', 'days_left' => 12, 'primary' => false, 'self_signed' => false)),

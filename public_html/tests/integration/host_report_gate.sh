@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,mail_helpers,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,mail_helpers,installed_leftovers,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -199,6 +199,7 @@ echo "kbdinteractiveauthentication no"
 echo "maxauthtries 6"
 echo "allowusers admin deploy"
 echo "allowgroups sshusers"
+echo "denyusers * formerstaff"
 echo "authorizedkeysfile .ssh/authorized_keys"
 echo "hostkey /etc/ssh/ssh_host_ed25519_key"
 STUB
@@ -549,10 +550,11 @@ chk "a bare key is carried, with its type, key and comment" "$(jv "$T/root.json"
 chk "a key line with options is listed, never carried" "$(jv "$T/root.json" root_ssh.keys.1.carry)/$(jv "$T/root.json" root_ssh.keys.1.key)" "false/"
 chk "a line that is not a key has no fingerprint and is not carried" "$(jv "$T/root.json" root_ssh.keys.2.carry)/$(jv "$T/root.json" root_ssh.keys.2.fingerprint)" "false/unknown"
 chk "unreadable keys read unknown, not none" "$(HOST_REPORT_ROOT_SSH_DIR="$T/nonexistent" bash "$SCRIPT" 2>/dev/null | python3 -c 'import sys,json;print(json.load(sys.stdin)["root_ssh"])')" "unknown"
-chk "sshd carries the compiled keys, in order" "$(jv "$T/root.json" sshd keys)" "password_authentication,permit_root_login,pubkey_authentication,kbd_interactive_authentication,max_auth_tries,ports,allow_users,allow_groups"
+chk "sshd carries the compiled keys, in order" "$(jv "$T/root.json" sshd keys)" "password_authentication,permit_root_login,pubkey_authentication,kbd_interactive_authentication,max_auth_tries,ports,allow_users,allow_groups,deny_users"
 chk "sshd auth methods and tries" "$(jv "$T/root.json" sshd.pubkey_authentication)/$(jv "$T/root.json" sshd.kbd_interactive_authentication)/$(jv "$T/root.json" sshd.max_auth_tries)" "yes/no/6"
 chk "sshd ports are every port line" "$(jv "$T/root.json" sshd.ports)" '["22","2222"]'
 chk "sshd allowed users and groups are lists" "$(jv "$T/root.json" sshd.allow_users)/$(jv "$T/root.json" sshd.allow_groups)" '["admin","deploy"]/["sshusers"]'
+chk "sshd refused users are a list, and a value that is exactly * is carried" "$(jv "$T/root.json" sshd.deny_users)" '["*","formerstaff"]'
 chk "no host key or authorized-keys path from sshd -T reaches the object" "$(grep -c -E 'ssh_host_|authorized_keys' "$T/root.json")" "0"
 chk "the three events are counted from the system journal" "$(jv "$T/root.json" kernel_events_24h.oom)/$(jv "$T/root.json" kernel_events_24h.enospc)/$(jv "$T/root.json" kernel_events_24h.io_error)" "1/2/0"
 chk "a pattern nothing matched counts 0" "$(jv "$T/root.json" kernel_events_24h.io_error)" "0"
@@ -615,6 +617,39 @@ chk "addresses: the public ones on the default route's interface, each once, low
 chk "  a default route through a tunnel or VPN names no address, whatever the device holds" "$(GATE_IP=vpn fn emit_addresses)" '{"v4":[],"v6":[]}'
 chk "  an ip that does not answer: unknown, never an empty list" "$(GATE_IP=broken fn emit_addresses)" '"unknown"'
 rm -f "$T/bin/ip"
+# What an older version left behind (host_report 1.64): a number per compiled
+# name, and never the name of a file that matched.
+sed -n -e '/^LEFTOVER_ROOT=/p' -e '/^LEFTOVERS=(/,/^)/p' -e '/^emit_installed_leftovers() {/,/^}/p' "$SCRIPT" >> "$T/fns.sh"
+LO="$T/lo"; mkdir -p "$LO/etc/systemd/system" "$LO/etc/cron.d" "$LO/usr/local/bin" "$LO/var/log" "$LO/etc/joinery-agent" "$LO/etc/rspamd/local.d" "$LO/srv" "$LO/etc/opendkim"
+: > "$LO/etc/passwd"
+cat > "$T/bin/dpkg-query" <<'STUB'
+#!/bin/bash
+case "${!#}" in
+    'php*-imagick') printf 'un \nii \n' ;;
+    'imagemagick*') printf 'rc \nii \nii \n' ;;
+    'libgraphicsmagick*') [ -n "${GATE_DPKG_HANGS:-}" ] && exit 124; printf 'ii \n' ;;
+    *) exit 1 ;;
+esac
+STUB
+chmod 755 "$T/bin/dpkg-query"
+lo() { HOST_REPORT_LEFTOVER_ROOT="$LO" fn emit_installed_leftovers; }
+chk "installed_leftovers: a clean machine answers 0 for every name, and counts only installed packages" "$(lo)" \
+    '{"sandbox_host_units":0,"sandbox_host_keepalives":0,"sandbox_host_supervisors":0,"sandbox_host_logs":0,"sandbox_host_binary":0,"sandbox_host_user":0,"agent_run_switch":0,"opendkim_key_folder":0,"spam_scanner_redis_config":0,"spam_scanner_controller_config":0,"data_root_old_copies":0,"imagemagick_packages":4}'
+mkdir -p "$T/decoy"; touch "$T/decoy/php8-imagick" "$T/decoy/imagemagick-decoy" "$T/decoy/libmagick-a" "$T/decoy/libmagick-b" "$T/decoy/libgraphicsmagick-x"
+chk "  the same count from a folder that holds files matching every pattern: the shell matches none of them (reviewer2 B1)" \
+    "$(cd "$T/decoy" && lo | grep -o '"imagemagick_packages":[0-9a-z"]*')" '"imagemagick_packages":4'
+chk "  a package look that ran out of time is unknown, never 0" "$(GATE_DPKG_HANGS=1 lo | grep -o '"imagemagick_packages":[0-9a-z"]*')" '"imagemagick_packages":"unknown"'
+touch "$LO/etc/systemd/system/joinery-sandbox-host-secretsite.service" "$LO/etc/systemd/system/joinery-sandbox-host-othersite.service" \
+    "$LO/etc/systemd/system/joinery-agent.service" "$LO/etc/cron.d/joinery-sandbox-host-secretsite" "$LO/var/log/joinery-sandbox-host-secretsite.log" \
+    "$LO/usr/local/bin/sandbox-host" "$LO/etc/joinery-agent/enabled" "$LO/etc/rspamd/local.d/redis.conf"
+mkdir -p "$LO/etc/opendkim/keys" "$LO/srv/joinery.old"; ln -s /nonexistent "$LO/etc/rspamd/local.d/worker-controller.inc"
+printf 'root:x:0:0::/root:/bin/bash\njoinery-sbx:x:990:990::/nonexistent:/usr/sbin/nologin\n' > "$LO/etc/passwd"
+out="$(lo)"
+chk "  each thing still there is counted: a pattern by how many match, a dangling link as there, the user by name" "$out" \
+    '{"sandbox_host_units":2,"sandbox_host_keepalives":1,"sandbox_host_supervisors":0,"sandbox_host_logs":1,"sandbox_host_binary":1,"sandbox_host_user":1,"agent_run_switch":1,"opendkim_key_folder":1,"spam_scanner_redis_config":1,"spam_scanner_controller_config":1,"data_root_old_copies":1,"imagemagick_packages":4}'
+chk "  no name of a file that matched leaves, only the compiled names" "$(grep -c -e secretsite -e othersite -e "$LO" <<< "$out")" "0"
+chk "  every entry on the list is a name of ours, one of four kinds, and a path under a system folder or a package pattern" \
+    "$(sed -n '/^LEFTOVERS=(/,/^)/p' "$SCRIPT" | grep '^ *"' | grep -c -v -E '^ *"[a-z_]{3,40}\|((file|glob)\|/(etc|usr/local/bin|var/log|srv)/[A-Za-z0-9._*/-]+|user\|[a-z-]+|pkg\|[a-z0-9* -]+)"$')" "0"
 # The mail plugin's root helpers and sudoers files (host_report 1.63): facts
 # about each file, its version by shape, and no line of any of them.
 sed -n -e '/^MAIL_HELPER_DIR=/p' -e '/^MAIL_HELPER_SUDOERS_DIR=/p' -e '/^MAIL_HELPERS=/p' -e '/^MAIL_HELPER_OWNER=/p' \

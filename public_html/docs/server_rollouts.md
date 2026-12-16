@@ -181,7 +181,7 @@ it opens the run in `awaiting_grant`, asks `ServerRolloutRunner::firstBootOption
 $driver, $region)` for the options that carry the run's first boot, adds them to its own create or
 rebuild call, and hands the server back with `attachServer($run, $instance)`, which moves the run
 to `booting`. From there the run goes as any other. Server Manager's `site` payload works this
-way: a site's provision decides the account, the encryption rule and the root password, and the
+way: a site's provision decides the account and the encryption rule, and the
 runner polls the boot, keeps the report window and takes the report.
 
 ### The first-boot template

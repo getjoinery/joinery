@@ -5,6 +5,9 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.192 - disable_root_login results are gone with the word; host_report keeps sshd.deny_users, a value that is
+ *                  exactly * among its names (specs/remove_emergency_root_access.md)
+ * @version 1.191 - host_report keeps installed_leftovers: a number for each known retired thing still on the machine (host_report.sh 1.64)
  * @version 1.190 - host_report keeps mail_helpers: the mail plugin's root helpers and whether its sudoers files are there (host_report.sh 1.63)
  * @version 1.189 - host_report keeps addresses, the machine's own public addresses, and the node row follows them (host_report.sh 1.62)
  * @version 1.188 - mailbox_status keeps each check row's fix kinds and button name (mailbox_status.php 1.5.0)
@@ -5675,65 +5678,6 @@ HTML;
 		$job->save();
 	}
 
-	/** The refusal and failure codes disable_root_login.sh gives. */
-	const DISABLE_ROOT_LOGIN_CODES = ['container', 'no_sshd', 'sshd_refused', 'reload_failed', 'not_effective'];
-
-	/**
-	 * A disable_root_login job's result (agent 1.95.0), each field held to the
-	 * shape the script gives it. Pure; the processor test drives it.
-	 */
-	public static function sanitise_disable_root_login($d) {
-		if (!is_array($d) || !array_key_exists('changed', $d)) {
-			return ['read' => false];
-		}
-		$value = function ($v) { $v = preg_replace('/[^a-z-]/', '', strtolower((string)$v)); return substr($v, 0, 24) ?: 'unknown'; };
-		return [
-			'read'                   => true,
-			'changed'                => ($d['changed'] ?? null) === true,
-			'written'                => in_array($d['written'] ?? '', ['dropin', 'main'], true) ? $d['written'] : '',
-			'permitrootlogin_before' => $value($d['permitrootlogin_before'] ?? ''),
-			'permitrootlogin_after'  => $value($d['permitrootlogin_after'] ?? ''),
-			'reload'                 => in_array($d['reload'] ?? '', ['reloaded', 'not_running', 'failed', 'none'], true) ? $d['reload'] : 'none',
-			'match_blocks'           => ($d['match_blocks'] ?? null) === true,
-			'refused'                => in_array($d['refused'] ?? '', self::DISABLE_ROOT_LOGIN_CODES, true) ? $d['refused'] : '',
-			'reason'                 => substr(preg_replace('#[^A-Za-z0-9 ,.:;()/_\'-]#', '', (string)($d['reason'] ?? '')), 0, 300),
-		];
-	}
-
-	/**
-	 * A disable_root_login job's result. Once the machine's sshd reads
-	 * permitrootlogin no, the install password this plane holds for it opens
-	 * nothing over SSH any more: a kept, retiring or retire_failed provision
-	 * belongs in retired (retiring: ProvisionCustomerCloud asked this, for a
-	 * server installed over SSH by an earlier release). One direct UPDATE, as BreakGlassRootAccess's fallback is,
-	 * because nobody's vault is open while a result is folded: the vault
-	 * column and its four sealing columns cleared, the SecretBox copy and the
-	 * "NOT retired" error cleared. The record of how it was closed is the
-	 * event, whose user is the job's creator.
-	 */
-	private static function process_disable_root_login($job) {
-		$result = self::sanitise_disable_root_login(self::script_json($job));
-		$job->set('mjb_result', json_encode($result));
-		$job->save();
-		if ((string)$job->get('mjb_status') !== 'completed' || empty($result['read'])
-				|| $result['permitrootlogin_after'] !== 'no' || $result['refused'] !== '') {
-			return;
-		}
-		$node = new ManagedNode((int)$job->get('mjb_mgn_managed_node_id'), TRUE);
-		$provision = $node->key ? CustomerCloudProvision::for_machine_address((string)$node->get('mgn_host')) : null;
-		if (!$provision || !in_array((string)$provision->get('cvp_install_password'), ['kept', 'retiring', 'retire_failed'], true)) {
-			return;
-		}
-		DbConnector::get_instance()->get_db_link()->prepare("UPDATE cvp_customer_cloud_provisions SET
-			cvp_root_pass_vault_sealed = NULL, cvp_content_sealed = false, cvp_sealed_key = NULL, cvp_sealed_owner_user_id = NULL,
-			cvp_key_generation = 0, cvp_root_pass_sealed = NULL, cvp_error = NULL, cvp_install_password = 'retired',
-			cvp_root_access_offered = false, cvp_update_time = now()
-			WHERE cvp_customer_cloud_provision_id = ?")->execute([(int)$provision->key]);
-		BreakGlassRootAccess::log_root_login_off((int)$job->get('mjb_created_by'), $provision);
-		error_log('JobResultProcessor: root login turned off by the agent on ' . $node->get('mgn_name') . ' (job #' . $job->key
-			. '); provision #' . $provision->key . ' install password retired');
-	}
-
 	/** Sites and records each a site_state_report lists at most (the word's stateReportMaxSites and stateReportMaxEntries). */
 	const SITE_STATE_MAX_SITES = 100;
 	const SITE_STATE_MAX_ENTRIES = 64;
@@ -6102,6 +6046,50 @@ HTML;
 		];
 	}
 
+	/**
+	 * What host_report.sh looks for that an older version of the platform put
+	 * on a machine, by its name there: the words the node page shows, then
+	 * what removes it and when. A name not on this list is not kept.
+	 */
+	const INSTALLED_LEFTOVERS = array(
+		'sandbox_host_units'             => array('sandboxed-plugin runner service', 'a deploy removes it'),
+		'sandbox_host_keepalives'        => array('sandboxed-plugin runner keepalive', 'a deploy removes it'),
+		'sandbox_host_supervisors'       => array('sandboxed-plugin runner supervisor script', 'a deploy removes it'),
+		'sandbox_host_logs'              => array('sandboxed-plugin runner log', 'a deploy removes it'),
+		'sandbox_host_binary'            => array('sandboxed-plugin runner program', 'a deploy removes it once no site has its service'),
+		'sandbox_host_user'              => array('sandboxed-plugin runner user', 'a deploy removes it once no site has its service'),
+		'agent_run_switch'               => array('the agent\'s old run switch', 'the next agent install removes it'),
+		'opendkim_key_folder'            => array('opendkim\'s key folder', 'the mail setup removes it once the spam scanner holds every key in it, so one still here holds a key the scanner does not'),
+		'spam_scanner_redis_config'      => array('spam scanner learning config (redis)', 'the mail setup removes it'),
+		'spam_scanner_controller_config' => array('spam scanner learning config (controller)', 'the mail setup removes it'),
+		'data_root_old_copies'           => array('copies from before a data root move', 'still the fallback: kept until the data root passes check after a reboot'),
+		'imagemagick_packages'           => array('ImageMagick or GraphicsMagick package', 'the PHP extension is removed at install and by the host converger, unless that would take other packages with it; its libraries leave with the machine\'s unused-package cleanup; any other is the operator\'s to remove'),
+	);
+
+
+	/**
+	 * What an older version left on the machine, from a host report: null
+	 * from a node whose script does not say, 'unknown' for any other shape,
+	 * else a number from 0 to 999, or 'unknown', for each name on
+	 * INSTALLED_LEFTOVERS the node answered about, in this list's order.
+	 */
+	public static function host_report_installed_leftovers($in) {
+		if ($in === null) {
+			return null;
+		}
+		if (!is_array($in)) {
+			return 'unknown';
+		}
+		$out = array();
+		foreach (self::INSTALLED_LEFTOVERS as $name => $label) {
+			if (array_key_exists($name, $in)) {
+				$n = $in[$name];
+				$out[$name] = (is_int($n) && $n >= 0 && $n <= 999) ? $n : 'unknown';
+			}
+		}
+		return $out;
+	}
+
 	/** The mail plugin's root helpers, as host_report.sh names them. */
 	const MAIL_HELPERS = array('joinery-mail-listener', 'joinery-dkim-remove', 'joinery-dkim-add');
 
@@ -6318,6 +6306,19 @@ HTML;
 					$sshd[$k] = self::host_report_names($in['sshd'][$k]);
 				}
 			}
+			// Who sshd refuses (host_report.sh 1.65). A value that is exactly
+			// * means every account, and is kept as it is; any other is a name.
+			if (array_key_exists('deny_users', $in['sshd'])) {
+				$deny = $in['sshd']['deny_users'];
+				if (is_array($deny)) {
+					$every = in_array('*', $deny, true);
+					$deny = self::host_report_names(array_values(array_filter($deny, function ($n) { return $n !== '*'; })));
+					if ($every) { array_unshift($deny, '*'); }
+				} else {
+					$deny = 'unknown';
+				}
+				$sshd['deny_users'] = $deny;
+			}
 		}
 
 		$disk = self::host_report_gauge($in['disk'] ?? null);
@@ -6382,6 +6383,7 @@ HTML;
 			'hostname'                     => array_key_exists('hostname', $in) ? self::host_report_hostname($in['hostname']) : null,
 			'addresses'                    => self::host_report_addresses($in['addresses'] ?? null),
 			'mail_helpers'                 => self::host_report_mail_helpers($in['mail_helpers'] ?? null),
+			'installed_leftovers'          => self::host_report_installed_leftovers($in['installed_leftovers'] ?? null),
 			// The host report script's own version (host_report 1.51): a version number or unknown; null from an older node.
 			'script_version'               => array_key_exists('script_version', $in)
 				? ((is_string($in['script_version']) && preg_match('/^[0-9]{1,4}\.[0-9]{1,4}$/', $in['script_version'])) ? $in['script_version'] : 'unknown') : null,

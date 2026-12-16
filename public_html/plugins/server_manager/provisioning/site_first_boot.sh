@@ -18,7 +18,7 @@
 # the admin password is fetched once and handed to the installer through its
 # environment, and the root keys it may install are public keys.
 #
-# Version: 1.1
+# Version: 1.2
 set -euo pipefail
 
 PLANE="${PLANE:-__PLANE__}"
@@ -46,7 +46,6 @@ ADMIN_TIMEZONE="${ADMIN_TIMEZONE:-__ADMIN_TIMEZONE__}"
 ADMIN_PASSWORD_FETCH="${ADMIN_PASSWORD_FETCH:-__ADMIN_PASSWORD_FETCH__}"
 # Options, each 1 or empty.
 ENCRYPTED_DATA_ROOT="${ENCRYPTED_DATA_ROOT:-__ENCRYPTED_DATA_ROOT__}"
-BETA_ROOT_ACCESS="${BETA_ROOT_ACCESS:-__BETA_ROOT_ACCESS__}"
 STARTER_HOST="${STARTER_HOST:-__STARTER_HOST__}"
 NO_MAIL_SERVER="${NO_MAIL_SERVER:-__NO_MAIL_SERVER__}"
 NO_MANAGER_BACKUPS="${NO_MANAGER_BACKUPS:-__NO_MANAGER_BACKUPS__}"
@@ -109,7 +108,9 @@ fi
 
 # --- root's SSH keys, when the install was given some ----------------------------------
 # Installed before the installer runs; root then keeps key login and never
-# password login (the drop-in below).
+# password login (the drop-in below). The order matters: install.sh turns SSH
+# login off for every account unless it finds these keys and that drop-in
+# reading prohibit-password already in place (its ssh_login_kept).
 if [[ -n "${ROOT_KEYS}" ]]; then
     say "installing root's SSH keys"
     install -d -m 700 /root/.ssh
@@ -123,8 +124,8 @@ fi
 
 # --- root over SSH: keys only, or not at all -------------------------------------------
 # Closed before anything else runs, so a boot that stops early never leaves
-# the image's password login open. The provider's console still signs root in
-# with the password it was made with; SSH never takes it. Written first in sort
+# the image's password login open. Nobody holds root's password, so the
+# provider's console signs root in only after a reset there; SSH never takes one. Written first in sort
 # order, since sshd takes the first value it reads, and whatever installer
 # version runs (a copy's older one leaves root login as it found it). Checked
 # again before the server reports in.
@@ -172,7 +173,8 @@ if [[ "${ADMIN_PASSWORD_FETCH}" == "1" ]]; then
 fi
 
 # --- the install -----------------------------------------------------------------------
-# install.sh turns root SSH login off unless told to keep it, and it is not.
+# install.sh turns SSH login off for every account, unless root was given keys
+# above: then root keeps key login and nothing else signs in.
 read -r -a OUTBOUND <<< "${OUTBOUND_FLAGS}"
 ENCRYPTED=()
 if [[ "${ENCRYPTED_DATA_ROOT}" == "1" ]]; then
@@ -186,8 +188,6 @@ if [[ -n "${ADMIN_EMAIL}" ]]; then
     [[ -z "${ADMIN_LAST_NAME}" ]] || ADMIN+=("--admin-last-name=${ADMIN_LAST_NAME}")
     [[ -z "${ADMIN_TIMEZONE}" ]] || ADMIN+=("--admin-timezone=${ADMIN_TIMEZONE}")
 fi
-BETA=()
-[[ "${BETA_ROOT_ACCESS}" != "1" ]] || BETA=(--beta-root-access)
 
 if [[ "${SHAPE}" == "docker" ]]; then
     # Docker and the siteless host agent, which asks to join as HOST_AGENT_NAME.
@@ -206,7 +206,7 @@ if [[ "${SHAPE}" == "docker" ]]; then
         # stream, so its agent trusts the key that stream is signed with.
         say "installing the site in a container"
         ./install.sh -y -q site --docker "${SITENAME}" - "${DOMAIN}" "${PORT}" \
-            --enable-agent "--management-node=${MANAGEMENT_NODE}" "--upgrade-server=${STREAM_URL}" "${ADMIN[@]}" "${BETA[@]}"
+            --enable-agent "--management-node=${MANAGEMENT_NODE}" "--upgrade-server=${STREAM_URL}" "${ADMIN[@]}"
     fi
 else
     NO_MAIL=()
@@ -235,7 +235,7 @@ else
     say "installing the site"
     ./install.sh -y -q site --bare-metal "${SITENAME}" "${PWF[@]}" "${DOMAIN}" \
         --enable-agent "--management-node=${MANAGEMENT_NODE}" "--upgrade-server=${STREAM_URL}" \
-        "${ADMIN[@]}" "${BETA[@]}" "${NO_MAIL[@]}" "${SITE_EXTRA[@]}"
+        "${ADMIN[@]}" "${NO_MAIL[@]}" "${SITE_EXTRA[@]}"
 fi
 unset JOINERY_ADMIN_PASSWORD
 say "INSTALL_SUCCESS"
@@ -250,6 +250,12 @@ if command -v sshd >/dev/null 2>&1; then
     if ! grep -qi '^passwordauthentication no' <<<"${cfg}" || ! grep -qiE "^permitrootlogin ${want}\$" <<<"${cfg}"; then
         say "ERROR: sshd still accepts a password, or root login is not ${LOGIN}"
         grep -iE '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) ' <<<"${cfg}" || true
+        exit 1
+    fi
+    # Root was given keys: no DenyUsers line may refuse them.
+    if [[ "${LOGIN}" != "no" ]] && grep -qi '^denyusers ' <<<"${cfg}"; then
+        say "ERROR: root was given SSH keys, and sshd refuses accounts by a DenyUsers line"
+        grep -i '^denyusers ' <<<"${cfg}" || true
         exit 1
     fi
 fi

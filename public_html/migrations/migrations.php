@@ -1794,3 +1794,13 @@
 	$migration['migration_file'] = 'plugin_install_ids_after_adopt.php';
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
+
+	// No management node keeps a root password: the four settings that
+	// carried the feature are deleted, with the sealed secrets registry's row
+	// for the provisioning root password. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '256';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'emergency_root_access_removed.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;

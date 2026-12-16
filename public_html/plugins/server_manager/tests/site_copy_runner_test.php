@@ -104,7 +104,6 @@ check($copy_fields['COPY_OF'] === (string)(int)$inst_source->key && $copy_fields
 	'the site install is dormant and records the source\'s node id and agent key');
 check($copy_fields['ADMIN_EMAIL'] === '' && $copy_fields['ADMIN_PASSWORD_FETCH'] === '',
 	'a copy creates no admin account and fetches no password: its accounts are its source\'s');
-check($copy_fields['BETA_ROOT_ACCESS'] === '', 'and never offers emergency root access: its settings are its source\'s');
 $script = (string)file_get_contents(SiteRolloutPayload::templatePath());
 check(strpos($script, 'SITE_EXTRA+=(--dormant "--copy-of=${COPY_OF}" "--copy-of-key=${COPY_OF_KEY}")') !== false,
 	'the script installs it dormant, by those two fields');

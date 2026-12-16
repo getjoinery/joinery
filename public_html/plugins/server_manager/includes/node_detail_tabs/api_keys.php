@@ -173,7 +173,7 @@
 				   . htmlspecialchars($join_prov->get('cvp_domain')) . '): instance '
 				   . htmlspecialchars((string)$join_prov->get('cvp_instance_id'))
 				   . ($prov_age !== null ? ', created ' . ($prov_age >= 120 ? round($prov_age / 60) . ' h' : $prov_age . ' min') . ' ago' : '')
-				   . '. Install password: ' . htmlspecialchars(ProvisionCustomerCloud::install_password_summary($join_prov)) . '. '
+				   . '. '
 				   . ($is_machine_node
 						? 'Approving here asks the provider to confirm the instance is running at this address first.'
 						: '<strong>This node is neither that provision\'s site, a host record at its address, nor a site in a container on it</strong> — approval here will be refused.')

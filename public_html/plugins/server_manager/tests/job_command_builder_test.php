@@ -323,7 +323,7 @@ check(ReleaseStream::serves_releases() === (count(glob(PathHelper::getSiteRoot()
 // The builders SSH used to own are gone, not stubbed.
 foreach (array('build_provision_ssl', 'build_enable_agent', 'build_discover_nodes', 'ssh_prefix',
 	'proto_patch_cmd', 'sudo_prefix', 'get_db_credentials_script', 'build_install_node', 'build_retire_install_password',
-	'keep_root_login_flag') as $gone) {
+	'keep_root_login_flag', 'build_disable_root_login', 'build_disable_root_login_primitive', 'disable_root_login_refusal') as $gone) {
 	check(!method_exists('JobCommandBuilder', $gone), $gone . ' no longer exists');
 }
 

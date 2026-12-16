@@ -33,14 +33,12 @@
  *                     is the standard pipeline)
  *   failed          - terminal; cvp_error says why. Admin alert sent.
  *
- * Alongside the status, cvp_install_password tracks the root password the
- * server is made with (specs/server_rollouts.md D9): only the provider's
- * console takes it, and it is held while the install may need it, then
- * retired. During the beta a fresh install's password may instead be kept
- * (specs/implemented/beta_break_glass_root_access.md): sealed to one named
- * operator's vault (the holder) in cvp_root_pass_vault_sealed, until the
- * holder's Retire puts it back under SecretBox, at held.
+ * No root password is stored: the provider's driver makes the one a new
+ * server requires and forgets it.
  *
+ * @version 1.52 - no root password is stored: cvp_root_pass_sealed, cvp_install_password, cvp_root_pass_vault_sealed,
+ *                 the four vault sealing columns and cvp_root_access_offered are gone, with the kept state and
+ *                 the open filter's password clause (specs/remove_emergency_root_access.md)
  * @version 1.51 - order_item() and order_item_is_test(): the one reading of an order's test flag, shared with service rows
  * @version 1.50 - cvp_sro_server_rollout_id: the run whose first boot installs the server (specs/server_rollouts.md D9);
  *                fail() ends that run while it is live; deleting the run clears the link;
@@ -143,13 +141,6 @@ class CustomerCloudProvision extends SystemBase {
 
 	public static $json_vars = array('cvp_mail_records', 'cvp_site_dns_records');
 
-	// A kept install password (beta_break_glass_root_access 3.3), sealed to the
-	// holder's vault. Nothing reads provisions field by field through
-	// export_as_array(), which would throw VaultLockedException on a kept row
-	// with no vault open; the model is not API-exposed, and must not become so
-	// without handling that.
-	public static $sealed_fields = array('cvp_root_pass_vault_sealed');
-
 	protected static $foreign_key_actions = array(
 		'cvp_usr_user_id'    => array('action' => 'prevent', 'message' => 'this user has cloud provisions - deprovision them first'),
 		'cvp_cca_customer_cloud_account_id' => array('action' => 'null'),
@@ -248,55 +239,18 @@ class CustomerCloudProvision extends SystemBase {
 		// release (vendor/ never travels in a backup). Empty for every other mode.
 		'cvp_release'                => array('type'=>'varchar(20)'),
 		'cvp_port'                   => array('type'=>'int4', 'is_nullable'=>false, 'default'=>8080),
-		// The instance's root password, sealed (SecretBox). The server is made
-		// with it and only the provider's console takes it: its first boot turns
-		// SSH password login off before it reports. Kept while the install has
-		// failed, for the console; erased once the install is done and every
-		// agent on the machine is admitted, or kept for the beta. NULL: a
-		// provision whose password was retired or never existed, or one whose
-		// password is kept (it is then in cvp_root_pass_vault_sealed).
-		'cvp_root_pass_sealed'       => array('type'=>'text'),
 		// Public keys (one authorized_keys line each) the first boot puts on root, which keeps SSH login by them.
 		// Empty: root SSH login is off.
 		'cvp_root_ssh_keys'          => array('access_class' => 'keys', 'type'=>'text'),
-		// The install password's lifecycle. held: this row holds it (from the
-		// moment it is sealed, through the install, until every agent the
-		// install put on the machine has been admitted). retired: this row no
-		// longer holds it. On a server installed over SSH by an earlier release,
-		// root SSH login may still take it: retiring while the machine's own
-		// agent turns root login off (disable_root_login), and retire_failed when
-		// that did not finish (the password is kept, cvp_error says why;
-		// re-running the job from its detail page retries). NULL: a provision
-		// that never had an instance to hold a password for.
-		// kept: during the beta, a fresh install's password is kept as a way
-		// back in, sealed to the holder's vault (cvp_root_pass_vault_sealed)
-		// and not under SecretBox; the holder's Retire returns it to held.
-		'cvp_install_password'       => array('type'=>'varchar(16)', 'allowed_values'=>array('held', 'kept', 'retiring', 'retired', 'retire_failed')),
-		// The kept password, sealed to the holder's vault. No default,
-		// required, allowed_values or validation: save() reads only fields
-		// that declare one, so the sweep's saves of a kept row, with nobody's
-		// vault open, never try to open it.
-		'cvp_root_pass_vault_sealed' => array('type'=>'text'),
 		// The run that installs this provision's server (ServerRollout, payload
 		// site). Set when the server's first boot is prepared; a Retry Install
 		// opens a new one. NULL: never installed, or installed over SSH by an
-		// earlier release, whose root SSH login may still take the password.
+		// earlier release.
 		'cvp_sro_server_rollout_id'  => array('type'=>'int8'),
 		// The ids of the addresses a deleted server left kept for the server
 		// made in its place (CloudAddressCarryOver), comma-separated; NULL once
 		// that server has them, or when nothing is kept.
 		'cvp_kept_address_ids'       => array('type'=>'varchar(64)'),
-		// Sealed Vault convention columns (docs/sealed_vault.md). The owner
-		// is the holder, set before the seal; never the buyer.
-		'cvp_content_sealed'         => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
-		'cvp_sealed_key'             => array('type'=>'text', 'is_nullable'=>true),
-		'cvp_sealed_owner_user_id'   => array('type'=>'int8', 'is_nullable'=>true),
-		'cvp_key_generation'         => array('type'=>'int4', 'is_nullable'=>false, 'default'=>0),
-		// The install told the site to offer its owner the emergency root
-		// access checkbox (--beta-root-access): only a fresh install that may
-		// be kept. The keep requires it, and Retire clears it, so a box
-		// retired by its holder is never kept again.
-		'cvp_root_access_offered'    => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
 		// Fleet enrollment seeding (mailbox plugin) travels over the agent
 		// channel, so it waits for the node's agent to pair: pending →
 		// dispatched → done | failed. NULL means no seeding applies.
@@ -872,27 +826,6 @@ class CustomerCloudProvision extends SystemBase {
 		return $this->is_test_purchase() ? self::TEST_NAME_PREFIX : '';
 	}
 
-	/** The install-password states in which the plane still holds a password. */
-	const PASSWORD_HELD_STATES = array('held', 'kept', 'retiring', 'retire_failed');
-
-	/**
-	 * Whose vault the kept password seals to: the owner column, which the keep
-	 * sets to the holder first. The default falls back to cvp_usr_user_id,
-	 * which on a provision is the buyer, and the root password must never seal
-	 * to the customer, so an unset owner refuses the write.
-	 */
-	protected static function sealOwnerForWrite(array $row): ?int {
-		$owner = static::sealedOwnerUserIdFor($row);
-		// Nothing to seal (the column written empty): nothing to refuse.
-		if ($owner === null && (string)($row['cvp_root_pass_vault_sealed'] ?? '') === '') {
-			return null;
-		}
-		if ($owner === null) {
-			throw new CustomerCloudProvisionException('A kept install password seals to its holder, and none is set on this row.');
-		}
-		return $owner;
-	}
-
 	/**
 	 * The provision whose instance lives at this address, or null. Used when a
 	 * join request arrives: a request from a provision's own instance address
@@ -1141,9 +1074,6 @@ class CustomerCloudProvision extends SystemBase {
 		if (trim((string)$this->get('cvp_smtp2go_subaccount_id')) !== '') {
 			$blockers[] = 'it created a mail subaccount that is still live';
 		}
-		if (in_array((string)$this->get('cvp_install_password'), self::PASSWORD_HELD_STATES, true)) {
-			$blockers[] = 'this plane still holds an install password the machine accepts';
-		}
 		if ((int)$this->get('cvp_external_order_item_id') && !$this->order_closed()) {
 			$blockers[] = 'a paid order is waiting on it: refund it, or cancel its subscription, first';
 		}
@@ -1307,13 +1237,6 @@ class MultiCustomerCloudProvision extends SystemMultiBase {
 			$filters['cvp_fleet_seed_state'] = SqlCondition::bind('IN (?)', $wanted);
 		}
 
-		if (isset($this->options['install_password_states']) && is_array($this->options['install_password_states']) && count($this->options['install_password_states'])) {
-			$wanted = array_map(function ($s) {
-				return preg_replace('/[^a-z_]/', '', (string)$s);
-			}, $this->options['install_password_states']);
-			$filters['cvp_install_password'] = SqlCondition::bind('IN (?)', $wanted);
-		}
-
 		if (isset($this->options['hosting_mode'])) {
 			$filters['cvp_hosting_mode'] = [$this->options['hosting_mode'], PDO::PARAM_STR];
 		}
@@ -1378,11 +1301,10 @@ class MultiCustomerCloudProvision extends SystemMultiBase {
 		}
 
 		// Everything an operator still has a reason to watch: a provision working
-		// toward a site (or stuck), and a finished one whose install password
-		// this plane still holds.
+		// toward a site, or stuck.
 		if (!empty($this->options['open'])) {
-			$filters['(cvp_status'] = SqlCondition::bind('IN (?) OR cvp_install_password IN (?))',
-				CustomerCloudProvision::OPEN_STATUSES, CustomerCloudProvision::PASSWORD_HELD_STATES);
+			// Its own key, so it holds beside a status filter above.
+			$filters['(cvp_status'] = SqlCondition::bind('IN (?))', CustomerCloudProvision::OPEN_STATUSES);
 		}
 
 

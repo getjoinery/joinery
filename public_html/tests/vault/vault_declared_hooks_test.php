@@ -111,8 +111,7 @@ if ($all_active) {
 		'models CalendarEntry',
 		'code DirectSpoolDrain.php',
 		'models ApiIdempotencyKey',
-		'models CustomerCloudProvision',
-	), 'the nine re-seals are in the recorded order', json_encode(wdh_reseal_labels()));
+	), 'the eight re-seals are in the recorded order', json_encode(wdh_reseal_labels()));
 	check(wdh_work_ids() === array(
 		'mailbox_parse', 'mailbox_promoted_reseal', 'mailbox_spam_learn', 'mailbox_spam_backfill',
 		'mailbox_fortress_raise', 'mailbox_fortress_lowered', 'mailbox_contact_level', 'mailbox_export',

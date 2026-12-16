@@ -12,6 +12,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
  * agent_join_state, which this page renders. No credential ever exists in the
  * web tier, and nothing this page stores could enroll anyone.
  *
+ * @version 2.6 - root_access_off is gone: no management node keeps a root password
  * @version 2.5 - the domain and email are checked before a provider is asked; two deploys at once keep the older; a
  *                brought install can be cancelled; a failure to start is said, not a server error (reviewer2 Z5, Z7)
  * @version 2.4 - deploy a management node: a server rollout at a provider or on a server the owner already
@@ -64,13 +65,6 @@ function admin_management_node_logic(array $input): LogicResult {
 		Setting::put('agent_log_access', '');
 		Setting::put('agent_log_access_notice_seen', '1');
 		return LogicResult::redirect('/admin/admin_management_node?logs=off');
-	}
-
-	// Emergency root access, while Joinery is in beta: shown only where the
-	// install offered it, and one-way. There is no action that turns it on.
-	if (isset($input['action']) && $input['action'] === 'root_access_off') {
-		BetaPermissions::set_root_access(false);
-		return LogicResult::redirect('/admin/admin_management_node?root=off');
 	}
 
 	// What the Help panel may send to the support desk, and whether a
@@ -165,9 +159,6 @@ function admin_management_node_logic(array $input): LogicResult {
 		'leave_request'   => is_array($leave) ? $leave : null,
 		'log_access'      => admin_management_node_log_access($settings),
 		'log_access_switched' => isset($input['logs']) ? (string)$input['logs'] : '',
-		'root_access_offered' => BetaPermissions::root_access_offered(),
-		'root_access'     => BetaPermissions::root_access_on(),
-		'root_access_switched' => isset($input['root']) ? (string)$input['root'] : '',
 		'agent_installed' => file_exists(ADMIN_MANAGEMENT_NODE_AGENT_BINARY),
 		'installer_hint'  => admin_management_node_installer_hint(),
 		'error'           => isset($input['error']) ? (string)$input['error'] : '',

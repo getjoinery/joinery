@@ -7,26 +7,22 @@
  * covers: [maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_init.sh, includes/BetaPermissions.php, includes/setup_steps/beta_permissions.php, logic/setup_logic.php]
  */
 /**
- * The site's side of specs/implemented/beta_break_glass_root_access.md (4.1, 4.2): what
- * the owner lets a management node keep while Joinery is in beta.
+ * The setup wizard's Help from Joinery step (specs/wizard_help_from_getjoinery.md):
+ * what the owner lets a management node do.
  *
- *   - beta_root_access (on) and beta_root_access_offered (empty) are declared
- *     managed; the page reads them with the agent's spellings
- *   - the Beta permissions step is a site step after the welcome, with no
- *     "Not now", green once answered
- *   - its save writes log access, and emergency root access only where the
- *     install offered it; off is permanent, and a save asking for it back is
- *     refused
- *   - the Management Node page's root_access_off turns it off, and nothing
- *     there turns it on
- *   - install.sh site --beta-root-access reaches _site_init.sh on Docker and
- *     on bare metal, which writes beta_root_access_offered
- *   - the step is Help from Joinery (specs/wizard_help_from_getjoinery.md):
- *     Connect saves the log box alone and asks the agent to join services_url;
- *     its page shows each join state; every box starts unticked
+ *   - the page reads its switches with the agent's spellings
+ *   - the step is a site step after the welcome, with no "Not now", green
+ *     once answered
+ *   - its save writes log access and automatic problem reports
+ *   - Connect saves no box and asks the agent to join services_url; its page
+ *     shows each join state; both boxes show ticked until answered
+ *   - no setting, box or action offers emergency root access
+ *     (specs/remove_emergency_root_access.md), and install.sh site
+ *     --beta-root-access is accepted and does nothing
  *
  * Rows go to the test database and are deleted.
  *
+ * @version 1.2 - emergency root access is gone: its cases go, and its absence is checked
  * @version 1.1 - Help from getjoinery: Connect, the join states on the page (failed and rejected too), every box unticked until answered
  * @version 1.0
  */
@@ -49,7 +45,7 @@ $stored = function (string $name) use ($db) {
 	return $v === false ? null : (string)$v;
 };
 $before = array();
-foreach (array('beta_root_access', 'beta_root_access_offered', 'agent_log_access', 'agent_log_access_notice_seen', 'problem_reports_auto_send',
+foreach (array('agent_log_access', 'agent_log_access_notice_seen', 'problem_reports_auto_send',
 		'agent_join_request', 'agent_join_state', 'setup_progress_report', 'manager_backups') as $name) {
 	$before[$name] = $stored($name);
 }
@@ -62,8 +58,6 @@ harness_defer(function () use ($before) {
 });
 // A run starts from the factory state: no answer yet.
 $db->prepare("DELETE FROM sud_setup_decisions WHERE sud_step_key = 'beta_permissions'")->execute();
-Setting::put('beta_root_access', '1');
-Setting::put('beta_root_access_offered', '');
 Setting::put('agent_log_access', '1');
 Setting::put('agent_join_request', '');
 Setting::put('agent_join_state', '');
@@ -79,12 +73,14 @@ $render_step = function () {
 };
 
 // ======================================================================
-section('The settings are declared managed, on and not offered by default');
+section('The switches read as the agent reads them, and none offers emergency root access');
 // ======================================================================
-$d = SettingsDeclarations::get('beta_root_access');
-check($d && !empty($d['managed']) && (string)$d['default'] === '1', 'beta_root_access is managed and on by default');
-$d = SettingsDeclarations::get('beta_root_access_offered');
-check($d && !empty($d['managed']) && (string)$d['default'] === '', 'beta_root_access_offered is managed and empty by default');
+foreach (array('beta_root_access', 'beta_root_access_offered') as $gone_setting) {
+	check(SettingsDeclarations::get($gone_setting) === null, $gone_setting . ' is not a setting');
+}
+foreach (array('root_access_offered', 'root_access_on', 'set_root_access') as $gone_method) {
+	check(!method_exists('BetaPermissions', $gone_method), 'BetaPermissions::' . $gone_method . ' no longer exists');
+}
 foreach (array('1', 'true', 'yes', 'on', ' On ') as $v) {
 	check(BetaPermissions::switch_on($v), "'$v' reads on, as the agent reads it");
 }
@@ -117,41 +113,23 @@ check(is_string($res->redirect) && strpos($res->redirect, '/setup?step=') === 0,
 	'redirect: ' . var_export($res->redirect, true) . ' error: ' . var_export($res->error, true));
 check($stored('agent_log_access') === '' && $stored('agent_log_access_notice_seen') === '1',
 	'an unchecked log access turns it off, and counts as having seen its notice');
-check($stored('beta_root_access') === '1', 'emergency root access is not touched where the install did not offer it');
 check($stored('problem_reports_auto_send') === '0', 'automatic problem reports stay off unless ticked');
 check(call_user_func($step['status'], null) === SetupSteps::STATUS_GREEN, 'the step is green once answered');
 
 // ======================================================================
-section('Offered: on until the owner unchecks it, and off for good');
+section('Ticked boxes are saved');
 // ======================================================================
-Setting::put('beta_root_access_offered', '1');
-check(BetaPermissions::root_access_offered(), 'the install offered it');
-$res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
-	array('action' => 'beta_permissions_save', 'keep_root_access' => '1', 'allow_log_access' => '1'), 'POST');
-check($stored('beta_root_access') === '1' && $stored('agent_log_access') === '1', 'kept checked, both stay on',
-	'error: ' . var_export($res->error, true));
+$root_row_before = $stored('beta_root_access');
 $res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
 	array('action' => 'beta_permissions_save', 'keep_root_access' => '1', 'allow_log_access' => '1', 'allow_auto_reports' => '1'), 'POST');
-check($stored('problem_reports_auto_send') === '1', 'ticked, automatic problem reports are on');
-$res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
-	array('action' => 'beta_permissions_save', 'allow_log_access' => '1'), 'POST');
-check($stored('beta_root_access') === '0' && !BetaPermissions::root_access_on(), 'unchecked, emergency root access is off');
-$res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
-	array('action' => 'beta_permissions_save', 'keep_root_access' => '1', 'allow_log_access' => '1'), 'POST');
-check($stored('beta_root_access') === '0', 'a save asking for it back leaves it off');
-check(BetaPermissions::set_root_access(true) !== null, 'and the writer refuses it, saying it cannot be undone');
-
-// ======================================================================
-section('The Management Node page turns it off, and nothing there turns it on');
-// ======================================================================
-Setting::put('beta_root_access', '1');
+$root_row_after = $stored('beta_root_access');
+check($stored('agent_log_access') === '1' && $stored('problem_reports_auto_send') === '1', 'ticked, log access and automatic problem reports are on',
+	'error: ' . var_export($res->error, true));
+check($root_row_after === $root_row_before, 'and a keep_root_access sent with it writes no setting');
 $_SERVER['REQUEST_URI'] = '/admin/admin_management_node';   // the page remembers where it was
-$res = harness_call_logic('adm/logic/admin_management_node_logic.php', 'admin_management_node_logic',
-	array('action' => 'root_access_off'), 'POST');
-check($res->redirect === '/admin/admin_management_node?root=off' && $stored('beta_root_access') === '0',
-	'root_access_off turns it off', 'redirect: ' . var_export($res->redirect, true));
 $logic_src = (string)file_get_contents(PathHelper::getIncludePath('adm/logic/admin_management_node_logic.php'));
-check(strpos($logic_src, "'root_access_on'") === false, 'there is no root_access_on action');
+check(strpos($logic_src, "'root_access_off'") === false && strpos($logic_src, "'root_access_on'") === false,
+	'the Management Node page has no root access action');
 
 // ======================================================================
 section('Help from Joinery: Connect asks the agent to join getjoinery');
@@ -159,8 +137,6 @@ section('Help from Joinery: Connect asks the agent to join getjoinery');
 check($step && $step['title'] === 'Help from Joinery' && !empty($step['render_when_done']),
 	'the step is Help from Joinery, and stays up once answered');
 $db->prepare("DELETE FROM sud_setup_decisions WHERE sud_step_key = 'beta_permissions'")->execute();
-Setting::put('beta_root_access', '1');
-Setting::put('beta_root_access_offered', '1');
 Setting::put('agent_log_access', '');
 $html = $render_step();
 check(strpos($html, 'Connect to getjoinery') !== false && strpos($html, 'name="btn_help_connect"') !== false,
@@ -181,15 +157,14 @@ check($res->redirect === '/setup?step=beta_permissions' && is_array($req) && ($r
 	'redirect: ' . var_export($res->redirect, true) . ' error: ' . var_export($res->error ?? null, true) . ' request: ' . $stored('agent_join_request'));
 check($stored('agent_log_access') === '' && $stored('agent_log_access_notice_seen') === '', 'it saves no box: the log switch is untouched');
 check($stored('manager_backups') === 'none', 'and records that the management node does not take its backups until the bundle shows');
-check($stored('beta_root_access') === '1', 'and leaves emergency root access alone: Connect never retires the password');
 check(!SetupSteps::hasDecision('beta_permissions', NULL), 'the step is not answered by Connect');
 check((string)$stored('setup_progress_report') !== '', 'the save records the setup progress report');
 $html = $render_step();
 check(strpos($html, 'Connecting...') !== false, 'asked, no key yet: the page says it is connecting');
 check(strpos($html, 'name="btn_help_connect"') === false && strpos($html, 'name="btn_beta_permissions"') !== false,
 	'and Save and continue is now its one action');
-check(preg_match('/name="keep_root_access"[^>]*checked/', $html) !== 1,
-	'emergency root access starts unticked until the step is answered');
+check(strpos($html, 'keep_root_access') === false && stripos($html, 'root access') === false,
+	'the step has no emergency root access box');
 check(preg_match('/name="allow_log_access"[^>]*checked/', $html) === 1 && preg_match('/name="allow_auto_reports"[^>]*checked/', $html) === 1,
 	'the log box and the reports box show ticked until the owner has answered them');
 BetaPermissions::set_log_access(false);
@@ -223,9 +198,8 @@ Setting::put('agent_join_state', json_encode(array('status' => 'pending', 'url' 
 check(strpos($render_step(), 'Finish connecting on getjoinery') === false, 'a claim address on plain http gets no Finish link');
 
 $res = harness_call_logic('logic/setup_logic.php', 'setup_logic',
-	array('action' => 'beta_permissions_save', 'keep_root_access' => '1'), 'POST');
-check(BetaPermissions::root_access_on() && SetupSteps::hasDecision('beta_permissions', NULL), 'kept on Save and continue');
-check(preg_match('/name="keep_root_access"[^>]*checked/', $render_step()) === 1, 'answered and kept: the box shows ticked');
+	array('action' => 'beta_permissions_save'), 'POST');
+check(SetupSteps::hasDecision('beta_permissions', NULL), 'Save and continue answers the step');
 Setting::put('agent_join_request', '');
 Setting::put('agent_join_state', '');
 
@@ -233,17 +207,17 @@ unset($_SESSION['usr_user_id'], $_SESSION['loggedin'], $_SESSION['permission']);
 SetupSteps::resetViewer();
 
 // ======================================================================
-section('install.sh site --beta-root-access reaches _site_init.sh');
+section('install.sh site --beta-root-access is accepted and does nothing');
 // ======================================================================
 $tools = PathHelper::getSiteRoot() . '/maintenance_scripts/install_tools/';
 $install = (string)file_get_contents($tools . 'install.sh');
-$init = (string)file_get_contents($tools . '_site_init.sh');
-check(preg_match('/--beta-root-access\)\s+BETA_ROOT_ACCESS=1/', $install) === 1, 'install.sh site takes --beta-root-access');
-check(strpos($install, 'export JOINERY_BETA_ROOT_ACCESS=1') !== false, 'and exports it for _site_init.sh on bare metal');
-check(preg_match('/SITE_INIT_ENV_INPUTS=\([^)]*JOINERY_BETA_ROOT_ACCESS/s', $install) === 1,
-	'and lists it among the inputs a container\'s env file carries');
-check(strpos($init, "\"UPDATE stg_settings SET stg_value = '1' WHERE stg_name = 'beta_root_access_offered';\"") !== false
-	&& strpos($init, "SELECT 'beta_root_access_offered', '1'") !== false,
-	'_site_init.sh writes beta_root_access_offered = 1, update then insert');
+// Its code, without the version notes at its head, which name what it stopped reading.
+$init = implode("\n", preg_grep('/^\s*#/', explode("\n", (string)file_get_contents($tools . '_site_init.sh')), PREG_GREP_INVERT));
+check(preg_match('/--beta-root-access\)\s+(#[^\n]*\s+)*shift/', $install) === 1,
+	'install.sh site still takes --beta-root-access, for a management node on an older release, and only shifts past it');
+check(strpos($install, 'JOINERY_BETA_ROOT_ACCESS=') === false && preg_match('/SITE_INIT_ENV_INPUTS=\([^)]*JOINERY_BETA_ROOT_ACCESS/s', $install) === 0,
+	'it exports nothing for it and lists nothing among a container\'s inputs');
+check(strpos($init, 'beta_root_access_offered') === false && strpos($init, 'JOINERY_BETA_ROOT_ACCESS:-') === false,
+	'and _site_init.sh writes no setting for it');
 
 harness_finish();

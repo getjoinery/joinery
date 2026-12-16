@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.35 - JOINERY_BETA_ROOT_ACCESS is no longer read: no setting offers emergency root access
+#                 (specs/remove_emergency_root_access.md)
 # VERSION: 3.34 - An install from a release (RELEASE_MANIFEST lists the installed VERSION file) records the version it put down as
 #                 upgrade_received_version, so a site that has not upgraded yet can pass its release on
 # VERSION: 3.33 - In a container the first boot's inputs are read from /etc/joinery/first_boot_inputs, a root-only
@@ -175,9 +177,6 @@
 #                            JOINERY_BACKUP_ENDPOINT where the provider asks
 #   JOINERY_OUTBOUND_NOTICE_GB  the monthly outbound notice's figure in GB
 #                            (outbound_monthly_notice_gb; 0 turns it off)
-#   JOINERY_BETA_ROOT_ACCESS 1: the management node keeps this machine's root
-#                            password for the beta, so the setup wizard offers
-#                            the owner its checkbox (beta_root_access_offered)
 
 set -e
 set +H  # Disable history expansion (prevents ! in passwords from being interpreted)
@@ -798,21 +797,6 @@ if [[ "${JOINERY_OUTBOUND_NOTICE_GB:-}" =~ ^[0-9]{1,6}$ ]]; then
          WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'outbound_monthly_notice_gb');" \
         2>/dev/null || true
     log "Monthly outbound notice: past ${JOINERY_OUTBOUND_NOTICE_GB} GB"
-fi
-
-# The management node keeps this machine's root password for the beta
-# (install.sh site --beta-root-access): the setup wizard offers the owner the
-# emergency root access checkbox. A managed setting the site's own pages read.
-if [ "${JOINERY_BETA_ROOT_ACCESS:-}" = "1" ]; then
-    psql -U postgres -d "$SITENAME" -q -c \
-        "UPDATE stg_settings SET stg_value = '1' WHERE stg_name = 'beta_root_access_offered';" \
-        2>/dev/null || true
-    psql -U postgres -d "$SITENAME" -q -c \
-        "INSERT INTO stg_settings (stg_name, stg_value)
-         SELECT 'beta_root_access_offered', '1'
-         WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'beta_root_access_offered');" \
-        2>/dev/null || true
-    log "Emergency root access is offered to the owner in the setup wizard"
 fi
 
 # The name this site's own mail server receives at (install.sh site

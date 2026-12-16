@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.48 - the bundle no longer carries disable_root_login.sh (specs/remove_emergency_root_access.md)
  * @version 1.47 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.46 - carries _config_value.php, which host_housekeeping.sh section 4c and install_package_fixes.sh name
  * @version 1.45 - carries unjoined_refresh.sh and install_agent.sh (specs/security_fixes_on_relay_and_dns.md WP4, WP5)
@@ -237,10 +238,6 @@ class SupportBundlePublisher {
 		'maintenance_scripts/sysadmin_tools/listening_sockets.sh',
 		'maintenance_scripts/sysadmin_tools/container_inventory.sh',
 		'maintenance_scripts/sysadmin_tools/reboot_machine.sh',
-		// disable_root_login (agent 1.95.0): a Docker host's sshd is the
-		// machine's, and a host agent turns root login off from the bundle.
-		// Sources nothing.
-		'maintenance_scripts/sysadmin_tools/disable_root_login.sh',
 		// never_do_check (agent 1.106.0): the never-do list is the machine's,
 		// asked of every host every five minutes. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/never_do_check.sh',

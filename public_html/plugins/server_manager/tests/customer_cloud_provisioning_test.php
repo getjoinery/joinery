@@ -24,6 +24,8 @@
  *
  * Run: php plugins/server_manager/tests/customer_cloud_provisioning_test.php
  *
+ * @version 1.13 - no root password is handed to the provider or stored; the retire cases are gone and a done provision
+ *                 leaves the dashboard at once (specs/remove_emergency_root_access.md)
  * @version 1.12 - a server installs itself from its first boot: the create carries the site's script and the run names
  *                 the server; a password retires at once, or (installed over SSH before) by the agent's root login word
  * @version 1.11 - the retire section pins emergency root access off, so a box with a fit holder is retired as before
@@ -96,7 +98,7 @@ class CustomerCloudProvisioningTest {
 			$this->test_consumer();
 			$this->test_reverse_dns();
 			$this->test_keyless_provisioning();
-			$this->test_install_password_retirement();
+			$this->test_machine_joins();
 		} catch (Exception $e) {
 			check(false, 'uncaught exception', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
 		} finally {
@@ -205,19 +207,22 @@ class CustomerCloudProvisioningTest {
 		$prov->set('cvp_status', 'ready');
 		$prov->save();
 
-		// WP1 — handle_ready: a root password is generated and sealed, and no
-		// SSH key of ours is handed to the provider.
+		// WP1 — handle_ready: no SSH key of ours and no root password are
+		// handed to the provider, and no password is stored.
 		$probe->probeReady($prov);
 		$prov->load();
 		$opts = $fake->lastCreateOpts;
 		check(is_array($opts) && !array_key_exists('authorized_keys', $opts),
 			'handle_ready passes no authorized_keys to createInstance');
-		check(isset($opts['root_pass']) && strpos($opts['root_pass'], 'Aa1!') === 0,
-			'a root password is generated for the instance');
-		$box = new SecretBox();
-		$open = $box->open($prov->get('cvp_root_pass_sealed'));
-		check($open['state'] === 'ok' && $open['value'] === $opts['root_pass'],
-			'the provision row seals exactly that password (SecretBox round-trip)');
+		check(!array_key_exists('root_pass', $opts),
+			'and no root password: the driver makes the one its provider requires and forgets it');
+		// A database from before the columns were removed still has them, empty.
+		$stored = $this->db->prepare('SELECT to_jsonb(c) FROM cvp_customer_cloud_provisions c WHERE cvp_customer_cloud_provision_id = ?');
+		$stored->execute([(int)$prov->key]);
+		$stored = array_intersect_key((array)json_decode((string)$stored->fetchColumn(), true),
+			array_flip(['cvp_root_pass_sealed', 'cvp_install_password', 'cvp_root_pass_vault_sealed']));
+		check(array_filter($stored, function ($v) { return $v !== null && $v !== ''; }) === [],
+			'nothing is stored on its row: no password and no password state', json_encode(array_keys($stored)));
 
 		// hosting_after_purchase B3: a site set ready again with its server
 		// already made (a rejected grant parked it, a new grant set it ready)
@@ -364,11 +369,8 @@ class CustomerCloudProvisioningTest {
 		}
 	}
 
-	private function test_install_password_retirement() {
-		section('Retiring the root password: every agent on the machine admitted');
-		// Today's retire, whatever this box's beta setting: a kept password is
-		// break_glass_root_access_test's.
-		harness_set_setting_mem(BreakGlassRootAccess::SETTING, '0');
+	private function test_machine_joins() {
+		section('A provisioned machine: found by its addresses, its agents\' joins checked with the provider');
 
 		$suffix = substr(bin2hex(random_bytes(4)), 0, 8);
 		$this->suffixes[] = $suffix;
@@ -389,10 +391,8 @@ class CustomerCloudProvisioningTest {
 		$prov->set('cvp_status', 'ready');
 		$prov->save();
 
-		// Held from the moment it is sealed.
 		$probe->probeReady($prov);
 		$prov->load();
-		check($prov->get('cvp_install_password') === 'held', 'the install password is held from the moment it is sealed');
 		$ip = '198.51.100.' . random_int(20, 240);
 		// The provider reports the instance's IPv6 too (Linode: addr/128, prefix
 		// stripped by the driver). A dual-stack box joins a plane with AAAA
@@ -421,18 +421,12 @@ class CustomerCloudProvisioningTest {
 			'and the provision is found by its IPv6 in any spelling');
 		check(CustomerCloudProvision::for_machine_address('2600:3c02::dead:beef') === null, 'an IPv6 nobody was given finds nothing');
 
-		// Only a DONE provision retires. Stand in for the install finishing.
+		// Stand in for the install finishing.
 		$prov->set('cvp_status', 'done');
 		$prov->save();
-
-		// A docker box: the host's own agent must be admitted, then the site's.
-		check($probe->probeInstallPassword($prov) === 0 && $prov->get('cvp_install_password') === 'held',
-			'nothing happens while the host agent has not joined');
-		$agents = ProvisionCustomerCloud::machine_agents($prov, $site);
-		check(!$agents['ready'] && strpos($agents['reason'], 'host') !== false,
-			'and the reason names the host agent', $agents['reason']);
-		check(strpos(ProvisionCustomerCloud::install_password_summary($prov), 'Held') === 0,
-			'the dashboard line says the password is held and what it waits for');
+		$open_ids = [];
+		foreach (new MultiCustomerCloudProvision(['open' => true, 'deleted' => false]) as $o) { $open_ids[] = (int)$o->key; }
+		check(!in_array((int)$prov->key, $open_ids, true), 'a done provision leaves the dashboard at once: no password keeps it there');
 
 		// The host's own agent asks to join — from the box's IPv6, as keyless10
 		// did on 2026-09-07 — claiming <site name>-host, the name install.sh is
@@ -493,89 +487,12 @@ class CustomerCloudProvisioningTest {
 			'and approval names it as the placement record\'s host agent');
 		check($host_node->get('mgn_agent_public_key') === base64_encode($hpub)
 			&& $hjr->get('ajr_status') === AgentJoinRequest::STATUS_APPROVED, 'with the joining key bound and the request approved');
-		$agents = ProvisionCustomerCloud::machine_agents($prov, $site);
-		check(!$agents['ready'] && strpos($agents['reason'], 'site') !== false,
-			'with the host admitted, the site\'s agent is what is waited for', $agents['reason']);
-		check($probe->probeInstallPassword($prov) === 0, 'still nothing dispatched');
-
-		$site->set('mgn_agent_public_key', base64_encode(str_repeat("\x0d", 32)));
-		$site->save();
-		// Installed from its first boot: SSH never took the password, so it is
-		// erased, and no job is filed.
-		check((int)$prov->get('cvp_sro_server_rollout_id') > 0, 'the provision was installed by a run');
-		check($probe->probeInstallPassword($prov) === 1, 'once both agents are admitted the pass advances');
-		$prov->load();
-		check($prov->get('cvp_install_password') === 'retired' && trim((string)$prov->get('cvp_root_pass_sealed')) === ''
-			&& $prov->get('cvp_error') === null, 'to retired at once: the sealed password is erased and the row is clean');
-		check(ManagementJob::latestForNode($site_id, 'disable_root_login') === null
-			&& ManagementJob::latestForNode((int)$host_node->key, 'disable_root_login') === null, 'and nothing is asked of the machine');
-		check(ProvisionCustomerCloud::install_password_summary($prov) === 'Retired', 'the dashboard line says Retired');
-		$open_ids = [];
-		foreach (new MultiCustomerCloudProvision(['open' => true, 'deleted' => false]) as $o) { $open_ids[] = (int)$o->key; }
-		check(!in_array((int)$prov->key, $open_ids, true), 'and it leaves the dashboard');
-
-		// A server installed over SSH by an earlier release (no run) may still
-		// take the password over SSH: its own agent turns root login off first.
 		$run_id = (int)$prov->get('cvp_sro_server_rollout_id');
+		check($run_id > 0, 'the provision was installed by a run');
 		$db->prepare('UPDATE cvp_customer_cloud_provisions SET cvp_sro_server_rollout_id = NULL WHERE cvp_customer_cloud_provision_id = ?')
 			->execute([$prov->key]);
-		$prov->load();
-		$prov->set('cvp_root_pass_sealed', (new SecretBox())->seal('cvp_customer_cloud_provisions.cvp_root_pass_sealed', 'Aa1!old-ssh-era'));
-		$prov->set('cvp_install_password', 'held');
-		$prov->save();
-		// The host's agent joined at 1.21.0, long before the word (1.95.0).
-		check($probe->probeInstallPassword($prov) === 1, 'an agent that cannot take the word advances the provision');
-		$prov->load();
-		check($prov->get('cvp_install_password') === 'retire_failed' && trim((string)$prov->get('cvp_root_pass_sealed')) !== '',
-			'to retire_failed, the password KEPT', (string)$prov->get('cvp_error'));
-		check(strpos((string)$prov->get('cvp_error'), 'turn root login off') !== false, 'the row says why', (string)$prov->get('cvp_error'));
-		check(count($probe->notices) === 1 && strpos($probe->notices[0]['subject'], 'not retired') !== false, 'ops are told once');
-		check($probe->probeInstallPassword($prov) === 0 && $probe->probeInstallPassword($prov) === 0 && count($probe->notices) === 1,
-			'while the agent cannot take the word, later passes neither ask again nor re-alert');
-
-		// The word's job on the machine (the host's node) fails: kept, said once.
-		$insert_job = function (string $status, string $output) use ($db, $host_node) {
-			$q = $db->prepare("INSERT INTO mjb_management_jobs (mjb_mgn_managed_node_id, mjb_job_type, mjb_status, mjb_commands, mjb_output,
-				mjb_error_message, mjb_total_steps, mjb_current_step) VALUES (?, 'disable_root_login', ?, ?, ?, ?, 1, 0)
-				RETURNING mjb_management_job_id");
-			$q->execute([(int)$host_node->key, $status, json_encode(['primitive' => 'disable_root_login', 'params' => []]), $output,
-				$status === 'failed' ? 'sshd refused the configuration' : null]);
-			return (int)$q->fetchColumn();
-		};
-		$failed_job = $insert_job('failed', '');
-		$prov->set('cvp_install_password', 'retiring');
-		$prov->save();
-		check($probe->probeInstallPassword($prov) === 1, 'a failed root login job advances the provision');
-		$prov->load();
-		check($prov->get('cvp_install_password') === 'retire_failed' && strpos((string)$prov->get('cvp_error'), 'job #' . $failed_job . ' ') !== false,
-			'to retire_failed, naming the job', (string)$prov->get('cvp_error'));
-		check(count($probe->notices) === 2, 'ops are told of it');
-		check($probe->probeInstallPassword($prov) === 0 && count($probe->notices) === 2, 'the next pass does not re-alert the same failure');
-		$open_ids = [];
-		foreach (new MultiCustomerCloudProvision(['open' => true, 'deleted' => false]) as $o) { $open_ids[] = (int)$o->key; }
-		check(in_array((int)$prov->key, $open_ids, true), 'a done provision whose password is still held stays on the dashboard');
-
-		// A re-run that turns root login off retires it.
-		$insert_job('completed', json_encode(['api_version' => 1, 'data' => ['output' => json_encode([
-			'changed' => true, 'written' => 'dropin', 'permitrootlogin_before' => 'yes', 'permitrootlogin_after' => 'no',
-			'reload' => 'reloaded', 'match_blocks' => false, 'refused' => '', 'reason' => ''])]]));
-		check($probe->probeInstallPassword($prov) === 1, 'a completed re-run advances the provision');
-		$prov->load();
-		check($prov->get('cvp_install_password') === 'retired' && trim((string)$prov->get('cvp_root_pass_sealed')) === ''
-			&& $prov->get('cvp_error') === null, 'to retired: root login is off, the sealed password is erased and the row is clean',
-			(string)$prov->get('cvp_install_password') . ' / ' . (string)$prov->get('cvp_error'));
 		$db->prepare('DELETE FROM sro_server_rollouts WHERE sro_server_rollout_id = ?')->execute([$run_id]);
-
-		// A machine with one agent (bare, or bare metal) waits for that one only.
-		$bare = new CustomerCloudProvision(NULL);
-		$bare->set('cvp_install_mode', 'bare');
-		$bare->set('cvp_docker_mode', 'docker');
-		$bare_agents = ProvisionCustomerCloud::machine_agents($bare, $host_node);
-		check($bare_agents['ready'], 'a bare instance needs only its own agent admitted');
-		$bare->set('cvp_install_mode', 'fresh');
-		$bare->set('cvp_docker_mode', 'bare-metal');
-		$bm_agents = ProvisionCustomerCloud::machine_agents($bare, $host_node);
-		check($bm_agents['ready'], 'a bare-metal site needs only its own agent admitted');
+		$prov->load();
 
 		// WP5 — approval is checked with the provider. The site node and the
 		// host node are the machine; anything else is refused; the provider
@@ -808,9 +725,8 @@ class CustomerCloudProvisioningTest {
 		check(!$with_instance->can_dismiss() && strpos(implode(' ', $why), 'instance') !== false,
 			'a provision whose instance exists is not dismissible', implode('; ', $why));
 
-		$with_password = $make(['cvp_install_password' => 'held']);
-		check(!$with_password->can_dismiss(),
-			'a provision whose install password the plane still holds is not dismissible');
+		check(strpos(implode(' ', $clean->dismiss_blockers() + $done->dismiss_blockers() + $with_instance->dismiss_blockers()), 'password') === false,
+			'no password stands in the way of a dismissal: none is stored');
 
 		$with_mail = $make(['cvp_smtp2go_subaccount_id' => 'sub-123']);
 		check(!$with_mail->can_dismiss(),
@@ -1299,7 +1215,6 @@ class KeylessProbeProvision extends ProvisionCustomerCloud {
 	protected function notify_ops(string $subject, string $body): void { $this->notices[] = ['subject' => $subject, 'body' => $body]; }
 	public function probeReady($p) { return $this->handle_ready($p); }
 	public function probeBooting($p) { return $this->handle_booting($p); }
-	public function probeInstallPassword($p) { return $this->handle_install_password($p); }
 }
 
 (new CustomerCloudProvisioningTest())->run();

@@ -8,6 +8,11 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.65 - sshd.deny_users: every DenyUsers value sshd -T prints, a list read like allow_users; a value
+#                that is exactly * (every account refused) is carried as it is
+# Version: 1.64 - installed_leftovers: for a compiled list of things an older version of the platform put on
+#                a machine and a later one retired, how many are still there. A number for each name
+#                on the list; never a file's name, and no line of any file
 # Version: 1.63 - mail_helpers: the mail plugin's three root helpers (present, root's alone, the version on
 #                their own Version line) and whether each of its two sudoers files is there; none where
 #                the machine has neither. No line of a helper or a sudoers file is sent
@@ -437,7 +442,9 @@ emit_ssh_auth_failures() {
 SSHD_WORDS=(passwordauthentication permitrootlogin pubkeyauthentication kbdinteractiveauthentication maxauthtries)
 sshd_value() { printf '%s\n' "$2" | awk -v k="$1" '$1==k {print $2; exit}'; }
 # Every value of a key sshd -T may print more than once (port, allowusers,
-# allowgroups), as a JSON list, capped and sanitised.
+# allowgroups, denyusers), as a JSON list, capped and sanitised. A value that
+# is exactly * is carried as it is: DenyUsers * refuses every account, and the
+# sanitiser would otherwise leave an empty name.
 sshd_list() {
     local key="$1" conf="$2" v n=0 first=1
     printf '['
@@ -446,7 +453,7 @@ sshd_list() {
         (( n < MAX_LIST )) || break
         (( first )) || printf ','
         first=0
-        json_str "$v"
+        if [[ "$v" == '*' ]]; then printf '"*"'; else json_str "$v"; fi
         n=$((n+1))
     done < <(printf '%s\n' "$conf" | awk -v k="$key" '$1==k { for (i = 2; i <= NF; i++) print $i }')
     printf ']'
@@ -465,12 +472,13 @@ emit_sshd() {
         printf ',"pubkey_authentication":%s,"kbd_interactive_authentication":%s,"max_auth_tries":%s' \
             "$(json_str "${val[pubkeyauthentication]}")" "$(json_str "${val[kbdinteractiveauthentication]}")" \
             "$(json_num_or_unknown "${val[maxauthtries]}")"
-        printf ',"ports":%s,"allow_users":%s,"allow_groups":%s}' \
-            "$(sshd_list port "$conf")" "$(sshd_list allowusers "$conf")" "$(sshd_list allowgroups "$conf")"
+        printf ',"ports":%s,"allow_users":%s,"allow_groups":%s,"deny_users":%s}' \
+            "$(sshd_list port "$conf")" "$(sshd_list allowusers "$conf")" "$(sshd_list allowgroups "$conf")" \
+            "$(sshd_list denyusers "$conf")"
     else
         printf '{"password_authentication":"unknown","permit_root_login":"unknown"'
         printf ',"pubkey_authentication":"unknown","kbd_interactive_authentication":"unknown","max_auth_tries":"unknown"'
-        printf ',"ports":"unknown","allow_users":"unknown","allow_groups":"unknown"}'
+        printf ',"ports":"unknown","allow_users":"unknown","allow_groups":"unknown","deny_users":"unknown"}'
     fi
 }
 
@@ -2179,6 +2187,80 @@ gateway_greets() {
     [[ "$line" == "$prefix"* ]] && printf 'ok' || printf 'no_answer'
 }
 
+# What an older version of the platform put on a machine and a later one
+# retired, and whether it is still there. The list is compiled here: each
+# entry is a name of ours, a kind and what to look for, and each answers with
+# a number (how many match, 0 or 1 for a single thing), "unknown" where the
+# look could not be made. A pattern answers with its count and never with the
+# names that matched; nothing is opened, and nothing comes from the caller.
+#   file  one path: there (a file, folder or link) or not
+#   glob  how many paths match one pattern, capped at 999
+#   user  a system user by name
+#   pkg   how many installed packages match the patterns (dpkg status ii);
+#         the patterns are handed to dpkg-query as written, never left for
+#         the shell to match against the folder this was started in
+LEFTOVER_ROOT="${HOST_REPORT_LEFTOVER_ROOT:-}"   # tests only: a scratch folder in place of /
+LEFTOVERS=(
+    # The sandboxed-plugin runner (site_housekeeping.sh removes it).
+    "sandbox_host_units|glob|/etc/systemd/system/joinery-sandbox-host-*.service"
+    "sandbox_host_keepalives|glob|/etc/cron.d/joinery-sandbox-host-*"
+    "sandbox_host_supervisors|glob|/usr/local/bin/joinery-sandbox-host-supervise-*"
+    "sandbox_host_logs|glob|/var/log/joinery-sandbox-host-*.log"
+    "sandbox_host_binary|file|/usr/local/bin/sandbox-host"
+    "sandbox_host_user|user|joinery-sbx"
+    # The agent's old run switch (install_agent.sh removes it).
+    "agent_run_switch|file|/etc/joinery-agent/enabled"
+    # opendkim's key folder, from before rspamd signed (rspamd_stateless.sh moves the keys).
+    "opendkim_key_folder|file|/etc/opendkim/keys"
+    # The spam scanner's learning loop (provision_spam_scanner.sh removes them).
+    "spam_scanner_redis_config|file|/etc/rspamd/local.d/redis.conf"
+    "spam_scanner_controller_config|file|/etc/rspamd/local.d/worker-controller.inc"
+    # The copies from before a data root move (joinery_data_root.sh removes them once the move has held).
+    "data_root_old_copies|file|/srv/joinery.old"
+    # ImageMagick and GraphicsMagick, which the platform refuses
+    # (RefusedDependencies::PACKAGE_PATTERN; _remove_refused_packages.sh removes them).
+    "imagemagick_packages|pkg|php*-imagick php*-gmagick imagemagick* graphicsmagick* libmagick* libgraphicsmagick*"
+)
+emit_installed_leftovers() {
+    local entry name kind what n sep="" p pat out rc
+    local -a pats
+    printf '{'
+    for entry in "${LEFTOVERS[@]}"; do
+        IFS='|' read -r name kind what <<< "$entry"
+        n='"unknown"'
+        case "$kind" in
+            file)
+                p="${LEFTOVER_ROOT}${what}"
+                if [[ -e "$p" || -L "$p" ]]; then n=1; else n=0; fi ;;
+            glob)
+                # compgen expands the compiled pattern; only the count is kept.
+                n="$(compgen -G "${LEFTOVER_ROOT}${what}" 2>/dev/null | head -n 999 | wc -l)"
+                [[ "$n" =~ ^[0-9]{1,3}$ ]] || n='"unknown"' ;;
+            user)
+                if [[ -n "$LEFTOVER_ROOT" ]]; then
+                    if grep -q "^${what}:" "${LEFTOVER_ROOT}/etc/passwd" 2>/dev/null; then n=1; else n=0; fi
+                elif getent passwd "$what" > /dev/null 2>&1; then n=1
+                else n=0
+                fi ;;
+            pkg)
+                if command -v dpkg-query > /dev/null 2>&1; then
+                    n=0
+                    read -ra pats <<< "$what"
+                    for pat in "${pats[@]}"; do
+                        out="$(run dpkg-query -W -f '${db:Status-Abbrev}\n' "$pat")"; rc=$?
+                        # 1 is no such package; a time limit or a signal is no answer.
+                        if (( rc >= 124 )); then n='"unknown"'; break; fi
+                        n=$(( n + $(grep -c '^ii' <<< "$out") ))
+                    done
+                    [[ "$n" == '"unknown"' ]] || (( n <= 999 )) || n=999
+                fi ;;
+        esac
+        printf '%s"%s":%s' "$sep" "$name" "$n"
+        sep=","
+    done
+    printf '}'
+}
+
 # The mail plugin's root helpers (provision_relay_main.sh writes them) and its
 # sudoers files. For each helper from the compiled list: whether it is there
 # as a regular file, whether it is root's alone (it and the folder it is in
@@ -2299,6 +2381,7 @@ printf '"boot_id":%s,' "$(emit_boot_id)"
 printf '"last_boot":%s,' "$(emit_last_boot)"
 printf '"hostname":%s,' "$(emit_hostname)"
 printf '"mail_helpers":%s,' "$(emit_mail_helpers)"
+printf '"installed_leftovers":%s,' "$(emit_installed_leftovers)"
 printf '"addresses":%s,' "$(emit_addresses)"
 printf '"unattended_upgrades_last_run":%s,' "$(emit_unattended_upgrades_last_run)"
 printf '"os":%s,' "$(emit_os)"

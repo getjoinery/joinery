@@ -2168,10 +2168,6 @@
    "class": "none",
    "note": "reviewed: identifier, counter, state or salt, not a secret"
   },
-  "CustomerCloudProvision.cvp_install_password": {
-   "class": "none",
-   "note": "reviewed: identifier, counter, state or salt, not a secret"
-  },
   "UserEncryptionVault.uev_salt": {
    "class": "none",
    "note": "reviewed: identifier, counter, state or salt, not a secret"

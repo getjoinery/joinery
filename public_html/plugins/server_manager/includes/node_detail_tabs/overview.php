@@ -9,6 +9,10 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.140 - the Security box says SSH login is off for every account where sshd refuses them all (host report
+ *                 sshd.deny_users); Turn off root login and the Emergency root access box are gone
+ *                 (specs/remove_emergency_root_access.md)
+ * @version 1.139 - Services: a Left from older versions row (host_report 1.64 installed_leftovers), only where something is still there
  * @version 1.138 - Services: a Mail helpers row (host_report 1.63 mail_helpers): which of the mail plugin's root helpers are installed, their version, and a warning for one that is not root's alone
  * @version 1.137 - Clear is offered for a failed cloud-init unit (clearable_units_for); Why? is not, since its journal is not read
  * @version 1.136 - Data root: a folder that could not be locked or reached is tried again every minute, and the line says so
@@ -289,7 +293,6 @@
 	<?php echo SmAdminCsrf::field(); ?>
 </form>
 <?php foreach (['nodeActionRebootMachine' => 'reboot_machine',
-	'nodeActionDisableRootLogin' => 'disable_root_login',
 	'nodeActionNeverDoAccept' => 'never_do_accept',
 	'nodeActionNeverDoClear' => 'never_do_clear',
 	'nodeActionInstallSecurityUpdates' => 'install_security_updates',
@@ -751,7 +754,7 @@
 		$tab_words = ['host_report', 'site_log', 'site_log_count', 'log_table_tail', 'file_head', 'unit_journal', 'reset_failed_unit',
 			'disk_usage', 'restart_unit', 'unban_address', 'schema_probe', 'run_installer', 'page_probe', 'reclaim_managed_file',
 			'listening_sockets', 'container_inventory', 'reboot_machine', 'mailbox_status', 'site_state_report',
-			'install_security_updates', 'net_health', 'web_workers', 'disable_root_login', 'never_do_check'];
+			'install_security_updates', 'net_health', 'web_workers', 'never_do_check'];
 		// (restore_release_file and upgrade_preflight are not listed: a node
 		// without them simply does not offer Restore signed copy, and a rollout
 		// applies it as before.)
@@ -836,7 +839,7 @@
 					. htmlspecialchars((string)$install_run->get('sro_failed_log')) . '</pre></details>';
 			}
 			if ($install_run) {
-				echo ' The server is left as it is: its root password opens it at the provider\'s console, and the whole log is '
+				echo ' The server is left as it is: nobody holds its root password, so the provider\'s console opens it only after a password reset there, and the whole log is '
 					. '/var/log/joinery-first-boot.log on it.';
 			}
 			echo '<div class="mt-2"><form method="post" class="svm-inline-form" id="retry_install_form">';
@@ -1426,6 +1429,24 @@
 						. ($mh_loose ? '. ' . implode(', ', $mh_loose) . ' can be changed by a user other than root (it, or the folder it is in), and the web user may run it as root: run the mail setup again' : '')
 						. ($mh_unversioned ? '. A helper with no version was installed by an older mail setup; the next mail setup run replaces it' : ''))
 					. '</div></td><td></td></tr>';
+			}
+			// What an older version of the platform left on the machine
+			// (host_report 1.64): a row only where something is still there.
+			$lo = $hr['installed_leftovers'] ?? null;
+			if (is_array($lo)) {
+				$lo_bits = array();
+				foreach ($lo as $lo_name => $lo_n) {
+					if (is_int($lo_n) && $lo_n > 0 && isset(JobResultProcessor::INSTALLED_LEFTOVERS[$lo_name])) {
+						list($lo_label, $lo_removal) = JobResultProcessor::INSTALLED_LEFTOVERS[$lo_name];
+						$lo_bits[] = $lo_label . ($lo_n > 1 ? ' (' . $lo_n . ')' : '') . ': ' . $lo_removal;
+					}
+				}
+				if ($lo_bits) {
+					echo '<tr><td>Left from older versions <span class="text-muted small">things an older version put here</span></td>';
+					echo '<td><span class="badge bg-secondary">' . count($lo_bits) . ' kind' . (count($lo_bits) === 1 ? '' : 's') . '</span>'
+						. '<div class="small text-muted">' . implode('<br>', array_map('htmlspecialchars', $lo_bits))
+						. '</div></td><td></td></tr>';
+				}
 			}
 			// The mail apps gateway (host_report 1.20), where it is installed.
 			// Idle by design while no site has mail apps on; otherwise it must
@@ -2858,17 +2879,28 @@
 		$sshd = $hr['sshd'];
 		$pw = $sshd['password_authentication'];
 		$rl = $sshd['permit_root_login'];
+		// sshd refuses every account (DenyUsers *, what install.sh writes by
+		// default): the password and root settings then let nobody in.
+		$ssh_off = isset($sshd['deny_users']) && is_array($sshd['deny_users']) && in_array('*', $sshd['deny_users'], true);
 		$sec_tone = 'ok';
-		$sec_bits = array($rl === 'yes' ? 'root may sign in over SSH' : ($rl === 'unknown' ? 'root sign-in unknown' : 'root sign-in off'));
-		if ($rl === 'yes') { $sec_tone = 'warn'; }
-		if ($pw === 'yes') { $sec_tone = 'warn'; $sec_bits[] = 'SSH accepts passwords (keys only is safer)'; }
+		if ($ssh_off) {
+			$sec_bits = array('SSH login is off for every account');
+		} else {
+			$sec_bits = array($rl === 'yes' ? 'root may sign in over SSH' : ($rl === 'unknown' ? 'root sign-in unknown' : 'root sign-in off'));
+			if ($rl === 'yes') { $sec_tone = 'warn'; }
+			if ($pw === 'yes') { $sec_tone = 'warn'; $sec_bits[] = 'SSH accepts passwords (keys only is safer)'; }
+		}
 		echo '<div class="svm-grid">';
 		echo '<div class="svm-span-2"><div class="border rounded p-3 h-100">';
 		echo '<div class="text-muted small text-uppercase mb-2">SSH</div>';
 		echo '<div>Failed sign-ins, last 24 hours: <strong>' . $hr_str($hr['ssh_auth_failures_24h']) . '</strong></div>';
 		echo '<div class="small text-muted">Bots try passwords against every public server all day; thousands a day is ordinary. fail2ban bans the persistent ones.</div>';
-		echo '<div class="mt-1">Passwords accepted: <span class="badge bg-' . ($pw === 'yes' ? 'warning' : ($pw === 'no' ? 'success' : 'secondary')) . '">' . $hr_str($pw) . '</span></div>';
-		echo '<div class="mt-1">Root may sign in: <span class="badge bg-' . ($rl === 'yes' ? 'warning' : 'secondary') . '">' . $hr_str($rl) . '</span></div>';
+		if ($ssh_off) {
+			echo '<div class="mt-1"><span class="badge bg-success">SSH login is off for every account</span></div>';
+		} else {
+			echo '<div class="mt-1">Passwords accepted: <span class="badge bg-' . ($pw === 'yes' ? 'warning' : ($pw === 'no' ? 'success' : 'secondary')) . '">' . $hr_str($pw) . '</span></div>';
+			echo '<div class="mt-1">Root may sign in: <span class="badge bg-' . ($rl === 'yes' ? 'warning' : 'secondary') . '">' . $hr_str($rl) . '</span></div>';
+		}
 		// The effective settings a lockout turns on (sshd -T, compiled keys
 		// only). Shown only when this node's report carries them.
 		$more = array();
@@ -2880,21 +2912,11 @@
 			$v = $sshd[$k];
 			$more[] = $label . ': ' . (is_array($v) ? ($v ? implode(', ', $v) : 'any') : 'unknown');
 		}
+		if (!$ssh_off && isset($sshd['deny_users']) && is_array($sshd['deny_users']) && $sshd['deny_users']) {
+			$more[] = 'Refused users: ' . implode(', ', $sshd['deny_users']);
+		}
 		if ($more) {
 			echo '<div class="small text-muted mt-2">' . htmlspecialchars(implode(' · ', $more)) . '</div>';
-		}
-		// Root SSH login off for good, through the machine's own agent: no
-		// password and no vault (specs/implemented/beta_break_glass_root_access.md 5.3).
-		if (JobCommandBuilder::has_primitive($node, 'disable_root_login')) {
-			$drl_why = JobCommandBuilder::disable_root_login_refusal($node);
-			if ($drl_why === null) {
-				$drl_ask = 'Turn off root login on ' . (string)$node->get('mgn_name') . '? Root can no longer log in over SSH, with a password or a key, '
-					. 'and nothing turns it back on. Other accounts and open sessions are not affected; the provider\'s console still logs in.';
-				echo '<div class="mt-2"><button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 svm-fs-075"'
-					. ' data-jy-confirm="' . htmlspecialchars($drl_ask, ENT_QUOTES, 'UTF-8') . '" data-jy-submit="nodeActionDisableRootLogin">Turn off root login</button></div>';
-			} else {
-				echo '<div class="small text-muted mt-2">Root login is not turned off from here: ' . htmlspecialchars($drl_why) . '</div>';
-			}
 		}
 		echo '</div></div>';
 
@@ -3001,66 +3023,6 @@
 			'summary' => 'No host report yet: ' . htmlspecialchars(JobCommandBuilder::has_primitive($node, 'host_report')
 				? 'one is queued on the status cadence; Refresh above asks for one now.'
 				: AgentVocabulary::needs_newer_agent_text($node, ['host_report'])), 'body' => '');
-	}
-
-	// ── Emergency root access (specs/implemented/beta_break_glass_root_access.md 3.5) ──
-	// A box of its own rather than a line in Security, which a container
-	// site's node does not show. Reveal and Retire are on the dashboard, for
-	// the holder; this is where the history stays visible after a retire.
-	// A Docker host's own node is not the provision's node (the site's is):
-	// it finds the machine's provision by its address.
-	$bg_provision = CustomerCloudProvision::latest_for_node((int)$node->key);
-	if (!$bg_provision && JobCommandBuilder::container_node_host($node) === null) {
-		$bg_provision = CustomerCloudProvision::for_machine_address((string)$node->get('mgn_host'));
-	}
-	if ($bg_provision) {
-		$bg_events = BreakGlassRootAccess::events_for_provision((int)$bg_provision->key, 10);
-		$bg_kept = (string)$bg_provision->get('cvp_install_password') === 'kept';
-		if ($bg_kept || $bg_events) {
-			ob_start();
-			echo '<div>' . ($bg_kept ? '<span class="badge bg-warning">kept</span> ' : '')
-				. htmlspecialchars(ProvisionCustomerCloud::install_password_summary($bg_provision)) . '</div>';
-			$bg_answer = (string)$node->get('mgn_agent_root_access');
-			if ($bg_answer !== '') {
-				echo '<div class="small text-muted mt-1">The site\'s owner allows it: ' . ($bg_answer === 'on' ? 'yes' : 'no, they turned it off') . '</div>';
-			}
-			$bg_confirm = $bg_kept ? BreakGlassRootAccess::confirm_first_url($session, '/admin/server_manager/node_detail?mgn_managed_node_id=' . (int)$node->key) : null;
-			if ($bg_kept && $bg_confirm !== null && (int)$bg_provision->get('cvp_sealed_owner_user_id') === (int)$session->get_user_id()) {
-				echo '<div class="mt-2"><a class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075" href="' . htmlspecialchars($bg_confirm) . '"'
-					. ' title="Reveal and Retire need your second factor in the last five minutes. You come back here to them.">Confirm your passkey to reveal or retire</a></div>';
-			} elseif ($bg_kept && (int)$bg_provision->get('cvp_sealed_owner_user_id') === (int)$session->get_user_id()) {
-				// The dashboard's handlers, answering back here. Each needs the
-				// vault open and a recent second factor (BreakGlassRootAccess).
-				$bg_fields = '<input type="hidden" name="cvp_customer_cloud_provision_id" value="' . (int)$bg_provision->key . '">'
-					. '<input type="hidden" name="return_node" value="' . (int)$node->key . '">' . SmAdminCsrf::field();
-				echo '<div class="mt-2 d-flex flex-wrap gap-1">'
-					. '<form method="post" action="/admin/server_manager" class="d-inline"><input type="hidden" name="action" value="break_glass_reveal">' . $bg_fields
-					. '<button type="submit" class="btn btn-sm btn-outline-secondary py-0 px-2 svm-fs-075" title="Shown once, on a page of its own. Every view is recorded.">Reveal root password</button></form>'
-					. '<form method="post" action="/admin/server_manager" class="d-inline" id="bg_node_retire"><input type="hidden" name="action" value="break_glass_retire">' . $bg_fields
-					. '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-2 svm-fs-075" data-jy-confirm="' . htmlspecialchars('Retire the kept root password for ' . $bg_provision->get('cvp_domain') . '? The machine then stops accepting it. This cannot be undone.', ENT_QUOTES, 'UTF-8') . '" data-jy-submit="bg_node_retire">Retire</button></form>'
-					. '</div>';
-			} elseif ($bg_kept) {
-				echo '<div class="small text-muted mt-1">Only its holder can reveal or retire it.</div>';
-			}
-			if ($bg_events) {
-				echo '<ul class="small mt-2 mb-0">';
-				foreach ($bg_events as $bg_event) {
-					echo '<li>' . htmlspecialchars($bg_event['label'] . ', '
-						. LibraryFunctions::convert_time($bg_event['time'], 'UTC', $session->get_timezone())) . '</li>';
-				}
-				echo '</ul>';
-			}
-			// A kept password is a Status row (its holder owes a retire); only
-			// its history is a Details row.
-			$bg_row = array('title' => 'Emergency root access', 'tone' => $bg_kept ? 'warn' : 'info',
-				'summary' => $bg_kept ? 'A root password is kept for emergencies' : 'None kept · ' . count($bg_events) . ' past event' . (count($bg_events) === 1 ? '' : 's'),
-				'body' => ob_get_clean());
-			if ($bg_kept) {
-				$status_rows[] = $bg_row;
-			} else {
-				$detail_rows[] = $bg_row;
-			}
-		}
 	}
 
 	// ── Encrypted data root card (specs/hosted_data_promise_disk_encryption.md) ──

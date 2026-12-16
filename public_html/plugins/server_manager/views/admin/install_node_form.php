@@ -329,17 +329,7 @@ $formwriter->textinput('domain', 'Domain', [
 	'pattern'     => '^(?!https?://).+',
 ]);
 
-$keep_root_help = 'Off by default: the new server is reached through its agent and root cannot log in over SSH.';
-if (BreakGlassRootAccess::beta_on()) {
-	$holder = BreakGlassRootAccess::holder_id();
-	$unfit = BreakGlassRootAccess::holder_unfit_reason($holder);
-	$keep_root_help = $unfit === null
-		? 'Off by default: the new server is reached through its agent. During the beta, a fresh install with no keys here'
-			. ' keeps one emergency root password for the provider\'s console, sealed to ' . BreakGlassRootAccess::holder_name($holder)
-			. ', until the site\'s owner turns it off or the holder retires it.'
-		: $keep_root_help . ' During the beta a fresh install would keep an emergency root password, but '
-			. $unfit . ', so it is retired when the install finishes.';
-}
+$keep_root_help = 'Off by default: the new server is reached through its agent and nobody can log in over SSH.';
 $formwriter->checkboxinput('keep_root_login', 'Keep root SSH login (not recommended)', [
 	'helptext' => $keep_root_help,
 ]);

@@ -605,7 +605,7 @@ if ($copy_status === SiteCopy::STATUS_WAITING) {
 		$copy_keeps_root = $copy_release !== '' && version_compare($copy_release, JobCommandBuilder::KEEP_ROOT_LOGIN_MIN_VERSION, '<');
 		echo '<p>It installs this site\'s release under the same site name and domain, ends quiet, and asks to join here. '
 			. ($copy_keeps_root ? ''
-				: 'It turns root SSH login off (your provider\'s web console still logs in as root); to keep it, add '
+				: 'It turns SSH login off for every account on that server (your provider\'s web console still logs in as root); to keep it, add '
 				. '<code>--keep-root-login</code> to the <code>install.sh -y -q server</code> line. ')
 			. 'Then run <code>joinery-agent status</code> on that server and approve below only the request whose fingerprint is the same.</p>';
 	}

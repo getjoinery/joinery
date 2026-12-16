@@ -40,6 +40,7 @@
  * is one string. Those kinds are read as they always were (the alarm), so they
  * alarm no more than before; everything else goes on the review list.
  *
+ * @version 1.5 - disable_root_login is no longer a word (specs/remove_emergency_root_access.md)
  * @version 1.4 - update_database joins the job types that explain a change
  * @version 1.3 - install_node leaves the job types that explain a change: no such job runs any more
  * @version 1.2 - a host's job window also counts its own container sites' jobs: a site upgrade there brings
@@ -103,7 +104,7 @@ class NeverDoCheck {
 		'copy_import', 'copy_restore', 'copy_stage', 'move_to_plane', 'fleet_enroll', 'take_node_id',
 		'data_root_encrypt', 'data_root_decrypt', 'data_root_enrol', 'data_root_migrate', 'data_root_rekey',
 		'data_root_provider_layer', 'data_root_recipient',
-		'decommission_site', 'decommission_moved_site', 'decommission_held_site', 'disable_root_login',
+		'decommission_site', 'decommission_moved_site', 'decommission_held_site',
 		'provision_certificate', 'remove_site_certificate', 'site_certificate_stage',
 		'outbound_limits', 'site_limits', 'hold_container', 'restart_container', 'restart_unit',
 		'reset_failed_unit', 'restart_agent', 'reboot_machine', 'trust_forwarder', 'hosted_mail_settings',

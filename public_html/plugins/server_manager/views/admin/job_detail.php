@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.65 - no result card for disable_root_login: the word is gone (specs/remove_emergency_root_access.md)
  * @version 1.64 - Site log: a log the host keeps in the journal names its own unit (the agent's log as well as the converger's)
  * @version 1.63 - Mailbox status: each Setup check says which fix Setup offers for it
  * @version 1.62 - Web workers: the last day's requests and how many ran over 1, 10 and 30 seconds
@@ -1502,25 +1503,6 @@ if ($result) {
 			} else {
 				echo '<div class="text-muted mt-1">Not yet seen to come back. This management node asks the machine for a host report every two minutes until one carries a new boot id.</div>';
 			}
-		}
-		echo '</div></div>';
-		$result_data = null;
-	} elseif (is_array($result_data) && $job_type === 'disable_root_login' && !empty($result_data['read'])) {
-		// Root login off for good (agent 1.95.0, beta_break_glass_root_access 5.3).
-		$drl_done = $result_data['permitrootlogin_after'] === 'no' && $result_data['refused'] === '';
-		echo '<div class="card mb-3"><div class="card-header"><strong>Turn off root login</strong></div><div class="card-body">';
-		if ($result_data['refused'] !== '' && empty($result_data['changed'])) {
-			echo '<div>Not changed: ' . htmlspecialchars((string)$result_data['reason']) . '</div>';
-		} else {
-			echo '<div class="' . ($drl_done ? 'text-success' : 'text-danger') . '">'
-				. ($drl_done ? 'Root may no longer log in over SSH.' : 'Written, but not in force: ' . htmlspecialchars((string)$result_data['reason'])) . '</div>';
-			echo '<div class="small text-muted mt-1">sshd read permitrootlogin ' . htmlspecialchars($result_data['permitrootlogin_before'])
-				. ' before, ' . htmlspecialchars($result_data['permitrootlogin_after']) . ' after; '
-				. ($result_data['written'] === 'main' ? 'set first in sshd_config' : 'its own drop-in, sorted first') . '; sshd '
-				. htmlspecialchars(array('reloaded' => 'reloaded', 'not_running' => 'was not running and reads it when it starts', 'failed' => 'did not reload', 'none' => 'not reloaded')[$result_data['reload']]) . '.</div>';
-		}
-		if (!empty($result_data['match_blocks'])) {
-			echo '<div class="small text-warning mt-1">The machine\'s sshd configuration has a Match block, which can let root in for some address or user whatever the global value. Check it on the machine.</div>';
 		}
 		echo '</div></div>';
 		$result_data = null;

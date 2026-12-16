@@ -349,7 +349,7 @@ if (PluginHelper::isPluginActive('office_editor')) {
 if (PluginHelper::isPluginActive('server_manager')) {
 	$sources = IncidentSources::all();
 	$in_folder = glob(PathHelper::getIncludePath('plugins/server_manager/includes/incident_sources') . '/*.php');
-	check(count($sources) === count($in_folder) && count($sources) >= 43 && isset($sources['plane:site_down'])
+	check(count($sources) === count($in_folder) && count($sources) >= 42 && isset($sources['plane:site_down'])
 		&& glob(PathHelper::getIncludePath('plugins/server_manager/includes') . '/IncidentSource[A-Z]*.php') !== array(),
 		'every class file in the incident sources folder is a source, and the interfaces stay outside it',
 		count($sources) . ' sources, ' . count($in_folder) . ' files');

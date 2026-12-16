@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.90 - mgn_agent_root_access is gone: no root password is kept (specs/remove_emergency_root_access.md)
  * @version 1.89 - removing a host's own machine removes its emptied host record even when the machine was not placed on it
  * @version 1.88 - the folder rule reads the Joinery checks: a node with them off can never back up
  *                (FleetBackupPolicy::is_eligible), agent or not, so it is given no folder; switching them on gives one
@@ -525,14 +526,6 @@ class ManagedNode extends SystemBase {
 		// node (is_management_node()); the check_status report carries the
 		// same fact and is the fallback for an agent that polls without it.
 		'mgn_agent_server_manager' => array('type'=>'varchar(8)'),
-
-		// The site owner's answer to keeping emergency root access for the
-		// beta (the beta_root_access setting), as the agent reported it on its
-		// last poll: 'on', 'off', or empty for an agent that has not said.
-		// Reported, never set from here. Nothing acts on 'off' by itself: the
-		// holder of the kept password sees it and clicks Retire
-		// (specs/implemented/beta_break_glass_root_access.md 5.1).
-		'mgn_agent_root_access'   => array('type'=>'varchar(8)'),
 
 		// How far the site's setup wizard has got, as the agent reported it on
 		// its last poll: JSON {checked, steps: [{key, state}], install:
