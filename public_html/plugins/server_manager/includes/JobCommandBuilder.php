@@ -2295,7 +2295,7 @@ class JobCommandBuilder {
 
 	/**
 	 * Have a management node this one manages republish the release it runs
-	 * and roll it out to its own nodes: none of them, its first stage, or all
+	 * and roll it out to its own nodes: none of them, the first in its order, or all
 	 * (specs/release_from_one_page.md WP4). The node files its own publish
 	 * request; nothing but the one word travels.
 	 */

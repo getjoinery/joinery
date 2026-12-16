@@ -160,14 +160,14 @@ class RolloutReport {
 	 * release, and not yet over (waiting to start, or its rollout running).
 	 * One that finished, halted or was refused is over, and asking again is a
 	 * new ask: a second rollout of a release must not read the first one's
-	 * answer, and a retry after a halt must be able to run. One made for the
-	 * first stage alone does not stand for an ask for all. Pure.
+	 * answer, and a retry after a halt must be able to run. One made for
+	 * some of the nodes does not stand for an ask for all. Pure.
 	 */
 	public static function ask_stands(?array $existing, string $version, string $status, string $deploy = 'all'): bool {
 		return $existing !== null && (string)($existing['version'] ?? '') === $version
 			&& in_array($status, array('pending', 'running'), true)
-			// An ask for the first stage alone does not answer for all of them.
-			&& ((string)($existing['stages'] ?? '') === StagedRolloutRunner::STAGES_ALL || (string)($existing['stages'] ?? '') === $deploy);
+			// An ask for some of the nodes does not answer for all of them.
+			&& (($existing['stages'] ?? '') === StagedRolloutRunner::STAGES_ALL || ($existing['stages'] ?? '') === $deploy);
 	}
 
 	/** The id of a publish_upgrade root request waiting to be carried out, or null. */

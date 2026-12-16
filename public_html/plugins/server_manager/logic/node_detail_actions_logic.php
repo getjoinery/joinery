@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.115 - the settings form saves Deploy order (mgn_rollout_order); a publish reads the node boxes
  * @version 1.114 - publish_upgrade reads the two stage boxes (StagedRolloutRunner::posted_stages)
  * @version 1.113 - the disable_root_login action is gone (specs/remove_emergency_root_access.md)
  * @version 1.113 - package_signatures: the Diagnostics tab's Package signatures button
@@ -1124,10 +1125,7 @@ class NodeDetailActions {
 				// Apply and publish applies the version the page offered first,
 				// and publishes once that apply has proved good.
 				$notes = trim((string)($_POST['release_notes'] ?? ''));
-				$stages = StagedRolloutRunner::posted_stages($_POST);
-				if ($stages === null) {
-					throw new Exception('The second stage follows the first: tick the first box too, or neither.');
-				}
+				$stages = StagedRolloutRunner::posted_nodes($_POST, StagedRolloutRunner::deploy_all_plan());
 				// A submit button posts its name with an empty value.
 				if (isset($_POST['btn_apply_and_publish'])) {
 					$job = ApplyAndPublish::request($node, $notes, trim((string)($_POST['apply_target'] ?? '')),
@@ -1814,10 +1812,10 @@ class NodeDetailActions {
 		];
 		$bool_fields = ['mgn_enabled', 'mgn_delete_local_after_upload', 'mgn_skip_joinery_checks',
 			'mgn_uptime_enabled'];
-		// Offered only on a node that hosts a site; a form without it leaves it as it is.
-		if ($node->hosts_site()) {
-			$editable_fields[] = 'mgn_rollout_first';
-			$bool_fields[] = 'mgn_rollout_first';
+		// A node's place in a rollout; a post without the field leaves it as it is.
+		if ($node->hosts_site() && array_key_exists('mgn_rollout_order', $_POST)) {
+			$order = trim((string)$_POST['mgn_rollout_order']);
+			$node->set('mgn_rollout_order', ctype_digit($order) && (int)$order > 0 && (int)$order <= 99999 ? (int)$order : null);
 		}
 		foreach ($editable_fields as $field) {
 			if (in_array($field, $bool_fields, true)) {

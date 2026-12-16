@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.30 - start_rollout and start_plan are gone: a rollout starts from the publish form (publish_upgrade)
  * @version 1.29 - start_plan (a rollout in the usual stages with no publish) is level 8, as start_rollout
  * @version 1.28 - disable_root_login and the three break_glass actions are gone (specs/remove_emergency_root_access.md)
  * @version 1.28 - package_signatures is level 7, as the other observe words
@@ -101,7 +102,7 @@ final class SmActionLevels {
 		// The publish page's own form; node detail's publish_upgrade above is the node's job.
 		'publish_upgrade' => array(
 			'publish_upgrade' => 8, 'toggle_keep' => 8, 'delete_upgrade' => 10, 'prune_archives' => 10,
-			'start_rollout' => 8, 'start_plan' => 8, 'stop_rollout' => 8,
+			'stop_rollout' => 8,
 		),
 		'incident' => array('triage' => 8, 'analyze' => 8, 'note' => 8, 'unlink' => 8),
 		'incidents' => array('triage' => 8),

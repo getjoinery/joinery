@@ -321,7 +321,7 @@ $status_class = match($job->get('mjb_status')) {
 					<span hidden data-jy-reload-after="15"></span>
 				<?php else: ?>
 					once this apply brings the node to <?php echo htmlspecialchars((string)($then_publish['target'] ?? '')); ?>
-					or later and succeeds, that version is published with these notes<?php echo !empty($then_publish['deploy_all']) ? (($then_publish['deploy_stages'] ?? '') === 'first' ? ' and rolled out to the first stage' : ' and rolled out to the managed nodes') : ''; ?>.
+					or later and succeeds, that version is published with these notes<?php echo !empty($then_publish['deploy_all']) ? (is_array($then_publish['deploy_stages'] ?? null) ? ' and rolled out to the nodes chosen' : ' and rolled out to the managed nodes') : ''; ?>.
 				<?php endif; ?>
 				<br><small><?php echo nl2br(htmlspecialchars((string)($then_publish['release_notes'] ?? ''))); ?></small>
 			</div>
@@ -334,7 +334,7 @@ $status_class = match($job->get('mjb_status')) {
 			$da_left    = (array)($deploy_all['deploy_all_left_out'] ?? []);
 			?>
 			<div class="jy-callout <?php echo $da_outcome === 'refused' || in_array($da_status, ['failed', 'cancelled'], true) ? 'jy-callout-warning' : 'jy-callout-info'; ?> mt-2">
-				<strong>Rollout after this publish<?php echo ($deploy_all['deploy_stages'] ?? '') === 'first' ? ' (first stage only)' : ''; ?>:</strong>
+				<strong>Rollout after this publish<?php echo is_array($deploy_all['deploy_stages'] ?? null) ? ' (' . count($deploy_all['deploy_stages']) . ' chosen node(s))' : ''; ?>:</strong>
 				<?php if ($da_outcome === 'started'): ?>
 					rollout started. <a href="/admin/server_manager/publish_upgrade">Follow it on the Upgrades page</a>.
 				<?php elseif ($da_outcome === 'refused'): ?>
@@ -348,8 +348,9 @@ $status_class = match($job->get('mjb_status')) {
 					<?php
 					$da_plan  = StagedRolloutRunner::deploy_all_plan();
 					$da_left  = $da_plan['left_out'];
-					if (($deploy_all['deploy_stages'] ?? '') === StagedRolloutRunner::STAGES_FIRST) {
-						$da_plan['rest'] = array();
+					if (is_array($deploy_all['deploy_stages'] ?? null)) {
+						$da_chosen = $deploy_all['deploy_stages'];
+						$da_plan['nodes'] = array_values(array_filter($da_plan['nodes'], function ($n) use ($da_chosen) { return in_array((int)$n->key, $da_chosen, true); }));
 					}
 					echo htmlspecialchars(StagedRolloutRunner::deploy_all_description($da_plan, false));
 					?>

@@ -142,7 +142,7 @@ class ApplyAndPublish {
 			'release_notes' => $notes,
 			'target'        => $target,
 			'deploy_all'    => StagedRolloutRunner::stages_of($deploy) !== '' && $node->is_self(),
-			'deploy_stages' => $node->is_self() ? StagedRolloutRunner::stages_of($deploy) : '',
+			'deploy_stages' => $node->is_self() ? StagedRolloutRunner::stages_of($deploy) : '',   // 'all', 'first' or node ids
 		)), $uid);
 	}
 

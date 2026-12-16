@@ -50,7 +50,7 @@ class ManagementHandover {
 		'mgn_name', 'mgn_host', 'mgn_ssh_user', 'mgn_ssh_port', 'mgn_port',
 		'mgn_container_name', 'mgn_container_user', 'mgn_web_root', 'mgn_site_url',
 		'mgn_health_check_url', 'mgn_tls_insecure', 'mgn_auto_reboot', 'mgn_delete_local_after_upload',
-		'mgn_skip_joinery_checks', 'mgn_alerts', 'mgn_rollout_first', 'mgn_notes',
+		'mgn_skip_joinery_checks', 'mgn_alerts', 'mgn_rollout_order', 'mgn_notes',
 		'mgn_uptime_enabled', 'mgn_uptime_check_type', 'mgn_uptime_interval_seconds', 'mgn_uptime_tcp_port',
 		'mgn_is_relay', 'mgn_agent_test_build', 'mgn_backup_policy', 'mgn_never_do',
 		'mgn_last_backup_time', 'mgn_last_backup_outcome',

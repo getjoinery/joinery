@@ -278,7 +278,7 @@
 		echo ReleaseNotesDrafter::buttonHtml('#publish_on_node_form textarea[name="release_notes"]', $apply_target, $node);
 		// Only the management node that serves the fleet's release can roll it out.
 		if ($node->is_self()) {
-			StagedRolloutRunner::stage_boxes($pub_form, StagedRolloutRunner::deploy_all_plan());
+			StagedRolloutRunner::node_boxes($pub_form, StagedRolloutRunner::deploy_all_plan());
 		}
 		if (!$already_published) {
 			$pub_form->submitbutton('btn_publish_on_node', 'Publish on ' . htmlspecialchars($node_name));

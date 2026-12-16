@@ -15,7 +15,7 @@
  *
  * A rollout started by hand gives every node a stage of its own, so it goes
  * one node at a time in the order given. Deploy to all managed nodes has two:
- * the nodes marked Test releases here first, then the rest (deploy_all_plan).
+ * the nodes in each one's Deploy order (deploy_all_plan).
  *
  * The first miss halts the rollout and names the node and the reason: nothing
  * further is started, the applies already under way are still judged, and it
@@ -30,9 +30,11 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.18 - a rollout takes its nodes one at a time in each node's Deploy order (mgn_rollout_order); a publish
+ *                names the nodes it is rolled out to (posted_nodes, node_boxes), the two stage boxes are gone
  * @version 1.17 - a management node in the usual stages republishes and rolls out to its own nodes, and its step
  *                waits on its report (pass_on; specs/release_from_one_page.md WP4)
- * @version 1.16 - a rollout in the usual stages with no publish (start_plan), the first stage alone or both
+ * @version 1.16 - a rollout with no publish (start_plan), the first node alone or all
  *                (plan_stages, deploy_stages on a publish job), and a rollout asked for with a publish root carries
  *                out (request_deploy, start_requested_deploy; specs/release_from_one_page.md WP2, WP3)
  * @version 1.15 - a site with a dormant or stopped copy is passed over (copy_skip), not updated: the release made
@@ -225,7 +227,7 @@ class StagedRolloutRunner {
 	 * release well.
 	 *
 	 * @param int[][] $stages the node ids of each stage, first stage first
-	 * @param bool $in_plan the usual stages, where a management node also republishes and rolls out to its own nodes (pass_on)
+	 * @param bool $in_plan a rollout from a publish form's node boxes or a recorded ask, where a management node also republishes and rolls out to its own nodes (pass_on)
 	 * @throws StagedRolloutException naming what refused
 	 */
 	public static function start_stages(array $stages, $user_id, array $probe_pages = array(), bool $in_plan = false) {
@@ -268,9 +270,9 @@ class StagedRolloutRunner {
 				$steps[] = array('node_id' => $id, 'name' => (string)$node->get('mgn_name'),
 					'stage' => $stage, 'machine' => FleetBackupPolicy::machine_key($node),
 					'job_id' => null, 'verdict' => 'pending', 'reason' => '')
-					// In the usual stages a management node also republishes and
-					// rolls out to its own nodes; in an order given by hand it is
-					// upgraded and nothing more.
+					// From a publish form or a recorded ask a management node also republishes and
+					// rolls out to its own nodes; in a rollout started by start() it
+					// is upgraded and nothing more.
 					+ ($in_plan && $node->is_management_node() ? array('pass_on' => true) : array());
 				$added = true;
 			}
@@ -306,12 +308,11 @@ class StagedRolloutRunner {
 	 * one the rollout would refuse is listed as left out, so "all" never
 	 * quietly means "some".
 	 *
-	 * The first stage is the nodes marked Test releases here first
-	 * (mgn_rollout_first); with none marked, the first site, so a release is
-	 * never applied everywhere untried. The second is the rest: plain sites,
-	 * then management nodes, so on a machine that carries both a management
-	 * node's turn comes last (one that breaks takes its own fleet's dashboard
-	 * with it).
+	 * The nodes come in each one's Deploy order (mgn_rollout_order), lowest
+	 * first; a node with none comes after every numbered one, in the order
+	 * the list has them. A rollout applies them one at a time in that order,
+	 * so the node you would least mind breaking gets the lowest number.
+	 * first is the first of them and rest the others.
 	 *
 	 * @param ManagedNode[]|null $candidates the nodes to consider; null is every node on record
 	 * @return array{nodes: ManagedNode[], first: ManagedNode[], rest: ManagedNode[], left_out: array<int, array{name: string, reason: string}>}
@@ -324,11 +325,9 @@ class StagedRolloutRunner {
 				$candidates[] = $node;
 			}
 		}
-		$first = array();
-		$sites = array();
-		$managers = array();
+		$ordered = array();
 		$left_out = array();
-		foreach ($candidates as $node) {
+		foreach ($candidates as $at => $node) {
 			if (!$node->hosts_site() || $node->agent_moved_away() !== null) { continue; }
 			$name = (string)$node->get('mgn_name');
 			if (!$node->get('mgn_enabled')) {
@@ -340,19 +339,13 @@ class StagedRolloutRunner {
 				$left_out[] = array('name' => $name, 'reason' => $why);
 				continue;
 			}
-			if ($node->get('mgn_rollout_first')) {
-				$first[] = $node;
-			} elseif ($node->is_management_node()) {
-				$managers[] = $node;
-			} else {
-				$sites[] = $node;
-			}
+			$order = $node->get('mgn_rollout_order');
+			$ordered[] = array($order === null || $order === '' ? PHP_INT_MAX : (int)$order, $at, $node);
 		}
-		if (!$first) {
-			$first = $sites ? array(array_shift($sites)) : ($managers ? array(array_shift($managers)) : array());
-		}
-		$rest = array_merge($sites, $managers);
-		return array('nodes' => array_merge($first, $rest), 'first' => $first, 'rest' => $rest, 'left_out' => $left_out);
+		// By Deploy order; a node with none comes after, as the list has it.
+		usort($ordered, function ($a, $b) { return array($a[0], $a[1]) <=> array($b[0], $b[1]); });
+		$nodes = array_column($ordered, 2);
+		return array('nodes' => $nodes, 'first' => array_slice($nodes, 0, 1), 'rest' => array_slice($nodes, 1), 'left_out' => $left_out);
 	}
 
 	/**
@@ -367,13 +360,8 @@ class StagedRolloutRunner {
 		if (!$plan['nodes']) {
 			$text = 'No managed node can take a rollout right now.';
 		} else {
-			$text = 'Once the publish completes, the release is applied to ' . $names($plan['first'])
-				. (count($plan['first']) > 1 ? ' first, at once' : ' first');
-			if ($plan['rest']) {
-				$text .= ', and when ' . (count($plan['first']) > 1 ? 'they have' : 'it has') . ' taken it well, to '
-					. $names($plan['rest']) . ' at once, one at a time on each machine';
-			}
-			$text .= '. The first upgrade that fails stops anything not yet started.';
+			$text = 'Once the publish completes, the release is applied one node at a time, in this order: ' . $names($plan['nodes'])
+				. '. The first upgrade that fails stops anything not yet started.';
 		}
 		foreach ($with_left_out ? $plan['left_out'] : array() as $lo) {
 			$text .= ' Left out: ' . $lo['name'] . ' (' . $lo['reason'] . ').';
@@ -412,7 +400,7 @@ class StagedRolloutRunner {
 		return $started + $from_record;
 	}
 
-	/** The stages a rollout after a publish may cover: the first alone, or both. */
+	/** How far a rollout may go by a word: the first node in order alone, or all of them. */
 	const STAGES_FIRST = 'first';
 	const STAGES_ALL = 'all';
 
@@ -422,27 +410,45 @@ class StagedRolloutRunner {
 	/** How long a rollout asked for with a publish waits for that publish: after this it is refused, not started late. */
 	const REQUEST_WAIT_MINUTES = 60;
 
+	/** Past this many nodes a publish form offers one box for all of them, not a box each. */
+	const NODE_BOXES_MAX = 20;
+
 	/**
-	 * The stages a posted publish form asks to be rolled out to: '' for none,
-	 * 'first', 'all', or null when it asks for the second stage without the
-	 * first. deploy_all is the one box a site with a single stage shows. Pure.
+	 * The nodes a posted publish form asks the release to be rolled out to:
+	 * '' for none, 'all' (the one box of a long list), or the ids ticked,
+	 * held to the plan's own nodes. Pure.
+	 *
+	 * @param array $plan deploy_all_plan()
+	 * @return string|int[]
 	 */
-	public static function posted_stages(array $post): ?string {
+	public static function posted_nodes(array $post, array $plan) {
 		if (!empty($post['deploy_all'])) {
 			return self::STAGES_ALL;
 		}
-		if (!empty($post['deploy_rest'])) {
-			return !empty($post['deploy_first']) ? self::STAGES_ALL : null;
+		$ids = array();
+		foreach ($plan['nodes'] as $n) {
+			if (!empty($post['deploy_node_' . (int)$n->key])) {
+				$ids[] = (int)$n->key;
+			}
 		}
-		return !empty($post['deploy_first']) ? self::STAGES_FIRST : '';
+		// The ids, even when every box is ticked: a node left out when the
+		// boxes were shown does not join because it became eligible since.
+		return $ids ?: '';
 	}
 
 	/**
-	 * A rollout choice as code passes it on: '' for none, 'first' or 'all'.
-	 * TRUE and any other non-empty value are 'all', what a recorded
-	 * deploy_all with no stages named has always meant. Pure.
+	 * A rollout choice as code passes it on: '' for none, 'all', 'first'
+	 * (the first node in order alone) or a list of node ids. TRUE and any
+	 * other non-empty value are 'all', what a recorded deploy_all with no
+	 * nodes named has always meant. Pure.
+	 *
+	 * @return string|int[]
 	 */
-	public static function stages_of($deploy): string {
+	public static function stages_of($deploy) {
+		if (is_array($deploy)) {
+			$ids = array_values(array_unique(array_filter(array_map('intval', $deploy), function ($id) { return $id > 0; })));
+			return $ids ?: '';
+		}
 		if ($deploy === self::STAGES_FIRST) {
 			return self::STAGES_FIRST;
 		}
@@ -450,68 +456,96 @@ class StagedRolloutRunner {
 	}
 
 	/**
-	 * The boxes that say how far a publish is rolled out, unticked: one for
-	 * each stage where there are two, one where the nodes make a single
-	 * stage. Named by the nodes each covers. posted_stages() reads them.
+	 * The boxes that say which nodes a publish is rolled out to, unticked,
+	 * in rollout order: Select all and a box for each node, or, past
+	 * NODE_BOXES_MAX nodes, one box for all of them. posted_nodes() reads them.
 	 */
-	public static function stage_boxes($fw, array $plan): void {
-		$names = function (array $nodes) {
-			return implode(', ', array_map(function ($n) { return (string)$n->get('mgn_name'); }, $nodes));
-		};
+	public static function node_boxes($fw, array $plan): void {
 		$left = '';
 		foreach ($plan['left_out'] as $lo) {
-			$left .= ' Left out: ' . $lo['name'] . ' (' . $lo['reason'] . ').';
+			$left .= '<div class="small text-muted">Left out: ' . htmlspecialchars($lo['name']) . ' (' . htmlspecialchars($lo['reason']) . ')</div>';
 		}
 		if (!$plan['nodes']) {
-			echo '<p class="small text-muted">No managed node can take a rollout right now, so this publishes and upgrades nothing.' . htmlspecialchars($left) . '</p>';
+			echo '<p class="small text-muted">No managed node can take a rollout right now, so this publishes and upgrades nothing.</p>' . $left;
 			return;
 		}
-		if (!$plan['rest']) {
-			$fw->checkboxinput('deploy_all', 'Then upgrade ' . $names($plan['first']), [
-				'checked'  => false,
-				'helptext' => 'Once the publish completes. Unticked, the release is published and nothing is upgraded.' . $left,
-			]);
+		$how = 'Ticked nodes are upgraded once the publish completes, one at a time in this order; the first upgrade that fails stops the rest. With none ticked the release is published and nothing is upgraded.';
+		if (count($plan['nodes']) > self::NODE_BOXES_MAX) {
+			$fw->checkboxinput('deploy_all', 'Publish to all nodes', array('checked' => false,
+				'helptext' => count($plan['nodes']) . ' nodes. ' . $how));
+			echo $left;
 			return;
 		}
-		$fw->checkboxinput('deploy_first', 'Then upgrade ' . $names($plan['first']), [
-			'checked'  => false,
-			'helptext' => 'Once the publish completes' . (count($plan['first']) > 1 ? ', all at once' : '') . '. Unticked, the release is published and nothing is upgraded.',
-		]);
-		$fw->checkboxinput('deploy_rest', 'And after that, upgrade ' . $names($plan['rest']), [
-			'checked'  => false,
-			'helptext' => 'Only when the first has taken the release well; one at a time on each machine. Needs the first box. '
-				. 'The first upgrade that fails stops anything not yet started.' . $left,
-		]);
+		echo '<div class="svm-node-boxes" data-node-boxes>';
+		$fw->checkboxinput('deploy_select_all', 'Select all', array('checked' => false));
+		foreach ($plan['nodes'] as $n) {
+			$fw->checkboxinput('deploy_node_' . (int)$n->key, (string)$n->get('mgn_name'), array('checked' => false));
+		}
+		echo '<div class="small text-muted mb-2">' . htmlspecialchars($how) . '</div>' . $left . '</div>';
+		echo PageScript::src('plugins/server_manager/assets/js/publish-node-boxes.js');
+	}
+
+	/** The ids chosen that the plan no longer holds (disabled, removed, or refused since they were ticked). Pure. */
+	public static function missing_from_plan(array $plan, $which): array {
+		if (!is_array($which)) {
+			return array();
+		}
+		$held = array_map(function ($n) { return (int)$n->key; }, $plan['nodes']);
+		return array_values(array_diff($which, $held));
 	}
 
 	/**
-	 * The node ids of each stage a plan's rollout runs, for the first stage
-	 * alone or for both. Pure.
+	 * The node ids of each stage a plan's rollout runs: one node a stage, in
+	 * the plan's order, for all of them, the first alone, or the ids chosen.
+	 * Reads a node only to name one that is missing.
 	 *
 	 * @param array $plan deploy_all_plan()
+	 * @param string|int[] $which stages_of()
 	 * @return int[][]
+	 * @throws StagedRolloutException when a node chosen by id is not in the plan: a rollout never goes on without a node chosen to go first
 	 */
-	public static function plan_stages(array $plan, string $which): array {
-		$key = function ($n) { return (int)$n->key; };
-		$stages = array(array_map($key, $plan['first']));
-		if ($which !== self::STAGES_FIRST) {
-			$stages[] = array_map($key, $plan['rest']);
+	public static function plan_stages(array $plan, $which): array {
+		$missing = self::missing_from_plan($plan, $which);
+		if ($missing) {
+			$names = array();
+			foreach ($missing as $id) {
+				try {
+					$names[] = (string)(new ManagedNode((int)$id, TRUE))->get('mgn_name');
+				} catch (Exception $e) {
+					$names[] = 'node #' . (int)$id;
+				}
+			}
+			throw new StagedRolloutException(implode(', ', $names) . ' ' . (count($names) === 1 ? 'was' : 'were')
+				. ' chosen for this rollout and can no longer take one, so nothing was started: a rollout does not go on to the nodes after one that was to go before them.');
+		}
+		$stages = array();
+		// No choice is no node: never read as all of them.
+		if ($which !== self::STAGES_ALL && $which !== self::STAGES_FIRST && !is_array($which)) {
+			return $stages;
+		}
+		foreach ($plan['nodes'] as $n) {
+			if (is_array($which) && !in_array((int)$n->key, $which, true)) {
+				continue;
+			}
+			$stages[] = array((int)$n->key);
+			if ($which === self::STAGES_FIRST) {
+				break;
+			}
 		}
 		return $stages;
 	}
 
 	/**
-	 * Roll the published release out in the usual stages, with no publish:
-	 * the first stage alone, or both.
+	 * Roll the published release out to the nodes chosen, with no publish.
 	 *
 	 * @throws StagedRolloutException naming what refused
 	 */
-	public static function start_plan(string $which, $user_id) {
+	public static function start_plan($which, $user_id) {
 		$plan = self::deploy_all_plan();
 		if (!$plan['nodes']) {
 			throw new StagedRolloutException('No managed node can take a rollout right now.');
 		}
-		return self::start_stages(self::plan_stages($plan, $which), $user_id, array(), true);
+		return self::start_stages(self::plan_stages($plan, self::stages_of($which)), $user_id, array(), true);
 	}
 
 	/**
@@ -522,13 +556,17 @@ class StagedRolloutRunner {
 	 *
 	 * @param string $asked_by who asked: 'operator', or the management node that filed the publish
 	 */
-	public static function request_deploy(string $version, string $which, $user_id, string $asked_by = 'operator'): void {
+	public static function request_deploy(string $version, $which, $user_id, string $asked_by = 'operator'): void {
 		if (!preg_match('/^\d+\.\d+\.\d+$/', $version)) {
 			throw new StagedRolloutException('A rollout is asked for a release by its number.');
 		}
+		$stages = self::stages_of($which);
+		if ($stages === '') {
+			throw new StagedRolloutException('A rollout is asked for with the nodes it covers.');
+		}
 		Setting::put(self::REQUEST_SETTING, json_encode(array(
 			'version'  => $version,
-			'stages'   => $which === self::STAGES_FIRST ? self::STAGES_FIRST : self::STAGES_ALL,
+			'stages'   => $stages,
 			'asked_at' => time(),
 			'asked_by' => mb_substr($asked_by, 0, 255),
 			'user_id'  => $user_id ? (int)$user_id : null,
@@ -617,7 +655,7 @@ class StagedRolloutRunner {
 					return false;
 				}
 				try {
-					$rollout = self::start_locked(self::plan_stages($plan, (string)$request['stages']), $request['user_id'] ?? null, array(), true);
+					$rollout = self::start_locked(self::plan_stages($plan, self::stages_of($request['stages'] ?? true)), $request['user_id'] ?? null, array(), true);
 					Setting::put(self::REQUEST_SETTING, json_encode($request + array('outcome' => 'started',
 						'rollout_id' => (int)$rollout->key, 'left_out' => count($plan['left_out']))));
 					return true;
@@ -669,7 +707,7 @@ class StagedRolloutRunner {
 			$key = function ($n) { return (int)$n->key; };
 			$ids = array_map($key, $plan['nodes']);
 			try {
-				$rollout = self::start_locked(self::plan_stages($plan, (string)($params['deploy_stages'] ?? self::STAGES_ALL)),
+				$rollout = self::start_locked(self::plan_stages($plan, self::stages_of($params['deploy_stages'] ?? true)),
 					$job->get('mjb_created_by'), array(), true);
 			} catch (StagedRolloutException $e) {
 				self::record_deploy_all($job, $params, array('deploy_all_outcome' => 'refused',
@@ -1050,7 +1088,7 @@ class StagedRolloutRunner {
 	const PASS_ON_ASK_EVERY_RUNNING_SECONDS = 600;
 
 	/**
-	 * A management node in the usual stages, after its apply proved good: it
+	 * A management node in a rollout, after its apply proved good: it
 	 * republishes the release there and rolls it out to its own nodes, and
 	 * this step waits for that (specs/release_from_one_page.md WP4). The node
 	 * files its own publish request (request_publish) and is then asked where

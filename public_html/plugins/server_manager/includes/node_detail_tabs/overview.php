@@ -3753,10 +3753,12 @@
 	]);
 
 	if ($node->hosts_site()) {
-		$formwriter->checkboxinput('mgn_rollout_first', 'Test releases here first', [
-			'checked'  => $node->get('mgn_rollout_first'),
-			'helptext' => 'Deploy to all managed nodes applies a release to the sites marked here first, and the rest only once they have all taken it well. '
-				. 'Mark sites you would least mind breaking.',
+		$formwriter->numberinput('mgn_rollout_order', 'Deploy order', [
+			'value'    => $node->get('mgn_rollout_order'),
+			'min'      => 1,
+			'max'      => 99999,
+			'helptext' => 'Where this node comes when a release is rolled out: lower numbers first, one node at a time. '
+				. 'Leave empty to come after every numbered node. Give the node you would least mind breaking the lowest number.',
 		]);
 	}
 

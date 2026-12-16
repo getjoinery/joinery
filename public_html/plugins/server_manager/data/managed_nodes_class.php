@@ -38,6 +38,7 @@
  *                 set_api_secret_key() seals it
  * @version 1.67 - mgn_agent_root_access: the owner's emergency root access answer as the node last reported it at
  *                 poll (on|off), shown to the holder of a kept root password (specs/implemented/beta_break_glass_root_access.md 5.1)
+ * @version 1.67 - mgn_rollout_order: a node's place in a rollout; mgn_rollout_first is no longer read
  * @version 1.66 - mgn_addresses: the machine's own addresses, IPv4 and IPv6, as its agent last reported them (its
  *                 join, or an escrow state post), for the edge-versus-origin probe to time each one
  *                 (specs/slow_request_diagnosis_words.md WP4)
@@ -364,11 +365,11 @@ class ManagedNode extends SystemBase {
 		// Whether this node's incidents notify anyone (sends_alerts()): 'on', 'off', or empty for
 		// by where it is hosted, which is off for a box in our test cloud account.
 		'mgn_alerts'              => array('type'=>'varchar(8)'),
-		// Deploy to all managed nodes applies a release here first, and the rest
-		// of the fleet only once every node marked so has taken it well
-		// (StagedRolloutRunner::deploy_all_plan). Mark sites you would least
-		// mind breaking.
+		// No longer read: a node's place in a rollout is mgn_rollout_order.
 		'mgn_rollout_first'       => array('type'=>'bool', 'default'=>false, 'is_nullable'=>false),
+		// Where this node comes in a rollout: lower first. Empty: after every
+		// numbered node, in the order the list shows (StagedRolloutRunner::deploy_all_plan).
+		'mgn_rollout_order'       => array('type'=>'int4', 'is_nullable'=>true),
 		// When the host verified this site's container gone (Permanently Delete Site).
 		'mgn_site_removed_time'   => array('type'=>'timestamp(6)'),
 		// Whether the node detail Console tab may run an ad-hoc command here.

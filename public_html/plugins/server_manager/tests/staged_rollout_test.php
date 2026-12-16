@@ -244,23 +244,43 @@ $nosite->save();
 
 $plan = StagedRolloutRunner::deploy_all_plan(array($mgr, $a1, $off, $no_word, $nosite, $a2));
 $plan_ids = array_map(function ($n) { return (int)$n->key; }, $plan['nodes']);
-check($plan_ids === array((int)$a1->key, (int)$a2->key, (int)$mgr->key),
-	'the plan covers every eligible site, with the management node last', json_encode($plan_ids));
+check($plan_ids === array((int)$mgr->key, (int)$a1->key, (int)$a2->key),
+	'the plan covers every eligible site; with no Deploy order set, in the order they come', json_encode($plan_ids));
 $left = array_column($plan['left_out'], 'reason', 'name');
 check(isset($left[$off->get('mgn_name')]) && $left[$off->get('mgn_name')] === 'it is disabled'
 	&& isset($left[$no_word->get('mgn_name')]) && count($left) === 2,
 	'a disabled node and one that cannot take an apply are listed as left out; a node with no site is not listed', json_encode($left));
 
-// How far a publish is rolled out: the first stage alone, or both (specs/release_from_one_page.md WP2, WP3).
-check(StagedRolloutRunner::plan_stages($plan, 'first') === array(array((int)$a1->key)), 'the first stage alone is the first stage\'s nodes',
-	json_encode(StagedRolloutRunner::plan_stages($plan, 'first')));
-check(StagedRolloutRunner::plan_stages($plan, 'all') === array(array((int)$a1->key), array((int)$a2->key, (int)$mgr->key)), 'both stages are the plan whole');
-check(StagedRolloutRunner::posted_stages(array()) === '', 'no box ticked: published, nothing upgraded');
-check(StagedRolloutRunner::posted_stages(array('deploy_first' => '1')) === 'first', 'the first box: the first stage');
-check(StagedRolloutRunner::posted_stages(array('deploy_first' => '1', 'deploy_rest' => '1')) === 'all', 'both boxes: both stages');
-check(StagedRolloutRunner::posted_stages(array('deploy_rest' => '1')) === null, 'the second box without the first is refused');
-check(StagedRolloutRunner::posted_stages(array('deploy_all' => '1')) === 'all', 'the one box of a single-stage site is everything');
-
+// Which nodes a publish is rolled out to: the boxes ticked on its form.
+$k = function ($n) { return (int)$n->key; };
+check(StagedRolloutRunner::plan_stages($plan, 'all') === array(array($k($mgr)), array($k($a1)), array($k($a2))), 'all: every node, one at a time in the plan\'s order');
+check(StagedRolloutRunner::plan_stages($plan, 'first') === array(array($k($mgr))), 'first: the first node in order alone');
+check(StagedRolloutRunner::plan_stages($plan, array($k($a2), $k($mgr))) === array(array($k($mgr)), array($k($a2))), 'chosen nodes: those, still in the plan\'s order');
+check(StagedRolloutRunner::plan_stages($plan, '') === array() && StagedRolloutRunner::plan_stages($plan, array()) === array(), 'no choice is no node, never all of them');
+check(StagedRolloutRunner::posted_nodes(array(), $plan) === '', 'no box ticked: published, nothing upgraded');
+check(StagedRolloutRunner::posted_nodes(array('deploy_node_' . $k($a1) => '1'), $plan) === array($k($a1)), 'one box: that node');
+check(StagedRolloutRunner::posted_nodes(array('deploy_node_' . $k($a1) => '1', 'deploy_node_' . $k($a2) => '1', 'deploy_node_' . $k($mgr) => '1'), $plan) === array($k($mgr), $k($a1), $k($a2)),
+	'every box ticked is those ids, not all: a node left out when the boxes were shown does not join later');
+$threw = '';
+try { StagedRolloutRunner::plan_stages($plan, array($k($off), $k($a2))); } catch (StagedRolloutException $e) { $threw = $e->getMessage(); }
+check(strpos($threw, (string)$off->get('mgn_name')) !== false && strpos($threw, 'nothing was started') !== false,
+	'a node chosen that can no longer take a rollout refuses the whole rollout by name: the nodes after it are not started untried', $threw);
+check(StagedRolloutRunner::missing_from_plan($plan, 'all') === array() && StagedRolloutRunner::missing_from_plan($plan, array($k($a1))) === array(), 'all, and ids the plan holds, miss nothing');
+$threw = '';
+try { StagedRolloutRunner::request_deploy('9.9.2', '', null); } catch (StagedRolloutException $e) { $threw = $e->getMessage(); }
+check($threw !== '', 'a rollout asked for with no node is refused, never recorded as all');
+check(StagedRolloutRunner::posted_nodes(array('deploy_all' => '1'), $plan) === 'all', 'the one box a long list shows is all');
+check(StagedRolloutRunner::posted_nodes(array('deploy_node_' . $k($off) => '1', 'deploy_node_999999999' => '1', 'deploy_select_all' => '1'), $plan) === '',
+	'a box for a node outside the plan (left out, or made up) is not a choice; Select all alone ticks nothing');
+ob_start(); StagedRolloutRunner::node_boxes(new FormWriterV2HTML5('srl_boxes'), $plan); $boxes = ob_get_clean();
+check(strpos($boxes, 'name="deploy_select_all"') !== false && substr_count($boxes, 'name="deploy_node_') === 3 && strpos($boxes, 'name="deploy_all"') === false
+	&& strpos($boxes, 'checked') === false && strpos($boxes, 'Left out: ' . htmlspecialchars($off->get('mgn_name'))) !== false,
+	'up to twenty nodes: Select all and an unticked box for each, the left-out named');
+$many = $plan; while (count($many['nodes']) <= StagedRolloutRunner::NODE_BOXES_MAX) { $many['nodes'][] = $a1; }
+ob_start(); StagedRolloutRunner::node_boxes(new FormWriterV2HTML5('srl_boxes2'), $many); $boxes = ob_get_clean();
+check(strpos($boxes, 'name="deploy_all"') !== false && strpos($boxes, 'Publish to all nodes') !== false && strpos($boxes, 'deploy_node_') === false,
+	'past twenty: the one box, Publish to all nodes');
+check(StagedRolloutRunner::stages_of(array('7', 7, 0, 'x', 9)) === array(7, 9) && StagedRolloutRunner::stages_of(array()) === '', 'chosen ids are passed on as whole numbers, once each');
 check(StagedRolloutRunner::stages_of(true) === 'all' && StagedRolloutRunner::stages_of('all') === 'all' && StagedRolloutRunner::stages_of('first') === 'first'
 	&& StagedRolloutRunner::stages_of('') === '' && StagedRolloutRunner::stages_of(false) === '' && StagedRolloutRunner::stages_of(null) === '',
 	'a rollout choice passed on is none, first or all; a recorded yes with no stages named is all');
@@ -557,22 +577,20 @@ $t2 = $mk('test2');
 $r1 = $mk('rest1');
 $r2 = $mk('rest2');
 $r3 = $mk('rest3');
-foreach (array($t1, $t2) as $n) { $n->set('mgn_rollout_first', true); $n->save(); }
+$t1->set('mgn_rollout_order', 2); $t1->save();
+$t2->set('mgn_rollout_order', 1); $t2->save();
 // r1 and r2 are containers on one Docker host; r3 is a machine of its own.
 foreach (array($r1, $r2) as $n) { $n->set('mgn_mgh_managed_host_id', $host->key); $n->save(); }
 
 $plan = StagedRolloutRunner::deploy_all_plan(array($mgr, $r1, $t2, $r2, $t1, $r3));
 $ids = function (array $nodes) { return array_map(function ($n) { return (int)$n->key; }, $nodes); };
-check($ids($plan['first']) === array((int)$t2->key, (int)$t1->key)
-	&& $ids($plan['rest']) === array((int)$r1->key, (int)$r2->key, (int)$r3->key, (int)$mgr->key),
-	'the plan takes the nodes marked Test releases here first, then the rest, management nodes last', json_encode(array($ids($plan['first']), $ids($plan['rest']))));
+check($ids($plan['nodes']) === array((int)$t2->key, (int)$t1->key, (int)$mgr->key, (int)$r1->key, (int)$r2->key, (int)$r3->key),
+	'the plan takes the nodes in their Deploy order, then the ones with none in the order they come', json_encode($ids($plan['nodes'])));
+check($ids($plan['first']) === array((int)$t2->key) && count($plan['rest']) === 5, 'first is the first of them');
 $said = StagedRolloutRunner::deploy_all_description($plan);
-check(strpos($said, $t2->get('mgn_name') . ', ' . $t1->get('mgn_name') . ' first, at once') !== false
-	&& strpos($said, 'one at a time on each machine') !== false && strpos($said, 'Left out') === false,
+check(strpos($said, 'one node at a time, in this order: ' . $t2->get('mgn_name') . ', ' . $t1->get('mgn_name')) !== false && strpos($said, 'Left out') === false,
 	'and the pages say so', $said);
-$unmarked = StagedRolloutRunner::deploy_all_plan(array($r1, $r3, $mgr));
-check($ids($unmarked['first']) === array((int)$r1->key) && $ids($unmarked['rest']) === array((int)$r3->key, (int)$mgr->key),
-	'with no node marked, the first site is the test site: a release never goes everywhere untried', json_encode($ids($unmarked['first'])));
+$plan['first'] = array($t2, $t1);
 
 $prior = StagedRollout::running();
 if ($prior) { StagedRolloutRunner::stop($prior, null); }
