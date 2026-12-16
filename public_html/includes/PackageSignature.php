@@ -37,6 +37,7 @@
  * The rule lives in core because the reader runs on nodes where the publisher
  * plugin is not active.
  *
+ * @version 1.13 - an unknown_key verdict says whether the signing key is one this machine retired (PackageVerdict::$retired)
  * @version 1.12 - carriesTrustedListing(): whether a key this machine trusts signed the package's listing, edited since or not
  * @version 1.11 - excluded(): under public_html/plugins/<name>/vendor/ only .git folders and .gitignore files
  *                 are left out, so a library's cache/, logs/ or uploads/ folder is signed (specs/plugin_own_vendor.md WP1)
@@ -626,9 +627,11 @@ class PackageSignature {
 		if ($verified_by === null) {
 			foreach ($own_keys ? self::nodeRetired()['release'] : array() as $key) {
 				if (sodium_crypto_sign_verify_detached($signature, $body, $key)) {
-					return new PackageVerdict(self::UNKNOWN_KEY,
+					$verdict = new PackageVerdict(self::UNKNOWN_KEY,
 						'the manifest is signed by a release key this machine has retired (' . substr(base64_encode($key), 0, 12)
 						. '...): a release signed only by a retired key is never installed; install a newer release');
+					$verdict->retired = true;
+					return $verdict;
 				}
 			}
 			return new PackageVerdict(self::UNKNOWN_KEY,
@@ -1390,6 +1393,8 @@ class PackageVerdict {
 	 *                 keys_proven['trust'] for persistProvenKeys().
 	 */
 	public $trust = null;
+	/** @var bool On `unknown_key`: the signing key is one this machine held and retired, not a stranger's. */
+	public $retired = false;
 
 	public function __construct(string $verdict, string $detail, string $root = '',
 			?string $key = null, ?string $file = null, int $files = 0) {

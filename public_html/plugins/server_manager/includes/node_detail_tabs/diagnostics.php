@@ -12,6 +12,7 @@
  *
  * In scope: $node, $page, $session, $base_url, $may_change.
  *
+ * @version 1.18 - The machine: Package signatures, what the site's signature check says of each plugin and theme (package_signatures, agent 1.150.11)
  * @version 1.17 - The machine: Vault counts, how the site's vaults are opened, as counts (vault_unlocker_counts)
  * @version 1.16 - The machine: Validations, the site's settings checks (site_validations, agent 1.150.2)
  * @version 1.15 - the converger journal form reads an earlier part of the last week, or counts a marker (unit_journal window, agent 1.149.4)
@@ -46,7 +47,7 @@
 <?php foreach (['nodeActionDiskUsage' => 'disk_usage', 'nodeActionLargestFiles' => 'largest_files', 'nodeActionListeningSockets' => 'listening_sockets',
 	'nodeActionContainerInventory' => 'container_inventory', 'nodeActionSpamLearning' => 'mailbox_status', 'nodeActionRelayStatus' => 'relay_status',
 	'nodeActionSiteStateReport' => 'site_state_report', 'nodeActionNetHealth' => 'net_health',
-	'nodeActionWebWorkers' => 'web_workers', 'nodeActionVaultCounts' => 'vault_unlocker_counts', 'nodeActionQuietCheck' => 'quiet_check', 'nodeActionSiteValidations' => 'site_validations'] as $form_id => $form_action) { ?>
+	'nodeActionWebWorkers' => 'web_workers', 'nodeActionVaultCounts' => 'vault_unlocker_counts', 'nodeActionPackageSignatures' => 'package_signatures', 'nodeActionQuietCheck' => 'quiet_check', 'nodeActionSiteValidations' => 'site_validations'] as $form_id => $form_action) { ?>
 <form id="<?php echo $form_id; ?>" method="post" action="<?php echo $base_url; ?>" hidden>
 	<input type="hidden" name="action" value="<?php echo $form_action; ?>">
 	<?php echo SmAdminCsrf::field(); ?>
@@ -112,6 +113,9 @@ if (JobCommandBuilder::has_primitive($node, 'web_workers')) {
 }
 if (JobCommandBuilder::has_primitive($node, 'vault_unlocker_counts') && $node->hosts_site()) {
 	$machine_qs[] = array('nodeActionVaultCounts', 'Vault counts', 'How the site\'s encryption vaults are opened, as counts: vaults by kind, unlock methods by type, accounts whose vault a passphrase still opens, and removed passphrases not yet wiped. No account is named.');
+}
+if (JobCommandBuilder::has_primitive($node, 'package_signatures') && $node->hosts_site()) {
+	$machine_qs[] = array('nodeActionPackageSignatures', 'Package signatures', 'What the site\'s own signature check says of its core and of each plugin and theme: signed, unsigned, signed by a key the site does not trust, or changed since signing. A folder the site does not know as a package is counted, not named. No key or file is named. Asked at most once in ten minutes: a second press shows the last answer.');
 }
 if (JobCommandBuilder::has_primitive($node, 'quiet_check')) {
 	$machine_qs[] = array('nodeActionQuietCheck', 'Anyone busy', 'Whether anyone is using the machine or its site now: logins, signed-in visitors, forms sent, installs, backups, long queries, mail sent. What the automatic reboot asks first; counts only.');

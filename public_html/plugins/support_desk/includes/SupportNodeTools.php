@@ -27,6 +27,7 @@
  * is off, in the node's words, and the node refuses them anyway); the
  * thread's live-read consent; and the per-thread daily allowance.
  *
+ * @version 0.4.5 - an ask naming a parameter its word does not take is refused before a daily read is spent
  * @version 0.4.4 - page_probe returns the page's outline: the code's own words on it
  * @version 0.4.3 - a read refused because the management node is busy says so, and nothing was queued
  * @version 0.4.2 - the log_table_tail description names the mailbox log's two tables
@@ -174,6 +175,12 @@ class SupportNodeTools {
 		if (!in_array($word, self::offered($node), true)) {
 			SupportGaps::noteMissingWord($node, $word);
 			return array('content' => "The site's agent does not offer '$word' (agent " . AgentVocabulary::version($node) . ').', 'is_error' => true);
+		}
+		// Before a read is spent: an ask naming a parameter the word does not
+		// take never leaves, so it costs the thread nothing.
+		$unknown = ObserveWordAsk::unknownParameter($word, $input);
+		if ($unknown !== null) {
+			return array('content' => 'Refused: ' . $unknown, 'is_error' => true);
 		}
 		$per_day = SupportDesk::intSetting('support_desk_node_reads_per_thread', 20);
 		if (!SupportThread::takeNodeRead((int)$thread->key, $per_day)) {

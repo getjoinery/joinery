@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.200 - build_package_signatures (agent 1.150.11): what a site's signature check says of its core and of each
+ *                 plugin and theme folder, a verdict word each
  * @version 1.199 - build_disable_root_login, its primitive form and disable_root_login_refusal are gone: no agent word
  *                 turns root login off (specs/remove_emergency_root_access.md)
  * @version 1.198 - SITE_LOG_FILES reads the agent's own log file (agent, agent 1.150.9): where the agent runs in a site container; a host answers that it is in the journal
@@ -4144,6 +4146,30 @@ class JobCommandBuilder {
 
 	public static function build_vault_unlocker_counts_primitive($node) {
 		return ['primitive' => 'vault_unlocker_counts', 'params' => []];
+	}
+
+	/**
+	 * What the site's own signature check says of its code (agent 1.150.11):
+	 * one verdict word for core and one for each plugin and theme folder. The
+	 * node's package_signatures.php names a folder only when the site knows it
+	 * as a package, and counts every other; it never sends a key, a path or a
+	 * file name. No parameters, no log-access check: the site's code is not
+	 * member data.
+	 */
+	public static function build_package_signatures($node) {
+		if (!$node->hosts_site()) {
+			throw new Exception("Node '{$node->get('mgn_slug')}' has no site of its own, so it has no packages to check.");
+		}
+		if (!self::has_primitive($node, 'package_signatures')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot report its package signatures. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['package_signatures']));
+		}
+		return self::build_package_signatures_primitive($node);
+	}
+
+	public static function build_package_signatures_primitive($node) {
+		return ['primitive' => 'package_signatures', 'params' => []];
 	}
 
 	/**

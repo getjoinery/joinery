@@ -2435,6 +2435,90 @@ section('unit_journal and disk_usage: the two observe words land as bounded resu
 		&& count($d['data_root']['tree']['entries']) === JobResultProcessor::DISK_USAGE_MAX_ENTRIES
 		&& $d['data_root']['tree']['entries'][0] === array('path' => 'sites/x/uploads', 'bytes' => 20),
 		'its tree is capped and shaped as the site tree is', var_export($d['data_root']['tree']['entries'][0] ?? null, true));
+	check(is_array($d['data_root'] ?? null) && array_key_exists('image', $d['data_root']) && $d['data_root']['image'] === null
+		&& $d['var_lib_other_bytes'] === 'unknown',
+		'a script before the image and the /var/lib remainder keeps neither', var_export($d['data_root']['image'] ?? 'x', true));
+
+	// disk_usage.sh 1.4 (agent_disk_diagnosis WP2, WP3): the image a file-backed
+	// data root holds on the main disk, and /var/lib outside its named folders.
+	$img = function ($image, $other, $machine = array()) use ($uj_node, $envelope) {
+		$job = jrp_job($uj_node, 'disk_usage', $envelope(array(
+			'filesystem' => array('path' => '/var/www/html/x/public_html', 'used_bytes' => 100, 'total_bytes' => 200, 'avail_bytes' => 80),
+			'tree' => array('path' => '/var/www/html/x', 'total_bytes' => 90, 'partial' => false, 'entries' => array()),
+			'data_root' => array(
+				'filesystem' => array('path' => '/srv/joinery', 'used_bytes' => 30, 'total_bytes' => 64, 'avail_bytes' => 34),
+				'tree' => array('path' => '/srv/joinery', 'total_bytes' => 30, 'partial' => false, 'entries' => array()),
+				'image' => $image, 'depth' => 3),
+			'machine' => $machine, 'var_lib_other_bytes' => $other, 'generated_at' => 1790050543,
+		)));
+		JobResultProcessor::process($job);
+		return json_decode((string)$job->get('mjb_result'), true);
+	};
+	$d = $img(array('path' => '/srv/joinery.img', 'allocated_bytes' => 64, 'owner' => 'root'), 12345);
+	check($d['data_root']['image'] === array('path' => '/srv/joinery.img', 'allocated_bytes' => 64) && $d['var_lib_other_bytes'] === 12345,
+		'the image keeps the compiled path and one figure, and the /var/lib remainder is one number', var_export($d['data_root']['image'] ?? null, true));
+	$d = $img(array('path' => '/home/alice/disk.img', 'allocated_bytes' => 64), 'unknown');
+	check($d['data_root']['image'] === null && $d['var_lib_other_bytes'] === 'unknown',
+		'an image under any other path is not kept, and an unread remainder stays unknown', var_export($d['data_root']['image'] ?? null, true));
+	$d = $img('none', '/var/lib/secret-tool');
+	check($d['data_root']['image'] === null && $d['var_lib_other_bytes'] === 'unknown',
+		'no image is none, and the remainder is never text', var_export($d['var_lib_other_bytes'] ?? null, true));
+	$d = $img('none', 1, array_fill(0, 60, array('path' => '/var/lib/x', 'bytes' => 1)));
+	check(count($d['machine']) === JobResultProcessor::DISK_USAGE_MAX_MACHINE && JobResultProcessor::DISK_USAGE_MAX_MACHINE >= 25,
+		'the machine list holds the script\'s twenty-five names and is still capped', (string)count($d['machine']));
+}
+
+section('package_signatures: verdict words, names of a checked shape, counts, and nothing else');
+{
+	$ps = JobResultProcessor::package_signatures_from_output("PHP Warning: noise\n" . 'SIGNATURES=' . json_encode(array(
+		'version' => 1, 'core' => 'signed', 'more' => 3, 'detail' => 'the manifest is signed by a release key (AbCdEf012345...)',
+		'packages' => array(
+			array('kind' => 'plugin', 'name' => 'store', 'verdict' => 'unknown_key', 'retired' => true, 'file' => 'includes/X.php', 'key' => 'AbCdEf012345'),
+			array('kind' => 'plugin', 'name' => 'mailbox', 'verdict' => 'unknown_key'),
+			array('kind' => 'theme', 'name' => 'look', 'verdict' => 'unsigned', 'style' => true),
+			array('kind' => 'plugin', 'name' => 'good', 'verdict' => 'signed', 'retired' => true, 'style' => true),
+			array('kind' => 'plugin', 'name' => 'odd', 'verdict' => 'the manifest lists /var/www/x'),
+			array('kind' => 'plugin', 'name' => 'Alice Tax 2026', 'verdict' => 'unsigned'),
+			array('kind' => 'plugin', 'name' => '../../etc', 'verdict' => 'unsigned'),
+			array('kind' => 'host', 'name' => 'store', 'verdict' => 'signed'),
+			'not a row',
+		),
+		'unnamed' => array('plugin' => array('unsigned' => 2, 'a sentence' => 4, 'tampered' => 'many', 'signed' => 0), 'home' => array('unsigned' => 9)),
+	)) . "\n");
+	check($ps['read'] === true && $ps['core'] === 'signed' && $ps['more'] === 3, 'the answer is read from its line, past any noise');
+	check($ps['packages'][0] === array('kind' => 'plugin', 'name' => 'store', 'verdict' => 'unknown_key', 'retired' => true),
+		'a row keeps its kind, name, verdict and whether the key was retired: a file and a key the node sent are dropped', var_export($ps['packages'][0], true));
+	check($ps['packages'][1] === array('kind' => 'plugin', 'name' => 'mailbox', 'verdict' => 'unknown_key', 'retired' => false),
+		'an unknown key with nothing said is not called retired');
+	check($ps['packages'][2] === array('kind' => 'theme', 'name' => 'look', 'verdict' => 'unsigned', 'style' => true), 'a styling theme says so');
+	check($ps['packages'][3] === array('kind' => 'plugin', 'name' => 'good', 'verdict' => 'signed'),
+		'retired belongs to unknown_key and style to a theme: neither is kept elsewhere', var_export($ps['packages'][3], true));
+	check($ps['packages'][4] === array('kind' => 'plugin', 'name' => 'odd', 'verdict' => 'unknown'), 'a verdict that is not one of the words is unknown, never the text');
+	check(count($ps['packages']) === 5 && $ps['dropped'] === 4,
+		'a name out of shape, a kind that is neither plugin nor theme and a row that is not one are dropped and counted', count($ps['packages']) . '/' . $ps['dropped']);
+	check($ps['unnamed'] === array('plugin' => array('unsigned' => 2)), 'the counts keep a known kind, a known word and a whole number above zero', var_export($ps['unnamed'], true));
+	check(!array_diff(array_keys($ps), array('read', 'core', 'packages', 'more', 'unnamed', 'dropped', 'verdict')) && strpos(json_encode($ps), 'AbCdEf') === false,
+		'nothing else the node sent is kept');
+	check(strpos($ps['verdict'], '3 named packages are not signed by a key this site trusts (2 by a key it does not know)') === 0
+		&& strpos($ps['verdict'], '1 unsigned theme holds only styling.') !== false && strpos($ps['verdict'], '2 folders or files') !== false,
+		'the first line counts what is not signed, apart from styling themes', $ps['verdict']);
+	$clean = JobResultProcessor::sanitise_package_signatures(array('core' => 'signed', 'packages' => array(array('kind' => 'plugin', 'name' => 'store', 'verdict' => 'signed'))));
+	check($clean['verdict'] === 'Core and every named package are signed by a key this site trusts.', 'a clean site says so in one line', $clean['verdict']);
+	$nokeys = JobResultProcessor::sanitise_package_signatures(array('core' => 'no_keys', 'packages' => array()));
+	check(strpos($nokeys['verdict'], 'holds no key') !== false, 'a site with no key says nothing could be judged', $nokeys['verdict']);
+	check(JobResultProcessor::package_signatures_from_output('SIGNATURES={"version":1,"error":"run"}' . "\n") === array('read' => false)
+		&& JobResultProcessor::package_signatures_from_output('nothing here') === array('read' => false),
+		'a run that did not finish, or no line at all, is not read');
+	$many = array();
+	for ($i = 0; $i < JobResultProcessor::PACKAGE_SIGNATURES_MAX + 7; $i++) { $many[] = array('kind' => 'theme', 'name' => 't' . $i, 'verdict' => 'signed'); }
+	$capped = JobResultProcessor::sanitise_package_signatures(array('core' => 'signed', 'packages' => $many));
+	check(count($capped['packages']) === JobResultProcessor::PACKAGE_SIGNATURES_MAX && $capped['dropped'] === 7
+		&& JobResultProcessor::PACKAGE_SIGNATURES_MAX === PackageSignatureReport::MAX_NAMED, 'the list is capped here at the figure the site caps it at');
+	$ps_job = jrp_job($uj_node, 'package_signatures', "=== [Step 1/1] package_signatures ===\n" . json_encode(array('api_version' => '1.0', 'data' => array(
+		'output' => 'SIGNATURES={"version":1,"core":"signed","packages":[{"kind":"plugin","name":"store","verdict":"tampered"}],"more":0,"unnamed":{}}' . "\n"))));
+	JobResultProcessor::process($ps_job);
+	$stored = json_decode((string)$ps_job->get('mjb_result'), true);
+	check(is_array($stored) && $stored['read'] === true && $stored['packages'][0]['verdict'] === 'tampered', 'a job stores the kept answer', var_export($stored, true));
 }
 
 section('reset_failed_unit: before and after, and a fresh host report behind an accepted reset');

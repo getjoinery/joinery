@@ -16,7 +16,13 @@ and how the site sends mail; never a setting that holds a key, an address or
 free text. A health check may ask the site's own payment, mail and hosting
 providers whether its saved keys open and its webhook is set up, read-only. It
 reports pass, warning or failure with a reason word, never an account id, key,
-domain or message. With it, the management node may also read the
+domain or message. A health check may also ask the site whether its own code is
+signed. It reports one word from a fixed list for Joinery itself and for each
+plugin and theme the site knows as a package, by the package's name (such as
+signed, not signed, changed since signing, or signed by a key the site does not
+trust, and then whether that key is one the site retired). A folder the site
+does not know as a package is counted, never named, and no key or file name is
+reported. With it, the management node may also read the
 logs and files listed below. The site's owner turns this on or off on
 the site's **Management Node** page (`/admin/admin_management_node`), under
 **Extra permissions: logs and host configuration**. It is off until the owner

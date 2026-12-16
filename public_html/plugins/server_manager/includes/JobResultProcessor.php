@@ -5,6 +5,9 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.193 - process_package_signatures (agent 1.150.11): a verdict word for core and for each named plugin and
+ *                  theme, counts for the rest, each held to its shape. disk_usage keeps a file-backed data root's
+ *                  image and what /var/lib holds outside its named folders (disk_usage.sh 1.4), and forty machine rows
  * @version 1.192 - disable_root_login results are gone with the word; host_report keeps sshd.deny_users, a value that is
  *                  exactly * among its names (specs/remove_emergency_root_access.md)
  * @version 1.191 - host_report keeps installed_leftovers: a number for each known retired thing still on the machine (host_report.sh 1.64)
@@ -4722,6 +4725,114 @@ HTML;
 		return 'No account holds browser-held content under a vault a passphrase opens, and no removed passphrase holds a wrapped secret.';
 	}
 
+	/** Named packages kept from a package_signatures answer; the site caps at the same figure. */
+	const PACKAGE_SIGNATURES_MAX = 200;
+
+	/** The kept answer of a package_signatures job, from its output text: the last SIGNATURES= line. Pure. */
+	public static function package_signatures_from_output(string $text): array {
+		$answer = null;
+		foreach (array_reverse(preg_split('/\r?\n/', $text)) as $line) {
+			$line = trim($line);
+			if (strpos($line, 'SIGNATURES=') !== 0) {
+				continue;
+			}
+			$decoded = json_decode(substr($line, strlen('SIGNATURES=')), true);
+			if (is_array($decoded)) {
+				$answer = $decoded;
+				break;
+			}
+		}
+		return self::sanitise_package_signatures($answer);
+	}
+
+	/**
+	 * A package_signatures answer (agent 1.150.11), held to its shape: a
+	 * verdict is a word of PackageSignatureReport::VERDICTS or unknown, a kind
+	 * is plugin or theme, a name fits the shape the site may send, and a count
+	 * is a whole number. A row that fails any of these is dropped and counted;
+	 * nothing else the node sent is kept. Pure; the processor test drives it.
+	 */
+	public static function sanitise_package_signatures($d) {
+		if (!is_array($d) || !isset($d['core']) || !is_array($d['packages'] ?? null)) {
+			return ['read' => false];
+		}
+		$word = function ($v) {
+			return is_string($v) && in_array($v, PackageSignatureReport::VERDICTS, true) ? $v : 'unknown';
+		};
+		$kinds = array_keys(PackageSignatureReport::MANIFESTS);
+		$packages = [];
+		$dropped = 0;
+		foreach (array_values($d['packages']) as $i => $row) {
+			if ($i >= self::PACKAGE_SIGNATURES_MAX) { $dropped++; continue; }
+			if (!is_array($row) || !in_array($row['kind'] ?? null, $kinds, true)
+					|| !is_string($row['name'] ?? null) || !preg_match(PackageSignatureReport::NAME_SHAPE, $row['name'])) {
+				$dropped++;
+				continue;
+			}
+			$kept = ['kind' => $row['kind'], 'name' => $row['name'], 'verdict' => $word($row['verdict'] ?? null)];
+			if ($kept['verdict'] === PackageSignature::UNKNOWN_KEY) { $kept['retired'] = !empty($row['retired']); }
+			if ($kept['kind'] === 'theme' && !empty($row['style'])) { $kept['style'] = true; }
+			$packages[] = $kept;
+		}
+		$unnamed = [];
+		foreach (is_array($d['unnamed'] ?? null) ? $d['unnamed'] : [] as $kind => $by_verdict) {
+			if (!in_array($kind, $kinds, true) || !is_array($by_verdict)) { continue; }
+			foreach ($by_verdict as $verdict => $n) {
+				if (is_string($verdict) && in_array($verdict, PackageSignatureReport::VERDICTS, true) && is_int($n) && $n > 0) {
+					$unnamed[$kind][$verdict] = $n;
+				}
+			}
+		}
+		$out = [
+			'read'     => true,
+			'core'     => $word($d['core']),
+			'packages' => $packages,
+			'more'     => (is_int($d['more'] ?? null) && $d['more'] > 0) ? $d['more'] : 0,
+			'unnamed'  => $unnamed,
+			'dropped'  => $dropped,
+		];
+		$out['verdict'] = self::package_signatures_verdict($out);
+		return $out;
+	}
+
+	/** One line a person reads first, from a sanitised package_signatures result. */
+	public static function package_signatures_verdict(array $r) {
+		$words = array_merge([$r['core']], array_column($r['packages'], 'verdict'));
+		if (in_array(PackageSignature::NO_KEYS, $words, true)) {
+			return 'This site holds no key to check its code against, so nothing could be judged.';
+		}
+		$not_signed = 0; $unknown_key = 0; $style = 0;
+		foreach ($r['packages'] as $p) {
+			if ($p['verdict'] === PackageSignature::SIGNED) { continue; }
+			if (!empty($p['style'])) { $style++; continue; }
+			$not_signed++;
+			if ($p['verdict'] === PackageSignature::UNKNOWN_KEY) { $unknown_key++; }
+		}
+		$uncounted = 0;
+		foreach ($r['unnamed'] as $by_verdict) { $uncounted += array_sum($by_verdict); }
+		$parts = [];
+		if ($r['core'] !== PackageSignature::SIGNED) { $parts[] = 'core answers ' . $r['core']; }
+		if ($not_signed > 0) {
+			$parts[] = $not_signed . ' named package' . ($not_signed === 1 ? ' is' : 's are') . ' not signed by a key this site trusts'
+				. ($unknown_key > 0 ? ' (' . $unknown_key . ' by a key it does not know)' : '');
+		}
+		if (!$parts) {
+			$line = 'Core and every named package are signed by a key this site trusts.';
+		} else {
+			$line = ucfirst(implode('; ', $parts)) . '.';
+		}
+		if ($style > 0) { $line .= ' ' . $style . ' unsigned theme' . ($style === 1 ? ' holds' : 's hold') . ' only styling.'; }
+		if ($uncounted > 0) { $line .= ' ' . $uncounted . ' folder' . ($uncounted === 1 ? '' : 's') . ' or file' . ($uncounted === 1 ? '' : 's') . ' the site does not know as a package ' . ($uncounted === 1 ? 'is' : 'are') . ' counted below, not named.'; }
+		return $line;
+	}
+
+	private static function process_package_signatures($job) {
+		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
+		$text = (is_array($data) && isset($data['output'])) ? (string)$data['output'] : '';
+		$job->set('mjb_result', json_encode(self::package_signatures_from_output($text)));
+		$job->save();
+	}
+
 	private static function process_vault_unlocker_counts($job) {
 		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
 		$job->set('mjb_result', json_encode(self::sanitise_vault_unlocker_counts($data)));
@@ -5905,6 +6016,12 @@ HTML;
 	/** Directories reported from a disk_usage walk; the script caps at the same figure. */
 	const DISK_USAGE_MAX_ENTRIES = 20;
 
+	/** Machine directories kept from a disk_usage answer: the script's compiled list is twenty-five. */
+	const DISK_USAGE_MAX_MACHINE = 40;
+
+	/** The one file a data root's image may be reported as (disk_usage.sh DATA_ROOT_IMAGE). */
+	const DISK_USAGE_IMAGE_PATH = '/srv/joinery.img';
+
 	/**
 	 * A disk_usage job's result: where the space went.
 	 *
@@ -5936,8 +6053,13 @@ HTML;
 			'data_root'    => $dr === null ? null : [
 				'filesystem' => self::disk_usage_filesystem(is_array($dr['filesystem'] ?? null) ? $dr['filesystem'] : []),
 				'tree'       => self::disk_usage_tree(is_array($dr['tree'] ?? null) ? $dr['tree'] : []),
+				'image'      => self::disk_usage_image($dr['image'] ?? null),
 			],
-			'machine'      => self::disk_usage_entries($decoded['machine'] ?? null),
+			'machine'      => self::disk_usage_entries($decoded['machine'] ?? null, self::DISK_USAGE_MAX_MACHINE),
+			// What /var/lib holds outside the folders the script names
+			// (disk_usage.sh 1.4): a byte count, or null where it was not
+			// measured or the script predates it.
+			'var_lib_other_bytes' => self::host_report_count($decoded['var_lib_other_bytes'] ?? null),
 			'generated_at' => self::host_report_count($decoded['generated_at'] ?? null),
 		]));
 		$job->save();
@@ -5951,6 +6073,16 @@ HTML;
 			'total_bytes' => self::host_report_count($fs['total_bytes'] ?? null),
 			'avail_bytes' => self::host_report_count($fs['avail_bytes'] ?? null),
 		];
+	}
+
+	/**
+	 * A file-backed data root's image (disk_usage.sh 1.4): the space it holds
+	 * on the main disk. Kept only for the one compiled path; null for "none",
+	 * an older script, or any other path a node names.
+	 */
+	private static function disk_usage_image($v) {
+		if (!is_array($v) || ($v['path'] ?? null) !== self::DISK_USAGE_IMAGE_PATH) { return null; }
+		return ['path' => self::DISK_USAGE_IMAGE_PATH, 'allocated_bytes' => self::host_report_count($v['allocated_bytes'] ?? null)];
 	}
 
 	/** A disk_usage tree: its root, its total, whether the walk was partial, and its capped entries. */
@@ -5971,10 +6103,10 @@ HTML;
 	}
 
 	/** A list of {path, bytes}, capped, with anything else in it dropped. */
-	private static function disk_usage_entries($in) {
+	private static function disk_usage_entries($in, $max = self::DISK_USAGE_MAX_ENTRIES) {
 		if (!is_array($in)) { return []; }
 		$out = [];
-		foreach (array_slice(array_values($in), 0, self::DISK_USAGE_MAX_ENTRIES) as $e) {
+		foreach (array_slice(array_values($in), 0, $max) as $e) {
 			if (!is_array($e)) { continue; }
 			$path = self::disk_usage_path($e['path'] ?? '');
 			if ($path === 'unknown') { continue; }

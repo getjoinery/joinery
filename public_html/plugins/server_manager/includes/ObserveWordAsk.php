@@ -17,6 +17,9 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.10.0 - an ask naming a parameter its word does not take is refused, naming the ones it takes (KEYS):
+ *                   it was dropped unsaid, so disk_usage asked about a path answered about the site tree.
+ *                   package_signatures: what the signature check says of each plugin and theme, no parameters
  * @version 1.9.0 - vault_unlocker_counts: counts of the site's vaults and unlock rows, no parameters
  * @version 1.8.0 - site_validations, asked at most once in ten minutes per node: a second ask gets the last job
  *                  (specs/site_validations_report.md WP4)
@@ -40,7 +43,26 @@ class ObserveWordAsk {
 		'unit_journal', 'site_converger', 'file_head', 'disk_usage', 'largest_files', 'schema_probe',
 		'page_probe', 'container_inventory', 'listening_sockets', 'site_state_report', 'net_health',
 		'web_workers', 'mailbox_status', 'relay_status', 'quiet_check', 'mail_log_summary', 'site_validations',
-		'vault_unlocker_counts',
+		'vault_unlocker_counts', 'package_signatures',
+	);
+
+	/**
+	 * The parameters each word reads, and no others: build() refuses an ask
+	 * naming any other. A word not listed takes none. Without this an unknown
+	 * parameter was dropped and the ask answered about something else, with
+	 * nothing to say so. A test holds this list to what build() reads.
+	 */
+	const KEYS = array(
+		'site_log'         => array('file', 'previous', 'lines'),
+		'site_log_count'   => array('since'),
+		'log_table_tail'   => array('table', 'rows', 'event', 'hours', 'kind', 'older_than_hours'),
+		'unit_journal'     => array('unit', 'lines', 'ago_minutes', 'window_minutes', 'count'),
+		'site_converger'   => array('site', 'lines'),
+		'file_head'        => array('file', 'lines', 'site'),
+		'schema_probe'     => array('table'),
+		'page_probe'       => array('page', 'viewer'),
+		'mailbox_status'   => array('domain'),
+		'mail_log_summary' => array('hours'),
 	);
 
 	/**
@@ -48,9 +70,10 @@ class ObserveWordAsk {
 	 * within them queues nothing and gets the last job: its answer, its
 	 * failure, or still waiting. site_validations calls the site's payment
 	 * and mail providers with its keys, and each call lands in the owner's
-	 * provider logs.
+	 * provider logs. package_signatures makes the site hash its whole code
+	 * tree, and nothing on the node spaces the asks.
 	 */
-	const ONCE_IN_MINUTES = array('site_validations' => 10);
+	const ONCE_IN_MINUTES = array('site_validations' => 10, 'package_signatures' => 10);
 
 	/** The older observe word a builder may send instead, to an agent that predates the word asked for. */
 	const OLDER_NAMES = array('mailbox_status' => array('spam_learning_status'));
@@ -92,6 +115,10 @@ class ObserveWordAsk {
 	public static function build($node, string $word, array $in): array {
 		if (!in_array($word, self::WORDS, true)) {
 			throw new Exception("'$word' is not an observe word that can be asked from here.");
+		}
+		$unknown = self::unknownParameter($word, $in);
+		if ($unknown !== null) {
+			throw new Exception($unknown);
 		}
 		switch ($word) {
 			case 'site_log':
@@ -150,6 +177,7 @@ class ObserveWordAsk {
 				break;
 			case 'relay_status':        $built = JobCommandBuilder::build_relay_status($node); break;
 			case 'site_validations':    $built = JobCommandBuilder::build_site_validations($node); break;
+			case 'package_signatures':  $built = JobCommandBuilder::build_package_signatures($node); break;
 			case 'mail_log_summary':
 				$built = JobCommandBuilder::build_mail_log_summary($node, isset($in['hours']) && $in['hours'] !== '' ? $in['hours'] : 24);
 				break;
@@ -164,6 +192,24 @@ class ObserveWordAsk {
 			throw new Exception("The plane built something other than '$word' for it, so it was not queued.");
 		}
 		return $built;
+	}
+
+	/**
+	 * Why an ask is refused for naming a parameter its word does not take
+	 * (KEYS), or null when every one is the word's own. A caller that spends
+	 * something per ask (the support desk's daily reads) asks this first.
+	 */
+	public static function unknownParameter(string $word, array $in): ?string {
+		$takes = self::KEYS[$word] ?? array();
+		foreach (array_keys($in) as $key) {
+			if (!in_array($key, $takes, true)) {
+				// The key is the caller's text: only its safe characters are said back.
+				$shown = substr(preg_replace('/[^A-Za-z0-9_.-]/', '', (string)$key), 0, 40);
+				return "'$word' does not take '" . $shown . "'. "
+					. ($takes ? 'It takes: ' . implode(', ', $takes) . '.' : 'It takes no parameters.');
+			}
+		}
+		return null;
 	}
 
 	/**

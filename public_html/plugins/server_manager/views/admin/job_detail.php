@@ -6,6 +6,9 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.67 - package_signatures: what the site's signature check says of core and of each plugin and theme, what is not signed first
+ * @version 1.66 - Disk usage: what a file-backed data root sets aside on the main disk beside what is used inside it,
+ *                and what /var/lib holds outside its named folders (disk_usage.sh 1.4)
  * @version 1.65 - no result card for disable_root_login: the word is gone (specs/remove_emergency_root_access.md)
  * @version 1.64 - Site log: a log the host keeps in the journal names its own unit (the agent's log as well as the converger's)
  * @version 1.63 - Mailbox status: each Setup check says which fix Setup offers for it
@@ -1579,6 +1582,56 @@ if ($result) {
 		echo '<pre class="svm-logbox">' . htmlspecialchars(SmSecretRedactor::redact((string)$result_data['text'])) . '</pre>'
 			. '<div class="card-footer small text-muted">A line whose setting names a credential is shown as the setting alone; the node never sent its value.</div></div>';
 		$result_data = null;
+	} elseif (is_array($result_data) && $job_type === 'package_signatures' && !empty($result_data['read'])) {
+		// Words and checked names only (agent 1.150.11): what the site's own signature check says.
+		$ps_says = array(
+			'signed' => 'signed', 'unsigned' => 'not signed', 'unknown_key' => 'signed by a key this site does not trust',
+			'no_keys' => 'the site has no key to check against', 'tampered' => 'a file changed since signing',
+			'extra_file' => 'a file the signing does not list', 'missing_file' => 'a signed file is missing',
+			'unreadable' => 'the signing record cannot be read', 'unlogged' => 'signed, not shown in the public log',
+			'unauthorized_keys' => 'changes the trusted keys without the authority to', 'wrong_release' => 'signing record is another release\'s',
+			'unknown' => 'unknown',
+		);
+		$ps_word = function ($row) use ($ps_says) {
+			$w = (string)($row['verdict'] ?? 'unknown');
+			$text = $ps_says[$w] ?? 'unknown';
+			if ($w === 'unknown_key') { $text .= !empty($row['retired']) ? ' (one it retired)' : ' (one it never held)'; }
+			if (!empty($row['style'])) { $text .= '; holds only styling'; }
+			return $text;
+		};
+		$ps_core = (string)($result_data['core'] ?? 'unknown');
+		$ps_packages = is_array($result_data['packages'] ?? null) ? $result_data['packages'] : array();
+		$ps_bad = $ps_core !== 'signed';
+		foreach ($ps_packages as $ps_row) {
+			if (($ps_row['verdict'] ?? '') !== 'signed' && empty($ps_row['style'])) { $ps_bad = true; }
+		}
+		echo '<div class="card mb-3"><div class="card-header"><strong>Package signatures</strong></div><div class="card-body">'
+			. '<div class="mb-2 ' . ($ps_bad ? 'text-warning' : '') . '">' . htmlspecialchars((string)($result_data['verdict'] ?? '')) . '</div>'
+			. '<table class="table table-sm mb-2"><thead><tr><th>Package</th><th>Kind</th><th>The site\'s check says</th></tr></thead><tbody>'
+			. '<tr><td>Joinery</td><td>core</td><td>' . htmlspecialchars($ps_word(array('verdict' => $ps_core))) . '</td></tr>';
+		foreach ($ps_packages as $ps_row) {
+			echo '<tr><td><code>' . htmlspecialchars((string)($ps_row['name'] ?? '')) . '</code></td><td>' . htmlspecialchars((string)($ps_row['kind'] ?? ''))
+				. '</td><td>' . htmlspecialchars($ps_word($ps_row)) . '</td></tr>';
+		}
+		echo '</tbody></table>';
+		if ((int)($result_data['more'] ?? 0) > 0) {
+			echo '<p class="small text-muted mb-2">' . (int)$result_data['more'] . ' more named package(s) were left out of the list; what is not signed is listed first.</p>';
+		}
+		$ps_unnamed = is_array($result_data['unnamed'] ?? null) ? $result_data['unnamed'] : array();
+		if ($ps_unnamed) {
+			echo '<p class="mb-1 text-muted small">In the plugin and theme folders, and not known to the site as a package (counted, never named)</p><table class="table table-sm mb-2"><tbody>';
+			foreach ($ps_unnamed as $ps_kind => $ps_by) {
+				foreach ((is_array($ps_by) ? $ps_by : array()) as $ps_v => $ps_n) {
+					echo '<tr><td>' . (int)$ps_n . ' in the ' . htmlspecialchars((string)$ps_kind) . ' folder</td><td>' . htmlspecialchars($ps_says[$ps_v] ?? 'unknown') . '</td></tr>';
+				}
+			}
+			echo '</tbody></table>';
+		}
+		if ((int)($result_data['dropped'] ?? 0) > 0) {
+			echo '<p class="small text-muted mb-0">' . (int)$result_data['dropped'] . ' row(s) the node sent were not in the shape this page keeps, and were dropped.</p>';
+		}
+		echo '</div></div>';
+		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'vault_unlocker_counts' && !empty($result_data['read'])) {
 		// Counts only (agent 1.150.4): every value was held to a whole number.
 		$vc = function ($v) { return $v === null ? '—' : number_format((int)$v); };
@@ -1751,10 +1804,32 @@ if ($result) {
 				. htmlspecialchars($fmt($dr_fs['avail_bytes'] ?? null)) . ' free'
 				. (!empty($dr_tree['partial']) ? ' <small class="text-muted">(the walk could not read everything, so these are a floor)</small>' : '')
 				. '</p>';
+			// A file-backed data root's image is set aside whole, so /srv
+			// below reads as its full size however little is used inside.
+			$dr_image = is_array($dr['image'] ?? null) ? $dr['image'] : null;
+			if ($dr_image && is_int($dr_image['allocated_bytes'] ?? null)) {
+				echo '<p class="mb-1 text-muted small">' . htmlspecialchars($fmt($dr_image['allocated_bytes']))
+					. ' is set aside on the main disk for the data root (<code>' . htmlspecialchars((string)$dr_image['path'])
+					. '</code>), and ' . htmlspecialchars($fmt($dr_fs['used_bytes'] ?? null))
+					. ' of that is used. <code>/srv</code> below counts the whole file.</p>';
+			}
 			$rows($dr_tree['entries'] ?? array());
 		}
 		echo '<p class="mb-1 text-muted small">Machine directories</p>';
-		$rows($result_data['machine'] ?? array());
+		$machine_rows = is_array($result_data['machine'] ?? null) ? $result_data['machine'] : array();
+		// What /var/lib holds outside the folders named above it: one figure,
+		// since a folder there can be named for software the owner installed.
+		if (is_int($result_data['var_lib_other_bytes'] ?? null)) {
+			$with_other = array();
+			foreach ($machine_rows as $e) {
+				$with_other[] = $e;
+				if (($e['path'] ?? '') === '/var/lib') {
+					$with_other[] = array('path' => '/var/lib, everything not named here', 'bytes' => $result_data['var_lib_other_bytes']);
+				}
+			}
+			$machine_rows = $with_other;
+		}
+		$rows($machine_rows);
 		echo '</div></div>';
 		$result_data = null;
 	}

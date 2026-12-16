@@ -20,6 +20,7 @@
  * actual header()/redirect — logic files never exit().
  *
  * @version 1.113 - the disable_root_login action is gone (specs/remove_emergency_root_access.md)
+ * @version 1.113 - package_signatures: the Diagnostics tab's Package signatures button
  * @version 1.112 - vault_unlocker_counts: the Diagnostics tab's Vault counts button
  * @version 1.111 - update_database: the Actions menu's Run Database Update, the site's schema pass alone
  * @version 1.110 - site_validations: the Diagnostics tab's Validations button, at most once in ten minutes
@@ -286,6 +287,7 @@ class NodeDetailActions {
 		'net_health'               => 'diagnostics',
 		'web_workers'              => 'diagnostics',
 		'vault_unlocker_counts'    => 'diagnostics',
+		'package_signatures'       => 'diagnostics',
 		'quiet_check'              => 'diagnostics',
 		'site_validations'         => 'diagnostics',
 		'edge_vs_origin'           => 'diagnostics',
@@ -750,15 +752,17 @@ class NodeDetailActions {
 				return self::jobUrl($job);
 			}
 
-			case 'site_validations': {
+			case 'site_validations':
+			case 'package_signatures': {
 				// Asked at most once in ten minutes (ObserveWordAsk::ONCE_IN_MINUTES):
 				// a second press shows the job already asked.
-				$recent = ObserveWordAsk::recentJob($node, 'site_validations');
+				$recent = ObserveWordAsk::recentJob($node, $action);
 				if ($recent !== null) {
 					return self::jobUrl($recent);
 				}
-				$built = JobCommandBuilder::build_site_validations($node);
-				$job = ManagementJob::createFromBuild($node->key, 'site_validations', $built, null, $uid);
+				$builder = 'build_' . $action;
+				$built = JobCommandBuilder::$builder($node);
+				$job = ManagementJob::createFromBuild($node->key, $action, $built, null, $uid);
 				return self::jobUrl($job);
 			}
 

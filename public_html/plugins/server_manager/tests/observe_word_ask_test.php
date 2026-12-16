@@ -86,6 +86,53 @@ check(owa_refused(function () use ($node) { ObserveWordAsk::build($node, 'disk_u
 $built = ObserveWordAsk::build($node, 'host_report', array());
 check(($built['primitive'] ?? null) === 'host_report', 'a reported observe word builds its own primitive', var_export($built, true));
 
+// An ask naming a parameter the word does not take is refused, never dropped
+// (specs/agent_disk_diagnosis.md WP7): disk_usage asked about a path answered
+// about the site tree and said nothing.
+$not_refused = array();
+foreach (ObserveWordAsk::WORDS as $w) {
+	$said = owa_refused(function () use ($node, $w) { ObserveWordAsk::build($node, $w, array('path' => '/var/lib')); });
+	if (strpos($said, "'$w' does not take 'path'") !== 0) { $not_refused[] = $w; }
+}
+check(!$not_refused, 'every word refuses a parameter it does not take, before anything is built', implode(', ', $not_refused));
+check(owa_refused(function () use ($node) { ObserveWordAsk::build($node, 'disk_usage', array('path' => '/var/lib')); })
+	=== "'disk_usage' does not take 'path'. It takes no parameters.", 'a word that takes nothing says so');
+check(owa_refused(function () use ($node) { ObserveWordAsk::build($node, 'schema_probe', array('table' => 'usr_users', 'tabel' => 'x')); })
+	=== "'schema_probe' does not take 'tabel'. It takes: table.", 'a word that takes some names them, so a misspelling is seen');
+check(strpos(owa_refused(function () use ($node) { ObserveWordAsk::build($node, 'host_report', array('<b>$(x)</b>' => 1)); }), "'bx/b'") === false
+	&& strpos(owa_refused(function () use ($node) { ObserveWordAsk::build($node, 'host_report', array('<b>$(x)</b>' => 1)); }), "does not take 'bxb'") !== false,
+	'the refusal says back only the safe characters of what it was handed');
+// The list is held to what build() reads: a key read and not listed would be
+// refused for ever, and one listed and not read would be dropped unsaid again.
+$owa_source = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/ObserveWordAsk.php'));
+$build_at = strpos($owa_source, 'public static function build(');
+$build_source = substr($owa_source, $build_at, strpos($owa_source, 'public static function ask(') - $build_at);
+$drift = array();
+foreach (ObserveWordAsk::WORDS as $w) {
+	$case_at = strpos($build_source, "case '$w':");
+	if ($case_at === false) { $drift[] = "$w has no case"; continue; }
+	$case_end = strpos($build_source, 'break;', $case_at);
+	preg_match_all('/\$in\[\'([a-z_]+)\'\]|\$whole\(\'([a-z_]+)\'\)/', substr($build_source, $case_at, $case_end - $case_at), $m);
+	$read = array_values(array_unique(array_filter(array_merge($m[1], $m[2]))));
+	$listed = ObserveWordAsk::KEYS[$w] ?? array();
+	sort($read); sort($listed);
+	if ($read !== $listed) { $drift[] = "$w reads [" . implode(',', $read) . '] and lists [' . implode(',', $listed) . ']'; }
+}
+check(!$drift, 'KEYS names exactly the parameters build() reads for each word', implode('; ', $drift));
+check(!array_diff(array_keys(ObserveWordAsk::KEYS), ObserveWordAsk::WORDS), 'KEYS names no word that cannot be asked');
+check(ObserveWordAsk::unknownParameter('schema_probe', array('table' => 'usr_users')) === null
+	&& ObserveWordAsk::unknownParameter('disk_usage', array('path' => '/')) === "'disk_usage' does not take 'path'. It takes no parameters.",
+	'unknownParameter() says the same thing without building anything');
+// The support desk spends one of a thread's daily reads per ask: an ask that
+// never leaves must be refused before the read is taken.
+$snt_source = (string)file_get_contents(PathHelper::getIncludePath('plugins/support_desk/includes/SupportNodeTools.php'));
+$asks_at = strpos($snt_source, 'ObserveWordAsk::unknownParameter(');
+$takes_at = strpos($snt_source, 'SupportThread::takeNodeRead(');
+check($asks_at !== false && $takes_at !== false && $asks_at < $takes_at,
+	'the support desk refuses an unknown parameter before it spends a read');
+check((ObserveWordAsk::ONCE_IN_MINUTES['package_signatures'] ?? 0) === 10,
+	'package_signatures is asked at most once in ten minutes: the node itself does not space the asks');
+
 check(ObserveWordAsk::offered($node) === array('host_report', 'check_status', 'site_log', 'schema_probe'),
 	'offered() is the list intersected with what the node reported, in list order', implode(',', ObserveWordAsk::offered($node)));
 check(SupportNodeTools::offered($node) === array('host_report', 'site_log', 'schema_probe'),
@@ -170,8 +217,10 @@ $sv_node = owa_node(array('mgn_agent_primitives' => 'check_status,host_report,si
 check(in_array('site_validations', ObserveWordAsk::offered($sv_node), true), 'a node that reports it offers it');
 check(strpos(owa_refused(function () use ($node) { ObserveWordAsk::build($node, 'site_validations', array()); }), 'cannot run its settings checks') !== false,
 	'a node whose agent lacks it is refused');
-check(ObserveWordAsk::build($sv_node, 'site_validations', array('check' => 'stripe.live.key')) === array('primitive' => 'site_validations', 'params' => array()),
-	'the plane passes nothing to it, whatever it is handed');
+check(ObserveWordAsk::build($sv_node, 'site_validations', array()) === array('primitive' => 'site_validations', 'params' => array()),
+	'the plane passes nothing to it');
+check(strpos(owa_refused(function () use ($sv_node) { ObserveWordAsk::build($sv_node, 'site_validations', array('check' => 'stripe.live.key')); }),
+	"does not take 'check'. It takes no parameters.") !== false, 'and an ask that names a check is refused, not answered about every check');
 check(ObserveWordAsk::recentJob($sv_node, 'site_validations') === null, 'no job yet');
 $first = ObserveWordAsk::ask($sv_node, 'site_validations', array(), 'harness:owa', null, 0);
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $first['job']->key);
