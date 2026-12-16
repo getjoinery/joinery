@@ -439,6 +439,7 @@
     font-size: var(--jy-text-sm);
     color: var(--jy-color-text-muted);
 }
+.msgr-people-heading { padding: var(--jy-space-2, 8px) var(--jy-space-3, 12px) 2px; font-size: 0.8em; color: var(--jy-color-text-muted); }
 .msgr-person--blocked { opacity: 0.5; cursor: not-allowed; }
 .msgr-person-blocked-line {
     display: block;

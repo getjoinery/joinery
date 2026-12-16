@@ -65,7 +65,8 @@ member might mean:
 - **Members** match by name (never by email — partials cannot enumerate who
   holds an address here).
 - **The member's own mailbox contacts** match by name or address and are shown
-  with the address. They appear whenever the site can chat cross-site; a member
+  with the address under a **From your contacts** heading; the member's own
+  account address is left out. They appear whenever the site can chat cross-site; a member
   who lacks a sendable mailbox is told exactly that at pick time.
 - **A typed full address** is always usable as a "Use address" row.
 
@@ -74,7 +75,8 @@ committed: an address on this site's own mail domains opens a plain **local**
 conversation with the member behind it (exact address only, and only when one
 live member holds the mailbox — a shared mailbox stays email-only); a domain
 that publishes the `chat` capability becomes a remote chip; anything else says
-it cannot be reached by chat and offers **Send an email instead** plus
+that chat reaches people on Joinery sites and that the address's domain is not
+answering as one, and offers **Send an email instead** plus
 **Check again**, which re-resolves past the reachability cache (rate-limited)
 so a network blip's cached "no" cannot answer for the retry. Both halves of
 the DNS handshake are verified before anything sends: if this site's own

@@ -403,6 +403,14 @@ if (!PluginHelper::isPluginActive('mailbox')) {
 		array_column($by_name->data['contacts'] ?? array(), 'address'), true),
 		'a case-insensitive name match finds it too', $by_name->error ?? '');
 
+	// The member's own account address, saved in their own address book, is
+	// never offered: nobody chats with themselves.
+	$bob_email = strtolower((string)$bob->get('usr_email'));
+	check($store->manualAdd($bob_id, 'Myself <' . $bob_email . '>', $alias_id), 'the member saves their own address');
+	$own = messenger_people_logic(array('q' => substr($bob_email, 0, 6)));
+	check(!in_array($bob_email, array_column($own->data['contacts'] ?? array(), 'address'), true),
+		'their own address is not offered among their contacts', $own->error ?? '');
+
 	$miss = messenger_people_logic(array('q' => 'nobody-by-that-name'));
 	check(empty($miss->data['contacts']), 'a non-matching term offers nothing');
 

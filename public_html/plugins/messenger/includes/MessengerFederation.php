@@ -16,6 +16,7 @@
  * that signed the request. A stranger cannot open a conversation with you, for
  * exactly the reason a stranger cannot send you direct mail.
  *
+ * @version 1.3.2 - an unreachable address names its domain and says chat reaches Joinery sites
  * @version 1.3.1 - addressFor() names the mailbox's classes without requiring their files
  * @version 1.3.0 - require_sealed follows the Nothing leaves unsealed add-on
  * @changelog 1.2.3 - localDomain() answers for authoritative domains only, so an
@@ -239,7 +240,8 @@ class MessengerFederation {
 		$capability = DirectCapability::lookup($domain, false, $fresh);
 		if ($capability === null) {
 			return array('reachable' => false,
-				'reason' => 'That address cannot be reached by chat. You can send an email instead.');
+				'reason' => 'Chat reaches people on Joinery sites, and ' . $domain
+					. ' is not answering as one. You can send an email instead.');
 		}
 		return array('reachable' => true, 'reason' => '');
 	}

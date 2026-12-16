@@ -11,7 +11,8 @@
  * with a conversation open, slow on the list alone, paused while the tab is
  * hidden, and poked immediately after the member does something.
  *
- * @version 1.4.0
+ * @version 1.4.1
+ * @changelog 1.4.1 - People picker heads the member's saved addresses 'From your contacts'
  * @changelog 1.4.0 - Call button: starts a call through the action the page names, sends its link here, opens it; web links in messages are clickable
  * @changelog 1.3.0 - Nothing leaves unsealed add-on: chip shows level plus add-on; both pickers send it (sealed_exits_only)
  * @changelog 1.2.0 - Unified picker: one search box resolves members, contacts and typed addresses inline (chat / email-only / local member); remote panel removed; Enter picks instead of closing; 1:1 rule enforced at the click; Check again resolves past the cache
@@ -939,6 +940,11 @@
 				// add stays members-only.
 				if (picking.mode !== 'add') {
 					var address_listed = false;
+					// Say where these rows come from: a saved address is the
+					// member's own entry, not the site's guess at who they mean.
+					if ((data.contacts || []).length) {
+						el.peopleResults.appendChild(node('li', 'msgr-people-heading', 'From your contacts'));
+					}
 					(data.contacts || []).forEach(function (contact) {
 						if (contact.address === q.toLowerCase()) { address_listed = true; }
 						el.peopleResults.appendChild(contactRow(contact.name || contact.address, contact.address));
