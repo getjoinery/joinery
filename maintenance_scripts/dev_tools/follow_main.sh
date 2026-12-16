@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Keep the public test node's checkout (dev.getjoinery.com) at GitHub's main.
+# Keep a box's checkout of the site at GitHub's main: the box that publishes releases.
 #
 # Code is written and committed on localdev; `work NAME --commit` pushes it to
-# GitHub. This brings each pushed commit to dev within a minute, so the site, its
-# mail and webhooks, and the next publish all run what was last committed. Nothing
-# is ever edited on dev.
+# GitHub. This brings each pushed commit to the box within a minute, so its site and
+# the next publish run what was last committed. Nothing is ever edited on the box.
 #
 # Each run:
 #   1. Fetches origin. Already at origin/main: done, silently.
 #   2. Refuses, and says so, when the checkout has local edits or untracked files
-#      (someone edited dev), when main is not a fast-forward of HEAD, or while a
+#      (someone edited the box), when main is not a fast-forward of HEAD, or while a
 #      publish is building (it reads this tree).
 #   3. Fast-forwards to origin/main.
 #   3a. Holds the site's scheduled-task passes off from before the fast-forward until
@@ -41,9 +40,11 @@
 #
 # A run that changes nothing prints nothing, so it can run every minute.
 #
-# Cron (user1 on dev, no sudo needed):
-#   * * * * * /var/www/html/joinerytest/maintenance_scripts/dev_tools/follow_main.sh >> /var/www/html/joinerytest/logs/follow_main.log 2>&1
+# Cron (the account that owns the checkout, no sudo needed), with SITE the site's folder:
+#   * * * * * SITE/maintenance_scripts/dev_tools/follow_main.sh >> SITE/logs/follow_main.log 2>&1
 #
+# @version 1.11 - the checkout is the one this script sits in and the database is named after it: the path
+#               and database name of dev's site were written in, so no other box could run it
 # @version 1.10 - a scratch clone (FOLLOW_MAIN_REPO) no longer asks this box whether a publish is building, nor
 #               holds its scheduled-task passes: any command line on the box naming the publish script
 #               stopped the test's pull (a wide gate, 12-13). FOLLOW_MAIN_PUBLISH_BUILDING names its stand-in.
@@ -76,7 +77,11 @@
 set -u
 umask 022   # see 1.1: the converger runs this tree's installers as root
 
-REPO="${FOLLOW_MAIN_REPO:-/var/www/html/joinerytest}"   # override only to try it on a scratch clone
+# The checkout this script sits in, so it serves whichever box holds a checkout.
+HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+REPO="${FOLLOW_MAIN_REPO:-${HERE%/maintenance_scripts/dev_tools}}"   # override only to try it on a scratch clone
+# The site's database carries the site's name, which is the checkout folder's.
+SITE_DB="${FOLLOW_MAIN_DB:-$(basename "$REPO")}"
 # The agent source. A scratch REPO never reaches the real agent checkout: with
 # FOLLOW_MAIN_REPO set, the agent is followed only where FOLLOW_MAIN_AGENT_REPO
 # names a scratch one too.
@@ -110,7 +115,7 @@ publish_building() {
         return
     fi
     local building
-    building="$(psql -w -U postgres -d joinerytest -Atc "SELECT count(*) FROM mjb_management_jobs
+    building="$(psql -w -U postgres -d "$SITE_DB" -Atc "SELECT count(*) FROM mjb_management_jobs
         WHERE mjb_job_type = 'publish_upgrade' AND mjb_status IN ('queued', 'pending', 'running')
         AND mjb_create_time > now() - interval '3 hours'" 2>/dev/null)"
     [ "${building:-0}" != "0" ] || pgrep -f 'publish_upgrade\.php' >/dev/null 2>&1
@@ -238,7 +243,7 @@ schema_owed() {
 # and the session's input closes. Not getting it only means running unheld.
 hold_task_passes() {
     [ -z "${FOLLOW_MAIN_REPO:-}" ] || return 0   # a scratch clone holds nothing of this box's
-    coproc TASK_HOLD { psql -w -U postgres -d "${FOLLOW_MAIN_DB:-joinerytest}" -Atq 2>/dev/null; }
+    coproc TASK_HOLD { psql -w -U postgres -d "$SITE_DB" -Atq 2>/dev/null; }
     printf '%s\n' "SELECT pg_advisory_lock_shared(hashtext('scheduled_tasks'), hashtext('test_hold'));" \
         "SET lock_timeout = '90s';" \
         "SELECT pg_advisory_lock(hashtext('scheduled_tasks'), hashtext('pass'));" \
@@ -290,7 +295,7 @@ fi
 
 # Modes are the converger's (see 1.2), so only content and untracked files count.
 if [ -n "$(git -c core.fileMode=false status --porcelain)" ]; then
-    say "NOT pulled $(git rev-parse --short "$new"): the checkout has local changes (dev is never edited; see git status)"
+    say "NOT pulled $(git rev-parse --short "$new"): the checkout has local changes (the box is never edited; see git status)"
     exit 1
 fi
 if ! git merge-base --is-ancestor "$old" "$new"; then
