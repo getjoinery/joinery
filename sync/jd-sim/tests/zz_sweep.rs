@@ -539,6 +539,7 @@ fn swap_mixes(world: &World, seed: u64, custody: Option<&Custody>) -> SwapMixes 
     // two bodies it recorded as crossed, nothing else (C1, C5). Excused mixes
     // are counted on the report line, never folded into zero.
     let mut reported: std::collections::BTreeSet<(i64, String, String)> = Default::default();
+    let stick_readings = world.stick_readings();
     for d in &world.devices {
         let p = jd_vfs::Vfs::personality(&d.fs);
         // And on a drive whose file ids hold but which cannot tell a save from
@@ -546,14 +547,25 @@ fn swap_mixes(world: &World, seed: u64, custody: Option<&Custody>) -> SwapMixes 
         // such volume without the two stamps): a save read beside the
         // original renamed aside is said the same way, per event
         // (`pass::say_where_a_save_may_have_been_a_swap`). A drive with
-        // positional ids is judged by the rule above alone: on one with a
-        // tie-break id, a Linux stick, a mix stays a defect whatever was said
-        // (a5's C2).
+        // positional ids is judged by the rule above alone. On one with a
+        // tie-break id (a Linux stick, a Mac's FAT32), a mix said per event is
+        // excused only where the file read as the save stood on the disk at no
+        // earlier pass point of this device (`StickReading`): then its id is
+        // as new as a save's would be, and nothing on the disk tells the two
+        // apart (owner decision Q2, 2026-12-12). A trade of two files a pass
+        // had seen stays a defect: there the id tells them apart (a5's C2).
         let fat_told = p.positional_file_ids && p.id_tie_break == jd_vfs::IdTieBreak::None;
         let cannot_tell = !p.positional_file_ids && !p.tells_saves_from_swaps();
-        if !(fat_told || cannot_tell) {
+        let stick = p.positional_file_ids && p.id_tie_break != jd_vfs::IdTieBreak::None;
+        if !(fat_told || cannot_tell || stick) {
             continue;
         }
+        let device_index = world.devices.iter().position(|x| x.name == d.name);
+        let unseen_newcomer = |id: i64, a: &str, b: &str| {
+            stick_readings
+                .iter()
+                .any(|r| Some(r.device_index) == device_index && r.record == id && r.sha_a == a && r.sha_b == b && !r.newcomer_seen)
+        };
         let told: std::collections::BTreeSet<i64> = d
             .store
             .open_issues()
@@ -563,7 +575,7 @@ fn swap_mixes(world: &World, seed: u64, custody: Option<&Custody>) -> SwapMixes 
             .filter_map(|i| i.entity.map(|e| e.server_id))
             .collect();
         for (id, a, b) in d.store.swap_reports().unwrap() {
-            if told.contains(&id) {
+            if told.contains(&id) && (!stick || unseen_newcomer(id, &a, &b)) {
                 reported.insert((id, a, b));
             }
         }
@@ -7383,6 +7395,16 @@ fn frozen_a_plain_folder_that_traded_names_with_a_parked_vault_moves_seed() {
 /// with an identical copy in another folder, trade names. Nothing can tell
 /// which file moved, so each record reads the other's bytes as its edit.
 fn a_copy_swap_on(model: jd_sim::FileIds, remount_first: bool) -> World {
+    a_copy_swap_after(model, |world| {
+        if remount_first {
+            world.device("stick").fs.remount();
+        }
+    })
+}
+
+/// The same, with `between` done to the disk after the pass that saw all four
+/// files and before the trade.
+fn a_copy_swap_after(model: jd_sim::FileIds, between: impl Fn(&World)) -> World {
     let world = World::new(9_990, &["stick"]);
     let stick = world.device("stick");
     stick.fs.file_ids(model);
@@ -7393,9 +7415,7 @@ fn a_copy_swap_on(model: jd_sim::FileIds, remount_first: bool) -> World {
     stick.fs.user_write("A/two.txt", b"the second body");
     stick.fs.user_write("B/two-copy.txt", b"the second body");
     assert!(world.settle().is_some());
-    if remount_first {
-        stick.fs.remount();
-    }
+    between(&world);
     world.record_swap_pair(b"the first body", b"the second body", "chaos", false, None);
     stick.fs.user_trade_names("A/one.txt", "A/two.txt", "A/.swap.tmp");
     assert!(world.settle().is_some());
@@ -7444,7 +7464,9 @@ fn a_copy_swap_on_a_windows_stick_is_not_excused_by_the_notice_alone() {
 
 /// On a Linux stick the engine warns just the same when it had no id to tell
 /// the two apart (here, right after a remount), but the sweep does not excuse
-/// it: mixing there is a defect, not the owner's accepted cost (a5's C2).
+/// it: both files stood on the disk at a pass point, the remount renumbered
+/// them, and an id kept across it would have told them apart. Mixing there is
+/// a defect, not the owner's accepted cost (a5's C2).
 #[test]
 fn a_copy_swap_on_a_linux_stick_is_never_excused() {
     let world = a_copy_swap_on(jd_sim::FileIds::MountSession, true);
@@ -7452,6 +7474,90 @@ fn a_copy_swap_on_a_linux_stick_is_never_excused() {
     assert_eq!(swap_warnings(&world).len(), 2, "construction: with no id since the remount, the engine warns");
     assert_eq!(excused, 0);
     assert_eq!(held.len(), 2, "a Linux stick's warning excused a mix: {held:?}");
+}
+
+/// ...and the same after a restore gave every file a new id: both files stood
+/// on the disk at a pass point, so the mix is never excused, however little
+/// the disk now shows of it. Read by the disk's ids, both read as files no
+/// pass saw and were excused.
+#[test]
+fn a_copy_swap_on_a_linux_stick_after_every_id_changed_is_never_excused() {
+    let world = a_copy_swap_after(jd_sim::FileIds::MountSession, |w| w.device("stick").fs.renumber_every_id());
+    let SwapMixes { held, excused_by_issue: excused, .. } = swap_mixes(&world, 0, None);
+    assert_eq!(swap_warnings(&world).len(), 2, "construction: with every id new, the engine warns");
+    assert_eq!(excused, 0);
+    assert_eq!(held.len(), 2, "a restored Linux stick's warning excused a mix: {held:?}");
+}
+
+/// On a Mac FAT32 stick a file's id is its first cluster, and a rewrite in
+/// place gives it a new one. A file a pass saw, rewritten, and then named in
+/// a swap report reads as seen: the reading follows the file, not the id the
+/// disk shows for it.
+#[test]
+fn a_file_a_pass_saw_rewritten_on_a_macs_fat32_stick_reads_as_seen() {
+    let world = World::new(9_975, &["stick"]);
+    let stick = world.device("stick");
+    stick.fs.file_ids(jd_sim::FileIds::DataCluster);
+    stick.fs.user_write("a.txt", b"body zero of a");
+    stick.fs.user_write("b.txt", b"body ten of b, old");
+    assert!(world.settle().is_some());
+    let before = stick.fs.true_identity_of("b.txt");
+    stick.fs.user_write("b.txt", b"body ten of b, new");
+    assert_ne!(stick.fs.true_identity_of("b.txt"), before, "construction: the rewrite gives b a new cluster");
+    let b = stick.store.every_entry().unwrap().into_iter().find(|e| e.effective_local_name() == "b.txt").unwrap();
+    stick
+        .store
+        .record_swap_report(b.id, &jd_sim::sha256_hex(b"body zero of a"), &jd_sim::sha256_hex(b"body ten of b, new"))
+        .unwrap();
+    assert!(world.settle().is_some());
+    let readings: Vec<(i64, bool)> = world.stick_readings().iter().map(|r| (r.record, r.newcomer_seen)).collect();
+    assert_eq!(readings, vec![(b.id.server_id, true)]);
+}
+
+/// A synced file and a file written since the last look trade names on a
+/// stick whose ids break ties: the newcomer's id is as new as a save's would
+/// be, so nothing on the disk tells the trade from a save that kept a backup.
+/// Read as the save and said, the mix is excused, the same as on a Windows
+/// stick (owner decision Q2, 2026-12-12). RED without the stick excuse.
+fn a_trade_with_a_file_no_pass_saw_on(model: jd_sim::FileIds) -> World {
+    let world = World::new(9_975, &["stick"]);
+    let stick = world.device("stick");
+    stick.fs.file_ids(model);
+    stick.fs.user_write("a.txt", b"body zero of a");
+    assert!(world.settle().is_some());
+    stick.fs.user_write("b.txt", b"body ten of b, new");
+    world.record_swap_pair(b"body zero of a", b"body ten of b, new", "chaos", false, None);
+    stick.fs.user_trade_names("a.txt", "b.txt", ".swap.tmp");
+    assert!(world.settle().is_some());
+    world
+}
+
+#[test]
+fn a_trade_with_a_file_no_pass_saw_on_a_linux_stick_is_excused_once_said() {
+    let world = a_trade_with_a_file_no_pass_saw_on(jd_sim::FileIds::MountSession);
+    assert_eq!(swap_warnings(&world).len(), 1, "said");
+    let SwapMixes { held, excused_by_issue, .. } = swap_mixes(&world, 0, None);
+    assert!(held.is_empty(), "{held:?}");
+    assert_eq!(excused_by_issue, 1);
+}
+
+#[test]
+fn a_trade_with_a_file_no_pass_saw_on_a_macs_fat32_stick_is_excused_once_said() {
+    let world = a_trade_with_a_file_no_pass_saw_on(jd_sim::FileIds::DataCluster);
+    assert_eq!(swap_warnings(&world).len(), 1, "said");
+    let SwapMixes { held, excused_by_issue, .. } = swap_mixes(&world, 0, None);
+    assert!(held.is_empty(), "{held:?}");
+    assert_eq!(excused_by_issue, 1);
+}
+
+/// ...and the same said trade is never excused once the notice is withdrawn:
+/// only the per-event notice excuses (a5's C3).
+#[test]
+fn a_trade_with_a_file_no_pass_saw_on_a_linux_stick_is_not_excused_unsaid() {
+    let world = a_trade_with_a_file_no_pass_saw_on(jd_sim::FileIds::MountSession);
+    world.devices[0].store.withdraw_issues("names_may_have_swapped").unwrap();
+    let held = swap_mixes(&world, 0, None).held;
+    assert_eq!(held.len(), 1, "{held:?}");
 }
 
 /// plat3 75400 with births hidden and the swapper off: two plain rings traded

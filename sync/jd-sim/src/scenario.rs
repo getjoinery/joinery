@@ -159,6 +159,8 @@ pub struct World {
     /// How many of each device's user moves `note_carries` has read.
     carry_moves_read: std::sync::Mutex<HashMap<String, usize>>,
     unseen: std::sync::Mutex<Vec<UnseenReading>>,
+    stick_readings: std::sync::Mutex<Vec<StickReading>>,
+    stick_looks: std::sync::Mutex<HashMap<String, StickLooks>>,
     /// Per device, which server entity each of its files and directories
     /// was bound to at each pass point (`note_bindings`): what a delete of
     /// the user's there would reach.
@@ -312,6 +314,34 @@ pub struct UnseenReading {
     pub window: (usize, usize),
     /// The swap pairs recorded in that window, by their index.
     pub pairs: std::ops::Range<usize>,
+}
+
+/// A save a stick read where its id could not tell it from a trade: a
+/// `names_may_have_swapped` report on a FAT or exFAT disk whose ids break
+/// ties (`jd_vfs::IdTieBreak`), with whether the file the record took at its
+/// name had stood on the disk at any earlier pass point of that device. Only
+/// a newcomer no pass could have seen leaves the two readings alike; one a
+/// pass saw carries an id that tells them apart (`note_stick_readings`).
+#[derive(Clone, Debug)]
+pub struct StickReading {
+    pub device_index: usize,
+    pub record: i64,
+    /// The two bodies reported, as the store keeps them (lower hash first).
+    pub sha_a: String,
+    pub sha_b: String,
+    pub newcomer_seen: bool,
+}
+
+/// Per device, for `StickReading`: every file that stood on its disk at one
+/// of its pass points, by its soul (`MemFs::soul_of`), and what has been read
+/// already. By soul, not by the disk's id and birth: those are what the disk
+/// shows, and a remount, a restore that renumbers every id, or a rewrite on a
+/// volume whose id is the file's first cluster gives a file a pass saw a
+/// number no pass saw.
+#[derive(Default)]
+struct StickLooks {
+    stood: std::collections::HashSet<u64>,
+    reports_read: std::collections::HashSet<(i64, String, String)>,
 }
 
 /// Per device, what its scans have seen, for `UnseenReading`. Files by the
@@ -497,6 +527,8 @@ impl World {
             carry_looks: Default::default(),
             carry_moves_read: Default::default(),
             unseen: Default::default(),
+            stick_readings: Default::default(),
+            stick_looks: Default::default(),
             bindings: Default::default(),
         }
     }
@@ -881,6 +913,7 @@ impl World {
         });
         let after = held_by(device);
         self.note_unseen_readings(device);
+        self.note_stick_readings(device);
         self.note_carries(device);
         self.note_bindings(device, started);
         let by_the_user = self.destroyed_by_the_user.lock().unwrap().clone();
@@ -1091,6 +1124,11 @@ impl World {
     /// Every pair of bodies a swap separated in this world, in order.
     pub fn swap_pairs(&self) -> Vec<SwapPair> {
         self.swap_pairs.lock().unwrap().clone()
+    }
+
+    /// Every save a stick read beside a report of it (`StickReading`).
+    pub fn stick_readings(&self) -> Vec<StickReading> {
+        self.stick_readings.lock().unwrap().clone()
     }
 
     /// Every reading no scan could have told from a save (`UnseenReading`).
@@ -1471,6 +1509,45 @@ impl World {
             }
         }
         looks.insert(device.name.clone(), now);
+    }
+
+    /// At a pass point, on a disk whose ids break ties: each swap report new
+    /// since the last, with whether the file now at its record's name stood
+    /// on the disk at an earlier pass point (`StickReading`). Where that file
+    /// cannot be found by the reported bytes at the record's name it counts
+    /// as seen: nothing is excused on a guess.
+    fn note_stick_readings(&self, device: &Device) {
+        let p = jd_vfs::Vfs::personality(&device.fs);
+        if !p.positional_file_ids || p.id_tie_break == jd_vfs::IdTieBreak::None {
+            return;
+        }
+        let Some(index) = self.devices.iter().position(|d| d.name == device.name) else { return };
+        let mut all = self.stick_looks.lock().unwrap();
+        let mine = all.entry(device.name.clone()).or_default();
+        let entries = device.store.every_entry().unwrap();
+        for (record, a, b) in device.store.swap_reports().unwrap() {
+            if !mine.reports_read.insert((record, a.clone(), b.clone())) {
+                continue;
+            }
+            let newcomer = entries
+                .iter()
+                .find(|e| e.id.entity_type == jd_core::EntityType::File && e.id.server_id == record)
+                .and_then(|e| {
+                    let name = e.effective_local_name().to_string();
+                    match e.local_placement().parent {
+                        None => Some(name),
+                        Some(id) => local_path_of_folder(device, id).map(|d| format!("{d}/{name}")),
+                    }
+                })
+                .filter(|path| device.fs.peek(path).is_some_and(|bytes| {
+                    let sha = crate::sha256_hex(&bytes);
+                    sha == a || sha == b
+                }))
+                .and_then(|path| device.fs.soul_of(&path));
+            let newcomer_seen = newcomer.is_none_or(|soul| mine.stood.contains(&soul));
+            self.stick_readings.lock().unwrap().push(StickReading { device_index: index, record, sha_a: a, sha_b: b, newcomer_seen });
+        }
+        mine.stood.extend(device.fs.souls().into_values());
     }
 
     /// At a pass point of this device: which records were bound, since each
