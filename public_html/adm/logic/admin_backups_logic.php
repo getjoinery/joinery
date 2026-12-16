@@ -6,6 +6,8 @@
  * opens them, how many are kept, and what has actually happened. No fleet, no
  * agent — server_manager is a layer on top of this, not a prerequisite for it.
  *
+ * @version 1.29 - an action is taken only from a posted form, and the settings save takes what the form posted, never
+ *                a name the page address carried
  * @version 1.28 - an unentitled services_shelf_use says the operator's sentence as its own sentence
  * @version 1.27 - services_shelf_use: store backups in getjoinery's backup storage, enrolled over the site's
  *                getjoinery connection (specs/easy_signup_completion.md WP4)
@@ -101,7 +103,9 @@ function admin_backups_logic($input = array()) {
 
 	$action = (string)($input['action'] ?? '');
 
-	if ($action !== '') {
+	// Every action here changes something, so each is a posted form: a link
+	// that names an action does nothing.
+	if ($action !== '' && LibraryFunctions::isFormSubmission()) {
 		$outcome = _admin_backups_handle($action, $input, $session);
 		if ($outcome !== null) {
 			return LogicResult::redirect($outcome);
@@ -396,6 +400,10 @@ function _admin_backups_handle($action, array $input, $session) {
 				$names = SettingsFieldRenderer::namesFor('backups', 'core');
 				$names = array_values(array_diff($names,
 					array('backup_recovery_public_key', 'backup_recovery_public_key_proven_fpr')));
+
+				// What the form posted, before any value is changed: write() tells a
+				// name the page's address carried by its value.
+				$input = SettingsWriter::posted($input);
 
 				// A retention window of zero days would mean "keep nothing", which
 				// is not a thing anyone means. Floor it before it is stored.

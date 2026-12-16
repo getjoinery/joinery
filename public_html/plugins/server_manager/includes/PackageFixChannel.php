@@ -25,7 +25,8 @@
  * (this manifest). It is recorded in rle_release_log_entries the moment the
  * log answers, as a publish records its own, so the log tail counts it ours.
  *
- * WHO ISSUES IT. Only the box that logs releases (ReleaseLogWatch::watches()),
+ * WHO ISSUES IT. Only the box every release comes from (PackageFixAuto::role()
+ * 'issuer': its root_node setting names itself and it holds the keys),
  * from the automatic runner (package_fix_auto.php), as root.
  *
  * STAGES. A set that adds or changes a fix is issued wide=no: the machines
@@ -48,6 +49,9 @@
  * from its fix servers, checks it with utils/verify_package.php, and takes it
  * when it is signed and its serial is at least the last one it took.
  *
+ * @version 1.4 - one version is never logged twice: a serial is written to the record file as spent before its
+ *                statement is logged, and a serial whose version the ledger holds a statement for is passed over
+ *                (an issue that stopped after logging left no serial behind; reviewer2 B6)
  * @version 1.3 - named test sites: the publisher names, in the signed CHANNEL, the sites that take a set while it
  *                is tested; a mirror named there serves it at channel/ and keeps channel-wide/ as the set every
  *                machine has (specs/box_layout.md, the key box is not the machine a fix is tried on)
@@ -270,6 +274,8 @@ class PackageFixChannel {
 	 * @param array $opts tests only: 'keys' (release signing keys), 'log' => callable($payload_facts): string
 	 *                    (the RELEASE_STATEMENT bytes), 'previous' (payload), 'record' => callable($version, $bytes),
 	 *                    'save' => false, 'state' => array, 'now' => int, 'release' => string
+	 *                    'logged' => callable($version): bool (whether the ledger holds that version),
+	 *                    'spend' => callable($serial) (told the serial as it is spent, when 'save' is false)
 	 * @return array{status:string, message:string, serial:int}
 	 */
 	public static function issue(string $full_site_dir, array $lines, array $withdrawn, bool $wide, array $opts = array()): array {
@@ -279,7 +285,8 @@ class PackageFixChannel {
 		// Above both the record and what is served: a lost or restored record
 		// never issues a serial machines already passed.
 		$served = is_dir($dir) ? self::read($dir) : null;
-		$serial = max((int)($state['serial'] ?? 0), (int)($served['serial'] ?? 0)) + 1;
+		// And above every serial a statement was ever logged for ('spent', below).
+		$serial = max((int)($state['serial'] ?? 0), (int)($state['spent'] ?? 0), (int)($served['serial'] ?? 0)) + 1;
 		// A withdrawal once served stays withdrawn, whatever the caller holds.
 		foreach ((array)($served['withdrawn'] ?? array()) as $source => $versions) {
 			$withdrawn[$source] = array_values(array_unique(array_merge((array)($withdrawn[$source] ?? array()), (array)$versions)));
@@ -292,6 +299,19 @@ class PackageFixChannel {
 			$release = $opts['release'] ?? trim((string)@file_get_contents(rtrim($full_site_dir, '/') . '/public_html/VERSION'));
 			if (!preg_match('/^\d+\.\d+\.\d+$/', $release)) {
 				throw new Exception('this tree\'s VERSION does not name a release');
+			}
+			// A number the ledger holds a statement for is spent, served or not:
+			// an issue that stopped after it was logged and recorded left no
+			// serial behind, and the next one would log the same version again.
+			// Tests hand in their own ledger with 'record'; theirs holds nothing
+			// unless 'logged' says so.
+			$logged = $opts['logged'] ?? (isset($opts['record']) ? null
+				: function ($v) { return ReleaseLogEntry::versionLogged($v); });
+			for ($skipped = 0; $logged !== null && call_user_func($logged, $release . '+fixes.' . $serial); $skipped++) {
+				if ($skipped >= 1000) {
+					throw new Exception('the ledger holds a statement for every serial tried from ' . ($serial - 1000));
+				}
+				$serial++;
 			}
 			$test_sites = array_values((array)($opts['test_sites'] ?? self::testSites()));
 			foreach ($test_sites as $host) {
@@ -347,6 +367,15 @@ class PackageFixChannel {
 				throw new Exception($version . ' is longer than the ledger holds (rle_version, 40)');
 			}
 
+			// The serial is spent before its statement is logged, in the record
+			// file and not the database: if the log takes the statement and the
+			// ledger then cannot record it, nothing else remembers the number,
+			// and the next issue would log the same version again.
+			if (($opts['save'] ?? true) !== false) {
+				self::writeStateFile(self::STATE_FILE, array_merge($state, array('spent' => $serial)));
+			} elseif (isset($opts['spend'])) {
+				call_user_func($opts['spend'], $serial);
+			}
 			// The statement: logged and recorded before it is placed, as a publish does.
 			if (isset($opts['log'])) {
 				$statement = (string)call_user_func($opts['log'], array('version' => $version, 'subject' => $subject));
@@ -377,7 +406,7 @@ class PackageFixChannel {
 			if ($wide) {
 				self::copyServed($dir, self::wideDir($full_site_dir));
 			}
-			$state = array('serial' => $serial, 'issued' => $now, 'wide' => $wide, 'release' => $release,
+			$state = array('serial' => $serial, 'spent' => $serial, 'issued' => $now, 'wide' => $wide, 'release' => $release,
 				'set' => self::setHash($lines, $withdrawn), 'version' => $version, 'test_sites' => $test_sites);
 			if (($opts['save'] ?? true) !== false) {
 				// The served CHANNEL is the floor the next serial starts from, so

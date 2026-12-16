@@ -129,6 +129,17 @@ check(count(ReleaseLogTail::unaccounted($state, $ledger)) === 3, 'three are unac
 $later = $ledger + array("{$origin}#900" => array('id' => 3, 'leaf' => $leaves[900]));
 check(array_column(ReleaseLogTail::unaccounted($state, $later), 'index') === array(950, 1100),
 	'an entry the ledger comes to hold, byte for byte, stops counting');
+
+// An entry a master admin explained is no longer unaccounted for, while its bytes are the ones explained.
+$u900 = null;
+foreach ($state['unaccounted'] as $u) { if ($u['index'] === 900) { $u900 = $u; } }
+$told = array($origin . '#900' => array('leaf_sha256' => $u900['leaf_sha256'], 'note' => 'Signed here while the ledger was away.', 'user_id' => 1, 'at' => '2026-12-16 12:00:00'));
+check(array_column(ReleaseLogTail::unaccounted($state, $ledger, $told), 'index') === array(950, 1100), 'an explained entry is no longer unaccounted for');
+$shown = ReleaseLogTail::explainedEntries($state, $told);
+check(count($shown) === 1 && $shown[0]['index'] === 900 && $shown[0]['note'] === 'Signed here while the ledger was away.', 'it is listed with its explanation', json_encode($shown));
+$other = array($origin . '#900' => array('leaf_sha256' => str_repeat('0', 64)) + $told[$origin . '#900']);
+check(count(ReleaseLogTail::unaccounted($state, $ledger, $other)) === 3 && ReleaseLogTail::explainedEntries($state, $other) === array(),
+	'an explanation of other bytes at that index explains nothing');
 $wrong = $ledger + array("{$origin}#1100" => array('id' => 4, 'leaf' => 'other bytes'));
 check(count(ReleaseLogTail::unaccounted($state, $wrong)) === 3, 'one the ledger holds with other bytes still counts');
 

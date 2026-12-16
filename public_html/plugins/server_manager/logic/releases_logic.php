@@ -11,6 +11,7 @@
  * Each release lists the keys it installs on nodes; each log key carries the
  * last daily check against Sigstore's trusted root (ReleaseLogTail).
  *
+ * @version 1.3 - entries under our key that we did not publish and have explained are listed, each with its explanation
  * @version 1.2 - a security fix set (version <release>+fixes.<serial>) counts as shipped, and says what it is
  * @version 1.1 - the keys each release installs, and Sigstore's answer for each log key (D7)
  * @version 1.0
@@ -67,6 +68,7 @@ function releases_logic(array $input): LogicResult {
 		);
 	}
 
+	$explained = ReleaseLogExplanation::all();
 	$logs = array();
 	foreach (ReleaseLogTail::logOrigins() as $origin) {
 		$log = $state['logs'][$origin] ?? null;
@@ -82,7 +84,8 @@ function releases_logic(array $input): LogicResult {
 		'is_valid_page' => true,
 		'releases'      => $releases,
 		'logs'          => $logs,
-		'unaccounted'   => ReleaseLogTail::unaccounted($state, ReleaseLogTail::ledger()),
+		'unaccounted'   => ReleaseLogTail::unaccounted($state, ReleaseLogTail::ledger(), $explained),
+		'explained'     => ReleaseLogTail::explainedEntries($state, $explained),
 		'unlisted'      => $root['unknown'] ?? array(),
 		'root_checked'  => $checked ? gmdate('Y-m-d H:i', (int)$root['checked_at']) . ' UTC' : '',
 		'source'        => rtrim(LibraryFunctions::get_absolute_url(''), '/'),

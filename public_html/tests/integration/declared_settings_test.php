@@ -291,6 +291,28 @@ if (!$admin_uid) {
 	$count->execute(array('a_setting_nobody_declared'));
 	check((int)$count->fetchColumn() === 0, 'and no row is created for it');
 
+	// A name carried only in the page's address is not part of a save.
+	check(SettingsWriter::fromAddressOnly('search', 'x', array('search' => 'x'), array('site_name' => 'S')) === true,
+		'a name in the address and not in the posted form is the address\'s');
+	check(SettingsWriter::fromAddressOnly('site_name', 'S', array('site_name' => 'A'), array('site_name' => 'S')) === false,
+		'a name the form posted is the form\'s, whatever the address says');
+	check(SettingsWriter::fromAddressOnly('site_name', 'S', array('site_name' => 'S'), array()) === false,
+		'with no posted form (an API call, a script) nothing is set aside');
+	check(SettingsWriter::fromAddressOnly('site_name', 'given', array('site_name' => 'other'), array('x' => '1')) === false,
+		'a value code handed in itself is not the address\'s');
+	$kept_get = $_GET; $kept_post = $_POST;
+	$_GET = array('backup_retention_days' => '0', 'both' => 'address'); $_POST = array('both' => 'form', 'site_name' => 'S');
+	check(SettingsWriter::posted(array_merge($_GET, $_POST)) === array('both' => 'form', 'site_name' => 'S'),
+		'posted() drops a name only the address carries, by name alone, and keeps what the form posted');
+	$_POST = array();
+	check(SettingsWriter::posted($_GET) === $_GET, 'posted() sets nothing aside when no form was posted');
+	$_GET = array('a_setting_nobody_declared' => 'x', 'search' => 'y');
+	$_POST = array('_csrf_token' => 'abc');
+	$result = SettingsWriter::write(array_merge($_GET, $_POST), array('page' => 'test'));
+	$_GET = $kept_get; $_POST = $kept_post;
+	check($result['refused'] === array() && $result['written'] === array(),
+		'Save on a page opened with names in its address neither writes nor reports them', json_encode($result));
+
 	// Form and request plumbing is never a candidate, in any mode.
 	$result = SettingsWriter::write(array('_csrf_token' => 'abc'), array('page' => 'test'));
 	check(!in_array('_csrf_token', $result['written'], true)

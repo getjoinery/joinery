@@ -19,7 +19,8 @@
  * and with the commit map this tree ships (ReleaseHistoryMap, whose rewrites
  * are logged under the same keys): the same index with the same leaf bytes is
  * ours, and a ledger row is stamped as seen in the log; anything else is
- * unaccounted for, and IncidentSourceReleaseLogEntry raises it.
+ * unaccounted for, and IncidentSourceReleaseLogEntry raises it, until a
+ * master admin records why it is ours (ReleaseLogExplanation).
  *
  *  - It starts on each log at our first logged entry there, or, on a log we
  *    never logged to, where the log stood when the tail first saw it.
@@ -45,6 +46,7 @@
  * The state, which the public releases page shows: how far each log has been
  * read, when, every unaccounted entry, and the last key check.
  *
+ * @version 1.6 - an entry a master admin has explained (ReleaseLogExplanation) is no longer unaccounted for
  * @version 1.5 - an entry of the commit map this tree ships is ours too (specs_private_repo D4)
  * @version 1.4 - reads under retired statement keys too (release_keys/retired/statement/, specs/release_key_rotation.md F9)
  * @version 1.3 - every key pinned or held for a log reads its checkpoint (WP7 review B7)
@@ -138,7 +140,7 @@ class ReleaseLogTail {
 			$parts[] = "{$origin} read to {$log['next']}" . ($log['target'] > $log['next'] ? ' of ' . $log['target'] : '');
 		}
 		$message = implode('; ', $parts) ?: 'No log to read.';
-		$unaccounted = self::unaccounted($state, $ledger);
+		$unaccounted = self::unaccounted($state, $ledger, ReleaseLogExplanation::all());
 		if ($unaccounted) {
 			return array('status' => 'error', 'message' => count($unaccounted) . ' entry(ies) under our key no publish here wrote. ' . $message);
 		}
@@ -352,15 +354,40 @@ class ReleaseLogTail {
 	}
 
 	/**
-	 * Entries under our key that the ledger does not account for now. An
-	 * entry the tail recorded and the ledger has since come to hold, leaf for
-	 * leaf, is no longer one.
+	 * Entries under our key that nothing accounts for now. An entry the tail
+	 * recorded and the ledger has since come to hold, leaf for leaf, is no
+	 * longer one; nor is one a master admin has explained
+	 * (ReleaseLogExplanation::all()), while its bytes are the ones explained.
+	 *
+	 * @param array $explained 'origin#index' => ['leaf_sha256' => ...]
 	 */
-	public static function unaccounted(array $state, array $ledger): array {
-		return array_values(array_filter($state['unaccounted'] ?? array(), function ($u) use ($ledger) {
-			$mine = $ledger[$u['origin'] . '#' . $u['index']] ?? null;
+	public static function unaccounted(array $state, array $ledger, array $explained = array()): array {
+		return array_values(array_filter($state['unaccounted'] ?? array(), function ($u) use ($ledger, $explained) {
+			$key = $u['origin'] . '#' . $u['index'];
+			$told = $explained[$key] ?? null;
+			if ($told !== null && hash_equals((string)$told['leaf_sha256'], (string)$u['leaf_sha256'])) {
+				return false;
+			}
+			$mine = $ledger[$key] ?? null;
 			return $mine === null || !hash_equals(hash('sha256', $mine['leaf']), (string)$u['leaf_sha256']);
 		}));
+	}
+
+	/**
+	 * The entries the tail found that a master admin has explained, each with
+	 * its explanation: what the public releases page lists for good.
+	 *
+	 * @return array[] the tail's entry plus 'note' and 'explained_at'
+	 */
+	public static function explainedEntries(array $state, array $explained): array {
+		$out = array();
+		foreach ($state['unaccounted'] ?? array() as $u) {
+			$told = $explained[$u['origin'] . '#' . $u['index']] ?? null;
+			if ($told !== null && hash_equals((string)$told['leaf_sha256'], (string)$u['leaf_sha256'])) {
+				$out[] = $u + array('note' => (string)$told['note'], 'explained_at' => (string)$told['at']);
+			}
+		}
+		return $out;
 	}
 
 	/**

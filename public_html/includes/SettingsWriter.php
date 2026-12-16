@@ -38,6 +38,9 @@
  * settings writes is a circularity nobody wants to debug at 2am. Rollback is
  * reverting the constant.
  *
+ * @version 1.9 - a name carried only in the page's address is not part of a save (fromAddressOnly()): Save on a page
+ *                opened at ?name=value wrote that value, or reported the name as a refused field. posted() is for a
+ *                page that changes a value before it saves (reviewer2 B5)
  * @version 1.8 - heldForUnlock(): whether a change to a name waits on the acting user's vault, the one rule the
  *   writer and the settings page both read; the page draws such a field locked
  * @version 1.7 - a refused or vault-blocked setting is named by its label
@@ -137,6 +140,13 @@ class SettingsWriter {
 
 			// Form and request plumbing shares this POST and is never a setting.
 			if (Setting::isReservedName($name)) continue;
+
+			// A form saves what it posted, never what is in the page's address.
+			// The pages hand over the address and the body merged, and a form
+			// posts back to the address it was opened at, so a name carried
+			// only there (a link someone was sent, a page's own filter) would
+			// be saved, or reported as a refused field, by pressing Save.
+			if (self::fromAddressOnly($name, $value, $_GET, $_POST)) continue;
 
 			$declaration = SettingsDeclarations::get($name);
 
@@ -314,6 +324,32 @@ class SettingsWriter {
 
 		SettingsDeclarations::clearPagesFor($result['written']);
 		return $result;
+	}
+
+	/**
+	 * A merged request (address and body) without the names only the address
+	 * carries, when a form was posted. For a page that changes a value before
+	 * it calls write(): write() tells an address's name by its value, which a
+	 * trim or a floor has by then changed. By name alone, so nothing of the
+	 * address survives.
+	 */
+	public static function posted(array $input): array {
+		if ($_POST === array()) {
+			return $input;
+		}
+		return array_diff_key($input, array_diff_key($_GET, $_POST));
+	}
+
+	/**
+	 * Whether a submitted name came from the page's address and not from the
+	 * form: the request posted a form, the body does not carry the name, and
+	 * the value handed in is the address's. Pure, so the rule can be asserted.
+	 *
+	 * @param mixed $value The value write() was handed for the name.
+	 */
+	public static function fromAddressOnly(string $name, $value, array $query, array $body): bool {
+		return $body !== array() && !array_key_exists($name, $body)
+			&& array_key_exists($name, $query) && $query[$name] === $value;
 	}
 
 	/**

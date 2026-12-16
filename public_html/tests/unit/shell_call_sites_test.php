@@ -68,7 +68,9 @@ $read = array(
 	// privateCacheRoot()'s mkdir and goBuild()'s rm of an escaped path, the same way. AgentDistPublisher's
 	// build moved here.
 	'includes/GoBinaryPublisher.php'                                => 5,
-	'includes/ReleaseCommit.php'                                    => 2,
+	// 3 read 2026-12-16: gitAnswer()'s proc_open runs the same gitCommand() string git() runs (every
+	// argument escapeshellarg'd, the account from repoOwner()'s pattern check), with the two streams apart.
+	'includes/ReleaseCommit.php'                                    => 3,
 	'includes/ReleaseVerifier.php'                                  => 8,
 	// proc_open of an argv array (no shell): the launcher and PHP by fixed path, the plugin's name checked by NAME_PATTERN.
 	'includes/SandboxRunner.php'                                    => 1,

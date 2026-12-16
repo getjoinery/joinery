@@ -4,6 +4,7 @@
  * logged under the Joinery release key, and how far the public log has been
  * read for any it does not account for. See logic/releases_logic.php.
  *
+ * @version 1.3 - records we did not publish and have explained, each with its explanation
  * @version 1.2 - a security fix set (package fix channel) is named as one, not as a release logged and not shipped
  * @version 1.1 - the keys each release installs, each log key checked against Sigstore's trusted root
  * @version 1.0
@@ -44,6 +45,17 @@ $link = function ($url, $text) use ($h) {
 		<?php endforeach; ?>
 		</ul>
 	</div>
+	<?php endif; ?>
+
+	<?php if ($explained): ?>
+	<h3>Records we did not publish, explained</h3>
+	<p>These records are in the public log under our key and are not releases. Each stays listed here with how it came to be written.</p>
+	<ul>
+	<?php foreach ($explained as $u): ?>
+		<li><code><?php echo $h($u['origin']); ?></code> entry <code><?php echo (int)$u['index']; ?></code>,
+			found <?php echo $h(gmdate('Y-m-d H:i', (int)$u['found_at'])); ?> UTC: <?php echo $h($u['note']); ?></li>
+	<?php endforeach; ?>
+	</ul>
 	<?php endif; ?>
 
 	<?php if ($unlisted): ?>

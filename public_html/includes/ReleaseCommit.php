@@ -61,6 +61,13 @@
  * and commits and pushes exactly those itself (commitRelease()), as
  * 'Release <version>', so one run goes from a committed tree to a release.
  *
+ * @version 1.18 - gitAnswer() keeps git's answer apart from what it said, and status(), knownFiles() and commitFiles()
+ *                read paths from the answer only: a warning (a folder git could not open) was listed as a held file,
+ *                and glued itself to the first path of a file list. status() asks for -z, so a path with a space or
+ *                an accent is no longer returned in git's quotes and missed by heldPath(). A tracked file git could
+ *                not compare, and a closed folder that may hide a held change, stop a release (statusUnreadable(),
+ *                unreadableBlockers(), reviewer2 B1-B4). git runs with LC_ALL=C, and any '<path>: <reason>' it says is
+ *                a file it could not compare (B7, B8)
  * @version 1.17 - the agent source refusal says the folder may be closed to the site account, not only missing
  * @version 1.16 - onRemote() names the remote branch's head, so publish can see a box behind its remote
  * @version 1.15 - overlayGenerated() also copies the records publish writes before the support bundle is cut
@@ -133,6 +140,51 @@ class ReleaseCommit {
 		return array('exit' => (int)$exit, 'out' => $out);
 	}
 
+	/**
+	 * Run git and keep its answer apart from what it said: the answer is what
+	 * it wrote to its output, byte for byte, and `said` is each line it wrote
+	 * to its error stream. A caller that reads paths uses this, never git():
+	 * a warning on the same lines as the answer reads as a path, or glues
+	 * itself to one.
+	 *
+	 * @return array{exit:int, answer:string, said:string[]}
+	 */
+	public static function gitAnswer($repo_root, array $args) {
+		$pipes = array();
+		$proc = proc_open(self::gitCommand($repo_root, $args), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
+		if (!is_resource($proc)) {
+			return array('exit' => 127, 'answer' => '', 'said' => array('git could not be started'));
+		}
+		// Both streams are read as they fill, so neither can block the other.
+		$read = array(1 => '', 2 => '');
+		$open = array(1 => $pipes[1], 2 => $pipes[2]);
+		while ($open !== array()) {
+			$ready = array_values($open);
+			$none = null;
+			if (@stream_select($ready, $none, $none, 60) === false) {
+				break;
+			}
+			foreach ($ready as $stream) {
+				$n = array_search($stream, $open, true);
+				$chunk = fread($stream, 65536);
+				if ($chunk === false || $chunk === '') {
+					if (feof($stream)) {
+						fclose($stream);
+						unset($open[$n]);
+					}
+					continue;
+				}
+				$read[$n] .= $chunk;
+			}
+		}
+		foreach ($open as $stream) {
+			fclose($stream);
+		}
+		$exit = proc_close($proc);
+		$said = array_values(array_filter(array_map('trim', explode("\n", $read[2])), 'strlen'));
+		return array('exit' => (int)$exit, 'answer' => $read[1], 'said' => $said);
+	}
+
 	/** The shell command git() runs, for a caller that pipes its output instead of reading lines. */
 	private static function gitCommand($repo_root, array $args) {
 		// Modes are the host converger's on every box (.sh 755, the rest 644),
@@ -141,7 +193,8 @@ class ReleaseCommit {
 		foreach ($args as $arg) {
 			$cmd .= ' ' . escapeshellarg($arg);
 		}
-		$cmd = 'env GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=' . escapeshellarg('ssh -o BatchMode=yes') . ' ' . $cmd;
+		// LC_ALL=C: what git says is read (parseStatus()), so it says it in one language.
+		$cmd = 'env LC_ALL=C GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND=' . escapeshellarg('ssh -o BatchMode=yes') . ' ' . $cmd;
 		// A publish runs as root. git status refreshes .git/index and git fetch
 		// writes FETCH_HEAD, each through a new file, so root would leave
 		// root-owned files inside the owner's .git and break their next git
@@ -184,33 +237,127 @@ class ReleaseCommit {
 		return ($r['exit'] === 0 && preg_match('/^[0-9a-f]{40}$/', trim($r['out'][0] ?? ''))) ? trim($r['out'][0]) : null;
 	}
 
+	/** What git said at the last status() of each repository: root => lines. */
+	private static $status_said = array();
+	/** What git could not read at the last status() of each repository: root => paths (a folder ends in a slash). */
+	private static $status_unreadable = array();
+
 	/**
-	 * Every path `git status --porcelain` reports, split into the two kinds
-	 * that matter: tracked-and-changed, and untracked. Paths are repository
-	 * relative; renames report the new name.
+	 * Every path `git status` reports, split into the two kinds that matter:
+	 * tracked-and-changed, and untracked. Paths are repository relative and as
+	 * they are on disk (-z: git quotes nothing); renames report the new name.
+	 *
+	 * What git could not read is not in either list, and git still exits 0: a
+	 * changed tracked file inside a folder it cannot open is simply not
+	 * reported. statusUnreadable() names those, and the callers that answer
+	 * "may this be released" count them.
 	 *
 	 * @return array{changed:string[], untracked:string[]}|null null when git failed
 	 */
 	public static function status($repo_root) {
-		$r = self::git($repo_root, array('status', '--porcelain', '--untracked-files=all', '--no-renames'));
+		$r = self::gitAnswer($repo_root, array('status', '--porcelain', '-z', '--untracked-files=all', '--no-renames'));
 		if ($r['exit'] !== 0) {
 			return null;
 		}
+		$parsed = self::parseStatus($r['answer'], $r['said']);
+		self::$status_said[(string)$repo_root] = $parsed['said'];
+		self::$status_unreadable[(string)$repo_root] = $parsed['unreadable'];
+		return array('changed' => $parsed['changed'], 'untracked' => $parsed['untracked']);
+	}
+
+	/**
+	 * `git status --porcelain -z` read: its answer into changed and untracked
+	 * paths, and what it said into the paths it could not read. Pure, so the
+	 * rule can be asserted directly.
+	 *
+	 * @param string   $answer git's output: entries of two status letters, a space and a path, each ended by a NUL
+	 * @param string[] $said   the lines git wrote to its error stream
+	 * @return array{changed:string[], untracked:string[], said:string[], unreadable:string[]}
+	 */
+	public static function parseStatus(string $answer, array $said = array()) {
 		$changed = array();
 		$untracked = array();
-		foreach ($r['out'] as $line) {
-			if (strlen($line) < 4) {
+		foreach (explode("\0", $answer) as $entry) {
+			if ($entry === '') {
 				continue;
 			}
-			$code = substr($line, 0, 2);
-			$path = substr($line, 3);
-			if ($code === '??') {
+			// Two status letters, never both blank, then a space and the path.
+			if (!preg_match('/^(?!  )[ MADRCUT?!]{2} ./s', $entry)) {
+				$said[] = trim($entry);
+				continue;
+			}
+			$path = substr($entry, 3);
+			if (substr($entry, 0, 2) === '??') {
 				$untracked[] = $path;
 			} else {
 				$changed[] = $path;
 			}
 		}
-		return array('changed' => $changed, 'untracked' => $untracked);
+		$unreadable = array();
+		foreach ($said as $line) {
+			if (preg_match('/^warning: could not open directory \'(.+)\': /', $line, $m)) {
+				$unreadable[] = rtrim($m[1], '/') . '/';
+			} elseif (preg_match('/^(?!warning: |hint: |error: |fatal: )(.+): [^:]+$/', $line, $m)) {
+				$unreadable[] = $m[1];
+			}
+		}
+		return array('changed' => $changed, 'untracked' => $untracked, 'said' => array_values($said),
+			'unreadable' => array_values(array_unique($unreadable)));
+	}
+
+	/**
+	 * What git said the last time status() read this repository. A publish prints these.
+	 *
+	 * @return string[]
+	 */
+	public static function statusSaid($repo_root) {
+		return self::$status_said[(string)$repo_root] ?? array();
+	}
+
+	/**
+	 * What git could not read the last time status() read this repository: a
+	 * tracked file it could not compare, and each folder it could not open
+	 * (ending in a slash). git answers for nothing inside them.
+	 *
+	 * @return string[]
+	 */
+	public static function statusUnreadable($repo_root) {
+		return self::$status_unreadable[(string)$repo_root] ?? array();
+	}
+
+	/**
+	 * Whether a folder git could not open may hide a held change: it is a
+	 * held folder, sits under one, or holds a held path. Pure.
+	 */
+	public static function closedFolderHolds($folder) {
+		$folder = rtrim(ltrim(str_replace('\\', '/', $folder), '/'), '/') . '/';
+		if (self::heldPath($folder . 'x.php')) {
+			return true;
+		}
+		foreach (array_merge(self::JOINERY_HELD_FILES, self::JOINERY_HELD_DIRS) as $held) {
+			if (strpos($held, $folder) === 0) {
+				return true;
+			}
+		}
+		// The folders the held patterns reach into: a plugin's data, migrations,
+		// plugin.json and publishers, a theme's theme.json, core's publishers.
+		return (bool)preg_match('~^public_html/(plugins/([^/]+/(includes/)?)?|theme/([^/]+/)?|includes/)?$~', $folder);
+	}
+
+	/**
+	 * Of what git could not read, the paths that stop a release: a tracked
+	 * file it could not compare, and a folder that may hide a held change.
+	 *
+	 * @return string[]
+	 */
+	public static function unreadableBlockers($repo_root) {
+		$out = array();
+		foreach (self::statusUnreadable($repo_root) as $path) {
+			if (substr($path, -1) !== '/' || self::closedFolderHolds($path)) {
+				$out[] = $path;
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -253,6 +400,7 @@ class ReleaseCommit {
 				$blockers[] = $path;
 			}
 		}
+		$blockers = array_values(array_unique(array_merge($blockers, self::unreadableBlockers($repo_root))));
 		sort($blockers);
 		return $blockers;
 	}
@@ -314,12 +462,12 @@ class ReleaseCommit {
 	 * @return array<string,bool>|null null when git failed
 	 */
 	public static function commitFiles($repo_root, $commit) {
-		$r = self::git($repo_root, array('ls-tree', '-r', '-z', '--name-only', $commit));
+		$r = self::gitAnswer($repo_root, array('ls-tree', '-r', '-z', '--name-only', $commit));
 		if ($r['exit'] !== 0) {
 			return null;
 		}
 		$files = array();
-		foreach (explode("\0", implode("\n", $r['out'])) as $path) {
+		foreach (explode("\0", $r['answer']) as $path) {
 			if ($path !== '') {
 				$files[$path] = true;
 			}
@@ -454,14 +602,12 @@ class ReleaseCommit {
 	 * @return array<string,bool>|null null when git failed
 	 */
 	public static function knownFiles($repo_root) {
-		$r = self::git($repo_root, array('ls-files', '-z', '--cached', '--others', '--exclude-standard'));
+		$r = self::gitAnswer($repo_root, array('ls-files', '-z', '--cached', '--others', '--exclude-standard'));
 		if ($r['exit'] !== 0) {
 			return null;
 		}
-		// exec() splits on newlines; a path may hold one, so the lines are
-		// joined back before splitting on the NULs git separates paths with.
 		$known = array();
-		foreach (explode("\0", implode("\n", $r['out'])) as $path) {
+		foreach (explode("\0", $r['answer']) as $path) {
 			if ($path !== '') {
 				$known[$path] = true;
 			}
@@ -511,7 +657,12 @@ class ReleaseCommit {
 		if ($core === null) {
 			$out['unreadable'][] = 'the core repository at ' . $core_root . ' could not be read by git';
 		} else {
+			$closed = self::unreadableBlockers($core_root);   // what git could not read refuses, as in the publish
 			foreach ($core as $path) {
+				if (in_array($path, $closed, true)) {
+					$out['core'][] = $path;
+					continue;
+				}
 				if (self::publishWrite($core_root, $path)) {
 					continue;
 				}

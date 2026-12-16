@@ -37,9 +37,9 @@ class IncidentSourcePackageFixUbuntuNewer implements IncidentSource {
 	}
 
 	public function evaluate(ManagedNode $node, ?int $now = null): ?array {
-		// Only where the recipes are kept: a site that passes on its
-		// upstream's fixes can neither retire nor rebuild one.
-		if (!ReleaseLogWatch::isSelf($node) || PackageFixAuto::role() === 'mirror') {
+		// Only on the box fixes are issued from: any other can neither
+		// retire nor rebuild one, and a record it kept from before is not its work.
+		if (!ReleaseLogWatch::isSelf($node) || PackageFixAuto::role() !== 'issuer') {
 			return null;
 		}
 		$auto = array();

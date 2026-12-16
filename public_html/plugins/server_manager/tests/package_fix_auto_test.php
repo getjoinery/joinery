@@ -71,6 +71,12 @@ $opts = function (array $extra = array()) use (&$sent, &$issued, &$writes, &$cha
 	);
 };
 
+section('Who issues: the box root_node names, holding the keys, and no other');
+check(PackageFixAuto::roleFor(true, true, true) === 'issuer' && PackageFixAuto::roleFor(true, true, false) === 'issuer', 'the named box with the keys issues');
+check(PackageFixAuto::roleFor(false, true, true) === 'mirror', 'a box with the keys that is not the named one mirrors, whatever its version says');
+check(PackageFixAuto::roleFor(false, true, false) === 'none' && PackageFixAuto::roleFor(true, false, false) === 'none', 'keys alone, or the name alone, issue nothing');
+check(PackageFixAuto::roleFor(true, false, true) === 'mirror', 'the named box without keys only mirrors');
+
 section('Found and built: one email, after the build, issued to the test machines first');
 
 $r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array())));

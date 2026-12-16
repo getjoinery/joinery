@@ -70,6 +70,35 @@ $opts = array('keys' => $keys, 'log' => $statement, 'record' => function ($v, $b
 $r = PackageFixChannel::issue($site, $tree, array(), false, $opts);
 check($r['status'] === 'issued' && $r['serial'] === 5, 'issued as the next serial', json_encode($r));
 check($recorded === array('0.8.641+fixes.5'), 'its statement is recorded in the ledger as the release plus the channel serial', json_encode($recorded));
+
+// A serial whose version the ledger already holds is passed over: one version, one statement.
+$spent_site = $scratch . '/site_spent';
+mkdir($spent_site . '/static_files/fixes', 0755, true);
+$spent_recorded = array();
+$r_spent = PackageFixChannel::issue($spent_site, $tree, array(), false, array_merge($opts, array(
+	'record' => function ($v, $bytes) use (&$spent_recorded) { $spent_recorded[] = $v; },
+	'logged' => function ($v) { return in_array($v, array('0.8.641+fixes.5', '0.8.641+fixes.6'), true); })));
+check($r_spent['status'] === 'issued' && $r_spent['serial'] === 7 && $spent_recorded === array('0.8.641+fixes.7'),
+	'serials the ledger holds a statement for are passed over', json_encode(array($r_spent['status'], $r_spent['serial'], $spent_recorded)));
+
+// A statement logged and then not recorded still spends its serial: the number is
+// written down before the log is asked, where no database is needed.
+$lost_site = $scratch . '/site_lost';
+mkdir($lost_site . '/static_files/fixes', 0755, true);
+$spent_serials = array();
+$logged_versions = array();
+$lost_opts = array_merge($opts, array(
+	'log' => function ($facts) use ($statement, &$logged_versions) { $logged_versions[] = $facts['version']; return $statement($facts); },
+	'record' => function ($v, $bytes) { throw new Exception('the ledger is away'); },
+	'spend' => function ($serial) use (&$spent_serials) { $spent_serials[] = $serial; }));
+$r_lost = PackageFixChannel::issue($lost_site, $tree, array(), false, $lost_opts);
+check($r_lost['status'] === 'failed' && $spent_serials === array(5) && $logged_versions === array('0.8.641+fixes.5'),
+	'an issue whose record fails after logging has spent its serial first', json_encode(array($r_lost['status'], $spent_serials, $logged_versions)));
+$r_next = PackageFixChannel::issue($lost_site, $tree, array(), false, array_merge($opts, array(
+	'state' => array('serial' => 4, 'spent' => 5), 'record' => function ($v, $bytes) use (&$logged_versions) { $logged_versions[] = 'recorded ' . $v; })));
+check($r_next['status'] === 'issued' && $r_next['serial'] === 6 && in_array('recorded 0.8.641+fixes.6', $logged_versions, true),
+	'the next issue takes the serial after the spent one', json_encode(array($r_next['status'], $r_next['serial'], $logged_versions)));
+check(($r_next['state']['spent'] ?? null) === 6, 'an issued set records its own serial as spent', json_encode($r_next['state'] ?? null));
 $dir = PackageFixChannel::dir($site);
 $v = PackageFixChannel::verify($dir, $keys_file);
 check($v->signed(), 'it verifies against the release key', $v->line());

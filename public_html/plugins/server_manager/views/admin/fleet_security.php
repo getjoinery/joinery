@@ -16,6 +16,7 @@
  * (FleetSecurityRunner). The AdvanceFleetSecurityRuns task moves a run;
  * loading this page moves it too.
  *
+ * @version 1.19 - the runner's record is read only on the box fixes are issued from
  * @version 1.18 - says who a package fix is tried on when the publisher names its test sites
  * @version 1.17 - a fix the runner found already in Ubuntu's build is listed, with the commit it rests on (reviewer2 B4)
  * @version 1.16 - a package fix whose servers have gone back to Ubuntu's package says so, not On every server
@@ -153,7 +154,8 @@ $names = function (array $list) use ($node_link) {
 // The runner's record and the channel: what the answer says of fixes Ubuntu has not shipped.
 $pf_role = PackageFixAuto::role();
 $pf_channel = PackageFixChannel::read(PackageFixChannel::dir(PathHelper::getSiteRoot()));
-$pf = ($pf_role !== 'none' || $pf_channel !== null) ? PackageFixAuto::state() : array();
+// The runner's record is the issuer's: one a box kept from before it stopped issuing is not its work.
+$pf = $pf_role === 'issuer' ? PackageFixAuto::state() : array();
 $pf_people = array();
 $pf_upstream = array();
 $pf_in_ubuntu = array();

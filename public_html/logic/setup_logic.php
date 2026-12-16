@@ -246,7 +246,8 @@ function setup_logic(array $input): LogicResult {
 			$viewer->save();
 			$session->set_timezone($tz);
 			if (Access::permits(10, $session)) {
-				$site_name = trim((string)($input['site_name'] ?? ''));
+				require_once(PathHelper::getIncludePath('includes/SettingsWriter.php'));
+				$site_name = trim((string)(SettingsWriter::posted($input)['site_name'] ?? ''));   // never the page's address
 				if ($site_name !== '') {
 					require_once(PathHelper::getIncludePath('includes/SettingsWriter.php'));
 					$write = SettingsWriter::write(array('site_name' => $site_name), array(

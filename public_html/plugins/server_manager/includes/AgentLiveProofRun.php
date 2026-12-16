@@ -54,6 +54,7 @@
  * A changed word in neither list (publish_upgrade, which only the publishing
  * box runs) is proven by hand with record_live_proof.php.
  *
+ * @version 1.7 - the agent source is dirty for a tracked change or something git could not read, not for a line git warned
  * @version 1.6 - quiet_check is a word a bare machine proves
  * @version 1.5 - wait_ssh(), ssh(), scp(), must() and run_local() are public: the site copy live test
  *                (SiteCopyLiveRun) reaches its servers with them too
@@ -147,8 +148,9 @@ class AgentLiveProofRun {
 
 		$src = AgentDistPublisher::sourcePath();
 		$commit = (string)ReleaseCommit::head($src);
-		$status = ReleaseCommit::git($src, array('status', '--porcelain', '--untracked-files=no'));
-		$dirty = $status['exit'] !== 0 || array_filter($status['out'], 'strlen') !== array();
+		// Tracked changes, and anything git could not read: a warning alone is not a change.
+		$status = ReleaseCommit::status($src);
+		$dirty = $status === null || $status['changed'] !== array() || ReleaseCommit::statusUnreadable($src) !== array();
 
 		$agent = AgentDistPublisher::publish($site, $say, array('dir' => $src, 'commit' => $commit));
 		if ($agent['status'] !== AgentDistPublisher::STATUS_BUILT) {

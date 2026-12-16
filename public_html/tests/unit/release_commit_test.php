@@ -121,6 +121,80 @@ check(ReleaseCommit::agentBlockers($repo) === array(
 check(ReleaseCommit::status($tmp . '/not-a-repo') === null, 'a directory that is not a repository reads as null, not as clean');
 check(ReleaseCommit::joineryBlockers($tmp . '/not-a-repo') === null, 'joineryBlockers() passes the null through');
 
+// What git says is never a path, and what it could not read it does not answer
+// for (the key box, 2026-12-16: a folder only root could open was listed as a
+// held file named 'ning: could not ...'; reviewer2 B1-B4).
+$parsed = ReleaseCommit::parseStatus(" M public_html/VERSION\0?? public_html/includes/B.php\0 D public_html/includes/A.php\0",
+	array("warning: could not open directory 'upgrades/': Permission denied", 'held/t.php: Permission denied', 'hint: something git adds one day'));
+check($parsed['changed'] === array('public_html/VERSION', 'public_html/includes/A.php'), 'parseStatus() reads changed paths from the answer', json_encode($parsed['changed']));
+check($parsed['untracked'] === array('public_html/includes/B.php'), 'parseStatus() reads untracked paths', json_encode($parsed['untracked']));
+check($parsed['unreadable'] === array('upgrades/', 'held/t.php'), 'a folder git could not open and a file it could not compare are unreadable', json_encode($parsed['unreadable']));
+check(count($parsed['said']) === 3, 'everything git said is kept', json_encode($parsed['said']));
+$other = ReleaseCommit::parseStatus('', array('public_html/data/x.php: Input/output error', 'fatal: something: else', 'hint: a: b'));
+check($other['unreadable'] === array('public_html/data/x.php'), 'any reason git gives for not reading a file makes it unreadable; its own notices do not', json_encode($other['unreadable']));
+$odd = ReleaseCommit::parseStatus("    continued advice line\0?? a b.txt\0");
+check($odd['changed'] === array() && $odd['untracked'] === array('a b.txt') && $odd['said'] === array('continued advice line'),
+	'two blank status letters are no status; a path with a space is a path', json_encode($odd));
+foreach (array('public_html/data/' => true, 'public_html/data/sub/' => true, 'public_html/' => true, 'public_html/plugins/' => true,
+		'public_html/plugins/store/' => true, 'public_html/plugins/store/includes/' => true, 'public_html/plugins/store/data/' => true,
+		'public_html/theme/x/' => true, 'public_html/includes/' => true, 'maintenance_scripts/' => true,
+		'maintenance_scripts/install_tools/fixes/glibc' => true, 'public_html/utils/' => true,
+		'upgrades/' => false, 'upgrade_archives' => false, 'public_html/views/' => false, 'public_html/plugins/store/views/' => false,
+		'public_html/theme/x/views/' => false, 'docs/' => false) as $folder => $holds) {
+	check(ReleaseCommit::closedFolderHolds($folder) === $holds, ($holds ? 'may hide a held change: ' : 'hides no held change: ') . $folder);
+}
+if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+	$closed = $tmp . '/closed_repo';
+	mkdir($closed . '/public_html/data', 0755, true);
+	mkdir($closed . '/public_html/views', 0755, true);
+	mkdir($closed . '/upgrades', 0755, true);
+	rc_git($closed, array('init', '-q', '-b', 'main'));
+	rc_git($closed, array('config', 'user.email', 'test@example.com'));
+	rc_git($closed, array('config', 'user.name', 'test'));
+	file_put_contents($closed . '/public_html/data/t_class.php', "<?php\n");
+	file_put_contents($closed . '/public_html/data/a b é.php', "<?php\n");
+	file_put_contents($closed . '/public_html/views/v.php', "<?php\n");
+	file_put_contents($closed . '/public_html/VERSION', "0.0.1\n");
+	rc_git($closed, array('add', '-A'));
+	rc_git($closed, array('commit', '-q', '-m', 'first'));
+
+	file_put_contents($closed . '/public_html/data/a b é.php', "<?php // changed\n");
+	$status = ReleaseCommit::status($closed);
+	check($status['changed'] === array('public_html/data/a b é.php'), 'a changed path with a space and an accent comes back as it is on disk, unquoted', json_encode($status['changed']));
+	check(ReleaseCommit::heldPath($status['changed'][0]), '  and is read as the held path it is');
+	rc_git($closed, array('checkout', '-q', '--', '.'));
+
+	file_put_contents($closed . '/upgrades/x.txt', "x\n");
+	chmod($closed . '/upgrades', 0000);
+	$blockers = ReleaseCommit::joineryBlockers($closed);
+	check($blockers === array(), 'a closed folder no held path is near stops nothing and adds no path', json_encode($blockers));
+	check(ReleaseCommit::statusUnreadable($closed) === array('upgrades/') && count(preg_grep('/upgrades/', ReleaseCommit::statusSaid($closed))) === 1,
+		'  it is named as unreadable, in git\'s own words', json_encode(array(ReleaseCommit::statusUnreadable($closed), ReleaseCommit::statusSaid($closed))));
+	$known = ReleaseCommit::knownFiles($closed);
+	check(isset($known['public_html/VERSION']) && preg_grep('/warning|denied/i', array_keys($known)) === array(),
+		'knownFiles() lists paths only, whatever git warned', json_encode(array_keys($known)));
+	chmod($closed . '/upgrades', 0700);
+	unlink($closed . '/upgrades/x.txt');
+
+	file_put_contents($closed . '/public_html/data/t_class.php', "<?php // changed\n");
+	chmod($closed . '/public_html/data', 0000);
+	$status = ReleaseCommit::status($closed);
+	$blockers = ReleaseCommit::joineryBlockers($closed);
+	chmod($closed . '/public_html/data', 0755);
+	check($status['changed'] === array(), 'git reports no change for a tracked file in a folder it cannot open', json_encode($status['changed']));
+	check($blockers === array('public_html/data/', 'public_html/data/a b é.php', 'public_html/data/t_class.php'),
+		'the closed held folder and each tracked file git could not compare stop the release', json_encode($blockers));
+	rc_git($closed, array('checkout', '-q', '--', '.'));
+
+	chmod($closed . '/public_html/views', 0000);
+	$blockers = ReleaseCommit::joineryBlockers($closed);
+	chmod($closed . '/public_html/views', 0755);
+	check($blockers === array('public_html/views/v.php'),
+		'a closed folder of unheld files stops for the tracked file git could not compare, not for the folder', json_encode($blockers));
+	ReleaseCommit::status($closed);
+	check(ReleaseCommit::statusSaid($closed) === array() && ReleaseCommit::statusUnreadable($closed) === array(), 'nothing is unreadable once git reads everything');
+}
+
 // ---------------------------------------------------------------------------
 section('Only what git knows, or publish builds, ships');
 

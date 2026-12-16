@@ -5,7 +5,7 @@
  * stops (specs/package_fixes_automatic.md WP5, WP7, WP9).
  *
  * One run (package_fix_auto.php, a root timer every ten minutes, one at a
- * time), on the box that logs releases:
+ * time), on the box every release comes from:
  *
  *   1. a person's Withdraw (server_manager_package_fix_withdraw) is taken;
  *   2. each critical or high CVE the watch says to build (UpstreamFixWatch)
@@ -36,6 +36,8 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.22 - the issuer is the box root_node names, holding the keys; a box whose code differs from what it last
+ *                received no longer issues (the key box issued once mid-update, 2026-12-16)
  * @version 1.21 - named test sites (PackageFixChannel::TEST_SITES_FILE): the soak is judged on the sites the publisher
  *                names and not on its own machine, which takes a fix once it has gone to every machine; a named site
  *                no server here reports as is waited for; the set is issued again when the names change
@@ -156,7 +158,7 @@ class PackageFixAuto {
 			return array('status' => $r['status'] === 'failed' ? 'error' : 'success', 'message' => $r['message'], 'state' => array());
 		}
 		if ($role !== 'issuer') {
-			return array('status' => 'success', 'message' => 'This site neither logs releases nor serves them: no package fix channel to issue or mirror.', 'state' => array());
+			return array('status' => 'success', 'message' => 'This site is not the box fixes are issued from and serves no releases: no package fix channel to issue or mirror.', 'state' => array());
 		}
 		$now = $opts['now'] ?? time();
 		$state = $opts['state'] ?? self::state();
@@ -194,12 +196,23 @@ class PackageFixAuto {
 		return array('status' => $status, 'message' => $state['last_message'], 'state' => $state);
 	}
 
-	/** issuer: this box logs releases; mirror: it serves releases it received; none. */
+	/**
+	 * issuer: the one box every release comes from (its root_node setting names
+	 * itself) and that holds the keys; mirror: it serves releases it received; none.
+	 * One box issues, named on purpose: a box whose code differs from what it
+	 * last received may publish a release of its own, but never issues fixes.
+	 */
 	public static function role(): string {
-		if (ReleaseLogWatch::watches()) {
+		return self::roleFor(DeploymentHelper::isOriginNode(), TreeManifestPublisher::signsItsOwnTree(ReleaseLogWatch::siteRoot()),
+			DeploymentHelper::isUpgradeServer());
+	}
+
+	/** role(), from its three facts. Pure. */
+	public static function roleFor(bool $origin, bool $holds_keys, bool $serves_upgrades): string {
+		if ($origin && $holds_keys) {
 			return 'issuer';
 		}
-		return DeploymentHelper::isUpgradeServer() ? 'mirror' : 'none';
+		return $serves_upgrades ? 'mirror' : 'none';
 	}
 
 	/** The run's steps, folded into $state as they go. */

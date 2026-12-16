@@ -265,7 +265,7 @@ class ReleaseLogWatch {
 		return $self_id !== null && (int)$node->key === $self_id;
 	}
 
-	private static function siteRoot(): string {
+	public static function siteRoot(): string {
 		return PathHelper::getSiteRoot();
 	}
 }

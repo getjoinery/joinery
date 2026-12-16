@@ -31,7 +31,7 @@ class IncidentSourceReleaseLogEntry implements IncidentSource {
 			return null;
 		}
 		$state = ReleaseLogTail::state();
-		$unaccounted = ReleaseLogTail::unaccounted($state, ReleaseLogTail::ledger());
+		$unaccounted = ReleaseLogTail::unaccounted($state, ReleaseLogTail::ledger(), ReleaseLogExplanation::all());
 		$unknown = $state['root']['unknown'] ?? array();
 		if (!$unaccounted && !$unknown) {
 			return null;
@@ -68,7 +68,8 @@ class IncidentSourceReleaseLogEntry implements IncidentSource {
 					. 'whose statement is logged under a key they hold, so this is a release they would install that this site did not publish.',
 				'What to do'    => 'Find out who wrote it: every publish here records its entry in the release ledger the moment the log '
 					. 'accepts it. If nobody here did, the statement key is compromised: stop publishing, and replace the key '
-					. '(release_keys/statement/, spec release_transparency D5).',
+					. '(release_keys/statement/, spec release_transparency D5). If someone here did and it is understood, a master '
+					. 'admin records why at /admin/server_manager/release_log, and this clears.',
 			) + ($unknown ? array('Log keys Sigstore does not list' => implode("\n",
 				array_map(function ($k) { return "{$k['origin']} key {$k['fingerprint']}"; }, $unknown))) : array()),
 		);

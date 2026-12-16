@@ -1935,11 +1935,24 @@
 				$refused = true;
 				continue;
 			}
+			// What git could not read it does not answer for. A tracked file it
+			// could not compare, or a closed folder that may hide a held change,
+			// is in $blockers and refuses below; the rest is said and passed.
+			$git_said = ReleaseCommit::statusSaid($root);
+			$unreadable = $name === 'core' ? ReleaseCommit::unreadableBlockers($root) : array();
+			if (!$commit_own_writes && $git_said !== array()) {
+				publish_output("\ngit could not read all of the {$name} repository, so it does not answer for what is there:");
+				foreach ($git_said as $said_line) {
+					publish_output("  {$said_line}");
+				}
+			}
 			$own = array();
 			$owners = array();
 			$left_out = array();
 			foreach ($blockers as $path) {
-				if ($name === 'core' && ReleaseCommit::publishWrite($root, $path)) {
+				if (in_array($path, $unreadable, true)) {
+					$owners[] = $path;
+				} elseif ($name === 'core' && ReleaseCommit::publishWrite($root, $path)) {
 					$own[] = $path;
 				} elseif ($name === 'agent' || !ReleaseCommit::heldPath($path)) {
 					$left_out[] = $path;
@@ -1954,7 +1967,10 @@
 				publish_output("\nRefusing to publish {$version} — the {$name} repository has changes that are not committed"
 					. ($commit_own_writes ? ' (made while this publish was running)' : '')
 					. ($name === 'core' ? ', on paths a release reads from this box rather than from the commit' : '') . ':');
-				$notes = $name === 'core' ? ReleaseCommit::blockerNotes($root, $owners) : array();
+				$notes = $name === 'core' ? ReleaseCommit::blockerNotes($root, array_values(array_diff($owners, $unreadable))) : array();
+				foreach ($unreadable as $closed) {
+					$notes[$closed] = array('git could not read it as the account that owns the checkout, so nothing says it is unchanged: open it to that account, or have git ignore it');
+				}
 				foreach ($owners as $path) {
 					publish_output("  - {$path}");
 					foreach ($notes[$path] ?? array() as $note) {

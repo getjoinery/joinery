@@ -39,7 +39,11 @@ function admin_mailbox_settings_logic(array $input): LogicResult {
 		'mailbox_max_per_window'                   => 0,
 	);
 
-	if (!empty($input['save_settings'])) {
+	if (!empty($input['save_settings']) && LibraryFunctions::isFormSubmission()) {   // a save is a posted form, never a link
+		// What the form posted, never the page's address: every value below is
+		// trimmed or turned into 0 or 1 before SettingsWriter sees it, and it
+		// tells an address's name by its value.
+		$input = SettingsWriter::posted($input);
 		// This page decides WHICH settings a given deployment gets to change —
 		// a box that did not render contributes nothing, and a disabled control
 		// must not be read as "off". Deciding what a value has to look like is
