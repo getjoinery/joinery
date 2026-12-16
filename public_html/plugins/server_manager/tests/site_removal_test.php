@@ -14,6 +14,11 @@
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+// This suite keeps a sold, finished hosted site in the database while it runs. The
+// box's own scheduler bills every such site each minute (Advance customer
+// provisioning, Hosted watch) and would open a billing row for the fixture; one
+// opened as the fixture is removed is left pointing at nothing. Hold the passes.
+harness_hold_task_passes();
 
 $run = getmypid() . '-' . random_int(1000, 9999);
 $buyer = make_user('SiteRemoval');
