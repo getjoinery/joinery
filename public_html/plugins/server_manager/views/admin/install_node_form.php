@@ -12,6 +12,7 @@
  * create. It is enrolled from its own Admin → System → Management Node page
  * and added on the Connect Site page.
  *
+ * @version 1.25 - the intro says nobody holds the new server's root password
  * @version 1.24 - a Starter host on a plan under 4 GB is refused, naming the plan (ManagedHost::starter_plan_refusal)
  * @version 1.23 - the intro and the beta help say the server installs itself and its root password is console-only
  * @version 1.22 - a Starter host holds 7 sites (hosting_paid_launch B3)
@@ -260,8 +261,8 @@ $formwriter->textinput('mgn_name', 'Display Name', [
 	'placeholder' => 'e.g., Getjoinery Orgs',
 ]);
 
-echo '<p class="text-muted small mb-3">A new instance is created in one of this management node\'s cloud accounts or a customer\'s connected one, and installs itself from its first boot and reports back when it is ready. Its root password, sealed by this '
-	. 'management node, works only at the provider\'s console, never over SSH; the machine is reached through its agent. '
+echo '<p class="text-muted small mb-3">A new instance is created in one of this management node\'s cloud accounts or a customer\'s connected one, and installs itself from its first boot and reports back when it is ready. Nobody holds its root password: '
+	. 'the machine is reached through its agent, and the provider\'s console opens it only after a password reset there. '
 	. 'To manage a server that already exists, add it on <a href="/admin/server_manager/node_add">Connect Site</a> and have it ask to join from its own Management Node page.</p>';
 
 // Cloud-instance fields
