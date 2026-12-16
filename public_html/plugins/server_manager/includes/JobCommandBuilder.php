@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.201 - build_request_publish, build_rollout_status (agent 1.151.0): a management node in its manager's
+ *                 rollout republishes and rolls out to its own nodes (specs/release_from_one_page.md WP4)
  * @version 1.200 - build_package_signatures (agent 1.150.11): what a site's signature check says of its core and of each
  *                 plugin and theme folder, a verdict word each
  * @version 1.199 - build_disable_root_login, its primitive form and disable_root_login_refusal are gone: no agent word
@@ -2289,6 +2291,45 @@ class JobCommandBuilder {
 
 	public static function build_site_census_primitive($node) {
 		return ['primitive' => 'site_census', 'params' => []];
+	}
+
+	/**
+	 * Have a management node this one manages republish the release it runs
+	 * and roll it out to its own nodes: none of them, its first stage, or all
+	 * (specs/release_from_one_page.md WP4). The node files its own publish
+	 * request; nothing but the one word travels.
+	 */
+	public static function build_request_publish($node, string $deploy = 'all') {
+		if (!in_array($deploy, ['none', 'first', 'all'], true)) {
+			throw new Exception('deploy is none, first or all.');
+		}
+		if (!self::has_primitive($node, 'request_publish')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot be asked to republish. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['request_publish']));
+		}
+		return self::build_request_publish_primitive($node, $deploy);
+	}
+
+	public static function build_request_publish_primitive($node, string $deploy = 'all') {
+		return ['primitive' => 'request_publish', 'params' => ['deploy' => $deploy]];
+	}
+
+	/** Where a management node's own rollout of a release stands: a status word, four counts, a reason word. */
+	public static function build_rollout_status($node, string $version = '') {
+		if (!preg_match('/^\d+\.\d+\.\d+$/', $version)) {
+			throw new Exception('A rollout is asked after by its release number.');
+		}
+		if (!self::has_primitive($node, 'rollout_status')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot say where its rollout stands. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['rollout_status']));
+		}
+		return self::build_rollout_status_primitive($node, $version);
+	}
+
+	public static function build_rollout_status_primitive($node, string $version = '') {
+		return ['primitive' => 'rollout_status', 'params' => ['version' => $version]];
 	}
 
 	/**

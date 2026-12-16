@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.194 - process_rollout_status, process_request_publish (specs/release_from_one_page.md WP4)
  * @version 1.193 - process_package_signatures (agent 1.150.11): a verdict word for core and for each named plugin and
  *                  theme, counts for the rest, each held to its shape. disk_usage keeps a file-backed data root's
  *                  image and what /var/lib holds outside its named folders (disk_usage.sh 1.4), and forty machine rows
@@ -4649,6 +4650,22 @@ HTML;
 
 	private static function process_quiet_check($job) {
 		$job->set('mjb_result', json_encode(self::sanitise_quiet_check(self::script_json($job))));
+		$job->save();
+	}
+
+	/** A rollout_status job: the node's status word, counts and reason word, each held to its list (RolloutReport). */
+	private static function process_rollout_status($job) {
+		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
+		$text = (is_array($data) && isset($data['output'])) ? (string)$data['output'] : '';
+		$job->set('mjb_result', json_encode(RolloutReport::from_output($text)));
+		$job->save();
+	}
+
+	/** A request_publish job: whether the node took the ask, and the release it named. */
+	private static function process_request_publish($job) {
+		$data = self::extract_api_envelope_data($job->get('mjb_output') ?: '');
+		$text = (is_array($data) && isset($data['output'])) ? (string)$data['output'] : '';
+		$job->set('mjb_result', json_encode(RolloutReport::request_from_output($text)));
 		$job->save();
 	}
 

@@ -72,6 +72,10 @@
 		// skips that block entirely — and the documented relay workflow used
 		// to ask the operator to supply one by hand, which is a number
 		// nothing then checked against the code being published.
+		if (($nothing = DeploymentHelper::nothingToPublishText()) !== '') {
+			echo $nothing . " Nothing has been written.\n";
+			exit(1);
+		}
 		if (!DeploymentHelper::mayMintReleaseVersion()) {
 			require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 			$running = LibraryFunctions::get_joinery_version();
@@ -305,6 +309,10 @@
 		// delivered serves what it runs. The form below offers only the
 		// running version, so reaching here with a different one means the
 		// field was edited or the POST was hand-made.
+		if (($nothing = DeploymentHelper::nothingToPublishText()) !== '') {
+			publish_output($nothing . ' Nothing has been written.');
+			exit(1);
+		}
 		if (!DeploymentHelper::mayMintReleaseVersion()) {
 			require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 			$running = LibraryFunctions::get_joinery_version();

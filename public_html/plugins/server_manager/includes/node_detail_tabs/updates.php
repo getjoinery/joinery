@@ -12,6 +12,7 @@
  * @version 1.19 - a site with a copy shows why it is not updated in place of the Apply Update button
  * @version 1.18 - Publish Release is offered for this management node itself only: another node is upgraded
  *                from here and publishes its own releases from its own Upgrades page
+ * @version 1.18 - Take releases from here is offered only when the node says it takes releases from another site, which is named
  * @version 1.17 - Take releases from here: a site still pointed at another upgrade source is moved to this
  *                management node by its agent (follow_plane_upgrade_source, agent 1.143.0)
  * @version 1.16 - Publish Release on another node says the newest release that node serves, asked live, and
@@ -154,7 +155,11 @@
 	// elsewhere (a fleet that moved management nodes) reinstalls that source's
 	// release on every apply; its agent can point it here instead, without the
 	// site's settings page and whatever release the site runs.
-	if (!$node->is_self() && DeploymentHelper::servedVersion() !== ''
+	// Offered only where it would change something: the node's last status
+	// check says it takes releases from another site.
+	$source_elsewhere = ManagedNode::source_elsewhere($node->reported_upgrade_source(),
+		(string)parse_url((string)LibraryFunctions::get_absolute_url(''), PHP_URL_HOST));
+	if (!$node->is_self() && $source_elsewhere !== '' && DeploymentHelper::servedVersion() !== ''
 			&& JobCommandBuilder::has_primitive($node, 'follow_plane_upgrade_source')):
 ?>
 	<div class="mt-3">
@@ -163,9 +168,9 @@
 			<?php echo SmAdminCsrf::field(); ?>
 			<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="<?php echo htmlspecialchars('Set the upgrade source of ' . $node->get('mgn_name') . ' to this management node?', ENT_QUOTES); ?>" data-jy-submit="follow_plane_source_form">Take releases from here</button>
 		</form>
-		<p class="text-muted small mt-2 mb-0">Sets this site's upgrade source to this management node, through its agent: for a site whose
-			apply keeps reinstalling the release it already runs because its source is another node. The agent writes this
-			node's own address and nothing else, and only if this node serves releases.</p>
+		<p class="text-muted small mt-2 mb-0">This site takes its releases from <strong><?php echo htmlspecialchars($source_elsewhere); ?></strong>, not from
+			this management node, so an update applied from here installs what that site offers. This button sets the site's upgrade source to this
+			management node, through its agent. The agent writes this node's own address and nothing else.</p>
 	</div>
 <?php endif; ?>
 <?php
@@ -273,10 +278,7 @@
 		echo ReleaseNotesDrafter::buttonHtml('#publish_on_node_form textarea[name="release_notes"]', $apply_target, $node);
 		// Only the management node that serves the fleet's release can roll it out.
 		if ($node->is_self()) {
-			$pub_form->checkboxinput('deploy_all', 'Deploy to all managed nodes', [
-				'checked'  => false,
-				'helptext' => StagedRolloutRunner::deploy_all_description(StagedRolloutRunner::deploy_all_plan()),
-			]);
+			StagedRolloutRunner::stage_boxes($pub_form, StagedRolloutRunner::deploy_all_plan());
 		}
 		if (!$already_published) {
 			$pub_form->submitbutton('btn_publish_on_node', 'Publish on ' . htmlspecialchars($node_name));

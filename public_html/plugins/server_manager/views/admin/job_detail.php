@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.68 - a publish rolled out to its first stage only says so
  * @version 1.67 - package_signatures: what the site's signature check says of core and of each plugin and theme, what is not signed first
  * @version 1.66 - Disk usage: what a file-backed data root sets aside on the main disk beside what is used inside it,
  *                and what /var/lib holds outside its named folders (disk_usage.sh 1.4)
@@ -320,7 +321,7 @@ $status_class = match($job->get('mjb_status')) {
 					<span hidden data-jy-reload-after="15"></span>
 				<?php else: ?>
 					once this apply brings the node to <?php echo htmlspecialchars((string)($then_publish['target'] ?? '')); ?>
-					or later and succeeds, that version is published with these notes<?php echo !empty($then_publish['deploy_all']) ? ' and deployed to all managed nodes' : ''; ?>.
+					or later and succeeds, that version is published with these notes<?php echo !empty($then_publish['deploy_all']) ? (($then_publish['deploy_stages'] ?? '') === 'first' ? ' and rolled out to the first stage' : ' and rolled out to the managed nodes') : ''; ?>.
 				<?php endif; ?>
 				<br><small><?php echo nl2br(htmlspecialchars((string)($then_publish['release_notes'] ?? ''))); ?></small>
 			</div>
@@ -333,7 +334,7 @@ $status_class = match($job->get('mjb_status')) {
 			$da_left    = (array)($deploy_all['deploy_all_left_out'] ?? []);
 			?>
 			<div class="jy-callout <?php echo $da_outcome === 'refused' || in_array($da_status, ['failed', 'cancelled'], true) ? 'jy-callout-warning' : 'jy-callout-info'; ?> mt-2">
-				<strong>Deploy to all managed nodes:</strong>
+				<strong>Rollout after this publish<?php echo ($deploy_all['deploy_stages'] ?? '') === 'first' ? ' (first stage only)' : ''; ?>:</strong>
 				<?php if ($da_outcome === 'started'): ?>
 					rollout started. <a href="/admin/server_manager/publish_upgrade">Follow it on the Upgrades page</a>.
 				<?php elseif ($da_outcome === 'refused'): ?>
@@ -347,6 +348,9 @@ $status_class = match($job->get('mjb_status')) {
 					<?php
 					$da_plan  = StagedRolloutRunner::deploy_all_plan();
 					$da_left  = $da_plan['left_out'];
+					if (($deploy_all['deploy_stages'] ?? '') === StagedRolloutRunner::STAGES_FIRST) {
+						$da_plan['rest'] = array();
+					}
 					echo htmlspecialchars(StagedRolloutRunner::deploy_all_description($da_plan, false));
 					?>
 				<?php endif; ?>

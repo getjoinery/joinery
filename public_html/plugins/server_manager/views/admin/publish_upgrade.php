@@ -16,6 +16,12 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.31 - how far a publish is rolled out is two unticked boxes, one per stage, named by their nodes; the
+ *                published release is rolled out in the usual stages with no publish (start_plan); a site that
+ *                republishes publishes with the notes the release came with and may ask for its rollout
+ *                (specs/release_from_one_page.md WP2, WP3)
+ * @version 1.30 - a site managed elsewhere that does not run the release it received says it has nothing to publish,
+ *                and why (DeploymentHelper::publishes())
  * @version 1.29 - a site managed elsewhere that republishes what it received publishes here again: the form asks
  *                root (RootRequest kind publish_upgrade) and shows that run; its management node upgrades it
  *                but does not publish for it
@@ -182,14 +188,22 @@ if ($_POST && ($_POST['action'] ?? '') === 'prune_archives') {
 }
 
 // ── A rollout (the Staged rollout page's own actions) ──
-if ($_POST && in_array($_POST['action'] ?? '', ['start_rollout', 'stop_rollout'], true)) {
+if ($_POST && in_array($_POST['action'] ?? '', ['start_rollout', 'start_plan', 'stop_rollout'], true)) {
 	if (!SmAdminCsrf::valid()) { header('Location: /admin/server_manager/publish_upgrade'); exit; }
 	$flash = function ($text, $is_error) use ($session, $page_regex) {
 		$session->save_message(new DisplayMessage($text, $is_error ? 'Error' : 'Rollout', $page_regex,
 			$is_error ? DisplayMessage::MESSAGE_ERROR : DisplayMessage::MESSAGE_ANNOUNCEMENT,
 			DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
 	};
-	if ($_POST['action'] === 'start_rollout') {
+	if ($_POST['action'] === 'start_plan') {
+		try {
+			$which = ($_POST['stages'] ?? '') === StagedRolloutRunner::STAGES_FIRST ? StagedRolloutRunner::STAGES_FIRST : StagedRolloutRunner::STAGES_ALL;
+			$r = StagedRolloutRunner::start_plan($which, $session->get_user_id());
+			$flash('Rollout of ' . $r->get('srl_release') . ' started across ' . count($r->steps()) . ' node(s).', false);
+		} catch (StagedRolloutException $e) {
+			$flash($e->getMessage(), true);
+		}
+	} elseif ($_POST['action'] === 'start_rollout') {
 		// Each node's position is a number; blank leaves it out. Ties keep the
 		// order the list shows.
 		$order = array();
@@ -229,20 +243,51 @@ if ($_POST && ($_POST['action'] ?? '') === 'publish_upgrade') {
 		$params['minor'] = intval($_POST['version_minor']);
 		$params['patch'] = intval($_POST['version_patch']);
 	}
-	// Recorded on the job, never sent to the node: the plane starts the
-	// rollout itself once the publish completes.
-	if (!empty($_POST['deploy_all'])) {
-		$params['deploy_all'] = true;
+	// Which stages the release is rolled out to once it is published: none,
+	// the first (the nodes marked Test releases here first), or both. Recorded
+	// on the job, never sent to the node: the plane starts the rollout itself.
+	$deploy_stages = StagedRolloutRunner::posted_stages($_POST);
+	if ($deploy_stages === null) {
+		$session->save_message(new DisplayMessage('The second stage follows the first: tick the first box too, or neither.',
+			'Cannot publish', $page_regex, DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+		header('Location: /admin/server_manager/publish_upgrade');
+		exit;
 	}
-	if ($release_notes && publish_by_root_request()) {
+	if ($deploy_stages !== '') {
+		$params['deploy_all'] = true;
+		$params['deploy_stages'] = $deploy_stages;
+	}
+	if (publish_by_root_request()) {
 		// Managed elsewhere, so its agent takes no job from here: root
 		// republishes what this site runs (RootRequest kind publish_upgrade).
+		// With no notes written, the release's own, as it came.
 		try {
-			JobCommandBuilder::assert_publish_notes_fit($release_notes);
-			if (ApplyAndPublish::publishedHere(LibraryFunctions::get_joinery_version())) {
-				throw new Exception(LibraryFunctions::get_joinery_version() . ' is already published here.');
+			$running_version = LibraryFunctions::get_joinery_version();
+			if (ApplyAndPublish::publishedHere($running_version)) {
+				throw new Exception($running_version . ' is already published here.');
 			}
-			$request_id = RootRequest::submit('publish_upgrade', array('notes' => $release_notes), (int)$session->get_user_id());
+			if ($release_notes === '') {
+				$release_notes = ReleaseNotesDrafter::upstreamNotes(JobCommandBuilder::PUBLISH_NOTES_MAX_BYTES);
+			}
+			JobCommandBuilder::assert_publish_notes_fit($release_notes);
+			// Root's publish is no job of this site's agent, so the rollout
+			// that follows it is asked for by record: written first, so a
+			// record that cannot be written leaves no publish filed, and
+			// tied to the request, so it ends with a publish that fails.
+			if ($deploy_stages !== '') {
+				StagedRolloutRunner::request_deploy($running_version, $deploy_stages, $session->get_user_id());
+			}
+			try {
+				$request_id = RootRequest::submit('publish_upgrade', array('notes' => $release_notes), (int)$session->get_user_id());
+			} catch (Throwable $e) {
+				if ($deploy_stages !== '') {
+					StagedRolloutRunner::request_deploy_withdraw('its publish could not be filed');
+				}
+				throw $e;
+			}
+			if ($deploy_stages !== '') {
+				StagedRolloutRunner::request_deploy_publish($request_id);
+			}
 		} catch (Throwable $e) {
 			$session->save_message(new DisplayMessage($e->getMessage(), 'Cannot publish', $page_regex,
 				DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
@@ -262,7 +307,7 @@ if ($_POST && ($_POST['action'] ?? '') === 'publish_upgrade') {
 			// page's request, made for this site's own node.
 			if (isset($_POST['btn_apply_and_publish'])) {
 				$job = ApplyAndPublish::request($self, $release_notes, trim((string)($_POST['apply_target'] ?? '')),
-					!empty($_POST['deploy_all']), $session->get_user_id());
+					$deploy_stages, $session->get_user_id());
 				header('Location: /admin/server_manager/job_detail?job_id=' . $job->key);
 				exit;
 			}
@@ -291,12 +336,8 @@ if ($_POST && ($_POST['action'] ?? '') === 'publish_upgrade') {
 
 /** The address of the management node that manages this site, when that is another site; null otherwise. */
 function publish_managed_elsewhere_by() {
-	$manager = ManagedNode::managed_by();
-	if ($manager === null) {
-		return null;
-	}
-	$own = strtolower((string)parse_url((string)LibraryFunctions::get_absolute_url(), PHP_URL_HOST));
-	return strtolower((string)parse_url($manager, PHP_URL_HOST)) !== $own ? $manager : null;
+	// One reader answers "managed by another node" for the page and the publisher.
+	return DeploymentHelper::managerHost() !== '' ? ManagedNode::managed_by() : null;
 }
 
 /**
@@ -307,7 +348,7 @@ function publish_managed_elsewhere_by() {
  * site; publishing what the site serves stays the site's own act.
  */
 function publish_by_root_request(): bool {
-	return publish_managed_elsewhere_by() !== null && !DeploymentHelper::mayMintReleaseVersion();
+	return publish_managed_elsewhere_by() !== null && DeploymentHelper::publishes() === DeploymentHelper::PUBLISHES_RECEIVED;
 }
 
 /**
@@ -321,6 +362,10 @@ function publish_by_root_request(): bool {
 function publish_self_pairing_advice() {
 	$own_url = rtrim((string)LibraryFunctions::get_absolute_url(), '/');
 	$manager = ManagedNode::managed_by();
+	if ($manager !== null && ($nothing = DeploymentHelper::nothingToPublishText()) !== '') {
+		return htmlspecialchars($nothing) . ' <a href="' . htmlspecialchars(rtrim($manager, '/') . '/admin/server_manager', ENT_QUOTES)
+			. '">Its Server Manager</a>.';
+	}
 	if ($manager !== null) {
 		$dashboard = htmlspecialchars(rtrim($manager, '/') . '/admin/server_manager', ENT_QUOTES);
 		return 'This site is managed by <a href="' . $dashboard . '">' . htmlspecialchars($manager) . '</a>, so its '
@@ -543,8 +588,8 @@ if ($running) {
 // The newest PUBLISHED release: what a node's apply_update pulls.
 $published = StagedRolloutRunner::published_release();
 $deploy_plan = StagedRolloutRunner::deploy_all_plan();
-// Publish and roll out: one press drafts the notes, then publishes with Deploy
-// to all managed nodes. Offered only where a draft can be written.
+// One press drafts the notes and publishes, rolled out as far as the boxes
+// beside it say. Offered only where a draft can be written.
 $one_press = '';
 if (!$cannot_publish && !$nothing_to_publish && !$running && !ReleaseNotesDrafter::available()) {
 	$one_press = 'Drafting the notes needs the Joinery AI plugin, which is not active here: publish from Options, writing the notes yourself.';
@@ -595,6 +640,37 @@ $render_rollout = function (StagedRollout $r) use ($verdict_class) {
 $page->begin_box(['title' => 'Release']);
 echo '<p>This site runs <strong>' . htmlspecialchars($current !== '' ? $current : 'an unknown version') . '</strong>; '
 	. ($published !== null ? 'the newest release published here is <strong>' . htmlspecialchars($published) . '</strong>.' : 'nothing is published here yet.') . '</p>';
+// A rollout asked for with a publish root carries out: where it stands.
+$deploy_request = StagedRolloutRunner::deploy_request();
+if ($deploy_request !== null && time() - (int)$deploy_request['asked_at'] < 86400) {
+	$dr_version = htmlspecialchars((string)$deploy_request['version']);
+	if (!isset($deploy_request['outcome'])) {
+		echo '<div class="jy-callout jy-callout-info">A rollout of ' . $dr_version . ' was asked for with its publish, and starts once ' . $dr_version . ' is published here.</div>';
+	} elseif ($deploy_request['outcome'] === 'refused') {
+		echo '<div class="jy-callout jy-callout-warning">The rollout of ' . $dr_version . ' asked for with its publish did not start: '
+			. htmlspecialchars((string)($deploy_request['reason'] ?? '')) . '.</div>';
+	}
+}
+// Roll out what is published, in the usual stages, with no publish.
+if (!$running && $published !== null && $deploy_plan['nodes']) {
+	$names = function (array $nodes) {
+		return implode(', ', array_map(function ($n) { return (string)$n->get('mgn_name'); }, $nodes));
+	};
+	echo '<div class="mb-3"><strong>Roll out ' . htmlspecialchars($published) . ' without publishing:</strong> ';
+	echo AdminPage::action_button('Upgrade ' . $names($deploy_plan['first']), '/admin/server_manager/publish_upgrade', array(
+		'hidden'  => array('action' => 'start_plan', 'stages' => StagedRolloutRunner::STAGES_FIRST, SmAdminCsrf::FIELD => SmAdminCsrf::token()),
+		'confirm' => 'Upgrade ' . $names($deploy_plan['first']) . ' to ' . $published . ' now?',
+		'class'   => 'btn btn-sm btn-outline-primary',
+	));
+	if ($deploy_plan['rest']) {
+		echo ' ' . AdminPage::action_button('Upgrade ' . $names($deploy_plan['first']) . ', then ' . $names($deploy_plan['rest']), '/admin/server_manager/publish_upgrade', array(
+			'hidden'  => array('action' => 'start_plan', 'stages' => StagedRolloutRunner::STAGES_ALL, SmAdminCsrf::FIELD => SmAdminCsrf::token()),
+			'confirm' => 'Upgrade ' . $names($deploy_plan['first']) . ' to ' . $published . ', and when that has gone well, ' . $names($deploy_plan['rest']) . '?',
+			'class'   => 'btn btn-sm btn-outline-primary',
+		));
+	}
+	echo '<div class="small text-muted mt-1">The first upgrade that fails stops anything not yet started.</div></div>';
+}
 if ($running) {
 	echo '<h6>Rollout under way</h6>';
 	$render_rollout($running);
@@ -620,18 +696,20 @@ if ($running) {
 	} else {
 		echo '<p>' . $manager_link . ' upgrades this site; what this site offers the sites that take releases from it '
 			. 'is published here. Publishing republishes ' . htmlspecialchars($current) . ', file for file as this site '
-			. 'received it. Root on this server carries it out, usually within a minute.</p>';
+			. 'received it, with the notes it came with. Root on this server carries it out, usually within a minute.</p>';
 		$fw = $page->getFormWriter('root_publish_form');
 		$fw->begin_form();
 		$fw->hiddeninput('action', '', ['value' => 'publish_upgrade']);
 		$fw->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
+		StagedRolloutRunner::stage_boxes($fw, $deploy_plan);
+		$fw->submitbutton('btn_submit', 'Publish ' . htmlspecialchars($current));
+		echo '<details class="mt-3"><summary>Write other notes</summary><div class="mt-2">';
 		$fw->textarea('release_notes', 'Release notes', [
-			'required'    => true,
 			'rows'        => 6,
-			'placeholder' => 'Describe what changed in this release...',
+			'placeholder' => 'Leave empty to publish with the notes ' . $current . ' came with.',
 		]);
 		echo ReleaseNotesDrafter::buttonHtml('#root_publish_form textarea[name="release_notes"]');
-		$fw->submitbutton('btn_submit', 'Publish ' . htmlspecialchars($current));
+		echo '</div></details>';
 		$fw->end_form();
 	}
 } elseif ($cannot_publish) {
@@ -666,8 +744,8 @@ if ($running) {
 	// The notes are drafted in the browser (the Auto-notes call), put in the
 	// form, and the form is the publish form's own post, Deploy ticked.
 	$label = $apply_target !== ''
-		? 'Apply ' . $apply_target . ', publish and roll out'
-		: ($may_mint ? 'Publish ' . $next_major . '.' . $next_minor . '.' . $next_patch . ' and roll out' : 'Republish ' . $current . ' and roll out');
+		? 'Apply ' . $apply_target . ' and publish it'
+		: ($may_mint ? 'Write the notes and publish ' . $next_major . '.' . $next_minor . '.' . $next_patch : 'Republish ' . $current);
 	$fw = $page->getFormWriter('one_press_form');
 	$fw->begin_form();
 	$fw->hiddeninput('action', '', ['value' => 'publish_upgrade']);
@@ -675,8 +753,8 @@ if ($running) {
 	$fw->hiddeninput('version_major', '', ['value' => $next_major]);
 	$fw->hiddeninput('version_minor', '', ['value' => $next_minor]);
 	$fw->hiddeninput('version_patch', '', ['value' => $next_patch]);
-	$fw->hiddeninput('deploy_all', '', ['value' => '1']);
 	$fw->hiddeninput('release_notes', '', ['value' => '']);
+	StagedRolloutRunner::stage_boxes($fw, $deploy_plan);
 	if ($apply_target !== '') {
 		$fw->hiddeninput('apply_target', '', ['value' => $apply_target]);
 		$fw->hiddeninput('btn_apply_and_publish', '', ['value' => '1']);
@@ -687,7 +765,7 @@ if ($running) {
 		. ' <small class="text-muted" id="one_press_status"></small></p>';
 	echo '<p class="small text-muted mb-0">Writes the release notes from '
 		. htmlspecialchars($may_mint ? 'the commits since the last release' : 'the notes of the upstream releases it carries')
-		. ' and publishes with them. ' . htmlspecialchars(StagedRolloutRunner::deploy_all_description($deploy_plan)) . '</p>';
+		. ' and publishes with them. With a box ticked, the upgrades follow by themselves.</p>';
 	echo PageScript::src('plugins/server_manager/assets/js/publish-and-roll-out.js');
 }
 
@@ -743,10 +821,7 @@ echo ReleaseNotesDrafter::buttonHtml('#publish_form textarea[name="release_notes
 if ($apply_target !== '') {
 	$formwriter->hiddeninput('apply_target', '', ['value' => $apply_target]);
 }
-$formwriter->checkboxinput('deploy_all', 'Deploy to all managed nodes', [
-	'checked'  => false,
-	'helptext' => StagedRolloutRunner::deploy_all_description(StagedRolloutRunner::deploy_all_plan()),
-]);
+StagedRolloutRunner::stage_boxes($formwriter, $deploy_plan);
 if (!$already_published) {
 	$formwriter->submitbutton('btn_submit', $may_mint ? 'Publish Upgrade' : 'Republish ' . htmlspecialchars($current));
 }

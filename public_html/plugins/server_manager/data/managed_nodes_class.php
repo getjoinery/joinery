@@ -41,6 +41,7 @@
  * @version 1.66 - mgn_addresses: the machine's own addresses, IPv4 and IPv6, as its agent last reported them (its
  *                 join, or an escrow state post), for the edge-versus-origin probe to time each one
  *                 (specs/slow_request_diagnosis_words.md WP4)
+ * @version 1.66 - reported_upgrade_source(), source_elsewhere(): where a node says it takes releases from
  * @version 1.65 - mgn_rollout_first: Deploy to all managed nodes tests a release on the nodes marked so first
  * @version 1.64 - adopt_reported_container() places a container node named before placement existed, with no live
  *                placement, on the record for its address (fleet_security_patching B26)
@@ -1214,6 +1215,31 @@ class ManagedNode extends SystemBase {
 			$status_data = json_decode($status_data, true);
 		}
 		return is_array($status_data) && ($status_data['server_manager_active'] ?? null) === true;
+	}
+
+	/**
+	 * Where the node's site takes its releases from, as its last status check
+	 * read its upgrade_source setting: a host name, 'ip' for an address (the
+	 * agent sends no address), or '' when it has not said or has none set.
+	 */
+	public function reported_upgrade_source(): string {
+		$data = $this->get('mgn_last_status_data');
+		$data = is_string($data) ? json_decode($data, true) : $data;
+		if (!is_array($data) || !is_array($data['settings'] ?? null)) {
+			return '';
+		}
+		$settings = JobResultProcessor::status_settings($data['settings'], $data['themes'] ?? null);
+		$source = strtolower((string)($settings['upgrade_source'] ?? ''));
+		return in_array($source, array('', 'unset', 'other'), true) ? '' : $source;
+	}
+
+	/**
+	 * The other site this node takes its releases from, or '' when it takes
+	 * them from this management node or has not said. Pure.
+	 */
+	public static function source_elsewhere(string $reported, string $own_host): string {
+		$own = strtolower(trim($own_host));
+		return $reported !== '' && $own !== '' && $reported !== $own ? ($reported === 'ip' ? 'an IP address' : $reported) : '';
 	}
 
 	/** Whether the node has said anything about Server Manager at all, at poll or in check_status. */

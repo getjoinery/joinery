@@ -5,6 +5,8 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.25 - publishes(): a site another management node manages never writes a new release number; it
+ *                republishes what it received, or has nothing to publish (specs/release_from_one_page.md WP1)
  * @version 1.24 - deliveredVersion(), atOrBelowDelivered() and nextReleasePatch(): a number upstream delivered, and every one below it, is spent, with or without a release row here
  * @version 1.23 - asWebUser()'s command and the bootstrap test close descriptor 9 (NO_RUNNER_LOCK): a web-user child is
  *                never handed the runner lock a root caller's ancestor holds (specs/root_loads_no_plugin_class.md WP9)
@@ -224,16 +226,92 @@ class DeploymentHelper {
      * is empty, isOriginNode() is false, and the local rule decides.
      */
     public static function mayMintReleaseVersion() {
-        if (self::isOriginNode()) return true;
+        return self::publishes() === self::PUBLISHES_NEW;
+    }
+
+    /** A publish here writes a new release number. */
+    const PUBLISHES_NEW = 'new';
+    /** A publish here republishes the release this site received, under its number. */
+    const PUBLISHES_RECEIVED = 'received';
+    /** This site has nothing it may publish. */
+    const PUBLISHES_NOTHING = 'nothing';
+
+    /**
+     * What a publish from this site is: a new release, the release it
+     * received, or nothing.
+     *
+     * One rule is added to the local one above. A site whose agent answers to
+     * ANOTHER management node never writes a new number: that node upgrades
+     * it, so the code it runs is that node's to hand it, and a number written
+     * here would be a second tree under a number its source will write later.
+     * Such a site republishes while it runs exactly what it received, and
+     * publishes nothing while it does not (its tree was edited, or an upgrade
+     * stopped half way): there is no signed release to pass on.
+     *
+     * Read from `agent_join_state`, which this site's own agent writes when
+     * it connects: nothing to configure, and a clone or a restore carries it.
+     * It is this site's own setting, so this is a guard against an accident.
+     * What stops a site publishing what it should not is that it holds no
+     * signing key.
+     */
+    public static function publishes() {
         try {
             $settings = Globalvars::get_instance();
-            return self::mintingAllowed(
-                (string)$settings->get_setting('upgrade_received_version'),
-                self::runningVersion()
-            );
+            return self::publishAnswer(self::isOriginNode(), self::managerHost(),
+                (string)$settings->get_setting('upgrade_received_version'), self::runningVersion());
         } catch (Throwable $e) {
-            return true;   // settings unavailable — never block a publish over this
+            return self::PUBLISHES_NEW;   // settings unavailable — never block a publish over this
         }
+    }
+
+    /**
+     * publishes(), with its facts passed in. Pure.
+     *
+     * @param bool   $origin       this site is the origin (isOriginNode())
+     * @param string $manager_host the other management node this site's agent answers to, '' when none
+     */
+    public static function publishAnswer($origin, $manager_host, $received_version, $running_version) {
+        if ($origin) return self::PUBLISHES_NEW;
+        $received = trim((string)$received_version);
+        $running  = trim((string)$running_version);
+        if (trim((string)$manager_host) !== '') {
+            return ($received !== '' && $received === $running) ? self::PUBLISHES_RECEIVED : self::PUBLISHES_NOTHING;
+        }
+        return self::mintingAllowed($received, $running) ? self::PUBLISHES_NEW : self::PUBLISHES_RECEIVED;
+    }
+
+    /**
+     * The host of the management node this site's agent is connected to,
+     * when that is another site; '' when it is managed by nobody or by
+     * itself. The agent's join state, read here and not through the Server
+     * Manager plugin's model: this file travels with the deployment set.
+     */
+    public static function managerHost() {
+        try {
+            $settings = Globalvars::get_instance();
+            $state = json_decode((string)$settings->get_setting('agent_join_state'), true);
+            if (!is_array($state) || ($state['status'] ?? '') !== 'connected') return '';
+            $manager = self::normalizeDeploymentHost((string)($state['url'] ?? ''));
+            $own = self::normalizeDeploymentHost((string)$settings->get_setting('webDir'));
+            return ($manager !== '' && $manager !== $own) ? $manager : '';
+        } catch (Throwable $e) {
+            return '';
+        }
+    }
+
+    /** Why this site has nothing to publish, for the publisher, the page and the root request; '' when it has. */
+    public static function nothingToPublishText() {
+        if (self::publishes() !== self::PUBLISHES_NOTHING) return '';
+        $received = '';
+        try {
+            $received = trim((string)Globalvars::get_instance()->get_setting('upgrade_received_version'));
+        } catch (Throwable $e) {
+        }
+        $running = self::runningVersion();
+        return 'This site is managed by ' . self::managerHost() . ', which upgrades it, and it does not run the release it '
+            . 'received (it runs ' . ($running !== '' ? $running : 'an unreadable version') . ' and received '
+            . ($received !== '' ? $received : 'none') . '), so it has nothing to publish. Upgrade it from '
+            . self::managerHost() . ' first.';
     }
 
     /**

@@ -189,6 +189,10 @@ switch ($kind) {
 			fwrite(STDERR, "root_request: publish_upgrade refused: this site writes its own releases, so it publishes as its own agent\n");
 			exit(2);
 		}
+		if (($nothing = DeploymentHelper::nothingToPublishText()) !== '') {
+			fwrite(STDERR, "root_request: publish_upgrade refused: " . $nothing . "\n");
+			exit(2);
+		}
 		$publisher = PathHelper::getIncludePath('plugins/server_manager/includes/publish_upgrade.php');
 		if (!DeploymentHelper::isUpgradeServer() || !is_file($publisher)) {
 			fwrite(STDERR, "root_request: publish_upgrade refused: this site does not publish releases\n");

@@ -1,8 +1,8 @@
 /*
  * Publish and roll out (views/admin/publish_upgrade.php): one press drafts the
  * release notes with the Auto-notes call (ReleaseNotesDrafter), puts them in
- * its form, and posts it: the publish form's own post, with Deploy to all
- * managed nodes. data-through, when set, is the version the draft runs to.
+ * its form, and posts it: the publish form's own post, rolled out as far as the boxes in it say.
+ * data-through, when set, is the version the draft runs to.
  *
  * @version 1.0
  */

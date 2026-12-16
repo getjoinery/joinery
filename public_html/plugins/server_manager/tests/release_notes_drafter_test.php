@@ -73,6 +73,16 @@ check($commits_since->invoke(null, $repo, str_repeat('0', 40)) === null, 'An unk
 exec('rm -rf ' . escapeshellarg($repo));
 
 // ── What the model is given, and what comes back ──
+section('A site that republishes carries the release\'s own notes');
+$by = ReleaseNotesDrafter::notesByVersion(array(
+	array('version' => '0.8.1', 'release_notes' => "- one\n"), array('version' => 'bad', 'release_notes' => 'x'),
+	array('version' => '0.8.2', 'release_notes' => ''), array('version' => '0.8.3', 'release_notes' => '- three')));
+check($by === array('0.8.1' => '- one', '0.8.3' => '- three'), 'releases with a number and notes, oldest first', json_encode($by));
+check(ReleaseNotesDrafter::carriedNotes(array('0.8.3' => '- three'), 4000) === '- three', 'one release carried: its notes as they are');
+check(ReleaseNotesDrafter::carriedNotes($by, 4000) === "0.8.3:\n- three\n\n0.8.1:\n- one", 'several: each under its number, newest first');
+check(strlen(ReleaseNotesDrafter::carriedNotes(array('0.8.3' => str_repeat('é', 3000)), 4000)) <= 4000, 'cut to the bytes a publish carries, on a whole character');
+check(ReleaseNotesDrafter::carriedNotes(array(), 4000) === '', 'nothing carried is nothing');
+
 section('The model call');
 
 $sent = null;

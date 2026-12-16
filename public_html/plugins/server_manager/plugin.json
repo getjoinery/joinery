@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.62",
+  "version": "1.0.63",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -785,6 +785,12 @@
       "helptext": "A package fix built ahead of Ubuntu goes to the machines this box serves directly first. After this many hours, with every one that holds it reporting it installed and no failed services, every other machine is offered it.",
       "type": "number",
       "validation": {"number": true, "min": 1, "messages": {"min": "Must be at least 1."}}
+    },
+    {
+      "name": "server_manager_deploy_requested",
+      "default": "",
+      "managed": true,
+      "helptext": "The rollout asked for with a publish that root carries out on this site, and what became of it, as JSON: the release, the stages, when and by whom. Written by the Upgrades page; read by the Advance Staged Rollouts task."
     },
     {
       "name": "server_manager_release_log_tail",

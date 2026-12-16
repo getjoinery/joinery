@@ -15,6 +15,7 @@
  * different entry found at the same index is not explained. A row is never
  * edited or removed, and the public releases page lists every one.
  *
+ * @version 1.1 - an explanation outlives the account that wrote it (rlx_usr_user_id is nulled)
  * @version 1.0
  */
 
@@ -50,6 +51,11 @@ class ReleaseLogExplanation extends SystemBase {
 		'rlx_usr_user_id' => array('type'=>'int4'),
 		'rlx_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
+
+	// An explanation is part of the public record of our releases: it outlives the account that wrote it.
+	protected static $foreign_key_actions = [
+		'rlx_usr_user_id' => ['action' => 'null', 'source_table' => 'usr_users'],
+	];
 
 	/**
 	 * Record why one entry the tail holds as unaccounted for is ours. The

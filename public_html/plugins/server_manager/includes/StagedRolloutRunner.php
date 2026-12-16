@@ -30,6 +30,11 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.17 - a management node in the usual stages republishes and rolls out to its own nodes, and its step
+ *                waits on its report (pass_on; specs/release_from_one_page.md WP4)
+ * @version 1.16 - a rollout in the usual stages with no publish (start_plan), the first stage alone or both
+ *                (plan_stages, deploy_stages on a publish job), and a rollout asked for with a publish root carries
+ *                out (request_deploy, start_requested_deploy; specs/release_from_one_page.md WP2, WP3)
  * @version 1.15 - a site with a dormant or stopped copy is passed over (copy_skip), not updated: the release made
  *                its copy unusable, and the move had to start again
  * @version 1.14 - a release-serving node is upgraded like any other and not republished: what getjoinery offers
@@ -220,20 +225,21 @@ class StagedRolloutRunner {
 	 * release well.
 	 *
 	 * @param int[][] $stages the node ids of each stage, first stage first
+	 * @param bool $in_plan the usual stages, where a management node also republishes and rolls out to its own nodes (pass_on)
 	 * @throws StagedRolloutException naming what refused
 	 */
-	public static function start_stages(array $stages, $user_id, array $probe_pages = array()) {
+	public static function start_stages(array $stages, $user_id, array $probe_pages = array(), bool $in_plan = false) {
 		if (!self::lock()) {
 			throw new StagedRolloutException('A rollout is being started or moved right now; try again in a moment.');
 		}
 		try {
-			return self::start_locked($stages, $user_id, $probe_pages);
+			return self::start_locked($stages, $user_id, $probe_pages, $in_plan);
 		} finally {
 			self::unlock();
 		}
 	}
 
-	private static function start_locked(array $stages, $user_id, array $probe_pages = array()) {
+	private static function start_locked(array $stages, $user_id, array $probe_pages = array(), bool $in_plan = false) {
 		if (StagedRollout::running()) {
 			throw new StagedRolloutException('A rollout is already running; stop it or let it finish first.');
 		}
@@ -261,7 +267,11 @@ class StagedRolloutRunner {
 				}
 				$steps[] = array('node_id' => $id, 'name' => (string)$node->get('mgn_name'),
 					'stage' => $stage, 'machine' => FleetBackupPolicy::machine_key($node),
-					'job_id' => null, 'verdict' => 'pending', 'reason' => '');
+					'job_id' => null, 'verdict' => 'pending', 'reason' => '')
+					// In the usual stages a management node also republishes and
+					// rolls out to its own nodes; in an order given by hand it is
+					// upgraded and nothing more.
+					+ ($in_plan && $node->is_management_node() ? array('pass_on' => true) : array());
 				$added = true;
 			}
 			if ($added) {
@@ -378,9 +388,12 @@ class StagedRolloutRunner {
 	 * only those that finished within DEPLOY_ALL_WINDOW_HOURS.
 	 */
 	public static function start_pending_deploy_all() {
+		// A release published here with a rollout asked for by its record
+		// (a publish root carried out, which is no job of this site's agent).
+		$from_record = self::start_requested_deploy() ? 1 : 0;
 		$self = ManagedNode::self_node();
 		if (!$self) {
-			return 0;
+			return $from_record;
 		}
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare("SELECT mjb_management_job_id FROM mjb_management_jobs
@@ -396,7 +409,228 @@ class StagedRolloutRunner {
 				$started++;
 			}
 		}
-		return $started;
+		return $started + $from_record;
+	}
+
+	/** The stages a rollout after a publish may cover: the first alone, or both. */
+	const STAGES_FIRST = 'first';
+	const STAGES_ALL = 'all';
+
+	/** The setting that holds the rollout asked for with a publish that is no job of this site's agent. */
+	const REQUEST_SETTING = 'server_manager_deploy_requested';
+
+	/** How long a rollout asked for with a publish waits for that publish: after this it is refused, not started late. */
+	const REQUEST_WAIT_MINUTES = 60;
+
+	/**
+	 * The stages a posted publish form asks to be rolled out to: '' for none,
+	 * 'first', 'all', or null when it asks for the second stage without the
+	 * first. deploy_all is the one box a site with a single stage shows. Pure.
+	 */
+	public static function posted_stages(array $post): ?string {
+		if (!empty($post['deploy_all'])) {
+			return self::STAGES_ALL;
+		}
+		if (!empty($post['deploy_rest'])) {
+			return !empty($post['deploy_first']) ? self::STAGES_ALL : null;
+		}
+		return !empty($post['deploy_first']) ? self::STAGES_FIRST : '';
+	}
+
+	/**
+	 * A rollout choice as code passes it on: '' for none, 'first' or 'all'.
+	 * TRUE and any other non-empty value are 'all', what a recorded
+	 * deploy_all with no stages named has always meant. Pure.
+	 */
+	public static function stages_of($deploy): string {
+		if ($deploy === self::STAGES_FIRST) {
+			return self::STAGES_FIRST;
+		}
+		return empty($deploy) ? '' : self::STAGES_ALL;
+	}
+
+	/**
+	 * The boxes that say how far a publish is rolled out, unticked: one for
+	 * each stage where there are two, one where the nodes make a single
+	 * stage. Named by the nodes each covers. posted_stages() reads them.
+	 */
+	public static function stage_boxes($fw, array $plan): void {
+		$names = function (array $nodes) {
+			return implode(', ', array_map(function ($n) { return (string)$n->get('mgn_name'); }, $nodes));
+		};
+		$left = '';
+		foreach ($plan['left_out'] as $lo) {
+			$left .= ' Left out: ' . $lo['name'] . ' (' . $lo['reason'] . ').';
+		}
+		if (!$plan['nodes']) {
+			echo '<p class="small text-muted">No managed node can take a rollout right now, so this publishes and upgrades nothing.' . htmlspecialchars($left) . '</p>';
+			return;
+		}
+		if (!$plan['rest']) {
+			$fw->checkboxinput('deploy_all', 'Then upgrade ' . $names($plan['first']), [
+				'checked'  => false,
+				'helptext' => 'Once the publish completes. Unticked, the release is published and nothing is upgraded.' . $left,
+			]);
+			return;
+		}
+		$fw->checkboxinput('deploy_first', 'Then upgrade ' . $names($plan['first']), [
+			'checked'  => false,
+			'helptext' => 'Once the publish completes' . (count($plan['first']) > 1 ? ', all at once' : '') . '. Unticked, the release is published and nothing is upgraded.',
+		]);
+		$fw->checkboxinput('deploy_rest', 'And after that, upgrade ' . $names($plan['rest']), [
+			'checked'  => false,
+			'helptext' => 'Only when the first has taken the release well; one at a time on each machine. Needs the first box. '
+				. 'The first upgrade that fails stops anything not yet started.' . $left,
+		]);
+	}
+
+	/**
+	 * The node ids of each stage a plan's rollout runs, for the first stage
+	 * alone or for both. Pure.
+	 *
+	 * @param array $plan deploy_all_plan()
+	 * @return int[][]
+	 */
+	public static function plan_stages(array $plan, string $which): array {
+		$key = function ($n) { return (int)$n->key; };
+		$stages = array(array_map($key, $plan['first']));
+		if ($which !== self::STAGES_FIRST) {
+			$stages[] = array_map($key, $plan['rest']);
+		}
+		return $stages;
+	}
+
+	/**
+	 * Roll the published release out in the usual stages, with no publish:
+	 * the first stage alone, or both.
+	 *
+	 * @throws StagedRolloutException naming what refused
+	 */
+	public static function start_plan(string $which, $user_id) {
+		$plan = self::deploy_all_plan();
+		if (!$plan['nodes']) {
+			throw new StagedRolloutException('No managed node can take a rollout right now.');
+		}
+		return self::start_stages(self::plan_stages($plan, $which), $user_id, array(), true);
+	}
+
+	/**
+	 * Ask for a rollout of $version once it is published here: what a publish
+	 * that root carries out (RootRequest publish_upgrade) records in place of
+	 * the job parameters a publish of this site's own agent carries. One at a
+	 * time: a newer ask replaces an older one.
+	 *
+	 * @param string $asked_by who asked: 'operator', or the management node that filed the publish
+	 */
+	public static function request_deploy(string $version, string $which, $user_id, string $asked_by = 'operator'): void {
+		if (!preg_match('/^\d+\.\d+\.\d+$/', $version)) {
+			throw new StagedRolloutException('A rollout is asked for a release by its number.');
+		}
+		Setting::put(self::REQUEST_SETTING, json_encode(array(
+			'version'  => $version,
+			'stages'   => $which === self::STAGES_FIRST ? self::STAGES_FIRST : self::STAGES_ALL,
+			'asked_at' => time(),
+			'asked_by' => mb_substr($asked_by, 0, 255),
+			'user_id'  => $user_id ? (int)$user_id : null,
+		)));
+	}
+
+	/**
+	 * Tie the rollout just asked for to the publish that carries it: the root
+	 * request's id, so the ask ends with that publish if it fails. The ask is
+	 * recorded first and the publish filed second, so a record that cannot be
+	 * written leaves no publish filed.
+	 */
+	public static function request_deploy_publish(string $request_id): void {
+		$request = self::deploy_request();
+		if ($request !== null && !isset($request['outcome'])) {
+			Setting::put(self::REQUEST_SETTING, json_encode(array('request_id' => $request_id) + $request));
+		}
+	}
+
+	/** End the rollout just asked for: its publish could not be filed. */
+	public static function request_deploy_withdraw(string $why): void {
+		$request = self::deploy_request();
+		if ($request !== null && !isset($request['outcome'])) {
+			Setting::put(self::REQUEST_SETTING, json_encode($request + array('outcome' => 'refused', 'reason' => $why)));
+		}
+	}
+
+	/** The rollout asked for with a publish, with what became of it; null when none was. */
+	public static function deploy_request(): ?array {
+		$r = json_decode((string)Globalvars::get_instance()->get_setting(self::REQUEST_SETTING), true);
+		return is_array($r) && isset($r['version'], $r['asked_at']) ? $r : null;
+	}
+
+	/**
+	 * What to do with a rollout asked for with a publish: 'start' once its
+	 * release is the newest published here, 'wait' while it is not yet,
+	 * 'refuse' (with why) once its own publish has failed, the wait is over
+	 * or a newer release is published, 'done' when it already has an outcome.
+	 * Pure.
+	 *
+	 * @param string $publish_state the state of the root request that carries its publish (RootRequest::status), '' when it has none
+	 * @return array{0:string, 1:string} the verdict and, for refuse, the reason
+	 */
+	public static function request_verdict(array $request, string $published, bool $rollout_running, int $now, string $publish_state = ''): array {
+		if (isset($request['outcome'])) {
+			return array('done', '');
+		}
+		$version = (string)$request['version'];
+		// Its own publish failed: a later publish of the same number is not the one this was asked with.
+		if ($publish_state === 'failed') {
+			return array('refuse', 'the publish it was asked with failed');
+		}
+		if ($published === $version) {
+			return $rollout_running ? array('wait', '') : array('start', '');
+		}
+		if ($published !== '' && version_compare($published, $version, '>')) {
+			return array('refuse', 'a newer release, ' . $published . ', is published here');
+		}
+		if ($now - (int)$request['asked_at'] > self::REQUEST_WAIT_MINUTES * 60) {
+			return array('refuse', $version . ' was not published here within ' . self::REQUEST_WAIT_MINUTES . ' minutes of the ask');
+		}
+		return array('wait', '');
+	}
+
+	/** Start the rollout asked for with a publish, once that publish has landed. */
+	public static function start_requested_deploy(): bool {
+		if (self::deploy_request() === null || !self::lock()) {
+			return false;
+		}
+		try {
+			// Read under the lock: what is written back is this copy.
+			$request = self::deploy_request();
+			if ($request === null || isset($request['outcome'])) {
+				return false;
+			}
+			$publish_state = !empty($request['request_id']) ? (string)RootRequest::status((string)$request['request_id'])['state'] : '';
+			list($verdict, $why) = self::request_verdict($request, (string)self::published_release(), (bool)StagedRollout::running(), time(), $publish_state);
+			if ($verdict === 'wait' || $verdict === 'done') {
+				return false;
+			}
+			if ($verdict === 'start') {
+				$plan = self::deploy_all_plan();
+				if (!$plan['nodes'] && !$plan['left_out']) {
+					// No node of its own: there is nothing to roll out, which is done, not refused.
+					Setting::put(self::REQUEST_SETTING, json_encode($request + array('outcome' => 'empty')));
+					return false;
+				}
+				try {
+					$rollout = self::start_locked(self::plan_stages($plan, (string)$request['stages']), $request['user_id'] ?? null, array(), true);
+					Setting::put(self::REQUEST_SETTING, json_encode($request + array('outcome' => 'started',
+						'rollout_id' => (int)$rollout->key, 'left_out' => count($plan['left_out']))));
+					return true;
+				} catch (StagedRolloutException $e) {
+					$why = $plan['nodes'] ? $e->getMessage() : 'no managed node can take a rollout';
+				}
+			}
+			Setting::put(self::REQUEST_SETTING, json_encode($request + array('outcome' => 'refused', 'reason' => $why,
+				'left_out' => isset($plan) ? count($plan['left_out']) : 0)));
+			return false;
+		} finally {
+			self::unlock();
+		}
 	}
 
 	/**
@@ -435,8 +669,8 @@ class StagedRolloutRunner {
 			$key = function ($n) { return (int)$n->key; };
 			$ids = array_map($key, $plan['nodes']);
 			try {
-				$rollout = self::start_locked(array(array_map($key, $plan['first']), array_map($key, $plan['rest'])),
-					$job->get('mjb_created_by'));
+				$rollout = self::start_locked(self::plan_stages($plan, (string)($params['deploy_stages'] ?? self::STAGES_ALL)),
+					$job->get('mjb_created_by'), array(), true);
 			} catch (StagedRolloutException $e) {
 				self::record_deploy_all($job, $params, array('deploy_all_outcome' => 'refused',
 					'deploy_all_reason' => $ids ? $e->getMessage() : 'no managed node can take a rollout',
@@ -542,6 +776,10 @@ class StagedRolloutRunner {
 
 		$busy = array();
 		foreach ($in_stage as $i) {
+			if (self::passing_on($steps[$i]) && !self::halting($rollout)) {
+				self::advance_step($rollout, $steps, $i);
+				continue;
+			}
 			if (self::under_way($steps[$i])) {
 				self::advance_step($rollout, $steps, $i);
 				if (self::under_way($steps[$i])) {
@@ -554,7 +792,7 @@ class StagedRolloutRunner {
 				break;
 			}
 			$v = (string)$steps[$i]['verdict'];
-			$begun = $v === 'pending' || ($v === 'running' && !self::under_way($steps[$i]));
+			$begun = $v === 'pending' || ($v === 'running' && !self::under_way($steps[$i]) && !self::passing_on($steps[$i]));
 			$machine = self::step_machine($steps[$i]);
 			if (!$begun || isset($busy[$machine])) {
 				continue;
@@ -603,8 +841,18 @@ class StagedRolloutRunner {
 	 * begun, is not: it occupies no machine.
 	 */
 	private static function under_way(array $step): bool {
-		return ($step['verdict'] ?? '') === 'running'
+		return ($step['verdict'] ?? '') === 'running' && !self::passing_on($step)
 			&& (!empty($step['job_id']) || !empty($step['preflight_job_id']) || !empty($step['probes_before']));
+	}
+
+	/**
+	 * Whether a step's node has taken its apply and is now rolling the
+	 * release out to its own nodes. Nothing of this rollout runs on its
+	 * machine then, so it holds none, and a halt or a stop here does not
+	 * wait for it: that rollout is the node's own and carries on there.
+	 */
+	private static function passing_on(array $step): bool {
+		return ($step['verdict'] ?? '') === 'running' && !empty($step['pass_on_since']);
 	}
 
 	/** Whether a step has failed and the rollout is only waiting for the applies under way. */
@@ -765,10 +1013,163 @@ class StagedRolloutRunner {
 				return;
 			}
 		}
+		if (!empty($steps[$pos]['pass_on'])) {
+			$on = self::pass_on($rollout, $node, $steps, $pos);
+			if ($on[0] === 'wait') {
+				if (($steps[$pos]['reason'] ?? '') !== $on[1]) {
+					$steps[$pos]['reason'] = $on[1];
+					$rollout->set_steps($steps);
+					$rollout->save();
+				}
+				return;
+			}
+			if ($on[0] === 'fail') {
+				self::fail_step($rollout, $steps, $pos, 'applied, but ' . $on[1]);
+				return;
+			}
+			$steps[$pos]['verdict'] = 'passed';
+			$steps[$pos]['reason'] = $on[1];
+			$rollout->set_steps($steps);
+			$rollout->save();
+			return;
+		}
 		$steps[$pos]['verdict'] = 'passed';
 		$steps[$pos]['reason'] = '';
 		$rollout->set_steps($steps);
 		$rollout->save();
+	}
+
+	/** How long a management node's agent has to take up the words after its apply (it replaces itself from the release). */
+	const PASS_ON_AGENT_MINUTES = 15;
+	/** How long a management node has to take the ask to republish. */
+	const PASS_ON_ASK_MINUTES = 15;
+	/** How long it may say nothing readable, or that it has no rollout of the release, since it last said otherwise. */
+	const PASS_ON_SILENT_MINUTES = 30;
+	/** How often it is asked where its own rollout stands, before that rollout is under way and once it is. */
+	const PASS_ON_ASK_EVERY_SECONDS = 120;
+	const PASS_ON_ASK_EVERY_RUNNING_SECONDS = 600;
+
+	/**
+	 * A management node in the usual stages, after its apply proved good: it
+	 * republishes the release there and rolls it out to its own nodes, and
+	 * this step waits for that (specs/release_from_one_page.md WP4). The node
+	 * files its own publish request (request_publish) and is then asked where
+	 * its rollout stands (rollout_status) until it says completed or halted.
+	 * A rollout running there is waited for without limit: it bounds itself.
+	 *
+	 * @return array{0:string, 1:string} 'pass', 'wait' or 'fail', and the sentence for it
+	 */
+	private static function pass_on(StagedRollout $rollout, ManagedNode $node, array &$steps, $pos): array {
+		$release = (string)$rollout->get('srl_release');
+		$by = $rollout->get('srl_created_by');
+		$extra = array('staged_rollout_id' => (int)$rollout->key);
+		$save = function () use ($rollout, &$steps) {
+			$rollout->set_steps($steps);
+			$rollout->save();
+		};
+		$now = time();
+
+		// 1. The ask.
+		if (empty($steps[$pos]['publish_job_id'])) {
+			if (empty($steps[$pos]['pass_on_since'])) {
+				$steps[$pos]['pass_on_since'] = $now;
+				$save();
+			}
+			if (!JobCommandBuilder::has_primitive($node, 'request_publish') || !JobCommandBuilder::has_primitive($node, 'rollout_status')) {
+				// Its agent replaces itself from the release it just took.
+				return $now - (int)$steps[$pos]['pass_on_since'] > self::PASS_ON_AGENT_MINUTES * 60
+					? array('fail', 'its agent cannot be asked to republish. ' . AgentVocabulary::needs_newer_agent_text($node, ['request_publish', 'rollout_status']))
+					: array('wait', 'applied; waiting for its agent to update before asking it to republish');
+			}
+			try {
+				$job = ManagementJob::createFromBuild($node->key, 'request_publish',
+					JobCommandBuilder::build_request_publish($node, self::STAGES_ALL), $extra, $by);
+			} catch (Exception $e) {
+				return array('fail', 'it could not be asked to republish: ' . $e->getMessage());
+			}
+			$steps[$pos]['publish_job_id'] = (int)$job->key;
+			$save();
+			return array('wait', 'applied; asking it to republish the release there');
+		}
+
+		// 2. Whether it took the ask.
+		if (empty($steps[$pos]['asked_at'])) {
+			try {
+				$job = new ManagementJob((int)$steps[$pos]['publish_job_id'], TRUE);
+			} catch (Exception $e) {
+				return array('fail', 'the ask to republish is gone');
+			}
+			$status = (string)$job->get('mjb_status');
+			if (!in_array($status, JobResultProcessor::TERMINAL_STATUSES, true)) {
+				$queued = strtotime((string)$job->get('mjb_create_time') . ' UTC');
+				return ($queued && $now - $queued > self::PASS_ON_ASK_MINUTES * 60)
+					? array('fail', 'it has not taken the ask to republish in ' . self::PASS_ON_ASK_MINUTES . ' minutes')
+					: array('wait', 'applied; asking it to republish the release there');
+			}
+			JobResultProcessor::process_if_due($job);
+			$job->load();
+			$took = json_decode((string)$job->get('mjb_result'), true);
+			if (!is_array($took) || empty($took['ok'])) {
+				$words = array('writes_own_releases' => 'it writes its own releases', 'nothing_to_publish' => 'it does not run the release it received',
+					'not_managed' => 'it says no other management node manages it', 'no_notes' => 'it could not read the release\'s notes from its upgrade source');
+				$word = is_array($took) ? (string)($took['reason'] ?? '') : '';
+				return array('fail', 'it refused to republish' . (isset($words[$word]) ? ': ' . $words[$word] : '') . ' (job #' . (int)$job->key . ')');
+			}
+			// A node past the rollout's release passed the apply gate; it passes on what it runs.
+			if (!preg_match('/^\d+\.\d+\.\d+$/', (string)$took['version']) || version_compare((string)$took['version'], $release, '<')) {
+				return array('fail', 'it republishes ' . ($took['version'] !== '' ? $took['version'] : 'an unnamed version') . ', not ' . $release . ' or later');
+			}
+			$steps[$pos]['pass_on_version'] = (string)$took['version'];
+			$steps[$pos]['asked_at'] = $now;
+			$save();
+		}
+
+		// 3. Where its own rollout stands.
+		$release = (string)($steps[$pos]['pass_on_version'] ?? $release);
+		$answer = array('read' => false);
+		if (!empty($steps[$pos]['status_job_id'])) {
+			try {
+				$job = new ManagementJob((int)$steps[$pos]['status_job_id'], TRUE);
+				if (!in_array((string)$job->get('mjb_status'), JobResultProcessor::TERMINAL_STATUSES, true)) {
+					return array('wait', (string)($steps[$pos]['reason'] ?? '') ?: 'republishing; waiting to hear where its own rollout stands');
+				}
+				JobResultProcessor::process_if_due($job);
+				$job->load();
+				$read = json_decode((string)$job->get('mjb_result'), true);
+				if ((string)$job->get('mjb_status') === 'completed' && is_array($read)) {
+					$answer = $read;
+					// Silence is counted from the last time the node said its rollout was asked for or under way.
+					if (!empty($read['read']) && in_array($read['status'] ?? '', array('pending', 'running'), true)
+							&& (int)($steps[$pos]['heard_job_id'] ?? 0) !== (int)$job->key) {
+						$steps[$pos]['heard_job_id'] = (int)$job->key;
+						$steps[$pos]['heard_at'] = $now;
+						$save();
+					}
+				}
+			} catch (Exception $e) {
+				// Asked again below.
+			}
+		}
+		$waited = $now - max((int)$steps[$pos]['asked_at'], (int)($steps[$pos]['heard_at'] ?? 0));
+		$verdict = RolloutReport::step_verdict($answer + array('status' => 'none', 'passed' => 0, 'failed' => 0, 'skipped' => 0, 'left_out' => 0, 'reason' => ''),
+			$waited, self::PASS_ON_SILENT_MINUTES * 60);
+		if ($verdict[0] !== 'wait') {
+			return $verdict;
+		}
+		// Ask again: every two minutes until its rollout is under way, every ten after.
+		$every = (!empty($answer['read']) && $answer['status'] === 'running') ? self::PASS_ON_ASK_EVERY_RUNNING_SECONDS : self::PASS_ON_ASK_EVERY_SECONDS;
+		if ($now - (int)($steps[$pos]['status_asked_at'] ?? 0) >= $every) {
+			try {
+				$job = ManagementJob::createFromBuild($node->key, 'rollout_status',
+					JobCommandBuilder::build_rollout_status($node, $release), $extra, $by);
+				$steps[$pos]['status_job_id'] = (int)$job->key;
+				$steps[$pos]['status_asked_at'] = $now;
+				$save();
+			} catch (Exception $e) {
+				return array('fail', 'it could not be asked where its rollout stands: ' . $e->getMessage());
+			}
+		}
+		return $verdict;
 	}
 
 	/**
@@ -1071,6 +1472,9 @@ class StagedRolloutRunner {
 		foreach ($steps as $i => $s) {
 			$v = $s['verdict'] ?? '';
 			if ($v === 'pending' || ($v === 'running' && !self::under_way($s))) {
+				if (self::passing_on($s)) {
+					$steps[$i]['reason'] = 'applied; its own rollout carries on there and was not waited for (stop it on that node)';
+				}
 				$steps[$i]['verdict'] = 'skipped';
 			}
 		}

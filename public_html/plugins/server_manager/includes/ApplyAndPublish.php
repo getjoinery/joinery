@@ -19,6 +19,7 @@
  * publish job, or 'refused' with the reason. The AdvanceStagedRollouts task
  * advances it every run.
  *
+ * @version 1.6 - the rollout that follows a publish is carried as its stages ('first' or 'all'), not a yes or no
  * @version 1.5 - request() refuses release notes too long for the publish before the apply is queued
  * @version 1.4 - this management node's own release only: request() refuses another node before the apply is
  *                queued (JobCommandBuilder::build_publish_upgrade() refuses its publish), since a management node
@@ -53,7 +54,7 @@ class ApplyAndPublish {
 	 *
 	 * @param array $params release_notes, major, minor, patch
 	 */
-	public static function queuePublish(ManagedNode $node, array $params, bool $deploy_all, $uid): ManagementJob {
+	public static function queuePublish(ManagedNode $node, array $params, $deploy, $uid): ManagementJob {
 		if ($node->is_self() && !DeploymentHelper::mayMintReleaseVersion()
 				&& self::publishedHere(LibraryFunctions::get_joinery_version())) {
 			throw new Exception(LibraryFunctions::get_joinery_version() . ' is already published here, and a site '
@@ -64,8 +65,10 @@ class ApplyAndPublish {
 		self::assertCommitted($node);
 		// Recorded on the job, never sent to the node: the plane starts the
 		// rollout itself once the publish completes.
-		if ($node->is_self() && $deploy_all) {
+		$stages = StagedRolloutRunner::stages_of($deploy);
+		if ($node->is_self() && $stages !== '') {
 			$params['deploy_all'] = true;
+			$params['deploy_stages'] = $stages;
 		}
 		return self::createPublishJob($node, $built, $params, $uid);
 	}
@@ -115,7 +118,7 @@ class ApplyAndPublish {
 	 * Queue the apply, with the publish that is to follow it recorded on the
 	 * job. $target is the version the node's upgrade source offers now.
 	 */
-	public static function request(ManagedNode $node, string $notes, string $target, bool $deploy_all, $uid): ManagementJob {
+	public static function request(ManagedNode $node, string $notes, string $target, $deploy, $uid): ManagementJob {
 		if (!JobCommandBuilder::can_publish_release($node)) {
 			throw new Exception('This node does not publish releases, so there is nothing to publish after an apply.');
 		}
@@ -138,7 +141,8 @@ class ApplyAndPublish {
 		return ManagementJob::createFromBuild($node->key, 'apply_update', $built, array('then_publish' => array(
 			'release_notes' => $notes,
 			'target'        => $target,
-			'deploy_all'    => $deploy_all && $node->is_self(),
+			'deploy_all'    => StagedRolloutRunner::stages_of($deploy) !== '' && $node->is_self(),
+			'deploy_stages' => $node->is_self() ? StagedRolloutRunner::stages_of($deploy) : '',
 		)), $uid);
 	}
 
@@ -217,7 +221,7 @@ class ApplyAndPublish {
 					'major'         => $major,
 					'minor'         => $minor,
 					'patch'         => $patch,
-				), !empty($then['deploy_all']), $job->get('mjb_created_by'));
+				), !empty($then['deploy_all']) ? StagedRolloutRunner::stages_of($then['deploy_stages'] ?? true) : '', $job->get('mjb_created_by'));
 			} catch (Exception $e) {
 				self::record($job, $then, array('outcome' => 'refused', 'reason' => $e->getMessage()));
 				return false;

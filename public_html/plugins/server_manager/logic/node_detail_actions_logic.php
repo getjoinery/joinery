@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.114 - publish_upgrade reads the two stage boxes (StagedRolloutRunner::posted_stages)
  * @version 1.113 - the disable_root_login action is gone (specs/remove_emergency_root_access.md)
  * @version 1.113 - package_signatures: the Diagnostics tab's Package signatures button
  * @version 1.112 - vault_unlocker_counts: the Diagnostics tab's Vault counts button
@@ -1123,10 +1124,14 @@ class NodeDetailActions {
 				// Apply and publish applies the version the page offered first,
 				// and publishes once that apply has proved good.
 				$notes = trim((string)($_POST['release_notes'] ?? ''));
+				$stages = StagedRolloutRunner::posted_stages($_POST);
+				if ($stages === null) {
+					throw new Exception('The second stage follows the first: tick the first box too, or neither.');
+				}
 				// A submit button posts its name with an empty value.
 				if (isset($_POST['btn_apply_and_publish'])) {
 					$job = ApplyAndPublish::request($node, $notes, trim((string)($_POST['apply_target'] ?? '')),
-						!empty($_POST['deploy_all']), $uid);
+						$stages, $uid);
 					return self::jobUrl($job);
 				}
 				$job = ApplyAndPublish::queuePublish($node, [
@@ -1134,7 +1139,7 @@ class NodeDetailActions {
 					'major'         => $_POST['version_major'] ?? null,
 					'minor'         => $_POST['version_minor'] ?? null,
 					'patch'         => $_POST['version_patch'] ?? null,
-				], !empty($_POST['deploy_all']), $uid);
+				], $stages, $uid);
 				return self::jobUrl($job);
 			}
 

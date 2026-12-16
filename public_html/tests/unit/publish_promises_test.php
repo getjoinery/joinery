@@ -188,6 +188,20 @@ check(DeploymentHelper::mintingAllowed('', ''),
 // costs nodes nothing: their root_node is empty, isOriginNode() is false,
 // and the local rule decides. On the origin it means minting does not hang
 // on never having received an upgrade.
+// A site another management node manages never writes a new number
+// (specs/release_from_one_page.md WP1): it republishes what it received, or
+// has nothing to publish. Read from the agent's own join state, so this too
+// needs nothing configured.
+$pa = function ($origin, $manager, $received, $running) { return DeploymentHelper::publishAnswer($origin, $manager, $received, $running); };
+check($pa(false, 'build.example.com', '0.8.319', '0.8.319') === 'received', 'managed elsewhere, running what it received: it republishes');
+check($pa(false, 'build.example.com', '0.8.319', '0.8.320') === 'nothing', 'managed elsewhere, its tree moved past what it received: nothing, never a new number');
+check($pa(false, 'build.example.com', '', '0.8.320') === 'nothing', 'managed elsewhere, never received a release: nothing');
+check($pa(false, 'build.example.com', '0.8.319', '') === 'nothing', 'managed elsewhere, version unreadable: nothing');
+check($pa(true, 'build.example.com', '0.8.319', '0.8.319') === 'new', 'the origin writes new numbers whatever else is true');
+check($pa(false, '', '0.8.319', '0.8.320') === 'new' && $pa(false, '', '', '0.8.320') === 'new', 'managed by nobody: the local rule, a moved or never-delivered tree writes');
+check($pa(false, '', '0.8.319', '0.8.319') === 'received', 'managed by nobody, running what it received: it republishes');
+check(strpos($helper_src, "get_setting('agent_join_state')") !== false, 'the manager is read from the join state this site\'s own agent writes');
+
 $mint_start = strpos($helper_src, 'function mayMintReleaseVersion');
 $mint_end   = strpos($helper_src, 'function mintingAllowed');
 $mint_src   = ($mint_start === false || $mint_end === false) ? ''

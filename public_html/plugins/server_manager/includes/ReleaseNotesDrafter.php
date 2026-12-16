@@ -22,6 +22,8 @@
  * site's selection policy), under joinery_ai's monthly token ceiling. Without
  * joinery_ai active, available() is false and the form offers no button.
  *
+ * @version 1.7 - upstreamNotes(), carriedNotes(), notesByVersion(): a site that republishes publishes with the notes
+ *               the release came with, no model asked (specs/release_from_one_page.md WP2)
  * @version 1.6 - a draft is cut to what a publish carries in bytes, at a whole line (it was cut by characters,
  *                and a draft with dashes or curly quotes was refused by the node)
  * @version 1.5 - another node's publish drafts too ($node_id): the notes of the releases after the newest one
@@ -270,8 +272,8 @@ class ReleaseNotesDrafter {
 		return self::releaseNotesMaterial($source, $after, $target);
 	}
 
-	/** The notes $source serves for the releases after $after ('' for none) through $target. */
-	private static function releaseNotesMaterial(string $source, string $after, string $target): array {
+	/** A source's release-notes answer for the releases after $after ('' for none) through $target: its 'releases'. */
+	private static function fetchReleaseNotes(string $source, string $after, string $target): array {
 		$curl = curl_init();
 		curl_setopt_array($curl, array(
 			CURLOPT_URL => $source . '/utils/upgrade?' . http_build_query(array(
@@ -290,14 +292,15 @@ class ReleaseNotesDrafter {
 		if (!is_array($decoded) || !is_array($decoded['releases'] ?? null)) {
 			throw new ReleaseNotesDrafterException('The upgrade source ' . $source . ' does not list release notes yet; it needs a newer release.');
 		}
+		return $decoded['releases'];
+	}
+
+	/** The notes $source serves for the releases after $after ('' for none) through $target. */
+	private static function releaseNotesMaterial(string $source, string $after, string $target): array {
+		$decoded = array('releases' => self::fetchReleaseNotes($source, $after, $target));
 		$items = array();
 		$versions = array();
-		foreach ($decoded['releases'] as $rel) {
-			$notes = trim((string)($rel['release_notes'] ?? ''));
-			$v = (string)($rel['version'] ?? '');
-			if ($notes === '' || !preg_match('/^\d+\.\d+\.\d+$/', $v)) {
-				continue;
-			}
+		foreach (self::notesByVersion($decoded['releases']) as $v => $notes) {
 			$versions[] = $v;
 			$items[] = $v . ":\n" . mb_substr($notes, 0, self::ITEM_CHARS);
 		}
@@ -311,6 +314,81 @@ class ReleaseNotesDrafter {
 			'intro'  => 'The release notes of each release included, oldest first:',
 			'text'   => self::joinCapped($items),
 		);
+	}
+
+	/**
+	 * What a source's release-notes answer holds, oldest first: version => notes. Pure.
+	 *
+	 * @param array $releases the answer's 'releases'
+	 * @return array<string,string>
+	 */
+	public static function notesByVersion(array $releases): array {
+		$out = array();
+		foreach ($releases as $rel) {
+			$notes = trim((string)($rel['release_notes'] ?? ''));
+			$v = (string)($rel['version'] ?? '');
+			if ($notes !== '' && preg_match('/^\d+\.\d+\.\d+$/', $v)) {
+				$out[$v] = $notes;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The notes a site that republishes publishes with when nobody wrote any:
+	 * the release's own, as it came. One release carried is its notes as they
+	 * are; several (the site skipped some) are each under its number, newest
+	 * first. Cut to the bytes a publish carries. Pure.
+	 *
+	 * @param array<string,string> $by_version notesByVersion()
+	 */
+	public static function carriedNotes(array $by_version, int $max_bytes): string {
+		if (count($by_version) === 1) {
+			$text = (string)reset($by_version);
+		} else {
+			$parts = array();
+			foreach (array_reverse($by_version, true) as $v => $notes) {
+				$parts[] = $v . ":\n" . $notes;
+			}
+			$text = implode("\n\n", $parts);
+		}
+		return trim(mb_strcut($text, 0, $max_bytes));
+	}
+
+	/**
+	 * The notes of the release this site runs and has not yet republished,
+	 * as its upgrade source serves them: carriedNotes() of what upstreamMaterial()
+	 * would summarize. No model is asked.
+	 *
+	 * @throws ReleaseNotesDrafterException when the source cannot be asked or has none
+	 */
+	public static function upstreamNotes(int $max_bytes): string {
+		$running = DeploymentHelper::runningVersion();
+		if (!preg_match('/^\d+\.\d+\.\d+$/', $running)) {
+			throw new ReleaseNotesDrafterException('This site does not know which version it is running.');
+		}
+		$after = '';
+		foreach (new MultiUpgrade(array(), array('upgrade_id' => 'DESC'), 50) as $u) {
+			$v = UpgradeRetention::versionString($u);
+			if (version_compare($v, $running, '<') && ($after === '' || version_compare($v, $after, '>'))) {
+				$after = $v;
+			}
+		}
+		$source = rtrim(trim((string)Globalvars::get_instance()->get_setting('upgrade_source')), '/');
+		if ($source === '') {
+			throw new ReleaseNotesDrafterException('No upgrade source is set for this site, so there are no notes to carry.');
+		}
+		$by_version = self::notesByVersion(self::fetchReleaseNotes($source, $after, $running));
+		// A first republish here has no earlier release to count from: it
+		// carries the running release's notes alone, not every release before it.
+		if ($after === '') {
+			$by_version = array_intersect_key($by_version, array($running => true));
+		}
+		$notes = self::carriedNotes($by_version, $max_bytes);
+		if ($notes === '') {
+			throw new ReleaseNotesDrafterException('The upgrade source ' . $source . ' has no release notes for ' . $running . '.');
+		}
+		return $notes;
 	}
 
 	private static function joinCapped(array $items): string {

@@ -148,6 +148,17 @@ try {
 	}
 }
 
+section('Take releases from here is for a node that takes them from elsewhere');
+check(ManagedNode::source_elsewhere('getjoinery.com', 'dev.getjoinery.com') === 'getjoinery.com', 'another site is named');
+check(ManagedNode::source_elsewhere('dev.getjoinery.com', 'Dev.getjoinery.com') === '', 'this management node is not another site');
+check(ManagedNode::source_elsewhere('', 'dev.getjoinery.com') === '', 'a node that has not said takes them from nowhere we know');
+check(ManagedNode::source_elsewhere('ip', 'dev.getjoinery.com') === 'an IP address', 'an address is another site, and is not shown');
+$rus = new ManagedNode(NULL);
+$rus->set('mgn_last_status_data', json_encode(array('settings' => array('upgrade_source' => 'getjoinery.com'))));
+check($rus->reported_upgrade_source() === 'getjoinery.com', 'the source is read from the last status check', $rus->reported_upgrade_source());
+$rus->set('mgn_last_status_data', json_encode(array('settings' => array('upgrade_source' => 'unset'))));
+check($rus->reported_upgrade_source() === '', 'no source set reads as none');
+
 section('managed_by_from() names the plane this site is a node of, and nothing else');
 
 check(ManagedNode::managed_by_from(['status' => 'connected', 'url' => 'https://dev.getjoinery.com/', 'node_id' => 33])
