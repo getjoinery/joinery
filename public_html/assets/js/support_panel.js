@@ -35,7 +35,7 @@
  * and the window keeps it current for its own reloads. A question asked there
  * is asked from the page the main window is on at that moment.
  *
- * Vanilla JS, no framework. @version 1.4.0 - Pop out opens the panel in its own window; @version 1.3.0 - Pin keeps the panel open from page to page; @version 1.2.1 - the documentation link's fallback names its real address; @version 1.2.0 - the unread mark is drawn on every .jy-support-badge (the Help menu's too); @version 1.1.0
+ * Vanilla JS, no framework. @version 1.5.0 - Close this question closes the thread at the desk; @version 1.4.0 - Pop out opens the panel in its own window; @version 1.3.0 - Pin keeps the panel open from page to page; @version 1.2.1 - the documentation link's fallback names its real address; @version 1.2.0 - the unread mark is drawn on every .jy-support-badge (the Help menu's too); @version 1.1.0
  */
 (function () {
 	'use strict';
@@ -388,8 +388,24 @@
 		bug.href = '/report_problem?from=' + encodeURIComponent(route.indexOf('setup:') === 0 ? '/setup' : (route || '/admin'))
 			+ '&msg=' + encodeURIComponent('From support thread #' + thread.remote_id + ' at ' + thread.desk
 				+ ' ("' + (thread.title || '') + '")');
+		// Done with it: the thread closes at the desk and nobody there is
+		// left waiting on it. A follow-up opens it again.
+		var done = el('button', 'jy-support-btn jy-support-close', 'Close this question');
+		done.type = 'button';
+		done.hidden = thread.state === 'closed';
+		done.addEventListener('click', function () {
+			done.disabled = true;
+			api('support_close', { thread_id: thread.thread_id }).then(function () {
+				thread.state = 'closed';
+				done.hidden = true;
+				done.disabled = false;
+				person.disabled = false;
+				showState('closed');
+			}).catch(function (err) { done.disabled = false; inlineError(err); });
+		});
 		more.appendChild(person);
 		more.appendChild(bug);
+		more.appendChild(done);
 		b.appendChild(more);
 		t.scrollTop = t.scrollHeight;
 	}
@@ -399,8 +415,12 @@
 		if (!st) return;
 		st.textContent = s === 'waiting_on_person'
 			? 'This thread is waiting for a person at the support desk. Their reply appears here, and the Help button shows a mark when it arrives.'
-			: (s === 'answered_by_person' ? 'A person at the support desk answered. Your next question goes back to the assistant.' : '');
+			: (s === 'answered_by_person' ? 'A person at the support desk answered. Your next question goes back to the assistant.'
+				: (s === 'closed' ? 'This question is closed. A follow-up opens it again.' : ''));
 		st.hidden = !st.textContent;
+		// A thread that is open again can be closed again.
+		var done = panel.querySelector('.jy-support-close');
+		if (done && s !== 'closed') done.hidden = false;
 	}
 
 	function wireThumbs(container) {

@@ -284,7 +284,8 @@ which asks the support desk of the node named by `support_url`, or of the
 upgrade source (where problem reports go) when `support_url` is blank.
 The browser only calls this site's own actions —
 `support_state`, `support_consent`, `support_send`, `support_poll`,
-`support_cancel`, `support_threads`, `support_feedback`, `support_escalate` —
+`support_cancel`, `support_threads`, `support_feedback`, `support_escalate`,
+`support_close` —
 and `SupportChatClient` sends them on from the server.
 
 - The first question of a thread carries this site's facts

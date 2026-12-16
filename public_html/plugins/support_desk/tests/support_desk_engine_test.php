@@ -489,6 +489,20 @@ check($kept['message_id'] === 0 && $kept['state'] === SupportThread::STATE_WAITI
 harness_set_setting_mem('support_desk_daily_tokens_per_host', '0');
 
 // ---------------------------------------------------------------------------
+section('The asker closes their own thread');
+
+require_once(PathHelper::getIncludePath('plugins/support_desk/logic/desk_close_logic.php'));
+$_SERVER['REMOTE_ADDR'] = '203.0.113.9';
+$closing = array_merge($ask, array('thread_id' => $first['thread_id'], 'token' => $first['token'], 'origin_nonce' => null));
+$bad = desk_close_logic(array_merge($closing, array('token' => 'not-the-token')));
+$thread->load();
+check($bad->error !== null && (string)$thread->get('sth_state') !== SupportThread::STATE_CLOSED, 'a wrong token closes nothing');
+$closed = desk_close_logic($closing);
+$thread->load();
+check($closed->error === null && (string)$thread->get('sth_state') === SupportThread::STATE_CLOSED && $thread->get('sth_closed_time'),
+	'the thread token closes the thread', (string)$closed->error);
+
+// ---------------------------------------------------------------------------
 section('Local FAQ enters and leaves the index');
 
 $entry = new SupportFaqEntry(NULL);

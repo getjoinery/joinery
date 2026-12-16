@@ -434,6 +434,7 @@ $rule_permitted = array(
 	'plugins/store/logic/change_tier_logic.php' => 'a member changing or cancelling their own subscription grants or removes its tier group membership and change log once the processor accepted the change',
 	'plugins/support_desk/includes/SupportIntake.php' => 'a sessionless asker\'s writes behind the origin callback or thread token',
 	'plugins/support_desk/logic/desk_cancel_logic.php' => 'the cancel flag behind the thread token',
+	'plugins/support_desk/logic/desk_close_logic.php' => 'the asker closing their own thread behind the thread token',
 	'plugins/support_desk/logic/desk_escalate_logic.php' => 'escalation behind the thread token',
 	'plugins/support_desk/logic/desk_feedback_logic.php' => 'feedback behind the thread token',
 	'plugins/support_desk/logic/desk_threads_logic.php' => 'the unread flag behind the thread token',

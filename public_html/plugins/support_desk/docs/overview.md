@@ -114,6 +114,7 @@ The actions are under `/api/v1/action/support_desk/`, sessionless:
 | `desk_poll`, `desk_cancel` | One answer's state; stop it being written. |
 | `desk_feedback` | Helpful / not helpful on an answer, with a line. |
 | `desk_escalate` | Hand the thread to a person. |
+| `desk_close` | The asker is done: the thread closes and leaves the waiting list. A later question opens it again. |
 | `desk_threads` | The site's threads' states and unread replies; with `thread_id`, its transcript (clears the unread mark). |
 | `widget_ask`, `widget_poll` | The public widget (guest browser session). |
 
