@@ -194,7 +194,7 @@ goes from a commit to a release:
    the version bumps were decided from, and the agent built from, the commits
    before it. A refusal puts back every file publish wrote
    (`ReleaseCommit::restoreWrites()`), so the checkout is left as it was found
-   and dev's `follow_main.sh` keeps fast-forwarding. When the only cause was a
+   and the publishing box's `follow_main.sh` keeps fast-forwarding. When the only cause was a
    commit landing, a command-line publish fast-forwards that repository
    (`ReleaseCommit::fastForward()`) and runs again from the top, tests and all,
    at most twice (`JOINERY_PUBLISH_CATCH_UP`); from the admin page it says to
@@ -439,7 +439,7 @@ else at 644, on every box, every run. Git records the same modes.
 `work --prepare-commit` reads those roots from the converger and records each
 prepared file at its mode, whatever it had on disk, naming any it set; the
 `script_modes` test fails a commit that disagrees. A mode is never a change
-anyone made, so dev's `follow_main.sh` and every git call a publish makes
+anyone made, so `follow_main.sh` on the publishing box and every git call a publish makes
 (`ReleaseCommit`) ignore modes (`core.fileMode=false`).
 
 When no agent can run those steps, `work NAME --prepare [--all | PATH...]
@@ -1624,7 +1624,7 @@ It is not a decision anyone makes twice. `_site_init.sh` writes it at install ti
 
 One deployment is the origin of the estate: the code is written there, and the
 themes and plugins are published from there. The `root_node` setting names it
-by domain — `dev.getjoinery.com` — and a site is the origin when its own
+by domain — `build.getjoinery.com` — and a site is the origin when its own
 `webDir` matches that name. It is machine-written and never rendered on the
 settings page, because it is a fact about the estate's shape rather than a
 preference anyone tunes.
@@ -1665,13 +1665,15 @@ forgotten there.
 
 `getjoinery.com` serves stable releases. It is a site rather than a flag on a row: no schema, no promotion state to forget, and it reuses the chaining `utils/latest_release` already implements.
 
-A release reaches it by being published *there*, and `publish_upgrade.php` builds its archive from the tree of the site it runs on. getjoinery is a node of dev, so all three steps are buttons on dev's dashboard, and root is never logged in anywhere:
+A release reaches it by being published *there*, and `publish_upgrade.php` builds its archive from the tree of the site it runs on. The origin, `build.getjoinery.com`, builds and signs every release and manages two machines, dev's and getjoinery's; each takes the release from it and passes it on, dev to its test sites and getjoinery to the world. Root is never logged in anywhere:
 
-1. Publish on dev (Upgrades page).
-2. Apply Update on the getjoinery node (node detail, Updates tab).
-3. Publish Release on This Node, on the same tab. getjoinery's own agent builds the archives from the release it now runs (`specs/publish_as_node_action.md`).
+1. Publish on the origin (Upgrades page).
+2. Apply Update on the getjoinery node (the origin's dashboard: node detail, Updates tab).
+3. Publish on getjoinery's own Upgrades page. Root on that server builds the archives from the release it now runs, file for file as received. The origin does not publish for a site that passes releases on.
 
-Steps 2 and 3 are also one button: while a node is behind the version its Updates tab offers, **Apply and publish** sits beside **Publish on {node}**. It queues the apply with the publish that is to follow it recorded on the apply job (`then_publish`: the notes, the version offered, and Deploy to all managed nodes when the node is this management node itself); nothing about the publish goes to the node with the apply. Within a minute of the apply finishing, the `AdvanceStagedRollouts` task judges it by the staged rollout's gate — job completed, deploy tier passed, nothing rolled back, at least the version offered — and queues the publish of the version the node reached, with those notes; an apply that fails the gate is not published, and its job page says why (`ApplyAndPublish`). Auto-notes on that form drafts through the version the apply brings in.
+Dev takes the same three steps, and then rolls the release out to the sites it manages from its own Upgrades page.
+
+On a management node's own machine, steps 2 and 3 are also one button: while a node is behind the version its Updates tab offers, **Apply and publish** sits beside **Publish on {node}**. It queues the apply with the publish that is to follow it recorded on the apply job (`then_publish`: the notes, the version offered, and Deploy to all managed nodes when the node is this management node itself); nothing about the publish goes to the node with the apply. Within a minute of the apply finishing, the `AdvanceStagedRollouts` task judges it by the staged rollout's gate — job completed, deploy tier passed, nothing rolled back, at least the version offered — and queues the publish of the version the node reached, with those notes; an apply that fails the gate is not published, and its job page says why (`ApplyAndPublish`). Auto-notes on that form drafts through the version the apply brings in.
 
 **Only the site that authored the code may mint a release number.** `DeploymentHelper::mayMintReleaseVersion()` answers that from a local fact — whether the running `VERSION` is still exactly what `upgrade_received_version` says upstream delivered — and the publisher asks before anything else: a site running what it was handed republishes that number, and refuses a version that differs from it. So step 3 takes release notes and nothing more; the number is already decided by what step 2 delivered.
 
@@ -1685,7 +1687,7 @@ sudo /usr/bin/php plugins/server_manager/includes/publish_upgrade.php "release n
 # -> Republishing 0.8.199 -- this deployment is running exactly what it received, not new work.
 ```
 
-The rule guards a failure with no local symptom. Auto-detect reads the next patch from `VERSION`, so upgrade-to-0.8.199-then-publish would emit 0.8.200 carrying 0.8.199's code, and dev's next publish would mint 0.8.200 from a different tree. Two archives, one number, and nothing notices: the downgrade guard rejects only *lower*, and the duplicate check reads the local `upg_upgrades` table, which does not hold the other site's rows. The check sits ahead of the auto-detect block precisely because an explicitly supplied version skips that block — a guard inside it would protect only the case nobody gets wrong. The dashboard's publish form is covered too: on a site that may not mint, it offers the running version read-only rather than the next patch.
+The rule guards a failure with no local symptom. Auto-detect reads the next patch from `VERSION`, so upgrade-to-0.8.199-then-publish would emit 0.8.200 carrying 0.8.199's code, and the origin's next publish would mint 0.8.200 from a different tree. Two archives, one number, and nothing notices: the downgrade guard rejects only *lower*, and the duplicate check reads the local `upg_upgrades` table, which does not hold the other site's rows. The check sits ahead of the auto-detect block precisely because an explicitly supplied version skips that block — a guard inside it would protect only the case nobody gets wrong. The dashboard's publish form is covered too: on a site that may not mint, it offers the running version read-only rather than the next patch.
 
 **A site that republishes serves the release it received, file for file.** Every archive — the core, each plugin and each theme — is staged from exactly the files its received, signed `RELEASE_MANIFEST` lists, each copy checked against the listed hash (`TreeManifestPublisher::republish_artifact()`), and the manifest ships alongside unchanged. A file in the tree that no manifest lists does not ship. A listed file that is missing, or whose bytes differ, refuses the publish and names the file; upgrading the site again restores it. Nothing is regenerated or rebuilt first: the install SQL is the received one (never dumped from the republishing site's own database), `VERSION` already reads the running version, component versions are not auto-bumped, and the agent, relay-sealer, mail-gateway, parser-jail and support-bundle builds do not run. The archive's `config/default_Globalvars_site.php` is copied from the manifest-checked `maintenance_scripts/install_tools/` template, as the authoring site's is.
 
@@ -1693,7 +1695,9 @@ A site that has never received an upgrade mints freely, as does one whose tree h
 
 The ordering earns something beyond housekeeping: getjoinery is running the code it serves, so a build reaching strangers has at least come up on a real site first.
 
-getjoinery keeps `upgrade_source = https://dev.getjoinery.com` permanently, which is not circular — upgrades flow *into* getjoinery from dev, releases flow *out of* getjoinery to the world.
+getjoinery keeps `upgrade_source = https://build.getjoinery.com` permanently, which is not circular — upgrades flow *into* getjoinery from the origin, releases flow *out of* getjoinery to the world. Dev's `upgrade_source` names the origin the same way.
+
+**A site that passes releases on does not hold the origin's signing key.** A site whose `config/agent_signing_key` is the key that built the agent it ships signs its own tree, and a republish of a tree signed that way is refused; it has a key of its own, minted at its first publish.
 
 `latest_release` also accepts `?version=X.Y.Z` to serve one specific published release, for reproducing a build. Installers use plain `latest_release`: a pinned installer needs a bump on every publish, and a stale pin hands out old code to people who asked for current code.
 
