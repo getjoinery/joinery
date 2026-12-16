@@ -31,6 +31,7 @@
  * the user TO the relay end state, so mid-cutover guidance already names the
  * relay. Topology is deployment-level; security level is per-domain.
  *
+ * @version 1.82 - the PTR-differs fix says first that reverse DNS is set at the server's host, not the DNS provider, and names Linode's screen when the PTR is Linode's default
  * @version 1.81 - domain.own_mail: whether the machine's own mail to root (scheduled jobs, system notices) has anywhere to go
  * @version 1.80 - the Deliverability reports row shows whenever reports have arrived, even when the DMARC lookup fails
  * @version 1.79 - the relay's security fixes row (relaySecurityFixesResult): its hourly check, critical fixes waiting,
@@ -2136,11 +2137,7 @@ class InboundEmailSetupCheck {
 						: $this->r('mailhost.ptr_matches', '', 'mailhost', 'PTR matches mail hostname', self::RECOMMENDED, self::WARN,
 							'PTR (' . $ptrName . ') differs from the mail hostname (' . $canonical . ').',
 							'Aligning HELO name and PTR improves deliverability of forwarded mail.',
-							array('text' => 'If this server was provisioned through Server Manager, use the Reverse DNS panel on its '
-								. 'node detail page (management node, Overview tab) — it sets the PTR through the cloud account '
-								. 'grant in one step. Otherwise set Reverse DNS for ' . $this->publicIp . ' to ' . $canonical . ' '
-								. 'in your hosting provider\'s panel. Either way the provider only accepts ' . $canonical . ' '
-								. 'if it already has an A record pointing to ' . $this->publicIp . '.'));
+							$this->ptrAlignFix($ptrName, $canonical));
 				}
 			}
 		}
@@ -4785,6 +4782,26 @@ class InboundEmailSetupCheck {
 			// A table not there yet (before update_database): nothing forwards.
 		}
 		return $found;
+	}
+
+	/**
+	 * How to make the address's reverse DNS name the mail hostname. Reverse DNS
+	 * belongs to whoever owns the IP address (the hosting company), never to
+	 * the DNS provider that holds the domain, and the fix says so first: a
+	 * reader whose domain is elsewhere otherwise looks for it there. A PTR
+	 * still at Linode's default names Linode's own screen.
+	 */
+	private function ptrAlignFix($ptrName, $canonical) {
+		$isLinode = (bool)preg_match('/\\.ip\\.linodeusercontent\\.com$|\\.members\\.linode\\.com$/i', $ptrName);
+		$where = $isLinode
+			? 'In the Linode Cloud Manager, open the Linode for this server, go to the Network tab, and set Reverse DNS '
+				. '(RDNS) for ' . $this->publicIp . ' to ' . $canonical . '.'
+			: 'In the panel of the company that hosts this server, set Reverse DNS for ' . $this->publicIp
+				. ' to ' . $canonical . '.';
+		return array('text' => 'Reverse DNS is set where the server is hosted, not where the domain\'s DNS records are kept. '
+			. $where . ' The host only accepts ' . $canonical . ' because it already has an A record pointing to '
+			. $this->publicIp . '; nothing changes at your DNS provider. This is optional: mail arrives and sends without it. '
+			. 'A server created through Server Manager has a Reverse DNS panel on its node page (Overview tab) that does this in one step.');
 	}
 
 	/**
