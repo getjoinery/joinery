@@ -10,8 +10,8 @@
 ; %LOCALAPPDATA%\Joinery Local AI.
 ;
 ; Uninstalling stops the app (Ollama ends with it: it runs in the app's job
-; object), leaves the paired site (`--unpair`, which also deletes the
-; credential from Credential Manager), and deletes the program, every entry,
+; object), leaves every site it is paired with (`--unpair`, which also
+; deletes the credential from Credential Manager), and deletes the program, every entry,
 ; and %LOCALAPPDATA%\Joinery Local AI: Ollama and the model, about 32 GB.
 
 Unicode true
@@ -169,7 +169,7 @@ SectionEnd
 Section "Uninstall"
   !insertmacro StopRunning "un."
 
-  ; Leave the site and delete the credential. With the app stopped, this is
+  ; Leave every site and delete the credential. With the app stopped, this is
   ; the only copy running, so it is not turned away as a second one.
   ${If} ${FileExists} "$INSTDIR\${APP_EXE}"
     nsExec::Exec '"$INSTDIR\${APP_EXE}" --unpair'

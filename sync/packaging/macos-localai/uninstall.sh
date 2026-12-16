@@ -4,7 +4,9 @@
 #
 #   uninstall.sh [--keep-models] [--user NAME]
 #
-# The app first leaves the site it was paired with. This removes the login
+# With the app stopped, it is run once more as the person to leave every site
+# it is paired with (each site is told, and the passwords go from the
+# keychain). Then this removes the login
 # item, the graphics memory service (and puts back the limit there before), the
 # app, and the person's app folder with its downloaded model unless
 # --keep-models.
@@ -31,6 +33,27 @@ done
 pkill -x joinery-local-ai 2>/dev/null || true
 pkill -f "Joinery Local AI.app/Contents/Resources/ollama/" 2>/dev/null || true
 
+# Leave every site. The app is stopped, so this run is the only copy and is
+# not turned away as a second one. It runs as the person, in their own login
+# session, because their keychain is where the passwords are. Bounded: a site
+# that does not answer does not hold the removal up.
+APP_BIN="/Applications/Joinery Local AI.app/Contents/MacOS/joinery-local-ai"
+[ -n "$WHO" ] || WHO=$(stat -f%Su /dev/console 2>/dev/null || true)
+if [ -n "$WHO" ] && [ "$WHO" != "root" ] && [ -x "$APP_BIN" ]; then
+	who_uid=$(id -u "$WHO" 2>/dev/null || true)
+	if [ -n "$who_uid" ]; then
+		sleep 1
+		launchctl asuser "$who_uid" sudo -H -u "$WHO" "$APP_BIN" --unpair >/dev/null 2>&1 &
+		leaving=$!
+		for _ in $(seq 1 90); do
+			kill -0 "$leaving" 2>/dev/null || break
+			sleep 1
+		done
+		kill "$leaving" 2>/dev/null || true
+		pkill -x joinery-local-ai 2>/dev/null || true
+	fi
+fi
+
 rm -f "/Library/LaunchAgents/$LABEL.plist"
 launchctl bootout "system/$GPU_LABEL" 2>/dev/null || true
 rm -f "/Library/LaunchDaemons/$GPU_LABEL.plist"
@@ -49,6 +72,6 @@ if [ "$KEEP" -eq 0 ] && [ -n "$WHO" ]; then
 	if [ -n "$home" ] && [ -d "$home/Library/Application Support/Joinery Local AI" ]; then
 		rm -rf "$home/Library/Application Support/Joinery Local AI"
 	fi
-	sudo -u "$WHO" security delete-generic-password -s com.joinery.localai >/dev/null 2>&1 || true
+	sudo -H -u "$WHO" security delete-generic-password -s com.joinery.localai >/dev/null 2>&1 || true
 fi
 echo "Joinery Local AI is removed."

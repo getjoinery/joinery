@@ -17,6 +17,7 @@
  * (AiEndpointRegistry, models_source paired_hosts) while it is ready and has
  * asked within joinery_ai_paired_host_stale_minutes.
  *
+ * @version 1.2.0 - a computer says which model is its own (aih_own_model) and when it is busy (aih_busy_time); other models it serves are offered only when an admin ticks them (aih_offered_models); busyFor()
  * @version 1.1.0 - aih_gpu, aih_gpu_memory_gb (a PC's graphics card); lastPollAge()
  * @version 1.0.0
  */
@@ -37,6 +38,9 @@ class AiHost extends SystemBase {
 
 	/** Seconds a host may go quiet and still count as up for a job about to be sent. */
 	const REACHABLE_SECONDS = 60;
+
+	/** The most models read from one report. */
+	const MAX_REPORTED_MODELS = 64;
 
 	protected static $foreign_key_actions = array(
 		'aih_usr_user_id'    => array('action' => 'permanent_delete'),
@@ -66,6 +70,12 @@ class AiHost extends SystemBase {
 		'aih_state_detail'    => array('type' => 'varchar(255)', 'is_nullable' => true),
 		// [{id, tools, thinking, vision, context, loaded_context}] as the computer reported them.
 		'aih_models'          => array('type' => 'jsonb', 'is_nullable' => true),
+		// The model the computer prepared for itself; always offered. Empty from an app that does not say: the first it reported.
+		'aih_own_model'       => array('type' => 'varchar(255)', 'is_nullable' => true),
+		// Ids of the other models it serves that an admin chose to offer on this site.
+		'aih_offered_models'  => array('type' => 'jsonb', 'is_nullable' => true),
+		// When it last said it was working a job (for this site or another); null when it last said it was not.
+		'aih_busy_time'       => array('type' => 'timestamp(6)', 'is_nullable' => true),
 		'aih_on_ac'           => array('type' => 'bool', 'is_nullable' => true),
 		'aih_free_disk_gb'    => array('type' => 'int4', 'is_nullable' => true),
 		'aih_last_poll_time'  => array('type' => 'timestamp(6)', 'is_nullable' => true),
@@ -73,7 +83,7 @@ class AiHost extends SystemBase {
 		'aih_delete_time'     => array('type' => 'timestamp(6)', 'is_nullable' => true),
 	);
 
-	public static $json_vars = array('aih_models');
+	public static $json_vars = array('aih_models', 'aih_offered_models');
 
 	/** The live host a credential belongs to, or null. */
 	public static function forCredential(int $api_key_id): ?AiHost {
@@ -91,6 +101,59 @@ class AiHost extends SystemBase {
 			$m = json_decode($m, true);
 		}
 		return is_array($m) ? array_values(array_filter($m, 'is_array')) : array();
+	}
+
+	/** The id of the model that is the computer's own: the one it named, else the first it reported. Null when it serves none. */
+	public function ownModel(): ?string {
+		return self::ownOf((string)$this->get('aih_own_model'), $this->models());
+	}
+
+	private static function ownOf(string $named, array $models): ?string {
+		$ids = array();
+		foreach ($models as $m) {
+			$id = is_array($m) ? trim((string)($m['id'] ?? '')) : '';
+			if ($id !== '') $ids[] = $id;
+		}
+		if (!$ids) {
+			return null;
+		}
+		return $named !== '' && in_array($named, $ids, true) ? $named : $ids[0];
+	}
+
+	/** Ids of the other models an admin chose to offer on this site. */
+	public function offeredModels(): array {
+		$o = $this->get('aih_offered_models');
+		if (is_string($o)) {
+			$o = json_decode($o, true);
+		}
+		return is_array($o) ? array_values(array_filter(array_map('strval', $o), 'strlen')) : array();
+	}
+
+	/** The reported models this site offers: its own, and the others ticked. */
+	public function offeredFacts(): array {
+		return self::offeredOf($this->models(), (string)$this->get('aih_own_model'), $this->offeredModels());
+	}
+
+	/** Pure: of $models, the own one and those whose id is in $ticked. */
+	public static function offeredOf(array $models, string $named, array $ticked): array {
+		$own = self::ownOf($named, $models);
+		$out = array();
+		foreach ($models as $m) {
+			$id = is_array($m) ? trim((string)($m['id'] ?? '')) : '';
+			if ($id !== '' && ($id === $own || in_array($id, $ticked, true))) {
+				$out[] = $m;
+			}
+		}
+		return $out;
+	}
+
+	/** Did it say it was working within REACHABLE_SECONDS, or is it working a job of this site's? */
+	public function busy(): bool {
+		$t = $this->get('aih_busy_time');
+		if ($t !== null && $t !== '' && time() - strtotime($t . ' UTC') <= self::REACHABLE_SECONDS) {
+			return true;
+		}
+		return AiHostJob::hostBusy((int)$this->key);
 	}
 
 	/** Seconds since it last asked for work, or null when it never has. */
@@ -133,7 +196,8 @@ class AiHost extends SystemBase {
 
 	/**
 	 * Models served right now by hosts that are ready, live and asked within
-	 * the stale window, as model id => facts. Where two hosts serve one id the
+	 * the stale window, as model id => facts: each host's own model and the
+	 * others an admin ticked for it, nothing else. Where two hosts serve one id the
 	 * first-paired host's facts stand; either host may take the job.
 	 *
 	 * @return array<string,array{facts:array,host_ids:int[]}>
@@ -144,7 +208,7 @@ class AiHost extends SystemBase {
 			$minutes = 10;
 		}
 		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare("SELECT aih_ai_host_id, aih_models FROM aih_ai_hosts
+		$q = $db->prepare("SELECT aih_ai_host_id, aih_models, aih_own_model, aih_offered_models FROM aih_ai_hosts
 			JOIN apk_api_keys ON apk_api_key_id = aih_apk_api_key_id
 			WHERE aih_delete_time IS NULL AND aih_state = 'ready'
 			  AND apk_delete_time IS NULL AND apk_is_active = true
@@ -154,7 +218,10 @@ class AiHost extends SystemBase {
 		$out = array();
 		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
 			$models = json_decode((string)$row['aih_models'], true);
-			foreach (is_array($models) ? $models : array() as $m) {
+			$ticked = json_decode((string)$row['aih_offered_models'], true);
+			$models = self::offeredOf(is_array($models) ? $models : array(), (string)$row['aih_own_model'],
+				is_array($ticked) ? array_map('strval', $ticked) : array());
+			foreach ($models as $m) {
 				$id = is_array($m) ? trim((string)($m['id'] ?? '')) : '';
 				if ($id === '') continue;
 				if (!isset($out[$id])) {
@@ -187,11 +254,27 @@ class AiHost extends SystemBase {
 		return $best;
 	}
 
+	/**
+	 * Is a reachable host serving $model busy (with this site's work or
+	 * another's)? What a waiting request asks before giving up on being taken.
+	 */
+	public static function busyFor(string $model): bool {
+		$served = self::servedModels();
+		foreach ($served[$model]['host_ids'] ?? array() as $id) {
+			$host = new AiHost($id, TRUE);
+			$age = $host->secondsSincePoll();
+			if ($age !== null && $age <= self::REACHABLE_SECONDS && $host->busy()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/** The most recently heard-from host serving $model, whatever its age, or null. For an error message. */
 	public static function lastSeenFor(string $model): ?AiHost {
 		$best = null;
 		foreach (new MultiAiHost(array('deleted' => false)) as $host) {
-			foreach ($host->models() as $m) {
+			foreach ($host->offeredFacts() as $m) {
 				if ((string)($m['id'] ?? '') !== $model) continue;
 				$age = $host->secondsSincePoll();
 				if ($age !== null && ($best === null || $age < $best->secondsSincePoll())) {

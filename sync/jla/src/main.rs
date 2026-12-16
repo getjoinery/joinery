@@ -1,13 +1,17 @@
 //! `joinery-local-ai`: the Joinery Local AI app.
 //!
 //! On a Mac it is a menu-bar item (no Dock icon), on Windows a notification
-//! area icon, showing what the app is doing, with Pair with a site…, Open
-//! Your Computers, and Leave this site. Elsewhere, or with `--headless`, it
-//! runs in the foreground and prints each change.
+//! area icon, showing what the app is doing and, for each site it is paired
+//! with, Open Your Computers and Leave; then Add a site…. Elsewhere, or with
+//! `--headless`, it runs in the foreground and prints each change.
 //!
 //!   joinery-local-ai                   run
-//!   joinery-local-ai --pair SITE       run, pairing with SITE first
-//!   joinery-local-ai --unpair          leave the paired site and exit
+//!   joinery-local-ai --pair SITE       run, pairing with SITE as well
+//!   joinery-local-ai --unpair SITE     leave SITE and exit
+//!   joinery-local-ai --unpair          leave every site and exit
+//!
+//! `--pair` and `--unpair` are for when the app is not running; while it is,
+//! its menu does both.
 //!   joinery-local-ai --version         print the version and exit
 //!
 //! `JLA_OLLAMA_URL` points it at an Ollama something else runs (development);
@@ -43,6 +47,10 @@ fn main() {
         jd_platform::instance::Taken::Held(g) => Some(g),
         jd_platform::instance::Taken::Unguarded(_) => None,
         jd_platform::instance::Taken::AlreadyRunning { .. } => {
+            if args.iter().any(|a| a == "--pair" || a == "--unpair") {
+                eprintln!("Joinery Local AI is running: use its menu to add or leave a site.");
+                std::process::exit(1);
+            }
             eprintln!("Joinery Local AI is already running.");
             std::process::exit(0);
         }
@@ -53,9 +61,26 @@ fn main() {
         std::process::exit(1);
     }
 
-    if args.iter().any(|a| a == "--unpair") {
-        jla::agent::leave(&store);
-        println!("Left the site.");
+    if let Some(i) = args.iter().position(|a| a == "--unpair") {
+        match args.get(i + 1).filter(|a| !a.starts_with("--")) {
+            Some(site) => {
+                match jla::agent::leave_one(&store, site) {
+                    Ok(true) => println!("Left {site}."),
+                    Ok(false) => println!("This computer is not paired with {site}."),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            None => match jla::agent::leave(&store) {
+                Ok(()) => println!("Left every site."),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            },
+        }
         return;
     }
 
@@ -144,7 +169,11 @@ pub fn describe(s: &Status) -> String {
         State::NotPaired => "Not paired with a site".into(),
         State::Pairing { code, url } => format!("Approve code {code} at {url}"),
         State::Preparing { percent, detail } => format!("Getting ready: {detail} ({percent}%)"),
-        State::Ready => format!("Ready{}", s.model.as_deref().map(|m| format!(", running {m}")).unwrap_or_default()),
+        State::Ready => format!(
+            "Ready{}{}",
+            s.model.as_deref().map(|m| format!(", running {m}")).unwrap_or_default(),
+            if s.sites.len() > 1 { format!(" for {} sites", s.sites.len()) } else { String::new() }
+        ),
         State::Working => "Working on a request".into(),
         State::Problem(why) => format!("Needs attention: {why}"),
     }
@@ -168,8 +197,19 @@ mod menu {
     use win as os;
 
     struct Drawn {
-        line: String,
-        ids: Vec<(String, &'static str)>,
+        /// What the menu was drawn from: redrawn when it changes.
+        key: String,
+        /// Native item id, what it does, and the site it is for (empty for none).
+        ids: Vec<(String, &'static str, String)>,
+    }
+
+    /// Everything the menu shows, as one string.
+    fn key_of(s: &Status, line: &str) -> String {
+        let mut k = line.to_string();
+        for site in &s.sites {
+            k.push_str(&format!("|{}|{}|{}", site.id, site.base, site.trouble));
+        }
+        k
     }
 
     pub fn run(status: Arc<Mutex<Status>>, commands: Sender<Command>) {
@@ -179,15 +219,17 @@ mod menu {
         loop {
             let snapshot = status.lock().unwrap().clone();
             let line = describe(&snapshot);
-            if drawn.as_ref().map(|d| d.line != line).unwrap_or(true) {
-                drawn = Some(draw(&mut icon, &snapshot, line));
+            let key = key_of(&snapshot, &line);
+            if drawn.as_ref().map(|d| d.key != key).unwrap_or(true) {
+                drawn = Some(draw(&mut icon, &snapshot, line, key));
             }
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 let Some(d) = &drawn else { continue };
-                let Some((_, id)) = d.ids.iter().find(|(native, _)| *native == event.id.0) else { continue };
+                let Some((_, id, site_id)) = d.ids.iter().find(|(native, _, _)| *native == event.id.0) else { continue };
+                let site = snapshot.sites.iter().find(|s| s.id == *site_id);
                 match *id {
                     "pair" => {
-                        if let Some(site) = os::ask_site(snapshot.site.as_deref()) {
+                        if let Some(site) = os::ask_site(None) {
                             let _ = commands.send(Command::Pair(site));
                         }
                     }
@@ -197,19 +239,21 @@ mod menu {
                         }
                     }
                     "open" => {
-                        if let Some(site) = &snapshot.site {
-                            let _ = jd_platform::browser::open_url(&format!("{site}/admin/joinery_ai/computers"));
+                        if let Some(site) = site {
+                            let _ = jd_platform::browser::open_url(&format!("{}/admin/joinery_ai/computers", site.base));
                         }
                     }
                     "unpair" => {
-                        let q = format!("Leave this site? It will stop sending AI work to this {}. The downloaded model stays until you remove the app.", os::COMPUTER);
-                        if os::confirm(&q, "Leave") {
-                            let _ = commands.send(Command::Unpair);
+                        if let Some(site) = site {
+                            let q = format!("Leave {}? It will stop sending AI work to this {}. The downloaded model stays until you remove the app.", site.base, os::COMPUTER);
+                            if os::confirm(&q, "Leave") {
+                                let _ = commands.send(Command::Leave(site.id.clone()));
+                            }
                         }
                     }
                     "remove" => {
                         if os::confirm(os::REMOVE_QUESTION, "Remove") {
-                            let _ = commands.send(Command::Unpair);
+                            let _ = commands.send(Command::LeaveAll);
                             std::thread::sleep(Duration::from_secs(2));
                             if os::remove_app() {
                                 std::process::exit(0);
@@ -228,41 +272,39 @@ mod menu {
         }
     }
 
-    fn draw(icon: &mut Option<TrayIcon>, s: &Status, line: String) -> Drawn {
+    fn draw(icon: &mut Option<TrayIcon>, s: &Status, line: String, key: String) -> Drawn {
         let menu = Menu::new();
         let mut ids = Vec::new();
-        let mut add = |label: &str, id: &'static str, enabled: bool| {
+        let mut add = |label: &str, id: &'static str, site: &str, enabled: bool| {
             let item = MenuItem::new(label, enabled, None);
             if !id.is_empty() {
-                ids.push((item.id().0.clone(), id));
+                ids.push((item.id().0.clone(), id, site.to_string()));
             }
             let _ = menu.append(&item);
         };
         // The whole line is in the tooltip and app.log; the menu keeps to one
         // readable width.
-        add(&jla::ollama::truncate(&line, 90), "", false);
-        if let Some(site) = &s.site {
-            add(&format!("Site: {site}"), "", false);
+        add(&jla::ollama::truncate(&line, 90), "", "", false);
+        if matches!(s.state, State::Pairing { .. }) {
+            add("Open the approval page", "approve", "", true);
+        }
+        // Each site, what is wrong with it if anything, and what can be done with it.
+        for site in &s.sites {
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            add(&jla::ollama::truncate(&site.base, 90), "", "", false);
+            if !site.trouble.is_empty() {
+                add(&jla::ollama::truncate(&format!("  {}", site.trouble), 90), "", "", false);
+            }
+            add("  Open Your Computers", "open", &site.id, true);
+            add("  Leave", "unpair", &site.id, true);
         }
         let _ = menu.append(&PredefinedMenuItem::separator());
-        match &s.state {
-            State::NotPaired => add("Pair with a site…", "pair", true),
-            State::Pairing { .. } => {
-                add("Open the approval page", "approve", true);
-                add("Pair with a different site…", "pair", true);
-            }
-            State::Problem(_) if s.site.is_none() => add("Pair with a site…", "pair", true),
-            _ => {
-                add("Open Your Computers", "open", s.site.is_some());
-                add("Pair with a different site…", "pair", true);
-                add("Leave this site", "unpair", true);
-            }
-        }
+        add(if s.sites.is_empty() { "Pair with a site…" } else { "Add a site…" }, "pair", "", true);
         let _ = menu.append(&PredefinedMenuItem::separator());
-        add(&format!("Remove from this {}…", os::COMPUTER), "remove", true);
-        add("Quit Joinery Local AI", "quit", true);
+        add(&format!("Remove from this {}…", os::COMPUTER), "remove", "", true);
+        add("Quit Joinery Local AI", "quit", "", true);
         os::show(icon, menu, &s.state, &line);
-        Drawn { line, ids }
+        Drawn { key, ids }
     }
 
     #[cfg(target_os = "macos")]
@@ -277,7 +319,7 @@ mod menu {
         use tray_icon::{TrayIcon, TrayIconBuilder};
 
         pub const COMPUTER: &str = "Mac";
-        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this Mac? It leaves the site, and the app and its downloaded model are deleted. macOS asks for an administrator password.";
+        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this Mac? It leaves every site it is paired with, and the app and its downloaded model are deleted. macOS asks for an administrator password.";
 
         pub fn start() -> Option<Retained<NSApplication>> {
             let mtm = MainThreadMarker::new()?;
@@ -376,7 +418,7 @@ mod menu {
         };
 
         pub const COMPUTER: &str = "PC";
-        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this PC? It leaves the site, and the app, its Ollama and its downloaded model are deleted.";
+        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this PC? It leaves every site it is paired with, and the app, its Ollama and its downloaded model are deleted.";
 
         pub fn start() -> Option<()> {
             Some(())
@@ -484,7 +526,7 @@ mod menu {
         }
 
         /// Start the installer's uninstaller beside the program; it stops this
-        /// app, leaves the site and deletes everything (the app exits first).
+        /// app, leaves every site and deletes everything (the app exits first).
         pub fn remove_app() -> bool {
             let Ok(exe) = std::env::current_exe() else { return false };
             let Some(uninstaller) = exe.parent().map(|d| d.join("uninstall.exe")) else { return false };

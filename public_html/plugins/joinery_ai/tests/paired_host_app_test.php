@@ -117,6 +117,16 @@ check((string)$host->get('aih_state') === AiHost::STATE_READY && (int)$host->get
 $served = array_column($host->models(), null, 'id');
 check(isset($served[$model]) && $served[$model]['tools'] === true && $served[$model]['context'] === 32768,
 	'with the model and the facts Ollama gave', json_encode($host->models()));
+check((string)$host->get('aih_own_model') === $model && $host->ownModel() === $model && $host->get('aih_busy_time') === null,
+	'the app names that model as its own, and is not busy', json_encode(array($host->get('aih_own_model'), $host->get('aih_busy_time'))));
+check(array_keys($served) === array($model, 'handmade') && array_column($host->offeredFacts(), 'id') === array($model)
+	&& AiEndpointRegistry::model('handmade') === null,
+	'a model put into its Ollama by hand is reported after its own, and not offered until ticked', json_encode(array_keys($served)));
+$config = json_decode((string)@file_get_contents($home . '/config.json'), true);
+check(count($config['sites'] ?? array()) === 1 && ($config['sites'][0]['base'] ?? '') === harness_http_base_url()
+	&& ($config['followed']['site'] ?? '') === ($config['sites'][0]['id'] ?? 'x')
+	&& strpos((string)@file_get_contents($home . '/api-secret.secret'), '"' . ($config['sites'][0]['id'] ?? 'x') . '"') !== false,
+	'the app keeps the site in its list, follows it, and keeps its password under the site\'s id', json_encode($config['sites'] ?? null));
 
 section('A request is relayed');
 $provider = new PairedHostProvider($model);
@@ -153,8 +163,10 @@ SessionControl::get_instance()->set_api_user((int)$admin->key);
 $removed = ai_host_remove_logic(array('host_id' => $host_id));
 SessionControl::get_instance()->clear_api_user();
 check(!$removed->error, 'the admin removes it', (string)$removed->error);
-check($wait_for('/removed from the site/', 15) !== null, 'the app says it was removed', substr($said, -300));
-check(!file_exists($home . '/api-secret') || trim((string)@file_get_contents($home . '/api-secret')) === '',
+check($wait_for('/removed this computer/', 15) !== null, 'the app says which site removed it', substr($said, -300));
+check(!file_exists($home . '/api-secret.secret') || trim((string)@file_get_contents($home . '/api-secret.secret')) === '',
 	'and forgets its credential');
+$config = json_decode((string)@file_get_contents($home . '/config.json'), true);
+check(is_array($config) && ($config['sites'] ?? null) === array(), 'and the site is gone from its list', json_encode($config));
 
 harness_finish();

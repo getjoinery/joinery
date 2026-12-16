@@ -58,6 +58,9 @@ pub enum LinkPoll {
 pub struct Site {
     base: String,
     agent: ureq::Agent,
+    /// For a check-in that asks for no work: short, so a site that does not
+    /// answer costs the others little.
+    quick: ureq::Agent,
     secret: Option<String>,
 }
 
@@ -70,6 +73,12 @@ impl Site {
                 .timeout_connect(Duration::from_secs(10))
                 .timeout_read(Duration::from_secs(30))
                 .timeout_write(Duration::from_secs(30))
+                .user_agent(concat!("JoineryLocalAI/", env!("CARGO_PKG_VERSION")))
+                .build(),
+            quick: ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(5))
+                .timeout_read(Duration::from_secs(10))
+                .timeout_write(Duration::from_secs(10))
                 .user_agent(concat!("JoineryLocalAI/", env!("CARGO_PKG_VERSION")))
                 .build(),
             secret,
@@ -130,13 +139,22 @@ impl Site {
 
     /// Call one of the computer actions (`joinery_ai/{name}`) and return its `data`.
     pub fn action(&self, name: &str, body: &Value) -> SiteResult<Value> {
+        self.call_action(&self.agent, name, body)
+    }
+
+    /// The same, giving up sooner. Never for a call that can be handed a job:
+    /// an answer given up on is a job the site believes this computer has.
+    pub fn quick_action(&self, name: &str, body: &Value) -> SiteResult<Value> {
+        self.call_action(&self.quick, name, body)
+    }
+
+    fn call_action(&self, agent: &ureq::Agent, name: &str, body: &Value) -> SiteResult<Value> {
         let secret = self
             .secret
             .as_deref()
             .ok_or_else(|| SiteError::Unpaired("no credential".into()))?;
         let url = format!("{}/api/v1/action/joinery_ai/{}", self.base, name);
-        let res = self
-            .agent
+        let res = agent
             .post(&url)
             .set("X-Joinery-App-Secret", secret)
             .set("Accept", "application/json")

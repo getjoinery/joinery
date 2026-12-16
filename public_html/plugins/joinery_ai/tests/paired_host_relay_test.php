@@ -16,12 +16,16 @@
  *    page is refused; a typed app password for `ai_host` is refused
  *  - the credential reaches the computer actions and nothing else
  *  - a ready check-in puts its model in the catalog under `paired`, trust local
- *  - a request is relayed: the Mac takes it (the prompt leaves the row as it
- *    does), streams the answer back, and the provider assembles it exactly as
+ *  - a request is relayed: the Mac takes it (the prompt leaves the row when
+ *    its answer begins; a hand-over never received is made again, twice at
+ *    most), streams the answer back, and the provider assembles it exactly as
  *    a direct stream; the row is gone afterwards
  *  - a failure on the Mac reaches the caller; a stop reaches the Mac
  *  - before the first word, a computer still heard from is left to work past
  *    the first-word limit; one not heard fails; the overall ceiling holds
+ *  - its own model is always offered and its other models only when ticked
+ *  - a request waits for a busy computer and the first word is timed from the
+ *    hand-over
  *  - removing the computer revokes the credential and the model leaves the catalog
  */
 require_once(__DIR__ . '/../../../tests/functional/api/api_test_harness.php');
@@ -37,7 +41,7 @@ if ((string)Globalvars::get_instance()->get_setting('joinery_ai_paired_hosts_ena
 require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 require_once(PathHelper::getIncludePath('logic/drive_device_link_info_logic.php'));
 require_once(PathHelper::getIncludePath('logic/app_password_create_logic.php'));
-foreach (array('ai_host_link_approve', 'ai_host_link_info', 'ai_host_remove') as $f) {
+foreach (array('ai_host_link_approve', 'ai_host_link_info', 'ai_host_remove', 'ai_host_offer') as $f) {
 	require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/' . $f . '_logic.php'));
 }
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProviderFactory.php'));
@@ -167,16 +171,44 @@ check($entry && $entry['tools'] === true && $entry['thinking'] === 'optional' &&
 check(AiEndpointRegistry::liveContextWindow('paired', $MODEL) === 24576, 'and the window it is loaded with');
 
 // ===========================================================================
-section('The prompt leaves the row when a computer takes it');
+section('The prompt leaves the row when the answer begins');
 // ===========================================================================
 
 $probe_job = AiHostJob::enqueue($MODEL, '{"model":"x","messages":[{"role":"user","content":"secret words"}]}');
 $claimed = AiHostJob::claimFor($host_id, array($MODEL));
 check($claimed && $claimed['id'] === $probe_job && ($claimed['request']['messages'][0]['content'] ?? '') === 'secret words',
 	'the computer gets the request');
-check($db->query("SELECT aij_request IS NULL AND aij_status = 'running' FROM aij_ai_host_jobs WHERE aij_ai_host_job_id = $probe_job")->fetchColumn(),
-	'and the row no longer holds it');
-check(AiHostJob::claimFor($host_id, array($MODEL)) === null, 'a busy computer takes nothing more');
+$row = function ($id) use ($db) {
+	return $db->query("SELECT aij_status AS status, aij_request IS NULL AS gone, aij_handovers, aij_error, EXTRACT(EPOCH FROM aij_claim_time) AS claimed
+		FROM aij_ai_host_jobs WHERE aij_ai_host_job_id = " . (int)$id)->fetch(PDO::FETCH_ASSOC);
+};
+$j = $row($probe_job);
+check($j['status'] === 'running' && !$j['gone'] && (int)$j['aij_handovers'] === 1, 'the row keeps it until the answer begins', json_encode($j));
+check(AiHostJob::hostBusy($host_id), 'and the computer counts as busy here');
+check(AiHostJob::statusFor($probe_job, $host_id) === 'running' && !$row($probe_job)['gone'], 'a quiet ask (no lines) leaves it');
+
+// A computer asks for work only when it holds none: the hand-over was lost.
+usleep(20000);
+$again = AiHostJob::claimFor($host_id, array($MODEL));
+$k = $row($probe_job);
+check($again && $again['id'] === $probe_job && ($again['request']['messages'][0]['content'] ?? '') === 'secret words'
+	&& (int)$k['aij_handovers'] === 2 && (float)$k['claimed'] > (float)$j['claimed'],
+	'a hand-over never received is made again, with a new claim time', json_encode($k));
+check(AiHostJob::claimFor($host_id, array($MODEL)) === null, 'the third time it is not handed over');
+$k = $row($probe_job);
+check($k['status'] === 'failed' && $k['gone'] && strpos((string)$k['aij_error'], 'never began to answer') !== false, 'it is failed, and its text is gone', json_encode($k));
+AiHostJob::release($probe_job);
+
+$probe_job = AiHostJob::enqueue($MODEL, '{"model":"x","messages":[{"role":"user","content":"secret words"}]}');
+AiHostJob::claimFor($host_id, array($MODEL));
+check(AiHostJob::append($probe_job, $host_id, "data: x\n\n") === 'running' && $row($probe_job)['gone'], 'the first lines of the answer take the prompt off the row');
+check(AiHostJob::claimFor($host_id, array($MODEL)) === null && $row($probe_job)['status'] === 'running',
+	'an ask for work arriving just after the hand-over (an old one, reached late) leaves the answering job alone');
+DbConnector::get_instance()->get_db_link()->prepare("UPDATE aij_ai_host_jobs SET aij_claim_time = now() - interval '61 seconds' WHERE aij_ai_host_job_id = ?")->execute(array($probe_job));
+check(AiHostJob::claimFor($host_id, array($MODEL)) === null, 'a job part way through whose computer asks for work again a minute on is not handed over');
+$k = $row($probe_job);
+check($k['status'] === 'failed' && strpos((string)$k['aij_error'], 'stopped part way') !== false, 'it is failed with that reason', json_encode($k));
+check(!AiHostJob::hostBusy($host_id), 'and the computer is free');
 AiHostJob::release($probe_job);
 
 /**
@@ -184,11 +216,12 @@ AiHostJob::release($probe_job);
  * play $script. Exit 0 when it went as the script expects. It speaks HTTP
  * only; the parent's database connection is never touched here.
  */
-$mac = function (string $mode) use ($H, $ready) {
+$mac = function (string $mode, int $after = 0) use ($H, $ready) {
 	$pid = pcntl_fork();
 	if ($pid !== 0) return $pid;
 	$ok = false;
 	try {
+		if ($after > 0) sleep($after);
 		$job = null;
 		$deadline = microtime(true) + 20;
 		while (!$job && microtime(true) < $deadline) {
@@ -347,6 +380,87 @@ list($res, $err, $took) = $ask();
 check($res === null && strpos($err, 'did not start responding') !== false && $took >= 13 && $took < 21,
 	'one heard but never starting fails at the ceiling', $err . ' ' . round($took, 1) . ' s');
 check($mac_went_right($pid), 'and is told to stop');
+
+// ===========================================================================
+section('A request waits for a busy computer');
+// ===========================================================================
+
+// Taken within 3 s or not reachable, unless a computer is busy; a 13 s ceiling.
+class PairedHostProviderShortWait extends PairedHostProviderShortLimits {
+	const CLAIM_WAIT_SECONDS = 3;
+}
+$short_wait = new PairedHostProviderShortWait($MODEL, 13);
+$ask = function () use ($short_wait, $MODEL) {
+	$t = microtime(true); $res = null; $err = '';
+	try {
+		$res = $short_wait->createMessage(array('model' => $MODEL, 'messages' => array(array('role' => 'user', 'content' => 'x'))));
+	} catch (LlmProviderException $e) { $err = $e->getMessage(); }
+	return array($res, $err, microtime(true) - $t);
+};
+$busy = $ready; $busy['busy'] = true;
+$say = function ($report) use ($H) { return api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $report)); };
+
+$say($ready);
+check(!(new AiHost($host_id, TRUE))->busy() && !AiHost::busyFor($MODEL), 'a computer that says nothing of it is not busy');
+list($res, $err, $took) = $ask();
+check($res === null && strpos($err, 'not reachable') !== false && $took >= 5 && $took < 11,
+	'with no computer busy, a request nobody takes is not reachable', $err . ' ' . round($took, 1) . ' s');
+
+$r = $say($busy);
+$h = new AiHost($host_id, TRUE);
+check($r['status'] === 200 && $h->busy() && AiHost::busyFor($MODEL) && (string)$h->get('aih_state') === AiHost::STATE_READY
+	&& AiEndpointRegistry::model($MODEL) !== null, 'a computer working for another site says busy, and stays ready with its model');
+list($res, $err, $took) = $ask();
+check($res === null && strpos($err, 'busy with other work') !== false && $took >= 13 && $took < 20,
+	'a request waits for a busy computer, up to the ceiling', $err . ' ' . round($took, 1) . ' s');
+
+// Taken after 8 s of waiting, then 11 s to its first word: 19 s in all,
+// past the 13 s ceiling, and answered, because each wait has its own clock.
+$say($busy);
+$pid = $mac('slow', 8);
+list($res, $err, $took) = $ask();
+check($mac_went_right($pid), 'a request taken late is worked');
+check($res !== null && ($res['content'][0]['text'] ?? '') === 'late hello' && $took > 17,
+	'and its first word is timed from the hand-over, not from when it was queued', $err . ' ' . round($took, 1) . ' s');
+$say($ready);
+check(!(new AiHost($host_id, TRUE))->busy(), 'a check-in that does not say busy clears it');
+
+// ===========================================================================
+section('Its own model is always offered, its other models only when ticked');
+// ===========================================================================
+
+$EXTRA = 'relayextra-' . substr(bin2hex(random_bytes(3)), 0, 6) . ':1b';
+$both = $ready;
+$both['models'][] = array('id' => $EXTRA, 'tools' => false, 'thinking' => 'none', 'vision' => false, 'context' => 8192);
+$both['own_model'] = $MODEL;
+$say($both);
+AiEndpointRegistry::clearCache();
+$h = new AiHost($host_id, TRUE);
+check($h->ownModel() === $MODEL && array_column($h->offeredFacts(), 'id') === array($MODEL), 'the computer names its own model');
+check(AiEndpointRegistry::model($MODEL) !== null && AiEndpointRegistry::model($EXTRA) === null, 'another model it serves is not offered');
+$extra_job = AiHostJob::enqueue($EXTRA, '{"model":"x","messages":[]}');
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $both, 'want_job' => true));
+check($r['status'] === 200 && ($r['json']['data']['job'] ?? null) === null, 'and a job for it is not handed over', substr($r['raw'], 0, 200));
+
+$offer = ai_host_offer_logic(array('host_id' => $host_id, 'models' => array($EXTRA, $MODEL, 'not-a-model')));
+check(!$offer->error && ($offer->data['offered'] ?? null) === array($EXTRA), 'an admin ticks it (its own model and unknown ids are no part of the choice)', json_encode($offer->data));
+check(AiEndpointRegistry::model($EXTRA) !== null, 'now it is offered');
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $both, 'want_job' => true));
+check((int)($r['json']['data']['job']['id'] ?? 0) === $extra_job, 'and its job is handed over');
+AiHostJob::release($extra_job);
+
+// The own model is the one named, wherever it is in the list; an app that
+// names none (an older one) has the first it reported.
+$swapped = $both; $swapped['models'] = array_reverse($both['models']);
+$say($swapped);
+check((new AiHost($host_id, TRUE))->ownModel() === $MODEL, 'the model named is its own wherever it comes in the list');
+$unnamed = $swapped; unset($unnamed['own_model']);
+$say($unnamed);
+check((new AiHost($host_id, TRUE))->ownModel() === $EXTRA, 'an app that names none has the first it reported');
+ai_host_offer_logic(array('host_id' => $host_id, 'models' => array()));
+$say($ready);
+AiEndpointRegistry::clearCache();
+check(AiEndpointRegistry::model($EXTRA) === null && AiEndpointRegistry::model($MODEL) !== null, 'unticked, and no longer reported, it is gone');
 
 // ===========================================================================
 section('A computer that stops checking in leaves the catalog');

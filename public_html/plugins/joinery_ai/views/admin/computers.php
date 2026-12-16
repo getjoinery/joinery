@@ -6,12 +6,14 @@
  *
  * Computers paired with this site to run its AI work (the Joinery Local AI
  * app on a Mac or a Windows PC). Each row says what the computer is, what it serves, and when
- * it last checked in; Remove revokes its credential.
+ * it last checked in; Remove revokes its credential. A computer's own model is
+ * always offered; any other model it serves is offered only when ticked here.
  *
  * The app sends the admin here with ?code= to approve a pairing; the approval
  * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * @version 1.0.5 - a computer's other models, each offered on this site only when ticked; Working for another site
  * @version 1.0.4 - table cells are text or Markup for the escaping row helper
  * @version 1.0.3 - a Windows PC beside a Mac: the requirements for both, the graphics card in its row
  * @version 1.0.2 - the download button (AiHostProfiles::downloadHtml)
@@ -20,6 +22,7 @@
  */
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_remove_logic.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_offer_logic.php'));
 
 $session = SessionControl::get_instance();
 $settings = Globalvars::get_instance();
@@ -29,6 +32,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'remov
 	$session->save_message($result->error
 		? new DisplayMessage($result->error, 'Not removed', NULL, DisplayMessage::MESSAGE_ERROR)
 		: new DisplayMessage('It can no longer reach this site.', 'Computer removed', NULL, DisplayMessage::MESSAGE_ANNOUNCEMENT));
+	header('Location: /admin/joinery_ai/computers');
+	exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'offer') {
+	$result = ai_host_offer_logic(array('host_id' => (int)($_POST['host_id'] ?? 0),
+		'models' => is_array($_POST['offer'] ?? null) ? $_POST['offer'] : array()));
+	$session->save_message($result->error
+		? new DisplayMessage($result->error, 'Not saved', NULL, DisplayMessage::MESSAGE_ERROR)
+		: new DisplayMessage('This site offers the models ticked.', 'Models saved', NULL, DisplayMessage::MESSAGE_ANNOUNCEMENT));
 	header('Location: /admin/joinery_ai/computers');
 	exit;
 }
@@ -106,13 +119,35 @@ foreach ($hosts as $host) {
 	$state = array($state);
 	$detail = (string)$host->get('aih_state_detail');
 	if ($live && $fresh && $detail !== '') $state[] = Markup::format('<small>%s</small>', $detail);
+	if ($live && $fresh && $host->busy() && !AiHostJob::hostBusy((int)$host->key)) {
+		$state[] = Markup::of('<small class="text-muted">Working for another site.</small>');
+	}
 	if ($live && $fresh && $host->get('aih_on_ac') === false) {
 		$state[] = Markup::of('<small class="text-muted">On battery: it may sleep.</small>');
 	}
 	$row[] = Markup::join($state, Markup::of('<br>'));
 
-	$models = array_column($host->models(), 'id');
-	$row[] = $models ? implode(', ', $models) : Markup::of('<em class="text-muted">none yet</em>');
+	$own = $host->ownModel();
+	$extras = array_values(array_diff(array_column($host->models(), 'id'), array($own)));
+	if ($own === null) {
+		$row[] = Markup::of('<em class="text-muted">none yet</em>');
+	} elseif (!$extras) {
+		$row[] = $own;
+	} else {
+		// Its own model is always offered; the others only when ticked.
+		ob_start();
+		$fw = $page->getFormWriter('aih_offer_' . (int)$host->key, array('action' => '/admin/joinery_ai/computers'));
+		$fw->begin_form();
+		$fw->hiddeninput('action', array('value' => 'offer'));
+		$fw->hiddeninput('host_id', array('value' => (int)$host->key));
+		$fw->checkboxList('offer', 'Other models it serves, offered on this site when ticked', array(
+			'options' => array_combine($extras, $extras),
+			'checked' => array_values(array_intersect($extras, $host->offeredModels())),
+		));
+		$fw->submitbutton('btn_offer', 'Save');
+		$fw->end_form();
+		$row[] = Markup::join(array($own, Markup::of(ob_get_clean())), Markup::of('<br>'));
+	}
 	$row[] = $age === null ? 'never' : $host->get_local('aih_last_poll_time', 'M j, Y g:i A');
 	$row[] = Markup::of(AdminPage::action_button('Remove', '/admin/joinery_ai/computers', array(
 		'hidden'        => array('action' => 'remove', 'host_id' => (int)$host->key),

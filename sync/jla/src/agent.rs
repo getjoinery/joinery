@@ -1,27 +1,46 @@
-//! The app's one loop: pair, check in, get the model ready, take jobs.
+//! The app's one loop: pair, check in with every site, get the model ready,
+//! take jobs.
 //!
 //! Runs on its own thread. The menu bar (or the command line) reads `Status`
 //! and sends `Command`s; nothing else is shared.
 //!
-//! Every two seconds it checks in with the site (`ai_host_poll`) with a report
-//! of what this computer is and serves. The answer names the profile: which
-//! model to run and the Ollama settings, or the sentence saying what this
-//! computer lacks. On Windows the app then downloads its Ollama the first
-//! time (`ollama_dist`). It starts its Ollama with those settings,
-//! downloads the model on a second thread (the check-ins go on, reporting the
-//! progress), and once the model is there reports it ready and asks for jobs.
-//! A job is done on this thread; check-ins pause while it runs, and the
-//! job's own stream calls tell the site the computer is there.
+//! One computer serves several sites with one Ollama and one model of its
+//! own. Each site is checked in with on its own clock (`ai_host_poll`): every
+//! two seconds while it answers, ten seconds after a failure, so a site that
+//! is down costs the others little. A check-in carries a report of what this
+//! computer is and serves.
+//!
+//! **Which model.** Sites may name different profiles. The app follows the
+//! earliest-paired site that gives one (`followed`): its profile and Ollama
+//! settings are used, and remembered in `config.json` so the next start does
+//! not prepare another site's model first. The other sites are told the model
+//! the computer really runs (`own_model`), which each of them always offers.
+//! Every other model in the app's Ollama is reported too; a site offers those
+//! only when its admin ticks them. Profile and settings are applied only
+//! between jobs: a change restarts Ollama.
+//!
+//! **Whose work.** Sites are asked for work in turn, starting after the one
+//! last served, one at a time, and the first job handed over is done on this
+//! thread. Only a check-in sent while the app holds no job asks for one, and
+//! it is the only one that waits the full 30 seconds for its answer: a site
+//! that hands over a job must be heard. While a job runs a helper thread goes
+//! on checking in with the other sites, saying `busy`, so they wait for this
+//! computer instead of calling it gone. The helper reports and nothing else.
+//!
+//! A site that refuses the credential is dropped from the list alone. A
+//! password that cannot be read (a locked keychain) is not that: the site
+//! stays listed and the slot is tried again every minute.
 
+use crate::host;
 use crate::model::{self, Progress};
 use crate::ollama::Ollama;
 use crate::ollama_dist;
 use crate::relay::{self, Outcome};
-use crate::site::{LinkPoll, Site, SiteError};
-use crate::store::Store;
-use crate::host;
+use crate::site::{LinkPoll, LinkStart, Site, SiteError};
+use crate::store::{self, Followed, Password, SavedSite, Store};
 use serde_json::{json, Value};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,19 +55,29 @@ pub enum State {
     Problem(String),
 }
 
+/// One paired site as the menu shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SiteStatus {
+    pub id: String,
+    pub base: String,
+    pub name: Option<String>,
+    /// Empty when all is well; otherwise what is wrong with this site alone.
+    pub trouble: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Status {
     pub state: State,
-    pub site: Option<String>,
-    pub name: Option<String>,
+    pub sites: Vec<SiteStatus>,
     pub model: Option<String>,
 }
 
 pub enum Command {
-    /// Pair with the site at this address.
+    /// Pair with the site at this address, beside the ones already paired.
     Pair(String),
-    /// Leave the site: the credential is revoked there and forgotten here.
-    Unpair,
+    /// Leave the site with this id: the credential is revoked there and forgotten here.
+    Leave(String),
+    LeaveAll,
     Quit,
 }
 
@@ -60,15 +89,55 @@ enum Prep {
     Failed(String, Instant),
 }
 
+/// What is known of one site this run.
+#[derive(Debug, Clone, PartialEq)]
+enum Standing {
+    /// Not answered yet.
+    Starting,
+    Fine,
+    Unreachable(String),
+    /// Its saved sign-in cannot be read right now.
+    Unreadable,
+    /// It has no profile for this computer.
+    Shortfall(String),
+}
+
+struct Paired {
+    saved: SavedSite,
+    client: Site,
+    standing: Standing,
+    due: Instant,
+    /// The profile and settings of its last answer this run, when it gave one.
+    offer: Option<(Value, Vec<(String, String)>)>,
+    answered: bool,
+}
+
+struct Pairing {
+    site: Site,
+    start: LinkStart,
+    due: Instant,
+}
+
 pub struct Agent {
     store: Store,
     ollama: Arc<Ollama>,
     status: Arc<Mutex<Status>>,
     prep: Arc<Mutex<Prep>>,
-    site: Option<Site>,
-    pairing: Option<(crate::site::LinkStart, Instant)>,
+    sites: Vec<Paired>,
+    pairing: Option<Pairing>,
+    /// Said until the next command: a pairing refused, a site that removed this computer.
+    notice: Option<String>,
+    started: Instant,
+    /// The site followed and what it asked for; applied only between jobs.
+    followed: Option<Followed>,
     env: Vec<(String, String)>,
     profile_model: Option<String>,
+    /// The index after which the next ask for work starts.
+    last_served: usize,
+    /// The other models in Ollama, and when they were read.
+    extras: Vec<Value>,
+    extras_read: Option<Instant>,
+    slot_tried: Instant,
     /// Downloading this app's Ollama (Windows).
     dist: Arc<Mutex<Prep>>,
     /// The old copies are removed once the pinned one runs.
@@ -78,41 +147,128 @@ pub struct Agent {
 }
 
 const POLL_EVERY: Duration = Duration::from_secs(2);
+const RETRY_SITE_AFTER: Duration = Duration::from_secs(10);
 const RETRY_PREP_AFTER: Duration = Duration::from_secs(60);
+const RETRY_SLOT_AFTER: Duration = Duration::from_secs(60);
+const EXTRAS_EVERY: Duration = Duration::from_secs(30);
+/// How long the earliest site is waited for at start before a later one is followed.
+pub const FOLLOW_GRACE: Duration = Duration::from_secs(30);
+/// The most models one report carries; the site reads no more.
+pub const MAX_REPORTED_MODELS: usize = 64;
 
 impl Agent {
     pub fn new(store: Store, ollama: Ollama) -> Agent {
-        let site = store.site().map(|base| Site::new(&base, store.secret()));
-        let status = Status {
-            state: if site.as_ref().map(|s| s.has_secret()).unwrap_or(false) { State::Preparing { percent: 0, detail: "Starting".into() } } else { State::NotPaired },
-            site: store.site(),
-            name: store.name(),
-            model: None,
-        };
-        Agent {
+        let followed = store.followed();
+        let mut agent = Agent {
+            status: Arc::new(Mutex::new(Status { state: State::NotPaired, sites: Vec::new(), model: None })),
             store,
             ollama: Arc::new(ollama),
-            status: Arc::new(Mutex::new(status)),
             prep: Arc::new(Mutex::new(Prep::Idle)),
-            site,
+            sites: Vec::new(),
             pairing: None,
+            notice: None,
+            started: Instant::now(),
+            followed,
             env: Vec::new(),
             profile_model: None,
+            last_served: 0,
+            extras: Vec::new(),
+            extras_read: None,
+            slot_tried: Instant::now(),
             dist: Arc::new(Mutex::new(Prep::Idle)),
             old_ollamas_removed: false,
             gpu: (host::gpu_name(), host::gpu_memory_gb()),
+        };
+        agent.load_sites();
+        let state = if agent.sites.is_empty() { State::NotPaired } else { State::Preparing { percent: 0, detail: "Starting".into() } };
+        agent.set_state(state);
+        agent
+    }
+
+    /// Read the list and the passwords. A site whose password is not there is
+    /// dropped; one whose password cannot be read is kept and says so.
+    fn load_sites(&mut self) {
+        let passwords = self.store.passwords();
+        let mut kept: Vec<Paired> = Vec::new();
+        for saved in self.store.sites() {
+            let old = self.sites.iter().position(|p| p.saved.id == saved.id).map(|i| self.sites.remove(i));
+            let secret = match &passwords {
+                Ok(map) => match map.get(&saved.id) {
+                    Some(p) => Password::Known(p.clone()),
+                    None => Password::Missing,
+                },
+                Err(e) => Password::Unreadable(e.clone()),
+            };
+            match secret {
+                Password::Missing => {
+                    self.store.remove_site(&saved.id);
+                }
+                Password::Known(p) => {
+                    let mut site = old.unwrap_or_else(|| new_paired(&saved));
+                    if site.standing == Standing::Unreadable {
+                        site.standing = Standing::Starting;
+                        site.due = Instant::now();
+                    }
+                    site.client.set_secret(Some(p));
+                    site.saved = saved;
+                    kept.push(site);
+                }
+                Password::Unreadable(_) => {
+                    let mut site = old.unwrap_or_else(|| new_paired(&saved));
+                    if !site.client.has_secret() {
+                        site.standing = Standing::Unreadable;
+                    }
+                    site.saved = saved;
+                    kept.push(site);
+                }
+            }
         }
+        self.sites = kept;
     }
 
     pub fn status_handle(&self) -> Arc<Mutex<Status>> {
         self.status.clone()
     }
 
+    fn site_statuses(&self) -> Vec<SiteStatus> {
+        self.sites
+            .iter()
+            .map(|p| SiteStatus {
+                id: p.saved.id.clone(),
+                base: p.saved.base.clone(),
+                name: p.saved.name.clone(),
+                trouble: match &p.standing {
+                    Standing::Starting | Standing::Fine => String::new(),
+                    Standing::Unreachable(why) => format!("cannot be reached: {why}"),
+                    Standing::Unreadable => "this computer's saved sign-in cannot be read right now".into(),
+                    Standing::Shortfall(why) => why.clone(),
+                },
+            })
+            .collect()
+    }
+
+    /// `state` is what the computer is doing. What is shown puts an open
+    /// pairing first (its code has to be read), then a notice, then, when the
+    /// computer itself is fine, the worst of the sites.
     fn set_state(&self, state: State) {
+        let sites = self.site_statuses();
+        let shown = if let Some(p) = &self.pairing {
+            State::Pairing { code: p.start.code.clone(), url: p.start.verify_url.clone() }
+        } else if let (Some(n), true) = (&self.notice, !matches!(state, State::Working)) {
+            State::Problem(n.clone())
+        } else if sites.is_empty() {
+            State::NotPaired
+        } else if state == State::Ready {
+            match sites.iter().find(|s| !s.trouble.is_empty()) {
+                Some(s) => State::Problem(format!("{}: {}", s.base, s.trouble)),
+                None => State::Ready,
+            }
+        } else {
+            state
+        };
         let mut s = self.status.lock().unwrap();
-        s.state = state;
-        s.site = self.store.site();
-        s.name = self.store.name();
+        s.state = shown;
+        s.sites = sites;
         s.model = self.profile_model.clone();
     }
 
@@ -122,139 +278,183 @@ impl Agent {
         loop {
             match commands.try_recv() {
                 Ok(Command::Quit) | Err(TryRecvError::Disconnected) => break,
-                Ok(Command::Pair(base)) => self.begin_pairing(&base),
-                Ok(Command::Unpair) => self.unpair(),
+                Ok(c) => self.command(c),
                 Err(TryRecvError::Empty) => {}
             }
             let wait = self.step();
             // Wake early for a command.
             match commands.recv_timeout(wait) {
-                Ok(Command::Quit) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                Ok(Command::Pair(base)) => self.begin_pairing(&base),
-                Ok(Command::Unpair) => self.unpair(),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(c) => self.command(c),
+                Err(RecvTimeoutError::Timeout) => {}
             }
         }
         self.ollama.stop();
     }
 
+    fn command(&mut self, c: Command) {
+        self.notice = None;
+        match c {
+            Command::Pair(base) => self.begin_pairing(&base),
+            Command::Leave(id) => self.leave_site(&id),
+            Command::LeaveAll => self.leave_all(),
+            Command::Quit => {}
+        }
+    }
+
     /// One turn of the loop; returns how long to wait before the next.
     pub fn step(&mut self) -> Duration {
-        if self.pairing.is_some() {
-            return self.step_pairing();
+        self.step_pairing();
+        if self.sites.iter().any(|p| p.standing == Standing::Unreadable) && self.slot_tried.elapsed() >= RETRY_SLOT_AFTER {
+            self.slot_tried = Instant::now();
+            self.store.reopen_slot();
+            self.load_sites();
         }
-        let paired = self.site.as_ref().map(|s| s.has_secret()).unwrap_or(false);
-        if !paired {
-            if !matches!(self.status.lock().unwrap().state, State::Problem(_)) {
-                self.set_state(State::NotPaired);
-            }
+        if self.sites.is_empty() {
+            self.set_state(State::NotPaired);
             return Duration::from_secs(1);
         }
-        self.step_paired()
-    }
 
-    pub fn begin_pairing(&mut self, base: &str) {
-        let site = Site::new(base, None);
-        match site.begin_link(&host::computer_name(), host::platform()) {
-            Ok(start) => {
-                let _ = jd_platform::browser::open_url(&start.verify_url);
-                self.set_state(State::Pairing { code: start.code.clone(), url: start.verify_url.clone() });
-                self.store.set_site(Some(site.base()));
-                self.site = Some(site);
-                self.pairing = Some((start, Instant::now()));
-            }
-            Err(e) => self.set_state(State::Problem(format!("Could not start pairing with {}: {e}", site.base()))),
-        }
-    }
-
-    fn step_pairing(&mut self) -> Duration {
-        let (start, _) = self.pairing.clone().unwrap();
-        let Some(site) = self.site.as_mut() else {
-            self.pairing = None;
-            return Duration::from_secs(1);
-        };
-        match site.poll_link(&start.poll_token) {
-            Ok(LinkPoll::Pending) => Duration::from_secs(start.poll_after),
-            Ok(LinkPoll::Approved { password }) => {
-                self.pairing = None;
-                if let Err(e) = self.store.set_secret(Some(&password)) {
-                    self.set_state(State::Problem(format!("Paired, but the credential could not be kept: {e}")));
-                    return Duration::from_secs(1);
-                }
-                site.set_secret(Some(password));
-                self.set_state(State::Preparing { percent: 0, detail: "Paired. Checking in".into() });
-                Duration::from_millis(100)
-            }
-            Ok(LinkPoll::Denied) => {
-                self.pairing = None;
-                self.set_state(State::Problem("The site refused this pairing.".into()));
-                Duration::from_secs(1)
-            }
-            Ok(LinkPoll::Gone(why)) => {
-                self.pairing = None;
-                self.set_state(State::Problem(format!("The pairing code expired ({why}). Pair again for a new one.")));
-                Duration::from_secs(1)
-            }
-            Err(_) => Duration::from_secs(5),
-        }
-    }
-
-    pub fn unpair(&mut self) {
-        self.pairing = None;
-        leave(&self.store);
-        self.forget();
-        self.set_state(State::NotPaired);
-    }
-
-    fn forget(&mut self) {
-        let _ = self.store.set_secret(None);
-        if let Some(site) = self.site.as_mut() {
-            site.set_secret(None);
-        }
-    }
-
-    fn step_paired(&mut self) -> Duration {
+        self.follow();
         let prep = self.prep.lock().unwrap().clone();
-        let ready_model = match &prep {
-            Prep::Done(m) if Some(m) == self.profile_model.as_ref() => Some(m.clone()),
-            _ => None,
-        };
-        let report = self.report(&prep, ready_model.as_deref());
-        let want_job = ready_model.is_some();
-        let site = self.site.as_ref().unwrap();
-        let data = match site.action("ai_host_poll", &json!({"report": report, "want_job": want_job})) {
+        let (state, ready_model) = self.prepare(&prep);
+        let report = self.report(&prep, ready_model.as_deref(), false);
+        self.set_state(state.clone());
+
+        // Sites in turn, starting after the one last served.
+        let n = self.sites.len();
+        let order: Vec<usize> = (1..=n).map(|k| (self.last_served + k) % n).collect();
+        for i in order {
+            if i >= self.sites.len() {
+                break;
+            }
+            if !self.sites[i].client.has_secret() || Instant::now() < self.sites[i].due {
+                continue;
+            }
+            let want_job = ready_model.is_some();
+            let body = json!({"report": report, "want_job": want_job});
+            // Only an ask for work may be handed a job, and it waits for its answer.
+            let answer = if want_job { self.sites[i].client.action("ai_host_poll", &body) } else { self.sites[i].client.quick_action("ai_host_poll", &body) };
+            let job = match self.hear(i, answer) {
+                Heard::Dropped => return Duration::from_millis(100),
+                Heard::Nothing => continue,
+                Heard::Job(job) => job,
+            };
+            self.set_state(State::Working);
+            let id = self.sites[i].saved.id.clone();
+            let outcome = self.work(i, &job, &prep, ready_model.as_deref());
+            // By id: what the other sites answered meanwhile may have dropped
+            // one, and the sites after it moved up.
+            // Everyone is due at once, so the turn order decides who is asked
+            // next and not whose clock happens to have run out: without this
+            // the site just served is the only one due and takes every turn.
+            let at = Instant::now();
+            for p in self.sites.iter_mut().filter(|p| !matches!(p.standing, Standing::Unreachable(_))) {
+                p.due = at;
+            }
+            if let Some(now) = self.sites.iter().position(|p| p.saved.id == id) {
+                self.last_served = now;
+                if outcome == Outcome::Unpaired {
+                    let base = self.sites[now].saved.base.clone();
+                    self.drop_site(now, &format!("{base} removed this computer. Pair again to use it there."));
+                }
+            }
+            self.set_state(State::Ready);
+            return Duration::from_millis(50);
+        }
+        self.set_state(state);
+        let now = Instant::now();
+        self.sites
+            .iter()
+            .filter(|p| p.client.has_secret())
+            .map(|p| p.due.saturating_duration_since(now))
+            .min()
+            .unwrap_or(POLL_EVERY)
+            .clamp(Duration::from_millis(50), POLL_EVERY)
+    }
+
+    /// Take in one check-in's answer.
+    fn hear(&mut self, i: usize, answer: Result<Value, SiteError>) -> Heard {
+        let data = match answer {
             Ok(d) => d,
             Err(SiteError::Unpaired(_)) => {
-                self.forget();
-                self.set_state(State::Problem("This computer was removed from the site. Pair again to use it.".into()));
-                return Duration::from_secs(1);
+                let base = self.sites[i].saved.base.clone();
+                self.drop_site(i, &format!("{base} removed this computer. Pair again to use it there."));
+                return Heard::Dropped;
             }
             Err(e) => {
-                self.set_state(State::Problem(format!("Cannot reach {}: {e}", site.base())));
-                return Duration::from_secs(10);
+                let p = &mut self.sites[i];
+                p.standing = Standing::Unreachable(e.to_string());
+                p.due = Instant::now() + RETRY_SITE_AFTER;
+                return Heard::Nothing;
             }
         };
+        let p = &mut self.sites[i];
+        p.due = Instant::now() + POLL_EVERY;
+        p.answered = true;
         if let Some(name) = data["name"].as_str() {
-            self.store.set_name(Some(name));
+            if p.saved.name.as_deref() != Some(name) {
+                p.saved.name = Some(name.to_string());
+                self.store.set_name(&p.saved.id, Some(name));
+            }
         }
+        if data["profile"].is_object() {
+            p.offer = Some((data["profile"].clone(), env_of(&data["ollama_env"])));
+            p.standing = Standing::Fine;
+        } else {
+            p.offer = None;
+            p.standing = Standing::Shortfall(
+                data["shortfall"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("This computer is below what any model this site offers needs.")
+                    .to_string(),
+            );
+        }
+        if data["job"].is_object() {
+            Heard::Job(data["job"].clone())
+        } else {
+            Heard::Nothing
+        }
+    }
 
-        let profile = data["profile"].clone();
-        if !profile.is_object() {
-            let why = data["shortfall"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("This computer is below what any model this site offers needs.");
-            self.set_state(State::Problem(why.to_string()));
-            return Duration::from_secs(60);
+    /// Choose the site to follow: the earliest-paired that gives a profile.
+    /// What it last asked for is remembered, so a later site answering first
+    /// changes nothing; a later one is followed only when no earlier one
+    /// gives a profile, or the earliest has nothing remembered and has not
+    /// answered within `FOLLOW_GRACE` of the start.
+    fn follow(&mut self) {
+        let views: Vec<FollowView> = self
+            .sites
+            .iter()
+            .map(|p| FollowView { id: &p.saved.id, answered: p.answered, offer: p.offer.as_ref() })
+            .collect();
+        let chosen = choose_followed(&views, self.followed.as_ref(), self.started.elapsed());
+        if chosen != self.followed {
+            self.followed = chosen;
+            self.store.set_followed(self.followed.as_ref());
         }
+    }
+
+    /// Get Ollama and the followed profile's model ready. Returns what the
+    /// computer is doing and, once it is ready, its own model.
+    fn prepare(&mut self, prep: &Prep) -> (State, Option<String>) {
+        let Some(followed) = self.followed.clone() else {
+            let trouble = self.sites.iter().find_map(|p| match &p.standing {
+                Standing::Shortfall(why) => Some(why.clone()),
+                _ => None,
+            });
+            return match trouble {
+                Some(why) if self.sites.iter().all(|p| matches!(p.standing, Standing::Shortfall(_))) => (State::Problem(why), None),
+                _ => (State::Preparing { percent: 0, detail: "Starting".into() }, None),
+            };
+        };
         if let Some(shown) = self.ollama_download() {
-            self.set_state(shown);
-            return POLL_EVERY;
+            return (shown, None);
         }
-        self.env = env_of(&data["ollama_env"]);
+        self.env = followed.env.clone();
         if let Err(e) = self.ollama.ensure_running(&self.env) {
-            self.set_state(State::Problem(format!("Ollama would not start: {e}")));
-            return Duration::from_secs(15);
+            return (State::Problem(format!("Ollama would not start: {e}")), None);
         }
         if !self.old_ollamas_removed {
             self.old_ollamas_removed = true;
@@ -264,34 +464,193 @@ impl Agent {
                 }
             }
         }
-        let model = profile["model"].as_str().unwrap_or_default().to_string();
+        let model = followed.profile["model"].as_str().unwrap_or_default().to_string();
         self.profile_model = Some(model.clone());
-
-        if ready_model.as_deref() != Some(model.as_str()) {
-            self.start_prep(profile, &prep);
-            let shown = match self.prep.lock().unwrap().clone() {
-                Prep::Running(p) => State::Preparing { percent: p.percent(), detail: p.detail },
-                Prep::Failed(why, _) => State::Problem(why),
-                Prep::Done(_) => State::Preparing { percent: 100, detail: "Ready in a moment".into() },
-                Prep::Idle => State::Preparing { percent: 0, detail: "Starting".into() },
-            };
-            self.set_state(shown);
-            return POLL_EVERY;
+        if matches!(prep, Prep::Done(m) if *m == model) {
+            return (State::Ready, Some(model));
         }
+        self.start_prep(followed.profile.clone(), prep);
+        let shown = match self.prep.lock().unwrap().clone() {
+            Prep::Running(p) => State::Preparing { percent: p.percent(), detail: p.detail },
+            Prep::Failed(why, _) => State::Problem(why),
+            Prep::Done(_) => State::Preparing { percent: 100, detail: "Ready in a moment".into() },
+            Prep::Idle => State::Preparing { percent: 0, detail: "Starting".into() },
+        };
+        (shown, None)
+    }
 
-        if data["job"].is_object() {
-            self.set_state(State::Working);
-            let outcome = relay::run_job(self.site.as_ref().unwrap(), &self.ollama, &data["job"]);
-            if outcome == Outcome::Unpaired {
-                self.forget();
-                self.set_state(State::Problem("This computer was removed from the site. Pair again to use it.".into()));
-                return Duration::from_secs(1);
+    /// Do one job for site `i`. Meanwhile the other sites hear that this
+    /// computer is there and busy; what they answer is taken in afterwards,
+    /// except profiles and settings, which wait for `follow` between jobs.
+    fn work(&mut self, i: usize, job: &Value, prep: &Prep, ready_model: Option<&str>) -> Outcome {
+        let busy = json!({"report": self.report(prep, ready_model, true), "want_job": false});
+        let stop = AtomicBool::new(false);
+        let heard: Mutex<Vec<(usize, Result<Value, SiteError>)>> = Mutex::new(Vec::new());
+        let others: Vec<(usize, &Site, Instant)> = self
+            .sites
+            .iter()
+            .enumerate()
+            .filter(|(k, p)| *k != i && p.client.has_secret())
+            .map(|(k, p)| (k, &p.client, p.due))
+            .collect();
+        let ollama = self.ollama.clone();
+        let site = &self.sites[i].client;
+        let outcome = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut due: Vec<Instant> = others.iter().map(|o| o.2).collect();
+                while !stop.load(Ordering::Relaxed) {
+                    for (n, (k, client, _)) in others.iter().enumerate() {
+                        if stop.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if Instant::now() < due[n] {
+                            continue;
+                        }
+                        let answer = client.quick_action("ai_host_poll", &busy);
+                        due[n] = Instant::now() + if answer.is_ok() { POLL_EVERY } else { RETRY_SITE_AFTER };
+                        let mut list = heard.lock().unwrap();
+                        list.retain(|(seen, _)| seen != k);
+                        list.push((*k, answer));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+            let outcome = relay::run_job(site, &ollama, job);
+            stop.store(true, Ordering::Relaxed);
+            outcome
+        });
+        // Highest index first: dropping a site moves the ones after it.
+        let mut heard = heard.into_inner().unwrap();
+        heard.sort_by(|a, b| b.0.cmp(&a.0));
+        for (k, answer) in heard {
+            if k != i {
+                let _ = self.hear(k, answer.map(without_job));
             }
-            self.set_state(State::Ready);
-            return Duration::from_millis(50);
         }
-        self.set_state(State::Ready);
-        POLL_EVERY
+        outcome
+    }
+
+    pub fn begin_pairing(&mut self, base: &str) {
+        let site = Site::new(base, None);
+        let listed = self.sites.iter().any(|p| p.saved.base == site.base());
+        if !listed && self.sites.len() >= store::MAX_SITES {
+            // Refused before a code is opened: no site approves a pairing this computer cannot keep.
+            self.notice = Some(store::too_many());
+            return;
+        }
+        match site.begin_link(&host::computer_name(), host::platform()) {
+            Ok(start) => {
+                let _ = jd_platform::browser::open_url(&start.verify_url);
+                self.pairing = Some(Pairing { site, start, due: Instant::now() });
+            }
+            Err(e) => self.notice = Some(format!("Could not start pairing with {}: {e}", site.base())),
+        }
+    }
+
+    /// Ask how an open pairing went. The other sites are served meanwhile.
+    fn step_pairing(&mut self) {
+        let Some(p) = self.pairing.as_mut() else { return };
+        if Instant::now() < p.due {
+            return;
+        }
+        match p.site.poll_link(&p.start.poll_token) {
+            Ok(LinkPoll::Pending) => p.due = Instant::now() + Duration::from_secs(p.start.poll_after),
+            Ok(LinkPoll::Approved { password }) => {
+                let base = p.site.base().to_string();
+                self.pairing = None;
+                self.keep_pairing(&base, password);
+            }
+            Ok(LinkPoll::Denied) => {
+                self.pairing = None;
+                self.notice = Some("The site refused this pairing.".into());
+            }
+            Ok(LinkPoll::Gone(why)) => {
+                self.pairing = None;
+                self.notice = Some(format!("The pairing code expired ({why}). Pair again for a new one."));
+            }
+            Err(_) => p.due = Instant::now() + Duration::from_secs(5),
+        }
+    }
+
+    /// An approved pairing: the site joins the list, or, already listed,
+    /// keeps its place with the new password.
+    fn keep_pairing(&mut self, base: &str, password: String) {
+        let id = match self.sites.iter().position(|p| p.saved.base == base) {
+            Some(i) => {
+                // The site would otherwise keep a second row for this computer.
+                if self.sites[i].client.has_secret() {
+                    let _ = self.sites[i].client.quick_action("ai_host_unlink", &json!({}));
+                }
+                self.sites[i].saved.id.clone()
+            }
+            None => match self.store.add_site(base, None) {
+                Ok(saved) => saved.id,
+                Err(e) => {
+                    let _ = Site::new(base, Some(password)).quick_action("ai_host_unlink", &json!({}));
+                    self.notice = Some(e);
+                    return;
+                }
+            },
+        };
+        if let Err(e) = self.store.set_password(&id, Some(&password)) {
+            // Nothing kept: the site is told, and is not left in the list without a password.
+            let _ = Site::new(base, Some(password)).quick_action("ai_host_unlink", &json!({}));
+            if !self.sites.iter().any(|p| p.saved.id == id) {
+                self.store.remove_site(&id);
+            }
+            self.notice = Some(format!("Paired, but the sign-in could not be kept: {e}"));
+            return;
+        }
+        self.load_sites();
+        if let Some(p) = self.sites.iter_mut().find(|p| p.saved.id == id) {
+            p.standing = Standing::Starting;
+            p.due = Instant::now();
+        }
+    }
+
+    fn leave_site(&mut self, id: &str) {
+        let Some(i) = self.sites.iter().position(|p| p.saved.id == id) else { return };
+        // Leaving tells the site and removes the password; neither can be
+        // done while the saved sign-ins cannot be read.
+        if let Err(e) = self.store.passwords() {
+            self.notice = Some(cannot_leave(&e));
+            return;
+        }
+        if self.sites[i].client.has_secret() {
+            let _ = self.sites[i].client.quick_action("ai_host_unlink", &json!({}));
+        }
+        self.forget(i);
+    }
+
+    fn leave_all(&mut self) {
+        self.pairing = None;
+        if let Err(e) = leave(&self.store) {
+            self.notice = Some(e);
+            return;
+        }
+        self.sites.clear();
+        self.followed = None;
+        self.last_served = 0;
+        self.set_state(State::NotPaired);
+    }
+
+    /// Site `i` said this computer is no longer paired with it.
+    fn drop_site(&mut self, i: usize, why: &str) {
+        self.forget(i);
+        self.notice = Some(why.to_string());
+    }
+
+    fn forget(&mut self, i: usize) {
+        let id = self.sites[i].saved.id.clone();
+        let _ = self.store.set_password(&id, None);
+        self.store.remove_site(&id);
+        self.sites.remove(i);
+        if self.last_served >= self.sites.len() {
+            self.last_served = 0;
+        }
+        if self.followed.as_ref().map(|f| f.site == id).unwrap_or(false) {
+            self.followed = None;
+        }
     }
 
     /// While this app's Ollama is not there yet: download it (on its own
@@ -356,26 +715,47 @@ impl Agent {
         });
     }
 
-    fn report(&self, prep: &Prep, ready_model: Option<&str>) -> Value {
+    fn facts(&self, id: &str) -> Option<Value> {
+        let f = self.ollama.show(id)?;
+        Some(json!({
+            "id": id,
+            "tools": f.tools,
+            "thinking": if f.thinking { "optional" } else { "none" },
+            "vision": f.vision,
+            "context": f.context,
+            "loaded_context": self.ollama.loaded_context(id).or_else(|| context_setting(&self.env)),
+        }))
+    }
+
+    /// The other models in the app's Ollama (put there by hand), by name.
+    /// Read every `EXTRAS_EVERY`, not every check-in.
+    fn other_models(&mut self, own: &str) -> Vec<Value> {
+        if self.extras_read.map(|t| t.elapsed() >= EXTRAS_EVERY).unwrap_or(true) {
+            self.extras_read = Some(Instant::now());
+            if let Some(names) = self.ollama.installed() {
+                self.extras = extra_names(&names, own).iter().filter_map(|n| self.facts(n)).collect();
+            }
+        }
+        self.extras.clone()
+    }
+
+    fn report(&mut self, prep: &Prep, ready_model: Option<&str>, busy: bool) -> Value {
         let (state, detail) = match prep {
             _ if ready_model.is_some() => ("ready", String::new()),
             Prep::Running(p) => ("preparing", format!("{} ({}%)", p.detail, p.percent())),
             Prep::Failed(why, _) => ("problem", why.clone()),
             _ => ("preparing", "Starting".to_string()),
         };
+        // Its own model first, then the others by name.
         let mut models = Vec::new();
         if let Some(m) = ready_model {
-            if let Some(f) = self.ollama.show(m) {
-                models.push(json!({
-                    "id": m,
-                    "tools": f.tools,
-                    "thinking": if f.thinking { "optional" } else { "none" },
-                    "vision": f.vision,
-                    "context": f.context,
-                    "loaded_context": self.ollama.loaded_context(m).or_else(|| context_setting(&self.env)),
-                }));
+            if let Some(f) = self.facts(m) {
+                models.push(f);
+                models.extend(self.other_models(m));
+                models.truncate(MAX_REPORTED_MODELS);
             }
         }
+        let own = if models.is_empty() { None } else { ready_model };
         json!({
             "app_version": env!("CARGO_PKG_VERSION"),
             "ollama_version": self.ollama.version(),
@@ -389,18 +769,119 @@ impl Agent {
             "state": if models.is_empty() && state == "ready" { "preparing" } else { state },
             "state_detail": detail,
             "models": models,
+            "own_model": own,
+            "busy": busy,
         })
     }
 }
 
-/// Leave the paired site: revoke the credential there (best effort; the
-/// site may be unreachable) and forget it here. Needs no Ollama, so the
-/// uninstaller can run it on a PC where Ollama was never downloaded.
-pub fn leave(store: &Store) {
-    if let (Some(base), Some(secret)) = (store.site(), store.secret()) {
-        let _ = Site::new(&base, Some(secret)).action("ai_host_unlink", &json!({}));
+enum Heard {
+    Nothing,
+    Job(Value),
+    /// The site removed this computer; the list changed.
+    Dropped,
+}
+
+fn new_paired(saved: &SavedSite) -> Paired {
+    Paired {
+        saved: saved.clone(),
+        client: Site::new(&saved.base, None),
+        standing: Standing::Starting,
+        due: Instant::now(),
+        offer: None,
+        answered: false,
     }
-    let _ = store.set_secret(None);
+}
+
+/// A check-in that asked for no work is handed none; were one ever in its
+/// answer it is not this thread's to take.
+fn without_job(mut data: Value) -> Value {
+    if let Some(o) = data.as_object_mut() {
+        o.remove("job");
+    }
+    data
+}
+
+/// What `choose_followed` needs of one site, in list order.
+pub struct FollowView<'a> {
+    pub id: &'a str,
+    /// It has answered a check-in this run.
+    pub answered: bool,
+    /// The profile and settings of that answer, when it gave a profile.
+    pub offer: Option<&'a (Value, Vec<(String, String)>)>,
+}
+
+/// The site to follow and what it asks for. Pure.
+///
+/// In list order: a site that answered with a profile is followed; one that
+/// answered without (a shortfall) is passed over; one not heard yet this run
+/// is followed on what is remembered of it, and otherwise waited for until
+/// `FOLLOW_GRACE` has passed since the start, then passed over.
+pub fn choose_followed(sites: &[FollowView], remembered: Option<&Followed>, since_start: Duration) -> Option<Followed> {
+    for s in sites {
+        if s.answered {
+            if let Some((profile, env)) = s.offer {
+                return Some(Followed { site: s.id.to_string(), profile: profile.clone(), env: env.clone() });
+            }
+            continue;
+        }
+        if let Some(r) = remembered.filter(|r| r.site == s.id) {
+            return Some(r.clone());
+        }
+        if since_start < FOLLOW_GRACE {
+            // Wait for it; meanwhile go on with what is already followed.
+            return remembered.filter(|r| sites.iter().any(|x| x.id == r.site)).cloned();
+        }
+    }
+    None
+}
+
+/// The names in Ollama's store other than `own`, as a site should hear them:
+/// `name:latest` is `name`, sorted, once each.
+pub fn extra_names(installed: &[String], own: &str) -> Vec<String> {
+    let plain = |n: &str| n.strip_suffix(":latest").unwrap_or(n).to_string();
+    let own = plain(own);
+    let mut out: Vec<String> = installed.iter().map(|n| plain(n)).filter(|n| !n.is_empty() && *n != own).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Leave every site: revoke each credential there (best effort; a site may be
+/// unreachable) and forget them all here. Needs no Ollama, so the
+/// uninstallers can run it where Ollama was never downloaded.
+///
+/// Refused while the saved sign-ins cannot be read: no site could be told,
+/// and the passwords would stay behind, live.
+pub fn leave(store: &Store) -> Result<(), String> {
+    let passwords = store.passwords().map_err(|e| cannot_leave(&e))?;
+    for saved in store.sites() {
+        if let Some(p) = passwords.get(&saved.id) {
+            let _ = Site::new(&saved.base, Some(p.clone())).quick_action("ai_host_unlink", &json!({}));
+        }
+        store.remove_site(&saved.id);
+    }
+    let _ = store.clear_passwords();
+    store.set_followed(None);
+    Ok(())
+}
+
+fn cannot_leave(why: &str) -> String {
+    format!("This computer's saved sign-ins cannot be read right now ({why}), so no site can be left. Unlock the computer's keychain and try again.")
+}
+
+/// Leave the site at `base`, if this computer is paired with it. Returns
+/// whether it was. Refused while the saved sign-ins cannot be read.
+pub fn leave_one(store: &Store, base: &str) -> Result<bool, String> {
+    let base = crate::site::normalize_base(base);
+    let Some(saved) = store.sites().into_iter().find(|s| s.base == base) else { return Ok(false) };
+    let passwords = store.passwords().map_err(|e| cannot_leave(&e))?;
+    if let Some(p) = passwords.get(&saved.id) {
+        let _ = Site::new(&saved.base, Some(p.clone())).quick_action("ai_host_unlink", &json!({}));
+    }
+    store.set_password(&saved.id, None).map_err(|e| cannot_leave(&e))?;
+    store.remove_site(&saved.id);
+    Ok(true)
 }
 
 fn env_of(v: &Value) -> Vec<(String, String)> {
@@ -415,4 +896,336 @@ fn env_of(v: &Value) -> Vec<(String, String)> {
 /// The window every model is loaded with, when the settings name one.
 fn context_setting(env: &[(String, String)]) -> Option<u64> {
     env.iter().find(|(k, _)| k == "OLLAMA_CONTEXT_LENGTH").and_then(|(_, v)| v.parse().ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::{temp_dir, FakeSlot};
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    fn followed(site: &str, model: &str) -> Followed {
+        Followed { site: site.into(), profile: json!({"model": model}), env: vec![] }
+    }
+
+    #[test]
+    fn the_earliest_site_that_gives_a_profile_is_followed() {
+        let a = (json!({"model": "ma"}), vec![]);
+        let b = (json!({"model": "mb"}), vec![]);
+        let late = Duration::from_secs(120);
+        let v = |id, answered, offer| FollowView { id, answered, offer };
+
+        let got = choose_followed(&[v("a", true, Some(&a)), v("b", true, Some(&b))], None, late);
+        assert_eq!(got, Some(followed("a", "ma")));
+
+        // A shortfall is passed over while it lasts.
+        let got = choose_followed(&[v("a", true, None), v("b", true, Some(&b))], Some(&followed("a", "ma")), late);
+        assert_eq!(got, Some(followed("b", "mb")));
+
+        // A later site answering first changes nothing: the earliest is remembered.
+        let got = choose_followed(&[v("a", false, None), v("b", true, Some(&b))], Some(&followed("a", "ma")), Duration::from_secs(1));
+        assert_eq!(got, Some(followed("a", "ma")));
+        // And is still followed while it cannot be reached.
+        let got = choose_followed(&[v("a", false, None), v("b", true, Some(&b))], Some(&followed("a", "ma")), late);
+        assert_eq!(got, Some(followed("a", "ma")));
+
+        // Nothing remembered of the earliest: it is waited for, then passed over.
+        let got = choose_followed(&[v("a", false, None), v("b", true, Some(&b))], None, Duration::from_secs(5));
+        assert_eq!(got, None);
+        let got = choose_followed(&[v("a", false, None), v("b", true, Some(&b))], None, late);
+        assert_eq!(got, Some(followed("b", "mb")));
+
+        // Waiting for a new earliest site does not drop the one already followed.
+        let got = choose_followed(&[v("a", false, None), v("b", true, Some(&b))], Some(&followed("b", "mb")), Duration::from_secs(5));
+        assert_eq!(got, Some(followed("b", "mb")));
+
+        // What is remembered of a site no longer listed is not followed.
+        let got = choose_followed(&[v("b", false, None)], Some(&followed("gone", "mx")), Duration::from_secs(5));
+        assert_eq!(got, None);
+        assert_eq!(choose_followed(&[], Some(&followed("gone", "mx")), late), None);
+    }
+
+    #[test]
+    fn other_models_are_named_plainly_without_its_own() {
+        let installed: Vec<String> = ["zeta:latest", "own-model:latest", "alpha:7b", "alpha:7b", "beta"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(extra_names(&installed, "own-model"), vec!["alpha:7b", "beta", "zeta"]);
+        assert_eq!(extra_names(&installed, "alpha:7b"), vec!["beta", "own-model", "zeta"]);
+    }
+
+    /// A stand-in for a site and for Ollama on loopback. Every request is
+    /// recorded as (path, body); `answer` decides what goes back.
+    struct Stand {
+        base: String,
+        seen: Arc<Mutex<Vec<(String, Value)>>>,
+    }
+
+    fn stand(answer: impl Fn(&str, &Value) -> (u16, String) + Send + Sync + 'static) -> Stand {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let record = seen.clone();
+        let answer = Arc::new(answer);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let record = record.clone();
+                let answer = answer.clone();
+                std::thread::spawn(move || serve(stream, &record, &*answer));
+            }
+        });
+        Stand { base, seen }
+    }
+
+    fn serve(mut stream: TcpStream, record: &Mutex<Vec<(String, Value)>>, answer: &dyn Fn(&str, &Value) -> (u16, String)) {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut length = 0usize;
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 {
+                    return;
+                }
+                if h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; length];
+            if reader.read_exact(&mut body).is_err() {
+                return;
+            }
+            let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            record.lock().unwrap().push((path.clone(), body.clone()));
+            let (code, text) = answer(&path, &body);
+            let head = format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", text.len());
+            if stream.write_all(head.as_bytes()).is_err() || stream.write_all(text.as_bytes()).is_err() {
+                return;
+            }
+        }
+    }
+
+    const OWN: &str = "own-model";
+
+    /// An Ollama that has `OWN` and one model put there by hand, and answers
+    /// a chat after `slow`.
+    fn pretend_ollama(slow: Duration) -> Stand {
+        stand(move |path, _| match path {
+            "/api/version" => (200, r#"{"version":"0.0.0"}"#.into()),
+            "/api/tags" => (200, format!(r#"{{"models":[{{"name":"trial:latest"}},{{"name":"{OWN}:latest"}}]}}"#)),
+            "/api/show" => (200, r#"{"capabilities":["tools"],"model_info":{"x.context_length":4096}}"#.into()),
+            "/api/ps" => (200, r#"{"models":[]}"#.into()),
+            "/v1/chat/completions" => {
+                std::thread::sleep(slow);
+                (200, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n".into())
+            }
+            _ => (200, "{}".into()),
+        })
+    }
+
+    /// A site: its check-ins answer `profile` (or a shortfall) and hand over
+    /// each id in `jobs` once, to a check-in that asks.
+    fn pretend_site(profile: Option<&'static str>, jobs: Vec<i64>) -> Stand {
+        let jobs = Mutex::new(jobs);
+        stand(move |path, body| {
+            if path.ends_with("/ai_host_poll") {
+                let job = if body["want_job"].as_bool() == Some(true) { jobs.lock().unwrap().pop() } else { None };
+                let job = match job {
+                    Some(id) => json!({"id": id, "request": {"model": OWN, "messages": []}}),
+                    None => Value::Null,
+                };
+                let profile = match profile {
+                    Some(m) => json!({"key": "k", "model": m}),
+                    None => Value::Null,
+                };
+                let data = json!({"name": "Pretend", "profile": profile, "shortfall": if profile.is_null() { json!("too small") } else { Value::Null },
+                    "ollama_env": {"OLLAMA_KEEP_ALIVE": "1h"}, "job": job});
+                return (200, json!({"data": data}).to_string());
+            }
+            if path.ends_with("/ai_host_stream") {
+                return (200, r#"{"data":{"status":"running"}}"#.into());
+            }
+            (200, r#"{"data":{}}"#.into())
+        })
+    }
+
+    fn polls(s: &Stand) -> Vec<Value> {
+        s.seen.lock().unwrap().iter().filter(|(p, _)| p.ends_with("/ai_host_poll")).map(|(_, b)| b.clone()).collect()
+    }
+
+    fn calls(s: &Stand, action: &str) -> usize {
+        s.seen.lock().unwrap().iter().filter(|(p, _)| p.ends_with(action)).count()
+    }
+
+    /// An agent paired with `sites`, its own model already prepared.
+    fn agent_for(tag: &str, sites: &[&Stand], ollama: &Stand) -> (Agent, Vec<String>) {
+        let dir = temp_dir(tag);
+        let store = Store::open_with(&dir, Box::new(FakeSlot::default())).unwrap();
+        let mut ids = Vec::new();
+        for s in sites {
+            let saved = store.add_site(&s.base, None).unwrap();
+            store.set_password(&saved.id, Some("secret")).unwrap();
+            ids.push(saved.id);
+        }
+        let agent = Agent::new(store, Ollama::external(&ollama.base, dir.join("models")));
+        *agent.prep.lock().unwrap() = Prep::Done(OWN.into());
+        (agent, ids)
+    }
+
+    fn steps(agent: &mut Agent, n: usize) {
+        for _ in 0..n {
+            agent.step();
+            for p in agent.sites.iter_mut() {
+                p.due = Instant::now();
+            }
+        }
+    }
+
+    #[test]
+    fn two_sites_are_served_in_turn_and_each_hears_its_own_model_and_the_others() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let a = pretend_site(Some(OWN), vec![11]);
+        let b = pretend_site(Some(OWN), vec![22, 21]);
+        let (mut agent, _) = agent_for("turn", &[&a, &b], &ollama);
+        steps(&mut agent, 8);
+
+        assert_eq!(calls(&a, "/ai_host_finish"), 1, "the first site's job was done");
+        assert_eq!(calls(&b, "/ai_host_finish"), 2, "and both of the second's");
+        // The order jobs finished in: b's first never came before a's turn.
+        let done: Vec<i64> = [&a, &b]
+            .iter()
+            .flat_map(|s| s.seen.lock().unwrap().iter().filter(|(p, _)| p.ends_with("/ai_host_finish")).map(|(_, b)| b["job_id"].as_i64().unwrap()).collect::<Vec<_>>())
+            .collect();
+        assert_eq!(done, vec![11, 21, 22]);
+
+        for site in [&a, &b] {
+            let ready = polls(site).into_iter().find(|p| p["report"]["state"] == "ready").expect("a ready report");
+            assert_eq!(ready["report"]["own_model"], OWN);
+            let ids: Vec<&str> = ready["report"]["models"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+            assert_eq!(ids, vec![OWN, "trial"], "its own first, then the others by name");
+        }
+    }
+
+    #[test]
+    fn a_site_with_work_waiting_does_not_take_two_turns_while_another_waits() {
+        // No clock is pushed here: after the first site's job the other
+        // sites' clocks were just set by what they heard during it.
+        // A job longer than the check-in clock: at its end the site served is
+        // long due and the other heard from the computer a moment ago.
+        let ollama = pretend_ollama(Duration::from_millis(2600));
+        let a = pretend_site(Some(OWN), vec![12, 11]);
+        let b = pretend_site(Some(OWN), vec![22, 21]);
+        let (mut agent, _) = agent_for("turn2", &[&a, &b], &ollama);
+        let until = Instant::now() + Duration::from_secs(40);
+        while calls(&a, "/ai_host_finish") + calls(&b, "/ai_host_finish") < 2 && Instant::now() < until {
+            agent.step();
+        }
+        // Both have more waiting, and each was served once.
+        assert_eq!(calls(&a, "/ai_host_finish"), 1, "neither site took two turns running");
+        assert_eq!(calls(&b, "/ai_host_finish"), 1);
+    }
+
+    #[test]
+    fn while_a_job_runs_the_other_site_hears_busy_and_is_never_asked_for_work() {
+        let ollama = pretend_ollama(Duration::from_millis(1500));
+        let a = pretend_site(Some(OWN), vec![]);
+        let b = pretend_site(Some(OWN), vec![7]);
+        let (mut agent, _) = agent_for("busy", &[&a, &b], &ollama);
+        steps(&mut agent, 3);
+        assert_eq!(calls(&b, "/ai_host_finish"), 1);
+        let busy: Vec<Value> = polls(&a).into_iter().filter(|p| p["report"]["busy"] == true).collect();
+        assert!(!busy.is_empty(), "the other site heard this computer was busy");
+        for p in &busy {
+            assert_eq!(p["want_job"], false, "a busy check-in never asks for work");
+            assert_eq!(p["report"]["state"], "ready", "and still says ready, with its models");
+            assert_eq!(p["report"]["own_model"], OWN);
+        }
+        assert!(polls(&b).iter().all(|p| p["report"]["busy"] == false), "the site being worked for hears it through the job");
+    }
+
+    #[test]
+    fn a_site_that_removes_the_computer_is_dropped_alone() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let gone = stand(|_, _| (403, r#"{"error":"no","data":{"unpaired":true}}"#.into()));
+        let b = pretend_site(Some(OWN), vec![5]);
+        let (mut agent, ids) = agent_for("gone", &[&gone, &b], &ollama);
+        steps(&mut agent, 4);
+        assert_eq!(agent.sites.len(), 1);
+        assert_eq!(agent.sites[0].saved.id, ids[1]);
+        assert_eq!(agent.store.sites().len(), 1, "it is gone from the file");
+        assert_eq!(agent.store.password(&ids[0]), Password::Missing, "and its password from the slot");
+        assert_eq!(agent.store.password(&ids[1]), Password::Known("secret".into()));
+        assert_eq!(calls(&b, "/ai_host_finish"), 1, "the other is served");
+    }
+
+    #[test]
+    fn a_site_that_does_not_answer_is_tried_again_later_and_does_not_hold_the_other() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let dead = Stand { base: "http://127.0.0.1:9".into(), seen: Arc::new(Mutex::new(Vec::new())) };
+        let b = pretend_site(Some(OWN), vec![3]);
+        let (mut agent, _) = agent_for("dead", &[&dead, &b], &ollama);
+        agent.step();
+        assert!(matches!(agent.sites[0].standing, Standing::Unreachable(_)));
+        assert!(agent.sites[0].due > Instant::now() + Duration::from_secs(5), "it is left alone for a while");
+        // With nothing remembered the dead earliest site is waited for, then passed over.
+        agent.started = Instant::now() - FOLLOW_GRACE - Duration::from_secs(1);
+        for _ in 0..3 {
+            agent.step();
+            agent.sites[1].due = Instant::now();
+        }
+        assert_eq!(calls(&b, "/ai_host_finish"), 1);
+        assert_eq!(agent.status.lock().unwrap().sites[0].trouble.is_empty(), false);
+    }
+
+    #[test]
+    fn the_earliest_site_is_followed_and_a_shortfall_is_passed_over() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let small = pretend_site(None, vec![]);
+        let b = pretend_site(Some(OWN), vec![]);
+        let c = pretend_site(Some("another-model"), vec![]);
+        let (mut agent, ids) = agent_for("follow", &[&small, &b, &c], &ollama);
+        steps(&mut agent, 3);
+        assert_eq!(agent.followed.as_ref().map(|f| f.site.clone()), Some(ids[1].clone()), "the first that gives a profile");
+        assert_eq!(agent.store.followed().map(|f| f.site), Some(ids[1].clone()), "and it is remembered");
+        assert!(matches!(agent.sites[0].standing, Standing::Shortfall(_)));
+        // The site whose own profile differs still hears the model the computer runs.
+        let last = polls(&c).pop().unwrap();
+        assert_eq!(last["report"]["own_model"], OWN);
+        assert_eq!(last["report"]["state"], "ready");
+    }
+
+    #[test]
+    fn a_sign_in_that_cannot_be_read_keeps_the_site_and_one_that_is_gone_drops_it() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let a = pretend_site(Some(OWN), vec![]);
+        let dir = temp_dir("unreadable");
+        let slot = FakeSlot::default();
+        let store = Store::open_with(&dir, Box::new(slot.clone())).unwrap();
+        let saved = store.add_site(&a.base, None).unwrap();
+        store.set_password(&saved.id, Some("secret")).unwrap();
+        *slot.locked.lock().unwrap() = true;
+
+        let mut agent = Agent::new(Store::open_with(&dir, Box::new(slot.clone())).unwrap(), Ollama::external(&ollama.base, dir.join("models")));
+        agent.step();
+        assert_eq!(agent.sites.len(), 1, "locked is not left");
+        assert_eq!(agent.sites[0].standing, Standing::Unreadable);
+        assert!(polls(&a).is_empty(), "nothing is sent without the sign-in");
+        assert!(agent.status.lock().unwrap().sites[0].trouble.contains("cannot be read"));
+
+        *slot.locked.lock().unwrap() = false;
+        agent.slot_tried = Instant::now() - RETRY_SLOT_AFTER;
+        agent.step();
+        assert_eq!(agent.sites[0].standing, Standing::Fine, "read again once it opens");
+
+        *slot.value.lock().unwrap() = None;
+        agent.load_sites();
+        assert!(agent.sites.is_empty(), "a slot that opens and holds nothing is a site that is gone");
+    }
 }

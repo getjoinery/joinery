@@ -952,6 +952,35 @@ app pairs with the site, downloads a model sized for that computer, runs its own
 Ollama, and answers the site's requests. The site cannot reach the computer, so
 the computer asks for work.
 
+**One computer, several sites.** The app pairs with up to 12 sites
+(`store::MAX_SITES`) and serves them all with one Ollama and one model of its
+own. Its menu lists each site with Open Your Computers and Leave, and *Add a
+site*. It keeps the list in `config.json` in its folder and every site's app
+password in one item of the system credential store, as a JSON object keyed by
+an id it gives the site when the pairing is approved (`sync/jla/src/store.rs`);
+12 is what one Windows credential holds. A site whose password cannot be read
+(a locked keychain) stays in the list and is tried again each minute; a site is
+dropped only when it refuses the credential, when its password is no longer in
+the store, or by Leave. Leave is refused while the passwords cannot be read,
+since no site could be told. On a computer with a credential store, a store
+that will not open is never taken for an empty one. A `config.json` that is
+there and cannot be read or understood stops the app with a message and
+changes nothing. Uninstalling leaves every
+site first (`--unpair`). An app
+older than 0.2.2 reads this list as not paired; going back to one is not
+supported.
+
+**Whose work, and which model.** The app checks in with each site on its own
+clock: every two seconds while it answers, ten seconds after a failure. It asks
+the sites for work in turn, one at a time, starting after the site it last
+served, so no site holds the others out for more than one job. While it works a
+job it goes on checking in with the other sites, saying `busy`. Sites may name
+different profiles (different versions of `ai_host_profiles.json`): the app
+follows the earliest-paired site that gives one, remembers what that site asked
+for across restarts, changes model or Ollama settings only between jobs, and
+tells every site which model it really runs (`own_model`). A site that has no
+profile for the computer is passed over and shows the shortfall on its own row.
+
 **Getting the app.** Your Computers and the setup wizard's *A computer of mine*
 screen show a download button per platform (`AiHostProfiles::downloadHtml()`),
 each with the line saying what that platform needs (`AiHostProfiles::requirement()`).
@@ -989,14 +1018,18 @@ the computer as an `AiHost` (`aih_ai_hosts`). The credential acts as that admin
 and reaches only the computer actions below, which also require
 `config:write`. Removing the computer (`ai_host_remove`, or the app's own
 `ai_host_unlink`) revokes the credential. `ai_host_link_info` and
-`ai_host_link_deny` show and refuse a code.
+`ai_host_link_deny` show and refuse a code. Pairing a site the app is already
+paired with replaces its credential: the app unlinks the old one first.
 
 **Checking in.** Every two seconds the app calls `ai_host_poll` with a report:
 its platform (`macos`, `windows`), chip, memory, graphics card and the card's own
 memory (`gpu`, `gpu_memory_gb`, a PC's; kept as `aih_gpu`, `aih_gpu_memory_gb`
 and shown in its row on Your Computers), free disk, power, versions, state (`preparing`, `ready`,
-`problem`) and, once ready, the models it serves with their facts (tools,
-thinking, vision, context, the window it is loaded with). The answer carries its
+`problem`), whether it is working a job (`busy`, for this site or another, kept
+as `aih_busy_time`) and, once ready, the models it serves with their facts (tools,
+thinking, vision, context, the window it is loaded with): the one it prepared
+for itself first, named in `own_model` (`aih_own_model`), then every other model
+in its Ollama by name, at most 64 (`AiHost::MAX_REPORTED_MODELS`). The answer carries its
 profile from `ai_host_profiles.json` (`AiHostProfiles::forComputer()`): the model
 to run for that computer, where it comes from (an Ollama tag, or Hugging Face files pinned by
 revision and SHA-256, which the app streams into Ollama's blob store; a file
@@ -1033,13 +1066,26 @@ becomes `joinery_ai_default_model` when that names nothing the site can reach.
 live (`AiHost::servedModels()`); their facts come from those reports instead of
 `/api/show`. A model id the `local` endpoint also serves goes to `local`.
 
+**Its own model, and the others.** A computer's own model is always offered. Any
+other model in its Ollama is offered on a site only when an admin ticks it under
+that computer on Your Computers (`ai_host_offer`, kept as `aih_offered_models`);
+unticked, it is not in the catalog, a request for it is refused, and a job for
+it is never handed over (`AiHost::offeredOf()`, the one filter behind
+`servedModels()` and the list the check-in gives `AiHostJob::claimFor()`). The
+app downloads only its own model. Another is added by hand on the computer, into
+the app's Ollama: `OLLAMA_HOST=127.0.0.1:11439 ollama pull NAME`, or `ollama
+create` for a build of one's own. The computer keeps one model in memory
+(`OLLAMA_MAX_LOADED_MODELS=1`), so a request for a different model costs that
+model's load time. An app that names no `own_model` has the first model it
+reported.
+
 **Relaying a request.** `PairedHostProvider` builds the request exactly as for a
 local Ollama, refuses at once when no computer serving the model checked in within a
 minute ("not reachable", a network error, so failover may move on), and queues it
 as an `AiHostJob` (`aij_ai_host_jobs`). Chat turns are marked interactive and go
 ahead of background work (`PairedHostProvider::asInteractive()` in `ChatTurn`).
 An idle ready computer takes the next job with its poll; the request text is cleared
-from the row as it is taken. The computer sends Ollama's streamed answer back in whole
+from the row as the first lines of its answer arrive. The computer sends Ollama's streamed answer back in whole
 lines (`ai_host_stream`) and reports the end (`ai_host_finish`, with a reason when
 it failed). The provider reads what is new four times a second and feeds it to
 `SseChatAssembler`, the same stream reader `OpenAiCompatibleProvider` uses, so the
@@ -1049,6 +1095,26 @@ so and it closes the Ollama request. A finished job's row is deleted by the
 reader; the retention sweep (`AiHostJob::purgeStale`) removes any a dead worker
 left after six hours.
 
+**Waiting to be taken.** A request nobody takes within 30 seconds
+(`PairedHostProvider::CLAIM_WAIT_SECONDS`) is "not reachable", unless a computer
+serving the model is there and busy (it said `busy` within the last minute, or
+it is working a job of this site's: `AiHost::busyFor()`), read every two
+seconds; two readings in a row with nobody busy end the wait, because between
+two jobs a computer is busy with nothing for a moment. Then the request
+waits, up to `joinery_ai_local_timeout_seconds` from when it was queued, and
+past that fails as "busy with other work". Your Computers shows *Working for
+another site* beside a computer busy elsewhere.
+
+**A hand-over that was lost.** A computer asks for work only when it holds none
+of the site's. So when its check-in asks and the site finds a job already marked
+as that computer's, the job was never received or its end was never heard: one
+with nothing streamed (its request text is still on the row) is handed over
+again with a new claim time, at most twice in all (`AiHostJob::MAX_HANDOVERS`,
+`aij_handovers`); any other is failed, and the computer takes the next job. A
+job that is answering and was handed over within the last minute
+(`AiHostJob::STREAMING_GRACE_SECONDS`) is left alone: such an ask is an old one
+the site was slow to reach.
+
 **The first word.** Before the first word of an answer, a computer may be
 loading its model or reading a long prompt for minutes. While it waits it asks
 `ai_host_stream` every two seconds whether to go on, and each ask marks it heard
@@ -1057,8 +1123,8 @@ when the computer has not been heard from for
 `joinery_ai_local_first_token_timeout_seconds` (it stopped, crashed or went
 offline; reported as "not reachable"), reading the host's `aih_last_poll_time`
 at most once a second (`AiHost::lastPollAge()`), or when the first word has not
-come within `joinery_ai_local_timeout_seconds` of the job being queued
-(`api_no_response`). Once words flow, a gap longer than
+come within `joinery_ai_local_timeout_seconds` of the computer being handed the
+job (`aij_claim_time`; `api_no_response`). Once words flow, a gap longer than
 `joinery_ai_local_timeout_seconds` fails it as a timeout.
 
 Every call counts against the admin's app-credential request limit

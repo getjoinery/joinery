@@ -27,6 +27,10 @@ switch ($path) {
 			'model_info'   => array('stand.context_length' => 32768),
 		));
 		return true;
+	case '/api/tags':
+		// One model someone put there by hand, beside whatever the app prepared.
+		out_json(array('models' => array(array('name' => 'handmade:latest'))));
+		return true;
 	case '/api/ps':
 		out_json(array('models' => array(array('name' => (string)($body['model'] ?? ''), 'context_length' => 8192))));
 		return true;

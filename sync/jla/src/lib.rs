@@ -1,5 +1,6 @@
 //! Joinery Local AI: runs a site's AI on a Mac or a Windows PC the admin owns
-//! (specs/joinery_ai_mac_host_installer.md, specs/joinery_local_ai_windows.md).
+//! (specs/joinery_ai_mac_host_installer.md, specs/joinery_local_ai_windows.md),
+//! for every site it is paired with (specs/local_ai_app_several_sites.md).
 //!
 //! - `site`: the site's API (pairing, check-ins, the job calls)
 //! - `ollama`: the app's own Ollama child and the calls made to it
@@ -8,7 +9,7 @@
 //!   Hugging Face files into its blob folder)
 //! - `relay`: doing one job
 //! - `agent`: the loop that ties them together
-//! - `store`: what is kept between runs
+//! - `store`: what is kept between runs (the list of sites, their passwords)
 //! - `host`: what this computer is, and keeping it awake on mains power
 
 pub mod agent;

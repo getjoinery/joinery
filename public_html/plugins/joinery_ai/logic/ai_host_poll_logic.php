@@ -7,9 +7,13 @@
  * Called every couple of seconds. The report replaces what the site would
  * otherwise learn by asking Ollama itself (`/api/show`), which it cannot
  * reach. A model is offered to the site only once the computer says it is
- * ready and lists it. The first time it is ready, it becomes the default for
- * new chats if the default names nothing this site can reach.
+ * ready and lists it, and only when it is the computer's own model
+ * (`own_model`) or one an admin ticked on Your Computers. The first time it is
+ * ready, its own model becomes the default for new chats if the default names
+ * nothing this site can reach. A computer working a job for another site says
+ * `busy`, so requests here wait for it instead of calling it unreachable.
  *
+ * @version 1.2.0 - the report's own_model (always offered, the default at first ready) and busy; up to 64 models read; a job is handed over only for a model this site offers
  * @version 1.1.0 - reads the graphics card (gpu, gpu_memory_gb); the profile by forComputer(); a computer below every profile is told what it lacks (shortfall)
  * @version 1.0.0
  */
@@ -65,7 +69,7 @@ function ai_host_poll_logic(array $input): LogicResult {
 	}
 
 	$models = array();
-	foreach (array_slice(is_array($report['models'] ?? null) ? $report['models'] : array(), 0, 16) as $m) {
+	foreach (array_slice(is_array($report['models'] ?? null) ? $report['models'] : array(), 0, AiHost::MAX_REPORTED_MODELS) as $m) {
 		if (!is_array($m)) continue;
 		$id = trim((string)($m['id'] ?? ''));
 		if ($id === '' || mb_strlen($id) > 255) continue;
@@ -84,6 +88,9 @@ function ai_host_poll_logic(array $input): LogicResult {
 		$state = AiHost::STATE_PREPARING;
 	}
 	$host->set('aih_models', $models);
+	$own = trim((string)(is_scalar($report['own_model'] ?? null) ? $report['own_model'] : ''));
+	$host->set('aih_own_model', $own !== '' && in_array($own, array_column($models, 'id'), true) ? $own : null);
+	$host->set('aih_busy_time', !empty($report['busy']) ? gmdate('Y-m-d H:i:s') : null);
 	$host->set('aih_state', $state);
 	$host->set('aih_last_poll_time', gmdate('Y-m-d H:i:s'));
 	$host->save();
@@ -94,13 +101,13 @@ function ai_host_poll_logic(array $input): LogicResult {
 		$default = (string)Globalvars::get_instance()->get_setting('joinery_ai_default_model');
 		AiEndpointRegistry::clearCache();
 		if ($default === '' || AiEndpointRegistry::model($default) === null) {
-			Setting::put('joinery_ai_default_model', $models[0]['id']);
+			Setting::put('joinery_ai_default_model', (string)$host->ownModel());
 		}
 	}
 
 	$job = null;
 	if ($state === AiHost::STATE_READY && !empty($input['want_job'])) {
-		$job = AiHostJob::claimFor((int)$host->key, array_column($models, 'id'));
+		$job = AiHostJob::claimFor((int)$host->key, array_column($host->offeredFacts(), 'id'));
 	}
 
 	return LogicResult::render(array(

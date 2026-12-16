@@ -247,6 +247,21 @@ impl Ollama {
         })
     }
 
+    /// The names of the models in this Ollama's store, sorted. None when it
+    /// does not answer.
+    pub fn installed(&self) -> Option<Vec<String>> {
+        let r = self.agent.get(&format!("{}/api/tags", self.base)).timeout(Duration::from_secs(5)).call().ok()?;
+        let v: Value = r.into_json().ok()?;
+        let mut names: Vec<String> = v["models"]
+            .as_array()?
+            .iter()
+            .filter_map(|m| m["name"].as_str().or_else(|| m["model"].as_str()).map(str::to_string))
+            .collect();
+        names.sort();
+        names.dedup();
+        Some(names)
+    }
+
     /// The window `model` is loaded with now, if it is loaded.
     pub fn loaded_context(&self, model: &str) -> Option<u64> {
         let r = self.agent.get(&format!("{}/api/ps", self.base)).timeout(Duration::from_secs(3)).call().ok()?;

@@ -23,11 +23,17 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/OpenAiC
  * and each ask marks it heard. The read fails before the first word only when
  * the computer has not been heard for joinery_ai_local_first_token_timeout_seconds
  * (it stopped, crashed or went offline), or when the first word has not come
- * within joinery_ai_local_timeout_seconds in all.
+ * within joinery_ai_local_timeout_seconds of the computer being handed it.
+ *
+ * Waiting to be taken has its own bound. A request nobody takes within
+ * CLAIM_WAIT_SECONDS is "not reachable" unless a computer serving the model is
+ * there and busy (with this site's work or another site's, AiHost::busyFor);
+ * then it waits, up to joinery_ai_local_timeout_seconds from when it was queued.
  *
  * Chat turns go ahead of background work on the computer: ChatTurn runs its
  * turn inside asInteractive().
  *
+ * @version 1.2.0 - a request waits for a busy computer instead of failing at 30 seconds; the first-word limit counts from the hand-over
  * @version 1.1.0 - the first-word wait counts from when the computer was last heard from
  * @version 1.0.0
  */
@@ -41,6 +47,9 @@ class PairedHostProvider extends OpenAiCompatibleProvider {
 
 	/** How long a waiting request may sit before no computer counts as "not reachable". */
 	const CLAIM_WAIT_SECONDS = 30;
+
+	/** How often a request still waiting asks whether a computer is busy. */
+	const BUSY_CHECK_SECONDS = 2.0;
 
 	/** @var bool set while a chat turn runs */
 	private static $interactive = false;
@@ -106,6 +115,8 @@ class PairedHostProvider extends OpenAiCompatibleProvider {
 		$last_progress = $queued;
 		$last_abort_check = 0.0;
 		$last_heard_check = 0.0;
+		$last_busy_check = 0.0;
+		$idle_readings = 0;
 		$aborted = false;
 		$finished = false;
 		$first_token = $this->firstTokenTimeoutSeconds();
@@ -141,8 +152,23 @@ class PairedHostProvider extends OpenAiCompatibleProvider {
 						throw new LlmProviderException('Your own computer could not answer: '
 							. ($r['error'] ?? 'it did not say why') . ' (server error)', 502);
 					case AiHostJob::STATUS_WAITING:
-						if ($now - $queued > self::CLAIM_WAIT_SECONDS) {
-							throw new LlmProviderException($this->unreachableMessage(), 0);
+						// Nobody took it. A computer that is there and busy (with
+						// this site's work or another's) will; with none busy,
+						// nobody is there.
+						if ($now - $queued > static::CLAIM_WAIT_SECONDS && $now - $last_busy_check >= self::BUSY_CHECK_SECONDS) {
+							$last_busy_check = $now;
+							// Between two jobs a computer is busy with nothing for a
+							// moment, so one such reading proves nothing: two in a
+							// row is nobody working and nobody taking this.
+							if (AiHost::busyFor($model)) {
+								$idle_readings = 0;
+							} elseif (++$idle_readings >= 2) {
+								throw new LlmProviderException($this->unreachableMessage(), 0);
+							}
+							if ($now - $queued > $this->inactivity_seconds) {
+								throw new LlmProviderException('Your own computer was busy with other work for '
+									. (int)($now - $queued) . ' seconds and did not get to this request (connection timeout).', 0);
+							}
 						}
 						break;
 					default: // running
@@ -160,7 +186,9 @@ class PairedHostProvider extends OpenAiCompatibleProvider {
 										. ($age === null ? 'a while' : (int)$age . ' seconds') . ' before its first word (first-token timeout).', 0);
 								}
 							}
-							if ($now - $queued > $this->inactivity_seconds) {
+							// Counted from when the computer was handed it, not from
+							// when it was queued: the wait to be taken has its own bound.
+							if (($r['claimed_seconds'] ?? ($now - $queued)) > $this->inactivity_seconds) {
 								throw new LlmProviderException($this->firstTokenTimeoutMessage(), 0);
 							}
 						} elseif ($now - $last_progress > $this->inactivity_seconds) {
