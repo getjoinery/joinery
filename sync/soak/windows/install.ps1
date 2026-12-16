@@ -30,7 +30,9 @@
 # choose them.
 #
 # Run elevated, from the line's folder:  powershell -File C:\soak-win\install.ps1
-param([switch]$PersonalComputer)
+# -KeepUpdates leaves automatic updates as they are on a test box other work
+# shares; a run an update's restart ends is then left to the next reset.
+param([switch]$PersonalComputer, [switch]$KeepUpdates)
 $ErrorActionPreference = 'Stop'
 $S = 'C:\soak-win'
 $Devices = 'a', 'b'
@@ -56,7 +58,7 @@ function Register-Line([string]$Name, [string]$Script, [string]$Arguments = '', 
     "registered $Name ($(if ($User) { $User } else { $env:USERNAME }))"
 }
 
-# The loop starts again after the VM restarts; reset.ps1 then starts the
+# The loop starts again after the computer restarts; reset.ps1 then starts the
 # devices. A run the restart cut short leaves its evidence to the next reset.
 Register-Line SoakWin-Forever forever.ps1 -AtStartup
 foreach ($d in $Devices) {
@@ -101,9 +103,12 @@ if ($PersonalComputer) {
 }
 # Below normal: a build should not slow a run in flight.
 Register-Line SoakWin-Build build.ps1 -Priority 7
+if ($KeepUpdates) {
+    'automatic updates left as they are'
+    exit 0
+}
 
-# No automatic updates. The VM's disk is a file on the Mac mini's, which has
-# little room, and an update's restart ends the run in flight. Undo with:
+# No automatic updates: an update's restart ends the run in flight. Undo with:
 #   Remove-ItemProperty HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU NoAutoUpdate
 $au = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
 New-Item -Force $au | Out-Null

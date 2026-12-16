@@ -122,7 +122,7 @@ foreach ($r in $recycled) {
     Remove-Item -LiteralPath $r.Record -Force -ErrorAction SilentlyContinue
 }
 "   $($recycled.Count) recycled item(s) listed and removed"
-# Keep the newest 20 archives: the VM's disk is a file on the Mac mini's.
+# Keep the newest 20 archives, so the evidence stays bounded.
 Get-ChildItem "$S\evidence" -Directory | Sort-Object LastWriteTime -Descending | Select-Object -Skip 20 |
     ForEach-Object { Wipe $_.FullName }
 

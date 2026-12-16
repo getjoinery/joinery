@@ -4,11 +4,11 @@
 #
 # Each run takes the next account from accounts.txt (fresh account per run, as
 # the rig does) and the line stops when the pool is used up. The pool is fixed
-# because this VM cannot create accounts on the soak server, and a fixed pool
+# because this computer cannot create accounts on the soak server, and a fixed pool
 # also caps what these runs leave on that server's disk.
 #
 # On a person's own computer (the kit, make_pc_kit.sh) two files change what
-# it does, and the VM has neither:
+# it does, and the test box has neither:
 #   line.env    LINE=<name> and SEED=<base>, so that line draws its own seeds
 #   report.env  JD_REPORT_ACCOUNT and JD_REPORT_PASSWORD: the line's mailbox
 #               (jd-soak send), where every ledger line goes, with the
@@ -18,7 +18,7 @@
 # A run the computer slept through, or restarted in, is ledgered INTERRUPTED
 # and counts for nothing either way: its timings are not the client's.
 #
-# Start: Start-ScheduledTask SoakWin-Forever   (also starts with the VM)
+# Start: Start-ScheduledTask SoakWin-Forever   (also starts with the computer)
 # Stop:  New-Item C:\soak-win\STOP   (finishes the run in flight, then exits)
 # Read:  Get-Content C:\soak-win\ledger.txt
 $ErrorActionPreference = 'Continue'
@@ -178,7 +178,7 @@ if (Test-Path $INFLIGHT) {
 # (its RUNNING mark left with no task running) or slept through (its summary
 # says INTERRUPTED) is started again, three times at most, and each such
 # interruption is ledgered. Its summary goes to the mailbox once, retried at
-# every turn of the loop until it has gone. The VM has no such task.
+# every turn of the loop until it has gone. The test box has no such task.
 $TESTS = "$S\tests"
 function Suite-Alive { "$((Get-ScheduledTask SoakWin-Tests -ErrorAction SilentlyContinue).State)" -in 'Running', 'Queued' }
 function Suite-Head { "$(Get-Content "$TESTS\summary.txt" -ErrorAction SilentlyContinue | Select-Object -First 1)" }

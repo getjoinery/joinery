@@ -1,6 +1,6 @@
 #!/bin/bash
-# From the dev box: put a source tree and this line's scripts into the Windows
-# VM on the Mac mini, and start a build there.
+# From the dev box: put a source tree and this line's scripts on the Windows
+# test box (ssh host WIN_SSH, default winbox), and start a build there.
 #
 # The tree is the repo's HEAD by default (git archive, so exactly what is
 # committed and nothing in the working copy), or any directory holding a
@@ -15,7 +15,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO=/var/www/html/joinerytest
-UTMCTL=/Applications/UTM.app/Contents/MacOS/utmctl
+WIN=${WIN_SSH:-winbox}
 
 scripts_only=0
 label=
@@ -28,21 +28,16 @@ while [ $# -gt 0 ]; do
 done
 DIR=${1:-}
 
-ip=$(ssh macmini "$UTMCTL ip-address Windows" 2>/dev/null | head -1)
-case "$ip" in
-	*.*.*.*) ;;
-	*) echo "the Windows VM has no address (is it running? ssh macmini $UTMCTL status Windows)" >&2; exit 1 ;;
-esac
-VM=(ssh -o ConnectTimeout=15 -o BatchMode=yes -J macmini -i "$HOME/.ssh/id_ed25519_claude" "joinery@$ip")
-VM_SCP=(scp -q -o ConnectTimeout=15 -o BatchMode=yes -J macmini -i "$HOME/.ssh/id_ed25519_claude")
+BOX=(ssh -o ConnectTimeout=15 -o BatchMode=yes "$WIN")
+BOX_SCP=(scp -q -o ConnectTimeout=15 -o BatchMode=yes)
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 echo "== scripts to C:\\soak-win"
-"${VM[@]}" 'New-Item -ItemType Directory -Force C:\soak-win | Out-Null'
+"${BOX[@]}" 'New-Item -ItemType Directory -Force C:\soak-win | Out-Null'
 for f in build.ps1 device.ps1 forever.ps1 install.ps1 power.ps1 provision.ps1 reset.ps1 fleet.json; do
-	"${VM_SCP[@]}" "$HERE/$f" "joinery@$ip:C:/soak-win/$f"
+	"${BOX_SCP[@]}" "$HERE/$f" "$WIN:C:/soak-win/$f"
 done
 [ "$scripts_only" = 1 ] && { echo "== done (scripts only)"; exit 0; }
 
@@ -58,7 +53,7 @@ fi
 echo "$source" > "$work/SOURCE"
 echo "== source: $source"
 tar -czf "$work/sync-src.tgz" --exclude=target --exclude=.git -C "$DIR" sync -C "$work" --transform 's,^SOURCE$,sync/SOURCE,' SOURCE
-"${VM_SCP[@]}" "$work/sync-src.tgz" "joinery@$ip:C:/soak-win/sync-src.tgz"
+"${BOX_SCP[@]}" "$work/sync-src.tgz" "$WIN:C:/soak-win/sync-src.tgz"
 
 echo "== building (SoakWin-Build); read: Get-Content C:\\soak-win\\build.log -Tail 30"
-"${VM[@]}" 'Start-ScheduledTask SoakWin-Build'
+"${BOX[@]}" 'Start-ScheduledTask SoakWin-Build'

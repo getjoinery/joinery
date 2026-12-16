@@ -2,8 +2,8 @@
 
 The soak rig (`../README.md`) on real NTFS: the shipping `joinery-drive`
 daemon and the `jd-soak` orchestrator, both built natively for Windows 11
-ARM64, running two devices in the Windows VM on the Mac mini against the soak
-rig's instance (`https://drivetest.getjoinery.com`). It is the third line
+x64, running two devices on the Windows test box (`ssh winbox` from the dev
+box) against the soak rig's instance (`https://drivetest.getjoinery.com`). It is the third line
 beside the ext4 rig on 45.33.72.32 and the Mac mini's APFS and FAT lines, and
 it runs the Mac lines' campaign shape: one fresh account per run, 2 cycles of
 120 s storms, a 900 s settle deadline, a fault every 60 s on average, a 4 s
@@ -13,18 +13,18 @@ actor pace, at most one run every two hours, seeds from 29001.
 
 | | |
 |---|---|
-| `install.ps1` | One-time setup in the VM: `C:\soak-win\`, the device accounts `soak-a` and `soak-b`, and the scheduled tasks the line runs as. Turns off automatic Windows updates. |
+| `install.ps1` | One-time setup on the box: `C:\soak-win\`, the device accounts `soak-a` and `soak-b`, and the scheduled tasks the line runs as. Turns off automatic Windows updates, unless given `-KeepUpdates`. |
 | `power.ps1` | Whether the computer slept during a run, and keeping it awake while one runs; dot-sourced by `forever.ps1` and `run_tests.ps1`. |
-| `forever.ps1` | Runs campaigns back to back (task `SoakWin-Forever`, which also starts with the VM) and writes one line per run to `C:\soak-win\ledger.txt`. |
+| `forever.ps1` | Runs campaigns back to back (task `SoakWin-Forever`, which also starts with the computer) and writes one line per run to `C:\soak-win\ledger.txt`. |
 | `reset.ps1` | Stops the devices, archives the last run to `C:\soak-win\evidence\`, wipes, provisions the next account and starts the devices. Called by `forever.ps1`. |
 | `device.ps1` | One device's supervisor (tasks `SoakWin-device-a`, `SoakWin-device-b`, as `soak-a` and `soak-b`): runs its daemon and starts it again whenever it exits. |
 | `provision.ps1` | Links one device to the run's account as that device's own account (tasks `SoakWin-provision-a`, `-b`). Called by `reset.ps1`. |
 | `build.ps1` | Builds the client and the orchestrator in `C:\src\sync`, runs jd-soak's tests, and stages both binaries for the next run (task `SoakWin-Build`). |
 | `fleet.json` | The fleet: two devices, each with its own copy of the program. |
-| `push.sh` | From the dev box: copies these scripts into the VM, sends it a source tree (the repo's HEAD by default) and starts a build. |
-| `soak_win_pool.sh` | From the dev box: makes the next `soak-mac-win-N` accounts on the rig, adds them to the VM's `accounts.txt`, and writes the VM's `soak.env` if it has none. |
+| `push.sh` | From the dev box: copies these scripts to the box, sends it a source tree (the repo's HEAD by default) and starts a build. |
+| `soak_win_pool.sh` | From the dev box: makes the next `soak-mac-win-N` accounts on the rig, adds them to the box's `accounts.txt`, and writes the box's `soak.env` if it has none. |
 | `make_pc_kit.sh` | From the dev box: makes the kit that runs this line on a person's own x64 Windows computer (see below). |
-| `kit_build.ps1` | Run in the VM by `make_pc_kit.sh`: builds the kit's x64 programs and test programs. |
+| `kit_build.ps1` | Run on the box by `make_pc_kit.sh`: builds the kit's x64 programs and test programs. |
 | `install.cmd`, `install_pc.ps1` | The kit's installer: checks the computer, copies the kit to `C:\soak-win`, runs `install.ps1 -PersonalComputer` and starts it. |
 | `run_tests.ps1` | The kit's first job: every test program, once (task `SoakWin-Tests`, as `soak-a`). |
 | `uninstall.cmd`, `uninstall.ps1` | Takes the kit off the computer again. |
@@ -34,7 +34,7 @@ actor pace, at most one run every two hours, seeds from 29001.
 ## Shape
 
 ```
-Windows VM (UTM on the Mac mini; ssh -J macmini joinery@<utmctl ip-address Windows>)
+Windows test box (ssh winbox: tailnet windows11dev, account admin)
   C:\soak-win\
     bin\joinery-drive.exe, jd-soak.exe    the build's output, md5 in each ledger line
     bin\device-a\joinery-drive.exe        device-a's own copy of the program
@@ -45,12 +45,12 @@ Windows VM (UTM on the Mac mini; ssh -J macmini joinery@<utmctl ip-address Windo
     run\runN.log, logs\runN.log           each run's orchestrator output
     evidence\runN-<time>\                 the newest 20 archived runs
     accounts.txt, next_account            the pool, and the next one to use
-    soak.env                              JD_SOAK_PASSWORD, readable by the VM's account only
+    soak.env                              JD_SOAK_PASSWORD, readable by the box's account only
     ledger.txt, forever.log, reset.log, build.log
 ```
 
 Every long-lived process is a scheduled task, because Windows OpenSSH ends
-every process a session started when the session closes. The VM account's
+every process a session started when the session closes. The box account's
 tasks log on S4U, with no password; the device accounts' tasks log on with a
 random password that `install.ps1` sets and hands to the Task Scheduler and
 writes nowhere (registering an S4U task for another account is refused with
@@ -64,7 +64,7 @@ into its account's own Recycle Bin. Each installation keeps its keys under a
 name of its own (`com.joinery.drive.<16 hex digits>`), so the accounts are not
 what keeps the two links apart: they give each device that custody and that
 Recycle Bin to itself, as two computers have. The loop, the actors, the
-fault agent and the verifier run as the VM's own account, elevated; the device
+fault agent and the verifier run as the box's own account, elevated; the device
 accounts are administrators, so their daemons can be ended, frozen and
 measured from it.
 
@@ -88,19 +88,20 @@ the devices recycled into the run's archive (`recycled.txt`) and then removes
 those items, and only those: the bin stays bounded and the next run's
 verifier never meets the last run's contents in it.
 
-The VM's disk is a file on the Mac mini's disk, which has little room, so the
-build reuses `C:\src\sync\target`, the line keeps 20 archives, and automatic
-updates are off (an update's restart would also end the run in flight).
+The build reuses `C:\src\sync\target` and the line keeps 20 archives. The
+box is shared with other Windows work, so the line is installed there with
+`-KeepUpdates`: automatic updates stay on, and a run an update's restart ends
+is left to the next reset.
 
 ## Standing it up
 
 ```bash
-# From the dev box, with the VM running:
+# From the dev box (WIN_SSH names another box; default winbox):
 bash sync/soak/windows/push.sh --scripts-only
-ssh -J macmini joinery@<ip> 'powershell -File C:\soak-win\install.ps1'
+ssh winbox 'powershell -File C:\soak-win\install.ps1 -KeepUpdates'
 bash sync/soak/windows/soak_win_pool.sh 30     # accounts + soak.env
 bash sync/soak/windows/push.sh                 # build HEAD; wait for "=== build exit 0" in build.log
-ssh -J macmini joinery@<ip> 'Start-ScheduledTask SoakWin-Forever'
+ssh winbox 'Start-ScheduledTask SoakWin-Forever'
 ```
 
 `build.ps1` holds `C:\sr-lock-<who>.txt` while it builds in `C:\src\sync`
@@ -109,9 +110,8 @@ and waits while anyone else holds one.
 ## Watching it
 
 ```bash
-ip=$(ssh macmini /Applications/UTM.app/Contents/MacOS/utmctl ip-address Windows | head -1)
-ssh -J macmini joinery@$ip 'Get-Content C:\soak-win\ledger.txt -Tail 10'
-ssh -J macmini joinery@$ip 'Get-Content C:\soak-win\run\journal\report.txt'
+ssh winbox 'Get-Content C:\soak-win\ledger.txt -Tail 10'
+ssh winbox 'Get-Content C:\soak-win\run\journal\report.txt'
 ```
 
 The ledger has the Mac line's format, one line per run:
@@ -139,8 +139,8 @@ never started (see `reset.log`, `forever.log`).
 ## On a person's own computer
 
 A computer nobody can reach runs the same line from a kit. `make_pc_kit.sh`
-makes it: the x64 client and orchestrator and every test program, built in
-the VM; this folder's scripts; a pool of `soak-rig-pc-N` accounts (240 by
+makes it: the x64 client and orchestrator and every test program, built on
+the box; this folder's scripts; a pool of `soak-rig-pc-N` accounts (240 by
 default, twenty days at a run every two hours); and two passwords, the soak
 accounts' and the mailbox's. The person unzips it and double-clicks
 `install.cmd`. `install_pc.ps1` changes nothing unless the computer has an
@@ -154,7 +154,7 @@ task, hides `soak-a` and `soak-b` from the sign-in screen, and registers
 The test suite runs first, once, as `soak-a`, so that what a test recycles or
 stores goes into that account's Recycle Bin and Credential Manager. The two
 tests that start the client find it at the path it was compiled at, so the
-kit's test programs are compiled at `C:\soak-win\tests\target` in the VM and
+kit's test programs are compiled at `C:\soak-win\tests\target` on the box and
 the client is installed there. `forever.ps1` waits for the suite, and then
 runs the line with `line.env`'s seeds (39001 on).
 

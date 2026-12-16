@@ -1,6 +1,6 @@
 # Build what the personal-computer kit carries (make_pc_kit.sh): the x64
 # client and orchestrator, and the whole workspace's tests, for a person's
-# own Windows computer rather than this VM.
+# own Windows computer rather than this test box.
 #
 # The source is C:\soak-win\kit-src.tgz (make_pc_kit.sh puts it there),
 # unpacked in C:\src\kit, apart from the line's own tree, and everything is
@@ -45,7 +45,13 @@ $rc = 1
 try {
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
     $llvm = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm'
-    foreach ($d in @("$llvm\x64\bin", "$llvm\ARM64\bin", "$llvm\bin")) {
+    # The clang built for this machine first: an Intel box handed the ARM64
+    # clang.exe, or an ARM one the x64, runs nothing natively. A 32-bit or
+    # emulated shell reports its own architecture in PROCESSOR_ARCHITECTURE
+    # and the machine's in PROCESSOR_ARCHITEW6432.
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $order = if ($arch -eq 'ARM64') { @("$llvm\ARM64\bin", "$llvm\x64\bin") } else { @("$llvm\x64\bin", "$llvm\ARM64\bin") }
+    foreach ($d in $order + @("$llvm\bin")) {
         if (Test-Path "$d\clang.exe") { $env:Path = "$d;" + $env:Path; break }
     }
     $env:CARGO_TERM_COLOR = 'never'
@@ -99,7 +105,7 @@ try {
         else { Copy-Item $client "$Out\tests\joinery-drive.exe" -Force }
     }
 } finally {
-    # The test build is large and the VM's disk is a file on the mini's.
+    # The test build is large, and the kit carries what it needs of it.
     Remove-Item "$S\tests" -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item $Tree -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item $Lock -Force -ErrorAction SilentlyContinue

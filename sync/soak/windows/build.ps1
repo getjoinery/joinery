@@ -3,12 +3,11 @@
 #
 # The source arrives as C:\soak-win\sync-src.tgz (push.sh puts it there) and
 # replaces the crates in C:\src\sync, whose target\ is kept so only what
-# changed is rebuilt: the VM's disk is a file on the Mac mini's, which has
-# little room to spare.
+# changed is rebuilt.
 #
 # Runs as the scheduled task SoakWin-Build (Windows OpenSSH ends every process
 # a session started when the session closes, and a build outlives a command).
-# C:\src\sync is the VM's one build tree, shared by everyone who builds here,
+# C:\src\sync is the box's one build tree, shared by everyone who builds here,
 # so the build holds C:\sr-lock-<who>.txt while it runs and waits for anyone
 # else's to go first.
 #
@@ -46,15 +45,21 @@ while ($true) {
 
 try {
     $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-    # ring assembles its ARM64 code with clang, and Visual Studio's LLVM
-    # component is not on PATH by default.
+    # ring assembles its code with clang, and Visual Studio's LLVM component
+    # is not on PATH by default.
     $llvm = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\Llvm'
-    foreach ($d in @("$llvm\ARM64\bin", "$llvm\x64\bin", "$llvm\bin")) {
+    # The clang built for this machine first: an Intel box handed the ARM64
+    # clang.exe, or an ARM one the x64, runs nothing natively. A 32-bit or
+    # emulated shell reports its own architecture in PROCESSOR_ARCHITECTURE
+    # and the machine's in PROCESSOR_ARCHITEW6432.
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $order = if ($arch -eq 'ARM64') { @("$llvm\ARM64\bin", "$llvm\x64\bin") } else { @("$llvm\x64\bin", "$llvm\ARM64\bin") }
+    foreach ($d in $order + @("$llvm\bin")) {
         if (Test-Path "$d\clang.exe") { $env:Path = "$d;" + $env:Path; break }
     }
     $env:CARGO_TERM_COLOR = 'never'
-    # Two jobs: the VM has 4 GB, and four rustc processes linking with LTO
-    # at once page the guest, whose page file is also on the mini's disk.
+    # Two jobs: four rustc processes linking with LTO at once page a
+    # computer with 8 GB, and a build should not crowd a run in flight.
     $env:CARGO_BUILD_JOBS = '2'
     $tarball = "$S\sync-src.tgz"
     if (Test-Path $tarball) {

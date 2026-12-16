@@ -1,16 +1,16 @@
 #!/bin/bash
-# Give the Windows soak line (C:\soak-win in the Windows VM on the Mac mini)
-# accounts on the soak rig's instance, the way soak_mac_pool.sh does for the
-# Mac line. Run from the dev box, which can reach the rig, the mini and,
-# through the mini, the VM:
+# Give the Windows soak line (C:\soak-win on the Windows test box, ssh host
+# WIN_SSH, default winbox) accounts on the soak rig's instance, the way
+# soak_mac_pool.sh does for the Mac line. Run from the dev box, which can
+# reach the rig, the mini and the box:
 #
 #   1. reads the soak password from the mini's ~/soak-mac/soak.env (never
 #      printed, never on a command line: it travels on stdin);
-#   2. writes the VM's C:\soak-win\soak.env with it, if there is none yet,
-#      in a file only the VM's account can read;
+#   2. writes the box's C:\soak-win\soak.env with it, if there is none yet,
+#      in a file only the box's account can read;
 #   3. makes soak-mac-win-<next>..soak-mac-win-<next+count-1> on the rig with
 #      soak_account_setup.php, which is safe to run on an account that exists;
-#   4. appends each one that came back OK to the VM's accounts.txt;
+#   4. appends each one that came back OK to the box's accounts.txt;
 #   5. installs purge_soak.php on the rig, which keeps every soak line's pool
 #      purged on its own (soak-mac-win-* is one) without touching the account
 #      a line is using.
@@ -28,14 +28,9 @@ RIG_SSH=(ssh -i "$HOME/.ssh/id_ed25519_claude" -o ConnectTimeout=10 "$RIG")
 RIG_SCP=(scp -q -i "$HOME/.ssh/id_ed25519_claude" -o ConnectTimeout=10)
 MINI=macmini
 CONTAINER=drivetest
-UTMCTL=/Applications/UTM.app/Contents/MacOS/utmctl
+WIN=${WIN_SSH:-winbox}
 
-ip=$(ssh "$MINI" "$UTMCTL ip-address Windows" 2>/dev/null | head -1)
-case "$ip" in
-	*.*.*.*) ;;
-	*) echo "the Windows VM has no address (is it running?)" >&2; exit 1 ;;
-esac
-VM=(ssh -o ConnectTimeout=15 -o BatchMode=yes -J "$MINI" -i "$HOME/.ssh/id_ed25519_claude" "joinery@$ip")
+BOX=(ssh -o ConnectTimeout=15 -o BatchMode=yes "$WIN")
 
 password=$(ssh "$MINI" 'sed -n "s/^JD_SOAK_PASSWORD=//p" ~/soak-mac/soak.env')
 if [ -z "$password" ]; then
@@ -43,10 +38,10 @@ if [ -z "$password" ]; then
 	exit 1
 fi
 
-echo "== the VM's soak.env"
-# Created empty, closed to everyone but the VM's account, and only then
+echo "== the box's soak.env"
+# Created empty, closed to everyone but the box's account, and only then
 # written, so the password is never in a file others can read.
-printf 'JD_SOAK_PASSWORD=%s\n' "$password" | "${VM[@]}" '
+printf 'JD_SOAK_PASSWORD=%s\n' "$password" | "${BOX[@]}" '
 	$f = "C:\soak-win\soak.env"
 	$body = [Console]::In.ReadToEnd()
 	if (Test-Path $f) { "   already there"; exit 0 }
@@ -55,7 +50,7 @@ printf 'JD_SOAK_PASSWORD=%s\n' "$password" | "${VM[@]}" '
 	[IO.File]::WriteAllText($f, $body)
 	"   written, readable by $env:USERNAME only"'
 
-last=$("${VM[@]}" 'if (Test-Path C:\soak-win\accounts.txt) { Get-Content C:\soak-win\accounts.txt }' |
+last=$("${BOX[@]}" 'if (Test-Path C:\soak-win\accounts.txt) { Get-Content C:\soak-win\accounts.txt }' |
 	sed -n 's/^soak-mac-win-\([0-9]*\)@.*/\1/p' | sort -n | tail -1)
 first=$(( ${last:-0} + 1 ))
 echo "== making soak-mac-win-$first to soak-mac-win-$((first + COUNT - 1))"
@@ -73,10 +68,10 @@ for n in $(seq "$first" $((first + COUNT - 1))); do
 		echo "   stopping; accounts.txt holds every account made before this one" >&2
 		exit 1
 	fi
-	"${VM[@]}" "[IO.File]::AppendAllText('C:\soak-win\accounts.txt', '$account' + [char]10)"
+	"${BOX[@]}" "[IO.File]::AppendAllText('C:\soak-win\accounts.txt', '$account' + [char]10)"
 	made=$((made + 1))
 done
-echo "   made $made; the VM's pool now holds $("${VM[@]}" '(Get-Content C:\soak-win\accounts.txt).Count') account(s)"
+echo "   made $made; the box's pool now holds $("${BOX[@]}" '(Get-Content C:\soak-win\accounts.txt).Count') account(s)"
 
 echo "== installing purge_soak.php on the rig"
 "${RIG_SCP[@]}" "$HERE/../purge_soak.php" "$RIG:/root/purge_soak.php"

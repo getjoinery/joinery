@@ -4,7 +4,8 @@
 # runs the client's test suite once and then the soak, and sends every result
 # to the line's mailbox on the soak instance (jd-soak send), which
 # read_mailbox.sh reads back here. Run from the dev box, which reaches the
-# rig, the mini and, through the mini, the Windows VM that builds the kit:
+# rig and the Windows test box (ssh host WIN_SSH, default winbox) that
+# builds the kit:
 #
 #   1. the mailbox account, soak-mailbox@getjoinery.com, with a password of its
 #      own kept in ~/.config/joinery-soak/mailbox.env (made once);
@@ -14,7 +15,7 @@
 #      line's password); purge_soak.php keeps the line purged like every other
 #      (an account made ahead holds nothing and is never purged before its
 #      turn);
-#   3. the x64 client, orchestrator and test programs, built in the VM by
+#   3. the x64 client, orchestrator and test programs, built on the box by
 #      kit_build.ps1 from the repo's HEAD (or DIR);
 #   4. the kit folder, zipped: install.cmd, install_pc.ps1, uninstall.cmd,
 #      README.txt, files\ (what goes to C:\soak-win) and secrets\ (the two
@@ -26,7 +27,7 @@
 # usage: make_pc_kit.sh [--accounts N] [--out FILE.zip] [--built] [DIR]
 #        N accounts in the pool (default 240: twenty days at a run every two
 #        hours); DIR contains sync/ (default: git HEAD); --built takes the
-#        programs from the VM's last kit build (C:\soak-win\kit) instead of
+#        programs from the box's last kit build (C:\soak-win\kit) instead of
 #        building them again, when only this folder's scripts have changed
 
 set -euo pipefail
@@ -37,9 +38,8 @@ RIG="root@45.33.72.32"
 KEY="$HOME/.ssh/id_ed25519_claude"
 RIG_SSH=(ssh -i "$KEY" -o ConnectTimeout=10 "$RIG")
 RIG_SCP=(scp -q -i "$KEY" -o ConnectTimeout=10)
-MINI=macmini
 CONTAINER=drivetest
-UTMCTL=/Applications/UTM.app/Contents/MacOS/utmctl
+WIN=${WIN_SSH:-winbox}
 CONF="$HOME/.config/joinery-soak"
 MAILBOX=soak-mailbox@getjoinery.com
 LINE=pc
@@ -58,13 +58,8 @@ while [ $# -gt 0 ]; do
 done
 DIR=${1:-}
 
-ip=$(ssh "$MINI" "$UTMCTL ip-address Windows" 2>/dev/null | head -1)
-case "$ip" in
-	*.*.*.*) ;;
-	*) echo "the Windows VM has no address (is it running?)" >&2; exit 1 ;;
-esac
-VM=(ssh -o ConnectTimeout=15 -o BatchMode=yes -J "$MINI" -i "$KEY" "joinery@$ip")
-VM_SCP=(scp -q -o ConnectTimeout=15 -o BatchMode=yes -J "$MINI" -i "$KEY")
+BOX=(ssh -o ConnectTimeout=15 -o BatchMode=yes "$WIN")
+BOX_SCP=(scp -q -o ConnectTimeout=15 -o BatchMode=yes)
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -130,11 +125,11 @@ fi
 echo "$source" > "$work/SOURCE"
 echo "   $source"
 tar -czf "$work/kit-src.tgz" --exclude=target --exclude=.git -C "$DIR" sync -C "$work" --transform 's,^SOURCE$,sync/SOURCE,' SOURCE
-"${VM_SCP[@]}" "$work/kit-src.tgz" "joinery@$ip:C:/soak-win/kit-src.tgz"
-"${VM_SCP[@]}" "$HERE/kit_build.ps1" "joinery@$ip:C:/soak-win/kit_build.ps1"
+"${BOX_SCP[@]}" "$work/kit-src.tgz" "$WIN:C:/soak-win/kit-src.tgz"
+"${BOX_SCP[@]}" "$HERE/kit_build.ps1" "$WIN:C:/soak-win/kit_build.ps1"
 
-echo "== building in the VM (C:\\soak-win\\kit-build.log)"
-"${VM[@]}" '
+echo "== building on the box (C:\\soak-win\\kit-build.log)"
+"${BOX[@]}" '
 	$a = New-ScheduledTaskAction -Execute powershell.exe -Argument "-ExecutionPolicy Bypass -NoProfile -File C:\soak-win\kit_build.ps1" -WorkingDirectory C:\soak-win
 	$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 7
 	$p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Highest
@@ -143,22 +138,22 @@ echo "== building in the VM (C:\\soak-win\\kit-build.log)"
 while :; do
 	sleep 60
 	# Windows ends its lines with a carriage return, which no pattern below expects.
-	last=$("${VM[@]}" 'Get-Content C:\soak-win\kit-build.log -Tail 1' 2>/dev/null | tr -d '\r' || true)
+	last=$("${BOX[@]}" 'Get-Content C:\soak-win\kit-build.log -Tail 1' 2>/dev/null | tr -d '\r' || true)
 	case "$last" in *"=== kit build exit"*) break ;; esac
 done
 echo "   $last"
-"${VM[@]}" 'Unregister-ScheduledTask SoakWin-KitBuild -Confirm:$false' || true
+"${BOX[@]}" 'Unregister-ScheduledTask SoakWin-KitBuild -Confirm:$false' || true
 case "$last" in *"exit 0") ;; *)
-	"${VM[@]}" 'Get-Content C:\soak-win\kit-build.log -Tail 40'
+	"${BOX[@]}" 'Get-Content C:\soak-win\kit-build.log -Tail 40'
 	echo "the kit build failed" >&2; exit 1 ;;
 esac
 else
-	echo "== the VM's last kit build: $("${VM[@]}" 'Get-Content C:\soak-win\kit\bin\SOURCE' | tr -d '\r')"
+	echo "== the box's last kit build: $("${BOX[@]}" 'Get-Content C:\soak-win\kit\bin\SOURCE' | tr -d '\r')"
 fi
-# The build stays in the VM for the next --built.
-"${VM[@]}" 'tar -czf C:\soak-win\kit.tgz -C C:\soak-win kit'
-"${VM_SCP[@]}" "joinery@$ip:C:/soak-win/kit.tgz" "$work/kit.tgz"
-"${VM[@]}" 'Remove-Item C:\soak-win\kit.tgz -Force'
+# The build stays on the box for the next --built.
+"${BOX[@]}" 'tar -czf C:\soak-win\kit.tgz -C C:\soak-win kit'
+"${BOX_SCP[@]}" "$WIN:C:/soak-win/kit.tgz" "$work/kit.tgz"
+"${BOX[@]}" 'Remove-Item C:\soak-win\kit.tgz -Force'
 tar -xzf "$work/kit.tgz" -C "$work"
 cp -r "$work/kit/bin" "$work/kit/tests" "$kit/files/"
 echo "   $(wc -l < "$kit/files/tests/programs.txt") test programs"
