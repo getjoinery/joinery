@@ -454,7 +454,7 @@ pub fn run_pass(
     forget_what_a_save_superseded(env, &scan)?;
     note_what_each_record_saw(env, &known, &observed, &scan)?;
     note_the_tie_breaks_each_record_saw(env, &known, &observed, &scan)?;
-    say_where_two_files_may_have_swapped(env, &known, &scan)?;
+    say_where_two_files_may_have_swapped(env, &known, &observed, &scan)?;
     say_where_a_save_may_have_been_a_swap(env, &scan)?;
 
     // Anything on disk that nothing is tracking gets an identity now, so that
@@ -4814,11 +4814,26 @@ fn say_whether_renames_can_be_tracked(env: &ExecEnv) -> Result<(), ExecError> {
 /// apart. The likeliest story is that the two files traded names, and each
 /// record is about to take the other's version into its history. The sync
 /// goes ahead, and the user is told which two files, once per pair.
-fn say_where_two_files_may_have_swapped(env: &ExecEnv, known: &[KnownLocal], scan: &ScanOutcome) -> Result<(), ExecError> {
+///
+/// An id tells them apart only where the file now at the record's path still
+/// carries the id the record holds: the same file, edited in place. A record
+/// that holds an id the file at its path no longer carries was told nothing
+/// by it. On a Mac FAT32 stick a rewrite moves a file to a new cluster, and
+/// two files each rewritten with their own bytes and then traded showed new
+/// ids at both names: read as each other's edit with nothing said, the two
+/// histories mixed in silence.
+fn say_where_two_files_may_have_swapped(
+    env: &ExecEnv,
+    known: &[KnownLocal],
+    observed: &[ObservedFile],
+    scan: &ScanOutcome,
+) -> Result<(), ExecError> {
     if !env.vfs.personality().positional_file_ids {
         return Ok(());
     }
     let record: HashMap<EntityId, &KnownLocal> = known.iter().map(|k| (k.id, k)).collect();
+    let at: HashMap<&str, &ObservedFile> = observed.iter().map(|o| (o.path.as_str(), o)).collect();
+    let id_kept = |k: &KnownLocal| k.tie_break != 0 && at.get(k.path.as_str()).is_some_and(|o| o.tie_break_id == k.tie_break);
     let edits: Vec<(&KnownLocal, &str)> = scan
         .changes
         .iter()
@@ -4826,7 +4841,7 @@ fn say_where_two_files_may_have_swapped(env: &ExecEnv, known: &[KnownLocal], sca
             LocalChange::Edited { sha256, .. } => record.get(id).map(|k| (*k, sha256.as_str())),
             _ => None,
         })
-        .filter(|(k, _)| k.tie_break == 0)
+        .filter(|(k, _)| !id_kept(k))
         .collect();
     let told: Vec<_> = env.store.open_issues()?.into_iter().filter(|i| i.kind == NAMES_MAY_HAVE_SWAPPED).collect();
     for (i, (a, a_now)) in edits.iter().enumerate() {

@@ -7489,6 +7489,27 @@ fn a_copy_swap_on_a_linux_stick_after_every_id_changed_is_never_excused() {
     assert_eq!(held.len(), 2, "a restored Linux stick's warning excused a mix: {held:?}");
 }
 
+/// On a Mac FAT32 stick a rewrite in place moves a file to a new cluster,
+/// its id. Both files rewritten with their own bytes and then traded show new
+/// ids at both names, so nothing on the disk tells the trade from two edits:
+/// the engine warns. Both files stood at a pass point, so the mix is never
+/// excused, as on a Linux stick. Read as each other's edit, the two warned of
+/// nothing: the records held ids, though neither file still carried one.
+#[test]
+fn a_copy_swap_on_a_macs_fat32_stick_after_both_were_rewritten_is_said() {
+    let world = a_copy_swap_after(jd_sim::FileIds::DataCluster, |w| {
+        let f = &w.device("stick").fs;
+        f.user_write("A/two.txt", b"the second body");
+        f.user_write("A/one.txt", b"the first body");
+    });
+    let warned = swap_warnings(&world);
+    assert_eq!(warned.len(), 2, "two histories mixed with nothing said: {warned:?}");
+    assert!(warned[0].contains("A/one.txt") && warned[0].contains("A/two.txt"), "{warned:?}");
+    let SwapMixes { held, excused_by_issue: excused, .. } = swap_mixes(&world, 0, None);
+    assert_eq!(excused, 0);
+    assert_eq!(held.len(), 2, "a Mac stick's warning excused a mix of files a pass saw: {held:?}");
+}
+
 /// On a Mac FAT32 stick a file's id is its first cluster, and a rewrite in
 /// place gives it a new one. A file a pass saw, rewritten, and then named in
 /// a swap report reads as seen: the reading follows the file, not the id the
