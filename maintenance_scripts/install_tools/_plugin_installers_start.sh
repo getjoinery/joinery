@@ -3,6 +3,11 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.71 - every --when-changed tick removes the temporary files PHP left in /tmp (php_temp_sweep): a
+#                 request PHP ends before the page starts leaves its uploaded files there (CVE-2024-8928),
+#                 and they stayed ten days, or for ever in a site container. Only a file a PHP-FPM pool's
+#                 user owns, named as PHP names its own, an hour untouched and open in no process. It
+#                 bounds how long /tmp stays full, not whether it can be filled
 # Version: 2.70 - the dependency resolver is started with the runner lock closed (9>&-): a site script that
 #                 goes on as the web server's user is never handed a descriptor on root's lock
 #                 (specs/root_loads_no_plugin_class.md WP9)
@@ -1333,6 +1338,73 @@ connection_table_tick() {
     done < <(connection_table_hold "${proc}")
 }
 
+# --- Temporary files PHP left behind -------------------------------------------
+# PHP writes a request's uploaded files to /tmp before the page starts and
+# removes them when the request ends. A request PHP ends first (a form field
+# large enough to pass memory_limit, a worker killed) leaves them, and anyone
+# can send such a request: enough of them fill /tmp, which on most machines is
+# memory (CVE-2024-8928). Nothing else removes them within ten days, and in a
+# site container nothing removes them at all.
+#
+# This is the clearing up, not the cure. It does not keep /tmp from being
+# filled: a few hundred such requests fill a small machine's /tmp well inside
+# PHP_TEMP_MAX_AGE_MIN. What it bounds is how long the machine stays full,
+# which is that long after the requests stop. Only a PHP that removes its own
+# files stops them being left (upstream 8.5.14 by PHP's advisory
+# GHSA-626f-5vcj-8h2p, or Ubuntu's php8.5 once it carries that fix), and a
+# killed worker leaves them even then.
+#
+# Every tick removes each file that is nobody's any more: directly in /tmp, a
+# plain file, named php and then six or more letters and digits (PHP's own
+# naming, which no code of ours uses), owned by the user a PHP-FPM pool runs
+# as, PHP_TEMP_MAX_AGE_MIN untouched, and open in no process. The age is a
+# judgement and no setting enforces it: PHP closes an upload before the page
+# starts and the page reads it by name, the pools set no
+# request_terminate_timeout, and max_execution_time does not count waiting. A
+# page still running an hour after its upload arrived, which Apache stopped
+# waiting for after five minutes, would find the file gone.
+#
+# Not reached: a pool that sets its own upload_tmp_dir or runs with a private
+# /tmp, and PHP run inside Apache (whose /tmp is private). The fleet's PHP is
+# PHP-FPM writing to the machine's /tmp. Root on its own /tmp, a container's
+# included. A fixture counts only when this is not root: JOINERY_PHP_TEMP_DIR
+# is its /tmp and the directory of that name with .pools added holds its pool
+# files.
+PHP_TEMP_MAX_AGE_MIN=60
+php_temp_sweep() {
+    local dir="/tmp" users user f held n=0 kb=0 size
+    local -a found=() owner_test=() pools=(/etc/php/*/fpm/pool.d/*.conf)
+    if [[ "$(id -u)" != "0" ]]; then
+        [[ -n "${JOINERY_PHP_TEMP_DIR:-}" ]] || return 0
+        dir="${JOINERY_PHP_TEMP_DIR%/}"
+        pools=("${dir}.pools"/*.conf)
+    fi
+    users="$(sed -nE 's/^[[:space:]]*user[[:space:]]*=[[:space:]]*([A-Za-z0-9_][A-Za-z0-9_.-]*)[[:space:]]*$/\1/p' \
+        "${pools[@]}" 2>/dev/null | sort -u)"
+    [[ -d "${dir}" && ! -L "${dir}" ]] || return 0
+    for user in ${users}; do
+        [[ "${user}" != "root" ]] && id -u "${user}" >/dev/null 2>&1 || continue
+        (( ${#owner_test[@]} )) && owner_test+=(-o)
+        owner_test+=(-user "${user}")
+    done
+    (( ${#owner_test[@]} )) || return 0
+    mapfile -d '' -t found < <(find "${dir}" -mindepth 1 -maxdepth 1 -type f -name 'php??????*' ! -name '*[!A-Za-z0-9]*' \
+        \( "${owner_test[@]}" \) -mmin "+${PHP_TEMP_MAX_AGE_MIN}" -print0 2>/dev/null)
+    (( ${#found[@]} )) || return 0
+    # One read of every process's open files, and only on a tick that found some.
+    held="$(find /proc/[0-9]*/fd -maxdepth 1 -lname "${dir}/php*" -printf '%l\n' 2>/dev/null || true)"
+    for f in "${found[@]}"; do
+        if [[ -n "${held}" ]] && grep -qxF -- "${f}" <<< "${held}"; then
+            continue
+        fi
+        size="$(stat -c %s -- "${f}" 2>/dev/null)" || continue
+        rm -f -- "${f}" 2>/dev/null || continue
+        n=$((n + 1)); kb=$((kb + (size + 1023) / 1024))
+    done
+    (( n )) || return 0
+    echo "host converger: $(date -u '+%Y-%m-%d %H:%M:%S') removed ${n} temporary file(s) PHP left in ${dir} (${kb} KB), each untouched for ${PHP_TEMP_MAX_AGE_MIN} minutes"
+}
+
 # --- A composer prune that stopped mid-swap ----------------------------------
 # ComposerValidator::pruneUnneededPackages() swaps a pruned copy in for vendor/.
 # Where mv cannot exchange the two atomically it renames vendor/ to
@@ -2116,6 +2188,7 @@ if [[ "${WHEN_CHANGED}" == "1" ]]; then
     # Before anything else the tick decides: the agent is how this machine is
     # reached, whatever else this tick does or skips.
     agent_running_hold
+    php_temp_sweep
     ACTIVE_PLUGINS_FOR_HASH="$(active_plugins_for_hash 2>/dev/null || echo "db-unreachable")"
     CONVERGE_NOW_HASH="$(converge_hash)"
     last_hash="$(cat "${STAMP_FILE}" 2>/dev/null || true)"

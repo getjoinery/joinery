@@ -468,6 +468,44 @@ out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
 chk "not root and no fixture named: the tick leaves the kernel to root" \
     "$(cat "$PROC/kernel/yama/ptrace_scope"):$(printf '%s\n' "$out" | grep -c 'put back to')" "0:0"
 
+echo "== every tick removes the temporary files PHP left behind (CVE-2024-8928) =="
+PT="$T/phptmp"; mkdir -p "$PT/phpdir0abc" "$T/phpelse"
+# The fixture's pool files: a commented line, a pool that runs as root, and one as nobody.
+mkdir -p "$PT.pools"
+printf '[www]\n;user = %s\nuser = nobody\n  group = nobody\n' "$(id -un)" > "$PT.pools/www.conf"
+printf '[r]\nuser = root\n' > "$PT.pools/root.conf"
+old() { touch -h -d '2 hours ago' "$@"; }
+head -c 3000 /dev/zero > "$PT/phpOLD0abc123"; echo x > "$PT/phpOLD1abc123"
+echo x > "$PT/phpNEW0abc123"                       # a request still running
+echo x > "$PT/php.ini-kept"; echo x > "$PT/jy_export_1"; echo x > "$PT/php-fpm.pid"; echo x > "$PT/php"
+echo x > "$PT/phpab1"; echo x > "$PT/phpabcde"     # php and one to five characters: not PHP's naming
+echo x > "$PT/phpHELD0abc12"; echo x > "$PT/phpdir0abc/phpDEEP0abc12"
+echo x > "$T/phpelse/phpOUT0abc123"; ln -s "$T/phpelse/phpOUT0abc123" "$PT/phpLINK0abc12"
+old "$PT"/php* "$PT/jy_export_1" "$PT/phpdir0abc/phpDEEP0abc12" "$T/phpelse/phpOUT0abc123"
+touch "$PT/phpNEW0abc123"
+sleep 60 < "$PT/phpHELD0abc12" & HELD_PID=$!
+out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "not root and no fixture named: nothing is removed" \
+    "$(ls "$PT" | wc -l):$(printf '%s\n' "$out" | grep -c 'temporary file')" "12:0"
+out="$(JOINERY_PHP_TEMP_DIR="$PT" bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "no pool runs as the files' owner (one as nobody, one as root, the owner's line commented out): nothing is removed" \
+    "$(ls "$PT" | wc -l):$(printf '%s\n' "$out" | grep -c 'temporary file')" "12:0"
+printf '[own]\nuser = %s\n' "$(id -un)" > "$PT.pools/own.conf"
+out="$(JOINERY_PHP_TEMP_DIR="$PT" bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"; rc=$?
+chk "the two an hour untouched go, and the tick says how many and how much" \
+    "$rc:$(ls "$PT" | grep -c '^phpOLD'):$(printf '%s\n' "$out" | grep -c 'removed 2 temporary file(s) PHP left in .*/phptmp (4 KB), each untouched for 60 minutes$')" "0:0:1"
+chk "  one still being written, one a process holds open, and every name that is not PHP's stay" \
+    "$(cd "$PT" && ls | tr '\n' ' ')" "jy_export_1 php php-fpm.pid php.ini-kept phpHELD0abc12 phpLINK0abc12 phpNEW0abc123 phpab1 phpabcde phpdir0abc "
+chk "  nothing below the directory or behind a link is touched" \
+    "$(ls "$PT/phpdir0abc"):$(ls "$T/phpelse")" "phpDEEP0abc12:phpOUT0abc123"
+chk "  without a converge" "$(printf '%s\n' "$out" | grep -c 'converging')" "0"
+kill "$HELD_PID" 2>/dev/null; wait "$HELD_PID" 2>/dev/null
+out="$(JOINERY_PHP_TEMP_DIR="$PT" bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "the holder gone: its file goes at the next tick" \
+    "$(ls "$PT" | grep -c '^phpHELD'):$(printf '%s\n' "$out" | grep -c 'removed 1 temporary file')" "0:1"
+out="$(JOINERY_PHP_TEMP_DIR="$PT" bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
+chk "nothing left to remove: the tick says nothing" "$(printf '%s\n' "$out" | grep -c 'temporary file')" "0"
+
 echo "== the tick holds the agent running wherever it is installed (restart audit H5) =="
 AH="$T/agent_hold"
 mkdir -p "$AH/run/systemd/system" "$AH/etc/systemd/system" "$AH/bin"
