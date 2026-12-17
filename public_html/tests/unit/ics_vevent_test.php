@@ -177,6 +177,16 @@ $old = vtz_parts(IcsHelper::vtimezone('America/New_York', strtotime('2004-06-01 
 check(count($old) > 2 && !isset($old[1]['RRULE']) && $old[count($old) - 1]['DTSTART'] === '20071104T020000',
 	'a rule that began in 2007 repeats from 2007; the changes before it are listed', json_encode(array_column($old, 'DTSTART')));
 
+// An entry dated absurdly far ahead (a member's own entry, or an imported file) costs no more than one a century out.
+$mem = memory_get_peak_usage();
+$far = IcsHelper::vtimezone('America/New_York', strtotime('2026-01-15 UTC'), gmmktime(0, 0, 0, 1, 1, 150000));
+check(strpos($far, 'RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU') !== false && memory_get_peak_usage() - $mem < 16 * 1048576,
+	'an end date in the year 150000 still gives the zone its yearly rule, within 16 MB', (string)(memory_get_peak_usage() - $mem));
+$farstart = vtz_parts(IcsHelper::vtimezone('America/New_York', gmmktime(0, 0, 0, 1, 1, 149000), gmmktime(0, 0, 0, 1, 1, 150000)));
+check(count($farstart) >= 2, 'a start date as far ahead gives the zone its parts too', (string)count($farstart));
+$farlist = vtz_parts(IcsHelper::vtimezone('Asia/Jerusalem', strtotime('2026-01-15 UTC'), gmmktime(0, 0, 0, 1, 1, 150000)));
+check(count($farlist) > 150 && count($farlist) < 260, 'a zone with no yearly rule is listed a century ahead and no further', (string)count($farlist));
+
 $horizon = gmmktime(0, 0, 0, 1, 1, (int)gmdate('Y') + 30);
 foreach (array('America/New_York', 'Europe/London', 'Australia/Sydney', 'Australia/Lord_Howe', 'Atlantic/Azores', 'America/Sao_Paulo',
 		'Asia/Jerusalem', 'America/Santiago', 'Africa/Casablanca', 'Asia/Tehran', 'UTC') as $zone) {

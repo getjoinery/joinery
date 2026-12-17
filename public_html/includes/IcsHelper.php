@@ -4,6 +4,8 @@
  *
  * Generates .ics files for single event downloads and multi-event calendar feeds.
  *
+ * @version 1.6 - vtimezone() reads a zone's clock changes no further than 100 years ahead: an entry dated
+ *                in the year 150000 made the read run PHP out of memory (CVE-2026-150739)
  * @version 1.5 - generateVevent() takes the event's page address from its caller: core names no plugin's pages
  * @version 1.4 - buildVevent() writes all-day dates, a zone's wall clock (TZID), RRULE, EXDATE,
  *                RECURRENCE-ID, TRANSP and TENTATIVE; vtimezone() writes the VTIMEZONE a TZID needs.
@@ -17,6 +19,9 @@
  */
 
 class IcsHelper {
+
+	/** How many years from today vtimezone() reads a zone's clock changes. */
+	const VTIMEZONE_YEARS_AHEAD = 100;
 
 	/**
 	 * Generate a VEVENT block from an Event object or virtual stdClass instance.
@@ -160,13 +165,20 @@ class IcsHelper {
 	 * that follows no such rule, are listed one by one, at least 30 years ahead. A zone
 	 * that does not change its clocks has one part.
 	 *
+	 * The changes are read no further than VTIMEZONE_YEARS_AHEAD years from today,
+	 * however far ahead an entry is dated: PHP works out one year's changes at a
+	 * time and keeps them all, so a date in the year 150000 costs more memory than
+	 * a request has. A zone with a yearly rule loses nothing, its rule has no end.
+	 *
 	 * @param string $tzid an IANA zone
 	 * @param int $from the earliest instant the file needs (Unix time)
 	 * @param int $to the latest instant it needs
 	 */
 	public static function vtimezone($tzid, $from, $to) {
+		$ceiling = gmmktime(0, 0, 0, 1, 1, (int)gmdate('Y') + self::VTIMEZONE_YEARS_AHEAD);
+		$from = min((int)$from, $ceiling - 30 * 366 * 86400);
 		$begin = gmmktime(0, 0, 0, 1, 1, (int)gmdate('Y', $from) - 1);
-		$end = max($to, gmmktime(0, 0, 0, 1, 1, (int)gmdate('Y') + 30));
+		$end = min($ceiling, max((int)$to, gmmktime(0, 0, 0, 1, 1, (int)gmdate('Y') + 30)));
 		$transitions = (new DateTimeZone($tzid))->getTransitions($begin, $end);
 		$state = array_shift($transitions);   // where the zone stands at $begin, not a change
 		$changes = [];
