@@ -2777,7 +2777,7 @@
       "group": "upgrade",
       "label": "This deployment publishes upgrades",
       "type": "checkbox",
-      "helptext": "Marks the deployment as an upgrade source: it offers Publish and Staged Rollout, and serves the releases it publishes. A Server Manager site that has already published a release counts as one either way."
+      "helptext": "Marks the deployment as an upgrade source: it offers Publish and Staged Rollout, and serves the releases it publishes. A publish that finishes turns it on."
     },
     {
       "name": "database_version",

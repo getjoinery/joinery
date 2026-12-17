@@ -14,6 +14,8 @@
  *     that turns the setting on leaves it off
  *   - a site that has published a release is an upgrade server, setting or not
  *   - the setting on makes any site one
+ *   - a publish that finished turns the setting on (SmPublishing::say_so()),
+ *     and leaves one already on alone
  *
  * Release rows go to the test database and are deleted.
  *
@@ -73,5 +75,23 @@ $db->exec("DELETE FROM upg_upgrades WHERE upg_major_version = 96");
 harness_set_setting_mem('upgrade_server_active', '1');
 check(DeploymentHelper::isUpgradeServer() === true, 'an upgrade server');
 check(SmPublishing::enabled() === true, 'publishing is on');
+
+// ---------------------------------------------------------------------------
+section('A finished publish says so');
+
+$stored = function () use ($db) {
+	return (string)$db->query("SELECT stg_value FROM stg_settings WHERE stg_name = 'upgrade_server_active'")->fetchColumn();
+};
+$was = $stored();
+harness_defer(function () use ($was) { Setting::put('upgrade_server_active', $was === '1' ? '1' : '0'); });
+Setting::put('upgrade_server_active', '0');
+harness_set_setting_mem('upgrade_server_active', '0');
+$line = SmPublishing::say_so();
+check($stored() === '1' && strpos($line, 'turned on upgrade_server_active') !== false, 'off: the setting is turned on, and the publish is told', $line);
+harness_set_setting_mem('upgrade_server_active', '1');
+$update_time = (string)$db->query("SELECT stg_update_time FROM stg_settings WHERE stg_name = 'upgrade_server_active'")->fetchColumn();
+check(SmPublishing::say_so() === '' && $stored() === '1'
+	&& (string)$db->query("SELECT stg_update_time FROM stg_settings WHERE stg_name = 'upgrade_server_active'")->fetchColumn() === $update_time,
+	'on: nothing is written and nothing is said');
 
 harness_finish();

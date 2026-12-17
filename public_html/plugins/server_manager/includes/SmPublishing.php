@@ -9,11 +9,37 @@
  * site that has already published one. Every publishing control asks here, so
  * they appear and disappear together.
  *
+ * @version 1.1 - say_so(): a finished publish turns the setting on
  * @version 1.0
  */
 class SmPublishing {
 	public static function enabled(): bool {
 		return DeploymentHelper::isUpgradeServer();
+	}
+
+	/**
+	 * A site that has published a release says so with the setting. Called by a
+	 * publish that finished. Returns the line to report, '' when the setting
+	 * was already on; never throws.
+	 *
+	 * isUpgradeServer() counts a published release with the setting off, but
+	 * three readers take the setting alone: the Upgrades menu item
+	 * (plugin.json settingActivate), and root's security_check.sh and
+	 * install_package_fixes.sh, which read stg_settings for a box's
+	 * package-fix role (a box holding the release signing key is the issuer
+	 * whatever the setting says; any other is a mirror only with it on). With
+	 * the setting on, all of them and isUpgradeServer() give one answer.
+	 */
+	public static function say_so(): string {
+		try {
+			if (Globalvars::get_instance()->get_setting('upgrade_server_active')) {
+				return '';
+			}
+			Setting::put('upgrade_server_active', '1');
+			return 'This site publishes releases: turned on upgrade_server_active.';
+		} catch (Throwable $e) {
+			return 'Note: upgrade_server_active was not turned on: ' . $e->getMessage();
+		}
 	}
 
 	/** The sentence every refused or hidden publishing control gives. */
