@@ -572,6 +572,36 @@ check(NodeRemoval::refusal($m, '', nhr_driver(new CloudComputeException('not fou
 check(strpos(NodeRemoval::refusal($m, '', nhr_driver(new CloudComputeException('server error', 500)), $no_dns, 'tok'), 'Could not ask') !== false,
 	'a provider error refuses');
 
+// A machine of ours whose agent said goodbye is running, managed elsewhere:
+// nobody is asked to say they deleted it.
+$m_left = nhr_node('machineleft', array('mgn_cloud_account' => $ours, 'mgn_host' => '198.51.100.75',
+	'mgn_agent_left_time' => gmdate('Y-m-d H:i:s'), 'mgn_agent_left_to' => ''));
+check($m_left->agent_moved_away() !== null && NodeRemoval::machine_kind($m_left, '') === NodeRemoval::MACHINE_NONE
+	&& NodeRemoval::machine_kind($m_left, 'tok') === NodeRemoval::MACHINE_NONE,
+	'a machine of ours whose agent moved away has no machine guard, account held or not');
+$never_asked = nhr_driver(array('id' => '1', 'label' => 'x'));
+check(NodeRemoval::refusal($m_left, '', $never_asked, $no_dns, 'tok') === '' && $never_asked->asked === array(),
+	'it may go with nothing typed, and the provider is not asked');
+$nhr_log = harness_scratch_dir() . '/nhr_left.log';
+$nhr_log_was = ini_set('error_log', $nhr_log);
+$m_left_slug = (string)$m_left->get('mgn_slug');
+$m_left_notes = implode(' ', NodeRemoval::remove($m_left, '', 1, $never_asked, $no_dns, ''));
+ini_set('error_log', (string)$nhr_log_was);
+$nhr_logged = is_file($nhr_log) ? (string)file_get_contents($nhr_log) : '';
+check(strpos($m_left_notes, 'disconnected itself') !== false && strpos($m_left_notes, 'keeps running') !== false,
+	'removing it says its machine keeps running and is no longer managed from here', $m_left_notes);
+check(strpos($m_left_notes, 'does not hold that account') !== false && strpos($m_left_notes, 'billed until deleted') !== false,
+	'and, the account not being held here, that nothing here lists the machine any more', $m_left_notes);
+check(strpos($nhr_logged, '[NODE_REMOVE_LEFT_RUNNING] user 1 ') !== false && strpos($nhr_logged, $m_left_slug) !== false
+	&& strpos($nhr_logged, 'address 198.51.100.75') !== false && strpos($nhr_logged, 'naming no management node') !== false,
+	'the removal is logged before the record goes: who, which node, its address, where its agent went', $nhr_logged);
+$m_paired = nhr_node('machinepaired', array('mgn_cloud_account' => $ours, 'mgn_host' => '198.51.100.76',
+	'mgn_agent_left_time' => gmdate('Y-m-d H:i:s'), 'mgn_agent_public_key' => 'paired-again'));
+check(NodeRemoval::machine_kind($m_paired, '') === NodeRemoval::MACHINE_ATTEST, 'one that paired again since is guarded as before');
+$c_left = nhr_node('containerleft', array('mgn_cloud_account' => $ours, 'mgn_container_name' => 'nhr-left',
+	'mgn_agent_left_time' => gmdate('Y-m-d H:i:s')));
+check(NodeRemoval::machine_kind($c_left, '') === NodeRemoval::MACHINE_CONTAINER, 'a container site that left still waits for its container: its host is ours');
+
 $m_ip = nhr_node('machineip', array('mgn_cloud_account' => $ours, 'mgn_host' => '198.51.100.73'));
 check(strpos(NodeRemoval::refusal($m_ip, '', nhr_driver(array(), array(array('id' => '7', 'label' => 'x', 'ipv4_public' => array('198.51.100.73'), 'ipv6' => ''))), $no_dns, 'tok'),
 	'still has this machine\'s address') !== false, 'with no instance on record, a server holding its address refuses');

@@ -28,13 +28,23 @@
  *      is recorded, to say they deleted it; that is logged as
  *      [NODE_REMOVE_ATTEST] before the delete, since the node's own record goes.
  *   5. A node not hosted by us has no machine guard: it keeps running, and is
- *      simply no longer managed.
+ *      simply no longer managed. The same holds for a machine of ours whose
+ *      agent said goodbye (ManagedNode::agent_moved_away()): nothing here
+ *      reaches it and it is running, managed from the management node it
+ *      named or, where it named none, from nowhere this one has on record.
+ *      Asking a person to say they deleted it would ask for a false
+ *      statement. Its removal is logged as [NODE_REMOVE_LEFT_RUNNING] before
+ *      the delete: where this management node does not hold the machine's
+ *      account, that line is the last record here of a machine still billed.
+ *      A container site is still guard 3's: its host is ours.
  *
  * Removal never deletes an instance itself. On the test account,
  * TestSiteDiscard deletes the server and then removes its nodes. Addresses a
  * retry kept for a server never made (cvp_kept_address_ids) are let go of,
  * since nothing will take them.
  *
+ * @version 1.9 - a machine of ours whose agent moved away has no machine guard (it keeps running);
+ *                remove() says so in its notes and logs [NODE_REMOVE_LEFT_RUNNING]
  * @version 1.8 - instance_id() of a host's own node is the server made for a site on it (HeldCloudAccounts 1.2)
  * @version 1.7 - addresses kept for a retried site's next server are let go of with the node
  * @version 1.6 - the header names TestSiteDiscard, which deletes a test server before removing its nodes
@@ -87,6 +97,9 @@ class NodeRemoval {
 		}
 		if (trim((string)$node->get('mgn_container_name')) !== '') {
 			return self::MACHINE_CONTAINER;
+		}
+		if ($node->agent_moved_away() !== null) {
+			return self::MACHINE_NONE;
 		}
 		$account_token = $account_token ?? self::account_token($node);
 		return $account_token !== '' ? self::MACHINE_PROVIDER : self::MACHINE_ATTEST;
@@ -457,7 +470,25 @@ class NodeRemoval {
 				}
 			}
 		}
+		// Said before the record goes: a machine of ours that left is still running.
+		$left = ($kind === self::MACHINE_NONE && CloudAccounts::is_ours($node)) ? $node->agent_moved_away_text() : '';
+		$left_note = '';
+		if ($left !== '') {
+			$moved = $node->agent_moved_away();
+			$instance = self::instance_id($node);
+			$held = $account_token !== '';
+			error_log('[NODE_REMOVE_LEFT_RUNNING] user ' . $user_id . ' removed node "' . $node->get('mgn_name')
+				. '" (' . $node->get('mgn_slug') . ', #' . (int)$node->key . '), a machine still running at '
+				. self::account_label($node) . ($held ? '' : ' (account not held here)') . '; '
+				. ($instance !== '' ? 'instance ' . $instance : 'address ' . trim((string)$node->get('mgn_host')))
+				. '; its agent left on ' . $moved['time'] . ($moved['to'] !== '' ? ' for ' . $moved['to'] : ', naming no management node'));
+			$left_note = $left . ' Its machine keeps running at ' . self::account_label($node) . ' and is no longer managed from here.'
+				. ($held ? '' : ' This management node does not hold that account, so nothing here lists the machine any more: it is billed until deleted there.');
+		}
 		$released = $node->remove_permanently();
+		if ($left_note !== '') {
+			$released[] = $left_note;
+		}
 		foreach ($holding as $provision) {
 			$ids = (string)$provision->get('cvp_kept_address_ids');
 			$why = ProvisionCustomerCloud::let_go_of_kept_addresses($provision, false);

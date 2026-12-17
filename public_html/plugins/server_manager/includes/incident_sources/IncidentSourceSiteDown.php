@@ -12,11 +12,12 @@
  * Not while the data root the site lives on was stopped by hand: that is
  * IncidentSourceDataRootStopped, a warning on the machine.
  *
+ * @version 1.2 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.1 - waits, up to IncidentSourceDataRootStopped::HOLD_SECONDS, for the machine's host report it asked
  *                for, then stands down while the site's data root was stopped by hand (reviewer2 B17 D2)
  * @version 1.0
  */
-class IncidentSourceSiteDown implements IncidentSource {
+class IncidentSourceSiteDown implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:site_down';
 

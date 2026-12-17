@@ -15,9 +15,10 @@
  * Open while any provision is failed and still on the board. Clears when each
  * was retried (Retry setup, or Retry install on its node) or removed.
  *
+ * @version 1.1 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.0
  */
-class IncidentSourceSiteBuildFailed implements IncidentSource {
+class IncidentSourceSiteBuildFailed implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:site_build_failed';
 

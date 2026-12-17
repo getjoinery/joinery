@@ -9,9 +9,10 @@
  * missing or off, each holds this open. A warning, critical after two weeks
  * without a conclusion.
  *
+ * @version 1.1 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.0
  */
-class IncidentSourceReleaseLogBlind implements IncidentSource {
+class IncidentSourceReleaseLogBlind implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:release_log_blind';
 

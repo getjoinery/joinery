@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.142 - Remove Permanently of a machine of ours whose agent moved away says it keeps running, and asks for
+ *                no confirmation that it was deleted (NodeRemoval 1.9)
  * @version 1.141 - a line for the modules the kernel never loads (host report 1.66 never_load): all refused, or what
  *                  differs on this machine
  * @version 1.140 - the Security box says SSH login is off for every account where sshd refuses them all (host report
@@ -458,7 +460,10 @@
 	// A machine with no site (a Docker host, a relay) is a machine, not a site (B94).
 	$remove_what = trim((string)$node->get('mgn_web_root')) !== '' ? 'site' : 'machine';
 	$remove_message = 'Remove this ' . $remove_what . ' permanently? Every record of it goes: its jobs and history, its incidents, its provisioning record and its backup storage records. This cannot be undone.';
-	if ($remove_kind === NodeRemoval::MACHINE_NONE) {
+	if ($remove_kind === NodeRemoval::MACHINE_NONE && CloudAccounts::is_ours($node)) {
+		$remove_message .= ' ' . $node->agent_moved_away_text() . ' Its machine at ' . NodeRemoval::account_label($node)
+			. ' keeps running and is no longer managed from here; deleting the machine there stays yours.';
+	} elseif ($remove_kind === NodeRemoval::MACHINE_NONE) {
 		$remove_message .= ' It is hosted at ' . $remove_hosted_at . ': the ' . $remove_what . ' keeps running there and is no longer managed from here.';
 	} elseif ($remove_kind === NodeRemoval::MACHINE_PROVIDER) {
 		$remove_message .= ' Its machine at ' . $remove_hosted_at . ' must already be deleted: the provider is asked first, and nothing is removed while the machine is still there.';
@@ -601,6 +606,8 @@
 				</li>
 			<?php elseif ($decommission_site !== null && $is_removed): ?>
 				<li><span class="dropdown-item-text text-muted small d-block px-3" style="max-width:22rem;white-space:normal;">No live site was ever confirmed on this host, so there is nothing to tear down. Use Remove Permanently to remove the record.</span></li>
+			<?php elseif (!$node->get('mgn_is_relay') && !$is_container_site && $node->get('mgn_web_root') && $node->agent_moved_away() !== null): ?>
+				<li><span class="dropdown-item-text text-muted small d-block px-3" style="max-width:22rem;white-space:normal;"><?php echo htmlspecialchars($node->agent_moved_away_text()); ?> Its machine keeps running<?php echo $node->agent_moved_away()['to'] !== '' ? ' and is managed from there' : '; nothing here records what manages it now'; ?>. Remove Permanently takes only its record here.</span></li>
 			<?php elseif (!$node->get('mgn_is_relay') && !$is_container_site && $node->get('mgn_web_root')): ?>
 				<li><span class="dropdown-item-text text-muted small d-block px-3" style="max-width:22rem;white-space:normal;">This is a dedicated machine, not a container site. To retire it, delete the instance at its provider, then use Remove Permanently.</span></li>
 			<?php endif; ?>

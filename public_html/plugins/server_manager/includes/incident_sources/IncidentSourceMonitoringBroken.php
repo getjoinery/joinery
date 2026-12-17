@@ -11,9 +11,10 @@
  * so it is its own incident. A warning: nothing is known to be broken for
  * visitors.
  *
+ * @version 1.1 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.0
  */
-class IncidentSourceMonitoringBroken implements IncidentSource {
+class IncidentSourceMonitoringBroken implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:monitoring_broken';
 

@@ -15,9 +15,10 @@
  * Clears when the condition is gone: the next day's rate is ordinary, or the
  * month turns and the figure starts again.
  *
+ * @version 1.1 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.0
  */
-class IncidentSourceMachineTransfer implements IncidentSource {
+class IncidentSourceMachineTransfer implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:machine_transfer';
 

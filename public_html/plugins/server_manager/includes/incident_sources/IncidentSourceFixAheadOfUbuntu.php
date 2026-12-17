@@ -24,6 +24,7 @@
  * Clears when Ubuntu's tracker shows every CVE it named released on 26.04,
  * or an active recipe carries it.
  *
+ * @version 1.6 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.5 - a fix the runner found already in the release Ubuntu's build is on (in_ubuntu) is not listed once no
  *                machine is on an older build of ours; until then it is listed, critical (reviewer2 B2)
  * @version 1.4 - raised only where the runner issues the channel; says what the runner is doing about each fix (waiting
@@ -34,7 +35,7 @@
  * @version 1.1 - a driver's advisories unread for six hours is said in the blind warning (reviewer2 G4)
  * @version 1.0
  */
-class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet {
+class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:fix_ahead_of_ubuntu';
 

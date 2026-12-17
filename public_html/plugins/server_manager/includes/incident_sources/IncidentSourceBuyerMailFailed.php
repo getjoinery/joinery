@@ -16,12 +16,13 @@
  * the row keeps equ_given_up_time until it is Sent. A later one that was sent
  * closes it, so sending it again by hand is the fix as well as the remedy.
  *
+ * @version 1.3 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.2 - a send-once notice that failed for good stays open across its next pass's revive, until it is Sent
  *   (equ_given_up_time; reviewer2 F2)
  * @version 1.1 - an outbox row about the site's provision is read by its record (specs/email_outbox.md §5)
  * @version 1.0
  */
-class IncidentSourceBuyerMailFailed implements IncidentSource {
+class IncidentSourceBuyerMailFailed implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:buyer_mail_failed';
 

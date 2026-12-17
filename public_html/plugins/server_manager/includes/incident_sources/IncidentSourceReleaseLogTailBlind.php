@@ -9,9 +9,10 @@
  * day. Warning; critical after a week. Raised only on this management node's
  * own node, and only where this site logs releases.
  *
+ * @version 1.1 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.0
  */
-class IncidentSourceReleaseLogTailBlind implements IncidentSource {
+class IncidentSourceReleaseLogTailBlind implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:release_log_tail_blind';
 

@@ -15,10 +15,11 @@
  * Sigstore's trusted root does not list for that log (D7): nodes trust a log
  * only we vouch for.
  *
+ * @version 1.2 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.1 - a log key releases installed that Sigstore's trusted root does not list
  * @version 1.0
  */
-class IncidentSourceReleaseLogEntry implements IncidentSource {
+class IncidentSourceReleaseLogEntry implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:release_log_entry';
 

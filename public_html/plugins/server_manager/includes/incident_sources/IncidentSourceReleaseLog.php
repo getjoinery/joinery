@@ -12,9 +12,10 @@
  * watch that cannot see keeps the last conclusion standing: this clears only
  * when a run concludes clear.
  *
+ * @version 1.1 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.0
  */
-class IncidentSourceReleaseLog implements IncidentSource {
+class IncidentSourceReleaseLog implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:release_log';
 

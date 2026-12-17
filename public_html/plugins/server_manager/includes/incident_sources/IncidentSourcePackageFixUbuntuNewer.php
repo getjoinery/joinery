@@ -22,13 +22,14 @@
  * because Ubuntu's build lacks a CVE). Clears when the recipe is retired or
  * rebuilt on the newest Ubuntu build.
  *
+ * @version 1.4 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.3 - a build the runner made that is to be retired raises nothing: the runner retires it
  * @version 1.2 - said in plain words (what happened, whether a server is exposed, what to do); not raised on a
  *                site that only passes fixes on; retire when the machines handed back, whatever the tracker says
  * @version 1.1 - a machine reporting Ubuntu's build lacking a CVE makes the recipe one to rebuild, never to retire (owner Q6)
  * @version 1.0
  */
-class IncidentSourcePackageFixUbuntuNewer implements IncidentSource {
+class IncidentSourcePackageFixUbuntuNewer implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:package_fix_ubuntu_newer';
 

@@ -15,11 +15,12 @@
  * placeholder is an incident only once it has been served for a day, and
  * never while this plane is still provisioning the node's certificate.
  *
+ * @version 1.2 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.1 - an origin on its placeholder for PLACEHOLDER_GRACE_SECONDS, outside a pending provision, is a
  *                warning (B112)
  * @version 1.0
  */
-class IncidentSourceCertificate implements IncidentSource {
+class IncidentSourceCertificate implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:certificate';
 

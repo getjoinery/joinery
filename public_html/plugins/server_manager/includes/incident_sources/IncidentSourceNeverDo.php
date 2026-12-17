@@ -9,6 +9,7 @@
  * person presses Mark safe: an attacker who removes what they added does not
  * clear it. The review list raises nothing.
  *
+ * @version 1.4 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.3 - only the alarm (NeverDoCheck::ALARM_KINDS, two checks in a row) raises; the text says what it is
  *                 and that Mark safe remembers the file; an incident whose items moved to the review list clears
  *                 saying so
@@ -17,7 +18,7 @@
  * @version 1.1 - Then points at Mark safe on the incident page
  * @version 1.0
  */
-class IncidentSourceNeverDo implements IncidentSourceEveryOccurrenceNew {
+class IncidentSourceNeverDo implements IncidentSourceEveryOccurrenceNew, IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:never_do';
 

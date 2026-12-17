@@ -12,9 +12,10 @@
  * site_warnings), at the shipped weekly verify interval. A site moved off
  * Managed (a node-linked row) is watched as the node it was.
  *
+ * @version 1.1 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.0
  */
-class IncidentSourceCustomerBackups implements IncidentSource {
+class IncidentSourceCustomerBackups implements IncidentSourceWithoutAgent {
 	const NAME = 'plane:customer_backups';
 
 	public function name(): string {

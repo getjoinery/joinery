@@ -18,11 +18,12 @@
  * (re-run finding 113: a shard whose applier had stopped answered every add
  * with a timeout, and two sites sat enrolled in name only). Recorded facts only.
  *
+ * @version 1.3 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.2 - the install's end is the site's run's (SiteRolloutPayload::installEnded)
  * @version 1.1 - a slot assigned and never applied on its shard
  * @version 1.0
  */
-class IncidentSourceSiteNoRelaySlot implements IncidentSource {
+class IncidentSourceSiteNoRelaySlot implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:site_no_relay_slot';
 

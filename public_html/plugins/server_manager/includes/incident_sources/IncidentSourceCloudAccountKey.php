@@ -23,10 +23,11 @@
  * Clears when the key works and is not about to expire: it was replaced, or
  * the provider answers to it again.
  *
+ * @version 1.2 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.1 - a key never checked is critical too: its boots are refused until it is (reviewer1 F1)
  * @version 1.0
  */
-class IncidentSourceCloudAccountKey implements IncidentSource {
+class IncidentSourceCloudAccountKey implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:cloud_account_key';
 

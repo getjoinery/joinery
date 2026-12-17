@@ -47,6 +47,8 @@
  * whose alerts are off (ManagedNode::sends_alerts()) sends neither: its
  * incidents open and wait in the inbox.
  *
+ * @version 1.14 - a node whose agent moved away is asked only the sources that need no agent
+ *                (IncidentSourceWithoutAgent); what the others had open there is cleared, saying why
  * @version 1.13 - a followed (tracked) incident that clears is settled; one that returns stays tracked and tells where it is followed
  * @version 1.12 - a source that is an IncidentSourceQuiet tells nobody: its incidents wait in the inbox
  * @version 1.11 - a source that is an IncidentSourceEveryOccurrenceNew is never reopened: each occurrence opens anew
@@ -117,6 +119,7 @@ class IncidentReconciler {
 				return $counts;
 			}
 			$watched = array();
+			$left = array();
 			$nodes = new MultiManagedNode(array('deleted' => false), array('mgn_managed_node_id' => 'ASC'));
 			foreach ($nodes as $node) {
 				if ($node_ids !== null && !in_array((int)$node->key, $node_ids, true)) {
@@ -125,7 +128,13 @@ class IncidentReconciler {
 				if (!$node->is_operational() || !$node->get('mgn_enabled')) {
 					continue;
 				}
+				// Its agent said goodbye: what it reported stopped that day.
+				$moved = $node->agent_moved_away() !== null;
 				foreach ($sources as $source) {
+					if ($moved && !($source instanceof IncidentSourceWithoutAgent)) {
+						$left[(int)$node->key . '|' . $source->name()] = $node->agent_moved_away_text();
+						continue;
+					}
 					$watched[(int)$node->key . '|' . $source->name()] = true;
 					try {
 						$verdict = $source->evaluate($node);
@@ -153,7 +162,10 @@ class IncidentReconciler {
 				if (isset($watched[(int)$inc->get('inc_mgn_managed_node_id') . '|' . (string)$inc->get('inc_source')])) {
 					continue;
 				}
-				self::clear($inc, 'This node is no longer watched: it was removed or disabled, it is being installed or is a copy, or its site is held stopped.');
+				$at = (int)$inc->get('inc_mgn_managed_node_id') . '|' . (string)$inc->get('inc_source');
+				self::clear($inc, isset($left[$at])
+					? $left[$at] . ' Nothing it reports reaches this management node any more, so this is no longer watched here.'
+					: 'This node is no longer watched: it was removed or disabled, it is being installed or is a copy, or its site is held stopped.');
 				$counts['cleared']++;
 			}
 			// Last, so a condition that cleared on this pass is settled now and

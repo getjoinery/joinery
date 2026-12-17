@@ -37,12 +37,15 @@
  *   - a full pass leaves a test's fixture nodes alone, and a harness process
  *     rings no bell unless its suite stands in; every node a test names
  *     carries the fixture prefix.
+ *   - a node whose agent moved away keeps its site-down incident (measured
+ *     from outside) and has what its agent reported cleared, saying why;
  *   - a node whose alerts are off opens its incidents and tells nobody: a box
  *     in our test cloud account by default, any node turned off; a test box
  *     turned on is told about.
  *
  * Run: php plugins/server_manager/tests/incident_reconciler_test.php
  *
+ * @version 1.9 - a node whose agent moved away is asked only the sources that need no agent
  * @version 1.8 - a source that is an IncidentSourceEveryOccurrenceNew opens anew, even within the hour after Ignored
  * @version 1.7 - a node whose alerts are off tells nobody (ManagedNode::sends_alerts()); this suite's node has them on
  * @version 1.6 - the incident signal is addressed by its declared audience, not a recipient list
@@ -331,6 +334,63 @@ check($c['cleared'] === 0 && count($w) === 1 && $w[0]->is_open(), 'A source that
 ReconcilerTestWarning::$throws = false;
 ReconcilerTestWarning::$holds = false;
 $pass(array($warn->name() => $warn));
+
+// ---------------------------------------------------------------------------
+section('A node whose agent moved away is asked only what needs no agent');
+
+ReconcilerTestWarning::$holds = true;
+$pass(array($warn->name() => $warn));
+$set(array('mgn_uptime_enabled' => true, 'mgn_uptime_last_status' => 'down', 'mgn_uptime_down_since' => gmdate('Y-m-d H:i:s')));
+$pass();
+$open_of = function (string $source) use ($incidents): array {
+	return array_values(array_filter($incidents($source), function ($r) { return $r->is_open(); }));
+};
+check(count($open_of('plane:harness_warning')) === 1 && count($open_of('plane:site_down')) === 1, 'Before it leaves, both hold');
+$key_before = (string)$node->get('mgn_agent_public_key');
+$set(array('mgn_agent_public_key' => '', 'mgn_agent_left_time' => gmdate('Y-m-d H:i:s'), 'mgn_agent_left_to' => ''));
+check($node->agent_moved_away() !== null, 'The node reads as moved away');
+$both = array($warn->name() => $warn, $site_down->name() => $site_down);
+$c = $pass($both);
+$w = $incidents('plane:harness_warning');
+$w_last = $w ? IncidentEvent::for_incident((int)$w[count($w) - 1]->key) : array();
+$w_text = $w_last ? (string)$w_last[count($w_last) - 1]->get('ine_body') : '';
+check(count($open_of('plane:harness_warning')) === 0, 'What its agent reported is no longer watched: that incident is cleared', json_encode($c));
+check(strpos(json_encode(array_map(function ($e) { return $e->export_as_array(); }, $w_last)), 'disconnected itself') !== false,
+	'and its timeline says the agent disconnected itself', $w_text);
+check(count($open_of('plane:site_down')) === 1, 'The check from outside still holds: site down stays open');
+$before = count($incidents('plane:harness_warning'));
+$pass($both);
+check(count($incidents('plane:harness_warning')) === $before && count($open_of('plane:harness_warning')) === 0, 'Nothing of that source opens on it again');
+
+// Its last report, frozen at the goodbye, said the data root was stopped by
+// hand. That keeps site down quiet only while the report is fresh.
+$stopped_report = json_encode(array('data_root_stopped' => array('at' => gmdate('Y-m-d H:i:s', time() - 30000), 'services' => array())));
+$set(array('mgn_last_host_report' => $stopped_report, 'mgn_last_host_report_time' => gmdate('Y-m-d H:i:s', time() - 3600),
+	'mgn_uptime_down_since' => gmdate('Y-m-d H:i:s', time() - 7200)));
+check($site_down->evaluate($node) === null, 'A report an hour old naming a stop by hand keeps site down quiet, as on any node');
+$set(array('mgn_last_host_report_time' => gmdate('Y-m-d H:i:s', time() - JobResultProcessor::STATUS_STALE_AFTER_SECONDS - 60)));
+check($site_down->evaluate($node) !== null, 'Once that report is stale the frozen stop no longer hides a site that is down');
+$set(array('mgn_last_host_report' => null, 'mgn_last_host_report_time' => null));
+
+// Which sources still apply is a decision made for each. A goodbye is signed
+// by the machine's own key, so an alarm only a person may clear (never_do)
+// must be among them, and so must this management node's own conditions.
+$still = array();
+foreach (IncidentSources::all() as $name => $src) {
+	if ($src instanceof IncidentSourceWithoutAgent) { $still[] = $name; }
+}
+sort($still);
+$expected = array('plane:buyer_mail_failed', 'plane:certificate', 'plane:cloud_account_key', 'plane:customer_backups',
+	'plane:data_root_locked', 'plane:fix_ahead_of_ubuntu', 'plane:machine_transfer', 'plane:monitoring_broken', 'plane:never_do',
+	'plane:package_fix_ubuntu_newer', 'plane:release_log', 'plane:release_log_blind', 'plane:release_log_entry',
+	'plane:release_log_tail_blind', 'plane:site_build_failed', 'plane:site_down', 'plane:site_no_relay_slot', 'plane:test_cloud_cleanup');
+sort($expected);
+check($still === $expected, 'The sources still asked about a node whose agent moved away are the listed ones',
+	'extra: ' . implode(', ', array_diff($still, $expected)) . '; missing: ' . implode(', ', array_diff($expected, $still)));
+$set(array('mgn_agent_public_key' => $key_before, 'mgn_agent_left_time' => null, 'mgn_agent_left_to' => null,
+	'mgn_uptime_last_status' => 'up', 'mgn_uptime_down_since' => null));
+ReconcilerTestWarning::$holds = false;
+$pass($both);
 
 // ---------------------------------------------------------------------------
 section('A source whose every occurrence is new never reopens');

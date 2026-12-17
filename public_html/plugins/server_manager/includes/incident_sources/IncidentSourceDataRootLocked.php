@@ -15,11 +15,12 @@
  * Not while the data root was stopped by hand: a stopped encrypted data root
  * reads as locked, and that is IncidentSourceDataRootStopped, a warning.
  *
+ * @version 1.2 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.1 - waits, up to IncidentSourceDataRootStopped::HOLD_SECONDS, for the machine's host report it asked
  *                for, then stands down while the data root was stopped by hand (reviewer2 B17 D2)
  * @version 1.0
  */
-class IncidentSourceDataRootLocked implements IncidentSource {
+class IncidentSourceDataRootLocked implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:data_root_locked';
 

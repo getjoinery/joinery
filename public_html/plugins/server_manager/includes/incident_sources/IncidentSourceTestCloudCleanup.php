@@ -6,9 +6,10 @@
  * (specs/test_cloud_account_and_prod_management.md WP3). Raised on this
  * management node's own node; cleared when a run passes or the task is off.
  *
+ * @version 1.1 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.0
  */
-class IncidentSourceTestCloudCleanup implements IncidentSource {
+class IncidentSourceTestCloudCleanup implements IncidentSourceWithoutAgent {
 
 	const NAME = 'plane:test_cloud_cleanup';
 
