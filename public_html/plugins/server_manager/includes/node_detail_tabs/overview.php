@@ -9,6 +9,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.141 - a line for the modules the kernel never loads (host report 1.66 never_load): all refused, or what
+ *                  differs on this machine
  * @version 1.140 - the Security box says SSH login is off for every account where sshd refuses them all (host report
  *                 sshd.deny_users); Turn off root login and the Emergency root access box are gone
  *                 (specs/remove_emergency_root_access.md)
@@ -1969,6 +1971,38 @@
 					$mc_bits[] = 'kernel settings not held';
 					echo '<div class="mt-1 text-danger small">Kernel settings not held: '
 						. $hr_str($loose ? implode('; ', $loose) : 'the report did not name them') . '</div>';
+				}
+			}
+			// The modules the kernel never loads (host_report 1.66): which of the list are loaded
+			// anyway, which the machine's file does not refuse, and one left off for a driver.
+			$nl = $hr['never_load'] ?? null;
+			if (is_array($nl)) {
+				$nl_held = array();
+				foreach ($nl['held'] as $h) {
+					$nl_held[] = $h['name'] . ' is left loadable for ' . ($h['holders'] ? implode(', ', $h['holders']) : 'a loaded module')
+						. (is_int($h['more']) && $h['more'] > 0 ? ' and ' . (int)$h['more'] . ' more' : '');
+				}
+				$nl_more = function ($list, $count) {
+					return implode(', ', $list) . (is_int($count) && $count > count($list) ? ' and ' . ($count - count($list)) . ' more' : '');
+				};
+				if ($nl['state'] === 'ok') {
+					echo '<div class="mt-1 text-muted small">Modules the kernel never loads: all refused'
+						. (is_int($nl['listed']) ? ' (' . (int)$nl['listed'] . ' listed)' : '')
+						. ($nl_held ? '. ' . $hr_str(implode('; ', $nl_held)) : '') . '</div>';
+				} else {
+					$nl_bits = array();
+					if ($nl['missing'] || (is_int($nl['missing_count']) && $nl['missing_count'] > 0)) {
+						$nl_bits[] = 'not refused by this machine\'s file: ' . ($nl['missing'] ? $nl_more($nl['missing'], $nl['missing_count']) : (int)$nl['missing_count']);
+					}
+					if ($nl['loaded'] || (is_int($nl['loaded_count']) && $nl['loaded_count'] > 0)) {
+						$nl_bits[] = 'loaded until the next boot: ' . ($nl['loaded'] ? $nl_more($nl['loaded'], $nl['loaded_count']) : (int)$nl['loaded_count']);
+					}
+					if (is_int($nl['extra']) && $nl['extra'] > 0) {
+						$nl_bits[] = (int)$nl['extra'] . ' refused that this release does not list';
+					}
+					if ($nl_held) { $nl_bits[] = implode('; ', $nl_held); }
+					echo '<div class="mt-1 text-warning small">Modules the kernel never loads: '
+						. $hr_str($nl_bits ? implode('. ', $nl_bits) : 'the report did not say what differs') . '</div>';
 				}
 			}
 			// The nightly replacement of the host's site containers (host_report 1.31): when it last

@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.202 - build_kernel_module: whether one named kernel module is loaded on a machine and what holds it
+ *                  (agent 1.152.0), behind the owner's log-access switch
  * @version 1.201 - build_request_publish, build_rollout_status (agent 1.151.0): a management node in its manager's
  *                 rollout republishes and rolls out to its own nodes (specs/release_from_one_page.md WP4)
  * @version 1.200 - build_package_signatures (agent 1.150.11): what a site's signature check says of its core and of each
@@ -4340,6 +4342,31 @@ class JobCommandBuilder {
 		throw new Exception(
 			"Node '{$node->get('mgn_slug')}' cannot report its mailbox" . ($domain !== '' ? ' for one domain' : '') . '. '
 			. AgentVocabulary::needs_newer_agent_text($node, ['mailbox_status']));
+	}
+
+	/**
+	 * Whether ONE named kernel module is loaded on the machine, whether its
+	 * kernel has it built in or could load it, how many things hold it and
+	 * which loaded modules among them, and whether the machine's never-load
+	 * file refuses it (agent 1.152.0). One name, a kernel module's: never a
+	 * list of what is loaded. PRIMITIVE ONLY, a machine word. It asks
+	 * no leave of the owner's log-access switch: a module's name holds no
+	 * personal information.
+	 */
+	public static function build_kernel_module($node, $module) {
+		if (!self::has_primitive($node, 'kernel_module')) {
+			throw new Exception(
+				"Node '{$node->get('mgn_slug')}' cannot say whether a kernel module is loaded. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['kernel_module']));
+		}
+		return self::build_kernel_module_primitive($node, $module);
+	}
+
+	public static function build_kernel_module_primitive($node, $module) {
+		if (!is_string($module) || !preg_match('/^[A-Za-z0-9_-]{1,64}\z/', $module)) {
+			throw new Exception('A kernel module is named with letters, digits, _ and -, at most 64 (tls, xfrm_user).');
+		}
+		return ['primitive' => 'kernel_module', 'params' => ['module' => $module]];
 	}
 
 	/** The hours a mail_log_summary may cover; the node checks the same range. */

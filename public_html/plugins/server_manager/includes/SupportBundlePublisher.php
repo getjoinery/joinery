@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.49 - carries kernel_module.sh, the machine word of agent 1.152.0
  * @version 1.48 - the bundle no longer carries disable_root_login.sh (specs/remove_emergency_root_access.md)
  * @version 1.47 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.46 - carries _config_value.php, which host_housekeeping.sh section 4c and install_package_fixes.sh name
@@ -249,6 +250,9 @@ class SupportBundlePublisher {
 		// quiet_check (agent 1.133.0): whether anyone is busy on a Docker host,
 		// before the Reboot When Quiet task reboots it. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/quiet_check.sh',
+		// kernel_module (agent 1.152.0): whether one named kernel module is
+		// loaded on the machine and what holds it. Sources nothing.
+		'maintenance_scripts/sysadmin_tools/kernel_module.sh',
 		// install_security_updates (agent 1.87.0): a Docker host needs its
 		// fixes the day they ship as much as a site does. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/install_security_updates.sh',

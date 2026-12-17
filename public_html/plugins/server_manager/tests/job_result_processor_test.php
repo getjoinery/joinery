@@ -595,8 +595,30 @@ $hostile = array(
 	'parser_jail' => array('state' => 'refused', 'reason' => 'Landlock "ABI" <4>'),
 	'surprise' => 'key',
 );
+// The modules the kernel never loads, against the machine (host_report 1.66).
+$nl = function ($v) { return JobResultProcessor::sanitise_host_report(array('never_load' => $v))['never_load']; };
+check($nl(array('state' => 'drift', 'listed' => '46', 'loaded' => array('sctp'), 'loaded_count' => 1, 'missing' => array('tls', 'can_raw'), 'missing_count' => 2,
+		'held' => array(array('name' => 'tls', 'holders' => array('mlx5_core', 'bonding'), 'more' => 0)), 'extra' => 3, 'modules' => array('nvidia')))
+		=== array('state' => 'drift', 'listed' => 46, 'loaded' => array('sctp'), 'loaded_count' => 1, 'missing' => array('tls', 'can_raw'), 'missing_count' => 2,
+			'held' => array(array('name' => 'tls', 'holders' => array('mlx5_core', 'bonding'), 'more' => 0)), 'extra' => 3),
+	'never_load keeps its state, counts, the named modules and a held entry with its holders, and nothing else the node adds');
+check($nl('ok') === 'unknown' && $nl('unknown') === 'unknown' && $nl(array('state' => 'fine')) === 'unknown',
+	'a never_load that is no object, or whose state is not ok or drift, is unknown');
+$nl_many = array();
+for ($i = 0; $i < 40; $i++) { $nl_many[] = 'mod_' . $i; }
+$nl_bad = $nl(array('state' => 'drift', 'listed' => 47, 'loaded' => array('sctp', 'a b', '<b>x</b>', str_repeat('m', 65), 7, "tls\n", 'ok-name_2'), 'missing' => $nl_many,
+	'held' => array(array('name' => 'tls', 'holders' => $nl_many, 'more' => '24'), array('name' => '$(id)', 'holders' => array('x')), array('name' => "tls\n", 'holders' => array()), 'tls'), 'extra' => -1));
+check($nl_bad['loaded'] === array('sctp', 'ok-name_2') && count($nl_bad['missing']) === JobResultProcessor::HOST_REPORT_MAX_LIST
+		&& count($nl_bad['held']) === 1 && count($nl_bad['held'][0]['holders']) === JobResultProcessor::HOST_REPORT_NEVER_LOAD_MAX_HOLDERS
+		&& $nl_bad['held'][0]['more'] === 24 && $nl_bad['extra'] === 'unknown' && $nl_bad['loaded_count'] === 'unknown',
+	'a name that is not a module name, one ending in a newline among them, is dropped, never escaped; each list is capped, a held entry at 16 holders; a count that is no count is unknown',
+	var_export($nl_bad, true));
+check(JobResultProcessor::sanitise_host_report(array())['never_load'] === null
+		&& JobResultProcessor::sanitise_host_report(JobResultProcessor::sanitise_host_report(array()))['never_load'] === null
+		&& JobResultProcessor::sanitise_host_report(JobResultProcessor::sanitise_host_report(array('never_load' => 'unknown')))['never_load'] === 'unknown',
+	'a report from before never_load keeps it null, read back too; unknown stays unknown');
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 46 && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 47 && array_key_exists('never_load', $capped) && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
@@ -2827,6 +2849,36 @@ JobResultProcessor::process($ls_job);
 $ls_job->load();
 $ls_r = json_decode((string)$ls_job->get('mjb_result'), true);
 check(($ls_r['sockets'][0]['port'] ?? null) === 443, 'a listening_sockets job keeps its listeners as its result', var_export($ls_r, true));
+
+// kernel_module (agent 1.152.0): one named module, yes or no, counts and checked names.
+$km = JobResultProcessor::sanitise_kernel_module(array('read' => true, 'module' => 'tls', 'loaded' => true, 'built_in' => false, 'available' => true,
+	'holder_count' => 3, 'holders' => array('mlx5_core', 'bonding'), 'more' => 0, 'refused' => false, 'generated_at' => 1797528393,
+	'modules' => array('nvidia'), 'address' => '0xffffffffc0a00000'));
+check($km === array('read' => true, 'module' => 'tls', 'loaded' => true, 'built_in' => false, 'available' => true,
+		'holder_count' => 3, 'holders' => array('mlx5_core', 'bonding'), 'more' => 0, 'refused' => false),
+	'kernel_module keeps the module, its yes and no answers, the count and the holders, and nothing else the node adds', var_export($km, true));
+$km_many = array();
+for ($i = 0; $i < 30; $i++) { $km_many[] = 'drv_' . $i; }
+$km_bad = JobResultProcessor::sanitise_kernel_module(array('read' => true, 'module' => 'tls', 'loaded' => 'yes', 'built_in' => 1, 'available' => 'true',
+	'holder_count' => -4, 'holders' => array_merge(array('a b', '<b>x</b>', "tls\n", 7, str_repeat('m', 65)), $km_many), 'more' => 'lots', 'refused' => 'no'));
+check($km_bad['loaded'] === false && $km_bad['built_in'] === false && $km_bad['available'] === false && $km_bad['refused'] === false
+		&& $km_bad['holder_count'] === 'unknown' && $km_bad['more'] === 'unknown'
+		&& $km_bad['holders'] === array_slice($km_many, 0, JobResultProcessor::HOST_REPORT_NEVER_LOAD_MAX_HOLDERS - 5),
+	'only a real true is yes; a count that is no count is unknown; a holder that is no module name is dropped and the list is capped', var_export($km_bad, true));
+check(JobResultProcessor::sanitise_kernel_module(array('read' => false, 'reason' => 'container')) === array('read' => false, 'reason' => 'container')
+		&& JobResultProcessor::sanitise_kernel_module(array('read' => false, 'reason' => '<b>x</b>')) === array('read' => false, 'reason' => 'unknown')
+		&& JobResultProcessor::sanitise_kernel_module(array('read' => true, 'module' => "tls\n", 'loaded' => true)) === array('read' => false)
+		&& JobResultProcessor::sanitise_kernel_module(array('read' => true, 'module' => '$(id)')) === array('read' => false)
+		&& JobResultProcessor::sanitise_kernel_module(array('module' => 'tls', 'loaded' => true)) === array('read' => false)
+		&& JobResultProcessor::sanitise_kernel_module('tls') === array('read' => false),
+	'a node that read nothing says why with one of two words; a module name that is not one, or output that is not the object, is not read');
+$km_job = jrp_job($ls_node, 'kernel_module', $rl_env('kernel_module', array('read' => true, 'module' => 'af_alg', 'loaded' => true, 'built_in' => false,
+	'available' => true, 'holder_count' => 1, 'holders' => array('algif_hash'), 'more' => 0, 'refused' => false, 'generated_at' => 1797528393)));
+JobResultProcessor::process($km_job);
+$km_job->load();
+$km_r = json_decode((string)$km_job->get('mjb_result'), true);
+check(($km_r['module'] ?? null) === 'af_alg' && ($km_r['holders'] ?? null) === array('algif_hash') && !array_key_exists('generated_at', $km_r),
+	'a kernel_module job keeps the sanitised answer as its result', var_export($km_r, true));
 
 // container_inventory: install.sh's and not, mounts by type and volume name.
 $ci = JobResultProcessor::sanitise_container_inventory(array('engine' => 'podman', 'containers' => array(

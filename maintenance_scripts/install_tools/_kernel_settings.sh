@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 #
 # _kernel_settings.sh - the kernel and network settings every machine pins
-# (specs/multi_tenant_host_hardening.md D1), in one list. Sourced, never run:
+# (specs/multi_tenant_host_hardening.md D1) and the modules its kernel never
+# loads, each in one list. Sourced, never run:
 # host_housekeeping.sh writes them to /etc/sysctl.d and applies them,
 # host_report.sh reports whether the running kernel holds them (hardening),
 # and multi_tenant_host.sh check says so. Sources nothing.
 #
+# Version: 1.2 - RARE_MODULES, the modules the kernel never loads, and rare_modules_plan: one list for host
+#               housekeeping, which writes it, and the host report, which says whether a machine holds it
 # Version: 1.1 - connection_table_hold: the connection table's size follows the machine's memory, grows when
 #               it fills, and an idle open connection is forgotten after 6 hours, not the kernel's 5 days
 # Version: 1.0
@@ -56,6 +59,52 @@ NETWORK_SETTINGS=(
     "net.ipv4.tcp_synack_retries = 2"
     "net.ipv4.tcp_syn_retries = 5"
 )
+
+# The modules the kernel never loads: no site and no machine here uses them,
+# and any process could otherwise make the kernel load one. Why, and what is
+# left off on purpose, is said in host_housekeeping.sh section 11, which
+# writes them to /etc/modprobe.d/joinery-rare-modules.conf.
+RARE_MODULES=(
+    # Socket families.
+    appletalk atm ax25 netrom rose x25 af_key llc2 rds tipc
+    can can_raw can_bcm can_gw can_isotp can_j1939 bluetooth ieee802154_socket
+    caif_socket nfc kcm qrtr smc rxrpc phonet pn_pep mpls_router
+    # Protocols over IPv4 and IPv6.
+    sctp dccp dccp_ipv4 dccp_ipv6 l2tp_core l2tp_ip l2tp_ip6 l2tp_ppp l2tp_netlink l2tp_eth
+    pppox pppoe pptp
+    # Netlink protocols and families.
+    crypto_user batman_adv gtp macsec
+    # What a TCP socket can ask the kernel to do for it (TCP_ULP).
+    tls
+    # Line disciplines a root process could still load.
+    n_gsm n_hdlc
+)
+# Entries a hardware driver can be built on. One of these that a loaded module
+# holds (the fourth column of /proc/modules) is left off this machine's list:
+# the driver cannot load without it, so a boot that refused it would bring the
+# machine up without that hardware, a network card among them. Held by sockets
+# alone it is listed like the rest.
+RARE_UNLESS_A_MODULE_HOLDS=(tls)
+
+# This machine's never-load list, one line per entry of RARE_MODULES:
+#   listed NAME         the machine's file refuses it
+#   held NAME HOLDERS   left off this machine's file: the loaded modules
+#                       HOLDERS (comma separated) are built on it
+# $1 the machine's /proc/modules (name, size, how many hold it, the modules
+# among them, "-" for none); one that cannot be read lists every entry.
+rare_modules_plan() {
+    local proc="${1:-/proc/modules}" m holders
+    for m in "${RARE_MODULES[@]}"; do
+        if [[ " ${RARE_UNLESS_A_MODULE_HOLDS[*]} " == *" ${m} "* && -r "${proc}" ]]; then
+            holders="$(awk -v n="$m" '$1 == n && $4 != "-" { sub(/,$/, "", $4); print $4; exit }' "${proc}")"
+            if [[ -n "${holders}" ]]; then
+                echo "held ${m} ${holders}"
+                continue
+            fi
+        fi
+        echo "listed ${m}"
+    done
+}
 
 # The running kernel against the list, one line per pinned setting:
 #   held KEY            the kernel holds the pinned value

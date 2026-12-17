@@ -519,6 +519,16 @@ rm "$NH/maintenance_scripts/install_tools/_kernel_settings.sh"
 out="$(JOINERY_HOUSEKEEPING_ROOT="$T/kernel_nh" bash "$NH/maintenance_scripts/install_tools/host_housekeeping.sh" 2>&1)"; rc=$?
 chk "without _kernel_settings.sh: the run fails, says so, and writes neither settings file" \
     "$rc|$(grep -c '_kernel_settings.sh: the kernel and network settings were not written' <<< "$out")|$(ls "$T/kernel_nh/etc/sysctl.d" | wc -l)" "1|1|0"
+chk "  nor the list of modules the kernel never loads" \
+    "$(grep -c 'no list of modules the kernel never loads in .*_kernel_settings.sh: it was not written' <<< "$out")|$(ls "$T/kernel_nh/etc/modprobe.d" 2>/dev/null | grep -c rare-modules)" "1|0"
+# An earlier helper beside this script: the settings, no module list. The run
+# goes on past section 11, writes the settings and says the list is missing.
+mkdir -p "$T/kernel_old/etc/sysctl.d" "$T/kernel_old/etc/modprobe.d"
+sed -e '/^RARE_MODULES=(/,/^)/d' -e '/^RARE_UNLESS_A_MODULE_HOLDS=/d' -e '/^rare_modules_plan() {/,/^}/d' \
+    "$SITE_ROOT/maintenance_scripts/install_tools/_kernel_settings.sh" > "$NH/maintenance_scripts/install_tools/_kernel_settings.sh"
+out="$(JOINERY_HOUSEKEEPING_ROOT="$T/kernel_old" bash "$NH/maintenance_scripts/install_tools/host_housekeeping.sh" 2>&1)"; rc=$?
+chk "a helper with no module list: the run fails saying so, writes no module file, and still writes the settings" \
+    "$rc|$(grep -c 'no list of modules the kernel never loads in ' <<< "$out")|$(grep -c 'unbound variable' <<< "$out")|$(ls "$T/kernel_old/etc/modprobe.d" | grep -c rare-modules)|$(ls "$T/kernel_old/etc/sysctl.d" | grep -c joinery-kernel)" "1|1|0|0|1"
 # A server's 99-security.conf as install.sh wrote it: the run writes it whole.
 printf '# IP Spoofing protection\nnet.ipv4.conf.all.rp_filter = 1\n\n# Control Buffer Overflow attacks\nkernel.randomize_va_space = 2\n' > "$SN"
 JOINERY_HOUSEKEEPING_ROOT="$RK" bash "$SCRIPT" >/dev/null 2>&1

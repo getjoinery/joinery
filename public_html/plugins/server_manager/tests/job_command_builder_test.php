@@ -3331,6 +3331,20 @@ section('The running list\'s words: listening_sockets, container_inventory, mail
 	try { JobCommandBuilder::build_mail_log_summary($rl_old, 24); } catch (Exception $e) { $said = $e->getMessage(); }
 	check(strpos($said, 'mail_log_summary') !== false, 'an agent without the word is told it needs a newer one', $said);
 
+	// kernel_module (agent 1.152.0): one module name and nothing else.
+	check(JobCommandBuilder::build_kernel_module_primitive($rl_node, 'tls') === array('primitive' => 'kernel_module', 'params' => array('module' => 'tls'))
+		&& JobCommandBuilder::build_kernel_module_primitive($rl_node, 'usb-storage')['params']['module'] === 'usb-storage',
+		'kernel_module carries one module name and nothing else');
+	foreach (array('', 'a b', 'tls;id', '../modules', 'tls.ko', '*', "tls\n", str_repeat('m', 65), array('tls'), 7, null) as $bad) {
+		$said = '';
+		try { JobCommandBuilder::build_kernel_module_primitive($rl_node, $bad); } catch (Exception $e) { $said = $e->getMessage(); }
+		check(strpos($said, 'A kernel module is named with') === 0, 'kernel_module refuses the name ' . json_encode($bad), $said);
+	}
+	$said = '';
+	try { JobCommandBuilder::build_kernel_module($rl_old, 'tls'); } catch (Exception $e) { $said = $e->getMessage(); }
+	check(strpos($said, 'kernel_module') !== false, 'an agent without kernel_module is told it needs a newer one', $said);
+	check(JobCommandBuilder::transports_for('kernel_module') === array('primitive'), 'kernel_module has one transport, the primitive');
+
 	// mail_test_send: one required domain, an operate word.
 	$mts = JobCommandBuilder::build_mail_test_send($rl_node, 'Example.com');
 	check($mts === array('primitive' => 'mail_test_send', 'params' => array('domain' => 'example.com')),

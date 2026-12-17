@@ -12,6 +12,7 @@
  *
  * In scope: $node, $page, $session, $base_url, $may_change.
  *
+ * @version 1.19 - Diagnose and repair: Kernel module, whether one named module is loaded and what holds it (kernel_module, agent 1.152.0)
  * @version 1.18 - The machine: Package signatures, what the site's signature check says of each plugin and theme (package_signatures, agent 1.150.11)
  * @version 1.17 - The machine: Vault counts, how the site's vaults are opened, as counts (vault_unlocker_counts)
  * @version 1.16 - The machine: Validations, the site's settings checks (site_validations, agent 1.150.2)
@@ -381,6 +382,7 @@ if (JobCommandBuilder::has_primitive($node, 'site_converger') && count($sc_sites
 $has_schema_probe = JobCommandBuilder::has_primitive($node, 'schema_probe');
 $has_run_installer = $may_change && JobCommandBuilder::has_primitive($node, 'run_installer');
 $has_page_probe = JobCommandBuilder::has_primitive($node, 'page_probe');
+$has_kernel_module = JobCommandBuilder::has_primitive($node, 'kernel_module');
 $has_reclaim = $may_change && JobCommandBuilder::has_primitive($node, 'reclaim_managed_file');
 // Lifting a ban: offered with the jails the node's last host report named.
 $unban_jails = [];
@@ -394,7 +396,7 @@ if ($may_change && JobCommandBuilder::has_primitive($node, 'unban_address')) {
 	}
 }
 $has_unban = (bool)$unban_jails;
-if ($has_schema_probe || $has_run_installer || $has_page_probe || $has_reclaim || $has_unban) {
+if ($has_schema_probe || $has_run_installer || $has_page_probe || $has_reclaim || $has_unban || $has_kernel_module) {
 	$page->begin_box(['title' => 'Diagnose and repair']);
 	echo '<div class="d-flex flex-wrap gap-4">';
 	if ($has_schema_probe) {
@@ -407,6 +409,18 @@ if ($has_schema_probe || $has_run_installer || $has_page_probe || $has_reclaim |
 			'helptext' => 'Whether it exists, its columns and indexes, and its row count. No row is read.']);
 		$fw_sp->submitbutton('btn_schema_probe', 'Describe table', ['class' => 'btn btn-sm btn-outline-secondary']);
 		$fw_sp->end_form();
+		echo '</div>';
+	}
+	if ($has_kernel_module) {
+		echo '<div>';
+		$fw_km = $page->getFormWriter('kernel_module_form', ['action' => $base_url . '&tab=diagnostics']);
+		$fw_km->begin_form();
+		$fw_km->hiddeninput('action', '', ['id' => 'kernel_module_action', 'value' => 'kernel_module']);
+		$fw_km->hiddeninput(SmAdminCsrf::FIELD, '', ['id' => 'kernel_module_csrf', 'value' => SmAdminCsrf::token()]);
+		$fw_km->textinput('module', 'Kernel module', ['placeholder' => 'tls', 'maxlength' => 64,
+			'helptext' => 'Whether this one module is loaded and which loaded modules are built on it. The machine\'s other modules are not read.']);
+		$fw_km->submitbutton('btn_kernel_module', 'Is it loaded?', ['class' => 'btn btn-sm btn-outline-secondary']);
+		$fw_km->end_form();
 		echo '</div>';
 	}
 	if ($has_page_probe) {

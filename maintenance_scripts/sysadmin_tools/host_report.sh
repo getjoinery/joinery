@@ -8,6 +8,9 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.66 - never_load: the modules this machine's kernel never loads, against the machine: which of the
+#                list are loaded anyway, which its file does not refuse, and an entry left off because a
+#                loaded module is built on it. Names from the list and its holders only
 # Version: 1.65 - sshd.deny_users: every DenyUsers value sshd -T prints, a list read like allow_users; a value
 #                that is exactly * (every account refused) is carried as it is
 # Version: 1.64 - installed_leftovers: for a compiled list of things an older version of the platform put on
@@ -1839,6 +1842,66 @@ emit_hardening() {
     printf '{"state":"%s","pinned":%d,"unread":%d,"drift":[%s]}' "$([[ $n -eq 0 ]] && echo ok || echo drift)" "$pinned" "$unread" "$drift"
 }
 
+# The modules this machine's kernel never loads (RARE_MODULES and
+# rare_modules_plan in install_tools/_kernel_settings.sh, which host
+# housekeeping writes to /etc/modprobe.d/joinery-rare-modules.conf), against
+# the machine: {"state":"ok"|"drift","listed":N,"loaded":[NAME],"loaded_count":N,
+# "missing":[NAME],"missing_count":N,"held":[{"name","holders":[NAME],"more":N}],
+# "extra":N}. listed counts the list's entries this machine's file should
+# refuse; loaded names those of them the kernel has loaded anyway (until the
+# next boot); missing names those the file does not refuse; held names an entry
+# left off this machine's file because a loaded module is built on it, with at
+# most NEVER_LOAD_MAX_HOLDERS of those; extra counts the modules the file
+# refuses that the list does not name, never their names. Nothing else about
+# the kernel's modules is read out: no module off the list, no size, state or
+# address. "unknown" in a container, whose kernel is its host's, where the
+# helper is not beside this script, or where /proc/modules cannot be read.
+NEVER_LOAD_MAX_HOLDERS=16
+module_name_ok() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; }
+emit_never_load() {
+    local helper proc conf lines kind name holders h refused expected="" sep
+    local listed=0 loaded="" loaded_n=0 missing="" missing_n=0 held="" held_n=0 extra=0 hl hn more
+    in_container && { printf '"unknown"'; return; }
+    helper="${HOST_REPORT_KERNEL_SETTINGS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../install_tools/_kernel_settings.sh}"  # tests only: another file
+    proc="${HOST_REPORT_PROC_MODULES:-/proc/modules}"                                  # tests only: another file
+    conf="${HOST_REPORT_RARE_MODULES_CONF:-/etc/modprobe.d/joinery-rare-modules.conf}"  # tests only: another file
+    [[ -f "$helper" && -r "$proc" ]] || { printf '"unknown"'; return; }
+    lines="$(bash -c '. "$1" && rare_modules_plan "$2"' _ "$helper" "$proc" 2>/dev/null)" || { printf '"unknown"'; return; }
+    [[ -n "$lines" ]] || { printf '"unknown"'; return; }
+    refused=" $(sed -nE 's/^install ([A-Za-z0-9_-]{1,64}) \/bin\/false$/\1/p' "$conf" 2>/dev/null | sort -u | tr '\n' ' ')"
+    while read -r kind name holders; do
+        module_name_ok "$name" || continue
+        if [[ "$kind" == held ]]; then
+            held_n=$((held_n+1))
+            [[ $held_n -le $MAX_LIST ]] || continue
+            hl=""; hn=0; more=0; sep=""
+            for h in ${holders//,/ }; do
+                module_name_ok "$h" || continue
+                hn=$((hn+1))
+                if [[ $hn -le $NEVER_LOAD_MAX_HOLDERS ]]; then hl+="${sep}\"${h}\""; sep=","; else more=$((more+1)); fi
+            done
+            held+="${held:+,}{\"name\":\"${name}\",\"holders\":[${hl}],\"more\":${more}}"
+            continue
+        fi
+        [[ "$kind" == listed ]] || continue
+        listed=$((listed+1)); expected+=" ${name} "
+        if [[ "$refused" != *" ${name} "* ]]; then
+            missing_n=$((missing_n+1))
+            [[ $missing_n -le $MAX_LIST ]] && missing+="${missing:+,}\"${name}\""
+        fi
+        if awk -v n="$name" '$1 == n { f = 1; exit } END { exit !f }' "$proc" 2>/dev/null; then
+            loaded_n=$((loaded_n+1))
+            [[ $loaded_n -le $MAX_LIST ]] && loaded+="${loaded:+,}\"${name}\""
+        fi
+    done <<< "$lines"
+    for name in $refused; do
+        [[ "$expected" == *" ${name} "* ]] || extra=$((extra+1))
+    done
+    printf '{"state":"%s","listed":%d,"loaded":[%s],"loaded_count":%d,"missing":[%s],"missing_count":%d,"held":[%s],"extra":%d}' \
+        "$([[ $((loaded_n + missing_n + extra)) -eq 0 ]] && echo ok || echo drift)" \
+        "$listed" "$loaded" "$loaded_n" "$missing" "$missing_n" "$held" "$extra"
+}
+
 # The parser jail (install_tools/install_parser_jail.sh, joinery_jail/): one
 # run of a harmless command through it, the way its installer proves it, so a
 # machine whose kernel the launcher refuses (below its Landlock floor), or that
@@ -2390,6 +2453,7 @@ printf '"served_certificates":%s,' "$(emit_served_certificates)"
 printf '"host_restrictions":%s,' "$(emit_host_restrictions)"
 printf '"site_engine":%s,' "$(emit_site_engine)"
 printf '"hardening":%s,' "$(emit_hardening)"
+printf '"never_load":%s,' "$(emit_never_load)"
 printf '"parser_jail":%s,' "$(emit_parser_jail)"
 printf '"containers":%s,' "$(emit_containers)"
 printf '"sites":%s,' "$(emit_sites)"

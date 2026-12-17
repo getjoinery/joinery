@@ -5,6 +5,9 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.196 - process_kernel_module (agent 1.152.0): one named module, held to yes or no, numbers and checked names
+ * @version 1.195 - sanitise_host_report keeps never_load (host_report 1.66): the modules a machine's kernel never
+ *                  loads, against the machine; names from the list and its holders only
  * @version 1.194 - process_rollout_status, process_request_publish (specs/release_from_one_page.md WP4)
  * @version 1.193 - process_package_signatures (agent 1.150.11): a verdict word for core and for each named plugin and
  *                  theme, counts for the rest, each held to its shape. disk_usage keeps a file-backed data root's
@@ -4286,6 +4289,47 @@ HTML;
 	}
 
 	/**
+	 * A kernel_module job's result (agent 1.152.0): whether one named kernel
+	 * module is loaded on the machine and what holds it. Every value is yes or
+	 * no, a count, or a kernel module's name (letters, digits, _ and -, at most
+	 * 64); a holder that is not one is dropped, never escaped, and at most
+	 * HOST_REPORT_NEVER_LOAD_MAX_HOLDERS are kept. A node that read nothing
+	 * says why with one of two words. Pure; the processor test drives it.
+	 */
+	public static function sanitise_kernel_module($d) {
+		$name = function ($v) { return is_string($v) && preg_match('/^[A-Za-z0-9_-]{1,64}\z/', $v); };
+		if (!is_array($d)) {
+			return ['read' => false];
+		}
+		if (($d['read'] ?? null) === false) {
+			return ['read' => false, 'reason' => in_array($d['reason'] ?? null, ['container', 'unreadable'], true) ? $d['reason'] : 'unknown'];
+		}
+		if (($d['read'] ?? null) !== true || !$name($d['module'] ?? null)) {
+			return ['read' => false];
+		}
+		$holders = [];
+		foreach (array_slice(is_array($d['holders'] ?? null) ? array_values($d['holders']) : [], 0, self::HOST_REPORT_NEVER_LOAD_MAX_HOLDERS) as $h) {
+			if ($name($h)) { $holders[] = $h; }
+		}
+		return [
+			'read'         => true,
+			'module'       => $d['module'],
+			'loaded'       => ($d['loaded'] ?? null) === true,
+			'built_in'     => ($d['built_in'] ?? null) === true,
+			'available'    => ($d['available'] ?? null) === true,
+			'holder_count' => self::host_report_count($d['holder_count'] ?? null),
+			'holders'      => $holders,
+			'more'         => self::host_report_count($d['more'] ?? null),
+			'refused'      => ($d['refused'] ?? null) === true,
+		];
+	}
+
+	private static function process_kernel_module($job) {
+		$job->set('mjb_result', json_encode(self::sanitise_kernel_module(self::script_json($job))));
+		$job->save();
+	}
+
+	/**
 	 * A never_do_check job's result (agent 1.106.0): folded into its node by
 	 * NeverDoCheck, which keeps the baseline, the alarm and the review list.
 	 * The job keeps only counts, and its output is dropped: it runs every five
@@ -6548,6 +6592,8 @@ HTML;
 			// The pinned kernel and network settings against the running kernel (host_report 1.29); null from an older node.
 			// A stored report from an older node holds null here, kept null when it is read back (reviewer2 R5).
 			'hardening'                    => (array_key_exists('hardening', $in) && $in['hardening'] !== null) ? self::host_report_hardening($in['hardening']) : null,
+			// The modules the machine's kernel never loads, against the machine (host_report 1.66); null from an older node.
+			'never_load'                   => (array_key_exists('never_load', $in) && $in['never_load'] !== null) ? self::host_report_never_load($in['never_load']) : null,
 			// One run through the parser jail where it is installed (host_report 1.54); null from an older node.
 			'parser_jail'                  => (array_key_exists('parser_jail', $in) && $in['parser_jail'] !== null) ? self::host_report_parser_jail($in['parser_jail']) : null,
 			'containers'                   => array_key_exists('containers', $in) ? self::host_report_containers($in['containers']) : null,
@@ -7201,6 +7247,53 @@ HTML;
 			'pinned' => self::host_report_count($in['pinned'] ?? null),
 			'unread' => self::host_report_count($in['unread'] ?? null),
 			'drift'  => $drift,
+		);
+	}
+
+	/** A never_load module holder list is kept this long; the node counts the rest in more. */
+	const HOST_REPORT_NEVER_LOAD_MAX_HOLDERS = 16;
+
+	/**
+	 * The modules a machine's kernel never loads, against the machine
+	 * (host_report 1.66), as the plane keeps it: unknown for anything not its
+	 * shape (a container, whose kernel is its host's). A name is a kernel
+	 * module's, letters, digits, _ and - and at most 64 long; anything else is
+	 * dropped, never escaped. loaded names the list's entries the kernel has
+	 * loaded anyway, missing those the machine's file does not refuse, held an
+	 * entry left off because a loaded module is built on it, extra how many
+	 * modules the file refuses beyond the list. A node that says drift while
+	 * naming nothing is still drift.
+	 */
+	public static function host_report_never_load($in) {
+		if (!is_array($in) || !in_array($in['state'] ?? null, array('ok', 'drift'), true)) {
+			return 'unknown';
+		}
+		$names = function ($v, $max) {
+			$out = array();
+			foreach (array_slice(is_array($v) ? array_values($v) : array(), 0, $max) as $n) {
+				if (is_string($n) && preg_match('/^[A-Za-z0-9_-]{1,64}\z/', $n)) { $out[] = $n; }
+			}
+			return $out;
+		};
+		$held = array();
+		foreach (array_slice(is_array($in['held'] ?? null) ? array_values($in['held']) : array(), 0, self::HOST_REPORT_MAX_LIST) as $h) {
+			if (is_array($h) && is_string($h['name'] ?? null) && preg_match('/^[A-Za-z0-9_-]{1,64}\z/', $h['name'])) {
+				$held[] = array(
+					'name'    => $h['name'],
+					'holders' => $names($h['holders'] ?? null, self::HOST_REPORT_NEVER_LOAD_MAX_HOLDERS),
+					'more'    => self::host_report_count($h['more'] ?? null),
+				);
+			}
+		}
+		return array(
+			'state'         => $in['state'],
+			'listed'        => self::host_report_count($in['listed'] ?? null),
+			'loaded'        => $names($in['loaded'] ?? null, self::HOST_REPORT_MAX_LIST),
+			'loaded_count'  => self::host_report_count($in['loaded_count'] ?? null),
+			'missing'       => $names($in['missing'] ?? null, self::HOST_REPORT_MAX_LIST),
+			'missing_count' => self::host_report_count($in['missing_count'] ?? null),
+			'held'          => $held,
+			'extra'         => self::host_report_count($in['extra'] ?? null),
 		);
 	}
 

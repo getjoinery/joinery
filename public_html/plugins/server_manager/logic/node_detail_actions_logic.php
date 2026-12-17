@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.116 - kernel_module: the Diagnostics tab's Kernel module field (agent 1.152.0)
  * @version 1.115 - the settings form saves Deploy order (mgn_rollout_order); a publish reads the node boxes
  * @version 1.114 - publish_upgrade reads the two stage boxes (StagedRolloutRunner::posted_stages)
  * @version 1.113 - the disable_root_login action is gone (specs/remove_emergency_root_access.md)
@@ -290,6 +291,7 @@ class NodeDetailActions {
 		'web_workers'              => 'diagnostics',
 		'vault_unlocker_counts'    => 'diagnostics',
 		'package_signatures'       => 'diagnostics',
+		'kernel_module'            => 'diagnostics',
 		'quiet_check'              => 'diagnostics',
 		'site_validations'         => 'diagnostics',
 		'edge_vs_origin'           => 'diagnostics',
@@ -675,6 +677,12 @@ class NodeDetailActions {
 			case 'schema_probe': {
 				$built = JobCommandBuilder::build_schema_probe($node, trim((string)($_POST['table'] ?? '')));
 				$job = ManagementJob::createFromBuild($node->key, 'schema_probe', $built, null, $uid);
+				return self::jobUrl($job);
+			}
+
+			case 'kernel_module': {
+				$built = JobCommandBuilder::build_kernel_module($node, trim((string)($_POST['module'] ?? '')));
+				$job = ManagementJob::createFromBuild($node->key, 'kernel_module', $built, null, $uid);
 				return self::jobUrl($job);
 			}
 

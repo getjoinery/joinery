@@ -9,7 +9,16 @@ is set up for sign-in: the fingerprints and labels of the SSH keys allowed to
 sign in as root, and which users SSH accepts. Those belong to whoever runs the
 server, not to the site's members. It reports the server's own public addresses
 too (IPv4 and IPv6), so the management node can reach it directly: never a
-private address, and never one on a tunnel, VPN or bridge. It also reports a fixed list of the
+private address, and never one on a tunnel, VPN or bridge. It says whether the
+server's kernel refuses the modules on Joinery's own never-load list: the names
+on that list that are loaded anyway or not refused, and the driver a listed
+module is left loadable for. No other module is named there. The management
+node may also ask about one kernel module by name: whether the kernel has it
+loaded, has it built in or could load it, how many things hold it, the names
+of up to 16 loaded modules built on it, and whether the never-load list
+refuses it. That is never a list of everything loaded, and never a module's
+size, settings or memory address; inside a site container it reads nothing,
+because the kernel there is the host's. It also reports a fixed list of the
 site's own on/off and choice settings (whether debug mode is on, whether HTTPS
 is forced, which server the site takes releases from, its time zone and theme)
 and how the site sends mail; never a setting that holds a key, an address or

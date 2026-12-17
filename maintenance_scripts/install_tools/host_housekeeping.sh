@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.60 - the list of modules the kernel never loads is RARE_MODULES in _kernel_settings.sh (1.2), which
+#                the host report reads too (never_load); a bundle without that file fails the run and writes
+#                no module list
 # Version: 1.59 - the modules the kernel never loads include tls (TLS done in the kernel for a socket that
 #                asks for it): any process could make the kernel load it, and nothing here asks. Apache,
 #                Postfix and PHP do TLS in their own code (CVE-2026-145930). Drivers for some network
@@ -1960,36 +1963,21 @@ section_mark "11. The kernel loads nothing a site can ask for and no machine use
 # earlier run wrote - it is put back byte for byte as kmod shipped it: apt holds
 # back an update to a package whose config file was changed here. An operator's
 # own edits to it are theirs and stay.
-RARE_MODULES=(
-    # Socket families.
-    appletalk atm ax25 netrom rose x25 af_key llc2 rds tipc
-    can can_raw can_bcm can_gw can_isotp can_j1939 bluetooth ieee802154_socket
-    caif_socket nfc kcm qrtr smc rxrpc phonet pn_pep mpls_router
-    # Protocols over IPv4 and IPv6.
-    sctp dccp dccp_ipv4 dccp_ipv6 l2tp_core l2tp_ip l2tp_ip6 l2tp_ppp l2tp_netlink l2tp_eth
-    pppox pppoe pptp
-    # Netlink protocols and families.
-    crypto_user batman_adv gtp macsec
-    # What a TCP socket can ask the kernel to do for it (TCP_ULP).
-    tls
-    # Line disciplines a root process could still load.
-    n_gsm n_hdlc
-)
-# Entries a hardware driver can be built on. One of these that a loaded module
-# holds (the fourth column of /proc/modules) is left off this machine's list,
-# and the run says which module holds it: the driver cannot load without it, so
-# a boot that refused it would bring the machine up without that hardware, a
-# network card among them. Held by sockets alone it is listed like the rest.
-RARE_UNLESS_A_MODULE_HOLDS=(tls)
+# The list itself, and which entries a hardware driver can be built on, are
+# RARE_MODULES and RARE_UNLESS_A_MODULE_HOLDS in _kernel_settings.sh, which the
+# host report reads too. One of the second kind that a loaded module holds is
+# left off this machine's list, and the run says which module holds it.
 PROC_MODULES="${FS_ROOT}/proc/modules"
 # The kernel and network settings, one list for this, the host report and
 # multi_tenant_host.sh check (_kernel_settings.sh beside this script).
 KERNEL_SETTINGS_HELPER="${SCRIPT_DIR}/_kernel_settings.sh"
+# Empty unless the helper sets it: an earlier helper beside this script has no such list.
+RARE_MODULES=()
 if [[ -f "${KERNEL_SETTINGS_HELPER}" ]]; then
     # shellcheck source=_kernel_settings.sh
     . "${KERNEL_SETTINGS_HELPER}"
 else
-    KERNEL_SETTINGS=(); NETWORK_SETTINGS=()
+    KERNEL_SETTINGS=(); NETWORK_SETTINGS=(); RARE_MODULES=()
 fi
 MODPROBE_CONF="${FS_ROOT}/etc/modprobe.d/joinery-rare-modules.conf"
 KMOD_CONF="${FS_ROOT}/etc/modprobe.d/blacklist-rare-network.conf"
@@ -2056,28 +2044,31 @@ if [[ "${IN_CONTAINER}" == 0 && -d "${FS_ROOT}/etc/modprobe.d" ]]; then
         rm -f "${CANDIDATE}"
     fi
     LISTED_MODULES=()
-    for m in "${RARE_MODULES[@]}"; do
-        if [[ " ${RARE_UNLESS_A_MODULE_HOLDS[*]} " == *" ${m} "* && -r "${PROC_MODULES}" ]]; then
-            # /proc/modules: name, size, how many hold it, the modules among them ("-" for none).
-            holders="$(awk -v n="$m" '$1 == n && $4 != "-" { sub(/,$/, "", $4); print $4; exit }' "${PROC_MODULES}")"
-            if [[ -n "${holders}" ]]; then
+    if [[ ${#RARE_MODULES[@]} -gt 0 ]]; then
+        while read -r kind m holders; do
+            if [[ "${kind}" == held ]]; then
                 warn "${m} stays loadable on this machine: the loaded module ${holders} is built on it and could not load at the next boot without it"
-                continue
+            else
+                LISTED_MODULES+=("$m")
             fi
-        fi
-        LISTED_MODULES+=("$m")
-    done
-    CANDIDATE="$(mktemp)"
-    {
-        echo "# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive."
-        echo "# Modules no site and no machine here uses, which any process could otherwise make"
-        echo "# the kernel load: never loaded, not even by modprobe NAME."
-        for m in "${LISTED_MODULES[@]}"; do printf 'install %s /bin/false\nblacklist %s\n' "$m" "$m"; done
-    } > "${CANDIDATE}"
-    if install_file "${MODPROBE_CONF}" "${CANDIDATE}"; then
-        say "wrote ${MODPROBE_CONF}: ${#LISTED_MODULES[@]} modules the kernel never loads"
+        done < <(rare_modules_plan "${PROC_MODULES}")
     fi
-    rm -f "${CANDIDATE}"
+    if [[ ${#RARE_MODULES[@]} -eq 0 ]]; then
+        FAILED=1
+        warn "no list of modules the kernel never loads in ${KERNEL_SETTINGS_HELPER}: it was not written; this machine's support bundle is incomplete"
+    else
+        CANDIDATE="$(mktemp)"
+        {
+            echo "# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive."
+            echo "# Modules no site and no machine here uses, which any process could otherwise make"
+            echo "# the kernel load: never loaded, not even by modprobe NAME."
+            for m in "${LISTED_MODULES[@]}"; do printf 'install %s /bin/false\nblacklist %s\n' "$m" "$m"; done
+        } > "${CANDIDATE}"
+        if install_file "${MODPROBE_CONF}" "${CANDIDATE}"; then
+            say "wrote ${MODPROBE_CONF}: ${#LISTED_MODULES[@]} modules the kernel never loads"
+        fi
+        rm -f "${CANDIDATE}"
+    fi
     if [[ "${RUN_SYSTEM}" == 1 && -r /proc/modules ]]; then
         for m in "${LISTED_MODULES[@]}"; do
             # /proc/modules: name, size, how many hold it.

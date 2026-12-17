@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.69 - kernel_module: whether one named kernel module is loaded and what holds it
  * @version 1.68 - a publish rolled out to its first stage only says so
  * @version 1.67 - package_signatures: what the site's signature check says of core and of each plugin and theme, what is not signed first
  * @version 1.66 - Disk usage: what a file-backed data root sets aside on the main disk beside what is used inside it,
@@ -1031,6 +1032,39 @@ if ($result) {
 			}
 		}
 		echo '</div>';
+		$result_data = null;
+	} elseif (is_array($result_data) && $job_type === 'kernel_module' && array_key_exists('read', $result_data)) {
+		// One named kernel module (agent 1.152.0): loaded or not, and what holds it.
+		echo '<div class="card mb-3"><div class="card-header"><strong>Kernel module</strong> <small class="text-muted">— the one module asked about, and the modules built on it; nothing else about the machine\'s modules</small></div><div class="card-body">';
+		if (empty($result_data['read'])) {
+			$km_why = array(
+				'container'  => 'This agent runs inside a container, whose kernel is its host\'s. Ask the host.',
+				'unreadable' => 'The node could not read which modules its kernel has loaded.',
+			)[$result_data['reason'] ?? ''] ?? 'The node did not answer in a form that could be read.';
+			echo '<span class="text-muted">' . htmlspecialchars($km_why) . '</span>';
+		} else {
+			$km = htmlspecialchars((string)$result_data['module']);
+			if (!empty($result_data['loaded'])) {
+				$km_held = is_int($result_data['holder_count']) ? (int)$result_data['holder_count'] : null;
+				$km_names = array_map('htmlspecialchars', array_map('strval', $result_data['holders']));
+				$km_more = is_int($result_data['more']) && $result_data['more'] > 0 ? ' and ' . (int)$result_data['more'] . ' more' : '';
+				echo '<div><code>' . $km . '</code> is <strong>loaded</strong>. '
+					. ($km_held === null ? 'The node did not say how many things hold it.'
+						: ($km_held === 0 ? 'Nothing holds it.' : $km_held . ' ' . ($km_held === 1 ? 'thing holds' : 'things hold') . ' it.'))
+					. '</div>';
+				echo '<div class="mt-1">' . ($km_names
+					? 'Loaded modules built on it: <code>' . implode('</code>, <code>', $km_names) . '</code>' . $km_more . '.'
+					: 'No loaded module is built on it' . ($km_held ? ': what holds it is a socket, a file or a device in use' : '') . '.') . '</div>';
+			} elseif (!empty($result_data['built_in'])) {
+				echo '<div><code>' . $km . '</code> is <strong>built into this kernel</strong>: always present, never loaded or unloaded, and a never-load entry cannot refuse it.</div>';
+			} else {
+				echo '<div><code>' . $km . '</code> is <strong>not loaded</strong>. '
+					. (!empty($result_data['available']) ? 'This kernel has it and could load it.' : 'This kernel has no module of that name.') . '</div>';
+			}
+			echo '<div class="mt-1 small text-muted">' . (!empty($result_data['refused'])
+				? 'This machine\'s never-load file refuses it.' : 'This machine\'s never-load file does not name it.') . '</div>';
+		}
+		echo '</div></div>';
 		$result_data = null;
 	} elseif (is_array($result_data) && $job_type === 'container_inventory' && !empty($result_data['read'])) {
 		// Every container on the host (agent 1.76.0), install.sh's and not.

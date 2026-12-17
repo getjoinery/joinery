@@ -17,6 +17,7 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.11.0 - kernel_module, module passed through (agent 1.152.0)
  * @version 1.10.0 - an ask naming a parameter its word does not take is refused, naming the ones it takes (KEYS):
  *                   it was dropped unsaid, so disk_usage asked about a path answered about the site tree.
  *                   package_signatures: what the signature check says of each plugin and theme, no parameters
@@ -43,7 +44,7 @@ class ObserveWordAsk {
 		'unit_journal', 'site_converger', 'file_head', 'disk_usage', 'largest_files', 'schema_probe',
 		'page_probe', 'container_inventory', 'listening_sockets', 'site_state_report', 'net_health',
 		'web_workers', 'mailbox_status', 'relay_status', 'quiet_check', 'mail_log_summary', 'site_validations',
-		'vault_unlocker_counts', 'package_signatures',
+		'vault_unlocker_counts', 'package_signatures', 'kernel_module',
 	);
 
 	/**
@@ -63,6 +64,7 @@ class ObserveWordAsk {
 		'page_probe'       => array('page', 'viewer'),
 		'mailbox_status'   => array('domain'),
 		'mail_log_summary' => array('hours'),
+		'kernel_module'    => array('module'),
 	);
 
 	/**
@@ -178,6 +180,9 @@ class ObserveWordAsk {
 			case 'relay_status':        $built = JobCommandBuilder::build_relay_status($node); break;
 			case 'site_validations':    $built = JobCommandBuilder::build_site_validations($node); break;
 			case 'package_signatures':  $built = JobCommandBuilder::build_package_signatures($node); break;
+			case 'kernel_module':
+				$built = JobCommandBuilder::build_kernel_module($node, (string)($in['module'] ?? ''));
+				break;
 			case 'mail_log_summary':
 				$built = JobCommandBuilder::build_mail_log_summary($node, isset($in['hours']) && $in['hours'] !== '' ? $in['hours'] : 24);
 				break;

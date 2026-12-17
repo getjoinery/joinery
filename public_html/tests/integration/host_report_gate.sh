@@ -51,7 +51,7 @@ jv() {
     ' "$1" "$2" "${3:-value}"
 }
 
-KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,mail_helpers,installed_leftovers,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
+KEYS="failed_units,expected_units,fail2ban_jails,ssh_auth_failures_24h,kernel_events_24h,kernel_event_times_24h,conntrack,sshd,root_ssh,disk,disk_pool,data_root_encryption,data_root_provider_layer,data_root_script,data_root_stopped,memory,swap,cpus,php_workers,reboot_required,reboot_required_since,boot_id,last_boot,hostname,mail_helpers,installed_leftovers,addresses,unattended_upgrades_last_run,os,answers,served_certificates,host_restrictions,site_engine,hardening,never_load,parser_jail,containers,sites,site_security,site_refresh,security_pending,package_fixes,services_needing_restart,outbound_limits,mail_gateway,script_version,generated_at"
 
 echo "=== The real run on this box, unprivileged ==="
 if [ "$(id -u)" = "0" ]; then
@@ -568,7 +568,8 @@ fn_src() { sed -n -e '/^safe_name() {/,/^}/p' -e '/^json_str() {.*}$/p' -e '/^js
     -e '/^KERNEL_EVENT_[A-Z]*=/p' -e '/^journal_readable() {/p' -e '/^journal_event_count() {/,/^}/p' \
     -e '/^journal_event_times() {/,/^}/p' -e '/^emit_kernel_event_times() {/,/^}/p' \
     -e '/^LAST_BOOT_END_LINES=/p' -e '/^last_boot_previous_end() {/,/^}/p' -e '/^emit_last_boot() {/,/^}/p' \
-    -e '/^emit_kernel_events() {/,/^}/p' -e '/^emit_hardening() {/,/^}/p' "$SCRIPT"; }
+    -e '/^emit_kernel_events() {/,/^}/p' -e '/^emit_hardening() {/,/^}/p' \
+    -e '/^NEVER_LOAD_MAX_HOLDERS=/p' -e '/^module_name_ok() {.*}$/p' -e '/^emit_never_load() {/,/^}/p' "$SCRIPT"; }
 fn_src > "$T/fns.sh"
 fn() { (PATH="$T/bin:$PATH"; . "$T/fns.sh"; "$@") 2>/dev/null; }
 chk "the functions under test were each found once, and what they read" \
@@ -723,7 +724,48 @@ chk "a loosened setting is drift, naming it, its live value and the pinned one" 
 chk "  and one this run cannot read is unread, not drift" "$(jv "$T/hard.json" hardening.unread)|$(jv "$T/hard.json" hardening.drift count)" "1|1"
 hard "$T/no/_kernel_settings.sh"
 chk "without _kernel_settings.sh beside it: unknown" "$(jv "$T/hard.json" hardening)" "unknown"
-chk "  where it is looked for beside the script, by default" "$(grep -c 'pwd)/../install_tools/_kernel_settings.sh}"' "$SCRIPT")" "1"
+chk "  where it is looked for beside the script, by default, by hardening and never_load each" "$(grep -c 'pwd)/../install_tools/_kernel_settings.sh}"' "$SCRIPT")" "2"
+
+echo "=== The modules the kernel never loads (never_load) ==="
+# A machine as host housekeeping leaves it: every entry refused, none loaded.
+NL="$T/neverload"; mkdir -p "$NL"
+( . "$KS"; for m in "${RARE_MODULES[@]}"; do printf 'install %s /bin/false\nblacklist %s\n' "$m" "$m"; done ) > "$NL/conf"
+NL_ALL="$(grep -c '^install ' "$NL/conf")"
+printf 'e1000 200000 0 - Live 0xffffffffc0a00000\nnvidia 9000000 40 nvidia_uvm, Live 0xffffffffc0b00000\n' > "$NL/proc"
+nl() { printf '{"never_load":%s}' "$(HOST_REPORT_KERNEL_SETTINGS="${1:-$KS}" HOST_REPORT_PROC_MODULES="$NL/proc" HOST_REPORT_RARE_MODULES_CONF="$NL/conf" fn emit_never_load)" > "$T/nl.json"; }
+nl
+chk "every entry refused and none loaded: ok, the whole list counted, nothing named" \
+    "$(jv "$T/nl.json" never_load.state)|$(jv "$T/nl.json" never_load.listed)|$(jv "$T/nl.json" never_load.loaded count)|$(jv "$T/nl.json" never_load.missing count)|$(jv "$T/nl.json" never_load.held count)|$(jv "$T/nl.json" never_load.extra)" "ok|$NL_ALL|0|0|0|0"
+chk "  no module off the list is read out, and no size or address" "$(grep -c -e 'nvidia' -e 'e1000' -e '0xffff' -e '9000000' "$T/nl.json")" "0"
+printf 'sctp 500000 2 - Live 0xffffffffc0c00000\n' >> "$NL/proc"
+grep -v -x -e 'install can_raw /bin/false' "$NL/conf" > "$NL/conf.new"; mv "$NL/conf.new" "$NL/conf"
+printf 'install floppy /bin/false\ninstall usb-storage /bin/true\nblacklist pcspkr\n' >> "$NL/conf"
+nl
+chk "one loaded anyway, one the file does not refuse, one the file refuses beyond the list: drift, each said" \
+    "$(jv "$T/nl.json" never_load.state)|$(jv "$T/nl.json" never_load.loaded.0)|$(jv "$T/nl.json" never_load.loaded_count)|$(jv "$T/nl.json" never_load.missing.0)|$(jv "$T/nl.json" never_load.missing_count)|$(jv "$T/nl.json" never_load.extra)" "drift|sctp|1|can_raw|1|1"
+chk "  the extra one is counted, never named" "$(grep -c -e 'floppy' -e 'usb-storage' -e 'pcspkr' "$T/nl.json")" "0"
+# tls held by a network card's driver: left off this machine's file, and that is no drift.
+( . "$KS"; for m in "${RARE_MODULES[@]}"; do [ "$m" = tls ] || printf 'install %s /bin/false\nblacklist %s\n' "$m" "$m"; done ) > "$NL/conf"
+printf 'e1000 200000 0 - Live 0x0\ntls 155648 3 mlx5_core,bonding, Live 0x0\n' > "$NL/proc"
+nl
+chk "an entry a loaded driver is built on is held with its holders, off the list, and the machine is ok" \
+    "$(jv "$T/nl.json" never_load.state)|$(jv "$T/nl.json" never_load.listed)|$(jv "$T/nl.json" never_load.held.0.name)|$(jv "$T/nl.json" never_load.held.0.holders.0)|$(jv "$T/nl.json" never_load.held.0.holders.1)|$(jv "$T/nl.json" never_load.held.0.more)|$(jv "$T/nl.json" never_load.loaded count)" "ok|$((NL_ALL - 1))|tls|mlx5_core|bonding|0|0"
+printf 'tls 155648 20 %s Live 0x0\n' "$(for i in $(seq 1 18); do printf 'drv_%s,' "$i"; done)bad.name,\$(id)," > "$NL/proc"
+nl
+chk "  at most 16 holders are named, the rest counted, and one that is no module name is dropped" \
+    "$(jv "$T/nl.json" never_load.held.0.holders count)|$(jv "$T/nl.json" never_load.held.0.more)|$(grep -c -e 'bad.name' -e 'id)' "$T/nl.json")" "16|2|0"
+printf 'tls 155648 3 - Live 0x0\n' > "$NL/proc"
+nl
+chk "tls held by sockets alone belongs on the file: missing, and loaded until the next boot" \
+    "$(jv "$T/nl.json" never_load.state)|$(jv "$T/nl.json" never_load.missing.0)|$(jv "$T/nl.json" never_load.loaded.0)|$(jv "$T/nl.json" never_load.held count)" "drift|tls|tls|0"
+rm "$NL/conf"
+nl
+chk "no file at all: every entry is missing, the first 20 named" \
+    "$(jv "$T/nl.json" never_load.state)|$(jv "$T/nl.json" never_load.missing_count)|$(jv "$T/nl.json" never_load.missing count)" "drift|$NL_ALL|20"
+nl "$T/no/_kernel_settings.sh"
+chk "without _kernel_settings.sh beside it: unknown" "$(jv "$T/nl.json" never_load)" "unknown"
+rm "$NL/proc"; nl
+chk "a /proc/modules this run cannot read: unknown" "$(jv "$T/nl.json" never_load)" "unknown"
 echo "=== The parser jail (parser_jail) ==="
 # The reader alone, pointed at a stub launcher: the real one's answer depends
 # on this box's kernel.
