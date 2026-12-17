@@ -13,6 +13,8 @@
  * card shows what is asking and pairs it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * @version 1.0.7 - the pairing form is a popup behind a Pair a computer button, opened by itself when the app sends a code
+ * @version 1.0.6 - after a pairing the page is the list, with the computer in it and a line saying so
  * @version 1.0.5 - a computer's other models, each offered on this site only when ticked; Working for another site
  * @version 1.0.4 - table cells are text or Markup for the escaping row helper
  * @version 1.0.3 - a Windows PC beside a Mac: the requirements for both, the graphics card in its row
@@ -70,9 +72,19 @@ if (!$enabled) {
 		. '<em>Allow computers running Joinery Local AI</em> in <a href="/admin/admin_settings_plugins?plugin=joinery_ai">Joinery AI settings</a>.</div>';
 }
 
-if ($enabled && $code !== '') {
-	echo '<div class="jy-card jy-mb-3"><div class="jy-card-body">';
+$paired = mb_substr(trim((string)($_GET['paired'] ?? '')), 0, 64);
+if ($enabled && $code === '' && isset($_GET['paired'])) {
+	echo Markup::format('<div class="jy-alert jy-alert-success" role="status">%s is paired. The app picks this up in a few seconds, then downloads its model if it does not have it yet.</div>',
+		$paired !== '' ? $paired : 'The computer');
+}
+
+// The pairing form lives in a popup: the button opens it, and so does arriving
+// from the app with ?code=. assets/js/computers.js moves this box into it.
+if ($enabled) {
+	echo '<p><button type="button" id="aihPairOpen" class="btn btn-primary">Pair a computer</button></p>';
+	echo '<div id="aihPairBox" hidden>';
 	echo '<h3>Pair a computer</h3>';
+	echo '<p class="jy-muted">The Joinery Local AI app shows a code when it asks to pair with this site.</p>';
 	echo '<div id="aihAlert" class="jy-alert" role="status" hidden></div>';
 	echo '<dl id="aihDetails" hidden><dt>Computer</dt><dd id="aihName"></dd><dt>Asked from</dt><dd id="aihIp"></dd></dl>';
 	$formwriter = $page->getFormWriter('aih_pair', array('action' => '/admin/joinery_ai/computers'));
@@ -85,7 +97,7 @@ if ($enabled && $code !== '') {
 	$formwriter->submitbutton('btn_pair', 'Pair this computer');
 	echo ' <button type="button" id="aihDeny" class="btn btn-secondary">Not mine, refuse</button>';
 	$formwriter->end_form();
-	echo '</div></div>';
+	echo '</div>';
 }
 
 $hosts = new MultiAiHost(array('deleted' => false), array('aih_create_time' => 'ASC'));
