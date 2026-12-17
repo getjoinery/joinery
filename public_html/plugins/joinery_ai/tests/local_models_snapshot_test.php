@@ -27,6 +27,7 @@
  *
  * Run: php tests/run.php test-db --filter=joinery_ai_local_models_snapshot
  *
+ * @version 1.2 - answering(): kept across requests, flips with the server
  * @version 1.1 - lastRefreshAnswered and the task's report on a sleeping server
  * @version 1.0
  */
@@ -48,6 +49,7 @@ harness_set_setting_mem('joinery_ai_local_base_url', LMS_BASE);
 
 /** Start from no snapshot at all. */
 function lms_reset(): void {
+	Setting::put(AiLocalModels::ANSWERING_SETTING, '1');
 	Setting::put(AiLocalModels::SNAPSHOT_SETTING, '');
 	Setting::put(AiLocalModels::OFFER_SETTING, '');
 	AiEndpointRegistry::clearCache();
@@ -138,6 +140,7 @@ $calls = [];
 AiLocalModels::refresh();
 check(lms_count($calls, '/api/show') === 0, 'known digests cost no /api/show');
 check(AiLocalModels::lastRefreshAnswered(), 'an answered refresh says so');
+check(AiLocalModels::answering(), 'and the server is kept as answering');
 
 $before = AiLocalModels::current();
 $calls = [];
@@ -146,6 +149,7 @@ AiLocalModels::refresh();
 check(AiLocalModels::current() == $before, 'no answer keeps the snapshot');
 check(lms_count($calls, '/models') === 0, 'no answer never falls back to /v1/models');
 check(!AiLocalModels::lastRefreshAnswered(), 'a refresh with no answer says so, though it returns the kept list');
+check(!AiLocalModels::answering(), 'and the server is kept as not answering');
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/tasks/RefreshLocalModels.php'));
 $task = (new RefreshLocalModels())->run([]);
 check(($task['status'] ?? '') === 'skipped' && strpos((string)($task['message'] ?? ''), 'No answer from the server; kept the last list') === 0,

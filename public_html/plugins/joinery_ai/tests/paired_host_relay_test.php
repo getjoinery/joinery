@@ -168,6 +168,24 @@ $entry = AiEndpointRegistry::model($MODEL);
 check($entry !== null && $entry['endpoint'] === 'paired' && $entry['trust'] === 'local', 'served by the paired endpoint, trust local', json_encode($entry));
 check($entry && $entry['tools'] === true && $entry['thinking'] === 'optional' && $entry['context'] === 262144,
 	'with the facts the computer reported');
+
+// The site's own server lists the same model. While that server answers, the
+// model is its; once it stops answering, the paired computer has it.
+$own_server = 'http://127.0.0.1:1/v1';
+harness_set_setting_mem('joinery_ai_local_base_url', $own_server);
+harness_set_setting_mem(AiLocalModels::SNAPSHOT_SETTING, json_encode(array('base_url' => $own_server, 'source' => 'ollama',
+	'models' => array(array('id' => $MODEL), array('id' => 'only-on-the-server')))));
+harness_set_setting_mem(AiLocalModels::ANSWERING_SETTING, '1');
+AiLocalModels::clearCache(); AiEndpointRegistry::clearCache();
+check((AiEndpointRegistry::model($MODEL)['endpoint'] ?? '') === 'local', 'a model the site\'s own server also lists goes to that server while it answers');
+harness_set_setting_mem(AiLocalModels::ANSWERING_SETTING, '0');
+AiLocalModels::clearCache(); AiEndpointRegistry::clearCache();
+check((AiEndpointRegistry::model($MODEL)['endpoint'] ?? '') === 'paired', 'and to the paired computer once the server stops answering');
+check((AiEndpointRegistry::model('only-on-the-server')['endpoint'] ?? '') === 'local', 'a model only the server has stays listed there');
+harness_set_setting_mem('joinery_ai_local_base_url', '');
+harness_set_setting_mem(AiLocalModels::SNAPSHOT_SETTING, '');
+harness_set_setting_mem(AiLocalModels::ANSWERING_SETTING, '1');
+AiLocalModels::clearCache(); AiEndpointRegistry::clearCache();
 check(AiEndpointRegistry::liveContextWindow('paired', $MODEL) === 24576, 'and the window it is loaded with');
 
 // ===========================================================================

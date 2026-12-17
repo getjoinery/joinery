@@ -1064,7 +1064,12 @@ becomes `joinery_ai_default_model` when that names nothing the site can reach.
 `local`). Its models are what ready computers reported within
 `joinery_ai_paired_host_stale_minutes` (default 10) while their credential is
 live (`AiHost::servedModels()`); their facts come from those reports instead of
-`/api/show`. A model id the `local` endpoint also serves goes to `local`.
+`/api/show`. A model id the `local` endpoint also serves goes to `local` while
+the server at `joinery_ai_local_base_url` answered its last check
+(`AiLocalModels::answering()`, kept in `joinery_ai_local_answering` by the
+refresh that runs every cron tick), and to the paired computer while it did
+not. So a site whose own server is switched off for good is served by its
+paired computer with nothing to change.
 
 **Its own model, and the others.** A computer's own model is always offered. Any
 other model in its Ollama is offered on a site only when an admin ticks it under

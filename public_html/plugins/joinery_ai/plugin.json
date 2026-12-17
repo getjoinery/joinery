@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.17",
+    "version": "0.9.18",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -215,6 +215,12 @@
             "default": "",
             "managed": true,
             "helptext": "What the server at joinery_ai_local_base_url last reported serving, as JSON (base_url, source, models with their facts). Written by AiLocalModels::refresh() every cron tick and by the Test button; a sleeping server leaves it as it was."
+        },
+        {
+            "name": "joinery_ai_local_answering",
+            "default": "1",
+            "managed": true,
+            "helptext": "Whether the server at joinery_ai_local_base_url answered the last time it was asked what it serves (1 or 0). Written by AiLocalModels::refresh() when it changes. While it is 0, a model a paired computer also serves goes to the paired computer."
         },
         {
             "name": "joinery_ai_local_offer_model",

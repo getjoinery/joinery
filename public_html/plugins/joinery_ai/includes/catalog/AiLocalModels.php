@@ -17,6 +17,7 @@
  *
  * See specs/joinery_ai_local_model_autodetect.md.
  *
+ * @version 1.2 - answering(): whether the server answered its last check, kept in joinery_ai_local_answering
  * @version 1.1 - lastRefreshAnswered(): whether the last refresh heard the server, so a caller can
  *   tell a kept list from a fresh one
  * @version 1.0
@@ -25,6 +26,7 @@ class AiLocalModels {
 
     const SNAPSHOT_SETTING = 'joinery_ai_local_models_seen';
     const OFFER_SETTING    = 'joinery_ai_local_offer_model';
+    const ANSWERING_SETTING = 'joinery_ai_local_answering';
     const MAX_MODELS       = 200;
 
     /** @var array|null per-request memo of the stored snapshot */
@@ -127,10 +129,35 @@ class AiLocalModels {
     public static function refresh(): ?array {
         self::$answered = false;
         try {
-            return self::doRefresh();
+            $snap = self::doRefresh();
         } catch (Throwable $e) {
             error_log('AiLocalModels::refresh: ' . $e->getMessage());
-            return self::current();
+            $snap = self::current();
+        }
+        if (self::baseUrl() !== '') {
+            self::noteAnswering(self::$answered);
+        }
+        return $snap;
+    }
+
+    /**
+     * Did the server answer the last time it was asked? Its list is kept while
+     * it does not (it may be asleep), so this is what tells a server that is
+     * there from one that is not: a model a paired computer also serves goes
+     * to the paired computer while this is false (AiEndpointRegistry).
+     */
+    public static function answering(): bool {
+        return (string)Globalvars::get_instance()->get_setting(self::ANSWERING_SETTING) !== '0';
+    }
+
+    /** Keep the answer to answering(); written only when it changes. */
+    private static function noteAnswering(bool $answered): void {
+        if ($answered === self::answering()) return;
+        try {
+            Setting::put(self::ANSWERING_SETTING, $answered ? '1' : '0');
+            AiEndpointRegistry::clearCache();
+        } catch (Throwable $e) {
+            error_log('AiLocalModels::noteAnswering: ' . $e->getMessage());
         }
     }
 

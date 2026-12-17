@@ -30,6 +30,7 @@ class AiCatalogException extends Exception {}
  *
  * See specs/joinery_ai_model_capability_resolution.md §1, §3a, §3b.
  *
+ * @version 1.7 - a model the site's own server and a paired computer both list goes to the paired computer while the server is not answering
  * @version 1.6 - a reference entry matches a name whose colon is a dash (an operator's renamed copy)
  * @version 1.5 - a tag's size in millions (smollm2:135m) is read, so a tiny model grades basic
  * @version 1.4 - models_source local_server: the local endpoint lists what its server last reported
@@ -384,8 +385,13 @@ class AiEndpointRegistry {
         // The operator's own server: whatever it last reported, in the order
         // AiLocalModels keeps (measured, research, then the rest, by id).
         if ((string)($e['models_source'] ?? '') === 'local_server') {
+            // A server that did not answer its last check keeps its list (it
+            // may be asleep), but a model a paired computer is serving goes
+            // there meanwhile, and comes back when the server answers again.
+            $elsewhere = AiLocalModels::answering() ? [] : self::pairedServed();
             $out = [];
             foreach (array_keys(AiLocalModels::models()) as $id) {
+                if (isset($elsewhere[(string)$id])) continue;
                 $out[(string)$id] = self::gradeHostModel((string)$id, $e);
             }
             return $out;
