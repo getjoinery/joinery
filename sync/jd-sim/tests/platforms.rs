@@ -999,3 +999,71 @@ fn a_windows_save_beside_a_backup_with_the_same_bytes_is_not_said() {
     assert!(told.is_empty(), "nothing said: {told:?}");
     assert!(d.store.swap_reports().unwrap().is_empty(), "nothing kept");
 }
+
+fn histories_of_live_files(world: &World) -> Vec<(String, Vec<String>)> {
+    let versions = world.server.all_versions();
+    let mut h: Vec<(String, Vec<String>)> = world
+        .server
+        .files()
+        .into_iter()
+        .filter(|f| !f.trashed)
+        .map(|f| {
+            let bodies = versions
+                .iter()
+                .filter(|v| v.file_id == f.id)
+                .map(|v| String::from_utf8_lossy(&world.server.blob(&v.sha256).unwrap_or_default()).to_string())
+                .collect();
+            (f.name.clone(), bodies)
+        })
+        .collect();
+    h.sort();
+    h
+}
+
+/// An app that keeps one backup saves by deleting the old backup, renaming
+/// the file aside to the backup's name and writing the new file. Each save
+/// is the file's next version, whatever the disk: the old backup's record,
+/// whose file is gone, does not hold the backup's name against the save.
+fn a_rotating_backup_save(platform: Platform, model: Option<jd_sim::FileIds>) -> Vec<(String, Vec<String>)> {
+    let world = World::of(9_974, &[("d", platform)]);
+    let d = world.device("d");
+    if let Some(m) = model {
+        d.fs.file_ids(m);
+    }
+    d.fs.user_write("a.txt", b"the first version");
+    assert!(world.settle().is_some());
+    d.fs.user_rename("a.txt", "a.txt.bak");
+    d.fs.user_write("a.txt", b"the second version");
+    assert!(world.settle().is_some());
+    for body in [&b"the third version"[..], b"the fourth version"] {
+        d.fs.user_remove("a.txt.bak");
+        d.fs.user_rename("a.txt", "a.txt.bak");
+        d.fs.user_write("a.txt", body);
+        assert!(world.settle().is_some());
+    }
+    histories_of_live_files(&world)
+}
+
+#[test]
+fn a_save_that_rotates_its_one_backup_keeps_the_files_history() {
+    let mut lost = Vec::new();
+    for (label, platform, model) in [
+        ("linux", Platform::Linux, None),
+        ("windows", Platform::Windows, None),
+        ("mac", Platform::MacOs, None),
+        ("windows-fat", Platform::Linux, Some(jd_sim::FileIds::DirectorySlot)),
+        ("linux-stick", Platform::Linux, Some(jd_sim::FileIds::MountSession)),
+        ("mac-fat32", Platform::Linux, Some(jd_sim::FileIds::DataCluster)),
+    ] {
+        let h = a_rotating_backup_save(platform, model);
+        let a = h.iter().find(|(n, _)| n == "a.txt").map(|(_, b)| b.clone()).unwrap_or_default();
+        let bak = h.iter().find(|(n, _)| n == "a.txt.bak").map(|(_, b)| b.last().cloned()).flatten();
+        eprintln!("ROT {label}: {h:?}");
+        if a != ["the first version", "the second version", "the third version", "the fourth version"]
+            || bak.as_deref() != Some("the third version")
+        {
+            lost.push((label, h));
+        }
+    }
+    assert!(lost.is_empty(), "the history did not stay with a.txt: {lost:?}");
+}

@@ -963,8 +963,40 @@ fn pair_by<K: Clone + Eq + std::hash::Hash>(
     // a record owns its file until it is forgotten.
     let owned_ids: HashSet<K> = known.iter().filter_map(&own).collect();
     let owned = |i: usize| identity(&observed[i]).is_some_and(|id| owned_ids.contains(&id));
+    // A record whose own file is nowhere on the disk does not hold its path
+    // against a backup reading: its file was deleted, and the name is free
+    // for the file set aside there. An app that keeps one backup deletes the
+    // old one and renames the file onto its name; held by the old backup's
+    // record, the name read the save as the file moving away, the record's
+    // history followed it to the backup's name, and the next save deleted it
+    // (B-ROT). Where a record's file is known by its id, by that id. Read by
+    // bytes, a record whose bytes stand nowhere has no identity; there a
+    // synced record's file is gone when no file holds any bytes it was seen
+    // with and its path holds another record's unedited file, which that
+    // record follows. Never a record not yet sent: it is followed by the id
+    // it was made with, and has no bytes to be missed by. Read by bytes, a
+    // record whose file was moved away and edited in the same pass also
+    // reads as gone: its path takes the file now standing there as its next
+    // version, and the moved file is a new one. No bytes are lost and nothing
+    // goes to the trash; the same history a rotated backup gets on these disks.
+    let file_gone = |k: &KnownLocal| match own(k) {
+        Some(id) => by_identity.get(&id).is_none_or(|v| v.is_empty()),
+        None => {
+            steps == Steps::AtHomeAndFollowed
+                && !k.id.is_provisional()
+                && k.sha256.is_some()
+                && !observed.iter().any(|o| {
+                    k.sha256.as_deref() == Some(o.sha256.as_str()) || k.last_seen_sha.as_deref() == Some(o.sha256.as_str())
+                })
+                && at_path
+                    .get(k.path.as_str())
+                    .and_then(|i| identity(&observed[*i]))
+                    .is_some_and(|id| owned_ids.contains(&id))
+        }
+    };
     let held_paths: HashSet<&str> = known
         .iter()
+        .filter(|k| !file_gone(k))
         .map(|k| k.path.as_str())
         .chain(known.iter().filter_map(|k| k.server_path.as_deref()))
         .chain(awaiting_bytes.iter().map(String::as_str))
