@@ -433,8 +433,26 @@ chk "exit 0" "$rc" "0"
 chk "what a site's web user made a shared host load is never loaded: sctp, can, can_raw" \
     "$(grep -cxE 'install (sctp|can|can_raw) /bin/false' "$MP")|$(grep -cxE 'blacklist (sctp|can|can_raw)' "$MP")" "3|3"
 chk "nor a server's four, nor the line disciplines n_gsm and n_hdlc" "$(grep -cxE 'install (dccp|rds|tipc|n_gsm|n_hdlc) /bin/false' "$MP")" "5"
-chk "nothing a machine here uses: no netfilter, bridge, overlay, IPsec, WireGuard or af_alg" \
-    "$(grep -cE '^(install|blacklist) (nfnetlink|nf_tables|ip_tables|br_netfilter|bridge|llc|stp|overlay|veth|xfrm_user|wireguard|af_alg|af_packet|ipv6)( |$)' "$MP")" "0"
+cp "$MP" "$T/mp.full"
+chk "nor TLS done in the kernel, which a socket could ask for" \
+    "$(grep -cx 'install tls /bin/false' "$MP")|$(grep -cx 'blacklist tls' "$MP")" "1|1"
+chk "nothing a machine here uses: no netfilter, bridge, overlay, IPsec, WireGuard, af_alg or vsock" \
+    "$(grep -cE '^(install|blacklist) (nfnetlink|nf_tables|ip_tables|br_netfilter|bridge|llc|stp|overlay|veth|xfrm_user|esp4|esp6|wireguard|af_alg|af_packet|ipv6|vsock)( |$)' "$MP")" "0"
+# A machine whose network card's driver is built on tls: the driver holds it.
+mkdir -p "$RK/proc"
+printf 'tls 155648 1 mlx5_core, Live 0x0\nmlx5_core 2097152 0 - Live 0x0\nsctp 524288 2 - Live 0x0\n' > "$RK/proc/modules"
+outk="$(JOINERY_HOUSEKEEPING_ROOT="$RK" bash "$SCRIPT" 2>&1)"
+chk "tls a loaded driver is built on stays loadable there, and the run names the driver" \
+    "$(grep -cE '^(install|blacklist) tls( |$)' "$MP")|$(grep -c 'tls stays loadable on this machine: the loaded module mlx5_core is built on it' <<< "$outk")" "0|1"
+chk "every other entry is still refused there, sctp held by sockets among them" \
+    "$(grep -cx 'install sctp /bin/false' "$MP")|$(grep -c '^install ' "$MP")" "1|$(( $(grep -c '^install ' "$T/mp.full") - 1 ))"
+# tls held by sockets alone (a process doing TLS in the kernel) is refused like the rest.
+printf 'tls 155648 3 - Live 0x0\n' > "$RK/proc/modules"
+JOINERY_HOUSEKEEPING_ROOT="$RK" bash "$SCRIPT" >/dev/null 2>&1
+chk "tls no module holds is refused, loaded or not" "$(grep -cx 'install tls /bin/false' "$MP")" "1"
+rm -rf "$RK/proc"
+JOINERY_HOUSEKEEPING_ROOT="$RK" bash "$SCRIPT" >/dev/null 2>&1
+chk "and the list is whole again where nothing is loaded" "$(cmp -s "$T/mp.full" "$MP" && echo same)" "same"
 chk "line disciplines are refused as a class" "$(grep -cx 'dev.tty.ldisc_autoload = 0' "$SC")" "1"
 chk "unprivileged BPF off; the kernel log and userfaultfd kept from unprivileged processes" \
     "$(grep -cxE 'kernel.unprivileged_bpf_disabled = 1|kernel.dmesg_restrict = 1|vm.unprivileged_userfaultfd = 0' "$SC")" "3"
