@@ -26,8 +26,9 @@ class SmPublishing {
 	 * three readers take the setting alone: the Upgrades menu item
 	 * (plugin.json settingActivate), and root's security_check.sh and
 	 * install_package_fixes.sh, which read stg_settings for a box's
-	 * package-fix role (a box holding the release signing key is the issuer
-	 * whatever the setting says; any other is a mirror only with it on). With
+	 * package-fix role (the box root_node names, holding a signing key, is
+	 * the issuer whatever the setting says; any other is a mirror only with it
+	 * on). With
 	 * the setting on, all of them and isUpgradeServer() give one answer.
 	 */
 	public static function say_so(): string {

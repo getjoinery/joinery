@@ -123,9 +123,11 @@ if [ "$CMD" = status ]; then
     exit 0
 fi
 
-# Does this box issue or mirror the package fix channel? It holds the release
-# signing key (config/agent_signing_key: the box that logs releases), or its
-# site serves releases (the upgrade_server_active setting).
+# May this box issue or mirror the package fix channel? It holds a signing key
+# (config/agent_signing_key: the box releases come from, or a site that passes
+# them on with a key of its own), or its site serves releases (the
+# upgrade_server_active setting). The runner started here asks which
+# (PackageFixAuto::role()), and does nothing on a box that is neither.
 pfa_role_here() {
     local site config name user pass value
     site="$(cd "${HERE}/../.." 2> /dev/null && pwd)" || return 1

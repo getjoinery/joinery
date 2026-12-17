@@ -4,6 +4,9 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.11 - a box is the channel's issuer only when its root_node names its own site and it holds a signing
+#                key (as PackageFixAuto::role() has it): a site that passes releases on holds a key of its own and
+#                is a mirror, so a named test site takes the set being tested
 # Version: 1.10 - a publisher that names test sites (testsites= in its CHANNEL) takes the set every machine has
 #                (channel-wide/), never the one being tested: a fix is not tried on the box that signs releases
 # Version: 1.9 - the state says when this box takes only its own served copy of the channel (channel_role=issuer
@@ -359,18 +362,28 @@ verify_channel() {  # DIR
     return 2
 }
 
+# A host name as DeploymentHelper::normalizeDeploymentHost() reduces it: lower
+# case, no scheme, path, port or leading www.
+plain_host() {
+    printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -d '[:space:]' | sed -E 's#^[a-z][a-z0-9+.-]*://##; s#/.*$##; s#:[0-9]+$##; s#^www\.##'
+}
+
 # This copy's site's role for the channel, by what it is, not by what folder
-# happens to exist: issuer (it holds the release signing key: the box that
-# logs releases), mirror (its site serves releases others upgrade from:
-# upgrade_server_active), none (a node, a container host's bundle copy), or
-# unknown: the copy has a site whose database could not be asked now.
+# happens to exist, by the rule PackageFixAuto::role() has: issuer
+# (the one box releases come from: its root_node setting names its own site,
+# and it holds a signing key), mirror (its site serves releases others upgrade
+# from: upgrade_server_active), none (a node, a container host's bundle copy),
+# or unknown: the copy has a site whose database could not be asked now.
+# A signing key alone is not the issuer: a site that passes releases on holds
+# a key pair of its own. One difference from role(): this asks only that the
+# key file is there, where role() asks whether the key may sign this tree
+# (TreeManifestPublisher::signsItsOwnTree()); root loads no plugin class.
 ask_channel_role() {
-    local site config name user pass value
+    local site config name user pass rows root here serves
     if [[ -n "$TROOT" ]]; then
         printf '%s' "${PACKAGE_FIXES_ROLE:-none}"; return 0
     fi
     site="$(cd "$HERE/../.." 2>/dev/null && pwd)" || { echo none; return 0; }
-    [[ -f "$site/config/agent_signing_key" ]] && { echo issuer; return 0; }
     config="$site/config/Globalvars_site.php"
     if [[ -f "$config" && -f "$HERE/_config_value.php" ]] && command -v php > /dev/null && command -v psql > /dev/null; then
         name="$(php "$HERE/_config_value.php" "$config" dbname 2>/dev/null)"
@@ -378,12 +391,20 @@ ask_channel_role() {
         pass="$(php "$HERE/_config_value.php" "$config" dbpassword 2>/dev/null)"
         if [[ -n "$name" && -n "$user" ]]; then
             # Asked and off is none; not asked at all is unknown (reviewer2 B31).
-            if ! value="$(PGPASSWORD="$pass" PGCONNECT_TIMEOUT=10 psql -h localhost -U "$user" -d "$name" -tAX \
-                    -c "SELECT stg_value FROM stg_settings WHERE stg_name = 'upgrade_server_active'" 2>/dev/null)"; then
+            if ! rows="$(PGPASSWORD="$pass" PGCONNECT_TIMEOUT=10 psql -h localhost -U "$user" -d "$name" -tAX -F '=' \
+                    -c "SELECT stg_name, stg_value FROM stg_settings WHERE stg_name IN ('upgrade_server_active', 'root_node', 'webDir')" 2>/dev/null)"; then
                 echo unknown; return 0
             fi
-            value="$(printf '%s' "$value" | tr -d '[:space:]')"
-            [[ "$value" == 1 || "$value" == true ]] && { echo mirror; return 0; }
+            if [[ -f "$site/config/agent_signing_key" ]]; then
+                root="$(plain_host "$(printf '%s\n' "$rows" | sed -n 's/^root_node=//p' | head -n 1)")"
+                # webDir as Globalvars reads it: the config file's, else the setting's.
+                here="$(php "$HERE/_config_value.php" "$config" webDir 2>/dev/null)"
+                [[ -n "${here//[[:space:]]/}" ]] || here="$(printf '%s\n' "$rows" | sed -n 's/^webDir=//p' | head -n 1)"
+                here="$(plain_host "$here")"
+                [[ -n "$root" && "$root" == "$here" ]] && { echo issuer; return 0; }
+            fi
+            serves="$(printf '%s\n' "$rows" | sed -n 's/^upgrade_server_active=//p' | head -n 1 | tr -d '[:space:]')"
+            [[ "$serves" == 1 || "$serves" == true ]] && { echo mirror; return 0; }
         else
             echo unknown; return 0
         fi

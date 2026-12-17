@@ -658,5 +658,37 @@ chk "a publisher that names none takes its own channel/, as before" \
 rm -rf "$LOC"
 unset PACKAGE_FIXES_VERIFY
 
+# The role itself, asked of a site's real settings (ask_channel_role): the two
+# functions are run over a stand-in site tree, with a stand-in psql answering
+# for its database.
+RS="$T/rolesite"; mkdir -p "$RS/config" "$RS/maintenance_scripts/install_tools" "$T/rolebin"
+cp "$ROOT/maintenance_scripts/install_tools/_config_value.php" "$RS/maintenance_scripts/install_tools/"
+printf '%s\n' '<?php' "\$this->settings['dbname'] = 'x';" "\$this->settings['dbusername'] = 'x';" "\$this->settings['dbpassword'] = 'x';" \
+    "\$this->settings['webDir'] = 'Here.example';" > "$RS/config/Globalvars_site.php"
+printf '%s\n' '#!/bin/sh' '[ -f "$ROLE_ROWS" ] || exit 2' 'cat "$ROLE_ROWS"' > "$T/rolebin/psql"; chmod 755 "$T/rolebin/psql"
+{ echo "HERE='$RS/maintenance_scripts/install_tools'; TROOT=''"
+  sed -n '/^plain_host() {/,/^}/p; /^ask_channel_role() {/,/^}/p' "$SCRIPT"
+  echo 'ask_channel_role'; } > "$T/role.sh"
+role() {  # KEY(yes|no) ROWS...
+    local key="$1"; shift
+    rm -f "$RS/config/agent_signing_key"; [ "$key" = yes ] && : > "$RS/config/agent_signing_key"
+    printf '%s\n' "$@" > "$T/rolerows"
+    ROLE_ROWS="$T/rolerows" PATH="$T/rolebin:$PATH" bash "$T/role.sh"
+}
+chk "the box releases come from, holding a key, is the issuer" \
+    "$(role yes 'root_node=https://www.here.example/' 'upgrade_server_active=1')" "issuer"
+chk "a site that passes releases on holds a key of its own and is a mirror" \
+    "$(role yes 'root_node=origin.example' 'upgrade_server_active=1')" "mirror"
+chk "a key and no origin named is no issuer" "$(role yes 'upgrade_server_active=0')" "none"
+chk "the origin with no key is a mirror when it serves releases" \
+    "$(role no 'root_node=here.example' 'upgrade_server_active=1')" "mirror"
+sed -i "/webDir/d" "$RS/config/Globalvars_site.php"
+chk "a config with no webDir takes the setting's, as Globalvars does" \
+    "$(role yes 'root_node=here.example' 'webDir=HERE.example' 'upgrade_server_active=0')" "issuer"
+chk "and with none anywhere is no issuer" "$(role yes 'root_node=here.example' 'upgrade_server_active=1')" "mirror"
+chk "a node is none" "$(role no 'upgrade_server_active=0')" "none"
+chk "a database that cannot be asked is unknown, key or not" \
+    "$(rm -f "$T/rolerows"; : > "$RS/config/agent_signing_key"; ROLE_ROWS="$T/rolerows" PATH="$T/rolebin:$PATH" bash "$T/role.sh")" "unknown"
+
 echo "RESULT: ${passed} passed, ${failed} failed"
 [ "$failed" -eq 0 ]
