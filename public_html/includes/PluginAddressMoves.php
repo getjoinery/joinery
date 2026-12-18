@@ -20,7 +20,8 @@
  *     in the rich text people write (pages, posts, products, events, event
  *     sessions, locations, lists, videos, forum categories, email templates,
  *     unsent emails); plain text that mentions an address is left alone;
- *   - a page component's setting whose whole value is an old address;
+ *   - a page component's setting whose whole value is an old address, and
+ *     the links inside a setting that holds HTML (a custom HTML block);
  *   - links in stored email templates that became variables their senders
  *     fill (the footers' *event_withdraw_url*, the subscription emails'
  *     *billing_url* and *subscriptions_url*).
@@ -36,6 +37,7 @@
  * (the address checks in tests/unit/plugin_address_literals_test.php allow
  * this file by name).
  *
+ * @version 1.7.0 - links inside a block setting that holds HTML are rewritten too; stamp 6 runs every move over the blocks again
  * @version 1.6.1 - a row is installed when it has an install id, not an install time (the sync stamps one on every row)
  * @version 1.6.0 - pages moved into joinery_pages (ADOPT, stamp 5); each ADOPT entry names its area word, and absentPluginWord() lets the homepage tell a moved plugin's page that is not here
  * @version 1.5.2 - a row the sync registered but never installed is installed before activation (review B2)
@@ -54,7 +56,15 @@ class PluginAddressMoves {
 	const SETTING = 'plugin_address_moves_done';
 
 	/** The newest stamp a move carries: a site holding it has had every move. */
-	const STAMP = '5';
+	const STAMP = '6';
+
+	/**
+	 * The stamp the blocks' HTML settings were first read in. Before it only
+	 * a setting whose whole value was one address was rewritten, so a link
+	 * inside a custom HTML block kept its old address; a site holding an
+	 * older stamp runs every move over the blocks once more.
+	 */
+	const BLOCK_HTML_STAMP = 6;
 
 	/**
 	 * Features that moved out of core into a plugin: plugin => [a table
@@ -336,6 +346,15 @@ class PluginAddressMoves {
 		}
 
 		if (self::columnExists($dblink, 'pac_page_contents', 'pac_config')) {
+			// A site from before BLOCK_HTML_STAMP has every move run over its
+			// blocks: the links inside their HTML were never read. A link
+			// already at its new address is left as it is, so a setting
+			// rewritten before is not changed again.
+			$after = self::$after;
+			if ($after > 0 && $after < self::BLOCK_HTML_STAMP) {
+				self::$after = 0;
+				self::$plan = null;
+			}
 			$rows = $dblink->query("SELECT pac_page_content_id, pac_config FROM pac_page_contents WHERE pac_config IS NOT NULL")->fetchAll(PDO::FETCH_NUM);
 			$update = $dblink->prepare('UPDATE pac_page_contents SET pac_config = ? WHERE pac_page_content_id = ?');
 			foreach ($rows as list($id, $json)) {
@@ -350,6 +369,10 @@ class PluginAddressMoves {
 					$update->execute(array(json_encode($config, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), $id));
 					$changed['pac_page_contents.pac_config'] = ($changed['pac_page_contents.pac_config'] ?? 0) + 1;
 				}
+			}
+			if (self::$after !== $after) {
+				self::$after = $after;
+				self::$plan = null;
 			}
 		}
 
@@ -441,13 +464,22 @@ class PluginAddressMoves {
 		return $out;
 	}
 
-	/** A decoded JSON value with each string that is a link to an old address rewritten. */
+	/** A decoded JSON value with each string that is a link to an old address, and each link inside one that holds HTML, rewritten. */
 	private static function rewriteValues($value, bool &$moved) {
 		if (is_string($value)) {
 			$new = self::rewriteLink($value);
 			if ($new !== null) {
 				$moved = true;
 				return $new;
+			}
+			// A setting that holds HTML (a custom HTML block) carries its
+			// links inside it.
+			if (strpos($value, '<') !== false) {
+				$html = self::rewriteHtml($value);
+				if ($html !== $value) {
+					$moved = true;
+					return $html;
+				}
 			}
 			return $value;
 		}

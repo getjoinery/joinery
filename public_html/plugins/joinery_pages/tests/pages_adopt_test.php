@@ -16,13 +16,14 @@
  *  - a site already holding stamp 5 is left alone;
  *  - pages and the setting on, stamp 4, the row the sync registered but
  *    never installed: the plugin is installed (install id and time) and
- *    switched on, and the site holds stamp 5;
+ *    switched on, and the site holds the newest stamp;
  *  - the manifest is published with releases, so upgrade.php can fetch it
  *    for a site that lacks it (B8).
  *
  * Runs on the test database (harness_test_mode); the plugin's state, the
  * settings and the rows it made there are put back when it ends.
  *
+ * @version 1.2 - the site ends holding the newest stamp, whatever it is
  * @version 1.1 - the registered row carries the install time the sync stamps
  * @version 1.0
  */
@@ -146,7 +147,7 @@ check(PluginHelper::isPluginActive($NAME), 'the plugin is on');
 $installed = $db->prepare('SELECT plg_installed_time IS NOT NULL AND plg_install_id IS NOT NULL FROM plg_plugins WHERE plg_name = ?');
 $installed->execute(array($NAME));
 check((bool)$installed->fetchColumn(), 'a row the sync registered (an install time, no install id) is installed: it has an install id');
-check($setting_of('plugin_address_moves_done') === '5', 'the site holds stamp 5', (string)$setting_of('plugin_address_moves_done'));
+check($setting_of('plugin_address_moves_done') === PluginAddressMoves::STAMP, 'the site holds the newest stamp', (string)$setting_of('plugin_address_moves_done'));
 $page = Page::get_by_link($slug);
 check($page && $page->get_url() === '/page/' . $slug, 'the page keeps its address', $page ? (string)$page->get_url() : 'not found');
 check(PluginAddressMoves::runOnce() === null, 'it runs once');

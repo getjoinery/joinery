@@ -26,6 +26,7 @@
  * run in a child (fixtures/route_in_child.php) with settings changed in its
  * memory only.
  *
+ * @version 1.4 - STAMP counts the blocks' HTML pass (PluginAddressMoves 1.7.0)
  * @version 1.3 - step 4 (+ review F1: no core or theme file loads a missing plugin file): core's plans page, the offers registry, the upgrade prompt; change-tier at the store's account area
  * @version 1.2 - step 3: the moved pages answer at their areas, old addresses nowhere, R7, the stored-link rewrite (R10)
  * @version 1.1 - core's route table is one return of literals and closures (review F11)
@@ -492,7 +493,8 @@ if (PluginAreas::declared('store') && PluginAreas::declared('event_manager')) {
 	foreach (PluginAddressMoves::ADOPT as $adopt) {
 		$max = max($max, (int)$adopt[2]);
 	}
-	check((string)$max === PluginAddressMoves::STAMP, 'STAMP is the newest stamp a move or an adoption carries');
+	$max = max($max, PluginAddressMoves::BLOCK_HTML_STAMP);
+	check((string)$max === PluginAddressMoves::STAMP, 'STAMP is the newest stamp a move, an adoption or the blocks\' HTML pass carries');
 	check(PluginAddressMoves::rewriteHtml('<form action="/checkout"><a href=/cart_confirm>x</a></form>') === '<form action="/basket/checkout"><a href=/basket/confirm>x</a></form>',
 		'a form action and an unquoted link are rewritten too, the unquoted one left unquoted');
 	check(PluginAddressMoves::rewriteHtml('see ?action=/checkout now <img src="/x?action=/checkout">') === 'see ?action=/checkout now <img src="/x?action=/checkout">',
