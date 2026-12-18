@@ -54,11 +54,14 @@
  * Two narrow ways past the write-guard exist, and both are claims made at a
  * named call site, not exemptions for a table:
  *
- *   consentToValues() — the owner approved an action whose literal arguments
- *     they were shown. Those exact values (and any piece of one, such as a
- *     trimmed or length-capped copy) may be written in the clear while the
- *     process is hot on that owner alone. A value that merely CONTAINS one is
- *     still refused. The one caller is ActionQueue's approve step.
+ *   consentToValues() — values the person supplied themselves and that
+ *     did not come out of anything opened: the literal arguments of an action
+ *     the owner approved after being shown them, and the names of the files a
+ *     writer uploaded with a message. Those exact values (and any piece of
+ *     one, such as a trimmed or length-capped copy) may be written in the
+ *     clear while the process is hot on that owner alone. A value that merely
+ *     CONTAINS one is still refused. The callers are ActionQueue's approve
+ *     step and MailboxSender::storeUploadedPart().
  *
  *   contentFree() — a write built only from metadata (closed vocabularies,
  *     numbers, digests), the database twin of the mail boundary's
@@ -78,6 +81,7 @@
  * egressGated() (hot OR a caller-declared durable restriction), while the
  * write-guard keeps asking isHot() alone.
  *
+ * @version 1.12 - consentToValues() has a second caller: the names of a sent message's uploaded files
  * @version 1.11 - direct_capability: DirectCapability's DNS cache row is a declared content-free write
  * @version 1.10 - email_outbox: the outbox row of a content-free send is a declared content-free write
  * @version 1.9 - mail_read_audit: MailboxReadAudit's foreign-read rows are a declared content-free write (mail_access_hardening WP1)
@@ -271,7 +275,9 @@ class SealedEgressGuard {
 	}
 
 	/**
-	 * The owner approved an action and was shown its literal arguments: every
+	 * Values the person supplied themselves, none of them out of anything
+	 * opened here: an approved action's literal arguments as the owner was
+	 * shown them, or the names of the files a writer uploaded. Every
 	 * string among them may be written in the clear for the rest of this
 	 * process, as may any piece of one (the destination trims and caps). It
 	 * counts only while the process is hot on that owner ALONE — consent from

@@ -428,6 +428,158 @@ check(intval($db->query("SELECT COUNT(*) FROM ima_inbound_message_attachments WH
 	'the orphaned inline part is pruned when its cid leaves the body');
 $std_drafts->deleteDraft($att_did);
 
+// ── A saved part that cannot be read refuses the send ────────────────────────
+section('Send: a saved attachment that cannot be read');
+
+$send_did = intval($std_drafts->saveDraft(array('alias_id' => $std_alias,
+	'to' => 'a@x.com', 'subject' => 'Send with saved parts', 'body_html' => '<p>see cid:pic2</p>'))['draft_id']);
+$good_att = $mk_att($send_did, false, null);
+$send_row = new InboundEmailMessage($send_did, TRUE);
+$attach_stored = new ReflectionMethod('MailboxSender', 'attachStoredAttachments');
+$attach_inline = new ReflectionMethod('MailboxSender', 'attachStoredInline');
+$added = $attach_stored->invoke($sender_probe, new EmailMessage(), $send_row, null);
+check($added > 0, 'a readable saved attachment is attached', (string)$added);
+
+// Its file goes away under it: the send says so instead of going without it.
+$lose_file = function ($att_id) {
+	$att = new InboundMessageAttachment($att_id, TRUE);
+	$file = new File(intval($att->get('ima_fil_file_id')), TRUE);
+	SystemBase::rule_checked_write(function () use ($file) { $file->soft_delete(); });
+};
+$lose_file($good_att);
+$refused = '';
+try {
+	$attach_stored->invoke($sender_probe, new EmailMessage(), $send_row, null);
+} catch (MailboxSenderException $e) {
+	$refused = $e->getMessage();
+}
+check(strpos($refused, 'doc.pdf') === 0 && strpos($refused, 'nothing was sent') !== false,
+	'an unreadable saved attachment refuses the send and names the file', $refused);
+
+$bad_inline = $mk_att($send_did, true, 'pic2');
+$lose_file($bad_inline);
+$refused = '';
+try {
+	$attach_inline->invoke($sender_probe, new EmailMessage(), $send_row, '<p>see cid:pic2</p>', null, 0);
+} catch (MailboxSenderException $e) {
+	$refused = $e->getMessage();
+}
+check(strpos($refused, 'pic.png') === 0, 'an unreadable saved inline image the body shows refuses the send', $refused);
+$quiet = true;
+try {
+	$attach_inline->invoke($sender_probe, new EmailMessage(), $send_row, '<p>no image</p>', null, 0);
+} catch (MailboxSenderException $e) {
+	$quiet = false;
+}
+check($quiet, 'an inline image the body no longer shows is left out without complaint');
+
+// A reply that quoted sealed mail has opened it, so the write guard is on. The
+// Sent copy still keeps an uploaded part whose name is long.
+$long_name = str_repeat('quarterly-report-', 5) . 'final.pdf';
+$viewer_prop = new ReflectionProperty('MailboxSender', 'viewer');
+$viewer_prop->setAccessible(true);
+$viewer_prop->setValue($sender_probe, $std_viewer);
+$persist_part = new ReflectionMethod('MailboxSender', 'persistSealedPart');
+$track_part = function ($att) {
+	harness_register_row('ima_inbound_message_attachments', 'ima_inbound_message_attachment_id', (int)$att->key);
+	$f = new File(intval($att->get('ima_fil_file_id')), TRUE);
+	harness_register_model('File', (int)$f->key);
+	return $f;
+};
+// Run $work with the write guard on, as after $owners' sealed mail was opened.
+$while_hot = function (array $owners, callable $work) {
+	$out = array('value' => null, 'error' => '');
+	SealedEgressGuard::isolate(function () use (&$out, $owners, $work) {
+		foreach ($owners as $o) SealedEgressGuard::noteScopeOpened($o);
+		SealedEgressGuard::markHot('test:a quoted sealed message');
+		try {
+			$out['value'] = $work();
+		} catch (Throwable $e) {
+			$out['error'] = get_class($e) . ': ' . substr($e->getMessage(), 0, 120);
+		}
+	});
+	return $out;
+};
+$part_bytes = function () { return 'PDFBYTES-' . bin2hex(random_bytes(8)); };
+
+// An unsealed row, one owner's mail open.
+$r = $while_hot(array($std_uid), function () use ($persist_part, $sender_probe, $send_did, $long_name, $part_bytes) {
+	return $persist_part->invoke($sender_probe, $send_did, $part_bytes(), $long_name,
+		'application/pdf', 'upload:9', null, false, null, false);
+});
+check(strlen($long_name) > 64 && $r['value'] !== null && $r['value']->get('ima_filename') === $long_name,
+	'a Sent copy keeps a long-named upload after sealed mail was opened', $r['error']);
+if ($r['value'] !== null) {
+	$kept_file = $track_part($r['value']);
+	check(strpos((string)$kept_file->get('fil_name'), 'quarterly') === false,
+		'its File is stored under a neutral name', (string)$kept_file->get('fil_name'));
+}
+
+// A sealed row of a Private mailbox (a DEK, not browser-sealed): the shape of
+// a reply from a sealed mailbox.
+$part_dek = random_bytes(32);
+$r = $while_hot(array($std_uid), function () use ($persist_part, $sender_probe, $send_did, $long_name, $part_bytes, $part_dek) {
+	return $persist_part->invoke($sender_probe, $send_did, $part_bytes(), $long_name,
+		'application/pdf', 'upload:10', null, false, $part_dek, false);
+});
+check($r['value'] !== null && $r['value']->get('ima_filename') === $long_name && $r['value']->get('ima_is_sealed'),
+	'a sealed Sent copy keeps a long-named upload after sealed mail was opened', $r['error']);
+if ($r['value'] !== null) {
+	$sealed_file = $track_part($r['value']);
+	check(strpos((string)$sealed_file->get('fil_name'), 'quarterly') === false
+		&& (string)$sealed_file->get('fil_type') === 'application/pdf',
+		'its File has a neutral name and the part\'s type', $sealed_file->get('fil_name') . ' ' . $sealed_file->get('fil_type'));
+}
+
+// Two owners' mail open: no declaration counts, so the row keeps the name cut.
+$r = $while_hot(array($std_uid, $std_uid + 1000000), function () use ($persist_part, $sender_probe, $send_did, $long_name, $part_bytes) {
+	return $persist_part->invoke($sender_probe, $send_did, $part_bytes(), $long_name,
+		'application/pdf', 'upload:11', null, false, null, false);
+});
+$cut = $r['value'] !== null ? (string)$r['value']->get('ima_filename') : '';
+check($cut !== '' && strlen($cut) === 64 && substr($cut, -4) === '.pdf' && strpos($long_name, substr($cut, 0, 60)) === 0,
+	'with two owners\' mail open the part is kept under its name cut to 64 with the extension', $r['error'] . ' ' . $cut);
+if ($r['value'] !== null) $track_part($r['value']);
+check(MailboxSender::nameWithinGuard('short.pdf') === 'short.pdf'
+	&& strlen(MailboxSender::nameWithinGuard(str_repeat('é', 60) . '.docx')) <= 64
+	&& mb_check_encoding(MailboxSender::nameWithinGuard(str_repeat('é', 60) . '.docx'), 'UTF-8'),
+	'a cut name stays whole characters and within the limit');
+
+// A part whose row cannot be written leaves no File behind.
+$files_named = function ($like) use ($db) {
+	$q = $db->prepare('SELECT COUNT(*) FROM fil_files WHERE fil_name LIKE ?');
+	$q->execute(array($like));
+	return intval($q->fetchColumn());
+};
+// Cold, so the File is made under the upload's own name and the row is what fails.
+$orphan_name = 'orphancheck-' . bin2hex(random_bytes(4));
+$orphan_error = '';
+SealedEgressGuard::isolate(function () use (&$orphan_error, $persist_part, $sender_probe, $send_did, $part_bytes, $orphan_name) {
+	try {
+		$persist_part->invoke($sender_probe, $send_did, $part_bytes(), $orphan_name . '.pdf',
+			'application/pdf', 'upload:' . str_repeat('x', 60), null, false, null, false); // ima_mime_part is varchar(40)
+	} catch (Throwable $e) {
+		$orphan_error = get_class($e);
+	}
+});
+check($orphan_error !== '' && strpos($orphan_error, 'Egress') === false && $files_named($orphan_name . '%') === 0,
+	'a part whose row cannot be written takes its File with it', $orphan_error);
+
+// A draft save made with the guard on keeps a long-named upload too.
+$r = $while_hot(array($std_uid), function () use ($std_drafts, $std_alias, $send_did, $long_name, $part_bytes) {
+	return $std_drafts->saveDraft(array('alias_id' => $std_alias, 'draft_id' => $send_did,
+		'to' => 'a@x.com', 'subject' => 'Send with saved parts', 'body_html' => '<p>hello</p>'),
+		array(array('bytes' => $part_bytes(), 'name' => $long_name, 'type' => 'application/pdf')));
+});
+$draft_names = array_map(function ($a) { return $a['filename']; }, (array)($r['value']['attachments'] ?? array()));
+check(in_array($long_name, $draft_names, true), 'a draft saved after sealed mail was opened keeps a long-named upload',
+	$r['error'] . ' ' . json_encode($draft_names));
+foreach ((array)($r['value']['attachments'] ?? array()) as $a) {
+	$row_a = new InboundMessageAttachment(intval($a['id']), TRUE);
+	if ($row_a->key && intval($row_a->get('ima_fil_file_id')) > 0) harness_register_model('File', intval($row_a->get('ima_fil_file_id')));
+}
+$std_drafts->deleteDraft($send_did);
+
 $std_drafts->deleteDraft($authz_did);
 
 harness_finish();

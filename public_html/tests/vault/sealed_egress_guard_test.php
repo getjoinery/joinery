@@ -445,8 +445,10 @@ try {
 			}
 		}
 	}
-	check($callers['consentToValues('] === array('plugins/joinery_ai/includes/ActionQueue.php'),
-		'consent is given only by the action queue\'s approve step',
+	sort($callers['consentToValues(']);
+	check($callers['consentToValues('] === array('plugins/joinery_ai/includes/ActionQueue.php',
+			'plugins/mailbox/includes/MailboxSender.php'),
+		'consent is given only by the action queue\'s approve step and a sent message\'s uploaded file names',
 		implode(', ', $callers['consentToValues(']));
 	sort($callers['contentFree(']);
 	check($callers['contentFree('] === array('data/queued_emails_class.php', 'includes/VaultAudit.php', 'includes/VaultCeremonies.php',

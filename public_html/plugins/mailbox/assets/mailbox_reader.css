@@ -1355,6 +1355,8 @@ button.mbx-setup-banner-btn:disabled { opacity: 0.6; cursor: default; }
 
 /* ── compose maturity: drafts (§ Phase 2) ──────────────────────────────────── */
 .mbx-drafts-entry .mbx-mailbox-addr { font-style: italic; }
+.mbx-attach-chip.mbx-attach-refused { border-color: #f1aeb5; background: #fdf0f1; color: #b42318; max-width: 100%; }
+.mbx-attach-chip.mbx-attach-refused .mbx-attach-chip-size { color: #b42318; }
 .mbx-attach-chip.mbx-attach-saved {
 	background: #eef2f6;
 	border-color: #d7dde3;

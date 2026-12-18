@@ -53,6 +53,11 @@
  * cid-rewritten into the stored/sent HTML). The stored iem_body_plain is derived from
  * the final sanitized HTML.
  *
+ * @version 1.31 - a part saved on a draft whose bytes cannot be read refuses the send (it was skipped);
+ *   a send whose Sent copy could not keep an upload says so in its warning; a Sent copy's part keeps a
+ *   name of any length after sealed mail was opened: storeUploadedPart(), the one writer of an uploaded
+ *   part for a Sent copy and a draft (neutral File name, the name declared the writer's own, cut when
+ *   several owners' mail is open; a part whose row fails takes its File with it)
  * @version 1.30 - quote=in_body: the body already holds the quote or forwarded message as the writer
  *   left it, so none is added; its blockquotes get the quote bar, a forward's inline parts go as
  *   attachments; the quote's date is written in the browser's zone (quote_tz) with the weekday;
@@ -419,7 +424,7 @@ class MailboxSender {
 		}
 		$attempt(MailboxSendAttempt::OUTCOME_SENT, null, intval($stored['id']), $sent_copy);
 		$this->recordForSpamFilter($alias, $mode, $to, $cc, $bcc, $source, intval($stored['id']));
-		$this->storeCopyParts($stored, $uploads, $from_address, $subject, $email);
+		$unkept = $this->storeCopyParts($stored, $uploads, $from_address, $subject, $email);
 		if ($fortress_draft !== null) {
 			try {
 				// loadDraftInScope() checked the mailbox grant and that the viewer wrote it.
@@ -443,7 +448,15 @@ class MailboxSender {
 		// the user chose to keep, so it is added by hand or imported — never as a side
 		// effect of traffic, in either direction.
 
-		return array('ok' => true, 'outbound_id' => $stored['id']);
+		$result = array('ok' => true, 'outbound_id' => $stored['id']);
+		if ($unkept > 0) {
+			// The message left whole; only this site's Sent copy is short. Said, or
+			// the writer reads the Sent copy as what the recipient got.
+			$result['warning'] = 'Your message was sent with all of its attachments. '
+				. ($unkept === 1 ? 'One of them' : $unkept . ' of them')
+				. ' could not be kept in the Sent copy here, so that copy shows fewer than were sent.';
+		}
+		return $result;
 	}
 
 	/**
@@ -1477,16 +1490,11 @@ class MailboxSender {
 		$total = 0;
 		foreach ($manifest as $att) {
 			$fil_id = intval($att->get('ima_fil_file_id'));
-			if ($fil_id <= 0) {
-				continue;
-			}
-			$file = new File($fil_id, TRUE);
-			if (!$file->key || $file->get('fil_delete_time')) {
-				continue;
-			}
-			$bytes = $file->read_bytes('original');
+			$file = $fil_id > 0 ? new File($fil_id, TRUE) : null;
+			$bytes = ($file !== null && $file->key && !$file->get('fil_delete_time'))
+				? $file->read_bytes('original') : null;
 			if ($bytes === null) {
-				continue;
+				throw new MailboxSenderException($this->unreadableStored($att));
 			}
 			$bytes = $this->openStoredAttachmentBytes($draft, $att, $file, $bytes, $dek, $crypto);
 			$total += strlen($bytes);
@@ -1497,6 +1505,13 @@ class MailboxSender {
 				(string)$att->get('ima_content_type') ?: 'application/octet-stream');
 		}
 		return $total;
+	}
+
+	/** What the writer is told when a part saved on the draft cannot be read. */
+	private function unreadableStored(InboundMessageAttachment $att): string {
+		$name = trim((string)$att->get('ima_filename'));
+		return ($name !== '' ? $name : 'An attachment') . ' is saved on this draft but could not be read, so nothing was sent. '
+			. 'Remove it from the draft and attach it again.';
 	}
 
 	/**
@@ -1519,16 +1534,11 @@ class MailboxSender {
 				continue; // not referenced by the body being sent
 			}
 			$fil_id = intval($att->get('ima_fil_file_id'));
-			if ($fil_id <= 0) {
-				continue;
-			}
-			$file = new File($fil_id, TRUE);
-			if (!$file->key || $file->get('fil_delete_time')) {
-				continue;
-			}
-			$bytes = $file->read_bytes('original');
+			$file = $fil_id > 0 ? new File($fil_id, TRUE) : null;
+			$bytes = ($file !== null && $file->key && !$file->get('fil_delete_time'))
+				? $file->read_bytes('original') : null;
 			if ($bytes === null) {
-				continue;
+				throw new MailboxSenderException($this->unreadableStored($att));
 			}
 			$bytes = $this->openStoredAttachmentBytes($draft, $att, $file, $bytes, $dek, $crypto);
 			$added += strlen($bytes);
@@ -1711,9 +1721,11 @@ class MailboxSender {
 	 *
 	 * @param array $stored  storeOutboundRow()'s answer
 	 * @param array $uploads attachUploads()' answer (regular, inline)
+	 * @return int how many uploaded parts this copy does not hold
 	 */
 	private function storeCopyParts(array $stored, array $uploads, string $from_address, string $subject,
-			EmailMessage $email): void {
+			EmailMessage $email): int {
+		$expected = count($uploads['regular'] ?? array()) + count($uploads['inline'] ?? array());
 		$manifest = array();
 		if (!empty($uploads['regular'])) {
 			$manifest = array_merge($manifest,
@@ -1723,8 +1735,9 @@ class MailboxSender {
 			$manifest = array_merge($manifest,
 				$this->persistInlineUploads($stored['id'], $uploads['inline'], $stored['dek'], $stored['for_browser']));
 		}
+		$unkept = max(0, $expected - count($manifest));
 		if (!$stored['for_browser']) {
-			return;
+			return $unkept;
 		}
 		try {
 			InboundEmailMessage::sealFortressDerived(intval($stored['id']), $stored['vault'], $stored['dek'], array(
@@ -1735,8 +1748,8 @@ class MailboxSender {
 			error_log('MailboxSender: could not seal the search text of Sent message ' . $stored['id'] . ': '
 				. $e->getMessage());
 		}
+		return $unkept;
 	}
-
 	/**
 	 * One stored part of a composed row: its bytes sealed under the row DEK
 	 * (the browser's format on a Fortress row), a private File and its ima_ row.
@@ -1751,30 +1764,102 @@ class MailboxSender {
 		if ($sealing) {
 			$bytes = InboundEmailMessage::sealAttachmentBytes($bytes, $dek, $message_id, $part_id, $for_browser);
 		}
-		$stored_type = $for_browser ? InboundEmailMessage::FORTRESS_FILE_TYPE : $mime;
-		$file = File::createFromBytes($bytes,
-			$for_browser ? InboundEmailMessage::fortressAttachmentName($message_id, $part_id) : $name,
-			$stored_type, $this->viewer->getUserId(), array(
-				'fil_private' => true,
-				'fil_source'  => AttachmentByteCustody::FILE_SOURCE,
-			));
-		if ($sealing) {
-			// Magic-byte detection on save() saw ciphertext — restore the type.
-			$file->set('fil_type', substr($stored_type, 0, 128));
-			$file->save();
-		}
-		return InboundMessageAttachment::CreateEntry(array(
-			'ima_iem_inbound_email_message_id' => $message_id,
-			'ima_filename'     => $for_browser ? '' : $name,
+		$row = array(
 			'ima_content_type' => $for_browser ? '' : $mime,
 			'ima_size_bytes'   => $original_size,
 			'ima_mime_part'    => $part_id,
 			'ima_content_id'   => $for_browser ? '' : $content_id,
 			'ima_is_inline'    => $inline,
-			'ima_inline_by_body' => true, // decided by the body it was written with
-			'ima_fil_file_id'  => (int)$file->key,
-			'ima_is_sealed'    => $sealing,
-		));
+		);
+		if ($for_browser) {
+			$row['ima_filename'] = ''; // the name lives in the sealed manifest only
+		}
+		return self::storeUploadedPart($message_id, $part_id, $bytes, $name,
+			$for_browser ? InboundEmailMessage::FORTRESS_FILE_TYPE : $mime,
+			$this->viewer->getUserId(), $sealing, $row);
+	}
+
+	/**
+	 * Store one part a writer uploaded with a message or a draft: its bytes as
+	 * a private File, and the manifest row that names it. The one writer of
+	 * both, for a Sent copy and for a draft.
+	 *
+	 * $name must be the name that came with this request's upload and nothing
+	 * else: it is declared to the write guard as the writer's own.
+	 *
+	 * A request that opened sealed mail (a reply quoting it) has the write
+	 * guard on, which refuses a plain string over its threshold. So:
+	 *  - the File is stored under the message and part it belongs to whenever
+	 *    the part is sealed or the guard is on. Its bytes say nothing of the
+	 *    name, and every reader takes the name from the manifest row;
+	 *  - the row keeps the whole name by declaring it to the guard, which
+	 *    counts while one owner's mail is open. With several owners' open no
+	 *    declaration counts, and the row keeps the name cut to the guard's
+	 *    threshold with its extension.
+	 * A part is stored whole or not at all: a row that cannot be written
+	 * takes its File with it.
+	 *
+	 * @param string $bytes     the bytes as stored (ciphertext when $sealed)
+	 * @param string $file_type the File's type
+	 * @param array  $row       the row's other columns; 'ima_filename' given
+	 *                          here is kept as given (a browser-sealed row's '')
+	 */
+	public static function storeUploadedPart(int $message_id, string $part_id, string $bytes, string $name,
+			string $file_type, int $file_owner_id, bool $sealed, array $row): InboundMessageAttachment {
+		$hot = SealedEgressGuard::isHot();
+		$file = File::createFromBytes($bytes,
+			($sealed || $hot) ? InboundEmailMessage::fortressAttachmentName($message_id, $part_id) : $name,
+			$file_type, $file_owner_id, array(
+				'fil_private' => true,
+				'fil_source'  => AttachmentByteCustody::FILE_SOURCE,
+			));
+		try {
+			if ($sealed) {
+				// Magic-byte detection on save() saw ciphertext — restore the type.
+				$file->set('fil_type', substr($file_type, 0, 128));
+				$file->save();
+			}
+			if (!array_key_exists('ima_filename', $row)) {
+				$row['ima_filename'] = $name;
+				if ($hot) {
+					// The declaration is keyed by the owner whose mail is open, since
+					// that is whose scope the guard weighs the write against. It says
+					// where the name came from, not who approved it, so the writer's
+					// own id (a delegate's, on a shared mailbox) would never match.
+					$open_owner = SealedEgressGuard::ownerUserId();
+					if ($open_owner !== null) {
+						SealedEgressGuard::consentToValues(array($name), $open_owner, 'mail_upload:' . $message_id);
+					} else {
+						$row['ima_filename'] = self::nameWithinGuard($name);
+					}
+				}
+			}
+			return InboundMessageAttachment::CreateEntry(array_merge($row, array(
+				'ima_iem_inbound_email_message_id' => $message_id,
+				'ima_inline_by_body' => true, // decided by the body it was written with
+				'ima_fil_file_id'    => (int)$file->key,
+				'ima_is_sealed'      => $sealed,
+			)));
+		} catch (Throwable $e) {
+			try {
+				SystemBase::rule_checked_write(function () use ($file) { $file->permanent_delete(); });
+			} catch (Throwable $cleanup) {
+				error_log('MailboxSender: File ' . $file->key . ' of a part that could not be stored was not removed: '
+					. $cleanup->getMessage());
+			}
+			throw $e;
+		}
+	}
+
+	/** $name cut to the write guard's threshold, its extension kept. */
+	public static function nameWithinGuard(string $name): string {
+		$limit = SealedEgressGuard::THRESHOLD;
+		if (strlen($name) <= $limit) {
+			return $name;
+		}
+		$ext = pathinfo($name, PATHINFO_EXTENSION);
+		$ext = ($ext !== '' && strlen($ext) <= 12) ? '.' . $ext : '';
+		return mb_strcut($name, 0, $limit - strlen($ext), 'UTF-8') . $ext;
 	}
 
 	/**

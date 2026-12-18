@@ -1374,23 +1374,36 @@ conversation gates only after it actually touches sealed content, and never
 before. Arming restriction does not arm the write-guard, so an ordinary standard
 conversation keeps writing its plaintext transcript normally.
 
-**Approved values.** Approving a sealed AI proposal (`ActionQueue::resolve()`)
-opens its arguments, which makes the approving request hot — yet writing those
-arguments is the whole point: a calendar entry read from protected mail goes on
-the owner's calendar, which is not sealed. The owner was shown the literal
-arguments on the card and said yes, so the approve step calls
-`SealedEgressGuard::consentToValues()` with them. From then on, in that request,
-a long value that is one of those strings, or a piece of one (the destination
-trims and caps), passes. A value that contains an approved string plus anything
-else is still refused, and the consent counts only while the process is hot on
-that owner alone.
+**A person's own values.** `SealedEgressGuard::consentToValues()` declares
+values the person supplied themselves, none of which came out of anything
+opened. From then on, in that request, a long value that is one of those
+strings, or a piece of one (the destination trims and caps), passes. A value
+that contains a declared string plus anything else is still refused, and the
+declaration counts only while the process is hot on that owner alone. It has two
+callers:
+
+- Approving a sealed AI proposal (`ActionQueue::resolve()`) opens its arguments,
+  which makes the approving request hot — yet writing those arguments is the
+  whole point: a calendar entry read from protected mail goes on the owner's
+  calendar, which is not sealed. The owner was shown the literal arguments on
+  the card and said yes, so the approve step declares them.
+- A reply that quotes sealed mail is hot when it stores the files the writer
+  uploaded with it. `MailboxSender::storeUploadedPart()`, the one writer of an
+  uploaded part for a Sent copy and for a draft, declares the upload's file name
+  so the attachment row keeps it whole. The File itself is stored under the
+  message and part it belongs to. With several owners' mail open no declaration
+  counts, and the row keeps the name cut to the guard's threshold with its
+  extension.
 
 **Content-free writes.** `SealedEgressGuard::contentFree($site, $write)` runs a
 write whose call site claims it carries metadata only — closed vocabularies,
 numbers, digests — the database twin of the mail boundary's `CONTENT_FREE`
 assertion. `$site` must be listed in `SealedEgressGuard::CONTENT_FREE_WRITE_SITES`;
-the one site is `vault_audit`, so a vault window that closes on a hot request is
-still recorded. `tests/vault/sealed_egress_guard_test.php` enumerates the callers
+the sites are `vault_audit` (a vault window that closes on a hot request is
+still recorded), `vault_keys` (an account vault row's own key material),
+`mail_read_audit` (the record that someone else's mail was read), `email_outbox`
+(the outbox row of a content-free send) and `direct_capability` (a cached DNS
+answer). `tests/vault/sealed_egress_guard_test.php` enumerates the callers
 of both this and `consentToValues()`.
 
 **Units of work.** `SealedEgressGuard::isolate()` runs one independent unit with

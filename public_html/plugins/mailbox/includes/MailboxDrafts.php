@@ -28,6 +28,8 @@
  * for the browser to open. saveDraft refuses such a mailbox, so a plaintext draft
  * cannot land there.
  *
+ * @version 1.10 - a draft's uploaded part is stored by MailboxSender::storeUploadedPart(), so a save made
+ *   after sealed mail was opened keeps a long-named upload
  * @version 1.9 - draft_state keeps quote (in_body or original); getDraft() returns it and the thread key
  * @version 1.8 - attachment rows are marked ima_inline_by_body: decided by the body they were written with (B5)
  * @version 1.7 - a draft's own purges (discard, a removed part, a dropped inline image) run as
@@ -914,26 +916,14 @@ class MailboxDrafts {
 				if ($crypto !== null) {
 					$stored = $crypto->sealField($bytes, $dek, InboundEmailMessage::attachmentAd($message_id, $part_id));
 				}
-				$file = File::createFromBytes($stored, $name, $mime, $this->viewer->getUserId(), array(
-					'fil_private' => true,
-					'fil_source'  => AttachmentByteCustody::FILE_SOURCE,
-				));
-				if ($crypto !== null) {
-					$file->set('fil_type', substr($mime, 0, 128));
-					$file->save();
-				}
-				InboundMessageAttachment::CreateEntry(array(
-					'ima_iem_inbound_email_message_id' => $message_id,
-					'ima_filename'     => $name,
-					'ima_content_type' => $mime,
-					'ima_size_bytes'   => $original_size,
-					'ima_mime_part'    => substr($part_id, 0, 40),
-					'ima_content_id'   => $is_inline ? $localId : null,
-					'ima_is_inline'    => $is_inline,
-					'ima_inline_by_body' => true, // decided by the body it was written with
-					'ima_fil_file_id'  => (int)$file->key,
-					'ima_is_sealed'    => ($crypto !== null),
-				));
+				MailboxSender::storeUploadedPart($message_id, $part_id, $stored, $name, $mime,
+					$this->viewer->getUserId(), $crypto !== null, array(
+						'ima_content_type' => $mime,
+						'ima_size_bytes'   => $original_size,
+						'ima_mime_part'    => substr($part_id, 0, 40),
+						'ima_content_id'   => $is_inline ? $localId : null,
+						'ima_is_inline'    => $is_inline,
+					));
 			} catch (Throwable $e) {
 				error_log('MailboxDrafts: failed to persist draft upload "' . $name . '" on draft '
 					. $message_id . ': ' . $e->getMessage());

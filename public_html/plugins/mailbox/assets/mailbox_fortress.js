@@ -44,6 +44,7 @@
  * sends: a message leaves as plaintext for its recipients (B10), so a reply
  * carries the quoted source and a forward its parts.
  *
+ * @version 1.26 - saveDraft fails when the server does not hold a part it posted
  * @version 1.25 - an opened list row of a message the member sent carries recipients (its sealed To list)
  * @version 1.24 - a PDF attachment offers the page preview (preview_kind pdf), drawn on this device
  * @version 1.23 - an opened message carries reply_to (sealed at parse, or read from its header block)
@@ -590,6 +591,10 @@ window.MailboxFortress = (function () {
 		// while the save was in flight must not come back.
 		parts.forEach(function (p) { if (ids[p.mime_part] != null) p.id = ids[p.mime_part]; });
 		d.parts = parts.filter(function (p) { return ids[p.mime_part] != null; });
+		// A part this save posted that the server does not hold was not saved:
+		// said, so its file stays with the compose and still goes with a send.
+		var lost = added.filter(function (p) { return ids[p.mime_part] == null; });
+		if (lost.length) throw new Error(lost[0].filename + ' was not kept by the server.');
 		return answer;
 	}
 

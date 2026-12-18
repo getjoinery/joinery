@@ -73,6 +73,10 @@
  * browser by MailboxFortress (mailbox_fortress.js) before the list or a thread
  * renders; their attachments download and preview from bytes opened here, and a
  * mail-vault lock re-renders both from the sealed server copies.
+ * @version 2.73 — Send waits for a draft save still running to finish, however
+ * long, and its button says it is saving attachments meanwhile; a file refused
+ * for size or count stays in the strip as a note and a send asks before going
+ * without it.
  * @version 2.72 — a send whose Sent copy could not be stored closes
  * the compose as sent and shows the server's warning; the send no longer posts
  * a form token (the API call carries X-Joinery-Csrf).
@@ -3755,9 +3759,22 @@
 		var strip = $('#mbx-attach-strip');
 		if (!strip) return;
 		var existing = state.draftAttachments || [];
-		if (!pendingFiles.length && !existing.length) { strip.hidden = true; strip.innerHTML = ''; return; }
+		if (!pendingFiles.length && !existing.length && !refusedFiles.length) { strip.hidden = true; strip.innerHTML = ''; return; }
 		strip.hidden = false;
 		strip.innerHTML = '';
+		// Files that were not attached, each saying why, until the writer removes the note.
+		refusedFiles.forEach(function (r, idx) {
+			var chip = el('span', 'mbx-attach-chip mbx-attach-refused');
+			chip.setAttribute('role', 'alert');
+			chip.appendChild(el('span', 'mbx-attach-chip-name', r.name));
+			chip.appendChild(el('span', 'mbx-attach-chip-size', 'Not attached: ' + r.why));
+			var rm = el('button', 'mbx-attach-chip-remove', '×');
+			rm.type = 'button';
+			rm.setAttribute('aria-label', 'Remove the note about ' + r.name);
+			rm.addEventListener('click', function () { refusedFiles.splice(idx, 1); renderAttachStrip(); });
+			chip.appendChild(rm);
+			strip.appendChild(chip);
+		});
 		// A reopened draft's already-saved attachments (they ride along on send via
 		// draft_id, so they are not re-uploaded here). The × removes the file + its
 		// manifest row from the draft server-side (Fix 3).
@@ -3808,36 +3825,44 @@
 	}
 
 	// Client-side preflight only (fast, friendly message); the server is the
-	// authority and re-validates every file and the running total.
+	// authority and re-validates every file and the running total. A file
+	// refused here stays in the strip as a note (refusedFiles) until the writer
+	// removes it, and a send asks first: a file the writer chose never just
+	// goes missing from the message.
+	var refusedFiles = [];
+
 	function addFiles(list) {
 		var maxFiles = CFG.maxFiles || 10;
 		var maxFileBytes = CFG.maxFileBytes || 10485760;
 		var maxTotalBytes = CFG.maxTotalBytes || 26214400;
-		var total = pendingFiles.reduce(function (sum, f) { return sum + f.size; }, 0);
+		var saved = state.draftAttachments || [];
+		var count = pendingFiles.length + saved.length;
+		var total = pendingFiles.reduce(function (sum, f) { return sum + f.size; }, 0)
+			+ saved.reduce(function (sum, a) { return sum + (Number(a.size_bytes) || 0); }, 0);
 
 		for (var i = 0; i < list.length; i++) {
 			var f = list[i];
-			if (pendingFiles.length >= maxFiles) {
-				showComposeError('Up to ' + maxFiles + ' files per message.');
-				break;
-			}
-			if (f.size > maxFileBytes) {
-				showComposeError('"' + f.name + '" exceeds the ' + fmtBytes(maxFileBytes) + ' per-file limit.');
-				continue;
-			}
-			if (total + f.size > maxTotalBytes) {
-				showComposeError('The attachments exceed the ' + fmtBytes(maxTotalBytes) + ' total size limit.');
-				break;
-			}
+			var why = '';
+			if (count >= maxFiles) why = 'a message takes up to ' + maxFiles + ' files';
+			else if (f.size > maxFileBytes) why = 'over the ' + fmtBytes(maxFileBytes) + ' per-file limit';
+			else if (total + f.size > maxTotalBytes) why = 'it takes the attachments over the ' + fmtBytes(maxTotalBytes) + ' total limit';
+			if (why) { refusedFiles.push({ name: f.name, why: why }); continue; }
 			total += f.size;
+			count++;
 			pendingFiles.push(f);
 		}
 		renderAttachStrip();
 		markDraftDirty();
 	}
 
+	// The files the strip says were not attached, as one sentence; '' for none.
+	function refusedSummary() {
+		return refusedFiles.map(function (r) { return r.name + ' (' + r.why + ')'; }).join('; ');
+	}
+
 	function clearPendingFiles() {
 		pendingFiles = [];
+		refusedFiles = [];
 		renderAttachStrip();
 	}
 
@@ -5965,18 +5990,46 @@
 		var to = document.getElementById('mbx_to').value.trim();
 		if (!to) { showComposeError('Add at least one recipient.'); return; }
 
+		// Already waiting on a save (Enter in a field submits the form again).
+		if (sendWaiting) return;
+		// A file the strip says was not attached: the writer says to go without it.
+		if (refusedFiles.length) {
+			if (!confirm('Not attached: ' + refusedSummary() + '.\n\nSend without ' + (refusedFiles.length === 1 ? 'it' : 'them') + '?')) return;
+			refusedFiles = [];
+			renderAttachStrip();
+		}
 		var btn = document.getElementById('mbx_send');
 		if (btn) btn.disabled = true;
 		clearTimeout(draftTimer);
 
-		// Wait for any in-flight autosave to settle before sending, so the same file
-		// cannot arrive via both this request and a concurrent draft persist (Fix 3).
-		// Bounded: ~250 ms polls up to ~5 s, then proceed regardless.
-		var waited = 0;
+		// A save still running holds the send until it has finished, however long
+		// its uploads take: the send then carries what the save stored plus what
+		// is still unsaved, each file once, and never runs beside a save of the
+		// same draft. The button says so meanwhile. A compose closed while it
+		// waits sends nothing.
+		var label = sendLabel(btn);
+		sendWaiting = true;
 		(function whenSaved() {
-			if (state.draftSaving && waited < 5000) { waited += 250; setTimeout(whenSaved, 250); return; }
+			if (!composeHidden() && state.draftSaving) {
+				sendLabel(btn, 'Saving attachments…');
+				setTimeout(whenSaved, 250);
+				return;
+			}
+			sendWaiting = false;
+			sendLabel(btn, label);
+			if (composeHidden()) { if (btn) btn.disabled = false; return; }
 			sendComposeNow(e, btn);
 		})();
+	}
+	var sendWaiting = false;
+
+	// The Send button's words: read with one argument, written with two.
+	function sendLabel(btn, text) {
+		if (!btn) return '';
+		var input = btn.tagName === 'INPUT';
+		if (text === undefined) return input ? btn.value : btn.textContent;
+		if (input) btn.value = text; else btn.textContent = text;
+		return text;
 	}
 
 	// The send payload: the shared compose payload (rich HTML + plaintext +
