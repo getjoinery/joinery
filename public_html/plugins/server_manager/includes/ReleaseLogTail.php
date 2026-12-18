@@ -46,6 +46,10 @@
  * The state, which the public releases page shows: how far each log has been
  * read, when, every unaccounted entry, and the last key check.
  *
+ * @version 1.7 - read() has the reader fetch bundles several at a time (LogTileReader::readAhead): one at a time,
+ *                240 seconds an hour read about 440,000 entries while the log grew 570,000 (key box 12-17).
+ *                A bundle holding fewer entries than the tree has there is refused and asked for again, never
+ *                marked read (reviewer2 B6)
  * @version 1.6 - an entry a master admin has explained (ReleaseLogExplanation) is no longer unaccounted for
  * @version 1.5 - an entry of the commit map this tree ships is ours too (specs_private_repo D4)
  * @version 1.4 - reads under retired statement keys too (release_keys/retired/statement/, specs/release_key_rotation.md F9)
@@ -215,8 +219,13 @@ class ReleaseLogTail {
 				while ($log['next'] < $target && microtime(true) < $deadline) {
 					$tile = intdiv($log['next'], LogTileReader::ENTRIES_PER_TILE);
 					$base = $tile * LogTileReader::ENTRIES_PER_TILE;
+					$reader->readAhead($origin, $tile, $target);
 					$raw = $reader->bundleRaw($origin, $tile, $target);
 					$end = min(LogTileReader::ENTRIES_PER_TILE, $target - $base);
+					if (count($raw['entries']) < $end) {
+						// An empty or short answer must never mark entries read that were not looked at.
+						throw new TransparencyProofException("its entry bundle {$tile} holds " . count($raw['entries']) . " entries, not the {$end} the tree has there");
+					}
 					foreach ($needles as $needle => $der) {
 						if (strpos($raw['bytes'], $needle) === false) {
 							continue;

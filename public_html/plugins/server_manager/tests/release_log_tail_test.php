@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php safe --filter=release_log_tail
  *
+ * @version 1.4 - a bundle answering with fewer entries than the tree has there is not marked read
  * @version 1.3 - commit map rewrites are entries of ours (ReleaseHistoryMap::loggedEntries)
  * @version 1.2 - a checkpoint smaller than one already seen
  * @version 1.1 - the log keys releases installed, checked against Sigstore's trusted root
@@ -216,5 +217,24 @@ check($map->loggedEntries(array(rlt_p256_der()), array($map_log['origin'] => $ma
 	'not when signed by a key this tree does not hold');
 check($map->loggedEntries(array($map_der), array($map_log['origin'] => $log_der)) === array(),
 	'not when its entry does not prove under the log key');
+
+section('A bundle that answers short is never marked read (reviewer2 B6)');
+
+$size = 1024;
+foreach (array('empty' => 0, 'cut on an entry boundary' => 100) as $what => $kept) {
+	$short = new LogTileReader(function ($url) use ($transport, $kept, $origin) {
+		$res = $transport($url);
+		if ($url !== "https://{$origin}/api/v2/tile/entries/001") { return $res; }
+		$body = '';
+		foreach (array_slice(LogTileReader::bundleEntries($res['body']), 0, $kept) as $e) { $body .= pack('n', strlen($e)) . $e; }
+		return array('status' => 200, 'body' => $body);
+	});
+	$st = array('watching_since' => $t0, 'unaccounted' => array(), 'logs' => array($origin => array('from' => 0, 'next' => 0,
+		'heads' => array(array(1024, $t0)), 'target' => 1024, 'caught_up_at' => null, 'read_at' => null)));
+	$st = ReleaseLogTail::read($short, $st, array($ours), $keys, $ledger, $t0 + 700, $far);
+	check($st['logs'][$origin]['next'] === 256 && $st['logs'][$origin]['caught_up_at'] === null
+		&& strpos((string)$st['last_error'], 'entry bundle 1 holds ' . $kept . ' entries') !== false,
+		'a 200 whose bundle is ' . $what . ': reading stops before it, says so, and is not caught up', json_encode(array($st['logs'][$origin]['next'], $st['last_error'])));
+}
 
 harness_finish();

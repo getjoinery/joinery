@@ -19,6 +19,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_sources_test.php
  *
+ * @version 1.16 - plane:security_fix_pending: a report held until the publishing site's next publish does not read as a check that stopped
  * @version 1.15 - plane:copy_holds_updates: a warning once a site's copy is three days old, since the site takes no release
  *                meanwhile; gone when the copy is finished or discarded
  * @version 1.14 - plane:docker_series: a warning while a host's report shows a newer Docker release series than the installed one
@@ -367,6 +368,25 @@ check($v !== null && $v['severity'] === 'critical' && strpos($v['detail']['Waiti
 $set(array('mgn_last_host_report' => $sp(array($pkg('apache2', true, '2026-10-22T12:50:00Z')),
 	array('checked_at' => '2026-10-22T12:50:00Z', 'checked_ok_at' => '2026-10-22T12:50:00Z', 'at_once_at' => '2026-10-21T03:00:00Z'))));
 check($sfp->evaluate($node, $now) === null, 'a report from the look that first saw a critical fix, read 70 minutes later: nothing (the wait runs to the look)');
+// Publishing box 2026-12-17: a host_report.sh committed after the last publish is not run until the
+// next one, so the last report stands. It showed the check passing; three hours on it read as stopped.
+$set(array('mgn_last_host_report' => $sp(array(), array('checked_at' => '2026-10-22T10:03:00Z', 'checked_ok_at' => '2026-10-22T10:03:00Z')),
+	'mgn_last_host_report_time' => '2026-10-22 10:27:00', 'mgn_script_trust' => 'ok'));
+$v = $sfp->evaluate($node, $now);
+check($v !== null && strpos($v['title'], 'No look for security fixes has passed since') === 0, 'no pass for four hours: a warning', json_encode($v));
+$set(array('mgn_script_trust' => 'unpublished_file'));
+check($sfp->evaluate($node, $now) === null, 'the same on a site whose report is held until its next publish, the report showing a pass: nothing');
+check(strpos($sfp->cleared_text($node), 'held until its next publish') !== false, 'and it clears saying the report is held');
+$set(array('mgn_last_host_report' => $sp(array(), array('checked_at' => gmdate('Y-m-d\TH:i:s\Z', time() - 600), 'checked_ok_at' => gmdate('Y-m-d\TH:i:s\Z', time() - 600))),
+	'mgn_last_host_report_time' => gmdate('Y-m-d H:i:s', time() - 300)));
+check(strpos($sfp->cleared_text($node), 'held until') === false,
+	'a site in that state for another script, its reports still arriving, clears with the ordinary words (reviewer2 D1)', $sfp->cleared_text($node));
+$set(array('mgn_last_host_report' => $sp(array(), array('checked_at' => '2026-10-22T10:03:00Z', 'checked_ok_at' => '2026-10-22T10:03:00Z')),
+	'mgn_last_host_report_time' => '2026-10-22 13:50:00'));
+$v = $sfp->evaluate($node, $now);
+check($v !== null && strpos($v['title'], 'No look for security fixes') === 0, 'a report that itself shows no pass for over three hours still raises there', json_encode($v));
+$set(array('mgn_script_trust' => 'ok', 'mgn_last_host_report_time' => null));
+
 $set(array('mgn_last_host_report' => $sp(array($pkg('apache2', true, '2026-10-22T12:58:00Z')))));
 $v = $sfp->evaluate($node, $now);
 check($v !== null && $v['severity'] === 'critical' && $v['title'] === '1 critical security fix was still not installed at the next hourly check',

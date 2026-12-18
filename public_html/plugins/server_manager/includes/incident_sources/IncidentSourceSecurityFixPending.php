@@ -24,8 +24,18 @@
  * hour, until the next report, though the fix was installed a minute later.
  * A machine that stops looking is the third case.
  *
+ * The third case reads the plane's clock, so it needs reports that keep
+ * coming. One thing stops them by design: on the site that publishes
+ * releases, a host_report.sh committed after the last publish is not run by
+ * the agent until the next publish re-signs the tree (mgn_script_trust
+ * unpublished_file, a warning on the node page). A report that showed the
+ * check passing, on a node in that state, is a report that stopped, not a
+ * check that stopped, and raises nothing (held_report()).
+ *
  * Clears when a report shows none of these.
  *
+ * @version 1.3 - no "no look has passed" from a report held until this site's next publish: a host_report.sh
+ *                commit froze the publishing box's report and raised it falsely three hours later (12-17)
  * @version 1.2 - a wait is measured to the machine's last look, not to the plane's clock: a report sent between
  *                seeing a critical fix and installing it raised a false critical an hour later (getjoinery 11-26)
  * @version 1.1 - a kernel package still waiting after a day is a nightly run that failed, and counts (reviewer2 G3)
@@ -118,7 +128,7 @@ class IncidentSourceSecurityFixPending implements IncidentSource {
 		if ($r['scheduled']) {
 			$since = $r['checked_ok_at'] !== '' ? $r['checked_ok_at'] : $r['installed_at'];
 			$t = $since !== '' ? strtotime($since) : false;
-			if ($t !== false && $now - $t > self::STALE_SECONDS) {
+			if ($t !== false && $now - $t > self::STALE_SECONDS && !self::held_report($node, $t)) {
 				return array(
 					'title'    => 'No look for security fixes has passed since ' . $since,
 					'severity' => IncidentRecord::SEVERITY_WARNING,
@@ -133,7 +143,29 @@ class IncidentSourceSecurityFixPending implements IncidentSource {
 		return null;
 	}
 
+	/**
+	 * Whether the node's last report is one held back until this site's next
+	 * publish that showed the check passing when it was made: the node is in
+	 * unpublished_file, and the last pass ($passed) was within STALE_SECONDS
+	 * of the report. A report that already showed a stale check still raises.
+	 */
+	public static function held_report(ManagedNode $node, int $passed): bool {
+		if ((string)$node->get('mgn_script_trust') !== 'unpublished_file') {
+			return false;
+		}
+		$at = trim((string)$node->get('mgn_last_host_report_time'));
+		$at = $at !== '' ? strtotime($at . ' UTC') : false;
+		return $at !== false && $at - $passed <= self::STALE_SECONDS;
+	}
+
 	public function cleared_text(ManagedNode $node): string {
+		// Said only where evaluate() held its tongue for this reason: the same test.
+		$r = self::reading($node);
+		$since = $r !== null && $r['scheduled'] ? ($r['checked_ok_at'] !== '' ? $r['checked_ok_at'] : $r['installed_at']) : '';
+		$t = $since !== '' ? strtotime($since) : false;
+		if ($t !== false && time() - $t > self::STALE_SECONDS && self::held_report($node, $t)) {
+			return 'This site\'s host report is held until its next publish, because a script was changed here after the last one. The last report showed the hourly check passing.';
+		}
 		return 'The latest host report shows no security fix waiting past its time.';
 	}
 }

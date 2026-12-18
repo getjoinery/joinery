@@ -343,7 +343,9 @@ where it stopped) reads every new entry of each log nodes trust
 (`release_keys/log/` and the logs the last logged release installed). It
 starts on each log at our first logged entry there, or where the log stood
 when it was first read. It reads only up to a checkpoint seen at least ten
-minutes earlier, so a publish has always recorded its entry first. Each entry
+minutes earlier, so a publish has always recorded its entry first. Entry
+bundles are fetched sixteen at a time (`LogTileReader::readAhead()`), which
+reads the log several times faster than it grows. Each entry
 bundle is searched for the base64 of every statement key (`release_keys/statement/`,
 the retired ones in `release_keys/retired/statement/`, which no node trusts and a
 thief holding one would log with, and the keys nodes hold); an entry whose verifier is one of them is checked

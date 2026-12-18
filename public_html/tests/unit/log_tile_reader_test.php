@@ -99,6 +99,57 @@ check(ltr_refusal(function () use ($reader, $origin, $tree_size) { $reader->entr
 	'an entry past the end of the tree is refused');
 check(ltr_refusal(function () use ($reader) { $reader->entry('not a host/', 1, 10); }) !== null, 'an origin that is not a host is refused');
 
+section('Reading ahead: the full bundles a reader in order asks for next');
+
+$mk = function ($t) { $e = 'bundle ' . $t; return pack('n', strlen($e)) . $e; };
+$ahead_base = "https://{$origin}/api/v2/tile/entries/";
+$one_calls = array();
+$many_calls = array();
+$drop = array();   // tiles the batch leaves out, as a failed transfer is
+$one = function ($url) use (&$one_calls, $ahead_base, $mk) {
+	$one_calls[] = $url;
+	for ($t = 0; $t < 40; $t++) {
+		if ($url === $ahead_base . LogTileReader::tilePath($t)) { return array('status' => 200, 'body' => $mk($t)); }
+	}
+	return array('status' => 404, 'body' => '');
+};
+$many = function (array $urls) use (&$many_calls, &$drop, $ahead_base, $mk) {
+	$many_calls[] = $urls;
+	$out = array();
+	for ($t = 0; $t < 40; $t++) {
+		$u = $ahead_base . LogTileReader::tilePath($t);
+		if (in_array($u, $urls, true) && !in_array($t, $drop, true)) {
+			$out[$u] = $t === 7 ? array('status' => 500, 'body' => 'no') : array('status' => 200, 'body' => $mk($t));
+		}
+	}
+	return $out;
+};
+$size = 20 * 256 + 5;   // 20 full bundles and a partial one
+$ar = new LogTileReader($one, $many);
+$drop = array(3);
+$read = array();
+for ($t = 0; $t < 20; $t++) {
+	$ar->readAhead($origin, $t, $size);
+	$read[] = $ar->bundleRaw($origin, $t, $size)['entries'][0];
+}
+check($read === array_map(function ($t) { return 'bundle ' . $t; }, range(0, 19)), 'every bundle comes back as the log serves it, in order');
+check(count($many_calls) === 2 && count($many_calls[0]) === LogTileReader::AHEAD && count($many_calls[1]) === 4
+	&& $many_calls[1][0] === $ahead_base . LogTileReader::tilePath(16) && end($many_calls[1]) === $ahead_base . LogTileReader::tilePath(19),
+	'twenty full bundles are fetched in two batches, and the partial newest one is never in a batch', json_encode(array_map('count', $many_calls)));
+check($one_calls === array($ahead_base . LogTileReader::tilePath(3), $ahead_base . LogTileReader::tilePath(7)),
+	'a bundle the batch failed on, or answered other than 200, is asked for on its own', json_encode($one_calls));
+$one_calls = array(); $many_calls = array();
+$last = new LogTileReader($one, $many);
+$last->readAhead($origin, 19, $size);
+check($many_calls === array(), 'one full bundle left is not a batch');
+$plain = new LogTileReader($one);
+$plain->readAhead($origin, 0, $size);
+check($plain->bundleRaw($origin, 0, $size)['entries'][0] === 'bundle 0' && count($one_calls) === 1,
+	'a reader given a transport and no batch transport fetches nothing ahead');
+$thrower = new LogTileReader($one, function () { throw new RuntimeException('down'); });
+$thrower->readAhead($origin, 0, $size);
+check($thrower->bundleRaw($origin, 1, $size)['entries'][0] === 'bundle 1', 'a batch that throws leaves every bundle to be asked for on its own');
+
 section('Sigstore\'s trusted root');
 
 $tuf = function ($method, $url, $body) use ($fx) {
