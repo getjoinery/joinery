@@ -17,7 +17,7 @@ run the whole thing.
 
 ---
 
-## Encrypted mail, specifically
+## Self hosted, encrypted mail is our specialty
 
 Each member gets an encryption identity — a keypair whose secret half never
 touches the disk unwrapped. Incoming mail is sealed to that key on arrival.
@@ -51,7 +51,7 @@ and leave the rest off.
 
 ## Install
 
-On a fresh Ubuntu 24.04 or 26.04 server, bare metal or Docker:
+On a fresh Ubuntu 26.04 server, bare metal or Docker:
 
 ```bash
 bash maintenance_scripts/install_tools/install.sh
