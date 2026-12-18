@@ -24,6 +24,9 @@ harness_boot();
 require_once(PathHelper::getIncludePath('plugins/server_manager/includes/FleetBackupPolicy.php'));
 require_once(PathHelper::getIncludePath('plugins/server_manager/includes/FleetBackupRetention.php'));
 
+// The health cases below are about the node: the task that sends the runs is on.
+FleetBackupPolicy::assume_task_state('on');
+
 /** A stand-in for a job row: is_due asks it when it was created and, for a retry, how it ended. */
 class FbsJob {
 	private $fields;
@@ -366,6 +369,30 @@ $h = NodeMonitorHealth::fleet_backup_health($health_node(array(
 )), $policy);
 check(!$h['is_problem'],
 	'a shelf not listed since the claimed run casts no verdict', $h['label']);
+
+section('A schedule is not carried out while the Fleet Backups task is paused or off');
+
+$fresh = $health_node(array(
+	'mgn_backup_shelf_checked_time' => gmdate('Y-m-d H:i:s', $now - 600),
+	'mgn_backup_shelf_newest_time'  => gmdate('Y-m-d H:i:s', $now - 7000),
+));
+FleetBackupPolicy::assume_task_state('off');
+$h = NodeMonitorHealth::fleet_backup_health($fresh, $policy);
+check($h['is_problem'] && $h['kind'] === 'stopped' && $h['reason'] === NodeMonitorHealth::TASK_OFF,
+	'task never activated: a node backed up an hour ago reads as stopped at once', json_encode($h));
+check(strpos($h['label'], 'Fleet Backups task is switched off here') !== false && strpos($h['detail'], 'Activate it under Admin > System > Scheduled Tasks') !== false,
+	'and the words name the task and where it is activated', $h['label'] . ' | ' . $h['detail']);
+FleetBackupPolicy::assume_task_state('paused');
+$h = NodeMonitorHealth::fleet_backup_health($fresh, $policy);
+check($h['is_problem'] && $h['kind'] === 'stopped' && strpos($h['label'], 'is paused here') !== false && strpos($h['detail'], 'Resume it') !== false,
+	'task paused: stopped, and the words say resume', $h['label'] . ' | ' . $h['detail']);
+$h = NodeMonitorHealth::fleet_backup_health($health_node(array('mgn_last_backup_time' => null, 'mgn_last_backup_outcome' => null)), $policy);
+check(strpos($h['detail'], 'never been backed up from here') !== false, 'a node never backed up says so in the same verdict', $h['detail']);
+FleetBackupPolicy::assume_task_state('on');
+$h = NodeMonitorHealth::fleet_backup_health($fresh, $policy);
+check(!$h['is_problem'], 'task on: the same node is healthy', $h['label']);
+$task_json = json_decode(file_get_contents(PathHelper::getIncludePath('plugins/server_manager/tasks/FleetBackupRun.json')), true);
+check(!empty($task_json['activate_on_install']), 'the task is switched on when Server Manager is installed, as the enabled fleet default expects');
 
 section('One missed night is not a stopped node while the next run is under way (dev.getjoinery.com, 2026-12-03)');
 

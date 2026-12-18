@@ -13,6 +13,9 @@
  * It also reports backup recovery problems on this management node
  * (backup_recovery_problems), which the dashboard shows.
  *
+ * @version 1.33 - fleet_backup_health() asks first whether the Fleet Backups task is on here: while it is paused
+ *                 or off no run is sent, and the node reads as stopped at once, with reason TASK_OFF (the
+ *                 publishing box took over two sites and backed up neither for two days, 2026-12-18)
  * @version 1.32 - a site we build on its buyer's own domain, installing or built, that waits for their address record
  *                 is pending, not misconfigured: it raised a monitoring incident on every new own-domain site (2026-12-15)
  * @version 1.31 - a daily backup is overdue two days and RUN_GRACE_SECONDS after the last success, not two days to the
@@ -906,13 +909,16 @@ class NodeMonitorHealth {
 	/**
 	 * Where one node's fleet backups stand. Besides the card's state, label,
 	 * detail and is_problem, 'kind' says which incident it is: failed (the last
-	 * run failed), stopped (backups are not happening: no recovery key, never,
+	 * run failed), stopped (backups are not happening: the task is off, no recovery key, never,
 	 * not landing, or overdue), unverified (taken, but not proven whole: a
 	 * suspiciously small run, an incomplete stored backup, or verification
 	 * failed, stale or never done), or ok.
 	 */
 	/** fleet_backup_health()'s 'reason' for a node that holds no proven recovery key of its own. */
 	const NO_RECOVERY_KEY = 'no_recovery_key';
+
+	/** fleet_backup_health()'s 'reason' when this management node's Fleet Backups task is paused or off. */
+	const TASK_OFF = 'task_off';
 
 	/** How long the run that follows one missed night has to finish before a daily node's backups count as stopped. */
 	const RUN_GRACE_SECONDS = 10800;
@@ -922,6 +928,23 @@ class NodeMonitorHealth {
 
 		$last    = $node->get('mgn_last_backup_time');
 		$outcome = (string)$node->get('mgn_last_backup_outcome');
+
+		// Asked before anything about the node. The schedule is carried out by
+		// one task on this management node, and while that task is paused or
+		// off no run is ever sent: a recent last backup is only how long ago
+		// it stopped. Said at once, with the one place it is put right, and
+		// not two days later as an overdue node.
+		$task = FleetBackupPolicy::task_state();
+		if ($task !== 'on') {
+			$is = $task === 'paused' ? 'paused' : 'switched off';
+			$r = self::kind(self::result('backups', 'Cannot be backed up: the Fleet Backups task is ' . $is . ' here',
+				'This management node sends no scheduled backup to any node while its Fleet Backups task is ' . $is . '. '
+				. ($task === 'paused' ? 'Resume' : 'Activate') . ' it under Admin > System > Scheduled Tasks. '
+				. ($last ? 'The last backup of this node from here was ' . self::humanize(time() - strtotime($last . ' UTC')) . ' ago.'
+					: 'This node has never been backed up from here.'), true), 'stopped');
+			$r['reason'] = self::TASK_OFF;
+			return $r;
+		}
 
 		// Asked first, and without a grace period. Every backup seals to the
 		// recovery key the NODE holds and has proven — nothing is supplied from

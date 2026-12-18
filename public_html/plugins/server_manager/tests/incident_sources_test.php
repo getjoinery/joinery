@@ -833,6 +833,7 @@ section('Backups: one kind at a time, as the dashboard judges');
 
 $backup_sources = array('failed' => new IncidentSourceBackupFailed(), 'stopped' => new IncidentSourceBackupsStopped(),
 	'unverified' => new IncidentSourceBackupUnverified());
+FleetBackupPolicy::assume_task_state('on');
 $holding = function () use ($backup_sources, $node): array {
 	$out = array();
 	foreach ($backup_sources as $kind => $src) {
@@ -857,6 +858,18 @@ $set(array('mgn_create_time' => gmdate('Y-m-d H:i:s', time() - 3 * 86400)));
 check($holding() === array('stopped'), 'Past its first two days, the same node opens it', json_encode($holding()));
 // From here on the node holds a proven key, so each case is judged on its runs.
 $set(array('mgn_last_status_data' => array('backup_recovery_state' => 'proven'), 'mgn_backup_recovery_fpr' => str_repeat('ab', 16)));
+// The task that sends the runs is paused or off on this management node: the
+// node's backups have stopped from that moment, whatever its last run says
+// (the publishing box, 2026-12-18).
+$set(array('mgn_last_backup_outcome' => 'success', 'mgn_last_backup_time' => gmdate('Y-m-d H:i:s', time() - 3600),
+	'mgn_create_time' => gmdate('Y-m-d H:i:s', time() - 3600)));
+FleetBackupPolicy::assume_task_state('off');
+IncidentBackupVerdict::forget();
+$v = $backup_sources['stopped']->evaluate($node);
+check($holding() === array('stopped') && $v['severity'] === 'critical' && strpos($v['title'], 'Fleet Backups task is switched off here') !== false,
+	'Fleet Backups task off: a new node backed up an hour ago opens backups stopped at once, naming the task', json_encode($v));
+FleetBackupPolicy::assume_task_state('on');
+$set(array('mgn_create_time' => gmdate('Y-m-d H:i:s', time() - 3 * 86400)));
 $kinds_seen = array();
 foreach (array(
 	array('failed', gmdate('Y-m-d H:i:s', time() - 3600)),

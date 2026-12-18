@@ -13,6 +13,7 @@
  * on that site's schedule, under its own key, and are not this management node's
  * to schedule, count or alarm about.
  *
+ * @version 1.12 - task_state(): whether the Fleet Backups task that sends the runs is on, paused or off here
  * @version 1.11 - a server its owner added is backed up only while the bundle pays for its site (not_included())
  * @version 1.10 - a failed run in the slot is tried once more an hour after it finished (is_due's earlier_job)
  * @version 1.9 - a node whose agent moved away is not eligible: nothing here reaches it
@@ -113,6 +114,31 @@ class FleetBackupPolicy {
 			}
 		}
 		return $out;
+	}
+
+	/** The scheduled task that sends every backup this policy schedules. */
+	const TASK_CLASS = 'FleetBackupRun';
+
+	/** @var ?string what task_state() found, held for the request */
+	private static $task_state = null;
+
+	/**
+	 * Whether the Fleet Backups task runs on this management node: 'on',
+	 * 'paused' (its row is there and not active) or 'off' (never activated,
+	 * or deactivated). A schedule is only a wish while it is not 'on': no
+	 * run is sent, whatever the node's policy says.
+	 */
+	public static function task_state(): string {
+		if (self::$task_state === null) {
+			$row = (new MultiScheduledTask(array('task_class' => self::TASK_CLASS, 'deleted' => false)))->first();
+			self::$task_state = $row === null ? 'off' : ($row->get('sct_is_active') ? 'on' : 'paused');
+		}
+		return self::$task_state;
+	}
+
+	/** Say what task_state() answers, or null to have it look again (tests). */
+	public static function assume_task_state(?string $state): void {
+		self::$task_state = $state;
 	}
 
 	/** The rule eligible_nodes() applies to one node: the one place it is written. */

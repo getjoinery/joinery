@@ -650,7 +650,7 @@ An incident **needs you** when it is new, or snoozed and its time has come (`Inc
 | `plane:never_do` | the never-do check's alarm holds something on the machine (see **The never-do check**): a setuid-root program no package installed, a packaged setuid or setgid program whose bytes changed, an extra uid-0 account, or a library no package installed in `/etc/ld.so.preload`, seen in two checks in a row. Its review list raises nothing. Clears only when a person presses **Mark safe** | critical |
 | `plane:cloud_account_key` | the key of the cloud account an encrypted machine is in, which this management node reads the machine's activity log with before it opens it, does not work, has never been checked, or expires within a week; raised on each machine it covers | critical; warning when it only expires within a week |
 | `plane:backup_failed` | the last backup this management node ran of the node failed | critical |
-| `plane:backups_stopped` | backups from here are not happening (no verified recovery key after a node's first two days, never, not landing, overdue) | critical |
+| `plane:backups_stopped` | backups from here are not happening (the Fleet Backups task paused or off here, no verified recovery key after a node's first two days, never, not landing, overdue) | critical |
 | `plane:backup_unverified` | a backup was taken but is not proven whole (suspiciously small, incomplete in storage, verification failed, stale or never done) | warning |
 | `plane:customer_backups` | this node only: a customer of backup storage has had no run finish here for two nights, or no run it reported verified for eight days (`IncidentSourceCustomerBackups`, the rule a site's Backups page applies to itself); one incident names every such customer | warning |
 | `plane:unseal_daemon` | the node's unseal daemon is not holding its vault keys as it should, from the one-word `unseal_daemon` field the agent reports on every poll (agent 1.112.0+, `mgn_agent_unseal_daemon`, `IncidentSourceUnsealDaemon`): `held` (the sentinel's hold is on and no Private vault opens there) is critical; `down` (not running, with no start or stop in the last minute or three crashes in the last ten), `previous` (running the previous build because this release's did not stay up) and `unlocked` (running without locked memory) are warnings. `absent` (the installer has not reached the node; its vault keeps keys in the pool), `running` and `restarting` hold nothing open | warning; critical when held |
@@ -2734,7 +2734,9 @@ job; a run that printed neither line shows neither.
 node's Backups tab judges it (`NodeMonitorHealth::fleet_backup_health()`,
 whose result carries a `kind`): the last run failed (`plane:backup_failed`,
 critical, with the reason the node gave and its run); backups are not happening
-(`plane:backups_stopped`, critical: no verified recovery key on the node, never
+(`plane:backups_stopped`, critical: the Fleet Backups task paused or off on this
+management node, which stops every node's backups at once and is said at once;
+no verified recovery key on the node, never
 backed up, not landing in storage, or the last success older than the schedule
 allows; a node in its first seven days with no recovery key yet opens none, since
 only its own administrator can set one up, while its Backups tab says so from the
