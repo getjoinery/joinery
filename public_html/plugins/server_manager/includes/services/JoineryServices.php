@@ -32,6 +32,7 @@
  * node's fleet backups, so its suspend and reactivate switch those, and its
  * figure is what the node's backups occupy.
  *
+ * @version 1.16 - the mail subaccount name carries the tenant number (a closed name is never free again)
  * @version 1.15 - the forwarding address also knows linode (its referral link), backblaze and amazon_s3
  * @version 1.14 - a row paid for with a test-mode payment names its things test_, whatever the sandbox switch says
  * @version 1.13 - signupTarget(): where the forwarding address sends a visitor for an outside service
@@ -274,8 +275,10 @@ class JoineryServices {
 			// the limit call must not orphan it at the provider.
 			$subaccount = trim((string)$row->get('svt_provider_subaccount_id'));
 			if ($subaccount === '') {
+				// The tenant's number makes the name unique: the provider keeps a
+				// closed subaccount's name for good (ProvisionHostedMail does the same).
 				$subaccount = Smtp2GoLeg::createSubaccount($client,
-					$prefix . 'Joinery services — ' . $host, self::allowance(ServiceTenant::SERVICE_MAIL));
+					$prefix . 'Joinery services — ' . $host . ' #' . (int)$row->key, self::allowance(ServiceTenant::SERVICE_MAIL));
 				$row->set('svt_provider_subaccount_id', $subaccount);
 				$row->save();
 			}

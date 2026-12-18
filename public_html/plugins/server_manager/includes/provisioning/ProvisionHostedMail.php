@@ -47,6 +47,8 @@
  * amber state on the wizard is the right answer to a provider outage — not a
  * failed provision.
  *
+ * @version 1.16 - the subaccount name carries the provision number: the provider keeps a closed one's name for good,
+ *                 so a second site on a domain hosted before was refused its subaccount (dev w41, 2026-12-15)
  * @version 1.15 - the test-site mail trap stays with sites in our own test account (TestSiteDiscard::ours)
  * @version 1.14 - push_attempts() counts from the last Retry email setup, so a retry gets a fresh allowance (hosting_after_purchase B19)
  * @version 1.13 - the failure alert names Retry email setup on the node page (hosting_after_purchase E2)
@@ -186,8 +188,12 @@ class ProvisionHostedMail {
 			// orphan subaccount at the provider that this plane never names
 			// again. It is one call, so a duplicate is recoverable by hand; a
 			// forgotten one is not.
+			// The provision's number makes the name unique: the provider keeps a
+			// closed subaccount's name for good, so a second site on a domain
+			// we hosted before (a returning buyer, a rebuild) would otherwise
+			// be refused its subaccount and never send.
 			$id = Smtp2GoLeg::createSubaccount($this->client,
-				$provision->external_name_prefix() . 'Joinery hosted — ' . $domain,
+				$provision->external_name_prefix() . 'Joinery hosted — ' . $domain . ' #' . (int)$provision->key,
 				self::send_allowance());
 			$provision->set('cvp_smtp2go_subaccount_id', $id);
 			$provision->save();

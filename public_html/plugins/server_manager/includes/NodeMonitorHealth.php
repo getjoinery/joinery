@@ -13,8 +13,8 @@
  * It also reports backup recovery problems on this management node
  * (backup_recovery_problems), which the dashboard shows.
  *
- * @version 1.32 - a site built on its buyer's own domain that waits for their address record is pending, not
- *                 misconfigured: it raised a monitoring incident on every new own-domain site (getjoinery, 2026-12-15)
+ * @version 1.32 - a site we build on its buyer's own domain, installing or built, that waits for their address record
+ *                 is pending, not misconfigured: it raised a monitoring incident on every new own-domain site (2026-12-15)
  * @version 1.31 - a daily backup is overdue two days and RUN_GRACE_SECONDS after the last success, not two days to the
  *                 second: one skipped night raised "Backups have stopped" for the four minutes the next night's run
  *                 took (dev.getjoinery.com, 2026-12-03)
@@ -127,20 +127,23 @@ class NodeMonitorHealth {
 
 	/**
 	 * Whether a node is a site we built on its buyer's own domain that waits
-	 * for the buyer's address record: its records are listed for the buyer,
-	 * the name is not one we registered and published, no certificate has
-	 * been issued (which would prove the name reaches the server), and the
-	 * name does not resolve to the server.
+	 * for the buyer's address record: installing or built, the name not one
+	 * we registered and published, no certificate issued (which would prove
+	 * the name reaches the server), and the name not resolving to the server.
+	 * The same test Your Sites uses to show the record (profile_sites_dns_record).
 	 */
 	public static function awaiting_buyer_address($node): bool {
 		if ((string)$node->get('mgn_ssl_state') === 'active' || !class_exists('CustomerCloudProvision')) {
 			return false;
 		}
 		$provision = CustomerCloudProvision::latest_for_node((int)$node->key);
-		if ($provision === null || (string)$provision->get('cvp_status') !== 'done' || $provision->is_pre_payment()) {
+		if ($provision === null || $provision->is_pre_payment()
+				|| !in_array((string)$provision->get('cvp_status'), array('installing', 'done'), true)) {
 			return false;
 		}
-		if (!ProvisionBuyerDns::applies($provision) || !ProvisionBuyerDns::listed($provision)) {
+		// Still installing, the records are not even listed for the buyer
+		// yet: waiting all the same.
+		if (!ProvisionBuyerDns::applies($provision)) {
 			return false;
 		}
 		// Once the name points here it is checked, certificate or not: a

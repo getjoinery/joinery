@@ -34,6 +34,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/services_tenants_test.php
  *
+ * @version 1.2 - the subaccount name carries the tenant number
  * @version 1.1 - the sender domain is the host itself (B165)
  * @version 1.0
  */
@@ -175,9 +176,10 @@ check($paths($calls) === array('subaccount/add', 'subaccount/edit', 'domain/add'
 	'subaccount, limit, sender domain, SMTP user, one verify probe — in that order', json_encode($paths($calls)));
 // The provider's published fields (checked live 2026-10-26): fullname, and no
 // email, which would invite that address into the provider's console.
-check(($calls[0]['body']['fullname'] ?? '') === 'Joinery-services-' . str_replace('.', '-', $host)
+$st_row = (new MultiServiceTenant(array('provider_subaccount_id' => 'sub-' . $host)))->first();
+check($st_row !== null && ($calls[0]['body']['fullname'] ?? '') === 'Joinery-services-' . str_replace('.', '-', $host) . '-' . (int)$st_row->key
 	&& !isset($calls[0]['body']['email']) && !isset($calls[0]['body']['subaccount_email']),
-	'the subaccount is labelled for the host and invites nobody', json_encode($calls[0]['body']));
+	'the subaccount is labelled for the host and its tenant number (a closed name is never free again), and invites nobody', json_encode($calls[0]['body']));
 check(($calls[0]['body']['limit'] ?? 0) === 2000, 'it is created at its limit, never the provider\'s default');
 // A limit is one of the provider's fixed sizes: the smallest covering 1,000 is 2,000.
 check(($calls[1]['body']['limit'] ?? 0) === 2000 && ($calls[1]['body']['id'] ?? '') === 'sub-' . $host,

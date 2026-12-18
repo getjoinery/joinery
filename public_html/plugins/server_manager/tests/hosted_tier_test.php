@@ -854,6 +854,26 @@ $why = '';
 try { $fail_client->missingPermissions(); } catch (Smtp2GoException $e) { $why = $e->getMessage(); }
 check(strpos($why, 'Invalid API key') !== false, 'a refused key throws, carrying the provider\'s reason for the tab', $why);
 
+// The subaccount name carries the provision's number: the provider keeps a
+// closed subaccount's name for good, so a second site on a domain hosted
+// before was refused its subaccount (dev w41, 2026-12-15).
+$sa_history = array();
+$sa_stack = \GuzzleHttp\HandlerStack::create(new \GuzzleHttp\Handler\MockHandler(array_fill(0, 6,
+	new \GuzzleHttp\Psr7\Response(200, array(), json_encode(array('data' => array('id' => 'sa-1')))))));
+$sa_stack->push(\GuzzleHttp\Middleware::history($sa_history));
+$sa_prov = ht_provision('httest-sa-' . $suffix, 'operator', array('cvp_status' => 'done'));
+$sa_step = new ProvisionHostedMail();
+$sa_prop = new ReflectionProperty(ProvisionHostedMail::class, 'client');
+$sa_prop->setAccessible(true);
+$sa_prop->setValue($sa_step, new Smtp2GoClient('k', new \GuzzleHttp\Client(array('handler' => $sa_stack))));
+$sa_make = new ReflectionMethod(ProvisionHostedMail::class, 'create_subaccount');
+$sa_make->setAccessible(true);
+try { $sa_make->invoke($sa_step, $sa_prov); } catch (\Throwable $e) { /* the webhook step's answers are not modelled here */ }
+$sa_body = $sa_history ? json_decode((string)$sa_history[0]['request']->getBody(), true) : array();
+check(($sa_body['fullname'] ?? '') === Smtp2GoClient::subaccountName($sa_prov->external_name_prefix() . 'Joinery hosted — ' . $sa_prov->get('cvp_domain') . ' #' . (int)$sa_prov->key)
+	&& substr((string)($sa_body['fullname'] ?? ''), -strlen('-' . (int)$sa_prov->key)) === '-' . (int)$sa_prov->key,
+	'the subaccount is named for the domain and the provision number', json_encode($sa_body));
+
 // ---------------------------------------------------------------------------
 section('Only a sold site is billed: a copy on our account never gets a trial');
 
@@ -913,10 +933,14 @@ $wait_node->save();
 check(!NodeMonitorHealth::awaiting_buyer_address($wait_node), 'a certificate issued proves the name reaches it: checked again');
 check(NodeMonitorHealth::evaluate($wait_node)['is_problem'] === true, 'and the recorded error is a problem once more');
 $wait_node->set('mgn_ssl_state', '');
+$wait_node->save();
+$wait_prov->set('cvp_status', 'installing');
 $wait_prov->set('cvp_site_dns_time', null);
 $wait_prov->save();
-$wait_node->save();
-check(!NodeMonitorHealth::awaiting_buyer_address($wait_node), 'records not yet listed for the buyer: not waiting on them');
+check(NodeMonitorHealth::awaiting_buyer_address($wait_node), 'still installing, its records not yet listed: waiting too (it raised an incident on dev, 2026-12-15)');
+$wait_prov->set('cvp_hosting_mode', 'customer');
+$wait_prov->save();
+check(!NodeMonitorHealth::awaiting_buyer_address($wait_node), 'a site we did not build: the monitor is not told to wait for anyone');
 
 section('Cleanup');
 
