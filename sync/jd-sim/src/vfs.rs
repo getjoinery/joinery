@@ -378,6 +378,9 @@ pub struct UserWrite {
     /// The file written to, by the identity this disk gives it (its id and
     /// birth) as the write leaves it: what a scan knows it by.
     pub identity: Option<(u64, u64)>,
+    /// The write made the file: nothing stood at the name on this disk, so
+    /// the file is new, whatever file the shared path map names there.
+    pub created: bool,
 }
 
 /// One order for every act of a user's hand on every disk, so a write on one
@@ -1078,6 +1081,7 @@ impl MemFs {
             order,
             soul,
             identity,
+            created,
         });
         st.nodes.insert(
             key,

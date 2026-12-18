@@ -1152,7 +1152,14 @@ impl Custody {
     /// record's file at a path the shared map still gives to the file once
     /// there, ring 75664); otherwise the one the shared path map names at
     /// the path. The identity replaces the path map's answer, it is not
-    /// added to it: the save went to one file. The folder is the one that
+    /// added to it: the save went to one file. A save that made its file
+    /// is credited to that new file alone, whatever the path map names at
+    /// that name: a file another device holds there whose download was
+    /// landing (onekey 78463, winname 124023), or this disk's own file the
+    /// engine had just moved out of the name (winname 123840). Where the
+    /// path map names no file, each file the hand made at one name stands
+    /// alone instead of sharing one key (doc-29.txt, 123840). The folder is
+    /// the one that
     /// counts: the path map names one file for every device, and the file it
     /// names may stand in another device's folder of that name
     /// (longhostile-3dev 61066).
@@ -1191,9 +1198,15 @@ impl Custody {
                     .filter(|_| Self::trackable(d))
                     .map(|(id, birth)| Self::tracked(d, id, birth))
                     .and_then(|(id, birth)| self.file_of_id.get(&(di, id, birth)).copied());
-                match by_identity.or_else(|| self.file_of_path.get(&w.path).copied()) {
+                let by_path = if w.created { None } else { self.file_of_path.get(&w.path).copied() };
+                match by_identity.or(by_path) {
                     Some(k) => {
                         self.intents.push((w.sha256.clone(), k));
+                        let own = self.placed.len();
+                        self.placed.push(vec![here]);
+                        self.intents.push((w.sha256.clone(), own));
+                    }
+                    None if w.created => {
                         let own = self.placed.len();
                         self.placed.push(vec![here]);
                         self.intents.push((w.sha256.clone(), own));
@@ -3471,6 +3484,58 @@ fn a_harness_write_is_credited_to_the_file_it_was_written_to() {
     let edit = world.server.files().into_iter().find(|x| !x.trashed && x.sha256 == jd_sim::sha256_hex(EDIT)).expect("mac's edit is on the server");
     assert_eq!(edit.id, f.id, "the edit is f's");
     assert_eq!(edit.folder, Some(b), "f, and its edit with it, went where the trade carried it");
+    assert_every_file_is_in_a_folder_the_user_put_it_in(&world, &custody, seed);
+}
+
+/// The hand saves into the name a download is landing on while that name is
+/// still empty on this disk: the save makes a new file, which the engine
+/// sends up as a copy of its own. It is credited to that new file alone, not
+/// to the file the path map names there, whose download was arriving and
+/// which never stood on this disk (onekey 78463, winname 124023).
+#[test]
+fn a_harness_save_that_made_its_file_is_credited_to_that_file_alone() {
+    let seed = 9_949;
+    let world = World::of(seed, &[("mac", Platform::Linux), ("pc", Platform::Linux)]);
+    let mac = world.device("mac");
+    let pc = world.device("pc");
+    mac.fs.user_mkdir("A");
+    assert!(world.settle().is_some());
+    let mut custody = Custody::default();
+    for (di, d) in world.devices.iter().enumerate() {
+        custody.adopt_standing(di, d);
+        custody.learn(di, d, false);
+    }
+    mac.fs.user_write("A/f.txt", b"f, which the user put in A on mac");
+    custody.wrote(0, mac, "A/f.txt", b"f, which the user put in A on mac");
+    world.pass(mac);
+    custody.learn(0, mac, false);
+    const SAVED: &[u8] = b"a hand on pc saves into f's landing name";
+    let disk = pc.fs.clone();
+    let once = std::sync::Arc::new(std::sync::Mutex::new(false));
+    let fired = once.clone();
+    pc.fs.while_a_download_lands(move |target| {
+        let mut done = fired.lock().unwrap();
+        if !*done && target.ends_with("A/f.txt") {
+            *done = true;
+            assert!(disk.peek("A/f.txt").is_none(), "construction: the name is empty on pc");
+            disk.user_write_at_the_engines_name("A/f.txt", SAVED);
+        }
+    });
+    world.pass(pc);
+    assert!(*once.lock().unwrap(), "construction: the save landed in the window");
+    assert!(world.settle().is_some());
+    custody.attribute_harness_writes(&world);
+    custody.note_swaps(&world);
+    for (di, d) in world.devices.iter().enumerate() {
+        custody.learn(di, d, true);
+    }
+    let f = *custody.file_of_path.get("A/f.txt").expect("the path map names f");
+    let saved = jd_sim::sha256_hex(SAVED);
+    assert!(
+        !custody.intents.iter().any(|(h, k)| *h == saved && *k == f),
+        "the save that made its own file is credited to f, a file that never stood on pc"
+    );
+    assert!(custody.intents.iter().any(|(h, _)| *h == saved), "the save is credited to some file");
     assert_every_file_is_in_a_folder_the_user_put_it_in(&world, &custody, seed);
 }
 
