@@ -6,24 +6,29 @@
  * (specs/package_fixes_ahead_of_ubuntu.md WP5).
  *
  * Read from what the Watch Upstream Security Fixes task concluded
- * (UpstreamFixWatch). Raised on this management node's own node, as soon as
- * upstream's fix is out (Q2: no wait), and only where the automatic runner
+ * (UpstreamFixWatch) and the automatic runner's record (PackageFixAuto). Raised
+ * on this management node's own node, and only where the automatic runner
  * issues the package fix channel (PackageFixAuto::role() 'issuer'): it is the
  * one box that acts on it. A site that mirrors the channel, or takes it, passes
  * on what that box builds, and nothing there can act.
  *
- *   - critical: a CVE rated critical or high (Q1) by the project, NVD or
- *     Ubuntu past triage, that a person is needed for or that the runner has
- *     not tried yet;
- *   - warning: the same, when every one waits for upstream's release (the
- *     runner builds it once it is out) or is built and on its way out;
- *   - warning: a CVE with no rating yet ("not rated yet": NVD often has no
- *     score in the first hours, and Ubuntu's day-one priority is a
- *     placeholder), or Ubuntu's tracker unread for six hours.
+ * A fix found, being built, built and on its way out, waiting for upstream's
+ * release or not rated yet is no incident: the runner's email tells of it
+ * (package_fix.news) and the Fleet Security page shows where it is. An
+ * incident means the build or the rollout failed:
+ *
+ *   - critical: a critical or high CVE whose build stopped for a person; whose
+ *     build was pulled back from the test servers with none since; that is in
+ *     Ubuntu's build while servers still run an older build of ours; or that
+ *     the runner has not tried while it has finished no run in STALLED_SECONDS;
+ *   - warning: Ubuntu's tracker, or a project's advisories, unread for six hours.
  *
  * Clears when Ubuntu's tracker shows every CVE it named released on 26.04,
- * or an active recipe carries it.
+ * an active recipe carries it, or the build is on its way again.
  *
+ * @version 1.7 - an incident only when the build or the rollout failed (owner, 2026-12-18): a fix found, being built,
+ *                on its way, waiting for upstream or not rated yet raises nothing; a build pulled back from the test
+ *                servers and a runner that has finished no run in twelve hours are raised
  * @version 1.6 - an IncidentSourceWithoutAgent: still asked about a node whose agent moved away
  * @version 1.5 - a fix the runner found already in the release Ubuntu's build is on (in_ubuntu) is not listed once no
  *                machine is on an older build of ours; until then it is listed, critical (reviewer2 B2)
@@ -39,9 +44,12 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 
 	const NAME = 'plane:fix_ahead_of_ubuntu';
 
-	/** What the automatic runner does with a fix it has not tried yet. */
-	const WHAT_HAPPENS = 'Our own build is made automatically within ten minutes and rolled out: the test servers first, then every server '
-		. 'once they have stayed healthy for some hours. Fleet Security shows where each fix is.';
+	/**
+	 * The runner starts every ten minutes and one run builds every package it
+	 * was asked for (PHP with its tests takes hours on one processor): with a fix not tried and
+	 * no run finished in this long, the runner is not running or cannot finish.
+	 */
+	const STALLED_SECONDS = 43200;
 
 	/** The names people know the source packages by. */
 	const NAMES = array('php' => 'PHP', 'postgresql' => 'PostgreSQL', 'openssl' => 'OpenSSL', 'apache2' => 'Apache',
@@ -105,16 +113,20 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 		if (!ReleaseLogWatch::isSelf($node) || PackageFixAuto::role() !== 'issuer') {
 			return null;
 		}
-		return self::from_state(UpstreamFixWatch::state(), $now ?? time(), (array)(PackageFixAuto::state()['attempts'] ?? array()));
+		$runner = PackageFixAuto::state();
+		return self::from_state(UpstreamFixWatch::state(), $now ?? time(), (array)($runner['attempts'] ?? array()), $runner);
 	}
 
 	/**
 	 * What the runner is doing about each fix to build, from its attempts
 	 * ('source CVE' => attempt): 'waiting' (for upstream's release), 'person',
-	 * 'built' (on its way out), 'untried'. Each group's lines are per package.
+	 * 'held', 'pulled' (built, then pulled back from the test servers, and no
+	 * build of the package is offered since), 'built' (on its way out),
+	 * 'untried'. Each group's lines are per package. $runner: the runner's
+	 * record, for 'pulled'; without it a built fix is on its way.
 	 */
-	public static function runner_groups(array $build, array $attempts): array {
-		$g = array('waiting' => array(), 'person' => array(), 'built' => array(), 'untried' => array(), 'held' => array());
+	public static function runner_groups(array $build, array $attempts, array $runner = array()): array {
+		$g = array('waiting' => array(), 'person' => array(), 'built' => array(), 'untried' => array(), 'held' => array(), 'pulled' => array());
 		foreach ($build as $u) {
 			$a = $attempts[$u['source'] . ' ' . $u['cve']] ?? null;
 			$st = is_array($a) ? (string)($a['status'] ?? '') : '';
@@ -126,7 +138,8 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 			} elseif ($st === 'in_ubuntu') {
 				$g['held'][self::package_name($u['source'])][] = $u['cve'];
 			} elseif ($st === 'built' || $st === 'carried') {
-				$g['built'][self::package_name($u['source'])][] = $u['cve'];
+				$pulled = $st === 'built' && !empty($runner['withdrawn'][$u['source']]) && !isset($runner['automatic'][$u['source']]);
+				$g[$pulled ? 'pulled' : 'built'][self::package_name($u['source'])][] = $u['cve'];
 			} else {
 				$g['untried'][self::package_name($u['source'])][] = $u['cve'];
 			}
@@ -143,8 +156,13 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 		return implode("\n", $out);
 	}
 
-	/** The incident the watch's stored state calls for, or null. Pure. $attempts: the runner's, 'source CVE' => attempt. */
-	public static function from_state(array $state, int $now, array $attempts = array()): ?array {
+	/**
+	 * The incident the watch's stored state calls for, or null. Pure.
+	 * $attempts: the runner's, 'source CVE' => attempt. $runner: the runner's
+	 * whole record (PackageFixAuto::state()), read for what was pulled back and
+	 * when it last finished a run; null where there is no runner to judge.
+	 */
+	public static function from_state(array $state, int $now, array $attempts = array(), ?array $runner = null): ?array {
 		if (!$state) {
 			return null;
 		}
@@ -164,53 +182,52 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 				. '; Ubuntu: ' . $u['status']
 				. ($u['advisory'] !== '' ? '; ' . $u['advisory'] : '');
 		};
-		if ($c['build']) {
-			$n = count($c['build']);
-			$g = self::runner_groups($c['build'], $attempts);
+		$g = self::runner_groups($c['build'], $attempts, (array)$runner);
+		// Not tried, and the runner has finished no run in hours: it is not
+		// running, or cannot finish. Tried or not, a fix it is still to pick up
+		// or is building raises nothing.
+		$last_run = (int)($runner['last_run'] ?? 0);
+		$stalled = $runner !== null && $g['untried'] && $now - $last_run > self::STALLED_SECONDS;
+		if ($g['person'] || $g['held'] || $g['pulled'] || $stalled) {
+			$failed_names = array();
+			foreach (array('person', 'held', 'pulled') + ($stalled ? array(3 => 'untried') : array()) as $k) {
+				foreach (array_keys($g[$k]) as $name) { $failed_names[$name] = true; }
+			}
+			// The incident is about the packages something failed for; what
+			// else is on its way is on the Fleet Security page.
+			$failed = array_values(array_filter($c['build'], function ($u) use ($failed_names) {
+				return isset($failed_names[self::package_name($u['source'])]);
+			}));
+			$n = count($failed);
 			$happens = array();
 			if ($g['person']) {
-				$happens[] = 'A person is needed (Fleet Security says why):' . "\n" . self::group_lines($g['person']);
+				$happens[] = 'The build stopped, and a person is needed (Fleet Security says why):' . "\n" . self::group_lines($g['person']);
+			}
+			if ($g['pulled']) {
+				$happens[] = 'Built, then pulled back after it failed on the test servers; no build of it is offered. '
+					. 'Fleet Security says what failed, and has Try again:' . "\n" . self::group_lines($g['pulled']);
 			}
 			if ($g['held']) {
 				$happens[] = 'In Ubuntu\'s own build, but servers still run our older build, which lacks it, until each hands it back '
 					. 'to Ubuntu\'s (Fleet Security says why it has not):' . "\n" . self::group_lines($g['held']);
 			}
-			if ($g['untried']) {
-				$happens[] = 'Not tried yet. ' . self::WHAT_HAPPENS . "\n" . self::group_lines($g['untried']);
-			}
-			if ($g['waiting']) {
-				$happens[] = 'Waiting for upstream\'s release, then built automatically; nothing to do:' . "\n" . self::group_lines($g['waiting']);
-			}
-			if ($g['built']) {
-				$happens[] = 'Built, on its way to the servers:' . "\n" . self::group_lines($g['built']);
+			if ($stalled) {
+				$happens[] = 'Not tried: the automatic builder '
+					. ($last_run > 0 ? 'last finished a run ' . (int)floor(($now - $last_run) / 3600) . ' hours ago' : 'has never finished a run')
+					. '. It starts every ten minutes (joinery-package-fix-auto.timer on this server):' . "\n" . self::group_lines($g['untried']);
 			}
 			return array(
-				'title'    => $n . ' security fix' . ($n === 1 ? '' : 'es') . ' Ubuntu has not shipped yet: ' . self::title_list($c['build'])
-					. ($g['person'] || $g['untried'] || $g['held'] ? '' : ', nothing needed'),
-				'severity' => $g['person'] || $g['untried'] || $g['held'] ? IncidentRecord::SEVERITY_CRITICAL : IncidentRecord::SEVERITY_WARNING,
+				'title'    => 'Our build of ' . self::title_list($failed) . ' failed: ' . $n . ' security fix' . ($n === 1 ? '' : 'es') . ' Ubuntu has not shipped yet',
+				'severity' => IncidentRecord::SEVERITY_CRITICAL,
 				'detail'   => array(
-					'What this is'  => 'These projects published security fixes that Ubuntu has not put in its 26.04 packages yet, '
-						. 'so every server still runs the unfixed versions.',
-					'Packages'      => implode("\n", self::package_lines($c['build'])),
+					'What this is'  => 'These projects published security fixes that Ubuntu has not put in its 26.04 packages yet. '
+						. 'We build the fixed package ourselves, and that build or its rollout did not go through, '
+						. 'so servers still run the unfixed versions.',
+					'Packages'      => implode("\n", self::package_lines($failed)),
 					'What happens'  => implode("\n\n", $happens),
-					'Not rated yet' => $c['unrated'] ? implode("\n", self::package_lines($c['unrated'])) : 'none',
-					'Each fix'      => implode("\n", array_map($line, array_slice($c['build'], 0, 30)))
+					'Each fix'      => implode("\n", array_map($line, array_slice($failed, 0, 30)))
 						. ($n > 30 ? "\n...and " . ($n - 30) . ' more' : ''),
-					'Clears'        => 'when Ubuntu ships each fix, or our own build carries it',
-				),
-			);
-		}
-		if ($c['unrated']) {
-			$n = count($c['unrated']);
-			return array(
-				'title'    => $n . ' security fix' . ($n === 1 ? '' : 'es') . ' Ubuntu has not shipped yet, not rated yet: '
-					. implode(', ', array_map(array(self::class, 'package_name'), array_values(array_unique(array_column($c['unrated'], 'source'))))),
-				'severity' => IncidentRecord::SEVERITY_WARNING,
-				'detail'   => array(
-					'What this is' => 'Nobody (the project, NVD or Ubuntu) has rated these yet. One rated critical or high is built '
-						. 'automatically as soon as the rating appears; lower ones wait for Ubuntu.',
-					'Packages'     => implode("\n", self::package_lines($c['unrated'])),
-					'Each fix'     => implode("\n", array_map($line, array_slice($c['unrated'], 0, 30))),
+					'Clears'        => 'when our build is on its way again, or Ubuntu ships each fix',
 				),
 			);
 		}

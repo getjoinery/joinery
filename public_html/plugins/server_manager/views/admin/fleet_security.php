@@ -16,6 +16,7 @@
  * (FleetSecurityRunner). The AdvanceFleetSecurityRuns task moves a run;
  * loading this page moves it too.
  *
+ * @version 1.20 - a fix found and not built yet has its row: being built, on the test servers next
  * @version 1.19 - the runner's record is read only on the box fixes are issued from
  * @version 1.18 - says who a package fix is tried on when the publisher names its test sites
  * @version 1.17 - a fix the runner found already in Ubuntu's build is listed, with the commit it rests on (reviewer2 B4)
@@ -170,6 +171,16 @@ foreach ((array)($pf['attempts'] ?? array()) as $key => $a) {
 		$pf_in_ubuntu[$src][] = $cve . ' (' . preg_replace('/^.*already carries it \((.*)\)$/s', '$1', (string)($a['reason'] ?? '')) . ')';
 	}
 }
+// Found by the watch and not tried by the runner yet: its next run builds it.
+$pf_found = array();
+if ($pf_role === 'issuer') {
+	$pf_watch = UpstreamFixWatch::state();
+	foreach ($pf_watch ? UpstreamFixWatch::conclusions($pf_watch, time())['build'] : array() as $u) {
+		if (!isset($pf['attempts'][$u['source'] . ' ' . $u['cve']])) {
+			$pf_found[$u['source']][] = $u['cve'];
+		}
+	}
+}
 
 // --- The answer: is everything patched, and is anything mine to do ------------
 // One line per fact, and only the facts that apply. A restart still owed and a
@@ -320,6 +331,10 @@ if ($pf_role !== 'none' || $pf_channel !== null) {
 				'tone' => $testing ? 'info' : 'success', 'line' => $l,
 				'made' => PackageFixAuto::madeAutomatically($pf_tree, $source, (string)$l['version']) ? 'built automatically' : 'built by a person');
 		}
+	}
+	foreach ($pf_found as $src => $cves) {
+		$fix_rows[] = array('source' => $src, 'cves' => $cves, 'state' => 'Found; being built automatically (hours, with its tests), then to the test servers',
+			'tone' => 'info', 'line' => null, 'made' => '');
 	}
 	foreach ($pf_upstream as $k => $cves) {
 		$src = strtok($k, ' ');

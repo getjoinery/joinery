@@ -109,30 +109,41 @@ $c = UpstreamFixWatch::conclusions($state, $now);
 check(array_column($c['build'], 'cve') === array('CVE-2026-115560', 'CVE-2026-129289'), 'the two critical ones are to build; medium and old ones are not',
 	json_encode(array_column($c['build'], 'cve')));
 check(array_column($c['unrated'], 'cve') === array('CVE-2026-129999'), 'one with no advisory and no rating is listed as not rated yet', json_encode(array_column($c['unrated'], 'cve')));
-$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now);
-check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL && strpos($inc['title'] ?? '', '2 security fixes Ubuntu has not shipped yet: PHP 8.5 (2 critical)') === 0,
-	'the incident opens at once, critical (Q2: no wait)', $inc['title'] ?? 'none');
+$fresh = array('last_run' => $now - 600);
+check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now, array(), $fresh) === null,
+	'found and not tried yet, the runner ran ten minutes ago: no incident (the runner\'s email tells of it)');
+check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now, array(), array('last_run' => $now - 11 * 3600)) === null,
+	'a run eleven hours long (several packages building on one processor): still no incident');
+check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now) === null, 'with no runner to judge: no incident');
+$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, array(), array('last_run' => $now - 13 * 3600));
+check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL
+	&& ($inc['title'] ?? '') === 'Our build of PHP 8.5 (2 critical) failed: 2 security fixes Ubuntu has not shipped yet'
+	&& strpos($inc['detail']['What happens'], 'Not tried: the automatic builder last finished a run 13 hours ago') === 0
+	&& strpos($inc['detail']['What happens'], 'PHP 8.5: CVE-2026-115560, CVE-2026-129289') !== false,
+	'not tried and no run finished in thirteen hours: critical, the builder is not running', json_encode($inc));
+$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, array(), array());
+check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL && strpos($inc['detail']['What happens'], 'has never finished a run') !== false,
+	'not tried and the runner has no record: critical, it never ran', json_encode($inc));
 check(strpos($inc['detail']['Each fix'], 'CVE-2026-129289: PHP 8.5, critical (PHP\'s rating), fixed upstream in 8.2.36, 8.3.37, 8.4.28, 8.5.13; Ubuntu: needs-triage') !== false,
 	'it names each CVE, its rating and who gave it, upstream\'s fix and Ubuntu\'s status', $inc['detail']['Each fix']);
 check(strpos($inc['detail']['Packages'], 'PHP 8.5: 2 critical (CVE-2026-115560, CVE-2026-129289)') !== false, 'one plain line per package', $inc['detail']['Packages']);
-check(strpos($inc['detail']['What happens'], 'Not tried yet') === 0 && strpos($inc['detail']['What happens'], 'PHP 8.5: CVE-2026-115560, CVE-2026-129289') !== false,
-	'with nothing from the runner yet: not tried yet, built automatically', $inc['detail']['What happens']);
 $att = array('php8.5 CVE-2026-115560' => array('status' => 'waiting_release', 'release' => '8.5.13'),
 	'php8.5 CVE-2026-129289' => array('status' => 'waiting_release', 'release' => '8.5.13'));
-$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att);
-check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_WARNING && substr($inc['title'], -16) === ', nothing needed'
-	&& strpos($inc['detail']['What happens'], "Waiting for upstream's release, then built automatically; nothing to do:\nPHP 8.5 8.5.13: CVE-2026-115560, CVE-2026-129289") === 0,
-	'every fix waits for upstream\'s release: a warning that says nothing is needed', json_encode($inc));
+check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, array()) === null, 'every fix waits for upstream\'s release: no incident');
 $att['php8.5 CVE-2026-129289'] = array('status' => 'needs_person');
-$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att);
-check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL && strpos($inc['title'], 'nothing needed') === false
-	&& strpos($inc['detail']['What happens'], "A person is needed (Fleet Security says why):\nPHP 8.5: CVE-2026-129289") === 0
-	&& strpos($inc['detail']['What happens'], 'PHP 8.5 8.5.13: CVE-2026-115560') !== false,
-	'one needs a person: critical, each fix under what is happening to it', json_encode($inc));
+$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, $fresh);
+check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL
+	&& strpos($inc['detail']['What happens'], "The build stopped, and a person is needed (Fleet Security says why):\nPHP 8.5: CVE-2026-129289") === 0,
+	'one build stopped for a person: critical', json_encode($inc));
 $att['php8.5 CVE-2026-129289'] = array('status' => 'built');
-$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att);
-check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_WARNING && strpos($inc['detail']['What happens'], "Built, on its way to the servers:\nPHP 8.5: CVE-2026-129289") !== false,
-	'one built and on its way, one waiting: a warning', json_encode($inc));
+check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, $fresh + array('automatic' => array('php8.5' => array('version' => '8.5.4-0ubuntu1.5+joinery1')))) === null,
+	'one built and on its way, one waiting: no incident');
+check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, $fresh + array('automatic' => array('php8.5' => array('version' => '8.5.4-0ubuntu1.5+joinery2')),
+	'withdrawn' => array('php8.5' => array('8.5.4-0ubuntu1.5+joinery1')))) === null, 'an earlier build pulled back, a newer one on its way: no incident');
+$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, $fresh + array('automatic' => array(), 'withdrawn' => array('php8.5' => array('8.5.4-0ubuntu1.5+joinery1'))));
+check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL && strpos($inc['detail']['What happens'], "Built, then pulled back after it failed on the test servers") === 0
+	&& strpos($inc['detail']['What happens'], 'PHP 8.5: CVE-2026-129289') !== false,
+	'built, pulled back from the test servers, none since: critical', json_encode($inc));
 $inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now);
 check(IncidentSourceFixAheadOfUbuntu::package_name('postgresql-18') === 'PostgreSQL 18' && IncidentSourceFixAheadOfUbuntu::package_name('glibc') === 'the C library (glibc)'
 	&& IncidentSourceFixAheadOfUbuntu::package_name('apache2') === 'Apache' && IncidentSourceFixAheadOfUbuntu::package_name('weird') === 'weird',
@@ -157,16 +168,14 @@ $c = UpstreamFixWatch::conclusions($state, $now);
 check(in_array('CVE-2026-7001', array_column($c['build'], 'cve'), true) && in_array('CVE-2026-7002', array_column($c['build'], 'cve'), true)
 	&& !in_array('CVE-2026-7003', array_column($c['build'], 'cve'), true), 'high from either is to build; medium waits for Ubuntu');
 check(in_array('CVE-2026-7004', array_column($c['unrated'], 'cve'), true), 'the unrated one is listed as not rated yet', json_encode(array_column($c['unrated'], 'cve')));
-$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now);
-check(strpos($inc['detail']['Not rated yet'], 'PostgreSQL 18: 1 not rated yet (CVE-2026-7004)') !== false, 'beside the critical ones, the incident lists it', $inc['detail']['Not rated yet']);
 
-section('Only the unrated: a warning, "not rated yet"');
+section('Only the unrated: no incident');
 
 $open['php8.5'] = array();
 $open['postgresql-18'] = array($cve('CVE-2026-7004', 'needs-triage', 'medium', $iso($now - 3600)));
 $state = $look();
-$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now);
-check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_WARNING && strpos($inc['title'], 'not rated yet') !== false, 'a warning, not rated yet', $inc['title'] ?? 'none');
+check(count(UpstreamFixWatch::conclusions($state, $now)['unrated']) === 1 && IncidentSourceFixAheadOfUbuntu::from_state($state, $now, array(), array()) === null,
+	'one not rated yet and nothing to build: no incident');
 
 section('Covered by a recipe, or released by Ubuntu: nothing to build');
 
@@ -293,7 +302,7 @@ $down = array('php8.5');
 $state2 = $look(array(), array(), $state, $now + 3600);
 check($state2['sources']['php8.5']['unfixed'] === $state['sources']['php8.5']['unfixed'] && $state2['sources']['php8.5']['error'] !== ''
 	&& $state2['sources']['php8.5']['checked_at'] === $now, 'it keeps the last answer, says it could not read the tracker, and since when');
-check(UpstreamFixWatch::conclusions($state2, $now + 3600)['build'] !== array(), 'the last answer still raises the incident');
+check(UpstreamFixWatch::conclusions($state2, $now + 3600)['build'] !== array(), 'the last answer still says what to build');
 $open['php8.5'] = array();
 $state = $look();
 $state3 = $look(array(), array(), $state, $now + 7 * 3600);
@@ -310,10 +319,10 @@ check(count(UpstreamFixWatch::conclusions($state, $now)['build']) === 1, 'read: 
 $php_down = true;
 $state = $look(array(), array(), $state, $now + 3600);
 check($state['drivers']['PHP']['error'] !== '' && count(UpstreamFixWatch::conclusions($state, $now + 3600)['build']) === 1,
-	'unread an hour later: the last good answer holds, and the incident stays open');
+	'unread an hour later: the last good answer holds');
 $state = $look(array(), array(), $state, $now + 8 * 3600);
-$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now + 8 * 3600);
-check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL, 'still unread after eight hours: still critical');
+$inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now + 8 * 3600, array('php8.5 CVE-2026-129289' => array('status' => 'needs_person')), array('last_run' => $now + 8 * 3600));
+check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL, 'still unread after eight hours, its build stopped for a person: still critical');
 $open['php8.5'] = array();
 $state = $look(array(), array(), $state, $now + 9 * 3600);
 $inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now + 9 * 3600);
