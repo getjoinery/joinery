@@ -53,8 +53,10 @@ echo "== making $PREFIX-$first to $PREFIX-$((first + COUNT - 1))"
 made=0
 for n in $(seq "$first" $((first + COUNT - 1))); do
 	account="$PREFIX-$n@getjoinery.com"
+	# As the web user: a site script root starts is made the web user with a
+	# clean environment (RootEntry), which would drop the account it is given.
 	result=$(printf '%s' "$password" | "${RIG_SSH[@]}" \
-		"docker exec -i -e SOAK_ACCOUNT=$account $CONTAINER sh -c 'SOAK_PASSWORD=\$(cat) php /tmp/soak_account_setup.php'" 2>&1 | tail -1)
+		"docker exec -i -u www-data -e SOAK_ACCOUNT=$account $CONTAINER sh -c 'SOAK_PASSWORD=\$(cat) php /tmp/soak_account_setup.php'" 2>&1 | tail -1)
 	if [ "$result" != "OK" ]; then
 		echo "   $PREFIX-$n FAILED: $result" >&2
 		echo "   stopping; accounts.txt holds every account made before this one" >&2

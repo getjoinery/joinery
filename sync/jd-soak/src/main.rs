@@ -33,6 +33,7 @@ const USAGE: &str = "\
 usage: jd-soak init <fleet.json> --base DIR --server URL [--devices N] [--vault]
        jd-soak provision <fleet.json>
        jd-soak vault-key <fleet.json>
+       jd-soak totp-secret <fleet.json>
        jd-soak actor <fleet.json> --device D --persona P [--seconds N] [--seed N]
        jd-soak chaos <fleet.json> --device D --fault kill|freeze|partition|restart
        jd-soak verify <fleet.json>
@@ -50,7 +51,10 @@ account instead, from JD_REPORT_ACCOUNT and JD_REPORT_PASSWORD. Nothing here
 sends mail.
 
 vault-key prints the public half of the account's Drive vault key, the one
-soak_account_setup.php records for a fleet with the encrypted lane on.";
+soak_account_setup.php records for a fleet with the encrypted lane on.
+totp-secret prints the account's authenticator secret (base32), the one
+soak_account_setup.php enrolls for the same fleet: the server holds a vault
+holder until it has a second factor.";
 
 /// Let the group write everything this process creates.
 ///
@@ -85,6 +89,7 @@ fn main() -> ExitCode {
         "init" => cmd_init(&rest),
         "provision" => cmd_provision(&rest),
         "vault-key" => cmd_vault_key(&rest),
+        "totp-secret" => cmd_totp_secret(&rest),
         "actor" => cmd_actor(&rest),
         "chaos" => cmd_chaos(&rest),
         "verify" => cmd_verify(&rest),
@@ -194,8 +199,11 @@ fn cmd_provision(rest: &[String]) -> Result<bool, String> {
 
     let approving = if fleet.vault {
         let key = jd_soak::vault::drive_key(&email, &password);
-        let approver = jd_soak::ceremony::BrowserSession::open(&fleet.server, &email, &password)?;
-        let api = api_client(&fleet)?;
+        let approver = jd_soak::ceremony::BrowserSession::open(&fleet.server, &email, &password, fleet.vault)?;
+        // The approver's own key, not a second sign-in: an account with an
+        // authenticator takes each step's code once, and the approver has
+        // just spent two (totp.rs).
+        let api = approver.api_client().ok_or("the approver holds no session key")?;
         jd_soak::vault::ensure_vault_folder(&api)?;
         Some((key, approver))
     } else {
@@ -323,6 +331,19 @@ fn cmd_vault_key(rest: &[String]) -> Result<bool, String> {
     }
     let (email, password) = Fleet::credentials().map_err(|e| e.to_string())?;
     println!("{}", jd_soak::vault::drive_key(&email, &password).public_key);
+    Ok(true)
+}
+
+/// `totp-secret`: the account's authenticator secret, for
+/// soak_account_setup.php to enroll (totp.rs).
+fn cmd_totp_secret(rest: &[String]) -> Result<bool, String> {
+    let args = Args::parse(rest)?;
+    let fleet = load_fleet(&args)?;
+    if !fleet.vault {
+        return Err("this fleet does not run the encrypted lane (\"vault\": true)".into());
+    }
+    let (email, password) = Fleet::credentials().map_err(|e| e.to_string())?;
+    println!("{}", jd_soak::totp::base32(&jd_soak::totp::secret(&email, &password)));
     Ok(true)
 }
 
@@ -594,9 +615,13 @@ fn load_fleet(args: &Args) -> Result<Fleet, String> {
 fn api_client(fleet: &Fleet) -> Result<Client, String> {
     let (email, password) = Fleet::credentials().map_err(|e| e.to_string())?;
     let mut client = Client::new(&fleet.server);
-    client
-        .login(&email, &password, "jd-soak verifier")
-        .map_err(|e| format!("the verifier could not sign in: {e}"))?;
+    // The encrypted lane's account has an authenticator (totp.rs).
+    if fleet.vault {
+        jd_soak::totp::login(&mut client, &fleet.server, &email, &password, "jd-soak verifier").map(|_| ())
+    } else {
+        client.login(&email, &password, "jd-soak verifier").map(|_| ()).map_err(|e| e.to_string())
+    }
+    .map_err(|e| format!("the verifier could not sign in: {e}"))?;
     let credentials = client
         .credentials()
         .cloned()

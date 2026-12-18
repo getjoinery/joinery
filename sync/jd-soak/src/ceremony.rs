@@ -25,18 +25,25 @@ pub struct BrowserSession {
     cookies: BTreeMap<String, String>,
     /// The session key the bridge was minted from, signed out on drop.
     key: Option<jd_proto::Client>,
+    /// The account's authenticator secret, when it has one (`totp.rs`).
+    totp: Option<[u8; 20]>,
 }
 
 const CSRF_COOKIE: &str = "joinery_api_csrf";
 
 impl BrowserSession {
     /// Sign in as `email` and turn the session key into a browser session.
-    pub fn open(server: &str, email: &str, password: &str) -> Result<BrowserSession, String> {
+    /// An account with an authenticator (the encrypted lane's, `totp.rs`)
+    /// signs in with its current code.
+    pub fn open(server: &str, email: &str, password: &str, with_code: bool) -> Result<BrowserSession, String> {
         let base = server.trim_end_matches('/').to_string();
         let mut client = jd_proto::Client::new(&base);
-        client
-            .login(email, password, "jd-soak link approver")
-            .map_err(|e| format!("the approver could not sign in: {e}"))?;
+        if with_code {
+            crate::totp::login(&mut client, &base, email, password, "jd-soak link approver")
+        } else {
+            client.login(email, password, "jd-soak link approver").map_err(|e| e.to_string())
+        }
+        .map_err(|e| format!("the approver could not sign in: {e}"))?;
         let creds = client
             .credentials()
             .cloned()
@@ -68,6 +75,7 @@ impl BrowserSession {
             agent,
             cookies: BTreeMap::new(),
             key: Some(client),
+            totp: with_code.then(|| crate::totp::secret(email, password)),
         };
         // The bridge signs the session in and sends the browser on, and a
         // sign-in can replace the session it started in, cookies and all: so
@@ -100,7 +108,65 @@ impl BrowserSession {
                 session.cookies.keys().cloned().collect::<Vec<_>>().join(", ")
             ));
         }
+        session.step_up()?;
         Ok(session)
+    }
+
+    /// Confirm the second factor on this browser session, as the website's
+    /// step-up page does: linking a device is refused for five minutes after
+    /// sign-in to an account that has a second factor until the session has
+    /// confirmed one. A no-op for an account without an authenticator.
+    ///
+    /// The code is the NEXT step's: the server takes the step after the
+    /// current one (clock drift) but never a step at or before the last it
+    /// took, and the sign-in just took the current one.
+    pub fn step_up(&mut self) -> Result<(), String> {
+        let Some(secret) = self.totp else {
+            return Ok(());
+        };
+        // Once more on the step after, if refused: a clock ahead of the
+        // server's across a step boundary puts the first code past its window.
+        // The retry sends its own CURRENT step's code: the refused attempt
+        // spent nothing, so the last step the server took is the sign-in's,
+        // before this one, and a current step is inside the server's -1..+1
+        // window for any clock difference under 30 seconds either way.
+        let mut last = String::new();
+        for attempt in 0..2 {
+            if attempt > 0 {
+                let into = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() % 30)
+                    .unwrap_or(0);
+                std::thread::sleep(std::time::Duration::from_secs(30 - into + 1));
+            }
+            let step = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() / 30 + if attempt == 0 { 1 } else { 0 })
+                .unwrap_or(0);
+            let code = crate::totp::code_at_step(&secret, step, 6);
+            let request = self
+                .agent
+                .post(&format!("{}/profile/verify-stepup", self.base));
+            let response = match self.with_cookies(request).send_form(&[("totp_code", &code), ("return", "/profile")]) {
+                Ok(r) => r,
+                Err(ureq::Error::Status(_, r)) => r,
+                Err(e) => return Err(format!("the step-up: {e}")),
+            };
+            self.keep_cookies(&response);
+            // Confirmed, the page sends the browser back to the return it was
+            // given. Anywhere else (a session not signed in goes to /login)
+            // is a refusal, and a code that did not match shows the page again.
+            let status = response.status();
+            let location = response.header("location").unwrap_or_default().to_string();
+            if (300..400).contains(&status) {
+                if location.trim_end_matches('/').ends_with("/profile") {
+                    return Ok(());
+                }
+                return Err(format!("the step-up sent the browser to {location}, not back"));
+            }
+            last = format!("the step-up was refused ({status})");
+        }
+        Err(last)
     }
 
     fn with_cookies(&self, request: ureq::Request) -> ureq::Request {
@@ -126,6 +192,13 @@ impl BrowserSession {
                 }
             }
         }
+    }
+
+    /// A client on the session key this browser session was minted from, for
+    /// API calls by the same sign-in. The key is still signed out on drop.
+    pub fn api_client(&self) -> Option<jd_proto::Client> {
+        let creds = self.key.as_ref()?.credentials()?.clone();
+        Some(jd_proto::Client::with_credentials(&self.base, creds))
     }
 
     /// `POST /api/v1/action/{name}` as this browser session.

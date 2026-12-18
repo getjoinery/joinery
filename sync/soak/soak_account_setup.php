@@ -13,6 +13,8 @@
  *   - the membership joining the two
  *   - with SOAK_DRIVE_VAULT_PUBLIC_KEY set, the account's Drive vault: the
  *     encrypted lane's (specs/drive_sync_soak.md § The encrypted lane, E1)
+ *   - with SOAK_TOTP_SECRET set, the account's authenticator: the server
+ *     holds a vault holder until it has a second factor
  *
  * The tier is the part that matters. drive_upload_init refuses every upload
  * when drive_storage_bytes or drive_max_file_bytes is 0, and both default to 0
@@ -163,9 +165,7 @@ if ($q->fetchColumn()) {
 // Only the public half: the rig derives the keypair from the account's own
 // password (jd-soak vault-key) and the secret half never leaves it. A Drive
 // vault and nothing above it, the shape the vault suites use: a real account's
-// opens through a root, and a root needs a passkey. With no passkey and no TOTP
-// the account holds no second factor, so approving a device asks for no
-// step-up, which is what lets the rig approve its own devices.
+// opens through a root, and a root needs a passkey.
 $vault_public_key = trim((string)getenv('SOAK_DRIVE_VAULT_PUBLIC_KEY'));
 if ($vault_public_key !== '') {
 	$q = $dblink->prepare("SELECT uev_user_encryption_vault_id FROM uev_user_encryption_vaults WHERE uev_usr_user_id = ? AND uev_scope = 'drive'");
@@ -188,6 +188,29 @@ if ($vault_public_key !== '') {
 		$vault->set('uev_key_generation', 1);
 		$vault->save();
 		echo "created Drive vault (" . (int)$vault->key . ")\n";
+	}
+}
+
+// The authenticator, for the encrypted lane
+// ---------------------------------------------------------------------------
+
+// A vault holder with no second factor is held: the API refuses all but
+// signing in and enrolling one (AccountHold). The secret is derived by the rig
+// from the account's own password (jd-soak totp-secret), so every rig process
+// can make the current code; jd-soak signs in with it and confirms it again
+// on the approver's browser session before approving a device.
+$totp_secret = trim((string)getenv('SOAK_TOTP_SECRET'));
+if ($totp_secret !== '') {
+	if (!preg_match('/^[A-Z2-7]{16,}$/', $totp_secret)) {
+		fwrite(STDERR, "FAIL: SOAK_TOTP_SECRET is not a base32 secret\n");
+		exit(1);
+	}
+	$member = new User($user_id, TRUE);
+	if ($member->has_totp_enabled() && $member->totp_secret() === $totp_secret) {
+		echo "authenticator already enrolled\n";
+	} else {
+		$member->enable_totp($totp_secret);
+		echo "enrolled the authenticator\n";
 	}
 }
 

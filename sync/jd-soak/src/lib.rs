@@ -39,6 +39,7 @@ pub mod remote;
 pub mod report;
 pub mod rng;
 pub mod server;
+pub mod totp;
 pub mod tree;
 pub mod vault;
 pub mod verify;

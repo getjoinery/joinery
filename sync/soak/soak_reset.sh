@@ -104,16 +104,23 @@ echo "   rig account is now soak-rig-${next}"
 # vault: the public half of a key the rig derives from the account's password,
 # so the secret half never leaves this box (spec § The encrypted lane, E1).
 vault_key=
+totp_secret=
 if grep -q '"vault": *true' "$FLEET"; then
 	vault_key=$(jd-soak vault-key "$FLEET")
+	# A vault holder must have a second factor or the server holds it
+	# (AccountHold): an authenticator, derived like the vault key.
+	totp_secret=$(jd-soak totp-secret "$FLEET")
 fi
 
 echo "== creating the account, tier and membership on the server"
 docker cp /root/soak_account_setup.php "$CONTAINER:/tmp/soak_account_setup.php" >/dev/null
-docker exec \
+# As the web user: a site script root starts is made the web user with a
+# clean environment (RootEntry), which would drop the account it is given.
+docker exec -u www-data \
 	-e SOAK_ACCOUNT="$JD_SOAK_ACCOUNT" \
 	-e SOAK_PASSWORD="$JD_SOAK_PASSWORD" \
 	-e SOAK_DRIVE_VAULT_PUBLIC_KEY="$vault_key" \
+	-e SOAK_TOTP_SECRET="$totp_secret" \
 	"$CONTAINER" php /tmp/soak_account_setup.php
 
 echo "== provisioning devices"

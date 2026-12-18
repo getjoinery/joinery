@@ -20,7 +20,8 @@ with real faults injected on a schedule, for weeks. Specified in
 | `soak_account_setup.php` | Creates a soak account on the soak instance through the model classes. Run inside the instance's container by `soak_reset.sh`. |
 | `purge_soak.php` | Purges the Drive data of retired soak accounts so the instance's volume does not fill, keeping the newest accounts still holding files in each line's pool on its own (`soak-rig-*`, `soak-mac-*`, `soak-mac-fat-*`, `soak-mac-win-*`, and any other `soak-mac-<word>-*`). Run inside the container by `soak_forever.sh`. |
 | `soak_mac_pool.sh` | Run from the dev box: makes the next accounts on the rig for one of the Mac mini's lines (`soak_mac_pool.sh 30 mac` makes `soak-mac-N` into `~/soak-mac/accounts.txt`; `soak_mac_pool.sh 30 fat` makes `soak-mac-fat-N` into `~/soak-fat/accounts.txt`), and installs `purge_soak.php`. |
-| `windows/` | The Windows soak line: the same campaign on real NTFS in the Windows VM on the Mac mini (`windows/README.md`). |
+| `windows/` | The Windows soak line: the same campaign on real NTFS on the Windows test box (`ssh winbox`, `windows/README.md`). |
+| `soak_watch.sh` | Run once a day from the dev box: reads all four lines (rig, Mac, FAT, Windows) and puts a card on the Work board, one per line, when a line has stopped, its last run is not green, its account pool has under two days left, or it runs a client other than the one `~/.config/joinery-soak/expected_clients.txt` names for it. `--dry-run` prints what it found and writes no card. |
 | `soak_clock.py` | Reads the ledger and reports how far the current client build is along the release bar. |
 
 ## Shape
