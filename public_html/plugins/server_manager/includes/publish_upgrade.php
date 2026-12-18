@@ -1651,14 +1651,6 @@
 
 		publish_output("\nAll archives created successfully!");
 
-		// A site that has published says so (SmPublishing::say_so()). Here,
-		// after the last point that removes a failed release's row: a publish
-		// that failed leaves the site as it was.
-		$said = SmPublishing::say_so();
-		if ($said !== '') {
-			publish_output($said);
-		}
-
 		// This site's own trusted set is the one its logged release installs.
 		// Nothing upgrades the origin, so no verdict of an install ever writes
 		// its record, and without this its key files keep the keys of its own
