@@ -34,6 +34,9 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.53 - the install history's classes load before the deploy: loaded after it, the new
+	 *                release's class met the old base classes in memory and the run died at its end;
+	 *                the APPLY_RESULT line is printed before the run is recorded, so no recording failure hides it
 	 * @version 1.52 - APPLY_RESULT says why a run stopped: stop {kind: refused|stopped, reason}, what upgrade_abort() recorded,
 	 *               cut to 500 characters
 	 * @version 1.51 - the upgrade lock is opened close-on-exec: no step the run starts inherits it
@@ -355,8 +358,10 @@
 			if (count($r['plugins']) > 0)        { array_pop($r['plugins']); continue; }
 			break;
 		}
-		upgrade_record_install($r);
+		// The result line first: recording the run can fail, and a failure
+		// there must never take the run's result with it.
 		echo "\nAPPLY_RESULT: " . json_encode($r) . "\n";
+		upgrade_record_install($r);
 	}
 
 	// The site's own install history (ReleaseInstall, shown on the Updates
@@ -364,12 +369,15 @@
 	// class and its table arrive with the release that introduces them, so a
 	// run on a site without them yet records nothing, and a failure to record
 	// is said in the transcript, never allowed to change the run's outcome.
+	// Both classes were loaded when the lock was taken, before the deploy;
+	// nothing here may load a class, which by now would come from the new
+	// tree (see where UPGRADE_RECORD is set).
 	function upgrade_record_install(array $r) {
-		if (empty($GLOBALS['UPGRADE_RECORD']) || !class_exists('ReleaseInstall')) {
+		if (empty($GLOBALS['UPGRADE_RECORD']) || !class_exists('ReleaseInstall', false)) {
 			return;
 		}
 		try {
-			$running = ($r['outcome'] === 'completed' && class_exists('ReleaseProvenance')) ? ReleaseProvenance::running() : null;
+			$running = ($r['outcome'] === 'completed' && class_exists('ReleaseProvenance', false)) ? ReleaseProvenance::running() : null;
 			$row = new ReleaseInstall(NULL);
 			foreach (upgrade_install_fields($r, $GLOBALS['UPGRADE_STOP'] ?? null,
 					$GLOBALS['decode_response']['system_version'] ?? null, $running) as $field => $value) {
@@ -1207,7 +1215,13 @@
 				'A concurrent run holds ' . htmlspecialchars($upgrade_lock_path) . '. Wait for it to finish, then retry.',
 				false);
 		}
-		$GLOBALS['UPGRADE_RECORD'] = true;
+		// The install history's classes are loaded here, from the release
+		// this run starts on. The deploy below swaps the tree under this
+		// process, and a class first loaded after it is the new release's,
+		// declared against the base classes this process already holds from
+		// the old one: a fatal error no catch can stop (0.8.535 to 0.8.781).
+		$GLOBALS['UPGRADE_RECORD'] = class_exists('ReleaseInstall');
+		class_exists('ReleaseProvenance');
 
 		// Abort if upgrade server connection failed
 		if ($upgrade_server_error) {
