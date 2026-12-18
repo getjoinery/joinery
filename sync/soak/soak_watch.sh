@@ -32,6 +32,10 @@
 
 set -uo pipefail
 
+# Run from cron, whose PATH leaves out ~/.local/bin, where card lives.
+export PATH="$HOME/.local/bin:$PATH"
+command -v card > /dev/null || { echo "soak_watch.sh: no card command on PATH" >&2; exit 2; }
+
 STALE_HOURS=${STALE_HOURS:-6}
 POOL_DAYS=${POOL_DAYS:-2}
 EXPECTED=${EXPECTED:-$HOME/.config/joinery-soak/expected_clients.txt}
