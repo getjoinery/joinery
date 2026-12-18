@@ -615,11 +615,30 @@ fn load_fleet(args: &Args) -> Result<Fleet, String> {
 fn api_client(fleet: &Fleet) -> Result<Client, String> {
     let (email, password) = Fleet::credentials().map_err(|e| e.to_string())?;
     let mut client = Client::new(&fleet.server);
-    // The encrypted lane's account has an authenticator (totp.rs).
+    // The encrypted lane's account has an authenticator (totp.rs), which
+    // retries a network failure itself.
     if fleet.vault {
         jd_soak::totp::login(&mut client, &fleet.server, &email, &password, "jd-soak verifier").map(|_| ())
     } else {
-        client.login(&email, &password, "jd-soak verifier").map(|_| ()).map_err(|e| e.to_string())
+        // A network failure, or the web server saying the site is not
+        // answering (502, 503, 504), is tried twice more, ten seconds apart:
+        // one connect timeout otherwise costs the whole run its verdict
+        // (Windows run 135). A refusal is never retried; a wrong password
+        // counts toward the account's lockout.
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match client.login(&email, &password, "jd-soak verifier") {
+                Ok(_) => break Ok(()),
+                Err(e @ jd_proto::ProtoError::Transport(_)) | Err(e @ jd_proto::ProtoError::Api { status: 502..=504, .. })
+                    if tries < 3 =>
+                {
+                    eprintln!("the verifier's sign-in failed ({e}); trying again in 10 s");
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                }
+                Err(e) => break Err(e.to_string()),
+            }
+        }
     }
     .map_err(|e| format!("the verifier could not sign in: {e}"))?;
     let credentials = client

@@ -86,7 +86,8 @@ fn now_step() -> u64 {
 ///
 /// The server takes each step's code once: a second sign-in inside the same
 /// 30 seconds is refused as `second_factor_used`, so that one waits for the
-/// next step and tries again (three times at most). Any other refusal is returned.
+/// next step and tries again; a network failure or a 502/503/504 is tried
+/// again after ten seconds; four tries in all. Any other refusal is returned.
 /// The key pair the server mints is installed on `client`, as
 /// `Client::login` does; the login `data` is returned.
 pub fn login(
@@ -104,7 +105,7 @@ pub fn login(
         .max_idle_connections(0)
         .build();
     let mut last = String::new();
-    for _ in 0..4 {
+    for attempt in 1..=4 {
         let body = json!({
             "email": email,
             "password": password,
@@ -113,8 +114,27 @@ pub fn login(
         });
         let answer = match agent.post(&url).send_json(body) {
             Ok(r) => r.into_json::<Value>().map_err(|e| format!("auth/login: {e}"))?,
+            // A network failure, or the web server saying the site is not
+            // answering, is tried again after ten seconds within the same
+            // count, and said on stderr so the run log keeps the count; a
+            // refusal below is not.
+            Err(ureq::Error::Status(code @ 502..=504, _)) => {
+                last = format!("the web server answered {code}");
+                if attempt < 4 {
+                    eprintln!("{device_label}: sign-in got {code}; trying again in 10 s");
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+                continue;
+            }
             Err(ureq::Error::Status(_, r)) => r.into_json::<Value>().unwrap_or(Value::Null),
-            Err(e) => return Err(format!("auth/login: {e}")),
+            Err(e) => {
+                last = e.to_string();
+                if attempt < 4 {
+                    eprintln!("{device_label}: sign-in failed ({last}); trying again in 10 s");
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+                continue;
+            }
         };
         let data = answer.get("data").cloned().unwrap_or(Value::Null);
         let public_key = data.get("public_key").and_then(Value::as_str);
