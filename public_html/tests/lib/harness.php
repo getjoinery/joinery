@@ -1212,6 +1212,7 @@ function harness_named_fixture_families() {
 		array('DirectMessage', 'dmg_direct_messages', 'dmg_subject', 'dmg_create_time', 'HarnessTest %'),
 		array('SignalReceiver', 'sgr_signal_receivers', 'sgr_name', 'sgr_create_time', 'HarnessTest %'),
 		array('Post', 'pst_posts', 'pst_title', 'pst_create_time', 'HarnessTest %'),
+		array('PageContent', 'pac_page_contents', 'pac_title', 'pac_create_time', 'HarnessTest %'),
 		array('ApiKey', 'apk_api_keys', 'apk_name', 'apk_create_time', 'HarnessTest %'),
 		array('Recipe', 'rcp_recipes', 'rcp_name', 'rcp_create_time', 'HarnessTest %'),
 		array('DataRootEscrow', 'dre_data_root_escrows', 'dre_hostname', 'dre_create_time', 'HarnessTest %'),

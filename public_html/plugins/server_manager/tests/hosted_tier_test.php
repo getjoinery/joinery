@@ -874,6 +874,34 @@ check(($sa_body['fullname'] ?? '') === Smtp2GoClient::subaccountName($sa_prov->e
 	&& substr((string)($sa_body['fullname'] ?? ''), -strlen('-' . (int)$sa_prov->key)) === '-' . (int)$sa_prov->key,
 	'the subaccount is named for the domain and the provision number', json_encode($sa_body));
 
+// The wait for the provider to verify the sending domain counts from when its
+// records were published, not from the row's last save: other work saves the
+// row, and a buyer who never published the records held the site's mail at
+// records_published for good (dev w41, 2026-12-18).
+$vd_step = new ProvisionHostedMail();
+$vd_prop = new ReflectionProperty(ProvisionHostedMail::class, 'client');
+$vd_prop->setAccessible(true);
+$vd_prop->setValue($vd_step, new Smtp2GoClient('k', new \GuzzleHttp\Client(array('handler' => \GuzzleHttp\HandlerStack::create(
+	new \GuzzleHttp\Handler\MockHandler(array_fill(0, 4, new \GuzzleHttp\Psr7\Response(200, array(), json_encode(array('data' => array()))))))))));
+$vd_verify = new ReflectionMethod(ProvisionHostedMail::class, 'verify_domain');
+$vd_verify->setAccessible(true);
+$vd_past = gmdate('Y-m-d H:i:s', time() - (ProvisionHostedMail::VERIFY_PATIENCE_HOURS + 1) * 3600);
+$vd_long = ht_provision('httest-vd-long-' . $suffix, 'operator', array('cvp_status' => 'done',
+	'cvp_mail_state' => 'records_published', 'cvp_smtp2go_subaccount_id' => 'sa-vd', 'cvp_mail_records_time' => $vd_past));
+$vd_long->set('cvp_mail_error', 'saved again just now by other work');
+$vd_long->save();
+$vd_verify->invoke($vd_step, $vd_long);
+$vd_long = new CustomerCloudProvision($vd_long->key, TRUE);
+check($vd_long->get('cvp_mail_state') === 'domain_verified',
+	'records published longer ago than the wait: setup carries on unverified, though the row was saved a moment ago',
+	(string)$vd_long->get('cvp_mail_state'));
+$vd_new = ht_provision('httest-vd-new-' . $suffix, 'operator', array('cvp_status' => 'done',
+	'cvp_mail_state' => 'records_published', 'cvp_smtp2go_subaccount_id' => 'sa-vd', 'cvp_mail_records_time' => gmdate('Y-m-d H:i:s')));
+$vd_verify->invoke($vd_step, $vd_new);
+$vd_new = new CustomerCloudProvision($vd_new->key, TRUE);
+check($vd_new->get('cvp_mail_state') === 'records_published', 'records published a moment ago: it waits',
+	(string)$vd_new->get('cvp_mail_state'));
+
 // ---------------------------------------------------------------------------
 section('Only a sold site is billed: a copy on our account never gets a trial');
 

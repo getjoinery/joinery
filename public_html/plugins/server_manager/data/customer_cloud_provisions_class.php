@@ -36,6 +36,8 @@
  * No root password is stored: the provider's driver makes the one a new
  * server requires and forgets it.
  *
+ * @version 1.53 - cvp_mail_records_time: when the sending domain's records were published, or found to be the
+ *                 buyer's to publish; the wait for the provider to verify them counts from it
  * @version 1.52 - no root password is stored: cvp_root_pass_sealed, cvp_install_password, cvp_root_pass_vault_sealed,
  *                 the four vault sealing columns and cvp_root_access_offered are gone, with the kept state and
  *                 the open filter's password clause (specs/remove_emergency_root_access.md)
@@ -300,6 +302,11 @@ class CustomerCloudProvision extends SystemBase {
 		// customer (or the operator) has to publish, and the leg says so
 		// instead of pretending the domain is set up.
 		'cvp_mail_records'           => array('type'=>'jsonb'),
+		// When the leg reached records_published: the records went into a zone we
+		// hold, or were found to be the buyer's to publish. The wait for the
+		// provider to verify them counts from here, not from the row's last
+		// save, which other work moves (ProvisionHostedMail::verify_domain).
+		'cvp_mail_records_time'      => array('type'=>'timestamp(6)'),
 		'cvp_mail_error'             => array('type'=>'text'),
 		// What the built site said its buyer's own domain needs (Joinery Direct
 		// among it), and when the buyer's whole DNS list could first be shown

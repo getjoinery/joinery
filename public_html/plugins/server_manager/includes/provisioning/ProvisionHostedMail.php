@@ -47,6 +47,9 @@
  * amber state on the wizard is the right answer to a provider outage — not a
  * failed provision.
  *
+ * @version 1.17 - the wait for the provider to verify counts from cvp_mail_records_time: counted from the row's
+ *                 last save, other work saving the row restarted it, and a domain whose records were never
+ *                 published held the site's mail at records_published for good (dev w41, 2026-12-18)
  * @version 1.16 - the subaccount name carries the provision number: the provider keeps a closed one's name for good,
  *                 so a second site on a domain hosted before was refused its subaccount (dev w41, 2026-12-15)
  * @version 1.15 - the test-site mail trap stays with sites in our own test account (TestSiteDiscard::ours)
@@ -268,6 +271,7 @@ class ProvisionHostedMail {
 				. 'whoever holds the zone. Until they are, mail from this site is unsigned and more '
 				. 'likely to be filtered. The records are on this provision.');
 			$provision->set('cvp_mail_state', 'records_published');
+			$provision->set('cvp_mail_records_time', gmdate('Y-m-d H:i:s'));
 			$provision->save();
 			return 1;
 		}
@@ -304,6 +308,7 @@ class ProvisionHostedMail {
 		}
 
 		$provision->set('cvp_mail_state', 'records_published');
+		$provision->set('cvp_mail_records_time', gmdate('Y-m-d H:i:s'));
 		$provision->set('cvp_mail_error', null);
 		$provision->save();
 		self::publish_dmarc($driver, $domain);
@@ -358,7 +363,11 @@ class ProvisionHostedMail {
 		// forever: the SMTP user and the site's settings do not depend on this,
 		// and a site that cannot send at all is worse than one whose mail is
 		// unsigned for an afternoon. HostedTrialWatch keeps asking afterwards.
-		$since = strtotime((string)($provision->get('cvp_update_time')
+		// The wait counts from when the records were published, never from the
+		// row's last save: other work saves the row, and each save would start
+		// the wait again. A row that reached this step before the time was kept
+		// counts from its creation.
+		$since = strtotime((string)($provision->get('cvp_mail_records_time')
 			?: $provision->get('cvp_create_time')) . ' UTC');
 		if ($since !== false && (time() - $since) > self::VERIFY_PATIENCE_HOURS * 3600) {
 			$provision->set('cvp_mail_state', 'domain_verified');

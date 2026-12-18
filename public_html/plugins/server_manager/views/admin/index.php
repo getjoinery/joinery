@@ -4,6 +4,8 @@
  * Server Manager Dashboard
  * URL: /admin/server_manager
  *
+ * @version 1.75 - a finished test site is listed on the board, so it can still be discarded: finished sites were listed
+ *                 only while their install password was held, and with no password kept none was
  * @version 1.74 - the kept root password's Reveal, Retire and Retire all are gone, with the install password line of a provision (specs/remove_emergency_root_access.md)
  * @version 1.73 - a disabled node is listed only under Show disabled and hidden sites, not on the board itself
  * @version 1.72 - a stopped cloud provision that cannot be dismissed says what holds it
@@ -526,15 +528,22 @@ foreach ($recent_jobs_all as $rj_job) {
 $agent = AgentHeartbeat::getLatest();
 
 // Cloud provisions still working toward a running site (or stuck), and finished
-// ones whose install password this plane still holds (specs/keyless_provisioning.md)
+// test sites, which stay listed until discarded: Discard test site is offered
+// from this list (TestSiteDiscard).
 require_once(PathHelper::getIncludePath('plugins/server_manager/data/customer_cloud_provisions_class.php'));
-$inflight_provisions = new MultiCustomerCloudProvision([
+$inflight_provisions = iterator_to_array(new MultiCustomerCloudProvision([
 	'open'    => true,
 	'deleted' => false,
-], ['cvp_customer_cloud_provision_id' => 'DESC']);
-$inflight_provisions->load();
+], ['cvp_customer_cloud_provision_id' => 'DESC']), false);
+foreach (new MultiCustomerCloudProvision(['status' => 'done', 'deleted' => false],
+		['cvp_customer_cloud_provision_id' => 'DESC']) as $done_prov) {
+	if (TestSiteDiscard::offered($done_prov)) {
+		$inflight_provisions[] = $done_prov;
+	}
+}
+usort($inflight_provisions, function ($a, $b) { return (int)$b->key <=> (int)$a->key; });
 // A provision belongs to its node's account; one with no node yet to the account it is in.
-$inflight_provisions = array_values(array_filter(iterator_to_array($inflight_provisions, false), function ($pv) use ($node_account, $account) {
+$inflight_provisions = array_values(array_filter($inflight_provisions, function ($pv) use ($node_account, $account) {
 	$nid = (int)$pv->get('cvp_mgn_managed_node_id');
 	return ($nid && isset($node_account[$nid]) ? $node_account[$nid] : CloudAccounts::normalize(CloudAccounts::for_provision($pv))) === $account;
 }));
