@@ -224,6 +224,7 @@ class PublicPage extends PublicPageBase {
         <?php echo SocialLinks::render('jy-social-links'); ?>
         <div class="jy-footer-bottom">
             <p class="jy-copyright">&copy; <?php echo date('Y'); ?> <?php echo htmlspecialchars($settings->get_setting('site_name'), ENT_QUOTES, 'UTF-8'); ?>. All rights reserved.</p>
+            <p class="jy-copyright"><a href="https://getjoinery.com">Joinery - the self hosted email Gmail alternative</a></p>
         </div>
     </div>
 </footer>

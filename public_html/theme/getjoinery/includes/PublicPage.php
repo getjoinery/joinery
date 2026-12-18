@@ -274,6 +274,7 @@ class PublicPage extends PublicPageBase {
         </div>
         <div class="footer-bottom">
             &copy; <?php echo date('Y'); ?> Joinery. All rights reserved.
+            &middot; <a href="https://getjoinery.com">Joinery - the self hosted email Gmail alternative</a>
             <?php $privacy_url = trim((string)$settings->get_setting('privacy_url')); if ($privacy_url !== ''): ?>
             &middot; <a href="<?php echo htmlspecialchars($privacy_url, ENT_QUOTES, 'UTF-8'); ?>" target="_blank" rel="noopener">Privacy</a>
             <?php endif; ?>
