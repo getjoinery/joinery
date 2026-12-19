@@ -4,6 +4,10 @@
 # plus upstream's security patches, as every binary package that source makes
 # (specs/package_fixes_ahead_of_ubuntu.md WP1).
 #
+# Version: 1.10 - the changelog check follows a changelog, or a doc directory, that links to a sibling
+#                package's, as the hand-back on a machine does: a recipe may name any binary whose
+#                changelog reaches the one that holds it (php8.5's all link to php8.5-common's);
+#                changelog_from is checked against debian/control before the build starts
 # Version: 1.9 - the build is not started under nice: the package's own tests run in it, and glibc's
 #                posix/tst-nice fails when it starts above nice 9. The runner's service yields the
 #                processor by weight (CPUWeight in security_check.sh)
@@ -50,8 +54,9 @@
 #                 dsc_sha256=<hex>        that build's .dsc, as apt fetched it
 #                 revision=<N>            the +joinery<N> in the version
 #                 cves=<CVE ...>          what the patches fix, space-separated
-#                 changelog_from=<binary> the binary whose .deb carries the
-#                                         changelog (machines read it to see
+#                 changelog_from=<binary> a binary whose .deb carries the
+#                                         changelog, or links to the sibling's
+#                                         that does (machines read it to see
 #                                         whether a newer Ubuntu build has the
 #                                         same fixes)
 #                 date=<YYYY-MM-DD>       the day the recipe was written; it
@@ -138,7 +143,7 @@
 # Ubuntu patch neither applies to it nor is in it, a patch does
 # not apply cleanly or names no Origin, a patch has no fingerprint, the build or a test fails, a binary does
 # not carry the new version, the new version does not sort above Ubuntu's, or
-# changelog_from's .deb lacks the new entry.
+# changelog_from's .deb, or the sibling its changelog links to, lacks the new entry.
 #
 # For the safe-tier gate only: FIX_BUILD_TEST=1 with FIX_BUILD_SOURCE_DIR set to
 # a directory holding the .dsc and its files builds as any user on any release,
@@ -331,6 +336,22 @@ grep -qx 'Format: 3.0 (quilt)' "$DSC" || die "${SOURCE} ${BASE_VERSION} is not a
 SRC="$WORK/src"
 [[ "$(dpkg-parsechangelog -l "$SRC/debian/changelog" -S Version)" == "$BASE_VERSION" ]] \
     || die "the unpacked source's changelog is not at ${BASE_VERSION}"
+# changelog_from must be a binary this source makes on this architecture: asked
+# here, before hours of building, and again of the built packages at the end.
+# A stanza's fields come in any order and their names in any case, so the
+# answer is given at the stanza's end.
+cl_arch="$(awk -v want="$CHANGELOG_FROM" '
+    function done_stanza() { if (pkg == want && !hit) { print arch; hit = 1 } pkg = ""; arch = "" }
+    /^[ \t]*$/ { done_stanza(); next }
+    tolower($1) == "package:" { pkg = $2 }
+    tolower($1) == "architecture:" { arch = $0; sub(/^[^:]*:[ \t]*/, "", arch) }
+    END { done_stanza() }' "$SRC/debian/control" 2>/dev/null || true)"
+[[ -n "$cl_arch" ]] || die "${SOURCE}'s debian/control names no ${CHANGELOG_FROM} package (changelog_from)"
+cl_made=0
+for cl_word in $cl_arch; do
+    if [[ "$cl_word" == "all" || "$cl_word" == "any" ]] || dpkg-architecture -i "$cl_word" 2>/dev/null; then cl_made=1; fi
+done
+[[ "$cl_made" -eq 1 ]] || die "${CHANGELOG_FROM} is not built on $(dpkg --print-architecture) (its Architecture: ${cl_arch}) (changelog_from)"
 
 # --- 2. Each patch's fingerprint ----------------------------------------------
 # The same normal form and units as install_package_fixes.sh reads Ubuntu's
@@ -616,8 +637,33 @@ done < <(find "$OWN/debs" -maxdepth 1 -name '*.deb' | sort)
 [[ ${#BINARIES[@]} -gt 0 ]] || die "the build made no .deb"
 cl_deb="$(find "$STAGE" -maxdepth 1 -name "${CHANGELOG_FROM}_*.deb" | head -n 1)"
 [[ -n "$cl_deb" ]] || die "the build made no ${CHANGELOG_FROM} package (changelog_from)"
-top="$(dpkg-deb --fsys-tarfile "$cl_deb" | tar -xOf - "./usr/share/doc/${CHANGELOG_FROM}/changelog.Debian.gz" 2>/dev/null | gzip -dc 2>/dev/null | head -n 1 || true)"
-[[ "$top" == "${SOURCE} (${VERSION})"* ]] || die "${CHANGELOG_FROM}'s .deb does not carry the ${VERSION} changelog entry (its newest entry: ${top:-none})"
+# Debian lets a binary's changelog, or its whole doc directory, be a link to a
+# sibling binary's (php8.5's every binary links to php8.5-common's), and that
+# one may link on. Each link is followed, up to four, to the sibling this build
+# made, as a machine's hand-back follows them (install_package_fixes.sh,
+# deb_changelog). Every .deb in STAGE is of this source and version (above).
+cl_bin="$CHANGELOG_FROM"; cl_seen=" ${cl_bin} "; cl_hops=0
+while :; do
+    cl_link="$(dpkg-deb --fsys-tarfile "$cl_deb" 2>/dev/null | tar -tvf - 2>/dev/null \
+        | awk -v f="./usr/share/doc/${cl_bin}/changelog.Debian.gz" -v d="./usr/share/doc/${cl_bin}" \
+            '$1 ~ /^l/ && ($6 == f || $6 == d) && $7 == "->" { print ($6 == d ? "dir" : "file"), $8; exit }' || true)"
+    [[ -z "$cl_link" ]] && break
+    cl_hops=$((cl_hops + 1))
+    [[ "$cl_hops" -le 4 ]] || die "${CHANGELOG_FROM}'s changelog is a link that goes on past four packages"
+    case "$cl_link" in
+        "file ../"*/changelog.Debian.gz) cl_other="${cl_link#file ../}"; cl_other="${cl_other%/changelog.Debian.gz}" ;;
+        "dir "*) cl_other="${cl_link#dir }"; cl_other="${cl_other#../}"; cl_other="${cl_other%/}" ;;
+        *) die "${cl_bin}'s changelog is a link this build cannot follow (${cl_link#* })" ;;
+    esac
+    [[ "$cl_other" =~ ^[a-z0-9][a-z0-9+.-]+$ && "$cl_seen" != *" ${cl_other} "* ]] \
+        || die "${cl_bin}'s changelog is a link this build cannot follow (${cl_link#* })"
+    cl_seen+="${cl_other} "
+    cl_deb="$(find "$STAGE" -maxdepth 1 -name "${cl_other}_*.deb" | head -n 1)"
+    [[ -n "$cl_deb" ]] || die "${cl_bin}'s changelog links to ${cl_other}'s, a package this build did not make"
+    cl_bin="$cl_other"
+done
+top="$(dpkg-deb --fsys-tarfile "$cl_deb" | tar -xOf - "./usr/share/doc/${cl_bin}/changelog.Debian.gz" 2>/dev/null | gzip -dc 2>/dev/null | head -n 1 || true)"
+[[ "$top" == "${SOURCE} (${VERSION})"* ]] || die "${cl_bin}'s .deb does not carry the ${VERSION} changelog entry (its newest entry: ${top:-none})"
 
 # --- 7. The flat repository ---------------------------------------------------
 (cd "$STAGE" && dpkg-scanpackages -m . /dev/null 2>/dev/null) > "$STAGE/Packages"

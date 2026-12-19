@@ -64,7 +64,8 @@ Depends: jfixture (= ${binary:Version}), ${misc:Depends}
 Description: fixture extra package
  A fixture that depends on its sibling at the exact version.
 EOF
-printf '%s\n' '#!/usr/bin/make -f' '%:' '	dh $@' 'override_dh_auto_test:' '	grep -q "^greeting=hello, Ubuntu" hello.cfg' > "$P/debian/rules"
+printf '%s\n' '#!/usr/bin/make -f' '%:' '	dh $@' 'override_dh_auto_test:' '	grep -q "^greeting=hello, Ubuntu" hello.cfg' \
+    'override_dh_installdocs:' '	dh_installdocs --link-doc=jfixture' > "$P/debian/rules"
 chmod 755 "$P/debian/rules"
 echo 'hello.cfg usr/share/jfixture/' > "$P/debian/jfixture.install"
 echo 'hello.cfg usr/share/jfixture-extra/' > "$P/debian/jfixture-extra.install"
@@ -226,7 +227,15 @@ refuse "a patch that does not apply" "$R" "does not apply cleanly"
 recipe "$R"; fix_patch "$R/patches/0001-CVE-2026-2000.patch" "https://example.invalid/c/1" "grep -q '^flaw=gone' hello.cfg"
 refuse "a patch whose own test fails" "$R" "test failed"
 recipe "$R"; set_key "$R" changelog_from jfixture-docs
-refuse "changelog_from naming no built package" "$R" "made no jfixture-docs package"
+refuse "changelog_from naming no package of the source" "$R" "debian/control names no jfixture-docs package"
+chk "changelog_from naming no package: refused before the build begins" "$(grep -c 'building jfixture' "$T/out")" "0"
+# A binary whose doc directory links to a sibling's (php8.5's every binary but php8.5-common).
+recipe "$R"; set_key "$R" changelog_from jfixture-extra
+chk "changelog_from naming a binary whose changelog links to a sibling's: builds" "$(build "$R" "$T/o-linked")" "0"
+LX="$T/x-linked"; mkdir "$LX"; tar -C "$LX" -xJf "$T/o-linked/${NAME}.tar.xz"
+chk "that binary's doc directory is a link to the sibling's" \
+    "$(dpkg-deb --fsys-tarfile "$LX/$NAME/jfixture-extra_1.0-0ubuntu1+joinery1_all.deb" | tar -tvf - | awk '$6 == "./usr/share/doc/jfixture-extra" {print $1 ~ /^l/ ? $8 : "not a link"}')" "jfixture"
+chk "FIXINFO names the recipe's binary" "$(sed -n 's/^changelog_from=//p' "$LX/$NAME/FIXINFO")" "jfixture-extra"
 recipe "$R"; set_key "$R" test "false"
 refuse "a recipe test command that fails" "$R" "the recipe's test failed"
 recipe "$R"; set_key "$R" cves "CVE-26-1"
