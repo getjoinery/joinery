@@ -12,6 +12,8 @@
  *
  * In scope: $node, $page, $session, $base_url, $may_change.
  *
+ * @version 1.20 - Busiest programs: what is using the machine's processor and memory, and what its kernel killed for
+ *                 memory (top_processes, agent 1.153.0)
  * @version 1.19 - Diagnose and repair: Kernel module, whether one named module is loaded and what holds it (kernel_module, agent 1.152.0)
  * @version 1.18 - The machine: Package signatures, what the site's signature check says of each plugin and theme (package_signatures, agent 1.150.11)
  * @version 1.17 - The machine: Vault counts, how the site's vaults are opened, as counts (vault_unlocker_counts)
@@ -48,7 +50,7 @@
 <?php foreach (['nodeActionDiskUsage' => 'disk_usage', 'nodeActionLargestFiles' => 'largest_files', 'nodeActionListeningSockets' => 'listening_sockets',
 	'nodeActionContainerInventory' => 'container_inventory', 'nodeActionSpamLearning' => 'mailbox_status', 'nodeActionRelayStatus' => 'relay_status',
 	'nodeActionSiteStateReport' => 'site_state_report', 'nodeActionNetHealth' => 'net_health',
-	'nodeActionWebWorkers' => 'web_workers', 'nodeActionVaultCounts' => 'vault_unlocker_counts', 'nodeActionPackageSignatures' => 'package_signatures', 'nodeActionQuietCheck' => 'quiet_check', 'nodeActionSiteValidations' => 'site_validations'] as $form_id => $form_action) { ?>
+	'nodeActionWebWorkers' => 'web_workers', 'nodeActionTopProcesses' => 'top_processes', 'nodeActionVaultCounts' => 'vault_unlocker_counts', 'nodeActionPackageSignatures' => 'package_signatures', 'nodeActionQuietCheck' => 'quiet_check', 'nodeActionSiteValidations' => 'site_validations'] as $form_id => $form_action) { ?>
 <form id="<?php echo $form_id; ?>" method="post" action="<?php echo $base_url; ?>" hidden>
 	<input type="hidden" name="action" value="<?php echo $form_action; ?>">
 	<?php echo SmAdminCsrf::field(); ?>
@@ -108,6 +110,9 @@ if (JobCommandBuilder::has_primitive($node, 'listening_sockets')) {
 // where its edge connects.
 if (JobCommandBuilder::has_primitive($node, 'net_health') && !$diag_on_container) {
 	$machine_qs[] = array('nodeActionNetHealth', 'Network', 'Whether the machine is dropping packets or connections: kernel counters read twice ten seconds apart, the connection table, the web listeners\' queues. Takes about fifteen seconds.');
+}
+if (JobCommandBuilder::has_primitive($node, 'top_processes')) {
+	$machine_qs[] = array('nodeActionTopProcesses', 'Busiest programs', 'What is using the processor and memory right now, by program name and systemd unit, and what the kernel killed for memory in the last week. No command line is read. Takes about five seconds.');
 }
 if (JobCommandBuilder::has_primitive($node, 'web_workers')) {
 	$machine_qs[] = array('nodeActionWebWorkers', 'Web workers', 'Whether Apache and PHP have free workers now, and how often PHP ran out in the last day.');

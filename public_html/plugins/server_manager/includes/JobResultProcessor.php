@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.197 - process_top_processes (agent 1.153.0): what is using a machine's processor and memory, held to
+ *                  numbers and names of a short safe set; lists capped
  * @version 1.196 - process_kernel_module (agent 1.152.0): one named module, held to yes or no, numbers and checked names
  * @version 1.195 - sanitise_host_report keeps never_load (host_report 1.66): the modules a machine's kernel never
  *                  loads, against the machine; names from the list and its holders only
@@ -4326,6 +4328,110 @@ HTML;
 
 	private static function process_kernel_module($job) {
 		$job->set('mjb_result', json_encode(self::sanitise_kernel_module(self::script_json($job))));
+		$job->save();
+	}
+
+	/** A top_processes answer keeps this many processes in each list, units and kills. */
+	const TOP_PROCESSES_MAX_ROWS = 10;
+	const TOP_PROCESSES_MAX_UNITS = 5;
+	const TOP_PROCESSES_MAX_KILLS = 10;
+
+	/**
+	 * A top_processes job's result (agent 1.153.0): what is using the
+	 * machine's processor and memory, and what its kernel killed for memory.
+	 * Every value is yes or no, a count, or a name held to the short safe set
+	 * the node's script cuts it to: a program's short name, a systemd unit's
+	 * name ("-" for none), a system account's name or "uid N". A name that is
+	 * not one becomes "?", never escaped; a row that is no object is dropped;
+	 * each list is capped. Nothing else the node adds is kept: no command
+	 * line, no process number. Pure; the processor test drives it.
+	 */
+	public static function sanitise_top_processes($d) {
+		if (!is_array($d)) {
+			return ['read' => false];
+		}
+		if (($d['read'] ?? null) === false) {
+			return ['read' => false, 'reason' => ($d['reason'] ?? null) === 'unreadable' ? 'unreadable' : 'unknown'];
+		}
+		if (($d['read'] ?? null) !== true) {
+			return ['read' => false];
+		}
+		$count = function ($v) { return self::host_report_count($v); };
+		$name = function ($v) { return is_string($v) && preg_match('/^[A-Za-z0-9_.:\/+@?-]{1,16}\z/', $v) ? $v : '?'; };
+		$unit = function ($v) { return is_string($v) && preg_match('/^[A-Za-z0-9_.@:?-]{1,80}\z/', $v) ? $v : '?'; };
+		$user = function ($v) { return is_string($v) && preg_match('/^(?:[a-z_][a-z0-9_-]{0,31}|uid [0-9]{1,10})\z/', $v) ? $v : '?'; };
+		$list = function ($v, $max) {
+			$out = [];
+			foreach (array_slice(is_array($v) ? array_values($v) : [], 0, $max) as $r) {
+				if (is_array($r)) { $out[] = $r; }
+			}
+			return $out;
+		};
+		$rows = function ($v) use ($list, $count, $name, $unit, $user) {
+			$out = [];
+			foreach ($list($v, self::TOP_PROCESSES_MAX_ROWS) as $r) {
+				$out[] = [
+					'name'        => $name($r['name'] ?? null),
+					'user'        => $user($r['user'] ?? null),
+					'unit'        => $unit($r['unit'] ?? null),
+					'cpu_pct'     => $count($r['cpu_pct'] ?? null),
+					'rss_kb'      => $count($r['rss_kb'] ?? null),
+					'age_seconds' => $count($r['age_seconds'] ?? null),
+				];
+			}
+			return $out;
+		};
+		$load = [];
+		foreach (array_slice(is_array($d['load'] ?? null) ? array_values($d['load']) : [], 0, 3) as $l) {
+			$load[] = ((is_int($l) || is_float($l)) && $l >= 0 && $l < 1000000) ? round((float)$l, 2) : 'unknown';
+		}
+		$cpu = is_array($d['cpu'] ?? null) ? $d['cpu'] : [];
+		$mem = is_array($d['memory'] ?? null) ? $d['memory'] : [];
+		$units = [];
+		foreach ($list($d['units'] ?? null, self::TOP_PROCESSES_MAX_UNITS) as $u) {
+			$units[] = ['unit' => $unit($u['unit'] ?? null), 'cpu_pct' => $count($u['cpu_pct'] ?? null)];
+		}
+		$oom = ['read' => false];
+		if (is_array($d['oom'] ?? null) && ($d['oom']['read'] ?? null) === true) {
+			$kills = [];
+			foreach ($list($d['oom']['kills'] ?? null, self::TOP_PROCESSES_MAX_KILLS) as $k) {
+				$kills[] = [
+					'at'     => $count($k['at'] ?? null),
+					'name'   => $name($k['name'] ?? null),
+					'unit'   => $unit($k['unit'] ?? null),
+					'rss_kb' => $count($k['rss_kb'] ?? null),
+				];
+			}
+			$oom = ['read' => true, 'days' => $count($d['oom']['days'] ?? null), 'count' => $count($d['oom']['count'] ?? null), 'kills' => $kills];
+		}
+		return [
+			'read'      => true,
+			'container' => ($d['container'] ?? null) === true,
+			'cpus'      => $count($d['cpus'] ?? null),
+			'load'      => $load,
+			'window_ms' => $count($d['window_ms'] ?? null),
+			'cpu'       => [
+				'user_pct'   => $count($cpu['user_pct'] ?? null),
+				'system_pct' => $count($cpu['system_pct'] ?? null),
+				'iowait_pct' => $count($cpu['iowait_pct'] ?? null),
+				'steal_pct'  => $count($cpu['steal_pct'] ?? null),
+				'idle_pct'   => $count($cpu['idle_pct'] ?? null),
+			],
+			'memory'    => [
+				'total_kb'      => $count($mem['total_kb'] ?? null),
+				'available_kb'  => $count($mem['available_kb'] ?? null),
+				'swap_total_kb' => $count($mem['swap_total_kb'] ?? null),
+				'swap_free_kb'  => $count($mem['swap_free_kb'] ?? null),
+			],
+			'by_cpu'    => $rows($d['by_cpu'] ?? null),
+			'by_memory' => $rows($d['by_memory'] ?? null),
+			'units'     => $units,
+			'oom'       => $oom,
+		];
+	}
+
+	private static function process_top_processes($job) {
+		$job->set('mjb_result', json_encode(self::sanitise_top_processes(self::script_json($job))));
 		$job->save();
 	}
 

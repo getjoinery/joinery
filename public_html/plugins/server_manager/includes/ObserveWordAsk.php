@@ -17,6 +17,7 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.12.0 - top_processes, which takes nothing (agent 1.153.0)
  * @version 1.11.0 - kernel_module, module passed through (agent 1.152.0)
  * @version 1.10.0 - an ask naming a parameter its word does not take is refused, naming the ones it takes (KEYS):
  *                   it was dropped unsaid, so disk_usage asked about a path answered about the site tree.
@@ -44,7 +45,7 @@ class ObserveWordAsk {
 		'unit_journal', 'site_converger', 'file_head', 'disk_usage', 'largest_files', 'schema_probe',
 		'page_probe', 'container_inventory', 'listening_sockets', 'site_state_report', 'net_health',
 		'web_workers', 'mailbox_status', 'relay_status', 'quiet_check', 'mail_log_summary', 'site_validations',
-		'vault_unlocker_counts', 'package_signatures', 'kernel_module',
+		'vault_unlocker_counts', 'package_signatures', 'kernel_module', 'top_processes',
 	);
 
 	/**
@@ -172,6 +173,7 @@ class ObserveWordAsk {
 			case 'site_state_report':   $built = JobCommandBuilder::build_site_state_report($node); break;
 			case 'net_health':          $built = JobCommandBuilder::build_net_health($node); break;
 			case 'web_workers':         $built = JobCommandBuilder::build_web_workers($node); break;
+			case 'top_processes':       $built = JobCommandBuilder::build_top_processes($node); break;
 			case 'vault_unlocker_counts': $built = JobCommandBuilder::build_vault_unlocker_counts($node); break;
 			case 'quiet_check':         $built = JobCommandBuilder::build_quiet_check($node); break;
 			case 'mailbox_status':

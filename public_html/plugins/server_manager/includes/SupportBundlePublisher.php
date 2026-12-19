@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.50 - carries top_processes.sh, the machine word of agent 1.153.0
  * @version 1.49 - carries kernel_module.sh, the machine word of agent 1.152.0
  * @version 1.48 - the bundle no longer carries disable_root_login.sh (specs/remove_emergency_root_access.md)
  * @version 1.47 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
@@ -253,6 +254,9 @@ class SupportBundlePublisher {
 		// kernel_module (agent 1.152.0): whether one named kernel module is
 		// loaded on the machine and what holds it. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/kernel_module.sh',
+		// top_processes (agent 1.153.0): what is using the machine's processor
+		// and memory, and what its kernel killed for memory. Sources nothing.
+		'maintenance_scripts/sysadmin_tools/top_processes.sh',
 		// install_security_updates (agent 1.87.0): a Docker host needs its
 		// fixes the day they ship as much as a site does. Sources nothing.
 		'maintenance_scripts/sysadmin_tools/install_security_updates.sh',

@@ -3345,6 +3345,14 @@ section('The running list\'s words: listening_sockets, container_inventory, mail
 	check(strpos($said, 'kernel_module') !== false, 'an agent without kernel_module is told it needs a newer one', $said);
 	check(JobCommandBuilder::transports_for('kernel_module') === array('primitive'), 'kernel_module has one transport, the primitive');
 
+	// top_processes (agent 1.153.0): its name alone.
+	check(JobCommandBuilder::build_top_processes_primitive($rl_node) === array('primitive' => 'top_processes', 'params' => array()),
+		'top_processes travels as its name alone: no process, account, count or window is asked for');
+	$said = '';
+	try { JobCommandBuilder::build_top_processes($rl_old); } catch (Exception $e) { $said = $e->getMessage(); }
+	check(strpos($said, 'top_processes') !== false, 'an agent without top_processes is told it needs a newer one', $said);
+	check(JobCommandBuilder::transports_for('top_processes') === array('primitive'), 'top_processes has one transport, the primitive');
+
 	// mail_test_send: one required domain, an operate word.
 	$mts = JobCommandBuilder::build_mail_test_send($rl_node, 'Example.com');
 	check($mts === array('primitive' => 'mail_test_send', 'params' => array('domain' => 'example.com')),

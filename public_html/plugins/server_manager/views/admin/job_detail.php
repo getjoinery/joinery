@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.70 - top_processes: what is using the machine's processor and memory, and what its kernel killed for memory
  * @version 1.69 - kernel_module: whether one named kernel module is loaded and what holds it
  * @version 1.68 - a publish rolled out to its first stage only says so
  * @version 1.67 - package_signatures: what the site's signature check says of core and of each plugin and theme, what is not signed first
@@ -1030,6 +1031,111 @@ if ($result) {
 			if (!empty($result_data['truncated'])) {
 				echo '<div class="card-body small text-muted">The first ' . count($socks) . ' are shown; the machine listens on more.</div>';
 			}
+		}
+		echo '</div>';
+		$result_data = null;
+	} elseif (is_array($result_data) && $job_type === 'top_processes' && array_key_exists('read', $result_data)) {
+		// What is using the machine's processor and memory (agent 1.153.0).
+		echo '<div class="card mb-3"><div class="card-header"><strong>Busiest programs</strong> <small class="text-muted">— by program name and systemd unit; no command line is read</small></div>';
+		if (empty($result_data['read'])) {
+			echo '<div class="card-body"><span class="text-muted">' . (($result_data['reason'] ?? '') === 'unreadable'
+				? 'The node could not read its own list of processes.' : 'The node did not answer in a form that could be read.') . '</span></div>';
+		} else {
+			$tp_n = function ($v) { return is_int($v) ? $v : null; };
+			$tp_size = function ($kb) {
+				if (!is_int($kb)) { return 'unknown'; }
+				return $kb >= 1048576 ? number_format($kb / 1048576, 1) . ' GiB' : ($kb >= 1024 ? number_format($kb / 1024) . ' MiB' : $kb . ' KiB');
+			};
+			$tp_age = function ($s) {
+				if (!is_int($s)) { return 'unknown'; }
+				return $s >= 172800 ? floor($s / 86400) . ' days' : ($s >= 7200 ? floor($s / 3600) . ' hours' : ($s >= 120 ? floor($s / 60) . ' minutes' : $s . ' seconds'));
+			};
+			$tp_pct = function ($v) { return is_int($v) ? $v . '%' : 'unknown'; };
+			$tp_tz = $session->get_timezone();
+			$tp_cpu = $result_data['cpu'];
+			$tp_mem = $result_data['memory'];
+			$tp_cpus = $tp_n($result_data['cpus']);
+			$tp_window = is_int($result_data['window_ms']) ? number_format($result_data['window_ms'] / 1000, 1) . ' seconds' : 'a few seconds';
+
+			// A verdict line first: where the processor's time went.
+			$tp_busy = is_int($tp_cpu['idle_pct']) ? 100 - $tp_cpu['idle_pct'] : null;
+			$tp_said = array();
+			if ($tp_busy !== null) {
+				$tp_said[] = 'The processor' . ($tp_cpus !== null && $tp_cpus > 1 ? 's were' : ' was') . ' <strong>' . (int)$tp_busy . '% busy</strong> over ' . htmlspecialchars($tp_window)
+					. ': ' . htmlspecialchars($tp_pct($tp_cpu['user_pct'])) . ' programs, ' . htmlspecialchars($tp_pct($tp_cpu['system_pct'])) . ' the kernel, '
+					. htmlspecialchars($tp_pct($tp_cpu['iowait_pct'])) . ' waiting on the disk, ' . htmlspecialchars($tp_pct($tp_cpu['steal_pct'])) . ' taken by the machine\'s own host.';
+			}
+			$tp_load = array_map(function ($l) { return is_float($l) || is_int($l) ? number_format((float)$l, 2) : 'unknown'; }, $result_data['load']);
+			if (count($tp_load) === 3) {
+				$tp_said[] = 'Load ' . htmlspecialchars(implode(', ', $tp_load)) . ' (1, 5 and 15 minutes)'
+					. ($tp_cpus !== null && $tp_cpus > 0 ? ' on ' . (int)$tp_cpus . ' ' . ($tp_cpus === 1 ? 'processor' : 'processors') : '') . '.';
+			}
+			$tp_said[] = 'Memory: ' . htmlspecialchars($tp_size($tp_mem['available_kb'])) . ' free to use of ' . htmlspecialchars($tp_size($tp_mem['total_kb']))
+				. (is_int($tp_mem['swap_total_kb']) && $tp_mem['swap_total_kb'] > 0 && is_int($tp_mem['swap_free_kb'])
+					? '; swap ' . htmlspecialchars($tp_size($tp_mem['swap_total_kb'] - $tp_mem['swap_free_kb'])) . ' used of ' . htmlspecialchars($tp_size($tp_mem['swap_total_kb'])) : '') . '.';
+			echo '<div class="card-body">';
+			foreach ($tp_said as $tp_line) { echo '<div>' . $tp_line . '</div>'; }
+			if (is_int($tp_cpu['steal_pct']) && $tp_cpu['steal_pct'] >= 20) {
+				echo '<div class="text-warning mt-1">A fifth or more of the processor\'s time went to other machines on the same host: the slowness is not this machine\'s own work.</div>';
+			}
+			if (is_int($tp_cpu['iowait_pct']) && $tp_cpu['iowait_pct'] >= 20) {
+				echo '<div class="text-warning mt-1">A fifth or more of the processor\'s time was spent waiting on the disk, which is what a machine short of memory does.</div>';
+			}
+			if (!empty($result_data['container'])) {
+				echo '<div class="small text-muted mt-1">This agent runs inside a container: these are the container\'s own processes. Ask its host for the whole machine and for what the kernel killed.</div>';
+			}
+			echo '</div>';
+
+			if ($result_data['units']) {
+				echo '<div class="card-body border-top"><strong>By systemd unit</strong> <small class="text-muted">— each with everything running under it; 100% is one whole processor</small><div class="mt-1">';
+				$tp_bits = array();
+				foreach ($result_data['units'] as $tp_u) {
+					$tp_bits[] = '<code>' . htmlspecialchars((string)$tp_u['unit']) . '</code> ' . htmlspecialchars($tp_pct($tp_u['cpu_pct']));
+				}
+				echo implode(', ', $tp_bits) . '</div></div>';
+			}
+			$tp_table = function ($title, $note, $rows) use ($tp_pct, $tp_size, $tp_age) {
+				echo '<div class="card-body border-top pb-0"><strong>' . htmlspecialchars($title) . '</strong> <small class="text-muted">— ' . htmlspecialchars($note) . '</small></div>';
+				if (!$rows) {
+					echo '<div class="card-body pt-1 text-muted">None.</div>';
+					return;
+				}
+				echo '<div class="table-responsive"><table class="table table-sm mb-0"><thead><tr><th>Program</th><th>Unit</th><th>Account</th><th>Processor</th><th>Memory</th><th>Running for</th></tr></thead><tbody>';
+				foreach ($rows as $tp_r) {
+					echo '<tr><td><code>' . htmlspecialchars((string)$tp_r['name']) . '</code></td><td>' . htmlspecialchars((string)$tp_r['unit']) . '</td><td>' . htmlspecialchars((string)$tp_r['user'])
+						. '</td><td>' . htmlspecialchars($tp_pct($tp_r['cpu_pct'])) . '</td><td>' . htmlspecialchars($tp_size($tp_r['rss_kb'])) . '</td><td>' . htmlspecialchars($tp_age($tp_r['age_seconds'])) . '</td></tr>';
+				}
+				echo '</tbody></table></div>';
+			};
+			$tp_table('Using the most processor', 'over ' . $tp_window . '; 100% is one whole processor', $result_data['by_cpu']);
+			$tp_table('Holding the most memory', 'memory each process holds now', $result_data['by_memory']);
+
+			$tp_oom = $result_data['oom'];
+			echo '<div class="card-body border-top">';
+			if (empty($tp_oom['read'])) {
+				echo '<span class="text-muted">' . (!empty($result_data['container'])
+					? 'What the kernel killed for memory is its host\'s record and is not read here.' : 'The node could not read what its kernel killed for memory.') . '</span>';
+			} else {
+				$tp_days = is_int($tp_oom['days']) ? (int)$tp_oom['days'] . ' days' : 'week';
+				$tp_count = $tp_n($tp_oom['count']);
+				if ($tp_count === 0) {
+					echo '<span class="text-success">The kernel killed nothing for memory in the last ' . htmlspecialchars($tp_days) . '.</span>';
+				} else {
+					echo '<strong class="text-warning">The kernel killed ' . ($tp_count === null ? 'processes' : (int)$tp_count . ' ' . ($tp_count === 1 ? 'process' : 'processes'))
+						. ' for memory in the last ' . htmlspecialchars($tp_days) . '</strong>'
+						. ($tp_count !== null && $tp_count > count($tp_oom['kills']) ? ' <small class="text-muted">— the last ' . count($tp_oom['kills']) . ' are shown</small>' : '');
+					echo '<ul class="mb-0 mt-1">';
+					foreach ($tp_oom['kills'] as $tp_k) {
+						$tp_when = is_int($tp_k['at']) && $tp_k['at'] > 0
+							? LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $tp_k['at']), 'UTC', $tp_tz, 'M j, g:i A') : 'at an unknown time';
+						echo '<li>' . htmlspecialchars($tp_when) . ': <code>' . htmlspecialchars((string)$tp_k['name']) . '</code>'
+							. ($tp_k['unit'] !== '-' && $tp_k['unit'] !== '?' ? ' in ' . htmlspecialchars((string)$tp_k['unit']) : '')
+							. ', holding ' . htmlspecialchars($tp_size($tp_k['rss_kb'])) . '</li>';
+					}
+					echo '</ul>';
+				}
+			}
+			echo '</div>';
 		}
 		echo '</div>';
 		$result_data = null;

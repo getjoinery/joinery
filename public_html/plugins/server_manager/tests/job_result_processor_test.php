@@ -2880,6 +2880,59 @@ $km_r = json_decode((string)$km_job->get('mjb_result'), true);
 check(($km_r['module'] ?? null) === 'af_alg' && ($km_r['holders'] ?? null) === array('algif_hash') && !array_key_exists('generated_at', $km_r),
 	'a kernel_module job keeps the sanitised answer as its result', var_export($km_r, true));
 
+// top_processes (agent 1.153.0): numbers and names of a short safe set, lists capped.
+$tp_row = array('name' => 'cc1', 'user' => 'root', 'unit' => 'joinery-package-fix-auto.service', 'cpu_pct' => 90, 'rss_kb' => 240000, 'age_seconds' => 103);
+$tp_in = array('read' => true, 'container' => false, 'cpus' => 1, 'load' => array(1.71, 1.68, 1.72), 'window_ms' => 3000,
+	'cpu' => array('user_pct' => 80, 'system_pct' => 10, 'iowait_pct' => 3, 'steal_pct' => 2, 'idle_pct' => 5, 'guest_pct' => 9),
+	'memory' => array('total_kb' => 2009856, 'available_kb' => 400000, 'swap_total_kb' => 2009084, 'swap_free_kb' => 1700000, 'cached_kb' => 1),
+	'by_cpu' => array($tp_row + array('pid' => 5151, 'cmdline' => 'cc1 -quiet /home/alice/secret.c')),
+	'by_memory' => array(array('name' => 'postgres', 'user' => 'postgres', 'unit' => 'postgresql@18-main.service', 'cpu_pct' => 0, 'rss_kb' => 360000, 'age_seconds' => 990)),
+	'units' => array(array('unit' => 'joinery-package-fix-auto.service', 'cpu_pct' => 95, 'memory' => 1)),
+	'oom' => array('read' => true, 'days' => 7, 'count' => 1, 'kills' => array(array('at' => 1797600000, 'name' => 'cc1plus', 'unit' => 'joinery-package-fix-auto.service', 'rss_kb' => 1200000, 'pid' => 5151, 'uid' => 0))),
+	'generated_at' => 1797640000, 'processes' => array('everything'));
+$tp = JobResultProcessor::sanitise_top_processes($tp_in);
+check($tp === array('read' => true, 'container' => false, 'cpus' => 1, 'load' => array(1.71, 1.68, 1.72), 'window_ms' => 3000,
+		'cpu' => array('user_pct' => 80, 'system_pct' => 10, 'iowait_pct' => 3, 'steal_pct' => 2, 'idle_pct' => 5),
+		'memory' => array('total_kb' => 2009856, 'available_kb' => 400000, 'swap_total_kb' => 2009084, 'swap_free_kb' => 1700000),
+		'by_cpu' => array($tp_row),
+		'by_memory' => array(array('name' => 'postgres', 'user' => 'postgres', 'unit' => 'postgresql@18-main.service', 'cpu_pct' => 0, 'rss_kb' => 360000, 'age_seconds' => 990)),
+		'units' => array(array('unit' => 'joinery-package-fix-auto.service', 'cpu_pct' => 95)),
+		'oom' => array('read' => true, 'days' => 7, 'count' => 1, 'kills' => array(array('at' => 1797600000, 'name' => 'cc1plus', 'unit' => 'joinery-package-fix-auto.service', 'rss_kb' => 1200000)))),
+	'top_processes keeps the machine, each list and the kills, and nothing else the node adds: no process number, no command line', var_export($tp, true));
+$tp_many = array();
+for ($i = 0; $i < 30; $i++) { $tp_many[] = array('name' => 'w' . $i, 'user' => 'uid 1001', 'unit' => '-', 'cpu_pct' => $i, 'rss_kb' => $i, 'age_seconds' => $i, 'at' => $i); }
+$tp_bad = JobResultProcessor::sanitise_top_processes(array('read' => true, 'container' => 'yes', 'cpus' => -1, 'load' => array('1.7', -2, 3, 4), 'window_ms' => 'long',
+	'cpu' => 'busy', 'memory' => array('total_kb' => '<b>'),
+	'by_cpu' => array(array('name' => '<b>x</b>', 'user' => 'Alice Example', 'unit' => "a.service\n", 'cpu_pct' => '9', 'rss_kb' => -1, 'age_seconds' => null),
+		'cc1', array('name' => str_repeat('n', 17), 'user' => 'uid abc', 'unit' => str_repeat('u', 81)), array('name' => 'a??b/0:1', 'user' => 'www-data', 'unit' => 'user@1001.service')),
+	'by_memory' => $tp_many, 'units' => $tp_many, 'oom' => array('read' => true, 'days' => 7, 'count' => 99, 'kills' => $tp_many)));
+check($tp_bad['container'] === false && $tp_bad['cpus'] === 'unknown' && $tp_bad['load'] === array('unknown', 'unknown', 3.0) && $tp_bad['window_ms'] === 'unknown'
+		&& $tp_bad['cpu']['idle_pct'] === 'unknown' && $tp_bad['memory']['total_kb'] === 'unknown' && $tp_bad['memory']['swap_free_kb'] === 'unknown',
+	'only a real true is yes; a number that is no number is unknown; a load is three numbers', var_export($tp_bad, true));
+check(count($tp_bad['by_cpu']) === 3
+		&& $tp_bad['by_cpu'][0] === array('name' => '?', 'user' => '?', 'unit' => '?', 'cpu_pct' => 9, 'rss_kb' => 'unknown', 'age_seconds' => 'unknown')
+		&& $tp_bad['by_cpu'][1]['name'] === '?' && $tp_bad['by_cpu'][1]['user'] === '?' && $tp_bad['by_cpu'][1]['unit'] === '?'
+		&& $tp_bad['by_cpu'][2]['name'] === 'a??b/0:1' && $tp_bad['by_cpu'][2]['user'] === 'www-data' && $tp_bad['by_cpu'][2]['unit'] === 'user@1001.service',
+	'a name, account or unit that is not one becomes ?, never escaped, one ending in a line end among them; a row that is no object is dropped', var_export($tp_bad['by_cpu'], true));
+check(count($tp_bad['by_memory']) === JobResultProcessor::TOP_PROCESSES_MAX_ROWS && count($tp_bad['units']) === JobResultProcessor::TOP_PROCESSES_MAX_UNITS
+		&& count($tp_bad['oom']['kills']) === JobResultProcessor::TOP_PROCESSES_MAX_KILLS && $tp_bad['oom']['count'] === 99
+		&& array_keys($tp_bad['oom']['kills'][0]) === array('at', 'name', 'unit', 'rss_kb') && array_keys($tp_bad['units'][0]) === array('unit', 'cpu_pct'),
+	'each list is capped: ten processes, five units, ten kills, with the count of all kills kept');
+check(JobResultProcessor::sanitise_top_processes(array('read' => false, 'reason' => 'unreadable')) === array('read' => false, 'reason' => 'unreadable')
+		&& JobResultProcessor::sanitise_top_processes(array('read' => false, 'reason' => '<b>x</b>')) === array('read' => false, 'reason' => 'unknown')
+		&& JobResultProcessor::sanitise_top_processes(array('by_cpu' => array($tp_row))) === array('read' => false)
+		&& JobResultProcessor::sanitise_top_processes('busy') === array('read' => false)
+		&& JobResultProcessor::sanitise_top_processes(array('read' => true, 'oom' => array('read' => 'yes', 'kills' => $tp_many)))['oom'] === array('read' => false)
+		&& JobResultProcessor::sanitise_top_processes(array('read' => true))['by_cpu'] === array(),
+	'a node that read nothing says why with one word; output that is not the object is not read; kills not read stay not read');
+$tp_job = jrp_job($ls_node, 'top_processes', $rl_env('top_processes', $tp_in));
+JobResultProcessor::process($tp_job);
+$tp_job->load();
+$tp_r = json_decode((string)$tp_job->get('mjb_result'), true);
+check(($tp_r['by_cpu'][0]['name'] ?? null) === 'cc1' && ($tp_r['oom']['kills'][0]['name'] ?? null) === 'cc1plus'
+		&& !array_key_exists('generated_at', $tp_r) && !array_key_exists('pid', $tp_r['by_cpu'][0]) && strpos(json_encode($tp_r), 'secret') === false,
+	'a top_processes job keeps the sanitised answer as its result', var_export($tp_r, true));
+
 // container_inventory: install.sh's and not, mounts by type and volume name.
 $ci = JobResultProcessor::sanitise_container_inventory(array('engine' => 'podman', 'containers' => array(
 	array('name' => 'siteone', 'install_sh' => true, 'image' => 'joinery/site:0.8.494', 'state' => 'running',

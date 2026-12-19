@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.117 - top_processes: the Diagnostics tab's Busiest programs button (agent 1.153.0)
  * @version 1.116 - kernel_module: the Diagnostics tab's Kernel module field (agent 1.152.0)
  * @version 1.115 - the settings form saves Deploy order (mgn_rollout_order); a publish reads the node boxes
  * @version 1.114 - publish_upgrade reads the two stage boxes (StagedRolloutRunner::posted_stages)
@@ -292,6 +293,7 @@ class NodeDetailActions {
 		'vault_unlocker_counts'    => 'diagnostics',
 		'package_signatures'       => 'diagnostics',
 		'kernel_module'            => 'diagnostics',
+		'top_processes'            => 'diagnostics',
 		'quiet_check'              => 'diagnostics',
 		'site_validations'         => 'diagnostics',
 		'edge_vs_origin'           => 'diagnostics',
@@ -753,6 +755,7 @@ class NodeDetailActions {
 			case 'refresh_site_containers':
 			case 'net_health':
 			case 'web_workers':
+			case 'top_processes':
 			case 'vault_unlocker_counts':
 			case 'quiet_check':
 			case 'reboot_machine': {

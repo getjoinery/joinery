@@ -18,7 +18,15 @@ loaded, has it built in or could load it, how many things hold it, the names
 of up to 16 loaded modules built on it, and whether the never-load list
 refuses it. That is never a list of everything loaded, and never a module's
 size, settings or memory address; inside a site container it reads nothing,
-because the kernel there is the host's. It also reports a fixed list of the
+because the kernel there is the host's. The management node may ask what is
+keeping the server busy: how the processor's time was spent over three
+seconds, the ten programs using the most processor and the ten holding the
+most memory, the five busiest system services, and the programs the kernel
+stopped for want of memory in the last seven days. A program is named by its
+short name (`php-fpm8.5`, `postgres`), the system service it runs under, and
+the system account it runs as. That is never a program's command line or
+arguments, a file it has open or a process number, and an account a person
+signs in with is given as a number, never by name. It also reports a fixed list of the
 site's own on/off and choice settings (whether debug mode is on, whether HTTPS
 is forced, which server the site takes releases from, its time zone and theme)
 and how the site sends mail; never a setting that holds a key, an address or
