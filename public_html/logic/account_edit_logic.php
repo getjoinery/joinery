@@ -97,6 +97,14 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			}
 		}
 		$identifier_error = null;
+		// The 30 days after a DNS account recovery: the address stays as it is
+		// until a passkey from before the recovery confirms (DnsRecovery::brakeMessage()).
+		if ($email_removed || $email_changes) {
+			$identifier_error = DnsRecovery::brakeMessage($user);
+			if ($identifier_error !== null) {
+				$email_removed = $email_changes = false;
+			}
+		}
 		if ($username_changes || $email_removed) {
 			if ($username_changes) {
 				$user->set('usr_username', $new_username);

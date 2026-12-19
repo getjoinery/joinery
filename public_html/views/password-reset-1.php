@@ -27,6 +27,9 @@
                 <h3>Check Your Email!</h3>
                 <p class="text-muted">If the account has an email, a link to reset your password is on its way there. Please click it to reset your password.</p>
                 <p class="text-muted">No email on your account? Reset with your authenticator app or passkey instead, or ask an administrator.</p>
+                <?php if (DnsRecovery::enabled()): ?>
+                <p class="text-muted">Cannot read that email, and you control the DNS of its domain? <a href="/password-reset-dns">Recover through DNS</a>.</p>
+                <?php endif; ?>
                 <a href="/login" class="btn btn-primary">Return to Login</a>
             </div>
 

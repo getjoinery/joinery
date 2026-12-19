@@ -41,6 +41,13 @@ function vault_regenerate_codes_logic(array $input): LogicResult {
 			'error' => 'Confirm your identity with your second factor, then try again.']);
 	}
 
+	// The 30 days after a DNS account recovery: this waits for a passkey the
+	// account held before it (DnsRecovery::brakeMessage()).
+	$brake = DnsRecovery::brakeMessage($user);
+	if ($brake !== null) {
+		return LogicResult::error($brake);
+	}
+
 	// A wrapping must be tagged with a single truthful generation, and in a
 	// partially-rotated vault the in-window secret's generation is ambiguous.
 	if (count(UserEncryptionWrapping::liveGenerations((int)$vault->key)) > 1) {

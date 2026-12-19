@@ -655,8 +655,9 @@ foreach ((new ReflectionClass('SessionControl'))->getMethods() as $m) {
 		$enroll_gates[] = $m->getName();
 	}
 }
-check($enroll_gates === array('must_enroll_2fa_for_vault'),
-	'SessionControl holds no mail enrollment gate: the vault gate is the only one',
+sort($enroll_gates);
+check($enroll_gates === array('must_enroll_2fa_for_vault', 'must_enroll_after_recovery'),
+	'SessionControl holds no mail enrollment gate: only the vault gate and the one after a DNS account recovery',
 	'found: ' . implode(', ', $enroll_gates));
 $sc = (string)file_get_contents(PathHelper::getIncludePath('includes/SessionControl.php'));
 check(strpos($sc, 'uses extra mail protection') === false,

@@ -21,6 +21,8 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.19 - a passkey that answers tells DnsRecovery (it stops a waiting recovery and lifts a finished one's brake);
+ *                a new passkey ends the sign-in waiver a recovery left
  * @version 1.18 - verifiedCredentialId(): which passkey a sign-in verified, from its own row
  * @version 1.17 - Android apps listed in passkey_android_apps sign in: their android:apk-key-hash origins are allowed,
  *                 an app's ceremony is keyed by a one-time token (useCeremonyToken()), and verifySignInAssertion()
@@ -329,6 +331,8 @@ class PasskeyService {
 		} catch (Exception $e) {
 			throw new PasskeyException('This passkey could not be saved. It may already be registered.');
 		}
+		// A factor newer than a DNS account recovery: sign-in asks for a factor again.
+		DnsRecovery::factorEnrolled((int)$user->key);
 		return [$passkey, $prf_output_b64url];
 	}
 
@@ -1056,6 +1060,11 @@ class PasskeyService {
 		// The credential was just proved; recording its counter is the
 		// server's bookkeeping, and at sign-in no one is signed in yet to own it.
 		SystemBase::server_initiated_write(function () use ($passkey) { $passkey->save(); });
+
+		// A passkey of the account just answered, by whichever door: a DNS
+		// account recovery waiting on the account stops, and a passkey older
+		// than a completed one lifts what it left.
+		DnsRecovery::notePasskeyProved($passkey);
 
 		return $credential_record;
 	}

@@ -33,6 +33,11 @@ function vault_client_remove_wrapping_logic(array $input): LogicResult {
 		if ($session->step_up_outstanding(null, 300)) {
 			return LogicResult::error('Confirm with your passkey before changing your vault unlockers.', ['requires_stepup' => true]);
 		}
+		// The 30 days after a DNS account recovery (DnsRecovery::brakeMessage()).
+		$brake = DnsRecovery::brakeMessage($session->get_user());
+		if ($brake !== null) {
+			return LogicResult::error($brake);
+		}
 
 		$wrapping = new UserEncryptionWrapping($wrapping_id, TRUE);
 		if (!$wrapping->key || (int)$wrapping->get('uew_uev_user_encryption_vault_id') !== (int)$vault->key) {

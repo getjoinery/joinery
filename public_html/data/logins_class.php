@@ -11,6 +11,7 @@
  * A login row is a fact about the past: it is never edited, and it is
  * deleted only with the user it belongs to.
  *
+ * @version 2.1 - a LOGIN_FORM sign-in stops a DNS account recovery waiting on the account
  * @version 2.0 - a model on the log_logins table (was LoginClass, a hand-rolled
  *   class that created its own table): a serial log_login_id key in place of the
  *   (user, time) pair, log_ip as varchar(45) like every other IP column, and the
@@ -62,6 +63,13 @@ class Login extends SystemBase {
 	 * the event, not something a link asked for.
 	 */
 	public static function record($user_id, $login_type) {
+		// The account signed in by proving something (a password with its
+		// factor, a passkey, a mailed link): a DNS account recovery waiting on
+		// it stops. A remembered browser resuming (LOGIN_COOKIE) proves
+		// nothing new and stops nothing.
+		if ((int)$login_type === self::LOGIN_FORM) {
+			DnsRecovery::noteAccountSignedIn((int)$user_id);
+		}
 		return SystemBase::server_initiated_write(fn() => DbConnector::transaction(function () use ($user_id, $login_type) {
 
 			$statement = DbConnector::GetPreparedStatement("UPDATE usr_users

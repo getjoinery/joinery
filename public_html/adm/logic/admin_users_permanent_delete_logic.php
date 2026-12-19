@@ -28,6 +28,12 @@ function admin_users_permanent_delete_logic(array $input): LogicResult {
 			$user = new User($usr_user_id, TRUE);
 			$user->assert_found();
 			$user->assert_can_write($session);
+			// Not in the 30 days after a DNS account recovery, of the acting
+			// account or of this one: the delete takes its passkeys and vault.
+			$refusal = DnsRecovery::deleteRefusal(new User($session->get_user_id(), TRUE), $user);
+			if ($refusal !== null) {
+				return LogicResult::error($refusal);
+			}
 			$user->permanent_delete();
 		}
 

@@ -30,6 +30,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	public static $api_unreadable_fields = array(
 		'usr_authhash', 'usr_remember_tokens', 'usr_totp_backup_codes',
 		'usr_password_exposed_time',
+		// The state a DNS account recovery leaves (DnsRecovery).
+		'usr_factor_recovery_until', 'usr_dns_recovered_until', 'usr_email_changed_time',
 	);
 
 	// REST CRUD exposure (Layer 1) + write floor (Layer 3). User is readable and
@@ -44,6 +46,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		// Both flags say the email was proved; only the flows that prove it set them.
 		'usr_is_activated', 'usr_email_is_verified', 'usr_password_recovery_disabled', 'usr_session_generation',
 		'usr_password_exposed_time',
+		'usr_factor_recovery_until', 'usr_dns_recovered_until', 'usr_email_changed_time',
 		// What the site records about an account, and its sign-in state: set
 		// by the flows that prove them, by no one's API update.
 		'usr_authhash', 'usr_remember_tokens', 'usr_totp_backup_codes', 'usr_totp_enabled_time',
@@ -223,6 +226,13 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	    // When a password of this account last crossed a plain-http request
 	    // (PlainHttpPassword); the first sign-in over HTTPS asks for a new one.
 	    'usr_password_exposed_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+	    // DNS account recovery (DnsRecovery). Until the first: password sign-in
+	    // does not ask the second factor and the account is held to enrolling a
+	    // new one. Until the second: the account's most damaging actions need a
+	    // passkey older than the recovery. The third: when the email last changed.
+	    'usr_factor_recovery_until' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+	    'usr_dns_recovered_until' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+	    'usr_email_changed_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 	    'usr_bio' => array('type'=>'varchar(500)'),
 	    'usr_date_of_birth' => array('type'=>'date'),
 	    'usr_gender' => array('type'=>'varchar(30)'),
@@ -930,6 +940,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		$this->set('usr_totp_secret', (new SecretBox())->seal(self::TOTP_SECRET_LOCATOR, (string)$secret));
 		$this->set('usr_totp_enabled_time', gmdate('Y-m-d H:i:s'));
 		$this->set('usr_totp_last_used_step', null);
+		// A factor newer than a DNS recovery: sign-in asks for it from here.
+		$this->set('usr_factor_recovery_until', null);
 		$this->save();
 	}
 
@@ -1017,12 +1029,21 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 * re-earns.
 	 */
 	function disable_totp() {
+		$this->clear_totp();
+		$this->save();
+	}
+
+	/**
+	 * disable_totp() without the save, for a caller that removes the app in
+	 * the same save as another change (a DNS recovery sets the new password
+	 * with it, so the account never holds the old password and no factor).
+	 */
+	function clear_totp() {
 		$this->set('usr_totp_secret', null);
 		$this->set('usr_totp_enabled_time', null);
 		$this->set('usr_totp_backup_codes', null);
 		$this->set('usr_totp_last_used_step', null);
 		$this->set('usr_second_factor_hmac_key', self::new_sealed_hmac_key());
-		$this->save();
 	}
 
 	/**
@@ -1416,12 +1437,27 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		// loaded is not this save's change.
 		$set_by_caller = $this->changed_columns();
 
+		// A changed email on an existing account is stamped: a DNS account
+		// recovery gets past a second factor only for an address that has
+		// stood for 30 days (DnsRecovery::mayWaiveFactor()).
+		$email_changed = $this->key !== NULL && $this->loaded_profile !== NULL
+			&& in_array('usr_email', $set_by_caller, true)
+			&& strtolower(trim((string)$this->get('usr_email'))) !== strtolower(trim($this->loaded_profile['email']));
+		if ($email_changed) {
+			$this->set('usr_email_changed_time', gmdate('Y-m-d H:i:s'));
+		}
+
 		$this->check_identifiers();
 		parent::save($debug);
 		// The session's copy of this row is out of date from here.
 		SessionControl::forget_user((int)$this->key);
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();
+
+		// A DNS recovery waiting on the old address stops with it.
+		if ($email_changed) {
+			DnsRecovery::cancelFor((int)$this->key, DnsRecovery::REASON_EMAIL_CHANGED);
+		}
 
 		// A superadmin demoted or disabled by this save: the sandboxed plugins
 		// they approved stop acting as them (SandboxCredentials).

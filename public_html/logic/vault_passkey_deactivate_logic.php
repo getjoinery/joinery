@@ -30,6 +30,13 @@ function vault_passkey_deactivate_logic(array $input): LogicResult {
 			'error' => 'Confirm your identity with your second factor, then try again.']);
 	}
 
+	// The 30 days after a DNS account recovery: this waits for a passkey the
+	// account held before it (DnsRecovery::brakeMessage()).
+	$brake = DnsRecovery::brakeMessage($user);
+	if ($brake !== null) {
+		return LogicResult::error($brake);
+	}
+
 	$credential_id = isset($input['credential_id']) ? intval($input['credential_id']) : 0;
 	$credential = new Passkey($credential_id, TRUE);
 	if (!$credential->key || intval($credential->get('pkc_usr_user_id')) !== intval($user->key)) {

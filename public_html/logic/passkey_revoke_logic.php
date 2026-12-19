@@ -24,6 +24,13 @@ function passkey_revoke_logic(array $input): LogicResult {
 			'error' => 'Confirm your identity with your second factor, then try again.']);
 	}
 
+	// The 30 days after a DNS account recovery: this waits for a passkey the
+	// account held before it (DnsRecovery::brakeMessage()).
+	$brake = DnsRecovery::brakeMessage($user);
+	if ($brake !== null) {
+		return LogicResult::error($brake);
+	}
+
 	$credential_id = (int)($input['credential_id'] ?? 0);
 
 	// The vault's unlocker floor vetoes a revocation that would strand a

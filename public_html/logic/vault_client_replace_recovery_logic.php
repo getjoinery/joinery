@@ -44,6 +44,11 @@ function vault_client_replace_recovery_logic(array $input): LogicResult {
 		if ($session->step_up_outstanding(null, 300)) {
 			return LogicResult::error('Confirm with your passkey before regenerating recovery keys.', ['requires_stepup' => true]);
 		}
+		// The 30 days after a DNS account recovery (DnsRecovery::brakeMessage()).
+		$brake = DnsRecovery::brakeMessage($session->get_user());
+		if ($brake !== null) {
+			return LogicResult::error($brake);
+		}
 
 		$db = DbConnector::get_instance()->get_db_link();
 		try {

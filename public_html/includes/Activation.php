@@ -23,6 +23,10 @@ class Activation {
 	const PHONE_VERIFY = 3;
 	const EMAIL_CHANGE = 4;
 	const RECOVERY_VERIFY = 5;
+	/** A DNS account recovery asked for: act_code is the sha256 of its secret (DnsRecovery). */
+	const DNS_RECOVERY = 6;
+	/** The Cancel link in a DNS account recovery's warning mail. */
+	const DNS_RECOVERY_CANCEL = 7;
 
 	/** Minutes after an activation link is mailed during which pressing its button also signs the person in. */
 	const SIGN_IN_MINUTES = 60;
@@ -216,6 +220,26 @@ class Activation {
 		$statement->execute();
 
 		return $act_code;
+	}
+
+	/**
+	 * Keep a code the caller made itself (getTempCode() makes its own): for a
+	 * purpose whose code is derived from something the person holds, as a DNS
+	 * account recovery's is from its secret. Returns the new row's id.
+	 */
+	static function putCode($usr_user_id, $act_code, $time_interval, $purpose, $email=NULL): int {
+		$expires_time = new DateTime();
+		$expires_time->add(DateInterval::createFromDateString($time_interval));
+		$statement = DbConnector::GetPreparedStatement(
+			'INSERT INTO act_activation_codes (act_usr_email, act_usr_user_id, act_code, act_expires_time, act_purpose)
+			VALUES (:act_usr_email, :usr_user_id, :act_code, :act_expires_time, :act_purpose) RETURNING act_activation_code_id');
+		$statement->bindValue(':act_usr_email', $email, PDO::PARAM_STR);
+		$statement->bindValue(':usr_user_id', (int)$usr_user_id, PDO::PARAM_INT);
+		$statement->bindValue(':act_code', strtolower((string)$act_code), PDO::PARAM_STR);
+		$statement->bindValue(':act_expires_time', $expires_time->format(DATE_ATOM), PDO::PARAM_STR);
+		$statement->bindValue(':act_purpose', (int)$purpose, PDO::PARAM_INT);
+		$statement->execute();
+		return (int)$statement->fetchColumn();
 	}
 
 	static function deleteTempCode($act_code){

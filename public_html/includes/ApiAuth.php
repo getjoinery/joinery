@@ -62,6 +62,8 @@
  * the purpose and the key's id, never to the kind
  * (specs/mail_apps_plugin.md § Core: app access).
  *
+ * @version 1.15.2 - a password sign-in during a DNS account recovery's waiver is not asked the old factor; both app
+ *                   sign-ins tell DnsRecovery (the account signed in, an administrator arrived)
  * @version 1.15.1 - a browser call whose session began with the request (the page's session ended) is refused 403
  *   as a credential-less request on the address budget, not counted as a failed sign-in
  * @version 1.15.0 - attemptPasskeyLogin(): an app signs in with a user-verified passkey; same account checks, vault holders refused
@@ -967,6 +969,10 @@ class ApiAuth {
 		}
 
 		$minted = ApiKey::CreateSessionKey($user->key, $device_label);
+		// The account signed in, and an administrator may have arrived: either
+		// stops a DNS account recovery's wait.
+		DnsRecovery::noteAccountSignedIn((int)$user->key);
+		DnsRecovery::noteSessionOpened($user);
 		return array(
 			'ok'         => true,
 			'user'       => $user,
@@ -1043,6 +1049,8 @@ class ApiAuth {
 		}
 
 		$minted = ApiKey::CreateSessionKey($user->key, $device_label);
+		DnsRecovery::noteAccountSignedIn((int)$user->key);
+		DnsRecovery::noteSessionOpened($user);
 		return array(
 			'ok'         => true,
 			'user'       => $user,
@@ -1066,6 +1074,11 @@ class ApiAuth {
 	 */
 	private static function loginFactorRefusal(User $user, $totp_code): ?string {
 		if (!SessionControl::get_instance()->user_has_second_factor($user) || $user->two_factor_cadence() !== 'every_login') {
+			return null;
+		}
+		// The days after a DNS account recovery: the password alone, to a key
+		// held to enrolling a new factor (AccountHold).
+		if (DnsRecovery::factorWaived($user)) {
 			return null;
 		}
 		if (!$user->has_totp_enabled()) {

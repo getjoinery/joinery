@@ -34,6 +34,7 @@
  *
  * The DNS credential lives for one request, as ProxiedOriginMove's does.
  *
+ * @version 1.3 - every record handed to the DNS host is first refused if it is an account recovery record
  * @version 1.2 - lower_ttl reads back the TTL the DNS host holds and records it (ttl_held); a later attempt knows
  *                a record that host lowered by that value, not by TTL (B12)
  * @version 1.1 - settled: each resolver names the copy and none the old (other addresses do not hold it up), and
@@ -183,6 +184,7 @@ class DnsRecordMove {
 			}
 			$want = new DnsRecord((string)$rec['type'], (string)$rec['name'], $r->value, (int)$ttl);
 			try {
+				DnsRecovery::refuseRecord((string)$want->type, (string)$want->name, (string)$want->value);
 				$driver->updateRecord((string)$plan['zone'], $r, $want);
 			} catch (Exception $e) {
 				$failed[] = "{$rec['name']} ({$rec['type']}): " . $e->getMessage();
@@ -233,6 +235,7 @@ class DnsRecordMove {
 				if (!$r) {
 					throw new DnsRecordMoveException('it is gone from the zone');
 				}
+				DnsRecovery::refuseRecord((string)$rec['type'], (string)$rec['name'], (string)$rec[$now]);
 				$driver->updateRecord((string)$plan['zone'], $r,
 					new DnsRecord((string)$rec['type'], (string)$rec['name'], (string)$rec[$now], $r->ttl));
 				$done[] = $rec;
@@ -243,6 +246,7 @@ class DnsRecordMove {
 					try {
 						$r = $after[$d['id']] ?? null;
 						if ($r) {
+							DnsRecovery::refuseRecord((string)$d['type'], (string)$d['name'], (string)$d[$was]);
 							$driver->updateRecord((string)$plan['zone'], $r,
 								new DnsRecord((string)$d['type'], (string)$d['name'], (string)$d[$was], $r->ttl));
 						}

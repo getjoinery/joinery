@@ -348,8 +348,9 @@ foreach ((new ReflectionClass('SessionControl'))->getMethods() as $m) {
 		$enroll_gates[] = $m->getName();
 	}
 }
-check($enroll_gates === array('must_enroll_2fa_for_vault'),
-	'the vault gate is the only enrollment gate SessionControl holds',
+sort($enroll_gates);
+check($enroll_gates === array('must_enroll_2fa_for_vault', 'must_enroll_after_recovery'),
+	'the vault gate and the gate after a DNS account recovery are the only enrollment gates SessionControl holds',
 	'found: ' . implode(', ', $enroll_gates));
 
 // ---------------------------------------------------------------------------

@@ -52,6 +52,7 @@ Every response is a JSON object carrying `api_version: "1.0"`. Success and error
 | `data` | object, or array for collection reads | always |
 | `redirect` | string path | actions only, when the web flow would have redirected |
 | `num_results`, `page`, `numperpage` | integer | collection reads only |
+| `notices` | object | only when the account behind the credential has something to be told. `recovery_pending` (`wait_id`, `until`, `removes_authenticator_app`): a [DNS account recovery](account_security.md#dns-account-recovery) of the account is waiting; the `dns_recovery_status` action reads it and, with `action=cancel`, stops it |
 
 **Error (HTTP status ≥ 400):**
 
@@ -1158,6 +1159,10 @@ Request logs and error messages use the full namespaced name (e.g. `action dns_f
 | `register` | Register a new user account | No |
 | `password_reset_1` | Request password reset email | No |
 | `password_reset_2` | Set new password via reset code | No |
+| `password_reset_dns` | Ask for a DNS account recovery: returns the TXT record to publish and the private link | No |
+| `password_reset_dns_check` | Check the published record (`action=check`) or finish after the wait (`action=finish`, answers `redirect` to the reset page) | No |
+| `password_reset_dns_cancel` | Stop a waiting DNS account recovery, by the mailed code or, signed in, by `wait_id` | No |
+| `dns_recovery_status` | Whether a DNS account recovery of the caller's account is waiting; `action=cancel` stops it | Yes |
 | `password_set` | Set password on first login | No |
 | `password_edit` | Change password (logged in) | Yes |
 | `change_password_required` | Forced password change | Yes |

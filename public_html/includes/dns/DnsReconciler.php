@@ -39,6 +39,8 @@
  * request detail. The agent's site_log_count counts these (marker
  * dns_reconciler_failed); the reason itself stays on the result row.
  *
+ * @version 1.9 - apply() refuses to publish, change or adopt an account recovery record (DnsRecovery::isRecoveryRecord(),
+ *                and DnsRecovery::refuseRecord() before each write to the driver)
  * @version 1.8 - a removal forgets a receipt for the record it was written for, or when nothing of its kind is left at the name; a zone counts as all ours by value
  * @version 1.7 - ownership is looked up, removed and withdrawn per TXT kind (the store keeps one receipt per kind at a name)
  * @version 1.6 - every failed record write logs one line naming its operation, type and name
@@ -444,6 +446,15 @@ class DnsReconciler {
 				continue;
 			}
 
+			// The platform never publishes, changes or adopts the record a DNS
+			// account recovery is proved with: only the person who controls
+			// the domain may put it there (DnsRecovery::isRecoveryRecord()).
+			if (DnsRecovery::isRecoveryRecord((string)$record->type, (string)$record->name, (string)$record->value)) {
+				$results[] = $this->result($key, $record, 'failed', false,
+					'This is an account recovery record. Only the person who controls the domain may publish it.');
+				continue;
+			}
+
 			// A record whose live value is already exactly what the plan wants is
 			// adopted without touching DNS: the platform and the zone already
 			// agree, so recording who is responsible is bookkeeping, not a change.
@@ -480,9 +491,11 @@ class DnsReconciler {
 
 			try {
 				if ($outcome === self::MISSING) {
+					DnsRecovery::refuseRecord((string)$record->type, (string)$record->name, (string)$record->value);
 					$driver->createRecord($zone, $record);
 					$action = 'created';
 				} else {
+					DnsRecovery::refuseRecord((string)$record->type, (string)$record->name, (string)$record->value);
 					$driver->updateRecord($zone, $this->replaceable($row), $record);
 					$action = 'updated';
 				}

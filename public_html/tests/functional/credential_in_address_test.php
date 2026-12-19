@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [public_html/includes/PublicPageBase.php, public_html/views/share.php, public_html/plugins/bookings/views/booking_manage.php, public_html/plugins/mailbox/views/forward_confirm.php, public_html/plugins/email_lists/views/confirm.php, public_html/views/password-reset-2.php, public_html/views/verify-email.php, public_html/views/email_change.php, public_html/views/recovery-verify.php, public_html/views/app_bridge.php, public_html/views/profile/contact_preferences.php, public_html/views/profile/devices_link.php, public_html/plugins/sign/views/d.php, public_html/plugins/joinery_calls/views/call.php]
+ * covers: [public_html/includes/PublicPageBase.php, public_html/views/share.php, public_html/plugins/bookings/views/booking_manage.php, public_html/plugins/mailbox/views/forward_confirm.php, public_html/plugins/email_lists/views/confirm.php, public_html/views/password-reset-2.php, public_html/views/verify-email.php, public_html/views/email_change.php, public_html/views/recovery-verify.php, public_html/views/app_bridge.php, public_html/views/profile/contact_preferences.php, public_html/views/profile/devices_link.php, public_html/plugins/sign/views/d.php, public_html/plugins/joinery_calls/views/call.php, public_html/views/password-reset-dns.php, public_html/views/password-reset-dns-check.php, public_html/views/password-reset-dns-cancel.php]
  */
 /**
  * A page whose address carries a credential sends that address nowhere.
@@ -22,6 +22,7 @@
  *
  * Run: php tests/run.php db --filter=credential_in_address
  *
+ * @version 1.2 - the DNS account recovery pages
  * @version 1.1 - the Sign and Calls pages
  * @version 1.0
  */
@@ -66,6 +67,9 @@ try {
 		'views/profile/devices_link.php'            => '/profile/devices/link?code=',
 		'plugins/sign/views/d.php'                  => '/sign/d?t=',
 		'plugins/joinery_calls/views/call.php'      => '/call#CODE',
+		'views/password-reset-dns.php'              => '/password-reset-dns (shows the private link)',
+		'views/password-reset-dns-check.php'        => '/password-reset-dns-check#ADDRESS:SECRET',
+		'views/password-reset-dns-cancel.php'       => '/password-reset-dns-cancel?c=',
 	);
 	foreach ($pages as $rel => $address) {
 		$src = (string)@file_get_contents(PathHelper::getIncludePath($rel));

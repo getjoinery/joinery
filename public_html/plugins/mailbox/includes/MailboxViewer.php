@@ -17,6 +17,7 @@
  * the reader decides visibility. Both reader mounts — the admin page and the
  * member page at /profile/mailbox/mailbox — sit on this one seam.
  *
+ * @version 1.5 - no all-access for an account recovered through DNS in the last 30 days (DnsRecovery::recentlyRecovered())
  * @version 1.4 - all-access is deliberate (mail_access_hardening WP3): a level-10 viewer is all-access only
  *               with a second factor on the account and a step-up marker younger than
  *               mailbox_oversight_stepup_minutes on the browser session; withOversight() / fromSession()
@@ -136,7 +137,10 @@ final class MailboxViewer {
 			if (!$user->key || !SessionControl::get_instance()->user_has_second_factor($user)) {
 				return self::OVERSIGHT_NEEDS_SECOND_FACTOR;
 			}
-			if ($session_id === '') {
+			// An account recovered through DNS in the last 30 days reads only
+			// its own mailboxes until a passkey from before the recovery
+			// confirms, which lifts this at once (DnsRecovery::recentlyRecovered()).
+			if ($session_id === '' || DnsRecovery::recentlyRecovered($user)) {
 				return self::OVERSIGHT_NEEDS_STEPUP;
 			}
 			// The same marker SessionControl::has_recent_second_factor() reads

@@ -14,6 +14,7 @@
  * Vault recovery codes are deliberately NOT here: they answer "give me my data",
  * never "log me in", and are only ever consumed by vault_unlock_recovery_logic.
  *
+ * @version 1.1 - issueResetCode() and resetUrlFor(): the code alone, for a caller that records which reset it issued
  * @version 1.0
  */
 
@@ -45,9 +46,18 @@ class PasswordResetAuthorizers {
 	 * passkey/authenticator is a stronger ownership signal than an email link.
 	 */
 	public static function issueResetUrl(User $user): string {
-		$code = Activation::getTempCode(
+		return self::resetUrlFor(self::issueResetCode($user));
+	}
+
+	/** The single-use reset code alone, for a caller that keeps track of it (DnsRecovery). */
+	public static function issueResetCode(User $user): string {
+		return Activation::getTempCode(
 			$user->key, self::CODE_TTL, Activation::EMAIL_VERIFY, NULL, $user->get('usr_email')
 		);
+	}
+
+	/** The completion page's URL for a reset code. */
+	public static function resetUrlFor(string $code): string {
 		return '/password-reset-2?act_code=' . rawurlencode($code);
 	}
 

@@ -54,6 +54,7 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.35 - open() with an unlocker stops a DNS account recovery waiting on the account
  * @version 1.34 - a plugin's hooks are entries in its manifest (VaultDeclaredHooks), merged with core's by declared order;
  *                 what could not be read fails closed at each read site; one wipe that throws no longer stops the rest
  * @version 1.33 - a passkey made for another domain is no unlocker: it never counts toward the floor, and removing it is never refused
@@ -942,6 +943,11 @@ class VaultUnlock {
 		} catch (Throwable $e) {
 			self::release($opened['key']);
 			throw $e;
+		}
+		// The account opened its vault with something it holds (a passkey, the
+		// passphrase, a recovery code): a DNS account recovery waiting on it stops.
+		if ($unlocker !== null) {
+			DnsRecovery::noteFactorProved($user_id);
 		}
 		return $opened;
 	}

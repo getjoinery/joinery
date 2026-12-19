@@ -110,6 +110,8 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.45 - DNS account recovery: must_enroll_after_recovery() gate; a remembered sign-in is not asked the factor while
+ *                the waiver runs; an administrator's session opening and a factor confirmed stop a waiting recovery
  * @version 1.44 - every session id change goes through SessionGuard::rotate(); a request sent no session cookie is
  *                sent no API token cookie either; api_csrf_token_is_new() says the session began with this request
  * @version 1.43 - a browser that signed in to an account is known to it (kd cookie: mark_known_device(),
@@ -788,7 +790,11 @@ class SessionControl{
 		// successful factor completes the auto-login.
 		// A token whose sign-in proved the factor carries that sign-in on: no new
 		// sign-in happened, so nothing is asked (save_user_to_cookie()).
+		// The days after a DNS account recovery ask nothing either: every
+		// remembered browser was ended when it completed, so this one was
+		// remembered by a sign-in since (DnsRecovery::factorWaived()).
 		if ($this->user_has_second_factor($user_obj) && $user_obj->two_factor_cadence() === 'every_login'
+				&& !DnsRecovery::factorWaived($user_obj)
 				&& !$this->has_valid_trusted_device_cookie($user_obj)
 				&& !self::remember_token_proves_factor($user_obj, $matched, $token_hash)) {
 			// Somebody typed a password in this browser and owes a factor: that
@@ -1799,6 +1805,10 @@ class SessionControl{
 		// The marker is keyed by the browser session, not a person: the
 		// platform's record that the code was just proved, which no one owns.
 		SystemBase::server_initiated_write(function () use ($marker) { $marker->save(); });
+		// The account proved its factor: a DNS account recovery waiting on it stops.
+		if (!empty($_SESSION['loggedin']) && !empty($_SESSION['usr_user_id'])) {
+			DnsRecovery::noteFactorProved((int)$_SESSION['usr_user_id']);
+		}
 	}
 
 	/**
@@ -2227,7 +2237,36 @@ class SessionControl{
 				return '/profile/security?msgtext=' . $msgtxt;
 			}
 		}
+
+		// DNS recovery gate: an account recovered through DNS signed in on its
+		// password alone, past a factor it still holds. It is held to setting
+		// up a new authenticator app before anything else. Same surface +
+		// exemptions, and the step-up page: a person who still has one of the
+		// account's passkeys confirms with it there, which ends the hold.
+		if ($this->must_enroll_after_recovery()) {
+			if ($path !== '/profile/security' && $path !== '/profile/verify-stepup' && $path !== '/setup'
+					&& $path !== '/logout'
+					&& strpos($path, '/api/v1/') !== 0) {
+				$msgtxt = urlencode('This account was recovered through DNS - set up a new authenticator app to continue.');
+				return '/profile/security?msgtext=' . $msgtxt;
+			}
+		}
 		return NULL;
+	}
+
+	/**
+	 * True while the signed-in account is in the days after a DNS account
+	 * recovery in which its password signs in without the second factor it
+	 * still holds (DnsRecovery::factorWaived()). Enrolling an authenticator
+	 * app ends it at once; so does confirming with a passkey from before the
+	 * recovery; and it lapses by itself, after which sign-in asks for the old
+	 * factor again. Asked on every page: one read of the session's own user row.
+	 */
+	function must_enroll_after_recovery(): bool {
+		if (!isset($_SESSION['usr_user_id'])) {
+			return false;
+		}
+		return DnsRecovery::factorWaived($this->get_user());
 	}
 
 	/**
@@ -2444,6 +2483,11 @@ class SessionControl{
 		$_SESSION['permission'] = $user->get('usr_permission');
 		// Store the original user
 		$_SESSION['initial_usr_user_id'] = $user->key;
+
+		// A top administrator arriving, by any website door, stops every
+		// three-day DNS account recovery of another account: they can do the
+		// rescue by hand.
+		DnsRecovery::noteSessionOpened($user);
 	}
 
 

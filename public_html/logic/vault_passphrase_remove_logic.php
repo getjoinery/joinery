@@ -30,6 +30,13 @@ function vault_passphrase_remove_logic(array $input): LogicResult {
 			'error' => 'Confirm your identity with your second factor, then try again.']);
 	}
 
+	// The 30 days after a DNS account recovery: this waits for a passkey the
+	// account held before it (DnsRecovery::brakeMessage()).
+	$brake = DnsRecovery::brakeMessage($user);
+	if ($brake !== null) {
+		return LogicResult::error($brake);
+	}
+
 	$existing = new MultiUserEncryptionWrapping(['vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_PASSPHRASE]);
 	$existing->load();
 	if ($existing->count() === 0) {

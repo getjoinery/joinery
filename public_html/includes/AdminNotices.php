@@ -25,6 +25,7 @@
  * its name over a declared notice. The names core holds are listed as
  * reserved in contracts.json.
  *
+ * @version 1.15 - dns_recovery joins the core notices (a DNS account recovery waiting, with its Cancel)
  * @version 1.14 - plugin notices are declared in plugin.json (contract admin_notice); no bootstrap is loaded
  * @version 1.13 - tracking joins the core notices (specs/issue_tracking.md WP1)
  * @version 1.12 - secret_replacement joins the core notices (specs/security_weak_spots_2026_11.md WP6)
@@ -58,6 +59,10 @@ class AdminNotices {
 			// Admins with no second factor are the route a stolen session
 			// takes. Named here, with the fix in place, never as a gate.
 			'second_factor'  => array('AdminSecondFactorNotice', 'render'),
+			// An account recovery through DNS that is waiting: every three-day
+			// wait for a top administrator, who can stop it and do the rescue
+			// by hand, and the viewer's own. Silent while none waits.
+			'dns_recovery'   => array('DnsRecoveryNotice', 'render'),
 			// A node parsing strangers' bytes as the web user says so to the
 			// one admin who can run the installer. Silent once it is installed.
 			'parser_jail'    => array('ParserJailNotice', 'render'),

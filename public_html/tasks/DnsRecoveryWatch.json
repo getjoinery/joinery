@@ -1,0 +1,6 @@
+{
+    "name": "DNS Recovery Watch",
+    "description": "Asks again for the DNS record of every account recovery that is waiting. A record taken down or changed stops the recovery, as does a day in which the record could not be seen. The record has to stay up for the whole wait.",
+    "activate_on_install": true,
+    "default_frequency": "hourly"
+}

@@ -8,6 +8,8 @@
  * so the session establishment, remember-me cookie, trusted-device cookie, and
  * pending-state teardown are defined once.
  *
+ * @version 1.6 - owesFactor(): a sign-in during the days after a DNS account recovery is not asked the factor the
+ *   account still holds (DnsRecovery::factorWaived()); with $always it still is
  * @version 1.5 - the session id changes through SessionGuard::rotate()
  * @version 1.4 - mayBeVouched(), owesFactor() and signInVouched(): the sign-in of a person another door proved (the emailed
  *   activation button, a home site's single sign-on), who still owes a second factor the account holds
@@ -90,7 +92,11 @@ class Login2fa {
 		if (!$session->user_has_second_factor($user)) {
 			return false;
 		}
-		return $always || ($user->two_factor_cadence() === 'every_login' && !$session->has_valid_trusted_device_cookie($user));
+		if ($always) {
+			return true;
+		}
+		return $user->two_factor_cadence() === 'every_login' && !DnsRecovery::factorWaived($user)
+			&& !$session->has_valid_trusted_device_cookie($user);
 	}
 
 	/**

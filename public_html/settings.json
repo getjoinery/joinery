@@ -708,6 +708,19 @@
       "helptext": "Admins at permission 5 and above with no second factor (an authenticator app or a passkey) are sent to /profile/security until they enrol one. A managed deployment is born with this on."
     },
     {
+      "name": "dns_recovery",
+      "default": "password_and_factor",
+      "group": "two_factor",
+      "label": "Account recovery through DNS",
+      "type": "select",
+      "options": {
+        "password_and_factor": "Password and second factor",
+        "password": "Password only",
+        "off": "Off"
+      },
+      "helptext": "A last resort for a person who lost their password and cannot read the reset email: they publish a TXT record on the domain of their account's email address. Password only: the record resets the password after a one-hour hold, and a second factor the account holds is still asked at sign-in. Password and second factor: an account that holds a second factor can also get past it, after a three-day wait that the account, its recovery address and every top administrator are told about and can stop; its authenticator app is then removed, its passkeys are not. Nothing here opens encrypted content. Off: not offered."
+    },
+    {
       "name": "totp_issuer_name",
       "default": "",
       "group": "two_factor",

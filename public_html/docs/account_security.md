@@ -149,8 +149,9 @@ remaining sensitive-administration actions adopt the gate.
 
 A signed-in person who owes something is held on the page that settles it: a
 forced password change (`/change-password-required`), terms acceptance
-(`/terms-accept`), the first-login setup wizard (`/setup`), and the two
-second-factor gates below. `SessionControl::enforce_navigation_gates()` holds
+(`/terms-accept`), the first-login setup wizard (`/setup`), the two
+second-factor gates below, and the new factor owed after a
+[DNS account recovery](#dns-account-recovery). `SessionControl::enforce_navigation_gates()` holds
 them all, each naming the paths it leaves alone. The router runs it for every
 signed-in page request, and `check_permission()` runs it too, so a page whose
 logic checks only `is_logged_in()` cannot step around a gate. JSON and file
@@ -170,7 +171,9 @@ with none where administrators must have one, a vault holder with none, and an
 account whose only passkey was made for an address the site has left; it is
 settled on `/profile/security`, which enrolls through `/api/v1`, so what that
 page and the wizard's sign-in step call is answered
-(`AccountHold::ENROLLING_ACTIONS`, and a read of the person's passkeys).
+(`AccountHold::ENROLLING_ACTIONS`, and a read of the person's passkeys). An
+account in the days after a [DNS account recovery](#dns-account-recovery) that
+removed its authenticator app owes one too.
 Changing a vault's key and moving rows between custodies are not: they run
 each vault consumer's own actions as well, so they are refused from their
 first step. Nor are the page's cards that add no factor (the site's backup
@@ -377,6 +380,12 @@ allowance as `/verify-totp`); an account whose only factor is a passkey links
 its device from the website instead (`ApiAuth::attemptLogin()`,
 [API § auth/login](api.md#post-apiv1authlogin--unauthenticated)).
 
+**One exception: the days after a DNS account recovery.** An account whose
+authenticator app a [DNS account recovery](#dns-account-recovery) removed
+signs in with its password alone for up to 7 days, at the form, from a
+remembered browser and in an app, even while it still holds a passkey
+(`Login2fa::owesFactor()`), and is held to enrolling a new factor.
+
 **The divert runs on every request, and exempts its own hand-off.** The pending
 state is stashed by the sign-in itself and by the remember-me cookie path
 (`get_user_from_cookie()`), so a browser remembered on an account that owes a
@@ -463,7 +472,9 @@ be able to quietly enroll their own key:
 - **An authenticator app** on an account that holds a passkey: requires a
   recent step-up with that passkey, both to start setup and to confirm it
   (the confirm step allows 15 minutes). An account with no second factor
-  enrolls with nothing to prove. Pinned by
+  enrolls with nothing to prove, and so does one in the days after a
+  [DNS account recovery](#dns-account-recovery), whose holder may have no
+  passkey left. Pinned by
   `tests/account_security/totp_enroll_stepup_test.php`.
 - **Vault unlockers** (another passkey wrapping, regenerated recovery codes,
   a passphrase): require an unlocker the vault already has (a passkey, the
@@ -749,6 +760,172 @@ Fresh installs also get their admin password this way. `_site_init.sh` generates
 one per site and applies it through this same tool, so no release ships a shared
 default and the seeded account's password hash has no known plaintext.
 
+## DNS account recovery
+
+The last resort for a person who lost their password and cannot read the
+reset email, the usual case being an account whose email address is a mailbox
+this site hosts. They publish one TXT record on the domain of their account's
+email address, wait, and set a new password. Whoever can change that domain's
+DNS could already redirect its mail, so the record proves what a reset email
+proves. `DnsRecovery` holds every rule; the pages are `/password-reset-dns`
+(ask), `/password-reset-dns-check` (check and finish) and
+`/password-reset-dns-cancel` (stop), linked from the reset page's "check your
+email" message.
+
+**It never opens encrypted content.** A recovered account signs in. Its
+vaults still open only with a passkey, the recovery phrase or a recovery code,
+and no vault, wrapping or passkey row is read or written anywhere in the
+recovery. The vault key file is refused to a recovered session until a new
+second factor is enrolled. Every page of the flow says so.
+
+**The setting** is `dns_recovery`: `password_and_factor` (the factory
+default), `password`, or `off`.
+
+| | `password` | `password_and_factor` |
+|---|---|---|
+| Account with no second factor | one-hour hold, then a new password | the same |
+| Account holding a second factor | one-hour hold, then a new password; sign-in still asks the factor | three-day wait, then a new password and the authenticator app removed |
+
+**Who may use it.** A live, unsuspended person's account with an email
+address, whose password recovery is not turned off
+(`usr_password_recovery_disabled`). Never a machine account. Getting past a
+second factor further needs the address to be verified and unchanged for 30
+days (`usr_email_changed_time`); an account that fails either gets the
+one-hour hold and keeps its factor.
+
+**Asking.** The person types the account's email address (a username is not
+accepted) and is shown the record and a private link:
+
+```
+_joinery-recovery.example.com   TXT   joinery-recovery=<64 hex characters>
+https://site/password-reset-dns-check#address:secret
+```
+
+The secret is 32 random bytes, shown once; the record's value is its SHA-256,
+and the site stores a differently derived SHA-256 of the secret, never the
+secret and never the published value, as a one-time code
+(`Activation::DNS_RECOVERY`, 48 hours). The page answers the same way for
+every address, and keeps a row only for an account that may use the recovery.
+The address and secret ride after the `#`, which a browser sends to no server;
+the page's script posts them. All three pages send `Cache-Control: no-store`
+and declare `credential_in_address`.
+
+**The proof.** The site asks the domain's own nameservers directly, never a
+resolver, so no cache can answer for them (`DnsRecovery::proof()` over
+`AuthoritativeDns::probeAddresses()`).
+
+- Starting a wait and finishing one need the record on **every** nameserver
+  host of the domain: each host must give a clean authoritative answer carrying
+  the value from at least one of its addresses. A silent host fails it.
+- A clean answer is authoritative, complete and for the name itself. An alias
+  (CNAME), a referral, a truncated answer and an error are not clean.
+- An address is never asked when it is private, loopback, link-local, shared
+  (100.64.0.0/10), reserved, multicast or documentation space, in IPv4 or
+  IPv6, including an IPv4 address wrapped in IPv6 (mapped, NAT64, 6to4). A host
+  with no other address counts as silent.
+- At most 8 addresses are asked within 10 seconds; a domain with more than 8
+  nameserver hosts has 8 picked at random. Hosts that share an address are
+  all answered by it.
+
+**The wait.** One wait per account at a time and two started per account per
+day (`DnsRecoveryWait`, table `drw_dns_recovery_waits`). When it starts, the
+account's email address and its recovery address are mailed, the account's
+apps are sent a push, and for a three-day wait every top administrator
+(permission 10) is mailed too. Each mail carries a Cancel link. While it runs:
+
+- A signed-in account sees a banner with a Cancel button on every page, and
+  every `/api/v1` answer to its own credential carries
+  `notices.recovery_pending` (`wait_id`, `until`,
+  `removes_authenticator_app`); `dns_recovery_status` reads it and stops it.
+- Top administrators see every three-day wait as an admin notice
+  (`dns_recovery`) with a Cancel button.
+- `DnsRecoveryWatch` asks the nameservers hourly. One nameserver showing the
+  record keeps the wait going. A clean answer without it stops the wait, and
+  so do 24 hours with no confirmation.
+
+**What stops a wait.** Any of these, at any moment before the new password
+is saved:
+
+| Event | Stops |
+|---|---|
+| The account signs in: its password (with the factor it owes), a passkey, Single Sign-On, the button of a mailed activation link | any wait |
+| The account proves a factor: a step-up, any passkey assertion, a vault unlock | any wait |
+| The account, or a top administrator, presses Cancel | any wait |
+| The Cancel link in a warning mail (a button on the page it opens) | any wait |
+| Another top administrator opens a session by any door | every three-day wait |
+| The account's email address changes | any wait |
+| The record leaves the nameservers, or goes unconfirmed for 24 hours | any wait |
+| The setting is turned off, or to `password` for a three-day wait | the waits it no longer allows |
+| The account stops being eligible | any wait |
+| Nobody finishes within 48 hours of the wait's end | any wait |
+
+A remembered browser carrying an old sign-in on, an app sign-in refused for
+want of the factor, and **Log in as user** are not sign-ins by the account and
+stop nothing. A stopped wait mails the same people, and the requester's page
+says it was stopped; after an administrator's arrival it says to ask them.
+
+**Finishing.** After the wait, Finish checks the record once more by the
+every-nameserver rule and hands over the ordinary reset page with a one-time
+code (15 minutes). Nothing on the account has changed at that point. Saving
+the new password is the recovery: in one transaction it completes the wait
+and, after a three-day wait, removes the authenticator app and its backup
+codes and rotates the trusted-device key. Like every password reset it ends
+every other session, remembered device and session key, and closes every
+vault window. Passkeys are not touched. A wait stopped between Finish and the
+save takes its code with it (the code is read from the row as it is stopped,
+and the password page refuses any code whose wait is no longer waiting), and
+a code that lapses unused leaves the wait waiting for another Finish. Finish
+asks the nameservers before it locks the wait, so a Stop never waits behind
+them.
+
+**After a three-day recovery, a new factor.** For 7 days
+(`usr_factor_recovery_until`) the account's password signs in without the
+passkey it may still hold, at the website and in apps, and the account owes a
+second factor: the session is held on `/profile/security`
+(`SessionControl::must_enroll_after_recovery()`), and the API answers 403
+`AccountHold` with `owed: second_factor`. Setting up an authenticator app there
+asks no step-up. Registering a passkey is not excepted, since a passkey added
+by whoever recovered the account would stand beside the vault's own. Enrolling
+the app ends the 7 days at once; unused, they lapse and sign-in asks for the
+old passkey again.
+
+**And 30 days of care.** For 30 days (`usr_dns_recovered_until`) the factor
+enrolled after the recovery cannot be used to strip what the account held
+before. Each of these is refused (`DnsRecovery::brakeMessage()`) until a
+passkey older than the recovery confirms, which lifts both periods at once:
+
+- revoking a passkey, deactivating one for the vault, removing the passphrase,
+  regenerating recovery codes, removing or replacing a browser-held vault's
+  unlockers
+- changing the 2FA cadence, setting or removing the recovery address, changing
+  or removing the account's email address
+- for an administrator: resetting another account's factors, changing any
+  account's email address or level on the admin edit page, deleting an
+  account, and every-mailbox oversight
+
+Two more rules keep the 30 days whole. No administrator resets the factors
+or changes the email address of an account in its own 30 days, or deletes it, so a second
+administrator account cannot do what the recovered one may not. And a second
+recovery inside the 30 days gets the one-hour hold and keeps every factor:
+were it to remove a factor again, the day "a passkey older than the recovery"
+is counted from would move past a passkey added in between.
+
+**The site never publishes the record.** `DnsReconciler` refuses to create,
+change or adopt any record whose name carries the `_joinery-recovery` label
+at any depth or whose value starts with `joinery-recovery=`, however the
+value's strings are quoted or split (`DnsRecovery::isRecoveryRecord()`), so no
+feature that manages DNS for a domain can answer the proof for it. Every call
+that hands a record to a DNS driver asks `DnsRecovery::refuseRecord()` first,
+and the test suite reads the tree for one that does not. A site that hosts a domain's DNS can
+still be told by its operator to publish anything; the three-day wait and its
+warnings are the guard there.
+
+**Limits and the log.** Asking is limited to 5 in 15 minutes per network,
+checking to 10, stopping to 20. Every state change is one `[DNS_RECOVERY]`
+line in the error log naming the account, the domain and the wait, never the
+secret or the record's value. Pinned by
+`tests/account_security/dns_recovery_test.php`.
+
 ## Vault-gated routing settings
 
 Sealing protects *content at rest* — it does nothing about a setting that
@@ -902,6 +1079,9 @@ not on each later request.
 | Read sealed mail in a mail app | An open window borrowed from the person's own website unlock; the app cannot open one |
 | Rotate the vault key | Live PRF assertion from an enrolled passkey |
 | Password reset | An authorizer — email link, passkey, TOTP (no-vault only), or verified recovery address; never opens a vault |
+| Password reset through DNS | A TXT record on every nameserver of the account's email domain, then a one-hour hold; never opens a vault |
+| Get past a lost second factor through DNS | The same record, held for three days that the account and every top administrator are told of and can stop; removes the authenticator app, never a passkey; `dns_recovery` must allow it |
+| Strip a factor in the 30 days after a DNS recovery | A confirmation from a passkey the account held before the recovery |
 | Passkey reset on a vault account | Passkey **plus** an independent second factor (TOTP or a different passkey), when one is enrolled |
 | Set / verify an external recovery address | Session + recent step-up; a hosted-domain or over-length address is refused |
 | Change the account password | Session + recent step-up; ends all windows + alerts |

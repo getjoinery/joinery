@@ -28,6 +28,8 @@
  * one of FALLBACK_REASONS. The line names the zone and never a record's value,
  * so the agent's site_log_count can count them (marker authoritative_dns_fallback).
  *
+ * @version 1.5 - probeAddresses() asks addresses the caller chose, within a time budget; nameserverHosts() lists a
+ *               zone's nameservers by host
  * @version 1.4 - a query UDP cannot carry is asked over TCP: refused at once (the outbound limits drop the web
  *               server's UDP) or truncated
  * @version 1.3 - probe(): every nameserver's answer with why it was not clean and how long it took; lookupAll() wraps it
@@ -65,6 +67,9 @@ class AuthoritativeDns {
 
 	/** zone => nameserver IPs ([] when none could be found: that zone falls back). */
 	private static $zone_ips = array();
+
+	/** zone => host => nameserver IPs, as nameserverHosts() found them. */
+	private static $zone_hosts = array();
 
 	/** Zones whose nameservers stopped answering in this request: not asked again. */
 	private static $dead_zones = array();
@@ -178,10 +183,25 @@ class AuthoritativeDns {
 	 * order. [] when the zone's nameservers cannot be found.
 	 */
 	public static function probe(string $name, int $type, string $zone, array $skip = array()): array {
+		$zone = rtrim(strtolower(trim($zone)), '.');
+		if ($zone === '') {
+			return array();
+		}
+		return self::probeAddresses($name, $type, array_values(array_diff(self::nameserverIps($zone), $skip)));
+	}
+
+	/**
+	 * probe() for addresses the caller chose: each of $ips is asked for $name
+	 * in turn, and the answer has probe()'s shape. For a caller that decides
+	 * for itself which of a zone's nameserver addresses may be asked
+	 * (nameserverHosts() lists them by host). With $budget_ms, an address
+	 * whose turn comes after that much time has passed is not asked and reads
+	 * no_reply with ms 0. [] for a name or type that cannot be asked.
+	 */
+	public static function probeAddresses(string $name, int $type, array $ips, int $budget_ms = 0): array {
 		$qtype = self::TYPE_NUMBERS[$type] ?? 0;
 		$name = rtrim(strtolower(trim($name)), '.');
-		$zone = rtrim(strtolower(trim($zone)), '.');
-		if ($qtype === 0 || $name === '' || $zone === '') {
+		if ($qtype === 0 || $name === '') {
 			return array();
 		}
 		$packet = self::query($name, $qtype);
@@ -189,7 +209,13 @@ class AuthoritativeDns {
 			return array();
 		}
 		$out = array();
-		foreach (array_diff(self::nameserverIps($zone), $skip) as $ip) {
+		$began = hrtime(true);
+		foreach ($ips as $ip) {
+			$ip = (string)$ip;
+			if ($budget_ms > 0 && (hrtime(true) - $began) / 1e6 >= $budget_ms) {
+				$out[$ip] = array('records' => null, 'reason' => 'no_reply', 'ms' => 0);
+				continue;
+			}
 			$started = hrtime(true);
 			$reply = self::$sender ? (self::$sender)($ip, $packet) : self::send($ip, $packet);
 			$ms = (int)round((hrtime(true) - $started) / 1e6);
@@ -207,9 +233,57 @@ class AuthoritativeDns {
 		return $out;
 	}
 
+	/**
+	 * A zone's nameservers by host, each with its addresses (IPv4 first):
+	 * host => [ip, ...], found once per request through the system resolver.
+	 * A host with no address is listed with []. [] when the zone has no
+	 * nameservers to find. For a caller that must hear from every nameserver
+	 * host, not only from some address.
+	 */
+	public static function nameserverHosts(string $zone): array {
+		$zone = rtrim(strtolower(trim($zone)), '.');
+		if ($zone === '') {
+			return array();
+		}
+		if (array_key_exists($zone, self::$zone_hosts)) {
+			return self::$zone_hosts[$zone];
+		}
+		// A hosted domain may be a name inside a larger zone (dev.example.com in
+		// example.com): walk up to the first name that has nameservers.
+		$ns = array();
+		$labels = explode('.', $zone);
+		while (count($labels) >= 2 && empty($ns)) {
+			$found = @dns_get_record(implode('.', $labels), DNS_NS);
+			$ns = is_array($found) ? $found : array();
+			array_shift($labels);
+		}
+		$hosts = array();
+		foreach ($ns as $r) {
+			$host = rtrim(strtolower((string)($r['target'] ?? '')), '.');
+			if ($host === '' || isset($hosts[$host])) { continue; }
+			$v4 = array();
+			$v6 = array();
+			foreach ((array)@dns_get_record($host, DNS_A) as $a) {
+				if (!empty($a['ip'])) { $v4[] = $a['ip']; }
+			}
+			foreach ((array)@dns_get_record($host, DNS_AAAA) as $a) {
+				if (!empty($a['ipv6'])) { $v6[] = $a['ipv6']; }
+			}
+			$hosts[$host] = array_values(array_unique(array_merge($v4, $v6)));
+		}
+		self::$zone_hosts[$zone] = $hosts;
+		return $hosts;
+	}
+
+	/** Pre-set a zone's nameservers by host (host => [ip, ...]), skipping the NS lookup. Tests only. */
+	public static function setNameserverHosts(string $zone, array $hosts): void {
+		self::$zone_hosts[rtrim(strtolower($zone), '.')] = $hosts;
+	}
+
 	/** Forget what this request learnt about nameservers. Tests only. */
 	public static function reset(): void {
 		self::$zone_ips = array();
+		self::$zone_hosts = array();
 		self::$dead_zones = array();
 		self::$logged = array();
 		self::$last_reason = null;

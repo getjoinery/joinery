@@ -164,7 +164,11 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// session — password/email change, 2FA changes, protected-mail routing,
 		// sealed content (a vault unlocker) — is independently gated; a phished
 		// password on 'sensitive_only' sees the mailbox's shape and opens nothing.
+		// An account just recovered through DNS may hold a passkey its person
+		// has lost: for a few days the password signs in without it, to a
+		// session held to enrolling a new factor (DnsRecovery::factorWaived()).
 		if ($session->user_has_second_factor($user) && $user->two_factor_cadence() === 'every_login'
+				&& !DnsRecovery::factorWaived($user)
 				&& !$session->has_valid_trusted_device_cookie($user)) {
 			SessionGuard::rotate();
 			$_SESSION['totp_pending_user_id']  = $user->key;

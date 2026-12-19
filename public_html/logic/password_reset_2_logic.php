@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.6 - a reset code a DNS account recovery issued completes that recovery in the same save as the password
  * @version 1.5 - a reset code that does not open is logged, so the five-tries limit on this form counts something
  * @version 1.4 - refuses the password that crossed plain http as the new one (specs/plain_http_sign_in.md)
  * @version 1.3 - open whether or not the site takes sign-ups (register_active gates registering only)
@@ -93,6 +94,14 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			return LogicResult::error('Tick the box to agree to the terms before you continue.');
 		}
 
+		// A code a DNS account recovery's Finish issued completes that recovery
+		// here, in the one save that sets the password: the account never sits
+		// with its authenticator app removed and its old password still working.
+		$recovery = DnsRecovery::waitForResetCode((string)$act_code);
+		if ($recovery !== null && !DnsRecovery::mayComplete($recovery, $user)) {
+			return LogicResult::error('This recovery was stopped, so the password was not changed.');
+		}
+
 		$user->set('usr_password', User::GeneratePassword($input['usr_password']));
 		// The person has just chosen this password themselves: a one-time
 		// password's demand for a new one is met.
@@ -100,8 +109,25 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		if (!$terms_already_accepted) {
 			$user->set('usr_terms_accepted_time', gmdate('Y-m-d H:i:s'));
 		}
+		if ($recovery !== null) {
+			DnsRecovery::applyTo($recovery, $user);
+		}
 		// No one is signed in: the reset code proved above is the authority.
-		SystemBase::rule_checked_write(function () use ($user) { $user->save(); });
+		$saved = DbConnector::transaction(function () use ($user, $recovery) {
+			// The recovery and its reset code are single-use together: a
+			// recovery stopped or finished a moment ago sets nothing.
+			if ($recovery !== null && !DnsRecovery::claim($recovery)) {
+				return false;
+			}
+			SystemBase::rule_checked_write(function () use ($user) { $user->save(); });
+			return true;
+		});
+		if (!$saved) {
+			return LogicResult::error('This recovery was stopped, so the password was not changed.');
+		}
+		if ($recovery !== null) {
+			DnsRecovery::completed($recovery, $user);
+		}
 
 		// A password reset re-issues the SESSION, never the vault
 		// (specs/mailbox_security_levels.md § Password reset): it is a credential

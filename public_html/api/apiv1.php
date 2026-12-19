@@ -214,6 +214,22 @@ function api_rate_limited(array $state, $who, $limit, $window, $what = 'API requ
 }
 
 /**
+ * Things the caller's account should know whatever it asked, carried as
+ * 'notices' on every answer to that person's own credential: name => details.
+ * Today one: recovery_pending, while a DNS account recovery of the account is
+ * waiting (DnsRecoveryNotice::pendingFor()), so an app can show it and offer
+ * Cancel (action dns_recovery_status). Called with an array to add; returns
+ * what has been added.
+ */
+function api_notices(?array $add = null): array {
+	static $notices = array();
+	if ($add !== null) {
+		$notices = array_merge($notices, $add);
+	}
+	return $notices;
+}
+
+/**
  * Send a JSON success response and exit.
  */
 function api_success($data, $message = '', $status_code = 200, $extra = array()) {
@@ -224,6 +240,9 @@ function api_success($data, $message = '', $status_code = 200, $extra = array())
 	);
 	if ($extra) {
 		$response = array_merge($response, $extra);
+	}
+	if (api_notices()) {
+		$response['notices'] = api_notices();
 	}
 	header("Content-Type: application/json");
 	http_response_code($status_code);
@@ -280,6 +299,9 @@ function api_translate_logic_result($result, $action_name) {
 
 	if ($result->redirect) {
 		$response['redirect'] = $result->redirect;
+	}
+	if (api_notices()) {
+		$response['notices'] = api_notices();
 	}
 
 	return array('response' => $response, 'status_code' => 200);
@@ -857,6 +879,19 @@ if ($api_user === null && strtolower($url_segments[2] ?? '') !== 'action') {
 if (strtolower($url_segments[2] ?? '') !== 'action') {
 	ApiAuth::refuseScopedKeyOutsideItsScope($api_entry, $url_segments[2] ?? '');
 	ApiAuth::refuseAppCredentialOutsideActions($api_entry, strtolower($url_segments[2] ?? ''));
+}
+
+// A DNS account recovery waiting on the caller's account rides on every answer
+// to their own credential, so an app can show it and offer Cancel.
+if ($api_user !== null && $sandbox_plugin === null && ($api_entry === null || $api_entry->is_session())) {
+	try {
+		$recovery_pending = DnsRecoveryNotice::pendingFor((int)$api_user->key);
+		if ($recovery_pending !== null) {
+			api_notices(array('recovery_pending' => $recovery_pending));
+		}
+	} catch (Throwable $e) {
+		error_log('apiv1: recovery_pending notice: ' . $e->getMessage());
+	}
 }
 
 // A person who owes a password change or terms is held on the website to the

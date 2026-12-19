@@ -7,6 +7,8 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_user_logic — the user detail page.
  *
+ * @version 1.8 - an administrator recovered through DNS in the last 30 days resets no one's factors, and no
+ *   administrator resets those of an account in its own 30 days, or deletes it
  * @version 1.7 - each passkey on the Security card says whether it works on this domain
  * @version 1.6 - opened with no usr_user_id, the page loads an empty user without a warning
  * @version 1.5 - Undelete is a POST action here that clears the delete time; soft delete and undelete need 8
@@ -67,6 +69,13 @@ function admin_user_logic(array $input): LogicResult {
 	// the browser follow.
 	if(LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') == 'delete'){
 		$user->assert_can_write($session);
+		// Not in the 30 days after a DNS account recovery, of the acting
+		// account or of this one.
+		$refusal = DnsRecovery::deleteRefusal(new User($session->get_user_id(), TRUE), $user);
+		if ($refusal !== null) {
+			admin_user_say($session, $refusal, FALSE);
+			return LogicResult::redirect('/admin/admin_user?usr_user_id=' . $user->key);
+		}
 		$user->soft_delete();
 		return LogicResult::redirect('/admin/admin_users');
 	}
@@ -409,6 +418,22 @@ function admin_user_second_factor_gate($session, $user) {
 	$stepup = $session->require_recent_second_factor($back);
 	if ($stepup) {
 		return $stepup;
+	}
+
+	// An administrator whose own account was recovered through DNS in the
+	// last 30 days removes no one's factors until a passkey from before the
+	// recovery confirms (DnsRecovery::brakeMessage()).
+	$brake = DnsRecovery::brakeMessage($acting);
+	if ($brake !== null) {
+		admin_user_say($session, $brake, FALSE);
+		return LogicResult::redirect($back);
+	}
+	// Nor does any administrator remove the factors of an account that was
+	// itself recovered in the last 30 days: whoever recovered it could
+	// otherwise have a second administrator account do it for them.
+	if ((int)$user->key !== (int)$acting->key && DnsRecovery::recentlyRecovered($user)) {
+		admin_user_say($session, DnsRecovery::brakeMessageAbout($user), FALSE);
+		return LogicResult::redirect($back);
 	}
 
 	if ($user->get('usr_delete_time')) {

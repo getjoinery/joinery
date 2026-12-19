@@ -38,6 +38,14 @@ function admin_users_edit_logic(array $input): LogicResult {
 		// Admin 2FA reset — clears the user's TOTP state so they can re-enroll.
 		// Logged via ChangeTracking so the action is auditable.
 		if (isset($input['action']) && $input['action'] === 'reset_2fa') {
+			// The same guard as every other administrative factor action: a
+			// factor on the acting account, a recent step-up, and the days
+			// after a DNS account recovery.
+			require_once(PathHelper::getIncludePath('adm/logic/admin_user_logic.php'));
+			$refused = admin_user_second_factor_gate($session, $user);
+			if ($refused) {
+				return $refused;
+			}
 			require_once(PathHelper::getIncludePath('data/change_tracking_class.php'));
 			$previous_enabled_time = $user->get('usr_totp_enabled_time');
 			$user->disable_totp();
@@ -75,6 +83,23 @@ function admin_users_edit_logic(array $input): LogicResult {
 
 		$new_email = strtolower(trim((string)($input['usr_email_new'] ?? '')));
 		$current_email = strtolower((string)$user->get('usr_email'));
+
+		// In the 30 days after a DNS account recovery, no address changes here
+		// and no level is granted: not by the recovered account, and not to it
+		// or about it by another administrator (DnsRecovery::brakeMessage()).
+		$acting = new User($session->get_user_id(), TRUE);
+		$acting_brake = DnsRecovery::brakeMessage($acting);
+		$email_changes = isset($input['usr_email_new']) && $new_email !== $current_email;
+		$level_changes = array_key_exists('usr_permission', $input)
+			&& (string)$input['usr_permission'] !== (string)(int)$user->get('usr_permission');
+		if ($email_changes || $level_changes) {
+			if ($acting_brake !== null) {
+				return LogicResult::error($acting_brake);
+			}
+			if ($email_changes && (int)$user->key !== (int)$acting->key && DnsRecovery::recentlyRecovered($user)) {
+				return LogicResult::error(DnsRecovery::brakeMessageAbout($user));
+			}
+		}
 		if (isset($input['usr_email_new']) && $new_email === '' && $current_email !== '') {
 			// A blank email removes it, for an account that signs in by username.
 			$user->set('usr_email', NULL);

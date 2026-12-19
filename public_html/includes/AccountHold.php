@@ -26,6 +26,7 @@
  * setup wizard itself is an introduction a person may dismiss, not a debt,
  * and holds nothing here.
  *
+ * @version 1.2 - an account in the days after a DNS account recovery owes a new second factor
  * @version 1.1 - a second factor owed holds the API too, less what the security page calls
  * @version 1.0
  */
@@ -103,6 +104,11 @@ final class AccountHold {
 	 * and must_reenroll_after_domain_move().
 	 */
 	private static function secondFactorOwed(User $user, int $permission): ?string {
+		// Signed in on the password alone after a DNS account recovery, past
+		// a factor the account still holds (SessionControl::must_enroll_after_recovery()).
+		if (DnsRecovery::factorWaived($user)) {
+			return 'This account was recovered through DNS - set up a new authenticator app to continue.';
+		}
 		if (SessionControl::get_instance()->user_has_second_factor($user)) {
 			return null;
 		}

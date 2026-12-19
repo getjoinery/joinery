@@ -1759,6 +1759,22 @@ abstract class PublicPageBase {
 			}
 		}
 
+		// A DNS account recovery waiting on the signed-in account: its own
+		// sessions see it on every page, with the button that stops it. Admin
+		// pages show the same through AdminNotices.
+		if ($session->is_logged_in() && !$this->on_admin_path()) {
+			try {
+				$recovery_banner = DnsRecoveryNotice::accountBanner();
+			} catch (Throwable $e) {
+				$recovery_banner = '';
+				error_log('DnsRecoveryNotice::accountBanner: ' . $e->getMessage());
+			}
+			if ($recovery_banner !== '') {
+				// base.js moves it to the top of <body>
+				echo '<template data-jy-body-insert="afterbegin">' . $recovery_banner . '</template>';
+			}
+		}
+
 		// NOTE: Do not default $options['title'] / $options['meta_description'] here.
 		// global_includes_top() runs the full precedence chain (override → options →
 		// inferred → site setting). Pre-populating $options would short-circuit inference.

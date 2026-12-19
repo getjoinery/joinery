@@ -100,6 +100,12 @@ function security_logic(array $input): LogicResult{
 		if ($stepup !== null) {
 			return $stepup;
 		}
+		$brake = DnsRecovery::brakeMessage($user);
+		if ($brake !== null) {
+			$session->save_message(new DisplayMessage(htmlspecialchars($brake), 'Not changed', '/\/profile\/security.*/',
+				DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE));
+			return LogicResult::redirect('/profile/security');
+		}
 		$new_cadence = ($input['cadence'] ?? '') === 'sensitive_only' ? 'sensitive_only' : 'every_login';
 		$user->set('usr_2fa_cadence', $new_cadence);
 		$user->save();
@@ -120,6 +126,12 @@ function security_logic(array $input): LogicResult{
 		$stepup = $session->require_recent_second_factor('/profile/security');
 		if ($stepup !== null) {
 			return $stepup;
+		}
+		$brake = DnsRecovery::brakeMessage($user);
+		if ($brake !== null) {
+			$session->save_message(new DisplayMessage(htmlspecialchars($brake), 'Not changed', '/\/profile\/security.*/',
+				DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE));
+			return LogicResult::redirect('/profile/security');
 		}
 		require_once(PathHelper::getIncludePath('includes/Activation.php'));
 		$candidate = strtolower(trim((string)($input['recovery_email'] ?? '')));
@@ -191,6 +203,12 @@ function security_logic(array $input): LogicResult{
 		if ($stepup !== null) {
 			return $stepup;
 		}
+		$brake = DnsRecovery::brakeMessage($user);
+		if ($brake !== null) {
+			$session->save_message(new DisplayMessage(htmlspecialchars($brake), 'Not changed', '/\/profile\/security.*/',
+				DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE));
+			return LogicResult::redirect('/profile/security');
+		}
 		require_once(PathHelper::getIncludePath('includes/Activation.php'));
 		// Kill any outstanding confirmation links so a removed address cannot be
 		// resurrected by an old link.
@@ -210,13 +228,20 @@ function security_logic(array $input): LogicResult{
 	// be able to enroll a factor of its own and then confirm everything with
 	// it. A no-op for an account with no factor. The confirm step allows 15
 	// minutes, the time it takes to scan the code and type the first one.
-	if ($action === 'start_enable' && !$page_vars['totp_enabled']) {
+	//
+	// The one exception: the days after a DNS account recovery
+	// (DnsRecovery::factorWaived()). The person may hold none of the
+	// account's passkeys, and a new app is the factor the recovery leads to;
+	// what a session with only that new app may not do is DnsRecovery's
+	// 30-day brake. Registering a passkey is not excepted.
+	$enrol_after_recovery = DnsRecovery::factorWaived($user);
+	if ($action === 'start_enable' && !$page_vars['totp_enabled'] && !$enrol_after_recovery) {
 		$stepup = $session->require_recent_second_factor('/profile/security');
 		if ($stepup !== null) {
 			return $stepup;
 		}
 	}
-	if ($action === 'confirm_enable' && !$page_vars['totp_enabled']) {
+	if ($action === 'confirm_enable' && !$page_vars['totp_enabled'] && !$enrol_after_recovery) {
 		$stepup = $session->require_recent_second_factor('/profile/security', 900);
 		if ($stepup !== null) {
 			return $stepup;
