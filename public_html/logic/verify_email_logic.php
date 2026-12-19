@@ -19,6 +19,7 @@
  * scanner fetching it cannot verify the address, or confirm what verifying it
  * confirms (account.email_verified, method activation), on the person's behalf.
  *
+ * @version 1.4 - a DNS account recovery's reset code is refused here (it opens the password page only)
  * @version 1.3 - the button's sign-in is Login2fa::signInVouched(), the step every vouched sign-in shares
  * @version 1.2 - A verified member lands on core pages, never a content page a site may not have (a fresh
  *                install has no /page/verify-email-confirm, and /page/ needs Pages on): signed in, their profile
@@ -36,7 +37,10 @@ function verify_email_logic(array $input): LogicResult {
 	$page_vars['act_code'] = $act_code;
 	$page_vars['then'] = $then;
 
-	if ($act_code === '' || !Activation::checkTempCode($act_code, Activation::EMAIL_VERIFY)) {
+	// A DNS account recovery's reset code opens the password page and nothing
+	// else: here it would sign its account in with the recovery never completed.
+	if ($act_code === '' || !Activation::checkTempCode($act_code, Activation::EMAIL_VERIFY)
+			|| DnsRecovery::waitForResetCode($act_code) !== null) {
 		$page_vars['state'] = 'invalid';
 		$page_vars['message'] = 'This link has expired or has already been used. Sign in to send yourself a new one.';
 		return LogicResult::render($page_vars);

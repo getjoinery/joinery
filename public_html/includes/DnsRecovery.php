@@ -40,6 +40,10 @@
  * Every state change writes one [DNS_RECOVERY] log line: account, domain,
  * state. Never the secret, and never the record's value.
  *
+ * @version 1.2 - an old passkey no longer lifts the 30 days by itself: it opens the review to its session, and the
+ *               holder's answer lifts them (confirmMine()) or first removes what the recovery let in (disown())
+ * @version 1.1 - finding the nameservers shares the proof's time budget and its cap on hosts; the hold after a
+ *               recovery says its last day (enrolMessage())
  * @version 1.0
  */
 final class DnsRecovery {
@@ -359,9 +363,11 @@ final class DnsRecovery {
 	 *
 	 * Asked with AuthoritativeDns only, never the system resolver's cache, so
 	 * a CNAME or a referral at the name is not a clean answer. At most
-	 * MAX_ADDRESSES addresses are asked, in BUDGET_SECONDS, none of them
-	 * addressDenied(). A zone with more hosts than that has MAX_ADDRESSES of
-	 * them picked at random each time, so none can count on being skipped.
+	 * MAX_ADDRESSES addresses are asked, none of them addressDenied(), and
+	 * finding the nameservers and asking them share BUDGET_SECONDS. A zone
+	 * with more hosts than that has MAX_ADDRESSES of them picked at random
+	 * each time, before any of their addresses is looked up, so none can
+	 * count on being skipped.
 	 */
 	public static function proof(string $domain, string $value): array {
 		$out = array('strict' => false, 'lenient' => false, 'missing' => false, 'hosts' => 0, 'hosts_seen' => 0);
@@ -369,10 +375,14 @@ final class DnsRecovery {
 		if ($domain === '' || $value === '') {
 			return $out;
 		}
-		$hosts = AuthoritativeDns::nameserverHosts($domain);
+		// One deadline for finding the nameservers and for asking them: the
+		// domain is whatever a stranger typed, and so are its nameservers.
+		$began = hrtime(true);
+		$hosts = AuthoritativeDns::nameserverHosts($domain, self::MAX_ADDRESSES, self::BUDGET_SECONDS * 1000);
 		if (empty($hosts)) {
 			return $out;
 		}
+		$left_ms = max(1, self::BUDGET_SECONDS * 1000 - (int)((hrtime(true) - $began) / 1e6));
 		if (count($hosts) > self::MAX_ADDRESSES) {
 			$names = array_keys($hosts);
 			shuffle($names);
@@ -401,7 +411,7 @@ final class DnsRecovery {
 			}
 		}
 		$answers = $asked
-			? AuthoritativeDns::probeAddresses(self::recordName($domain), DNS_TXT, $asked, self::BUDGET_SECONDS * 1000)
+			? AuthoritativeDns::probeAddresses(self::recordName($domain), DNS_TXT, $asked, $left_ms)
 			: array();
 
 		$clean = 0;
@@ -823,31 +833,232 @@ final class DnsRecovery {
 	}
 
 	/**
+	 * The kind of the row that marks a browser session as the earlier
+	 * holder's (notePasskeyProved()), in pks_passkey_ceremonies beside the
+	 * step-up marker and for the same reason: a passkey answers in an API
+	 * request, which cannot write the web session. Its purpose is the account.
+	 */
+	const HOLDER_MARK_KIND = 'dns_holder';
+	const HOLDER_MARK_SECONDS = 3600;
+
+	/** The account whose earlier holder proved a passkey in this request, for the session a sign-in is about to open. */
+	private static $holder_proved = 0;
+
+	/**
 	 * A passkey just answered a challenge, by any door (PasskeyService). It
-	 * stops the account's wait, and a passkey older than the account's
-	 * recovery ends what the recovery left: its holder is the person who held
-	 * the account before, so the 30-day brake and the sign-in waiver go.
+	 * stops the account's wait. A passkey older than the account's recovery
+	 * is the person who held the account before: password sign-in stops
+	 * getting past the factor (the waiver ends), and this browser session is
+	 * marked as theirs, which is what lets it answer the recovery's review
+	 * (holderPresent(), confirmMine(), disown()). The 30 days themselves do
+	 * not lift here: they lift for the whole account, whoever recovered it
+	 * included, so the holder is first shown what the recovery changed.
 	 */
 	public static function notePasskeyProved(Passkey $passkey): void {
 		$uid = (int)$passkey->get('pkc_usr_user_id');
 		self::cancelFor($uid, self::REASON_FACTOR_PROVED);
 		try {
 			$user = new User($uid, TRUE);
-			$until = max(self::until($user, 'usr_dns_recovered_until'), self::until($user, 'usr_factor_recovery_until'));
-			if ($until <= time()) {
+			if (!self::recentlyRecovered($user)) {
 				return;
 			}
-			$recovered_at = self::until($user, 'usr_dns_recovered_until') - self::BRAKE_DAYS * 86400;
 			$made = (int)strtotime((string)$passkey->get('pkc_create_time') . ' UTC');
-			if ($made > 0 && $made < $recovered_at) {
-				DbConnector::get_instance()->get_db_link()->prepare(
-					'UPDATE usr_users SET usr_dns_recovered_until = NULL, usr_factor_recovery_until = NULL WHERE usr_user_id = ?')
-					->execute(array($uid));
-				SessionControl::forget_user($uid);
-				error_log('[DNS_RECOVERY] user ' . $uid . ' proved a passkey from before its recovery: the brake and the waiver are lifted');
+			if ($made <= 0 || $made >= self::recoveredAt($user)) {
+				return;
 			}
+			if ($user->get('usr_factor_recovery_until')) {
+				DbConnector::get_instance()->get_db_link()->prepare(
+					'UPDATE usr_users SET usr_factor_recovery_until = NULL WHERE usr_user_id = ?')->execute(array($uid));
+				SessionControl::forget_user($uid);
+			}
+			self::$holder_proved = $uid;
+			self::markHolderSession($uid);
+			error_log('[DNS_RECOVERY] user ' . $uid . ' proved a passkey from before its recovery: the review is open to that session');
 		} catch (Throwable $e) {
 			error_log('[DNS_RECOVERY] notePasskeyProved for user ' . $uid . ': ' . $e->getMessage());
+		}
+	}
+
+	// ==================================================================
+	// The review: the earlier holder says whose recovery it was
+	// ==================================================================
+
+	/** When the account's recovery completed (epoch seconds), 0 when it is not in its 30 days. */
+	public static function recoveredAt(?User $user): int {
+		return self::recentlyRecovered($user) ? self::until($user, 'usr_dns_recovered_until') - self::BRAKE_DAYS * 86400 : 0;
+	}
+
+	/**
+	 * Whether this browser session belongs to the person who held $user's
+	 * account before its recovery: the session's own account is in its 30
+	 * days and a passkey older than the recovery answered in this session.
+	 */
+	public static function holderPresent(?User $user): bool {
+		$sid = (string)session_id();
+		if (!$user || !$user->key || $sid === '' || empty($_SESSION['loggedin'])
+				|| (int)($_SESSION['usr_user_id'] ?? 0) !== (int)$user->key || !self::recentlyRecovered($user)) {
+			return false;
+		}
+		try {
+			$q = DbConnector::get_instance()->get_db_link()->prepare(
+				'SELECT 1 FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ? AND pks_purpose = ? AND pks_expires_time > ?');
+			$q->execute(array($sid, self::HOLDER_MARK_KIND, (string)(int)$user->key, gmdate('Y-m-d H:i:s')));
+			return $q->fetchColumn() !== false;
+		} catch (Throwable $e) {
+			error_log('[DNS_RECOVERY] holderPresent for user ' . (int)$user->key . ': ' . $e->getMessage());
+			return false;
+		}
+	}
+
+	/**
+	 * Mark the current browser session as the earlier holder's, for
+	 * HOLDER_MARK_SECONDS. Called when the passkey answers, and again once a
+	 * sign-in that followed in the same request has moved the session to its
+	 * new id (noteSessionOpened()).
+	 */
+	private static function markHolderSession(int $uid): void {
+		$sid = (string)session_id();
+		if ($sid === '' || $uid <= 0) {
+			return;
+		}
+		$db = DbConnector::get_instance()->get_db_link();
+		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?')->execute(array($sid, self::HOLDER_MARK_KIND));
+		$db->prepare('INSERT INTO pks_passkey_ceremonies (pks_session_id, pks_kind, pks_purpose, pks_expires_time) VALUES (?, ?, ?, ?)')
+			->execute(array($sid, self::HOLDER_MARK_KIND, (string)$uid, gmdate('Y-m-d H:i:s', time() + self::HOLDER_MARK_SECONDS)));
+	}
+
+	private static function forgetHolderSession(): void {
+		self::$holder_proved = 0;
+		$sid = (string)session_id();
+		if ($sid === '') {
+			return;
+		}
+		try {
+			DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?')
+				->execute(array($sid, self::HOLDER_MARK_KIND));
+		} catch (Throwable $e) {
+			error_log('[DNS_RECOVERY] forgetHolderSession: ' . $e->getMessage());
+		}
+	}
+
+	/**
+	 * What the recovery left on the account, for the review page: when it
+	 * completed, the authenticator app enrolled since (its time, or null) and
+	 * the passkeys added since (id, name, time).
+	 */
+	public static function reviewFacts(User $user): array {
+		$at = self::recoveredAt($user);
+		$app = $user->get('usr_totp_enabled_time') ? (int)strtotime($user->get('usr_totp_enabled_time') . ' UTC') : 0;
+		$passkeys = array();
+		foreach (new MultiPasskey(array('user_id' => (int)$user->key, 'any_domain' => true)) as $passkey) {
+			$made = (int)strtotime((string)$passkey->get('pkc_create_time') . ' UTC');
+			if ($made >= $at) {
+				$passkeys[] = array('id' => (int)$passkey->key, 'name' => (string)$passkey->get('pkc_label'), 'time' => $made);
+			}
+		}
+		return array('recovered_at' => $at, 'app_since' => $app >= $at && $app > 0 ? $app : null, 'passkeys_since' => $passkeys);
+	}
+
+	/** The holder says the recovery was theirs: the 30 days end. For a caller that checked holderPresent(). */
+	public static function confirmMine(User $user): void {
+		self::lift($user);
+		error_log('[DNS_RECOVERY] user ' . (int)$user->key . ' confirmed its recovery as its own: the 30 days are lifted');
+	}
+
+	/**
+	 * The holder says the recovery was not theirs. Everything it let in goes:
+	 * the password it set (replaced by a random one nobody knows; the caller
+	 * hands the holder a link to set their own), the authenticator app
+	 * enrolled since, the passkeys added since, every session key and app
+	 * password, every other browser session and every remembered device. Then
+	 * the 30 days end, since the holder is here and whoever recovered the
+	 * account is out, and the site's top administrators hear that someone
+	 * else holds the domain's DNS. No vault can have been set up since the
+	 * recovery (the setup actions ask brakeMessage()), so no passkey added
+	 * since can be one a vault's floor keeps; should a removal be refused all
+	 * the same, that passkey is named and the 30 days stay. For a caller
+	 * that checked holderPresent().
+	 *
+	 * @return array names of passkeys added since that could not be removed
+	 */
+	public static function disown(User $user): array {
+		$facts = self::reviewFacts($user);
+		$kept = array();
+		if ($facts['passkeys_since']) {
+			VaultUnlock::registerRevocationHooks();
+			$service = new PasskeyService();
+			foreach ($facts['passkeys_since'] as $row) {
+				try {
+					$service->revoke($row['id'], $user);
+				} catch (Throwable $e) {
+					$kept[] = $row['name'] !== '' ? $row['name'] : ('passkey ' . $row['id']);
+					error_log('[DNS_RECOVERY] user ' . (int)$user->key . ' passkey ' . $row['id'] . ' not removed: ' . $e->getMessage());
+				}
+			}
+		}
+		// The app enrolled since goes (the recovery removed the one before
+		// it, so any app is from since), and with it the key every remembered
+		// device was signed with. The new password, saved with it, ends every
+		// session key, app password and other browser session (User::save()).
+		$user->clear_totp();
+		$user->set('usr_password', User::GeneratePassword(bin2hex(random_bytes(32))));
+		$user->set('usr_factor_recovery_until', null);
+		if (!$kept) {
+			$user->set('usr_dns_recovered_until', null);
+		}
+		$user->save();
+		// Belt to the save's braces: both are what "out" means here.
+		ApiKey::RevokeSessionKeysForUser((int)$user->key);
+		SessionControl::get_instance()->end_other_sessions($user, false);
+		SessionControl::forget_user((int)$user->key);
+		if (!$kept) {
+			self::forgetHolderSession();
+		}
+		error_log('[DNS_RECOVERY] user ' . (int)$user->key . ' disowned its recovery: the password, the app and ' . count($facts['passkeys_since'])
+			. ' passkey(s) added since are removed (' . count($kept) . ' kept), session keys and other sessions ended, the 30 days '
+			. ($kept ? 'stay' : 'lifted'));
+		self::notifyDisowned($user, $facts);
+		return $kept;
+	}
+
+	private static function lift(User $user): void {
+		DbConnector::get_instance()->get_db_link()->prepare(
+			'UPDATE usr_users SET usr_dns_recovered_until = NULL, usr_factor_recovery_until = NULL WHERE usr_user_id = ?')
+			->execute(array((int)$user->key));
+		SessionControl::forget_user((int)$user->key);
+		self::forgetHolderSession();
+	}
+
+	/** Tell the account, its recovery address and every top administrator that a recovery was disowned. Never fails its caller. */
+	private static function notifyDisowned(User $user, array $facts): void {
+		try {
+			$site = trim((string)Globalvars::get_instance()->get_setting('site_name'));
+			$account = (string)$user->get('usr_email');
+			$to = array();
+			foreach (array($account, (string)$user->recovery_email()) as $address) {
+				$address = self::normalizeAddress($address);
+				if ($address !== '') { $to[$address] = true; }
+			}
+			foreach ((array)Notify::audience_ids('superadmins') as $id) {
+				if ((int)$id === (int)$user->key) { continue; }
+				$address = self::normalizeAddress((string)(new User((int)$id, TRUE))->get('usr_email'));
+				if ($address !== '') { $to[$address] = true; }
+			}
+			$subject = $site . ' security alert: an account recovery through DNS was not the account holder\'s';
+			$body = "The account " . $account . " on " . $site . " was recovered through a DNS record on "
+				. gmdate('j F Y', $facts['recovered_at']) . ". Its holder has now signed in with a passkey from before then and said"
+				. " the recovery was not theirs.\n\nWhat the recovery let in was removed: its password, the authenticator app and any passkey"
+				. " added since, and every other session and app sign-in. The holder is setting a new password.\n\n"
+				. "Someone else was able to publish a DNS record on the domain of that address. Check who can change that domain's DNS.";
+			foreach (array_keys($to) as $address) {
+				try {
+					EmailSender::quickSend($address, $subject, $body);
+				} catch (Throwable $e) {
+					error_log('[DNS_RECOVERY] disowned mail for user ' . (int)$user->key . ' failed: ' . $e->getMessage());
+				}
+			}
+		} catch (Throwable $e) {
+			error_log('[DNS_RECOVERY] disowned notice for user ' . (int)$user->key . ' failed: ' . $e->getMessage());
 		}
 	}
 
@@ -860,6 +1071,16 @@ final class DnsRecovery {
 	 * the administrator's own, which stopped the waits when it opened.
 	 */
 	public static function noteSessionOpened(User $user): void {
+		// A passkey from before the account's recovery answered in this
+		// request and the sign-in it led to has just moved the session to a
+		// new id: the earlier holder's mark goes with it.
+		if (self::$holder_proved > 0 && self::$holder_proved === (int)$user->key) {
+			try {
+				self::markHolderSession((int)$user->key);
+			} catch (Throwable $e) {
+				error_log('[DNS_RECOVERY] holder mark for user ' . (int)$user->key . ': ' . $e->getMessage());
+			}
+		}
 		if (PHP_SAPI === 'cli' && !self::$count_cli_sessions) {
 			return;
 		}
@@ -1004,6 +1225,20 @@ final class DnsRecovery {
 		return $user && $user->key && self::until($user, 'usr_factor_recovery_until') > time();
 	}
 
+	/**
+	 * What a session held after a recovery is told (factorWaived()): what to
+	 * do and by when. Past that day a sign-in asks again for a factor the
+	 * account holds, which the person may have lost.
+	 */
+	public static function enrolMessage(?User $user): string {
+		$text = 'This account was recovered through DNS - set up a new authenticator app to continue.';
+		$until = $user ? self::until($user, 'usr_factor_recovery_until') : 0;
+		if ($until > time()) {
+			$text .= ' Do it by ' . gmdate('j F Y', $until) . ': after that, sign-in asks again for any second factor the account still holds.';
+		}
+		return $text;
+	}
+
 	/** A factor newer than the recovery exists: sign-in asks for a factor again. */
 	public static function factorEnrolled(int $user_id): void {
 		try {
@@ -1026,9 +1261,10 @@ final class DnsRecovery {
 	 * things, or null when it may. Every step-up gate accepts any factor the
 	 * account holds, so whoever completed a recovery could enrol an app and
 	 * then revoke the passkeys of the person who held the account before,
-	 * stranding their sealed content. For BRAKE_DAYS those actions wait for a
-	 * passkey older than the recovery, which lifts this at once
-	 * (notePasskeyProved()).
+	 * stranding their sealed content. For BRAKE_DAYS those actions wait for
+	 * the person who held the account before: a passkey older than the
+	 * recovery opens the review to their session (notePasskeyProved()), and
+	 * their answer there lifts this (confirmMine(), disown()).
 	 */
 	public static function brakeMessage(?User $user): ?string {
 		if (!self::recentlyRecovered($user)) {
@@ -1036,8 +1272,8 @@ final class DnsRecovery {
 		}
 		$until = self::until($user, 'usr_dns_recovered_until');
 		return 'This account was recovered through DNS on ' . gmdate('j F Y', $until - self::BRAKE_DAYS * 86400)
-			. '. Until ' . gmdate('j F Y', $until) . ' this needs a confirmation from a passkey the account held before then.'
-			. ' Confirm with that passkey and try again.';
+			. '. Until ' . gmdate('j F Y', $until) . ' this needs the person who held the account before then:'
+			. ' open ' . DnsRecoveryNotice::REVIEW_URL . ', confirm there with a passkey from before that day, and answer.';
 	}
 
 	/**
@@ -1051,7 +1287,7 @@ final class DnsRecovery {
 		$until = self::until($user, 'usr_dns_recovered_until');
 		return 'This account was recovered through DNS on ' . gmdate('j F Y', $until - self::BRAKE_DAYS * 86400)
 			. '. Until ' . gmdate('j F Y', $until) . ' its sign-in factors and email address change only after its holder'
-			. ' confirms with a passkey the account held before then.';
+			. ' confirms with a passkey the account held before then and answers the recovery\'s review.';
 	}
 
 	/**

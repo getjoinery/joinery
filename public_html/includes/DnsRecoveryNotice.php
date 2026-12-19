@@ -15,11 +15,13 @@
  * Reads stored rows only. Silent when nothing waits, which is nearly always.
  * Cancel is a POST to /password-reset-dns-cancel, in the viewer's session.
  *
+ * @version 1.1 - the review banner for the person who held a recovered account before its recovery
  * @version 1.0
  */
 class DnsRecoveryNotice {
 
 	const CANCEL_URL = '/password-reset-dns-cancel';
+	const REVIEW_URL = '/profile/recovery_review';
 
 	/** The admin header's notice: the site's three-day waits for a top administrator, and the viewer's own. */
 	public static function render(): string {
@@ -42,6 +44,8 @@ class DnsRecoveryNotice {
 		foreach ($rows as $wait) {
 			$html .= self::forWait($wait, (int)$wait->get('drw_usr_user_id') === $viewer);
 		}
+		// The earlier holder of the viewer's own recovered account: the way to the review.
+		$html .= self::reviewBanner($session->get_user());
 		return $html === '' ? '' : self::css() . $html;
 	}
 
@@ -50,7 +54,28 @@ class DnsRecoveryNotice {
 		$session = SessionControl::get_instance();
 		$viewer = (int)$session->get_user_id();
 		$wait = $viewer > 0 ? DnsRecovery::waitingFor($viewer) : null;
-		return $wait ? self::css() . self::forWait($wait, true) : '';
+		if ($wait) {
+			return self::css() . self::forWait($wait, true);
+		}
+		return $viewer > 0 ? self::reviewBanner($session->get_user()) : '';
+	}
+
+	/**
+	 * The banner for the person who held a recovered account before its
+	 * recovery (DnsRecovery::holderPresent()): what happened, and the way to
+	 * the review. '' for every other session.
+	 */
+	public static function reviewBanner(?User $user): string {
+		if (!DnsRecovery::holderPresent($user)) {
+			return '';
+		}
+		$h = function ($text) { return htmlspecialchars((string)$text, ENT_QUOTES, 'UTF-8'); };
+		return self::css() . '<div class="jy-recovery-notice" role="alert">'
+			. '<div class="jy-recovery-notice__text"><strong>This account was recovered through DNS on '
+			. $h(gmdate('j F Y', DnsRecovery::recoveredAt($user))) . '.</strong> '
+			. 'A new password was set and its authenticator app was removed. Say whether that was you.</div>'
+			. '<a href="' . self::REVIEW_URL . '" class="jy-recovery-notice__action">Review the recovery</a>'
+			. '</div>';
 	}
 
 	/** What an account's API answers carry while a wait runs: wait_id, until, removes_authenticator_app; or null. */
@@ -108,7 +133,7 @@ class DnsRecoveryNotice {
 			. '.jy-recovery-notice{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;margin:0 0 1rem;padding:.75rem 1rem;border:1px solid #fca5a5;border-radius:6px;background:#fef2f2;color:#7f1d1d;font-size:.95rem}'
 			. '.jy-recovery-notice__text{flex:1 1 20rem}'
 			. '.jy-recovery-notice__form{display:inline;margin:0}'
-			. '.jy-recovery-notice__action{display:inline-block;padding:.35rem .9rem;border:0;border-radius:4px;background:#b91c1c;color:#fff;font:inherit;font-weight:600;cursor:pointer}'
+			. '.jy-recovery-notice__action{display:inline-block;padding:.35rem .9rem;border:0;border-radius:4px;background:#b91c1c;color:#fff;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}'
 			. '</style>';
 	}
 }

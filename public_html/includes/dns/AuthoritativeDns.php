@@ -28,6 +28,7 @@
  * one of FALLBACK_REASONS. The line names the zone and never a record's value,
  * so the agent's site_log_count can count them (marker authoritative_dns_fallback).
  *
+ * @version 1.6 - nameserverHosts() takes a cap on hosts and a time budget, for a zone a stranger named
  * @version 1.5 - probeAddresses() asks addresses the caller chose, within a time budget; nameserverHosts() lists a
  *               zone's nameservers by host
  * @version 1.4 - a query UDP cannot carry is asked over TCP: refused at once (the outbound limits drop the web
@@ -64,6 +65,15 @@ class AuthoritativeDns {
 	 * @var callable|null
 	 */
 	public static $sender = null;
+
+	/**
+	 * Looks a name up through the system resolver for nameserverHosts():
+	 * fn(string $name, int $type): array, as dns_get_record() answers. A
+	 * variable only so a test can stand in for the resolver.
+	 *
+	 * @var callable|null
+	 */
+	public static $resolver = null;
 
 	/** zone => nameserver IPs ([] when none could be found: that zone falls back). */
 	private static $zone_ips = array();
@@ -239,8 +249,15 @@ class AuthoritativeDns {
 	 * A host with no address is listed with []. [] when the zone has no
 	 * nameservers to find. For a caller that must hear from every nameserver
 	 * host, not only from some address.
+	 *
+	 * Anyone can name a zone with any number of nameservers that answer
+	 * slowly, so a caller acting for a stranger bounds the work: with
+	 * $max_hosts, that many hosts are picked at random before any address is
+	 * looked up; with $budget_ms, no lookup begins once that long has passed
+	 * (a host not reached is listed with [], and the walk up to a parent zone
+	 * stops). One lookup already begun runs to the resolver's own timeout.
 	 */
-	public static function nameserverHosts(string $zone): array {
+	public static function nameserverHosts(string $zone, int $max_hosts = 0, int $budget_ms = 0): array {
 		$zone = rtrim(strtolower(trim($zone)), '.');
 		if ($zone === '') {
 			return array();
@@ -248,26 +265,45 @@ class AuthoritativeDns {
 		if (array_key_exists($zone, self::$zone_hosts)) {
 			return self::$zone_hosts[$zone];
 		}
+		$began = hrtime(true);
+		$spent = function () use ($began, $budget_ms): bool {
+			return $budget_ms > 0 && (hrtime(true) - $began) / 1e6 >= $budget_ms;
+		};
+		$resolve = function (string $name, int $type): array {
+			$found = self::$resolver ? (self::$resolver)($name, $type) : @dns_get_record($name, $type);
+			return is_array($found) ? $found : array();
+		};
 		// A hosted domain may be a name inside a larger zone (dev.example.com in
 		// example.com): walk up to the first name that has nameservers.
 		$ns = array();
 		$labels = explode('.', $zone);
-		while (count($labels) >= 2 && empty($ns)) {
-			$found = @dns_get_record(implode('.', $labels), DNS_NS);
-			$ns = is_array($found) ? $found : array();
+		while (count($labels) >= 2 && empty($ns) && !$spent()) {
+			$ns = $resolve(implode('.', $labels), DNS_NS);
 			array_shift($labels);
 		}
-		$hosts = array();
+		$names = array();
 		foreach ($ns as $r) {
 			$host = rtrim(strtolower((string)($r['target'] ?? '')), '.');
-			if ($host === '' || isset($hosts[$host])) { continue; }
+			if ($host !== '') { $names[$host] = true; }
+		}
+		$names = array_keys($names);
+		if ($max_hosts > 0 && count($names) > $max_hosts) {
+			shuffle($names);
+			$names = array_slice($names, 0, $max_hosts);
+		}
+		$hosts = array();
+		foreach ($names as $host) {
 			$v4 = array();
 			$v6 = array();
-			foreach ((array)@dns_get_record($host, DNS_A) as $a) {
-				if (!empty($a['ip'])) { $v4[] = $a['ip']; }
+			if (!$spent()) {
+				foreach ($resolve($host, DNS_A) as $a) {
+					if (!empty($a['ip'])) { $v4[] = $a['ip']; }
+				}
 			}
-			foreach ((array)@dns_get_record($host, DNS_AAAA) as $a) {
-				if (!empty($a['ipv6'])) { $v6[] = $a['ipv6']; }
+			if (!$spent()) {
+				foreach ($resolve($host, DNS_AAAA) as $a) {
+					if (!empty($a['ipv6'])) { $v6[] = $a['ipv6']; }
+				}
 			}
 			$hosts[$host] = array_values(array_unique(array_merge($v4, $v6)));
 		}
@@ -288,6 +324,7 @@ class AuthoritativeDns {
 		self::$logged = array();
 		self::$last_reason = null;
 		self::$sender = null;
+		self::$resolver = null;
 	}
 
 	/** Pre-set a zone's nameserver addresses, skipping the NS lookup. Tests only. */

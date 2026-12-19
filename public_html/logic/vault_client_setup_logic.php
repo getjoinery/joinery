@@ -23,6 +23,15 @@ function vault_client_setup_logic(array $input): LogicResult {
 	$session->check_permission(0);
 	$user_id = (int)$session->get_user_id();
 
+	// The 30 days after a DNS account recovery: no vault is set up until the
+	// person who held the account before answers the recovery's review. A
+	// vault made by whoever recovered it would shield a passkey they added
+	// from removal (DnsRecovery::brakeMessage(), DnsRecovery::disown()).
+	$brake = DnsRecovery::brakeMessage($session->get_user());
+	if ($brake !== null) {
+		return LogicResult::error($brake);
+	}
+
 	$scope = isset($input['scope']) ? (string)$input['scope'] : '';
 	try {
 		VaultClientCustody::assertClientScope($scope);

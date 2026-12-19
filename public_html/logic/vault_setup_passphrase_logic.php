@@ -35,6 +35,15 @@ function vault_setup_passphrase_logic(array $input): LogicResult {
 	$session->check_permission(0);
 	$user = new User($session->get_user_id(), TRUE);
 
+	// The 30 days after a DNS account recovery: no vault is set up until the
+	// person who held the account before answers the recovery's review. A
+	// vault made by whoever recovered it would shield a passkey they added
+	// from removal (DnsRecovery::brakeMessage(), DnsRecovery::disown()).
+	$brake = DnsRecovery::brakeMessage($user);
+	if ($brake !== null) {
+		return LogicResult::error($brake);
+	}
+
 	if (!RequestLogger::check_attempt_limit('vault_setup_passphrase', 5, 900, false)) {
 		return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
 	}

@@ -823,9 +823,11 @@ resolver, so no cache can answer for them (`DnsRecovery::proof()` over
   (100.64.0.0/10), reserved, multicast or documentation space, in IPv4 or
   IPv6, including an IPv4 address wrapped in IPv6 (mapped, NAT64, 6to4). A host
   with no other address counts as silent.
-- At most 8 addresses are asked within 10 seconds; a domain with more than 8
-  nameserver hosts has 8 picked at random. Hosts that share an address are
-  all answered by it.
+- At most 8 addresses are asked; a domain with more than 8 nameserver hosts
+  has 8 picked at random before any of their addresses is looked up. Finding
+  the nameservers and asking them share one budget of 10 seconds: past it no
+  further lookup or question begins, and a host not reached counts as silent.
+  Hosts that share an address are all answered by it.
 
 **The wait.** One wait per account at a time and two started per account per
 day (`DnsRecoveryWait`, table `drw_dns_recovery_waits`). When it starts, the
@@ -866,7 +868,9 @@ says it was stopped; after an administrator's arrival it says to ask them.
 
 **Finishing.** After the wait, Finish checks the record once more by the
 every-nameserver rule and hands over the ordinary reset page with a one-time
-code (15 minutes). Nothing on the account has changed at that point. Saving
+code (15 minutes). That code opens the password page only: `/verify-email`,
+which signs an account in on a fresh code of the same kind, refuses it.
+Nothing on the account has changed at that point. Saving
 the new password is the recovery: in one transaction it completes the wait
 and, after a three-day wait, removes the authenticator app and its backup
 codes and rotates the trusted-device key. Like every password reset it ends
@@ -883,7 +887,8 @@ them.
 passkey it may still hold, at the website and in apps, and the account owes a
 second factor: the session is held on `/profile/security`
 (`SessionControl::must_enroll_after_recovery()`), and the API answers 403
-`AccountHold` with `owed: second_factor`. Setting up an authenticator app there
+`AccountHold` with `owed: second_factor`. The message that holds the session
+names the last day (`DnsRecovery::enrolMessage()`). Setting up an authenticator app there
 asks no step-up. Registering a passkey is not excepted, since a passkey added
 by whoever recovered the account would stand beside the vault's own. Enrolling
 the app ends the 7 days at once; unused, they lapse and sign-in asks for the
@@ -891,17 +896,47 @@ old passkey again.
 
 **And 30 days of care.** For 30 days (`usr_dns_recovered_until`) the factor
 enrolled after the recovery cannot be used to strip what the account held
-before. Each of these is refused (`DnsRecovery::brakeMessage()`) until a
-passkey older than the recovery confirms, which lifts both periods at once:
+before. Each of these is refused (`DnsRecovery::brakeMessage()`) until the
+person who held the account before answers the recovery's review (below):
 
 - revoking a passkey, deactivating one for the vault, removing the passphrase,
   regenerating recovery codes, removing or replacing a browser-held vault's
   unlockers
 - changing the 2FA cadence, setting or removing the recovery address, changing
   or removing the account's email address
+- setting up a vault (one made by whoever recovered the account would shield
+  a passkey they added from removal)
 - for an administrator: resetting another account's factors, changing any
   account's email address or level on the admin edit page, deleting an
-  account, and every-mailbox oversight
+  account, every-mailbox oversight, and **Log in as user** (in another
+  administrator's session none of these refusals would apply)
+
+**The review.** A passkey older than the recovery is the person who held the
+account before. When one answers, by sign-in or by a confirmation, password
+sign-in stops getting past the factor at once and that browser session is
+marked as the earlier holder's for an hour (`DnsRecovery::holderPresent()`; a
+`dns_holder` row in `pks_passkey_ceremonies`, carried across the sign-in's
+new session id). The 30 days do not lift there: they lift for the whole
+account, whoever recovered it included, so the holder is first shown what the
+recovery changed. The marked session sees a banner on every page and answers
+at `/profile/recovery_review`, which lists when the recovery completed, the
+authenticator app enrolled since and the passkeys added since:
+
+- **That was me** lifts the 30 days and changes nothing else.
+- **That was not me** replaces the password the recovery set with a random
+  one nobody knows, removes the authenticator app and every passkey added
+  since the recovery, ends every session key, app password, other browser
+  session and remembered device, lifts the 30 days, mails the account, its
+  recovery address and every top administrator, and hands the holder a
+  one-time link to set their own password. Earlier passkeys and the vault are
+  not touched. A passkey whose removal is refused is named, and the 30 days
+  stay.
+
+Any other session of the account reads the same facts there and is sent to
+confirm with a passkey; `/profile/verify-stepup` does not skip itself for that
+return address on a recent confirmation by another factor. A passkey proved
+through an app's session key marks nothing: the review is answered in a
+browser.
 
 Two more rules keep the 30 days whole. No administrator resets the factors
 or changes the email address of an account in its own 30 days, or deletes it, so a second
@@ -921,7 +956,8 @@ still be told by its operator to publish anything; the three-day wait and its
 warnings are the guard there.
 
 **Limits and the log.** Asking is limited to 5 in 15 minutes per network,
-checking to 10, stopping to 20. Every state change is one `[DNS_RECOVERY]`
+checking to 10, stopping to 20. A check is counted before its work, so
+checks sent together do not all pass. Every state change is one `[DNS_RECOVERY]`
 line in the error log naming the account, the domain and the wait, never the
 secret or the record's value. Pinned by
 `tests/account_security/dns_recovery_test.php`.
@@ -1081,7 +1117,7 @@ not on each later request.
 | Password reset | An authorizer — email link, passkey, TOTP (no-vault only), or verified recovery address; never opens a vault |
 | Password reset through DNS | A TXT record on every nameserver of the account's email domain, then a one-hour hold; never opens a vault |
 | Get past a lost second factor through DNS | The same record, held for three days that the account and every top administrator are told of and can stop; removes the authenticator app, never a passkey; `dns_recovery` must allow it |
-| Strip a factor in the 30 days after a DNS recovery | A confirmation from a passkey the account held before the recovery |
+| Strip a factor in the 30 days after a DNS recovery | The earlier holder's answer to the recovery's review, from a session in which a passkey older than the recovery was confirmed |
 | Passkey reset on a vault account | Passkey **plus** an independent second factor (TOTP or a different passkey), when one is enrolled |
 | Set / verify an external recovery address | Session + recent step-up; a hosted-domain or over-length address is refused |
 | Change the account password | Session + recent step-up; ends all windows + alerts |

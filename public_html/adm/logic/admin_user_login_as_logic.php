@@ -36,6 +36,14 @@ function admin_user_login_as_logic(array $input): LogicResult {
 	// Capture admin ID before switching session
 	$admin_user_id = $session->get_user_id();
 
+	// An account recovered through DNS in the last 30 days acts as nobody
+	// else: in another administrator's session none of its 30-day refusals
+	// would apply (DnsRecovery::brakeMessage()).
+	$brake = DnsRecovery::brakeMessage($admin_user_id ? new User($admin_user_id, TRUE) : null);
+	if ($brake !== null) {
+		return LogicResult::error($brake);
+	}
+
 	// Audit log
 	RequestLogger::log('admin', 'login_as', true, [
 		'user_id' => $usr_user_id,

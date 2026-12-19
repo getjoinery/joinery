@@ -139,7 +139,7 @@ final class MailboxViewer {
 			}
 			// An account recovered through DNS in the last 30 days reads only
 			// its own mailboxes until a passkey from before the recovery
-			// confirms, which lifts this at once (DnsRecovery::recentlyRecovered()).
+			// confirms and answers the recovery's review (DnsRecovery::recentlyRecovered()).
 			if ($session_id === '' || DnsRecovery::recentlyRecovered($user)) {
 				return self::OVERSIGHT_NEEDS_STEPUP;
 			}

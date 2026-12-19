@@ -16,6 +16,15 @@ function vault_setup_verify_logic(array $input): LogicResult {
 	$session->check_permission(0);
 	$user = new User($session->get_user_id(), TRUE);
 
+	// The 30 days after a DNS account recovery: no vault is set up until the
+	// person who held the account before answers the recovery's review. A
+	// vault made by whoever recovered it would shield a passkey they added
+	// from removal (DnsRecovery::brakeMessage(), DnsRecovery::disown()).
+	$brake = DnsRecovery::brakeMessage($user);
+	if ($brake !== null) {
+		return LogicResult::error($brake);
+	}
+
 	if (!$user->get('usr_password')) {
 		return LogicResult::error(
 			'Set an account password before enabling your vault - a vault holder always keeps password sign-in as a second factor.',

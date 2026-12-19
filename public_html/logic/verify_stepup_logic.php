@@ -8,6 +8,7 @@
  * TOTP/backup code (verified here, then stamped via
  * SessionControl::stamp_second_factor()), and returns to the origin action.
  *
+ * @version 1.1 - the review of a DNS account recovery is not skipped on a recent confirmation by another factor
  * @version 1.0
  */
 function verify_stepup_logic(array $input): LogicResult {
@@ -25,8 +26,13 @@ function verify_stepup_logic(array $input): LogicResult {
 	// Same-site relative return only (never an open redirect).
 	$return = SessionControl::same_site_return(isset($input['return']) ? (string)$input['return'] : '/profile');
 
+	// The review of a DNS account recovery wants a passkey from before the
+	// recovery, whatever was confirmed a moment ago with another factor.
+	$for_review = $return === DnsRecoveryNotice::REVIEW_URL
+		&& DnsRecovery::recentlyRecovered($user) && !DnsRecovery::holderPresent($user);
+
 	// Nothing to confirm — no factor enrolled, or already confirmed recently.
-	if (!$session->user_has_second_factor($user) || $session->has_recent_second_factor()) {
+	if (!$session->user_has_second_factor($user) || ($session->has_recent_second_factor() && !$for_review)) {
 		return LogicResult::redirect($return);
 	}
 

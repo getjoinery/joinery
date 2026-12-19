@@ -1163,6 +1163,7 @@ Request logs and error messages use the full namespaced name (e.g. `action dns_f
 | `password_reset_dns_check` | Check the published record (`action=check`) or finish after the wait (`action=finish`, answers `redirect` to the reset page) | No |
 | `password_reset_dns_cancel` | Stop a waiting DNS account recovery, by the mailed code or, signed in, by `wait_id` | No |
 | `dns_recovery_status` | Whether a DNS account recovery of the caller's account is waiting; `action=cancel` stops it | Yes |
+| `recovery_review` | What a DNS account recovery changed on the caller's account; `action=mine` or `not_mine` is the earlier holder's answer, from a browser session in which a passkey older than the recovery was confirmed | Yes |
 | `password_set` | Set password on first login | No |
 | `password_edit` | Change password (logged in) | Yes |
 | `change_password_required` | Forced password change | Yes |

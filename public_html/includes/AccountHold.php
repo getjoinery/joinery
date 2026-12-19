@@ -107,7 +107,7 @@ final class AccountHold {
 		// Signed in on the password alone after a DNS account recovery, past
 		// a factor the account still holds (SessionControl::must_enroll_after_recovery()).
 		if (DnsRecovery::factorWaived($user)) {
-			return 'This account was recovered through DNS - set up a new authenticator app to continue.';
+			return DnsRecovery::enrolMessage($user);
 		}
 		if (SessionControl::get_instance()->user_has_second_factor($user)) {
 			return null;

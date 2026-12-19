@@ -12,6 +12,7 @@
  *                  wait is doing.
  *   action=finish  after the wait: ask again, then go to the reset page.
  *
+ * @version 1.1 - a check is counted against its limit before its work, not after
  * @version 1.0
  */
 function password_reset_dns_check_logic(array $input): LogicResult {
@@ -45,10 +46,11 @@ function password_reset_dns_check_logic(array $input): LogicResult {
 	if (!RequestLogger::check_attempt_limit('dns_recovery_check', 10, 900)) {
 		return LogicResult::error('Too many checks. Please try again in 15 minutes.');
 	}
+	// Counted before the work: a check asks nameservers a stranger named and
+	// can take seconds, and requests sent together must not all pass the limit.
+	RequestLogger::log('dns_recovery_check', $action === 'finish' ? 'finish' : 'check', false,
+		array('note' => 'DNS account recovery'));
 	$status = $action === 'finish' ? DnsRecovery::finish($address, $secret) : DnsRecovery::check($address, $secret);
-	RequestLogger::log('dns_recovery_check', $action === 'finish' ? 'finish' : 'check',
-		in_array($status['state'], array('waiting', 'ready', 'reset'), true),
-		array('note' => 'DNS account recovery: ' . $status['state']));
 
 	if ($status['state'] === 'reset') {
 		// A browser goes on to the reset page; the API names it as 'redirect'.

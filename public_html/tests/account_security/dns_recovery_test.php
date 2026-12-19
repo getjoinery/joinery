@@ -316,6 +316,38 @@ $rows = AuthoritativeDns::probeAddresses(DnsRecovery::recordName(DR_DOMAIN), DNS
 check($asked === array(DR_NS1) && count($rows) === 3 && $rows[DR_NS2]['reason'] === 'no_reply',
 	'past the time budget no further address is asked', implode(',', $asked));
 
+// Finding the nameservers is bounded too: the zone is whatever a stranger typed.
+$looked = array();
+$slow_zone = function (int $ms) use (&$looked) {
+	return function (string $name, int $type) use (&$looked, $ms) {
+		$looked[] = $type . ' ' . $name;
+		usleep($ms * 1000);
+		if ($type === DNS_NS) {
+			$ns = array();
+			for ($i = 1; $i <= 40; $i++) { $ns[] = array('target' => 'ns' . $i . '.slow.example'); }
+			return $name === 'slow.example' ? $ns : array();
+		}
+		return $type === DNS_A ? array(array('ip' => '198.41.0.4')) : array();
+	};
+};
+AuthoritativeDns::reset();
+AuthoritativeDns::$resolver = $slow_zone(0);
+$found = AuthoritativeDns::nameserverHosts('slow.example', DnsRecovery::MAX_ADDRESSES, 10000);
+check(count($found) === DnsRecovery::MAX_ADDRESSES && count($looked) === 1 + 2 * DnsRecovery::MAX_ADDRESSES,
+	'of 40 nameserver hosts only ' . DnsRecovery::MAX_ADDRESSES . ' have their addresses looked up', count($looked) . ' lookups');
+$looked = array();
+AuthoritativeDns::reset();
+AuthoritativeDns::$resolver = $slow_zone(40);
+$found = AuthoritativeDns::nameserverHosts('slow.example', DnsRecovery::MAX_ADDRESSES, 100);
+check(count($looked) <= 4 && count($found) === DnsRecovery::MAX_ADDRESSES && end($found) === array(),
+	'past the time budget no further lookup begins, and a host not reached has no address', count($looked) . ' lookups');
+$looked = array();
+AuthoritativeDns::reset();
+AuthoritativeDns::$resolver = $slow_zone(40);
+AuthoritativeDns::nameserverHosts(implode('.', array_fill(0, 30, 'a')) . '.nozone.example', DnsRecovery::MAX_ADDRESSES, 100);
+check(count($looked) <= 4, 'nor does the walk up a long name go on past it', count($looked) . ' lookups');
+AuthoritativeDns::reset();
+
 // ---------------------------------------------------------------------------
 section('3. No second factor: the one-hour hold, then the reset page, once');
 
@@ -345,6 +377,17 @@ $r = DnsRecovery::finish($request['address'], $request['secret']);
 $again = DnsRecovery::finish($request['address'], $request['secret']);
 check($r['state'] === 'reset' && strpos($r['url'], '/password-reset-2?act_code=') === 0, 'then it hands over the reset page');
 check($again['state'] === 'reset' && $again['url'] === $r['url'], 'a second Finish is handed the same code, not another');
+
+// The code opens the password page and nothing else: the email-verify page
+// would sign the account in with the recovery never completed.
+require_once(PathHelper::getIncludePath('logic/verify_email_logic.php'));
+$reset_code = substr($r['url'], strlen('/password-reset-2?act_code='));
+dr_sign_out();
+$verify = verify_email_logic(array('act_code' => $reset_code));
+check($verify->redirect === null && ($verify->data['state'] ?? '') === 'invalid' && !$session->get_user_id(),
+	'the reset code is refused at the email-verify page', json_encode(array($verify->redirect, $verify->data['state'] ?? null)));
+check(dr_wait($plain)->get('drw_state') === 'waiting' && Activation::checkTempCode($reset_code, Activation::EMAIL_VERIFY),
+	'and that refusal spends nothing');
 
 $old_hash = (string)dr_reload($plain)->get('usr_password');
 $result = dr_set_password($r['url'], 'NewPassword_Plain_1!');
@@ -683,7 +726,10 @@ check(dr_reload($holder)->two_factor_cadence() === 'every_login', 'changing the 
 $r = security_logic(array('action' => 'remove_recovery_email'));
 check(DnsRecovery::brakeMessage(dr_reload($holder)) !== null, 'the brake names itself', (string)DnsRecovery::brakeMessage(dr_reload($holder)));
 foreach (array('vault_passkey_deactivate', 'vault_passphrase_remove', 'vault_regenerate_codes', 'vault_client_remove_wrapping',
-		'vault_client_replace_recovery', 'account_edit') as $logic) {
+		'vault_client_replace_recovery', 'account_edit',
+		// No vault is set up in the 30 days: one made by whoever recovered the
+		// account would shield a passkey they added from removal.
+		'vault_setup_options', 'vault_setup_verify', 'vault_setup_passphrase', 'vault_client_setup') as $logic) {
 	$src = (string)file_get_contents(PathHelper::getIncludePath('logic/' . $logic . '_logic.php'));
 	check(strpos($src, 'DnsRecovery::brakeMessage(') !== false, $logic . ' asks the brake');
 }
@@ -711,6 +757,18 @@ $session->stamp_second_factor();
 check(admin_user_second_factor_gate($session, $holder) !== null && DnsRecovery::brakeMessageAbout($holder) !== '',
 	'an administrator with a factor and a step-up is refused the recovered account\'s factors');
 check(admin_user_second_factor_gate($session, $plain) === null, 'and is not refused another account\'s');
+// Nor may the recovered account borrow another administrator's session.
+require_once(PathHelper::getIncludePath('adm/logic/admin_user_login_as_logic.php'));
+$db->prepare("UPDATE usr_users SET usr_dns_recovered_until = NOW() + INTERVAL '10 days' WHERE usr_user_id = ?")->execute(array((int)$admin->key));
+SessionControl::forget_user((int)$admin->key);
+$session->store_session_variables(dr_reload($admin));
+$as = admin_user_login_as_logic(array('usr_user_id' => (int)$other_admin->key));
+check($as->error !== null && (int)$session->get_user_id() === (int)$admin->key,
+	'a recovered administrator may not log in as another account', (string)$as->error);
+$db->prepare('UPDATE usr_users SET usr_dns_recovered_until = NULL WHERE usr_user_id = ?')->execute(array((int)$admin->key));
+SessionControl::forget_user((int)$admin->key);
+$session->store_session_variables($other_admin);
+$session->stamp_second_factor();
 check(DnsRecovery::deleteRefusal($other_admin, $holder) !== null && DnsRecovery::deleteRefusal($holder, $plain) !== null
 	&& DnsRecovery::deleteRefusal($other_admin, $plain) === null,
 	'a recovered account is not deleted by an administrator, and deletes no one; any other delete goes on');
@@ -726,14 +784,76 @@ check(strpos($edit_src, 'DnsRecovery::brakeMessage($acting)') !== false && strpo
 $session->store_session_variables($holder);
 $session->stamp_second_factor();
 
-// A passkey made after the recovery lifts nothing; one from before lifts it at once.
+// A passkey made after the recovery opens nothing. One from before opens the
+// review to its own session, and lifts nothing until that session answers.
+require_once(PathHelper::getIncludePath('logic/recovery_review_logic.php'));
 $new_passkey = vault_fixture_passkey((int)$holder->key, 'Made after the recovery');
 DnsRecovery::notePasskeyProved($new_passkey);
-check(DnsRecovery::recentlyRecovered(dr_reload($holder)), 'a passkey newer than the recovery does not lift the brake');
+check(DnsRecovery::recentlyRecovered(dr_reload($holder)) && !DnsRecovery::holderPresent(dr_reload($holder)),
+	'a passkey newer than the recovery lifts nothing and opens no review');
+check(DnsRecoveryNotice::reviewBanner(dr_reload($holder)) === '', 'and its session is shown no review banner');
+$r = recovery_review_logic(array('action' => 'mine'));
+check($r->error !== null && DnsRecovery::recentlyRecovered(dr_reload($holder)),
+	'a session that proved no old passkey cannot answer the review', (string)$r->error);
+$db->prepare("UPDATE usr_users SET usr_factor_recovery_until = NOW() + INTERVAL '2 days' WHERE usr_user_id = ?")->execute(array((int)$holder->key));
+SessionControl::forget_user((int)$holder->key);
 DnsRecovery::notePasskeyProved($holder_passkey);
-check(!DnsRecovery::recentlyRecovered(dr_reload($holder)), 'a passkey older than the recovery lifts it');
+check(DnsRecovery::recentlyRecovered(dr_reload($holder)), 'a passkey older than the recovery does not lift the 30 days by itself');
+check(!DnsRecovery::factorWaived(dr_reload($holder)), 'it ends the password-only sign-in at once');
+check(DnsRecovery::holderPresent(dr_reload($holder)), 'and marks its session as the earlier holder\'s');
+$session->store_session_variables(dr_reload($holder));
+$session->stamp_second_factor();
+check(DnsRecovery::holderPresent(dr_reload($holder)), 'the mark outlives the sign-in that follows a passkey\'s answer');
+check(strpos(DnsRecoveryNotice::reviewBanner(dr_reload($holder)), DnsRecoveryNotice::REVIEW_URL) !== false, 'that session is shown the way to the review');
+$r = passkey_revoke_logic(array('credential_id' => (int)$new_passkey->key));
+check($r->error !== null, 'the refusals hold until the review is answered', (string)$r->error);
+$_SERVER['REQUEST_METHOD'] = 'GET';
+$r = recovery_review_logic(array('action' => 'mine'));
+check($r->data['done'] === null && $r->data['holder'] === true && DnsRecovery::recentlyRecovered(dr_reload($holder)),
+	'opening the review answers nothing');
+check($r->data['facts']['app_since'] !== null && count($r->data['facts']['passkeys_since']) === 1,
+	'it lists the app and the passkey added since', json_encode($r->data['facts']));
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$r = recovery_review_logic(array('action' => 'mine'));
+$holder = dr_reload($holder);
+check($r->error === null && $r->data['done'] === 'mine' && !DnsRecovery::recentlyRecovered($holder), 'That was me lifts the 30 days', (string)$r->error);
+check($holder->get('usr_totp_enabled_time') !== null && !DnsRecovery::holderPresent($holder), 'and changes nothing else');
 $r = passkey_revoke_logic(array('credential_id' => (int)$new_passkey->key));
 check($r->error === null && !empty($r->data['revoked']), 'and the action then goes through', (string)$r->error);
+
+// That was not me: what the recovery let in goes, then the 30 days.
+$db->prepare("UPDATE usr_users SET usr_dns_recovered_until = NOW() + INTERVAL '30 days' WHERE usr_user_id = ?")->execute(array((int)$holder->key));
+SessionControl::forget_user((int)$holder->key);
+sleep(1);
+$added = vault_fixture_passkey((int)$holder->key, 'Added by whoever recovered it');
+$holder = dr_reload($holder);
+$generation = (int)$holder->get('usr_session_generation');
+$session->store_session_variables($holder);
+$session->stamp_second_factor();
+DnsRecovery::notePasskeyProved($holder_passkey);
+$minted = ApiKey::CreateSessionKey((int)$holder->key, 'Signed in since the recovery');
+$minted_key = is_array($minted) ? ($minted['api_key'] ?? reset($minted)) : $minted;
+harness_register_key_id((int)$minted_key->key);
+$password_before = (string)$holder->get('usr_password');
+dr_log_clear();
+$r = recovery_review_logic(array('action' => 'not_mine'));
+$holder = dr_reload($holder);
+check((string)$holder->get('usr_password') !== $password_before && (string)$holder->get('usr_password') !== '',
+	'the password the recovery set no longer works, and the account is not left without one');
+check((new ApiKey((int)$minted_key->key, TRUE))->get('apk_delete_time') !== null, 'an app sign-in made since the recovery is ended');
+check($r->error === null && $r->data['done'] === 'not_mine' && $r->data['kept'] === array(), 'That was not me goes through', (string)$r->error);
+check($holder->get('usr_totp_enabled_time') === null && $holder->get('usr_totp_secret') === null, 'the app enrolled since is removed');
+$live = array();
+foreach (new MultiPasskey(array('user_id' => (int)$holder->key, 'any_domain' => true)) as $pk) { $live[] = (int)$pk->key; }
+check(!in_array((int)$added->key, $live, true) && in_array((int)$holder_passkey->key, $live, true),
+	'the passkey added since is removed, the earlier one is not');
+check((int)$holder->get('usr_session_generation') > $generation, 'every other session of the account is ended');
+check(!DnsRecovery::recentlyRecovered($holder) && !DnsRecovery::factorWaived($holder), 'the 30 days end');
+check(strpos((string)$r->data['reset_url'], '/password-reset-2?act_code=') === 0, 'the holder is handed a link to set a new password');
+check(strpos(dr_log(), 'not sent to ' . $other_admin->get('usr_email')) !== false && strpos(dr_log(), 'disowned its recovery') !== false,
+	'the top administrators are told, and it is logged');
+$holder->enable_totp('JBSWY3DPEHPK3PXP');
+$holder = dr_reload($holder);
 $session->store_session_variables($other_admin);
 $session->stamp_second_factor();
 check(admin_user_second_factor_gate($session, dr_reload($holder)) === null, 'and an administrator may act on the account again');

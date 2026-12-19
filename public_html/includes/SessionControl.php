@@ -2247,7 +2247,7 @@ class SessionControl{
 			if ($path !== '/profile/security' && $path !== '/profile/verify-stepup' && $path !== '/setup'
 					&& $path !== '/logout'
 					&& strpos($path, '/api/v1/') !== 0) {
-				$msgtxt = urlencode('This account was recovered through DNS - set up a new authenticator app to continue.');
+				$msgtxt = urlencode(DnsRecovery::enrolMessage($this->get_user()));
 				return '/profile/security?msgtext=' . $msgtxt;
 			}
 		}

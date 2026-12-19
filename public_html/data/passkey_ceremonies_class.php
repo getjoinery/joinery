@@ -16,15 +16,18 @@ class PasskeyCeremonyException extends SystemBaseException {}
  * Browser-session API requests are read-only on the web session (ApiAuth
  * releases the session lock before dispatch), so ceremony state that must
  * survive from an options call to its verify call lives here instead of in
- * $_SESSION. Two kinds:
+ * $_SESSION. Three kinds:
  *
  *   - 'challenge': the pending challenge for the session's one in-flight
  *     ceremony. Single-use - consumed (deleted) before verification.
  *   - 'stepup': the step-up-verified marker; its created time is what
  *     PasskeyService::hasRecentStepUp() measures against.
  *
+ *   - 'dns_holder': a passkey older than the account's DNS recovery answered
+ *     in this session (DnsRecovery::holderPresent()); its purpose is the account.
+ *
  * Rows are short-lived; expired rows are swept opportunistically on every
- * stash. PasskeyService is the only reader/writer.
+ * stash.
  */
 class PasskeyCeremony extends SystemBase {
 	public static $prefix = 'pks';
