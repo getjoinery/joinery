@@ -1256,49 +1256,72 @@ pub fn run_pass(
         // met as a stranger and went up in the clear (plat3 75401, 75455,
         // hidden kill2 75109).
         if entry.id.is_provisional() {
+            // The scan's list first, then the disk: this pass may have
+            // put the file where it now stands itself -- renamed off a
+            // held name as its record was minted -- after the scan
+            // looked. Read from the list alone, the record was
+            // forgotten and its file left with none (plat3 75425;
+            // `specs/drive_file_ownership.md`, E1c).
+            //
+            // And a file standing there that another record owns is
+            // that record's, not this one's: a claimant whose file went
+            // back to its source, with another record's file moved in
+            // after, stood on at that name and vetoed the other's
+            // upload for ever, as it vetoed its (plat3 75400).
+            //
+            // Owned as the scan reads ownership, the server's deleted
+            // records included: a record owns its file until it is
+            // forgotten (scan.rs, kill2 75129). Counting only live
+            // owners, a file the server had just deleted -- and this
+            // device had edited, so it goes up again as new -- read as
+            // nobody's, the never-sent record stood on at its path,
+            // and each vetoed the other's upload every pass for ever
+            // (rig run 1864).
+            let file_gone_at = |path: &str| -> Result<bool, ExecError> {
+                Ok(match env.vfs.root() {
+                    Some(root) => match env.vfs.fingerprint(&root.join(path))? {
+                        None => !observed.iter().any(|o| o.path == path),
+                        // Only when the file is not this record's own too:
+                        // a held file and the record waiting for it own one
+                        // file on purpose. Nor is its source another owner:
+                        // it handed this record the file, and its agreement
+                        // still names it.
+                        Some(fp) => {
+                            let owners = crate::execute::owners_here(env, &root.join(path), fp, false)?;
+                            !owners.iter().any(|o| o.id == entry.id)
+                                && owners.iter().any(|o| Some(o.id) != entry.replaces)
+                        }
+                    },
+                    None => true,
+                })
+            };
+            // And where this pass's scan found it. The path through its
+            // folders is one reading of which directory each folder's files
+            // are in, and the scan's pairing is another; where a folder's
+            // directory and a directory of its old name both stand, the two
+            // part. Looked for only through its folders, a file the scan had
+            // just found at home, edited, was not there, its record was
+            // forgotten, and the file stood on the disk with no owner
+            // (kill_platform 81412; sealed, and busy, ring platform 75498).
+            let scan_found_it_at = match scan.change_for(entry.id) {
+                _ if entry.id.entity_type != EntityType::File => None,
+                Some(LocalChange::Deleted) => None,
+                Some(LocalChange::Moved { to_path, .. } | LocalChange::MovedAndEdited { to_path, .. }) => Some(to_path.clone()),
+                _ => known.iter().find(|k| k.id == entry.id).map(|k| k.path.clone()),
+            };
             let path = relative_path(env, &entry)?;
             let gone = match path {
                 // The sweep at the top of the pass has already removed anything
                 // with no way back to the root; belt and braces.
                 None => true,
                 Some(path) => match entry.id.entity_type {
-                    // The scan's list first, then the disk: this pass may have
-                    // put the file where it now stands itself -- renamed off a
-                    // held name as its record was minted -- after the scan
-                    // looked. Read from the list alone, the record was
-                    // forgotten and its file left with none (plat3 75425;
-                    // `specs/drive_file_ownership.md`, E1c).
-                    //
-                    // And a file standing there that another record owns is
-                    // that record's, not this one's: a claimant whose file went
-                    // back to its source, with another record's file moved in
-                    // after, stood on at that name and vetoed the other's
-                    // upload for ever, as it vetoed its (plat3 75400).
-                    //
-                    // Owned as the scan reads ownership, the server's deleted
-                    // records included: a record owns its file until it is
-                    // forgotten (scan.rs, kill2 75129). Counting only live
-                    // owners, a file the server had just deleted -- and this
-                    // device had edited, so it goes up again as new -- read as
-                    // nobody's, the never-sent record stood on at its path,
-                    // and each vetoed the other's upload every pass for ever
-                    // (rig run 1864).
-                    EntityType::File => match env.vfs.root() {
-                        Some(root) => match env.vfs.fingerprint(&root.join(&path))? {
-                            None => !observed.iter().any(|o| o.path == path),
-                            // Only when the file is not this record's own too:
-                            // a held file and the record waiting for it own one
-                            // file on purpose. Nor is its source another owner:
-                            // it handed this record the file, and its agreement
-                            // still names it.
-                            Some(fp) => {
-                                let owners = crate::execute::owners_here(env, &root.join(&path), fp, false)?;
-                                !owners.iter().any(|o| o.id == entry.id)
-                                    && owners.iter().any(|o| Some(o.id) != entry.replaces)
+                    EntityType::File => {
+                        file_gone_at(&path)?
+                            && match &scan_found_it_at {
+                                Some(found) if *found != path => file_gone_at(found)?,
+                                _ => true,
                             }
-                        },
-                        None => true,
-                    },
+                    }
                     EntityType::Folder => !dirs_on_disk.contains(&path),
                 },
             };

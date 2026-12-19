@@ -366,6 +366,10 @@ thread_local! {
     /// The server's paths once the world has settled, for a frozen seed that
     /// asks what the server ended up holding: set it to `Some` before the run.
     static SERVER_PATHS_HERE: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    /// The ownership census once the world has settled, for a frozen seed
+    /// that asks which files were left with no owner: set it to `Some` before
+    /// the run.
+    static OWNERSHIP_HERE: std::cell::RefCell<Option<jd_sim::scenario::Ownership>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The FAT disk model a sweep runs on, from `FATDISK`: `win` (Windows FAT and
@@ -2162,6 +2166,11 @@ fn workload_core_with(
     {
         let o = world.ownership();
         eprintln!("OWNERSHIP seed={seed} total={} counts={:?} samples={:?}", o.total(), o.counts, o.samples);
+        OWNERSHIP_HERE.with(|h| {
+            if let Some(here) = h.borrow_mut().as_mut() {
+                *here = o.clone();
+            }
+        });
     }
     // Which records' own files are not the file standing where they are
     // placed, or are claimed twice (`own_files_astray`). Off unless asked.
@@ -9006,6 +9015,27 @@ fn frozen_a_trade_a_windows_disk_cannot_tell_from_a_save_is_said_seed() {
         true,
         Names::Ordinary,
     );
+}
+
+/// killplat-mac-hfs 81412: a folder's files stand in a directory of another
+/// name while a directory of the folder's own name stands too. The scan finds
+/// two never-sent files at home, edited; looked for only through their
+/// folder, they read as gone, their records were forgotten, and the files
+/// stood on the disk owned by no record.
+#[test]
+fn frozen_never_sent_files_the_scan_found_at_home_keep_their_records_seed() {
+    OWNERSHIP_HERE.with(|h| *h.borrow_mut() = Some(Default::default()));
+    workload_core(
+        81_412,
+        40,
+        &[("mac", Platform::MacOs), ("disk", Platform::Decomposing)],
+        false,
+        Vault::None,
+        true,
+        Names::Ordinary,
+    );
+    let o = OWNERSHIP_HERE.with(|h| h.borrow_mut().take()).unwrap_or_default();
+    assert_eq!(o.counts.get("unowned"), None, "files left with no owner: {:?}", o.samples);
 }
 
 /// rings-platform-3dev 75498: a file saved in a vault's subfolder is queued
