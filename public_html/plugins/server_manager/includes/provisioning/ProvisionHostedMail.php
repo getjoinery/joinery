@@ -47,6 +47,9 @@
  * amber state on the wizard is the right answer to a provider outage — not a
  * failed provision.
  *
+ * @version 1.18 - a finished hosted site whose sending domain is unverified is asked about every hour until it verifies
+ *                 (cvp_mail_verified_time, cvp_mail_probed_time), and keeps its note meanwhile: the provider refuses
+ *                 every message from an unverified domain, so the buyer's records are what lets the site send
  * @version 1.17 - the wait for the provider to verify counts from cvp_mail_records_time: counted from the row's
  *                 last save, other work saving the row restarted it, and a domain whose records were never
  *                 published held the site's mail at records_published for good (dev w41, 2026-12-18)
@@ -86,11 +89,18 @@ class ProvisionHostedMail {
 	 * this plane published before it moves on regardless.
 	 *
 	 * Moving on is right: the SMTP user and the site's settings do not depend on
-	 * verification, and a site that can send unsigned mail today and signed mail
-	 * an hour later is strictly better than a site that cannot send at all. The
-	 * watch keeps asking; the wizard's Email step reads the real answer.
+	 * verification, so the site sends the moment the provider verifies, with no
+	 * further step. Until then the provider refuses every message it sends.
 	 */
 	const VERIFY_PATIENCE_HOURS = 6;
+
+	/** How often a finished site whose sending domain is unverified is asked about. */
+	const VERIFY_PROBE_SECONDS = 3600;
+
+	/** The note a site keeps while its sending domain is unverified. */
+	const UNVERIFIED_NOTE = 'The provider has not verified this sending domain yet, so it refuses every message '
+		. 'this site sends until the domain\'s records are in place. Setup continued, so the site sends as soon as '
+		. 'the domain verifies; it is asked about every hour.';
 
 	/** The job type carrying a site's mail credentials to it. */
 	const JOB_TYPE = 'hosted_mail_settings';
@@ -117,16 +127,28 @@ class ProvisionHostedMail {
 		// email and backups bundle (specs/own_linode_we_install.md W5): its mail
 		// is built the same way, then carried on as a Services row.
 		$rows = array();
+		$unverified = array();
 		foreach (array(
-			array('hosting_mode' => 'operator', 'mail_states' => self::WORKING_STATES, 'deleted' => false),
-			array('hosting_mode' => 'customer', 'has_services_order' => true, 'mail_states' => self::WORKING_STATES,
-				'deleted' => false),
+			array('hosting_mode' => 'operator'),
+			array('hosting_mode' => 'customer', 'has_services_order' => true),
 		) as $options) {
-			foreach (new MultiCustomerCloudProvision($options) as $provision) {
+			foreach (new MultiCustomerCloudProvision($options + array('mail_states' => self::WORKING_STATES,
+					'deleted' => false)) as $provision) {
 				$rows[] = $provision;
 			}
 		}
-		if (count($rows) === 0) {
+		// A hosted site that finished before the provider verified its domain:
+		// asked about again every hour, never every tick. A site on its buyer's
+		// own Linode is carried on as a Services row, whose watch asks instead
+		// (ServiceTenantWatch).
+		foreach (new MultiCustomerCloudProvision(array('hosting_mode' => 'operator', 'mail_states' => array('done'),
+				'mail_unverified' => true, 'deleted' => false)) as $provision) {
+			$probed = trim((string)$provision->get('cvp_mail_probed_time'));
+			if ($probed === '' || strtotime($probed . ' UTC') <= time() - self::VERIFY_PROBE_SECONDS) {
+				$unverified[] = $provision;
+			}
+		}
+		if (count($rows) === 0 && count($unverified) === 0) {
 			return array('status' => 'skipped', 'message' => 'No hosted mail to set up.');
 		}
 
@@ -151,7 +173,19 @@ class ProvisionHostedMail {
 			}
 		}
 
+		$now_verified = 0;
+		foreach ($unverified as $provision) {
+			try {
+				$now_verified += $this->probe_verification($provision);
+			} catch (Throwable $e) {
+				$this->note_transient($provision, $e->getMessage());
+			}
+		}
+
 		$message = 'Hosted mail: ' . $advanced . ' step(s) taken across ' . count($rows) . ' site(s).';
+		if ($unverified) {
+			$message .= ' ' . $now_verified . ' of ' . count($unverified) . ' unverified sending domain(s) now verified.';
+		}
 		if ($this->errors) {
 			$message .= ' ' . count($this->errors) . ' problem(s): ' . implode('; ', array_slice($this->errors, 0, 3));
 			if (count($this->errors) > 3) { $message .= ' …'; }
@@ -268,8 +302,8 @@ class ProvisionHostedMail {
 			// published and by whom, and carry on — the site can still send.
 			$provision->set('cvp_mail_error',
 				'This domain is not registered through us, so its mail records have to be published in '
-				. 'whoever holds the zone. Until they are, mail from this site is unsigned and more '
-				. 'likely to be filtered. The records are on this provision.');
+				. 'whoever holds the zone. Until they are, the mail provider refuses every message this '
+				. 'site sends. The records are on this provision.');
 			$provision->set('cvp_mail_state', 'records_published');
 			$provision->set('cvp_mail_records_time', gmdate('Y-m-d H:i:s'));
 			$provision->save();
@@ -354,6 +388,7 @@ class ProvisionHostedMail {
 
 		if ($verified) {
 			$provision->set('cvp_mail_state', 'domain_verified');
+			$provision->set('cvp_mail_verified_time', gmdate('Y-m-d H:i:s'));
 			$provision->set('cvp_mail_error', null);
 			$provision->save();
 			return 1;
@@ -361,8 +396,8 @@ class ProvisionHostedMail {
 
 		// Not yet. Wait a while — records take minutes to be visible — but not
 		// forever: the SMTP user and the site's settings do not depend on this,
-		// and a site that cannot send at all is worse than one whose mail is
-		// unsigned for an afternoon. HostedTrialWatch keeps asking afterwards.
+		// so finishing setup lets the site send the moment the provider
+		// verifies, with no step left. probe_verification() keeps asking.
 		// The wait counts from when the records were published, never from the
 		// row's last save: other work saves the row, and each save would start
 		// the wait again. A row that reached this step before the time was kept
@@ -371,9 +406,7 @@ class ProvisionHostedMail {
 			?: $provision->get('cvp_create_time')) . ' UTC');
 		if ($since !== false && (time() - $since) > self::VERIFY_PATIENCE_HOURS * 3600) {
 			$provision->set('cvp_mail_state', 'domain_verified');
-			$provision->set('cvp_mail_error',
-				'The provider has not verified this sending domain yet, so mail from this site is '
-				. 'unsigned and more likely to be filtered. Setup continued; verification is retried.');
+			$provision->set('cvp_mail_error', self::UNVERIFIED_NOTE);
 			$provision->save();
 			$this->errors[] = $provision->get('cvp_domain')
 				. ': the sending domain is still unverified; setup continued without it.';
@@ -449,7 +482,9 @@ class ProvisionHostedMail {
 				return 1;
 			}
 			$provision->set('cvp_mail_state', 'done');
-			$provision->set('cvp_mail_error', null);
+			// An unverified domain keeps its note: the site cannot send until it verifies.
+			$provision->set('cvp_mail_error',
+				trim((string)$provision->get('cvp_mail_verified_time')) === '' ? self::UNVERIFIED_NOTE : null);
 			$provision->save();
 			error_log('ProvisionHostedMail: outbound mail configured for ' . $provision->get('cvp_domain'));
 			return 1;
@@ -692,6 +727,31 @@ class ProvisionHostedMail {
 		if ($registrar === null) { return null; }
 		$class = DnsDriverRegistry::get($registrar->dnsDriverKey());
 		return $class === null ? null : new $class($registrar->dnsCredential());
+	}
+
+	/**
+	 * Ask the provider again about a finished site's unverified sending domain.
+	 * Returns 1 when it is now verified. Still unverified is not a problem of
+	 * this run: the buyer's records are what it waits on, and the note on the
+	 * row and the buyer's own page say so.
+	 */
+	private function probe_verification($provision): int {
+		$provision->set('cvp_mail_probed_time', gmdate('Y-m-d H:i:s'));
+		$provision->save();
+		$verified = $this->client->verifyDomain((string)$provision->get('cvp_smtp2go_subaccount_id'),
+			self::sending_domain((string)$provision->get('cvp_domain')));
+		if (!$verified) {
+			if (trim((string)$provision->get('cvp_mail_error')) === '') {
+				$provision->set('cvp_mail_error', self::UNVERIFIED_NOTE);
+				$provision->save();
+			}
+			return 0;
+		}
+		$provision->set('cvp_mail_verified_time', gmdate('Y-m-d H:i:s'));
+		$provision->set('cvp_mail_error', null);
+		$provision->save();
+		error_log('ProvisionHostedMail: sending domain verified for ' . $provision->get('cvp_domain'));
+		return 1;
 	}
 
 	/** Record a problem and leave the row where it is, to be retried. */

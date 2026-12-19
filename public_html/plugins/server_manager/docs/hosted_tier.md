@@ -231,6 +231,15 @@ than pretending otherwise.
 3. **Its DNS records**, published where this operator holds the zone. Where it
    does not, the records are kept on the provision and the leg says who has to
    publish them; it does not stall waiting for something nobody here can do.
+   The provider then checks them. It refuses every message from a domain it
+   has not verified, so a site sends nothing until its records are in place.
+   The leg waits six hours for the check (`VERIFY_PATIENCE_HOURS`, counted
+   from `cvp_mail_records_time`), then finishes setup anyway, so the site
+   sends the moment the domain verifies. A hosted site that finished
+   unverified keeps a note saying so (`cvp_mail_error`) and is asked about
+   again every hour until the provider verifies it (`cvp_mail_verified_time`,
+   `cvp_mail_probed_time`). The buyer's Your Sites page lists the records still
+   missing and says the site cannot send email until they are added.
 4. **One SMTP user**, inside that subaccount. On a rehearsal plane
    (`server_manager_smtp2go_sandbox_users` on, from the Provisioning page's
    Hosted tier tab) it is minted in the provider's sandbox status: mail through it

@@ -36,6 +36,8 @@
  * No root password is stored: the provider's driver makes the one a new
  * server requires and forgets it.
  *
+ * @version 1.54 - cvp_mail_verified_time and cvp_mail_probed_time: when the provider verified the sending domain, and
+ *                 when a finished site still unverified was last asked about; the mail_unverified collection option
  * @version 1.53 - cvp_mail_records_time: when the sending domain's records were published, or found to be the
  *                 buyer's to publish; the wait for the provider to verify them counts from it
  * @version 1.52 - no root password is stored: cvp_root_pass_sealed, cvp_install_password, cvp_root_pass_vault_sealed,
@@ -307,6 +309,12 @@ class CustomerCloudProvision extends SystemBase {
 		// provider to verify them counts from here, not from the row's last
 		// save, which other work moves (ProvisionHostedMail::verify_domain).
 		'cvp_mail_records_time'      => array('type'=>'timestamp(6)'),
+		// When the provider verified the sending domain. Until it does, the
+		// provider refuses every message the site sends; a site whose setup
+		// moved on without it is asked about again (ProvisionHostedMail).
+		'cvp_mail_verified_time'     => array('type'=>'timestamp(6)'),
+		// When a finished site with an unverified domain was last asked about.
+		'cvp_mail_probed_time'       => array('type'=>'timestamp(6)'),
 		'cvp_mail_error'             => array('type'=>'text'),
 		// What the built site said its buyer's own domain needs (Joinery Direct
 		// among it), and when the buyer's whole DNS list could first be shown
@@ -1253,6 +1261,12 @@ class MultiCustomerCloudProvision extends SystemMultiBase {
 				return preg_replace('/[^a-z_]/', '', (string)$s);
 			}, $this->options['mail_states']);
 			$filters['cvp_mail_state'] = SqlCondition::bind('IN (?)', $wanted);
+		}
+
+		// Sites with a sending domain the provider has not verified.
+		if (!empty($this->options['mail_unverified'])) {
+			$filters['cvp_mail_verified_time'] = "IS NULL";
+			$filters['cvp_smtp2go_subaccount_id'] = "IS NOT NULL";
 		}
 
 		if (isset($this->options['instance_ip'])) {

@@ -32,6 +32,7 @@
  * lines go and the move's card tells the whole story, with "Stop managing this
  * site" once the customer wants us gone.
  *
+ * @version 1.30 - a missing sending record is marked 'sends': until SMTP2GO verifies the domain it refuses the site's mail
  * @version 1.29 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.28 - the claim step carries no instant flag: every account is approved at once; a server it added carries
  *                backups_state, the state of the row the scheduler's rule reads (specs/wizard_help_from_getjoinery.md Q1, Q6)
@@ -626,8 +627,8 @@ function profile_sites_dns_plan($provision): ?DnsRecordPlan {
  * nothing to add: a name we registered (we publish them ourselves), no mail
  * set up yet, or every record already resolving to what SMTP2GO asked for.
  * A Starter site's inbound records come first (profile_sites_inbound_records).
- * Until they are in place the site's mail goes out unsigned and is more
- * likely to be filtered. Only CNAMEs can be checked here; a record of another
+ * Until the sending records are in place SMTP2GO refuses every message the
+ * site sends; each of those is marked 'sends'. Only CNAMEs can be checked here; a record of another
  * type is listed until mail setup has verified the domain. The optional DMARC
  * record is profile_sites_dmarc_record()'s, shown on its own.
  */
@@ -660,7 +661,7 @@ function profile_sites_mail_records($provision): array {
 			continue;
 		}
 		$missing[] = array('type' => $type, 'name' => $name, 'value' => $value,
-			'note' => (string)($record['note'] ?? ''));
+			'note' => (string)($record['note'] ?? ''), 'sends' => true);
 	}
 	// What only the built site knows, Joinery Direct among it: listed until
 	// the name answers with it.

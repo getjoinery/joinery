@@ -901,6 +901,44 @@ $vd_verify->invoke($vd_step, $vd_new);
 $vd_new = new CustomerCloudProvision($vd_new->key, TRUE);
 check($vd_new->get('cvp_mail_state') === 'records_published', 'records published a moment ago: it waits',
 	(string)$vd_new->get('cvp_mail_state'));
+check($vd_long->get('cvp_mail_error') === ProvisionHostedMail::UNVERIFIED_NOTE
+	&& trim((string)$vd_long->get('cvp_mail_verified_time')) === '',
+	'carrying on unverified says the provider refuses the site\'s mail, and records no verified time',
+	(string)$vd_long->get('cvp_mail_error'));
+
+// A hosted site that finished unverified is asked about again: the provider
+// refuses every message from an unverified domain, so the buyer's records are
+// what lets the site send, and nothing else would notice them (dev w41, 2026-12-19).
+$pv_probe = new ReflectionMethod(ProvisionHostedMail::class, 'probe_verification');
+$pv_probe->setAccessible(true);
+$pv_row = ht_provision('httest-pv-' . $suffix, 'operator', array('cvp_status' => 'done', 'cvp_mail_state' => 'done',
+	'cvp_smtp2go_subaccount_id' => 'sa-pv'));
+$pv_in = function () use ($pv_row) {
+	foreach (new MultiCustomerCloudProvision(array('hosting_mode' => 'operator', 'mail_states' => array('done'),
+			'mail_unverified' => true, 'deleted' => false)) as $row) {
+		if ((int)$row->key === (int)$pv_row->key) { return true; }
+	}
+	return false;
+};
+check($pv_in(), 'a finished site with no verified time is among the unverified ones');
+$pv_answer = function (bool $ok) use ($pv_row) {
+	return new \GuzzleHttp\Psr7\Response(200, array(), json_encode(array('data' => array('domains' => array(array('domain' => array(
+		'fulldomain' => ProvisionHostedMail::sending_domain((string)$pv_row->get('cvp_domain')),
+		'dkim_verified' => $ok, 'rpath_verified' => $ok)))))));
+};
+$vd_prop->setValue($vd_step, new Smtp2GoClient('k', new \GuzzleHttp\Client(array('handler' => \GuzzleHttp\HandlerStack::create(
+	new \GuzzleHttp\Handler\MockHandler(array($pv_answer(false), $pv_answer(true))))))));
+$pv_first = $pv_probe->invoke($vd_step, $pv_row);
+$pv_row = new CustomerCloudProvision($pv_row->key, TRUE);
+check($pv_first === 0 && $pv_row->get('cvp_mail_error') === ProvisionHostedMail::UNVERIFIED_NOTE
+	&& trim((string)$pv_row->get('cvp_mail_probed_time')) !== '' && trim((string)$pv_row->get('cvp_mail_verified_time')) === '',
+	'still unverified: the ask is timed and the note says the site cannot send', (string)$pv_row->get('cvp_mail_error'));
+$pv_second = $pv_probe->invoke($vd_step, $pv_row);
+$pv_row = new CustomerCloudProvision($pv_row->key, TRUE);
+check($pv_second === 1 && trim((string)$pv_row->get('cvp_mail_verified_time')) !== ''
+	&& trim((string)$pv_row->get('cvp_mail_error')) === '',
+	'verified once the records are in: the time is kept and the note cleared', (string)$pv_row->get('cvp_mail_error'));
+check(!$pv_in(), 'a verified site is no longer asked about');
 
 // ---------------------------------------------------------------------------
 section('Only a sold site is billed: a copy on our account never gets a trial');

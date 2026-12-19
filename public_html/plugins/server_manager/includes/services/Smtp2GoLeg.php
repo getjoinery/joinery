@@ -22,6 +22,7 @@
  *
  * Nothing here ever puts the master key on a box.
  *
+ * @version 1.6 - says an unverified sending domain has its mail refused, not sent unsigned
  * @version 1.5 - ensureWebhook(): every subaccount reports its sends to this site's webhook
  * @version 1.4 - the sending identity is the customer's own domain, not mail.<domain>: the
  *   provider refuses an envelope sender whose domain has no MX or address record (B165)
@@ -117,8 +118,8 @@ class Smtp2GoLeg {
 	public static function addSenderDomain(Smtp2GoClient $client, string $subaccount_id, string $sender_domain): array {
 		$result = $client->addDomain($subaccount_id, $sender_domain);
 		// NO RECORDS IS A FAILURE, not a note. A sending domain with nothing to
-		// publish never verifies, so mail from this site would be unsigned for
-		// ever — while the subaccount, the domain and the SMTP user all looked
+		// publish never verifies, so the provider would refuse this site's mail
+		// for ever — while the subaccount, the domain and the SMTP user all looked
 		// set up and every dashboard read green. The likeliest cause is the
 		// client not recognising the shape the provider answered in, which is
 		// exactly the kind of thing that must stop the line rather than pass

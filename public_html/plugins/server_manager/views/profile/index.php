@@ -7,6 +7,7 @@
  * with. The Connect card renders only for a bring-your-own-cloud site that is
  * still waiting for its account link; a hosted buyer connects nothing.
  *
+ * @version 2.36 - a missing sending record says the site cannot send email until it is in place, not that mail lands in spam
  * @version 2.35 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 2.34 - the claim step says management starts at once for every account; a server you run says whether its
  *                backups are included, being set up, waiting for payment, suspended or not included (specs/wizard_help_from_getjoinery.md Q1, Q6)
@@ -301,9 +302,10 @@ echo $page->render_messages();
 		<section class="sms-dns">
 			<h3>Add your email and messaging records</h3>
 			<p>Add <?php echo count($site['mail_records']) === 1 ? 'this record' : 'these records'; ?> where your domain
-				is registered, in the same visit. Until they are in place, email your site sends is more likely to land
-				in spam, email sent to your domain may not reach your site, and other Joinery sites cannot reach
-				yours directly.</p>
+				is registered, in the same visit. Until they are in place,
+				<?php if (in_array(true, array_column($site['mail_records'], 'sends'), true)): ?>your site cannot send
+				any email,<?php endif; ?> email sent to your domain may not reach your site, and other Joinery sites
+				cannot reach yours directly.</p>
 			<?php foreach ($site['mail_records'] as $record): ?>
 			<dl class="sms-facts">
 				<dt>Type</dt><dd><?php echo htmlspecialchars($record['type']); ?></dd>
