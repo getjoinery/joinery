@@ -20,7 +20,8 @@
  *      header are each rejected.
  *
  *   2. The live endpoint (/ajax/stripe_webhook) is driven over real HTTP with
- *      constructed events signed by the site's configured stripe_endpoint_secret
+ *      constructed events signed by one of the site's webhook secrets (the live
+ *      stripe_endpoint_secret, else the test-mode store_stripe_endpoint_secret_test)
  *      — the exact shape Stripe posts. A paid session with its checkout record is
  *      completed into its order with its lines; an
  *      invalid-signature post is refused with 400 and writes nothing; a replayed
@@ -34,6 +35,8 @@
  *
  * Run: php plugins/store/tests/stripe_webhook_test.php [base_url] [origin_ip]
  *
+ * @version 1.3.0 - signs with the test-mode webhook secret where the site has no live one: a test-mode-only
+ *   site (dev) skipped every HTTP case
  * @version 1.2.0 - the first checkout has its record and is completed from it (no operator alert, B156);
  *   a deleted subscription ends every line on it, revoking the tier once (hosting_paid_launch B10)
  * @version 1.1.0
@@ -185,10 +188,19 @@ section('Endpoint enforcement over HTTP');
 // ---------------------------------------------------------------------------
 
 $settings = Globalvars::get_instance();
-$endpoint_secret = $settings->get_setting('stripe_endpoint_secret');
+// The endpoint accepts either of the site's secrets; a site that takes test
+// payments only (dev) holds just the test-mode one.
+$endpoint_secret = '';
+foreach (array('stripe_endpoint_secret', 'store_stripe_endpoint_secret_test') as $secret_name) {
+	$candidate = (string)$settings->get_setting($secret_name);
+	if (strpos($candidate, 'whsec_') === 0) {
+		$endpoint_secret = $candidate;
+		break;
+	}
+}
 
-if (!$endpoint_secret || strpos($endpoint_secret, 'whsec_') !== 0) {
-	harness_skip('stripe_endpoint_secret not configured on this site — endpoint HTTP cases skipped');
+if ($endpoint_secret === '') {
+	harness_skip('no Stripe webhook secret configured on this site — endpoint HTTP cases skipped');
 	harness_finish();
 	return;
 }
