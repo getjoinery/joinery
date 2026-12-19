@@ -23,6 +23,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use jla::agent::{Agent, Command, State, Status};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use jla::agent::{Extra, ExtraState};
 use jla::ollama::Ollama;
 use jla::store::Store;
 use std::sync::mpsc;
@@ -87,7 +89,12 @@ fn main() {
     let ollama = match std::env::var("JLA_OLLAMA_URL") {
         Ok(url) => Ollama::external(&url, store.models_dir()),
         Err(_) => match jla::bundled_ollama() {
-            Some(exe) => Ollama::managed(exe, store.models_dir(), Some(dir.join("ollama.log"))),
+            Some(exe) => {
+                let ollama = Ollama::managed(exe, store.models_dir(), Some(dir.join("ollama.log")));
+                // This is the only copy of the app, so one running now was left behind.
+                ollama.end_leftover();
+                ollama
+            }
             None => {
                 eprintln!("Joinery Local AI's Ollama is missing from the app. Reinstall the app.");
                 std::process::exit(1);
@@ -184,7 +191,7 @@ mod menu {
     //! The tray menu, the same on both systems; `os` is what differs: the
     //! event pump, the icon, the dialogs and removing the app.
 
-    use super::{describe, Command, State, Status};
+    use super::{describe, Command, Extra, ExtraState, State, Status};
     use std::sync::mpsc::Sender;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
@@ -209,6 +216,9 @@ mod menu {
         for site in &s.sites {
             k.push_str(&format!("|{}|{}|{}", site.id, site.base, site.trouble));
         }
+        for e in &s.extras {
+            k.push_str(&format!("|{}|{:?}", e.model, e.state));
+        }
         k
     }
 
@@ -216,8 +226,16 @@ mod menu {
         let Some(app) = os::start() else { return };
         let mut icon: Option<TrayIcon> = None;
         let mut drawn: Option<Drawn> = None;
+        // Asked about in this run: one question a model, whatever comes of it.
+        let mut asked: Vec<String> = Vec::new();
+        // Models with a question on the screen now: never two for one model.
+        let open: Arc<Mutex<Vec<String>>> = Arc::default();
         loop {
             let snapshot = status.lock().unwrap().clone();
+            if let Some(e) = snapshot.extras.iter().find(|e| e.state == ExtraState::Ask && !asked.contains(&e.model)) {
+                asked.push(e.model.clone());
+                offer(e, commands.clone(), open.clone());
+            }
             let line = describe(&snapshot);
             let key = key_of(&snapshot, &line);
             if drawn.as_ref().map(|d| d.key != key).unwrap_or(true) {
@@ -251,6 +269,18 @@ mod menu {
                             }
                         }
                     }
+                    "extra-install" => {
+                        if let Some(e) = snapshot.extras.iter().find(|e| e.model == *site_id) {
+                            offer(e, commands.clone(), open.clone());
+                        }
+                    }
+                    "extra-remove" => {
+                        if let Some(e) = snapshot.extras.iter().find(|e| e.model == *site_id) {
+                            if os::confirm(&format!("Remove {} from this {}? It frees {} GB. Sites using it go back to what else they have.", e.label, os::COMPUTER, e.download_gb), "Remove") {
+                                let _ = commands.send(Command::RemoveExtra(e.model.clone()));
+                            }
+                        }
+                    }
                     "remove" => {
                         if os::confirm(os::REMOVE_QUESTION, "Remove") {
                             let _ = commands.send(Command::LeaveAll);
@@ -270,6 +300,34 @@ mod menu {
             }
             os::pump(&app, Duration::from_millis(500));
         }
+    }
+
+    /// Ask about an extra model, on a thread of its own: the question may stay
+    /// open for days on a computer nobody sits at, and the menu goes on.
+    /// A no is kept only when a person gave it; a question that could not be
+    /// shown is asked again at the next start.
+    fn offer(e: &Extra, commands: Sender<Command>, open: Arc<Mutex<Vec<String>>>) {
+        {
+            let mut open = open.lock().unwrap();
+            if open.contains(&e.model) {
+                return;
+            }
+            open.push(e.model.clone());
+        }
+        let question = format!(
+            "Also install {} on this {}? {} It downloads {} GB. Your main model stays the default; each site's admin chooses whether to use this one too, on its Your Computers page.",
+            e.label, os::COMPUTER, e.about, e.download_gb
+        );
+        let model = e.model.clone();
+        std::thread::spawn(move || {
+            let answer = os::ask(&question, "Install");
+            open.lock().unwrap().retain(|m| *m != model);
+            let _ = match answer {
+                Some(true) => commands.send(Command::InstallExtra(model)),
+                Some(false) => commands.send(Command::DeclineExtra(model)),
+                None => Ok(()),
+            };
+        });
     }
 
     fn draw(icon: &mut Option<TrayIcon>, s: &Status, line: String, key: String) -> Drawn {
@@ -300,6 +358,18 @@ mod menu {
         }
         let _ = menu.append(&PredefinedMenuItem::separator());
         add(if s.sites.is_empty() { "Pair with a site…" } else { "Add a site…" }, "pair", "", true);
+        if !s.extras.is_empty() {
+            let _ = menu.append(&PredefinedMenuItem::separator());
+        }
+        for e in &s.extras {
+            match &e.state {
+                ExtraState::Ask | ExtraState::Available => add(&format!("Install {} ({} GB)…", e.label, e.download_gb), "extra-install", &e.model, true),
+                ExtraState::NoRoom(gb) => add(&format!("{} needs {gb} GB of free disk", e.label), "", "", false),
+                ExtraState::Installing { percent, detail } => add(&jla::ollama::truncate(&format!("Installing {}: {detail} ({percent}%)", e.label), 90), "", "", false),
+                ExtraState::Failed(why) => add(&jla::ollama::truncate(&format!("{} could not be installed: {why}", e.label), 90), "", "", false),
+                ExtraState::Installed => add(&format!("Remove {}…", e.label), "extra-remove", &e.model, true),
+            }
+        }
         let _ = menu.append(&PredefinedMenuItem::separator());
         add(&format!("Remove from this {}…", os::COMPUTER), "remove", "", true);
         add("Quit Joinery Local AI", "quit", "", true);
@@ -377,17 +447,29 @@ mod menu {
             (!site.is_empty() && site != "https://").then_some(site)
         }
 
+        /// The question and the button reach the script as arguments, never as
+        /// part of its text: some of the words are a site's.
+        const ASK: [&str; 6] = [
+            "-e",
+            "on run argv",
+            "-e",
+            "button returned of (display dialog (item 1 of argv) with title \"Joinery Local AI\" buttons {\"Cancel\", (item 2 of argv)} default button \"Cancel\")",
+            "-e",
+            "end run",
+        ];
+
+        /// What the person chose; None when the question could not be shown.
+        pub fn ask(question: &str, button: &str) -> Option<bool> {
+            let out = std::process::Command::new("/usr/bin/osascript").args(ASK).args([question, button]).output().ok()?;
+            if out.status.success() {
+                return Some(String::from_utf8_lossy(&out.stdout).trim() == button);
+            }
+            // Cancel ends the script with AppleScript's error -128.
+            String::from_utf8_lossy(&out.stderr).contains("(-128)").then_some(false)
+        }
+
         pub fn confirm(question: &str, button: &str) -> bool {
-            let script = format!(
-                "button returned of (display dialog \"{}\" with title \"Joinery Local AI\" buttons {{\"Cancel\", \"{}\"}} default button \"Cancel\")",
-                question.replace('"', "'"),
-                button
-            );
-            std::process::Command::new("/usr/bin/osascript")
-                .args(["-e", &script])
-                .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == button)
-                .unwrap_or(false)
+            ask(question, button) == Some(true)
         }
 
         /// Run the bundled uninstaller through the system's administrator prompt.
@@ -515,14 +597,19 @@ mod menu {
         }
 
         /// A Yes/No box; No is the default. `_button` names the Mac's button.
-        pub fn confirm(question: &str, _button: &str) -> bool {
+        /// None when it could not be shown.
+        pub fn ask(question: &str, _button: &str) -> Option<bool> {
             let text = wide(question);
             let title = wide("Joinery Local AI");
             // SAFETY: both strings are NUL-terminated and live for the call.
             let answer = unsafe {
                 MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST)
             };
-            answer == IDYES
+            (answer != 0).then_some(answer == IDYES)
+        }
+
+        pub fn confirm(question: &str, button: &str) -> bool {
+            ask(question, button) == Some(true)
         }
 
         /// Start the installer's uninstaller beside the program; it stops this

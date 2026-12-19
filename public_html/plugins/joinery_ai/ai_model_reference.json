@@ -166,6 +166,16 @@
             }
         },
         {
+            "match": "muse-glimmer-1.5*",
+            "tier": "capable",
+            "basis": "measured",
+            "evidence": "2026-12-19 Unsloth UD-Q4_K_XL with its helper model on a 32 GB M1 Max, Ollama 0.40.21: email_security_corpus 41 msgs 21/21 phish at score >=7, 0/20 ham; MarkAdvertisements 85 posts 52/56 ads, 0/29 false flags; 5/5 tool-call checks; about 35 s an email and 15 s a post, against 15 s and 2.4 s for qwen4 35b-a3b.",
+            "defaults": {
+                "temperature": 1.0,
+                "top_p": 0.95
+            }
+        },
+        {
             "match": "qwen3.8:27b*",
             "tier": "capable",
             "basis": "research",

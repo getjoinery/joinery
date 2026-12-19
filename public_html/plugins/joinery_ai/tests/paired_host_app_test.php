@@ -20,6 +20,10 @@
  *  - a stop reaches the app, which drops its request to Ollama
  *  - removing the computer on the site stops the app, which says so
  *
+ * The app says it has 16 GB, so it runs the small profile's model: a computer
+ * really paired with this site runs a larger one, and neither takes the other's
+ * requests.
+ *
  * Skipped unless the app is built (`cargo build -p jla` in sync/).
  */
 require_once(__DIR__ . '/../../../tests/functional/api/api_test_harness.php');
@@ -78,7 +82,7 @@ list($mock, $mock_pipes) = $spawn(array(PHP_BINARY, '-S', '127.0.0.1:' . $port, 
 usleep(500000);
 
 list($app, $pipes) = $spawn(array($bin, '--headless', '--pair', harness_http_base_url()),
-	array('JLA_HOME' => $home, 'JLA_OLLAMA_URL' => 'http://127.0.0.1:' . $port, 'JLA_MEMORY_GB' => '32'));
+	array('JLA_HOME' => $home, 'JLA_OLLAMA_URL' => 'http://127.0.0.1:' . $port, 'JLA_MEMORY_GB' => '16'));
 
 $said = '';
 $wait_for = function (string $pattern, int $seconds) use (&$said, $pipes) {
@@ -111,8 +115,20 @@ harness_register_model('ApiKey', (int)$host->get('aih_apk_api_key_id'));
 $m = $wait_for('/Ready, running (\S+)/', 60);
 check($m !== null, 'the app checks in, prepares its model and is ready', substr($said, -600));
 $model = $m[1] ?? '';
-$host = new AiHost($host_id, TRUE);
-check((string)$host->get('aih_state') === AiHost::STATE_READY && (int)$host->get('aih_memory_gb') === 32
+foreach (new MultiAiHost(array('deleted' => false)) as $other) {
+	if ((int)$other->key !== $host_id && in_array($model, array_column($other->offeredFacts(), 'id'), true)) {
+		harness_skip('a computer really paired with this site serves ' . $model . ' too', 'it would take this test\'s requests');
+		harness_finish();
+	}
+}
+// The app says ready, then its next check-in tells the site.
+$deadline = microtime(true) + 20;
+do {
+	$host = new AiHost($host_id, TRUE);
+	if ((string)$host->get('aih_state') === AiHost::STATE_READY) break;
+	usleep(200000);
+} while (microtime(true) < $deadline);
+check((string)$host->get('aih_state') === AiHost::STATE_READY && (int)$host->get('aih_memory_gb') === 16
 	&& (string)$host->get('aih_ollama_version') === '0.0.0-stand-in', 'the site has its report', json_encode(array($host->get('aih_state'), $host->get('aih_memory_gb'), $host->get('aih_ollama_version'))));
 $served = array_column($host->models(), null, 'id');
 check(isset($served[$model]) && $served[$model]['tools'] === true && $served[$model]['context'] === 32768,

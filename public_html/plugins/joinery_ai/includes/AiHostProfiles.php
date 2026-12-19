@@ -9,6 +9,7 @@
  * Windows, is matched on min_memory_gb; a Windows PC on the profile's
  * `windows` block, and a profile without one is never offered to a PC.
  *
+ * @version 1.4.0 - optionalFor(): models offered to a computer beside its own
  * @version 1.3.0 - downloadHtml(true): the brief form, buttons in a row with the detail folded away
  * @version 1.2.0 - forComputer() and shortfall() (Windows PCs by card and memory); installers() per platform
  * @version 1.1.0 - installer() and downloadHtml(): the Joinery Local AI installer this code names (local_ai_app.json)
@@ -53,16 +54,36 @@ class AiHostProfiles {
 	public static function forComputer(string $platform, int $memory_gb, ?int $gpu_memory_gb, ?string $gpu): ?array {
 		$chosen = null;
 		foreach (self::all() as $p) {
-			if (self::isWindows($platform)) {
-				$w = $p['windows'] ?? null;
-				if (is_array($w) && !self::windowsLacks($w, $memory_gb, $gpu_memory_gb, $gpu)) {
-					$chosen = $p;
-				}
-			} elseif ($memory_gb >= (int)($p['min_memory_gb'] ?? PHP_INT_MAX)) {
+			if (self::meets($p, $platform, $memory_gb, $gpu_memory_gb, $gpu)) {
 				$chosen = $p;
 			}
 		}
 		return $chosen;
+	}
+
+	/**
+	 * The models a computer may have beside its own one, matched as a profile
+	 * is. The app asks the person about each, once there is disk for it.
+	 *
+	 * @return array[]
+	 */
+	public static function optionalFor(string $platform, int $memory_gb, ?int $gpu_memory_gb, ?string $gpu): array {
+		$out = array();
+		foreach ((array)(self::data()['optional'] ?? array()) as $p) {
+			if (is_array($p) && self::meets($p, $platform, $memory_gb, $gpu_memory_gb, $gpu)) {
+				$out[] = $p;
+			}
+		}
+		return $out;
+	}
+
+	/** Does a computer meet what one entry asks? */
+	private static function meets(array $p, string $platform, int $memory_gb, ?int $gpu_memory_gb, ?string $gpu): bool {
+		if (self::isWindows($platform)) {
+			$w = $p['windows'] ?? null;
+			return is_array($w) && !self::windowsLacks($w, $memory_gb, $gpu_memory_gb, $gpu);
+		}
+		return $memory_gb >= (int)($p['min_memory_gb'] ?? PHP_INT_MAX);
 	}
 
 	/**

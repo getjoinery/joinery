@@ -11,6 +11,8 @@
 //! whose graphics card has that much memory or less (the image-reading part,
 //! which would take card memory the model needs); the model then reports no
 //! vision and the site sends it no images.
+//! A file whose `role` is `draft` is the small helper model Ollama guesses
+//! ahead with; it is handed to `/api/create` as that, not as part of the model.
 
 use crate::ollama::{Ollama, OllamaError, OllamaResult};
 use ring::digest::{Context, SHA256};
@@ -21,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Free space kept beyond what the download needs.
-const DISK_MARGIN_BYTES: u64 = 5_000_000_000;
+pub const DISK_MARGIN_BYTES: u64 = 5_000_000_000;
 
 #[derive(Debug, Clone)]
 pub struct Progress {
@@ -61,6 +63,8 @@ struct Pin {
     path: String,
     size: u64,
     sha256: String,
+    /// The helper model, not part of the model itself.
+    draft: bool,
 }
 
 /// The files to download: every pinned file, less one this card is too small for.
@@ -79,7 +83,7 @@ fn pins(source: &Value, gpu_memory_gb: Option<u64>) -> OllamaResult<Vec<Pin>> {
         if path.is_empty() || path.contains("..") || size == 0 || sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(OllamaError(format!("the profile's file entry for '{path}' is incomplete")));
         }
-        out.push(Pin { path, size, sha256 });
+        out.push(Pin { path, size, sha256, draft: f["role"].as_str() == Some("draft") });
     }
     Ok(out)
 }
@@ -118,11 +122,13 @@ fn prepare_hf(ollama: &Ollama, model: &str, source: &Value, gpu_memory_gb: Optio
     }
 
     progress(Progress { done: total, total, detail: "Setting up the model".into() });
-    let files: Vec<(String, String)> = pins
-        .iter()
-        .map(|p| (Path::new(&p.path).file_name().unwrap().to_string_lossy().into_owned(), p.sha256.clone()))
-        .collect();
-    ollama.create(model, &files, source["renderer"].as_str(), source["parser"].as_str(), &source["parameters"])?;
+    let named = |draft: bool| -> Vec<(String, String)> {
+        pins.iter()
+            .filter(|p| p.draft == draft)
+            .map(|p| (Path::new(&p.path).file_name().unwrap().to_string_lossy().into_owned(), p.sha256.clone()))
+            .collect()
+    };
+    ollama.create(model, &named(false), &named(true), source["renderer"].as_str(), source["parser"].as_str(), &source["parameters"])?;
     if ollama.show(model).is_none() {
         return Err(OllamaError("Ollama built the model but does not list it".into()));
     }
@@ -301,6 +307,15 @@ pub(crate) mod tests {
         assert_eq!(names(None), ["model.gguf", "mmproj.gguf"], "a Mac has no separate card and keeps it");
     }
 
+    #[test]
+    fn a_helper_model_is_told_apart_from_the_model() {
+        let src = serde_json::json!({"files": [
+            {"path": "model.gguf", "size": 3, "sha256": "a".repeat(64)},
+            {"path": "helper.gguf", "size": 3, "sha256": "b".repeat(64), "role": "draft"}
+        ]});
+        assert_eq!(pins(&src, None).unwrap().into_iter().map(|p| p.draft).collect::<Vec<_>>(), [false, true]);
+    }
+
     /// A file server on loopback that honours Range, cuts the first answer
     /// off halfway, and redirects /redirect to /file as the Hugging Face CDN does.
     pub(crate) fn serve(body: Vec<u8>) -> String {
@@ -353,13 +368,13 @@ pub(crate) mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let url = serve(body.clone());
-        let pin = Pin { path: "x.gguf".into(), size: body.len() as u64, sha256: sha_of(&body) };
+        let pin = Pin { path: "x.gguf".into(), size: body.len() as u64, sha256: sha_of(&body), draft: false };
         download_blob(&url, &dir, &pin, |_| {}).unwrap();
         let placed = dir.join(format!("sha256-{}", pin.sha256));
         assert_eq!(fs::read(&placed).unwrap(), body, "the whole file is in place under its digest");
         assert!(!partial_path(&dir, &pin.sha256).exists(), "no partial is left");
 
-        let wrong = Pin { path: "y.gguf".into(), size: body.len() as u64, sha256: "0".repeat(64) };
+        let wrong = Pin { path: "y.gguf".into(), size: body.len() as u64, sha256: "0".repeat(64), draft: false };
         let url = serve(body.clone());
         let e = download_blob(&url, &dir, &wrong, |_| {}).unwrap_err();
         assert!(e.0.contains("did not match its pinned checksum"), "{}", e.0);

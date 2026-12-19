@@ -28,7 +28,8 @@ check(is_array($raw) && !empty($raw['profiles']), 'ai_host_profiles.json parses 
 
 $bad = array();
 $keys = array();
-foreach (AiHostProfiles::all() as $p) {
+$optional = array_values((array)($raw['optional'] ?? array()));
+foreach (array_merge(AiHostProfiles::all(), $optional) as $p) {
 	$k = (string)($p['key'] ?? '');
 	if ($k === '' || isset($keys[$k])) $bad[] = "profile key '$k' missing or repeated";
 	$keys[$k] = true;
@@ -138,12 +139,33 @@ AiHostProfiles::setDataForTests(null);
 check(strpos((string)AiHostProfiles::requirement('windows'), 'NVIDIA graphics card with 6 GB or more, at least 16 GB of main memory, and 48 GB of the two together') !== false
 	&& AiHostProfiles::requirement('macos') === 'a Mac with Apple silicon and 16 GB of memory or more', 'the requirement lines read from the profiles');
 
+// ---------------------------------------------------------------------------
+section('Models offered beside a computer\'s own');
+// ---------------------------------------------------------------------------
+$obad = array();
+$own_models = array_column(AiHostProfiles::all(), 'model');
+foreach ($optional as $o) {
+	$k = (string)($o['key'] ?? '');
+	if (trim((string)($o['label'] ?? '')) === '' || trim((string)($o['about'] ?? '')) === '') $obad[] = "$k: no label or about";
+	if (in_array($o['model'] ?? '', $own_models, true)) $obad[] = "$k: is already a profile's own model";
+	if (!in_array($o['thinking'] ?? 'optional', array('optional', 'always'), true)) $obad[] = "$k: thinking";
+	$files = (array)($o['source']['files'] ?? array());
+	if ($files && !array_filter($files, function ($f) { return !isset($f['role']); })) $obad[] = "$k: only helper files";
+	foreach ($files as $f) if (isset($f['role']) && $f['role'] !== 'draft') $obad[] = "$k: an unknown file role";
+}
+check($optional && !$obad, 'each has its words and its files', implode('; ', $obad));
+$offered = function (...$c) { return array_column(AiHostProfiles::optionalFor(...$c), 'model'); };
+check($offered('macos', 32, null, null) === array('muse-glimmer-1.5-30b') && AiHostProfiles::forComputer('macos', 32, null, null)['model'] === 'qwen4-35b-a3b-ud-q3kxl',
+	'a 32 GB Mac runs Qwen4 as its own model and is offered Muse beside it', json_encode($offered('macos', 32, null, null)));
+check($offered('macos', 24, null, null) === array(), 'a Mac with less memory is not offered it');
+check($offered('windows', 128, 24, $card) === array(), 'nor is a PC: it was never measured on one');
+
 $env = AiHostProfiles::ollamaEnv();
 check(count($env) === count((array)$raw['ollama_env']), 'every Ollama setting is an OLLAMA_ name');
 check(($env['OLLAMA_NO_CLOUD'] ?? '') === 'true', 'Ollama\'s cloud models are switched off');
 
 $ungraded = array();
-foreach (AiHostProfiles::all() as $p) {
+foreach (array_merge(AiHostProfiles::all(), $optional) as $p) {
 	if (AiEndpointRegistry::referenceEntryFor((string)$p['model']) === null) $ungraded[] = $p['model'];
 }
 check(!$ungraded, 'every profile model has a reference entry', implode(', ', $ungraded));

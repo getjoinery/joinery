@@ -1077,12 +1077,35 @@ that computer on Your Computers (`ai_host_offer`, kept as `aih_offered_models`);
 unticked, it is not in the catalog, a request for it is refused, and a job for
 it is never handed over (`AiHost::offeredOf()`, the one filter behind
 `servedModels()` and the list the check-in gives `AiHostJob::claimFor()`). The
-app downloads only its own model. Another is added by hand on the computer, into
-the app's Ollama: `OLLAMA_HOST=127.0.0.1:11439 ollama pull NAME`, or `ollama
+app downloads its own model, and an extra one its person says yes to (below).
+Any other is added by hand on the computer, into the app's Ollama: `OLLAMA_HOST=127.0.0.1:11439 ollama pull NAME`, or `ollama
 create` for a build of one's own. The computer keeps one model in memory
 (`OLLAMA_MAX_LOADED_MODELS=1`), so a request for a different model costs that
 model's load time. An app that names no `own_model` has the first model it
 reported.
+
+**Extra models the app offers.** `ai_host_profiles.json` lists models under
+`optional` that a computer may have beside its own: Muse Glimmer 1.5 on a Mac
+with 32 GB or more. The check-in answers with those the computer meets
+(`optional_models`, `AiHostProfiles::optionalFor()`). Once its own model is
+ready, and the disk has room for the download and 5 GB more, the app asks the
+person once. The answer is kept in `config.json`, and the menu offers Install or
+Remove afterwards. The download runs while requests are served and resumes after
+a restart. The computer's own model stays the default; a site offers the extra
+one when its admin ticks it. A file with `"role": "draft"` is the helper model
+Ollama guesses ahead with, and `"thinking": "always"` marks a model that cannot
+be told not to think.
+
+**A new version of the app.** Running a newer installer over the app is the whole
+update. It stops the running copy and its Ollama, replaces the program and starts
+it again. The paired sites, the answers about extra models, the downloaded models
+and the sign-ins are kept outside the program (`config.json` and `models/` in the
+app's folder, and the system credential store) and the installer does not touch
+them. On Windows the app then fetches the Ollama its version names, when that
+changed. The Mac installer always writes to `/Applications`. A Mac keeps a
+sign-in for the signed program that stored it, so an app without a Developer ID
+signature is a different program to the keychain after each update, and macOS may
+ask the person to allow it; until they do, the sites stay listed as not readable.
 
 **Relaying a request.** `PairedHostProvider` builds the request exactly as for a
 local Ollama, refuses at once when no computer serving the model checked in within a

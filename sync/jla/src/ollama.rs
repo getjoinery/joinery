@@ -176,6 +176,17 @@ impl Ollama {
                 cmd.stdout(Stdio::null()).stderr(Stdio::null());
             }
         }
+        self.end_leftover();
+        // Another program answering here would be taken for this one. Looked
+        // for before the start, because it would answer sooner than the new
+        // one finds the port taken. One just told to stop gets a moment.
+        let start = Instant::now();
+        while self.version().is_some() {
+            if start.elapsed() > Duration::from_secs(3) {
+                return Err(OllamaError(format!("another program already answers on port {PORT}")));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
         let child = cmd.spawn().map_err(err("starting Ollama"))?;
         #[cfg(windows)]
         let tree: Tree = job::Job::holding(&child);
@@ -183,7 +194,67 @@ impl Ollama {
         let tree: Tree = ();
         *guard = Some(Running { child, env: env.to_vec(), _tree: tree });
         drop(guard);
-        self.wait_up(Duration::from_secs(60))
+        self.wait_started(Duration::from_secs(60))
+    }
+
+    /// End this app's own Ollama when an earlier run of the app left it
+    /// behind. On a Mac nothing ends it with an app that crashed or was
+    /// killed (on Windows the job object does), and it would hold the port
+    /// from the new one. Only the program holding the port is touched, and
+    /// only when it is this app's own Ollama file.
+    pub fn end_leftover(&self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.leftover() {
+            let kill = |signal: &str, pids: &[String]| {
+                let _ = crate::host::command("kill").arg(signal).args(pids).stderr(Stdio::null()).status();
+            };
+            // What it started (the program holding the model) goes with it
+            // when it is asked to end, and not when it is forced to.
+            let started = lines_of("pgrep", &["-P", &pid]);
+            kill("-TERM", std::slice::from_ref(&pid));
+            let start = Instant::now();
+            while self.leftover().as_ref() == Some(&pid) {
+                if start.elapsed() > Duration::from_secs(5) {
+                    kill("-KILL", std::slice::from_ref(&pid));
+                    if !started.is_empty() {
+                        kill("-KILL", &started);
+                    }
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+    }
+
+    /// The process listening on this app's port, when it is this app's own
+    /// Ollama file and not the child this run started.
+    #[cfg(unix)]
+    fn leftover(&self) -> Option<String> {
+        let serve = format!("{} serve", self.exe.as_ref()?.display());
+        let port = self.base.rsplit(':').next()?;
+        lines_of("lsof", &["-nP", "-t", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
+            .into_iter()
+            .find(|pid| lines_of("ps", &["-ww", "-o", "args=", "-p", pid]).first().map(|a| a.trim() == serve).unwrap_or(false))
+    }
+
+    /// Wait until the Ollama just started answers, and is the one answering.
+    fn wait_started(&self, limit: Duration) -> OllamaResult<()> {
+        let start = Instant::now();
+        loop {
+            let up = self.version().is_some();
+            let ended = self.child.lock().unwrap().as_mut().map(|r| r.child.try_wait().ok().flatten().is_some()).unwrap_or(true);
+            if ended {
+                self.stop();
+                return Err(OllamaError(format!("it stopped as it started (is another program using port {PORT}?)")));
+            }
+            if up {
+                return Ok(());
+            }
+            if start.elapsed() > limit {
+                return Err(OllamaError("Ollama did not start answering".into()));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
     }
 
     pub fn stop(&self) {
@@ -304,13 +375,27 @@ impl Ollama {
             .unwrap_or(false)
     }
 
-    /// Build a model from blobs Ollama already holds.
-    pub fn create(&self, name: &str, files: &[(String, String)], renderer: Option<&str>, parser: Option<&str>, parameters: &Value) -> OllamaResult<()> {
-        let mut file_map = serde_json::Map::new();
-        for (file_name, sha) in files {
-            file_map.insert(file_name.clone(), Value::String(format!("sha256:{sha}")));
+    /// Remove a model; its files go unless another model uses them.
+    pub fn delete(&self, model: &str) -> OllamaResult<()> {
+        self.agent
+            .request("DELETE", &format!("{}/api/delete", self.base))
+            .timeout(Duration::from_secs(60))
+            .send_json(json!({"model": model}))
+            .map(|_| ())
+            .map_err(err("removing the model"))
+    }
+
+    /// Build a model from blobs Ollama already holds. `drafts` is the helper
+    /// model's files, empty for a model without one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(&self, name: &str, files: &[(String, String)], drafts: &[(String, String)], renderer: Option<&str>, parser: Option<&str>, parameters: &Value) -> OllamaResult<()> {
+        let mapped = |list: &[(String, String)]| -> Value {
+            Value::Object(list.iter().map(|(n, sha)| (n.clone(), Value::String(format!("sha256:{sha}")))).collect())
+        };
+        let mut body = json!({"model": name, "files": mapped(files), "stream": false});
+        if !drafts.is_empty() {
+            body["draft_files"] = mapped(drafts);
         }
-        let mut body = json!({"model": name, "files": file_map, "stream": false});
         if let Some(r) = renderer {
             body["renderer"] = json!(r);
         }
@@ -369,6 +454,18 @@ impl ChatClient {
             Err(e) => Err(OllamaError(format!("Ollama could not be reached: {e}"))),
         }
     }
+}
+
+/// A command's output by line; empty when it could not run or said nothing.
+#[cfg(unix)]
+fn lines_of(program: &str, args: &[&str]) -> Vec<String> {
+    crate::host::command(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).filter(|l| !l.trim().is_empty()).collect())
+        .unwrap_or_default()
 }
 
 impl Drop for Ollama {
@@ -456,6 +553,120 @@ mod tests {
 
     fn names(v: &[(OsString, OsString)]) -> Vec<String> {
         v.iter().map(|(k, val)| format!("{}={}", k.to_string_lossy(), val.to_string_lossy())).collect()
+    }
+
+    /// An Ollama run from `exe` that looks for its answers at `base`.
+    #[cfg(unix)]
+    fn run_from(exe: &str, base: String, tag: &str) -> Ollama {
+        let dir = std::env::temp_dir().join(format!("jla-ollama-{tag}-{}", std::process::id()));
+        Ollama::build(base, Some(exe.into()), dir, None)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_program_on_the_port_is_never_taken_for_the_apps_ollama() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    line.clear();
+                }
+                let body = r#"{"version":"0.0.1"}"#;
+                let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            }
+        });
+        let o = run_from("/bin/cat", base, "stranger");
+        assert_eq!(o.version().as_deref(), Some("0.0.1"), "the stranger answers");
+        let e = o.ensure_running(&[]).unwrap_err();
+        assert!(e.0.contains("another program already answers"), "{}", e.0);
+        assert!(o.child.lock().unwrap().is_none(), "and nothing was started beside it");
+        let _ = std::fs::remove_dir_all(o.models_dir());
+    }
+
+    /// Not a test of its own: a copy of this test program, run as
+    /// `ollama serve`, comes here (`serve` is then the name of the test to
+    /// run) and answers as an Ollama on the port it is given.
+    #[cfg(unix)]
+    #[test]
+    fn serve() {
+        use std::io::{BufRead, BufReader, Write};
+        let Ok(port) = std::env::var("OLLAMA_STAND_IN_PORT") else { return };
+        let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let body = format!(r#"{{"version":"pid-{}"}}"#, std::process::id());
+            let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        }
+    }
+
+    /// An app folder with a space in its name holding a stand-in Ollama, the
+    /// port it uses, and one left running from before. `stuck`: it ignores
+    /// being asked to end (what the shell ignores stays so through exec).
+    #[cfg(unix)]
+    fn left_behind(tag: &str, stuck: bool) -> (Ollama, Vec<(String, String)>, Child) {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let dir = std::env::temp_dir().join(format!("jla left {tag} {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("ollama");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let env = vec![("OLLAMA_STAND_IN_PORT".to_string(), port.to_string())];
+        let o = Ollama::build(format!("http://127.0.0.1:{port}"), Some(exe.clone()), dir.join("models"), None);
+        let old = std::process::Command::new("/bin/sh")
+            .args(["-c", if stuck { "trap '' TERM; exec \"$0\" serve" } else { "exec \"$0\" serve" }])
+            .arg(&exe)
+            .envs(env.clone()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        o.wait_up(Duration::from_secs(20)).unwrap();
+        assert_eq!(o.version(), Some(format!("pid-{}", old.id())));
+        (o, env, old)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_apps_own_ollama_left_from_before_is_ended_and_a_new_one_started() {
+        let (o, env, mut old) = left_behind("polite", false);
+        // Reaped as it ends, as it would be by the system.
+        let reaper = std::thread::spawn(move || old.wait().unwrap());
+        o.ensure_running(&env).unwrap();
+        assert!(!reaper.join().unwrap().success(), "the one left behind was ended");
+        let child = o.child.lock().unwrap().as_ref().unwrap().child.id();
+        assert_eq!(o.version(), Some(format!("pid-{child}")), "and the new one answers");
+        // The running one is this app's child: asking again changes nothing.
+        o.ensure_running(&env).unwrap();
+        assert_eq!(o.version(), Some(format!("pid-{child}")));
+        o.stop();
+        let _ = std::fs::remove_dir_all(o.models_dir().parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_left_behind_that_does_not_end_when_asked_is_forced_to() {
+        let (o, _, mut old) = left_behind("stuck", true);
+        let start = Instant::now();
+        o.end_leftover();
+        let ended = old.wait().unwrap();
+        assert_eq!(std::os::unix::process::ExitStatusExt::signal(&ended), Some(9));
+        assert!(start.elapsed() < Duration::from_secs(15));
+        let _ = std::fs::remove_dir_all(o.models_dir().parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ollama_that_stops_as_it_starts_is_said_at_once() {
+        // `cat serve` ends at once: there is no such file.
+        let o = run_from("/bin/cat", "http://127.0.0.1:9".into(), "ended");
+        let start = Instant::now();
+        let e = o.ensure_running(&[]).unwrap_err();
+        assert!(e.0.contains("stopped as it started"), "{}", e.0);
+        assert!(start.elapsed() < Duration::from_secs(20));
+        let _ = std::fs::remove_dir_all(o.models_dir());
     }
 
     #[test]

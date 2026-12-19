@@ -3,7 +3,8 @@
 //! `config.json` in the app's folder holds the sites this computer is paired
 //! with, in the order paired, each with an id made when its pairing was
 //! approved, and the profile and Ollama settings of the site the app follows
-//! (so a start does not prepare one model and then another).
+//! (so a start does not prepare one model and then another), and what the
+//! person answered about each extra model offered to this computer.
 //!
 //! The app passwords are kept apart from the file: all of them in one slot of
 //! the system credential store (macOS Keychain, Windows Credential Manager;
@@ -68,6 +69,9 @@ struct Saved {
     sites: Vec<SavedSite>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     followed: Option<Followed>,
+    /// Extra models answered about, by model name: true to have it, false not to.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    extras: BTreeMap<String, bool>,
 }
 
 /// What the slot says of one site's password.
@@ -285,6 +289,18 @@ impl Store {
         }
         s.followed = followed.cloned();
         self.write(&s);
+    }
+
+    /// What was answered about an extra model; None when it was never asked.
+    pub fn extra_choice(&self, model: &str) -> Option<bool> {
+        self.saved.lock().unwrap().extras.get(model).copied()
+    }
+
+    pub fn set_extra_choice(&self, model: &str, wanted: bool) {
+        let mut s = self.saved.lock().unwrap();
+        if s.extras.insert(model.to_string(), wanted) != Some(wanted) {
+            self.write(&s);
+        }
     }
 
     /// Every password, site id to password. `Err` when the slot cannot be read.

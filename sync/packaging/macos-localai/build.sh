@@ -118,7 +118,13 @@ SCRIPTS="$STAGE/scripts"
 mkdir -p "$SCRIPTS"
 cp "$HERE/scripts/preinstall" "$HERE/scripts/postinstall" "$SCRIPTS/"
 chmod 755 "$SCRIPTS/preinstall" "$SCRIPTS/postinstall"
-pkgbuild --root "$ROOT" --identifier "$BUNDLE_ID" --version "$JD_VERSION_NUMERIC" \
+# Always into /Applications. By default the installer looks for another copy of
+# the app on the Mac and puts the new version there instead, while the login
+# item goes on starting the one in /Applications.
+COMPONENTS="$STAGE/components.plist"
+pkgbuild --analyze --root "$ROOT" "$COMPONENTS" >/dev/null
+plutil -replace 0.BundleIsRelocatable -bool NO "$COMPONENTS"
+pkgbuild --root "$ROOT" --component-plist "$COMPONENTS" --identifier "$BUNDLE_ID" --version "$JD_VERSION_NUMERIC" \
 	--scripts "$SCRIPTS" --install-location / "$STAGE/component.pkg" >/dev/null
 sed -e "s/@BUNDLE_ID@/$BUNDLE_ID/g" -e "s/@VERSION_NUMERIC@/$JD_VERSION_NUMERIC/" \
 	-e "s/@MIN_MEMORY_GB@/$MIN_MEMORY_GB/g" "$HERE/Distribution.xml.in" >"$STAGE/Distribution.xml"

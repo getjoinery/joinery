@@ -5,4 +5,22 @@ for uid in $(ps -axo uid=,comm= | awk '/joinery-local-ai$/ {print $1}' | sort -u
 	launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true
 done
 pkill -x joinery-local-ai 2>/dev/null || true
+# Its Ollama too. One left running would keep the port from the new one.
+OLLAMA="Joinery Local AI.app/Contents/Resources/ollama/"
+pkill -f "$OLLAMA" 2>/dev/null || true
+# Wait up to $1 half-seconds for both to be gone.
+gone() {
+	for _ in $(seq 1 "$1"); do
+		if ! pgrep -x joinery-local-ai >/dev/null 2>&1 && ! pgrep -f "$OLLAMA" >/dev/null 2>&1; then
+			return 0
+		fi
+		sleep 0.5
+	done
+	return 1
+}
+if ! gone 20; then
+	pkill -9 -x joinery-local-ai 2>/dev/null || true
+	pkill -9 -f "$OLLAMA" 2>/dev/null || true
+	gone 6 || true
+fi
 exit 0

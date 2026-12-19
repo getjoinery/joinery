@@ -13,6 +13,7 @@
  * nothing this site can reach. A computer working a job for another site says
  * `busy`, so requests here wait for it instead of calling it unreachable.
  *
+ * @version 1.3.0 - answers with the models the computer may have beside its own (optional_models)
  * @version 1.2.0 - the report's own_model (always offered, the default at first ready) and busy; up to 64 models read; a job is handed over only for a model this site offers
  * @version 1.1.0 - reads the graphics card (gpu, gpu_memory_gb); the profile by forComputer(); a computer below every profile is told what it lacks (shortfall)
  * @version 1.0.0
@@ -115,6 +116,7 @@ function ai_host_poll_logic(array $input): LogicResult {
 		'name'       => (string)$host->get('aih_name'),
 		'profile'    => $profile,
 		'shortfall'  => $shortfall,
+		'optional_models' => $profile ? AiHostProfiles::optionalFor(...$computer) : array(),
 		'ollama_env' => AiHostProfiles::ollamaEnv(),
 		'job'        => $job,
 		'poll_after' => 2,

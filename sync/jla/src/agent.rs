@@ -19,6 +19,13 @@
 //! only when its admin ticks them. Profile and settings are applied only
 //! between jobs: a change restarts Ollama.
 //!
+//! **Extra models.** The followed site may also name models this computer can
+//! have beside its own (`optional_models`). Once its own model is ready, each
+//! is offered to the person once, when the disk has room (`Extra`); the answer
+//! is kept in `config.json`, and the menu can change it later. A wanted one is
+//! downloaded in the background while jobs go on, and is then one of the other
+//! models above: a site offers it when its admin ticks it.
+//!
 //! **Whose work.** Sites are asked for work in turn, starting after the one
 //! last served, one at a time, and the first job handed over is done on this
 //! thread. Only a check-in sent while the app holds no job asks for one, and
@@ -65,11 +72,37 @@ pub struct SiteStatus {
     pub trouble: String,
 }
 
+/// How an extra model stands on this computer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExtraState {
+    /// Never answered, and there is room: ask.
+    Ask,
+    /// Never answered, or turned down; it can be installed from the menu.
+    Available,
+    /// Not enough free disk; the number is the GB it needs.
+    NoRoom(u64),
+    Installing { percent: u64, detail: String },
+    Failed(String),
+    Installed,
+}
+
+/// A model this computer can have beside its own, as the menu shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Extra {
+    pub model: String,
+    pub label: String,
+    /// What it is good for, in the site's words.
+    pub about: String,
+    pub download_gb: u64,
+    pub state: ExtraState,
+}
+
 #[derive(Debug, Clone)]
 pub struct Status {
     pub state: State,
     pub sites: Vec<SiteStatus>,
     pub model: Option<String>,
+    pub extras: Vec<Extra>,
 }
 
 pub enum Command {
@@ -78,6 +111,12 @@ pub enum Command {
     /// Leave the site with this id: the credential is revoked there and forgotten here.
     Leave(String),
     LeaveAll,
+    /// Have the extra model with this name.
+    InstallExtra(String),
+    /// The question about it was turned down. Never removes anything.
+    DeclineExtra(String),
+    /// Remove it, after the person confirmed that.
+    RemoveExtra(String),
     Quit,
 }
 
@@ -109,6 +148,8 @@ struct Paired {
     due: Instant,
     /// The profile and settings of its last answer this run, when it gave one.
     offer: Option<(Value, Vec<(String, String)>)>,
+    /// The extra models of that answer.
+    optional: Vec<Value>,
     answered: bool,
 }
 
@@ -134,6 +175,8 @@ pub struct Agent {
     profile_model: Option<String>,
     /// The index after which the next ask for work starts.
     last_served: usize,
+    /// The extra model being downloaded, or the last one that was.
+    extra_prep: Arc<Mutex<(String, Prep)>>,
     /// The other models in Ollama, and when they were read.
     extras: Vec<Value>,
     extras_read: Option<Instant>,
@@ -144,6 +187,8 @@ pub struct Agent {
     old_ollamas_removed: bool,
     /// The graphics card, read once: (name, memory in GB).
     gpu: (Option<String>, Option<u64>),
+    #[cfg(test)]
+    free_for_tests: Option<u64>,
 }
 
 const POLL_EVERY: Duration = Duration::from_secs(2);
@@ -160,7 +205,7 @@ impl Agent {
     pub fn new(store: Store, ollama: Ollama) -> Agent {
         let followed = store.followed();
         let mut agent = Agent {
-            status: Arc::new(Mutex::new(Status { state: State::NotPaired, sites: Vec::new(), model: None })),
+            status: Arc::new(Mutex::new(Status { state: State::NotPaired, sites: Vec::new(), model: None, extras: Vec::new() })),
             store,
             ollama: Arc::new(ollama),
             prep: Arc::new(Mutex::new(Prep::Idle)),
@@ -172,12 +217,15 @@ impl Agent {
             env: Vec::new(),
             profile_model: None,
             last_served: 0,
+            extra_prep: Arc::new(Mutex::new((String::new(), Prep::Idle))),
             extras: Vec::new(),
             extras_read: None,
             slot_tried: Instant::now(),
             dist: Arc::new(Mutex::new(Prep::Idle)),
             old_ollamas_removed: false,
             gpu: (host::gpu_name(), host::gpu_memory_gb()),
+            #[cfg(test)]
+            free_for_tests: None,
         };
         agent.load_sites();
         let state = if agent.sites.is_empty() { State::NotPaired } else { State::Preparing { percent: 0, detail: "Starting".into() } };
@@ -298,6 +346,9 @@ impl Agent {
             Command::Pair(base) => self.begin_pairing(&base),
             Command::Leave(id) => self.leave_site(&id),
             Command::LeaveAll => self.leave_all(),
+            Command::InstallExtra(model) => self.install_extra(&model),
+            Command::DeclineExtra(model) => self.decline_extra(&model),
+            Command::RemoveExtra(model) => self.remove_extra(&model),
             Command::Quit => {}
         }
     }
@@ -319,6 +370,8 @@ impl Agent {
         let prep = self.prep.lock().unwrap().clone();
         let (state, ready_model) = self.prepare(&prep);
         let report = self.report(&prep, ready_model.as_deref(), false);
+        let extras = self.step_extras(ready_model.as_deref());
+        self.status.lock().unwrap().extras = extras;
         self.set_state(state.clone());
 
         // Sites in turn, starting after the one last served.
@@ -398,6 +451,7 @@ impl Agent {
                 self.store.set_name(&p.saved.id, Some(name));
             }
         }
+        p.optional = data["optional_models"].as_array().cloned().unwrap_or_default();
         if data["profile"].is_object() {
             p.offer = Some((data["profile"].clone(), env_of(&data["ollama_env"])));
             p.standing = Standing::Fine;
@@ -715,12 +769,141 @@ impl Agent {
         });
     }
 
+    /// The extra models the followed site names for this computer.
+    fn optional(&self) -> Vec<Value> {
+        let Some(f) = &self.followed else { return Vec::new() };
+        self.sites.iter().find(|p| p.saved.id == f.site).map(|p| p.optional.clone()).unwrap_or_default()
+    }
+
+    /// How each extra model stands, starting the download of a wanted one.
+    /// Nothing is offered or fetched until the computer's own model is ready.
+    fn step_extras(&mut self, own: Option<&str>) -> Vec<Extra> {
+        let Some(own) = own else { return Vec::new() };
+        let mut out = Vec::new();
+        for o in self.optional() {
+            let Some(model) = o["model"].as_str().filter(|m| !m.is_empty() && *m != own).map(str::to_string) else { continue };
+            let bytes = o["download_bytes"].as_u64().unwrap_or(0);
+            let (current, prep) = self.extra_prep.lock().unwrap().clone();
+            let mine = current == model;
+            let state = match &prep {
+                Prep::Running(p) if mine => ExtraState::Installing { percent: p.percent(), detail: p.detail.clone() },
+                _ if self.ollama.show(&model).is_some() => {
+                    if mine && matches!(prep, Prep::Done(_)) {
+                        // New since the list was last read: report it at once.
+                        *self.extra_prep.lock().unwrap() = (String::new(), Prep::Idle);
+                        self.extras_read = None;
+                    }
+                    ExtraState::Installed
+                }
+                _ => match self.store.extra_choice(&model) {
+                    Some(true) => match &prep {
+                        Prep::Failed(why, at) if mine && at.elapsed() < RETRY_PREP_AFTER => ExtraState::Failed(why.clone()),
+                        // One at a time.
+                        Prep::Running(_) => ExtraState::Installing { percent: 0, detail: "Waiting".into() },
+                        _ => {
+                            self.start_extra(&model, o.clone());
+                            ExtraState::Installing { percent: 0, detail: "Starting".into() }
+                        }
+                    },
+                    choice => {
+                        let needed = bytes + model::DISK_MARGIN_BYTES;
+                        let room = self.extra_room().map(|free| free >= needed).unwrap_or(false);
+                        match (room, choice) {
+                            (false, _) => ExtraState::NoRoom(needed.div_ceil(1_000_000_000)),
+                            (true, None) => ExtraState::Ask,
+                            (true, _) => ExtraState::Available,
+                        }
+                    }
+                },
+            };
+            out.push(Extra {
+                label: o["label"].as_str().unwrap_or(&model).to_string(),
+                about: o["about"].as_str().unwrap_or_default().to_string(),
+                download_gb: bytes.div_ceil(1_000_000_000),
+                model,
+                state,
+            });
+        }
+        out
+    }
+
+    /// Free disk where the models are kept.
+    fn extra_room(&self) -> Option<u64> {
+        #[cfg(test)]
+        if let Some(free) = self.free_for_tests {
+            return Some(free);
+        }
+        // Before the first download the folder itself may not be there.
+        host::free_bytes(self.ollama.models_dir()).or_else(|| host::free_bytes(self.store.dir()))
+    }
+
+    fn start_extra(&self, model: &str, profile: Value) {
+        *self.extra_prep.lock().unwrap() = (model.to_string(), Prep::Running(Progress { done: 0, total: 0, detail: "Starting".into() }));
+        let slot = self.extra_prep.clone();
+        let ollama = self.ollama.clone();
+        let gpu_memory_gb = self.gpu.1;
+        let model = model.to_string();
+        std::thread::spawn(move || {
+            let progress_to = slot.clone();
+            let name = model.clone();
+            let result = model::prepare(&ollama, &profile, gpu_memory_gb, |p| {
+                *progress_to.lock().unwrap() = (name.clone(), Prep::Running(p));
+            });
+            let ended = match result {
+                Ok(()) => Prep::Done(model.clone()),
+                Err(e) => Prep::Failed(e.0, Instant::now()),
+            };
+            *slot.lock().unwrap() = (model, ended);
+        });
+    }
+
+    /// Does the followed site name this as an extra for this computer?
+    fn is_optional(&self, model: &str) -> bool {
+        self.optional().iter().any(|o| o["model"].as_str() == Some(model))
+    }
+
+    fn install_extra(&mut self, model: &str) {
+        if self.is_optional(model) {
+            self.store.set_extra_choice(model, true);
+        }
+    }
+
+    /// A question may be answered days after it was asked, so a no counts only
+    /// while nothing else was answered, and it records and does nothing more.
+    fn decline_extra(&mut self, model: &str) {
+        if self.is_optional(model) && self.store.extra_choice(model).is_none() {
+            self.store.set_extra_choice(model, false);
+        }
+    }
+
+    /// Only a model the followed site names as an extra can be removed, and
+    /// never the computer's own: not the one it runs (`profile_model`), nor
+    /// the one it was just asked to run and has not turned to yet (`followed`).
+    fn remove_extra(&mut self, model: &str) {
+        let Some(followed) = &self.followed else { return };
+        let own = followed.profile["model"].as_str() == Some(model) || self.profile_model.as_deref() == Some(model);
+        let downloading = matches!(&*self.extra_prep.lock().unwrap(), (m, Prep::Running(_)) if m == model);
+        if own || downloading || !self.is_optional(model) {
+            return;
+        }
+        self.store.set_extra_choice(model, false);
+        if self.ollama.show(model).is_some() {
+            if let Err(e) = self.ollama.delete(model) {
+                self.notice = Some(e.0);
+            }
+            self.extras_read = None;
+        }
+    }
+
     fn facts(&self, id: &str) -> Option<Value> {
         let f = self.ollama.show(id)?;
+        // Ollama says only that a model thinks. One that cannot be told not
+        // to is named so by the site.
+        let always = self.optional().iter().any(|o| o["model"].as_str() == Some(id) && o["thinking"].as_str() == Some("always"));
         Some(json!({
             "id": id,
             "tools": f.tools,
-            "thinking": if f.thinking { "optional" } else { "none" },
+            "thinking": if !f.thinking { "none" } else if always { "always" } else { "optional" },
             "vision": f.vision,
             "context": f.context,
             "loaded_context": self.ollama.loaded_context(id).or_else(|| context_setting(&self.env)),
@@ -789,6 +972,7 @@ fn new_paired(saved: &SavedSite) -> Paired {
         standing: Standing::Starting,
         due: Instant::now(),
         offer: None,
+        optional: Vec::new(),
         answered: false,
     }
 }
@@ -1199,6 +1383,125 @@ mod tests {
         let last = polls(&c).pop().unwrap();
         assert_eq!(last["report"]["own_model"], OWN);
         assert_eq!(last["report"]["state"], "ready");
+    }
+
+    /// A site that also names an extra model, and an Ollama that lists it
+    /// once it was pulled and not after it was deleted.
+    fn with_extra(tag: &str) -> (Agent, Stand, Stand) {
+        let has = Arc::new(AtomicBool::new(false));
+        let ollama = stand(move |path, body| match path {
+            "/api/version" => (200, r#"{"version":"0.0.0"}"#.into()),
+            "/api/tags" if has.load(Ordering::Relaxed) => (200, format!(r#"{{"models":[{{"name":"extra:1b"}},{{"name":"{OWN}:latest"}}]}}"#)),
+            "/api/tags" => (200, format!(r#"{{"models":[{{"name":"{OWN}:latest"}}]}}"#)),
+            "/api/show" if body["model"] == "extra:1b" && !has.load(Ordering::Relaxed) => (404, r#"{"error":"not found"}"#.into()),
+            "/api/show" => (200, r#"{"capabilities":["tools","thinking"],"model_info":{"x.context_length":4096}}"#.into()),
+            "/api/pull" => {
+                has.store(true, Ordering::Relaxed);
+                (200, "{\"status\":\"success\"}\n".into())
+            }
+            "/api/delete" => {
+                has.store(false, Ordering::Relaxed);
+                (200, "{}".into())
+            }
+            _ => (200, "{}".into()),
+        });
+        let site = stand(|path, _| {
+            if !path.ends_with("/ai_host_poll") {
+                return (200, r#"{"data":{}}"#.into());
+            }
+            let extra = json!({"model": "extra:1b", "label": "Extra", "about": "Good at much.", "thinking": "always",
+                "source": {"kind": "ollama", "tag": "extra:1b"}, "download_bytes": 1_000});
+            (200, json!({"data": {"name": "P", "profile": {"key": "k", "model": OWN}, "ollama_env": {}, "job": null, "optional_models": [extra]}}).to_string())
+        });
+        let (mut agent, _) = agent_for(tag, &[&site], &ollama);
+        agent.free_for_tests = Some(1_000_000_000_000);
+        (agent, site, ollama)
+    }
+
+    fn extra_state(agent: &Agent) -> ExtraState {
+        agent.status.lock().unwrap().extras[0].state.clone()
+    }
+
+    #[test]
+    fn an_extra_model_is_asked_about_and_only_a_yes_installs_it() {
+        let (mut agent, site, ollama) = with_extra("extra");
+        steps(&mut agent, 3);
+        assert_eq!(extra_state(&agent), ExtraState::Ask);
+        assert_eq!(calls(&ollama, "/api/pull"), 0, "nothing is fetched unasked");
+
+        agent.command(Command::DeclineExtra("extra:1b".into()));
+        steps(&mut agent, 2);
+        assert_eq!(extra_state(&agent), ExtraState::Available, "a no is not asked again, and can be changed");
+        assert_eq!(calls(&ollama, "/api/pull"), 0);
+        let again = Store::open_with(agent.store.dir(), Box::new(FakeSlot::default())).unwrap();
+        assert_eq!(again.extra_choice("extra:1b"), Some(false), "the answer outlives the app");
+
+        agent.command(Command::InstallExtra("extra:1b".into()));
+        let until = Instant::now() + Duration::from_secs(20);
+        while (agent.status.lock().unwrap().extras[0].state != ExtraState::Installed) && Instant::now() < until {
+            steps(&mut agent, 1);
+        }
+        assert_eq!(extra_state(&agent), ExtraState::Installed);
+        steps(&mut agent, 2);
+        let last = polls(&site).pop().unwrap();
+        assert_eq!(last["report"]["own_model"], OWN, "its own model stays its own");
+        let models = last["report"]["models"].as_array().unwrap().clone();
+        assert_eq!(models.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(), vec![OWN, "extra:1b"]);
+        assert_eq!(models[0]["thinking"], "optional");
+        assert_eq!(models[1]["thinking"], "always", "the site's word that it cannot be told not to think");
+
+        // A question left open from before, closed only now.
+        agent.command(Command::DeclineExtra("extra:1b".into()));
+        steps(&mut agent, 2);
+        assert_eq!(calls(&ollama, "/api/delete"), 0, "turning a question down never removes a model");
+        assert_eq!(extra_state(&agent), ExtraState::Installed);
+        assert_eq!(agent.store.extra_choice("extra:1b"), Some(true), "nor undoes the later yes");
+
+        agent.command(Command::RemoveExtra("extra:1b".into()));
+        steps(&mut agent, 2);
+        assert_eq!(calls(&ollama, "/api/delete"), 1);
+        assert_eq!(extra_state(&agent), ExtraState::Available);
+    }
+
+    #[test]
+    fn an_extra_model_waits_for_room_and_for_the_computers_own_model() {
+        let (mut agent, _site, _ollama) = with_extra("extraroom");
+        agent.free_for_tests = Some(model::DISK_MARGIN_BYTES);
+        steps(&mut agent, 3);
+        assert_eq!(extra_state(&agent), ExtraState::NoRoom(6), "not asked about without room");
+        agent.free_for_tests = Some(model::DISK_MARGIN_BYTES + 1_000);
+        steps(&mut agent, 1);
+        assert_eq!(extra_state(&agent), ExtraState::Ask);
+        assert!(agent.step_extras(None).is_empty(), "nothing is offered before the computer's own model is ready");
+
+    }
+
+    #[test]
+    fn the_computers_own_model_and_one_put_there_by_hand_are_never_removed() {
+        let (mut agent, _site, ollama) = with_extra("extraguard");
+        steps(&mut agent, 3);
+        agent.command(Command::RemoveExtra(OWN.into()));
+        agent.command(Command::RemoveExtra("trial".into()));
+        assert_eq!(calls(&ollama, "/api/delete"), 0, "neither is an extra");
+
+        // A site may name its main model among the extras too. OWN is there
+        // in this Ollama, so only the guards keep it.
+        agent.sites[0].optional.push(json!({"model": OWN}));
+        agent.command(Command::RemoveExtra(OWN.into()));
+        assert_eq!(calls(&ollama, "/api/delete"), 0);
+        // Followed already, while the computer still runs another.
+        agent.profile_model = Some("the-old-one".into());
+        agent.command(Command::RemoveExtra(OWN.into()));
+        assert_eq!(calls(&ollama, "/api/delete"), 0, "the model it was just asked to run");
+        // Still running it, while another is already followed.
+        agent.profile_model = Some(OWN.into());
+        agent.followed.as_mut().unwrap().profile = json!({"model": "the-new-one"});
+        agent.command(Command::RemoveExtra(OWN.into()));
+        assert_eq!(calls(&ollama, "/api/delete"), 0, "the model it still runs");
+        agent.followed = None;
+        agent.profile_model = None;
+        agent.command(Command::RemoveExtra(OWN.into()));
+        assert_eq!(calls(&ollama, "/api/delete"), 0, "nothing while no site is followed");
     }
 
     #[test]
