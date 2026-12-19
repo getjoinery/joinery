@@ -43,7 +43,7 @@
         {
             "key": "muse-glimmer-15-30b",
             "label": "Muse Glimmer 1.5",
-            "about": "It is more accurate than the main model at spotting phishing and at writing code, but takes at least twice as long, and it does not read pictures.",
+            "about": "Better at spotting phishing and writing code, but slower, and it can't read pictures.",
             "min_memory_gb": 32,
             "model": "muse-glimmer-1.5-30b",
             "thinking": "always",

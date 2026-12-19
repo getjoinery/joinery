@@ -315,8 +315,8 @@ mod menu {
             open.push(e.model.clone());
         }
         let question = format!(
-            "Also install {} on this {}? {} It downloads {} GB. Your main model stays the default; each site's admin chooses whether to use this one too, on its Your Computers page.",
-            e.label, os::COMPUTER, e.about, e.download_gb
+            "Also install {}? ({} GB download)\n\n{} Your current model stays the default.",
+            e.label, e.download_gb, e.about
         );
         let model = e.model.clone();
         std::thread::spawn(move || {
