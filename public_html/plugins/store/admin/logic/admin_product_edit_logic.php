@@ -114,8 +114,8 @@ function admin_product_edit_logic(array $input): LogicResult {
 		}
 
 		//MUST BE INTEGER
-		$product->set('pro_expires', (int)$input['pro_expires']);
-		$product->set('pro_prg_product_group_id', (int)$input['pro_prg_product_group_id']);
+		$product->set('pro_expires', (int)($input['pro_expires'] ?? 0));
+		$product->set('pro_prg_product_group_id', (int)($input['pro_prg_product_group_id'] ?? 0));
 
 		//PRICE MUST BE INTEGER
 		if(!empty($input['pro_grp_group_id'])){
@@ -208,11 +208,11 @@ function admin_product_edit_logic(array $input): LogicResult {
 		$editable_fields = array('pro_name', 'pro_description', 'pro_max_purchase_count', 'pro_max_cart_count', 'pro_after_purchase_message','pro_is_active', 'pro_grp_group_id', 'pro_sbt_subscription_tier_id', 'pro_digital_link', 'pro_short_description', 'pro_emt_email_template_id');
 
 		foreach($editable_fields as $field) {
-			$product->set($field, $input[$field]);
+			$product->set($field, $input[$field] ?? null);
 		}
 
 		if(!$product->get('pro_link') || Access::permits(10, $session)){
-			if($input['pro_link']){
+			if(!empty($input['pro_link'])){
 				$product->set('pro_link', $product->create_url($input['pro_link']));
 			}
 			else{

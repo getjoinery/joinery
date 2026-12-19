@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.36 - sets umask 022 first (see install.sh 3.74)
+#                 A password that could not be set is recorded in config/admin_password_not_set, which fails the
+#                 install; any later run that finds user 1 still locked sets it (--admin-password-only does only that)
 # VERSION: 3.35 - JOINERY_BETA_ROOT_ACCESS is no longer read: no setting offers emergency root access
 #                 (specs/remove_emergency_root_access.md)
 # VERSION: 3.34 - An install from a release (RELEASE_MANIFEST lists the installed VERSION file) records the version it put down as
@@ -181,6 +184,9 @@
 set -e
 set +H  # Disable history expansion (prevents ! in passwords from being interpreted)
 
+# What is made here is read by www-data; a restrictive umask (077) made it root-only (see install.sh 3.74).
+umask 022
+
 # Get script directory for finding template files
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -194,6 +200,7 @@ shift 3 || true
 
 # Defaults
 DOCKER_MODE=false
+ADMIN_PASSWORD_ONLY=false
 ACTIVATE_THEME=""
 QUIET=false
 SKIP_DB_VALIDATION=false
@@ -203,6 +210,9 @@ while [[ $# -gt 0 ]]; do
     case $1 in
         --docker-mode)
             DOCKER_MODE=true
+            ;;
+        --admin-password-only)
+            ADMIN_PASSWORD_ONLY=true
             ;;
         --activate)
             ACTIVATE_THEME="$2"
@@ -345,11 +355,178 @@ SQL_RESTORE="${SCRIPT_DIR}/joinery-install.sql.gz"
 
 # Verify required files exist
 for file in "$GLOBALVARS_TEMPLATE" "$SQL_RESTORE"; do
+    # The admin password alone needs neither: the site is already made.
+    [ "$ADMIN_PASSWORD_ONLY" = true ] && continue
     if [ ! -f "$file" ]; then
         log_error "Required file not found: $file"
         exit 1
     fi
 done
+
+# =============================================================================
+# ADMIN PASSWORD
+# =============================================================================
+#
+# The seeded admin account (user 1) carries a locked password ('!'): nobody can
+# sign in until this step gives it one. It runs on a new database, and again on
+# any later run that finds the account still locked, so an install that could
+# not set the password is put right by running it again.
+ADMIN_EMAIL="${JOINERY_ADMIN_EMAIL:-}"
+ADMIN_PW_MARKER="${SITE_ROOT}/config/admin_password_not_set"
+
+admin_account_locked() {
+    [ "$(psql -U postgres -d "$SITENAME" -Atc "SELECT 1 FROM usr_users WHERE usr_user_id = 1 AND usr_password = '!'" 2>/dev/null)" = "1" ]
+}
+
+# The one record of a password that was not set (its reason, one line). The
+# install's summary reads it and fails the install; a restarted container
+# reads it and tries again.
+admin_password_not_set() {  # REASON
+    ( umask 077; printf '%s\n' "$1" > "$ADMIN_PW_MARKER" ) 2>/dev/null || true
+    log_error "No admin password was set: $1"
+    log_error "The admin account is locked: nobody can sign in until it has a password."
+    log_error "Run the install again, which tries once more, or set one by hand:"
+    log_error "  php ${SITE_ROOT}/maintenance_scripts/sysadmin_tools/reset_admin_password.php --user-id=1"
+}
+
+apply_admin_password() {
+    RESET_TOOL="${SITE_ROOT}/maintenance_scripts/sysadmin_tools/reset_admin_password.php"
+
+    if [ ! -f "$RESET_TOOL" ]; then
+        admin_password_not_set "$RESET_TOOL is not in this release"
+    else
+        if [ -n "${JOINERY_ADMIN_PASSWORD:-}" ]; then
+            ADMIN_PASSWORD="$JOINERY_ADMIN_PASSWORD"
+            ADMIN_PASSWORD_SUPPLIED=true
+        else
+            ADMIN_PASSWORD=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c1-24)
+            ADMIN_PASSWORD_SUPPLIED=false
+        fi
+
+        # Handed over in a file, never as an argument — arguments show up in `ps`.
+        ADMIN_PW_FILE=$(mktemp)
+        chmod 600 "$ADMIN_PW_FILE"
+        printf '%s\n' "$ADMIN_PASSWORD" > "$ADMIN_PW_FILE"
+
+        RESET_BASE="--user-id=1 --password-file=$ADMIN_PW_FILE --yes"
+        if [ "$ADMIN_PASSWORD_SUPPLIED" = true ] && [ "${JOINERY_ADMIN_PASSWORD_SHOWN:-}" != "1" ]; then
+            # The owner chose it on the deploy form and nothing wrote it down,
+            # so there is nothing to make them replace at first login. A
+            # generated one is printed to a file and IS replaced, and so is
+            # one a management node generated and shows the owner on a page
+            # (JOINERY_ADMIN_PASSWORD_SHOWN=1).
+            RESET_BASE="$RESET_BASE --chosen"
+        fi
+        RESET_ARGS="$RESET_BASE"
+        if [ -n "$ADMIN_EMAIL" ]; then
+            RESET_ARGS="$RESET_ARGS --set-email=$ADMIN_EMAIL"
+        fi
+
+        RESET_OK=false
+        RESET_OUT=""
+        ADMIN_EMAIL_REFUSED=""
+        if RESET_OUT=$(php "$RESET_TOOL" $RESET_ARGS 2>&1); then
+            RESET_OK=true
+        elif [ -n "$ADMIN_EMAIL" ]; then
+            # The account's save refuses an address whose domain has no mail
+            # and no website, and the tool then writes nothing, which would
+            # leave the seeded locked password: the password goes on alone,
+            # the account stays username-only, and the refusal is said.
+            ADMIN_EMAIL_REFUSED="$(printf '%s\n' "$RESET_OUT" | grep -v '^\s*$' | tail -n 1)"
+            log_error "The admin address $ADMIN_EMAIL was not set: $ADMIN_EMAIL_REFUSED"
+            log_error "Sign in with the username admin and add the address on the account's profile."
+            ADMIN_EMAIL_REFUSED="$ADMIN_EMAIL: $ADMIN_EMAIL_REFUSED"
+            ADMIN_EMAIL=""
+            if RESET_OUT=$(php "$RESET_TOOL" $RESET_BASE 2>&1); then
+                RESET_OK=true
+            fi
+        fi
+
+        if [ "$RESET_OK" = true ]; then
+            log "Per-site admin password applied"
+            rm -f "$ADMIN_PW_MARKER"
+
+            # The owner's name and timezone, when the install was told them
+            # (install.sh site --admin-first-name= ...): the account is not
+            # born "Admin" in UTC and asked for what its owner already gave.
+            # Values arrive from a form somebody typed into, so they reach SQL
+            # as psql variables, never as text in the statement, and a
+            # timezone that is not a zone name is ignored.
+            OWNER_FIRST="$(printf '%s' "${JOINERY_ADMIN_FIRST_NAME:-}" | tr -d '\000-\037' | cut -c1-32)"
+            OWNER_LAST="$(printf '%s' "${JOINERY_ADMIN_LAST_NAME:-}" | tr -d '\000-\037' | cut -c1-32)"
+            OWNER_ZONE="${JOINERY_ADMIN_TIMEZONE:-}"
+            [[ "$OWNER_ZONE" =~ ^[A-Za-z][A-Za-z0-9_+/-]{1,31}$ ]] || OWNER_ZONE=""
+            if [ -n "$OWNER_FIRST" ]; then
+                psql -U postgres -d "$SITENAME" -q -v fn="$OWNER_FIRST" -v ln="$OWNER_LAST" 2>/dev/null <<'SQL' || true
+UPDATE usr_users SET usr_first_name = :'fn', usr_last_name = :'ln' WHERE usr_user_id = 1;
+SQL
+                log "Admin account named for its owner"
+            fi
+            if [ -n "$OWNER_ZONE" ]; then
+                psql -U postgres -d "$SITENAME" -q -v tz="$OWNER_ZONE" 2>/dev/null <<'SQL' || true
+UPDATE usr_users SET usr_timezone = :'tz' WHERE usr_user_id = 1 AND EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = :'tz');
+SQL
+            fi
+            if [ -n "$ADMIN_EMAIL" ]; then
+                log "Admin account address set to $ADMIN_EMAIL"
+            fi
+
+            if [ "$ADMIN_PASSWORD_SUPPLIED" = false ] || [ -n "$ADMIN_EMAIL_REFUSED" ]; then
+                # Nobody chose this password, so it has to be legible somewhere;
+                # and a refused address leaves a login at another address than
+                # the one asked for, whoever chose the password. The install's
+                # summary reads the address from here.
+                CRED_FILE="${SITE_ROOT}/config/admin_credentials.txt"
+                : > "$CRED_FILE"
+                chmod 600 "$CRED_FILE"
+                chown root:root "$CRED_FILE" 2>/dev/null || true
+                {
+                    printf 'Joinery admin login for %s\n\n' "$SITENAME"
+                    printf 'URL:      http://%s/login\n' "$DOMAIN"
+                    printf 'Username: admin\n'
+                    if [ -n "$ADMIN_EMAIL" ]; then
+                        printf 'Email:    %s\n' "$ADMIN_EMAIL"
+                    fi
+                    if [ "$ADMIN_PASSWORD_SUPPLIED" = false ]; then
+                        printf 'Password: %s\n\n' "$ADMIN_PASSWORD"
+                        printf 'You are asked to choose a new password at first sign-in.\n'
+                    else
+                        printf '\nThe password is the one supplied at install time.\n'
+                    fi
+                    if [ -n "$ADMIN_EMAIL_REFUSED" ]; then
+                        printf 'The address asked for was not set (%s); change it on the account'"'"'s profile.\n' "$ADMIN_EMAIL_REFUSED"
+                    fi
+                    printf 'Delete this file once you have signed in.\n\n'
+                } > "$CRED_FILE"
+                # The first-task paragraph is appended by the OPTIONAL SERVICES
+                # section below, which knows whether email was set up here.
+                log "Admin credentials written to $CRED_FILE (mode 600)"
+            fi
+        else
+            admin_password_not_set "$(printf '%s\n' "$RESET_OUT" | grep -v '^\s*$' | tail -n 1)"
+        fi
+
+        rm -f "$ADMIN_PW_FILE"
+        # Both copies: this script starts cron in a container, and a daemon
+        # keeps the environment it was started with for as long as it runs.
+        unset ADMIN_PASSWORD JOINERY_ADMIN_PASSWORD
+    fi
+}
+
+# A container that started with the account still locked runs only this step.
+if [ "$ADMIN_PASSWORD_ONLY" = true ]; then
+    # shellcheck source=_pg_admin.sh
+    . "${SCRIPT_DIR}/_pg_admin.sh"
+    if ! pg_admin_auth; then
+        log_error "root cannot sign in to PostgreSQL as postgres; the admin password was not tried again"
+    elif admin_account_locked; then
+        apply_admin_password
+    else
+        rm -f "$ADMIN_PW_MARKER"
+        log "The admin account already has a password."
+    fi
+    exit 0
+fi
 
 # =============================================================================
 # DIRECTORY CREATION
@@ -464,6 +641,13 @@ DB_EXISTS=false
 if psql -U postgres -lqt 2>/dev/null | cut -d \| -f 1 | grep -qw "$SITENAME"; then
     DB_EXISTS=true
     log "Database '$SITENAME' already exists. Skipping creation and restore."
+fi
+
+# A database from a run that could not give the admin account a password.
+ADMIN_LOCKED=false
+if [ "$DB_EXISTS" = true ] && admin_account_locked; then
+    ADMIN_LOCKED=true
+    log "The admin account has no password yet; setting one."
 fi
 
 if [ "$DB_EXISTS" = false ]; then
@@ -608,133 +792,8 @@ fi
 # where the only account on the site is unrecoverable. With none, the account
 # is the username admin with no email: it signs in by username, and resets its
 # password from the server (reset_admin_password.php) until it has an address.
-ADMIN_EMAIL="${JOINERY_ADMIN_EMAIL:-}"
-
-if [ "$DB_EXISTS" = false ]; then
-    RESET_TOOL="${SITE_ROOT}/maintenance_scripts/sysadmin_tools/reset_admin_password.php"
-
-    if [ ! -f "$RESET_TOOL" ]; then
-        log_error "Warning: $RESET_TOOL not found — the seeded admin password is still in place."
-        log_error "Set one before exposing this site."
-    else
-        if [ -n "${JOINERY_ADMIN_PASSWORD:-}" ]; then
-            ADMIN_PASSWORD="$JOINERY_ADMIN_PASSWORD"
-            ADMIN_PASSWORD_SUPPLIED=true
-        else
-            ADMIN_PASSWORD=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c1-24)
-            ADMIN_PASSWORD_SUPPLIED=false
-        fi
-
-        # Handed over in a file, never as an argument — arguments show up in `ps`.
-        ADMIN_PW_FILE=$(mktemp)
-        chmod 600 "$ADMIN_PW_FILE"
-        printf '%s\n' "$ADMIN_PASSWORD" > "$ADMIN_PW_FILE"
-
-        RESET_BASE="--user-id=1 --password-file=$ADMIN_PW_FILE --yes"
-        if [ "$ADMIN_PASSWORD_SUPPLIED" = true ] && [ "${JOINERY_ADMIN_PASSWORD_SHOWN:-}" != "1" ]; then
-            # The owner chose it on the deploy form and nothing wrote it down,
-            # so there is nothing to make them replace at first login. A
-            # generated one is printed to a file and IS replaced, and so is
-            # one a management node generated and shows the owner on a page
-            # (JOINERY_ADMIN_PASSWORD_SHOWN=1).
-            RESET_BASE="$RESET_BASE --chosen"
-        fi
-        RESET_ARGS="$RESET_BASE"
-        if [ -n "$ADMIN_EMAIL" ]; then
-            RESET_ARGS="$RESET_ARGS --set-email=$ADMIN_EMAIL"
-        fi
-
-        RESET_OK=false
-        RESET_OUT=""
-        ADMIN_EMAIL_REFUSED=""
-        if RESET_OUT=$(php "$RESET_TOOL" $RESET_ARGS 2>&1); then
-            RESET_OK=true
-        elif [ -n "$ADMIN_EMAIL" ]; then
-            # The account's save refuses an address whose domain has no mail
-            # and no website, and the tool then writes nothing, which would
-            # leave the seeded locked password: the password goes on alone,
-            # the account stays username-only, and the refusal is said.
-            ADMIN_EMAIL_REFUSED="$(printf '%s\n' "$RESET_OUT" | grep -v '^\s*$' | tail -n 1)"
-            log_error "The admin address $ADMIN_EMAIL was not set: $ADMIN_EMAIL_REFUSED"
-            log_error "Sign in with the username admin and add the address on the account's profile."
-            ADMIN_EMAIL_REFUSED="$ADMIN_EMAIL: $ADMIN_EMAIL_REFUSED"
-            ADMIN_EMAIL=""
-            if RESET_OUT=$(php "$RESET_TOOL" $RESET_BASE 2>&1); then
-                RESET_OK=true
-            fi
-        fi
-
-        if [ "$RESET_OK" = true ]; then
-            log "Per-site admin password applied"
-
-            # The owner's name and timezone, when the install was told them
-            # (install.sh site --admin-first-name= ...): the account is not
-            # born "Admin" in UTC and asked for what its owner already gave.
-            # Values arrive from a form somebody typed into, so they reach SQL
-            # as psql variables, never as text in the statement, and a
-            # timezone that is not a zone name is ignored.
-            OWNER_FIRST="$(printf '%s' "${JOINERY_ADMIN_FIRST_NAME:-}" | tr -d '\000-\037' | cut -c1-32)"
-            OWNER_LAST="$(printf '%s' "${JOINERY_ADMIN_LAST_NAME:-}" | tr -d '\000-\037' | cut -c1-32)"
-            OWNER_ZONE="${JOINERY_ADMIN_TIMEZONE:-}"
-            [[ "$OWNER_ZONE" =~ ^[A-Za-z][A-Za-z0-9_+/-]{1,31}$ ]] || OWNER_ZONE=""
-            if [ -n "$OWNER_FIRST" ]; then
-                psql -U postgres -d "$SITENAME" -q -v fn="$OWNER_FIRST" -v ln="$OWNER_LAST" 2>/dev/null <<'SQL' || true
-UPDATE usr_users SET usr_first_name = :'fn', usr_last_name = :'ln' WHERE usr_user_id = 1;
-SQL
-                log "Admin account named for its owner"
-            fi
-            if [ -n "$OWNER_ZONE" ]; then
-                psql -U postgres -d "$SITENAME" -q -v tz="$OWNER_ZONE" 2>/dev/null <<'SQL' || true
-UPDATE usr_users SET usr_timezone = :'tz' WHERE usr_user_id = 1 AND EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = :'tz');
-SQL
-            fi
-            if [ -n "$ADMIN_EMAIL" ]; then
-                log "Admin account address set to $ADMIN_EMAIL"
-            fi
-
-            if [ "$ADMIN_PASSWORD_SUPPLIED" = false ] || [ -n "$ADMIN_EMAIL_REFUSED" ]; then
-                # Nobody chose this password, so it has to be legible somewhere;
-                # and a refused address leaves a login at another address than
-                # the one asked for, whoever chose the password. The install's
-                # summary reads the address from here.
-                CRED_FILE="${SITE_ROOT}/config/admin_credentials.txt"
-                : > "$CRED_FILE"
-                chmod 600 "$CRED_FILE"
-                chown root:root "$CRED_FILE" 2>/dev/null || true
-                {
-                    printf 'Joinery admin login for %s\n\n' "$SITENAME"
-                    printf 'URL:      http://%s/login\n' "$DOMAIN"
-                    printf 'Username: admin\n'
-                    if [ -n "$ADMIN_EMAIL" ]; then
-                        printf 'Email:    %s\n' "$ADMIN_EMAIL"
-                    fi
-                    if [ "$ADMIN_PASSWORD_SUPPLIED" = false ]; then
-                        printf 'Password: %s\n\n' "$ADMIN_PASSWORD"
-                        printf 'You are asked to choose a new password at first sign-in.\n'
-                    else
-                        printf '\nThe password is the one supplied at install time.\n'
-                    fi
-                    if [ -n "$ADMIN_EMAIL_REFUSED" ]; then
-                        printf 'The address asked for was not set (%s); change it on the account'"'"'s profile.\n' "$ADMIN_EMAIL_REFUSED"
-                    fi
-                    printf 'Delete this file once you have signed in.\n\n'
-                } > "$CRED_FILE"
-                # The first-task paragraph is appended by the OPTIONAL SERVICES
-                # section below, which knows whether email was set up here.
-                log "Admin credentials written to $CRED_FILE (mode 600)"
-            fi
-        else
-            log_error "Warning: could not apply a per-site admin password: $(printf '%s\n' "$RESET_OUT" | grep -v '^\s*$' | tail -n 1)"
-            log_error "The seeded default is still in place — run"
-            log_error "  $RESET_TOOL"
-            log_error "before exposing this site."
-        fi
-
-        rm -f "$ADMIN_PW_FILE"
-        # Both copies: this script starts cron in a container, and a daemon
-        # keeps the environment it was started with for as long as it runs.
-        unset ADMIN_PASSWORD JOINERY_ADMIN_PASSWORD
-    fi
+if [ "$DB_EXISTS" = false ] || [ "$ADMIN_LOCKED" = true ]; then
+    apply_admin_password
 fi
 
 # =============================================================================

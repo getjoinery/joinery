@@ -83,7 +83,7 @@ class NodeRemoval {
 	/** The account a node's machine is in, in words: the account's own name when a record names it. */
 	public static function account_label(ManagedNode $node): string {
 		$account = HeldCloudAccounts::node_account($node);
-		return $account !== null ? $account->label() : CloudAccounts::hosted_at_label(CloudAccounts::hosted_at($node));
+		return $account !== null ? $account->label() : CloudAccounts::hosted_at_text($node);
 	}
 
 	/**

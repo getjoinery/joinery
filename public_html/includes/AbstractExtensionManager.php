@@ -14,6 +14,9 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream() refuses at the door when
  * called under the web server.
  *
+ * @version 1.15 - a fetched extension is extracted under umask 022, whatever the caller's; the status a cleared row
+ *                takes is the subclass's own (statusWhenNotStaleSql()), so a theme goes back to active or installed
+ * @version 1.14 - a sync clears the stale flag of an extension the source advertises again (clearStaleAdvertised())
  * @version 1.13 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.12 - installFromZip() and installFromTarGz() removed: nothing called them, and
  *                utils/install_extension.php is the one install path
@@ -370,15 +373,20 @@ abstract class AbstractExtensionManager {
             @unlink($temp_file);
             throw new Exception("refreshFromUpstream: could not make a working directory for '$name'");
         }
+        // The code tree is 644/755: a caller's umask 077 left a fetched
+        // extension 0700, unreadable to the web-user step that installs it.
+        $old_umask = umask(022);
         try {
             $phar = new PharData($temp_file);
             $phar->extractTo($work, null, true);
         } catch (Exception $e) {
+            umask($old_umask);
             @unlink($temp_file);
             PathHelper::deleteTree($work);
             error_log("refreshFromUpstream: extract failed for '$name': " . $e->getMessage());
             return false;
         }
+        umask($old_umask);
         @unlink($temp_file);
 
         $fetched = $work . '/' . $name;
@@ -704,6 +712,7 @@ abstract class AbstractExtensionManager {
         $stale_marked = 0;
         if (isset($options['source_manifest']) && is_array($options['source_manifest'])) {
             $stale_marked = $this->markStaleAgainstManifest($options['source_manifest']);
+            $this->clearStaleAdvertised($options['source_manifest']);
         }
 
         return array(
@@ -867,6 +876,47 @@ abstract class AbstractExtensionManager {
 
         $dblink = DbConnector::get_instance()->get_db_link();
         $q = $dblink->prepare($sql);
+        $q->execute([$literal]);
+        return $q->rowCount();
+    }
+
+    /**
+     * The status a row takes when it stops being stale, as a SQL expression
+     * over the subclass's own columns and in its own words (a plugin is
+     * 'active' or 'inactive', a theme 'active' or 'installed'). NULL (the
+     * default) means the manager clears no stale flag.
+     *
+     * @return string|null
+     */
+    protected function statusWhenNotStaleSql() {
+        return null;
+    }
+
+    /**
+     * A row flagged 'stale' whose name the source advertises again is not
+     * stale: it goes back to the status its own switch says
+     * (statusWhenNotStaleSql()). An empty
+     * manifest clears nothing.
+     *
+     * @param string[] $source_names Extension names present in the source manifest
+     * @return int Number of rows cleared
+     */
+    protected function clearStaleAdvertised(array $source_names) {
+        $status_sql = $this->statusWhenNotStaleSql();
+        if ($source_names === array() || $status_sql === null) {
+            return 0;
+        }
+        $model_class = $this->model_class;
+        $table = $model_class::$tablename;
+        $prefix = $this->table_prefix;
+        $sql = "UPDATE {$table}
+                   SET {$prefix}_status = {$status_sql}
+                 WHERE {$prefix}_status = 'stale'
+                   AND {$prefix}_name = ANY(?)";
+        $literal = '{' . implode(',', array_map(function ($n) {
+            return '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], (string)$n) . '"';
+        }, $source_names)) . '}';
+        $q = DbConnector::get_instance()->get_db_link()->prepare($sql);
         $q->execute([$literal]);
         return $q->rowCount();
     }

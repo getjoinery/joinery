@@ -33,6 +33,8 @@
  * site's are the same thing at the provider, so they must not be read by two
  * pieces of code that can drift apart.
  *
+ * @version 1.12 - addSubaccount(): a name the provider says is taken is added once more under a new name, so a
+ *   provision no longer fails every minute on a name it can never have
  * @version 1.11 - listSubaccounts(): every subaccount the account holds, for the operator's audit
  * @version 1.10 - subaccountState(): a subaccount's state as the provider lists it (TestSiteDiscard skips a closed one);
  *   subaccounts/search is read page by page, since it ignores an id and lists every subaccount: a send count
@@ -163,10 +165,24 @@ class Smtp2GoClient {
 	 * never stands at the provider's default even for a moment.
 	 */
 	public function addSubaccount(string $label, int $allowance): string {
-		$data = $this->post('subaccount/add', array(
-			'fullname' => self::subaccountName($label),
-			'limit'    => self::subaccountLimit($allowance),
-		));
+		try {
+			$data = $this->post('subaccount/add', array(
+				'fullname' => self::subaccountName($label),
+				'limit'    => self::subaccountLimit($allowance),
+			));
+		} catch (Smtp2GoException $e) {
+			if (stripos($e->getMessage(), 'already exists') === false) {
+				throw $e;
+			}
+			// A subaccount is never deleted and keeps its name, so a name that is taken (a lost
+			// reply, another site's) is taken for good: this one is added under a new name. An
+			// existing subaccount is never adopted by name, which could join two customers.
+			error_log('Smtp2GoClient: subaccount name taken, adding with a suffix: ' . self::subaccountName($label));
+			$data = $this->post('subaccount/add', array(
+				'fullname' => substr(self::subaccountName($label), 0, 93) . '-' . substr(bin2hex(random_bytes(4)), 0, 6),
+				'limit'    => self::subaccountLimit($allowance),
+			));
+		}
 		$id = self::firstScalar($data, array('subaccount_id', 'id'), array('subaccount', 'subaccounts'));
 		if ($id === '') {
 			throw new Smtp2GoException('The provider created a subaccount but did not say which one.');

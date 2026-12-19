@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 #
 # proxy_default_site.sh - the site a multi-tenant Docker host's proxy answers
-# with for a name it does not serve (specs/multi_tenant_docker_hosts.md WP8).
+# with for a name it does not serve (specs/multi_tenant_docker_hosts.md WP8),
+# and the sandbox the proxy of any host of site containers runs in.
 #
+# Version: 1.2 - sandbox: the sandbox alone, for every host whose Apache only proxies to site containers,
+#               --multi-tenant or not (specs/multi_tenant_host_hardening.md D5: that Apache serves no PHP).
 # Version: 1.1 - the host's Apache runs in a systemd sandbox (apache2.service.d/joinery-sandbox.conf,
 #               specs/multi_tenant_host_hardening.md D5): written here, so host housekeeping converges
 #               it; Apache is started in it from nothing, as at a boot, and must answer both ports, or the sandbox comes back out.
@@ -25,6 +28,13 @@
 #                                   request on both ports; if it does not, the
 #                                   sandbox is removed and Apache restarted
 #                                   without it, and the install fails saying so.
+#   proxy_default_site.sh sandbox   Root. The sandbox alone, on a host whose
+#                                   Apache only passes requests to site
+#                                   containers and has no default site: Apache
+#                                   must then answer on the ports it answered
+#                                   on before, or the sandbox comes back out.
+#                                   Does nothing where Apache runs PHP itself
+#                                   or proxies to no site.
 #   proxy_default_site.sh check     Says whether the default site answers both
 #                                   ports; exit 1 if not.
 #   proxy_default_site.sh conf      Prints the default site's vhost.
@@ -178,13 +188,54 @@ serves_both_ports() {
     return "$ok"
 }
 
+# What Apache answers on each of the two ports, as PORT=STATUS words on one
+# line; a port that answers nothing is left out. A host without the default
+# site has no page of ours to ask for, so what is held to is that Apache
+# answers where it answered before, and no worse.
+answering_ports() {
+    local out="" code
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${HTTP_PORT}/" 2>/dev/null || true)"
+    [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] && out="${HTTP_PORT}=${code}"
+    code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 10 "https://127.0.0.1:${HTTPS_PORT}/" 2>/dev/null || true)"
+    [[ "$code" =~ ^[1-5][0-9][0-9]$ ]] && out="${out:+$out }${HTTPS_PORT}=${code}"
+    printf '%s\n' "$out"
+}
+
+# The same ports answer, and none answers a server error (5xx) where it did
+# not before: an Apache that is up and cannot reach its site container (502,
+# 503) is what a sandbox that takes too much looks like.
+serves_as_before() {  # ANSWERS_BEFORE
+    local now w port before_code ok=0
+    now="$(answering_ports)"
+    [[ "$(printf '%s\n' $1 | cut -d= -f1 | tr '\n' ' ')" == "$(printf '%s\n' $now | cut -d= -f1 | tr '\n' ' ')" ]] || ok=1
+    for w in $now; do
+        port="${w%%=*}"
+        before_code="$(printf '%s\n' $1 | awk -F= -v p="$port" '$1 == p { print $2 }')"
+        [[ "${w#*=}" == 5* && "$before_code" != 5* ]] && ok=1
+    done
+    [[ "$ok" == 0 ]] && return 0
+    say "Apache answered [${1:-nothing}] before the sandbox and [${now:-nothing}] in it"
+    return 1
+}
+
+# Whether this Apache does nothing but pass requests to site containers: it
+# runs no PHP of its own (no PHP module, no PHP-FPM handler) and at least one
+# of its sites proxies to a port on this machine. The sandbox is written for
+# that Apache; one that serves a site's files itself writes where the sandbox
+# would not let it.
+proxies_only() {
+    compgen -G "${APACHE_DIR}/mods-enabled/php*.load" > /dev/null && return 1
+    compgen -G "${APACHE_DIR}/conf-enabled/php*.conf" > /dev/null && return 1
+    grep -qsiE '^[[:space:]]*ProxyPass[[:space:]]+[^[:space:]]+[[:space:]]+https?://(127\.0\.0\.1|localhost)[:/]' "${APACHE_DIR}"/sites-enabled/*.conf
+}
+
 # Writes the sandbox when it is missing or differs, starts Apache in it anew
 # (a reload does not change a unit's sandbox; a stop, unlike a restart, removes
 # the run directories, so the start is a boot's), and takes it back out when
 # Apache then does not serve: a sandbox Apache cannot run under takes every
 # site on the host down, at the latest at the next boot.
-converge_sandbox() {
-    local tmp sha r_sha="" r_at=""
+converge_sandbox() {  # [as-before]: Apache must answer the ports it answered before, whatever sites it has
+    local tmp sha r_sha="" r_at="" mode="${1:-}" before=""
     [[ -n "$ROOT" || -d /run/systemd/system ]] || { say "sandbox: no systemd here; not written"; return 0; }
     tmp="$(mktemp)"
     sandbox_text > "$tmp"
@@ -202,12 +253,14 @@ converge_sandbox() {
         rm -f "$tmp"
         die "Apache did not serve in its sandbox at $(date -u -d "@${r_at}" +%FT%TZ), and that sandbox is not tried again for a day or until it changes; journalctl -u apache2 from then says why"
     fi
+    [[ "$mode" == as-before ]] && before="$(answering_ports)"
     mkdir -p "$(dirname "$SANDBOX_PATH")"
     install -m 0644 "$tmp" "$SANDBOX_PATH"
     rm -f "$tmp"
     systemctl daemon-reload || true
     systemctl stop apache2 || true
-    if systemctl start apache2 && systemctl is-active --quiet apache2 && serves_both_ports; then
+    if systemctl start apache2 && systemctl is-active --quiet apache2 \
+        && { if [[ "$mode" == as-before ]]; then serves_as_before "$before"; else serves_both_ports; fi; }; then
         rm -f "$REFUSED_PATH"
         say "sandbox: written; Apache started in it from nothing, as at a boot, and serves"
         return 0
@@ -300,9 +353,26 @@ do_install() {
     converge_sandbox
 }
 
+# The sandbox alone, for a host that has site containers behind its Apache and
+# no default site (one not built --multi-tenant). Nothing is done, and nothing
+# fails, where there is no such Apache.
+do_sandbox() {
+    [[ -n "$ROOT" || "$EUID" -eq 0 ]] || die "sandbox needs root"
+    if [[ -z "$ROOT" ]] && ! command -v apache2ctl >/dev/null 2>&1; then
+        say "sandbox: no Apache here; not applied"
+        return 0
+    fi
+    if ! proxies_only; then
+        say "sandbox: this Apache is not only a proxy to site containers; not applied"
+        return 0
+    fi
+    converge_sandbox as-before
+}
+
 case "${1:-}" in
     install) do_install ;;
+    sandbox) do_sandbox ;;
     check)   answers_both_ports ;;
     conf)    conf_text ;;
-    *) die "usage: proxy_default_site.sh install|check|conf" ;;
+    *) die "usage: proxy_default_site.sh install|sandbox|check|conf" ;;
 esac

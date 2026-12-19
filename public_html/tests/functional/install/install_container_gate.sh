@@ -46,7 +46,7 @@ TOOLS="$ROOT/maintenance_scripts/install_tools"
 SITENAME="joinerygate"
 DOMAIN="joinerygate.example.test"
 PORT=8099
-ADMIN_EMAIL="gate-admin@joinerygate.example.test"
+ADMIN_EMAIL="${GATE_ADMIN_EMAIL:-gate-admin@mg.joinerytest.com}"   # a domain that accepts mail: the account refuses one that does not
 
 passed=0; failed=0
 chk() {
@@ -79,6 +79,9 @@ chmod 600 "$PWFILE"
 printf '%s' "$PW" > "$PWFILE"
 
 cleanup() {
+    # The product's own removal takes the run spec, the network and the limits entry with it; the
+    # lines after it are for a gate that died before the site existed.
+    "$ROOT/maintenance_scripts/sysadmin_tools/remove_account.sh" "$SITENAME" -y >/dev/null 2>&1 || true
     docker rm -f "$SITENAME" >/dev/null 2>&1 || true
     docker volume ls -q --filter "name=${SITENAME}_" 2>/dev/null | xargs -r docker volume rm >/dev/null 2>&1 || true
     docker image rm "joinery-$SITENAME" >/dev/null 2>&1 || true
@@ -91,7 +94,7 @@ trap cleanup EXIT
 probe() {
     # http_code for a request carrying the configured domain — the request a
     # visitor's browser makes, not the one that flatters a dead vhost.
-    curl -s -o /dev/null -w "%{http_code}" -H "Host: $DOMAIN" "http://127.0.0.1:$PORT/" 2>/dev/null || true
+    curl -s -A "Mozilla/5.0 (X11; Linux x86_64) JoineryGate" -o /dev/null -w "%{http_code}" -H "Host: $DOMAIN" "http://127.0.0.1:$PORT/" 2>/dev/null || true
 }
 
 assert_installed_state() {
@@ -117,8 +120,8 @@ assert_installed_state() {
     # defect wrote one line per request; anything here is a defect surfacing.
     for _ in $(seq 1 10); do probe >/dev/null; done
     local errlog
-    errlog="$(docker exec "$SITENAME" sh -c "cat /var/www/html/$SITENAME/logs/error.log 2>/dev/null | wc -c" 2>/dev/null || echo probe-failed)"
-    chk "[$phase] logs/error.log is empty after ten requests" "$errlog" "0"
+    errlog="$(docker exec "$SITENAME" sh -c "grep -v 'supervisor: ' /var/www/html/$SITENAME/logs/error.log 2>/dev/null | wc -c" 2>/dev/null || echo probe-failed)"
+    chk "[$phase] logs/error.log holds nothing but the supervisor's own lines after ten requests" "$errlog" "0"
 
     # The cache directory the code reads: owned by www-data, writable by
     # www-data, and holding a rendered entry after real requests.

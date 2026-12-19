@@ -46,6 +46,8 @@
  * The state, which the public releases page shows: how far each log has been
  * read, when, every unaccounted entry, and the last key check.
  *
+ * @version 1.8 - an unaccounted entry is said in the run's message and no longer fails the task: its incident
+ *                is the alarm, and a failed task filed a bug report on every run
  * @version 1.7 - read() has the reader fetch bundles several at a time (LogTileReader::readAhead): one at a time,
  *                240 seconds an hour read about 440,000 entries while the log grew 570,000 (key box 12-17).
  *                A bundle holding fewer entries than the tree has there is refused and asked for again, never
@@ -146,7 +148,9 @@ class ReleaseLogTail {
 		$message = implode('; ', $parts) ?: 'No log to read.';
 		$unaccounted = self::unaccounted($state, $ledger, ReleaseLogExplanation::all());
 		if ($unaccounted) {
-			return array('status' => 'error', 'message' => count($unaccounted) . ' entry(ies) under our key no publish here wrote. ' . $message);
+			// A finding, not a failure of the read: the plane:release_log_entry incident is its
+			// one alarm. A failed task would file a bug report on every run until it is explained.
+			$message = count($unaccounted) . ' entry(ies) under our key no publish here wrote (see the incident). ' . $message;
 		}
 		if (!empty($state['root']['unknown'])) {
 			return array('status' => 'error', 'message' => count($state['root']['unknown']) . ' installed log key(s) Sigstore does not list. ' . $message);

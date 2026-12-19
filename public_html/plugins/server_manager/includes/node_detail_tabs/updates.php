@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.20 - a node ahead of what this management node offers is called ahead, not up to date
  * @version 1.19 - a site with a copy shows why it is not updated in place of the Apply Update button
  * @version 1.18 - Publish Release is offered for this management node itself only: another node is upgraded
  *                from here and publishes its own releases from its own Upgrades page
@@ -77,6 +78,7 @@
 	$settings = Globalvars::get_instance();
 	$local_version = $settings->get_setting('system_version') ?: '-';
 	$offer_error = '';
+	$ahead = false;
 	if ($node->is_self() && !DeploymentHelper::isOriginNode()) {
 		$node_version = $local_version;
 		$source = trim((string)$settings->get_setting('upgrade_source'));
@@ -113,6 +115,13 @@
 		$up_to_date = $compare_version === 'unknown' ? null
 			: (($node_version === $compare_version)
 				|| (preg_match('/^\d+\.\d+\.\d+$/', $node_version) && version_compare($node_version, $compare_version) >= 0));
+		// Ahead is not the same as up to date: a node updated from here gets the older release.
+		$ahead = preg_match('/^\d+\.\d+\.\d+$/', $node_version) && preg_match('/^\d+\.\d+\.\d+$/', $compare_version)
+			&& version_compare($node_version, $compare_version) > 0;
+		if ($ahead && $offer_error === '') {
+			$offer_error = 'This node runs ' . $node_version . ', newer than the ' . $compare_version . ' this management node offers. '
+				. 'A node updated from here gets ' . $compare_version . ' until this management node has ' . $node_version . ' to offer.';
+		}
 	}
 
 	$pageoptions = ['title' => 'Version Status'];
@@ -128,6 +137,8 @@
 		<div class="col-md-4">
 			<?php if ($up_to_date === null): ?>
 				<span class="badge bg-secondary">Not known</span>
+			<?php elseif ($ahead): ?>
+				<span class="badge bg-info">Ahead of this management node</span>
 			<?php elseif ($up_to_date): ?>
 				<span class="badge bg-success">Up to date</span>
 			<?php else: ?>

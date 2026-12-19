@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.61 - A host of site containers without the proxy's default site (not --multi-tenant) gets the
+#               proxy's sandbox too (proxy_default_site.sh sandbox). pg_peer_converge skips a cluster that is
+#               down and proves an online one on its own port (_pg_admin.sh 1.3).
 # Version: 1.60 - the list of modules the kernel never loads is RARE_MODULES in _kernel_settings.sh (1.2), which
 #                the host report reads too (never_load); a bundle without that file fails the run and writes
 #                no module list
@@ -1600,6 +1603,16 @@ if [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${APACHE_DIR}/sites-
         printf '%s\n' "${PDS_OUT}" | grep -v -e '^default site: unchanged' -e ': answers$' | sed 's/^/housekeeping: /'
     else
         warn "the proxy's default site: $(printf '%s' "${PDS_OUT}" | tail -3 | tr '\n' ' ')"
+        FAILED=1
+    fi
+elif [[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -d "${APACHE_DIR}/sites-enabled" ]]; then
+    # A host of site containers not built --multi-tenant has no default site,
+    # and the same proxy: it runs in the same sandbox. The script does nothing
+    # where Apache serves a site itself or proxies to none.
+    if PDS_OUT="$(bash "${SCRIPT_DIR}/proxy_default_site.sh" sandbox 2>&1)"; then
+        printf '%s\n' "${PDS_OUT}" | grep -v -e '^sandbox: unchanged' -e 'not applied$' | sed 's/^/housekeeping: /'
+    else
+        warn "the proxy's sandbox: $(printf '%s' "${PDS_OUT}" | tail -3 | tr '\n' ' ')"
         FAILED=1
     fi
 fi

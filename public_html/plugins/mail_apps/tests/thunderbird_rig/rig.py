@@ -25,6 +25,9 @@ import sys
 import urllib.parse
 import urllib.request
 
+# No compiled copies beside the rig: a file the release does not list makes the
+# plugin read as edited on the box the rig ran on.
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import tb  # noqa: E402
 

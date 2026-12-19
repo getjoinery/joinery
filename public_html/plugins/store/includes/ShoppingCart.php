@@ -320,7 +320,7 @@ class ShoppingCart {
 			try {
 				$stripe_helper->get_or_create_price($product_version);
 			} catch (Exception $e) {
-				throw new ShoppingCartException('Unable to process this product: ' . $e->getMessage());
+				throw new ShoppingCartException('Unable to process this product: ' . htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8'));
 			}
 		}
 		
@@ -466,7 +466,7 @@ class ShoppingCart {
 			}
 
 			if ($product_group->get('prg_max_items') && $current_count >= $product_group->get('prg_max_items')) {
-				throw new ShoppingCartException($product_group->get('prg_error'));
+				throw new ShoppingCartException(htmlspecialchars((string)$product_group->get('prg_error'), ENT_QUOTES, 'UTF-8'));
 			}
 		}
 

@@ -338,7 +338,9 @@ check(count(sw_order_ids_for_session($sess_c)) === 1, 'the replay created no sec
 
 $sess_d = 'cs_test_sw_' . $run_id . '_d';
 // A completed order has its lines (Order::is_fulfilled()), as the return leaves it.
-SystemBase::server_initiated_write(function () use ($sess_d, $subscriber, $widget_id) {
+// Registered after its order: teardown runs last-first, and deleting the order first takes the line with it.
+$line_d_id = 0;
+SystemBase::server_initiated_write(function () use ($sess_d, $subscriber, $widget_id, &$line_d_id) {
 	$returned = new Order(NULL);
 	$returned->set('ord_usr_user_id', $subscriber->key);
 	$returned->set('ord_total_cost', 20);
@@ -352,11 +354,12 @@ SystemBase::server_initiated_write(function () use ($sess_d, $subscriber, $widge
 	$line->set('odi_usr_user_id', $subscriber->key);
 	$line->set('odi_price', 20);
 	$line->save();
-	harness_register_row('odi_order_items', 'odi_order_item_id', $line->key);
+	$line_d_id = (int)$line->key;
 });
 foreach (sw_order_ids_for_session($sess_d) as $oid) {
 	harness_register_row('ord_orders', 'ord_order_id', $oid);
 }
+harness_register_row('odi_order_items', 'odi_order_item_id', $line_d_id);
 $payload_d = sw_event('evt_sw_' . $run_id . '_after_return', 'checkout.session.completed', array(
 	'id'                  => $sess_d,
 	'object'              => 'checkout.session',

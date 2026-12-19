@@ -28,6 +28,7 @@ class BasicProductRequirementException extends SystemBaseException {}
  * this site does not register, and an ownership tag on a product with a subscription version. Every
  * writer that calls it keeps those rules: the admin form, the REST create and update, content packs.
  *
+ * @version 1.16 - validate_form() hands back the buyer's data without the form's token and button
  * @version 1.15 - purchase scripts: only core's hook file and ACTIVE plugins' are loaded, and only a
  *                 _product_script function one of them defines is run (product_script_files(),
  *                 available_product_scripts()); a name that is neither is logged and skipped
@@ -757,6 +758,10 @@ public function get_requirement_info($output='text') {
 				$form_display_data = array_merge($form_display_data, $display_data);
 			}
 		}
+
+		// The form's own plumbing is not the buyer's data: the session's token and the button are
+		// never kept with the cart line.
+		unset($form_data['_csrf_token'], $form_data['btn_submit']);
 
 		return array($form_data, $form_display_data);
 	}

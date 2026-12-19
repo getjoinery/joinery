@@ -353,7 +353,9 @@ HK9="$(awk '/^# --- 9\. / { f = 1 } f && (/^# --- [0-9]+\. / && !/^# --- 9\. / |
 chk "housekeeping installs it again, on a host (not a container) whose proxy has it" \
     "$(printf '%s\n' "$HK9" | grep -c 'IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -f "${APACHE_DIR}/sites-available/000-joinery-no-site.conf" ]]')" "1"
 chk "by running proxy_default_site.sh install beside itself" "$(printf '%s\n' "$HK9" | grep -c 'bash "${SCRIPT_DIR}/proxy_default_site.sh" install')" "1"
-chk "and fails the run when it fails" "$(printf '%s\n' "$HK9" | grep -c 'FAILED=1')" "1"
+chk "and fails the run when it fails, as the sandbox alone does" "$(printf '%s\n' "$HK9" | grep -c 'FAILED=1')" "2"
+chk "a host of site containers without the default site gets the sandbox alone" \
+    "$(printf '%s\n' "$HK9" | grep -c 'elif \[\[ "${IN_CONTAINER}" == 0 && "${RUN_SYSTEM}" == 1 && -d "${APACHE_DIR}/sites-enabled" \]\]; then'):$(printf '%s\n' "$HK9" | grep -c 'bash "${SCRIPT_DIR}/proxy_default_site.sh" sandbox')" "1:1"
 eval "$(awk '/^site_displaces_default_site\(\) \{$/,/^}$/' "$INSTALL")"
 for n in 0 0-x 00 00-a 000-a 000-joinery-no-site; do
     chk "install.sh refuses a site named $n" "$(site_displaces_default_site "$n" && echo refused)" "refused"
@@ -416,6 +418,36 @@ echo "=== a configuration Apache refuses puts the mark back ==="
 STUB_CONFIGTEST_RC=1 SUSPENDED_PAGE_ETC="$R/etc" SUSPENDED_PAGE_PROXY="http://127.0.0.1:$P80" bash "$SUS" show sitea > "$T/out.json" 2>/dev/null; rc=$?
 chk "exit 0 with the object: not done, config_refused" "$rc:$(jv "$T/out.json" done):$(jv "$T/out.json" reason)" "0:false:config_refused"
 chk "no mark, no reload, a.test still itself" "$(jv "$T/out.json" suspended):$(calls | grep -c graceful):$(ask a.test)" "false:0:200 SITE_A"
+
+echo "=== sandbox: the sandbox alone, on a host of site containers with no default site ==="
+SBX="$R/etc/systemd/system/apache2.service.d/joinery-sandbox.conf"
+rm -f "$SBX" "$R/var/lib/joinery/apache-sandbox-refused"; : > "$T/calls"
+out="$(bash "$PDS" sandbox 2>&1)"; rc=$?
+chk "exit 0, written, Apache stopped and started in it once" "$rc:$([ -f "$SBX" ] && echo written):$(calls | tr '|' '\n' | grep -c '^systemctl start$')" "0:written:1"
+chk "  held to the ports Apache answered on before, not to the default site's page" "$(printf '%s\n' "$out" | grep -c 'started in it from nothing, as at a boot, and serves')" "1"
+chk "  a.test still answers" "$(ask a.test)" "200 SITE_A"
+: > "$T/calls"
+out="$(bash "$PDS" sandbox 2>&1)"; rc=$?
+chk "again: unchanged, nothing restarted" "$rc:$(printf '%s\n' "$out" | grep -c '^sandbox: unchanged$'):$(calls | grep -c systemctl)" "0:1:0"
+rm -f "$SBX"; mkdir -p "$R/etc/apache2/conf-enabled"; : > "$R/etc/apache2/conf-enabled/php8.5-fpm.conf"; : > "$T/calls"
+out="$(bash "$PDS" sandbox 2>&1)"; rc=$?
+chk "an Apache that runs PHP itself: not applied, nothing restarted, exit 0" "$rc:$(printf '%s\n' "$out" | grep -c 'not applied$'):$([ -e "$SBX" ] && echo present || echo none):$(calls | grep -c systemctl)" "0:1:none:0"
+rm -f "$R/etc/apache2/conf-enabled/php8.5-fpm.conf"
+out="$(STUB_SANDBOX_BREAKS=1 bash "$PDS" sandbox 2>&1)"; rc=$?
+chk "a sandbox Apache cannot run under comes back out here too" "$rc:$(printf '%s\n' "$out" | grep -c 'taken back out'):$([ -e "$SBX" ] && echo present || echo gone)" "1:1:gone"
+settle "200 SITE_A" ask a.test
+chk "  and Apache serves again" "$(ask a.test)" "200 SITE_A"
+
+echo "=== sandbox: what counts as serving as before (reviewer2 I6-a) ==="
+SAB="$(sed -n '/^serves_as_before() {/,/^}/p' "$PDS")"
+sab() { bash -c "say() { :; }; answering_ports() { echo \"$2\"; }; $SAB
+serves_as_before \"$1\"; echo \$?"; }
+chk "the same answers on both ports: serves" "$(sab '80=200 443=200' '80=200 443=200')" "0"
+chk "another status that is no server error: serves" "$(sab '80=200 443=404' '80=302 443=404')" "0"
+chk "a port that answered 200 and answers 503 in the sandbox: does not serve" "$(sab '80=200 443=200' '80=200 443=503')" "1"
+chk "a 502 where there was a 200: does not serve" "$(sab '80=200' '80=502')" "1"
+chk "a port that stopped answering: does not serve" "$(sab '80=200 443=200' '80=200')" "1"
+chk "a server error that was there before is not the sandbox's doing" "$(sab '80=503' '80=503')" "0"
 
 echo
 echo "proxy_default_site gate: $passed passed, $failed failed"

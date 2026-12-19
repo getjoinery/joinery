@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # _pg_admin.sh - root reaches PostgreSQL as postgres by who it is (sourced).
 #
+# VERSION: 1.3 - a stopped cluster is written but not proved, and the proof asks the cluster's own port: a
+#               leftover older cluster beside the running one no longer undoes its line and stops the run
 # VERSION: 1.2 - a config with no database pair at all (dev's release-staging tree) does not hold the line
 # VERSION: 1.1 - reviewer2 build review: the gate holds on a config it cannot read (F26); held sites are given
 #                their role where the peer line is already in force (F24); the account filter and the settle
@@ -202,9 +204,15 @@ _pg_reload() {  # VERSION
     pg_ctlcluster "$1" main reload >/dev/null 2>&1 || service postgresql reload >/dev/null 2>&1
 }
 
+# "online <port>", "down", or "" when it cannot be told (no pg_lsclusters: the proof then asks the default socket).
+_pg_cluster_state() {  # VERSION
+    command -v pg_lsclusters >/dev/null 2>&1 || return 0
+    pg_lsclusters --no-header 2>/dev/null | awk -v v="$1" '$1 == v && $2 == "main" { print ($4 ~ /^online/ ? "online " $3 : "down"); exit }'
+}
+
 pg_peer_converge() {  # FS_ROOT RUN_SYSTEM [ACCOUNT]
     local fs="$1" run_system="$2" account="${3:-}"
-    local pg_dir hba ident ver old changed rc=0 out
+    local pg_dir hba ident ver old changed rc=0 out state port
     for pg_dir in "$fs"/etc/postgresql/*/main; do
         hba="${pg_dir}/pg_hba.conf"
         ident="${pg_dir}/pg_ident.conf"
@@ -233,9 +241,14 @@ pg_peer_converge() {  # FS_ROOT RUN_SYSTEM [ACCOUNT]
         fi
         [[ "$run_system" == 1 ]] || continue
         [[ "$changed" == 1 ]] && _pg_reload "$ver"
+        # A stopped cluster has no sign-in to prove, and the default socket answers for another
+        # cluster: its line stays written for the day it starts.
+        state="$(_pg_cluster_state "$ver")"
+        [[ "$state" == down ]] && continue
+        port=""; [[ "$state" == online\ * ]] && port="${state#online }"
         # The proof: signed in, refused, or no answer at all.
-        pg_isready -q >/dev/null 2>&1 || { rc=1; continue; }
-        if out="$(env -u PGPASSWORD PGPASSFILE=/nonexistent/pgpass psql -w -X -U postgres -d postgres -tAc 'SELECT 1' 2>&1)"; then
+        pg_isready -q ${port:+-p "$port"} >/dev/null 2>&1 || { rc=1; continue; }
+        if out="$(env -u PGPASSWORD PGPASSFILE=/nonexistent/pgpass psql -w -X -U postgres -d postgres ${port:+-p "$port"} -tAc 'SELECT 1' 2>&1)"; then
             continue
         fi
         if [[ "$out" == *"Peer authentication failed"* || "$out" == *"no pg_hba.conf entry"* || "$out" == *"password"* ]]; then

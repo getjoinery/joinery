@@ -18,6 +18,8 @@
  * the machine is gone, so none is left running and billing with nothing
  * watching it. The customer's and elsewhere show on the main tab.
  *
+ * @version 1.4 - hosted_at_known(), hosted_at_text(): Hosted at reads "Not recorded" for a node filed under our
+ *                account by default with nothing that places its machine (a customer's own machine read as ours)
  * @version 1.3 - a node or host made on a plane that holds no cloud account is hosted Elsewhere (new_node_hosted_at,
  *                holds_no_account); a site on a host with no server node is hosted where the host's Hosted at says;
  *                form_hosted_at() for the node and host forms
@@ -189,6 +191,64 @@ class CloudAccounts {
 
 	public static function hosted_at_label(string $value): string {
 		return self::HOSTED_AT[self::normalize_hosted_at($value)];
+	}
+
+	/** What Hosted at reads for a machine nothing places (hosted_at_known()). */
+	const NOT_RECORDED = 'Not recorded';
+
+	/**
+	 * Whether anything says where a node's machine is. A new node is filed
+	 * under this plane's default account so it has a tab to sit on; that
+	 * filing is not a fact about the machine, which may be a customer's own.
+	 * It is known when a person chose it (mgn_hosted_at_stated_time), a
+	 * provision record names its account, or the transfer read found the
+	 * machine in an account this plane reads. A site on a server is known
+	 * when its server is; a host with no server node says so on its own form.
+	 * Filing, the tabs and the removal guard do not read this.
+	 */
+	public static function hosted_at_known($node): bool {
+		if (!$node) {
+			return false;
+		}
+		$host_id = (int)$node->get('mgn_mgh_managed_host_id');
+		if ($host_id) {
+			try {
+				$host = new ManagedHost($host_id, TRUE);
+				if ($host->key && !$host->get('mgh_delete_time')) {
+					$server_id = (int)$host->get('mgh_mgn_managed_node_id');
+					if ($server_id && $server_id !== (int)$node->key) {
+						$server = new ManagedNode($server_id, TRUE);
+						if ($server->key) {
+							return self::own_hosted_at_known($server);
+						}
+					}
+					return true;
+				}
+			} catch (Throwable $e) {
+				// a placement that points at no host: the node stands on its own
+			}
+		}
+		return self::own_hosted_at_known($node);
+	}
+
+	private static function own_hosted_at_known($node): bool {
+		if (!in_array(self::normalize_hosted_at($node->get('mgn_cloud_account')), array(self::MAIN, self::TEST), true)) {
+			return true;
+		}
+		if ($node->get('mgn_hosted_at_stated_time') || (int)$node->get('mgn_mtr_machine_transfer_id')) {
+			return true;
+		}
+		return $node->key && HeldCloudAccounts::node_account($node) !== null;
+	}
+
+	/** Hosted at, in words: the place, or NOT_RECORDED when nothing says. */
+	public static function hosted_at_text($node): string {
+		return self::hosted_at_known($node) ? self::hosted_at_label(self::hosted_at($node)) : self::NOT_RECORDED;
+	}
+
+	/** The Hosted at choices of a form: with a first "Not recorded" for a node nothing places. */
+	public static function form_choices(bool $known): array {
+		return $known ? self::HOSTED_AT : array('' => self::NOT_RECORDED) + self::HOSTED_AT;
 	}
 
 	/**

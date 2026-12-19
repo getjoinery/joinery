@@ -13,6 +13,11 @@ $invoices            = $page_vars['invoices'];
 $session             = SessionControl::get_instance();
 
 $page = new PublicPage();
+if (!empty($page_vars['has_stripe']) && !empty($page_vars['stripe_customer_id'])) {
+    // Update Payment Method is answered with a redirect to Stripe's portal; the browser lets a form be
+    // redirected only where the page said it may.
+    $page->allow_form_action_origin('https://billing.stripe.com');
+}
 $page->public_header([
     'title'         => 'Billing & Payment',
     'is_valid_page' => $is_valid_page ?? false,

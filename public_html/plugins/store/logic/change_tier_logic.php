@@ -238,8 +238,9 @@ function change_tier_logic(array $input): LogicResult {
                     $order->set('ord_total_cost', $product_version->get('prv_version_price'));
                     $order->save();
 
-                    // Mark old order item as cancelled
+                    // Mark old order item as cancelled: it ended with the change, the new line carries the subscription on
                     $current_subscription->set('odi_subscription_cancelled_time', 'now()');
+                    $current_subscription->set('odi_subscription_status', 'canceled');
                     $current_subscription->save();
 
                     // Create new order item
@@ -412,8 +413,9 @@ function change_tier_logic(array $input): LogicResult {
                     $order->set('ord_total_cost', 0); // Credit applied, no charge
                     $order->save();
 
-                    // Mark old order item as cancelled
+                    // Mark old order item as cancelled: it ended with the change, the new line carries the subscription on
                     $current_subscription->set('odi_subscription_cancelled_time', 'now()');
+                    $current_subscription->set('odi_subscription_status', 'canceled');
                     $current_subscription->save();
 
                     // Create new order item

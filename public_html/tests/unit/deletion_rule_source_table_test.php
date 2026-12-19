@@ -16,7 +16,7 @@
  * reflects into DeletionRule's private static resolver.
  * Run: php tests/unit/deletion_rule_source_table_test.php
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -65,5 +65,40 @@ ok('a column not prefixed with the given own_prefix resolves to null',
 
 ok('a column with no underscore-separated remainder resolves to null',
     resolve('evt_id', 'evt') === null);
+
+// --- Every declared rule finds its source table ----------------------------
+// A rule whose column neither resolves by name nor names its source is left
+// out at sync with only a notice, so the delete it describes never happens.
+$unresolved = array();
+$rule_count = 0;
+$root = PathHelper::getIncludePath('');
+foreach (array_merge(glob($root . 'data/*_class.php'), glob($root . 'plugins/*/data/*_class.php')) as $file) {
+    $source = file_get_contents($file);
+    if (!preg_match('/\$foreign_key_actions\s*=\s*(?:array\s*\(|\[)(.*?)(?:\)|\])\s*;/s', $source, $block)) {
+        continue;
+    }
+    if (!preg_match('/static\s+\$prefix\s*=\s*[\'"]([a-z0-9]+)[\'"]/', $source, $own)) {
+        continue;
+    }
+    preg_match_all('/^\s*[\'"]([a-z0-9_]+)[\'"]\s*=>\s*(.*)$/m', $block[1], $rules, PREG_SET_ORDER);
+    foreach ($rules as $rule) {
+        // A rule written over several lines has its own keys (action, message) on lines too.
+        if (strpos($rule[1], $own[1] . '_') !== 0) {
+            continue;
+        }
+        $rule_count++;
+        $from = strpos($block[1], $rule[0]);
+        $rule_text = substr($block[1], $from, strpos($block[1] . "\n\t\t'" . $own[1] . '_', "'" . $own[1] . '_', $from + strlen($rule[0])) - $from);
+        if (strpos($rule_text, 'source_table') !== false || strpos($rule_text, 'source_class') !== false) {
+            continue;
+        }
+        if (resolve($rule[1], $own[1]) === null) {
+            $unresolved[] = basename($file) . ': ' . $rule[1];
+        }
+    }
+}
+ok('the sweep read deletion rules from the data classes (' . $rule_count . ')', $rule_count > 100);
+ok('every deletion rule resolves its source table or names one' . ($unresolved ? ': ' . implode(', ', $unresolved) : ''),
+    $unresolved === array());
 
 harness_finish();

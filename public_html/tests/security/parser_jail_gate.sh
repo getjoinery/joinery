@@ -86,9 +86,10 @@ if grep -aq 'JOINERY_JAIL_INTERFACE=2' "$LAUNCHER"; then
     chk "a run cannot make an unnamed O_TMPFILE file" \
         "$("$LAUNCHER" --scratch=1048576 -- /usr/bin/python3 -I -c 'import os; os.open(os.environ["TMPDIR"], os.O_TMPFILE | os.O_RDWR)' >/dev/null 2>&1 && echo made || echo refused)" "refused"
     # reviewer2 D2: setting the stage marker yourself skips the supervisor,
-    # its deadline and its cap, and named any live run's folder.
+    # its deadline and its cap, and named any live run's folder. Run as root the launcher passes its
+    # uid check and is refused for having no supervisor; run as anyone else, for not being the launcher.
     chk "stage 2 cannot be entered from outside" \
-        "$(JOINERY_JAIL_STAGE=2 JOINERY_JAIL_SCRATCH=/dev/shm/joinery-jail-run.x "$LAUNCHER" --scratch=1024 -- /usr/bin/id -u 2>&1 | grep -c 'started by the launcher itself')" "1"
+        "$(JOINERY_JAIL_STAGE=2 JOINERY_JAIL_SCRATCH=/dev/shm/joinery-jail-run.x "$LAUNCHER" --scratch=1024 -- /usr/bin/id -u 2>&1 | grep -cE 'started by the launcher itself|the supervisor is gone')" "1"
     # reviewer2 D3: root opens the command; nothing about a root-only file
     # leaks, and a FIFO cannot hang the root child.
     chk "a root-only file named as the command says only 'not runnable'" \

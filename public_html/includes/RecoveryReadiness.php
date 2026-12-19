@@ -32,6 +32,7 @@
  * newest live recovery code was made, and a check that predates it proved codes
  * that no longer exist (regenerated, or retired by a key rotation).
  *
+ * @version 1.4.3 - the site's own items read the newest pass by anyone; only vault cards are per user
  * @version 1.4.2 - a passkey wrapping counts as a way in only while its passkey is live and made for this domain
  * @version 1.4.1 - the code check opens once and closes (VaultUnlock::openOnce()); a key holder that did not
  *   answer says so instead of calling the code wrong
@@ -57,17 +58,18 @@ class RecoveryReadiness {
 	 * vault scopes.
 	 */
 	public static function items(SessionControl $session) {
-		$items = array();
+		$site = array();
 		foreach (self::backupItems() as $item) {
-			$items[] = $item;
+			$site[] = $item;
 		}
 		foreach (self::pluginItems() as $item) {
-			$items[] = $item;
+			$site[] = $item;
 		}
-		foreach (self::vaultItems((int)$session->get_user_id()) as $item) {
-			$items[] = $item;
-		}
-		return self::attachLedger($items, (int)$session->get_user_id());
+		// The site's own items (the backup key, the buckets, a plugin's) are facts about the
+		// site: the newest pass counts whoever made it. A member's vault codes are theirs.
+		return array_merge(
+			self::attachLedger($site, null),
+			self::attachLedger(self::vaultItems((int)$session->get_user_id()), (int)$session->get_user_id()));
 	}
 
 	/**

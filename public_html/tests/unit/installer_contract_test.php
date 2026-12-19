@@ -181,7 +181,8 @@ check(strpos($site_init_src, 'if [ "$ADMIN_PASSWORD_SUPPLIED" = false ] || [ -n 
 // (live check 2026-11-27: 'Email: x@joinerytest.com' under a refused address).
 if (preg_match('/^print_admin_login\(\) \{.*?^\}\n/ms', $install_src, $m)) {
 	$tmp = harness_scratch_dir('installer_contract_admin_login');
-	file_put_contents($tmp . '/fn.sh', "YELLOW=; NC=; BLUE=; RED=; GREEN=\nprint_services_outcome() { :; }\n" . $m[0]);
+	preg_match('/^admin_password_not_set_reason\(\) \{.*?^\}\n/ms', $install_src, $reason_fn);
+	file_put_contents($tmp . '/fn.sh', "YELLOW=; NC=; BLUE=; RED=; GREEN=\nprint_services_outcome() { :; }\n" . ($reason_fn[0] ?? '') . $m[0]);
 	file_put_contents($tmp . '/admin_credentials.txt', "Joinery admin login for s\n\nUsername: admin\n\nThe password is the one supplied at install time.\n"
 		. "The address asked for was not set (a@example.invalid: refused); change it on the account's profile.\n");
 	$out = (string)shell_exec('JOINERY_ADMIN_EMAIL=a@example.invalid bash -c ' . escapeshellarg('. ' . $tmp . '/fn.sh; print_admin_login ' . $tmp . '/admin_credentials.txt') . ' 2>&1');
@@ -190,9 +191,51 @@ if (preg_match('/^print_admin_login\(\) \{.*?^\}\n/ms', $install_src, $m)) {
 	unlink($tmp . '/admin_credentials.txt');
 	$out = (string)shell_exec('JOINERY_ADMIN_EMAIL=a@example.invalid bash -c ' . escapeshellarg('. ' . $tmp . '/fn.sh; print_admin_login ' . $tmp . '/admin_credentials.txt') . ' 2>&1');
 	check(strpos($out, 'Email:    a@example.invalid') !== false, 'an accepted address with no credentials file is still named', $out);
+	// An install that could not set the admin password leaves a locked account:
+	// the summary says so and names no login (live check 2026-12-19: an install
+	// ended "complete", printing an address that was never set).
+	file_put_contents($tmp . '/admin_password_not_set', "the tool could not read the site\n");
+	$out = (string)shell_exec('JOINERY_ADMIN_EMAIL=a@example.invalid bash -c ' . escapeshellarg('. ' . $tmp . '/fn.sh; print_admin_login ' . $tmp . '/admin_credentials.txt') . ' 2>&1');
+	check(strpos($out, 'no admin password was set') !== false && strpos($out, 'the tool could not read the site') !== false
+		&& strpos($out, 'Email:') === false && strpos($out, 'reset_admin_password.php --user-id=1') !== false,
+		'a password that was not set is said in the summary with its reason and the command, and no login is named', $out);
+	$out = (string)shell_exec('bash -c ' . escapeshellarg('. ' . $tmp . '/fn.sh; print_admin_login /var/www/html/s/config/admin_credentials.txt "echo exec s cat" "x"') . ' 2>&1');
+	check(strpos($out, 'sudo echo exec -it s php /var/www/html/s/maintenance_scripts/') !== false,
+		'in a container the command to set one runs inside it', $out);
+	unlink($tmp . '/admin_password_not_set');
 } else {
 	check(false, 'print_admin_login is found in install.sh');
 }
+// A locked admin account fails the install, and running it again sets the password.
+check(substr_count($install_src, 'fail_install_admin_password_not_set "$ADMIN_PW_NOT_SET"') === 2
+	&& preg_match('/^fail_install_admin_password_not_set\(\) \{.*?exit 1\n\}/ms', $install_src) === 1,
+	'both site installs (container and bare metal) end with exit 1 when no admin password was set');
+check(strpos($site_init_src, 'if [ "$DB_EXISTS" = false ] || [ "$ADMIN_LOCKED" = true ]; then') !== false
+	&& strpos($site_init_src, 'rm -f "$ADMIN_PW_MARKER"') !== false
+	&& substr_count($site_init_src, 'admin_password_not_set "') === 2,
+	'a later run that finds user 1 still locked sets the password, and both ways of failing are recorded');
+check(strpos($site_init_src, 'seeded default is still in place') === false && strpos($site_init_src, 'seeded admin password is still in place') === false,
+	'a password that was not set is called a locked account, never a default left in place');
+// A --new-site-only install removes the site it could not finish, so it names no site to go back to (reviewer2 I4-a).
+check(substr_count($install_src, 'if [ -n "${NEW_SITE_CLEANUP_NAME:-}" ]; then') >= 2
+	&& strpos($install_src, 'The new site is being removed, as one that did not finish is.') !== false
+	&& strpos($install_src, 'The new site is removed at the end of this run.') !== false,
+	'a new site that got no admin password is said to be removed, with no command for a site about to be gone');
+// The password step alone does not need the seed database or the config template (a container restart).
+check(strpos($site_init_src, '[ "$ADMIN_PASSWORD_ONLY" = true ] && continue') !== false,
+	'--admin-password-only does not stop on the install-only files');
+$secrets_src = (string)file_get_contents(dirname(__DIR__, 3) . '/maintenance_scripts/install_tools/_config_secrets.sh');
+check(substr_count($secrets_src, '( umask 077; : > "${tmp}" ) || return 1') === 2,
+	'a minted key\'s temporary file is unreadable to others before the key is written (reviewer2 I1-a)');
+$site_start_src = (string)file_get_contents(dirname(__DIR__, 3) . '/maintenance_scripts/install_tools/_site_start.sh');
+check(strpos($site_start_src, 'config/admin_password_not_set" ]; then') !== false && strpos($site_start_src, '--docker-mode --admin-password-only') !== false,
+	'a container whose first boot set no admin password tries again at its next start');
+// umask: what the installer makes is read by www-data (live check 2026-12-19:
+// under a caller's umask 077 the password and the plugin bundle failed).
+check(preg_match('/^umask 022$/m', $install_src) === 1 && preg_match('/^umask 022$/m', $site_init_src) === 1,
+	'install.sh and _site_init.sh set umask 022 themselves');
+check(($p = strpos($install_src, '80joinery-retries')) !== false && $p < strpos($install_src, 'apt install -y "${PHP_PACKAGES[@]}"'),
+	'apt is told to retry a failed fetch before the packages are installed');
 // The StackScript's own closing block, the last thing the deployer reads, says
 // the same (live check 2026-11-29: 'Email: claude@joinerytest.com' there under a
 // refused address, while the account signs in only as admin).
@@ -2363,7 +2406,7 @@ check(strpos($init_code, 'FIRST_BOOT_INPUTS="/etc/joinery/first_boot_inputs"') !
     && strpos($init_code, 'export "${_input_name}=${_input#*=}"') !== false
     && preg_match('/(source|\.)\s+"?\$FIRST_BOOT_INPUTS/', $init_code) === 0,
     '_site_init.sh reads the file as data in a container and deletes it once the config is written');
-check(strpos($df_code, "--docker-mode)) && \\\n    { rm -f /etc/joinery/first_boot_inputs 2>/dev/null || : > /etc/joinery/first_boot_inputs || \\\n") !== false
+check(strpos($df_code, "    fi && \\\n    { rm -f /etc/joinery/first_boot_inputs 2>/dev/null || : > /etc/joinery/first_boot_inputs || \\\n") !== false
     && strpos($init_code, 'rm -f "$FIRST_BOOT_INPUTS" 2>/dev/null || : > "$FIRST_BOOT_INPUTS"') !== false
     && strpos($install_nocomment, 'chmod 755 "$INPUTS_STAGE/etc/joinery"') !== false,
     'the start command removes it for a container whose site already existed; a file that cannot be removed is emptied and stops nothing, and its folder arrives as the container root\'s own');

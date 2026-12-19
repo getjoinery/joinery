@@ -8,6 +8,7 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * when a parent record is permanently deleted. Rules are auto-registered during
  * database updates by scanning all model classes for foreign key patterns.
  *
+ * @version 1.6 - registerModelRules() registers nothing pruneOrphanedRules() would drop: a source table no model declares
  * @version 1.5 - registerModelRules() writes nothing when the rules it works out are the ones stored (every sync rewrote them all)
  * @version 1.4 - a sandboxed plugin's model (SandboxRecord) is left out of the prefix map, so its prefix never
  *   becomes a candidate for a core column, and registers its declared rules only; modelPrefixes() and
@@ -176,11 +177,15 @@ class DeletionRule extends SystemBase {
         }
 
         // A rule about a table this database does not have (another plugin's,
-        // not active or not installed here) has no row to act on, and
-        // pruneOrphanedRules() would delete it again. The first sync after
-        // that table exists registers it.
+        // not active or not installed here) has no row to act on, and one about
+        // a table no model on disk declares (a table an absent plugin left
+        // behind) is one pruneOrphanedRules() deletes again on every sync. The
+        // first sync after the table and its model exist registers it.
         $absent = self::tablesAbsentFromDatabase(array_unique(array_column($pending, 1)));
-        $pending = array_values(array_filter($pending, function ($p) use ($absent) { return !isset($absent[$p[1]]); }));
+        $declared = self::getModelRegistry()['all_tables'];
+        $pending = array_values(array_filter($pending, function ($p) use ($absent, $declared) {
+            return !isset($absent[$p[1]]) && isset($declared[$p[1]]);
+        }));
 
         // Every sync and deploy registers every model. When the rules worked out
         // here are the ones already stored, there is nothing to rewrite.

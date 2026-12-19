@@ -804,33 +804,15 @@ abstract class PublicPageBase {
 	private function get_canonical_url() {
 		$settings = Globalvars::get_instance();
 
-		// Get current path without query string
+		// A page is its path. What follows the ? is one visit's state (a coupon,
+		// a campaign tag, a sign-in token, an address), and none of it belongs in
+		// the address a search engine indexes or a shared link carries.
 		$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
-
-		// Define parameters to strip (these don't create unique content)
-		$strip_params = ['offset', 'page', 'page_offset', 'p', '__route'];
-
-		// Get all query parameters except those to strip
-		$filtered_params = [];
-		foreach ($_GET as $key => $value) {
-			if (!in_array($key, $strip_params)) {
-				$filtered_params[$key] = $value;
-			}
-		}
 
 		// Get domain from webDir setting (contains domain only, e.g. 'example.com')
 		$webDir = $settings->get_setting('webDir');
-		$canonical_domain = 'https://' . $webDir;
 
-		// Build canonical URL
-		$canonical = $canonical_domain . $path;
-
-		// Add back non-pagination query parameters if any
-		if (!empty($filtered_params)) {
-			$canonical .= '?' . http_build_query($filtered_params);
-		}
-
-		return $canonical;
+		return 'https://' . $webDir . $path;
 	}
 
 	public function global_includes_top($options=array()){

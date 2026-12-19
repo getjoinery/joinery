@@ -2,6 +2,8 @@
 #
 # _site_start.sh - a site container's start command (specs/site_container_engine.md D6).
 #
+# Version: 1.6 - a site whose first boot could not set the admin password (config/admin_password_not_set) tries
+#                again at each start until it has one (_site_init.sh --admin-password-only)
 # Version: 1.5 - once the site has its config, the first boot's inputs file (/etc/joinery/first_boot_inputs,
 #               put in by install.sh) is removed: a container made for a site that already existed
 #               never runs _site_init.sh, which is what reads and deletes it.
@@ -91,9 +93,14 @@ set +H && \
         echo "The scripts volume predates _pg_admin.sh; root signs in through this image's own peer line"; \
         export PGPASSWORD="${POSTGRES_PASSWORD:-}"; \
     fi && \
-    ([ -f "/var/www/html/${SITENAME}/config/Globalvars_site.php" ] || \
+    if [ ! -f "/var/www/html/${SITENAME}/config/Globalvars_site.php" ]; then \
         (cd "/var/www/html/${SITENAME}/maintenance_scripts/install_tools" && \
-        ./_site_init.sh "${SITENAME}" "" "${DOMAIN_NAME}" --docker-mode)) && \
+        ./_site_init.sh "${SITENAME}" "" "${DOMAIN_NAME}" --docker-mode); \
+    elif [ -f "/var/www/html/${SITENAME}/config/admin_password_not_set" ]; then \
+        (cd "/var/www/html/${SITENAME}/maintenance_scripts/install_tools" && \
+        ./_site_init.sh "${SITENAME}" "" "${DOMAIN_NAME}" --docker-mode --admin-password-only) || \
+            echo "WARNING: the admin password could not be tried again; ${SITENAME}'s admin account is still locked"; \
+    fi && \
     { rm -f /etc/joinery/first_boot_inputs 2>/dev/null || : > /etc/joinery/first_boot_inputs || \
         echo "WARNING: /etc/joinery/first_boot_inputs could not be removed or emptied"; } && \
     chown -R root:root "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" && \

@@ -103,10 +103,16 @@
 
                 <?php if (!empty($page_vars['form_error'])): ?>
                 <div class="alert alert-error jy-product-alert" role="alert">
-                    <?php // Lines joined by <br> in the store's own refusals; each line is text.
-                    echo implode('<br>', array_map(function ($line) {
-                        return htmlspecialchars(trim($line), ENT_QUOTES, 'UTF-8');
-                    }, preg_split('#<br\s*/?>#i', (string)$page_vars['form_error']))); ?>
+                    <?php
+                    if (!empty($page_vars['form_error_is_html'])) {
+                        // The cart's own sentence: its names and addresses are escaped where it is written.
+                        echo $page_vars['form_error'];
+                    } else {
+                        // Lines joined by <br> in a requirement's refusals; each line is text.
+                        echo implode('<br>', array_map(function ($line) {
+                            return htmlspecialchars(trim($line), ENT_QUOTES, 'UTF-8');
+                        }, preg_split('#<br\s*/?>#i', (string)$page_vars['form_error'])));
+                    } ?>
                 </div>
                 <?php endif; ?>
 

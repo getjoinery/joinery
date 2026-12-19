@@ -23,7 +23,7 @@
  * customer's dollars. The account's hai_purchased is the running figure,
  * written in the same transaction as each purchase, refund, expire or adjust.
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
@@ -47,7 +47,8 @@ class HostedAiLedger extends SystemBase {
 		'hal_hai_hosted_ai_account_id' => array('action' => 'cascade'),
 		// History outlives the order line and the operator; the amounts stay.
 		'hal_odi_order_item_id'          => array('action' => 'null'),
-		'hal_purchase_odi_order_item_id' => array('action' => 'null'),
+		// Named for its job, not its source, so the source table is said outright.
+		'hal_purchase_odi_order_item_id' => array('action' => 'null', 'source_table' => 'odi_order_items'),
 		'hal_usr_user_id'                => array('action' => 'null'),
 	);
 

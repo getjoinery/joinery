@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.118 - saving Connection Settings records that a person chose Hosted at; "Not recorded" saves nothing
  * @version 1.117 - top_processes: the Diagnostics tab's Busiest programs button (agent 1.153.0)
  * @version 1.116 - kernel_module: the Diagnostics tab's Kernel module field (agent 1.152.0)
  * @version 1.115 - the settings form saves Deploy order (mgn_rollout_order); a publish reads the node boxes
@@ -1842,7 +1843,12 @@ class NodeDetailActions {
 					$value = $field === 'mgn_uptime_interval_seconds' ? 300 : 0;
 				}
 				if ($field === 'mgn_cloud_account') {
+					// "Not recorded" left as it is: nothing was chosen.
+					if ($value === '') {
+						continue;
+					}
 					$value = CloudAccounts::normalize_hosted_at($value);
+					$node->set('mgn_hosted_at_stated_time', gmdate('Y-m-d H:i:s'));
 				}
 				if ($field === 'mgn_alerts' && !isset(ManagedNode::ALERTS[$value])) {
 					$value = '';

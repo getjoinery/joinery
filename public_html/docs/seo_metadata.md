@@ -20,7 +20,7 @@ A row in `spm_seo_page_metadata` with sparse, all-NULL fields contributes nothin
 - `<title>`
 - `<meta name="description">`
 - `<meta name="robots">` (auto-emits `noindex` when `is_valid_page === false`, the `noindex` option is set, or `spm_noindex` is true)
-- `<link rel="canonical">`
+- `<link rel="canonical">`: the site's address and the request path, with no query string (`og:url` carries the same). A page is identified by its path; what follows the `?` is one visit's state and is never published as the page's address.
 - `<meta property="og:title">`, `og:description`, `og:url`, `og:type`, `og:site_name`, `og:locale`, `og:image`
 - `<meta name="twitter:card">` (auto-selects `summary_large_image` when a preview image is present, otherwise `summary`), `twitter:title`, `twitter:description`, `twitter:image`
 

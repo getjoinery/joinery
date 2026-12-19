@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.91 - mgn_hosted_at_stated_time: when a person chose Hosted at (CloudAccounts::hosted_at_known())
  * @version 1.90 - mgn_agent_root_access is gone: no root password is kept (specs/remove_emergency_root_access.md)
  * @version 1.89 - removing a host's own machine removes its emptied host record even when the machine was not placed on it
  * @version 1.88 - the folder rule reads the Joinery checks: a node with them off can never back up
@@ -362,6 +363,9 @@ class ManagedNode extends SystemBase {
 		// Where the machine is hosted (CloudAccounts::HOSTED_AT): main or test (ours), customer or external.
 		// A node on a host takes the host's.
 		'mgn_cloud_account'       => array('type'=>'varchar(16)'),
+		// When a person chose Hosted at. Empty on a node filed by default, whose Hosted at reads
+		// "Not recorded" until a record or the transfer read places its machine (CloudAccounts::hosted_at_known()).
+		'mgn_hosted_at_stated_time' => array('type'=>'timestamp(6)'),
 		// Whether this node's incidents notify anyone (sends_alerts()): 'on', 'off', or empty for
 		// by where it is hosted, which is off for a box in our test cloud account.
 		'mgn_alerts'              => array('type'=>'varchar(8)'),

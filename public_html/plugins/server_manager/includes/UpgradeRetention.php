@@ -17,6 +17,7 @@
  * A management node also keeps the archive of each release it upgrades to
  * (keep_applied_stream), pruned by the same rules (prune_kept).
  *
+ * @version 1.4 - a node this management node no longer reaches does not hold a release as a rollback target
  * @version 1.3 - keep_applied_stream in place of keep_applied_archive: the archive arrives on an open stream, so the upgrade (root) hands it to a
  *                web-user run and never loads this class itself
  * @version 1.2 - prune_kept counts the newest N across every archive on disk, published or kept: kept ones
@@ -74,6 +75,8 @@ class UpgradeRetention {
 			$nodes = new MultiManagedNode(['deleted' => false], ['mgn_managed_node_id' => 'ASC'], 1000, 0);
 			$nodes->load();
 			foreach ($nodes as $node) {
+				// A node switched off, or whose agent moved to another management node, gets no rollback from here.
+				if (!$node->get('mgn_enabled') || $node->agent_moved_away() !== null) continue;
 				$v = trim((string)$node->get('mgn_joinery_version'));
 				if ($v === '') continue;
 				$name = trim((string)$node->get('mgn_name'));

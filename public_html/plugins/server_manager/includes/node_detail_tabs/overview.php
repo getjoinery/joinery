@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.143 - Hosted at reads "Not recorded" for a node nothing places, and its form offers that until one is chosen
  * @version 1.142 - Remove Permanently of a machine of ours whose agent moved away says it keeps running, and asks for
  *                no confirmation that it was deleted (NodeRemoval 1.9)
  * @version 1.141 - a line for the modules the kernel never loads (host report 1.66 never_load): all refused, or what
@@ -3368,8 +3369,10 @@
 	}
 	// 'Elsewhere' says it is not hosted by us in its own label.
 	$hosted_at = CloudAccounts::hosted_at($node);
-	$conn_row('Hosted at', htmlspecialchars(CloudAccounts::hosted_at_label($hosted_at))
-		. (CloudAccounts::is_ours($node) || $hosted_at === CloudAccounts::EXTERNAL ? '' : ' <span class="text-muted">(not hosted by us)</span>'));
+	$hosted_known = CloudAccounts::hosted_at_known($node);
+	$conn_row('Hosted at', htmlspecialchars(CloudAccounts::hosted_at_text($node))
+		. (!$hosted_known ? ' <span class="text-muted">(nothing says where this machine runs; choose it under Edit Connection Settings)</span>'
+			: (CloudAccounts::is_ours($node) || $hosted_at === CloudAccounts::EXTERNAL ? '' : ' <span class="text-muted">(not hosted by us)</span>')));
 	if ($node->get('mgn_notes')) {
 		$conn_row('Notes', nl2br(htmlspecialchars($node->get('mgn_notes'))));
 	}
@@ -3379,7 +3382,7 @@
 
 	echo '</tbody></table>';
 	$detail_rows[] = array('title' => 'Connection', 'tone' => 'info',
-		'summary' => htmlspecialchars(CloudAccounts::hosted_at_label($hosted_at))
+		'summary' => htmlspecialchars(CloudAccounts::hosted_at_text($node))
 			. ($target ? ' · backups to ' . htmlspecialchars((string)$target->get('bkt_name')) : ''),
 		'body' => ob_get_clean());
 
@@ -3780,8 +3783,8 @@
 	]);
 
 	$formwriter->dropinput('mgn_cloud_account', 'Hosted at', [
-		'options'  => CloudAccounts::HOSTED_AT,
-		'value'    => CloudAccounts::normalize_hosted_at($node->get('mgn_cloud_account')),
+		'options'  => CloudAccounts::form_choices(CloudAccounts::hosted_at_known($node)),
+		'value'    => CloudAccounts::hosted_at_known($node) ? CloudAccounts::normalize_hosted_at($node->get('mgn_cloud_account')) : '',
 		'helptext' => 'Where the machine runs. A machine in one of our accounts is removed for good only once it is deleted at the provider; '
 			. 'one hosted elsewhere keeps running and is simply no longer managed. A site placed on a server is hosted where its server is, whatever this says.',
 	]);

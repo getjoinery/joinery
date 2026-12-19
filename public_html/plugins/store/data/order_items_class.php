@@ -20,6 +20,7 @@ class OrderItemException extends SystemBaseException {}
 /**
  * OrderItem - one line of an order; a subscription line carries its billing state.
  *
+ * @version 1.16 - buyer_notes(): the answers a buyer gave, as text, for the order lists
  * @version 1.15 - odi_receipted_invoice_id and odi_renewal_reminded_for are gone: the receipt and the reminder are
  *                send-once emails on the outbox (specs/email_outbox.md)
  * @version 1.14 - odi_receipted_invoice_id, odi_renewal_reminded_for: what SubscriptionEmails has sent for the line;
@@ -227,6 +228,23 @@ function get_order() {
 
 	function get_raw_data() {
 		return unserialize(base64_decode((string)$this->get('odi_product_info')), ['allowed_classes' => array('Address', 'stdClass')]);
+	}
+
+	/**
+	 * What the buyer answered at the cart, as "Question: answer" text (not escaped; the caller
+	 * escapes). Bookkeeping answers (marked internal) and blank ones are left out.
+	 *
+	 * @return string[]
+	 */
+	function buyer_notes(): array {
+		$notes = array();
+		foreach ((array)$this->get_raw_data() as $value) {
+			if (is_array($value) && isset($value['question'], $value['answer']) && empty($value['internal'])
+					&& !is_array($value['answer']) && trim((string)$value['answer']) !== '') {
+				$notes[] = $value['question'] . ': ' . $value['answer'];
+			}
+		}
+		return $notes;
 	}
 
 	/**

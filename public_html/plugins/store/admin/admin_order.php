@@ -83,6 +83,11 @@
 										</span>
 									<?php elseif($order->get('ord_status') == 1): ?>
 										<span class="badge badge-subtle-warning">Incomplete</span>
+									<?php elseif($order->get('ord_status') == Order::STATUS_ERROR): ?>
+										<span class="badge badge-subtle-danger">Error</span>
+										<?php if($order->get('ord_error')): ?>
+										<div class="text-600 mt-1"><?php echo htmlspecialchars((string)$order->get('ord_error'), ENT_QUOTES, 'UTF-8'); ?></div>
+										<?php endif; ?>
 									<?php else: ?>
 										<span class="badge badge-subtle-secondary">Unknown</span>
 									<?php endif; ?>
@@ -196,7 +201,10 @@
 						if(count($order_data) > 0):
 						?>
 						<div class="ms-3 mt-2 fs-11 text-600">
-							<?php foreach($order_data as $data): ?>
+							<?php foreach($order_data as $data):
+								// The form's own fields, not the buyer's answers (lines saved before the form stopped keeping them carry some).
+								if (in_array($data->get('oir_label'), array('_csrf_token', 'btn_submit', 'product_id', 'product_version'), true)) { continue; }
+							?>
 							<div><?php echo htmlspecialchars($data->get('oir_label')); ?>: <strong><?php echo htmlspecialchars($data->get('oir_answer')); ?></strong></div>
 							<?php endforeach; ?>
 						</div>

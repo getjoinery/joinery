@@ -11,6 +11,7 @@
  * on someone else's machine (specs/ssh_single_bootstrap.md).
  * After save, redirects to node_detail.
  *
+ * @version 1.11 - Hosted at starts at "Not recorded": a node added by hand claims nothing about its machine until chosen
  * @version 1.10 - the choice is Hosted at: our two accounts, the customer's, or elsewhere; it defaults to this plane's
  * @version 1.9 - a cloud account choice (main or test) decides which dashboard tab the site is listed under
  * @version 1.8 - a new node is given its storage space on the target Where new backups go names, once saved
@@ -50,7 +51,12 @@ if ($_POST && isset($_POST['mgn_name'])) {
 				$value = isset($_POST[$field]) ? true : false;
 			}
 			if ($field === 'mgn_cloud_account') {
+				// "Not recorded": the node is filed by default and nothing is claimed about its machine.
+				if ($value === '') {
+					continue;
+				}
 				$value = CloudAccounts::normalize_hosted_at($value);
+				$node->set('mgn_hosted_at_stated_time', gmdate('Y-m-d H:i:s'));
 			}
 			if ($field === 'mgn_ssh_port' && $value === '') {
 				$value = 22;
@@ -159,8 +165,8 @@ $formwriter->textinput('mgn_host', 'SSH Host *', [
 ]);
 
 $formwriter->dropinput('mgn_cloud_account', 'Hosted at', [
-	'options' => CloudAccounts::HOSTED_AT,
-	'value' => CloudAccounts::new_node_hosted_at(),
+	'options' => CloudAccounts::form_choices(false),
+	'value' => CloudAccounts::holds_no_account() ? CloudAccounts::EXTERNAL : '',
 	'helptext' => 'Where the machine runs; our two accounts are also the dashboard\'s tabs, and the others are listed on the Main tab. '
 		. 'A machine in one of our accounts is removed for good only once it is deleted at the provider. A site placed on a host follows its host.',
 ]);

@@ -3,6 +3,7 @@
 # _config_secrets.sh - the per-site secrets that live in {site}/config, and the
 # one definition of how each is minted.
 #
+# Version: 1.3 - a key's temporary file is made 600 before the key is written, whatever the caller's umask
 # Version: 1.2 - an old X25519 site key is no longer moved aside: nothing opens one
 # Version: 1.1 - the backup site key is a 32-byte X-Wing seed; an old 64-byte X25519 keypair is
 #                renamed to backup_site_key.retired and a seed minted (specs/post_quantum_sealing.md R7)
@@ -49,6 +50,9 @@ joinery_mint_secret_box_key() {
     local key tmp
     key="$(joinery_generate_secret_box_key)" || return 1
     tmp="${config_file}.mint.$$"
+    # Made unreadable to others before the key goes in: the mode is set to 640
+    # only at the end, and until then it would be the caller's umask's.
+    ( umask 077; : > "${tmp}" ) || return 1
 
     if grep -q '?>' "${config_file}"; then
         awk -v key="${key}" '
@@ -97,6 +101,8 @@ joinery_mint_backup_site_key() {
     command -v php >/dev/null 2>&1 || return 1
 
     local tmp="${key_file}.mint.$$"
+    # Unreadable to others from its first byte (as above).
+    ( umask 077; : > "${tmp}" ) || return 1
     if ! php -r 'echo base64_encode(random_bytes(32));' > "${tmp}" 2>/dev/null \
        || [[ ! -s "${tmp}" ]]; then
         rm -f "${tmp}"

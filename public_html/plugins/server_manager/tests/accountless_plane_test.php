@@ -24,6 +24,7 @@
  *
  * Run: php tests/run.php test-db --filter=accountless_plane
  *
+ * @version 1.1 - Hosted at reads Not recorded until something places the machine
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -121,6 +122,26 @@ try {
 			'the encryption checklist says the key copy is kept here, not that it is in one of our accounts');
 		$pre = DataRootEncryptionOffer::preconditions($later);
 		check(($pre[0]['label'] ?? '') === 'In one of our accounts', 'one of ours reads In one of our accounts');
+
+		section('Hosted at says Not recorded until something places the machine');
+		check(!CloudAccounts::hosted_at_known($later) && CloudAccounts::hosted_at_text($later) === CloudAccounts::NOT_RECORDED,
+			'a node filed under our account by default, with nothing that places its machine, reads Not recorded');
+		check(CloudAccounts::hosted_at($later) === CloudAccounts::MAIN && CloudAccounts::is_ours($later),
+			'its filing and the removal guard are as before: it may be ours');
+		check(CloudAccounts::hosted_at_known($joined) && CloudAccounts::hosted_at_known($customer)
+			&& CloudAccounts::hosted_at_text($customer) === CloudAccounts::HOSTED_AT[CloudAccounts::CUSTOMER],
+			'Elsewhere and the customer\'s account say where the machine is by themselves');
+		$later->set('mgn_hosted_at_stated_time', gmdate('Y-m-d H:i:s'));
+		$later->save();
+		$later = new ManagedNode((int)$later->key, TRUE);
+		check(CloudAccounts::hosted_at_known($later) && CloudAccounts::hosted_at_text($later) === CloudAccounts::HOSTED_AT[CloudAccounts::MAIN],
+			'once a person chose it, it reads as chosen');
+		check(array_key_first(CloudAccounts::form_choices(false)) === '' && !isset(CloudAccounts::form_choices(true)['']),
+			'the form offers Not recorded only while nothing is known');
+		$actions = (string)file_get_contents(__DIR__ . '/../logic/node_detail_actions_logic.php');
+		$add = (string)file_get_contents(__DIR__ . '/../views/admin/node_add.php');
+		check(substr_count($actions, "\$node->set('mgn_hosted_at_stated_time'") === 1 && substr_count($add, "\$node->set('mgn_hosted_at_stated_time'") === 1,
+			'both node forms record that a person chose Hosted at, and save nothing for Not recorded');
 	}
 } catch (Throwable $e) {
 	check(false, 'uncaught exception', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());

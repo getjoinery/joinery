@@ -151,6 +151,9 @@
 				// get_data() hands back each string already escaped; this is its text.
 				$this_out = Markup::format('%s<br /><b> (Note: %s)</b>', $this_out, html_entity_decode((string)$product_data['comment'], ENT_QUOTES | ENT_HTML401, 'UTF-8'));
 			}
+			foreach($order_item->buyer_notes() as $note){
+				$this_out = Markup::format('%s<br /><b> (Note: %s)</b>', $this_out, $note);
+			}
 
 			$order_items_out[] = $this_out;
 

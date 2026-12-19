@@ -105,7 +105,7 @@ class MachineInventory {
 				'name'      => (string)$node->get('mgn_name'),
 				'address'   => trim((string)$node->get('mgn_host')),
 				'os'        => $os,
-				'hosted_at' => CloudAccounts::hosted_at_label(CloudAccounts::hosted_at($node)),
+				'hosted_at' => CloudAccounts::hosted_at_text($node),
 				'state'     => trim((string)$node->get('mgn_install_state')),
 				// No agent paired: nothing will ever report what it runs.
 				'agent'     => trim((string)$node->get('mgn_agent_public_key')) !== '',

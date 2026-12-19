@@ -6,6 +6,7 @@ require_once(PathHelper::getIncludePath('data/themes_class.php'));
 /**
  * ThemeManager - Manages theme installation, activation, and configuration
  *
+ * @version 1.4 - statusWhenNotStaleSql(): a theme the source lists again goes back from stale to active or installed
  * @version 1.3 - component sync also scans each plugin's views/components/; a plugin component requires its plugin
  * @version 1.2 - writeManifestReceivesUpgrades() moves to the base class so a
  *                plugin's fork mark is written the same way (specs/package_replace_on_upload.md WP3)
@@ -452,6 +453,11 @@ class ThemeManager extends AbstractExtensionManager {
 
         $result['components'] = $this->syncComponentTypes();
         return $result;
+    }
+
+    /** A theme is the active one by thm_is_active; any other is 'installed' (the words activate() writes). */
+    protected function statusWhenNotStaleSql() {
+        return "CASE WHEN thm_is_active THEN 'active' ELSE 'installed' END";
     }
 
     /**

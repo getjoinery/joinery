@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.3 - a cart refusal shows its own link (form_error_is_html)
  * @version 1.2 - store page addresses come from the store's area words (StoreAddress), never written here
  * @version 1.1 - a refused form (a requirement, the amount, the cart) shows the product page again with the
  *   reason above the form and the buyer's answers kept, not an error page
@@ -92,8 +93,9 @@ function product_logic(array $input): LogicResult {
 	// A refused form comes back to this page with the reason above the form
 	// and what the buyer typed still in it, never as an error page that loses
 	// the form. The reason is the store's or a requirement's own sentence.
-	$refused = function (string $message) use (&$page_vars, $input): LogicResult {
+	$refused = function (string $message, bool $is_html = false) use (&$page_vars, $input): LogicResult {
 		$page_vars['form_error'] = $message;
+		$page_vars['form_error_is_html'] = $is_html;
 		$page_vars['prefill_data'] = $_POST;
 		if (isset($input['edit_item_index'])) {
 			$page_vars['edit_item_index'] = intval($input['edit_item_index']);
@@ -210,7 +212,7 @@ function product_logic(array $input): LogicResult {
 			}
 		}
 		catch (ShoppingCartException $e) {
-			return $refused($e->getMessage());
+			return $refused($e->getMessage(), true); // the cart's own sentences carry their own escaped markup
 		}
 
 		$settings = Globalvars::get_instance();

@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#VERSION 3.74 - every run sets umask 022 first: a caller's 077 made the site root, config and the container build context root-only,
+#               so the admin password and the plugin bundle (run as www-data) failed on a fresh install. A site stopped for the port
+#               check is started again on any way out before its container is removed (an answered n, a refusal). apt retries a
+#               failed fetch five times (80joinery-retries). An install whose admin account got no password says so in its summary
+#               and exits 1 (config/admin_password_not_set, written by _site_init.sh); a re-run tries the password again
 #VERSION 3.73 - server and docker turn SSH login off for every account, the sudo account's included: PermitRootLogin no
 #               and DenyUsers * in 00-joinery-root-login.conf, or in a block of their own first in sshd_config where it
 #               has no Include. A run at a terminal shows the note first and goes on only on Confirm
@@ -827,6 +832,11 @@
 set -e  # Exit on error
 set +H  # Disable history expansion (prevents ! in passwords from being interpreted)
 
+# The tree, the container build context and the folders made here are read by
+# www-data; a caller's restrictive umask (077) made them root-only. Secret files
+# are given their own modes where they are written.
+umask 022
+
 # A start that is not a login (a systemd unit, cron, cloud-init) leaves HOME
 # unset, and Composer refuses to run without it: the running account's home
 # stands in, for this script and every one it runs.
@@ -1295,6 +1305,45 @@ print_final() {
 # $1 = path to the credentials file
 # $2 = optional command for reading it (default cat; docker sites need docker exec)
 # $3 = optional command to show the operator for re-reading it later
+# A site install stops a running container before its port check. Until that
+# container is removed, any way out of the run (an answered n, a refusal)
+# starts it again, so the site is left as it was found.
+restart_site_stopped_for_port_check() {
+    local name="${STOPPED_FOR_PORT_CHECK:-}"
+    [ -n "$name" ] || return 0
+    STOPPED_FOR_PORT_CHECK=""
+    if site_engine start "$name" > /dev/null 2>&1; then
+        print_info "$name started again"
+    else
+        print_error "$name could not be started again: $(site_engine_kind) start $name"
+    fi
+}
+
+# What _site_init.sh wrote when it could not give the admin account a password
+# (config/admin_password_not_set, one line: the reason), or nothing.
+#
+# $1 = path to the credentials file (the marker sits beside it)
+# $2 = command prefix to read it (default: cat; pass "docker exec NAME cat")
+admin_password_not_set_reason() {
+    local reader="${2:-cat}"
+    $reader "$(dirname "$1")/admin_password_not_set" 2>/dev/null | head -n 1 || true
+}
+
+# The last word of an install whose admin account has no password: it failed.
+#
+# $1 = the reason (admin_password_not_set_reason); empty returns at once
+fail_install_admin_password_not_set() {
+    [ -n "$1" ] || return 0
+    print_error "The install did not finish: no admin password was set ($1)."
+    if [ -n "${NEW_SITE_CLEANUP_NAME:-}" ]; then
+        # A new site that did not finish is removed whole on the way out.
+        print_error "The new site is being removed, as one that did not finish is. Run this install again once the reason above is put right."
+    else
+        print_error "The admin account is locked, so nobody can sign in. Run this install again: it tries once more."
+    fi
+    exit 1
+}
+
 print_admin_login() {
     local cred_path="$1"
     local reader="${2:-cat}"
@@ -1309,6 +1358,27 @@ print_admin_login() {
     # The address asked for is the account's only when the site did not refuse it
     # (_site_init.sh records a refusal in the credentials file).
     [ -n "$email" ] || [ -n "$refused" ] || email="${JOINERY_ADMIN_EMAIL:-}"
+
+    local not_set=""
+    not_set="$(admin_password_not_set_reason "$cred_path" "$reader")"
+    if [ -n "$not_set" ]; then
+        # Nothing was set, the address included: name no login that does not work.
+        local tool_run="${reader% cat}"
+        [ "$reader" = "cat" ] && tool_run="" || tool_run="${tool_run/ exec / exec -it } "
+        echo -e "Admin login: ${RED}no admin password was set${NC}"
+        echo "  $not_set"
+        if [ -n "${NEW_SITE_CLEANUP_NAME:-}" ]; then
+            # This run removes a new site that did not finish: no command for a site about to be gone.
+            echo "  The new site is removed at the end of this run. Run this install again once the reason is put right."
+        else
+            echo "  The admin account is locked: nobody can sign in until it has a password."
+            echo "  Run this install again, which tries once more, or set one by hand:"
+            echo -e "  ${BLUE}sudo ${tool_run}php $(dirname "$(dirname "$cred_path")")/maintenance_scripts/sysadmin_tools/reset_admin_password.php --user-id=1${NC}"
+        fi
+        echo ""
+        print_services_outcome "$(dirname "$cred_path")/install_services.txt" "$reader"
+        return 0
+    fi
 
     echo "Admin login:"
     echo -e "  Username: ${YELLOW}admin${NC}"
@@ -4274,6 +4344,9 @@ do_server_setup() {
 
     # Update system packages
     print_step "Updating system packages..."
+    # apt retries a fetch that fails (a resolver or mirror blip), with its own
+    # backoff; one failed download otherwise ends the whole install or build.
+    printf 'Acquire::Retries "5";\n' > /etc/apt/apt.conf.d/80joinery-retries
 
     # A maintainer script that needs an answer nobody gave will fail the whole
     # upgrade, and with it the whole install. DEBIAN_FRONTEND=noninteractive
@@ -6267,9 +6340,14 @@ do_site_docker() {
     # causing install.sh to auto-pick a stray alternate port (breaks the
     # domain→port mapping on rebuild). The container-exists block below still
     # runs and does the actual `docker rm` (and --wipe-data if requested).
+    STOPPED_FOR_PORT_CHECK=""
     if site_engine ps --format '{{.Names}}' 2>/dev/null | grep -q "^${SITENAME}$"; then
         print_info "Existing container '${SITENAME}' is running — stopping it before port check"
         site_engine stop "$SITENAME" > /dev/null 2>&1 || true
+        # Until the container is removed below, any way out of this run (an
+        # answered n, a refusal) starts it again: the site is left as found.
+        STOPPED_FOR_PORT_CHECK="$SITENAME"
+        trap restart_site_stopped_for_port_check EXIT
     fi
 
     # Port conflict detection
@@ -6395,6 +6473,7 @@ do_site_docker() {
                 print_warning "Auto-removing existing container AND data volumes (-y --wipe-data)"
                 site_engine stop "$SITENAME" 2>/dev/null || true
                 site_engine rm "$SITENAME" 2>/dev/null || true
+                STOPPED_FOR_PORT_CHECK=""; trap - EXIT
                 remove_site_volumes "$SITENAME"
                 print_success "Existing container and volumes removed"
             else
@@ -6404,6 +6483,7 @@ do_site_docker() {
                 seed_agent_volume "$SITENAME"
                 site_engine stop "$SITENAME" 2>/dev/null || true
                 site_engine rm "$SITENAME" 2>/dev/null || true
+                STOPPED_FOR_PORT_CHECK=""; trap - EXIT
                 print_success "Existing container removed (volumes intact)"
             fi
         else
@@ -6424,6 +6504,7 @@ do_site_docker() {
                 print_info "Stopping and removing existing container and volumes..."
                 site_engine stop "$SITENAME" 2>/dev/null || true
                 site_engine rm "$SITENAME" 2>/dev/null || true
+                STOPPED_FOR_PORT_CHECK=""; trap - EXIT
                 remove_site_volumes "$SITENAME"
                 print_success "Existing container and volumes removed"
             else
@@ -6439,6 +6520,7 @@ do_site_docker() {
                 seed_agent_volume "$SITENAME"
                 site_engine stop "$SITENAME" 2>/dev/null || true
                 site_engine rm "$SITENAME" 2>/dev/null || true
+                STOPPED_FOR_PORT_CHECK=""; trap - EXIT
                 print_success "Existing container removed (volumes intact)"
             fi
         fi
@@ -6839,14 +6921,21 @@ EOF
     local SITE_URL="http://$DOMAIN_NAME:$PORT/"
     [ -n "$WEB_PUBLISH" ] && SITE_URL="$(site_scheme "$DOMAIN_NAME")://$DOMAIN_NAME/"
 
+    # An admin account first boot could not give a password is a failed
+    # install: said in the summary, and the run's last word and exit below.
+    local ADMIN_PW_NOT_SET=""
+    ADMIN_PW_NOT_SET="$(admin_password_not_set_reason "/var/www/html/$SITENAME/config/admin_credentials.txt" "site_engine exec $SITENAME cat")"
+    local SUMMARY_TITLE="Installation Complete!"
+    [ -z "$ADMIN_PW_NOT_SET" ] || SUMMARY_TITLE="Installation did not finish: no admin password was set"
+
     # Summary (always shown, even in quiet mode)
     if [ "$QUIET_MODE" -eq 1 ]; then
         # Minimal summary for quiet mode
         echo ""
-        echo -e "${GREEN}Installation Complete!${NC}"
+        echo -e "${GREEN}${SUMMARY_TITLE}${NC}"
         echo -e "Site: ${GREEN}$SITENAME${NC} | URL: ${GREEN}$SITE_URL${NC}"
     else
-        print_header "Installation Complete!"
+        print_header "$SUMMARY_TITLE"
 
         echo -e "Site Name:        ${GREEN}$SITENAME${NC}"
         echo -e "Domain:           ${GREEN}$DOMAIN_NAME${NC}"
@@ -6880,7 +6969,7 @@ EOF
 
         list_docker_containers
 
-        print_success "Docker site installation complete!"
+        [ -n "$ADMIN_PW_NOT_SET" ] || print_success "Docker site installation complete!"
 
         # Remind about source archive disk usage
         ARCHIVE_SIZE=$(du -sh "$ARCHIVE_ROOT" 2>/dev/null | cut -f1)
@@ -6908,6 +6997,8 @@ EOF
             note_ssl_deferred_if_missing "$DOMAIN_NAME"
         fi
     fi
+
+    fail_install_admin_password_not_set "$ADMIN_PW_NOT_SET"
 }
 
 # start_dormant_container SITENAME COPY_OF COPY_OF_KEY LOOK_SECRET: a made,
@@ -7167,14 +7258,20 @@ do_site_baremetal() {
         fi
     fi
 
+    # As for a container site: a locked admin account is a failed install.
+    local ADMIN_PW_NOT_SET=""
+    ADMIN_PW_NOT_SET="$(admin_password_not_set_reason "/var/www/html/$SITENAME/config/admin_credentials.txt")"
+    local SUMMARY_TITLE="Installation Complete!"
+    [ -z "$ADMIN_PW_NOT_SET" ] || SUMMARY_TITLE="Installation did not finish: no admin password was set"
+
     # Summary (always shown, even in quiet mode)
     if [ "$QUIET_MODE" -eq 1 ]; then
         # Minimal summary for quiet mode
         echo ""
-        echo -e "${GREEN}Installation Complete!${NC}"
+        echo -e "${GREEN}${SUMMARY_TITLE}${NC}"
         echo -e "Site: ${GREEN}$SITENAME${NC} | URL: ${GREEN}$(site_scheme "$DOMAIN_NAME")://$DOMAIN_NAME/${NC}"
     else
-        print_header "Installation Complete!"
+        print_header "$SUMMARY_TITLE"
 
         echo -e "Site Name:        ${GREEN}$SITENAME${NC}"
         echo -e "Domain:           ${GREEN}$DOMAIN_NAME${NC}"
@@ -7201,9 +7298,10 @@ do_site_baremetal() {
 
         list_baremetal_sites
 
-        print_success "Bare-metal site installation complete!"
+        [ -n "$ADMIN_PW_NOT_SET" ] || print_success "Bare-metal site installation complete!"
     fi
 
+    fail_install_admin_password_not_set "$ADMIN_PW_NOT_SET"
 }
 
 #==============================================================================
