@@ -718,7 +718,7 @@
         "password": "Password only",
         "off": "Off"
       },
-      "helptext": "A last resort for a person who lost their password and cannot read the reset email: they publish a TXT record on the domain of their account's email address. Password only: the record resets the password after a one-hour hold, and a second factor the account holds is still asked at sign-in. Password and second factor: an account that holds a second factor can also get past it, after a three-day wait that the account, its recovery address and every top administrator are told about and can stop; its authenticator app is then removed, its passkeys are not. Nothing here opens encrypted content. Off: not offered."
+      "helptext": "Last resort for someone who cannot read the reset email: they publish a TXT record on their email address's domain. Password only: a new password after a one-hour hold. Password and second factor: also removes a lost authenticator app, after a three-day wait the account and top administrators can stop. Never opens encrypted content."
     },
     {
       "name": "totp_issuer_name",
