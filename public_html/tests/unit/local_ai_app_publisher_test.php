@@ -13,6 +13,7 @@
  * upstream and keeps it only when the SHA-256 matches. A small stand-in file
  * plays the .pkg.
  *
+ * @version 1.2 - a pin's `from`: the publishing site fetches what it does not have
  * @version 1.1 - a Windows pin file beside the Mac's
  * @version 1.0
  */
@@ -52,6 +53,44 @@ section('The right file is accepted');
 file_put_contents($served, $bytes);
 $r = LocalAiAppPublisher::publish($site, null, $opts);
 check($r['status'] === LocalAiAppPublisher::STATUS_SKIPPED && file_get_contents($served) === $bytes, 'served and left alone', $r['message']);
+
+section('A publishing site fetches what it does not have from the pin\'s address');
+$from = 'https://builds.example/a/' . $name;
+$pin_from = function ($address) use ($site, $name, $bytes) {
+	file_put_contents($site . '/' . LocalAiAppPublisher::PIN_FILE, json_encode(array(
+		'version' => '0.1.0', 'file' => $name, 'size' => 100, 'sha256' => hash('sha256', $bytes), 'signed' => false, 'from' => $address)));
+};
+$asked_from = array();
+$gives = function ($what) use (&$asked_from) {
+	return array('fetcher' => function ($url, $dest) use (&$asked_from, $what) { $asked_from[] = $url; file_put_contents($dest, $what); });
+};
+$pin_from($from);
+$r = LocalAiAppPublisher::publish($site, null, $gives('other bytes'));
+check($r['status'] === LocalAiAppPublisher::STATUS_SKIPPED && !$asked_from, 'one already served is not fetched', $r['message']);
+unlink($served);
+$r = LocalAiAppPublisher::publish($site, null, $gives('other bytes'));
+check($r['status'] === LocalAiAppPublisher::STATUS_FAILED && !is_file($served) && count(glob(dirname($served) . '/{,.}*.new', GLOB_BRACE)) === 0,
+	'other bytes refuse the publish and leave nothing behind', $r['message']);
+$r = LocalAiAppPublisher::publish($site, null, array('fetcher' => function () { throw new Exception('no answer'); }));
+check($r['status'] === LocalAiAppPublisher::STATUS_FAILED && !is_file($served), 'an address that does not answer refuses it', $r['message']);
+$r = LocalAiAppPublisher::publish($site, null, $gives($bytes));
+check($r['status'] === LocalAiAppPublisher::STATUS_FETCHED && @file_get_contents($served) === $bytes && end($asked_from) === $from,
+	'the named installer is fetched from that address and served', $r['message']);
+// A wrong file already under the name is replaced, and only by the right one.
+file_put_contents($served, 'something else');
+foreach (array('other bytes' => $gives('other bytes'), 'no answer' => array('fetcher' => function () { throw new Exception('no answer'); })) as $case => $with) {
+	$r = LocalAiAppPublisher::publish($site, null, $with);
+	check($r['status'] === LocalAiAppPublisher::STATUS_FAILED && file_get_contents($served) === 'something else',
+		"a wrong file already there, $case: refused and left as it was", $r['message']);
+}
+$r = LocalAiAppPublisher::publish($site, null, $gives($bytes));
+check($r['status'] === LocalAiAppPublisher::STATUS_FETCHED && file_get_contents($served) === $bytes
+	&& count(glob(dirname($served) . '/{,.}*.new', GLOB_BRACE)) === 0, 'a wrong file already there is replaced by the named one', $r['message']);
+foreach (array("https://builds.example/a/x.pkg\n", 'http://builds.example/a/x.pkg', 'file:///etc/passwd', 'https://', '') as $address) {
+	$pin_from($address);
+	$bad_from[$address] = LocalAiAppPublisher::readPin($site . '/' . LocalAiAppPublisher::PIN_FILE);
+}
+check(!array_filter($bad_from), 'an address that is not https is not a pin', json_encode($bad_from));
 
 section('A pin that is not whole refuses');
 file_put_contents($site . '/' . LocalAiAppPublisher::PIN_FILE, '{"file":"../../etc/passwd","sha256":"x","size":1}');

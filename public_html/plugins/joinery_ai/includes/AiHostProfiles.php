@@ -9,6 +9,7 @@
  * Windows, is matched on min_memory_gb; a Windows PC on the profile's
  * `windows` block, and a profile without one is never offered to a PC.
  *
+ * @version 1.5.0 - downloadHtml() shows each installer's SHA-256 and how to compare it
  * @version 1.4.0 - optionalFor(): models offered to a computer beside its own
  * @version 1.3.0 - downloadHtml(true): the brief form, buttons in a row with the detail folded away
  * @version 1.2.0 - forComputer() and shortfall() (Windows PCs by card and memory); installers() per platform
@@ -237,7 +238,7 @@ class AiHostProfiles {
 				$note .= '<p class="jy-muted">Open the downloaded file. The first time, macOS says it cannot check it: open '
 					. '<em>System Settings &gt; Privacy &amp; Security</em>, choose <em>Open Anyway</em> beside its name, and run it again.</p>';
 			}
-			$notes[$platform] = $note;
+			$notes[$platform] = $note . self::hashHtml($platform, $pin);
 		}
 		if ($brief) {
 			$html = '<p>' . implode(' ', $buttons) . '</p><details><summary class="jy-muted">What each computer needs, and opening the download</summary>';
@@ -257,6 +258,17 @@ class AiHostProfiles {
 			$html .= '</p>' . $notes[$platform];
 		}
 		return $html;
+	}
+
+	/** The installer's SHA-256, and the command that gives the downloaded file's. */
+	private static function hashHtml(string $platform, array $pin): string {
+		$how = $platform === 'windows'
+			? array('PowerShell', 'Get-FileHash "$HOME\\Downloads\\' . $pin['file'] . '"')
+			: array('Terminal', 'shasum -a 256 ~/Downloads/' . $pin['file']);
+		return '<details><summary class="jy-muted">Check the download (SHA-256)</summary>'
+			. '<p><code style="overflow-wrap:anywhere">' . htmlspecialchars($pin['sha256']) . '</code></p>'
+			. '<p class="jy-muted">To compare, run this in ' . $how[0] . '. The same letters and numbers mean the file is complete and unchanged; capitals do not matter.</p>'
+			. '<p><code style="overflow-wrap:anywhere">' . htmlspecialchars($how[1]) . '</code></p></details>';
 	}
 
 	/** Stand in for the shipped file; null goes back to it. */

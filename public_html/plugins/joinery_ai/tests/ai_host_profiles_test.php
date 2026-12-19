@@ -160,6 +160,21 @@ check($offered('macos', 32, null, null) === array('muse-glimmer-1.5-30b') && AiH
 check($offered('macos', 24, null, null) === array(), 'a Mac with less memory is not offered it');
 check($offered('windows', 128, 24, $card) === array(), 'nor is a PC: it was never measured on one');
 
+// ---------------------------------------------------------------------------
+section('The hash beside each download');
+// ---------------------------------------------------------------------------
+$pins = AiHostProfiles::installers();
+check(isset($pins['macos'], $pins['windows']), 'both installers are named', implode(', ', array_keys($pins)));
+foreach (array('in full' => AiHostProfiles::downloadHtml(), 'in the setup wizard' => AiHostProfiles::downloadHtml(true)) as $where => $html) {
+	$missing = array();
+	foreach ($pins as $platform => $pin) {
+		$command = $platform === 'windows' ? 'Get-FileHash "$HOME\\Downloads\\' . $pin['file'] . '"' : 'shasum -a 256 ~/Downloads/' . $pin['file'];
+		if (strpos($html, '>' . $pin['sha256'] . '<') === false) $missing[] = "$platform hash";
+		if (strpos($html, '>' . htmlspecialchars($command) . '<') === false) $missing[] = "$platform command";
+	}
+	check(!$missing, "each installer's SHA-256 and the command to compare it are shown $where", implode(', ', $missing));
+}
+
 $env = AiHostProfiles::ollamaEnv();
 check(count($env) === count((array)$raw['ollama_env']), 'every Ollama setting is an OLLAMA_ name');
 check(($env['OLLAMA_NO_CLOUD'] ?? '') === 'true', 'Ollama\'s cloud models are switched off');

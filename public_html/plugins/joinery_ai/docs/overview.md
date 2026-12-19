@@ -1096,6 +1096,10 @@ one when its admin ticks it. A file with `"role": "draft"` is the helper model
 Ollama guesses ahead with, and `"thinking": "always"` marks a model that cannot
 be told not to think.
 
+**Checking a download.** Under each download button, *Check the download* shows
+the installer's SHA-256 from its pin file and the command that gives the
+downloaded file's own, to compare.
+
 **A new version of the app.** Running a newer installer over the app is the whole
 update. It stops the running copy and its Ollama, replaces the program and starts
 it again. The paired sites, the answers about extra models, the downloaded models

@@ -189,9 +189,12 @@ Beside the `.pkg` it writes `local_ai_app.json`: the file name, version, size
 and SHA-256 sites link to. A release of the installer is:
 
 1. Copy `local_ai_app.json` to `public_html/plugins/joinery_ai/` and commit it.
-2. Copy the `.pkg` into `static_files/local_ai/` on the publishing site.
+2. Put the `.pkg` at an https address and add that address to the committed file
+   as `from`. The publishing site fetches it from there when it publishes and
+   keeps it only when its SHA-256 is the committed one. Without `from`, copy the
+   `.pkg` into `static_files/local_ai/` on the publishing site.
 3. Publish. The publish refuses when the `.pkg` the committed file names is not
-   there with that SHA-256 (`LocalAiAppPublisher`).
+   there with that SHA-256 and cannot be fetched (`LocalAiAppPublisher`).
 
 Each build makes different bytes, so the `.pkg` copied and the
 `local_ai_app.json` committed must come from the same build. Signing uses the

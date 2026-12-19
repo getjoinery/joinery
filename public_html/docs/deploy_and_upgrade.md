@@ -517,7 +517,9 @@ Tests: `tests/integration/site_engine_gate.sh` (the host installer and `converge
 The Mac app that runs a site's AI (plugins/joinery_ai/docs/overview.md) ships as
 a `.pkg` built on a Mac, never by the publish. `plugins/joinery_ai/local_ai_app.json`
 names it (file, size, SHA-256), and the publishing site serves the file from
-`static_files/local_ai/`, where the person who built it copies it
+`static_files/local_ai/`. When it is not there yet, the publish fetches it from
+the https address the JSON gives as `from` and keeps it only when the SHA-256
+matches; without a `from`, the person who built it copies it there
 (sync/packaging/README.md § Joinery Local AI). The publish refuses while the
 named file is missing or differs (`LocalAiAppPublisher`), since every site's
 download button would lead nowhere. A republishing site fetches it from its

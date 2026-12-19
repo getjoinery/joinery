@@ -809,7 +809,7 @@
 			publish_output("\nRefusing to publish {$version} — the Joinery Local AI installer the tree names is not served.");
 			publish_output($republish
 				? "Check that upstream serves it under static_files/local_ai/, then publish again. No release was published."
-				: "Copy the installer the Mac or Windows build made into {$full_site_dir}/" . LocalAiAppPublisher::STATIC_SUBDIR . "/, then publish again. No release was published.");
+				: "Fix what the Joinery Local AI line above says: the address the installer is fetched from (from in its JSON file), or copy the installer into {$full_site_dir}/" . LocalAiAppPublisher::STATIC_SUBDIR . "/. Then publish again. No release was published.");
 			exit(1);
 		}
 

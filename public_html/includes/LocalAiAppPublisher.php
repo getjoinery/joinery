@@ -14,9 +14,9 @@
  * the plugin like any other file, and are what every site's download address
  * (utils/local_ai_app.php) and Your Computers page read. The installers
  * themselves are too large for the plugin archive, so they are served from the
- * publishing site's static_files/local_ai/, where the person who built them
- * copies them. Nothing links to one until a release carrying its pin file
- * ships, so the copy can be made at any time before the publish. Every
+ * publishing site's static_files/local_ai/. A pin's `from` (an https address)
+ * says where the publish fetches the installer when it is not there yet; a pin
+ * without one needs the person who built it to copy it there before the publish. Every
  * installer stays there: a site on an older release asks for the one its own
  * code names.
  *
@@ -24,6 +24,9 @@
  * - No pin file in the tree: STATUS_ABSENT.
  * - Each installer a pin names is in static_files/local_ai/ with its SHA-256:
  *   STATUS_SKIPPED.
+ * - One is not, and its pin has a `from`: it is fetched from there and served
+ *   only when its SHA-256 is the pin's: STATUS_FETCHED. The committed hash is
+ *   what is trusted, not the address.
  * - Otherwise STATUS_FAILED, and publish_upgrade.php refuses the release: a
  *   tree naming an installer that is not served would give every site a
  *   download button that leads nowhere.
@@ -36,6 +39,7 @@
  *
  * publish() never throws; it reports a status and the caller decides.
  *
+ * @version 1.2 - a pin's `from`: the publishing site fetches an installer it does not have
  * @version 1.1 - one pin file per platform (PIN_FILES); INSTALLER_PATTERN takes the Windows setup .exe
  * @version 1.0
  */
@@ -82,7 +86,11 @@ class LocalAiAppPublisher {
 			'file' => $files[0] ?? null, 'files' => $files);
 	}
 
-	/** Check, or on a republishing site fetch, the installer one pin file names. */
+	/**
+	 * Check the installer one pin file names; when it is not served yet, fetch
+	 * it: a republishing site from its upstream, a publishing one from the
+	 * pin's `from`.
+	 */
 	private static function publishOne($root, $pin_file, callable $say, array $opts) {
 		$result = function ($status, $message, $file = null) {
 			return array('status' => $status, 'message' => $message, 'file' => $file);
@@ -105,6 +113,10 @@ class LocalAiAppPublisher {
 					throw new Exception('no upgrade_source to fetch ' . $file . ' from');
 				}
 				$url = rtrim($upstream, '/') . '/' . self::STATIC_SUBDIR . '/' . rawurlencode($file);
+			} else {
+				$url = $upstream = $pin['from'];
+			}
+			if ($url !== '') {
 				$fetcher = $opts['fetcher'] ?? array(self::class, 'fetch');
 				self::serve($static_dir, $file, $pin['sha256'], function ($tmp) use ($fetcher, $url) {
 					call_user_func($fetcher, $url, $tmp);
@@ -114,7 +126,7 @@ class LocalAiAppPublisher {
 				return $result(self::STATUS_FETCHED, $msg, $file);
 			}
 			throw new Exception($file . (is_file($static_dir . '/' . $file) ? ' in ' . self::STATIC_SUBDIR . ' is not the file ' . $pin_file . ' names (its SHA-256 differs)'
-				: ' is not in ' . self::STATIC_SUBDIR) . '. Copy the installer its build made into ' . $static_dir . '/, then publish again');
+				: ' is not in ' . self::STATIC_SUBDIR) . '. Copy the installer its build made into ' . $static_dir . '/, or give its https address as from in ' . $pin_file . ', then publish again');
 		} catch (\Throwable $e) {
 			$msg = 'Joinery Local AI: FAILED - ' . $e->getMessage();
 			$say($msg);
@@ -129,18 +141,21 @@ class LocalAiAppPublisher {
 
 	/**
 	 * What a pin file (local_ai_app.json, local_ai_app_windows.json) records,
-	 * or null when it is not whole.
+	 * or null when it is not whole. `from` is '' when the pin gives none; one
+	 * that is not an https address makes the pin not whole.
 	 *
-	 * @return array{version:string, file:string, size:int, sha256:string}|null
+	 * @return array{version:string, file:string, size:int, sha256:string, from:string}|null
 	 */
 	public static function readPin($path) {
 		$v = json_decode((string)@file_get_contents($path), true);
 		if (!is_array($v) || !preg_match(self::INSTALLER_PATTERN, (string)($v['file'] ?? ''))
-			|| !preg_match('/^[0-9a-f]{64}$/', (string)($v['sha256'] ?? '')) || (int)($v['size'] ?? 0) <= 0) {
+			|| !preg_match('/^[0-9a-f]{64}$/', (string)($v['sha256'] ?? '')) || (int)($v['size'] ?? 0) <= 0
+			|| (isset($v['from']) && (!is_string($v['from']) || !preg_match('#^https://[^/\s]+/\S+\z#', $v['from'])))) {
 			return null;
 		}
 		return array('version' => (string)($v['version'] ?? ''), 'file' => (string)$v['file'],
-			'size' => (int)$v['size'], 'sha256' => (string)$v['sha256']);
+			'size' => (int)$v['size'], 'sha256' => (string)$v['sha256'],
+			'from' => (string)($v['from'] ?? ''));
 	}
 
 	/** Put $file into $dir by way of $fill(tmp path), in one rename, only when its hash is $sha. */
