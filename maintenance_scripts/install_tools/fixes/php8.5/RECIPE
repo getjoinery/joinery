@@ -1,3 +1,9 @@
 # Package fix recipe for php8.5 (see ../build.sh for the format).
 # state=none: Ubuntu's own build (8.5.4-0ubuntu1.8) carries every fix; nothing is built or shipped.
 state=none
+# Kept for the next build of this package, which the automatic builder writes from here:
+# php8.5-common is the binary whose .deb holds the changelog (the others link their doc
+# folder to it), and PHP's MySQL tests are left out (no node uses MySQL, and each of
+# mysqli's fake-server tests waits out a 60-second timeout, about 50 minutes a build).
+changelog_from=php8.5-common
+test_skip=ext/mysqli/tests ext/pdo_mysql/tests
