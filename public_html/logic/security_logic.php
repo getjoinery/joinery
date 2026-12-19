@@ -205,6 +205,24 @@ function security_logic(array $input): LogicResult{
 		return LogicResult::redirect('/profile/security');
 	}
 
+	// Adding an authenticator app to an account that already holds a second
+	// factor (a passkey) asks for that factor first: a stolen session must not
+	// be able to enroll a factor of its own and then confirm everything with
+	// it. A no-op for an account with no factor. The confirm step allows 15
+	// minutes, the time it takes to scan the code and type the first one.
+	if ($action === 'start_enable' && !$page_vars['totp_enabled']) {
+		$stepup = $session->require_recent_second_factor('/profile/security');
+		if ($stepup !== null) {
+			return $stepup;
+		}
+	}
+	if ($action === 'confirm_enable' && !$page_vars['totp_enabled']) {
+		$stepup = $session->require_recent_second_factor('/profile/security', 900);
+		if ($stepup !== null) {
+			return $stepup;
+		}
+	}
+
 	if ($action === 'start_enable' && !$page_vars['totp_enabled']) {
 		// 20-byte secret (RFC 4226 recommendation for SHA-1) -> 32 base32
 		// chars, the industry-standard length for manual entry. The library

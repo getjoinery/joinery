@@ -460,6 +460,11 @@ be able to quietly enroll their own key:
   the security page tries a passkey on this device first and otherwise sends
   them to `/profile/verify-stepup`. Revoking a passkey and deactivating one for the
   vault work the same way, which is how the lost one is taken off the account.
+- **An authenticator app** on an account that holds a passkey: requires a
+  recent step-up with that passkey, both to start setup and to confirm it
+  (the confirm step allows 15 minutes). An account with no second factor
+  enrolls with nothing to prove. Pinned by
+  `tests/account_security/totp_enroll_stepup_test.php`.
 - **Vault unlockers** (another passkey wrapping, regenerated recovery codes,
   a passphrase): require an unlocker the vault already has (a passkey, the
   passphrase or a recovery code) presented in the same request as the change,
