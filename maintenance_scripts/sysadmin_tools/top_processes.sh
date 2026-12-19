@@ -6,6 +6,8 @@
 #
 # Usage: bash top_processes.sh          (no arguments)
 #
+# Version: 1.1 - a process that ends while it is being read no longer writes an error into the answer;
+#   after the argument check the error stream is closed off, so no command can write into the answer
 # Version: 1.0 - the top_processes word (specs/agent_recipes_and_vocabulary.md, the 2026-12-18 entry)
 #
 # The question it answers is "why is this machine busy". On 2026-12-18 the
@@ -81,13 +83,17 @@ fi
 # This script's own process is left out of the lists: on a one-processor
 # machine it would otherwise be in the top rows of every answer.
 SELF="$$"
-[[ -n "$FIX" ]] && { SELF=""; read -r SELF < "$FIX/self" 2>/dev/null; }
+[[ -n "$FIX" ]] && { SELF=""; read -r SELF 2>/dev/null < "$FIX/self"; }
 
 now="$(date -u +%s)"
 if [[ $# -ne 0 ]]; then
     echo "Usage: bash top_processes.sh (no arguments)" >&2
     exit 2
 fi
+# From here on nothing but the answer leaves this script. The agent carries the
+# error stream beside the answer, so one stray message from any command below
+# would break the JSON the plane reads.
+exec 2>/dev/null
 if [[ ! -r "$PROC_A/stat" || ! -r "$PROC_A/uptime" ]]; then
     printf '{"read":false,"reason":"unreadable","generated_at":%s}\n' "$now"
     exit 0
@@ -132,7 +138,7 @@ unit_of() {  # PATH
 # How long the machine has been up, in clock ticks.
 uptime_ticks() {  # PROCDIR
     local up=""
-    read -r up _ < "$1/uptime" 2>/dev/null
+    read -r up _ 2>/dev/null < "$1/uptime"
     [[ "$up" =~ ^([0-9]{1,12})\.([0-9]{2})$ ]] || { printf '0'; return; }
     printf '%s' "$(( BASH_REMATCH[1] * TCK + 10#${BASH_REMATCH[2]} * TCK / 100 ))"
 }
@@ -141,7 +147,7 @@ uptime_ticks() {  # PROCDIR
 # interrupts), idle, iowait, steal.
 cpu_totals() {  # PROCDIR
     local label u n s i w q sq st
-    read -r label u n s i w q sq st _ < "$1/stat" 2>/dev/null
+    read -r label u n s i w q sq st _ 2>/dev/null < "$1/stat"
     printf '%s %s %s %s %s' "$(( $(num "${u:-}") + $(num "${n:-}") ))" \
         "$(( $(num "${s:-}") + $(num "${q:-}") + $(num "${sq:-}") ))" \
         "$(num "${i:-}")" "$(num "${w:-}")" "$(num "${st:-}")"
@@ -195,7 +201,7 @@ scan_units() {  # CGROUPDIR A|B
                 fi
                 break
             fi
-        done < "$d/cpu.stat" 2>/dev/null
+        done 2>/dev/null < "$d/cpu.stat"
     done < <(find "$dir" -mindepth 1 -maxdepth 6 -type d \( -name '*.service' -o -name '*.scope' \) -prune -print0 2>/dev/null)
 }
 
@@ -206,7 +212,7 @@ read -r ca_user ca_sys ca_idle ca_wait ca_steal <<< "$(cpu_totals "$PROC_A")"
 p_t0="$(now_ms)"; scan_processes "$PROC_A" A
 u_t0="$(now_ms)"; scan_units "$CGROUP_A" A
 if [[ -n "$FIX" ]]; then
-    read -r FIX_MS < "$FIX/window_ms" 2>/dev/null
+    read -r FIX_MS 2>/dev/null < "$FIX/window_ms"
     [[ "${FIX_MS:-}" =~ ^[1-9][0-9]{0,6}$ ]] || FIX_MS=$((WINDOW_SECONDS * 1000))
 else
     sleep "$WINDOW_SECONDS"
@@ -237,7 +243,7 @@ user_of() {  # PID
     local uid="" k v
     while read -r k v _; do
         [[ "$k" == "Uid:" ]] && { uid="$v"; break; }
-    done < "$PROC_B/$1/status" 2>/dev/null
+    done 2>/dev/null < "$PROC_B/$1/status"
     [[ "$uid" =~ ^[0-9]{1,10}$ ]] || { printf '?'; return; }
     local name=""
     if [[ "$uid" -lt 1000 ]]; then
@@ -250,7 +256,7 @@ unit_of_process() {  # PID
     local line path=""
     while IFS= read -r line; do
         [[ "$line" == 0::* ]] && { path="${line#0::}"; break; }
-    done < "$PROC_B/$1/cgroup" 2>/dev/null
+    done 2>/dev/null < "$PROC_B/$1/cgroup"
     unit_of "$path"
 }
 
@@ -292,11 +298,11 @@ d_all=$(( d_user + d_sys + d_idle + d_wait + d_steal ))
 pct() { [[ $d_all -gt 0 && $1 -ge 0 ]] && printf '%d' "$(( $1 * 100 / d_all ))" || printf '0'; }
 
 cpus="$(getconf _NPROCESSORS_ONLN 2>/dev/null)"
-[[ -n "$FIX" ]] && read -r cpus < "$FIX/cpus" 2>/dev/null
+[[ -n "$FIX" ]] && read -r cpus 2>/dev/null < "$FIX/cpus"
 [[ "${cpus:-}" =~ ^[1-9][0-9]{0,4}$ ]] || cpus=0
 
 l1=""; l5=""; l15=""
-read -r l1 l5 l15 _ < "$PROC_B/loadavg" 2>/dev/null
+read -r l1 l5 l15 _ 2>/dev/null < "$PROC_B/loadavg"
 for v in l1 l5 l15; do
     [[ "${!v}" =~ ^[0-9]{1,6}\.[0-9]{2}$ ]] || printf -v "$v" '0.00'
 done
@@ -309,7 +315,7 @@ while read -r k v _; do
         SwapTotal:)    swap_total="$(num "$v")" ;;
         SwapFree:)     swap_free="$(num "$v")" ;;
     esac
-done < "$PROC_B/meminfo" 2>/dev/null
+done 2>/dev/null < "$PROC_B/meminfo"
 
 # --- what the kernel killed for memory --------------------------------------
 # The kernel says two lines for each: "oom-kill:...,task_memcg=PATH,task=NAME,

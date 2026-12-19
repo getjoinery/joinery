@@ -190,6 +190,9 @@ chk "inside a container the processes are its own and the kernel's kill record, 
     "$rc|$(jv "$T/out.json" container)|$(jv "$T/out.json" oom)|$(jv "$T/out.json" by_cpu.0.name)|$(grep -c -e cc1plus -e php-fpm "$T/out.json")" '0|true|{"read": false}|cc1|0'
 build; rm -rf "$F/a/cgroup" "$F/b/cgroup"; rc=$(ask)
 chk "a machine with no unit tree: no units, the rest as before" "$rc|$(jv "$T/out.json" units)|$(jv "$T/out.json" by_cpu.0.name)" "0|[]|cc1"
+build; proc b 7777 goner 600 0 100100 10 0 /system.slice/x.service; rm "$F/b/proc/7777/status" "$F/b/proc/7777/cgroup"; rc=$(ask)
+chk "a process that ended while it was read: no error in the answer, and its row says unknown" \
+    "$rc|$(jv "$T/out.json" read)|$(wc -c < "$T/err")|$(row by_cpu goner user,unit)" "0|true|0|?|-"
 build; rm "$F/a/proc/stat"; rc=$(ask)
 chk "a /proc this run cannot read: it says so" "$rc|$(jv "$T/out.json" read)|$(jv "$T/out.json" reason)" "0|false|unreadable"
 build; rc=$(ask cc1)
@@ -197,6 +200,8 @@ chk "an argument is refused and nothing is said: it takes none" "$rc|$(wc -c < "
 
 echo "=== The script itself ==="
 chk "the fixture is honoured only when this is not root" "$(grep -c '"$(id -u)" != "0" && -n "${TOP_PROCESSES_FIXTURE:-}"' "$SCRIPT")" "1"
+chk "after the argument check its error stream is closed off, so no command can write into the answer" \
+    "$(grep -c '^exec 2>/dev/null$' "$SCRIPT")|$(awk '/^exec 2>\/dev\/null$/{e=NR} /Usage: bash top_processes.sh \(no arguments\)" >&2/{u=NR} END{print (u>0 && e>u) ? "after" : "before"}' "$SCRIPT")" "1|after"
 chk "it never opens a command line, an environment, a working directory or an open file" \
     "$(grep -v '^[[:space:]]*#' "$SCRIPT" | grep -c -e cmdline -e environ -e '/cwd' -e '/exe' -e '/fd' -e 'ps ' -e 'top ')" "0"
 chk "it runs nothing that writes or stops: no kill, renice, tee, rm, mv, systemctl, or redirect to a file" \

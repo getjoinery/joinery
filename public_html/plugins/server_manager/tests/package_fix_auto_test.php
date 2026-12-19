@@ -258,6 +258,65 @@ $r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'auto_di
 check(trim((string)@file_get_contents($auto . '/php8.5/RECIPE')) === 'revision=1 (shipped, carries CVE-A)' && !is_dir($auto . '/.php8.5.prev'),
 	'a build that fails puts the previous automatic recipe back', (string)@file_get_contents($auto . '/php8.5/RECIPE'));
 
+// A build the machine ends takes the run with it and leaves no record: the
+// note of the build in hand is what the next run counts (publishing box,
+// 2026-12-18: PHP 8.5 begun six times in 21 hours).
+section('A build ended before it finished');
+$note = harness_scratch_dir('pfa_note') . '/auto-building.json';
+$seen = null;
+$sent = array(); $issued = array(); $channel = array();
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'building_file' => $note,
+	'build' => function ($source) use ($line, $note, &$seen) { $seen = json_decode((string)@file_get_contents($note), true); return $line('8.5.4-0ubuntu1.6+joinery2'); })));
+check(($seen['source'] ?? '') === 'php8.5' && ($seen['cut'] ?? null) === 0 && ($seen['started'] ?? 0) === $now && !is_file($note),
+	'the build in hand is noted while it runs and the note is gone when it ends', json_encode($seen));
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'building_file' => $note,
+	'build' => function () { throw new Exception('tests failed'); })));
+check(!is_file($note) && empty($r['state']['cut_short']), 'a build that fails ended too: no note, nothing counted', json_encode($r['state']['cut_short'] ?? null));
+// The run died with its build: the note is all that is left, the state is as it was.
+file_put_contents($note, json_encode(array('source' => 'php8.5', 'cves' => array('CVE-2026-115560'), 'started' => $now - 12600, 'cut' => 0)));
+$built = 0; $seen = null; $sent = array();
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'building_file' => $note,
+	'build' => function () use (&$built, &$seen, $note) { $built++; $seen = json_decode((string)@file_get_contents($note), true); throw new Error('stand-in: the run dies here'); })));
+check($built === 1 && ($seen['cut'] ?? null) === 1 && strpos($r['message'], 'its last build was ended before it finished') !== false,
+	'cut short once: it is said, the build is tried once more, and the note carries the count', $r['message'] . ' ' . json_encode($seen));
+file_put_contents($note, json_encode(array('source' => 'php8.5', 'cves' => array('CVE-2026-115560'), 'started' => $now - 12600, 'cut' => 1)));
+$built = 0; $sent = array();
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'building_file' => $note,
+	'build' => function () use (&$built) { $built++; return array(); })));
+$a = $r['state']['attempts']['php8.5 CVE-2026-115560'] ?? array();
+$mail = '';
+foreach ($sent as $m) { if ($m[0] === PackageFixAuto::SIGNAL_NEWS) { $mail = json_encode($m[1]); } }
+check($built === 0 && ($a['status'] ?? '') === 'needs_person' && ($a['step'] ?? '') === 'building and testing it'
+	&& strpos((string)($a['reason'] ?? ''), 'ended before it finished, 2 times running') !== false && !is_file($note),
+	'cut short twice running: nothing is built, and it stops for a person with the reason', json_encode($a));
+check(strpos($mail, 'most likely it ran out of memory') !== false, 'the person is told in plain words', $mail);
+check(($r['state']['cut_short']['php8.5']['count'] ?? null) === PackageFixAuto::CUT_SHORT_LIMIT - 1,
+	'the next try gets one build, not two', json_encode($r['state']['cut_short'] ?? null));
+$built = 0;
+$r2 = PackageFixAuto::run($opts(array('now' => $now + 60, 'state' => $r['state'], 'building_file' => $note,
+	'build' => function () use (&$built) { $built++; return array(); })));
+check($built === 0, 'a stopped build is not begun again by the next run', (string)$built);
+// A new day does not begin it again; a change to its other inputs does, once.
+$day = function ($d, $rest = 'same') { return function ($source, $dated = true) use ($d, $rest) { return $rest . ($dated ? ' ' . $d : ''); }; };
+file_put_contents($note, json_encode(array('source' => 'php8.5', 'cves' => array('CVE-2026-115560'), 'started' => $now - 12600, 'cut' => 1)));
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'building_file' => $note, 'retry_inputs' => $day('mon'))));
+$built = 0;
+$r2 = PackageFixAuto::run($opts(array('now' => $now + 86400, 'state' => $r['state'], 'building_file' => $note, 'retry_inputs' => $day('tue'),
+	'build' => function () use (&$built) { $built++; return array(); })));
+check($built === 0, 'a build the machine ended is not begun again because the day changed', (string)$built);
+$r3 = PackageFixAuto::run($opts(array('now' => $now + 86400, 'state' => $r2['state'], 'building_file' => $note, 'retry_inputs' => $day('tue', 'new advisory'),
+	'build' => function () use (&$built, $line) { $built++; return $line('8.5.4-0ubuntu1.6+joinery2'); })));
+check($built === 1 && ($r3['state']['attempts']['php8.5 CVE-2026-115560']['status'] ?? '') === 'built' && empty($r3['state']['cut_short']),
+	'it is begun again when its other inputs change, and a build that ends clears the count', json_encode($r3['state']['attempts'] ?? null));
+$r4 = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'retry_inputs' => $day('mon'), 'build' => function () { throw new Exception('tests failed'); })));
+$built = 0;
+PackageFixAuto::run($opts(array('now' => $now + 86400, 'state' => $r4['state'], 'retry_inputs' => $day('tue'), 'build' => function () use (&$built) { $built++; throw new Exception('tests failed'); })));
+check($built === 1, 'an ordinary stopped build is still tried again on a new day', (string)$built);
+file_put_contents($note, '{"source":"../etc","cut":5}');
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'building_file' => $note)));
+check(empty($r['state']['cut_short']) && ($r['state']['attempts']['php8.5 CVE-2026-115560']['status'] ?? '') === 'built',
+	'a note that names no package is dropped', json_encode($r['state']['cut_short'] ?? null));
+
 // B23: the served set predates this tree's release: issued again.
 $sent = array(); $issued = array();
 $ossl = array('source' => 'openssl', 'version' => '3.5.5-1ubuntu3.7+joinery1', 'ubuntu_base' => '3.5.5-1ubuntu3.7', 'archive' => 'joinery-fix-openssl-3.5.5-1ubuntu3.7+joinery1-amd64.tar.xz',

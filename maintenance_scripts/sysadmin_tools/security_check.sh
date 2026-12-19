@@ -3,6 +3,10 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.11 - the package fix runner's service keeps running when the kernel ends one of its processes
+#                for want of memory (OOMPolicy=continue): systemd's default ended the whole run with it, so a
+#                build whose test was ended left no record and began again (PHP 8.5, publishing box, 2026-12-18);
+#                and OOMScoreAdjust=500, so the kernel ends a build process before the site's own services
 # Version: 1.10 - the package fix runner yields the processor by CPUWeight, not Nice: glibc's own test
 #                of nice fails in a build started above nice 9
 # Version: 1.9 - Docker's repository, where host housekeeping names it (origin Docker, label Docker CE in the
@@ -259,6 +263,13 @@ EOF
         # Yields the processor by weight, never by a nice value: a build runs
         # the package's own tests, and glibc's posix/tst-nice fails when it
         # starts above nice 9.
+        # OOMPolicy=continue: when the kernel ends one process of a build for
+        # want of memory (one of the package's own tests, a compiler), that
+        # step fails and the build says so in its record. systemd's default
+        # ends every process of the service with it, the runner included,
+        # which leaves no record at all.
+        # OOMScoreAdjust=500: when the machine runs out, the kernel ends a
+        # process of the build before PostgreSQL or Apache.
         pfa_svc="$(cat <<EOF
 # Written by security_check.sh install (specs/package_fixes_automatic.md WP9).
 [Unit]
@@ -273,6 +284,8 @@ CPUWeight=20
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
 TimeoutStartSec=6h
+OOMPolicy=continue
+OOMScoreAdjust=500
 EOF
 )"
         pfa_tmr="$(cat <<'EOF'

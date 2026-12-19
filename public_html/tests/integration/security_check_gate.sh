@@ -240,6 +240,10 @@ chk "  hourly, spread, caught up after a stop; the service runs this tree's scri
     "$(grep -cE '^(OnCalendar=hourly|RandomizedDelaySec=15m|Persistent=true)$' "$R/etc/systemd/system/joinery-security-check.timer")|$(grep -c "^ExecStart=/bin/bash $TS run$" "$R/etc/systemd/system/joinery-security-check.service")|$(grep -c '^Nice=10$' "$R/etc/systemd/system/joinery-security-check.service")" "3|1|1"
 chk "  the package fix runner yields the processor by weight and carries no nice value: glibc's own test of nice fails in a build started above nice 9 (dev 2026-12-12)" \
     "$(sed -n '/pfa_svc="\$(cat <<EOF/,/^EOF$/p' "$SCRIPT" | grep -cE '^CPUWeight=20$')|$(sed -n '/pfa_svc="\$(cat <<EOF/,/^EOF$/p' "$SCRIPT" | grep -c '^Nice=')" "1|0"
+chk "  the package fix runner's service outlives a process of its build the kernel ends for memory, so the build records what failed (publishing box 2026-12-18)" \
+    "$(sed -n '/pfa_svc="\$(cat <<EOF/,/^EOF$/p' "$SCRIPT" | grep -cE '^OOMPolicy=continue$')" "1"
+chk "  and when the machine runs out of memory the kernel ends a process of the build before the site's own services" \
+    "$(sed -n '/pfa_svc="\$(cat <<EOF/,/^EOF$/p' "$SCRIPT" | grep -cE '^OOMScoreAdjust=500$')" "1"
 chk "  it also runs right after the nightly updates finish, so a fix they did not take is judged from a look after them (joinerydemo 2026-11-11)" \
     "$(grep -c '^WantedBy=apt-daily-upgrade.service$' "$R/etc/systemd/system/joinery-security-check.service")|$(grep -c '^After=.*apt-daily-upgrade.service' "$R/etc/systemd/system/joinery-security-check.service")|$(grep -c 'reenable joinery-security-check.service' "$STUB/systemctl")" "1|1|1"
 : > "$STUB/systemctl"

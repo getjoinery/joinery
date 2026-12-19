@@ -36,6 +36,12 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.23 - a build the machine ends before it finishes (the kernel killing a build process for memory ends the
+ *                whole run; the service's time limit; a restart) left no record, so the next run began it again without
+ *                end (PHP 8.5 on the publishing box, 2026-12-18: six builds in 21 hours). The build in hand is noted in
+ *                BUILDING_FILE; a run that finds the note counts the build as cut short, tries once more, and at
+ *                CUT_SHORT_LIMIT stops for a person, and is then not begun again
+ *                because the day changed, only when its other inputs do or a person presses Try again
  * @version 1.22 - the issuer is the box root_node names, holding the keys; a box whose code differs from what it last
  *                received no longer issues (the key box issued once mid-update, 2026-12-16)
  * @version 1.21 - named test sites (PackageFixChannel::TEST_SITES_FILE): the soak is judged on the sites the publisher
@@ -117,6 +123,14 @@ class PackageFixAuto {
 	const SOAK_SETTING = 'server_manager_package_fix_soak_hours';
 	/** Where automatic recipes live: outside the repository, nothing is committed for them. */
 	const AUTO_DIR = '/var/lib/joinery-package-fixes-build/auto';
+	/**
+	 * The build in hand, written before it starts and removed when it ends,
+	 * whatever came of it. A run that finds it (one run at a time, so none is
+	 * building) knows the last build never ended: the run died with it.
+	 */
+	const BUILDING_FILE = '/var/lib/joinery-package-fixes-build/auto-building.json';
+	/** A package's build cut short this many times running stops for a person. */
+	const CUT_SHORT_LIMIT = 2;
 	/** Incidents on a machine holding a new fix that fail its soak. */
 	const SOAK_FAILURES = array('plane:failed_units', 'plane:site_down', 'plane:agent_silent');
 	/** A machine that holds a new fix must have reported within this long for it to go wide. */
@@ -218,8 +232,22 @@ class PackageFixAuto {
 	/** The run's steps, folded into $state as they go. */
 	private static function step(array &$state, string $site, int $now, array $opts, array &$said, array $requests, array &$handled,
 			array $retries = array(), array &$handled_retries = array()): void {
-		foreach (array('attempts', 'automatic', 'withdrawn', 'notified') as $k) {
+		foreach (array('attempts', 'automatic', 'withdrawn', 'notified', 'cut_short') as $k) {
 			$state[$k] = is_array($state[$k] ?? null) ? $state[$k] : array();
+		}
+		// A build the last run never came back from: counted, so it is not
+		// begun again without end.
+		$note_file = self::buildingFile($opts);
+		$note = $note_file !== '' && is_file($note_file) ? json_decode((string)@file_get_contents($note_file), true) : null;
+		if ($note_file !== '' && is_file($note_file)) {
+			@unlink($note_file);
+		}
+		if (is_array($note) && preg_match('/^[a-z0-9][a-z0-9.+-]{0,63}$/', (string)($note['source'] ?? ''))) {
+			$cut_source = (string)$note['source'];
+			// The count rides in the note: a run that dies with its build saves no record.
+			$state['cut_short'][$cut_source] = array('count' => max(0, (int)($note['cut'] ?? 0)) + 1,
+				'started' => (int)($note['started'] ?? 0), 'at' => $now);
+			$said[] = $cut_source . ': its last build was ended before it finished';
 		}
 		// What is served withdrawn stays withdrawn, whatever this record says.
 		$served = array_key_exists('served_channel', $opts) ? $opts['served_channel'] : PackageFixChannel::read(PackageFixChannel::dir($site));
@@ -343,17 +371,26 @@ class PackageFixAuto {
 		$release = (string)($opts['release'] ?? trim((string)@file_get_contents($site . '/public_html/VERSION')));
 		$by_source = array();
 		$inputs = array();
+		$undated = array();
 		foreach ($c['build'] as $u) {
-			$inputs[$u['source']] = $inputs[$u['source']] ?? self::retryInputs($site, $u['source'], $opts,
-				array_values(array_filter($c['build'], function ($x) use ($u) { return $x['source'] === $u['source']; })), $watch, $now);
+			$items = array_values(array_filter($c['build'], function ($x) use ($u) { return $x['source'] === $u['source']; }));
+			$inputs[$u['source']] = $inputs[$u['source']] ?? self::retryInputs($site, $u['source'], $opts, $items, $watch, $now);
+			$undated[$u['source']] = $undated[$u['source']] ?? self::retryInputs($site, $u['source'], $opts, $items, $watch, $now, false);
 			$a = $state['attempts'][$u['source'] . ' ' . $u['cve']] ?? null;
-			if ($a === null || (in_array($a['status'] ?? '', array('needs_person', 'waiting_release', 'in_ubuntu'), true) && (string)($a['inputs'] ?? '') !== $inputs[$u['source']])) {
+			// A build the machine ended is not begun again because the day
+			// changed: a new day gives it no more memory or time. It is tried
+			// again when the rest of its inputs change, or a person asks.
+			$stale = isset($a['inputs_undated'])
+				? (string)$a['inputs_undated'] !== $undated[$u['source']]
+				: (string)($a['inputs'] ?? '') !== $inputs[$u['source']];
+			if ($a === null || (in_array($a['status'] ?? '', array('needs_person', 'waiting_release', 'in_ubuntu'), true) && $stale)) {
 				$by_source[$u['source']][$u['cve']] = $u;
 			}
 		}
 		$news = array();
 		foreach ($by_source as $source => $cves) {
-			$state = self::attempt($state, $site, $source, $cves, $watch, $now, $opts + array('inputs' => $inputs[$source]), $said, $news);
+			$state = self::attempt($state, $site, $source, $cves, $watch, $now,
+				$opts + array('inputs' => $inputs[$source], 'inputs_undated' => $undated[$source]), $said, $news);
 		}
 		// In Ubuntu's build, but machines still on an older build of ours,
 		// which lacks it: not settled until they hand it back (reviewer2 B2).
@@ -549,6 +586,8 @@ class PackageFixAuto {
 		$inputs = (string)($opts['inputs'] ?? '');
 		// CVEs the release Ubuntu's build is on already carries: recorded as such, never marked otherwise.
 		$in_ubuntu = array();
+		// Set when this attempt stops because the machine ended its build.
+		$cut_stop = false;
 		$mark = function (array $state, string $status, string $step, string $reason) use ($source, $cves, $now, $inputs, &$in_ubuntu) {
 			foreach (array_keys(array_diff_key($cves, $in_ubuntu)) as $cve) {
 				$state['attempts'][$source . ' ' . $cve] = array('status' => $status, 'step' => $step, 'reason' => $reason, 'at' => $now, 'inputs' => $inputs);
@@ -627,8 +666,30 @@ class PackageFixAuto {
 				return $state;
 			}
 			$build = $opts['build'] ?? function ($source) use ($site) { return PackageFixPublisher::buildRecipe($site, self::AUTO_DIR, $source); };
+			$note_file = self::buildingFile($opts);
+			$cut = (int)($state['cut_short'][$source]['count'] ?? 0);
 			try {
-				$line = call_user_func($build, $source);
+				if ($cut >= self::CUT_SHORT_LIMIT) {
+					$cut_stop = true;
+					// The next try (when what could change the outcome changed) gets one build, not two.
+					$state['cut_short'][$source]['count'] = self::CUT_SHORT_LIMIT - 1;
+					throw new Exception('the build was ended before it finished, ' . $cut . ' times running (the last began '
+						. gmdate('Y-m-d H:i', (int)($state['cut_short'][$source]['started'] ?? 0)) . ' UTC): the machine stopped it, '
+						. 'most often the kernel ending a build process for want of memory, or the run\'s time limit. '
+						. 'Busiest programs on this machine\'s page lists what the kernel ended');
+				}
+				if ($note_file !== '') {
+					PackageFixChannel::writeStateFile($note_file, array('source' => $source, 'cves' => array_keys($cves), 'started' => $now, 'cut' => $cut));
+				}
+				try {
+					$line = call_user_func($build, $source);
+				} finally {
+					// It ended, whatever came of it.
+					if ($note_file !== '') {
+						@unlink($note_file);
+					}
+					unset($state['cut_short'][$source]);
+				}
 			} catch (\Throwable $e) {
 				// Its patches must not be carried into the next fix's recipe: the
 				// recipe the shipped build was made from goes back (B21).
@@ -676,6 +737,11 @@ class PackageFixAuto {
 		} catch (PackageFixAutoStop $e) {
 			$state = $mark($state, 'needs_person', $e->step, $e->getMessage());
 			$stuck = array_keys(array_diff_key($cves, $in_ubuntu));
+			if ($cut_stop) {
+				foreach ($stuck as $cve) {
+					$state['attempts'][$source . ' ' . $cve]['inputs_undated'] = (string)($opts['inputs_undated'] ?? '');
+				}
+			}
 			if ($stuck) {
 				$news[$source] = array('outcome' => 'needs_person', 'cves' => $stuck, 'step' => $e->step, 'why' => $e->getMessage());
 			}
@@ -1112,6 +1178,9 @@ class PackageFixAuto {
 		if ($first !== '') {
 			return $first;
 		}
+		if (strpos($raw, 'the build was ended before it finished') !== false) {
+			return 'the machine ended the build before it finished, more than once: most likely it ran out of memory';
+		}
 		if ($step === 'building and testing it') {
 			return 'the build or the package\'s own tests failed';
 		}
@@ -1316,13 +1385,14 @@ class PackageFixAuto {
 	 * its key file, the upstream list, RETRY_GENERATION, what the advisory says
 	 * of each of its CVEs (fixed release, fix commits), and the UTC day, so an
 	 * attempt stopped for want of a tag upstream had not published yet is tried
-	 * again daily.
+	 * again daily. With $dated false the day is left out: what a build the
+	 * machine ended is held to.
 	 *
 	 * @param array $items the watch's build items for $source
 	 */
-	public static function retryInputs(string $site, string $source, array $opts = array(), array $items = array(), array $watch = array(), int $now = 0): string {
+	public static function retryInputs(string $site, string $source, array $opts = array(), array $items = array(), array $watch = array(), int $now = 0, bool $dated = true): string {
 		if (isset($opts['retry_inputs'])) {
-			return (string)call_user_func($opts['retry_inputs'], $source);
+			return (string)call_user_func($opts['retry_inputs'], $source, $dated);
 		}
 		$fixes = rtrim($site, '/') . '/' . PackageFixPublisher::SOURCE_SUBDIR;
 		$said = array();
@@ -1334,7 +1404,15 @@ class PackageFixAuto {
 		sort($said);
 		return hash('sha256', self::RETRY_GENERATION . "\0" . (string)@file_get_contents($fixes . '/UPSTREAMS')
 			. "\0" . (string)@file_get_contents($fixes . '/upstream_keys/' . $source . '.asc')
-			. "\0" . implode("\n", $said) . "\0" . gmdate('Y-m-d', $now ?: time()));
+			. "\0" . implode("\n", $said) . ($dated ? "\0" . gmdate('Y-m-d', $now ?: time()) : ''));
+	}
+
+	/** Where the build in hand is noted: '' for none (a test standing in for the build that names no file). */
+	private static function buildingFile(array $opts): string {
+		if (isset($opts['building_file'])) {
+			return (string)$opts['building_file'];
+		}
+		return array_key_exists('build', $opts) ? '' : self::BUILDING_FILE;
 	}
 
 	private static function retryRequests(): array {
