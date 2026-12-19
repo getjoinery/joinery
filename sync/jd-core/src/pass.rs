@@ -517,6 +517,7 @@ pub fn run_pass(
     hold_what_would_not_hold_still(env, &mut folders, &unsettled)?;
     lapse_parked_vaults_that_stand_nowhere(env, &folders, &followed, &mut folder_ids)?;
     point_paths_at_the_folders_whose_directories_they_are(env, &dir_identity, &mut folder_ids)?;
+    follow_unplaced_folders_to_where_their_parents_stand(&all_entries(env)?, &dir_identity, &mut folder_ids);
     note_the_tie_breaks_of_the_folders(env, &folder_ids, &dir_tie_breaks, &tie_breaks)?;
     lift_parks_whose_directories_came_home(env, &folders, &dir_identity, &folder_ids)?;
     if let Some(t) = trace.as_mut() {
@@ -6109,6 +6110,77 @@ fn point_paths_at_the_folders_whose_directories_they_are(
     Ok(())
 }
 
+/// A folder with no agreement and no stand-in -- one the server has only
+/// named here, or one minted here and not yet sent -- is keyed in the path map
+/// by its ancestors' agreed names (`folder_paths`), while every reader of
+/// where it stands (`relative_path`) goes through where its parent stands.
+/// The folder moves that `detect_folder_moves` follows re-key the folders
+/// themselves and nothing that hangs under them by name. So when a parent's
+/// path in the map changes, the child's key is stale: it still claims a
+/// directory under the parent's old name. A directory left at that name was
+/// then read as the named folder's, a new file in it was minted under it, the
+/// gone check looked for that file where the folder's parent now stands, and
+/// forgot it (platform 40033); had its upload gone first, the file would have
+/// gone up into the wrong folder.
+///
+/// A key P/name held by such a record stands only while P is the path the map
+/// gives the record's parent. Otherwise it goes under the parent's one path in
+/// the map, by the same name, and it is dropped where the parent has no path
+/// there or more than one, or where the new path is taken: held by another
+/// record, or a directory that is, by its identity, another live folder's own
+/// (`detect_folder_moves` refuses a named folder that same directory). Read
+/// in path order, parents first, so a chain of such folders follows its top.
+/// A key that moves keeps what the readers after it need from it: a vault
+/// this device cannot open finds its placeholder, which moved with the
+/// parent, at the new path, and a folder minted here and not yet sent finds
+/// its own directory there.
+fn follow_unplaced_folders_to_where_their_parents_stand(
+    entries: &[Entry],
+    dir_identity: &HashMap<String, u64>,
+    folder_ids: &mut HashMap<String, i64>,
+) {
+    let folders: HashMap<i64, &Entry> = entries
+        .iter()
+        .filter(|e| e.id.entity_type == EntityType::Folder)
+        .map(|e| (e.id.server_id, e))
+        .collect();
+    let mut own_directory: HashMap<u64, Vec<i64>> = HashMap::new();
+    for e in folders.values().filter(|e| !e.remote_deleted) {
+        if let Some(dir) = e.synced_fingerprint.map(|f| f.file_id).filter(|d| *d != 0) {
+            own_directory.entry(dir).or_default().push(e.id.server_id);
+        }
+    }
+    let unplaced = |id: &i64| folders.get(id).is_some_and(|e| e.synced_placement.is_none() && e.stand_in.is_none());
+    let mut keys: Vec<(String, i64)> =
+        folder_ids.iter().filter(|(_, id)| unplaced(id)).map(|(path, id)| (path.clone(), *id)).collect();
+    keys.sort_by(|a, b| a.0.matches('/').count().cmp(&b.0.matches('/').count()).then_with(|| a.0.cmp(&b.0)));
+    for (key, id) in keys {
+        if folder_ids.get(&key) != Some(&id) {
+            continue;
+        }
+        let Some((parent_path, name)) = key.rsplit_once('/') else { continue };
+        let Some(parent) = folders.get(&id).and_then(|e| e.local_placement().parent) else { continue };
+        if folder_ids.get(parent_path) == Some(&parent) {
+            continue;
+        }
+        folder_ids.remove(&key);
+        let parent_at: Vec<String> =
+            folder_ids.iter().filter(|(_, p)| **p == parent).map(|(path, _)| path.clone()).collect();
+        let [there] = parent_at.as_slice() else { continue };
+        let to = format!("{there}/{name}");
+        let anothers_directory = dir_identity
+            .get(&to)
+            .copied()
+            .filter(|d| *d != 0)
+            .and_then(|d| own_directory.get(&d))
+            .is_some_and(|owners| owners.iter().any(|o| *o != id));
+        if folder_ids.contains_key(&to) || anothers_directory {
+            continue;
+        }
+        folder_ids.insert(to, id);
+    }
+}
+
 /// Where each folder's directory stands on this disk, for every reader that
 /// asks about the disk (`Entry::stands_at`).
 ///
@@ -9970,6 +10042,123 @@ fn depth_for(env: &ExecEnv, entry: &Entry) -> Result<i64, ExecError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder record for the path-map tests: agreed (`synced`) or only
+    /// named, with its own directory's id where it has one.
+    fn folder(id: i64, parent: Option<i64>, name: &str, synced: bool, dir: u64) -> Entry {
+        let at = Placement { parent, name: name.to_string() };
+        let mut e = blank(EntityId::folder(id), &at);
+        if synced {
+            e.synced_placement = Some(at);
+        }
+        if dir != 0 {
+            e.synced_fingerprint = Some(jd_vfs::Fingerprint { size: 0, mtime_ns: 0, file_id: dir, birth_ns: 1 });
+        }
+        e
+    }
+
+    fn map(pairs: &[(&str, i64)]) -> HashMap<String, i64> {
+        pairs.iter().map(|(p, id)| (p.to_string(), *id)).collect()
+    }
+
+    fn followed(entries: &[Entry], dirs: &[(&str, u64)], keys: &[(&str, i64)]) -> Vec<(String, i64)> {
+        let dirs: HashMap<String, u64> = dirs.iter().map(|(p, d)| (p.to_string(), *d)).collect();
+        let mut folder_ids = map(keys);
+        follow_unplaced_folders_to_where_their_parents_stand(entries, &dirs, &mut folder_ids);
+        let mut out: Vec<(String, i64)> = folder_ids.into_iter().collect();
+        out.sort();
+        out
+    }
+
+    fn pairs(keys: &[(&str, i64)]) -> Vec<(String, i64)> {
+        let mut out: Vec<(String, i64)> = keys.iter().map(|(p, id)| (p.to_string(), *id)).collect();
+        out.sort();
+        out
+    }
+
+    /// platform 40033: the parent moved, and the path its named child would
+    /// take is another record's. The stale key goes; nothing takes the old
+    /// directory by it.
+    #[test]
+    fn a_named_folders_key_under_its_parents_old_name_goes_where_the_new_one_is_taken() {
+        let entries = [
+            folder(502, None, "Old", true, 11),
+            folder(503, Some(502), "Sub", true, 13),
+            folder(505, Some(502), "Sub", false, 0),
+            folder(-9, None, "Old", false, 19),
+        ];
+        let got = followed(&entries, &[("New", 11), ("New/Sub", 13), ("Old", 19), ("Old/Sub", 21)],
+            &[("New", 502), ("New/Sub", 503), ("Old", -9), ("Old/Sub", 505)]);
+        assert_eq!(got, pairs(&[("New", 502), ("New/Sub", 503), ("Old", -9)]));
+    }
+
+    /// The same with the other record's key not in the map (held, or not yet
+    /// followed): its directory, known by identity, is still not the named
+    /// folder's to take (B-RESTORE's shape).
+    #[test]
+    fn a_named_folder_never_takes_another_records_directory_by_its_parents_new_name() {
+        let entries = [
+            folder(502, None, "Old", true, 11),
+            folder(503, Some(502), "Elsewhere", true, 13),
+            folder(505, Some(502), "Sub", false, 0),
+        ];
+        let got = followed(&entries, &[("New", 11), ("New/Sub", 13)], &[("New", 502), ("Old/Sub", 505)]);
+        assert_eq!(got, pairs(&[("New", 502)]));
+    }
+
+    /// Where the new path is free, the key follows the parent.
+    #[test]
+    fn a_named_folders_key_follows_its_parents_new_name() {
+        let entries = [folder(502, None, "Old", true, 11), folder(505, Some(502), "Sub", false, 0)];
+        let got = followed(&entries, &[("New", 11)], &[("New", 502), ("Old/Sub", 505)]);
+        assert_eq!(got, pairs(&[("New", 502), ("New/Sub", 505)]));
+    }
+
+    /// A chain of named folders follows its top, parents first.
+    #[test]
+    fn a_chain_of_named_folders_follows_its_top() {
+        let entries = [
+            folder(502, None, "Old", true, 11),
+            folder(505, Some(502), "Sub", false, 0),
+            folder(506, Some(505), "Deep", false, 0),
+        ];
+        let got = followed(&entries, &[("New", 11)], &[("New", 502), ("Old/Sub", 505), ("Old/Sub/Deep", 506)]);
+        assert_eq!(got, pairs(&[("New", 502), ("New/Sub", 505), ("New/Sub/Deep", 506)]));
+    }
+
+    /// No one place to go: a parent with no path in the map, or two, drops
+    /// the key.
+    #[test]
+    fn a_named_folders_key_drops_where_its_parent_has_no_one_path() {
+        let entries = [folder(502, None, "Old", true, 11), folder(505, Some(502), "Sub", false, 0)];
+        assert_eq!(followed(&entries, &[], &[("Old/Sub", 505)]), pairs(&[]));
+        assert_eq!(
+            followed(&entries, &[], &[("A", 502), ("B", 502), ("Old/Sub", 505)]),
+            pairs(&[("A", 502), ("B", 502)])
+        );
+    }
+
+    /// A key that still agrees with where its parent stands is left alone,
+    /// and so is every agreed folder's.
+    #[test]
+    fn a_named_folders_key_under_its_parents_path_stays() {
+        let entries = [
+            folder(502, None, "Old", true, 11),
+            folder(505, Some(502), "Sub", false, 0),
+            folder(503, Some(502), "Moved", true, 13),
+        ];
+        let keys = [("Old", 502), ("Old/Sub", 505), ("Elsewhere/Moved", 503)];
+        assert_eq!(followed(&entries, &[], &keys), pairs(&keys));
+    }
+
+    /// A folder minted here and not yet sent has a directory of its own, and
+    /// that directory moved with its parent: its key follows onto it.
+    #[test]
+    fn an_unsent_folders_key_follows_onto_its_own_directory() {
+        let entries = [folder(502, None, "Old", true, 11), folder(-20, Some(502), "Mine", false, 88)];
+        let got = followed(&entries, &[("New", 11), ("New/Mine", 88)], &[("New", 502), ("Old/Mine", -20)]);
+        assert_eq!(got, pairs(&[("New", 502), ("New/Mine", -20)]));
+    }
 
     /// A key is the same key however its base64 is padded or spaced; a
     /// different key is never taken for this one.

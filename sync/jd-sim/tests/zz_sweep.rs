@@ -9038,6 +9038,28 @@ fn frozen_never_sent_files_the_scan_found_at_home_keep_their_records_seed() {
     assert_eq!(o.counts.get("unowned"), None, "files left with no owner: {:?}", o.samples);
 }
 
+/// plat-mac-pc 40033: a folder is renamed on the disk while a folder the
+/// server has only named here hangs under it by name, and a directory of
+/// that name stands under a directory left at the parent's old name. Keyed
+/// still under the old name, the named folder took that directory, a new file
+/// in it was minted under it, looked for where the folder's parent now
+/// stands, and forgotten: for a pass the file stood with no owner.
+#[test]
+fn frozen_a_file_in_a_directory_left_under_a_renamed_folders_old_name_is_minted_where_it_stands_seed() {
+    OWNERSHIP_HERE.with(|h| *h.borrow_mut() = Some(Default::default()));
+    workload_core(
+        40_033,
+        40,
+        &[("mac", Platform::MacOs), ("pc", Platform::Windows)],
+        false,
+        Vault::None,
+        false,
+        Names::Ordinary,
+    );
+    let o = OWNERSHIP_HERE.with(|h| h.borrow_mut().take()).unwrap_or_default();
+    assert_eq!(o.counts.get("unowned"), None, "files left with no owner: {:?}", o.samples);
+}
+
 /// rings-platform-3dev 75498: a file saved in a vault's subfolder is queued
 /// to go up, and the server renames that subfolder before the disk has. The
 /// scan finds the file at home; asked for it at the folder's new name, a
