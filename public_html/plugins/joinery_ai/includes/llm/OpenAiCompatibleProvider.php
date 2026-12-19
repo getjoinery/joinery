@@ -29,6 +29,7 @@ use GuzzleHttp\Exception\ConnectException;    // network / connection refused
  * vendor-specific seams — id(), systemThinkingSuffix(), applyReasoning(),
  * applyProviderFields(), unreachableMessage().
  *
+ * @version 1.3 - a request with no instructions carries no system message
  * @version 1.2 - the streamed answer is read by SseChatAssembler, shared with PairedHostProvider
  * @version 1.1 - applyProviderFields(): a subclass adds its own fields to every request
  */
@@ -258,7 +259,11 @@ class OpenAiCompatibleProvider implements LlmProviderInterface {
         if ($suffix !== '') {
             $system_text = trim($system_text . "\n" . $suffix);
         }
-        $messages[] = ['role' => 'system', 'content' => $system_text];
+        // No instructions means no system message. An empty one makes Qwen4 write
+        // its reasoning into the answer when thinking is off.
+        if (trim($system_text) !== '') {
+            $messages[] = ['role' => 'system', 'content' => $system_text];
+        }
 
         foreach (($params['messages'] ?? []) as $msg) {
             $role = $msg['role'] ?? 'user';

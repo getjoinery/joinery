@@ -387,4 +387,22 @@ $turn_source = (string)@file_get_contents(
 check($turn_source !== '' && strpos($turn_source, 'error_log(') === false,
     'ChatTurn logs via ChatAsync::log only (no error_log on the detached path)');
 
+// ---------------------------------------------------------------------------
+section('No empty system message');
+
+// An empty system message makes Qwen4 write its reasoning into the answer.
+$to_request = new ReflectionMethod('OpenAiCompatibleProvider', 'toOpenAiRequest');
+$roles_for = function ($system) use ($to_request) {
+    $provider = new OpenAiCompatibleProvider('http://127.0.0.1:1/v1', 'm', '');
+    $params = jai_min_params();
+    if ($system === null) unset($params['system']); else $params['system'] = $system;
+    return array_column($to_request->invoke($provider, $params)['messages'], 'content', 'role');
+};
+foreach (['absent' => null, 'an empty list' => [], 'an empty string' => '', 'blank text' => " \n",
+        'an empty block' => [['type' => 'text', 'text' => '']]] as $label => $system) {
+    check($roles_for($system) === ['user' => 'hi'], 'instructions ' . $label . ': only the user message is sent');
+}
+check($roles_for([['type' => 'text', 'text' => 'Be brief.']]) === ['system' => 'Be brief.', 'user' => 'hi'],
+    'real instructions are sent first, as the system message');
+
 harness_finish();
