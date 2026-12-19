@@ -59,6 +59,7 @@
  * remove is on the Main side of the dashboard: the provision's account and the
  * dashboard's record must agree that the site is a test one.
  *
+ * @version 1.8 - a server already deleted from the test account is said, not passed over in silence
  * @version 1.7 - a container site whose host machine is already deleted from the test account: its container went
  *                with the machine, so the other steps run instead of asking the gone host to remove it
  * @version 1.6 - deletes the test site's AI credit key (specs/hosted_ai_credit.md)
@@ -385,9 +386,9 @@ class TestSiteDiscard {
 			$instance = $driver->getInstance($id);
 		} catch (CloudComputeException $e) {
 			if ((int)$e->getCode() === 404) {
-				if (!self::ours($provision)) {
-					$out['done'][] = 'Server ' . $id . ' is not in the test account: it is in the buyer\'s own cloud account, which we hold no key to, and was left running. Delete it there.';
-				}
+				$out['done'][] = self::ours($provision)
+					? 'Server ' . $id . ' was already deleted from the test account.'
+					: 'Server ' . $id . ' is not in the test account: it is in the buyer\'s own cloud account, which we hold no key to, and was left running. Delete it there.';
 				return;
 			}
 			$out['failed'][] = 'Could not ask the test account about server ' . $id . ': ' . $e->getMessage();

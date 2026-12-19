@@ -402,6 +402,19 @@ $out = TestSiteDiscard::discard($p4, array('dns' => new FakeDiscardDns(), 'mail'
 	'cancel' => function ($i) {}));
 check($out['finished'] && tsd_paths($history) === array('subaccounts/search'), 'counts as gone, and the discard finishes', json_encode($out));
 
+section('A server already deleted from the test account');
+
+// Its row names a server the test account no longer has: the discard says so,
+// rather than finishing with no word about the server at all (dev hhost, 2026-12-19).
+list($p5) = $site('m5');
+unset($cloud->servers[(string)$p5->get('cvp_instance_id')]);
+$deleted_before = count($cloud->deleted);
+$out = TestSiteDiscard::discard($p5, array('dns' => new FakeDiscardDns(), 'mail' => tsd_mail('sub-m5', 'Closed', $history),
+	'cancel' => function ($i) {}));
+check($out['finished'] && count($cloud->deleted) === $deleted_before
+	&& in_array('Server ' . $p5->get('cvp_instance_id') . ' was already deleted from the test account.', $out['done'], true),
+	'finishes and says the server was already deleted', json_encode($out['done']));
+
 // ---------------------------------------------------------------------------
 section('A Starter site in a container on a shared host');
 
