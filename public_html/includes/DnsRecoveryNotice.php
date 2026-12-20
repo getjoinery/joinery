@@ -15,6 +15,7 @@
  * Reads stored rows only. Silent when nothing waits, which is nearly always.
  * Cancel is a POST to /password-reset-dns-cancel, in the viewer's session.
  *
+ * @version 1.2 - the banner says any authenticator app, since the account may have had none
  * @version 1.1 - the review banner for the person who held a recovered account before its recovery
  * @version 1.0
  */
@@ -73,7 +74,7 @@ class DnsRecoveryNotice {
 		return self::css() . '<div class="jy-recovery-notice" role="alert">'
 			. '<div class="jy-recovery-notice__text"><strong>This account was recovered through DNS on '
 			. $h(gmdate('j F Y', DnsRecovery::recoveredAt($user))) . '.</strong> '
-			. 'A new password was set and its authenticator app was removed. Say whether that was you.</div>'
+			. 'A new password was set and any authenticator app it had was removed. Say whether that was you.</div>'
 			. '<a href="' . self::REVIEW_URL . '" class="jy-recovery-notice__action">Review the recovery</a>'
 			. '</div>';
 	}

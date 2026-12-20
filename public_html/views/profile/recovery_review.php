@@ -3,6 +3,7 @@
      * The review of a DNS account recovery, for the person who held the
      * account before it (recovery_review_logic).
      *
+     * @version 1.1 - any authenticator app, since the account may have had none
      * @version 1.0
      */
     require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -61,7 +62,7 @@
 
             <p><strong>This account was recovered through DNS on <?php echo $h($day($facts['recovered_at'])); ?>.</strong> Someone published a DNS record on the domain of its email address and waited three days. Since then:</p>
             <ul>
-                <li>A new password was set, and the authenticator app the account had was removed.</li>
+                <li>A new password was set, and any authenticator app the account had was removed.</li>
                 <?php if ($facts['app_since'] !== null): ?>
                     <li>A new authenticator app was set up on <?php echo $h($day($facts['app_since'])); ?>.</li>
                 <?php else: ?>
