@@ -757,7 +757,7 @@ Add a trailing **s** to the class name for collections.
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| `page` | 0 | Page number (0-based) |
+| `page` | 0 | Page number (0-based), a whole number of at most nine digits. Anything else, an empty value included, is a 400 |
 | `numperpage` | 3 | Items per page — pass it explicitly to list a whole collection |
 | `sort` | (none) | Declared column of the model; the prefix may be omitted. Anything else is a 400 |
 | `sdirection` | ASC | Sort direction: `ASC` or `DESC` (any other value is read as `ASC`) |

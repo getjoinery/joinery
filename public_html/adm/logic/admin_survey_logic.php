@@ -23,7 +23,6 @@ function admin_survey_logic(array $input): LogicResult {
                     $survey_question = new SurveyQuestion(NULL);
                     $survey_question->set('srq_svy_survey_id', $input['svy_survey_id']);
                     $survey_question->set('srq_qst_question_id', $input['qst_question_id']);
-                    $survey_question->prepare();
                     $survey_question->save();
                     return LogicResult::redirect('/admin/admin_survey?svy_survey_id=' . $input['svy_survey_id']);
                     break;

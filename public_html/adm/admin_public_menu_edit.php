@@ -52,7 +52,7 @@
 	array(
 		'menu-id'=> NULL,
 		'breadcrumbs' => array(
-			'PublicMenus'=>'/admin/admin_public_menus',
+			'PublicMenus'=>'/admin/admin_public_menu',
 			'New Public Menu' => '',
 		),
 		'session' => $session,

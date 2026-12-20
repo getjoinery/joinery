@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.55 - a collection's page must be a whole number from 0, or the answer is a 400
  * @version 2.54 - a caller below a model's write level writes it only for the verbs the model gives its owner ($api_owner_writes)
  * @version 2.53 - the failed-auth limit holds on the sign-in endpoints whatever key headers the request carries
  * @version 2.52 - a person who owes a second factor is held too, less what the security page calls (AccountHold 1.1)
@@ -1211,7 +1212,16 @@ if ($record_class !== null) {
 	// resurrects it here. It is not a filter.
 	unset($url_parts['__route']);
 
-	$page = isset($url_parts['page']) ? $url_parts['page'] : 0;
+	// A page is a whole number from 0; anything else is refused, not
+	// multiplied into the offset.
+	$page = 0;
+	if (isset($url_parts['page'])) {
+		// At most nine digits: a longer one overflows the offset it is multiplied into.
+		if (!is_string($url_parts['page']) || !preg_match('/^[0-9]{1,9}$/', $url_parts['page'])) {
+			api_error('page must be a whole number from 0.', 'ValidationError', 400);
+		}
+		$page = (int)$url_parts['page'];
+	}
 	unset($url_parts['page']);
 
 	// At most API_MAX_PAGE rows in one answer: a whole large model is read

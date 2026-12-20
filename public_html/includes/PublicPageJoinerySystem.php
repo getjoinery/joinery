@@ -574,7 +574,6 @@ class PublicPageJoinerySystem extends PublicPageBase {
     // public_header() — outputs <html><head><body> and opens page layout
     // =====================================================================
     public function public_header($options = array()) {
-        $_GLOBALS['page_header_loaded'] = true;
         $settings = Globalvars::get_instance();
         $options  = parent::public_header_common($options);
         ?>

@@ -23,6 +23,7 @@
  * sealed. Building a bundle opens no sealed content: settings are compared as
  * stored, never decrypted.
  *
+ * @version 1.5 - traceFrames() reads the context through GeneralError::context_text(), so text is never decoded twice
  * @version 1.4 - kind: a suggestion is a bundle with no error (KIND_SUGGESTION)
  * @version 1.3 - a secret setting counts as set only when it opens
  * @version 1.2 - clean() also drops the directory the install lives in, so a log line cut short mid-path does not show it
@@ -367,7 +368,7 @@ class ProblemReportBundle {
 	 * made relative.
 	 */
 	public static function traceFrames(string $context): array {
-		$text = html_entity_decode(strip_tags($context), ENT_QUOTES, 'UTF-8');
+		$text = GeneralError::context_text($context);
 		$frames = array();
 		foreach (preg_split('/\r?\n/', $text) as $line) {
 			$line = trim($line);

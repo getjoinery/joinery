@@ -484,8 +484,12 @@ class ScaffoldGenerator {
             return "data class source not produced for {$entity}";
         }
 
-        $tmp = sys_get_temp_dir() . '/scaffold_rt_' . getmypid() . '_' . $ctx['entity_snake'] . '.php';
-        file_put_contents($tmp, $files[$data_rel]);
+        // tempnam() makes a new file only this user can read, so the name
+        // cannot be guessed and planted ahead of the require.
+        $tmp = tempnam(sys_get_temp_dir(), 'scaffold_rt_');
+        if ($tmp === false || file_put_contents($tmp, $files[$data_rel]) === false) {
+            return "could not write the generated data class {$entity} to a temporary file";
+        }
         try {
             require $tmp;
         } catch (Throwable $e) {

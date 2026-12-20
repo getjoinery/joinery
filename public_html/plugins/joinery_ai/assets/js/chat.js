@@ -18,18 +18,12 @@
     // one-tap passkey unlock, then re-run. The unlock ceremony hits the shared
     // /api/v1 vault endpoints (session cookie + X-Joinery-Csrf), so unlocking
     // here also opens mail's window and vice versa (one vault window per user).
-    function joaiCsrf() {
-        var meta = document.querySelector('meta[name="joinery-api-csrf"]');
-        if (meta && meta.content) return meta.content;
-        var m = document.cookie.match(/(?:^|;\s*)joinery_api_csrf=([^;]+)/);
-        return m ? decodeURIComponent(m[1]) : '';
-    }
+    // Through the shared transport (joineryApi), answered in the envelope
+    // shape the callers read: {data} on success, {error, data} on a refusal.
     function joaiApiV1(action, payload) {
-        return fetch('/api/v1/action/' + action, {
-            method: 'POST', credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json', 'X-Joinery-Csrf': joaiCsrf() },
-            body: JSON.stringify(payload || {})
-        }).then(function (r) { return r.json(); });
+        return window.joineryApi.post(action, payload || {}).then(
+            function (data) { return { data: data }; },
+            function (err) { return { error: err.message, data: err.data || {} }; });
     }
     // Set one control on an existing chat through the /api/v1 action (session
     // cookie + X-Joinery-Csrf). Resolves to {success, locked, message}.

@@ -9,6 +9,9 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 require_once(PathHelper::getIncludePath('includes/Validator.php'));
 require_once(PathHelper::getIncludePath('data/users_class.php'));
 
+/**
+ * @version 1.1 - err_context is stored as text, not escaped inside <pre>; context_text() reads either form
+ */
 class GeneralErrorException extends SystemBaseException {}
 
 class GeneralError extends SystemBase {	public static $prefix = 'err';
@@ -23,6 +26,18 @@ class GeneralError extends SystemBase {	public static $prefix = 'err';
 
 	/** err_level of a PHP deprecation: code a later PHP will refuse. */
 	const LEVEL_DEPRECATED = 'Deprecated';
+
+	/**
+	 * The stored context as text. Rows written before it was stored as text
+	 * hold it escaped inside <pre>; those are unwrapped here, so a reader
+	 * never needs to know which form a row has.
+	 */
+	public static function context_text(string $stored): string {
+		if (preg_match('#^<pre>(.*)</pre>$#s', $stored, $m)) {
+			return html_entity_decode($m[1], ENT_QUOTES | ENT_HTML401, 'UTF-8');
+		}
+		return $stored;
+	}
 
 	/** The err_level a warning-shaped ErrorException records as, or NULL for anything else. */
 	public static function levelOf(\Throwable $e): ?string {
@@ -97,7 +112,7 @@ class GeneralError extends SystemBase {	public static $prefix = 'err';
 	);
 
 function display_time($session) {
-		return $this->get_local('err_log_time', '%a, %d %b %Y %R:%S');
+		return $this->get_local('err_log_time', 'D, d M Y H:i:s');
 	}	
 
 	/**
@@ -138,7 +153,7 @@ function display_time($session) {
 			$this->set('err_level', 'Exception');
 		}
 		
-		$error_context = '<pre>'.htmlentities($error_context).'</pre>';
+		// Stored as text; whoever shows it escapes it (context_text()).
 		
 		$message = $exception->getMessage();
 

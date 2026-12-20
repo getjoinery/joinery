@@ -5,6 +5,7 @@
  * Pure HTML5 form generation with semantic markup and no CSS framework dependencies.
  * Provides accessible, standards-compliant forms that any theme can style.
  *
+ * @version 2.14.1 - a time field's selects carry required, disabled and the error mark
  * @version 2.14.0 - textbox markdownmode option preview_doc (a help doc's preview opens its links to other docs)
  * @version 2.13.0 - one error block and one help line for every field type (buildErrorBlock, buildHelpText); autofocus and autocomplete reach every field type; the checkbox list, time and date-time controls point at their error; the image picker shows its errors and help
  * @version 2.12.0 - a submit button's 'busy' is data-jy-busy
@@ -543,8 +544,17 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
      */
     protected function renderTimeInput($data) {
         $class = $data['class'] ?: 'form-control';
+        if (!empty($data['has_errors'])) {
+            $class .= ' is-invalid';
+        }
         $id = $data['id'];
         $format = '12hour';  // HTML5 always uses 12-hour selects
+        // The three selects are the controls a person uses, so they carry what
+        // the field says of itself: required, read-only (a select takes no
+        // readonly, so it is disabled), disabled, and the error mark.
+        $state = '';
+        if (!empty($data['disabled']) || !empty($data['readonly'])) $state .= ' disabled';
+        if (!empty($data['required'])) $state .= ' required';
 
         $html = '<div id="' . htmlspecialchars($data['name']) . '_container" class="form-group">';
 
@@ -567,7 +577,7 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
               . ' data-time-hidden="' . htmlspecialchars($id) . '">';
 
         $html .= '<select id="' . htmlspecialchars($id) . '_hour" class="' . htmlspecialchars($class) . '" style="width: auto;"'
-              . $this->buildFocusAttributes($data) . $this->buildErrorAttributes($data) . '>';
+              . $state . $this->buildFocusAttributes($data) . $this->buildErrorAttributes($data) . '>';
         $html .= '<option value="">HH</option>';
         for ($i = 1; $i <= 12; $i++) {
             $selected = ($data['hour'] == $i) ? ' selected' : '';
@@ -578,7 +588,7 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         $html .= '<span class="time-separator" style="font-weight: bold;">:</span>';
 
         $html .= '<select id="' . htmlspecialchars($id) . '_minute" class="' . htmlspecialchars($class) . '" style="width: auto;"'
-              . $this->buildErrorAttributes($data) . '>';
+              . $state . $this->buildErrorAttributes($data) . '>';
         $html .= '<option value="">MM</option>';
         for ($i = 0; $i < 60; $i++) {
             $selected = ($data['minute'] == $i) ? ' selected' : '';
@@ -587,7 +597,7 @@ class FormWriterV2HTML5 extends FormWriterV2Base {
         $html .= '</select>';
 
         $html .= '<select id="' . htmlspecialchars($id) . '_ampm" class="' . htmlspecialchars($class) . '" style="width: auto;"'
-              . $this->buildErrorAttributes($data) . '>';
+              . $state . $this->buildErrorAttributes($data) . '>';
         $html .= '<option value="AM"' . ($data['ampm'] === 'AM' ? ' selected' : '') . '>AM</option>';
         $html .= '<option value="PM"' . ($data['ampm'] === 'PM' ? ' selected' : '') . '>PM</option>';
         $html .= '</select>';

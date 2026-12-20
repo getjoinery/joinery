@@ -52,6 +52,7 @@
 		if($menu['parent']){
 			$rowvalues = array();
 			array_push($rowvalues, $menu['name']);
+			$submenus = $menu['submenu'];
 			if(empty($submenus)){
 				array_push($rowvalues, 'None');
 			}
@@ -69,7 +70,6 @@
 			array_push($rowvalues, $delform);
 			$page->disprow($rowvalues);
 
-			$submenus = $menu['submenu'];
 			if(!empty($submenus)){
 				foreach ($submenus as $submenu){
 					$rowvalues = array();

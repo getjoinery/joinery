@@ -25,7 +25,9 @@ function admin_survey_user_answers_logic(array $input): LogicResult {
 
 	$answers = new MultiSurveyAnswer(
 		array('survey_id' => $survey->key, 'user_id' => $user->key),
-		array($sort=>$sdirection)
+		array($sort=>$sdirection),
+		$numperpage,
+		$offset
 	);
 	$numrecords = $answers->count_all();
 	$answers->load();

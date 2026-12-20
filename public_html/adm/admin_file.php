@@ -103,12 +103,6 @@
 									<?php endif; ?>
 								</td>
 							</tr>
-							<?php if($file->get('fil_gal_gallery_id')): ?>
-							<tr>
-								<td class="p-1 text-800 fw-semi-bold">Gallery</td>
-								<td class="p-1 text-600"><a href="/admin/admin_gallery?gal_gallery_id=<?php echo $file->get('fil_gal_gallery_id'); ?>">Gallery</a></td>
-							</tr>
-							<?php endif; ?>
 						</tbody>
 					</table>
 				</div>
@@ -139,7 +133,7 @@
 							<tr>
 								<td class="p-1 text-800 fw-semi-bold">Restricted to Group</td>
 								<td class="p-1 text-600">
-									<a href="/admin/admin_group?grp_group_id=<?php echo $file->get('fil_grp_group_id'); ?>" class="badge badge-subtle-primary"><?php echo htmlspecialchars($group->get('grp_name')); ?></a>
+									<a href="/admin/admin_group_members?grp_group_id=<?php echo (int)$file->get('fil_grp_group_id'); ?>" class="badge badge-subtle-primary"><?php echo htmlspecialchars($group->get('grp_name')); ?></a>
 								</td>
 							</tr>
 							<?php endif; ?>

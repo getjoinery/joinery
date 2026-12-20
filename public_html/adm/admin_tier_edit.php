@@ -62,7 +62,6 @@
 							$change->save();
 						}
 
-						$_SESSION['admin_flash_message'] = 'User tier removed successfully';
 					} else {
 						// Add user to new tier
 						$tier = new SubscriptionTier($_POST['tier_id'], TRUE);
@@ -74,7 +73,6 @@
 							null,
 							$session->get_user_id()
 						);
-						$_SESSION['admin_flash_message'] = 'User tier updated successfully';
 					}
 				});
 
@@ -103,47 +101,28 @@
 
 	?>
 
-	<h2>Change Subscription Tier</h2>
-	<p>User: <strong><?php echo htmlspecialchars($user->get('usr_fname') . ' ' . $user->get('usr_lname')); ?></strong>
-	   (<?php echo htmlspecialchars($user->get('usr_email')); ?>)</p>
+	<?php
+	$page->begin_box(array('title' => 'Change Subscription Tier'));
+	echo Markup::format('<p>User: <strong>%s</strong> (%s)</p>', $user->display_name(), (string)$user->get('usr_email'));
 
-	<?php if (isset($error_message)): ?>
-		<div class="alert alert-danger"><?php echo htmlspecialchars($error_message); ?></div>
-	<?php endif; ?>
+	if (isset($error_message)) {
+		echo Markup::format('<div class="alert alert-danger">%s</div>', $error_message);
+	}
 
-	<form method="post" action="/admin/admin_tier_edit?user_id=<?php echo $user_id; ?>">
-		<div class="form-group">
-			<label for="tier_id">Select Tier:</label>
-			<select name="tier_id" id="tier_id" class="form-control" style="max-width: 400px;">
-				<option value="0" <?php echo $current_tier_id === 0 ? 'selected' : ''; ?>>
-					Free (No tier)
-				</option>
-				<?php foreach ($all_tiers as $tier): ?>
-					<option value="<?php echo $tier->key; ?>"
-							<?php echo $current_tier_id === $tier->key ? 'selected' : ''; ?>>
-						<?php echo htmlspecialchars($tier->get('sbt_display_name')); ?>
-						(Level <?php echo $tier->get('sbt_tier_level'); ?>)
-					</option>
-				<?php endforeach; ?>
-			</select>
-		</div>
+	$tier_options = array('0' => 'Free (No tier)');
+	foreach ($all_tiers as $tier) {
+		$tier_options[(string)$tier->key] = $tier->get('sbt_display_name') . ' (Level ' . $tier->get('sbt_tier_level') . ')';
+	}
 
-		<div class="form-group">
-			<button type="submit" class="btn btn-primary">Update Tier</button>
-			<a href="/admin/admin_user?usr_user_id=<?php echo $user_id; ?>" class="btn btn-default">Cancel</a>
-		</div>
+	$formwriter = $page->getFormWriter('form1', array('action' => '/admin/admin_tier_edit?user_id=' . $user_id));
+	echo $formwriter->begin_form();
+	$formwriter->dropinput('tier_id', 'Select Tier', array('options' => $tier_options, 'value' => (string)$current_tier_id));
+	$formwriter->submitbutton('btn_submit', 'Update Tier');
+	echo $formwriter->end_form();
 
-		<?php if ($current_tier): ?>
-			<div class="alert alert-info">
-				Current tier: <strong><?php echo htmlspecialchars($current_tier->get('sbt_display_name')); ?></strong>
-				(Level <?php echo $current_tier->get('sbt_tier_level'); ?>)
-			</div>
-		<?php else: ?>
-			<div class="alert alert-info">
-				Current tier: <strong>Free (No active tier)</strong>
-			</div>
-		<?php endif; ?>
-	</form>
+	echo Markup::format('<p><a href="/admin/admin_user?usr_user_id=%d">Back to the user</a></p>', $user_id);
+	$page->end_box();
+	?>
 
 	<?php
 	$page->admin_footer();

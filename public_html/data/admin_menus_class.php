@@ -274,12 +274,8 @@ class MultiAdminMenu extends SystemMultiBase {
             $filters['amu_parent_menu_id'] = "IS NOT NULL AND amu_parent_menu_id != 0";
         }
     
-        if (isset($this->options['is_not_disabled'])) {
-            $filters['amu_disabled'] = "IS NOT NULL AND amu_disabled != false";
-        }
-        
         if (isset($this->options['has_no_parent_menu_id'])) {
-            $filters['amu_parent_menu_id'] = "IS NULL OR amu_parent_menu_id = 0";
+            $filters['(amu_parent_menu_id'] = "IS NULL OR amu_parent_menu_id = 0)";
         }
 
         return $this->_get_resultsv2('amu_admin_menus', $filters, $this->order_by, $only_count, $debug);

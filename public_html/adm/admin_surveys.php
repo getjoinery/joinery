@@ -16,8 +16,8 @@ $page = new AdminPage();
 $page->admin_header(
 array(
 	'menu-id'=> 'surveys',
-	'page_title' => 'Add User',
-	'readable_title' => 'Add User',
+	'page_title' => 'Surveys',
+	'readable_title' => 'Surveys',
 	'breadcrumbs' => array(
 		'Surveys'=>''
 	),
@@ -25,7 +25,7 @@ array(
 )
 );
 
-$headers = array("Survey", "# Questions", "Last Update", "Action");
+$headers = array("Survey", "# Questions", "Answers", "Action");
 $altlinks = array();
 $altlinks += array('Add Survey'=> '/admin/admin_survey_edit');
 $pager = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage));

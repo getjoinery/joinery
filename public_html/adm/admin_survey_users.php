@@ -29,8 +29,8 @@
 	$page->admin_header(
 	array(
 		'menu-id'=> 'surveys',
-		'page_title' => 'Add User',
-		'readable_title' => 'Add User',
+		'page_title' => 'Survey Users',
+		'readable_title' => 'Survey Users',
 		'breadcrumbs' => array(
 			'Surveys'=> '/admin/admin_surveys',
 			$survey->get('svy_name'). ' answers'=>''

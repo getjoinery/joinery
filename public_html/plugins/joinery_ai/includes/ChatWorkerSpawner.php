@@ -58,14 +58,6 @@ class ChatWorkerSpawner {
      * choice, with the common locations after it.
      */
     public static function phpBinary(): string {
-        $candidates = [
-            PHP_BINDIR . '/php',
-            '/usr/bin/php',
-            '/usr/local/bin/php',
-        ];
-        foreach ($candidates as $c) {
-            if (@is_executable($c)) return $c;
-        }
-        return 'php';
+        return PhpCli::path();
     }
 }

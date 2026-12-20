@@ -31,7 +31,6 @@ function calendar_logic(array $input): LogicResult {
         'occurrence_date' => null,
     ];
 
-    $auth = ['current_user_id' => $user_id, 'current_user_permission' => $session->get_permission()];
 
     // -------------------------------------------------------------------------
     // DELETE (scope-aware)
@@ -43,7 +42,7 @@ function calendar_logic(array $input): LogicResult {
 
         $entry = new CalendarEntry($eid, true);
         if ($entry->key) {
-            $entry->authenticate_write($auth);
+            $entry->assert_can_write($session);
             if ($entry->is_recurring_parent()) {
                 _calendar_delete_recurring($entry, $scope, $odate);
             } else {
@@ -109,7 +108,7 @@ function calendar_logic(array $input): LogicResult {
         }
 
         // The full form always sends the reminder and all three details.
-        $saved = _calendar_save_entry($subject, $auth, $tz, [
+        $saved = _calendar_save_entry($subject, $session, $tz, [
             'entry_id'        => LibraryFunctions::fetch_variable_local($input, 'entry_id', NULL, '', '', 'safemode', 'int'),
             'date'            => $date,
             'title'           => LibraryFunctions::fetch_variable_local($input, 'entry_title', '', '', '', 'safemode', NULL),
@@ -160,7 +159,7 @@ function calendar_logic(array $input): LogicResult {
         // Virtual occurrence: /profile/calendar/entry/{parent_id}/occurrence/{date}
         $parent = new CalendarEntry($parent_id, true);
         if ($parent->key) {
-            $parent->authenticate_read($auth);
+            $parent->assert_can_read($session);
             if ($parent->is_recurring_parent() && $parent->date_matches_pattern($occ_date)) {
                 $page_vars['parent_entry']     = $parent;
                 $page_vars['occurrence_date']  = $occ_date;
@@ -172,14 +171,14 @@ function calendar_logic(array $input): LogicResult {
         // Standalone entry via /profile/calendar/entry/{entry_id}
         $entry = new CalendarEntry($edit_id, true);
         if ($entry->key) {
-            $entry->authenticate_read($auth);
+            $entry->assert_can_read($session);
             $page_vars['entry'] = $entry;
         }
     } elseif ($edit_entry) {
         // Existing ?edit_entry=ID query-string path
         $entry = new CalendarEntry($edit_entry, true);
         if ($entry->key) {
-            $entry->authenticate_read($auth);
+            $entry->assert_can_read($session);
             $page_vars['entry'] = $entry;
         }
     }
@@ -261,7 +260,7 @@ function _calendar_month_param($date): string {
  * owner's window is closed), entry_id, and timezone (the zone used; $default_tz
  * when the one sent was refused).
  */
-function _calendar_save_entry(CalendarSubject $subject, array $auth, string $default_tz, array $in): array {
+function _calendar_save_entry(CalendarSubject $subject, $session, string $default_tz, array $in): array {
     $out = ['errors' => [], 'locked' => false, 'entry_id' => null, 'timezone' => $default_tz];
 
     $eid     = (int)($in['entry_id'] ?? 0);
@@ -377,7 +376,7 @@ function _calendar_save_entry(CalendarSubject $subject, array $auth, string $def
                 $out['errors'][] = 'Entry not found.';
                 return $out;
             }
-            $entry->authenticate_write($auth);
+            $entry->assert_can_write($session);
         }
 
         // An occurrence edit is identified by the occurrence_date, not by the

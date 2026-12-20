@@ -20,6 +20,7 @@ class OrderItemException extends SystemBaseException {}
 /**
  * OrderItem - one line of an order; a subscription line carries its billing state.
  *
+ * @version 1.17 - get_data() returns what was recorded as text; it no longer escapes, and its callers escape on output
  * @version 1.16 - buyer_notes(): the answers a buyer gave, as text, for the order lists
  * @version 1.15 - odi_receipted_invoice_id and odi_renewal_reminded_for are gone: the receipt and the reminder are
  *                send-once emails on the outbox (specs/email_outbox.md)
@@ -150,27 +151,15 @@ function get_order() {
 		return 'none';
 	}
 	
+	/**
+	 * What was recorded about the line when it was bought (its requirement
+	 * answers, a comment), as text: a caller escapes what it prints.
+	 */
 	function get_data() {
 		$data = unserialize(base64_decode((string)$this->get('odi_product_info')), ['allowed_classes' => array('Address', 'stdClass')]);
-		$clean_data = array();
 		// An item bought without product info (a subscription renewal, an app
 		// store purchase) has none to show.
-		if (!is_array($data)) {
-			return $clean_data;
-		}
-		foreach($data as $key => $value) {
-			// Check if value is a string before applying htmlspecialchars
-			if (is_string($value)) {
-				$clean_data[$key] = htmlspecialchars($value);
-			} elseif (is_object($value) || is_array($value)) {
-				// For objects and arrays, keep them as-is
-				$clean_data[$key] = $value;
-			} else {
-				// For other scalar types (int, float, bool), convert to string first
-				$clean_data[$key] = htmlspecialchars((string)$value);
-			}
-		}
-		return $clean_data;
+		return is_array($data) ? $data : array();
 	}
 	
 	//THIS WILL RETURN THE DATA STORED IN THE DATABASE FOR THIS ORDER ITEM

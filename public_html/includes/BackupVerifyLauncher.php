@@ -19,6 +19,7 @@
  * level in the background the way Run now starts a backup, and the result
  * lands on the run's own history row where Recent backups shows it.
  *
+ * @version 1.6 - php() is PhpCli's: the CLI php found beside this one, not PATH's when the web tier runs php-fpm
  * @version 1.5 - the folder is BackupTarget::normalise_prefix(), the rule the engine writes by (WP4 review L12)
  * @version 1.4 - note_verified() / cooldown_left(): every verify leaves a machine-wide stamp, and the site's own
  *                scheduled verify waits out COOLDOWN_SECONDS after any verify, so a management node's verify and the
@@ -351,13 +352,8 @@ class BackupVerifyLauncher {
 		proc_close($proc);
 	}
 
-	/** The PHP that is running this, so cron and the web tier launch the same one. */
+	/** The CLI php, quoted: cron and the web tier launch the same one (PhpCli). */
 	private static function php() {
-		$bin = (string)(defined('PHP_BINARY') ? PHP_BINARY : '');
-		// The web tier's PHP_BINARY is php-fpm, which runs no script.
-		if ($bin === '' || strpos(basename($bin), 'fpm') !== false || !is_executable($bin)) {
-			return 'php';
-		}
-		return escapeshellarg($bin);
+		return PhpCli::command();
 	}
 }

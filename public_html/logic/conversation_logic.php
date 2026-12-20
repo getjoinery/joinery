@@ -2,6 +2,7 @@
 /**
  * Single conversation logic (view + compose mode)
  *
+ * @version 1.2 - a negative offset counts as 0
  * @version 1.1 - sign-in through check_permission(0), so the navigation gates apply
  * @version 1.0
  */
@@ -106,7 +107,7 @@ function conversation_logic(array $input): LogicResult {
 
 	// Load messages
 	$numperpage = 50;
-	$page_offset = isset($input['offset']) ? (int)$input['offset'] : 0;
+	$page_offset = isset($input['offset']) ? max(0, (int)$input['offset']) : 0;
 
 	$messages = new MultiMessage(
 		array('conversation_id' => $conversation_id, 'deleted' => false),

@@ -706,10 +706,12 @@ abstract class PublicPageBase {
 
 		// 6. Site information
 		$menu_data['site_info'] = [
-			'site_name' => $settings->get_setting('site_name', 'Joinery', true),
-			'site_description' => $settings->get_setting('site_description', '', true),
-			'logo_link' => $settings->get_setting('logo_link', null, true),
-			'theme' => $settings->get_setting('theme_template', 'falcon', true),
+			// get_setting()'s second argument is not a default: a blank or
+			// missing setting answers empty, and the fallback is applied here.
+			'site_name' => $settings->get_setting('site_name', true, true) ?: 'Joinery',
+			'site_description' => (string)$settings->get_setting('site_description', true, true),
+			'logo_link' => $settings->get_setting('logo_link', true, true) ?: null,
+			'theme' => $settings->get_setting('theme_template', true, true) ?: 'falcon',
 			'register_enabled' => $settings->get_setting('register_active', false, true)
 		];
 
@@ -1682,7 +1684,6 @@ abstract class PublicPageBase {
 	}
 
 	public function public_header_common($options=array()) {
-		$_GLOBALS['page_header_loaded'] = true;
 		
 		if(!isset($options['is_404'])){
 			$options['is_404'] = 0;

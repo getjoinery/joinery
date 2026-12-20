@@ -116,8 +116,6 @@
 					<?php
 					if(count($order_items) > 0):
 						foreach($order_items as $order_item):
-							$product_data = $order_item->get_data();
-
 							if($order_item->get('odi_usr_user_id')){
 								$order_item_user = new User($order_item->get('odi_usr_user_id'), TRUE);
 							}

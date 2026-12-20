@@ -1,28 +1,14 @@
 /*
  * The persona feed (views/profile/feed.php). #persona-feed-config: { review }.
  *
- * @version 1.0
+ * @version 1.1 - calls go through joineryApi.post
  */
 document.addEventListener('DOMContentLoaded', function () {
     var feed = document.querySelector('.pb-feed');
     if (!feed) return;
-    var csrfMeta = document.querySelector('meta[name="joinery-api-csrf"]');
-    var csrf = csrfMeta ? csrfMeta.content : '';
-
+    // The shared transport: it rejects with the server's message on a refusal.
     function callAction(name, body) {
-        return fetch('/api/v1/action/persona_browser/' + name, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Joinery-Csrf': csrf,
-                'Idempotency-Key': (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()))
-            },
-            body: JSON.stringify(body)
-        }).then(async function (res) {
-            var json = await res.json();
-            if (!res.ok) throw new Error(json.error || 'Request failed.');
-            return json;
-        });
+        return window.joineryApi.post('persona_browser/' + name, body);
     }
 
     function closeMenus() {

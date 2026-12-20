@@ -38,6 +38,16 @@ $allowed = array(
 		'raw bytes to /api/v1/drive_upload/{token}, not an action; the token is read with joineryApi.csrf()'),
 	'assets/js/profile-security.js' => array(0, 1,
 		'one GET of the passkey list; the token is read with joineryApi.csrf()'),
+	'plugins/boards/assets/js/boards.js' => array(0, 1,
+		'raw bytes to /api/v1/drive_upload/{token}, not an action; the token is read with joineryApi.csrf()'),
+	'plugins/sign/assets/js/sign-admin.js' => array(0, 1,
+		'raw bytes to /api/v1/drive_upload/{token}, not an action; the token is read with joineryApi.csrf()'),
+	'plugins/mailbox/assets/mail_import_panel.js' => array(0, 1,
+		'raw bytes to /api/v1/drive_upload/{token}, not an action'),
+	'plugins/mailbox/assets/mailbox_fortress.js' => array(1, 0,
+		'its action goes through joineryApi.postForm; its own fetch reads attachments, not actions'),
+	'plugins/mailbox/assets/admin_domains.js' => array(1, 1,
+		'passkey_client_report is sent as the page leaves (keepalive) and must never raise or retry'),
 );
 
 /** Count action addresses a self-sending file holds, and hand-set token headers. */
@@ -53,7 +63,14 @@ function transport_reads(string $src): array {
 /** Every core script and page a browser runs, by path under the web root. */
 function transport_sources(string $root): array {
 	$out = array();
-	foreach (array('assets/js', 'views', 'adm', 'includes', 'logic', 'theme') as $top) {
+	$tops = array('assets/js', 'views', 'adm', 'includes', 'logic', 'theme');
+	// Plugins' scripts and pages too: a browser runs them the same way.
+	foreach (glob($root . 'plugins/*', GLOB_ONLYDIR) ?: array() as $plugin_dir) {
+		foreach (array('assets', 'views', 'admin', 'includes', 'logic') as $sub) {
+			$tops[] = 'plugins/' . basename($plugin_dir) . '/' . $sub;
+		}
+	}
+	foreach ($tops as $top) {
 		if (!is_dir($root . $top)) continue;
 		$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . $top, FilesystemIterator::SKIP_DOTS));
 		foreach ($it as $file) {
@@ -68,7 +85,7 @@ function transport_sources(string $root): array {
 	return $out;
 }
 
-section('No core script sends an API action by hand');
+section('No script sends an API action by hand');
 
 $root = PathHelper::getIncludePath('');
 $sources = transport_sources($root);

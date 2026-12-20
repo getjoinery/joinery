@@ -105,12 +105,7 @@ if ($page_vars['view'] === 'database') {
 		$file_display = Markup::format('<small class="text-monospace" style="max-width: 250px; display: inline-block;">%s</small>', Markup::join($file_pieces));
 		array_push($rowvalues, $file_display);
 		array_push($rowvalues, $error->get('err_line'));
-		// The context is stored as <pre> around its escaped text (GeneralError);
-		// take the text back out and let the table escape what it shows.
-		$context_text = (string)$error->get('err_context');
-		if (preg_match('#^<pre>(.*)</pre>$#s', $context_text, $context_match)) {
-			$context_text = html_entity_decode($context_match[1], ENT_QUOTES | ENT_HTML401, 'UTF-8');
-		}
+		$context_text = GeneralError::context_text((string)$error->get('err_context'));
 		array_push($rowvalues, Markup::format('<pre>%s</pre>', $context_text));
 
 		$page->disprow($rowvalues);

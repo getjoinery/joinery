@@ -46,55 +46,18 @@ class SurveyQuestion extends SystemBase {	public static $prefix = 'srq';
 	public static $field_specifications = array(
 	    'srq_survey_question_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
 	    'srq_svy_survey_id' => array('type'=>'int4', 'is_nullable'=>false, 'required'=>true),
-	    'srq_qst_question_id' => array('type'=>'int4', 'required'=>true),
+	    // A question is on a survey once: save() refuses a second live row.
+	    'srq_qst_question_id' => array('type'=>'int4', 'required'=>true, 'unique_with'=>array('srq_svy_survey_id')),
 	    'srq_order' => array('type'=>'int4'),
 	    'srq_delete_time' => array('type'=>'timestamp(6)'),
 	);
 
-private function _check_for_duplicates() {
-		
-		$count = new MultiSurveyQuestion(array(
-			'survey_id' => $this->get('srq_svy_survey_id'),
-			'question_id' => $this->get('srq_qst_question_id')
-		));
-		 
-		return $count->first();
-	}	
 
-	function prepare() {	
-		
-		if(!$this->key){
-			if($this->_check_for_duplicates()){
-				throw new SurveyQuestionException('This is a duplicate.');
-			}
-		}
-		
-	}
-
-	function save($debug=false) {
-		if(!$this->key){
-			if($this->_check_for_duplicates()){
-				return FALSE;
-			}			
-		}
-		parent::save($debug);
-	}
 	
 }
 
 class MultiSurveyQuestion extends SystemMultiBase {
 	protected static $model_class = 'SurveyQuestion';
-	function get_user_dropdown_array($include_new=FALSE) {
-		$items = array();
-		foreach($this as $item) {
-			$user = new User($item->get('srq_usr_user_id'), TRUE);
-			$items[$user->key] = $user->display_name();
-		}
-		if ($include_new) {
-			$items['new'] = 'Enter New Below';
-		}
-		return $items;
-	}
 	
 	protected function getMultiResults($only_count = false, $debug = false) {
         $filters = [];

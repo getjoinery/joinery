@@ -71,12 +71,6 @@
 
 	AccessFields::draw($formwriter, $file, 'fil', 'file');
 
-	if($file->is_image()){
-	/*
-		echo $formwriter->checkboxinput("Include this image in the gallery", "fil_gal_gallery_id", "checkbox", "left", $file->get('fil_gal_gallery_id'), 1, "");
-		*/
-	}
-
 	$formwriter->submitbutton('btn_submit', 'Submit');
 	$formwriter->end_form();
 

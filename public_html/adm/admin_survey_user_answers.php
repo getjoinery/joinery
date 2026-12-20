@@ -15,8 +15,8 @@ $page = new AdminPage();
 $page->admin_header(
 array(
 	'menu-id'=> 'surveys',
-	'page_title' => 'Add User',
-	'readable_title' => 'Add User',
+	'page_title' => 'Survey Answers by User',
+	'readable_title' => 'Survey Answers by User',
 	'breadcrumbs' => array(
 		'Surveys'=>'/admin/admin_surveys',
 		$page_vars['survey']->get('svy_name'). ' answers' =>'/admin/admin_survey_users?svy_survey_id='.$page_vars['survey']->key,

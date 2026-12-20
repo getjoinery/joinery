@@ -34,7 +34,8 @@
  * create works with the window closed; editing a sealed entry's content needs
  * the window, and a closed one answers an error carrying `locked: true`.
  *
- * @version 1.4.0
+ * @version 1.4.1
+ * @changelog 1.4.1 - the save is checked against the session, not a hand-built identity
  * @changelog 1.4.0 - every check and write is _calendar_save_entry() in logic/calendar_logic.php, shared with the calendar form
  * @changelog 1.3.0 - locked: editing sealed content with the window closed
  * @changelog 1.2.0 - location, link, notes (specs/calendar_entry_details.md)
@@ -57,7 +58,6 @@ function calendar_entry_save_logic(array $input): LogicResult {
 	}
 
 	$subject = CalendarSubject::user($user_id);
-	$auth    = ['current_user_id' => $user_id, 'current_user_permission' => $session->get_permission()];
 
 	$in = [
 		'entry_id'        => intval($input['entry_id'] ?? 0),
@@ -107,7 +107,7 @@ function calendar_entry_save_logic(array $input): LogicResult {
 		];
 	}
 
-	$saved = _calendar_save_entry($subject, $auth, $session->get_timezone(), $in);
+	$saved = _calendar_save_entry($subject, $session, $session->get_timezone(), $in);
 	if ($saved['errors']) {
 		return LogicResult::error($saved['errors'][0], $saved['locked'] ? array('locked' => true) : array());
 	}

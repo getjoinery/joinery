@@ -169,7 +169,7 @@ class RecipeWorkerSpawner {
         // The trailing & detaches; redirecting stdout/stderr to the log keeps
         // an audit trail without blocking. Errors inside the worker still
         // surface via rcr_error on the run row.
-        $cmd = 'php ' . escapeshellarg($script) . ' ' . $run_id
+        $cmd = PhpCli::command() . ' ' . escapeshellarg($script) . ' ' . $run_id
              . ' >> ' . escapeshellarg($log) . ' 2>&1 &';
         // No exit code check — exec returns immediately due to & detach.
         exec($cmd);

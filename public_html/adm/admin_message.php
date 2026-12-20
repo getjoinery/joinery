@@ -60,11 +60,6 @@
 	}
 	$page->begin_box($options);
 
-	/*
- 	echo '<div id="actionmenu"><div id="actiontitle">Page Actions</div><ul>'
-	echo '<li><a class="sortlink" href="/admin/admin_message_edit?msg_message_id='.$message->key.'">[Edit Message]</a></li>';
-	echo '</ul></div>';
-	*/
 
 	$settings = Globalvars::get_instance();
 	if(!$settings->get_setting('mailgun_domain') || !$settings->get_setting('mailgun_api_key')){

@@ -2,6 +2,7 @@
 /**
  * Notifications list logic
  *
+ * @version 1.2 - a negative offset counts as 0
  * @version 1.1 - sign-in through check_permission(0), so the navigation gates apply
  * @version 1.0
  */
@@ -20,7 +21,7 @@ function notifications_logic(array $input): LogicResult {
 	$session->check_permission(0);
 
 	$numperpage = 20;
-	$page_offset = isset($input['offset']) ? (int)$input['offset'] : 0;
+	$page_offset = isset($input['offset']) ? max(0, (int)$input['offset']) : 0;
 
 	$criteria = array('user_id' => $session->get_user_id(), 'deleted' => false);
 	$notifications = new MultiNotification(

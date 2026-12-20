@@ -969,7 +969,7 @@ class ComposerValidator {
         // Step 4: the copy loads, and holds nothing unneeded.
         $out = [];
         $rc = 0;
-        exec('php -r ' . escapeshellarg('require $argv[1]; exit(0);') . ' -- '
+        exec(PhpCli::command() . ' -r ' . escapeshellarg('require $argv[1]; exit(0);') . ' -- '
             . escapeshellarg($new . '/autoload.php') . ' 2>&1', $out, $rc);
         if ($rc !== 0) {
             return $this->pruneFailed($new, 'the copy does not load: ' . implode(' ', array_slice($out, -3)));

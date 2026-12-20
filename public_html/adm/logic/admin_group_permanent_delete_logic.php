@@ -20,8 +20,8 @@ function admin_group_permanent_delete_logic(array $input): LogicResult {
 
 	// Handle POST - Process deletion
 	if (!empty($input['confirm'])) {
-		$grp_group_id = LibraryFunctions::fetch_variable('grp_group_id', NULL, 1, 'You must provide a group to delete here.', $input);
-		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.', $input);
+		$grp_group_id = LibraryFunctions::fetch_variable('grp_group_id', NULL, 1, 'You must provide a group to delete here.');
+		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.');
 
 		if ($confirm) {
 			$group = new Group($grp_group_id, TRUE);
@@ -36,7 +36,7 @@ function admin_group_permanent_delete_logic(array $input): LogicResult {
 	}
 
 	// Handle GET - Display confirmation page
-	$grp_group_id = LibraryFunctions::fetch_variable('grp_group_id', NULL, 1, 'You must provide a group to edit.', $input);
+	$grp_group_id = LibraryFunctions::fetch_variable('grp_group_id', NULL, 1, 'You must provide a group to edit.');
 
 	$group = new Group($grp_group_id, TRUE);
 	$group->assert_found();

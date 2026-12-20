@@ -103,7 +103,7 @@
 		echo '<strong>Secret key:</strong> <em style="color: #6c757d;">Hidden for security (cannot be retrieved)</em><br>';
 	}
 
-	echo '<strong>Owner:</strong> '. $owner->display_name().'<br>';
+	echo '<strong>Owner:</strong> '. htmlspecialchars((string)$owner->display_name(), ENT_QUOTES, 'UTF-8').'<br>';
 
 	if($sandbox_plugin !== null){
 		echo '<strong>Belongs to:</strong> the sandboxed plugin '.htmlspecialchars($sandbox_plugin)

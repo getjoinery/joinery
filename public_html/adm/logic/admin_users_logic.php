@@ -11,10 +11,10 @@ function admin_users_logic(array $input): LogicResult {
 	$session->set_return();
 
 	$numperpage = 30;
-	$offset = LibraryFunctions::fetch_variable('offset', 0, 0, '', $input);
-	$sort = LibraryFunctions::fetch_variable('sort', 'user_id', 0, '', $input);
-	$sdirection = LibraryFunctions::fetch_variable('sdirection', 'DESC', 0, '', $input);
-	$searchterm = LibraryFunctions::fetch_variable('searchterm', '', 0, '', $input);
+	$offset = LibraryFunctions::fetch_variable('offset', 0, 0, '');
+	$sort = LibraryFunctions::fetch_variable('sort', 'user_id', 0, '');
+	$sdirection = LibraryFunctions::fetch_variable('sdirection', 'DESC', 0, '');
+	$searchterm = LibraryFunctions::fetch_variable('searchterm', '', 0, '');
 
 	// What the search looks for: a user matching any one term is found.
 	$search_terms = array();

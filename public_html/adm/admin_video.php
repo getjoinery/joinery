@@ -131,7 +131,7 @@
 							<tr>
 								<td class="p-1 text-800 fw-semi-bold">Restricted to Group</td>
 								<td class="p-1 text-600">
-									<a href="/admin/admin_group?grp_group_id=<?php echo $video->get('vid_grp_group_id'); ?>" class="badge badge-subtle-primary"><?php echo htmlspecialchars($group->get('grp_name')); ?></a>
+									<a href="/admin/admin_group_members?grp_group_id=<?php echo (int)$video->get('vid_grp_group_id'); ?>" class="badge badge-subtle-primary"><?php echo htmlspecialchars($group->get('grp_name')); ?></a>
 								</td>
 							</tr>
 							<?php endif; ?>

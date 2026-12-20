@@ -33,6 +33,7 @@
  * then the run's uid. Conversation is in strict turns: nothing more is read
  * from the process while an answer to it is unwritten.
  *
+ * @version 1.9 - phpBinary() is PhpCli::path()
  * @version 1.8 - the launcher's features are read by DocumentText::jailFeatures(), the one reader
  * @version 1.7 - the plugin's PHP starts with enable_dl=0: dl() loaded any extension on the machine, whatever the list said
  * @version 1.6 - the fence reads the file layer (utils/sandbox_runtime_files.php, spec sandboxed_plugin_uploads)
@@ -503,11 +504,6 @@ class SandboxRunner {
 	}
 
 	private static function phpBinary(): string {
-		foreach (array(PHP_BINDIR . '/php', '/usr/bin/php', '/usr/local/bin/php') as $c) {
-			if (@is_executable($c)) {
-				return $c;
-			}
-		}
-		return 'php';
+		return PhpCli::path();
 	}
 }

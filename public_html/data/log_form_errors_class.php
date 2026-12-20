@@ -49,7 +49,7 @@ class LogFormError extends SystemBase {	public static $prefix = 'lfe';
 	);
 
 function display_time($session) {
-		return $this->get_local('lfe_log_time', '%a, %d %b %Y %R:%S');
+		return $this->get_local('lfe_log_time', 'D, d M Y H:i:s');
 	}	
 
 	public static function log($session, $request) { 

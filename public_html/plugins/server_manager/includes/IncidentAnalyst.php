@@ -110,7 +110,7 @@ class IncidentAnalyst {
 		if ($spawn) {
 			$script = PathHelper::getIncludePath('plugins/server_manager/cli/analyze_incident.php');
 			$log = PathHelper::getSiteRoot() . '/logs/incident_analysis.log';
-			exec('php ' . escapeshellarg($script) . ' ' . (int)$e->key . ' >> ' . escapeshellarg($log) . ' 2>&1 &');
+			exec(PhpCli::command() . ' ' . escapeshellarg($script) . ' ' . (int)$e->key . ' >> ' . escapeshellarg($log) . ' 2>&1 &');
 		}
 		return $e;
 	}

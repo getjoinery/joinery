@@ -11,7 +11,11 @@
 	//$session->set_return();
 
 	$numperpage = 30;
+	// Three tables, each paged on its own: the outer and footer tables' pagers
+	// carry their offset under a prefix.
 	$offset = LibraryFunctions::fetch_variable('offset', 0, 0, '');
+	$outer_offset = LibraryFunctions::fetch_variable('outer_offset', 0, 0, '');
+	$footer_offset = LibraryFunctions::fetch_variable('footer_offset', 0, 0, '');
 	$sort = LibraryFunctions::fetch_variable('sort', 'email_template_id', 0, '');
 	$sdirection = LibraryFunctions::fetch_variable('sdirection', 'DESC', 0, '');
 	$searchterm = LibraryFunctions::fetch_variable('searchterm', '', 0, '');
@@ -20,8 +24,8 @@
 	$page->admin_header(	
 	array(
 		'menu-id'=> 'email-templates',
-		'page_title' => 'Users',
-		'readable_title' => 'Users',
+		'page_title' => 'Email Templates',
+		'readable_title' => 'Email Templates',
 		'breadcrumbs' => array(
 			'EmailTemplates'=>'', 
 		),
@@ -81,7 +85,7 @@
 		$search_criteria,
 		array($sort=>$sdirection),
 		$numperpage,
-		$offset);
+		$outer_offset);
 	$numrecords = $email_templates->count_all();
 	$email_templates->load();	
 
@@ -89,7 +93,7 @@
 	$altlinks = array('New Email Template'=>'/admin/admin_email_template_edit');
 	$title = 'Email Outer Templates';
 
-	$pager = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage));	
+	$pager = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage), 'outer_');	
 	$table_options = array(
 		//'sortoptions'=>array("User ID"=>"user_id", "Last Name"=>"last_name", "First Name"=>"first_name"),
 		'altlinks' => $altlinks,
@@ -125,7 +129,7 @@
 		$search_criteria,
 		array($sort=>$sdirection),
 		$numperpage,
-		$offset);
+		$footer_offset);
 	$numrecords = $email_templates->count_all();
 	$email_templates->load();	
 
@@ -133,7 +137,7 @@
 	$altlinks = array('New Email Template'=>'/admin/admin_email_template_edit');
 	$title = 'Email Footer Templates';
 
-	$pager = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage));	
+	$pager = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage), 'footer_');	
 	$table_options = array(
 		//'sortoptions'=>array("User ID"=>"user_id", "Last Name"=>"last_name", "First Name"=>"first_name"),
 		'altlinks' => $altlinks,

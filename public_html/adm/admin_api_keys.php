@@ -18,8 +18,8 @@ $page = new AdminPage();
 $page->admin_header(
 array(
 	'menu-id'=> 'api_keys',
-	'page_title' => 'Add User',
-	'readable_title' => 'Add User',
+	'page_title' => 'API Keys',
+	'readable_title' => 'API Keys',
 	'breadcrumbs' => array(
 		'ApiKeys'=>''
 	),

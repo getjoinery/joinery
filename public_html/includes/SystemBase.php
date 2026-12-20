@@ -4743,8 +4743,10 @@ abstract class SystemMultiBase implements IteratorAggregate, Countable {
 		*/
 
 		//$this->order_by = $order_by;
-		$this->limit = (int)$limit;
-		$this->offset = (int)$offset;
+		// A page size or a starting row below 0 is a request's mistake (a
+		// hand-edited ?offset=-5); it reads as 0, never as SQL the database refuses.
+		$this->limit = max(0, (int)$limit);
+		$this->offset = max(0, (int)$offset);
 		// Every filter narrows. Terms of which any one may match go in a
 		// collection's 'any' option (any_option_filters()), never here.
 		// NULL there is a caller's placeholder on the way to $write_lock.

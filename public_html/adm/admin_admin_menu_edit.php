@@ -168,6 +168,7 @@
 
 	$formwriter->submitbutton('btn_submit', 'Submit');
 	echo $formwriter->end_form();
+	$page->end_box();
 
 	$page->admin_footer();
 

@@ -33,8 +33,7 @@ function persona_browser_feed_logic(array $input): LogicResult {
     // "Fetch now" — trigger a background fetch and return immediately.
     if (LibraryFunctions::isFormSubmission() && isset($input['btn_fetch_now'])) {
         $cli = PathHelper::getIncludePath('plugins/persona_browser/tasks/run_fetch_cli.php');
-        $php = defined('PHP_BINARY') && PHP_BINARY ? PHP_BINARY : 'php';
-        @exec(escapeshellarg($php) . ' ' . escapeshellarg($cli) . ' > /dev/null 2>&1 &');
+        @exec(PhpCli::command() . ' ' . escapeshellarg($cli) . ' > /dev/null 2>&1 &');
         return LogicResult::redirect('/profile/persona_browser/feed?fetching=1');
     }
 

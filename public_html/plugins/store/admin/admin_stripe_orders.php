@@ -167,8 +167,7 @@
 				foreach($order_items as $order_item) {
 					$product_data = $order_item->get_data();
 					if(!empty($product_data['comment'])){
-						// get_data() hands back each string already escaped; this is its text.
-						$description = Markup::format('%s<br /><b> (Note: %s)</b>', $description, html_entity_decode((string)$product_data['comment'], ENT_QUOTES | ENT_HTML401, 'UTF-8'));
+						$description = Markup::format('%s<br /><b> (Note: %s)</b>', $description, (string)$product_data['comment']);
 					}
 					foreach($order_item->buyer_notes() as $note){
 						$description = Markup::format('%s<br /><b> (Note: %s)</b>', $description, $note);

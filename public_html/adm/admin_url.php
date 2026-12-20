@@ -44,14 +44,15 @@
 
 	echo '<strong>Created:</strong> '.$url->get_local('url_create_time') .'<br />';
 
-	echo '<br /><strong>Incoming:</strong> <a href="'.$url->get('url_incoming') .'">'.$url->get('url_incoming').'</a><br />';
+	$h = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
+	echo '<br /><strong>Incoming:</strong> <a href="'.$h($url->get('url_incoming')).'">'.$h($url->get('url_incoming')).'</a><br />';
 	echo '<strong>Redirect:</strong> ';
 
 		if($url->get('url_redirect_url')){
-			echo '<a href="'.$url->get('url_redirect_url').'">'.$url->get('url_redirect_url').'</a>';
+			echo '<a href="'.$h($url->get('url_redirect_url')).'">'.$h($url->get('url_redirect_url')).'</a>';
 		}
 		else{
-			echo '<a href="'.$url->get('url_redirect_file').'">'.$url->get('url_redirect_file').'</a>';
+			echo '<a href="'.$h($url->get('url_redirect_file')).'">'.$h($url->get('url_redirect_file')).'</a>';
 		}
 	echo '<br />';
 

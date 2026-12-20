@@ -7,7 +7,7 @@
  *   ceremony       the protection change's checklist and submit gating, with
  *                  the domain's current level and add-ons.
  *
- * @version 1.0
+ * @version 1.1 - the passkey confirmation calls go through joineryApi.post
  */
 (function () {
 'use strict';
@@ -225,28 +225,21 @@ if (CFG.ceremony) {
 		stepupInFlight = true;
 		var btnLabel = submit ? submit.textContent : '';
 		if (submit) { submit.disabled = true; submit.textContent = 'Confirm with your passkey…'; }
-		var csrf = (document.querySelector('meta[name="joinery-api-csrf"]') || {}).content || '';
-		function api(url, body) {
-			return fetch(url, {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json', 'X-Joinery-Csrf': csrf },
-				body: JSON.stringify(body || {})
-			}).then(async function (r) {
-				var j = await r.json();
-				if (!r.ok) throw new Error(j.error || 'Request failed.');
-				return j;
-			});
+		// The shared transport: it answers with the envelope's data and
+		// rejects with the server's message.
+		function api(action, body) {
+			return window.joineryApi.post(action, body || {});
 		}
-		api('/api/v1/action/passkey_stepup_options').catch(function (err) {
+		api('passkey_stepup_options').catch(function (err) {
 			// The server could not even start a passkey ceremony (e.g.
 			// no passkeys enrolled — TOTP-only admin): hand the whole
 			// submission to the server-side redirect ceremony instead.
 			err.useServerCeremony = true;
 			throw err;
 		}).then(function (opts) {
-			return JoineryPasskeys.authenticate(opts.data.options);
+			return JoineryPasskeys.authenticate(opts.options);
 		}).then(function (credential) {
-			return api('/api/v1/action/passkey_stepup_verify', { credential: credential });
+			return api('passkey_stepup_verify', { credential: credential });
 		}).then(function () {
 			stepupDone = true;
 			form.submit();

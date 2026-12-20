@@ -22,6 +22,7 @@
  * cloud rows via the optional reverseEligibilityWhere() ownership gate, probed
  * with method_exists().
  *
+ * @version 1.7 - the bytes brought back wait in a folder only the site can read (0700), and the folders they go into are 0755
  * @version 1.6 - a move refuses two stores in one place, and an ETag that is not the bytes' MD5 is checked by
  *                reading the copy back; each table's row locks are a space of their own (lockSpace())
  * @version 1.5 - the file store is a target row (specs/storage_targets.md WP6): a pushed row records the
@@ -298,7 +299,7 @@ class CloudOffloadEngine {
 		}
 
 		$tmp_dir = sys_get_temp_dir() . '/cloud_reverse_' . $id . '_' . uniqid();
-		if (!mkdir($tmp_dir, 0777, true)) {
+		if (!mkdir($tmp_dir, 0700, true)) {
 			self::_record_failure($profile, $id, 'Failed to create temp dir');
 			return 'failed';
 		}
@@ -327,7 +328,7 @@ class CloudOffloadEngine {
 			foreach ($items as $i => $item) {
 				$dest = $item['local_path'];
 				$dest_parent = dirname($dest);
-				if (!is_dir($dest_parent)) { mkdir($dest_parent, 0777, true); }
+				if (!is_dir($dest_parent)) { mkdir($dest_parent, 0755, true); }
 				if (!copy($temp_paths[$i], $dest)) {
 					throw new RuntimeException('local copy failed for ' . $item['remote_key']);
 				}

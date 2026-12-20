@@ -282,7 +282,7 @@ class SiteCopyLiveRun {
 	 * @param string[] $args already plain words (no quoting needed), each escaped here
 	 */
 	public static function source(array $server, string $site, string $script, array $args, int $timeout = 300): array {
-		$cmd = 'php ' . escapeshellarg(self::RIG_DIR . '/' . $script) . ' ' . escapeshellarg('/var/www/html/' . $site)
+		$cmd = PhpCli::command() . ' ' . escapeshellarg(self::RIG_DIR . '/' . $script) . ' ' . escapeshellarg('/var/www/html/' . $site)
 			. ($args ? ' ' . implode(' ', array_map('escapeshellarg', $args)) : '');
 		$out = AgentLiveProofRun::must(AgentLiveProofRun::ssh($server, $cmd, $timeout), $script . ' ' . ($args[0] ?? ''));
 		$kv = array();

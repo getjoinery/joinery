@@ -20,8 +20,8 @@
 	$page->admin_header(
 	array(
 		'menu-id'=> 'surveys',
-		'page_title' => 'Add User',
-		'readable_title' => 'Add User',
+		'page_title' => 'Survey Answers',
+		'readable_title' => 'Survey Answers',
 		'breadcrumbs' => array(
 			'Surveys'=>'/admin/admin_surveys',
 			$survey->get('svy_name')=>'/admin/admin_survey?svy_survey_id='.$survey->key,

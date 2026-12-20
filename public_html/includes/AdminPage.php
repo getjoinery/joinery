@@ -214,7 +214,6 @@ HTML;
 
 	public function admin_header($options=array()) {
 		$session = SessionControl::get_instance();
-		$_GLOBALS['page_header_loaded'] = true;
 		$options['vertical_menu'] =  MultiAdminMenu::getadminmenu($session->get_permission(), $options['menu-id'] ?? null);
 
 		$options['hide_horizontal_menu'] = true;

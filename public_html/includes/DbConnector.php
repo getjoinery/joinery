@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.10 - the misspelt _destruct() that never ran is gone
  * @version 1.9 - savepoint_release() lets the anchor's savepoint mark go (reviewer2 R12)
  * @version 1.8 - savepoint() and savepoint_begin/release/rollback: every savepoint, and the anchor's entries with it
  * @version 1.7 - handle_query_error() is declared never and get_instance() returns self
@@ -427,10 +428,6 @@ class DbConnector {
 		$dbException->setContext(['query_params' => $this->last_query_params]);
 		
 		throw $dbException;
-	}
-
-	function _destruct() {
-		$this->dblink = NULL;
 	}
 }
 

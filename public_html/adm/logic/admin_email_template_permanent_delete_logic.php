@@ -20,8 +20,8 @@ function admin_email_template_permanent_delete_logic(array $input): LogicResult 
 
 	// Handle POST - Process deletion
 	if (!empty($input['confirm'])) {
-		$emt_email_template_id = LibraryFunctions::fetch_variable('emt_email_template_id', NULL, 1, 'You must provide a email_template to delete here.', $input);
-		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.', $input);
+		$emt_email_template_id = LibraryFunctions::fetch_variable('emt_email_template_id', NULL, 1, 'You must provide a email_template to delete here.');
+		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.');
 
 		if ($confirm) {
 			$email_template = new EmailTemplate($emt_email_template_id, TRUE);
@@ -36,7 +36,7 @@ function admin_email_template_permanent_delete_logic(array $input): LogicResult 
 	}
 
 	// Handle GET - Display confirmation page
-	$emt_email_template_id = LibraryFunctions::fetch_variable('emt_email_template_id', NULL, 1, 'You must provide a email_template to edit.', $input);
+	$emt_email_template_id = LibraryFunctions::fetch_variable('emt_email_template_id', NULL, 1, 'You must provide a email_template to edit.');
 
 	$email_template = new EmailTemplate($emt_email_template_id, TRUE);
 	$email_template->assert_found();

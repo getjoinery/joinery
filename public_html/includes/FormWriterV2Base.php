@@ -7,6 +7,7 @@
  *
  * Phase 1: Standalone implementation (no breaking changes to v1)
  *
+ * @version 2.37.2 - a time field passes required on to its selects
  * @version 2.37.1 - the captcha check gives its verifier 10 seconds; one that does not answer fails the check and is named in the error log
  * @version 2.37.0 - form option label_position: 'left' puts each text field's and dropdown's label beside it
  * @version 2.36.2 - file_upload_full() takes any file type: the admin uploader has no extension list
@@ -3362,6 +3363,7 @@ abstract class FormWriterV2Base {
             'minute' => $parsed['minute'],
             'ampm' => $parsed['ampm'],
             'class' => $options['class'] ?? '',
+            'required' => !empty($options['required']),
             'readonly' => !empty($options['readonly']),
             'disabled' => !empty($options['disabled']),
             'has_errors' => isset($this->errors[$name]),

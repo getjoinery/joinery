@@ -110,11 +110,11 @@ class MultiPublicMenu extends SystemMultiBase {
 		}
 
 		if (isset($this->options['has_parent_menu_id'])) {
-			$filters['pmu_parent_menu_id'] = "IS NOT NULL OR pmu_parent_menu_id != 0";
+			$filters['pmu_parent_menu_id'] = "IS NOT NULL AND pmu_parent_menu_id != 0";
 		}
 
 		if (isset($this->options['has_no_parent_menu_id'])) {
-			$filters['pmu_parent_menu_id'] = "IS NULL OR pmu_parent_menu_id = 0";
+			$filters['(pmu_parent_menu_id'] = "IS NULL OR pmu_parent_menu_id = 0)";
 		}
 
 		return $this->_get_resultsv2('pmu_public_menus', $filters, $this->order_by, $only_count, $debug);

@@ -21,8 +21,8 @@ function admin_file_delete_logic(array $input): LogicResult {
 
 	// Handle POST - Process deletion
 	if (!empty($input['confirm'])) {
-		$fil_file_id = LibraryFunctions::fetch_variable('fil_file_id', NULL, 1, 'You must provide a file to delete.', $input);
-		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.', $input);
+		$fil_file_id = LibraryFunctions::fetch_variable('fil_file_id', NULL, 1, 'You must provide a file to delete.');
+		$confirm = LibraryFunctions::fetch_variable('confirm', NULL, 1, 'You must confirm the action.');
 
 		if ($confirm) {
 			$file = new File($fil_file_id, TRUE);
@@ -34,7 +34,7 @@ function admin_file_delete_logic(array $input): LogicResult {
 	}
 
 	// Handle GET - Display confirmation page
-	$fil_file_id = LibraryFunctions::fetch_variable('fil_file_id', NULL, 1, 'You must provide a file to delete.', $input);
+	$fil_file_id = LibraryFunctions::fetch_variable('fil_file_id', NULL, 1, 'You must provide a file to delete.');
 
 	$file = new File($fil_file_id, TRUE);
 	$file->assert_found();

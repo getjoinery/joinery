@@ -3833,11 +3833,7 @@ class SiteCopyRunner {
 			return;
 		}
 		$worker = PathHelper::getIncludePath('plugins/server_manager/utils/advance_site_copy.php');
-		$php = (string)(defined('PHP_BINARY') ? PHP_BINARY : '');
-		// The web tier's PHP_BINARY is php-fpm, which runs no script.
-		if ($php === '' || strpos(basename($php), 'fpm') !== false || !is_executable($php)) {
-			$php = 'php';
-		}
+		$php = PhpCli::path();
 		$log = PathHelper::getSiteRoot() . '/logs/site_copy_worker.log';
 		exec('nohup ' . escapeshellarg($php) . ' ' . escapeshellarg($worker) . ' ' . (int)$copy->key
 			. ' >> ' . escapeshellarg($log) . ' 2>&1 &');

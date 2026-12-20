@@ -69,7 +69,7 @@ if ($is_root && $as['refused'] === '') {
 	ck('and the command it returns ends with it', substr($as['command'], -5) === ' 9>&-');
 }
 ck('the bootstrap test, which loads the staged site, is started with it closed too',
-	strpos($helper, 'exec("php " . escapeshellarg($test_script) . " 2>&1" . self::NO_RUNNER_LOCK, $output, $return_var);') !== false);
+	strpos($helper, 'exec(self::cliPhp() . " " . escapeshellarg($test_script) . " 2>&1" . self::NO_RUNNER_LOCK, $output, $return_var);') !== false);
 ck('the upgrade lock is opened close-on-exec: no step a run starts inherits it',
 	strpos($upgrade, "\$handle = @fopen(\$lock_path, 'ce');") !== false);
 ck('a refusal returns no command to run',

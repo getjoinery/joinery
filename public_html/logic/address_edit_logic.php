@@ -14,17 +14,11 @@ function address_edit_logic(array $input): LogicResult{
 	if (isset($input['edit_primary_key_value'])) {
 		$address = new Address($input['edit_primary_key_value'], TRUE);
 		// Verify user owns this address
-		$address->authenticate_write(array(
-			'current_user_id' => $user_id,
-			'current_user_permission' => $session->get_permission()
-		));
+		$address->assert_can_write($session);
 	} elseif (isset($input['usa_address_id'])) {
 		$address = new Address($input['usa_address_id'], TRUE);
 		// Verify user owns this address
-		$address->authenticate_write(array(
-			'current_user_id' => $user_id,
-			'current_user_permission' => $session->get_permission()
-		));
+		$address->assert_can_write($session);
 	} else {
 		// Load user's first address or create new
 		$address = (new MultiAddress(array('user_id' => $user_id)))->first() ?? new Address(NULL);

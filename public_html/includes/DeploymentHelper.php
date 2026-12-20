@@ -5,6 +5,8 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.28 - every php it starts is the CLI php (cliPhp()): under the web server PHP_BINARY is php-fpm, so the
+ *                fast syntax pass never ran there and every file took the slow one
  * @version 1.27 - preserveReason() reads an Updates from Joinery mark root has not written yet (queuedUpdateMarks()):
  *                 an upgrade in the minute after Keep my changes replaced the edit it was pressed to keep
  * @version 1.26 - readCompatibility() and runCompatibilityTool(): before the swap, what each plugin names of the
@@ -459,7 +461,7 @@ class DeploymentHelper {
                 . 'echo "DONE\n"; exit(0);';
             $compile_out = [];
             $compile_exit = 0;
-            exec('JY_SYNTAX_LIST=' . escapeshellarg($list_file) . ' ' . escapeshellarg(PHP_BINARY)
+            exec('JY_SYNTAX_LIST=' . escapeshellarg($list_file) . ' ' . self::cliPhp()
                 . ' -d opcache.enable=1 -d opcache.enable_cli=1 -d opcache.file_cache= -d display_errors=0 -d log_errors=0'
                 . ' -r ' . escapeshellarg($compiler) . ' 2>/dev/null',
                 $compile_out, $compile_exit);
@@ -478,7 +480,7 @@ class DeploymentHelper {
         foreach ($suspect as $filepath) {
             $output = [];
             $return_var = 0;
-            exec("php -l " . escapeshellarg($filepath) . " 2>&1", $output, $return_var);
+            exec(self::cliPhp() . " -l " . escapeshellarg($filepath) . " 2>&1", $output, $return_var);
 
             if ($return_var !== 0) {
                 // Parse error message for line number
@@ -561,7 +563,7 @@ class DeploymentHelper {
         $output = [];
         // The script loads the staged site, so a root process's copy goes on as
         // the web user (RootEntry): it is not handed the runner lock either.
-        exec("php " . escapeshellarg($test_script) . " 2>&1" . self::NO_RUNNER_LOCK, $output, $return_var);
+        exec(self::cliPhp() . " " . escapeshellarg($test_script) . " 2>&1" . self::NO_RUNNER_LOCK, $output, $return_var);
         unlink($test_script);
 
         $output_text = implode("\n", $output);
@@ -2202,6 +2204,21 @@ class DeploymentHelper {
         }
 
         return ['success' => true];
+    }
+
+    /**
+     * The CLI php, quoted for a shell. Under the web server PHP_BINARY is
+     * php-fpm, which runs no script. PhpCli holds the same lookup, but this
+     * file runs before the swap against the previous release's classes, where
+     * PhpCli may not exist yet, so it keeps its own copy.
+     */
+    private static function cliPhp(): string {
+        foreach (array(PHP_BINDIR . '/php', '/usr/bin/php', '/usr/local/bin/php') as $candidate) {
+            if (@is_executable($candidate)) {
+                return escapeshellarg($candidate);
+            }
+        }
+        return 'php';
     }
 }
 
